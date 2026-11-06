@@ -394,6 +394,12 @@ function createPluginContext(config, client, runtimeApi) {
       deadlineMs: forwardedDeadline(request?.timeoutMs, 300_000),
     }),
   };
+  const database = Object.fromEntries(["openFixture", "readSchema", "query", "cancel", "close"].map((operation) => [
+    operation, (params = {}) => {
+      if (!config.enabledFeatures?.includes("database.sqlite-fixture.v1")) return Promise.reject(new Error("Experimental SQLite fixture service is unavailable"));
+      return client.request(`database.${operation}`, params, { deadlineMs: 65_000 });
+    },
+  ]));
   const ai = Object.fromEntries(["openChat", "startTurn", "readTurn", "stopTurn", "closeChat"].map((operation) => [
     operation, (params) => client.request(`ai.${operation}`, params, operation === "readTurn" ? { deadlineMs: 65_000 } : {}),
   ]));
@@ -589,6 +595,7 @@ function createPluginContext(config, client, runtimeApi) {
     secrets,
     credentials,
     network,
+    database,
     ai,
     agent,
     selectedContext,

@@ -211,6 +211,9 @@ module.exports = {
         'node_modules/@netcatty/plugin-contract/**/*',
         'node_modules/@netcatty/plugin-sdk/**/*',
         'electron/plugins/runtime/**/*',
+        // Fixed host-owned SQLite subprocess; no plugin-selected executable.
+        'electron/plugins/sqliteFixtureWorker.cjs',
+        'electron/plugins/sqliteFixtureSql.cjs',
         'node_modules/ajv/**/*',
         'node_modules/ajv-formats/**/*',
         'node_modules/fast-deep-equal/**/*',

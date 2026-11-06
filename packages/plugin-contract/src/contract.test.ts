@@ -337,6 +337,8 @@ test("required resource-scoped permissions declare activation-time bounds", () =
     ["filesystem.read", "/tmp/plugin-read"],
     ["filesystem.write", "/tmp/plugin-write"],
     ["companion.execute", "com.example.contract-test.helper"],
+    ["database.query.read", "sqlite:synthetic-notes"],
+    ["database.query.write", "sqlite:synthetic-notes"],
   ] as const;
   assert.deepEqual(
     schema.$defs.ResourceScopedPermission.enum,

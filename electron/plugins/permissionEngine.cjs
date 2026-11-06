@@ -8,6 +8,7 @@ const {
   canonicalizePermissionResource,
   declarationAllowsResource,
   defaultSecurityPrincipal,
+  defaultPermissionMode,
   normalizePermissionDeclarations,
   permissionDeclarationHash,
   permissionResourceCovers,
@@ -335,7 +336,7 @@ class PluginPermissionEngine {
     if (context.sourceOwner && this.database.privateOwner(context.pluginId) !== context.sourceOwner) {
       throw permissionDenied("Plugin permission source changed");
     }
-    return this.database.getPermissionMode?.(context.pluginId, permission) ?? "allow";
+    return this.database.getPermissionMode?.(context.pluginId, permission) ?? defaultPermissionMode(permission);
   }
 
   getPolicyRevision(plugin) {

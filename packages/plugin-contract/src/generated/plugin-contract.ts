@@ -192,6 +192,53 @@ export type CredentialRef = {
   id: string;
 };
 
+export type DatabaseEmptyRequest = Record<string, never>;
+
+export type DatabaseFixtureFeature = "database.sqlite-fixture.v1";
+
+export type DatabaseHandle = string;
+
+export type DatabaseHandleRequest = {
+  handleId: DatabaseHandle;
+};
+
+export type DatabaseOpenResult = {
+  handleId: DatabaseHandle;
+  engine: "sqlite";
+  label: "Disposable synthetic notes";
+  fixture: true;
+};
+
+export type DatabaseQueryRequest = {
+  handleId: DatabaseHandle;
+  sql: string;
+  parameters: Array<DatabaseScalar>;
+  mode: "read" | "write";
+  maxRows?: number;
+  timeoutMs?: number;
+};
+
+export type DatabaseQueryResult = {
+  columns: Array<string>;
+  rows: Array<Array<DatabaseScalar>>;
+  truncated: boolean;
+  changes: number;
+  elapsedMs: number;
+};
+
+export type DatabaseScalar = (null) | (boolean) | (number) | (string);
+
+export type DatabaseSchemaResult = {
+  tables: Array<{
+    name: string;
+    columns: Array<{
+      name: string;
+      type: string;
+      primaryKey: boolean;
+    }>;
+  }>;
+};
+
 export type FeatureId = string;
 
 export type FilesystemDirectoryEnumerationFeature = "filesystem.directory-enumeration";
@@ -1132,7 +1179,7 @@ export type PluginNetworkResponse = {
   };
 };
 
-export type PluginPermission = "storage" | "ai.invoke" | "ai.agent.use" | "ai.agent.actions" | "context.selected.list" | "context.selected.read" | "runtime.advanced" | "settings.read" | "settings.write" | "commands" | "menus" | "views" | "ui.interact" | "clipboard.read" | "clipboard.write" | "terminal.metadata" | "terminal.output" | "terminal.input" | "terminal.decorate" | "terminal.complete" | "terminal.intercept.input" | "terminal.intercept.output" | "vault.metadata" | "vault.write" | "vault.credentials" | "sftp.read" | "sftp.write" | "network" | "network.stream" | "filesystem.read" | "filesystem.write" | "secrets" | "companion.execute" | "provider.terminal" | "provider.connection" | "provider.authentication" | "provider.sync" | "provider.importer" | "terminal.selection.read" | "terminal.input.propose";
+export type PluginPermission = "storage" | "ai.invoke" | "ai.agent.use" | "ai.agent.actions" | "context.selected.list" | "context.selected.read" | "runtime.advanced" | "settings.read" | "settings.write" | "commands" | "menus" | "views" | "ui.interact" | "clipboard.read" | "clipboard.write" | "terminal.metadata" | "terminal.output" | "terminal.input" | "terminal.decorate" | "terminal.complete" | "terminal.intercept.input" | "terminal.intercept.output" | "vault.metadata" | "vault.write" | "vault.credentials" | "sftp.read" | "sftp.write" | "network" | "network.stream" | "filesystem.read" | "filesystem.write" | "secrets" | "companion.execute" | "provider.terminal" | "provider.connection" | "provider.authentication" | "provider.sync" | "provider.importer" | "terminal.selection.read" | "terminal.input.propose" | "database.query.read" | "database.query.write";
 
 export type PluginSelectedContextContent = {
   handle: string;
@@ -1252,7 +1299,7 @@ export type RequiredPermissionResourceDeclaration = {
   reason?: string;
 };
 
-export type ResourceScopedPermission = "network" | "network.stream" | "filesystem.read" | "filesystem.write" | "companion.execute";
+export type ResourceScopedPermission = "network" | "network.stream" | "filesystem.read" | "filesystem.write" | "companion.execute" | "database.query.read" | "database.query.write";
 
 export type RpcCancel = {
   jsonrpc: "2.0";

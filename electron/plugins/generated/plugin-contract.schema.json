@@ -1808,7 +1808,9 @@
         "provider.sync",
         "provider.importer",
         "terminal.selection.read",
-        "terminal.input.propose"
+        "terminal.input.propose",
+        "database.query.read",
+        "database.query.write"
       ]
     },
     "NonResourceScopedPermission": {
@@ -1860,7 +1862,9 @@
         "network.stream",
         "filesystem.read",
         "filesystem.write",
-        "companion.execute"
+        "companion.execute",
+        "database.query.read",
+        "database.query.write"
       ]
     },
     "PermissionResource": {
@@ -8626,6 +8630,217 @@
           }
         }
       }
+    },
+    "DatabaseFixtureFeature": {
+      "type": "string",
+      "const": "database.sqlite-fixture.v1"
+    },
+    "DatabaseHandle": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "DatabaseEmptyRequest": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "DatabaseHandleRequest": {
+      "type": "object",
+      "properties": {
+        "handleId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "handleId"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseScalar": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 2048
+        }
+      ]
+    },
+    "DatabaseOpenResult": {
+      "type": "object",
+      "properties": {
+        "handleId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "engine": {
+          "const": "sqlite"
+        },
+        "label": {
+          "const": "Disposable synthetic notes"
+        },
+        "fixture": {
+          "const": true
+        }
+      },
+      "required": [
+        "handleId",
+        "engine",
+        "label",
+        "fixture"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseQueryRequest": {
+      "type": "object",
+      "properties": {
+        "handleId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "sql": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DatabaseScalar"
+          },
+          "maxItems": 32
+        },
+        "mode": {
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "maxRows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 3000
+        }
+      },
+      "required": [
+        "handleId",
+        "sql",
+        "parameters",
+        "mode"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseQueryResult": {
+      "type": "object",
+      "properties": {
+        "columns": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/$defs/DatabaseScalar"
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "changes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "elapsedMs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "columns",
+        "rows",
+        "truncated",
+        "changes",
+        "elapsedMs"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseSchemaResult": {
+      "type": "object",
+      "properties": {
+        "tables": {
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "columns": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "primaryKey": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "type",
+                    "primaryKey"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "name",
+              "columns"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "tables"
+      ],
+      "additionalProperties": false
     }
   }
 }

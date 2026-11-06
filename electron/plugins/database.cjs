@@ -7,6 +7,8 @@ const { DatabaseSync } = require("node:sqlite");
 
 const { LOCAL_SOURCE, assertSource, privateOwner } = require("./sourceIdentity.cjs");
 
+const { defaultPermissionMode } = require("./permissionResources.cjs");
+
 const SCHEMA_VERSION = 7;
 const MAX_SECURITY_AUDIT_DETAILS_BYTES = 16 * 1024;
 const MAX_SECURITY_AUDIT_RECORDS_PER_PLUGIN = 1_000;
@@ -1176,7 +1178,7 @@ class PluginDatabase {
   getPermissionMode(pluginId, permission) {
     const key = `permission:${this.privateOwner(pluginId)}:${permission}`;
     const row = this.db.prepare("SELECT value_json FROM plugin_host_preferences WHERE key = ?").get(key);
-    const mode = row ? parseJson(row.value_json, "permission mode") : "allow";
+    const mode = row ? parseJson(row.value_json, "permission mode") : defaultPermissionMode(permission);
     if (!["allow", "ask", "deny"].includes(mode)) throw new Error("Corrupt plugin permission mode");
     return mode;
   }

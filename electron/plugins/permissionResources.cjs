@@ -180,7 +180,12 @@ function declarationAllowsResource(declaration, requestedResource) {
   ));
 }
 
+function defaultPermissionMode(permission) {
+  return ["database.query.read", "database.query.write"].includes(permission) ? "ask" : "allow";
+}
+
 module.exports = {
+  defaultPermissionMode,
   PLUGIN_PERMISSIONS,
   RESOURCE_SCOPED_PERMISSIONS,
   assertPluginPermission,

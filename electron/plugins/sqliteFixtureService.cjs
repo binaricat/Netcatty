@@ -1,0 +1,138 @@
+"use strict";
+const { randomUUID } = require("node:crypto");
+const { fork } = require("node:child_process");
+const path = require("node:path");
+const { PluginRpcError, RPC_ERRORS } = require("./rpcRouter.cjs");
+const { createDefinitionValidator } = require("./contractValidator.cjs");
+const { escapePermissionText } = require("./nativePermissionDecision.cjs");
+const FEATURE = "database.sqlite-fixture.v1";
+const RESOURCE = "sqlite:synthetic-notes";
+const fail = (code, message) => new PluginRpcError(RPC_ERRORS[code], message);
+const validators = new Map();
+function validate(name, value) {
+  if (name.endsWith("Request") && Buffer.byteLength(JSON.stringify(value) ?? "") > 16384) throw fail("invalidArgument", "Database request exceeds 16 KiB");
+  if (!validators.has(name)) validators.set(name, createDefinitionValidator(name));
+  if (!validators.get(name)(value)) throw fail("invalidArgument", "Database parameters violate the contract");
+  return Object.freeze({ ...value, ...(value.parameters ? { parameters: Object.freeze([...value.parameters]) } : {}) });
+}
+class PluginSqliteFixtureService {
+  constructor(options) {
+    Object.assign(this, options); this.sessions = new Map(); this.closed = false; this.revisions = new Map();
+    this.revocation = options.permissionEngine.onDidRevoke?.(({ pluginId }) => {
+      this.revisions.set(pluginId, (this.revisions.get(pluginId) ?? 0) + 1);
+      for (const s of this.sessions.values()) if (s.owner.pluginId === pluginId) this.closeSession(s);
+    });
+    this.unlock = options.subscribeLock?.((locked) => { if (locked) this.closeAll(); });
+  }
+  async authenticate(context) {
+    await context.assertActive();
+    this.assertIdentity(context);
+  }
+  assertIdentity(context) {
+    context.signal?.throwIfAborted();
+    const active = this.database.getActivePlugin(context.pluginId);
+    const retained = this.database.getRetainedPluginSource(context.pluginId);
+    const current = this.runtimeSupervisor.getRuntimeIdentity(context.pluginId);
+    if (!this.enabled || this.closed || this.isLocked?.() || !active?.enabled || !current
+      || !context.sourceOwner || !context.sourceId || active.source?.id !== context.sourceId
+      || retained?.id !== context.sourceId || this.database.privateOwner(context.pluginId) !== context.sourceOwner
+      || this.database.publicPluginId(context.sourceOwner) !== context.pluginId
+      || ["runtimeId", "pluginVersion", "securityPrincipal", "sourceOwner", "sourceId"].some((k) => current[k] !== context[k])) {
+      throw fail("permissionDenied", "Database runtime or source binding is unavailable");
+    }
+    if (![...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])].includes(FEATURE)) {
+      throw fail("unsupported", "Database feature was not negotiated");
+    }
+  }
+  get(handleId, context) {
+    const s = this.sessions.get(handleId);
+    if (!s || ["pluginId", "runtimeId", "sourceOwner", "sourceId", "securityPrincipal"].some((k) => s.owner[k] !== context[k])) {
+      throw fail("permissionDenied", "Unknown database session");
+    }
+    return s;
+  }
+  async authorize(context, mode) {
+    await this.permissionEngine.authorize(context, { permission: `database.query.${mode}`, resources: [RESOURCE],
+      validateBeforeGrant: () => this.assertIdentity(context), reason: mode === "write" ? "Modify disposable synthetic notes after exact-statement review" : "Read disposable synthetic notes", allowedScopes: ["once", "application"] });
+    await this.authenticate(context);
+  }
+  register(registry) {
+    const route = (operation, definition, handler) => registry.registerRequest(`database.${operation}`, async (params, context) => {
+      const revision = this.revisions.get(context.pluginId) ?? 0;
+      context.addAuthorizationGuard?.(() => {
+        if ((this.revisions.get(context.pluginId) ?? 0) !== revision) throw fail("permissionDenied", "Database permission policy changed");
+      });
+      await this.authenticate(context); return handler.call(this, params, context);
+    }, { validateParams: (p) => validate(definition, p), metadata: { capability: "database", public: true, mutating: true } });
+    route("openFixture", "DatabaseEmptyRequest", async function (_, context) {
+      await this.authorize(context, "read");
+      if (this.sessions.size >= 8) throw fail("resourceExhausted", "Host database session budget reached");
+      if ([...this.sessions.values()].filter((s) => s.owner.runtimeId === context.runtimeId).length >= 2) throw fail("resourceExhausted", "Two database sessions per runtime maximum");
+      const s = { handleId: randomUUID(), owner: context, pending: null, worker: fork(require.resolve("./sqliteFixtureWorker.cjs").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`), [], { execArgv: ["--max-old-space-size=32"], env: { ELECTRON_RUN_AS_NODE: "1", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc"] }) };
+      this.sessions.set(s.handleId, s);
+      s.worker.on("error", () => this.closeSession(s, fail("unavailable", "SQLite worker unavailable")));
+      s.worker.on("exit", () => this.closeSession(s, fail("unavailable", "SQLite worker stopped")));
+      s.worker.on("message", (message) => {
+        if (!s.pending || message.id !== s.pending.id) return;
+        if (message.error) s.pending.reject(fail("invalidArgument", message.error));
+        else s.pending.resolve(message.result);
+      });
+      s.idle = setTimeout(() => this.closeSession(s), 10 * 60_000); s.idle.unref();
+      try { await this.run(s, "schema", {}, context); await this.authenticate(context); }
+      catch (error) { this.closeSession(s); throw error; }
+      return { handleId: s.handleId, engine: "sqlite", label: "Disposable synthetic notes", fixture: true };
+    });
+    route("readSchema", "DatabaseHandleRequest", async function ({ handleId }, context) {
+      const s = this.get(handleId, context); await this.authorize(context, "read");
+      return this.run(s, "schema", {}, context);
+    });
+    route("query", "DatabaseQueryRequest", async function (request, context) {
+      const s = this.get(request.handleId, context);
+      if (s.pending || s.reviewing) throw fail("failedPrecondition", "A database operation is already active");
+      s.reviewing = true;
+      try {
+        await this.authorize(context, request.mode);
+        if (request.mode === "write") {
+          if (!this.dialog?.showMessageBox) throw fail("permissionDenied", "A trusted write reviewer is unavailable");
+          const decision = await this.dialog.showMessageBox({ type: "warning", title: "Review synthetic SQLite write", message: "Change disposable synthetic notes?",
+            detail: `Plugin: ${escapePermissionText(context.pluginId)}\nTarget: ${RESOURCE}\nSQL:\n${escapePermissionText(request.sql, 8192)}\nParameters:\n${escapePermissionText(JSON.stringify(request.parameters), 65536)}\nThis changes only the in-memory fixture.`,
+            buttons: ["Cancel", "Execute this statement"], defaultId: 0, cancelId: 0, noLink: true, signal: context.signal });
+          if (decision.response !== 1) throw fail("permissionDenied", "Write was not approved");
+        }
+        await this.authenticate(context); this.get(s.handleId, context);
+        return await this.run(s, "query", request, context);
+      } finally { s.reviewing = false; }
+    });
+    for (const operation of ["cancel", "close"]) route(operation, "DatabaseHandleRequest", async function ({ handleId }, context) {
+      this.closeSession(this.get(handleId, context), fail("cancelled", "Database session closed; reopen a fresh fixture")); return null;
+    });
+  }
+  async run(s, operation, request, context) {
+    this.get(s.handleId, context);
+    if (s.pending) throw fail("failedPrecondition", "A database operation is already active");
+    const id = randomUUID(); let timer; let abort;
+    try {
+      const result = await new Promise((resolve, reject) => {
+        s.pending = { id, resolve, reject };
+        abort = () => this.closeSession(s, fail("cancelled", "Database operation cancelled; fixture discarded"));
+        context.signal?.addEventListener("abort", abort, { once: true });
+        timer = setTimeout(() => this.closeSession(s, fail("deadlineExceeded", "Database deadline exceeded; fixture discarded")), request.timeoutMs ?? 3000);
+        if (context.signal?.aborted) abort(); else s.worker.send({ id, operation, request });
+      });
+      await this.authenticate(context); this.get(s.handleId, context);
+      return validate(operation === "schema" ? "DatabaseSchemaResult" : "DatabaseQueryResult", result);
+    } finally { clearTimeout(timer); context.signal?.removeEventListener("abort", abort); s.pending = null; }
+  }
+  closeSession(s, error = fail("cancelled", "Database session closed")) {
+    if (!this.sessions.delete(s.handleId)) return;
+    clearTimeout(s.idle); s.pending?.reject(error); s.worker.kill("SIGKILL");
+  }
+  closeAll() { for (const s of this.sessions.values()) this.closeSession(s); }
+  releaseRuntime(runtimeId) { for (const s of this.sessions.values()) if (s.owner.runtimeId === runtimeId) this.closeSession(s); }
+  shutdown() { this.closed = true; this.closeAll(); this.revocation?.dispose(); if (typeof this.unlock === "function") this.unlock(); else this.unlock?.dispose(); }
+}
+function sqliteFixtureAvailable() {
+  try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }
+  catch { return false; }
+}
+module.exports = { PluginSqliteFixtureService, FEATURE, RESOURCE, sqliteFixtureAvailable };

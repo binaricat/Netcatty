@@ -778,7 +778,16 @@ export interface PluginStreams {
   openWritable(streamId: string, options?: Readonly<{ windowBytes?: number }>): Promise<PluginWritableByteStream>;
 }
 
+export interface PluginDatabaseClient {
+  openFixture(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseOpenResult>;
+  readSchema(params: import("@netcatty/plugin-contract").DatabaseHandleRequest): Promise<import("@netcatty/plugin-contract").DatabaseSchemaResult>;
+  query(params: import("@netcatty/plugin-contract").DatabaseQueryRequest): Promise<import("@netcatty/plugin-contract").DatabaseQueryResult>;
+  cancel(params: import("@netcatty/plugin-contract").DatabaseHandleRequest): Promise<null>;
+  close(params: import("@netcatty/plugin-contract").DatabaseHandleRequest): Promise<null>;
+}
+
 export interface PluginContext {
+  readonly database: PluginDatabaseClient;
   readonly pluginId: PluginId;
   readonly netcattyVersion: SemanticVersion;
   readonly apiVersion: SemanticVersion;

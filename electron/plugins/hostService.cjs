@@ -31,6 +31,7 @@ const { PackageStore } = require("./packageStore.cjs");
 const { createPluginPaths } = require("./paths.cjs");
 const { PluginManager } = require("./pluginManager.cjs");
 const { PluginNetworkBroker } = require("./networkBroker.cjs");
+const { PluginSqliteFixtureService, sqliteFixtureAvailable, FEATURE: SQLITE_FIXTURE_FEATURE } = require("./sqliteFixtureService.cjs");
 const { PluginByteStreamService, FEATURE: BYTE_STREAM_FEATURE } = require("./byteStreamService.cjs");
 const { PluginAIContextService, PLUGIN_AI_CONTEXT_FEATURES } = require("./ai/aiContextService.cjs");
 const { PluginAITrustedHostAdapter } = require("./ai/trustedHostAdapter.cjs");
@@ -103,13 +104,16 @@ function createPluginHostService(options) {
   const paths = createPluginPaths(options.app.getPath("userData"));
   const appRoot = options.appRoot ?? options.app.getAppPath();
   const runtimeDirectory = options.runtimeDirectory ?? path.join(__dirname, "runtime");
+  const sqliteFixtureEnabled = (options.env ?? process.env).NETCATTY_EXPERIMENTAL_DATABASE === "1" && sqliteFixtureAvailable();
   const supportedFeatures = [...new Set(["terminal.input-drafts", "terminal.selection-sharing", "appearance.theme-packs", "metadata.brand-icon", BYTE_STREAM_FEATURE, ...PLUGIN_AI_CONTEXT_FEATURES, PLUGIN_AGENT_FEATURE, NETWORK_CREDENTIAL_LEASE_FEATURE, HOST_INTERACTION_FEATURE, HOST_VAULT_FEATURE, VAULT_PAGES_FEATURE, TERMINAL_SIDEBAR_FEATURE, INTERACTIVE_COMMAND_FEATURE, ...(options.supportedFeatures ?? [])])]
-    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE);
+    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE && feature !== SQLITE_FIXTURE_FEATURE);
+  if (sqliteFixtureEnabled) supportedFeatures.push(SQLITE_FIXTURE_FEATURE);
   if (!supportedFeatures.includes("views.host-drawn")) supportedFeatures.push("views.host-drawn");
   if (typeof options.openPluginDirectoryHandle === "function") supportedFeatures.push(DIRECTORY_ENUMERATION_FEATURE);
   const database = new PluginDatabase(paths.database);
   let interactionService;
   let byteStreamService;
+  let sqliteFixtureService;
   let aiContextService;
   let aiHostAdapter;
   let agentService;
@@ -303,6 +307,7 @@ function createPluginHostService(options) {
       runtimeResourceMonitor: quotaManager,
       runtimeCleanup: async (identity) => {
         byteStreamService?.releaseRuntime(identity.runtimeId);
+        sqliteFixtureService?.releaseRuntime(identity.runtimeId);
         aiContextService?.releaseRuntime(identity.runtimeId);
         agentService?.releaseRuntime(identity.runtimeId);
         interactionService?.releaseRuntime(identity.runtimeId);
@@ -313,6 +318,8 @@ function createPluginHostService(options) {
     });
     byteStreamService = new PluginByteStreamService({ database, permissionEngine, quotaManager, runtimeSupervisor });
     byteStreamService.register(rpcRegistry);
+    sqliteFixtureService = new PluginSqliteFixtureService({ database, permissionEngine, runtimeSupervisor, enabled: sqliteFixtureEnabled, dialog: options.electron.dialog, isLocked: options.isAppLocked, subscribeLock: options.subscribeAppLock });
+    sqliteFixtureService.register(rpcRegistry);
     aiHostAdapter = options.pluginAIHostAdapter ?? new PluginAITrustedHostAdapter({
       getWindow: options.getInteractionWindow ?? (() => null),
       isLocked: options.isAppLocked,
@@ -490,6 +497,7 @@ function createPluginHostService(options) {
           themeService.shutdown();
           interactionService.shutdown();
           byteStreamService.shutdown();
+          sqliteFixtureService.shutdown();
           aiContextService.shutdown();
           agentService.shutdown();
           terminalDataPipelineService?.shutdown();
@@ -547,6 +555,7 @@ function createPluginHostService(options) {
     try { permissionDecisionHost?.shutdown(); } catch {}
     try { interactionService?.shutdown(); } catch {}
     try { byteStreamService?.shutdown(); } catch {}
+    try { sqliteFixtureService?.shutdown(); } catch {}
     try { aiContextService?.shutdown(); } catch {}
     try { agentService?.shutdown(); } catch {}
     if (!agentService) { try { agentHostAdapter?.shutdown?.(); } catch {} }
