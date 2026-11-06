@@ -38,6 +38,32 @@ be reliably interrupted by `Worker.terminate`, hence the subprocess boundary.
 The V8 heap flag is not a hard native-memory limit: OS memory containment and
 untrusted-file handling remain qualification blockers for general databases.
 
+## Linux worker qualification
+
+`node --test electron/plugins/sqliteFixtureService.test.cjs` includes live Linux
+process checks. They observe increasing user/system CPU ticks in `/proc` before
+the default 3-second deadline, explicit cancel and RPC abort; then require
+`exit(null, SIGKILL)`, disappearance from `/proc`, and `kill(pid, 0)` returning
+ESRCH. A reopened fixture must contain the original three notes, including after
+a cancelled session had approved writes. Malformed-query/cancel races are also
+reaped; a parser error may win the race, so this is not a claim that malformed
+SQL necessarily executes for a measurable duration.
+
+SQL is limited to 8192 UTF-8 bytes as well as the wire schema's character limit.
+Oversized SQL, bindings and total requests fail before IPC dispatch. More than
+32 result columns fail. Row, string and result-byte excess retains the existing
+bounded-preview contract (`truncated: true`), rather than returning oversized
+data. Tests verify clean pending/review state and subsequent reads in each case.
+
+These checks qualify termination on the tested Linux kernel, not hard resource
+isolation. The parent event loop owns the wall-clock deadline. There is no
+per-worker RLIMIT/cgroup CPU or native-memory quota, and a large SQLite
+intermediate value can allocate before preview bounds apply. A parent crash
+during synchronous native execution is not covered by the IPC-disconnect hook.
+Hard native-memory containment, parent-death cleanup and bounded cleanup under
+host overload remain production gates before arbitrary files or broader SQL
+are exposed. The experimental feature remains default-off and fixture-only.
+
 No user database opener exists in this slice. A future file opener must be a
 host chooser returning identity-bound opaque handles, with path-swap defenses,
 read-only open, integrity checks, and worker resource qualification. PostgreSQL

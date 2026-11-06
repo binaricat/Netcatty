@@ -11,6 +11,7 @@ const fail = (code, message) => new PluginRpcError(RPC_ERRORS[code], message);
 const validators = new Map();
 function validate(name, value) {
   if (name.endsWith("Request") && Buffer.byteLength(JSON.stringify(value) ?? "") > 16384) throw fail("invalidArgument", "Database request exceeds 16 KiB");
+  if (name === "DatabaseQueryRequest" && typeof value?.sql === "string" && Buffer.byteLength(value.sql) > 8192) throw fail("invalidArgument", "Database SQL exceeds 8 KiB");
   if (!validators.has(name)) validators.set(name, createDefinitionValidator(name));
   if (!validators.get(name)(value)) throw fail("invalidArgument", "Database parameters violate the contract");
   return Object.freeze({ ...value, ...(value.parameters ? { parameters: Object.freeze([...value.parameters]) } : {}) });

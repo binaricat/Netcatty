@@ -41,10 +41,19 @@ function npmExecutable() {
 function ensureCursorSdkPlatformPackages({
   projectDir,
   platform,
+  arch,
   run = execFileSync,
   logger = console,
 }) {
-  const packages = CURSOR_PLATFORM_PACKAGES[platform] || [];
+  // Linux builds contain one architecture. Installing the other architecture
+  // needlessly reifies the whole dependency tree (including linked worktrees).
+  // Preserve the existing macOS/universal and Windows staging behavior.
+  if (platform === "linux" && !["x64", "arm64"].includes(arch)) {
+    throw new Error("Linux Cursor SDK staging requires an explicit x64 or arm64 target");
+  }
+  const packages = platform === "linux"
+    ? [`@cursor/sdk-linux-${arch}`]
+    : CURSOR_PLATFORM_PACKAGES[platform] || [];
   if (packages.length === 0) return [];
 
   const version = getCursorSdkVersion(projectDir);
@@ -71,9 +80,9 @@ function ensureCursorSdkPlatformPackages({
 function beforePackCursorSdk(context = {}) {
   const projectDir = context.appDir || process.cwd();
   const platform = context.electronPlatformName || process.platform;
-  const arch = normalizeWindowsHelperArch(context.arch || process.env.npm_config_arch || process.arch);
+  const arch = normalizeWindowsHelperArch(context.arch ?? process.env.npm_config_arch ?? process.arch);
   const ensureCursor = context.ensureCursorSdkPlatformPackages || ensureCursorSdkPlatformPackages;
-  ensureCursor({ projectDir, platform });
+  ensureCursor({ projectDir, platform, arch });
   const buildHelper = context.buildWindowsHelloHelper || buildWindowsHelloHelper;
   if (platform === "win32") {
     const result = buildHelper({ projectDir, platform, arch });

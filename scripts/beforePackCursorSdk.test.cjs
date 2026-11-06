@@ -58,12 +58,30 @@ test("ensureCursorSdkPlatformPackages is a no-op when target packages exist", (t
   const installed = ensureCursorSdkPlatformPackages({
     projectDir: tempDir,
     platform: "linux",
+    arch: "x64",
     run: (...args) => calls.push(args),
     logger: { log() {}, warn() {} },
   });
 
   assert.deepEqual(installed, []);
   assert.deepEqual(calls, []);
+});
+
+test("Linux staging needs only the requested architecture and forwards builder arch", (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-cursor-pack-"));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  writeJson(path.join(tempDir, "node_modules/@cursor/sdk/package.json"), { version: "1.0.18" });
+  writeJson(path.join(tempDir, "node_modules/@cursor/sdk-linux-x64/package.json"), { version: "1.0.18" });
+  const calls = [];
+  assert.deepEqual(ensureCursorSdkPlatformPackages({ projectDir: tempDir, platform: "linux", arch: "x64", run: (...args) => calls.push(args) }), []);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(ensureCursorSdkPlatformPackages({ projectDir: tempDir, platform: "linux", arch: "arm64", run: (...args) => calls.push(args), logger: { log() {} } }), ["@cursor/sdk-linux-arm64"]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].at(-1), "@cursor/sdk-linux-arm64@1.0.18");
+  assert.throws(() => ensureCursorSdkPlatformPackages({ projectDir: tempDir, platform: "linux", arch: null }), /explicit/);
+  const targets = [];
+  for (const arch of [1, 3]) beforePackCursorSdk({ appDir: tempDir, electronPlatformName: "linux", arch, ensureCursorSdkPlatformPackages: (target) => targets.push(target) });
+  assert.deepEqual(targets.map((target) => target.arch), ["x64", "arm64"]);
 });
 
 test("beforePackCursorSdk builds Windows Hello helper only for Windows packages", () => {
