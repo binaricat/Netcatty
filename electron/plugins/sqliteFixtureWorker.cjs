@@ -4,7 +4,8 @@ const { bindingCount } = require("./sqliteFixtureSql.cjs");
 const parentPort = { on: (event, listener) => process.on(event, listener), postMessage: (message) => process.send(message) };
 process.on("disconnect", () => process.exit(0));
 const { DatabaseSync, constants: C } = require("node:sqlite");
-const { assertFileIdentity } = require("./sqliteFileIdentity.cjs");
+const { assertFileIdentity, MULTITABLE_FIXTURE_DIRECTORY } = require("./sqliteFileIdentity.cjs");
+const path = require("node:path");
 let db; let schema; let target; let mode = "read";
 const safeFunctions = new Set(["count", "sum", "avg", "min", "max", "length", "lower", "upper", "substr", "substring", "coalesce", "ifnull", "nullif", "abs", "round", "typeof"]);
 function initialize(selectedTarget) {
@@ -15,15 +16,35 @@ function initialize(selectedTarget) {
   if (target) {
     assertFileIdentity(target);
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;");
-    const table = db.prepare("PRAGMA table_list('notes')").all().find((t) => t.schema === "main" && t.name === "notes");
-    if (!table || table.type !== "table") throw new Error("Ordinary notes table required");
   } else {
     db.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 1000), title TEXT NOT NULL CHECK(length(title)<=2048), status TEXT NOT NULL CHECK(length(status)<=128)); INSERT INTO notes VALUES(1,'Synthetic launch checklist','open'),(2,'Disposable fixture review','done'),(3,'Parameter binding example','open');");
   }
-  schema = { tables: [{ name: "notes", columns: db.prepare("PRAGMA table_info(notes)").all().map((c) => ({ name: c.name, type: c.type || "ANY", primaryKey: c.pk > 0 })) }] };
+  // Only the new fixed disposable directory admits multi-table schemas. M2 and
+  // memory keep their notes-only surface. Never authorize sqlite_* or shadows.
+  const multi = target && path.dirname(target.path) === MULTITABLE_FIXTURE_DIRECTORY;
+  const objects = db.prepare("PRAGMA table_list").all().filter((t) => t.schema === "main"
+    && (multi ? !t.name.toLowerCase().startsWith("sqlite_") : t.name === "notes"))
+    .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  if (!objects.length || objects.length > 32 || objects.some((t) => !["table", ...(multi ? ["view"] : [])].includes(t.type)
+    || t.name.length > 64 || t.ncol > 32)) throw new Error("Fixture schema unavailable");
+  const quote = (name) => '"' + name.replaceAll('"', '""') + '"';
+  schema = { tables: objects.map((t) => {
+    const columns = db.prepare(`PRAGMA main.table_xinfo(${quote(t.name)})`).all();
+    if (columns.some((c) => c.hidden || c.name.length > 128 || c.type.length > 64)) throw new Error("Fixture columns unavailable");
+    // INTEGER PRIMARY KEY aliases rowid unless SQLite created a PK index (e.g.
+    // PRIMARY KEY DESC). Ordinary rowid tables can otherwise have nullable PKs.
+    const rowidPk = t.type === "table" && !t.wr && columns.filter((c) => c.pk).length === 1
+      && !db.prepare(`PRAGMA main.index_list(${quote(t.name)})`).all().some((i) => i.origin === "pk");
+    return { name: t.name, kind: t.type, columns: columns.map((c) => ({
+      name: c.name, type: c.type || "ANY", primaryKey: c.pk > 0,
+      ...(t.type === "table" ? { nullable: !(c.notnull || c.pk && (t.wr || t.strict || rowidPk && c.type.toUpperCase() === "INTEGER")) } : {}),
+    })) };
+  }) };
+  if (Buffer.byteLength(JSON.stringify(schema)) > 96 * 1024) throw new Error("Schema budget exceeded");
+  const readable = new Set(objects.map((t) => t.name));
   db.setAuthorizer((action, arg1, arg2, database) => {
     if (action === C.SQLITE_SELECT || action === C.SQLITE_RECURSIVE) return C.SQLITE_OK;
-    if (action === C.SQLITE_READ && (database === "main" || database === null) && arg1 === "notes") return C.SQLITE_OK;
+    if (action === C.SQLITE_READ && (database === "main" || database === null) && readable.has(arg1)) return C.SQLITE_OK;
     if (action === C.SQLITE_FUNCTION && safeFunctions.has(String(arg2).toLowerCase())) return C.SQLITE_OK;
     if (!target && mode === "write" && database === "main" && arg1 === "notes" && [C.SQLITE_INSERT, C.SQLITE_UPDATE, C.SQLITE_DELETE].includes(action)) return C.SQLITE_OK;
     return C.SQLITE_DENY;

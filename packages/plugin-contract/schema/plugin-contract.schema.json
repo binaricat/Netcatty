@@ -8797,7 +8797,7 @@
       "properties": {
         "tables": {
           "type": "array",
-          "maxItems": 1,
+          "maxItems": 32,
           "items": {
             "type": "object",
             "properties": {
@@ -8824,6 +8824,10 @@
                     },
                     "primaryKey": {
                       "type": "boolean"
+                    },
+                    "nullable": {
+                      "type": "boolean",
+                      "description": "Whether SQLite permits NULL; absent when unknown, including views."
                     }
                   },
                   "required": [
@@ -8833,6 +8837,14 @@
                   ],
                   "additionalProperties": false
                 }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "table",
+                  "view"
+                ],
+                "description": "Object kind; absent means table for older hosts."
               }
             },
             "required": [

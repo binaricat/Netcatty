@@ -296,7 +296,9 @@ export type DatabaseSchemaResult = {
       name: string;
       type: string;
       primaryKey: boolean;
+      nullable?: boolean;
     }>;
+    kind?: "table" | "view";
   }>;
 };
 

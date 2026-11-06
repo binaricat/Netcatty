@@ -21,6 +21,17 @@ function validator(definition: string) {
   return ajv.compile({ $ref: `${schema.$id}#/$defs/${definition}` });
 }
 
+test("database schema accepts legacy columns and bounded table/view structure metadata", () => {
+  const validate = validator("DatabaseSchemaResult");
+  const column = { name: "id", type: "INTEGER", primaryKey: true };
+  assert.ok(validate({ tables: [{ name: "notes", columns: [column] }] }));
+  const tables = Array.from({ length: 32 }, (_, i) => ({ name: `object_${i}`, kind: i % 2 ? "view" : "table", columns: [{ ...column, nullable: false }] }));
+  assert.ok(validate({ tables }));
+  assert.equal(validate({ tables: [...tables, tables[0]] }), false);
+  assert.equal(validate({ tables: [{ ...tables[0], kind: "virtual" }] }), false);
+  assert.equal(validate({ tables: [{ ...tables[0], columns: [{ ...column, nullable: "unknown" }] }] }), false);
+});
+
 const validManifest = {
   manifestVersion: 1,
   id: "com.example.contract-test",

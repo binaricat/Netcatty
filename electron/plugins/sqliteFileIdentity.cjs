@@ -3,10 +3,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 // Deliberately fixed evidence-only gate, never a plugin or environment parameter.
 const FIXTURE_DIRECTORY = "/workspace/agent-tools/database/m2-chooser/fixtures";
+const MULTITABLE_FIXTURE_DIRECTORY = "/workspace/agent-tools/database/m3b-multitable/fixtures";
 function fileIdentity(file) {
   if (process.platform !== "linux" || typeof file !== "string"
-    || path.dirname(file) !== FIXTURE_DIRECTORY || !/\.(sqlite|db)$/.test(file)
-    || fs.realpathSync(FIXTURE_DIRECTORY) !== FIXTURE_DIRECTORY
+    || ![FIXTURE_DIRECTORY, MULTITABLE_FIXTURE_DIRECTORY].includes(path.dirname(file)) || !/\.(sqlite|db)$/.test(file)
+    || fs.realpathSync(path.dirname(file)) !== path.dirname(file)
     || fs.realpathSync(file) !== file) throw new Error("Unavailable SQLite fixture target");
   const stat = fs.lstatSync(file, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n) throw new Error("Unavailable SQLite fixture target");
@@ -29,4 +30,4 @@ function assertFileIdentity(target) {
   const current = fileIdentity(target.path);
   if (Object.keys(current).some((key) => current[key] !== target[key])) throw new Error("SQLite fixture identity changed");
 }
-module.exports = { FIXTURE_DIRECTORY, fileIdentity, assertFileIdentity };
+module.exports = { FIXTURE_DIRECTORY, MULTITABLE_FIXTURE_DIRECTORY, fileIdentity, assertFileIdentity };

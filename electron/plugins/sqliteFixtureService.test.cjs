@@ -240,12 +240,12 @@ test("malformed SQL and oversized result columns reject; previews stay bounded a
 // M2 files are generated only inside the fixed evidence gate. Never user databases.
 const { DatabaseSync } = require("node:sqlite");
 const { randomUUID } = require("node:crypto");
-const { FIXTURE_DIRECTORY } = require("./sqliteFileIdentity.cjs");
-function disposableFile(t) {
-  fs.mkdirSync(FIXTURE_DIRECTORY, { recursive: true });
-  const file = `${FIXTURE_DIRECTORY}/test-${randomUUID()}.sqlite`;
+const { FIXTURE_DIRECTORY, MULTITABLE_FIXTURE_DIRECTORY } = require("./sqliteFileIdentity.cjs");
+function disposableFile(t, directory = FIXTURE_DIRECTORY, sql = "CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, status TEXT); INSERT INTO notes VALUES(1,'File fixture','open');") {
+  fs.mkdirSync(directory, { recursive: true });
+  const file = `${directory}/test-${randomUUID()}.sqlite`;
   const db = new DatabaseSync(file);
-  db.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, status TEXT); INSERT INTO notes VALUES(1,'File fixture','open');"); db.close();
+  db.exec(sql); db.close();
   t.after(() => { for (const suffix of ["", "-wal", "-shm", "-journal", ".old"]) fs.rmSync(file + suffix, { force: true }); });
   return file;
 }
@@ -385,6 +385,114 @@ function savedStore(t) {
   return { root, file, connectionStore: new DatabaseConnectionStore(file) };
 }
 const connectionMeta = { name: "Synthetic connection", color: "blue" };
+const commerceSql = `
+  CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT);
+  CREATE TABLE products(id INTEGER PRIMARY KEY, price INTEGER NOT NULL);
+  CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, status TEXT NOT NULL);
+  CREATE TABLE order_items(order_id INTEGER, product_id INTEGER, quantity INTEGER NOT NULL, PRIMARY KEY(order_id,product_id)) WITHOUT ROWID;
+  INSERT INTO customers VALUES(1,'Synthetic customer',NULL);
+  INSERT INTO products VALUES(1,25),(2,10);
+  INSERT INTO orders VALUES(1,1,'paid'),(2,1,'pending');
+  INSERT INTO order_items VALUES(1,1,2),(1,2,1),(2,2,3);
+  CREATE VIEW order_totals AS SELECT o.id, c.name, o.status, sum(i.quantity*p.price) AS total
+    FROM orders o JOIN customers c ON c.id=o.customer_id JOIN order_items i ON i.order_id=o.id
+    JOIN products p ON p.id=i.product_id GROUP BY o.id,c.name,o.status;
+`;
+test("M3b multi-table schema, readonly structure, bound joins/views and saved reopen preserve identity", linuxOnly, async (t) => {
+  const file = disposableFile(t, MULTITABLE_FIXTURE_DIRECTORY, commerceSql); const before = fs.readFileSync(file);
+  const f = fixture(t, { ...savedStore(t), choose: chooseFile(file) });
+  const opened = await f.call("openSqliteFile");
+  const schema = await f.call("readSchema", fileRequest(opened));
+  assert.deepEqual(schema.tables.map((x) => [x.name, x.kind]), [["customers", "table"], ["order_items", "table"], ["order_totals", "view"], ["orders", "table"], ["products", "table"]]);
+  assert.deepEqual(schema.tables[0].columns, [
+    { name: "id", type: "INTEGER", primaryKey: true, nullable: false },
+    { name: "name", type: "TEXT", primaryKey: false, nullable: false },
+    { name: "email", type: "TEXT", primaryKey: false, nullable: true },
+  ]);
+  assert.ok(schema.tables[1].columns.slice(0, 2).every((c) => c.primaryKey && !c.nullable));
+  assert.ok(schema.tables[2].columns.every((c) => c.nullable === undefined));
+  const sql = "SELECT name,total FROM order_totals WHERE status=?";
+  assert.deepEqual((await fileQuery(f, opened, sql, { parameters: ["paid"] })).rows, [["Synthetic customer", "60"]]);
+  for (const statement of ["DELETE FROM customers", "UPDATE products SET price=0", "DROP TABLE orders", "PRAGMA table_info(customers)", "SELECT * FROM sqlite_schema", "SELECT * FROM pragma_table_list", "SELECT load_extension('x')", "ATTACH ':memory:' AS other"]) {
+    await assert.rejects(fileQuery(f, opened, statement, { parameters: [] }), /rejected|failed/);
+  }
+  await assert.rejects(fileQuery(f, opened, "DELETE FROM customers", { parameters: [], mode: "write" }), /read-only/);
+  for (const revision of [undefined, "wrong"]) await assert.rejects(f.call("readSchema", { handleId: opened.handleId, ...(revision ? { revision } : {}) }), /revision/);
+  assert.equal(f.prompts.length, 0);
+  const saved = await f.call("saveConnection", { ...fileRequest(opened), meta: connectionMeta });
+  await f.call("close", fileRequest(opened));
+  const reopened = await f.call("openSavedConnection", { id: saved.id });
+  assert.notEqual(reopened.revision, opened.revision);
+  assert.deepEqual(await f.call("readSchema", fileRequest(reopened)), schema);
+  const child = f.service.sessions.get(reopened.handleId).worker; const exited = observeExit(child);
+  await f.call("close", fileRequest(reopened)); await assertReaped(t, child, exited, Date.now());
+  assert.deepEqual(fs.readFileSync(file), before);
+  for (const suffix of ["-wal", "-shm", "-journal"]) assert.equal(fs.existsSync(file + suffix), false);
+  fs.renameSync(file, file + ".old"); fs.copyFileSync(file + ".old", file);
+  await assert.rejects(f.call("openSavedConnection", { id: saved.id }), /target changed/);
+});
+test("M3b directory uses the same link, sidecar, approval and worker identity gates", linuxOnly, async (t) => {
+  for (const mutation of ["symlink", "hardlink", "sidecar", "approval", "worker", "after-open"]) {
+    const file = disposableFile(t, MULTITABLE_FIXTURE_DIRECTORY, commerceSql);
+    if (mutation === "symlink" || mutation === "hardlink") {
+      fs.renameSync(file, file + ".old");
+      fs[mutation === "symlink" ? "symlinkSync" : "linkSync"](file + ".old", file);
+    }
+    if (mutation === "sidecar") fs.writeFileSync(file + "-journal", "synthetic");
+    const replace = () => { fs.renameSync(file, file + ".old"); fs.copyFileSync(file + ".old", file); };
+    const f = fixture(t, { choose: chooseFile(file), ...(mutation === "approval" ? { authorize: replace } : {}) });
+    if (mutation === "worker") {
+      const run = f.service.run.bind(f.service);
+      f.service.run = (...args) => { replace(); return run(...args); };
+    }
+    if (mutation === "after-open") {
+      const opened = await f.call("openSqliteFile"); replace();
+      await assert.rejects(f.call("readSchema", fileRequest(opened)), /stale/);
+    } else await assert.rejects(f.call("openSqliteFile"), /regular disposable|stale/);
+    assert.equal(f.service.sessions.size, 0);
+  }
+  for (const file of [MULTITABLE_FIXTURE_DIRECTORY + "-other/test.sqlite", MULTITABLE_FIXTURE_DIRECTORY + "/nested/test.sqlite"]) {
+    const f = fixture(t, { choose: chooseFile(file) }); await assert.rejects(f.call("openSqliteFile"), /regular disposable/);
+  }
+});
+test("M2 directory remains notes-only even with additional tables", linuxOnly, async (t) => {
+  const file = disposableFile(t, FIXTURE_DIRECTORY, commerceSql + "CREATE TABLE notes(id INTEGER PRIMARY KEY);");
+  const f = fixture(t, { choose: chooseFile(file) }); const opened = await f.call("openSqliteFile");
+  assert.deepEqual((await f.call("readSchema", fileRequest(opened))).tables.map((x) => x.name), ["notes"]);
+  await assert.rejects(fileQuery(f, opened, "SELECT * FROM customers", { parameters: [] }), /rejected|failed/);
+});
+test("M3b nullable metadata respects SQLite rowid, ordinary PK, strict and WITHOUT ROWID semantics", linuxOnly, async (t) => {
+  const file = disposableFile(t, MULTITABLE_FIXTURE_DIRECTORY, `
+    CREATE TABLE ordinary(id TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE descending(id INTEGER PRIMARY KEY DESC);
+    CREATE TABLE strict_pk(id TEXT PRIMARY KEY) STRICT;
+    CREATE TABLE no_rowid(id TEXT PRIMARY KEY) WITHOUT ROWID;
+  `);
+  const f = fixture(t, { choose: chooseFile(file) }); const opened = await f.call("openSqliteFile");
+  const schema = await f.call("readSchema", fileRequest(opened));
+  assert.deepEqual(schema.tables.map((x) => [x.name, x.columns[0].nullable]), [["descending", true], ["no_rowid", false], ["ordinary", true], ["strict_pk", false]]);
+});
+test("M3b discovery rejects oversized schemas and virtual/generated objects", linuxOnly, async (t) => {
+  for (const sql of [
+    Array.from({ length: 33 }, (_, i) => `CREATE TABLE t${i}(id);`).join(""),
+    `CREATE TABLE wide(${Array.from({ length: 33 }, (_, i) => `c${i}`).join(",")});`,
+    "CREATE VIRTUAL TABLE search USING fts5(body);",
+    "CREATE TABLE generated(id, doubled AS (id*2));",
+  ]) {
+    const file = disposableFile(t, MULTITABLE_FIXTURE_DIRECTORY, sql);
+    const f = fixture(t, { choose: chooseFile(file) }); await assert.rejects(f.call("openSqliteFile"), /stale|unavailable/);
+    assert.equal(f.service.sessions.size, 0);
+  }
+});
+test("M3b views cannot bypass system-table or function authorization", linuxOnly, async (t) => {
+  const file = disposableFile(t, MULTITABLE_FIXTURE_DIRECTORY, commerceSql + `
+    CREATE VIEW system_view AS SELECT name FROM sqlite_schema;
+    CREATE VIEW unsafe_view AS SELECT randomblob(10) AS value FROM customers;
+  `);
+  const f = fixture(t, { choose: chooseFile(file) }); const opened = await f.call("openSqliteFile");
+  for (const view of ["system_view", "unsafe_view"]) await assert.rejects(fileQuery(f, opened, `SELECT * FROM ${view}`, { parameters: [] }), /rejected|failed/);
+  assert.deepEqual((await fileQuery(f, opened, "SELECT total FROM order_totals WHERE status=?", { parameters: ["paid"] })).rows, [["60"]]);
+});
 test("saved memory metadata survives host service restart; reopen resets data and reauthorizes", async (t) => {
   const store = savedStore(t); const f = fixture(t, store); const handleId = await open(f);
   await query(f, handleId, "DELETE FROM notes", { mode: "write" });

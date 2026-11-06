@@ -22,7 +22,7 @@ Revocation closes sessions and prevents late approved actions. Audit contains
 permission/resource metadata only, never SQL, parameter values or result bodies.
 
 SQLite's default-deny authorizer permits only SELECT and recursive SELECT,
-reads of `main.notes`, an explicit finite function list and, in write mode,
+reads of admitted fixture objects in `main`, an explicit finite function list and, in write mode,
 INSERT/UPDATE/DELETE on notes. It rejects schema changes, PRAGMA, ATTACH, virtual
 tables, extension loading, transaction commands, system-table reads and unsafe
 functions. Trailing statements are rejected after prepare. Only anonymous `?`
@@ -72,7 +72,7 @@ experiment flag on Linux. `database.openSqliteFile({})` calls the injected
 Electron native chooser; cancellation returns null. No plugin path is accepted.
 Only direct regular `.sqlite`/`.db` files under the fixed evidence directory
 `/workspace/agent-tools/database/m2-chooser/fixtures/` are admitted. This is not
-a general user database opener. The worker still exposes only ordinary `notes`.
+a general user database opener. This M2 directory still exposes only ordinary `notes`.
 
 Approval binds realpath, device/inode, size, mtime and ctime. Symlinks,
 noncanonical ancestors, hard links, WAL headers, and any WAL/SHM/journal sidecar
@@ -96,3 +96,35 @@ content changes, deletion, sidecar gates and an external-process exclusive lock.
 WAL correctness, corrupt files, concurrent sidecar races, hostile filesystem
 writers, arbitrary schemas, file writes and hard resource isolation remain
 unqualified. PostgreSQL/MySQL and other platforms are out of scope.
+
+## M3b readonly multi-table fixture
+
+The same chooser additionally admits direct regular `.sqlite`/`.db` files under
+`/workspace/agent-tools/database/m3b-multitable/fixtures/`. No configurable root,
+plugin-supplied path or arbitrary user-file admission is added. All M2 identity,
+link, sidecar, permission, revision, worker-open and saved-reopen checks apply
+unchanged. The new directory is trusted, synthetic evidence only; the old M2
+directory and memory fixture remain notes-only. `openFixture` still opens memory;
+`openSqliteFile` opens the new file through the existing host chooser.
+
+Only this new directory enables discovery of ordinary tables and views in `main`.
+The authorizer reads only that discovered object set; `sqlite_*`, PRAGMA, unsafe
+functions, virtual/shadow tables and all file writes remain unavailable. View
+queries also authorize their underlying reads/functions. Generated columns are
+not qualified. Discovery fails closed above 32 objects, 32 columns/object or
+96 KiB serialized metadata, or above the contract's identifier/type limits.
+Existing query deadlines, row/byte limits and kill/reap behavior are unchanged.
+
+`DatabaseSchemaResult.tables` now holds up to 32 table/view objects. Optional
+`kind` distinguishes them (absent means table for legacy hosts); optional column
+`nullable` reports SQLite NULL acceptance, including rowid aliases, ordinary
+nullable primary keys, STRICT and WITHOUT ROWID tables. View nullability is
+omitted, not inferred. No DDL, index details or defaults are returned. Existing
+single-table responses remain valid; paired host/plugin builds are required for
+the expanded schema response. There is no second private structure API.
+
+The disposable `commerce.sqlite` fixture and reproducible creation helper live
+under the M3b evidence directory. It contains `customers`, `products`, `orders`,
+`order_items` and view `order_totals`. Its SHA and test results are recorded in
+`fixture.json` and `astra-m3b-multitable-report.md` in the evidence workspace.
+Native full-host GUI/chooser/keychain/IME acceptance remains the next gate.
