@@ -96,3 +96,12 @@ Qi's next decision is approval for a disposable local PostgreSQL server package,
 or provision of a pre-seeded local fixture image/tarball with server binaries and
 task-owned disposable SSH credentials. Neither apt install nor docker pull is
 performed. Native live success evidence is intentionally absent in BLOCKED mode.
+
+## Follow-up: direct saved-host port probe
+
+The environment limitations above describe the original synthetic-scaffold pass.
+A later task prepared a disposable local PostgreSQL fixture and implemented
+[direct common-port probing](database-host-port-probe.md) for ordinary saved hosts.
+That TCP-only capability is separate from this recorded tunnel adapter. An open
+port does not authenticate PostgreSQL or open SSH, and SYNTHETIC_OK remains purely
+synthetic. The plugin host live SSH-to-PostgreSQL session API is still unavailable.

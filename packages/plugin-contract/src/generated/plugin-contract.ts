@@ -235,6 +235,39 @@ export type DatabaseHostMeta = {
   capability: "metadata-only";
   tunnelAvailable: false;
   tunnelTest?: DatabaseTunnelTestCapability;
+  portProbe?: DatabaseHostPortProbeCapability;
+};
+
+export type DatabaseHostPortProbeCancelRequest = {
+  probeId: DatabaseHandle;
+};
+
+export type DatabaseHostPortProbeCapability = {
+  revision: DatabaseHandle;
+};
+
+export type DatabaseHostPortProbeFeature = "database.host-port-probe.v1";
+
+export type DatabaseHostPortProbeRequest = {
+  hostId: string;
+  revision: DatabaseHandle;
+  probeId: DatabaseHandle;
+};
+
+export type DatabaseHostPortProbeResult = {
+  hostId: string;
+  hostname?: string;
+  synthetic: false;
+  connected: false;
+  ports: Array<DatabaseHostPortResult>;
+  code: "PROBE_OK" | "UNKNOWN_HOST" | "STALE_HOST" | "CANCELLED" | "DEADLINE_EXCEEDED" | "UNAVAILABLE";
+};
+
+export type DatabaseHostPortResult = {
+  port: 5432 | 3306 | 1433 | 27017 | 6379;
+  serviceLabel: "PostgreSQL" | "MySQL / MariaDB" | "Microsoft SQL Server" | "MongoDB" | "Redis";
+  status: "open" | "closed" | "timeout";
+  latencyMs?: number;
 };
 
 export type DatabaseOpenResult = {

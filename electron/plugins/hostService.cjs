@@ -32,6 +32,7 @@ const { PackageStore } = require("./packageStore.cjs");
 const { createPluginPaths } = require("./paths.cjs");
 const { PluginManager } = require("./pluginManager.cjs");
 const { PluginNetworkBroker } = require("./networkBroker.cjs");
+const { DatabaseHostPortProbeService, PORT_PROBE_FEATURE } = require("./databaseHostPortProbe.cjs");
 const { DatabaseTunnelTestService, TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
 const { PluginSqliteFixtureService, sqliteFixtureAvailable, FEATURE: SQLITE_FIXTURE_FEATURE, FILE_FEATURE: SQLITE_FILE_FEATURE, SAVED_FEATURE: SQLITE_SAVED_FEATURE } = require("./sqliteFixtureService.cjs");
 const { PluginByteStreamService, FEATURE: BYTE_STREAM_FEATURE } = require("./byteStreamService.cjs");
@@ -109,9 +110,9 @@ function createPluginHostService(options) {
   const sqliteFixtureEnabled = (options.env ?? process.env).NETCATTY_EXPERIMENTAL_DATABASE === "1" && sqliteFixtureAvailable();
   const tunnelTestEnabled = sqliteFixtureEnabled && (options.env ?? process.env).NETCATTY_DATABASE_TUNNEL_SYNTHETIC === "1";
   const supportedFeatures = [...new Set(["terminal.input-drafts", "terminal.selection-sharing", "appearance.theme-packs", "metadata.brand-icon", BYTE_STREAM_FEATURE, ...PLUGIN_AI_CONTEXT_FEATURES, PLUGIN_AGENT_FEATURE, NETWORK_CREDENTIAL_LEASE_FEATURE, HOST_INTERACTION_FEATURE, HOST_VAULT_FEATURE, VAULT_PAGES_FEATURE, TERMINAL_SIDEBAR_FEATURE, INTERACTIVE_COMMAND_FEATURE, ...(options.supportedFeatures ?? [])])]
-    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE && ![SQLITE_FIXTURE_FEATURE, SQLITE_FILE_FEATURE, SQLITE_SAVED_FEATURE, TUNNEL_TEST_FEATURE].includes(feature));
+    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE && ![SQLITE_FIXTURE_FEATURE, SQLITE_FILE_FEATURE, SQLITE_SAVED_FEATURE, TUNNEL_TEST_FEATURE, PORT_PROBE_FEATURE].includes(feature));
   if (tunnelTestEnabled) supportedFeatures.push(TUNNEL_TEST_FEATURE);
-  if (sqliteFixtureEnabled) supportedFeatures.push(SQLITE_FIXTURE_FEATURE, SQLITE_SAVED_FEATURE);
+  if (sqliteFixtureEnabled) supportedFeatures.push(SQLITE_FIXTURE_FEATURE, SQLITE_SAVED_FEATURE, PORT_PROBE_FEATURE);
   if (sqliteFixtureEnabled && process.platform === "linux") supportedFeatures.push(SQLITE_FILE_FEATURE);
   if (!supportedFeatures.includes("views.host-drawn")) supportedFeatures.push("views.host-drawn");
   if (typeof options.openPluginDirectoryHandle === "function") supportedFeatures.push(DIRECTORY_ENUMERATION_FEATURE);
@@ -323,7 +324,7 @@ function createPluginHostService(options) {
     });
     byteStreamService = new PluginByteStreamService({ database, permissionEngine, quotaManager, runtimeSupervisor });
     byteStreamService.register(rpcRegistry);
-    sqliteFixtureService = new PluginSqliteFixtureService({ tunnelTests: tunnelTestEnabled ? new DatabaseTunnelTestService({ secretStore }) : undefined, connectionStore: new DatabaseConnectionStore(path.join(paths.root, "database-connections.json")), secretStore, getDatabaseHosts: options.getDatabaseHosts, database, permissionEngine, runtimeSupervisor, enabled: sqliteFixtureEnabled, dialog: options.electron.dialog, getInteractionWindow: options.getInteractionWindow, isLocked: options.isAppLocked, subscribeLock: options.subscribeAppLock });
+    sqliteFixtureService = new PluginSqliteFixtureService({ portProbes: sqliteFixtureEnabled ? new DatabaseHostPortProbeService() : undefined, tunnelTests: tunnelTestEnabled ? new DatabaseTunnelTestService({ secretStore }) : undefined, connectionStore: new DatabaseConnectionStore(path.join(paths.root, "database-connections.json")), secretStore, getDatabaseHosts: options.getDatabaseHosts, database, permissionEngine, runtimeSupervisor, enabled: sqliteFixtureEnabled, dialog: options.electron.dialog, getInteractionWindow: options.getInteractionWindow, isLocked: options.isAppLocked, subscribeLock: options.subscribeAppLock });
     sqliteFixtureService.register(rpcRegistry);
     aiHostAdapter = options.pluginAIHostAdapter ?? new PluginAITrustedHostAdapter({
       getWindow: options.getInteractionWindow ?? (() => null),

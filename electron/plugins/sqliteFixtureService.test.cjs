@@ -8,7 +8,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 function fixture(t, options = {}) {
   let source = options.source ?? "first"; let revoke; const grants = []; const prompts = [];
   const identity = { pluginId: "com.netcatty.database-test", pluginVersion: "0.1.0", runtimeId: "runtime-one", runtimeKind: "browser", sourceOwner: `owner-${source}`, sourceId: source, securityPrincipal: "test-principal", manifest: { features: { optional: [FEATURE, FILE_FEATURE, SAVED_FEATURE] } } };
-  const service = new PluginSqliteFixtureService({ tunnelTests: options.tunnelTests, connectionStore: options.connectionStore, secretStore: options.secretStore, getDatabaseHosts: options.getDatabaseHosts, enabled: options.enabled ?? true,
+  const service = new PluginSqliteFixtureService({ portProbes: options.portProbes, tunnelTests: options.tunnelTests, connectionStore: options.connectionStore, secretStore: options.secretStore, getDatabaseHosts: options.getDatabaseHosts, enabled: options.enabled ?? true,
     database: { getActivePlugin: () => ({ enabled: true, source: { id: source } }), getRetainedPluginSource: () => ({ id: source }), privateOwner: () => `owner-${source}`, publicPluginId: () => identity.pluginId },
     runtimeSupervisor: { getRuntimeIdentity: () => identity },
     permissionEngine: { onDidRevoke: (fn) => { revoke = fn; return { dispose() {} }; }, authorize: async (c, d) => { grants.push(d); await options.authorize?.(c, d); d.validateBeforeGrant(); } },
@@ -733,5 +733,46 @@ test("tunnel route revocation during permission and source replacement cannot re
     resumed();
     await p.catch((e) => assert.match(e.message, /policy changed|source binding/));
     assert.equal(resolutions, 0); assert.equal(tunnelTests.pending.size, 0);
+  }
+});
+
+test("port probe routes require negotiation/auth, reject destinations, and preserve ordinary metadata", async (t) => {
+  const { DatabaseHostPortProbeService, PORT_PROBE_FEATURE, PORT_PROBE_RESOURCE } = require("./databaseHostPortProbe.cjs");
+  const calls = []; let denied = false;
+  const portProbes = new DatabaseHostPortProbeService({ tcpProbe: async (p) => { calls.push(p); return { status: "open" }; } });
+  const f = fixture(t, { portProbes, connectionStore: {}, getDatabaseHosts: async () => ({ ok: true, hosts: [{ id: "ordinary", hostname: "127.0.0.1", password: "private-fixture-value" }] }), authorize: async (_, d) => { if (denied && d.permission === "vault.metadata") throw new Error("Denied metadata"); } });
+  let request = { hostId: "ordinary", revision: "unknown", probeId: "one" };
+  await assert.rejects(f.call("probeHostDatabasePorts", request), /unavailable/);
+  assert.equal((await f.call("listHostsForDatabase"))[0].portProbe, undefined);
+  f.identity.manifest.features.optional.push(PORT_PROBE_FEATURE);
+  const [host] = await f.call("listHostsForDatabase");
+  assert.equal(host.capability, "metadata-only"); assert.equal(host.tunnelAvailable, false); assert.equal(host.tunnelTest, undefined);
+  assert.equal(host.password, undefined); assert.equal(calls.length, 0); assert.equal(f.service.sessions.size, 0);
+  request = { ...request, revision: host.portProbe.revision };
+  for (const extra of [{ hostname: "external.invalid" }, { destination: "external.invalid" }, { port: 22 }, { ports: [22] }, { secretRef: "foreign" }]) await assert.rejects(f.call("probeHostDatabasePorts", { ...request, ...extra }), /contract/);
+  const r = await f.call("probeHostDatabasePorts", request);
+  assert.equal(r.code, "PROBE_OK"); assert.equal(r.connected, false); assert.equal(r.synthetic, false); assert.equal(f.service.sessions.size, 0);
+  assert.deepEqual(calls.map((c) => c.port), [5432, 3306, 1433, 27017, 6379]);
+  assert.ok(f.grants.some((g) => g.permission === "database.query.read" && g.resources.includes(PORT_PROBE_RESOURCE)));
+  denied = true; const count = calls.length;
+  assert.equal((await f.call("probeHostDatabasePorts", { ...request, probeId: "denied" })).code, "UNAVAILABLE"); assert.equal(calls.length, count);
+  await f.call("cancelHostDatabasePorts", { probeId: "early" });
+  assert.equal((await f.call("probeHostDatabasePorts", { ...request, probeId: "early" })).code, "CANCELLED");
+});
+
+test("port probe revocation and source replacement during permission cannot open sockets", async (t) => {
+  const { DatabaseHostPortProbeService, PORT_PROBE_FEATURE } = require("./databaseHostPortProbe.cjs");
+  for (const change of ["revoke", "swap"]) {
+    let resume; let sockets = 0;
+    const portProbes = new DatabaseHostPortProbeService({ tcpProbe: async () => { sockets++; return { status: "open" }; } });
+    const f = fixture(t, { portProbes, authorize: () => new Promise((r) => { resume = r; }) });
+    f.identity.manifest.features.optional.push(PORT_PROBE_FEATURE);
+    const pending = f.call("probeHostDatabasePorts", { hostId: "ordinary", revision: "revision", probeId: change });
+    while (!resume) await new Promise(setImmediate);
+    f[change](); resume();
+    // Route guard may reject, or the scoped operation may report unavailability.
+    const r = await pending.catch(() => null);
+    if (r) assert.notEqual(r.code, "PROBE_OK");
+    assert.equal(sockets, 0); assert.equal(portProbes.pending.size, 0);
   }
 });

@@ -1520,3 +1520,16 @@ test("synthetic tunnel contracts cannot carry credentials, destinations or conne
   assert.ok(meta(host)); assert.ok(meta({ ...host, tunnelTest: { kind: "synthetic", revision: "fixture-revision" } }));
   assert.equal(meta({ ...host, tunnelAvailable: true }), false);
 });
+
+test("host port probe schema rejects plugin destinations and cannot represent an authenticated session", () => {
+  const request = validator("DatabaseHostPortProbeRequest");
+  const params = { hostId: "saved", revision: "revision", probeId: "probe" };
+  assert.ok(request(params));
+  for (const extra of [{ hostname: "evil.invalid" }, { destination: "evil.invalid" }, { port: 22 }, { ports: [22] }, { password: "secret" }]) assert.equal(request({ ...params, ...extra }), false);
+  const result = validator("DatabaseHostPortProbeResult");
+  const value = { hostId: "saved", hostname: "127.0.0.1", code: "PROBE_OK", synthetic: false, connected: false, ports: [{ port: 5432, serviceLabel: "PostgreSQL", status: "open", latencyMs: 1 }] };
+  assert.ok(result(value));
+  for (const extra of [{ connected: true }, { synthetic: true }, { handleId: "session" }]) assert.equal(result({ ...value, ...extra }), false);
+  assert.equal(result({ ...value, ports: [{ ...value.ports[0], port: 22 }] }), false);
+  assert.equal(result({ ...value, ports: [{ ...value.ports[0], status: "authenticated" }] }), false);
+});

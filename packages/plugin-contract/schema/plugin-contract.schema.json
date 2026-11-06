@@ -9078,6 +9078,9 @@
         },
         "tunnelTest": {
           "$ref": "#/$defs/DatabaseTunnelTestCapability"
+        },
+        "portProbe": {
+          "$ref": "#/$defs/DatabaseHostPortProbeCapability"
         }
       },
       "required": [
@@ -9196,6 +9199,142 @@
         "synthetic",
         "connected",
         "closed"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostPortProbeFeature": {
+      "type": "string",
+      "const": "database.host-port-probe.v1"
+    },
+    "DatabaseHostPortProbeCapability": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostPortProbeRequest": {
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "probeId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "hostId",
+        "revision",
+        "probeId"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostPortProbeCancelRequest": {
+      "type": "object",
+      "properties": {
+        "probeId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "probeId"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostPortResult": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "enum": [
+            5432,
+            3306,
+            1433,
+            27017,
+            6379
+          ]
+        },
+        "serviceLabel": {
+          "enum": [
+            "PostgreSQL",
+            "MySQL / MariaDB",
+            "Microsoft SQL Server",
+            "MongoDB",
+            "Redis"
+          ]
+        },
+        "status": {
+          "enum": [
+            "open",
+            "closed",
+            "timeout"
+          ]
+        },
+        "latencyMs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "port",
+        "serviceLabel",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostPortProbeResult": {
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "hostname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "synthetic": {
+          "const": false
+        },
+        "connected": {
+          "const": false
+        },
+        "ports": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/DatabaseHostPortResult"
+          }
+        },
+        "code": {
+          "enum": [
+            "PROBE_OK",
+            "UNKNOWN_HOST",
+            "STALE_HOST",
+            "CANCELLED",
+            "DEADLINE_EXCEEDED",
+            "UNAVAILABLE"
+          ]
+        }
+      },
+      "required": [
+        "hostId",
+        "synthetic",
+        "connected",
+        "ports",
+        "code"
       ],
       "additionalProperties": false
     }
