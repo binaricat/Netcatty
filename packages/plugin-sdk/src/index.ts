@@ -779,6 +779,11 @@ export interface PluginStreams {
 }
 
 export interface PluginDatabaseClient {
+  listSavedConnections(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseSavedConnectionList>;
+  saveConnection(params: import("@netcatty/plugin-contract").DatabaseSaveConnectionRequest): Promise<import("@netcatty/plugin-contract").DatabaseSavedConnection>;
+  deleteConnection(params: import("@netcatty/plugin-contract").DatabaseConnectionIdRequest): Promise<null>;
+  openSavedConnection(params: import("@netcatty/plugin-contract").DatabaseConnectionIdRequest): Promise<import("@netcatty/plugin-contract").DatabaseOpenResult | import("@netcatty/plugin-contract").DatabaseFileOpenResult>;
+  listHostsForDatabase(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseHostList>;
   openSqliteFile(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseFileOpenResult | null>;
   openFixture(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseOpenResult>;
   readSchema(params: import("@netcatty/plugin-contract").DatabaseHandleRequest): Promise<import("@netcatty/plugin-contract").DatabaseSchemaResult>;

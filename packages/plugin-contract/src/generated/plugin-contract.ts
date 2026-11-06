@@ -192,6 +192,16 @@ export type CredentialRef = {
   id: string;
 };
 
+export type DatabaseConnectionIdRequest = {
+  id: DatabaseHandle;
+};
+
+export type DatabaseConnectionMeta = {
+  name: string;
+  color: "default" | "blue" | "green" | "purple" | "orange";
+  hostId?: string;
+};
+
 export type DatabaseEmptyRequest = Record<string, never>;
 
 export type DatabaseFileFixtureFeature = "database.sqlite-file-fixture.v1";
@@ -212,6 +222,18 @@ export type DatabaseHandle = string;
 export type DatabaseHandleRequest = {
   handleId: DatabaseHandle;
   revision?: DatabaseHandle;
+};
+
+export type DatabaseHostList = Array<DatabaseHostMeta>;
+
+export type DatabaseHostMeta = {
+  hostId: string;
+  label: string;
+  hostname: string;
+  port: number;
+  username: string;
+  capability: "metadata-only";
+  tunnelAvailable: false;
 };
 
 export type DatabaseOpenResult = {
@@ -238,6 +260,32 @@ export type DatabaseQueryResult = {
   changes: number;
   elapsedMs: number;
 };
+
+export type DatabaseSaveConnectionRequest = {
+  handleId: DatabaseHandle;
+  revision?: DatabaseHandle;
+  meta: DatabaseConnectionMeta;
+  secret?: {
+    kind: "password";
+    value: string;
+  };
+};
+
+export type DatabaseSavedConnection = {
+  id: DatabaseHandle;
+  name: string;
+  engine: "sqlite";
+  color: "default" | "blue" | "green" | "purple" | "orange";
+  targetKind: "memory" | "file";
+  readOnly: boolean;
+  hostId?: string;
+  hostLabel?: string;
+  secretRef?: string;
+};
+
+export type DatabaseSavedConnectionList = Array<DatabaseSavedConnection>;
+
+export type DatabaseSavedConnectionsFeature = "database.saved-connections.v1";
 
 export type DatabaseScalar = (null) | (boolean) | (number) | (string);
 

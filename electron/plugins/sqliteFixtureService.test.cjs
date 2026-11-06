@@ -1,14 +1,14 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, RESOURCE, FILE_RESOURCE } = require("./sqliteFixtureService.cjs");
+const { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE } = require("./sqliteFixtureService.cjs");
 const { PluginHostRpcRegistry } = require("./hostRpcRegistry.cjs");
 const fs = require("node:fs");
 const { setTimeout: delay } = require("node:timers/promises");
 function fixture(t, options = {}) {
-  let source = "first"; let revoke; const grants = []; const prompts = [];
-  const identity = { pluginId: "com.netcatty.database-test", pluginVersion: "0.1.0", runtimeId: "runtime-one", runtimeKind: "browser", sourceOwner: "owner-first", sourceId: "first", securityPrincipal: "test-principal", manifest: { features: { optional: [FEATURE, FILE_FEATURE] } } };
-  const service = new PluginSqliteFixtureService({ enabled: options.enabled ?? true,
+  let source = options.source ?? "first"; let revoke; const grants = []; const prompts = [];
+  const identity = { pluginId: "com.netcatty.database-test", pluginVersion: "0.1.0", runtimeId: "runtime-one", runtimeKind: "browser", sourceOwner: `owner-${source}`, sourceId: source, securityPrincipal: "test-principal", manifest: { features: { optional: [FEATURE, FILE_FEATURE, SAVED_FEATURE] } } };
+  const service = new PluginSqliteFixtureService({ connectionStore: options.connectionStore, secretStore: options.secretStore, getDatabaseHosts: options.getDatabaseHosts, enabled: options.enabled ?? true,
     database: { getActivePlugin: () => ({ enabled: true, source: { id: source } }), getRetainedPluginSource: () => ({ id: source }), privateOwner: () => `owner-${source}`, publicPluginId: () => identity.pluginId },
     runtimeSupervisor: { getRuntimeIdentity: () => identity },
     permissionEngine: { onDidRevoke: (fn) => { revoke = fn; return { dispose() {} }; }, authorize: async (c, d) => { grants.push(d); await options.authorize?.(c, d); d.validateBeforeGrant(); } },
@@ -372,4 +372,176 @@ test("Linux exclusive lock fails promptly and a fresh read succeeds after unlock
   t.diagnostic(JSON.stringify({ busyOpenMs: elapsed })); assert.equal(f.service.sessions.size, 0);
   const opened = await f.call("openSqliteFile"); assert.deepEqual((await fileQuery(f, opened)).rows, [["File fixture"]]);
   await f.call("close", fileRequest(opened));
+});
+
+// M3 persistence tests use disposable app state and synthetic credentials only.
+const { DatabaseConnectionStore } = require("./databaseConnectionStore.cjs");
+const path = require("node:path");
+const os = require("node:os");
+function savedStore(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "database-saved-test-"));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const file = path.join(root, "database-connections.json");
+  return { root, file, connectionStore: new DatabaseConnectionStore(file) };
+}
+const connectionMeta = { name: "Synthetic connection", color: "blue" };
+test("saved memory metadata survives host service restart; reopen resets data and reauthorizes", async (t) => {
+  const store = savedStore(t); const f = fixture(t, store); const handleId = await open(f);
+  await query(f, handleId, "DELETE FROM notes", { mode: "write" });
+  const meta = await f.call("saveConnection", { handleId, meta: connectionMeta });
+  assert.deepEqual(await f.call("listSavedConnections"), [meta]);
+  assert.equal(meta.targetKind, "memory"); assert.equal(meta.readOnly, false);
+  f.service.shutdown();
+  const g = fixture(t, { connectionStore: new DatabaseConnectionStore(store.file) });
+  assert.deepEqual(await g.call("listSavedConnections"), [meta]);
+  const reopened = await g.call("openSavedConnection", { id: meta.id });
+  assert.notEqual(reopened.handleId, handleId);
+  assert.equal((await query(g, reopened.handleId, "SELECT count(*) FROM notes")).rows[0][0], "3");
+  assert.ok(g.grants.some((grant) => grant.resources[0] === RESOURCE));
+  await g.call("close", { handleId: reopened.handleId });
+  await g.call("deleteConnection", { id: meta.id });
+  assert.deepEqual(await g.call("listSavedConnections"), []);
+  await assert.rejects(g.call("openSavedConnection", { id: meta.id }), /not found/);
+});
+test("saved files persist host identity only; fresh handles and unchanged bytes on reopen", linuxOnly, async (t) => {
+  const store = savedStore(t); const file = disposableFile(t); const before = fs.readFileSync(file);
+  const f = fixture(t, { ...store, choose: chooseFile(file) }); const opened = await f.call("openSqliteFile");
+  const meta = await f.call("saveConnection", { ...fileRequest(opened), meta: connectionMeta });
+  assert.equal(meta.targetKind, "file"); assert.equal(meta.readOnly, true);
+  assert.equal(JSON.stringify(meta).includes(file), false);
+  f.service.shutdown(); const g = fixture(t, { connectionStore: new DatabaseConnectionStore(store.file) });
+  const reopened = await g.call("openSavedConnection", { id: meta.id });
+  assert.notEqual(reopened.revision, opened.revision);
+  assert.deepEqual((await fileQuery(g, reopened)).rows, [["File fixture"]]);
+  await assert.rejects(fileQuery(g, reopened, "DELETE FROM notes", { parameters: [], mode: "write" }), /read-only/);
+  assert.deepEqual(fs.readFileSync(file), before);
+  for (const suffix of ["-wal", "-shm", "-journal"]) assert.equal(fs.existsSync(file + suffix), false);
+});
+test("saved file replacement, changed content, missing targets and missing feature fail closed", linuxOnly, async (t) => {
+  for (const change of ["replace", "modify", "delete", "feature"]) {
+    const store = savedStore(t); const file = disposableFile(t);
+    const f = fixture(t, { ...store, choose: chooseFile(file) }); const opened = await f.call("openSqliteFile");
+    const meta = await f.call("saveConnection", { ...fileRequest(opened), meta: connectionMeta });
+    await f.call("close", fileRequest(opened));
+    if (change === "replace") { fs.renameSync(file, file + ".old"); fs.copyFileSync(file + ".old", file); }
+    if (change === "modify") { const db = new DatabaseSync(file); db.exec("UPDATE notes SET title='Changed fixture'"); db.close(); }
+    if (change === "delete") fs.unlinkSync(file);
+    if (change === "feature") f.identity.manifest.features.optional = [FEATURE, SAVED_FEATURE];
+    await assert.rejects(f.call("openSavedConnection", { id: meta.id }), /changed|unavailable/);
+    assert.equal(f.service.sessions.size, 0);
+  }
+});
+test("save requires bound handle and exact file revision; raw paths and secret refs cannot be supplied", linuxOnly, async (t) => {
+  const file = disposableFile(t); const store = savedStore(t); const f = fixture(t, { ...store, choose: chooseFile(file) });
+  const s = await f.call("openSqliteFile");
+  await assert.rejects(f.call("saveConnection", { handleId: s.handleId, meta: connectionMeta }), /revision/);
+  for (const extra of [{ path: file }, { secretRef: "forged" }, { meta: { ...connectionMeta, password: "synthetic-only" } }]) {
+    await assert.rejects(f.call("saveConnection", { ...fileRequest(s), meta: connectionMeta, ...extra }), /contract/);
+  }
+  await f.call("close", fileRequest(s));
+  await assert.rejects(f.call("saveConnection", { ...fileRequest(s), meta: connectionMeta }), /Unknown/);
+  assert.deepEqual(await f.call("listSavedConnections"), []);
+});
+test("saved connections are isolated by source owner and runtime identity", async (t) => {
+  const store = savedStore(t); const f = fixture(t, store); const id = await open(f);
+  const meta = await f.call("saveConnection", { handleId: id, meta: connectionMeta });
+  f.swap();
+  await assert.rejects(f.call("listSavedConnections"), /binding/);
+  const g = fixture(t, { ...store, source: "second" });
+  assert.deepEqual(await g.call("listSavedConnections"), []);
+  await assert.rejects(g.call("openSavedConnection", { id: meta.id }), /not found/);
+  await assert.rejects(g.call("deleteConnection", { id: meta.id }), /not found/);
+  await assert.rejects(g.call("saveConnection", { handleId: id, meta: connectionMeta }), /Unknown/);
+});
+test("permission revocation during save and metadata disclosure publishes nothing", async (t) => {
+  const store = savedStore(t); let revokeOnStorage = false; let f;
+  f = fixture(t, { ...store, authorize: (_c, d) => { if (revokeOnStorage && d.permission === "storage") f.revoke(); }, getDatabaseHosts: async () => { f.revoke(); return { ok: true, hosts: [] }; } });
+  const id = await open(f); revokeOnStorage = true;
+  await assert.rejects(f.call("saveConnection", { handleId: id, meta: connectionMeta }), /policy changed/);
+  assert.deepEqual(store.connectionStore.list("owner-first"), []);
+  await assert.rejects(f.call("listHostsForDatabase"), /policy changed/);
+});
+test("two synthetic SSH hosts are stripped to metadata; binding is revalidated and never opens SSH", async (t) => {
+  const store = savedStore(t); let hosts = [1, 2].map((n) => ({ id: `synthetic-host-${n}`, label: `Fixture host ${n}`, hostname: `fixture-${n}.invalid`, username: "synthetic", port: 22, protocol: "ssh", password: "SYNTHETIC-REDACT-ME", privateKey: "SYNTHETIC-PRIVATE", connectScriptIds: ["never-run"] }));
+  let reads = 0; const f = fixture(t, { ...store, getDatabaseHosts: async () => { reads++; return { ok: true, hosts }; } });
+  const list = await f.call("listHostsForDatabase");
+  assert.equal(list.length, 2); assert.equal(list[0].capability, "metadata-only"); assert.equal(list[0].tunnelAvailable, false);
+  assert.doesNotMatch(JSON.stringify(list), /SYNTHETIC-REDACT|PRIVATE|never-run|password|privateKey/);
+  assert.ok(f.grants.some((g) => g.permission === "vault.metadata"));
+  const id = await open(f);
+  for (const host of list) {
+    const meta = await f.call("saveConnection", { handleId: id, meta: { ...connectionMeta, hostId: host.hostId } });
+    assert.equal(meta.hostLabel, host.label);
+    const opened = await f.call("openSavedConnection", { id: meta.id });
+    assert.equal((await query(f, opened.handleId, "SELECT count(*) FROM notes")).rows[0][0], "3");
+    await f.call("close", { handleId: opened.handleId });
+  }
+  assert.equal(reads, 3); hosts = [];
+  await assert.rejects(f.call("saveConnection", { handleId: id, meta: { ...connectionMeta, hostId: list[0].hostId } }), /no longer/);
+});
+test("synthetic password persists as OS-encrypted secretRef only; delete cleans it up", async (t) => {
+  const { PluginDatabase } = require("./database.cjs"); const { PluginSecretStore } = require("./secretStore.cjs");
+  const crypto = require("node:crypto"); const store = savedStore(t);
+  const db = new PluginDatabase(path.join(store.root, "plugin-secrets.sqlite")); t.after(() => db.close());
+  const key = crypto.randomBytes(32); const iv = crypto.randomBytes(12);
+  const safeStorage = { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "mock-test-keyring", decryptString: () => { throw new Error("must never decrypt"); }, encryptString: (value) => { const c = crypto.createCipheriv("aes-256-gcm", key, iv); return Buffer.concat([c.update(value), c.final(), c.getAuthTag()]); } };
+  const secretStore = new PluginSecretStore({ database: db, safeStorage }); const f = fixture(t, { ...store, secretStore });
+  const handleId = await open(f); const sentinel = "SYNTHETIC-M3-NOT-A-REAL-PASSWORD";
+  const meta = await f.call("saveConnection", { handleId, meta: connectionMeta, secret: { kind: "password", value: sentinel } });
+  assert.equal(typeof meta.secretRef, "string");
+  const visible = JSON.stringify([meta, await f.call("listSavedConnections"), await f.call("openSavedConnection", { id: meta.id })]);
+  assert.equal(visible.includes(sentinel), false); assert.equal(fs.readFileSync(store.file, "utf8").includes(sentinel), false);
+  const record = db.getSecretByRef(f.identity.pluginId, meta.secretRef); assert.ok(record); assert.equal(record.ciphertext.includes(Buffer.from(sentinel)), false);
+  assert.ok(f.grants.some((g) => g.permission === "secrets"));
+  await f.call("deleteConnection", { id: meta.id }); assert.equal(db.getSecretByRef(f.identity.pluginId, meta.secretRef), null);
+});
+test("unavailable keychain and failed metadata commit publish no saved credential", async (t) => {
+  const store = savedStore(t); let deleted = 0;
+  const f = fixture(t, { ...store, secretStore: { set: () => { throw new Error("SYNTHETIC-MUST-NOT-ECHO"); } } });
+  const id = await open(f);
+  await assert.rejects(f.call("saveConnection", { handleId: id, meta: connectionMeta, secret: { kind: "password", value: "synthetic" } }), (e) => /Secure credential/.test(e.message) && !e.message.includes("MUST-NOT"));
+  f.service.secretStore = { set: () => ({ id: "opaque-synthetic-ref" }), delete: () => { deleted++; } };
+  f.service.connectionStore = { add: () => { throw new Error("storage failed"); } };
+  await assert.rejects(f.call("saveConnection", { handleId: id, meta: connectionMeta, secret: { kind: "password", value: "synthetic" } }), /storage failed/);
+  assert.equal(deleted, 1); assert.deepEqual(store.connectionStore.list("owner-first"), []);
+});
+test("saved feature and storage permission are required; malformed persistent state fails closed", async (t) => {
+  const store = savedStore(t); const f = fixture(t, store);
+  f.identity.manifest.features.optional = [FEATURE]; await assert.rejects(f.call("listSavedConnections"), /unavailable/);
+  f.identity.manifest.features.optional.push(SAVED_FEATURE);
+  const g = fixture(t, { ...store, authorize: (_c, d) => { if (d.permission === "storage") throw new Error("storage denied"); } });
+  const id = await open(g); await assert.rejects(g.call("saveConnection", { handleId: id, meta: connectionMeta }), /denied/);
+  fs.writeFileSync(store.file, '{"version":2,"connections":[]}'); await assert.rejects(f.call("listSavedConnections"), /storage is unavailable/);
+});
+test("delete during reopen approval and stale file during save approval cannot gain authority", linuxOnly, async (t) => {
+  const store = savedStore(t); const file = disposableFile(t); let duringApproval;
+  const f = fixture(t, { ...store, choose: chooseFile(file), authorize: () => duringApproval?.() });
+  const opened = await f.call("openSqliteFile");
+  const meta = await f.call("saveConnection", { ...fileRequest(opened), meta: connectionMeta });
+  await f.call("close", fileRequest(opened));
+  duringApproval = () => store.connectionStore.delete("owner-first", meta.id);
+  await assert.rejects(f.call("openSavedConnection", { id: meta.id }), /not found/);
+  duringApproval = null;
+  const next = await f.call("openSqliteFile");
+  duringApproval = () => { if (fs.existsSync(file)) fs.unlinkSync(file); };
+  await assert.rejects(f.call("saveConnection", { ...fileRequest(next), meta: connectionMeta }), /stale|unavailable/);
+  assert.equal(f.service.sessions.size, 0);
+});
+
+test("metadata permission denial never reads the vault adapter", async (t) => {
+  let reads = 0;
+  const f = fixture(t, { ...savedStore(t), getDatabaseHosts: async () => { reads++; return { ok: true, hosts: [] }; },
+    authorize: (_c, d) => { if (d.permission === "vault.metadata") throw new Error("metadata denied"); } });
+  await assert.rejects(f.call("listHostsForDatabase"), /metadata denied/); assert.equal(reads, 0);
+  const handleId = await open(f);
+  await assert.rejects(f.call("saveConnection", { handleId, meta: { ...connectionMeta, hostId: "synthetic" } }), /metadata denied/);
+  assert.equal(reads, 0); assert.deepEqual(await f.call("listSavedConnections"), []);
+});
+test("metadata store enforces count and byte limits without replacing valid state", (t) => {
+  const { connectionStore, file } = savedStore(t);
+  for (let n = 0; n < 100; n++) connectionStore.add({ owner: "owner-first", meta: { ...connectionMeta, id: `saved-${n}`, engine: "sqlite", targetKind: "memory", readOnly: false } });
+  const before = fs.readFileSync(file);
+  assert.throws(() => connectionStore.add({ owner: "owner-first", meta: { ...connectionMeta, id: "over-limit", engine: "sqlite", targetKind: "memory", readOnly: false } }), /limit reached/);
+  assert.throws(() => connectionStore.write([{ padding: "x".repeat(2 * 1024 * 1024) }]), /storage limit/);
+  assert.deepEqual(fs.readFileSync(file), before); assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });

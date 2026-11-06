@@ -10,6 +10,7 @@ const INTERACTIVE_COMMAND_FEATURE = require("./generated/plugin-contract.schema.
 
 const { assertBrowserOnlyPlugin } = require("../../domain/pluginRuntimePolicy.cjs");
 const { isPluginDevelopmentEnabled, PLUGIN_API_VERSION } = require("./constants.cjs");
+const { DatabaseConnectionStore } = require("./databaseConnectionStore.cjs");
 const { PluginDatabase } = require("./database.cjs");
 const { PluginCompanionSupervisor } = require("./companionSupervisor.cjs");
 const { PluginCredentialBroker, assertLeaseParams } = require("./credentialBroker.cjs");
@@ -31,7 +32,7 @@ const { PackageStore } = require("./packageStore.cjs");
 const { createPluginPaths } = require("./paths.cjs");
 const { PluginManager } = require("./pluginManager.cjs");
 const { PluginNetworkBroker } = require("./networkBroker.cjs");
-const { PluginSqliteFixtureService, sqliteFixtureAvailable, FEATURE: SQLITE_FIXTURE_FEATURE, FILE_FEATURE: SQLITE_FILE_FEATURE } = require("./sqliteFixtureService.cjs");
+const { PluginSqliteFixtureService, sqliteFixtureAvailable, FEATURE: SQLITE_FIXTURE_FEATURE, FILE_FEATURE: SQLITE_FILE_FEATURE, SAVED_FEATURE: SQLITE_SAVED_FEATURE } = require("./sqliteFixtureService.cjs");
 const { PluginByteStreamService, FEATURE: BYTE_STREAM_FEATURE } = require("./byteStreamService.cjs");
 const { PluginAIContextService, PLUGIN_AI_CONTEXT_FEATURES } = require("./ai/aiContextService.cjs");
 const { PluginAITrustedHostAdapter } = require("./ai/trustedHostAdapter.cjs");
@@ -106,8 +107,8 @@ function createPluginHostService(options) {
   const runtimeDirectory = options.runtimeDirectory ?? path.join(__dirname, "runtime");
   const sqliteFixtureEnabled = (options.env ?? process.env).NETCATTY_EXPERIMENTAL_DATABASE === "1" && sqliteFixtureAvailable();
   const supportedFeatures = [...new Set(["terminal.input-drafts", "terminal.selection-sharing", "appearance.theme-packs", "metadata.brand-icon", BYTE_STREAM_FEATURE, ...PLUGIN_AI_CONTEXT_FEATURES, PLUGIN_AGENT_FEATURE, NETWORK_CREDENTIAL_LEASE_FEATURE, HOST_INTERACTION_FEATURE, HOST_VAULT_FEATURE, VAULT_PAGES_FEATURE, TERMINAL_SIDEBAR_FEATURE, INTERACTIVE_COMMAND_FEATURE, ...(options.supportedFeatures ?? [])])]
-    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE && feature !== SQLITE_FIXTURE_FEATURE);
-  if (sqliteFixtureEnabled) supportedFeatures.push(SQLITE_FIXTURE_FEATURE);
+    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE && ![SQLITE_FIXTURE_FEATURE, SQLITE_FILE_FEATURE, SQLITE_SAVED_FEATURE].includes(feature));
+  if (sqliteFixtureEnabled) supportedFeatures.push(SQLITE_FIXTURE_FEATURE, SQLITE_SAVED_FEATURE);
   if (sqliteFixtureEnabled && process.platform === "linux") supportedFeatures.push(SQLITE_FILE_FEATURE);
   if (!supportedFeatures.includes("views.host-drawn")) supportedFeatures.push("views.host-drawn");
   if (typeof options.openPluginDirectoryHandle === "function") supportedFeatures.push(DIRECTORY_ENUMERATION_FEATURE);
@@ -177,8 +178,8 @@ function createPluginHostService(options) {
       quotaManager,
       openDirectoryHandle: options.openPluginDirectoryHandle,
       protectedDirectories: [paths.logs, path.join(paths.root, "agent-chats")],
-      protectedReadDirectories: [path.join(paths.root, "agent-chats")],
-      protectedFiles: [logService.preferencesPath, `${logService.preferencesPath}.tmp`],
+      protectedReadDirectories: [path.join(paths.root, "agent-chats"), path.join(paths.root, "database-connections.json"), path.join(paths.root, "database-connections.json.tmp")],
+      protectedFiles: [path.join(paths.root, "database-connections.json"), path.join(paths.root, "database-connections.json.tmp"), logService.preferencesPath, `${logService.preferencesPath}.tmp`],
     });
     const networkBroker = new PluginNetworkBroker({
       fetch: options.fetch ?? (options.electron.net?.fetch
@@ -319,7 +320,7 @@ function createPluginHostService(options) {
     });
     byteStreamService = new PluginByteStreamService({ database, permissionEngine, quotaManager, runtimeSupervisor });
     byteStreamService.register(rpcRegistry);
-    sqliteFixtureService = new PluginSqliteFixtureService({ database, permissionEngine, runtimeSupervisor, enabled: sqliteFixtureEnabled, dialog: options.electron.dialog, isLocked: options.isAppLocked, subscribeLock: options.subscribeAppLock });
+    sqliteFixtureService = new PluginSqliteFixtureService({ connectionStore: new DatabaseConnectionStore(path.join(paths.root, "database-connections.json")), secretStore, getDatabaseHosts: options.getDatabaseHosts, database, permissionEngine, runtimeSupervisor, enabled: sqliteFixtureEnabled, dialog: options.electron.dialog, isLocked: options.isAppLocked, subscribeLock: options.subscribeAppLock });
     sqliteFixtureService.register(rpcRegistry);
     aiHostAdapter = options.pluginAIHostAdapter ?? new PluginAITrustedHostAdapter({
       getWindow: options.getInteractionWindow ?? (() => null),

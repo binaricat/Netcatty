@@ -6,6 +6,7 @@ const { PluginRpcError, RPC_ERRORS } = require("./rpcRouter.cjs");
 const { createDefinitionValidator } = require("./contractValidator.cjs");
 const { escapePermissionText } = require("./nativePermissionDecision.cjs");
 const { FIXTURE_DIRECTORY, fileIdentity, assertFileIdentity } = require("./sqliteFileIdentity.cjs");
+const SAVED_FEATURE = "database.saved-connections.v1";
 const FILE_FEATURE = "database.sqlite-file-fixture.v1";
 const FILE_RESOURCE = "sqlite:disposable-file";
 const FEATURE = "database.sqlite-fixture.v1";
@@ -17,6 +18,7 @@ function validate(name, value) {
   if (name === "DatabaseQueryRequest" && typeof value?.sql === "string" && Buffer.byteLength(value.sql) > 8192) throw fail("invalidArgument", "Database SQL exceeds 8 KiB");
   if (!validators.has(name)) validators.set(name, createDefinitionValidator(name));
   if (!validators.get(name)(value)) throw fail("invalidArgument", "Database parameters violate the contract");
+  if (Array.isArray(value)) return Object.freeze(value);
   return Object.freeze({ ...value, ...(value.parameters ? { parameters: Object.freeze([...value.parameters]) } : {}) });
 }
 class PluginSqliteFixtureService {
@@ -90,6 +92,65 @@ class PluginSqliteFixtureService {
       catch { throw fail("failedPrecondition", "SQLite target is stale or unavailable"); }
       return this.openSession(context, target);
     });
+    const savedRoute = (operation, definition, handler) => route(operation, definition, async function (params, context) {
+      const features = [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])];
+      if (!features.includes(SAVED_FEATURE) || !this.connectionStore) throw fail("unsupported", "Saved connections are unavailable");
+      return handler.call(this, params, context);
+    });
+    savedRoute("listSavedConnections", "DatabaseEmptyRequest", async function (_, context) {
+      await this.authorize(context, "read");
+      return validate("DatabaseSavedConnectionList", this.connectionStore.list(context.sourceOwner));
+    });
+    savedRoute("listHostsForDatabase", "DatabaseEmptyRequest", async function (_, context) {
+      return this.listDatabaseHosts(context);
+    });
+    savedRoute("saveConnection", "DatabaseSaveConnectionRequest", async function (request, context) {
+      const s = this.get(request.handleId, context, request.revision);
+      await this.authorize(context, "read", s.target ? FILE_RESOURCE : RESOURCE);
+      await this.authorizeMetadata(context, "storage");
+      let host;
+      if (request.meta.hostId) {
+        host = (await this.listDatabaseHosts(context)).find((h) => h.hostId === request.meta.hostId);
+        if (!host) throw fail("failedPrecondition", "Selected host is no longer available");
+      }
+      if (request.secret) await this.authorizeMetadata(context, "secrets");
+      await this.authenticate(context); this.get(s.handleId, context, s.revision); this.checkTarget(s);
+      const id = randomUUID(); const key = `database-connection:${id}`;
+      let secretRef;
+      try {
+        if (request.secret) {
+          if (!this.secretStore) throw fail("unavailable", "Secure credential storage is unavailable");
+          // Never resolve credentials here or return password bytes to the runtime.
+          try { secretRef = this.secretStore.set(context.pluginId, key, request.secret.value).id; }
+          catch { throw fail("unavailable", "Secure credential storage is unavailable"); }
+        }
+        const meta = validate("DatabaseSavedConnection", { id, name: request.meta.name, color: request.meta.color,
+          engine: "sqlite", targetKind: s.target ? "file" : "memory", readOnly: Boolean(s.target),
+          ...(host ? { hostId: host.hostId, hostLabel: host.label } : {}), ...(secretRef ? { secretRef } : {}) });
+        this.connectionStore.add({ owner: context.sourceOwner, meta, ...(s.target ? { target: s.target } : {}) });
+        return meta;
+      } catch (error) { if (secretRef) this.secretStore.delete(context.pluginId, key); throw error; }
+    });
+    savedRoute("deleteConnection", "DatabaseConnectionIdRequest", async function ({ id }, context) {
+      await this.authorizeMetadata(context, "storage");
+      const entry = this.connectionStore.get(context.sourceOwner, id);
+      if (entry.meta.secretRef) this.secretStore.delete(context.pluginId, `database-connection:${id}`);
+      this.connectionStore.delete(context.sourceOwner, id); return null;
+    });
+    savedRoute("openSavedConnection", "DatabaseConnectionIdRequest", async function ({ id }, context) {
+      const entry = this.connectionStore.get(context.sourceOwner, id);
+      if (entry.target && (process.platform !== "linux" || ![...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])].includes(FILE_FEATURE))) {
+        throw fail("unsupported", "SQLite file fixture feature is unavailable");
+      }
+      await this.authorize(context, "read", entry.target ? FILE_RESOURCE : RESOURCE);
+      // Deletion during a native permission prompt revokes this pending reopen.
+      this.connectionStore.get(context.sourceOwner, id);
+      if (entry.target) {
+        try { assertFileIdentity(entry.target); }
+        catch { throw fail("failedPrecondition", "Saved SQLite target changed; select and save it again"); }
+      }
+      return this.openSession(context, entry.target);
+    });
     route("readSchema", "DatabaseHandleRequest", async function ({ handleId, revision }, context) {
       const s = this.get(handleId, context, revision); await this.authorize(context, "read", s.target ? FILE_RESOURCE : RESOURCE);
       return this.run(s, "schema", {}, context);
@@ -115,6 +176,24 @@ class PluginSqliteFixtureService {
     for (const operation of ["cancel", "close"]) route(operation, "DatabaseHandleRequest", async function ({ handleId, revision }, context) {
       this.closeSession(this.get(handleId, context, revision), fail("cancelled", "Database session closed; reopen the target")); return null;
     });
+  }
+  async authorizeMetadata(context, permission) {
+    await this.permissionEngine.authorize(context, { permission, resources: ["*"],
+      validateBeforeGrant: () => this.assertIdentity(context), allowedScopes: ["once", "application"],
+      reason: permission === "vault.metadata" ? "Share host labels and SSH context only; no database tunnel" : permission === "secrets" ? "Store a database credential using OS-backed encryption" : "Manage saved database connection metadata" });
+    await this.authenticate(context);
+  }
+  async listDatabaseHosts(context) {
+    await this.authorizeMetadata(context, "vault.metadata");
+    let response;
+    try { response = await this.getDatabaseHosts?.(); } catch { throw fail("unavailable", "Host metadata is unavailable"); }
+    await this.authenticate(context);
+    if (!response?.ok || !Array.isArray(response.hosts) || response.hosts.length > 500) throw fail("unavailable", "Host metadata is unavailable");
+    // Explicit allowlist: never pass the renderer object or credentials through.
+    return validate("DatabaseHostList", response.hosts.filter((h) => !h.protocol || h.protocol === "ssh").map((h) => ({
+      hostId: h.id, label: h.label || h.hostname, hostname: h.hostname, port: h.port ?? 22,
+      username: h.username ?? "", capability: "metadata-only", tunnelAvailable: false,
+    })));
   }
   async openSession(context, target) {
     if (this.sessions.size >= 8) throw fail("resourceExhausted", "Host database session budget reached");
@@ -171,4 +250,4 @@ function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }
   catch { return false; }
 }
-module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };
+module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };

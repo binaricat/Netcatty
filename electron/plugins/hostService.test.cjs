@@ -522,14 +522,15 @@ test("production host composition does not advertise or prompt for unavailable d
 });
 
 test("SQLite chooser feature follows the default-off experiment and Linux gate", (t) => {
-  const { sqliteFixtureAvailable, FILE_FEATURE } = require("./sqliteFixtureService.cjs");
+  const { sqliteFixtureAvailable, FILE_FEATURE, SAVED_FEATURE } = require("./sqliteFixtureService.cjs");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-chooser-feature-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const enabled of [false, true]) {
-    const service = createPluginHostService({ ...createOptions(path.join(root, String(enabled))), env: enabled ? { NETCATTY_EXPERIMENTAL_DATABASE: "1" } : {} });
+    const service = createPluginHostService({ ...createOptions(path.join(root, String(enabled))), env: enabled ? { NETCATTY_EXPERIMENTAL_DATABASE: "1" } : {}, supportedFeatures: [FILE_FEATURE, SAVED_FEATURE] });
     t.after(() => service.database.close());
     const expected = enabled && process.platform === "linux" && sqliteFixtureAvailable();
     assert.equal(service.runtimeSupervisor.supportedFeatures.includes(FILE_FEATURE), expected);
     assert.equal(service.packageStore.supportedFeatures.includes(FILE_FEATURE), expected);
+    assert.equal(service.packageStore.supportedFeatures.includes(SAVED_FEATURE), enabled && sqliteFixtureAvailable());
   }
 });

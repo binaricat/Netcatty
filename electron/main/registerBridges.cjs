@@ -164,6 +164,7 @@ function createBridgeRegistrar(context) {
           app,
           electron: electronModule,
           safeStorage,
+          getDatabaseHosts: () => aiBridge.listDatabaseHosts(),
           getInteractionWindow: () => win,
           getPermissionWindows: () => getWindowManager().getManagedAppWindows(),
           getTerminalWorkerManager: () => terminalWorkerManager,

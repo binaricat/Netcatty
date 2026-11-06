@@ -8883,6 +8883,205 @@
         "readOnly"
       ],
       "additionalProperties": false
+    },
+    "DatabaseSavedConnectionsFeature": {
+      "type": "string",
+      "const": "database.saved-connections.v1"
+    },
+    "DatabaseConnectionIdRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseConnectionMeta": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "color": {
+          "enum": [
+            "default",
+            "blue",
+            "green",
+            "purple",
+            "orange"
+          ]
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "name",
+        "color"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseSaveConnectionRequest": {
+      "type": "object",
+      "properties": {
+        "handleId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "meta": {
+          "$ref": "#/$defs/DatabaseConnectionMeta"
+        },
+        "secret": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "password"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "handleId",
+        "meta"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseSavedConnection": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "engine": {
+          "const": "sqlite"
+        },
+        "color": {
+          "enum": [
+            "default",
+            "blue",
+            "green",
+            "purple",
+            "orange"
+          ]
+        },
+        "targetKind": {
+          "enum": [
+            "memory",
+            "file"
+          ]
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "hostLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "secretRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "engine",
+        "color",
+        "targetKind",
+        "readOnly"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseSavedConnectionList": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/DatabaseSavedConnection"
+      }
+    },
+    "DatabaseHostMeta": {
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "hostname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "capability": {
+          "const": "metadata-only"
+        },
+        "tunnelAvailable": {
+          "const": false
+        }
+      },
+      "required": [
+        "hostId",
+        "label",
+        "hostname",
+        "port",
+        "username",
+        "capability",
+        "tunnelAvailable"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostList": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "$ref": "#/$defs/DatabaseHostMeta"
+      }
     }
   }
 }

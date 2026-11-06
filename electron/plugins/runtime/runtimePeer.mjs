@@ -394,10 +394,11 @@ function createPluginContext(config, client, runtimeApi) {
       deadlineMs: forwardedDeadline(request?.timeoutMs, 300_000),
     }),
   };
-  const database = Object.fromEntries(["openFixture", "openSqliteFile", "readSchema", "query", "cancel", "close"].map((operation) => [
+  const database = Object.fromEntries(["openFixture", "openSqliteFile", "readSchema", "query", "cancel", "close", "listSavedConnections", "saveConnection", "deleteConnection", "openSavedConnection", "listHostsForDatabase"].map((operation) => [
     operation, (params = {}) => {
       if (!config.enabledFeatures?.includes("database.sqlite-fixture.v1")) return Promise.reject(new Error("Experimental SQLite fixture service is unavailable"));
       if (operation === "openSqliteFile" && !config.enabledFeatures?.includes("database.sqlite-file-fixture.v1")) return Promise.reject(new Error("SQLite file chooser is unavailable"));
+      if (["listSavedConnections", "saveConnection", "deleteConnection", "openSavedConnection", "listHostsForDatabase"].includes(operation) && !config.enabledFeatures?.includes("database.saved-connections.v1")) return Promise.reject(new Error("Saved connections are unavailable"));
       return client.request(`database.${operation}`, params, { deadlineMs: 65_000 });
     },
   ]));

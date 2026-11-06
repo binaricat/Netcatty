@@ -1094,6 +1094,7 @@ function reportOpenedSessionActivity(event) {
 }
 
 module.exports = {
+  listDatabaseHosts: () => registeredVaultAgentBridge?.invokeVaultAgent("host.list", {}) ?? Promise.resolve({ ok: false }),
   init,
   registerHandlers,
   cleanup,
