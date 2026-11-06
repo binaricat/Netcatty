@@ -8,7 +8,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 function fixture(t, options = {}) {
   let source = options.source ?? "first"; let revoke; const grants = []; const prompts = [];
   const identity = { pluginId: "com.netcatty.database-test", pluginVersion: "0.1.0", runtimeId: "runtime-one", runtimeKind: "browser", sourceOwner: `owner-${source}`, sourceId: source, securityPrincipal: "test-principal", manifest: { features: { optional: [FEATURE, FILE_FEATURE, SAVED_FEATURE] } } };
-  const service = new PluginSqliteFixtureService({ connectionStore: options.connectionStore, secretStore: options.secretStore, getDatabaseHosts: options.getDatabaseHosts, enabled: options.enabled ?? true,
+  const service = new PluginSqliteFixtureService({ tunnelTests: options.tunnelTests, connectionStore: options.connectionStore, secretStore: options.secretStore, getDatabaseHosts: options.getDatabaseHosts, enabled: options.enabled ?? true,
     database: { getActivePlugin: () => ({ enabled: true, source: { id: source } }), getRetainedPluginSource: () => ({ id: source }), privateOwner: () => `owner-${source}`, publicPluginId: () => identity.pluginId },
     runtimeSupervisor: { getRuntimeIdentity: () => identity },
     permissionEngine: { onDidRevoke: (fn) => { revoke = fn; return { dispose() {} }; }, authorize: async (c, d) => { grants.push(d); await options.authorize?.(c, d); d.validateBeforeGrant(); } },
@@ -690,5 +690,48 @@ test("Linux chooser focus wait fails closed on window close, abort or policy rev
     await assert.rejects(pending, /focused app window|policy changed|abort/i);
     assert.equal(f.service.sessions.size, 0);
     assert.equal(parent.listenerCount("focus"), 0); assert.equal(parent.listenerCount("closed"), 0);
+  }
+});
+
+test("tunnel routes independently gate, reject forged fields, and never grant ordinary hosts transport", async (t) => {
+  const { DatabaseTunnelTestService, TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
+  const tunnelTests = new DatabaseTunnelTestService({ secretStore: {
+    getReference: () => ({ id: "opaque-fixture-reference-0001", kind: "secret", key: "fixture" }),
+    resolve: () => "disposable-unit-test-only",
+  } });
+  const f = fixture(t, { tunnelTests, connectionStore: {}, getDatabaseHosts: async () => ({ ok: true, hosts: [{ id: "ordinary", hostname: "metadata.invalid", password: "must-not-cross-boundary" }] }) });
+  const meta = tunnelTests.metadata(); const request = { hostId: meta.hostId, revision: meta.tunnelTest.revision, testId: "probe-one" };
+  await assert.rejects(f.call("testTunnel", request), /unavailable/);
+  assert.equal((await f.call("listHostsForDatabase")).length, 1);
+  f.identity.manifest.features.optional.push(TUNNEL_TEST_FEATURE);
+  const hosts = await f.call("listHostsForDatabase");
+  assert.equal(hosts.length, 2); assert.equal(hosts[0].tunnelTest, undefined);
+  assert.ok(hosts.every((h) => h.tunnelAvailable === false && h.capability === "metadata-only"));
+  assert.equal(JSON.stringify(hosts).includes("must-not-cross-boundary"), false);
+  assert.equal(f.service.sessions.size, 0); assert.equal(tunnelTests.pending.size, 0);
+  for (const extra of [{ destination: "remote.invalid" }, { password: "forged" }, { secretRef: "foreign-ref" }, { runtimeId: "other" }]) {
+    await assert.rejects(f.call("testTunnel", { ...request, ...extra }), /contract/);
+  }
+  const result = await f.call("testTunnel", request);
+  assert.equal(result.code, "SYNTHETIC_OK"); assert.equal(result.connected, false); assert.equal(result.closed, true);
+  assert.equal(result.handleId, undefined); assert.equal(f.service.sessions.size, 0);
+  assert.ok(f.grants.some((g) => g.permission === "secrets"));
+  assert.ok(f.grants.some((g) => g.resources.includes("database-tunnel:synthetic-loopback")));
+  await f.call("cancelTunnelTest", { testId: "cancel-before-start" });
+  assert.equal((await f.call("testTunnel", { ...request, testId: "cancel-before-start" })).code, "CANCELLED");
+});
+test("tunnel route revocation during permission and source replacement cannot resolve fixture secrets", async (t) => {
+  const { DatabaseTunnelTestService, TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
+  for (const change of ["revoke", "source"]) {
+    let resumed; let resolutions = 0;
+    const tunnelTests = new DatabaseTunnelTestService({ secretStore: { getReference: () => { resolutions++; throw new Error(); } } });
+    const f = fixture(t, { tunnelTests, authorize: () => new Promise((r) => { resumed = r; }) });
+    f.identity.manifest.features.optional.push(TUNNEL_TEST_FEATURE);
+    const meta = tunnelTests.metadata(); const p = f.call("testTunnel", { hostId: meta.hostId, revision: meta.tunnelTest.revision, testId: `probe-${change}` });
+    while (!resumed) await new Promise(setImmediate);
+    if (change === "revoke") f.revoke(); else f.swap();
+    resumed();
+    await p.catch((e) => assert.match(e.message, /policy changed|source binding/));
+    assert.equal(resolutions, 0); assert.equal(tunnelTests.pending.size, 0);
   }
 });

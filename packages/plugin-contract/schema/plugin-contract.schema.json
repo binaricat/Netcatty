@@ -9075,6 +9075,9 @@
         },
         "tunnelAvailable": {
           "const": false
+        },
+        "tunnelTest": {
+          "$ref": "#/$defs/DatabaseTunnelTestCapability"
         }
       },
       "required": [
@@ -9094,6 +9097,107 @@
       "items": {
         "$ref": "#/$defs/DatabaseHostMeta"
       }
+    },
+    "DatabaseTunnelTestFeature": {
+      "type": "string",
+      "const": "database.tunnel-test.synthetic.v1"
+    },
+    "DatabaseTunnelTestCapability": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "synthetic"
+        },
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "kind",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseTunnelTestRequest": {
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "testId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "hostId",
+        "revision",
+        "testId"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseTunnelCancelRequest": {
+      "type": "object",
+      "properties": {
+        "testId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "testId"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseTunnelTestResult": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "synthetic-passed",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "code": {
+          "enum": [
+            "SYNTHETIC_OK",
+            "AUTH_FAILED",
+            "UNKNOWN_HOST_KEY",
+            "HOST_KEY_MISMATCH",
+            "UNKNOWN_HOST",
+            "STALE_HOST",
+            "CANCELLED",
+            "DEADLINE_EXCEEDED",
+            "UNAVAILABLE"
+          ]
+        },
+        "synthetic": {
+          "const": true
+        },
+        "connected": {
+          "const": false
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "secretRef": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "status",
+        "code",
+        "synthetic",
+        "connected",
+        "closed"
+      ],
+      "additionalProperties": false
     }
   }
 }

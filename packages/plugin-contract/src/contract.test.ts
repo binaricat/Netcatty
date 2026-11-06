@@ -1505,3 +1505,18 @@ test("settings accept host-owned groups but reject custom rendering and settings
     assert.equal(view({ id: "com.example.contract-test.view", title: "Custom", location }), true, JSON.stringify(view.errors));
   }
 });
+
+test("synthetic tunnel contracts cannot carry credentials, destinations or connected handles", () => {
+  const request = validator("DatabaseTunnelTestRequest");
+  const params = { hostId: "fixture-host", revision: "fixture-revision", testId: "fixture-test" };
+  assert.ok(request(params));
+  for (const extra of [{ password: "fixture-only" }, { secretRef: "foreign" }, { destination: "external.invalid" }, { port: 5432 }]) assert.equal(request({ ...params, ...extra }), false);
+  const result = validator("DatabaseTunnelTestResult");
+  const value = { status: "synthetic-passed", code: "SYNTHETIC_OK", synthetic: true, connected: false, closed: true };
+  assert.ok(result(value));
+  for (const extra of [{ connected: true }, { handleId: "connected-handle" }, { password: "fixture-only" }, { synthetic: false }]) assert.equal(result({ ...value, ...extra }), false);
+  const meta = validator("DatabaseHostMeta");
+  const host = { hostId: "fixture", hostname: "127.0.0.1", label: "Synthetic", port: 2222, username: "smoketest", capability: "metadata-only", tunnelAvailable: false };
+  assert.ok(meta(host)); assert.ok(meta({ ...host, tunnelTest: { kind: "synthetic", revision: "fixture-revision" } }));
+  assert.equal(meta({ ...host, tunnelAvailable: true }), false);
+});

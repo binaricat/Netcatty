@@ -779,6 +779,8 @@ export interface PluginStreams {
 }
 
 export interface PluginDatabaseClient {
+  testTunnel(params: import("@netcatty/plugin-contract").DatabaseTunnelTestRequest): Promise<import("@netcatty/plugin-contract").DatabaseTunnelTestResult>;
+  cancelTunnelTest(params: import("@netcatty/plugin-contract").DatabaseTunnelCancelRequest): Promise<null>;
   listSavedConnections(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseSavedConnectionList>;
   saveConnection(params: import("@netcatty/plugin-contract").DatabaseSaveConnectionRequest): Promise<import("@netcatty/plugin-contract").DatabaseSavedConnection>;
   deleteConnection(params: import("@netcatty/plugin-contract").DatabaseConnectionIdRequest): Promise<null>;

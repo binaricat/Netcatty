@@ -234,6 +234,7 @@ export type DatabaseHostMeta = {
   username: string;
   capability: "metadata-only";
   tunnelAvailable: false;
+  tunnelTest?: DatabaseTunnelTestCapability;
 };
 
 export type DatabaseOpenResult = {
@@ -300,6 +301,32 @@ export type DatabaseSchemaResult = {
     }>;
     kind?: "table" | "view";
   }>;
+};
+
+export type DatabaseTunnelCancelRequest = {
+  testId: DatabaseHandle;
+};
+
+export type DatabaseTunnelTestCapability = {
+  kind: "synthetic";
+  revision: DatabaseHandle;
+};
+
+export type DatabaseTunnelTestFeature = "database.tunnel-test.synthetic.v1";
+
+export type DatabaseTunnelTestRequest = {
+  hostId: string;
+  revision: DatabaseHandle;
+  testId: DatabaseHandle;
+};
+
+export type DatabaseTunnelTestResult = {
+  status: "synthetic-passed" | "failed" | "cancelled";
+  code: "SYNTHETIC_OK" | "AUTH_FAILED" | "UNKNOWN_HOST_KEY" | "HOST_KEY_MISMATCH" | "UNKNOWN_HOST" | "STALE_HOST" | "CANCELLED" | "DEADLINE_EXCEEDED" | "UNAVAILABLE";
+  synthetic: true;
+  connected: false;
+  closed: boolean;
+  secretRef?: string;
 };
 
 export type FeatureId = string;

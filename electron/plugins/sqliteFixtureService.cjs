@@ -6,6 +6,7 @@ const { PluginRpcError, RPC_ERRORS } = require("./rpcRouter.cjs");
 const { createDefinitionValidator } = require("./contractValidator.cjs");
 const { escapePermissionText } = require("./nativePermissionDecision.cjs");
 const { FIXTURE_DIRECTORY, fileIdentity, assertFileIdentity } = require("./sqliteFileIdentity.cjs");
+const { TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
 const SAVED_FEATURE = "database.saved-connections.v1";
 const FILE_FEATURE = "database.sqlite-file-fixture.v1";
 const FILE_RESOURCE = "sqlite:disposable-file";
@@ -27,6 +28,7 @@ class PluginSqliteFixtureService {
     this.revocation = options.permissionEngine.onDidRevoke?.(({ pluginId }) => {
       this.revisions.set(pluginId, (this.revisions.get(pluginId) ?? 0) + 1);
       for (const s of this.sessions.values()) if (s.owner.pluginId === pluginId) this.closeSession(s);
+      this.tunnelTests?.revoke(pluginId);
     });
     this.unlock = options.subscribeLock?.((locked) => { if (locked) this.closeAll(); });
   }
@@ -60,7 +62,7 @@ class PluginSqliteFixtureService {
   }
   async authorize(context, mode, resource = RESOURCE) {
     await this.permissionEngine.authorize(context, { permission: `database.query.${mode}`, resources: [resource],
-      validateBeforeGrant: () => this.assertIdentity(context), reason: mode === "write" ? "Modify disposable synthetic notes after exact-statement review" : resource === FILE_RESOURCE ? "Read a host-selected disposable SQLite file" : "Read disposable synthetic notes", allowedScopes: ["once", "application"] });
+      validateBeforeGrant: () => this.assertIdentity(context), reason: resource === "database-tunnel:synthetic-loopback" ? "Test a recorded synthetic tunnel adapter; no SSH or PostgreSQL connection" : mode === "write" ? "Modify disposable synthetic notes after exact-statement review" : resource === FILE_RESOURCE ? "Read a host-selected disposable SQLite file" : "Read disposable synthetic notes", allowedScopes: ["once", "application"] });
     await this.authenticate(context);
   }
   register(registry) {
@@ -71,6 +73,23 @@ class PluginSqliteFixtureService {
       });
       await this.authenticate(context); return handler.call(this, params, context);
     }, { validateParams: (p) => validate(definition, p), metadata: { capability: "database", public: true, mutating: true } });
+    const tunnelRoute = (operation, definition, handler) => route(operation, definition, async function (params, context) {
+      if (!this.tunnelTests || !this.hasTunnelFeature(context)) throw fail("unsupported", "Synthetic tunnel testing is unavailable");
+      return handler.call(this, params, context);
+    });
+    tunnelRoute("testTunnel", "DatabaseTunnelTestRequest", async function (request, context) {
+      return validate("DatabaseTunnelTestResult", await this.tunnelTests.test(request, context, {
+        authorize: async (scoped) => {
+          await this.authorizeMetadata(scoped, "vault.metadata");
+          await this.authorizeMetadata(scoped, "secrets");
+          await this.authorize(scoped, "read", "database-tunnel:synthetic-loopback");
+        },
+        assertActive: (scoped) => this.authenticate(scoped),
+      }));
+    });
+    tunnelRoute("cancelTunnelTest", "DatabaseTunnelCancelRequest", function (request, context) {
+      return this.tunnelTests.cancel(request, context);
+    });
     route("openFixture", "DatabaseEmptyRequest", async function (_, context) {
       await this.authorize(context, "read");
       return this.openSession(context);
@@ -203,6 +222,7 @@ class PluginSqliteFixtureService {
       reason: permission === "vault.metadata" ? "Share host labels and SSH context only; no database tunnel" : permission === "secrets" ? "Store a database credential using OS-backed encryption" : "Manage saved database connection metadata" });
     await this.authenticate(context);
   }
+  hasTunnelFeature(context) { return [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])].includes(TUNNEL_TEST_FEATURE); }
   async listDatabaseHosts(context) {
     await this.authorizeMetadata(context, "vault.metadata");
     let response;
@@ -210,10 +230,15 @@ class PluginSqliteFixtureService {
     await this.authenticate(context);
     if (!response?.ok || !Array.isArray(response.hosts) || response.hosts.length > 500) throw fail("unavailable", "Host metadata is unavailable");
     // Explicit allowlist: never pass the renderer object or credentials through.
-    return validate("DatabaseHostList", response.hosts.filter((h) => !h.protocol || h.protocol === "ssh").map((h) => ({
+    const hosts = response.hosts.filter((h) => !h.protocol || h.protocol === "ssh").map((h) => ({
       hostId: h.id, label: h.label || h.hostname, hostname: h.hostname, port: h.port ?? 22,
       username: h.username ?? "", capability: "metadata-only", tunnelAvailable: false,
-    })));
+    }));
+    if (this.tunnelTests && this.hasTunnelFeature(context)) {
+      const fixture = this.tunnelTests.metadata();
+      return validate("DatabaseHostList", [...hosts.filter((h) => h.hostId !== fixture.hostId).slice(0, 499), fixture]);
+    }
+    return validate("DatabaseHostList", hosts);
   }
   async openSession(context, target) {
     if (this.sessions.size >= 8) throw fail("resourceExhausted", "Host database session budget reached");
@@ -262,9 +287,9 @@ class PluginSqliteFixtureService {
     if (!this.sessions.delete(s.handleId)) return;
     clearTimeout(s.idle); s.pending?.reject(error); s.worker.kill("SIGKILL");
   }
-  closeAll() { for (const s of this.sessions.values()) this.closeSession(s); }
-  releaseRuntime(runtimeId) { for (const s of this.sessions.values()) if (s.owner.runtimeId === runtimeId) this.closeSession(s); }
-  shutdown() { this.closed = true; this.closeAll(); this.revocation?.dispose(); if (typeof this.unlock === "function") this.unlock(); else this.unlock?.dispose(); }
+  closeAll() { this.tunnelTests?.closeAll(); for (const s of this.sessions.values()) this.closeSession(s); }
+  releaseRuntime(runtimeId) { this.tunnelTests?.releaseRuntime(runtimeId); for (const s of this.sessions.values()) if (s.owner.runtimeId === runtimeId) this.closeSession(s); }
+  shutdown() { this.tunnelTests?.shutdown(); this.closed = true; this.closeAll(); this.revocation?.dispose(); if (typeof this.unlock === "function") this.unlock(); else this.unlock?.dispose(); }
 }
 function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }

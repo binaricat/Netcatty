@@ -316,3 +316,17 @@ require that feature or handle its absence. Optional authorization defaults to
 Bearer. Basic authorization accepts a bounded username. Plaintext is redeemed
 only inside the host after origin permission and operation binding checks.
 See the [synthetic fixture](../../examples/plugins/lease-http/README.md).
+
+### Experimental database tunnel probes
+
+`database.tunnel-test.synthetic.v1` is a recorded, in-process fixture behind both
+`NETCATTY_EXPERIMENTAL_DATABASE=1` and `NETCATTY_DATABASE_TUNNEL_SYNTHETIC=1`.
+It is not an SSH transport. Only the host-created synthetic metadata row has a
+`tunnelTest` descriptor; every row retains `tunnelAvailable: false`. Requests
+carry host ID, revision and test ID, with no destination or credential fields.
+The host uses a dedicated plugin/source-owned SecretStore namespace for a random
+disposable adapter credential. It never reads real SSH credentials. Results
+contain only status and an optional opaque ref, never secret bytes or a connected
+handle. Cancel, lock, revocation and runtime shutdown discard the probe; any late
+adapter resource is closed. PostgreSQL and MySQL remain unavailable. See
+[the design and live blockers](database-tunnel-synthetic.md).
