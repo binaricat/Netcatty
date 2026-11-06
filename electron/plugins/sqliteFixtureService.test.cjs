@@ -12,6 +12,7 @@ function fixture(t, options = {}) {
     database: { getActivePlugin: () => ({ enabled: true, source: { id: source } }), getRetainedPluginSource: () => ({ id: source }), privateOwner: () => `owner-${source}`, publicPluginId: () => identity.pluginId },
     runtimeSupervisor: { getRuntimeIdentity: () => identity },
     permissionEngine: { onDidRevoke: (fn) => { revoke = fn; return { dispose() {} }; }, authorize: async (c, d) => { grants.push(d); await options.authorize?.(c, d); d.validateBeforeGrant(); } },
+    getInteractionWindow: options.getInteractionWindow,
     dialog: { showOpenDialog: options.choose, showMessageBox: async (p) => { prompts.push(p); return options.review ? options.review(p) : { response: 1 }; } },
   });
   const registry = new PluginHostRpcRegistry(); service.register(registry);
@@ -652,4 +653,42 @@ test("metadata store enforces count and byte limits without replacing valid stat
   assert.throws(() => connectionStore.add({ owner: "owner-first", meta: { ...connectionMeta, id: "over-limit", engine: "sqlite", targetKind: "memory", readOnly: false } }), /limit reached/);
   assert.throws(() => connectionStore.write([{ padding: "x".repeat(2 * 1024 * 1024) }]), /storage limit/);
   assert.deepEqual(fs.readFileSync(file), before); assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+
+test("Linux chooser waits for its host parent focus without granting early or stealing focus", linuxOnly, async (t) => {
+  const { EventEmitter } = require("node:events");
+  const parent = new EventEmitter(); let focused = false;
+  parent.isFocused = () => focused; parent.isDestroyed = () => false;
+  const file = disposableFile(t); let selected = false;
+  const f = fixture(t, { getInteractionWindow: () => parent, choose: async (owner, options) => {
+    assert.equal(owner, parent); assert.deepEqual(options.properties, ["openFile"]);
+    selected = true; return chooseFile(file)();
+  } });
+  const pending = f.call("openSqliteFile");
+  while (!selected || !parent.listenerCount("focus")) await new Promise(setImmediate);
+  assert.equal(f.grants.length, 0); assert.equal(f.service.sessions.size, 0);
+  focused = true; parent.emit("focus");
+  const opened = await pending;
+  assert.equal(opened.readOnly, true); assert.equal(f.grants.length, 1);
+  assert.equal(parent.listenerCount("focus"), 0); assert.equal(parent.listenerCount("closed"), 0);
+});
+
+test("Linux chooser focus wait fails closed on window close, abort or policy revocation", linuxOnly, async (t) => {
+  const { EventEmitter } = require("node:events");
+  const file = disposableFile(t);
+  for (const change of ["closed", "abort", "revoke"]) {
+    const parent = new EventEmitter(); let focused = false;
+    parent.isFocused = () => focused; parent.isDestroyed = () => false;
+    const f = fixture(t, { getInteractionWindow: () => parent, choose: chooseFile(file) });
+    const controller = new AbortController();
+    const pending = f.call("openSqliteFile", {}, controller.signal);
+    while (!parent.listenerCount("focus")) await new Promise(setImmediate);
+    if (change === "closed") parent.emit("closed");
+    if (change === "abort") controller.abort();
+    if (change === "revoke") { f.revoke(); focused = true; parent.emit("focus"); }
+    await assert.rejects(pending, /focused app window|policy changed|abort/i);
+    assert.equal(f.service.sessions.size, 0);
+    assert.equal(parent.listenerCount("focus"), 0); assert.equal(parent.listenerCount("closed"), 0);
+  }
 });

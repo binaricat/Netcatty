@@ -78,8 +78,10 @@ class PluginSqliteFixtureService {
     route("openSqliteFile", "DatabaseEmptyRequest", async function (_, context) {
       const features = [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])];
       if (process.platform !== "linux" || !features.includes(FILE_FEATURE) || !this.dialog?.showOpenDialog) throw fail("unsupported", "SQLite file chooser is unavailable");
-      const selection = await this.dialog.showOpenDialog({ title: "Open disposable SQLite file (read-only)", defaultPath: FIXTURE_DIRECTORY,
-        properties: ["openFile"], filters: [{ name: "Disposable SQLite", extensions: ["sqlite", "db"] }] });
+      const chooserOptions = { title: "Open disposable SQLite file (read-only)", defaultPath: FIXTURE_DIRECTORY,
+        properties: ["openFile"], filters: [{ name: "Disposable SQLite", extensions: ["sqlite", "db"] }] };
+      const parent = this.getInteractionWindow?.();
+      const selection = await this.dialog.showOpenDialog(...(parent ? [parent, chooserOptions] : [chooserOptions]));
       await this.authenticate(context);
       if (selection.canceled) return null;
       let target;
@@ -87,6 +89,24 @@ class PluginSqliteFixtureService {
         if (selection.filePaths?.length !== 1) throw new Error();
         target = fileIdentity(selection.filePaths[0]);
       } catch { throw fail("permissionDenied", "Select a regular disposable SQLite fixture without links or sidecars"); }
+      // GTK resolves the chooser before Electron delivers the parent focus event.
+      // Wait for that event; never focus the window or bypass the permission gate.
+      if (parent && !parent.isFocused()) {
+        await new Promise((resolve, reject) => {
+          const done = (error) => {
+            clearTimeout(timer); parent.removeListener("focus", focused); parent.removeListener("closed", closed);
+            context.signal?.removeEventListener("abort", closed);
+            if (error) reject(error); else resolve();
+          };
+          const focused = () => done();
+          const closed = () => done(fail("permissionDenied", "SQLite chooser requires a focused app window; try again"));
+          const timer = setTimeout(closed, 1000);
+          parent.once("focus", focused); parent.once("closed", closed);
+          context.signal?.addEventListener("abort", closed, { once: true });
+          if (parent.isDestroyed() || context.signal?.aborted) closed();
+          else if (parent.isFocused()) focused();
+        });
+      }
       await this.authorize(context, "read", FILE_RESOURCE);
       try { assertFileIdentity(target); }
       catch { throw fail("failedPrecondition", "SQLite target is stale or unavailable"); }

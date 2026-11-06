@@ -320,7 +320,7 @@ function createPluginHostService(options) {
     });
     byteStreamService = new PluginByteStreamService({ database, permissionEngine, quotaManager, runtimeSupervisor });
     byteStreamService.register(rpcRegistry);
-    sqliteFixtureService = new PluginSqliteFixtureService({ connectionStore: new DatabaseConnectionStore(path.join(paths.root, "database-connections.json")), secretStore, getDatabaseHosts: options.getDatabaseHosts, database, permissionEngine, runtimeSupervisor, enabled: sqliteFixtureEnabled, dialog: options.electron.dialog, isLocked: options.isAppLocked, subscribeLock: options.subscribeAppLock });
+    sqliteFixtureService = new PluginSqliteFixtureService({ connectionStore: new DatabaseConnectionStore(path.join(paths.root, "database-connections.json")), secretStore, getDatabaseHosts: options.getDatabaseHosts, database, permissionEngine, runtimeSupervisor, enabled: sqliteFixtureEnabled, dialog: options.electron.dialog, getInteractionWindow: options.getInteractionWindow, isLocked: options.isAppLocked, subscribeLock: options.subscribeAppLock });
     sqliteFixtureService.register(rpcRegistry);
     aiHostAdapter = options.pluginAIHostAdapter ?? new PluginAITrustedHostAdapter({
       getWindow: options.getInteractionWindow ?? (() => null),
