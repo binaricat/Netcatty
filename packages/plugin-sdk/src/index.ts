@@ -779,6 +779,7 @@ export interface PluginStreams {
 }
 
 export interface PluginDatabaseClient {
+  openSqliteFile(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseFileOpenResult | null>;
   openFixture(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseOpenResult>;
   readSchema(params: import("@netcatty/plugin-contract").DatabaseHandleRequest): Promise<import("@netcatty/plugin-contract").DatabaseSchemaResult>;
   query(params: import("@netcatty/plugin-contract").DatabaseQueryRequest): Promise<import("@netcatty/plugin-contract").DatabaseQueryResult>;

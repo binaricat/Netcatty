@@ -8651,6 +8651,9 @@
       "properties": {
         "handleId": {
           "$ref": "#/$defs/DatabaseHandle"
+        },
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
         }
       },
       "required": [
@@ -8732,6 +8735,9 @@
           "type": "integer",
           "minimum": 50,
           "maximum": 3000
+        },
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
         }
       },
       "required": [
@@ -8839,6 +8845,42 @@
       },
       "required": [
         "tables"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseFileFixtureFeature": {
+      "type": "string",
+      "const": "database.sqlite-file-fixture.v1"
+    },
+    "DatabaseFileOpenResult": {
+      "type": "object",
+      "properties": {
+        "handleId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "engine": {
+          "const": "sqlite"
+        },
+        "label": {
+          "const": "Disposable SQLite file (read-only)"
+        },
+        "fixture": {
+          "const": true
+        },
+        "readOnly": {
+          "const": true
+        }
+      },
+      "required": [
+        "handleId",
+        "revision",
+        "engine",
+        "label",
+        "fixture",
+        "readOnly"
       ],
       "additionalProperties": false
     }

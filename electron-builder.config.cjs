@@ -214,6 +214,7 @@ module.exports = {
         // Fixed host-owned SQLite subprocess; no plugin-selected executable.
         'electron/plugins/sqliteFixtureWorker.cjs',
         'electron/plugins/sqliteFixtureSql.cjs',
+        'electron/plugins/sqliteFileIdentity.cjs',
         'node_modules/ajv/**/*',
         'node_modules/ajv-formats/**/*',
         'node_modules/fast-deep-equal/**/*',

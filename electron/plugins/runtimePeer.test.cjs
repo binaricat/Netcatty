@@ -636,3 +636,30 @@ test("actual SDK directory call rejects an unnegotiated feature without sending 
   await host.request("plugin.activate", {});
   assert.equal(requests, 0);
 });
+
+test("SQLite file chooser is negotiated independently and preserves opaque revisions over RPC", async (t) => {
+  const { startPluginRuntime } = await import("./runtime/runtimePeer.mjs");
+  for (const enabled of [false, true]) {
+    const features = ["database.sqlite-fixture.v1", ...(enabled ? ["database.sqlite-file-fixture.v1"] : [])];
+    const { port1, port2 } = new MessageChannel(); let requests = 0;
+    const opened = { handleId: "opaque-file", revision: "opaque-revision", engine: "sqlite", fixture: true, readOnly: true, label: "Disposable SQLite file (read-only)" };
+    const host = new PluginRpcRouter({ pluginId: "com.example.database", send: (message) => port1.postMessage(message), handlers: {
+      "database.openSqliteFile": async (params) => { requests++; assert.deepEqual(params, {}); return opened; },
+      "database.close": async (params) => { assert.deepEqual(params, { handleId: opened.handleId, revision: opened.revision }); return null; },
+      "log.write": async () => null,
+    } });
+    port1.on("message", (message) => host.accept(message));
+    const peer = await startPluginRuntime({ port: port2,
+      config: { pluginId: "com.example.database", pluginVersion: "1.0.0", netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", enabledFeatures: features },
+      async loadPlugin() { return { default: { async activate(context) {
+        if (!enabled) await assert.rejects(context.database.openSqliteFile(), /unavailable/);
+        else {
+          const target = await context.database.openSqliteFile(); assert.deepEqual(target, opened);
+          await context.database.close({ handleId: target.handleId, revision: target.revision });
+        }
+      } } }; } });
+    t.after(async () => { await peer.dispose(); host.close(); port1.close(); port2.close(); });
+    await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: features });
+    await host.request("plugin.activate", {}); assert.equal(requests, enabled ? 1 : 0);
+  }
+});

@@ -1,22 +1,35 @@
 "use strict";
-// Trusted host worker. No plugin modules, paths, extensions or network endpoints.
+// Trusted host worker. Only host-selected fixture targets; no plugin paths or code.
 const { bindingCount } = require("./sqliteFixtureSql.cjs");
 const parentPort = { on: (event, listener) => process.on(event, listener), postMessage: (message) => process.send(message) };
 process.on("disconnect", () => process.exit(0));
 const { DatabaseSync, constants: C } = require("node:sqlite");
-const db = new DatabaseSync(":memory:", { allowExtension: false });
-db.enableDefensive(true);
-db.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 1000), title TEXT NOT NULL CHECK(length(title)<=2048), status TEXT NOT NULL CHECK(length(status)<=128)); INSERT INTO notes VALUES(1,'Synthetic launch checklist','open'),(2,'Disposable fixture review','done'),(3,'Parameter binding example','open');");
+const { assertFileIdentity } = require("./sqliteFileIdentity.cjs");
+let db; let schema; let target; let mode = "read";
 const safeFunctions = new Set(["count", "sum", "avg", "min", "max", "length", "lower", "upper", "substr", "substring", "coalesce", "ifnull", "nullif", "abs", "round", "typeof"]);
-const schema = { tables: [{ name: "notes", columns: db.prepare("PRAGMA table_info(notes)").all().map((c) => ({ name: c.name, type: c.type, primaryKey: c.pk === 1 })) }] };
-let mode = "read";
-db.setAuthorizer((action, arg1, arg2, database) => {
-  if (action === C.SQLITE_SELECT || action === C.SQLITE_RECURSIVE) return C.SQLITE_OK;
-  if (action === C.SQLITE_READ && (database === "main" || database === null) && arg1 === "notes") return C.SQLITE_OK;
-  if (action === C.SQLITE_FUNCTION && safeFunctions.has(String(arg2).toLowerCase())) return C.SQLITE_OK;
-  if (mode === "write" && database === "main" && arg1 === "notes" && [C.SQLITE_INSERT, C.SQLITE_UPDATE, C.SQLITE_DELETE].includes(action)) return C.SQLITE_OK;
-  return C.SQLITE_DENY;
-});
+function initialize(selectedTarget) {
+  target = selectedTarget;
+  if (target) assertFileIdentity(target);
+  db = new DatabaseSync(target ? target.path : ":memory:", { allowExtension: false, readOnly: Boolean(target), timeout: 100 });
+  db.enableDefensive(true);
+  if (target) {
+    assertFileIdentity(target);
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;");
+    const table = db.prepare("PRAGMA table_list('notes')").all().find((t) => t.schema === "main" && t.name === "notes");
+    if (!table || table.type !== "table") throw new Error("Ordinary notes table required");
+  } else {
+    db.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 1000), title TEXT NOT NULL CHECK(length(title)<=2048), status TEXT NOT NULL CHECK(length(status)<=128)); INSERT INTO notes VALUES(1,'Synthetic launch checklist','open'),(2,'Disposable fixture review','done'),(3,'Parameter binding example','open');");
+  }
+  schema = { tables: [{ name: "notes", columns: db.prepare("PRAGMA table_info(notes)").all().map((c) => ({ name: c.name, type: c.type || "ANY", primaryKey: c.pk > 0 })) }] };
+  db.setAuthorizer((action, arg1, arg2, database) => {
+    if (action === C.SQLITE_SELECT || action === C.SQLITE_RECURSIVE) return C.SQLITE_OK;
+    if (action === C.SQLITE_READ && (database === "main" || database === null) && arg1 === "notes") return C.SQLITE_OK;
+    if (action === C.SQLITE_FUNCTION && safeFunctions.has(String(arg2).toLowerCase())) return C.SQLITE_OK;
+    if (!target && mode === "write" && database === "main" && arg1 === "notes" && [C.SQLITE_INSERT, C.SQLITE_UPDATE, C.SQLITE_DELETE].includes(action)) return C.SQLITE_OK;
+    return C.SQLITE_DENY;
+  });
+  if (target) assertFileIdentity(target);
+}
 function scalar(value) {
   if (typeof value === "bigint") return value.toString();
   if (value instanceof Uint8Array) return `[BLOB ${value.byteLength} bytes: preview unavailable]`;
@@ -25,8 +38,13 @@ function scalar(value) {
   return value;
 }
 parentPort.on("message", ({ id, operation, request }) => {
-  const started = Date.now(); let statement;
+  const started = Date.now(); let statement; let fatal = !db;
   try {
+    if (!db) initialize(request.target);
+    fatal = true;
+    if (target) assertFileIdentity(target);
+    fatal = false;
+    if (target && request.mode === "write") throw new Error("File writes unavailable");
     if (operation === "schema") { parentPort.postMessage({ id, result: schema }); return; }
     if (bindingCount(request.sql) !== request.parameters.length) throw new Error("Binding count mismatch");
     mode = request.mode;
@@ -53,11 +71,14 @@ parentPort.on("message", ({ id, operation, request }) => {
       if (mode !== "write") throw new Error("Read requires a result statement");
       changes = Number(statement.run(...parameters).changes);
     }
+    fatal = true;
+    if (target) assertFileIdentity(target);
+    fatal = false;
     parentPort.postMessage({ id, result: { columns, rows, changes, truncated, elapsedMs: Date.now() - started } });
   } catch {
     // SQL diagnostics may contain input/values. Keep this public error bounded
     // and content-free; the editor retains the user's statement locally.
-    parentPort.postMessage({ id, error: "Statement rejected or failed: check SQL, bindings and fixture-only restrictions" });
+    parentPort.postMessage({ id, fatal, error: "Statement rejected or failed: check SQL, bindings and fixture-only restrictions" });
   } finally { statement?.close?.(); mode = "read"; }
 });
 parentPort.postMessage({ ready: true });

@@ -5,6 +5,9 @@ const path = require("node:path");
 const { PluginRpcError, RPC_ERRORS } = require("./rpcRouter.cjs");
 const { createDefinitionValidator } = require("./contractValidator.cjs");
 const { escapePermissionText } = require("./nativePermissionDecision.cjs");
+const { FIXTURE_DIRECTORY, fileIdentity, assertFileIdentity } = require("./sqliteFileIdentity.cjs");
+const FILE_FEATURE = "database.sqlite-file-fixture.v1";
+const FILE_RESOURCE = "sqlite:disposable-file";
 const FEATURE = "database.sqlite-fixture.v1";
 const RESOURCE = "sqlite:synthetic-notes";
 const fail = (code, message) => new PluginRpcError(RPC_ERRORS[code], message);
@@ -45,16 +48,17 @@ class PluginSqliteFixtureService {
       throw fail("unsupported", "Database feature was not negotiated");
     }
   }
-  get(handleId, context) {
+  get(handleId, context, revision) {
     const s = this.sessions.get(handleId);
     if (!s || ["pluginId", "runtimeId", "sourceOwner", "sourceId", "securityPrincipal"].some((k) => s.owner[k] !== context[k])) {
       throw fail("permissionDenied", "Unknown database session");
     }
+    if (s.target && revision !== s.revision) throw fail("permissionDenied", "Stale database revision");
     return s;
   }
-  async authorize(context, mode) {
-    await this.permissionEngine.authorize(context, { permission: `database.query.${mode}`, resources: [RESOURCE],
-      validateBeforeGrant: () => this.assertIdentity(context), reason: mode === "write" ? "Modify disposable synthetic notes after exact-statement review" : "Read disposable synthetic notes", allowedScopes: ["once", "application"] });
+  async authorize(context, mode, resource = RESOURCE) {
+    await this.permissionEngine.authorize(context, { permission: `database.query.${mode}`, resources: [resource],
+      validateBeforeGrant: () => this.assertIdentity(context), reason: mode === "write" ? "Modify disposable synthetic notes after exact-statement review" : resource === FILE_RESOURCE ? "Read a host-selected disposable SQLite file" : "Read disposable synthetic notes", allowedScopes: ["once", "application"] });
     await this.authenticate(context);
   }
   register(registry) {
@@ -67,32 +71,36 @@ class PluginSqliteFixtureService {
     }, { validateParams: (p) => validate(definition, p), metadata: { capability: "database", public: true, mutating: true } });
     route("openFixture", "DatabaseEmptyRequest", async function (_, context) {
       await this.authorize(context, "read");
-      if (this.sessions.size >= 8) throw fail("resourceExhausted", "Host database session budget reached");
-      if ([...this.sessions.values()].filter((s) => s.owner.runtimeId === context.runtimeId).length >= 2) throw fail("resourceExhausted", "Two database sessions per runtime maximum");
-      const s = { handleId: randomUUID(), owner: context, pending: null, worker: fork(require.resolve("./sqliteFixtureWorker.cjs").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`), [], { execArgv: ["--max-old-space-size=32"], env: { ELECTRON_RUN_AS_NODE: "1", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc"] }) };
-      this.sessions.set(s.handleId, s);
-      s.worker.on("error", () => this.closeSession(s, fail("unavailable", "SQLite worker unavailable")));
-      s.worker.on("exit", () => this.closeSession(s, fail("unavailable", "SQLite worker stopped")));
-      s.worker.on("message", (message) => {
-        if (!s.pending || message.id !== s.pending.id) return;
-        if (message.error) s.pending.reject(fail("invalidArgument", message.error));
-        else s.pending.resolve(message.result);
-      });
-      s.idle = setTimeout(() => this.closeSession(s), 10 * 60_000); s.idle.unref();
-      try { await this.run(s, "schema", {}, context); await this.authenticate(context); }
-      catch (error) { this.closeSession(s); throw error; }
-      return { handleId: s.handleId, engine: "sqlite", label: "Disposable synthetic notes", fixture: true };
+      return this.openSession(context);
     });
-    route("readSchema", "DatabaseHandleRequest", async function ({ handleId }, context) {
-      const s = this.get(handleId, context); await this.authorize(context, "read");
+    route("openSqliteFile", "DatabaseEmptyRequest", async function (_, context) {
+      const features = [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])];
+      if (process.platform !== "linux" || !features.includes(FILE_FEATURE) || !this.dialog?.showOpenDialog) throw fail("unsupported", "SQLite file chooser is unavailable");
+      const selection = await this.dialog.showOpenDialog({ title: "Open disposable SQLite file (read-only)", defaultPath: FIXTURE_DIRECTORY,
+        properties: ["openFile"], filters: [{ name: "Disposable SQLite", extensions: ["sqlite", "db"] }] });
+      await this.authenticate(context);
+      if (selection.canceled) return null;
+      let target;
+      try {
+        if (selection.filePaths?.length !== 1) throw new Error();
+        target = fileIdentity(selection.filePaths[0]);
+      } catch { throw fail("permissionDenied", "Select a regular disposable SQLite fixture without links or sidecars"); }
+      await this.authorize(context, "read", FILE_RESOURCE);
+      try { assertFileIdentity(target); }
+      catch { throw fail("failedPrecondition", "SQLite target is stale or unavailable"); }
+      return this.openSession(context, target);
+    });
+    route("readSchema", "DatabaseHandleRequest", async function ({ handleId, revision }, context) {
+      const s = this.get(handleId, context, revision); await this.authorize(context, "read", s.target ? FILE_RESOURCE : RESOURCE);
       return this.run(s, "schema", {}, context);
     });
     route("query", "DatabaseQueryRequest", async function (request, context) {
-      const s = this.get(request.handleId, context);
+      const s = this.get(request.handleId, context, request.revision);
+      if (s.target && request.mode === "write") throw fail("permissionDenied", "SQLite file targets are read-only");
       if (s.pending || s.reviewing) throw fail("failedPrecondition", "A database operation is already active");
       s.reviewing = true;
       try {
-        await this.authorize(context, request.mode);
+        await this.authorize(context, request.mode, s.target ? FILE_RESOURCE : RESOURCE);
         if (request.mode === "write") {
           if (!this.dialog?.showMessageBox) throw fail("permissionDenied", "A trusted write reviewer is unavailable");
           const decision = await this.dialog.showMessageBox({ type: "warning", title: "Review synthetic SQLite write", message: "Change disposable synthetic notes?",
@@ -100,17 +108,43 @@ class PluginSqliteFixtureService {
             buttons: ["Cancel", "Execute this statement"], defaultId: 0, cancelId: 0, noLink: true, signal: context.signal });
           if (decision.response !== 1) throw fail("permissionDenied", "Write was not approved");
         }
-        await this.authenticate(context); this.get(s.handleId, context);
+        await this.authenticate(context); this.get(s.handleId, context, s.revision);
         return await this.run(s, "query", request, context);
       } finally { s.reviewing = false; }
     });
-    for (const operation of ["cancel", "close"]) route(operation, "DatabaseHandleRequest", async function ({ handleId }, context) {
-      this.closeSession(this.get(handleId, context), fail("cancelled", "Database session closed; reopen a fresh fixture")); return null;
+    for (const operation of ["cancel", "close"]) route(operation, "DatabaseHandleRequest", async function ({ handleId, revision }, context) {
+      this.closeSession(this.get(handleId, context, revision), fail("cancelled", "Database session closed; reopen the target")); return null;
     });
   }
+  async openSession(context, target) {
+    if (this.sessions.size >= 8) throw fail("resourceExhausted", "Host database session budget reached");
+    if ([...this.sessions.values()].filter((s) => s.owner.runtimeId === context.runtimeId).length >= 2) throw fail("resourceExhausted", "Two database sessions per runtime maximum");
+    const s = { handleId: randomUUID(), target, revision: target ? randomUUID() : undefined, owner: context, pending: null, worker: fork(require.resolve("./sqliteFixtureWorker.cjs").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`), [], { execArgv: ["--max-old-space-size=32"], env: { ELECTRON_RUN_AS_NODE: "1", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc"] }) };
+    this.sessions.set(s.handleId, s);
+    s.worker.on("error", () => this.closeSession(s, fail("unavailable", "SQLite worker unavailable")));
+    s.worker.on("exit", () => this.closeSession(s, fail("unavailable", "SQLite worker stopped")));
+    s.worker.on("message", (message) => {
+      if (!s.pending || message.id !== s.pending.id) return;
+      if (message.fatal) this.closeSession(s, fail("failedPrecondition", "SQLite target is stale or unavailable"));
+      else if (message.error) s.pending.reject(fail("invalidArgument", message.error));
+      else s.pending.resolve(message.result);
+    });
+    s.idle = setTimeout(() => this.closeSession(s), 10 * 60_000); s.idle.unref();
+    try { await this.run(s, "schema", target ? { target } : {}, context); await this.authenticate(context); }
+    catch (error) { this.closeSession(s); throw error; }
+    return target
+      ? validate("DatabaseFileOpenResult", { handleId: s.handleId, revision: s.revision, engine: "sqlite", label: "Disposable SQLite file (read-only)", fixture: true, readOnly: true })
+      : { handleId: s.handleId, engine: "sqlite", label: "Disposable synthetic notes", fixture: true };
+  }
+  checkTarget(s) {
+    if (!s.target) return;
+    try { assertFileIdentity(s.target); }
+    catch { const error = fail("failedPrecondition", "SQLite target is stale or unavailable"); this.closeSession(s, error); throw error; }
+  }
   async run(s, operation, request, context) {
-    this.get(s.handleId, context);
+    this.get(s.handleId, context, s.revision);
     if (s.pending) throw fail("failedPrecondition", "A database operation is already active");
+    this.checkTarget(s);
     const id = randomUUID(); let timer; let abort;
     try {
       const result = await new Promise((resolve, reject) => {
@@ -120,7 +154,8 @@ class PluginSqliteFixtureService {
         timer = setTimeout(() => this.closeSession(s, fail("deadlineExceeded", "Database deadline exceeded; fixture discarded")), request.timeoutMs ?? 3000);
         if (context.signal?.aborted) abort(); else s.worker.send({ id, operation, request });
       });
-      await this.authenticate(context); this.get(s.handleId, context);
+      await this.authenticate(context); this.get(s.handleId, context, s.revision);
+      this.checkTarget(s);
       return validate(operation === "schema" ? "DatabaseSchemaResult" : "DatabaseQueryResult", result);
     } finally { clearTimeout(timer); context.signal?.removeEventListener("abort", abort); s.pending = null; }
   }
@@ -136,4 +171,4 @@ function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }
   catch { return false; }
 }
-module.exports = { PluginSqliteFixtureService, FEATURE, RESOURCE, sqliteFixtureAvailable };
+module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };

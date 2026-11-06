@@ -1,18 +1,18 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { PluginSqliteFixtureService, FEATURE, RESOURCE } = require("./sqliteFixtureService.cjs");
+const { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, RESOURCE, FILE_RESOURCE } = require("./sqliteFixtureService.cjs");
 const { PluginHostRpcRegistry } = require("./hostRpcRegistry.cjs");
 const fs = require("node:fs");
 const { setTimeout: delay } = require("node:timers/promises");
 function fixture(t, options = {}) {
   let source = "first"; let revoke; const grants = []; const prompts = [];
-  const identity = { pluginId: "com.netcatty.database-test", pluginVersion: "0.1.0", runtimeId: "runtime-one", runtimeKind: "browser", sourceOwner: "owner-first", sourceId: "first", securityPrincipal: "test-principal", manifest: { features: { optional: [FEATURE] } } };
+  const identity = { pluginId: "com.netcatty.database-test", pluginVersion: "0.1.0", runtimeId: "runtime-one", runtimeKind: "browser", sourceOwner: "owner-first", sourceId: "first", securityPrincipal: "test-principal", manifest: { features: { optional: [FEATURE, FILE_FEATURE] } } };
   const service = new PluginSqliteFixtureService({ enabled: options.enabled ?? true,
     database: { getActivePlugin: () => ({ enabled: true, source: { id: source } }), getRetainedPluginSource: () => ({ id: source }), privateOwner: () => `owner-${source}`, publicPluginId: () => identity.pluginId },
     runtimeSupervisor: { getRuntimeIdentity: () => identity },
     permissionEngine: { onDidRevoke: (fn) => { revoke = fn; return { dispose() {} }; }, authorize: async (c, d) => { grants.push(d); await options.authorize?.(c, d); d.validateBeforeGrant(); } },
-    dialog: { showMessageBox: async (p) => { prompts.push(p); return options.review ? options.review(p) : { response: 1 }; } },
+    dialog: { showOpenDialog: options.choose, showMessageBox: async (p) => { prompts.push(p); return options.review ? options.review(p) : { response: 1 }; } },
   });
   const registry = new PluginHostRpcRegistry(); service.register(registry);
   const routes = registry.createRoutes({ ...identity, assertCurrent() {} });
@@ -235,4 +235,141 @@ test("malformed SQL and oversized result columns reject; previews stay bounded a
   assert.equal(longCell.truncated, true); assert.equal(longCell.rows[0][0].length, 2048);
   assert.equal(session.pending, null); assert.equal(session.reviewing, false);
   assert.equal((await query(f, id, "SELECT count(*) FROM notes")).rows[0][0], "3");
+});
+
+// M2 files are generated only inside the fixed evidence gate. Never user databases.
+const { DatabaseSync } = require("node:sqlite");
+const { randomUUID } = require("node:crypto");
+const { FIXTURE_DIRECTORY } = require("./sqliteFileIdentity.cjs");
+function disposableFile(t) {
+  fs.mkdirSync(FIXTURE_DIRECTORY, { recursive: true });
+  const file = `${FIXTURE_DIRECTORY}/test-${randomUUID()}.sqlite`;
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, status TEXT); INSERT INTO notes VALUES(1,'File fixture','open');"); db.close();
+  t.after(() => { for (const suffix of ["", "-wal", "-shm", "-journal", ".old"]) fs.rmSync(file + suffix, { force: true }); });
+  return file;
+}
+const chooseFile = (file) => async () => ({ canceled: false, filePaths: [file] });
+const fileRequest = (opened) => ({ handleId: opened.handleId, revision: opened.revision });
+function fileQuery(f, opened, sql = "SELECT title FROM notes WHERE id = ?", extra = {}) {
+  return f.call("query", { ...fileRequest(opened), sql, parameters: [1], mode: "read", ...extra });
+}
+test("Linux chooser returns opaque revision; real file read/close stays read-only and memory remains usable", linuxOnly, async (t) => {
+  const file = disposableFile(t); const before = fs.readFileSync(file); let dialog;
+  const f = fixture(t, { choose: async (options) => { dialog = options; return chooseFile(file)(); } });
+  const opened = await f.call("openSqliteFile");
+  assert.deepEqual(Object.keys(opened).sort(), ["engine", "fixture", "handleId", "label", "readOnly", "revision"]);
+  assert.equal(opened.readOnly, true); assert.equal(JSON.stringify(opened).includes(file), false);
+  assert.deepEqual(dialog.properties, ["openFile"]); assert.equal(dialog.defaultPath, FIXTURE_DIRECTORY);
+  assert.deepEqual((await fileQuery(f, opened)).rows, [["File fixture"]]);
+  assert.equal((await f.call("readSchema", fileRequest(opened))).tables[0].name, "notes");
+  await assert.rejects(fileQuery(f, opened, "DELETE FROM notes", { parameters: [], mode: "write" }), /read-only/);
+  for (const sql of ["DELETE FROM notes", "PRAGMA query_only=OFF", "ATTACH ':memory:' AS escape", "SELECT * FROM sqlite_master", "SELECT load_extension('no')"]) {
+    await assert.rejects(fileQuery(f, opened, sql, { parameters: [] }), /rejected|failed/);
+  }
+  assert.equal(f.prompts.length, 0); assert.ok(f.grants.every((g) => g.resources[0] === FILE_RESOURCE));
+  const child = f.service.sessions.get(opened.handleId).worker; const exited = observeExit(child);
+  await f.call("close", fileRequest(opened)); await assertReaped(t, child, exited, Date.now());
+  await assert.rejects(fileQuery(f, opened), /Unknown/);
+  assert.deepEqual(fs.readFileSync(file), before);
+  for (const suffix of ["-wal", "-shm", "-journal"]) assert.equal(fs.existsSync(file + suffix), false);
+  const memory = await open(f); assert.equal((await query(f, memory, "SELECT count(*) FROM notes")).rows[0][0], "3");
+});
+test("Linux chooser cancellation, feature gate, injected path and dialog failure leave no session", linuxOnly, async (t) => {
+  let count = 0;
+  const f = fixture(t, { choose: async () => { count++; return { canceled: true, filePaths: [] }; } });
+  assert.equal(await f.call("openSqliteFile"), null); assert.equal(f.grants.length, 0); assert.equal(f.service.sessions.size, 0);
+  await assert.rejects(f.call("openSqliteFile", { path: `${FIXTURE_DIRECTORY}/invented.db` }), /contract/); assert.equal(count, 1);
+  f.identity.manifest.features.optional = [FEATURE]; await assert.rejects(f.call("openSqliteFile"), /unavailable/); assert.equal(count, 1);
+  const g = fixture(t, { choose: async () => { throw new Error("Dialog unavailable"); } });
+  await assert.rejects(g.call("openSqliteFile"), /Dialog unavailable/); assert.equal(g.service.sessions.size, 0);
+});
+test("Linux chooser revalidates source and permission revocation after native dialog", linuxOnly, async (t) => {
+  const file = disposableFile(t);
+  for (const change of ["swap", "revoke"]) {
+    let resume; const f = fixture(t, { choose: () => new Promise((r) => { resume = r; }) });
+    const pending = f.call("openSqliteFile"); while (!resume) await new Promise(setImmediate);
+    f[change](); resume({ canceled: false, filePaths: [file] });
+    await assert.rejects(pending, /binding|policy changed/); assert.equal(f.service.sessions.size, 0);
+  }
+});
+test("Linux chooser rejects symlinks, hardlinks, outside paths, wrong extensions and dangling sidecars", linuxOnly, async (t) => {
+  const file = disposableFile(t); const other = disposableFile(t);
+  fs.unlinkSync(other); fs.symlinkSync(file, other);
+  const f = fixture(t, { choose: chooseFile(other) }); await assert.rejects(f.call("openSqliteFile"), /regular disposable/);
+  fs.unlinkSync(other); fs.linkSync(file, other);
+  await assert.rejects(f.call("openSqliteFile"), /regular disposable/); fs.unlinkSync(other);
+  fs.symlinkSync("/nonexistent-disposable-target", file + "-shm");
+  const g = fixture(t, { choose: chooseFile(file) }); await assert.rejects(g.call("openSqliteFile"), /regular disposable/);
+  for (const invalid of ["/workspace/agent-tools/database/m2-chooser/outside.db", file + ".txt"]) {
+    const h = fixture(t, { choose: chooseFile(invalid) }); await assert.rejects(h.call("openSqliteFile"), /regular disposable/);
+  }
+  assert.equal(f.service.sessions.size + g.service.sessions.size, 0);
+});
+test("Linux chooser rejects a replacement or symlink swapped during approval", linuxOnly, async (t) => {
+  for (const link of [false, true]) {
+    const file = disposableFile(t); const replacement = disposableFile(t);
+    const f = fixture(t, { choose: chooseFile(file), authorize: () => {
+      fs.renameSync(file, file + ".old");
+      if (link) fs.symlinkSync(replacement, file); else fs.copyFileSync(replacement, file);
+    } });
+    await assert.rejects(f.call("openSqliteFile"), /stale/); assert.equal(f.service.sessions.size, 0);
+  }
+});
+test("Linux worker independently rejects a swap after host preflight and reaps failed open", linuxOnly, async (t) => {
+  const file = disposableFile(t); const f = fixture(t, { choose: chooseFile(file) });
+  const run = f.service.run.bind(f.service); let child; let exited;
+  f.service.run = (session, ...args) => {
+    child = session.worker; exited = observeExit(child);
+    const send = child.send.bind(child);
+    child.send = (message) => { fs.renameSync(file, file + ".old"); fs.copyFileSync(file + ".old", file); return send(message); };
+    return run(session, ...args);
+  };
+  await assert.rejects(f.call("openSqliteFile"), /stale/);
+  await assertReaped(t, child, exited, Date.now()); assert.equal(f.service.sessions.size, 0);
+});
+test("Linux file revisions and owners reject stale callers; changed/deleted files invalidate sessions", linuxOnly, async (t) => {
+  for (const change of ["replace", "delete", "content"]) {
+    const file = disposableFile(t); const f = fixture(t, { choose: chooseFile(file) }); const opened = await f.call("openSqliteFile");
+    for (const revision of [undefined, "wrong"]) await assert.rejects(f.call("readSchema", { handleId: opened.handleId, ...(revision ? { revision } : {}) }), /revision/);
+    const owner = f.service.sessions.get(opened.handleId).owner;
+    assert.throws(() => f.service.get(opened.handleId, { ...owner, runtimeId: "foreign" }, opened.revision), /Unknown/);
+    if (change === "content") { const db = new DatabaseSync(file); db.exec("UPDATE notes SET title='changed'"); db.close(); }
+    else { fs.renameSync(file, file + ".old"); if (change === "replace") fs.copyFileSync(file + ".old", file); }
+    await assert.rejects(fileQuery(f, opened), /stale/); assert.equal(f.service.sessions.size, 0);
+    await assert.rejects(fileQuery(f, opened), /Unknown/);
+  }
+});
+test("Linux WAL/SHM and rollback journal are explicitly gated, including sidecars appearing after open", linuxOnly, async (t) => {
+  const file = disposableFile(t); const writer = new DatabaseSync(file);
+  writer.exec("PRAGMA journal_mode=WAL; INSERT INTO notes VALUES(2,'WAL fixture','open')");
+  assert.ok(fs.existsSync(file + "-wal")); assert.ok(fs.existsSync(file + "-shm"));
+  const f = fixture(t, { choose: chooseFile(file) });
+  try { await assert.rejects(f.call("openSqliteFile"), /regular disposable/); } finally { writer.close(); }
+  // Checkpointed WAL-header files also remain gated: SQLite could create sidecars.
+  await assert.rejects(f.call("openSqliteFile"), /regular disposable/);
+  const rollback = disposableFile(t); const g = fixture(t, { choose: chooseFile(rollback) });
+  const opened = await g.call("openSqliteFile"); fs.writeFileSync(rollback + "-journal", "disposable sentinel");
+  await assert.rejects(fileQuery(g, opened), /stale/); assert.equal(g.service.sessions.size, 0);
+});
+test("Linux exclusive lock fails promptly and a fresh read succeeds after unlock", linuxOnly, async (t) => {
+  const file = disposableFile(t);
+  // Locks must belong to another process: closing any fd for the same inode in
+  // this test process would release its POSIX locks during host identity checks.
+  const { spawn } = require("node:child_process");
+  const writer = spawn(process.execPath, ["-e", `
+    const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
+    db.exec("BEGIN EXCLUSIVE"); process.send("locked");
+    process.once("message", () => { db.exec("ROLLBACK"); db.close(); process.exit(0); });
+  `, file], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  t.after(() => { if (writer.exitCode === null) writer.kill("SIGKILL"); });
+  const writerExit = observeExit(writer);
+  await new Promise((resolve, reject) => { writer.once("message", resolve); writer.once("error", reject); writer.once("exit", () => reject(new Error("Lock holder exited early"))); });
+  const f = fixture(t, { choose: chooseFile(file) }); const started = Date.now();
+  try { await assert.rejects(f.call("openSqliteFile"), /stale|unavailable/); }
+  finally { writer.send("release"); await writerExit; }
+  const elapsed = Date.now() - started; assert.ok(elapsed >= 80 && elapsed < 2000, `busy timeout: ${elapsed} ms`);
+  t.diagnostic(JSON.stringify({ busyOpenMs: elapsed })); assert.equal(f.service.sessions.size, 0);
+  const opened = await f.call("openSqliteFile"); assert.deepEqual((await fileQuery(f, opened)).rows, [["File fixture"]]);
+  await f.call("close", fileRequest(opened));
 });

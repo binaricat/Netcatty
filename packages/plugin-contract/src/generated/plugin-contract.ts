@@ -194,12 +194,24 @@ export type CredentialRef = {
 
 export type DatabaseEmptyRequest = Record<string, never>;
 
+export type DatabaseFileFixtureFeature = "database.sqlite-file-fixture.v1";
+
+export type DatabaseFileOpenResult = {
+  handleId: DatabaseHandle;
+  revision: DatabaseHandle;
+  engine: "sqlite";
+  label: "Disposable SQLite file (read-only)";
+  fixture: true;
+  readOnly: true;
+};
+
 export type DatabaseFixtureFeature = "database.sqlite-fixture.v1";
 
 export type DatabaseHandle = string;
 
 export type DatabaseHandleRequest = {
   handleId: DatabaseHandle;
+  revision?: DatabaseHandle;
 };
 
 export type DatabaseOpenResult = {
@@ -216,6 +228,7 @@ export type DatabaseQueryRequest = {
   mode: "read" | "write";
   maxRows?: number;
   timeoutMs?: number;
+  revision?: DatabaseHandle;
 };
 
 export type DatabaseQueryResult = {

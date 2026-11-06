@@ -520,3 +520,16 @@ test("production host composition does not advertise or prompt for unavailable d
     (error) => error.code === -32012 && /unavailable/.test(error.message));
   assert.equal(authorizations, 0); assert.equal(prompts, 0); assert.equal(probes, 0);
 });
+
+test("SQLite chooser feature follows the default-off experiment and Linux gate", (t) => {
+  const { sqliteFixtureAvailable, FILE_FEATURE } = require("./sqliteFixtureService.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-chooser-feature-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const enabled of [false, true]) {
+    const service = createPluginHostService({ ...createOptions(path.join(root, String(enabled))), env: enabled ? { NETCATTY_EXPERIMENTAL_DATABASE: "1" } : {} });
+    t.after(() => service.database.close());
+    const expected = enabled && process.platform === "linux" && sqliteFixtureAvailable();
+    assert.equal(service.runtimeSupervisor.supportedFeatures.includes(FILE_FEATURE), expected);
+    assert.equal(service.packageStore.supportedFeatures.includes(FILE_FEATURE), expected);
+  }
+});

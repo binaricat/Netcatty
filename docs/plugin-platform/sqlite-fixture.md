@@ -5,7 +5,8 @@
 and defensive-mode support. It is off by default, independent of advanced
 plugin development mode. Public types come from the canonical contract schema.
 
-The only target is an in-memory, synthetic `notes` fixture. There is no path,
+The original target is an in-memory, synthetic `notes` fixture. M2 adds the
+restricted Linux chooser described below. There is no path,
 URL, connection string, executable, argument, environment or credential field.
 The host selects a fixed checked-in subprocess script and its own executable.
 Private IPC carries validated operations. The subprocess inherits only
@@ -14,7 +15,7 @@ Plugin scripts never run there. No DBX or external driver is loaded.
 
 Both `database.query.read` and `database.query.write` default to Ask. The existing
 owner-aware permission engine handles declarations, policy, grants and audit.
-Every write additionally presents the exact immutable SQL and bound parameters
+Every in-memory write additionally presents the exact immutable SQL and bound parameters
 in a native host dialog with Cancel as default; generic Allow cannot skip it.
 The service rechecks owner/runtime/feature/lock/policy/session after each await.
 Revocation closes sessions and prevents late approved actions. Audit contains
@@ -62,10 +63,36 @@ intermediate value can allocate before preview bounds apply. A parent crash
 during synchronous native execution is not covered by the IPC-disconnect hook.
 Hard native-memory containment, parent-death cleanup and bounded cleanup under
 host overload remain production gates before arbitrary files or broader SQL
-are exposed. The experimental feature remains default-off and fixture-only.
+are exposed. The experimental feature remains default-off and disposable-fixture-only.
 
-No user database opener exists in this slice. A future file opener must be a
-host chooser returning identity-bound opaque handles, with path-swap defenses,
-read-only open, integrity checks, and worker resource qualification. PostgreSQL
-and MySQL require separately reviewed host driver/TLS/credential/tunnel services;
-the plugin's engine-neutral results and schema types are not claims of support.
+## M2 restricted Linux file chooser
+
+`database.sqlite-file-fixture.v1` is negotiated separately, under the same
+experiment flag on Linux. `database.openSqliteFile({})` calls the injected
+Electron native chooser; cancellation returns null. No plugin path is accepted.
+Only direct regular `.sqlite`/`.db` files under the fixed evidence directory
+`/workspace/agent-tools/database/m2-chooser/fixtures/` are admitted. This is not
+a general user database opener. The worker still exposes only ordinary `notes`.
+
+Approval binds realpath, device/inode, size, mtime and ctime. Symlinks,
+noncanonical ancestors, hard links, WAL headers, and any WAL/SHM/journal sidecar
+are rejected. Checks run after approval and before/after worker open and queries.
+Changes invalidate sessions. These checks detect stable path/content changes;
+they do not eliminate native pathname-open TOCTOU/ABA races against hostile
+local writers. Keep the directory trusted and disposable.
+
+The result has only an opaque handle, required revision, constant display label,
+engine, fixture and readOnly flags. File requests must echo the revision; memory
+requests remain backward compatible. Owner/runtime/source checks still apply.
+The distinct read resource is `sqlite:disposable-file`. File writes are denied
+before any write grant/review and independently by the worker, SQLite read-only
+open and query_only. Defensive mode, trusted_schema off, a 100 ms busy timeout,
+existing result limits and worker deadlines apply. Cancellation kills the worker;
+it does not delete the fixture file. Close can release a target after deletion.
+
+Tests cover chooser cancellation, feature negotiation, file read/close/reap,
+read-only defenses, revisions/ownership, chooser/approval/worker-boundary swaps,
+content changes, deletion, sidecar gates and an external-process exclusive lock.
+WAL correctness, corrupt files, concurrent sidecar races, hostile filesystem
+writers, arbitrary schemas, file writes and hard resource isolation remain
+unqualified. PostgreSQL/MySQL and other platforms are out of scope.
