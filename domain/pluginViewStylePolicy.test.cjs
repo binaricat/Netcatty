@@ -24,3 +24,9 @@ test("plugin CSS rejects network loads, escapes and access outside the surface",
   for (const attack of attacks) assert.throws(() => validatePluginStylesheet(attack), undefined, attack);
   assert.throws(() => validatePluginStylesheet('x'.repeat(65537)));
 });
+
+test('host typography and control tokens are readable but never writable', () => {
+  assert.doesNotThrow(() => validatePluginStylesheet('.view{font-family:var(--font-sans);border-radius:var(--radius);border-color:hsl(var(--input));outline-color:hsl(var(--ring));background:hsl(var(--accent));font-family:var(--font-mono)}'));
+  assert.throws(() => validatePluginStylesheet('.view{--font-sans:evil}'));
+  assert.throws(() => validatePluginStylesheet('.view{font-family:var(--private-host-setting)}'));
+});

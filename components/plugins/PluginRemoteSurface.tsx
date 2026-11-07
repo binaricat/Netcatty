@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LazyLoadBoundary } from '../ui/lazy-load-boundary';
+import { bindPluginDialogFocus } from './pluginDialogFocus';
+import { PluginHostIcon } from './PluginHostIcon';
 import { PluginViewPopover } from './PluginViewPopover';
 import { createPortal } from 'react-dom';
 import { validatePluginRemoteTree } from '@/domain/pluginRemoteTreePolicy.cjs';
@@ -62,6 +64,7 @@ function RemoteElement({ node, settled }: { node: RemoteNode; settled: boolean }
       if (event.currentTarget instanceof event.currentTarget.ownerDocument.defaultView!.HTMLInputElement) setLocalChecked(event.currentTarget.checked);
     };
   }
+  if (node.element === 'span' && attrs['data-plugin-icon']) return <span {...props} ref={undefined} aria-hidden="true" style={{ display: 'inline-flex', flexShrink: 0, pointerEvents: 'none' }}><PluginHostIcon name={attrs['data-plugin-icon']} /></span>;
   return React.createElement(node.element, props, ...(node.element === 'textarea' && remoteValue !== undefined ? [] : node.children).map((child) => <RemoteElement key={child.id} node={child} settled={settled} />));
 }
 
@@ -90,6 +93,7 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled }: { settled
     shadowRef.current = root;
     setShadow(root);
   }, []);
+  useEffect(() => shadow ? bindPluginDialogFocus(shadow) : undefined, [shadow]);
   useEffect(() => {
     if (!shadow) return;
     const listener = (event: Event) => {

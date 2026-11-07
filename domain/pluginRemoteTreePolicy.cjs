@@ -5,6 +5,7 @@ const { validatePluginInlineStyle } = require("./pluginViewStylePolicy.cjs");
 // These are HTML primitives, not a fixed design-system component catalogue.
 // Active elements, custom elements and URL attributes need separate authority.
 const ELEMENTS = new Set(["form", "img", "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "main", "aside", "nav", "ul", "ol", "li", "dl", "dt", "dd", "strong", "em", "small", "b", "i", "code", "pre", "blockquote", "br", "hr", "table", "thead", "tbody", "tfoot", "tr", "th", "td", "button", "input", "textarea", "label", "select", "option", "fieldset", "legend", "progress", "details", "summary"]);
+const HOST_ICON_NAMES = new Set(["database", "plus", "file-code", "play", "square", "x", "chevron-right", "chevron-down", "table", "eye", "search", "refresh", "sparkles", "unplug", "folder", "key", "check", "alert-circle", "loader", "arrow-right", "panel-left", "shield", "settings"]);
 const VOID_ELEMENTS = new Set(["br", "hr", "img", "input"]);
 const ATTRIBUTES = new Set(["lang", "dir", "anchor", "src", "alt", "width", "height", "class", "id", "title", "role", "style", "name", "placeholder", "value", "checked", "disabled", "readonly", "required", "multiple", "selected", "type", "for", "tabindex", "min", "max", "step", "minlength", "maxlength", "rows", "cols", "colspan", "rowspan", "scope", "open", "autocomplete"]);
 const INPUT_TYPES = new Set(["text", "search", "email", "url", "tel", "number", "password", "checkbox", "radio", "range", "date", "time", "datetime-local", "color", "button"]);
@@ -24,6 +25,7 @@ function validateAttribute(element, name, value) {
   if (typeof name !== "string" || !/^[a-z][a-z0-9-]{0,79}$/u.test(name) || (!ATTRIBUTES.has(name) && !/^aria-[a-z0-9-]+$/u.test(name) && !/^data-[a-z0-9-]+$/u.test(name))) throw new TypeError("Forbidden view attribute");
   if (value === null) return;
   if (typeof value !== "string" || value.length > MAX_VALUE || value.includes("\0")) throw new TypeError("Invalid view attribute value");
+  if (name === "data-plugin-icon" && (!HOST_ICON_NAMES.has(value) || (element && element !== "span"))) throw new TypeError("Forbidden host icon");
   if (name === "type" && element === "input" && !INPUT_TYPES.has(value.toLowerCase())) throw new TypeError("Forbidden input type");
   if (name === "type" && element === "button" && !["button", "reset", "submit"].includes(value.toLowerCase())) throw new TypeError("Forbidden button type");
   if (name === "src" && (!/^asset:[a-zA-Z0-9_-][a-zA-Z0-9_./-]{0,255}$/.test(value) || value.slice(6).split("/").some((part) => !part || part === "." || part === ".."))) throw new TypeError("Only package images are permitted");
@@ -43,6 +45,7 @@ function validatePluginRemoteTree(root) {
     if (node.type !== 1 || typeof node.element !== "string" || !ELEMENTS.has(node.element)
       || !Array.isArray(node.children) || !record(node.attributes)
       || Object.keys(node).some((key) => !["id", "type", "element", "attributes", "children"].includes(key))) throw new TypeError("Forbidden view element");
+    if (Object.hasOwn(node.attributes, "data-plugin-icon") && (node.element !== "span" || node.children.length)) throw new TypeError("Host icons must be span leaves");
     if (VOID_ELEMENTS.has(node.element) && node.children.length) throw new TypeError("Void view elements cannot have children");
     const attributes = Object.entries(node.attributes);
     if (attributes.length > 64) throw new TypeError("Too many view attributes");
@@ -78,4 +81,4 @@ function validatePluginMutationBatch(batch) {
   }
   return true;
 }
-module.exports = { validatePluginRemoteTree, validatePluginMutationBatch, validateAttribute, ELEMENTS };
+module.exports = { validatePluginRemoteTree, validatePluginMutationBatch, validateAttribute, ELEMENTS, HOST_ICON_NAMES };

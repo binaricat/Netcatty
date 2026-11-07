@@ -44,3 +44,11 @@ test("void children are rejected in snapshots and mutation insertions", () => {
     assert.throws(() => validatePluginMutationBatch([[0, "~", node, 0]]), /Void view elements/);
   }
 });
+
+test('host icon requests accept only fixed decorative span leaves', () => {
+  const icon = (name, element = 'span', children = []) => ({ children: [{ id: 'icon', type: 1, element, attributes: { 'data-plugin-icon': name }, children }] });
+  assert.doesNotThrow(() => validatePluginRemoteTree(icon('database')));
+  for (const name of ['constructor', '__proto__', 'https://invalid/icon.svg', '../x', '<svg>', 'not-an-icon']) assert.throws(() => validatePluginRemoteTree(icon(name)));
+  assert.throws(() => validatePluginRemoteTree(icon('database', 'button')));
+  assert.throws(() => validatePluginRemoteTree(icon('database', 'span', [{ id: 'text', type: 3, data: 'hidden text' }])));
+});

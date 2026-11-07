@@ -161,3 +161,25 @@ library or malicious plugin has been exhaustively verified.
   context assignment in `TerminalLayerSidePanelSection.tsx`; the newly added
   host-rendering modules have no reported errors. This does not turn the whole
   project check into a passing check.
+
+## Host visual primitives (local coordinated host/plugin build)
+
+Views can read `--font-sans`, `--font-mono`, `--radius`, `--input`, `--ring`,
+`--accent`, `--accent-foreground`, and `--destructive` in addition to the semantic
+colors above. These variables cannot be assigned by plugin styles. This requires
+a host build containing the corresponding stylesheet policy; older builds reject
+unsupported variables rather than weakening stylesheet validation.
+
+A decorative leaf `<span data-plugin-icon="database" aria-hidden="true" />`
+requests an original, statically imported host Lucide icon. Names are explicitly
+listed in `domain/pluginRemoteTreePolicy.cjs` and mapped in
+`components/plugins/PluginHostIcon.tsx`, with a parity test. Unknown names,
+non-span requests and icon children reject. No path, SVG, URL, arbitrary import,
+module lookup or event callback is accepted. Icons are fixed at 16px and ignore
+pointer events; put an accessible name on the surrounding button. User-supplied
+SVG remains forbidden.
+
+Within a surface, a `[role="dialog"][aria-modal="true"]` element moves keyboard
+focus to its first control, contains Tab/Shift+Tab and restores the local trigger
+when removed. The plugin owns its Escape handler. This does not create a trusted
+host permission dialog, escape clipping, or move focus outside the closed root.

@@ -18,7 +18,7 @@ test('plugin surface forwards its own input and contains malformed updates and r
   const { PluginRemoteSurface } = await import('./PluginRemoteSurface');
   const events: unknown[] = [];
   const tree = { children: [{ id: '1', type: 1, element: 'div', attributes: { class: 'card', style: 'display:grid;gap:8px' }, children: [
-    { id: '2', type: 1, element: 'button', attributes: { type: 'button', 'data-netcatty-remote-node': 'forged' }, children: [{ id: '3', type: 3, data: '<b>Hello</b>' }] },
+    { id: '2', type: 1, element: 'button', attributes: { type: 'button', 'data-netcatty-remote-node': 'forged' }, children: [{ id: 'icon', type: 1, element: 'span', attributes: { 'data-plugin-icon': 'database' }, children: [] }, { id: '3', type: 3, data: '<b>Hello</b>' }] },
     { id: '4', type: 1, element: 'input', attributes: { type: 'text', value: '' }, children: [] },
   ] }] };
   const root = createRoot(document.getElementById('root')!);
@@ -27,6 +27,9 @@ test('plugin surface forwards its own input and contains malformed updates and r
     assert.ok(captured); assert.equal(document.querySelector('[data-plugin-remote-surface]')?.querySelector('button'), null);
     assert.equal(captured!.querySelector('button')?.textContent, '<b>Hello</b>');
     assert.equal(captured!.querySelector('button')?.getAttribute('data-netcatty-remote-node'), '2');
+    assert.equal(captured!.querySelector<HTMLElement>('[data-plugin-icon]')?.style.pointerEvents, 'none');
+    assert.equal(captured!.querySelector<HTMLElement>('[data-plugin-icon]')?.style.display, 'inline-flex');
+    assert.ok(captured!.querySelector('[data-plugin-icon] svg'));
     await act(async () => { captured!.querySelector('button')!.click(); });
     assert.deepEqual(events, [{ nodeId: '2', type: 'click' }]);
     const input = captured!.querySelector('input')!; input.value = 'typed';

@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { JSDOM } from 'jsdom';
+import { bindPluginDialogFocus } from './pluginDialogFocus';
+test('plugin modal focuses, traps Tab, and restores its local trigger', async () => {
+  const dom = new JSDOM('<div></div>', { pretendToBeVisual: true });
+  const shadow = dom.window.document.querySelector('div')!.attachShadow({ mode: 'closed' });
+  shadow.innerHTML = '<button id="trigger">Open</button>';
+  const trigger = shadow.querySelector<HTMLButtonElement>('#trigger')!; trigger.focus();
+  const dispose = bindPluginDialogFocus(shadow);
+  const dialog = dom.window.document.createElement('section');
+  dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
+  dialog.innerHTML = '<button id="first">Start</button><button disabled>Disabled</button><input id="last">'; shadow.append(dialog);
+  await new Promise(resolve => dom.window.setTimeout(resolve, 0));
+  assert.equal(shadow.activeElement?.id, 'first');
+  const first = dialog.querySelector<HTMLButtonElement>('#first')!;
+  first.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+  assert.equal(shadow.activeElement?.id, 'last');
+  shadow.activeElement!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  assert.equal(shadow.activeElement?.id, 'first');
+  dialog.remove(); await new Promise(resolve => dom.window.setTimeout(resolve, 0));
+  assert.equal(shadow.activeElement, trigger);
+  dispose(); dom.window.close();
+});
