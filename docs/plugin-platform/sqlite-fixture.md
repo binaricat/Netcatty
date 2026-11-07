@@ -128,3 +128,56 @@ under the M3b evidence directory. It contains `customers`, `products`, `orders`,
 `order_items` and view `order_totals`. Its SHA and test results are recorded in
 `fixture.json` and `astra-m3b-multitable-report.md` in the evidence workspace.
 Native full-host GUI/chooser/keychain/IME acceptance remains the next gate.
+
+## Gate C held identity and strict WAL rejection (Linux)
+
+The implementation now supersedes M2's pathname-only identity checks for
+fixture inode binding. `database.sqlite-fd-identity.fixture.v1` is advertised
+with the existing default-off Linux file experiment. All file operations use
+this hardening, including callers that only negotiate the earlier file feature;
+there is no pathname-only fallback or new plugin-supplied path field.
+
+Admission walks directories using held O_DIRECTORY|O_NOFOLLOW descriptors and
+opens the main file O_RDONLY|O_NOFOLLOW. The main descriptor stays held across
+approval and the session and is inherited by the worker as fd 4. Validation uses
+fstat plus pathname/ancestor checks, link count, bounded size (32 MiB maximum),
+mtime/ctime and SHA-256 through the held fd. Fingerprinting catches same-size
+rewrites even on filesystems whose timestamps do not advance between writes.
+Old saved identities without a fingerprint remain readable; a successful reopen
+acquires a fingerprint for the session, and new saves include it. Persisted
+records and public responses never contain descriptors.
+
+SQLite canonicalizes `/proc/self/fd/4` back to a pathname. The worker therefore
+also audits its newly opened native regular-file descriptors immediately after
+DatabaseSync construction, before schema/data operations. Exactly one must
+match the held inode and metadata. An unexpected descriptor or identity fails
+closed. The verified native descriptor is checked around operations as well.
+Holding the original inode prevents inode-reuse ABA; the native-fd audit catches
+a substituted open even if the pathname has already been restored. This is
+verified-inode reopening, not a custom fd-native SQLite VFS. A rejected native
+open can transiently touch a replacement pathname; it cannot publish its schema
+or rows. Procfs/kernel integrity and trusted single-purpose worker code are
+assumptions, not an arbitrary-user-file safety claim.
+
+Identity checks no longer reopen and close the main inode, which would release
+all POSIX locks for that inode in the checking process. Tests retain a shared
+SQLite transaction through 100 identity checks while a separate process fails
+three exclusive-lock attempts at the 100 ms busy timeout, then succeeds after
+rollback. Session close/cancel/deadline kill and reap the worker; the host closes
+its held descriptors. Pending permission abort/revoke/shutdown also closes them.
+
+WAL remains explicitly rejected: no live-reader feature is advertised. WAL
+headers and any WAL/SHM/rollback-journal entry, including dangling and external
+symlinks, are rejected through the held main/directory identities. Tests include
+prepared WAL files and concurrent hostile sidecar replacement. No checkpoint,
+recovery, live WAL or atomic snapshot is qualified. In particular, raw in-place
+writes that ignore SQLite advisory locking can race inside a native call;
+pre/post validation is not an atomic content snapshot and cannot prove zero SHM
+side effects during an adversarial journal-mode transition. A qualified VFS or
+immutable snapshot design is still needed for that stronger guarantee. Boundary
+rewrite/truncate races fail closed; this is not a guarantee against content being
+changed and restored entirely within a native call and filesystem timestamp tick.
+
+The fixed M2/M3b directories, mock-only AI, readonly file surface and existing M1
+resource/parent-death limitations remain. General user files and other platforms
+are not admitted by this gate.

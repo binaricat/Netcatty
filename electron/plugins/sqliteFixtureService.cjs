@@ -5,11 +5,12 @@ const path = require("node:path");
 const { PluginRpcError, RPC_ERRORS } = require("./rpcRouter.cjs");
 const { createDefinitionValidator } = require("./contractValidator.cjs");
 const { escapePermissionText } = require("./nativePermissionDecision.cjs");
-const { FIXTURE_DIRECTORY, fileIdentity, assertFileIdentity } = require("./sqliteFileIdentity.cjs");
+const { FIXTURE_DIRECTORY, holdFileIdentity, closeFileIdentity, assertFileIdentity } = require("./sqliteFileIdentity.cjs");
 const { PORT_PROBE_FEATURE, PORT_PROBE_RESOURCE } = require("./databaseHostPortProbe.cjs");
 const { TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
 const { LIVE_FEATURE, LIVE_RESOURCE } = require("./databaseHostLiveSshPg.cjs");
 const SAVED_FEATURE = "database.saved-connections.v1";
+const FD_FEATURE = "database.sqlite-fd-identity.fixture.v1";
 const FILE_FEATURE = "database.sqlite-file-fixture.v1";
 const FILE_RESOURCE = "sqlite:disposable-file";
 const FEATURE = "database.sqlite-fixture.v1";
@@ -26,10 +27,11 @@ function validate(name, value) {
 }
 class PluginSqliteFixtureService {
   constructor(options) {
-    Object.assign(this, options); this.sessions = new Map(); this.closed = false; this.revisions = new Map();
+    Object.assign(this, options); this.sessions = new Map(); this.pendingFiles = new Map(); this.closed = false; this.revisions = new Map();
     this.revocation = options.permissionEngine.onDidRevoke?.(({ pluginId }) => {
       this.revisions.set(pluginId, (this.revisions.get(pluginId) ?? 0) + 1);
       for (const s of this.sessions.values()) if (s.owner.pluginId === pluginId) this.closeSession(s);
+      this.releasePendingFiles((owner) => owner.pluginId === pluginId);
       this.liveSshPg?.revoke(pluginId); this.tunnelTests?.revoke(pluginId); this.portProbes?.revoke(pluginId);
     });
     this.unlock = options.subscribeLock?.((locked) => { if (locked) this.closeAll(); });
@@ -140,33 +142,36 @@ class PluginSqliteFixtureService {
       const selection = await this.dialog.showOpenDialog(...(parent ? [parent, chooserOptions] : [chooserOptions]));
       await this.authenticate(context);
       if (selection.canceled) return null;
-      let target;
+      let held;
       try {
         if (selection.filePaths?.length !== 1) throw new Error();
-        target = fileIdentity(selection.filePaths[0]);
+        held = holdFileIdentity(selection.filePaths[0]);
       } catch { throw fail("permissionDenied", "Select a regular disposable SQLite fixture without links or sidecars"); }
-      // GTK resolves the chooser before Electron delivers the parent focus event.
-      // Wait for that event; never focus the window or bypass the permission gate.
-      if (parent && !parent.isFocused()) {
-        await new Promise((resolve, reject) => {
-          const done = (error) => {
-            clearTimeout(timer); parent.removeListener("focus", focused); parent.removeListener("closed", closed);
-            context.signal?.removeEventListener("abort", closed);
-            if (error) reject(error); else resolve();
-          };
-          const focused = () => done();
-          const closed = () => done(fail("permissionDenied", "SQLite chooser requires a focused app window; try again"));
-          const timer = setTimeout(closed, 1000);
-          parent.once("focus", focused); parent.once("closed", closed);
-          context.signal?.addEventListener("abort", closed, { once: true });
-          if (parent.isDestroyed() || context.signal?.aborted) closed();
-          else if (parent.isFocused()) focused();
-        });
-      }
-      await this.authorize(context, "read", FILE_RESOURCE);
-      try { assertFileIdentity(target); }
-      catch { throw fail("failedPrecondition", "SQLite target is stale or unavailable"); }
-      return this.openSession(context, target);
+      const untrack = this.trackPendingFile(held, context);
+      try {
+        // GTK resolves the chooser before Electron delivers the parent focus event.
+        // Wait for that event; never focus the window or bypass the permission gate.
+        if (parent && !parent.isFocused()) {
+          await new Promise((resolve, reject) => {
+            const done = (error) => {
+              clearTimeout(timer); parent.removeListener("focus", focused); parent.removeListener("closed", closed);
+              context.signal?.removeEventListener("abort", closed);
+              if (error) reject(error); else resolve();
+            };
+            const focused = () => done();
+            const closed = () => done(fail("permissionDenied", "SQLite chooser requires a focused app window; try again"));
+            const timer = setTimeout(closed, 1000);
+            parent.once("focus", focused); parent.once("closed", closed);
+            context.signal?.addEventListener("abort", closed, { once: true });
+            if (parent.isDestroyed() || context.signal?.aborted) closed();
+            else if (parent.isFocused()) focused();
+          });
+        }
+        await this.authorize(context, "read", FILE_RESOURCE);
+        try { assertFileIdentity(held.target, held); }
+        catch { throw fail("failedPrecondition", "SQLite target is stale or unavailable"); }
+        return await this.openSession(context, held.target, held);
+      } finally { untrack(); if (![...this.sessions.values()].some((s) => s.held === held)) closeFileIdentity(held); }
     });
     const savedRoute = (operation, definition, handler) => route(operation, definition, async function (params, context) {
       const features = [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])];
@@ -218,14 +223,21 @@ class PluginSqliteFixtureService {
       if (entry.target && (process.platform !== "linux" || ![...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])].includes(FILE_FEATURE))) {
         throw fail("unsupported", "SQLite file fixture feature is unavailable");
       }
-      await this.authorize(context, "read", entry.target ? FILE_RESOURCE : RESOURCE);
-      // Deletion during a native permission prompt revokes this pending reopen.
-      this.connectionStore.get(context.sourceOwner, id);
-      if (entry.target) {
-        try { assertFileIdentity(entry.target); }
-        catch { throw fail("failedPrecondition", "Saved SQLite target changed; select and save it again"); }
-      }
-      return this.openSession(context, entry.target);
+      let held; let untrack;
+      try {
+        if (entry.target) {
+          try { held = holdFileIdentity(entry.target.path); untrack = this.trackPendingFile(held, context); assertFileIdentity(entry.target, held); }
+          catch { throw fail("failedPrecondition", "Saved SQLite target changed; select and save it again"); }
+        }
+        await this.authorize(context, "read", entry.target ? FILE_RESOURCE : RESOURCE);
+        // Deletion during a native permission prompt revokes this pending reopen.
+        this.connectionStore.get(context.sourceOwner, id);
+        if (entry.target) {
+          try { assertFileIdentity(entry.target, held); }
+          catch { throw fail("failedPrecondition", "Saved SQLite target changed; select and save it again"); }
+        }
+        return await this.openSession(context, held?.target, held);
+      } finally { untrack?.(); if (![...this.sessions.values()].some((s) => s.held === held)) closeFileIdentity(held); }
     });
     route("readSchema", "DatabaseHandleRequest", async function ({ handleId, revision }, context) {
       const s = this.get(handleId, context, revision); await this.authorize(context, "read", s.target ? FILE_RESOURCE : RESOURCE);
@@ -287,10 +299,22 @@ class PluginSqliteFixtureService {
     if (this.portProbes && this.hasPortProbeFeature(context)) hosts = hosts.map((h) => this.portProbes.metadata(h));
     return validate("DatabaseHostList", hosts);
   }
-  async openSession(context, target) {
+  trackPendingFile(held, context) {
+    this.pendingFiles.set(held, context);
+    const abort = () => { closeFileIdentity(held); this.pendingFiles.delete(held); };
+    context.signal?.addEventListener("abort", abort, { once: true });
+    if (context.signal?.aborted) abort();
+    return () => { context.signal?.removeEventListener("abort", abort); this.pendingFiles.delete(held); };
+  }
+  releasePendingFiles(predicate = () => true) {
+    for (const [held, owner] of this.pendingFiles) if (predicate(owner)) {
+      closeFileIdentity(held); this.pendingFiles.delete(held);
+    }
+  }
+  async openSession(context, target, held) {
     if (this.sessions.size >= 8) throw fail("resourceExhausted", "Host database session budget reached");
     if ([...this.sessions.values()].filter((s) => s.owner.runtimeId === context.runtimeId).length >= 2) throw fail("resourceExhausted", "Two database sessions per runtime maximum");
-    const s = { handleId: randomUUID(), target, revision: target ? randomUUID() : undefined, owner: context, pending: null, worker: fork(require.resolve("./sqliteFixtureWorker.cjs").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`), [], { execArgv: ["--max-old-space-size=32"], env: { ELECTRON_RUN_AS_NODE: "1", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc"] }) };
+    const s = { handleId: randomUUID(), target, held, revision: target ? randomUUID() : undefined, owner: context, pending: null, worker: fork(require.resolve("./sqliteFixtureWorker.cjs").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`), [], { execArgv: ["--max-old-space-size=32"], env: { ELECTRON_RUN_AS_NODE: "1", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc", ...(held ? [held.fd] : [])] }) };
     this.sessions.set(s.handleId, s);
     s.worker.on("error", () => this.closeSession(s, fail("unavailable", "SQLite worker unavailable")));
     s.worker.on("exit", () => this.closeSession(s, fail("unavailable", "SQLite worker stopped")));
@@ -309,7 +333,7 @@ class PluginSqliteFixtureService {
   }
   checkTarget(s) {
     if (!s.target) return;
-    try { assertFileIdentity(s.target); }
+    try { assertFileIdentity(s.target, s.held); }
     catch { const error = fail("failedPrecondition", "SQLite target is stale or unavailable"); this.closeSession(s, error); throw error; }
   }
   async run(s, operation, request, context) {
@@ -332,14 +356,14 @@ class PluginSqliteFixtureService {
   }
   closeSession(s, error = fail("cancelled", "Database session closed")) {
     if (!this.sessions.delete(s.handleId)) return;
-    clearTimeout(s.idle); s.pending?.reject(error); s.worker.kill("SIGKILL");
+    clearTimeout(s.idle); s.pending?.reject(error); s.worker.kill("SIGKILL"); closeFileIdentity(s.held);
   }
-  closeAll() { this.liveSshPg?.closeAll(); this.portProbes?.closeAll(); this.tunnelTests?.closeAll(); for (const s of this.sessions.values()) this.closeSession(s); }
-  releaseRuntime(runtimeId) { this.liveSshPg?.releaseRuntime(runtimeId); this.portProbes?.releaseRuntime(runtimeId); this.tunnelTests?.releaseRuntime(runtimeId); for (const s of this.sessions.values()) if (s.owner.runtimeId === runtimeId) this.closeSession(s); }
+  closeAll() { this.releasePendingFiles(); this.liveSshPg?.closeAll(); this.portProbes?.closeAll(); this.tunnelTests?.closeAll(); for (const s of this.sessions.values()) this.closeSession(s); }
+  releaseRuntime(runtimeId) { this.releasePendingFiles((owner) => owner.runtimeId === runtimeId); this.liveSshPg?.releaseRuntime(runtimeId); this.portProbes?.releaseRuntime(runtimeId); this.tunnelTests?.releaseRuntime(runtimeId); for (const s of this.sessions.values()) if (s.owner.runtimeId === runtimeId) this.closeSession(s); }
   shutdown() { this.liveSshPg?.shutdown(); this.portProbes?.shutdown(); this.tunnelTests?.shutdown(); this.closed = true; this.closeAll(); this.revocation?.dispose(); if (typeof this.unlock === "function") this.unlock(); else this.unlock?.dispose(); }
 }
 function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }
   catch { return false; }
 }
-module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };
+module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, FD_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };

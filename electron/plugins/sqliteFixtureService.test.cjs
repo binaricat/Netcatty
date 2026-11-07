@@ -776,3 +776,93 @@ test("port probe revocation and source replacement during permission cannot open
     assert.equal(sockets, 0); assert.equal(portProbes.pending.size, 0);
   }
 });
+
+// Gate C: descriptors are retained across permission and inherited by the worker.
+test("Gate C permission abort, denial, revocation and shutdown release held descriptors before late approval", linuxOnly, async (t) => {
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs");
+  for (const action of ["deny", "abort", "revoke", "shutdown", "releaseRuntime"]) {
+    const file = disposableFile(t); let resume;
+    const controller = new AbortController();
+    const f = fixture(t, { choose: chooseFile(file), authorize: () => new Promise((resolve, reject) => { resume = action === "deny" ? () => reject(new Error("Denied")) : resolve; }) });
+    const baseline = descriptorSnapshot();
+    const pending = assert.rejects(f.call("openSqliteFile", {}, controller.signal));
+    while (!resume) await new Promise(setImmediate);
+    assert.equal(f.service.pendingFiles.size, 1);
+    assert.ok(descriptorSnapshot().size > baseline.size);
+    if (action === "abort") controller.abort();
+    else if (action === "revoke") f.revoke();
+    else if (action === "shutdown") f.service.shutdown();
+    else if (action === "releaseRuntime") f.service.releaseRuntime(f.identity.runtimeId);
+    if (action !== "deny") assert.deepEqual(descriptorSnapshot(), baseline);
+    resume(); await pending;
+    assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+    assert.deepEqual(descriptorSnapshot(), baseline);
+  }
+});
+
+test("Gate C inherited fd and native fd bind one inode; repeated close, cancel, abort and deadline leak no fds", linuxOnly, async (t) => {
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs");
+  const file = disposableFile(t); const f = fixture(t, { choose: chooseFile(file) });
+  const baseline = descriptorSnapshot();
+  for (const action of ["close", "cancel", "abort", "deadline", "close", "cancel"]) {
+    const opened = await f.call("openSqliteFile"); const s = f.service.sessions.get(opened.handleId);
+    const original = fs.fstatSync(s.held.fd, { bigint: true });
+    const inherited = fs.statSync(`/proc/${s.worker.pid}/fd/4`, { bigint: true });
+    assert.equal(inherited.dev, original.dev); assert.equal(inherited.ino, original.ino);
+    const sameInode = fs.readdirSync(`/proc/${s.worker.pid}/fd`).filter((fd) => {
+      try { const stat = fs.statSync(`/proc/${s.worker.pid}/fd/${fd}`, { bigint: true }); return stat.dev === original.dev && stat.ino === original.ino; }
+      catch { return false; }
+    });
+    assert.equal(sameInode.length, 2, "inherited identity fd plus audited native SQLite fd");
+    const exited = observeExit(s.worker); const controller = new AbortController();
+    if (["abort", "deadline"].includes(action)) {
+      const pending = assert.rejects(f.call("query", { ...fileRequest(opened), sql: endlessSql, parameters: [], mode: "read", timeoutMs: 50 }, controller.signal), /cancelled|deadline/);
+      if (action === "abort") { await delay(10); controller.abort(); }
+      await pending;
+    } else await f.call(action, fileRequest(opened));
+    await exited;
+    assert.equal(fs.existsSync(`/proc/${s.worker.pid}`), false); assert.equal(s.held.fd, undefined);
+    assert.deepEqual(descriptorSnapshot(), baseline);
+  }
+  t.diagnostic(JSON.stringify({ fdBaseline: baseline.size, fdFinal: descriptorSnapshot().size, cycles: 6 }));
+});
+
+test("Gate C post-approval and pre-worker races reject hardlink, delete/recreate, truncate and content rewrite", linuxOnly, async (t) => {
+  for (const boundary of ["permission", "worker"]) for (const mutation of ["hardlink", "aba", "truncate", "rewrite", "dangling", "wal", "shm", "journal"]) {
+    const file = disposableFile(t); const attacker = disposableFile(t);
+    const mutate = () => {
+      if (["wal", "shm", "journal"].includes(mutation)) fs.symlinkSync(attacker, file + "-" + mutation);
+      else if (mutation === "truncate") fs.truncateSync(file, 100);
+      else if (mutation === "rewrite") { const bytes = fs.readFileSync(file); bytes[bytes.length - 1] ^= 1; fs.writeFileSync(file, bytes); }
+      else {
+        fs.unlinkSync(file);
+        if (mutation === "aba") fs.copyFileSync(attacker, file);
+        else if (mutation === "hardlink") fs.linkSync(attacker, file);
+        else fs.symlinkSync(attacker + ".missing", file);
+      }
+    };
+    const f = fixture(t, { choose: chooseFile(file), ...(boundary === "permission" ? { authorize: mutate } : {}) });
+    if (boundary === "worker") {
+      const run = f.service.run.bind(f.service);
+      f.service.run = (s, ...args) => {
+        const send = s.worker.send.bind(s.worker);
+        s.worker.send = (message) => { mutate(); return send(message); };
+        return run(s, ...args);
+      };
+    }
+    await assert.rejects(f.call("openSqliteFile"), /stale|unavailable/);
+    assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+  }
+});
+
+test("Gate C saved legacy identity reopens with a fingerprint and persists compatible metadata", linuxOnly, async (t) => {
+  const file = disposableFile(t); const store = savedStore(t); const f = fixture(t, { ...store, choose: chooseFile(file) });
+  const opened = await f.call("openSqliteFile"); const saved = await f.call("saveConnection", { ...fileRequest(opened), meta: connectionMeta });
+  await f.call("close", fileRequest(opened));
+  const entries = store.connectionStore.read(); assert.match(entries[0].target.sha256, /^[a-f0-9]{64}$/);
+  delete entries[0].target.sha256; store.connectionStore.write(entries);
+  const reopened = await f.call("openSavedConnection", { id: saved.id });
+  assert.match(f.service.sessions.get(reopened.handleId).target.sha256, /^[a-f0-9]{64}$/);
+  await f.call("saveConnection", { ...fileRequest(reopened), meta: connectionMeta });
+  assert.match(store.connectionStore.read()[1].target.sha256, /^[a-f0-9]{64}$/);
+});

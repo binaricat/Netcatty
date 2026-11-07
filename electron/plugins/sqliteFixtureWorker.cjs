@@ -4,17 +4,26 @@ const { bindingCount } = require("./sqliteFixtureSql.cjs");
 const parentPort = { on: (event, listener) => process.on(event, listener), postMessage: (message) => process.send(message) };
 process.on("disconnect", () => process.exit(0));
 const { DatabaseSync, constants: C } = require("node:sqlite");
-const { assertFileIdentity, MULTITABLE_FIXTURE_DIRECTORY } = require("./sqliteFileIdentity.cjs");
+const { assertFileIdentity, descriptorSnapshot, bindSqliteDescriptor, assertSqliteDescriptor, MULTITABLE_FIXTURE_DIRECTORY } = require("./sqliteFileIdentity.cjs");
 const path = require("node:path");
-let db; let schema; let target; let mode = "read";
+let db; let schema; let target; let nativeFd;
+const held = { fd: 4 };
+function checkTarget() {
+  if (!target) return;
+  assertFileIdentity(target, held);
+  if (nativeFd !== undefined) assertSqliteDescriptor(target, nativeFd);
+}
+let mode = "read";
 const safeFunctions = new Set(["count", "sum", "avg", "min", "max", "length", "lower", "upper", "substr", "substring", "coalesce", "ifnull", "nullif", "abs", "round", "typeof"]);
 function initialize(selectedTarget) {
   target = selectedTarget;
-  if (target) assertFileIdentity(target);
-  db = new DatabaseSync(target ? target.path : ":memory:", { allowExtension: false, readOnly: Boolean(target), timeout: 100 });
+  checkTarget();
+  const before = target ? descriptorSnapshot() : null;
+  db = new DatabaseSync(target ? "/proc/self/fd/4" : ":memory:", { allowExtension: false, readOnly: Boolean(target), timeout: 100 });
+  if (target) nativeFd = bindSqliteDescriptor(target, held, before);
   db.enableDefensive(true);
   if (target) {
-    assertFileIdentity(target);
+    checkTarget();
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;");
   } else {
     db.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 1000), title TEXT NOT NULL CHECK(length(title)<=2048), status TEXT NOT NULL CHECK(length(status)<=128)); INSERT INTO notes VALUES(1,'Synthetic launch checklist','open'),(2,'Disposable fixture review','done'),(3,'Parameter binding example','open');");
@@ -49,7 +58,7 @@ function initialize(selectedTarget) {
     if (!target && mode === "write" && database === "main" && arg1 === "notes" && [C.SQLITE_INSERT, C.SQLITE_UPDATE, C.SQLITE_DELETE].includes(action)) return C.SQLITE_OK;
     return C.SQLITE_DENY;
   });
-  if (target) assertFileIdentity(target);
+  checkTarget();
 }
 function scalar(value) {
   if (typeof value === "bigint") return value.toString();
@@ -63,7 +72,7 @@ parentPort.on("message", ({ id, operation, request }) => {
   try {
     if (!db) initialize(request.target);
     fatal = true;
-    if (target) assertFileIdentity(target);
+    checkTarget();
     fatal = false;
     if (target && request.mode === "write") throw new Error("File writes unavailable");
     if (operation === "schema") { parentPort.postMessage({ id, result: schema }); return; }
@@ -93,10 +102,11 @@ parentPort.on("message", ({ id, operation, request }) => {
       changes = Number(statement.run(...parameters).changes);
     }
     fatal = true;
-    if (target) assertFileIdentity(target);
+    checkTarget();
     fatal = false;
     parentPort.postMessage({ id, result: { columns, rows, changes, truncated, elapsedMs: Date.now() - started } });
   } catch {
+    if (target) { try { checkTarget(); } catch { fatal = true; } }
     // SQL diagnostics may contain input/values. Keep this public error bounded
     // and content-free; the editor retains the user's statement locally.
     parentPort.postMessage({ id, fatal, error: "Statement rejected or failed: check SQL, bindings and fixture-only restrictions" });

@@ -18,8 +18,9 @@ class DatabaseConnectionStore {
         if (typeof entry.owner !== "string" || !this.validMeta(entry.meta)
           || Object.keys(entry).some((key) => !["owner", "meta", "target"].includes(key))
           || (entry.meta.targetKind === "file") !== Boolean(entry.target)) throw fail();
-        if (entry.target && (Object.keys(entry.target).sort().join() !== "ctime,dev,ino,mtime,path,size"
-          || Object.values(entry.target).some((value) => typeof value !== "string" || value.length > 4096))) throw fail();
+        if (entry.target && (!["ctime,dev,ino,mtime,path,size", "ctime,dev,ino,mtime,path,sha256,size"].includes(Object.keys(entry.target).sort().join())
+          || Object.values(entry.target).some((value) => typeof value !== "string" || value.length > 4096)
+          || (entry.target.sha256 !== undefined && !/^[a-f0-9]{64}$/.test(entry.target.sha256)))) throw fail();
       }
       if (new Set(data.connections.map((e) => e.meta.id)).size !== data.connections.length) throw fail();
       return data.connections;
