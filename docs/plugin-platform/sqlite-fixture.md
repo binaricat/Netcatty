@@ -242,3 +242,65 @@ that directory fd. If hostile replacement/permissions prevent unlink, fds still
 close and no recursive deletion is attempted; an artifact may remain. Renamed
 ancestor paths invalidate the source identity; no atomic namespace guarantee is
 claimed beyond confinement to the retained original fixture directory inode.
+
+## Gate F concurrent fixture writer qualification (Linux, opt-in)
+
+`database.sqlite-wal-concurrent.fixture.v1` is an additive qualification marker,
+only advertised alongside Gate E and the default-off Linux file experiment.
+Gate E remains the admission switch; F alone cannot enable WAL. No new public
+wire shape, plugin path input, native source connection or write capability is
+introduced. English/zh-CN notices require both E and F. The C/E parser, permission and result-publication checks are unchanged; the
+identity admission fence below additionally addresses a same-tick ABA failure.
+
+A test-only separate-process writer (`scripts/sqlite-wal-concurrent-fixture.cjs`)
+creates unique synthetic notes files inside the existing M2 fixture directory.
+It keeps SQLite open with automatic checkpoints disabled. With a real host
+snapshot session open, repeated reads return the same committed rows until a
+source change is observed. Six acknowledged commits invalidate six old handles;
+each fresh explicit chooser admission after writing pauses reads the new rows.
+This is reselection into a new session/revision, not an in-session re-snapshot,
+automatic retry or live refresh. Existing saved fingerprints reject changed
+sources and require reselection/saving again. No availability promise is made
+while writing continues or capture races with changes.
+
+Commits after host preflight, during a CPU-observed native query, and between
+worker result and host publication reject without returning stale rows. Detection
+occurs at operation/publication boundaries, not through a background watcher.
+An invalidated handle closes, kills/reaps its worker, releases held fds and
+removes its derived image. Already displayed rows are historical; they are not
+a continuously current view. Starting BEGIN IMMEDIATE can itself modify SHM and
+invalidate a session before any row is committed. This conservative rejection
+is intentional. Replacing either sidecar while a source write transaction is
+held still fails at worker validation; C/E hostile-link/ABA tests remain required.
+
+Held source fds do not establish native SQLite WAL read transactions. They do
+not block or coordinate source writers/checkpoints. A second writer gets
+SQLITE_BUSY (code 5) at the configured 100 ms busy timeout while the first holds
+BEGIN IMMEDIATE, including across repeated host identity checks. It commits
+after explicit rollback; that change invalidates the reader. Product timeout,
+generic bounded SQL errors and no-automatic-retry policy are unchanged. C's
+separate-process rollback shared/exclusive lock tests still apply independently.
+
+PASSIVE/FULL/RESTART/TRUNCATE checkpoints on this narrow corpus complete with
+busy=0 and invalidate the old reader. This proves rejection of observed changes,
+not supported checkpoint/recovery operation or compatibility of reset WAL files.
+A truncated WAL is rejected on fresh admission. Crash recovery, interrupted
+commits, live refresh, continuous-writer capture, broad malformed inputs,
+cross-platform locks, custom VFS and general user-file admission remain next
+gates. Source SHM is still never natively opened by the product reader. C/E's
+non-atomic capture, fully restored within-boundary content ABA, native snapshot
+reopen, host-crash cleanup and M1 resource/parent-death residuals are retained.
+
+
+Electron verification exposed an E regression: a sidecar renamed away and back
+with identical bytes could retain the captured ctime within one filesystem tick.
+Admission now keeps the original identities but waits until the newest captured
+ctime is at least 50 ms old, then revalidates the full held set. A required wait
+above 100 ms or a backward clock during the wait rejects and closes the fds.
+This performs no source writes, metadata updates or descriptor reopening. The
+original E ABA test is unchanged; an additional 36 immediate same-inode,
+same-byte main/WAL/SHM rename/restore attempts reject. This fence is qualified on
+the fixed Linux evidence filesystem, not coarse/foreign filesystems, wall-clock
+rollback or privileged metadata manipulation. It is not an atomic snapshot or
+namespace-history monitor. Admission may synchronously wait up to 100 ms before
+the worker deadline; M1 event-loop/resource limitations remain explicit.

@@ -10,6 +10,8 @@ const { PORT_PROBE_FEATURE, PORT_PROBE_RESOURCE } = require("./databaseHostPortP
 const { TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
 const { LIVE_FEATURE, LIVE_RESOURCE } = require("./databaseHostLiveSshPg.cjs");
 const { createWalSnapshot, removeWalSnapshot } = require("./sqliteWalSnapshot.cjs");
+// Qualification marker only: E still controls WAL admission and invalidation.
+const WAL_CONCURRENT_FEATURE = "database.sqlite-wal-concurrent.fixture.v1";
 const WAL_FEATURE = "database.sqlite-wal-readonly.fixture.v1";
 const SAVED_FEATURE = "database.saved-connections.v1";
 const FD_FEATURE = "database.sqlite-fd-identity.fixture.v1";
@@ -374,4 +376,4 @@ function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }
   catch { return false; }
 }
-module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, FD_FEATURE, WAL_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };
+module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };

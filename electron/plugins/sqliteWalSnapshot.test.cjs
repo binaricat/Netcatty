@@ -16,7 +16,7 @@ function fixture(t, pageSize = 4096) {
   db.exec(`PRAGMA page_size=${pageSize}; CREATE TABLE notes(id INTEGER PRIMARY KEY,title TEXT); INSERT INTO notes VALUES(1,'main'); PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO notes VALUES(2,'committed WAL'); UPDATE notes SET title='latest WAL' WHERE id=1;`);
   for (const suffix of ["", "-wal", "-shm"]) fs.copyFileSync(source + suffix, file + suffix);
   db.close(); fs.rmSync(source);
-  t.after(() => { for (const suffix of ["", "-wal", "-shm", "-journal", "-wal.old", "-shm.old"]) fs.rmSync(file + suffix, { force: true }); });
+  t.after(() => { for (const suffix of ["", "-wal", "-shm", "-journal", ".old", "-wal.old", "-shm.old"]) fs.rmSync(file + suffix, { force: true }); });
   return file;
 }
 function hold(t, file) { const held = holdFileIdentity(file, { allowWal: true }); t.after(() => closeFileIdentity(held)); return held; }
@@ -167,4 +167,34 @@ test("hostile derived output replacement cannot crash cleanup or retain descript
   fs.unlinkSync(snapshot.anchoredPath); fs.mkdirSync(snapshot.anchoredPath);
   try { assert.equal(removeWalSnapshot(snapshot), false); assert.deepEqual(descriptorSnapshot(), before); }
   finally { fs.rmdirSync(file); }
+});
+
+test("admission ages captured timestamps before immediate same-inode main/WAL/SHM rename-restore ABA", linux, (t) => {
+  // No delay in the attack: this reproduced E's same-tick ctime false negative.
+  // The product admission fence, not test timing, separates capture from attack.
+  for (const suffix of ["", "-wal", "-shm"]) for (let attempt = 0; attempt < 12; attempt++) {
+    const file = fixture(t); const held = hold(t, file);
+    const expected = suffix ? held.target.sidecars[suffix.slice(1)] : held.target;
+    assert.ok(BigInt(Date.now()) * 1000000n - BigInt(expected.ctime) >= 49000000n);
+    const before = fs.readFileSync(file + suffix); const renamed = file + suffix + ".old";
+    fs.renameSync(file + suffix, renamed);
+    fs.writeFileSync(file + suffix, before);
+    fs.unlinkSync(file + suffix); fs.renameSync(renamed, file + suffix);
+    assert.equal(String(fs.statSync(file + suffix, { bigint: true }).ino), expected.ino);
+    assert.deepEqual(fs.readFileSync(file + suffix), before);
+    assert.throws(() => assertFileIdentity(held.target, held));
+    assert.throws(() => createWalSnapshot(held));
+    closeFileIdentity(held);
+  }
+  t.diagnostic(JSON.stringify({ immediateRestoredNameAttempts: 36, allRejected: true }));
+});
+
+test("admission rejects unsupported future capture clocks and closes every held fd", linux, (t) => {
+  const file = fixture(t); const baseline = descriptorSnapshot();
+  const now = Date.now;
+  try {
+    Date.now = () => now() - 1000;
+    assert.throws(() => holdFileIdentity(file, { allowWal: true }), /timestamp/);
+  } finally { Date.now = now; }
+  assert.deepEqual(descriptorSnapshot(), baseline);
 });

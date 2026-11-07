@@ -6,7 +6,21 @@ const { createHash } = require("node:crypto");
 const FIXTURE_DIRECTORY = "/workspace/agent-tools/database/m2-chooser/fixtures";
 const MULTITABLE_FIXTURE_DIRECTORY = "/workspace/agent-tools/database/m3b-multitable/fixtures";
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
+const timestampFence = new Int32Array(new SharedArrayBuffer(4));
 const keys = ["dev", "ino", "size", "mtime", "ctime"];
+function ageCapturedTimestamps(target) {
+  // On the qualified Linux fixture filesystem, rapid rename/restore can reuse
+  // the capture tick's ctime. Keep the ORIGINAL identities, but do not publish
+  // them until that tick is past. No source write, reopen, or metadata refresh.
+  // This is a bounded admission fence, not a lock or a general filesystem VFS.
+  const identities = [target, ...Object.values(target.sidecars ?? {}).filter(Boolean)];
+  const newest = identities.reduce((value, entry) => BigInt(entry.ctime) > value ? BigInt(entry.ctime) : value, 0n);
+  const readyAt = Number(newest / 1000000n) + 50;
+  const waitMs = readyAt - Date.now();
+  if (waitMs > 100) throw new Error("SQLite fixture timestamp is unavailable");
+  if (waitMs > 0) Atomics.wait(timestampFence, 0, 0, waitMs);
+  if (Date.now() < readyAt) throw new Error("SQLite fixture clock changed");
+}
 function identity(stat, minimum = 100) {
   if (!stat.isFile() || stat.nlink !== 1n || stat.size < BigInt(minimum) || stat.size > BigInt(MAX_FILE_BYTES)) throw new Error("Unavailable SQLite fixture target");
   return { dev: String(stat.dev), ino: String(stat.ino), size: String(stat.size), mtime: String(stat.mtimeNs), ctime: String(stat.ctimeNs) };
@@ -63,6 +77,7 @@ function holdFileIdentity(file, { allowWal = false } = {}) {
     held.target.sha256 = fingerprint(fd, Number(held.target.size));
     const header = Buffer.alloc(20); fs.readSync(fd, header, 0, 20, 0);
     if (allowWal && header[18] === 2 && header[19] === 2) holdSidecars(held);
+    ageCapturedTimestamps(held.target);
     assertFileIdentity(held.target, held);
     return held;
   } catch (error) { closeFileIdentity(held ?? { fd, directories }); throw error; }
