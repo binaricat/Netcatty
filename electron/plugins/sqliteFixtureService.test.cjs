@@ -1,13 +1,13 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE } = require("./sqliteFixtureService.cjs");
+const { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, WAL_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE } = require("./sqliteFixtureService.cjs");
 const { PluginHostRpcRegistry } = require("./hostRpcRegistry.cjs");
 const fs = require("node:fs");
 const { setTimeout: delay } = require("node:timers/promises");
 function fixture(t, options = {}) {
   let source = options.source ?? "first"; let revoke; const grants = []; const prompts = [];
-  const identity = { pluginId: "com.netcatty.database-test", pluginVersion: "0.1.0", runtimeId: "runtime-one", runtimeKind: "browser", sourceOwner: `owner-${source}`, sourceId: source, securityPrincipal: "test-principal", manifest: { features: { optional: [FEATURE, FILE_FEATURE, SAVED_FEATURE] } } };
+  const identity = { pluginId: "com.netcatty.database-test", pluginVersion: "0.1.0", runtimeId: "runtime-one", runtimeKind: "browser", sourceOwner: `owner-${source}`, sourceId: source, securityPrincipal: "test-principal", manifest: { features: { optional: [FEATURE, FILE_FEATURE, SAVED_FEATURE, ...(options.wal ? [WAL_FEATURE] : [])] } } };
   const service = new PluginSqliteFixtureService({ portProbes: options.portProbes, tunnelTests: options.tunnelTests, connectionStore: options.connectionStore, secretStore: options.secretStore, getDatabaseHosts: options.getDatabaseHosts, enabled: options.enabled ?? true,
     database: { getActivePlugin: () => ({ enabled: true, source: { id: source } }), getRetainedPluginSource: () => ({ id: source }), privateOwner: () => `owner-${source}`, publicPluginId: () => identity.pluginId },
     runtimeSupervisor: { getRuntimeIdentity: () => identity },
@@ -865,4 +865,104 @@ test("Gate C saved legacy identity reopens with a fingerprint and persists compa
   assert.match(f.service.sessions.get(reopened.handleId).target.sha256, /^[a-f0-9]{64}$/);
   await f.call("saveConnection", { ...fileRequest(reopened), meta: connectionMeta });
   assert.match(store.connectionStore.read()[1].target.sha256, /^[a-f0-9]{64}$/);
+});
+
+function walCorpus(t, commerce = false) {
+  const { randomUUID } = require("node:crypto");
+  const directory = commerce ? "/workspace/agent-tools/database/m3b-multitable/fixtures" : "/workspace/agent-tools/database/m2-chooser/fixtures";
+  const source = `${directory}/gate-c-corpus-wal-${commerce ? "commerce" : "notes"}.sqlite`;
+  const file = `${directory}/gate-e-service-${randomUUID()}.sqlite`;
+  if (fs.existsSync(source)) {
+    for (const suffix of ["", "-wal", "-shm"]) fs.copyFileSync(source + suffix, file + suffix);
+  } else {
+    // Portable reproduction of the Gate C corpus when evidence is not installed.
+    fs.mkdirSync(directory, { recursive: true });
+    const build = file + ".source"; const db = new (require("node:sqlite").DatabaseSync)(build);
+    try {
+      db.exec(commerce ? "CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO customers VALUES(1,'Synthetic gate C customer'); CREATE TABLE orders(id INTEGER PRIMARY KEY,customer_id INTEGER); INSERT INTO orders VALUES(1,1);" : "CREATE TABLE notes(id INTEGER PRIMARY KEY,title TEXT); INSERT INTO notes VALUES(1,'Synthetic gate C note');");
+      db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+      db.exec(commerce ? "INSERT INTO orders VALUES(2,1);" : "INSERT INTO notes VALUES(2,'Uncheckpointed gate C note');");
+      for (const suffix of ["", "-wal", "-shm"]) fs.copyFileSync(build + suffix, file + suffix);
+    } finally { db.close(); fs.rmSync(build); }
+  }
+  t.after(() => { for (const suffix of ["", "-wal", "-shm", "-wal.old"]) fs.rmSync(file + suffix, { force: true }); });
+  return file;
+}
+test("opt-in prepared notes and commerce WAL rows use audited snapshots; source bytes and SHM stay untouched", linuxOnly, async (t) => {
+  for (const commerce of [false, true]) {
+    const file = walCorpus(t, commerce); const before = ["", "-wal", "-shm"].map((s) => fs.readFileSync(file + s));
+    const f = fixture(t, { wal: true, choose: async () => ({ filePaths: [file] }) });
+    const opened = await f.call("openSqliteFile"); assert.equal(opened.readOnly, true);
+    const s = f.service.sessions.get(opened.handleId); const snapshotPath = s.snapshot.target.path;
+    const result = await query(f, opened.handleId, commerce ? "SELECT id FROM orders ORDER BY id" : "SELECT title FROM notes ORDER BY id", { revision: opened.revision });
+    assert.deepEqual(result.rows, commerce ? [["1"], ["2"]] : [["Synthetic gate C note"], ["Uncheckpointed gate C note"]]);
+    await assert.rejects(query(f, opened.handleId, "DELETE FROM notes", { revision: opened.revision, mode: "write" }), /read-only/);
+    for (const [index, suffix] of ["", "-wal", "-shm"].entries()) assert.deepEqual(fs.readFileSync(file + suffix), before[index]);
+    assert.ok(!fs.existsSync(snapshotPath + "-shm"));
+    const exited = observeExit(s.worker); await f.call("close", { handleId: opened.handleId, revision: opened.revision }); await exited;
+    assert.equal(fs.existsSync(snapshotPath), false); assert.equal(s.held.fd, undefined); assert.equal(s.snapshot.fd, undefined);
+  }
+});
+
+test("WAL permission and post-open sidecar races invalidate handles without publishing rows", linuxOnly, async (t) => {
+  for (const atApproval of [true, false]) {
+    const file = walCorpus(t);
+    const mutate = () => { const bytes = fs.readFileSync(file + "-wal"); fs.renameSync(file + "-wal", file + "-wal.old"); fs.writeFileSync(file + "-wal", bytes); };
+    const f = fixture(t, { wal: true, choose: async () => ({ filePaths: [file] }), authorize: () => { if (atApproval) mutate(); } });
+    if (atApproval) await assert.rejects(f.call("openSqliteFile"), /stale|unavailable/);
+    else {
+      const opened = await f.call("openSqliteFile"); const s = f.service.sessions.get(opened.handleId); const exited = observeExit(s.worker);
+      mutate(); await assert.rejects(query(f, opened.handleId, "SELECT * FROM notes", { revision: opened.revision }), /stale|unavailable/);
+      await exited; assert.equal(fs.existsSync(s.snapshot.target.path), false);
+    }
+    assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+  }
+});
+
+test("WAL close/cancel cycles release all held descriptors and derived fixtures", linuxOnly, async (t) => {
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs");
+  const file = walCorpus(t); const f = fixture(t, { wal: true, choose: async () => ({ filePaths: [file] }) });
+  // Warm the fork runtime before checking stable descriptor counts.
+  const warm = await f.call("openSqliteFile"); const warmSession = f.service.sessions.get(warm.handleId); const warmExit = observeExit(warmSession.worker);
+  await f.call("close", { handleId: warm.handleId, revision: warm.revision }); await warmExit;
+  const baseline = descriptorSnapshot().size;
+  for (let i = 0; i < 6; i++) {
+    const opened = await f.call("openSqliteFile"); const s = f.service.sessions.get(opened.handleId); const exited = observeExit(s.worker);
+    const rejected = i % 2 ? assert.rejects(query(f, opened.handleId, endlessSql, { revision: opened.revision }), /closed/) : undefined;
+    if (rejected) await delay(20);
+    await f.call(i % 2 ? "cancel" : "close", { handleId: opened.handleId, revision: opened.revision }); await rejected; await exited;
+    assert.equal(fs.existsSync(s.snapshot.target.path), false);
+  }
+  assert.equal(descriptorSnapshot().size, baseline); t.diagnostic(JSON.stringify({ walFdBaseline: baseline, walFdFinal: descriptorSnapshot().size, cycles: 6 }));
+});
+
+test("WAL saved identities persist sidecar hashes and reject changed WAL on reopen", linuxOnly, async (t) => {
+  const { DatabaseConnectionStore } = require("./databaseConnectionStore.cjs");
+  const file = walCorpus(t); const storeFile = file + ".connections.json";
+  t.after(() => fs.rmSync(storeFile, { force: true }));
+  const store = new DatabaseConnectionStore(storeFile);
+  const f = fixture(t, { wal: true, connectionStore: store, choose: async () => ({ filePaths: [file] }) });
+  const opened = await f.call("openSqliteFile");
+  const saved = await f.call("saveConnection", { handleId: opened.handleId, revision: opened.revision, meta: { name: "WAL snapshot", color: "default" } });
+  const close = async (session) => { const s = f.service.sessions.get(session.handleId); const exited = observeExit(s.worker); await f.call("close", { handleId: session.handleId, revision: session.revision }); await exited; };
+  await close(opened);
+  assert.match(store.read()[0].target.sidecars.wal.sha256, /^[a-f0-9]{64}$/);
+  const reopened = await f.call("openSavedConnection", { id: saved.id });
+  assert.equal((await query(f, reopened.handleId, "SELECT count(*) FROM notes", { revision: reopened.revision })).rows[0][0], "2");
+  await close(reopened);
+  const bytes = fs.readFileSync(file + "-wal"); bytes[bytes.length - 1] ^= 1; fs.writeFileSync(file + "-wal", bytes);
+  await assert.rejects(f.call("openSavedConnection", { id: saved.id }), /changed/);
+  assert.equal(f.service.sessions.size, 0);
+});
+
+test("worker rejects source sidecar substitution after host preflight", linuxOnly, async (t) => {
+  const file = walCorpus(t); const f = fixture(t, { wal: true, choose: async () => ({ filePaths: [file] }) });
+  const opened = await f.call("openSqliteFile"); const s = f.service.sessions.get(opened.handleId); const exited = observeExit(s.worker);
+  const send = s.worker.send.bind(s.worker);
+  s.worker.send = (message) => {
+    fs.renameSync(file + "-wal", file + "-wal.old"); fs.copyFileSync(file + "-wal.old", file + "-wal");
+    return send(message);
+  };
+  await assert.rejects(query(f, opened.handleId, "SELECT * FROM notes", { revision: opened.revision }), /stale|unavailable/);
+  await exited; assert.equal(fs.existsSync(s.snapshot.target.path), false);
 });

@@ -18,9 +18,22 @@ class DatabaseConnectionStore {
         if (typeof entry.owner !== "string" || !this.validMeta(entry.meta)
           || Object.keys(entry).some((key) => !["owner", "meta", "target"].includes(key))
           || (entry.meta.targetKind === "file") !== Boolean(entry.target)) throw fail();
-        if (entry.target && (!["ctime,dev,ino,mtime,path,size", "ctime,dev,ino,mtime,path,sha256,size"].includes(Object.keys(entry.target).sort().join())
-          || Object.values(entry.target).some((value) => typeof value !== "string" || value.length > 4096)
-          || (entry.target.sha256 !== undefined && !/^[a-f0-9]{64}$/.test(entry.target.sha256)))) throw fail();
+        if (entry.target) {
+          const { sidecars, ...main } = entry.target;
+          if (!["ctime,dev,ino,mtime,path,size", "ctime,dev,ino,mtime,path,sha256,size"].includes(Object.keys(main).sort().join())
+            || Object.values(main).some((value) => typeof value !== "string" || value.length > 4096)
+            || (main.sha256 !== undefined && !/^[a-f0-9]{64}$/.test(main.sha256))) throw fail();
+          if (sidecars !== undefined) {
+            if (!sidecars || Object.keys(sidecars).sort().join() !== "shm,wal" || !main.sha256) throw fail();
+            for (const name of ["wal", "shm"]) {
+              const item = sidecars[name];
+              if (name === "shm" && item === null) continue;
+              if (!item || Object.keys(item).sort().join() !== "ctime,dev,ino,mtime,sha256,size"
+                || Object.values(item).some((value) => typeof value !== "string" || value.length > 128)
+                || !/^[a-f0-9]{64}$/.test(item.sha256)) throw fail();
+            }
+          }
+        }
       }
       if (new Set(data.connections.map((e) => e.meta.id)).size !== data.connections.length) throw fail();
       return data.connections;

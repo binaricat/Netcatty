@@ -181,3 +181,64 @@ changed and restored entirely within a native call and filesystem timestamp tick
 The fixed M2/M3b directories, mock-only AI, readonly file surface and existing M1
 resource/parent-death limitations remain. General user files and other platforms
 are not admitted by this gate.
+
+## Gate E stable WAL fixture snapshots (Linux, opt-in)
+
+`database.sqlite-wal-readonly.fixture.v1` is advertised only with the same
+Linux, default-off database file experiment. The plugin negotiates it optionally;
+callers without it retain the Gate C WAL-header and all-sidecar reject lane.
+There is no new path input or public contract/SDK shape. This supersedes the
+blanket WAL non-claim above only for a stable prepared fixture snapshot. It is
+not a native live connection to a changing WAL database.
+
+The host retains the original main fd and ancestor descriptors. It also retains
+no-follow, read-only WAL and optional SHM fds; each must be a regular singly linked
+file in the same fixed fixture directory. Inode, size, timestamps, SHA-256 and
+namespace checks cover admission, approval, snapshot construction, worker entry
+and result publication. Absence of SHM is bound too. Rollback journals, missing
+WAL, links, replacement, changed contents and unsupported files fail closed.
+Saved metadata adds optional sidecar identities; older rollback records remain
+readable. A changed saved WAL must be selected and saved again.
+
+Bounded source buffers must match the captured hashes. The snapshot builder
+validates WAL version, page size, salts and rolling checksums, requiring complete
+frames and a final commit. It overlays the committed pages in a derived image;
+only that image's journal-version bytes change to rollback mode. Partial tails,
+uncommitted tails, stale reset frames, inconsistent headers and images over
+32 MiB are rejected, not recovered. Main, WAL and optional SHM each have a 32 MiB
+limit. Checksums follow [SQLite's WAL format](https://sqlite.org/fileformat2.html#walformat).
+They detect corruption; they do not authenticate an attacker-controlled database.
+
+The derived image is an exclusively created mode-0600 disposable fixture in the
+same allowlisted directory. Its separate held fd is inherited as fd 5 and audited
+against SQLite's native fd before schema/data statements. Source main remains fd
+4, source WAL fd 6, optional SHM fd 7. SQLite never opens the source main or its
+sidecars on this lane. SHM is fingerprinted, never interpreted, copied, mapped or
+written. Tests prove unchanged source bytes and committed WAL rows for the
+prepared notes/commerce corpus, and no snapshot SHM creation on these inputs.
+The existing authorizer, defensive mode, query_only, trusted_schema off, output
+limits and worker deadline remain. Close/cancel/revoke/deadline reap the worker,
+close retained fds and unlink the owned derived image. A host crash can leave a
+mode-0600 derived fixture; crash cleanup/recovery is not qualified.
+
+The session does not refresh. Any detected source or sidecar change invalidates
+it; reopen explicitly. No coordinated concurrent writer/reader, checkpoint,
+recovery, custom VFS, SQLCipher or general user-file support is claimed. Acquisition
+is not an atomic multi-file filesystem snapshot. Pre/post checks retain C's
+residual for fully restored in-place content changes inside a timestamp tick,
+and derived-image native reopening retains C's pathname/native-call residuals.
+Thus this does not claim zero side effects under arbitrary hostile in-place
+journal-mode transitions on the derived image. A new general user-file gate would
+still require stronger isolation/VFS qualification. The parser handles a narrow
+stable format subset, not a broad malformed-database or crash-recovery corpus.
+Snapshot preparation runs bounded synchronous work on the host before the worker
+deadline; M1 native CPU/memory quotas and event-loop overload remain unqualified.
+Gate D's optional unexecuted host AI drafts are unchanged; the earlier mock-only
+AI note is historical, not a rollback of Gate D.
+
+Derived-image creation and cleanup use the retained fixture directory fd, not
+mutable ancestor paths. Creation is exclusive; unlink occurs before releasing
+that directory fd. If hostile replacement/permissions prevent unlink, fds still
+close and no recursive deletion is attempted; an artifact may remain. Renamed
+ancestor paths invalidate the source identity; no atomic namespace guarantee is
+claimed beyond confinement to the retained original fixture directory inode.

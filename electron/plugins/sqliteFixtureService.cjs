@@ -9,6 +9,8 @@ const { FIXTURE_DIRECTORY, holdFileIdentity, closeFileIdentity, assertFileIdenti
 const { PORT_PROBE_FEATURE, PORT_PROBE_RESOURCE } = require("./databaseHostPortProbe.cjs");
 const { TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
 const { LIVE_FEATURE, LIVE_RESOURCE } = require("./databaseHostLiveSshPg.cjs");
+const { createWalSnapshot, removeWalSnapshot } = require("./sqliteWalSnapshot.cjs");
+const WAL_FEATURE = "database.sqlite-wal-readonly.fixture.v1";
 const SAVED_FEATURE = "database.saved-connections.v1";
 const FD_FEATURE = "database.sqlite-fd-identity.fixture.v1";
 const FILE_FEATURE = "database.sqlite-file-fixture.v1";
@@ -145,8 +147,8 @@ class PluginSqliteFixtureService {
       let held;
       try {
         if (selection.filePaths?.length !== 1) throw new Error();
-        held = holdFileIdentity(selection.filePaths[0]);
-      } catch { throw fail("permissionDenied", "Select a regular disposable SQLite fixture without links or sidecars"); }
+        held = holdFileIdentity(selection.filePaths[0], { allowWal: features.includes(WAL_FEATURE) });
+      } catch { throw fail("permissionDenied", "Select a regular disposable SQLite fixture with a stable supported journal and no links"); }
       const untrack = this.trackPendingFile(held, context);
       try {
         // GTK resolves the chooser before Electron delivers the parent focus event.
@@ -226,7 +228,7 @@ class PluginSqliteFixtureService {
       let held; let untrack;
       try {
         if (entry.target) {
-          try { held = holdFileIdentity(entry.target.path); untrack = this.trackPendingFile(held, context); assertFileIdentity(entry.target, held); }
+          try { held = holdFileIdentity(entry.target.path, { allowWal: [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])].includes(WAL_FEATURE) }); untrack = this.trackPendingFile(held, context); assertFileIdentity(entry.target, held); }
           catch { throw fail("failedPrecondition", "Saved SQLite target changed; select and save it again"); }
         }
         await this.authorize(context, "read", entry.target ? FILE_RESOURCE : RESOURCE);
@@ -314,10 +316,16 @@ class PluginSqliteFixtureService {
   async openSession(context, target, held) {
     if (this.sessions.size >= 8) throw fail("resourceExhausted", "Host database session budget reached");
     if ([...this.sessions.values()].filter((s) => s.owner.runtimeId === context.runtimeId).length >= 2) throw fail("resourceExhausted", "Two database sessions per runtime maximum");
-    const s = { handleId: randomUUID(), target, held, revision: target ? randomUUID() : undefined, owner: context, pending: null, worker: fork(require.resolve("./sqliteFixtureWorker.cjs").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`), [], { execArgv: ["--max-old-space-size=32"], env: { ELECTRON_RUN_AS_NODE: "1", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc", ...(held ? [held.fd] : [])] }) };
+    const snapshot = target?.sidecars ? createWalSnapshot(held) : undefined;
+    let s;
+    try { s = { handleId: randomUUID(), target, held, snapshot, revision: target ? randomUUID() : undefined, owner: context, pending: null, worker: fork(require.resolve("./sqliteFixtureWorker.cjs").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`), [], { execArgv: ["--max-old-space-size=32"], env: { ELECTRON_RUN_AS_NODE: "1", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc", ...(held ? [held.fd] : []), ...(snapshot ? [snapshot.fd, held.sidecars.wal.fd, held.sidecars.shm?.fd ?? "ignore"] : [])] }) };
+    } catch (error) { removeWalSnapshot(snapshot); throw error; }
+    let snapshotRemoved = false;
+    const cleanupSnapshot = () => { if (!snapshotRemoved) { snapshotRemoved = true; removeWalSnapshot(snapshot); } };
     this.sessions.set(s.handleId, s);
     s.worker.on("error", () => this.closeSession(s, fail("unavailable", "SQLite worker unavailable")));
-    s.worker.on("exit", () => this.closeSession(s, fail("unavailable", "SQLite worker stopped")));
+    s.worker.on("exit", () => { this.closeSession(s, fail("unavailable", "SQLite worker stopped")); cleanupSnapshot(); });
+    s.worker.once("close", cleanupSnapshot);
     s.worker.on("message", (message) => {
       if (!s.pending || message.id !== s.pending.id) return;
       if (message.fatal) this.closeSession(s, fail("failedPrecondition", "SQLite target is stale or unavailable"));
@@ -325,7 +333,7 @@ class PluginSqliteFixtureService {
       else s.pending.resolve(message.result);
     });
     s.idle = setTimeout(() => this.closeSession(s), 10 * 60_000); s.idle.unref();
-    try { await this.run(s, "schema", target ? { target } : {}, context); await this.authenticate(context); }
+    try { await this.run(s, "schema", target ? { target, ...(snapshot ? { snapshotTarget: snapshot.target } : {}) } : {}, context); await this.authenticate(context); }
     catch (error) { this.closeSession(s); throw error; }
     return target
       ? validate("DatabaseFileOpenResult", { handleId: s.handleId, revision: s.revision, engine: "sqlite", label: "Disposable SQLite file (read-only)", fixture: true, readOnly: true })
@@ -333,7 +341,7 @@ class PluginSqliteFixtureService {
   }
   checkTarget(s) {
     if (!s.target) return;
-    try { assertFileIdentity(s.target, s.held); }
+    try { assertFileIdentity(s.target, s.held); if (s.snapshot) assertFileIdentity(s.snapshot.target, s.snapshot); }
     catch { const error = fail("failedPrecondition", "SQLite target is stale or unavailable"); this.closeSession(s, error); throw error; }
   }
   async run(s, operation, request, context) {
@@ -366,4 +374,4 @@ function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }
   catch { return false; }
 }
-module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, FD_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };
+module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, FD_FEATURE, WAL_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };

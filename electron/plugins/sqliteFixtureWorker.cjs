@@ -6,21 +6,27 @@ process.on("disconnect", () => process.exit(0));
 const { DatabaseSync, constants: C } = require("node:sqlite");
 const { assertFileIdentity, descriptorSnapshot, bindSqliteDescriptor, assertSqliteDescriptor, MULTITABLE_FIXTURE_DIRECTORY } = require("./sqliteFileIdentity.cjs");
 const path = require("node:path");
-let db; let schema; let target; let nativeFd;
+let db; let schema; let target; let nativeFd; let snapshotTarget;
+const snapshotHeld = { fd: 5 };
 const held = { fd: 4 };
 function checkTarget() {
   if (!target) return;
   assertFileIdentity(target, held);
-  if (nativeFd !== undefined) assertSqliteDescriptor(target, nativeFd);
+  if (snapshotTarget) assertFileIdentity(snapshotTarget, snapshotHeld);
+  if (nativeFd !== undefined) assertSqliteDescriptor(snapshotTarget ?? target, nativeFd);
 }
 let mode = "read";
 const safeFunctions = new Set(["count", "sum", "avg", "min", "max", "length", "lower", "upper", "substr", "substring", "coalesce", "ifnull", "nullif", "abs", "round", "typeof"]);
-function initialize(selectedTarget) {
-  target = selectedTarget;
+function initialize(selectedTarget, selectedSnapshot) {
+  target = selectedTarget; snapshotTarget = selectedSnapshot;
+  if (target?.sidecars) {
+    if (!snapshotTarget) throw new Error("Verified WAL snapshot required");
+    held.sidecars = { wal: { fd: 6 }, ...(target.sidecars.shm ? { shm: { fd: 7 } } : {}) };
+  }
   checkTarget();
   const before = target ? descriptorSnapshot() : null;
-  db = new DatabaseSync(target ? "/proc/self/fd/4" : ":memory:", { allowExtension: false, readOnly: Boolean(target), timeout: 100 });
-  if (target) nativeFd = bindSqliteDescriptor(target, held, before);
+  db = new DatabaseSync(target ? (snapshotTarget ? "/proc/self/fd/5" : "/proc/self/fd/4") : ":memory:", { allowExtension: false, readOnly: Boolean(target), timeout: 100 });
+  if (target) nativeFd = bindSqliteDescriptor(snapshotTarget ?? target, snapshotTarget ? snapshotHeld : held, before);
   db.enableDefensive(true);
   if (target) {
     checkTarget();
@@ -70,7 +76,7 @@ function scalar(value) {
 parentPort.on("message", ({ id, operation, request }) => {
   const started = Date.now(); let statement; let fatal = !db;
   try {
-    if (!db) initialize(request.target);
+    if (!db) initialize(request.target, request.snapshotTarget);
     fatal = true;
     checkTarget();
     fatal = false;

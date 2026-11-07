@@ -7,12 +7,12 @@ const FIXTURE_DIRECTORY = "/workspace/agent-tools/database/m2-chooser/fixtures";
 const MULTITABLE_FIXTURE_DIRECTORY = "/workspace/agent-tools/database/m3b-multitable/fixtures";
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const keys = ["dev", "ino", "size", "mtime", "ctime"];
-function identity(stat) {
-  if (!stat.isFile() || stat.nlink !== 1n || stat.size < 100n || stat.size > BigInt(MAX_FILE_BYTES)) throw new Error("Unavailable SQLite fixture target");
+function identity(stat, minimum = 100) {
+  if (!stat.isFile() || stat.nlink !== 1n || stat.size < BigInt(minimum) || stat.size > BigInt(MAX_FILE_BYTES)) throw new Error("Unavailable SQLite fixture target");
   return { dev: String(stat.dev), ino: String(stat.ino), size: String(stat.size), mtime: String(stat.mtimeNs), ctime: String(stat.ctimeNs) };
 }
 function assertStat(target, stat) {
-  const current = identity(stat);
+  const current = identity(stat, 0);
   if (keys.some((key) => current[key] !== target[key])) throw new Error("SQLite fixture identity changed");
 }
 function fingerprint(fd, size) {
@@ -43,9 +43,9 @@ function assertRollback(fd, file) {
 }
 // Own descriptors separately from serializable/saved identity. In particular,
 // never open/close the main inode merely to revalidate: POSIX locks are per pid.
-function holdFileIdentity(file) {
+function holdFileIdentity(file, { allowWal = false } = {}) {
   validatePath(file);
-  const directories = []; let fd;
+  const directories = []; let fd; let held;
   try {
     let current = "";
     for (const component of ["", ...path.dirname(file).split("/").filter(Boolean)]) {
@@ -59,14 +59,19 @@ function holdFileIdentity(file) {
     }
     const anchoredPath = `/proc/self/fd/${directories.at(-1).fd}/${path.basename(file)}`;
     fd = fs.openSync(anchoredPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    const held = { fd, directories, anchoredPath, target: { path: file, ...identity(fs.fstatSync(fd, { bigint: true })) } };
+    held = { fd, directories, anchoredPath, target: { path: file, ...identity(fs.fstatSync(fd, { bigint: true })) } };
     held.target.sha256 = fingerprint(fd, Number(held.target.size));
+    const header = Buffer.alloc(20); fs.readSync(fd, header, 0, 20, 0);
+    if (allowWal && header[18] === 2 && header[19] === 2) holdSidecars(held);
     assertFileIdentity(held.target, held);
     return held;
-  } catch (error) { closeFileIdentity({ fd, directories }); throw error; }
+  } catch (error) { closeFileIdentity(held ?? { fd, directories }); throw error; }
 }
 function closeFileIdentity(held) {
   if (!held) return;
+  for (const sidecar of Object.values(held.sidecars ?? {})) {
+    if (sidecar?.fd !== undefined) { fs.closeSync(sidecar.fd); sidecar.fd = undefined; }
+  }
   if (held.fd !== undefined) { fs.closeSync(held.fd); held.fd = undefined; }
   for (const directory of held.directories ?? []) fs.closeSync(directory.fd);
   held.directories = [];
@@ -83,9 +88,53 @@ function assertFileIdentity(target, held) {
   if (fs.realpathSync(target.path) !== target.path) throw new Error("SQLite fixture identity changed");
   assertStat(target, fs.lstatSync(target.path, { bigint: true }));
   assertStat(target, fs.fstatSync(held.fd, { bigint: true }));
-  assertRollback(held.fd, held.anchoredPath ?? target.path);
+  if (target.sidecars) assertSidecars(target, held);
+  else {
+    if (held.target?.sidecars) throw new Error("SQLite journal mode changed");
+    assertRollback(held.fd, held.anchoredPath ?? target.path);
+  }
   if (target.sha256 && fingerprint(held.fd, Number(target.size)) !== target.sha256) throw new Error("SQLite fixture content changed");
   assertStat(target, fs.fstatSync(held.fd, { bigint: true }));
+}
+function absent(file) {
+  try { fs.lstatSync(file); } catch (error) { if (error.code === "ENOENT") return; throw error; }
+  throw new Error("Unexpected SQLite sidecar");
+}
+function holdSidecars(held) {
+  held.sidecars = {}; held.target.sidecars = {};
+  absent(held.anchoredPath + "-journal");
+  for (const name of ["wal", "shm"]) {
+    const file = held.anchoredPath + "-" + name;
+    try { fs.lstatSync(file); }
+    catch (error) {
+      if (name === "shm" && error.code === "ENOENT") { held.target.sidecars.shm = null; continue; }
+      throw error;
+    }
+    const sidecar = held.sidecars[name] = {};
+    sidecar.fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const target = identity(fs.fstatSync(sidecar.fd, { bigint: true }), 32);
+    target.sha256 = fingerprint(sidecar.fd, Number(target.size));
+    held.target.sidecars[name] = target;
+  }
+}
+function assertSidecars(target, held) {
+  const header = Buffer.alloc(20); fs.readSync(held.fd, header, 0, 20, 0);
+  if (header.subarray(0, 16).toString("hex") !== "53514c69746520666f726d6174203300"
+    || header[18] !== 2 || header[19] !== 2) throw new Error("SQLite WAL header changed");
+  const anchored = held.anchoredPath ?? target.path;
+  absent(anchored + "-journal");
+  for (const name of ["wal", "shm"]) {
+    const expected = target.sidecars[name];
+    const file = target.path + "-" + name;
+    if (!expected) { absent(anchored + "-" + name); continue; }
+    const fd = held.sidecars?.[name]?.fd;
+    if (fd === undefined || fs.realpathSync(file) !== file) throw new Error("Held SQLite sidecar required");
+    assertStat(expected, fs.lstatSync(file, { bigint: true }));
+    assertStat(expected, fs.lstatSync(anchored + "-" + name, { bigint: true }));
+    assertStat(expected, fs.fstatSync(fd, { bigint: true }));
+    if (fingerprint(fd, Number(expected.size)) !== expected.sha256) throw new Error("SQLite sidecar content changed");
+    assertStat(expected, fs.fstatSync(fd, { bigint: true }));
+  }
 }
 function descriptorSnapshot() {
   return new Set(fs.readdirSync("/proc/self/fd").map(Number).filter((fd) => {
