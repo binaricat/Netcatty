@@ -1,3 +1,4 @@
+import { subscribePluginModalRequests } from './pluginModalRequests';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -49,6 +50,7 @@ export function usePluginViewLifecycle({
   keybindingContext: Record<string, unknown>;
 }) {
   const [requested, setRequested] = useState<OpenPluginViewDetail | null>(null);
+  const requestedRef = useRef(requested); requestedRef.current = requested;
   const activeTabId = useActiveTabId();
   const pluginViewTabs = usePluginViewTabs();
   const activePluginTab = pluginViewTabs.find((tab) => tab.id === activeTabId) ?? null;
@@ -109,6 +111,14 @@ export function usePluginViewLifecycle({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [executeCommand, keybindingContext, snapshot.plugins]);
 
+  useEffect(() => subscribePluginModalRequests((request) => {
+    if (request.kind === 'open') setRequested((current) => current ?? { viewId: request.viewId, context: { 'netcatty.surface': 'modal' } });
+    else if (requestedRef.current?.viewId === request.viewId) {
+      pluginViewSessions.closeView(request.viewId);
+      setRequested(null);
+    }
+  }), []);
+
   useEffect(() => {
     const listener = (event: Event) => setRequested((event as CustomEvent<OpenPluginViewDetail>).detail);
     window.addEventListener(OPEN_PLUGIN_VIEW_EVENT, listener);
@@ -144,7 +154,7 @@ export function usePluginViewLifecycle({
   const close = useCallback(async () => {
     setRequested(null);
     if (activeView) pluginViewSessions.closeView(activeView.view.id);
-    if (activePluginTab) pluginViewTabStore.close(activePluginTab.id);
+    if (activePluginTab && activeView?.view.location === 'tab') pluginViewTabStore.close(activePluginTab.id);
   }, [activePluginTab, activeView]);
 
   useEffect(() => {

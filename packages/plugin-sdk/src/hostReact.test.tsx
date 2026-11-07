@@ -14,9 +14,11 @@ test('ordinary React view renders data updates and responds to its own forwarded
   const { default: React, act, useState } = await import('react');
   const { registerHostReactView } = await import('./hostReact.js');
   let receive: (value: JsonValue) => void = () => {};
+  const navigation: JsonValue[] = [];
   const messages: Array<Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>> = [];
   const views = { onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
-    postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); }, getState: async () => undefined, setState: async () => {} };
+    postMessage(_id: string, value: JsonValue) { if (value && typeof value === "object" && !Array.isArray(value) && value.kind !== "host-ui.update") { navigation.push(value); return; } messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); }, getState: async () => undefined, setState: async () => {} };
+  let controller: import("./hostDom.js").HostViewController | undefined;
   let submissions = 0; let selected: string[] = [];
   function Example() {
     const [count, setCount] = useState(0); const [name, setName] = useState('');
@@ -31,7 +33,7 @@ test('ordinary React view renders data updates and responds to its own forwarded
       </form>
     </div>;
   }
-  const registration = registerHostReactView(views, 'com.example.view', () => <Example />, '.my-button{display:grid}');
+  const registration = registerHostReactView(views, 'com.example.view', (value) => { controller = value; return <Example />; }, '.my-button{display:grid}');
   try {
     await act(async () => { receive({ kind: 'host-ui.open', instanceId: 'i1' }); await new Promise((resolve) => setTimeout(resolve, 20)); });
     assert.equal(messages[0].sequence, 1); assert.deepEqual(messages[0].mutations, []);
@@ -49,7 +51,10 @@ test('ordinary React view renders data updates and responds to its own forwarded
     });
     assert.equal(submissions, 1, 'forwarded click and host submit must not submit twice');
     assert.deepEqual(selected, ['a', 'c'], 'multiple selection reaches ordinary React handlers');
+    controller!.openModal('com.example.modal'); controller!.close();
+    assert.deepEqual(navigation, [{ kind: 'host-ui.present', instanceId: 'i1', targetViewId: 'com.example.modal' }, { kind: 'host-ui.dismiss', instanceId: 'i1' }]);
     await act(async () => { receive({ kind: 'host-ui.close', instanceId: 'i1' }); });
+    controller!.openModal('com.example.modal'); controller!.close(); assert.equal(navigation.length, 2, 'disposed render controllers cannot navigate');
     assert.equal(document.querySelector('button'), null);
   } finally {
     registration.dispose();

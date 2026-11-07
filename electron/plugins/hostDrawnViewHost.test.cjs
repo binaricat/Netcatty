@@ -10,8 +10,8 @@ function fixture(resources) {
   let onMessage, onChange, locked = false, valid = true; const notifications = [];
   const contributions = {
     onDidPostViewMessage(fn) { onMessage = fn; return { dispose() {} }; }, onDidChange(fn) { onChange = fn; return { dispose() {} }; },
-    async activateView() { return { plugin: { id: identity.pluginId, activeVersion: identity.pluginVersion }, view: { id: "com.test.plugin.view" }, identity }; },
-    assertViewActivationCurrent() { if (!valid) throw new Error("stale"); return { plugin: { id: identity.pluginId } }; },
+    async activateView(viewId) { return { plugin: { id: identity.pluginId, activeVersion: identity.pluginVersion }, view: { id: viewId }, identity }; },
+    assertViewActivationCurrent(expected) { if (!valid) throw new Error("stale"); return { plugin: { id: identity.pluginId }, view: { id: expected.viewId, location: expected.viewId === "com.test.plugin.modal" ? "modal" : "vault-page" } }; },
     runtimeSupervisor: { async notify(...args) { notifications.push(args); } },
   };
   const host = new HostDrawnViewHost({ electron: { BrowserWindow: { fromWebContents: (s) => s === sender ? owner : null } }, contributionService: contributions, resources, isLocked: () => locked });
@@ -75,4 +75,40 @@ test("updates are rate limited and resource caches are bounded", async () => {
   await assert.rejects(f.host.resource('instance-1', 'extra.png', f.sender), /limit/);
   for (let i = 1; i <= 121; i++) f.message({ ...update(i), mutations: [] });
   assert.equal(f.host.instances.size, 0); await f.host.shutdown();
+});
+
+test("modal presentation is source-instance bound, same-plugin and modal-only", async () => {
+  const f = fixture(); await open(f);
+  const present = { kind: "host-ui.present", instanceId: "instance-1", targetViewId: "com.test.plugin.modal" };
+  f.message(present);
+  assert.equal(f.sender.sent.at(-1)?.[1].kind, "host-ui.present");
+  assert.equal(f.sender.sent.at(-1)[1].targetViewId, "com.test.plugin.modal");
+  const count = f.sender.sent.length;
+  for (const m of [{ ...present, targetViewId: "com.evil.modal" }, { ...present, targetViewId: "com.test.plugin.view" }, { ...present, instanceId: "unknown" }, { ...present, extra: true }]) f.message(m);
+  assert.equal(f.sender.sent.length, count, "no unsafe navigation forwarded");
+  f.message({ kind: "host-ui.dismiss", instanceId: "instance-1" });
+  assert.equal(f.sender.sent.length, count, "non-modal source cannot dismiss shell views");
+  await f.host.shutdown();
+});
+test("presentation cannot survive runtime withdrawal or a closed instance", async () => {
+  const f = fixture(); await open(f); f.stale();
+  f.message({ kind: "host-ui.present", instanceId: "instance-1", targetViewId: "com.test.plugin.modal" });
+  assert.equal(f.sender.sent.some(([,m]) => m.kind === "host-ui.present"), false);
+  await f.host.close("instance-1");
+  f.message({ kind: "host-ui.present", instanceId: "instance-1", targetViewId: "com.test.plugin.modal" });
+  assert.equal(f.sender.sent.some(([,m]) => m.kind === "host-ui.present"), false);
+  await f.host.shutdown();
+});
+
+test("a live modal can dismiss only through its own instance", async () => {
+  const f = fixture();
+  await f.host.open({ viewId: "com.test.plugin.modal", instanceId: "modal", scopeId: "scope", context: {} }, f.sender);
+  const message = { kind: "host-ui.dismiss", instanceId: "modal" };
+  f.message(message); assert.equal(f.sender.sent.length, 0, "source view identity is required");
+  f.message(message, { viewId: "com.test.plugin.modal" });
+  assert.equal(f.sender.sent.at(-1)[1].kind, "host-ui.dismiss");
+  await f.host.close("modal", f.sender);
+  const count = f.sender.sent.length;
+  f.message(message, { viewId: "com.test.plugin.modal" }); assert.equal(f.sender.sent.length, count);
+  await f.host.shutdown();
 });

@@ -1547,3 +1547,10 @@ test("live SSH PostgreSQL contract requires authentic fixture proof and rejects 
   const failed = { code: "AUTH_FAILED", fixture: true, synthetic: false, connected: false };
   assert.ok(result(failed)); assert.equal(result({ ...failed, sessionId: "leaked" }), false);
 });
+
+test("brand view resources keep relative package paths in the shared IPC contract", () => {
+  const validate = validator("PluginViewResourceRequest");
+  assert.equal(validate({ instanceId: "one", path: "assets/sqlite.png", kind: "brand-icon" }), true);
+  for (const path of ["brand:assets/sqlite.png", "../secret.png", "https://example.invalid/a.png"]) assert.equal(validate({ instanceId: "one", path, kind: "brand-icon" }), false);
+  assert.equal(validate({ instanceId: "one", path: "a.png", kind: "arbitrary-svg" }), false);
+});

@@ -52,3 +52,9 @@ test('host icon requests accept only fixed decorative span leaves', () => {
   assert.throws(() => validatePluginRemoteTree(icon('database', 'button')));
   assert.throws(() => validatePluginRemoteTree(icon('database', 'span', [{ id: 'text', type: 3, data: 'hidden text' }])));
 });
+
+test('brand image paths accept only package-relative references', () => {
+  const { validateAttribute } = require('./pluginRemoteTreePolicy.cjs');
+  assert.doesNotThrow(() => validateAttribute('img', 'src', 'brand:assets/sqlite-light.png'));
+  for (const value of ['brand:../a.png', 'brand:https://example.invalid/a.png', 'brand:/a.png']) assert.throws(() => validateAttribute('img', 'src', value));
+});

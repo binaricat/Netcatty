@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { HostDrawnViewMessage, HostDrawnViewOpenRequest } from '@netcatty/plugin-contract';
-type Update = Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }> & { viewId: string };
+type Update = HostDrawnViewMessage & { viewId: string };
 import { PluginViewSessions } from './pluginViewSession';
 function fixture() {
   let updates: (data: Update) => void = () => {}; let closed: (data: NetcattyPluginViewClosedEvent) => void = () => {};
@@ -38,4 +38,15 @@ test('idle instances are evicted while active instances are never silently repla
   const f = fixture(); const store = new PluginViewSessions(1); const first = store.acquire('one', f.bridge, request);
   assert.throws(() => store.acquire('two', f.bridge, request), /Too many/); first.release();
   const second = store.acquire('two', f.bridge, request); assert.notEqual(second, first); assert.equal(f.closes.length, 1); store.dispose();
+});
+
+test('only the active owning view instance can present or dismiss a modal', async () => {
+  const { subscribePluginModalRequests } = await import('./pluginModalRequests');
+  const requests: unknown[] = []; const stop = subscribePluginModalRequests(request => requests.push(request));
+  const f = fixture(); const store = new PluginViewSessions(); const view = store.acquire('one', f.bridge, request);
+  const message = { kind: 'host-ui.present' as const, instanceId: f.opened[0].instanceId, viewId: request.viewId, targetViewId: 'com.example.modal' };
+  f.update({ ...message, instanceId: 'wrong' }); assert.equal(requests.length, 0);
+  f.update(message); assert.deepEqual(requests[0], { kind: 'open', viewId: 'com.example.modal', sourceId: message.instanceId });
+  view.release(); f.update(message); assert.equal(requests.length, 1);
+  store.dispose(); f.update(message); assert.equal(requests.length, 1); stop();
 });

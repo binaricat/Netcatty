@@ -1,3 +1,4 @@
+import { registerPluginShadow } from './pluginModalFocus';
 import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LazyLoadBoundary } from '../ui/lazy-load-boundary';
 import { bindPluginDialogFocus } from './pluginDialogFocus';
@@ -21,7 +22,7 @@ function RemoteElement({ node, settled }: { node: RemoteNode; settled: boolean }
   const attrs = node.type === 1 ? node.attributes : {};
   const surface = useContext(SurfaceContext);
   const loadImage = useContext(ResourceLoader);
-  const imagePath = node.type === 1 && node.element === 'img' ? attrs.src?.slice(6) : undefined;
+  const imagePath = node.type === 1 && node.element === 'img' ? (attrs.src?.startsWith('brand:') ? attrs.src : attrs.src?.slice(6)) : undefined;
   const [imageUrl, setImageUrl] = useState<string | undefined>();
   useEffect(() => {
     let cancelled = false; setImageUrl(undefined);
@@ -92,6 +93,7 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled }: { settled
     const root = shadowRef.current ?? host.attachShadow({ mode: 'closed' });
     shadowRef.current = root;
     setShadow(root);
+    return registerPluginShadow(host, root);
   }, []);
   useEffect(() => shadow ? bindPluginDialogFocus(shadow) : undefined, [shadow]);
   useEffect(() => {

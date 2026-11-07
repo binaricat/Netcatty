@@ -1681,7 +1681,7 @@ function registerPluginBridge(ipcMain, options) {
   handle("netcatty:plugins:host-ui-resource", async (_activeManager, payload, event) => {
     if (!hostDrawnViewHost) throw new Error("Plugin views unavailable");
     if (!validatePluginViewResourceRequest(payload)) throw new TypeError("Invalid plugin resource request");
-    return hostDrawnViewHost.resource(payload.instanceId, payload.path, event.sender);
+    return hostDrawnViewHost.resource(payload.instanceId, payload.kind === "brand-icon" ? `brand:${payload.path}` : payload.path, event.sender);
   });
   handle(CHANNELS.hostDrawnEvent, async (_activeManager, payload, event) => {
     if (!hostDrawnViewHost) throw new Error("Host-drawn plugin views are unavailable");

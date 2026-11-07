@@ -79,3 +79,15 @@ This is API/schema revision `0.1.0-internal.1`. An older host rejects the unknow
 manifest field or missing required feature. The new host continues to offer
 `0.1.0-internal` for legacy plugins without the new field, including exact old
 API ranges. Existing plugins need no manifest or data migration.
+
+## Brand marks inside host-drawn views
+
+Use `src="brand:assets/engine-light.png"` on an `img` in a remote tree. The
+resource remains relative to that view's verified installed package. The
+`brand:` path reuses `inspectPluginBrandIcon` (static PNG/WebP, 256 KiB, 512px)
+and the offline isolated contribution raster decoder; SVG, URLs and traversal
+are rejected. Choose the light/dark package path from the host environment.
+Require `metadata.brand-icon` for this form. This does not change the existing
+`asset:` image contract or grant access to another package. A plugin can convert
+its reviewed source SVGs offline and retain source/license hashes in its own
+ledger; only the raster is sent through the brand path.

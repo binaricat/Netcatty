@@ -2470,6 +2470,9 @@
         },
         "path": {
           "$ref": "#/$defs/RelativePackagePath"
+        },
+        "kind": {
+          "const": "brand-icon"
         }
       },
       "additionalProperties": false
@@ -2593,6 +2596,46 @@
             },
             "event": {
               "$ref": "#/$defs/HostDrawnViewEvent"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "instanceId",
+            "targetViewId"
+          ],
+          "properties": {
+            "kind": {
+              "const": "host-ui.present"
+            },
+            "instanceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "targetViewId": {
+              "$ref": "#/$defs/ContributionId"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "instanceId"
+          ],
+          "properties": {
+            "kind": {
+              "const": "host-ui.dismiss"
+            },
+            "instanceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             }
           },
           "additionalProperties": false

@@ -118,6 +118,7 @@ function createPluginHostService(options) {
   if (sqliteFixtureEnabled) supportedFeatures.push(SQLITE_FIXTURE_FEATURE, SQLITE_SAVED_FEATURE, PORT_PROBE_FEATURE);
   if (sqliteFixtureEnabled && process.platform === "linux") supportedFeatures.push(SQLITE_FILE_FEATURE, SQLITE_FD_FEATURE, SQLITE_WAL_CONCURRENT_FEATURE, SQLITE_WAL_CHECKPOINT_FEATURE, SQLITE_WAL_CAPTURE_FEATURE, SQLITE_MALFORMED_FEATURE, SQLITE_WAL_REFRESH_FEATURE, SQLITE_WAL_FEATURE);
   if (!supportedFeatures.includes("views.host-drawn")) supportedFeatures.push("views.host-drawn");
+  supportedFeatures.push("views.modals");
   if (typeof options.openPluginDirectoryHandle === "function") supportedFeatures.push(DIRECTORY_ENUMERATION_FEATURE);
   const database = new PluginDatabase(paths.database);
   let interactionService;

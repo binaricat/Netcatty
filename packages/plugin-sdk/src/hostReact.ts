@@ -1,12 +1,12 @@
 import { createRoot } from 'react-dom/client';
 import { createElement, useEffect, useRef, type ReactNode } from 'react';
 import type { Disposable, PluginViews } from './index.js';
-import { registerHostDomView } from './hostDom.js';
+import { registerHostDomView, type HostViewController } from './hostDom.js';
 
 /** Author ordinary React while Netcatty owns the visible DOM. */
-export function registerHostReactView(views: PluginViews, viewId: string, render: () => ReactNode, css = ''): Disposable {
-  return registerHostDomView(views, viewId, (container) => {
-    const root = createRoot(container); root.render(render()); return () => root.unmount();
+export function registerHostReactView(views: PluginViews, viewId: string, render: (controller: HostViewController) => ReactNode, css = ''): Disposable {
+  return registerHostDomView(views, viewId, (container, _scope, controller) => {
+    const root = createRoot(container); root.render(render(controller)); return () => root.unmount();
   }, css);
 }
 
@@ -20,3 +20,5 @@ export function PluginPopover({ anchor, open, onClose, children }: { anchor: str
   }, [onClose]);
   return createElement('div', { ref, 'data-plugin-popover': 'true', 'data-plugin-anchor': anchor, ...(open ? { open: true } : {}) }, children);
 }
+
+export type { HostViewController } from "./hostDom.js";

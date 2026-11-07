@@ -1,3 +1,4 @@
+import { PluginModalShell } from './PluginModalShell';
 import { X } from 'lucide-react';
 
 import { useI18n } from '../../application/i18n/I18nProvider';
@@ -41,16 +42,16 @@ export function PluginContributionHost({
 
   if (!effectiveRequested || !activeView) return null;
   const location = activeView.view.location;
-  const content = <PluginHostDrawnPage pluginId={activeView.plugin.id} viewId={activeView.view.id} version={activeView.plugin.version} slot={`view:${activeView.view.id}`} active context={viewQueryContext}
+  const content = <PluginHostDrawnPage showSettingsEntry={location !== 'modal'} pluginId={activeView.plugin.id} viewId={activeView.view.id} version={activeView.plugin.version} slot={`view:${activeView.view.id}`} active context={viewQueryContext}
         subscribeHidden={subscribeNoop} unavailable={() => void close()} loadingLabel={t('plugins.vault.loading')} />;
+  if (location === 'modal') return <PluginModalShell title={activeView.view.title} pluginName={activeView.plugin.displayName} close={() => void close()}>{content}</PluginModalShell>;
+
   const containerClass = location === 'aside'
     ? 'absolute inset-y-0 right-0 z-40 w-[420px] border-l border-border bg-background shadow-2xl'
     : location === 'tab'
       ? 'absolute inset-0 z-40 flex p-2 pt-0'
     : location === 'panel'
       ? 'absolute inset-x-0 bottom-0 z-40 h-[42%] border-t border-border bg-background shadow-2xl'
-      : location === 'modal'
-        ? 'fixed left-1/2 top-1/2 z-40 h-[70vh] w-[min(800px,85vw)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background shadow-2xl'
         : 'absolute inset-0 z-40 bg-background';
 
   if (location === 'tab') {
@@ -66,9 +67,7 @@ export function PluginContributionHost({
   return (
     <section
       className={`${containerClass} flex flex-col`}
-      role={location === 'modal' ? 'dialog' : 'region'}
-      data-plugin-dialog={location === 'modal' ? 'true' : undefined}
-      aria-modal={location === 'modal' ? true : undefined}
+      role="region"
       aria-label={activeView.view.title}
     >
       <header className="app-no-drag flex h-11 shrink-0 items-center justify-between border-b border-border px-3">
@@ -85,12 +84,11 @@ export function PluginContributionHost({
           className="h-7 w-7"
           onClick={() => void close()}
           aria-label={t('common.close')}
-          autoFocus={location === 'modal'}
         >
           <X size={14} />
         </Button>
       </header>
-      <div className={location === 'modal' ? 'flex min-h-0 flex-1 p-3' : 'flex min-h-0 flex-1'}>
+      <div className="flex min-h-0 flex-1">
         {content}
       </div>
     </section>

@@ -87,15 +87,25 @@ class HostDrawnViewHost {
   receive(event) {
     if (!event) return;
     const message = event.message;
-    if (!validateMessage(message) || message.kind !== "host-ui.update") return;
+    if (!validateMessage(message) || !["host-ui.update", "host-ui.present", "host-ui.dismiss"].includes(message.kind)) return;
     const instance = this.instances.get(message.instanceId);
     if (!instance || instance.pluginId !== event.pluginId || instance.viewId !== event.viewId || this.isLocked()) return;
     try {
       this.contributions.assertViewActivationCurrent(instance.activation, { context: instance.context });
-      if (message.sequence !== instance.sequence + 1) throw new Error("Invalid view update sequence");
+      if (message.kind === "host-ui.update" && message.sequence !== instance.sequence + 1) throw new Error("Invalid view update sequence");
       const now = Date.now();
       if (now - instance.rateStart >= 1000) { instance.rateStart = now; instance.rateCount = 0; }
       if (++instance.rateCount > 120) throw new Error("Plugin view update rate exceeded");
+      if (message.kind !== "host-ui.update") {
+        const source = this.contributions.assertViewActivationCurrent(instance.activation, { context: instance.context });
+        if (message.kind === "host-ui.present") {
+          if (!message.targetViewId.startsWith(`${instance.pluginId}.`)) return;
+          const target = this.contributions.assertViewActivationCurrent({ ...instance.activation, viewId: message.targetViewId }, { context: { 'netcatty.surface': 'modal' } });
+          if (target.view.location !== "modal") return;
+        } else if (source.view.location !== "modal") return;
+        if (!instance.sender.isDestroyed?.()) instance.sender.send("netcatty:plugins:host-ui-update", { viewId: instance.viewId, ...message });
+        return;
+      }
       validatePluginMutationBatch(message.mutations); validatePluginStylesheet(message.css);
       instance.sequence = message.sequence;
       if (!instance.sender.isDestroyed?.()) instance.sender.send("netcatty:plugins:host-ui-update", { viewId: instance.viewId, ...message });

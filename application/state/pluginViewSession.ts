@@ -1,3 +1,4 @@
+import { publishPluginModalRequest } from './pluginModalRequests';
 import { createPluginRemoteTree } from './pluginRemoteTree';
 import { validatePluginStylesheet } from '@/domain/pluginViewStylePolicy.cjs';
 import type { HostDrawnViewEvent } from '@netcatty/plugin-contract';
@@ -27,7 +28,16 @@ export class PluginViewSessions {
     };
     if (!bridge.openHostDrawnPluginView || !bridge.onHostDrawnPluginViewUpdate || !bridge.onPluginViewClosed) throw new Error('Plugin views unavailable');
     cleanup.push(bridge.onHostDrawnPluginViewUpdate((update) => {
-      if (disposed || update.kind !== 'host-ui.update' || update.instanceId !== id || update.viewId !== request.viewId) return;
+      if (disposed || update.instanceId !== id || update.viewId !== request.viewId) return;
+      if (update.kind === 'host-ui.present') {
+        if (users > 0) publishPluginModalRequest({ kind: 'open', viewId: update.targetViewId, sourceId: id });
+        return;
+      }
+      if (update.kind === 'host-ui.dismiss') {
+        if (users > 0) publishPluginModalRequest({ kind: 'close', viewId: request.viewId });
+        return;
+      }
+      if (update.kind !== 'host-ui.update') return;
       try {
         if (update.sequence !== sequence++) throw new Error('Invalid plugin update order');
         publish({ tree: tree.apply(update.mutations), css: validatePluginStylesheet(update.css), loading: false, error: false, settled: (update.acknowledgedEvent ?? 0) >= eventId });
@@ -42,7 +52,7 @@ export class PluginViewSessions {
       scope: request.scopeId,
       image: async (path: string) => {
         if (disposed || !bridge.getPluginViewResource) throw new Error('Plugin image unavailable');
-        const result = await bridge.getPluginViewResource({ instanceId: id, path });
+        const result = await bridge.getPluginViewResource({ instanceId: id, path: path.startsWith('brand:') ? path.slice(6) : path, ...(path.startsWith('brand:') ? { kind: 'brand-icon' as const } : {}) });
         if (disposed) throw new Error('Plugin view closed');
         return result.url;
       },

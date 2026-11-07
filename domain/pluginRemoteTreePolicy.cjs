@@ -28,7 +28,7 @@ function validateAttribute(element, name, value) {
   if (name === "data-plugin-icon" && (!HOST_ICON_NAMES.has(value) || (element && element !== "span"))) throw new TypeError("Forbidden host icon");
   if (name === "type" && element === "input" && !INPUT_TYPES.has(value.toLowerCase())) throw new TypeError("Forbidden input type");
   if (name === "type" && element === "button" && !["button", "reset", "submit"].includes(value.toLowerCase())) throw new TypeError("Forbidden button type");
-  if (name === "src" && (!/^asset:[a-zA-Z0-9_-][a-zA-Z0-9_./-]{0,255}$/.test(value) || value.slice(6).split("/").some((part) => !part || part === "." || part === ".."))) throw new TypeError("Only package images are permitted");
+  if (name === "src" && (!/^(?:asset|brand):[a-zA-Z0-9_-][a-zA-Z0-9_./-]{0,255}$/.test(value) || value.slice(6).split("/").some((part) => !part || part === "." || part === ".."))) throw new TypeError("Only package images are permitted");
   if (name === "style") validatePluginInlineStyle(value);
 }
 /** Validate a complete, data-only snapshot before touching a host DOM. */

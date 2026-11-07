@@ -459,6 +459,13 @@ export type HostDrawnViewMessage = ({
   kind: "host-ui.event";
   instanceId: string;
   event: HostDrawnViewEvent;
+}) | ({
+  kind: "host-ui.present";
+  instanceId: string;
+  targetViewId: ContributionId;
+}) | ({
+  kind: "host-ui.dismiss";
+  instanceId: string;
 });
 
 export type HostDrawnViewOpenRequest = {
@@ -1390,6 +1397,7 @@ export type PluginViewFocusRequest = PluginViewFocusEvent;
 export type PluginViewResourceRequest = {
   instanceId: string;
   path: RelativePackagePath;
+  kind?: "brand-icon";
 };
 
 export type PluginViewResourceResult = {

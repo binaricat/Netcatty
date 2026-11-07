@@ -2,8 +2,14 @@ import { RemoteMutationObserver, remoteId } from '@remote-dom/core/elements';
 import type { HostDrawnViewEvent, JsonValue } from '@netcatty/plugin-contract';
 import type { Disposable, PluginViews } from './index.js';
 
+/** Instance-bound shell navigation; only same-plugin contributed modal views can open. */
+export interface HostViewController {
+  openModal(viewId: string): void;
+  close(): void;
+}
+
 /** Build ordinary DOM in the isolated runtime; only validated data reaches the visible host. */
-export function registerHostDomView(views: PluginViews, viewId: string, mount: (container: HTMLElement, stateScope: string) => (() => void) | void, css = ''): Disposable {
+export function registerHostDomView(views: PluginViews, viewId: string, mount: (container: HTMLElement, stateScope: string, controller: HostViewController) => (() => void) | void, css = ''): Disposable {
   if (css.length > 65536) throw new TypeError('Plugin CSS exceeds the view limit');
   type View = { container: HTMLDivElement; unmount: () => void; observer: RemoteMutationObserver; sequence: number; acknowledgedEvent: number; sentAck: number; poll: ReturnType<typeof setInterval>; controls: Map<string, string> };
   const instances = new Map<string, View>();
@@ -93,7 +99,11 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
       const mountRoot = document.createElement('div');
       mountRoot.setAttribute('style', 'min-height:100%;height:100%');
       container.appendChild(mountRoot);
-      const cleanup = mount(mountRoot, typeof message.stateScope === 'string' ? message.stateScope : viewId);
+      const controller: HostViewController = {
+        openModal(targetViewId) { if (instances.get(id) === view) views.postMessage(viewId, { kind: 'host-ui.present', instanceId: id, targetViewId }); },
+        close() { if (instances.get(id) === view) views.postMessage(viewId, { kind: 'host-ui.dismiss', instanceId: id }); },
+      };
+      const cleanup = mount(mountRoot, typeof message.stateScope === 'string' ? message.stateScope : viewId, controller);
       if (typeof cleanup === 'function') view.unmount = cleanup;
     } else if (message.kind === 'host-ui.close') close(id);
     else if (message.kind === 'host-ui.event') {
