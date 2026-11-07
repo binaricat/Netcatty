@@ -355,3 +355,51 @@ timestamp-filesystem and M1 resource/parent-death residuals remain. Evidence and
 reproducible tests: `electron/plugins/sqliteFixtureService.test.cjs` (Gate G),
 `scripts/sqlite-wal-concurrent-fixture.cjs`, and
 `/workspace/agent-tools/database/gate-g-checkpoint-recovery/`.
+
+## Gate H bounded writer pause / verified capture (Linux, opt-in)
+
+`database.sqlite-wal-capture.fixture.v1` is a qualification marker alongside
+file + E + F + G under the same default-off Linux experiment. It is deliberately
+not a live-refresh feature. No admission root, RPC/SDK shape, source write,
+identity/parser/worker check or saved-fingerprint policy changes. E remains the
+WAL admission switch; H alone cannot admit WAL. Plugin en/zh-CN notices require
+all dependencies and describe pause, fresh selection and historical rows.
+
+The test-only F/G writer now has an autonomous timer lane (20-500 ms between
+commits, 1-128 commits per run), pause/resume/status acknowledgements and bounded
+progress waits. It retains one process and native connection across three
+capture windows. Autonomous commits happen before and after each window. The
+cooperating writer pauses only from capture through final read publication;
+explicit chooser selection creates a new handle/revision, returns exact schema
+and all committed notes, and preserves main/WAL/SHM hashes. Resuming commits
+invalidates the old session and removes its worker/snapshot. Close and cancel
+return descriptors to baseline. This extends F's individually commanded writes
+to an autonomous writer with controlled capture windows, not uninterrupted capture.
+
+Pause is test orchestration, **not a product API or a SQLite lock**. Users must
+arrange quiescence externally and select again; the plugin cannot pause a writer.
+All writers must remain quiescent through admission and reads. A second writer
+can still commit during the first writer's pause and invalidate the session.
+Autonomous writes during pending admission or before result publication reject
+without publishing a session/rows. Pausing only long enough to copy bytes is
+insufficient under E/F's source-validity contract. There is no automatic retry,
+in-session refresh, silent handle reuse, polling UI or background watcher.
+Already displayed rows are historical until an explicit new selection and read
+succeed; they are not continuously current.
+
+PASSIVE/FULL/RESTART/TRUNCATE during a pause still invalidate captured sessions;
+G's narrow fresh-admission and empty/stale/interrupted-tail rules remain. H also
+tests hostile WAL/SHM replacement during pauses and fresh partial-tail rejection.
+C/E/F/G hostile identity, ABA and native lock regressions remain required. A
+second native BEGIN IMMEDIATE causes the autonomous writer to report SQLITE_BUSY
+(code 5), stop scheduling and perform no retry; only an explicit new test run
+after rollback succeeds. Native timeout remains 100 ms. Held source fds do not
+coordinate source SQLite WAL writers/checkpoints or prove cross-platform locks.
+
+Next gates: uninterrupted capture and explicit in-session refresh, broader
+checkpoint/reset availability and recovery/tail salvage, broader admission,
+broad malformed corpus and macOS/Windows locks. All prior M1/C/E/F/G filesystem,
+non-atomic capture, fully restored content ABA, native reopen, host-crash cleanup,
+native full-GUI/release-build and Gate D SKIPPED_NO_PROVIDER residuals remain.
+Evidence/design and exact test counts:
+`/workspace/agent-tools/database/gate-h-continuous-writer/`.

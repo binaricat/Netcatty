@@ -7,8 +7,24 @@ const { randomUUID } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
 const { FIXTURE_DIRECTORY, holdFileIdentity, closeFileIdentity } = require("../electron/plugins/sqliteFileIdentity.cjs");
 let db; let file;
+let continuous; let timer;
+const errorInfo = (error) => ({ code: error.code, errcode: error.errcode });
+const rowCount = () => db.prepare("SELECT count(*) AS n FROM notes").get().n;
+const status = () => ({ ...continuous, count: rowCount(), running: Boolean(timer) });
+function schedule() {
+  if (continuous.remaining === 0 || continuous.paused || continuous.error) return;
+  timer = setTimeout(() => {
+    timer = undefined;
+    try {
+      db.exec("INSERT INTO notes(title) VALUES('Autonomous fixture commit');");
+      continuous.commits++; continuous.remaining--;
+    } catch (error) { continuous.error = errorInfo(error); continuous.paused = true; }
+    schedule();
+    process.send({ event: "writer-progress", result: status() });
+  }, continuous.intervalMs);
+}
 process.on("disconnect", () => process.exit(0));
-process.on("message", ({ id, operation, target, mode }) => {
+process.on("message", ({ id, operation, target, mode, intervalMs, totalCommits }) => {
   const started = Date.now();
   try {
     let result;
@@ -30,7 +46,22 @@ process.on("message", ({ id, operation, target, mode }) => {
       result = { file, pid: process.pid };
     } else {
       if (!db) throw new Error("Not initialized");
-      if (operation === "commit") {
+      if (operation === "start-continuous") {
+        if (!Number.isInteger(intervalMs) || intervalMs < 20 || intervalMs > 500
+          || !Number.isInteger(totalCommits) || totalCommits < 1 || totalCommits > 128
+          || (continuous?.remaining > 0 && !continuous.error)) throw new Error("Invalid bounded writer run");
+        continuous = { intervalMs, remaining: totalCommits, commits: 0, paused: false };
+        schedule(); result = status();
+      } else if (operation === "pause-continuous") {
+        if (!continuous) throw new Error("No continuous run");
+        clearTimeout(timer); timer = undefined; continuous.paused = true; result = status();
+      } else if (operation === "resume-continuous") {
+        if (!continuous?.paused || continuous.error || continuous.remaining === 0) throw new Error("Run cannot resume");
+        continuous.paused = false; schedule(); result = status();
+      } else if (operation === "continuous-status") {
+        if (!continuous) throw new Error("No continuous run");
+        result = status();
+      } else if (operation === "commit") {
         db.exec("INSERT INTO notes(title) VALUES('Concurrent fixture commit');");
         result = { count: db.prepare("SELECT count(*) AS n FROM notes").get().n };
       } else if (operation === "begin") { db.exec("BEGIN IMMEDIATE;"); result = { locked: true }; }
@@ -48,6 +79,6 @@ process.on("message", ({ id, operation, target, mode }) => {
     }
     process.send({ id, result, elapsedMs: Date.now() - started });
   } catch (error) {
-    process.send({ id, error: { code: error.code, errcode: error.errcode }, elapsedMs: Date.now() - started });
+    process.send({ id, error: errorInfo(error), elapsedMs: Date.now() - started });
   }
 });

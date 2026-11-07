@@ -974,8 +974,17 @@ async function concurrentWriter(t, target) {
   const child = fork(require.resolve("../../scripts/sqlite-wal-concurrent-fixture.cjs"), [], {
     execArgv: [], env: { ELECTRON_RUN_AS_NODE: "1", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
-  const pending = new Map(); let ownedFile;
-  child.on("message", (message) => pending.get(message.id)?.(message));
+  const pending = new Map(); let ownedFile; let progress;
+  child.on("message", (message) => {
+    if (message.event === "writer-progress") progress = message.result;
+    pending.get(message.id)?.(message);
+  });
+  const waitProgress = (predicate) => new Promise((resolve, reject) => {
+    const finish = (error, value) => { clearTimeout(timer); child.removeListener("message", changed); error ? reject(error) : resolve(value); };
+    const changed = () => { if (progress && predicate(progress)) finish(null, progress); };
+    const timer = setTimeout(() => finish(new Error("Autonomous writer progress deadline")), 5000);
+    child.on("message", changed); changed();
+  });
   const call = (operation, fields = {}) => new Promise((resolve, reject) => {
     const id = randomUUID();
     const timer = setTimeout(() => { pending.delete(id); reject(new Error("Fixture writer deadline")); }, 5000);
@@ -989,7 +998,7 @@ async function concurrentWriter(t, target) {
   const ready = await call(target ? "attach" : "create", target ? { target } : {});
   assert.equal(ready.error, undefined); assert.notEqual(ready.result.pid, process.pid);
   if (!target) ownedFile = ready.result.file;
-  return { child, file: ready.result.file, call, async ok(operation, fields) { const message = await call(operation, fields); assert.equal(message.error, undefined); return message.result; } };
+  return { child, file: ready.result.file, call, waitProgress, async ok(operation, fields) { const message = await call(operation, fields); assert.equal(message.error, undefined); return message.result; } };
 }
 async function closedConcurrentSession(f, opened, action) {
   const s = f.service.sessions.get(opened.handleId); const exited = observeExit(s.worker);
@@ -1225,4 +1234,163 @@ test("Gate G marker alone cannot enable WAL without E or authorize a plugin path
   await assert.rejects(f.call("openSqliteFile"), /stable supported journal/);
   await assert.rejects(f.call("openSqliteFile", { path: writer.file }), /contract/);
   assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+});
+
+// Gate H pauses only the cooperating autonomous writer. Admission and reads
+// retain every C/E/F/G fence; there is no product pause or refresh operation.
+test("Gate H autonomous writer resumes across three verified pause/capture windows", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); let chooserCalls = 0;
+  const f = fixture(t, { wal: true, choose: async () => { chooserCalls++; return { canceled: false, filePaths: [writer.file] }; } });
+  const warm = await f.call("openSqliteFile");
+  await closedConcurrentSession(f, warm, () => f.call("close", fileRequest(warm)));
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs"); const baseline = descriptorSnapshot().size;
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 64 });
+  let last = 0; let previous = warm; const windows = [];
+  for (let i = 0; i < 3; i++) {
+    await writer.waitProgress((s) => s.commits >= last + 2);
+    const paused = await writer.ok("pause-continuous"); const started = Date.now();
+    assert.equal(paused.running, false); assert.equal(paused.error, undefined);
+    assert.ok(paused.commits > last); assert.equal(writer.child.exitCode, null);
+    const hashes = sourceDigests(writer.file);
+    const fresh = await f.call("openSqliteFile");
+    assert.notEqual(fresh.handleId, previous.handleId); assert.notEqual(fresh.revision, previous.revision);
+    const schema = await f.call("readSchema", fileRequest(fresh));
+    assert.deepEqual(schema.tables.map((table) => table.name), ["notes"]);
+    assert.deepEqual(schema.tables[0].columns.map((column) => column.name), ["id", "title"]);
+    const expected = [["1", "Before WAL"], ["2", "Initial committed WAL"], ...Array.from({ length: paused.commits }, (_, j) => [String(j + 3), "Autonomous fixture commit"])];
+    const result = await query(f, fresh.handleId, "SELECT id,title FROM notes ORDER BY id", { revision: fresh.revision });
+    assert.deepEqual(result.rows, expected); assert.equal(result.truncated, false);
+    assert.deepEqual((await writer.ok("continuous-status")), paused);
+    assert.deepEqual(sourceDigests(writer.file), hashes);
+    windows.push({ rows: paused.count, pauseThroughPublicationMs: Date.now() - started });
+    last = paused.commits;
+    await writer.ok("resume-continuous"); await writer.waitProgress((s) => s.commits >= last + 2);
+    await closedConcurrentSession(f, fresh, () => assert.rejects(concurrentRows(f, fresh), /stale|unavailable/));
+    await assert.rejects(concurrentRows(f, fresh), /Unknown database session/);
+    // Earlier returned data is historical; no old handle publishes new data.
+    assert.deepEqual(result.rows, expected); previous = fresh;
+    assert.equal(descriptorSnapshot().size, baseline);
+  }
+  const final = await writer.ok("pause-continuous");
+  assert.ok(final.commits > last); assert.equal(chooserCalls, 4);
+  t.diagnostic(JSON.stringify({ windows, autonomousCommits: final.commits, chooserCalls, sameWriterPid: writer.child.pid, fdBaseline: baseline, fdFinal: descriptorSnapshot().size }));
+});
+
+test("Gate H autonomous commits during pending admission publish no session and release fds", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t);
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs"); const baseline = descriptorSnapshot().size;
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file), authorize: async () => {
+    await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 16 });
+    await writer.waitProgress((s) => s.commits >= 3);
+  } });
+  await assert.rejects(f.call("openSqliteFile"), /stale|unavailable/);
+  assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+  assert.equal(descriptorSnapshot().size, baseline);
+  assert.ok((await writer.ok("pause-continuous")).commits >= 3);
+});
+
+test("Gate H resuming before result publication suppresses the captured rows", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t);
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 32 });
+  await writer.waitProgress((s) => s.commits >= 2); const paused = await writer.ok("pause-continuous");
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file) }); const opened = await f.call("openSqliteFile");
+  const s = f.service.sessions.get(opened.handleId); const send = s.worker.send.bind(s.worker);
+  s.worker.send = (message) => {
+    const { resolve, reject } = s.pending;
+    s.pending.resolve = (result) => {
+      writer.ok("resume-continuous").then(() => writer.waitProgress((p) => p.commits >= paused.commits + 2)).then(() => resolve(result), reject);
+    };
+    return send(message);
+  };
+  await closedConcurrentSession(f, opened, () => assert.rejects(concurrentRows(f, opened), /stale|unavailable/));
+  await writer.ok("pause-continuous");
+});
+
+for (const mode of ["PASSIVE", "FULL", "RESTART", "TRUNCATE"]) test(`Gate H ${mode} inside a writer pause still invalidates the captured session`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t);
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 16 });
+  await writer.waitProgress((s) => s.commits >= 3); await writer.ok("pause-continuous");
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file) }); const opened = await f.call("openSqliteFile");
+  assert.equal((await writer.ok("checkpoint", { mode })).busy, 0);
+  await closedConcurrentSession(f, opened, () => assert.rejects(concurrentRows(f, opened), /stale|unavailable/));
+});
+
+test("Gate H pausing one writer does not coordinate another writer or preserve a reader", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const contender = await concurrentWriter(t, writer.file);
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 16 });
+  await writer.waitProgress((s) => s.commits >= 2); const paused = await writer.ok("pause-continuous");
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file) }); const opened = await f.call("openSqliteFile");
+  assert.equal((await contender.ok("commit")).count, paused.count + 1);
+  await closedConcurrentSession(f, opened, () => assert.rejects(concurrentRows(f, opened), /stale|unavailable/));
+});
+
+test("Gate H autonomous SQLITE_BUSY stops without retry; explicit restart after rollback commits", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const contender = await concurrentWriter(t, writer.file);
+  await contender.ok("begin");
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 3 });
+  const busy = await writer.waitProgress((s) => Boolean(s.error));
+  assert.equal(busy.error.errcode, 5); assert.equal(busy.commits, 0); assert.equal(busy.running, false);
+  await delay(120); assert.deepEqual(await writer.ok("continuous-status"), busy);
+  assert.ok((await writer.call("resume-continuous")).error);
+  await contender.ok("rollback");
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 3 });
+  const done = await writer.waitProgress((s) => s.commits === 3);
+  assert.equal(done.remaining, 0); assert.equal(done.count, 5); assert.equal(done.running, false);
+  t.diagnostic(JSON.stringify({ busyCode: busy.error.errcode, automaticRetries: 0, explicitRestartCommits: done.commits }));
+});
+
+test("Gate H autonomous harness validates bounds and stops at its commit budget", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t);
+  for (const fields of [{ intervalMs: 0, totalCommits: 3 }, { intervalMs: 501, totalCommits: 3 }, { intervalMs: 20, totalCommits: 129 }, { intervalMs: 20, totalCommits: -1 }, { intervalMs: 20, totalCommits: 1.5 }]) {
+    assert.ok((await writer.call("start-continuous", fields)).error);
+  }
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 3 });
+  const done = await writer.waitProgress((s) => s.remaining === 0);
+  assert.equal(done.commits, 3); assert.equal(done.running, false);
+  await delay(80); assert.deepEqual(await writer.ok("continuous-status"), done);
+});
+
+test("Gate H cancel after a pause capture releases fds while the writer resumes", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const f = fixture(t, { wal: true, choose: chooseFile(writer.file) });
+  const warm = await f.call("openSqliteFile"); await closedConcurrentSession(f, warm, () => f.call("close", fileRequest(warm)));
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs"); const baseline = descriptorSnapshot().size;
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 16 });
+  await writer.waitProgress((s) => s.commits >= 2); const paused = await writer.ok("pause-continuous");
+  const opened = await f.call("openSqliteFile"); await writer.ok("resume-continuous");
+  await closedConcurrentSession(f, opened, () => f.call("cancel", fileRequest(opened)));
+  await writer.waitProgress((s) => s.commits > paused.commits); await writer.ok("pause-continuous");
+  assert.equal(descriptorSnapshot().size, baseline);
+});
+
+test("Gate H marker alone cannot admit WAL or accept a plugin path", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const f = fixture(t, { choose: chooseFile(writer.file) });
+  f.identity.manifest.features.optional.push(require("./sqliteFixtureService.cjs").WAL_CAPTURE_FEATURE);
+  await assert.rejects(f.call("openSqliteFile"), /stable supported journal/);
+  await assert.rejects(f.call("openSqliteFile", { path: writer.file }), /contract/);
+  assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+});
+
+for (const suffix of ["-wal", "-shm"]) test(`Gate H hostile ${suffix} replacement inside pause window still rejects`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t);
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 16 });
+  await writer.waitProgress((s) => s.commits >= 2); await writer.ok("pause-continuous");
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file) }); const opened = await f.call("openSqliteFile");
+  fs.renameSync(writer.file + suffix, writer.file + suffix + ".old");
+  fs.copyFileSync(writer.file + suffix + ".old", writer.file + suffix);
+  await closedConcurrentSession(f, opened, () => assert.rejects(concurrentRows(f, opened), /stale|unavailable/));
+  // Writer is killed without native cleanup; it never resumes on hostile names.
+});
+
+test("Gate H fresh selection after autonomous writes still rejects a partial WAL tail", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t);
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 16 });
+  await writer.waitProgress((s) => s.commits >= 2); await writer.ok("pause-continuous");
+  const exit = observeExit(writer.child); writer.child.kill("SIGKILL"); await exit;
+  fs.truncateSync(writer.file + "-wal", fs.statSync(writer.file + "-wal").size - 17);
+  const hashes = sourceDigests(writer.file);
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs"); const baseline = descriptorSnapshot().size;
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file) });
+  await assert.rejects(f.call("openSqliteFile"), /WAL|snapshot|supported journal/i);
+  assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+  assert.deepEqual(sourceDigests(writer.file), hashes); assert.equal(descriptorSnapshot().size, baseline);
 });
