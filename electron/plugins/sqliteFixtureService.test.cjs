@@ -1394,3 +1394,69 @@ test("Gate H fresh selection after autonomous writes still rejects a partial WAL
   assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
   assert.deepEqual(sourceDigests(writer.file), hashes); assert.equal(descriptorSnapshot().size, baseline);
 });
+
+// Fixed corpus through the same chooser/permission/worker route as good files.
+test("Gate I fixed malformed corpus rejects before publication without source, worker or fd leaks", linuxOnly, async (t) => {
+  const { buildMalformedCorpus } = require("../../scripts/sqlite-malformed-fixture.cjs");
+  const { descriptorSnapshot, FIXTURE_DIRECTORY } = require("./sqliteFileIdentity.cjs");
+  const { RPC_ERRORS, PluginRpcError } = require("./rpcRouter.cjs");
+  const corpus = buildMalformedCorpus(); t.after(corpus.cleanup);
+  const images = () => fs.readdirSync(FIXTURE_DIRECTORY).filter((name) => name.startsWith("gate-e-snapshot-")).sort();
+  let chosen; const f = fixture(t, { wal: true, choose: () => ({ filePaths: [chosen] }) });
+  // Warm Node/Electron's lazy child-process handles before checking exact fds.
+  const warm = await open(f); const warmChild = f.service.sessions.get(warm).worker;
+  const warmClosed = new Promise((resolve) => warmChild.once("close", resolve));
+  await f.call("close", { handleId: warm }); await warmClosed;
+  const baseline = descriptorSnapshot(); const initialImages = images();
+  for (const entry of corpus.entries) await t.test(entry.name, async () => {
+    chosen = entry.file;
+    const before = entry.files.map(({ path: file }) => fs.readFileSync(file));
+    const children = []; const closings = [];
+    const run = f.service.run;
+    f.service.run = (session, ...args) => {
+      if (!children.includes(session.worker)) {
+        children.push(session.worker);
+        closings.push(new Promise((resolve) => session.worker.once("close", resolve)));
+      }
+      return run.call(f.service, session, ...args);
+    };
+    try {
+      if (entry.expected === "accept") {
+        const opened = await f.call("openSqliteFile");
+        assert.deepEqual((await query(f, opened.handleId, "SELECT id FROM notes ORDER BY id", { revision: opened.revision })).rows,
+          Array.from({ length: entry.name === "good" ? 40 : 41 }, (_, i) => [String(i + 1)]));
+        await f.call(entry.name === "good" ? "close" : "cancel", fileRequest(opened));
+      } else {
+        await assert.rejects(f.call("openSqliteFile"), (error) => {
+          assert.ok(error instanceof PluginRpcError);
+          assert.equal(error.code, RPC_ERRORS[entry.expected]);
+          assert.ok(["Select a regular disposable SQLite fixture with a stable supported journal and no links", "SQLite target is stale or unavailable", "Stable committed WAL fixture required"].includes(error.message));
+          return true;
+        });
+      }
+      // Assert product cleanup BEFORE fallback test cleanup can hide a leak.
+      assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+      let timer;
+      try { await Promise.race([Promise.all(closings), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Worker close deadline")), 2000); })]); }
+      finally { clearTimeout(timer); }
+    } finally { f.service.run = run; f.service.closeAll(); await Promise.all(closings); }
+    assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+    for (const child of children) {
+      assert.ok(child.killed); assert.equal(fs.existsSync(`/proc/${child.pid}`), false);
+    }
+    assert.deepEqual(images(), initialImages);
+    assert.deepEqual(descriptorSnapshot(), baseline);
+    entry.files.forEach(({ path: file }, i) => assert.deepEqual(fs.readFileSync(file), before[i]));
+    t.diagnostic(JSON.stringify({ case: entry.name, expected: entry.expected, workersReaped: children.length, fdBaseline: baseline.size, fdFinal: descriptorSnapshot().size, sourceUnchanged: true }));
+  });
+});
+
+test("Gate I marker cannot enable WAL, file admission or plugin paths alone", linuxOnly, async (t) => {
+  const file = walCorpus(t); const f = fixture(t, { choose: chooseFile(file) });
+  f.identity.manifest.features.optional.push(require("./sqliteFixtureService.cjs").MALFORMED_FEATURE);
+  await assert.rejects(f.call("openSqliteFile"), (error) => error.code === require("./rpcRouter.cjs").RPC_ERRORS.permissionDenied);
+  await assert.rejects(f.call("openSqliteFile", { path: file }), /contract/);
+  f.identity.manifest.features.optional = [FEATURE, require("./sqliteFixtureService.cjs").MALFORMED_FEATURE];
+  await assert.rejects(f.call("openSqliteFile"), (error) => error.code === require("./rpcRouter.cjs").RPC_ERRORS.unsupported);
+  assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+});

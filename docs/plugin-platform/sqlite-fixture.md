@@ -403,3 +403,50 @@ non-atomic capture, fully restored content ABA, native reopen, host-crash cleanu
 native full-GUI/release-build and Gate D SKIPPED_NO_PROVIDER residuals remain.
 Evidence/design and exact test counts:
 `/workspace/agent-tools/database/gate-h-continuous-writer/`.
+
+## Gate I fixed malformed fixture rejection (Linux, opt-in)
+
+`database.sqlite-malformed-reject.fixture.v1` is a qualification marker advertised
+only with the default-off Linux file experiment and C/E/F/G/H markers. It enables
+no admission or SQL capability. The safety check applies to all file clients,
+including ones without I; absence of the marker is not a bypass. Memory behavior
+and public contract/SDK shapes are unchanged.
+
+Before returning a file session, the worker runs host-owned
+`PRAGMA main.integrity_check(1)` after defensive, trusted-schema-off and query-only
+setup and requires exactly the `ok` result. Native exceptions or non-ok diagnostics
+reject initialization. The existing parent deadline/cancellation controls cover
+this native scan; identity is checked before/after and again before publication.
+For WAL this scans E's verified rollback image, never a native source WAL
+connection. Plugin SQL still cannot run PRAGMA. Diagnostics are not exposed.
+
+The fixed corpus has ten malformed variants: zero-length, non-SQLite bytes,
+wrong magic, truncated header, truncated main DB, damaged data leaf with intact
+schema/root, inconsistent freelist count, truncated WAL header, partial final
+WAL frame, and a checksum-valid WAL with a damaged data leaf. The last variant
+proves WAL checksums alone are insufficient. Each rejects at chooser/open with
+no returned handle/schema/rows, source mutation, retained worker/fd or derived
+image. Early identity rejection is `permissionDenied`; worker integrity and WAL
+snapshot rejection are `failedPrecondition` with bounded content-free messages.
+Two controls return exact 40/41-row IDs; existing M2/M3b and C/E/F/G/H stay required.
+Close/cancel and rejection restore warmed descriptor baselines.
+
+Reproduce the corpus with `node scripts/sqlite-malformed-fixture.cjs > inventory.json`.
+The test-only builder creates unique mode-0600 files directly in the existing
+M2 allowlist, prints their mutation/size/hash inventory, and never accepts an
+output path. No allowlist expansion: the Gate I evidence directory itself is not
+admitted. Tests remove owned inputs; retained evidence paths/hashes are recorded
+in `/workspace/agent-tools/database/gate-i-malformed-corpus/corpus-manifest.json`.
+SQLite-generated WAL salts vary between builds. Mutation recipes are fixed;
+checksums in a manifest bind that particular evidence instance. The builder is
+not packaged as a product capability.
+
+English/zh-CN UI qualifies only this fixed Linux corpus, with broader corruption
+handling and recovery explicitly unqualified. This is not a general corruption
+validator, corruption repair, crash recovery, tail salvage or SQLCipher support.
+Scanning has native CPU/memory cost under the existing 3-second worker deadline;
+M1 hard quotas remain unqualified. No uninterrupted capture, in-session refresh,
+automatic retry, broader file admission, lock coordination or macOS/Windows lock
+claim. C/E/F/G/H race, ABA, timestamp/native-reopen/non-atomic capture, host-crash
+cleanup and D SKIPPED_NO_PROVIDER residuals remain. See the Gate I design/report
+for exact evidence, tests and next gates.

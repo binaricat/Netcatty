@@ -11,6 +11,7 @@ const { TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
 const { LIVE_FEATURE, LIVE_RESOURCE } = require("./databaseHostLiveSshPg.cjs");
 const { createWalSnapshot, removeWalSnapshot } = require("./sqliteWalSnapshot.cjs");
 // Qualification marker only: E still controls WAL admission and invalidation.
+const MALFORMED_FEATURE = "database.sqlite-malformed-reject.fixture.v1";
 const WAL_CAPTURE_FEATURE = "database.sqlite-wal-capture.fixture.v1";
 const WAL_CHECKPOINT_FEATURE = "database.sqlite-wal-checkpoint.fixture.v1";
 const WAL_CONCURRENT_FEATURE = "database.sqlite-wal-concurrent.fixture.v1";
@@ -320,7 +321,9 @@ class PluginSqliteFixtureService {
   async openSession(context, target, held) {
     if (this.sessions.size >= 8) throw fail("resourceExhausted", "Host database session budget reached");
     if ([...this.sessions.values()].filter((s) => s.owner.runtimeId === context.runtimeId).length >= 2) throw fail("resourceExhausted", "Two database sessions per runtime maximum");
-    const snapshot = target?.sidecars ? createWalSnapshot(held) : undefined;
+    let snapshot;
+    try { snapshot = target?.sidecars ? createWalSnapshot(held) : undefined; }
+    catch { throw fail("failedPrecondition", "Stable committed WAL fixture required"); }
     let s;
     try { s = { handleId: randomUUID(), target, held, snapshot, revision: target ? randomUUID() : undefined, owner: context, pending: null, worker: fork(require.resolve("./sqliteFixtureWorker.cjs").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`), [], { execArgv: ["--max-old-space-size=32"], env: { ELECTRON_RUN_AS_NODE: "1", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc", ...(held ? [held.fd] : []), ...(snapshot ? [snapshot.fd, held.sidecars.wal.fd, held.sidecars.shm?.fd ?? "ignore"] : [])] }) };
     } catch (error) { removeWalSnapshot(snapshot); throw error; }
@@ -378,4 +381,4 @@ function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }
   catch { return false; }
 }
-module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE, WAL_CHECKPOINT_FEATURE, WAL_CAPTURE_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };
+module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE, WAL_CHECKPOINT_FEATURE, WAL_CAPTURE_FEATURE, MALFORMED_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };

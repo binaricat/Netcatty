@@ -31,6 +31,14 @@ function initialize(selectedTarget, selectedSnapshot) {
   if (target) {
     checkTarget();
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;");
+    // Schema enumeration alone can admit damaged data pages. Check the held
+    // rollback image (or E's verified WAL-derived image) before any publication.
+    // Limit diagnostics to one; never send native text to the plugin. Native
+    // work stays inside the service's existing kill/cancel deadline.
+    if (db.prepare("PRAGMA main.integrity_check(1)").get()?.integrity_check !== "ok") {
+      throw new Error("SQLite fixture integrity unavailable");
+    }
+    checkTarget();
   } else {
     db.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 1000), title TEXT NOT NULL CHECK(length(title)<=2048), status TEXT NOT NULL CHECK(length(status)<=128)); INSERT INTO notes VALUES(1,'Synthetic launch checklist','open'),(2,'Disposable fixture review','done'),(3,'Parameter binding example','open');");
   }
