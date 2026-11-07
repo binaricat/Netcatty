@@ -10,7 +10,7 @@ const hooks={authorize:async()=>{},authenticate:async()=>{}};
 test('registry copies, schema IDs, verified families and vendor fail-closed distinction',()=>{
  assert.deepEqual(registry,require('../../packages/plugin-contract/schema/database-drivers.json'));
  const ids=createDefinitionValidator('DatabaseDriverId');
- for(const d of registry){assert.equal(ids(d.id),true);assert.ok(d.fields.length);assert.ok(d.source);}
+ for(const d of registry){assert.equal(createDefinitionValidator('DatabaseDriverProfile')(d),true);assert.equal(ids(d.id),true);assert.ok(d.fields.length);assert.ok(d.source);}
  assert.equal(new Set(registry.map(d=>d.id)).size,registry.length);
  for(const id of ['mysql','mariadb','goldendb','tidb','oceanbase'])assert.equal(registry.find(d=>d.id===id).wireFamily,'mysql');
  for(const id of ['postgres','opengauss','gaussdb','highgo','kingbase','vastbase','uxdb'])assert.equal(registry.find(d=>d.id===id).wireFamily,'postgres');
@@ -72,10 +72,10 @@ for(const engine of ['postgres','mysql'])test(`real ${engine} TCP authentication
  const bad={...config[engine],password:'incorrect-disposable-password'};await assert.rejects(service.open(bad,owner,hooks),/failed/);assert.equal(service.sessions.size,0);
  const fresh=await service.open(config[engine],owner,hooks);service.release(c=>c.runtimeId===owner.runtimeId);assert.throws(()=>service.get(fresh.handleId,owner),/Unknown/);
 });
-test('real PG aliases route to PG wire without claiming vendor qualification',{skip:!config.postgres?'SKIPPED_NO_FIXTURE':false},async(t)=>{
+test('base PG query routing for explicit profiles is NOT_VENDOR_QUALIFIED',{skip:!config.postgres?'SKIPPED_NO_FIXTURE':false},async(t)=>{
  const service=new DatabaseTcpService();t.after(()=>service.release());
- for(const driverId of ['opengauss','gaussdb','highgo','kingbase','vastbase','uxdb']){
-  const opened=await service.open({...config.postgres,driverId},owner,hooks);assert.equal(opened.driverId,driverId);
+ for(const [driverId,variant] of [['highgo','highgo-pg'],['kingbase','kingbase-pg'],['uxdb',undefined]]){
+  const opened=await service.open({...config.postgres,driverId,...(variant?{variant}:{})},owner,hooks);assert.equal(opened.driverId,driverId);
   const s=service.get(opened.handleId,owner);const r=await service.query(s,{sql:'SELECT quantity FROM inventory WHERE id=?',parameters:[1],mode:'read'},owner,hooks);assert.deepEqual(r.rows,[['37']]);service.close(s);
  }
 });

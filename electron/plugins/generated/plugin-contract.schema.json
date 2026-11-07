@@ -9635,6 +9635,9 @@
         },
         "tls": {
           "type": "boolean"
+        },
+        "variant": {
+          "$ref": "#/$defs/DatabaseVariantId"
         }
       },
       "required": [
@@ -9682,6 +9685,154 @@
         "label",
         "readOnly",
         "fixture"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseVariantId": {
+      "enum": [
+        "goldendb-mysql",
+        "opengauss-pg",
+        "gaussdb-dws",
+        "gaussdb-mysql",
+        "gaussdb-native",
+        "kingbase-pg",
+        "kingbase-oracle",
+        "highgo-pg",
+        "highgo-secure",
+        "vastbase-g100-pg",
+        "vastbase-g100-other",
+        "vastbase-e100",
+        "gbase-8c",
+        "gbase-8a",
+        "gbase-8s"
+      ]
+    },
+    "DatabaseDriverVariant": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/DatabaseVariantId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "defaultPort": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "wireFamily": {
+          "enum": [
+            "postgres",
+            "mysql",
+            "unpackaged"
+          ]
+        },
+        "authPolicy": {
+          "enum": [
+            "postgres",
+            "gauss-legacy",
+            "mysql",
+            "none"
+          ]
+        },
+        "metadata": {
+          "enum": [
+            "pg",
+            "sys",
+            "mysql",
+            "none"
+          ]
+        },
+        "modeCheck": {
+          "enum": [
+            "none",
+            "pg-compatibility"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "defaultPort",
+        "wireFamily",
+        "authPolicy",
+        "metadata",
+        "modeCheck"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseDriverProfile": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/DatabaseDriverId"
+        },
+        "label": {
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "lightweight",
+            "relational",
+            "domestic",
+            "analytics",
+            "document"
+          ]
+        },
+        "wireFamily": {
+          "enum": [
+            "sqlite",
+            "postgres",
+            "mysql",
+            "unpackaged"
+          ]
+        },
+        "defaultPort": {
+          "type": "integer"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "qualification": {
+          "enum": [
+            "fixture",
+            "wire",
+            "alias",
+            "catalog"
+          ]
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DatabaseDriverVariant"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "category",
+        "wireFamily",
+        "defaultPort",
+        "fields",
+        "icon",
+        "source",
+        "qualification"
       ],
       "additionalProperties": false
     }

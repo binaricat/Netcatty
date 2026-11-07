@@ -204,6 +204,29 @@ export type DatabaseConnectionMeta = {
 
 export type DatabaseDriverId = "sqlite" | "postgres" | "mysql" | "mariadb" | "goldendb" | "opengauss" | "gaussdb" | "kingbase" | "highgo" | "vastbase" | "uxdb" | "gbase8c" | "tidb" | "oceanbase" | "dameng" | "oracle" | "sqlserver" | "clickhouse" | "redis" | "mongodb" | "firebird";
 
+export type DatabaseDriverProfile = {
+  id: DatabaseDriverId;
+  label: string;
+  category: "lightweight" | "relational" | "domestic" | "analytics" | "document";
+  wireFamily: "sqlite" | "postgres" | "mysql" | "unpackaged";
+  defaultPort: number;
+  fields: Array<string>;
+  icon: string | null;
+  source: string;
+  qualification: "fixture" | "wire" | "alias" | "catalog";
+  variants?: Array<DatabaseDriverVariant>;
+};
+
+export type DatabaseDriverVariant = {
+  id: DatabaseVariantId;
+  label: string;
+  defaultPort: number;
+  wireFamily: "postgres" | "mysql" | "unpackaged";
+  authPolicy: "postgres" | "gauss-legacy" | "mysql" | "none";
+  metadata: "pg" | "sys" | "mysql" | "none";
+  modeCheck: "none" | "pg-compatibility";
+};
+
 export type DatabaseEmptyRequest = Record<string, never>;
 
 export type DatabaseFileFixtureFeature = "database.sqlite-file-fixture.v1";
@@ -397,6 +420,7 @@ export type DatabaseTcpOpenRequest = {
   username: string;
   password: string;
   tls: boolean;
+  variant?: DatabaseVariantId;
 };
 
 export type DatabaseTcpOpenResult = {
@@ -433,6 +457,8 @@ export type DatabaseTunnelTestResult = {
   closed: boolean;
   secretRef?: string;
 };
+
+export type DatabaseVariantId = "goldendb-mysql" | "opengauss-pg" | "gaussdb-dws" | "gaussdb-mysql" | "gaussdb-native" | "kingbase-pg" | "kingbase-oracle" | "highgo-pg" | "highgo-secure" | "vastbase-g100-pg" | "vastbase-g100-other" | "vastbase-e100" | "gbase-8c" | "gbase-8a" | "gbase-8s";
 
 export type FeatureId = string;
 
