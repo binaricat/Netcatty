@@ -791,6 +791,8 @@ export interface PluginDatabaseClient {
   deleteConnection(params: import("@netcatty/plugin-contract").DatabaseConnectionIdRequest): Promise<null>;
   openSavedConnection(params: import("@netcatty/plugin-contract").DatabaseConnectionIdRequest): Promise<import("@netcatty/plugin-contract").DatabaseOpenResult | import("@netcatty/plugin-contract").DatabaseFileOpenResult>;
   listHostsForDatabase(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseHostList>;
+  /** Explicit quiescent WAL fixture refresh; preserves handle and replaces revision. */
+  refreshSqliteFile(params: import("@netcatty/plugin-contract").DatabaseHandleRequest): Promise<import("@netcatty/plugin-contract").DatabaseFileOpenResult>;
   openSqliteFile(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseFileOpenResult | null>;
   openFixture(params?: import("@netcatty/plugin-contract").DatabaseEmptyRequest): Promise<import("@netcatty/plugin-contract").DatabaseOpenResult>;
   readSchema(params: import("@netcatty/plugin-contract").DatabaseHandleRequest): Promise<import("@netcatty/plugin-contract").DatabaseSchemaResult>;

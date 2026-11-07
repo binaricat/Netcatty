@@ -755,3 +755,30 @@ test("live fixture SDK methods gate independently and forward canonical requests
     await host.request("plugin.activate", {}); assert.deepEqual(seen, enabled ? Object.keys(calls) : []);
   }
 });
+
+test("Gate J explicit refresh is feature-gated and forwards the old revision over RPC", async (t) => {
+  const { startPluginRuntime } = await import("./runtime/runtimePeer.mjs");
+  for (const enabled of [false, true]) {
+    const features = ["database.sqlite-fixture.v1", ...(enabled ? ["database.sqlite-wal-session-refresh.fixture.v1"] : [])];
+    const { port1, port2 } = new MessageChannel(); let requests = 0;
+    const opened = { handleId: "opaque-file", revision: "opaque-revision", engine: "sqlite", fixture: true, readOnly: true, label: "Disposable SQLite file (read-only)" };
+    const host = new PluginRpcRouter({ pluginId: "com.example.database", send: (message) => port1.postMessage(message), handlers: {
+      "database.refreshSqliteFile": async (params) => { requests++; assert.deepEqual(params, { handleId: opened.handleId, revision: "previous-revision" }); return opened; },
+      "database.close": async (params) => { assert.deepEqual(params, { handleId: opened.handleId, revision: opened.revision }); return null; },
+      "log.write": async () => null,
+    } });
+    port1.on("message", (message) => host.accept(message));
+    const peer = await startPluginRuntime({ port: port2,
+      config: { pluginId: "com.example.database", pluginVersion: "1.0.0", netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", enabledFeatures: features },
+      async loadPlugin() { return { default: { async activate(context) {
+        if (!enabled) await assert.rejects(context.database.refreshSqliteFile({ handleId: opened.handleId, revision: "previous-revision" }), /unavailable/);
+        else {
+          const target = await context.database.refreshSqliteFile({ handleId: opened.handleId, revision: "previous-revision" }); assert.deepEqual(target, opened);
+          await context.database.close({ handleId: target.handleId, revision: target.revision });
+        }
+      } } }; } });
+    t.after(async () => { await peer.dispose(); host.close(); port1.close(); port2.close(); });
+    await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: features });
+    await host.request("plugin.activate", {}); assert.equal(requests, enabled ? 1 : 0);
+  }
+});

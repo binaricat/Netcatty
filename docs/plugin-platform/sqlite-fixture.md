@@ -450,3 +450,60 @@ automatic retry, broader file admission, lock coordination or macOS/Windows lock
 claim. C/E/F/G/H race, ABA, timestamp/native-reopen/non-atomic capture, host-crash
 cleanup and D SKIPPED_NO_PROVIDER residuals remain. See the Gate I design/report
 for exact evidence, tests and next gates.
+
+## Gate J explicit quiescent WAL session refresh (Linux, opt-in)
+
+`database.sqlite-wal-session-refresh.fixture.v1` adds
+`database.refreshSqliteFile(DatabaseHandleRequest) -> DatabaseFileOpenResult`.
+The SDK/runtime use the existing canonical request/result shapes; no path is
+accepted. All file/C/E/F/G/H/I markers and the default-off Linux database
+experiment are required. H remains pause-required; J is **not uninterrupted
+capture** or a background live view.
+
+Pause every writer externally through refresh AND reads, then explicitly click
+**Refresh WAL fixture**. A still-open WAL session keeps its handle and receives
+a new opaque revision, without another chooser. The UI clears all old rows and
+schema before requesting refresh, loads schema for the new revision, and runs
+SQL only on another explicit action. English/zh-CN describe this requirement.
+No polling, automatic retry, product writer pause, AI execution or saved-target
+fingerprint update occurs. Old revisions reject. A previously invalidated or
+closed session still needs chooser selection; rollback/memory sessions cannot
+refresh. A failed admitted refresh closes the session and clears the UI.
+
+Authority remains the old host-held ancestors and main fd. The main identity,
+metadata and hash must be unchanged; fresh WAL/SHM must preserve inode/presence,
+single-link/no-follow rules, and the entire previous WAL byte prefix. Only
+appended complete committed WAL frames qualify. Full fresh C identity/hash/
+timestamp-age checks, E strict reconstruction, I integrity scan, worker checks,
+and final publication checks remain. Checkpoints, resets, truncation, replaced
+files, rewritten prefixes, partial tails and source changes during refresh
+reject. Ordinary reads retain their full old-source checks and invalidate on
+resumed commits; they never silently rebase. Saved connections retain the old
+fingerprint unless separately saved through the existing explicit path.
+
+A candidate worker is linked to the original session while initializing. Query,
+schema/save and duplicate refresh reject during the transition. Close/cancel,
+abort, revocation and runtime release reap both workers and snapshots. Staging
+uses an available slot within the unchanged global eight / runtime two worker
+limits; at capacity refresh fails closed. Publication swaps the handle/revision
+synchronously after checks. Old worker exit callbacks cannot delete the new
+session. Repeated paused refreshes prove exact IDs 1..4, 1..6 and 1..8 with one
+chooser and four distinct revisions; resume still invalidates. Lifecycle,
+publication mutation, hostile sidecar and restored-name ABA tests run on Node
+and Electron with warmed fd/derived-image cleanup checks.
+
+J explicitly authorizes new sidecar bytes and metadata between revisions. It
+cannot establish continuous sidecar provenance: a sidecar renamed and restored
+before a fresh capture, together with otherwise valid appends, is outside that
+claim. Main identity is never renewed. Within captured refresh boundaries,
+main/WAL/SHM restored-name ABA still rejects; ordinary C/F checks are unchanged.
+Fully restored in-place content ABA, non-atomic capture, native reopen and tested
+filesystem timestamp assumptions remain. No cross-platform locking claim.
+
+Next production gates: uninterrupted capture, refresh across broader checkpoint/
+reset/recovery cases, broader admission, expanded fixed malformed/fuzz corpus
+beyond I and macOS/Windows locks. All M1, C-I and D SKIPPED_NO_PROVIDER residuals
+remain except this exact explicit quiescent append-only refresh lane. Earlier
+sections describe their original gates; their no-refresh statements are lifted
+only when J and every dependency are negotiated. Evidence/design/report:
+`/workspace/agent-tools/database/gate-j-uninterrupted-capture/`.

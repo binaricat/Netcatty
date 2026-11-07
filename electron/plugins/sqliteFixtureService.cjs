@@ -5,11 +5,12 @@ const path = require("node:path");
 const { PluginRpcError, RPC_ERRORS } = require("./rpcRouter.cjs");
 const { createDefinitionValidator } = require("./contractValidator.cjs");
 const { escapePermissionText } = require("./nativePermissionDecision.cjs");
-const { FIXTURE_DIRECTORY, holdFileIdentity, closeFileIdentity, assertFileIdentity } = require("./sqliteFileIdentity.cjs");
+const { FIXTURE_DIRECTORY, holdFileIdentity, closeFileIdentity, assertFileIdentity, assertRefreshIdentity } = require("./sqliteFileIdentity.cjs");
 const { PORT_PROBE_FEATURE, PORT_PROBE_RESOURCE } = require("./databaseHostPortProbe.cjs");
 const { TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
 const { LIVE_FEATURE, LIVE_RESOURCE } = require("./databaseHostLiveSshPg.cjs");
 const { createWalSnapshot, removeWalSnapshot } = require("./sqliteWalSnapshot.cjs");
+const WAL_REFRESH_FEATURE = "database.sqlite-wal-session-refresh.fixture.v1";
 // Qualification marker only: E still controls WAL admission and invalidation.
 const MALFORMED_FEATURE = "database.sqlite-malformed-reject.fixture.v1";
 const WAL_CAPTURE_FEATURE = "database.sqlite-wal-capture.fixture.v1";
@@ -63,12 +64,13 @@ class PluginSqliteFixtureService {
       throw fail("unsupported", "Database feature was not negotiated");
     }
   }
-  get(handleId, context, revision) {
+  get(handleId, context, revision, allowRefreshing = false) {
     const s = this.sessions.get(handleId);
     if (!s || ["pluginId", "runtimeId", "sourceOwner", "sourceId", "securityPrincipal"].some((k) => s.owner[k] !== context[k])) {
       throw fail("permissionDenied", "Unknown database session");
     }
     if (s.target && revision !== s.revision) throw fail("permissionDenied", "Stale database revision");
+    if (s.refreshing && !allowRefreshing) throw fail("failedPrecondition", "A database refresh is active");
     return s;
   }
   async authorize(context, mode, resource = RESOURCE) {
@@ -180,6 +182,54 @@ class PluginSqliteFixtureService {
         return await this.openSession(context, held.target, held);
       } finally { untrack(); if (![...this.sessions.values()].some((s) => s.held === held)) closeFileIdentity(held); }
     });
+    route("refreshSqliteFile", "DatabaseHandleRequest", async function ({ handleId, revision }, context) {
+      const features = [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])];
+      if (process.platform !== "linux" || ![FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE,
+        WAL_CHECKPOINT_FEATURE, WAL_CAPTURE_FEATURE, MALFORMED_FEATURE, WAL_REFRESH_FEATURE].every((f) => features.includes(f))) {
+        throw fail("unsupported", "Explicit SQLite WAL refresh is unavailable");
+      }
+      const s = this.get(handleId, context, revision);
+      if (!s.target?.sidecars) throw fail("unsupported", "Only open WAL fixture sessions can refresh");
+      if (s.pending || s.reviewing) throw fail("failedPrecondition", "A database operation is already active");
+      s.refreshing = true;
+      const abort = () => this.closeSession(s, fail("cancelled", "SQLite refresh cancelled"));
+      context.signal?.addEventListener("abort", abort, { once: true });
+      let held; let untrack; let candidate;
+      try {
+        context.signal?.throwIfAborted();
+        // Capture before the permission await; changes during review must reject.
+        try {
+          held = holdFileIdentity(s.target.path, { allowWal: true });
+          s.refreshHeld = held;
+          assertRefreshIdentity(s.held, held);
+        } catch { throw fail("failedPrecondition", "SQLite refresh requires an unchanged main file and stable appended WAL"); }
+        untrack = this.trackPendingFile(held, context);
+        await this.authorize(context, "read", FILE_RESOURCE);
+        this.get(handleId, context, revision, true);
+        try { assertRefreshIdentity(s.held, held); }
+        catch { throw fail("failedPrecondition", "SQLite source changed during refresh"); }
+        const opened = await this.openSession(context, held.target, held, s);
+        candidate = this.sessions.get(opened.handleId);
+        await this.authenticate(context);
+        this.get(handleId, context, revision, true);
+        try { assertRefreshIdentity(s.held, held); this.checkTarget(candidate); }
+        catch { throw fail("failedPrecondition", "SQLite source changed during refresh"); }
+        // No await between the final checks and the atomic handle/revision swap.
+        s.refreshCandidate = null; s.refreshHeld = null;
+        this.closeSession(s);
+        this.sessions.delete(candidate.handleId);
+        candidate.handleId = handleId; this.sessions.set(handleId, candidate);
+        return validate("DatabaseFileOpenResult", { ...opened, handleId });
+      } catch (error) {
+        if (candidate) this.closeSession(candidate);
+        this.closeSession(s);
+        throw error;
+      } finally {
+        context.signal?.removeEventListener("abort", abort);
+        untrack?.();
+        if (![...this.sessions.values()].some((entry) => entry.held === held)) closeFileIdentity(held);
+      }
+    });
     const savedRoute = (operation, definition, handler) => route(operation, definition, async function (params, context) {
       const features = [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])];
       if (!features.includes(SAVED_FEATURE) || !this.connectionStore) throw fail("unsupported", "Saved connections are unavailable");
@@ -269,7 +319,7 @@ class PluginSqliteFixtureService {
       } finally { s.reviewing = false; }
     });
     for (const operation of ["cancel", "close"]) route(operation, "DatabaseHandleRequest", async function ({ handleId, revision }, context) {
-      this.closeSession(this.get(handleId, context, revision), fail("cancelled", "Database session closed; reopen the target")); return null;
+      this.closeSession(this.get(handleId, context, revision, true), fail("cancelled", "Database session closed; reopen the target")); return null;
     });
   }
   async authorizeMetadata(context, permission) {
@@ -318,7 +368,7 @@ class PluginSqliteFixtureService {
       closeFileIdentity(held); this.pendingFiles.delete(held);
     }
   }
-  async openSession(context, target, held) {
+  async openSession(context, target, held, replacing) {
     if (this.sessions.size >= 8) throw fail("resourceExhausted", "Host database session budget reached");
     if ([...this.sessions.values()].filter((s) => s.owner.runtimeId === context.runtimeId).length >= 2) throw fail("resourceExhausted", "Two database sessions per runtime maximum");
     let snapshot;
@@ -330,6 +380,7 @@ class PluginSqliteFixtureService {
     let snapshotRemoved = false;
     const cleanupSnapshot = () => { if (!snapshotRemoved) { snapshotRemoved = true; removeWalSnapshot(snapshot); } };
     this.sessions.set(s.handleId, s);
+    if (replacing) replacing.refreshCandidate = s;
     s.worker.on("error", () => this.closeSession(s, fail("unavailable", "SQLite worker unavailable")));
     s.worker.on("exit", () => { this.closeSession(s, fail("unavailable", "SQLite worker stopped")); cleanupSnapshot(); });
     s.worker.once("close", cleanupSnapshot);
@@ -370,7 +421,10 @@ class PluginSqliteFixtureService {
     } finally { clearTimeout(timer); context.signal?.removeEventListener("abort", abort); s.pending = null; }
   }
   closeSession(s, error = fail("cancelled", "Database session closed")) {
-    if (!this.sessions.delete(s.handleId)) return;
+    if (this.sessions.get(s.handleId) !== s) return;
+    this.sessions.delete(s.handleId);
+    if (s.refreshCandidate) this.closeSession(s.refreshCandidate, error);
+    closeFileIdentity(s.refreshHeld);
     clearTimeout(s.idle); s.pending?.reject(error); s.worker.kill("SIGKILL"); closeFileIdentity(s.held);
   }
   closeAll() { this.releasePendingFiles(); this.liveSshPg?.closeAll(); this.portProbes?.closeAll(); this.tunnelTests?.closeAll(); for (const s of this.sessions.values()) this.closeSession(s); }
@@ -381,4 +435,4 @@ function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }
   catch { return false; }
 }
-module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE, WAL_CHECKPOINT_FEATURE, WAL_CAPTURE_FEATURE, MALFORMED_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };
+module.exports = { PluginSqliteFixtureService, FEATURE, FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE, WAL_CHECKPOINT_FEATURE, WAL_CAPTURE_FEATURE, MALFORMED_FEATURE, WAL_REFRESH_FEATURE, SAVED_FEATURE, RESOURCE, FILE_RESOURCE, sqliteFixtureAvailable };

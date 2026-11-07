@@ -151,6 +151,24 @@ function assertSidecars(target, held) {
     assertStat(expected, fs.fstatSync(fd, { bigint: true }));
   }
 }
+// Explicit refresh permits only appended WAL content between revisions. It does
+// not renew the main-file identity or weaken assertFileIdentity for normal reads.
+function assertRefreshIdentity(previous, fresh) {
+  if (!previous?.target.sidecars || !fresh?.target.sidecars) throw new Error("WAL refresh required");
+  const old = previous.target; const next = fresh.target;
+  for (const name of ["wal", "shm"]) {
+    const a = old.sidecars[name]; const b = next.sidecars[name];
+    if (Boolean(a) !== Boolean(b) || (a && (a.dev !== b.dev || a.ino !== b.ino))) throw new Error("SQLite refresh sidecar changed");
+  }
+  if (BigInt(next.sidecars.wal.size) < BigInt(old.sidecars.wal.size)
+    || fingerprint(previous.sidecars.wal.fd, Number(old.sidecars.wal.size)) !== old.sidecars.wal.sha256) {
+    throw new Error("SQLite refresh WAL prefix changed");
+  }
+  // Validate the old held ancestors/main AND both sets of held sidecar fds
+  // against the newly captured full sidecar identities before publication.
+  assertFileIdentity({ ...old, sidecars: next.sidecars }, previous);
+  assertFileIdentity(next, fresh);
+}
 function descriptorSnapshot() {
   return new Set(fs.readdirSync("/proc/self/fd").map(Number).filter((fd) => {
     try { fs.fstatSync(fd); return true; }
@@ -174,4 +192,4 @@ function bindSqliteDescriptor(target, held, before) {
 }
 function assertSqliteDescriptor(target, fd) { assertStat(target, fs.fstatSync(fd, { bigint: true })); }
 module.exports = { FIXTURE_DIRECTORY, MULTITABLE_FIXTURE_DIRECTORY, MAX_FILE_BYTES,
-  holdFileIdentity, closeFileIdentity, assertFileIdentity, descriptorSnapshot, bindSqliteDescriptor, assertSqliteDescriptor };
+  holdFileIdentity, closeFileIdentity, assertFileIdentity, assertRefreshIdentity, descriptorSnapshot, bindSqliteDescriptor, assertSqliteDescriptor };

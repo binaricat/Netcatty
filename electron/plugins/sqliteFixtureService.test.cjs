@@ -1460,3 +1460,185 @@ test("Gate I marker cannot enable WAL, file admission or plugin paths alone", li
   await assert.rejects(f.call("openSqliteFile"), (error) => error.code === require("./rpcRouter.cjs").RPC_ERRORS.unsupported);
   assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
 });
+
+// Gate J explicitly renews only append-only WAL sidecars, never normal reads.
+const refreshFeatures = () => {
+  const m = require("./sqliteFixtureService.cjs");
+  return [m.FD_FEATURE, m.WAL_CONCURRENT_FEATURE, m.WAL_CHECKPOINT_FEATURE, m.WAL_CAPTURE_FEATURE, m.MALFORMED_FEATURE, m.WAL_REFRESH_FEATURE];
+};
+function enableRefresh(f) { f.identity.manifest.features.optional.push(...refreshFeatures()); }
+function watchRefreshWorkers(f) {
+  const children = []; const run = f.service.run.bind(f.service);
+  f.service.run = (...args) => {
+    const s = args[0];
+    if (!children.some((entry) => entry.child === s.worker)) {
+      children.push({ child: s.worker, closed: new Promise((resolve) => s.worker.once("close", resolve)), snapshot: s.snapshot });
+    }
+    return run(...args);
+  };
+  return async () => {
+    assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+    await Promise.race([Promise.all(children.map((entry) => entry.closed)), delay(2000).then(() => { throw new Error("Refresh worker cleanup deadline"); })]);
+    for (const { child, snapshot } of children) {
+      assert.equal(fs.existsSync(`/proc/${child.pid}`), false);
+      assert.equal(snapshot.fd, undefined); assert.equal(fs.existsSync(snapshot.target.path), false);
+    }
+  };
+}
+test("Gate J one chooser, same handle, new revisions and exact committed IDs across explicit paused refreshes", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); let chooserCalls = 0;
+  const f = fixture(t, { wal: true, choose: async () => { chooserCalls++; return { filePaths: [writer.file] }; } }); enableRefresh(f);
+  const warm = await f.call("openSqliteFile"); await closedConcurrentSession(f, warm, () => f.call("close", fileRequest(warm))); chooserCalls = 0;
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs"); const baseline = descriptorSnapshot();
+  const clean = watchRefreshWorkers(f); let opened = await f.call("openSqliteFile"); const handle = opened.handleId; const revisions = [opened.revision]; const windows = [];
+  let lastCommits = 0;
+  await writer.ok("start-continuous", { intervalMs: 20, totalCommits: 32 });
+  for (let i = 0; i < 3; i++) {
+    if (i) await writer.ok("resume-continuous");
+    await writer.waitProgress((s) => s.commits >= lastCommits + 2 && s.running); const paused = await writer.ok("pause-continuous");
+    const hashes = sourceDigests(writer.file); const old = opened; lastCommits = paused.commits;
+    opened = await f.call("refreshSqliteFile", fileRequest(old));
+    assert.equal(opened.handleId, handle); assert.ok(!revisions.includes(opened.revision)); revisions.push(opened.revision);
+    await assert.rejects(concurrentRows(f, old), /Stale database revision/);
+    assert.deepEqual((await concurrentRows(f, opened)).rows, Array.from({ length: paused.count }, (_, n) => [String(n + 1)]));
+    assert.deepEqual(sourceDigests(writer.file), hashes); windows.push(paused.count);
+    assert.equal(f.service.sessions.size, 1);
+    // Old worker exit listeners must not remove the newly swapped same handle.
+    await delay(20); assert.equal(f.service.sessions.size, 1);
+  }
+  assert.equal(chooserCalls, 1);
+  await writer.ok("commit"); await assert.rejects(concurrentRows(f, opened), /stale|unavailable/);
+  await assert.rejects(f.call("refreshSqliteFile", fileRequest(opened)), /Unknown/);
+  await clean(); assert.deepEqual(descriptorSnapshot(), baseline);
+  t.diagnostic(JSON.stringify({ chooserCalls, sameHandle: true, distinctRevisions: revisions.length, exactRows: windows, fdBaseline: baseline.size, fdFinal: descriptorSnapshot().size }));
+});
+
+for (const stage of ["permission", "worker-send", "worker-result", "final-auth"]) test(`Gate J source commit during refresh ${stage} suppresses revision and reaps both generations`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); let armed = false;
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file), authorize: async () => { if (armed && stage === "permission") await writer.ok("commit"); } }); enableRefresh(f);
+  const warm = await f.call("openSqliteFile"); await closedConcurrentSession(f, warm, () => f.call("close", fileRequest(warm)));
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs"); const baseline = descriptorSnapshot(); const clean = watchRefreshWorkers(f);
+  const opened = await f.call("openSqliteFile"); await writer.ok("commit"); armed = true;
+  const run = f.service.run.bind(f.service);
+  f.service.run = async (s, op, request, context) => {
+    if (s.handleId !== opened.handleId && stage === "worker-send") await writer.ok("commit");
+    if (s.handleId !== opened.handleId && stage === "worker-result") {
+      const send = s.worker.send.bind(s.worker);
+      s.worker.send = (message) => { const { resolve, reject } = s.pending; s.pending.resolve = (value) => writer.ok("commit").then(() => resolve(value), reject); return send(message); };
+    }
+    return run(s, op, request, context);
+  };
+  if (stage === "final-auth") {
+    const auth = f.service.authenticate.bind(f.service); let candidate;
+    f.service.authenticate = async (context) => {
+      await auth(context);
+      candidate ??= [...f.service.sessions.values()].find((s) => s.handleId !== opened.handleId);
+      if (candidate && !candidate.pending && armed) { armed = false; await writer.ok("commit"); }
+    };
+  }
+  await assert.rejects(f.call("refreshSqliteFile", fileRequest(opened)), /stale|changed|unavailable/i);
+  await clean(); assert.deepEqual(descriptorSnapshot(), baseline);
+});
+
+for (const attack of ["main-replace", "wal-replace", "shm-replace", "wal-link", "wal-symlink", "wal-prefix", "partial-tail", "PASSIVE", "FULL", "RESTART", "TRUNCATE"]) test(`Gate J refresh rejects ${attack} without rebasing main identity or WAL prefix`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const f = fixture(t, { wal: true, choose: chooseFile(writer.file) }); enableRefresh(f);
+  const clean = watchRefreshWorkers(f); const opened = await f.call("openSqliteFile");
+  if (["PASSIVE", "FULL", "RESTART", "TRUNCATE"].includes(attack)) await writer.ok("checkpoint", { mode: attack });
+  else if (attack.endsWith("replace")) {
+    const file = writer.file + (attack.startsWith("main") ? "" : attack.startsWith("wal") ? "-wal" : "-shm");
+    fs.renameSync(file, file + ".old"); fs.copyFileSync(file + ".old", file);
+    t.after(() => fs.rmSync(file + ".old", { force: true }));
+  } else if (attack === "wal-link") {
+    fs.linkSync(writer.file + "-wal", writer.file + "-wal.old");
+  } else if (attack === "wal-symlink") {
+    fs.renameSync(writer.file + "-wal", writer.file + "-wal.old"); fs.symlinkSync(writer.file + "-wal.old", writer.file + "-wal");
+  } else if (attack === "wal-prefix") {
+    const fd = fs.openSync(writer.file + "-wal", "r+"); fs.writeSync(fd, Buffer.from([0]), 0, 1, 16); fs.closeSync(fd);
+  } else fs.appendFileSync(writer.file + "-wal", Buffer.from([1, 2, 3]));
+  await assert.rejects(f.call("refreshSqliteFile", fileRequest(opened)), /refresh|WAL/i); await clean();
+});
+
+for (const action of ["close", "cancel", "abort", "revoke", "runtime-release", "source-swap"]) test(`Gate J ${action} during refresh permission wait closes the old session and candidate descriptors`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); let armed = false; let resume;
+  const f = fixture(t, { connectionStore: {}, wal: true, choose: chooseFile(writer.file), authorize: () => armed ? new Promise((r) => { resume = r; }) : undefined }); enableRefresh(f);
+  const warm = await f.call("openSqliteFile"); await closedConcurrentSession(f, warm, () => f.call("close", fileRequest(warm)));
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs"); const baseline = descriptorSnapshot(); const clean = watchRefreshWorkers(f);
+  const opened = await f.call("openSqliteFile"); await writer.ok("commit"); armed = true;
+  const controller = new AbortController(); const p = f.call("refreshSqliteFile", fileRequest(opened), controller.signal);
+  const rejected = assert.rejects(p); while (!resume) await delay(1);
+  for (const method of ["refreshSqliteFile", "readSchema", "query", "saveConnection"]) {
+    await assert.rejects(f.call(method, { ...fileRequest(opened), ...(method === "query" ? { sql: "SELECT 1", parameters: [], mode: "read" } : {}), ...(method === "saveConnection" ? { meta: { name: "race", color: "default" } } : {}) }), /refresh is active/);
+  }
+  if (["close", "cancel"].includes(action)) await f.call(action, fileRequest(opened));
+  else if (action === "abort") controller.abort();
+  else if (action === "revoke") f.revoke();
+  else if (action === "runtime-release") f.service.releaseRuntime(f.identity.runtimeId);
+  else f.swap();
+  if (action !== "source-swap") assert.equal(f.service.sessions.size, 0, "cancel/revoke releases ownership before permission resolves");
+  resume(); await rejected; await clean(); assert.deepEqual(descriptorSnapshot(), baseline);
+});
+
+test("Gate J requires every feature, refuses memory/rollback, plugin paths and stale revisions", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const f = fixture(t, { wal: true, choose: chooseFile(writer.file) }); enableRefresh(f);
+  const opened = await f.call("openSqliteFile");
+  for (const feature of [FILE_FEATURE, WAL_FEATURE, ...refreshFeatures()]) {
+    const saved = f.identity.manifest.features.optional; f.identity.manifest.features.optional = saved.filter((x) => x !== feature);
+    await assert.rejects(f.call("refreshSqliteFile", fileRequest(opened)), /unavailable/); f.identity.manifest.features.optional = saved;
+  }
+  await assert.rejects(f.call("refreshSqliteFile", { ...fileRequest(opened), path: writer.file }), /contract/);
+  await assert.rejects(f.call("refreshSqliteFile", { ...fileRequest(opened), revision: "wrong" }), /revision/);
+  const memory = await f.call("openFixture"); await assert.rejects(f.call("refreshSqliteFile", { handleId: memory.handleId }), /Only open WAL/);
+  await f.call("close", { handleId: memory.handleId }); await closedConcurrentSession(f, opened, () => f.call("cancel", fileRequest(opened)));
+});
+
+for (const action of ["cancel", "abort", "revoke", "runtime-release"]) test(`Gate J ${action} while replacement worker is pending reaps both snapshots`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const f = fixture(t, { wal: true, choose: chooseFile(writer.file) }); enableRefresh(f);
+  const warm = await f.call("openSqliteFile"); await closedConcurrentSession(f, warm, () => f.call("close", fileRequest(warm)));
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs"); const baseline = descriptorSnapshot(); const clean = watchRefreshWorkers(f);
+  const opened = await f.call("openSqliteFile"); await writer.ok("commit");
+  let ready; const candidateReady = new Promise((resolve) => { ready = resolve; }); const run = f.service.run.bind(f.service);
+  f.service.run = (s, op, request, context) => {
+    if (s.handleId !== opened.handleId) {
+      const send = s.worker.send.bind(s.worker);
+      s.worker.send = (message) => { s.pending.resolve = () => { ready(); }; return send(message); };
+    }
+    return run(s, op, request, context);
+  };
+  const controller = new AbortController(); const pending = f.call("refreshSqliteFile", fileRequest(opened), controller.signal); const rejected = assert.rejects(pending);
+  await candidateReady;
+  if (action === "cancel") await f.call("cancel", fileRequest(opened));
+  else if (action === "abort") controller.abort();
+  else if (action === "revoke") f.revoke();
+  else f.service.releaseRuntime(f.identity.runtimeId);
+  await rejected; await clean(); assert.deepEqual(descriptorSnapshot(), baseline);
+});
+
+test("Gate J rollback session cannot refresh and a pending query excludes refresh", linuxOnly, async (t) => {
+  const file = disposableFile(t); const f = fixture(t, { wal: true, choose: chooseFile(file) }); enableRefresh(f);
+  const opened = await f.call("openSqliteFile"); await assert.rejects(f.call("refreshSqliteFile", fileRequest(opened)), /Only open WAL/);
+  await f.call("close", fileRequest(opened));
+  const writer = await concurrentWriter(t); const g = fixture(t, { wal: true, choose: chooseFile(writer.file) }); enableRefresh(g);
+  const wal = await g.call("openSqliteFile"); const pending = query(g, wal.handleId, endlessSql, { revision: wal.revision, timeoutMs: 100 }); const rejected = assert.rejects(pending, /deadline/);
+  await delay(20); await assert.rejects(g.call("refreshSqliteFile", fileRequest(wal)), /operation is already active/); await rejected;
+});
+
+for (const suffix of ["", "-wal", "-shm"]) test(`Gate J restored-name ABA during refresh permission rejects ${suffix || "main"}`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); let armed = false;
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file), authorize: async () => {
+    if (!armed) return;
+    const file = writer.file + suffix; fs.renameSync(file, file + ".old"); fs.copyFileSync(file + ".old", file); fs.unlinkSync(file); fs.renameSync(file + ".old", file);
+  } }); enableRefresh(f);
+  const clean = watchRefreshWorkers(f); const opened = await f.call("openSqliteFile"); await writer.ok("commit"); armed = true;
+  await assert.rejects(f.call("refreshSqliteFile", fileRequest(opened)), /changed/); await clean();
+});
+
+test("Gate J replacement worker consumes the existing two-worker runtime budget", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const f = fixture(t, { wal: true, choose: chooseFile(writer.file) }); enableRefresh(f);
+  const clean = watchRefreshWorkers(f); const opened = await f.call("openSqliteFile");
+  // Track only WAL children in the cleanup helper; memory has no derived image.
+  const run = f.service.run; f.service.run = PluginSqliteFixtureService.prototype.run.bind(f.service);
+  const memory = await f.call("openFixture"); f.service.run = run;
+  const child = f.service.sessions.get(memory.handleId).worker; const closed = new Promise((resolve) => child.once("close", resolve));
+  await writer.ok("commit"); await assert.rejects(f.call("refreshSqliteFile", fileRequest(opened)), /Two database sessions/);
+  assert.equal(f.service.sessions.size, 1); await f.call("close", { handleId: memory.handleId }); await closed; await clean();
+});

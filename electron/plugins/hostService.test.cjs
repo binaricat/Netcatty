@@ -522,16 +522,18 @@ test("production host composition does not advertise or prompt for unavailable d
 });
 
 test("SQLite chooser feature follows the default-off experiment and Linux gate", (t) => {
-  const { sqliteFixtureAvailable, FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE, WAL_CHECKPOINT_FEATURE, WAL_CAPTURE_FEATURE, MALFORMED_FEATURE, SAVED_FEATURE } = require("./sqliteFixtureService.cjs");
+  const { sqliteFixtureAvailable, FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE, WAL_CHECKPOINT_FEATURE, WAL_CAPTURE_FEATURE, MALFORMED_FEATURE, WAL_REFRESH_FEATURE, SAVED_FEATURE } = require("./sqliteFixtureService.cjs");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-chooser-feature-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const enabled of [false, true]) {
-    const service = createPluginHostService({ ...createOptions(path.join(root, String(enabled))), env: enabled ? { NETCATTY_EXPERIMENTAL_DATABASE: "1" } : {}, supportedFeatures: [FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE, WAL_CHECKPOINT_FEATURE, WAL_CAPTURE_FEATURE, MALFORMED_FEATURE, SAVED_FEATURE, "database.host-port-probe.v1"] });
+    const service = createPluginHostService({ ...createOptions(path.join(root, String(enabled))), env: enabled ? { NETCATTY_EXPERIMENTAL_DATABASE: "1" } : {}, supportedFeatures: [FILE_FEATURE, FD_FEATURE, WAL_FEATURE, WAL_CONCURRENT_FEATURE, WAL_CHECKPOINT_FEATURE, WAL_CAPTURE_FEATURE, MALFORMED_FEATURE, WAL_REFRESH_FEATURE, SAVED_FEATURE, "database.host-port-probe.v1"] });
     t.after(() => service.database.close());
     const expected = enabled && process.platform === "linux" && sqliteFixtureAvailable();
     assert.equal(service.runtimeSupervisor.supportedFeatures.includes(FILE_FEATURE), expected);
     assert.equal(service.packageStore.supportedFeatures.includes(FILE_FEATURE), expected);
     assert.equal(service.packageStore.supportedFeatures.includes(FD_FEATURE), expected);
+    assert.equal(service.packageStore.supportedFeatures.includes(WAL_REFRESH_FEATURE), expected);
+    assert.equal(service.runtimeSupervisor.supportedFeatures.includes(WAL_REFRESH_FEATURE), expected);
     assert.equal(service.packageStore.supportedFeatures.includes(MALFORMED_FEATURE), expected);
     assert.equal(service.runtimeSupervisor.supportedFeatures.includes(MALFORMED_FEATURE), expected);
     assert.equal(service.packageStore.supportedFeatures.includes(WAL_CAPTURE_FEATURE), expected);
