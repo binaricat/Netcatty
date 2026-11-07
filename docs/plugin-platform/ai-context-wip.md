@@ -307,3 +307,14 @@ Native Electron launch on this executor aborts because `chrome-sandbox` is not
 root-owned mode 4755. No sandbox bypass or native retry was attempted. Native
 screenshots, video, and installed UI acceptance belong to the parent's working
 cloud GUI machine on the integrated exact head. No native acceptance is claimed here.
+
+## Optional AI enhancement (database gate D)
+
+A plugin may declare `ai.model-invocation` in optional features together with
+optional `ai.invoke`. The manifest validator accepts either required or optional
+feature placement, but still rejects an AI permission without a feature declaration.
+Compatibility negotiation enables optional AI only on supporting hosts; a required
+AI feature still blocks incompatible hosts. Feature negotiation does not grant
+permission or guarantee a configured model. Views must handle invocation failures
+as unavailable and must never substitute a mock result for a provider response.
+No AI RPC, credential boundary or permission policy changes accompany this rule.

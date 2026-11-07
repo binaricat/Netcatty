@@ -373,10 +373,11 @@ function validateSemantics(manifest: PluginManifest): string[] {
     .some((declaration) => permissionName(declaration) === "network.stream");
   if (hasByteStreams && !requiredFeatures.has("network.byte-streams")) errors.push("Byte streams require network.byte-streams");
   const declaredCapabilityNames = new Set([...(manifest.permissions?.required ?? []), ...(manifest.permissions?.optional ?? [])].map(permissionName));
-  if (declaredCapabilityNames.has("ai.invoke") && !requiredFeatures.has("ai.model-invocation")) errors.push("AI invocation requires ai.model-invocation");
+  const allFeatures = new Set([...requiredFeatures, ...(manifest.features?.optional ?? [])]);
+  // AI can enhance a view without making the whole plugin require a model host.
+  if (declaredCapabilityNames.has("ai.invoke") && !allFeatures.has("ai.model-invocation")) errors.push("AI invocation requires ai.model-invocation");
   if ((declaredCapabilityNames.has("context.selected.list") || declaredCapabilityNames.has("context.selected.read"))
     && !requiredFeatures.has("context.selected-read")) errors.push("Selected context requires context.selected-read");
-  const allFeatures = new Set([...requiredFeatures, ...(manifest.features?.optional ?? [])]);
   for (const [permission, feature] of [['terminal.selection.read', 'terminal.selection-sharing'], ['terminal.input.propose', 'terminal.input-drafts']]) {
     if ((manifest.permissions?.optional ?? []).some((p) => permissionName(p) === permission) && !allFeatures.has(feature)) errors.push(`${permission} requires ${feature}`);
   }
