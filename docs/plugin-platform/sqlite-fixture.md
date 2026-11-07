@@ -304,3 +304,54 @@ the fixed Linux evidence filesystem, not coarse/foreign filesystems, wall-clock
 rollback or privileged metadata manipulation. It is not an atomic snapshot or
 namespace-history monitor. Admission may synchronously wait up to 100 ms before
 the worker deadline; M1 event-loop/resource limitations remain explicit.
+
+## Gate G post-checkpoint fresh selection (Linux, opt-in)
+
+`database.sqlite-wal-checkpoint.fixture.v1` is a qualification marker advertised
+only with the default-off Linux file experiment and E + F. E still controls WAL
+admission; G alone cannot enable it. No identity, parser, worker, public wire,
+source write, path input or admitted-root change. The optional English/zh-CN
+notice requires file + E + F + G. Earlier E/F checkpoint non-claims describe
+those gates; G adds only the following measured fresh-admission slice.
+
+On the owned M2 notes corpus, four additional commits produce six exact rows and
+five WAL frames. PASSIVE/FULL/RESTART each report busy=0, log=checkpointed=5.
+The original session invalidates, its worker is reaped and derived image removed.
+After writing pauses, three explicit fresh chooser opens per mode read the exact
+schema and six committed rows through E's existing verified snapshot. All source
+main/WAL/SHM hashes stay unchanged and fd counts return to baseline. This does
+not preserve old handles or provide a checkpoint RPC, live refresh, automatic
+retry or in-session re-snapshot. Saved fingerprints still require reselection.
+
+TRUNCATE reports zeroes and leaves an empty WAL: fresh selection rejects it.
+One subsequent committed insert creates a complete valid WAL that fresh selection
+can read (three rows). RESTART followed by a shorter WAL epoch leaves older
+physical frames on this corpus: the strict full-stream parser rejects the stale
+salts instead of silently ignoring the tail. No stale-tail skipping was added.
+
+The test-only F writer also spills 128 uncommitted synthetic rows with an eight
+page cache, then is killed with SIGKILL after acknowledgement. The 8,272-byte
+committed prefix remains intact inside a 519,152-byte WAL; its terminal frame
+has no commit marker. Both this actual uncommitted tail and a copy of that state
+with the final 17 bytes removed reject before any session publication. A native
+SQLite oracle recovers separate disposable copies to exactly three committed
+rows and passes integrity_check. The original source remains untouched. The
+reset/stale-tail oracle recovers seven rows while the product rejects. These
+are specific recoverable-input **reject** tests, not product crash recovery,
+salvage, durable power-loss simulation or broad malformed-database support.
+
+Held product fds still do not coordinate source checkpoints. With another native
+connection holding BEGIN IMMEDIATE, PASSIVE reports busy=0; FULL/RESTART/TRUNCATE
+report busy=1 (log=checkpointed=1). Backfill can change the source even when busy,
+so the old reader invalidates. After explicit rollback the checkpoints succeed.
+F's independent writer SQLITE_BUSY test and C's rollback lock test still apply;
+no automatic retries, new public BUSY code or cross-platform claims.
+
+Remaining gates: broader checkpoint/reset availability and actual recovery/tail
+salvage, continuous-writer capture/live refresh, broader admission, malformed DB
+corpus and cross-platform locks. C/E/F hostile-sidecar, native-inode and ABA guards
+are unchanged. All prior non-atomic capture, native reopen, host-crash cleanup,
+timestamp-filesystem and M1 resource/parent-death residuals remain. Evidence and
+reproducible tests: `electron/plugins/sqliteFixtureService.test.cjs` (Gate G),
+`scripts/sqlite-wal-concurrent-fixture.cjs`, and
+`/workspace/agent-tools/database/gate-g-checkpoint-recovery/`.

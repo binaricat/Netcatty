@@ -35,7 +35,7 @@ const { PluginNetworkBroker } = require("./networkBroker.cjs");
 const { DatabaseHostLiveSshPgService, LIVE_FEATURE } = require("./databaseHostLiveSshPg.cjs");
 const { DatabaseHostPortProbeService, PORT_PROBE_FEATURE } = require("./databaseHostPortProbe.cjs");
 const { DatabaseTunnelTestService, TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
-const { PluginSqliteFixtureService, sqliteFixtureAvailable, FEATURE: SQLITE_FIXTURE_FEATURE, FILE_FEATURE: SQLITE_FILE_FEATURE, FD_FEATURE: SQLITE_FD_FEATURE, WAL_FEATURE: SQLITE_WAL_FEATURE, WAL_CONCURRENT_FEATURE: SQLITE_WAL_CONCURRENT_FEATURE, SAVED_FEATURE: SQLITE_SAVED_FEATURE } = require("./sqliteFixtureService.cjs");
+const { PluginSqliteFixtureService, sqliteFixtureAvailable, FEATURE: SQLITE_FIXTURE_FEATURE, FILE_FEATURE: SQLITE_FILE_FEATURE, FD_FEATURE: SQLITE_FD_FEATURE, WAL_FEATURE: SQLITE_WAL_FEATURE, WAL_CONCURRENT_FEATURE: SQLITE_WAL_CONCURRENT_FEATURE, WAL_CHECKPOINT_FEATURE: SQLITE_WAL_CHECKPOINT_FEATURE, SAVED_FEATURE: SQLITE_SAVED_FEATURE } = require("./sqliteFixtureService.cjs");
 const { PluginByteStreamService, FEATURE: BYTE_STREAM_FEATURE } = require("./byteStreamService.cjs");
 const { PluginAIContextService, PLUGIN_AI_CONTEXT_FEATURES } = require("./ai/aiContextService.cjs");
 const { PluginAITrustedHostAdapter } = require("./ai/trustedHostAdapter.cjs");
@@ -112,11 +112,11 @@ function createPluginHostService(options) {
   const liveSshPgEnabled = sqliteFixtureEnabled && (options.env ?? process.env).NETCATTY_DATABASE_LIVE_SSH_PG_FIXTURE === "1";
   const tunnelTestEnabled = sqliteFixtureEnabled && (options.env ?? process.env).NETCATTY_DATABASE_TUNNEL_SYNTHETIC === "1";
   const supportedFeatures = [...new Set(["terminal.input-drafts", "terminal.selection-sharing", "appearance.theme-packs", "metadata.brand-icon", BYTE_STREAM_FEATURE, ...PLUGIN_AI_CONTEXT_FEATURES, PLUGIN_AGENT_FEATURE, NETWORK_CREDENTIAL_LEASE_FEATURE, HOST_INTERACTION_FEATURE, HOST_VAULT_FEATURE, VAULT_PAGES_FEATURE, TERMINAL_SIDEBAR_FEATURE, INTERACTIVE_COMMAND_FEATURE, ...(options.supportedFeatures ?? [])])]
-    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE && ![SQLITE_FIXTURE_FEATURE, SQLITE_FILE_FEATURE, SQLITE_FD_FEATURE, SQLITE_WAL_CONCURRENT_FEATURE, SQLITE_WAL_FEATURE, SQLITE_SAVED_FEATURE, TUNNEL_TEST_FEATURE, PORT_PROBE_FEATURE, LIVE_FEATURE].includes(feature));
+    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE && ![SQLITE_FIXTURE_FEATURE, SQLITE_FILE_FEATURE, SQLITE_FD_FEATURE, SQLITE_WAL_CONCURRENT_FEATURE, SQLITE_WAL_CHECKPOINT_FEATURE, SQLITE_WAL_FEATURE, SQLITE_SAVED_FEATURE, TUNNEL_TEST_FEATURE, PORT_PROBE_FEATURE, LIVE_FEATURE].includes(feature));
   if (liveSshPgEnabled) supportedFeatures.push(LIVE_FEATURE);
   if (tunnelTestEnabled) supportedFeatures.push(TUNNEL_TEST_FEATURE);
   if (sqliteFixtureEnabled) supportedFeatures.push(SQLITE_FIXTURE_FEATURE, SQLITE_SAVED_FEATURE, PORT_PROBE_FEATURE);
-  if (sqliteFixtureEnabled && process.platform === "linux") supportedFeatures.push(SQLITE_FILE_FEATURE, SQLITE_FD_FEATURE, SQLITE_WAL_CONCURRENT_FEATURE, SQLITE_WAL_FEATURE);
+  if (sqliteFixtureEnabled && process.platform === "linux") supportedFeatures.push(SQLITE_FILE_FEATURE, SQLITE_FD_FEATURE, SQLITE_WAL_CONCURRENT_FEATURE, SQLITE_WAL_CHECKPOINT_FEATURE, SQLITE_WAL_FEATURE);
   if (!supportedFeatures.includes("views.host-drawn")) supportedFeatures.push("views.host-drawn");
   if (typeof options.openPluginDirectoryHandle === "function") supportedFeatures.push(DIRECTORY_ENUMERATION_FEATURE);
   const database = new PluginDatabase(paths.database);

@@ -1109,3 +1109,120 @@ test("Gate F BEGIN IMMEDIATE can change SHM before any commit and invalidates co
   await closedConcurrentSession(f, opened, () => assert.rejects(concurrentRows(f, opened), /stale|unavailable/));
   await writer.ok("rollback");
 });
+
+// Gate G deliberately uses E's unchanged strict parser and identity boundaries.
+const sourceDigests = (file) => ["", "-wal", "-shm"].map((suffix) => require("node:crypto").createHash("sha256").update(fs.readFileSync(file + suffix)).digest("hex"));
+for (const mode of ["PASSIVE", "FULL", "RESTART"]) test(`Gate G fresh admission after ${mode} reads exact committed rows; old session still invalidates`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t);
+  for (let i = 0; i < 4; i++) await writer.ok("commit");
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file) });
+  const old = await f.call("openSqliteFile");
+  const expected = [["1", "Before WAL"], ["2", "Initial committed WAL"], ...Array.from({ length: 4 }, (_, i) => [String(i + 3), "Concurrent fixture commit"])];
+  const rows = (opened) => query(f, opened.handleId, "SELECT id,title FROM notes ORDER BY id", { revision: opened.revision });
+  assert.deepEqual((await rows(old)).rows, expected);
+  const status = await writer.ok("checkpoint", { mode });
+  assert.equal(status.busy, 0); assert.equal(status.log, 5); assert.equal(status.checkpointed, status.log);
+  await closedConcurrentSession(f, old, () => assert.rejects(rows(old), /stale|unavailable/));
+  const digests = sourceDigests(writer.file);
+  const { descriptorSnapshot } = require("./sqliteFileIdentity.cjs"); const baseline = descriptorSnapshot().size;
+  for (let i = 0; i < 3; i++) {
+    const fresh = await f.call("openSqliteFile");
+    const schema = await f.call("readSchema", fileRequest(fresh));
+    assert.deepEqual(schema.tables.map((table) => table.name), ["notes"]);
+    assert.deepEqual(schema.tables[0].columns.map((column) => column.name), ["id", "title"]);
+    assert.deepEqual((await rows(fresh)).rows, expected);
+    assert.deepEqual(sourceDigests(writer.file), digests, "reader leaves all source bytes unchanged");
+    await closedConcurrentSession(f, fresh, () => f.call("close", fileRequest(fresh)));
+  }
+  assert.equal(descriptorSnapshot().size, baseline);
+  t.diagnostic(JSON.stringify({ checkpoint: mode, status, freshRows: expected.length, fdBaseline: baseline, fdFinal: descriptorSnapshot().size, sourceUnchanged: true }));
+});
+
+// Recover only a disposable COPY with native SQLite as the oracle. The product
+// must reject the original and must never repair its source main/WAL/SHM.
+function nativeRecoveryOracle(t, file, expectedCount) {
+  const copy = file + ".oracle.sqlite";
+  t.after(() => { for (const suffix of ["", "-wal", "-shm", "-journal"]) fs.rmSync(copy + suffix, { force: true }); });
+  for (const suffix of ["", "-wal"]) fs.copyFileSync(file + suffix, copy + suffix);
+  const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(copy);
+  try {
+    assert.deepEqual(db.prepare("PRAGMA integrity_check").all().map((r) => r.integrity_check), ["ok"]);
+    assert.deepEqual(db.prepare("SELECT id FROM notes ORDER BY id").all().map((r) => r.id), Array.from({ length: expectedCount }, (_, i) => i + 1));
+  } finally { db.close(); }
+}
+async function rejectRecoveryFixture(t, writer, expectedCount) {
+  const before = sourceDigests(writer.file);
+  nativeRecoveryOracle(t, writer.file, expectedCount);
+  const { descriptorSnapshot, FIXTURE_DIRECTORY } = require("./sqliteFileIdentity.cjs");
+  const baseline = descriptorSnapshot().size;
+  const snapshots = () => fs.readdirSync(FIXTURE_DIRECTORY).filter((name) => name.startsWith("gate-e-snapshot-")).sort();
+  const images = snapshots(); const f = fixture(t, { wal: true, choose: chooseFile(writer.file) });
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(f.call("openSqliteFile"), /WAL|snapshot|supported journal/i);
+    assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+    assert.deepEqual(snapshots(), images); assert.equal(descriptorSnapshot().size, baseline);
+    assert.deepEqual(sourceDigests(writer.file), before);
+  }
+  t.diagnostic(JSON.stringify({ nativeCopyRecoveredRows: expectedCount, productRejected: true, sourceUnchanged: true, fdBaseline: baseline, fdFinal: descriptorSnapshot().size }));
+}
+for (const partial of [false, true]) test(`Gate G SIGKILL with ${partial ? "partial" : "complete uncommitted"} spilled WAL tail rejects without publishing or repair`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); await writer.ok("commit");
+  const prefix = fs.readFileSync(writer.file + "-wal");
+  const spilled = await writer.ok("spill-uncommitted"); assert.ok(spilled.walBytes > prefix.length + 4120);
+  const exited = observeExit(writer.child); writer.child.kill("SIGKILL"); await exited;
+  const bytes = fs.readFileSync(writer.file + "-wal");
+  assert.deepEqual(bytes.subarray(0, prefix.length), prefix);
+  const pageSize = bytes.readUInt32BE(8); const frameSize = pageSize + 24;
+  assert.equal((bytes.length - 32) % frameSize, 0);
+  assert.equal(bytes.readUInt32BE(bytes.length - frameSize + 4), 0, "real last frame is uncommitted");
+  if (partial) fs.truncateSync(writer.file + "-wal", bytes.length - 17);
+  await rejectRecoveryFixture(t, writer, 3);
+  t.diagnostic(JSON.stringify({ sigkill: true, partial, committedPrefixBytes: prefix.length, spilledBytes: bytes.length, pageSize }));
+});
+
+test("Gate G restart followed by shorter WAL epoch rejects stale physical tail even though native copy recovers", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t);
+  for (let i = 0; i < 4; i++) await writer.ok("commit");
+  const old = fs.readFileSync(writer.file + "-wal");
+  assert.equal((await writer.ok("checkpoint", { mode: "RESTART" })).busy, 0);
+  assert.equal((await writer.ok("commit")).count, 7);
+  const exited = observeExit(writer.child); writer.child.kill("SIGKILL"); await exited;
+  const reset = fs.readFileSync(writer.file + "-wal");
+  assert.equal(reset.length, old.length); assert.notDeepEqual(reset.subarray(16, 24), old.subarray(16, 24));
+  assert.deepEqual(reset.subarray(32 + 4120), old.subarray(32 + 4120), "physical stale frames retained");
+  await rejectRecoveryFixture(t, writer, 7);
+});
+
+test("Gate G TRUNCATE rejects empty WAL; a later complete committed WAL permits fresh selection", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const f = fixture(t, { wal: true, choose: chooseFile(writer.file) });
+  const old = await f.call("openSqliteFile");
+  assert.deepEqual(await writer.ok("checkpoint", { mode: "TRUNCATE" }), { busy: 0, log: 0, checkpointed: 0 });
+  await closedConcurrentSession(f, old, () => assert.rejects(concurrentRows(f, old), /stale|unavailable/));
+  assert.equal(fs.statSync(writer.file + "-wal").size, 0);
+  await rejectRecoveryFixture(t, writer, 2);
+  await writer.ok("commit"); const fresh = await f.call("openSqliteFile");
+  assert.deepEqual((await concurrentRows(f, fresh)).rows, [["1"], ["2"], ["3"]]);
+  await closedConcurrentSession(f, fresh, () => f.call("close", fileRequest(fresh)));
+});
+
+for (const mode of ["PASSIVE", "FULL", "RESTART", "TRUNCATE"]) test(`Gate G ${mode} checkpoint respects an independent writer lock`, linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); const contender = await concurrentWriter(t, writer.file);
+  await writer.ok("begin");
+  const f = fixture(t, { wal: true, choose: chooseFile(writer.file) }); const opened = await f.call("openSqliteFile");
+  const status = await contender.ok("checkpoint", { mode });
+  assert.equal(status.busy, mode === "PASSIVE" ? 0 : 1);
+  assert.equal(status.log, 1); assert.equal(status.checkpointed, 1);
+  // Even a busy checkpoint may backfill pages, invalidating the old identity.
+  await closedConcurrentSession(f, opened, () => assert.rejects(concurrentRows(f, opened), /stale|unavailable/));
+  await writer.ok("rollback"); assert.equal((await contender.ok("checkpoint", { mode })).busy, 0);
+  t.diagnostic(JSON.stringify({ checkpoint: mode, heldWriteTransaction: true, status, checkpointAfterRollback: true }));
+});
+
+test("Gate G marker alone cannot enable WAL without E or authorize a plugin path", linuxOnly, async (t) => {
+  const writer = await concurrentWriter(t); await writer.ok("checkpoint", { mode: "FULL" });
+  const f = fixture(t, { choose: chooseFile(writer.file) });
+  f.identity.manifest.features.optional.push(require("./sqliteFixtureService.cjs").WAL_CHECKPOINT_FEATURE);
+  await assert.rejects(f.call("openSqliteFile"), /stable supported journal/);
+  await assert.rejects(f.call("openSqliteFile", { path: writer.file }), /contract/);
+  assert.equal(f.service.sessions.size, 0); assert.equal(f.service.pendingFiles.size, 0);
+});

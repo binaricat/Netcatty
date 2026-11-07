@@ -34,6 +34,14 @@ process.on("message", ({ id, operation, target, mode }) => {
         db.exec("INSERT INTO notes(title) VALUES('Concurrent fixture commit');");
         result = { count: db.prepare("SELECT count(*) AS n FROM notes").get().n };
       } else if (operation === "begin") { db.exec("BEGIN IMMEDIATE;"); result = { locked: true }; }
+      else if (operation === "spill-uncommitted") {
+        // Bounded crash corpus: cache spill writes real frames without a commit.
+        // The parent SIGKILLs this process after the acknowledgement.
+        db.exec("PRAGMA cache_size=8; PRAGMA cache_spill=ON; BEGIN IMMEDIATE;");
+        const insert = db.prepare("INSERT INTO notes(title) VALUES(?)");
+        for (let i = 0; i < 128; i++) insert.run("Uncommitted fixture " + "x".repeat(4000));
+        result = { uncommittedRows: 128, walBytes: fs.statSync(file + "-wal").size };
+      }
       else if (operation === "rollback") { db.exec("ROLLBACK;"); result = { locked: false }; }
       else if (operation === "checkpoint" && ["PASSIVE", "FULL", "RESTART", "TRUNCATE"].includes(mode)) result = db.prepare(`PRAGMA wal_checkpoint(${mode})`).get();
       else throw new Error("Unknown fixture operation");
