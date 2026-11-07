@@ -9081,6 +9081,9 @@
         },
         "portProbe": {
           "$ref": "#/$defs/DatabaseHostPortProbeCapability"
+        },
+        "liveSshPg": {
+          "$ref": "#/$defs/DatabaseHostLiveSshPgCapability"
         }
       },
       "required": [
@@ -9335,6 +9338,195 @@
         "connected",
         "ports",
         "code"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostLiveSshPgFeature": {
+      "type": "string",
+      "const": "database.host-live-ssh-pg.fixture.v1"
+    },
+    "DatabaseHostLiveSshPgCapability": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "fixture"
+        },
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "kind",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostLiveSshPgOpenRequest": {
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "openId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "hostId",
+        "revision",
+        "openId"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostLiveSshPgCancelRequest": {
+      "type": "object",
+      "properties": {
+        "openId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "openId"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostLiveSshPgCloseRequest": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseHostLiveSshPgOpenResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "const": "LIVE_OK"
+            },
+            "fixture": {
+              "const": true
+            },
+            "synthetic": {
+              "const": false
+            },
+            "connected": {
+              "const": true
+            },
+            "sessionId": {
+              "$ref": "#/$defs/DatabaseHandle"
+            },
+            "expiresAt": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "proof": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "const": "SELECT 1"
+                },
+                "value": {
+                  "const": 1
+                },
+                "pinnedHostKey": {
+                  "const": true
+                }
+              },
+              "required": [
+                "query",
+                "value",
+                "pinnedHostKey"
+              ],
+              "additionalProperties": false
+            },
+            "secretRef": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 256
+            },
+            "pgSecretRef": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "code",
+            "fixture",
+            "synthetic",
+            "connected",
+            "sessionId",
+            "expiresAt",
+            "proof",
+            "secretRef",
+            "pgSecretRef"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "AUTH_FAILED",
+                "UNKNOWN_HOST_KEY",
+                "HOST_KEY_MISMATCH",
+                "UNKNOWN_HOST",
+                "STALE_HOST",
+                "CANCELLED",
+                "DEADLINE_EXCEEDED",
+                "UNAVAILABLE"
+              ]
+            },
+            "fixture": {
+              "const": true
+            },
+            "synthetic": {
+              "const": false
+            },
+            "connected": {
+              "const": false
+            }
+          },
+          "required": [
+            "code",
+            "fixture",
+            "synthetic",
+            "connected"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DatabaseHostLiveSshPgCloseResult": {
+      "type": "object",
+      "properties": {
+        "fixture": {
+          "const": true
+        },
+        "connected": {
+          "const": false
+        },
+        "closed": {
+          "const": true
+        }
+      },
+      "required": [
+        "fixture",
+        "connected",
+        "closed"
       ],
       "additionalProperties": false
     }

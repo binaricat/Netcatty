@@ -1533,3 +1533,17 @@ test("host port probe schema rejects plugin destinations and cannot represent an
   assert.equal(result({ ...value, ports: [{ ...value.ports[0], port: 22 }] }), false);
   assert.equal(result({ ...value, ports: [{ ...value.ports[0], status: "authenticated" }] }), false);
 });
+
+
+test("live SSH PostgreSQL contract requires authentic fixture proof and rejects dial or SQL fields", () => {
+  const request = validator("DatabaseHostLiveSshPgOpenRequest");
+  const params = { hostId: "fixture", revision: "revision", openId: "open" };
+  assert.ok(request(params));
+  for (const field of ["host", "port", "destination", "username", "privateKey", "password", "sql", "pin"]) assert.equal(request({ ...params, [field]: "forged" }), false);
+  const result = validator("DatabaseHostLiveSshPgOpenResult");
+  const success = { code: "LIVE_OK", fixture: true, synthetic: false, connected: true, sessionId: "session", expiresAt: 1234, proof: { query: "SELECT 1", value: 1, pinnedHostKey: true }, secretRef: "opaque-reference-one", pgSecretRef: "opaque-reference-two" };
+  assert.ok(result(success));
+  for (const mutation of [{ proof: undefined }, { connected: false }, { synthetic: true }, { code: "SYNTHETIC_OK" }, { proof: { query: "SELECT 1", value: 0, pinnedHostKey: true } }]) assert.equal(result({ ...success, ...mutation }), false);
+  const failed = { code: "AUTH_FAILED", fixture: true, synthetic: false, connected: false };
+  assert.ok(result(failed)); assert.equal(result({ ...failed, sessionId: "leaked" }), false);
+});

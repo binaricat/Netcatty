@@ -8,6 +8,7 @@ const { escapePermissionText } = require("./nativePermissionDecision.cjs");
 const { FIXTURE_DIRECTORY, fileIdentity, assertFileIdentity } = require("./sqliteFileIdentity.cjs");
 const { PORT_PROBE_FEATURE, PORT_PROBE_RESOURCE } = require("./databaseHostPortProbe.cjs");
 const { TUNNEL_TEST_FEATURE } = require("./databaseTunnelTest.cjs");
+const { LIVE_FEATURE, LIVE_RESOURCE } = require("./databaseHostLiveSshPg.cjs");
 const SAVED_FEATURE = "database.saved-connections.v1";
 const FILE_FEATURE = "database.sqlite-file-fixture.v1";
 const FILE_RESOURCE = "sqlite:disposable-file";
@@ -29,7 +30,7 @@ class PluginSqliteFixtureService {
     this.revocation = options.permissionEngine.onDidRevoke?.(({ pluginId }) => {
       this.revisions.set(pluginId, (this.revisions.get(pluginId) ?? 0) + 1);
       for (const s of this.sessions.values()) if (s.owner.pluginId === pluginId) this.closeSession(s);
-      this.tunnelTests?.revoke(pluginId); this.portProbes?.revoke(pluginId);
+      this.liveSshPg?.revoke(pluginId); this.tunnelTests?.revoke(pluginId); this.portProbes?.revoke(pluginId);
     });
     this.unlock = options.subscribeLock?.((locked) => { if (locked) this.closeAll(); });
   }
@@ -63,7 +64,7 @@ class PluginSqliteFixtureService {
   }
   async authorize(context, mode, resource = RESOURCE) {
     await this.permissionEngine.authorize(context, { permission: `database.query.${mode}`, resources: [resource],
-      validateBeforeGrant: () => this.assertIdentity(context), reason: resource === PORT_PROBE_RESOURCE ? "Probe five common database TCP ports on the selected saved host directly from Netcatty; no SSH tunnel or database authentication" : resource === "database-tunnel:synthetic-loopback" ? "Test a recorded synthetic tunnel adapter; no SSH or PostgreSQL connection" : mode === "write" ? "Modify disposable synthetic notes after exact-statement review" : resource === FILE_RESOURCE ? "Read a host-selected disposable SQLite file" : "Read disposable synthetic notes", allowedScopes: ["once", "application"] });
+      validateBeforeGrant: () => this.assertIdentity(context), reason: resource === LIVE_RESOURCE ? "Authenticate pinned loopback SSH and run SELECT 1 on the PostgreSQL fixture only" : resource === PORT_PROBE_RESOURCE ? "Probe five common database TCP ports on the selected saved host directly from Netcatty; no SSH tunnel or database authentication" : resource === "database-tunnel:synthetic-loopback" ? "Test a recorded synthetic tunnel adapter; no SSH or PostgreSQL connection" : mode === "write" ? "Modify disposable synthetic notes after exact-statement review" : resource === FILE_RESOURCE ? "Read a host-selected disposable SQLite file" : "Read disposable synthetic notes", allowedScopes: ["once", "application"] });
     await this.authenticate(context);
   }
   register(registry) {
@@ -74,6 +75,24 @@ class PluginSqliteFixtureService {
       });
       await this.authenticate(context); return handler.call(this, params, context);
     }, { validateParams: (p) => validate(definition, p), metadata: { capability: "database", public: true, mutating: true } });
+    const liveRoute = (operation, definition, handler) => route(operation, definition, async function (params, context) {
+      if (!this.liveSshPg || !this.hasLiveFeature(context)) throw fail("unsupported", "Live SSH PostgreSQL fixture is unavailable");
+      return handler.call(this, params, context);
+    });
+    liveRoute("openHostLiveSshPgFixture", "DatabaseHostLiveSshPgOpenRequest", async function (request, context) {
+      return validate("DatabaseHostLiveSshPgOpenResult", await this.liveSshPg.open(request, context, {
+        authorize: async (scoped) => {
+          await this.authorizeMetadata(scoped, "vault.metadata");
+          await this.authorizeMetadata(scoped, "secrets");
+          await this.authorize(scoped, "read", LIVE_RESOURCE);
+        },
+        assertActive: (scoped) => this.authenticate(scoped),
+      }));
+    });
+    liveRoute("cancelHostLiveSshPgFixture", "DatabaseHostLiveSshPgCancelRequest", function (request, context) { return this.liveSshPg.cancel(request, context); });
+    liveRoute("closeHostLiveSshPgSession", "DatabaseHostLiveSshPgCloseRequest", async function (request, context) {
+      return validate("DatabaseHostLiveSshPgCloseResult", await this.liveSshPg.close(request, context));
+    });
     const probeRoute = (operation, definition, handler) => route(operation, definition, async function (params, context) {
       if (!this.portProbes || !this.hasPortProbeFeature(context)) throw fail("unsupported", "Host port probing is unavailable");
       return handler.call(this, params, context);
@@ -240,6 +259,7 @@ class PluginSqliteFixtureService {
       reason: permission === "vault.metadata" ? "Share host labels and SSH context only; no database tunnel" : permission === "secrets" ? "Store a database credential using OS-backed encryption" : "Manage saved database connection metadata" });
     await this.authenticate(context);
   }
+  hasLiveFeature(context) { return [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])].includes(LIVE_FEATURE); }
   hasTunnelFeature(context) { return [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])].includes(TUNNEL_TEST_FEATURE); }
   hasPortProbeFeature(context) { return [...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])].includes(PORT_PROBE_FEATURE); }
   async listDatabaseHosts(context) {
@@ -258,6 +278,10 @@ class PluginSqliteFixtureService {
     }));
     if (this.tunnelTests && this.hasTunnelFeature(context)) {
       const fixture = this.tunnelTests.metadata();
+      hosts = [...hosts.filter((h) => h.hostId !== fixture.hostId).slice(0, 499), fixture];
+    }
+    if (this.liveSshPg && this.hasLiveFeature(context)) {
+      const fixture = this.liveSshPg.metadata();
       hosts = [...hosts.filter((h) => h.hostId !== fixture.hostId).slice(0, 499), fixture];
     }
     if (this.portProbes && this.hasPortProbeFeature(context)) hosts = hosts.map((h) => this.portProbes.metadata(h));
@@ -310,9 +334,9 @@ class PluginSqliteFixtureService {
     if (!this.sessions.delete(s.handleId)) return;
     clearTimeout(s.idle); s.pending?.reject(error); s.worker.kill("SIGKILL");
   }
-  closeAll() { this.portProbes?.closeAll(); this.tunnelTests?.closeAll(); for (const s of this.sessions.values()) this.closeSession(s); }
-  releaseRuntime(runtimeId) { this.portProbes?.releaseRuntime(runtimeId); this.tunnelTests?.releaseRuntime(runtimeId); for (const s of this.sessions.values()) if (s.owner.runtimeId === runtimeId) this.closeSession(s); }
-  shutdown() { this.portProbes?.shutdown(); this.tunnelTests?.shutdown(); this.closed = true; this.closeAll(); this.revocation?.dispose(); if (typeof this.unlock === "function") this.unlock(); else this.unlock?.dispose(); }
+  closeAll() { this.liveSshPg?.closeAll(); this.portProbes?.closeAll(); this.tunnelTests?.closeAll(); for (const s of this.sessions.values()) this.closeSession(s); }
+  releaseRuntime(runtimeId) { this.liveSshPg?.releaseRuntime(runtimeId); this.portProbes?.releaseRuntime(runtimeId); this.tunnelTests?.releaseRuntime(runtimeId); for (const s of this.sessions.values()) if (s.owner.runtimeId === runtimeId) this.closeSession(s); }
+  shutdown() { this.liveSshPg?.shutdown(); this.portProbes?.shutdown(); this.tunnelTests?.shutdown(); this.closed = true; this.closeAll(); this.revocation?.dispose(); if (typeof this.unlock === "function") this.unlock(); else this.unlock?.dispose(); }
 }
 function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }

@@ -226,6 +226,54 @@ export type DatabaseHandleRequest = {
 
 export type DatabaseHostList = Array<DatabaseHostMeta>;
 
+export type DatabaseHostLiveSshPgCancelRequest = {
+  openId: DatabaseHandle;
+};
+
+export type DatabaseHostLiveSshPgCapability = {
+  kind: "fixture";
+  revision: DatabaseHandle;
+};
+
+export type DatabaseHostLiveSshPgCloseRequest = {
+  sessionId: DatabaseHandle;
+};
+
+export type DatabaseHostLiveSshPgCloseResult = {
+  fixture: true;
+  connected: false;
+  closed: true;
+};
+
+export type DatabaseHostLiveSshPgFeature = "database.host-live-ssh-pg.fixture.v1";
+
+export type DatabaseHostLiveSshPgOpenRequest = {
+  hostId: string;
+  revision: DatabaseHandle;
+  openId: DatabaseHandle;
+};
+
+export type DatabaseHostLiveSshPgOpenResult = ({
+  code: "LIVE_OK";
+  fixture: true;
+  synthetic: false;
+  connected: true;
+  sessionId: DatabaseHandle;
+  expiresAt: number;
+  proof: {
+    query: "SELECT 1";
+    value: 1;
+    pinnedHostKey: true;
+  };
+  secretRef: string;
+  pgSecretRef: string;
+}) | ({
+  code: "AUTH_FAILED" | "UNKNOWN_HOST_KEY" | "HOST_KEY_MISMATCH" | "UNKNOWN_HOST" | "STALE_HOST" | "CANCELLED" | "DEADLINE_EXCEEDED" | "UNAVAILABLE";
+  fixture: true;
+  synthetic: false;
+  connected: false;
+});
+
 export type DatabaseHostMeta = {
   hostId: string;
   label: string;
@@ -236,6 +284,7 @@ export type DatabaseHostMeta = {
   tunnelAvailable: false;
   tunnelTest?: DatabaseTunnelTestCapability;
   portProbe?: DatabaseHostPortProbeCapability;
+  liveSshPg?: DatabaseHostLiveSshPgCapability;
 };
 
 export type DatabaseHostPortProbeCancelRequest = {

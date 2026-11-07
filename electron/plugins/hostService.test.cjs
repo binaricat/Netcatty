@@ -550,3 +550,17 @@ test("synthetic tunnel capability requires both explicit experiment gates", (t) 
     assert.equal(service.runtimeSupervisor.supportedFeatures.includes(TUNNEL_TEST_FEATURE), database && tunnel && sqliteFixtureAvailable());
   }
 });
+
+test("live SSH PG capability requires both explicit experiment gates", (t) => {
+  const { LIVE_FEATURE } = require("./databaseHostLiveSshPg.cjs");
+  const { sqliteFixtureAvailable } = require("./sqliteFixtureService.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-live-feature-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const database of [false, true]) for (const tunnel of [false, true]) {
+    const service = createPluginHostService({ ...createOptions(path.join(root, `${database}-${tunnel}`)),
+      env: { NETCATTY_EXPERIMENTAL_DATABASE: database ? "1" : "0", NETCATTY_DATABASE_LIVE_SSH_PG_FIXTURE: tunnel ? "1" : "0" }, supportedFeatures: [LIVE_FEATURE] });
+    t.after(() => service.database.close());
+    assert.equal(service.packageStore.supportedFeatures.includes(LIVE_FEATURE), database && tunnel && sqliteFixtureAvailable());
+    assert.equal(service.runtimeSupervisor.supportedFeatures.includes(LIVE_FEATURE), database && tunnel && sqliteFixtureAvailable());
+  }
+});

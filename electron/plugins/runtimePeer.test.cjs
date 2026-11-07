@@ -732,3 +732,26 @@ test("host port probe SDK methods gate independently and forward canonical reque
     await host.request("plugin.activate", {}); assert.deepEqual(seen, enabled ? Object.keys(calls) : []);
   }
 });
+
+test("live fixture SDK methods gate independently and forward canonical requests", async (t) => {
+  const { startPluginRuntime } = await import("./runtime/runtimePeer.mjs");
+  for (const enabled of [false, true]) {
+    const features = ["database.sqlite-fixture.v1", ...(enabled ? ["database.host-live-ssh-pg.fixture.v1"] : [])];
+    const { port1, port2 } = new MessageChannel(); const seen = [];
+    const calls = { openHostLiveSshPgFixture: { hostId: "fixture", revision: "revision", openId: "open" }, cancelHostLiveSshPgFixture: { openId: "open" }, closeHostLiveSshPgSession: { sessionId: "session" } };
+    const handlers = Object.fromEntries(Object.entries(calls).map(([method, expected]) => [`database.${method}`, async (params) => { assert.deepEqual(params, expected); seen.push(method); return null; }]));
+    const host = new PluginRpcRouter({ pluginId: "com.example.database", send: (message) => port1.postMessage(message), handlers: { ...handlers, "log.write": async () => null } });
+    port1.on("message", (message) => host.accept(message));
+    const peer = await startPluginRuntime({ port: port2,
+      config: { pluginId: "com.example.database", pluginVersion: "1.0.0", netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", enabledFeatures: features },
+      async loadPlugin() { return { default: { async activate(context) {
+        for (const [method, params] of Object.entries(calls)) {
+          if (!enabled) await assert.rejects(context.database[method](params), /unavailable/);
+          else await context.database[method](params);
+        }
+      } } }; } });
+    t.after(async () => { await peer.dispose(); host.close(); port1.close(); port2.close(); });
+    await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: features });
+    await host.request("plugin.activate", {}); assert.deepEqual(seen, enabled ? Object.keys(calls) : []);
+  }
+});

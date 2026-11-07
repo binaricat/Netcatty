@@ -779,6 +779,9 @@ export interface PluginStreams {
 }
 
 export interface PluginDatabaseClient {
+  openHostLiveSshPgFixture(params: import("@netcatty/plugin-contract").DatabaseHostLiveSshPgOpenRequest): Promise<import("@netcatty/plugin-contract").DatabaseHostLiveSshPgOpenResult>;
+  cancelHostLiveSshPgFixture(params: import("@netcatty/plugin-contract").DatabaseHostLiveSshPgCancelRequest): Promise<null>;
+  closeHostLiveSshPgSession(params: import("@netcatty/plugin-contract").DatabaseHostLiveSshPgCloseRequest): Promise<import("@netcatty/plugin-contract").DatabaseHostLiveSshPgCloseResult>;
   probeHostDatabasePorts(params: import("@netcatty/plugin-contract").DatabaseHostPortProbeRequest): Promise<import("@netcatty/plugin-contract").DatabaseHostPortProbeResult>;
   cancelHostDatabasePorts(params: import("@netcatty/plugin-contract").DatabaseHostPortProbeCancelRequest): Promise<null>;
   testTunnel(params: import("@netcatty/plugin-contract").DatabaseTunnelTestRequest): Promise<import("@netcatty/plugin-contract").DatabaseTunnelTestResult>;
