@@ -394,9 +394,10 @@ function createPluginContext(config, client, runtimeApi) {
       deadlineMs: forwardedDeadline(request?.timeoutMs, 300_000),
     }),
   };
-  const database = Object.fromEntries(["openHostLiveSshPgFixture", "cancelHostLiveSshPgFixture", "closeHostLiveSshPgSession", "probeHostDatabasePorts", "cancelHostDatabasePorts", "testTunnel", "cancelTunnelTest", "openFixture", "openSqliteFile", "refreshSqliteFile", "readSchema", "query", "cancel", "close", "listSavedConnections", "saveConnection", "deleteConnection", "openSavedConnection", "listHostsForDatabase"].map((operation) => [
+  const database = Object.fromEntries(["openTcp", "openHostLiveSshPgFixture", "cancelHostLiveSshPgFixture", "closeHostLiveSshPgSession", "probeHostDatabasePorts", "cancelHostDatabasePorts", "testTunnel", "cancelTunnelTest", "openFixture", "openSqliteFile", "refreshSqliteFile", "readSchema", "query", "cancel", "close", "listSavedConnections", "saveConnection", "deleteConnection", "openSavedConnection", "listHostsForDatabase"].map((operation) => [
     operation, (params = {}) => {
       if (!config.enabledFeatures?.includes("database.sqlite-fixture.v1")) return Promise.reject(new Error("Experimental SQLite fixture service is unavailable"));
+      if (operation === "openTcp" && !config.enabledFeatures?.includes("database.tcp.v1")) return Promise.reject(new Error("Database TCP service is unavailable"));
       if (["openHostLiveSshPgFixture", "cancelHostLiveSshPgFixture", "closeHostLiveSshPgSession"].includes(operation) && !config.enabledFeatures?.includes("database.host-live-ssh-pg.fixture.v1")) return Promise.reject(new Error("Live SSH PostgreSQL fixture is unavailable"));
       if (["probeHostDatabasePorts", "cancelHostDatabasePorts"].includes(operation) && !config.enabledFeatures?.includes("database.host-port-probe.v1")) return Promise.reject(new Error("Host port probing is unavailable"));
       if (["testTunnel", "cancelTunnelTest"].includes(operation) && !config.enabledFeatures?.includes("database.tunnel-test.synthetic.v1")) return Promise.reject(new Error("Synthetic tunnel testing is unavailable"));

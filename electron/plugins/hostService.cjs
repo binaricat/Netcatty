@@ -112,10 +112,10 @@ function createPluginHostService(options) {
   const liveSshPgEnabled = sqliteFixtureEnabled && (options.env ?? process.env).NETCATTY_DATABASE_LIVE_SSH_PG_FIXTURE === "1";
   const tunnelTestEnabled = sqliteFixtureEnabled && (options.env ?? process.env).NETCATTY_DATABASE_TUNNEL_SYNTHETIC === "1";
   const supportedFeatures = [...new Set(["terminal.input-drafts", "terminal.selection-sharing", "appearance.theme-packs", "metadata.brand-icon", BYTE_STREAM_FEATURE, ...PLUGIN_AI_CONTEXT_FEATURES, PLUGIN_AGENT_FEATURE, NETWORK_CREDENTIAL_LEASE_FEATURE, HOST_INTERACTION_FEATURE, HOST_VAULT_FEATURE, VAULT_PAGES_FEATURE, TERMINAL_SIDEBAR_FEATURE, INTERACTIVE_COMMAND_FEATURE, ...(options.supportedFeatures ?? [])])]
-    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE && ![SQLITE_FIXTURE_FEATURE, SQLITE_FILE_FEATURE, SQLITE_FD_FEATURE, SQLITE_WAL_CONCURRENT_FEATURE, SQLITE_WAL_CHECKPOINT_FEATURE, SQLITE_WAL_CAPTURE_FEATURE, SQLITE_MALFORMED_FEATURE, SQLITE_WAL_REFRESH_FEATURE, SQLITE_WAL_FEATURE, SQLITE_SAVED_FEATURE, TUNNEL_TEST_FEATURE, PORT_PROBE_FEATURE, LIVE_FEATURE].includes(feature));
+    .filter((feature) => feature !== DIRECTORY_ENUMERATION_FEATURE && ![SQLITE_FIXTURE_FEATURE, SQLITE_FILE_FEATURE, SQLITE_FD_FEATURE, SQLITE_WAL_CONCURRENT_FEATURE, SQLITE_WAL_CHECKPOINT_FEATURE, SQLITE_WAL_CAPTURE_FEATURE, SQLITE_MALFORMED_FEATURE, SQLITE_WAL_REFRESH_FEATURE, SQLITE_WAL_FEATURE, SQLITE_SAVED_FEATURE, TUNNEL_TEST_FEATURE, PORT_PROBE_FEATURE, LIVE_FEATURE, "database.tcp.v1"].includes(feature));
   if (liveSshPgEnabled) supportedFeatures.push(LIVE_FEATURE);
   if (tunnelTestEnabled) supportedFeatures.push(TUNNEL_TEST_FEATURE);
-  if (sqliteFixtureEnabled) supportedFeatures.push(SQLITE_FIXTURE_FEATURE, SQLITE_SAVED_FEATURE, PORT_PROBE_FEATURE);
+  if (sqliteFixtureEnabled) supportedFeatures.push(SQLITE_FIXTURE_FEATURE, SQLITE_SAVED_FEATURE, PORT_PROBE_FEATURE, "database.tcp.v1");
   if (sqliteFixtureEnabled && process.platform === "linux") supportedFeatures.push(SQLITE_FILE_FEATURE, SQLITE_FD_FEATURE, SQLITE_WAL_CONCURRENT_FEATURE, SQLITE_WAL_CHECKPOINT_FEATURE, SQLITE_WAL_CAPTURE_FEATURE, SQLITE_MALFORMED_FEATURE, SQLITE_WAL_REFRESH_FEATURE, SQLITE_WAL_FEATURE);
   if (!supportedFeatures.includes("views.host-drawn")) supportedFeatures.push("views.host-drawn");
   supportedFeatures.push("views.modals");

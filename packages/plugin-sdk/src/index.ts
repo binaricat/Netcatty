@@ -779,6 +779,8 @@ export interface PluginStreams {
 }
 
 export interface PluginDatabaseClient {
+  /** Host-owned, authenticated, read-only TCP session. Password is never returned or persisted. */
+  openTcp(params: import("@netcatty/plugin-contract").DatabaseTcpOpenRequest): Promise<import("@netcatty/plugin-contract").DatabaseTcpOpenResult>;
   openHostLiveSshPgFixture(params: import("@netcatty/plugin-contract").DatabaseHostLiveSshPgOpenRequest): Promise<import("@netcatty/plugin-contract").DatabaseHostLiveSshPgOpenResult>;
   cancelHostLiveSshPgFixture(params: import("@netcatty/plugin-contract").DatabaseHostLiveSshPgCancelRequest): Promise<null>;
   closeHostLiveSshPgSession(params: import("@netcatty/plugin-contract").DatabaseHostLiveSshPgCloseRequest): Promise<import("@netcatty/plugin-contract").DatabaseHostLiveSshPgCloseResult>;

@@ -13,7 +13,8 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./schema/plugin-contract.schema.json": "./schema/plugin-contract.schema.json"
+    "./schema/plugin-contract.schema.json": "./schema/plugin-contract.schema.json",
+    "./schema/database-drivers.json": "./schema/database-drivers.json"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json"

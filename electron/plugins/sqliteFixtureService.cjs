@@ -1,4 +1,5 @@
 "use strict";
+const { DatabaseTcpService } = require("./databaseTcpService.cjs");
 const { randomUUID } = require("node:crypto");
 const { fork } = require("node:child_process");
 const path = require("node:path");
@@ -35,12 +36,12 @@ function validate(name, value) {
 }
 class PluginSqliteFixtureService {
   constructor(options) {
-    Object.assign(this, options); this.sessions = new Map(); this.pendingFiles = new Map(); this.closed = false; this.revisions = new Map();
+    Object.assign(this, options); this.tcp = new DatabaseTcpService(); this.sessions = new Map(); this.pendingFiles = new Map(); this.closed = false; this.revisions = new Map();
     this.revocation = options.permissionEngine.onDidRevoke?.(({ pluginId }) => {
       this.revisions.set(pluginId, (this.revisions.get(pluginId) ?? 0) + 1);
       for (const s of this.sessions.values()) if (s.owner.pluginId === pluginId) this.closeSession(s);
       this.releasePendingFiles((owner) => owner.pluginId === pluginId);
-      this.liveSshPg?.revoke(pluginId); this.tunnelTests?.revoke(pluginId); this.portProbes?.revoke(pluginId);
+      this.tcp.release(c => c.pluginId === pluginId); this.liveSshPg?.revoke(pluginId); this.tunnelTests?.revoke(pluginId); this.portProbes?.revoke(pluginId);
     });
     this.unlock = options.subscribeLock?.((locked) => { if (locked) this.closeAll(); });
   }
@@ -73,9 +74,9 @@ class PluginSqliteFixtureService {
     if (s.refreshing && !allowRefreshing) throw fail("failedPrecondition", "A database refresh is active");
     return s;
   }
-  async authorize(context, mode, resource = RESOURCE) {
+  async authorize(context, mode, resource = RESOURCE, tcpTarget = "") {
     await this.permissionEngine.authorize(context, { permission: `database.query.${mode}`, resources: [resource],
-      validateBeforeGrant: () => this.assertIdentity(context), reason: resource === LIVE_RESOURCE ? "Authenticate pinned loopback SSH and run SELECT 1 on the PostgreSQL fixture only" : resource === PORT_PROBE_RESOURCE ? "Probe five common database TCP ports on the selected saved host directly from Netcatty; no SSH tunnel or database authentication" : resource === "database-tunnel:synthetic-loopback" ? "Test a recorded synthetic tunnel adapter; no SSH or PostgreSQL connection" : mode === "write" ? "Modify disposable synthetic notes after exact-statement review" : resource === FILE_RESOURCE ? "Read a host-selected disposable SQLite file" : "Read disposable synthetic notes", allowedScopes: ["once", "application"] });
+      validateBeforeGrant: () => this.assertIdentity(context), reason: resource === "database:tcp" ? `Read-only TCP database session ${tcpTarget}; credentials are not persisted` : resource === LIVE_RESOURCE ? "Authenticate pinned loopback SSH and run SELECT 1 on the PostgreSQL fixture only" : resource === PORT_PROBE_RESOURCE ? "Probe five common database TCP ports on the selected saved host directly from Netcatty; no SSH tunnel or database authentication" : resource === "database-tunnel:synthetic-loopback" ? "Test a recorded synthetic tunnel adapter; no SSH or PostgreSQL connection" : mode === "write" ? "Modify disposable synthetic notes after exact-statement review" : resource === FILE_RESOURCE ? "Read a host-selected disposable SQLite file" : "Read disposable synthetic notes", allowedScopes: ["once", "application"] });
     await this.authenticate(context);
   }
   register(registry) {
@@ -137,6 +138,14 @@ class PluginSqliteFixtureService {
     });
     tunnelRoute("cancelTunnelTest", "DatabaseTunnelCancelRequest", function (request, context) {
       return this.tunnelTests.cancel(request, context);
+    });
+    const tcpHooks = {
+      authorize: (context, label) => this.authorize(context, "read", "database:tcp", label),
+      authenticate: (context) => this.authenticate(context),
+    };
+    route("openTcp", "DatabaseTcpOpenRequest", async function (request, context) {
+      if (![...(context.manifest.features?.required ?? []), ...(context.manifest.features?.optional ?? [])].includes("database.tcp.v1")) throw fail("unsupported", "Database TCP feature was not negotiated");
+      return this.tcp.open(request, context, tcpHooks);
     });
     route("openFixture", "DatabaseEmptyRequest", async function (_, context) {
       await this.authorize(context, "read");
@@ -297,10 +306,12 @@ class PluginSqliteFixtureService {
       } finally { untrack?.(); if (![...this.sessions.values()].some((s) => s.held === held)) closeFileIdentity(held); }
     });
     route("readSchema", "DatabaseHandleRequest", async function ({ handleId, revision }, context) {
+      if (this.tcp.sessions.has(handleId)) return this.tcp.schema(this.tcp.get(handleId, context), context, tcpHooks);
       const s = this.get(handleId, context, revision); await this.authorize(context, "read", s.target ? FILE_RESOURCE : RESOURCE);
       return this.run(s, "schema", {}, context);
     });
     route("query", "DatabaseQueryRequest", async function (request, context) {
+      if (this.tcp.sessions.has(request.handleId)) return this.tcp.query(this.tcp.get(request.handleId, context), request, context, tcpHooks);
       const s = this.get(request.handleId, context, request.revision);
       if (s.target && request.mode === "write") throw fail("permissionDenied", "SQLite file targets are read-only");
       if (s.pending || s.reviewing) throw fail("failedPrecondition", "A database operation is already active");
@@ -319,6 +330,7 @@ class PluginSqliteFixtureService {
       } finally { s.reviewing = false; }
     });
     for (const operation of ["cancel", "close"]) route(operation, "DatabaseHandleRequest", async function ({ handleId, revision }, context) {
+      if (this.tcp.sessions.has(handleId)) { this.tcp.close(this.tcp.get(handleId, context)); return null; }
       this.closeSession(this.get(handleId, context, revision, true), fail("cancelled", "Database session closed; reopen the target")); return null;
     });
   }
@@ -427,9 +439,9 @@ class PluginSqliteFixtureService {
     closeFileIdentity(s.refreshHeld);
     clearTimeout(s.idle); s.pending?.reject(error); s.worker.kill("SIGKILL"); closeFileIdentity(s.held);
   }
-  closeAll() { this.releasePendingFiles(); this.liveSshPg?.closeAll(); this.portProbes?.closeAll(); this.tunnelTests?.closeAll(); for (const s of this.sessions.values()) this.closeSession(s); }
-  releaseRuntime(runtimeId) { this.releasePendingFiles((owner) => owner.runtimeId === runtimeId); this.liveSshPg?.releaseRuntime(runtimeId); this.portProbes?.releaseRuntime(runtimeId); this.tunnelTests?.releaseRuntime(runtimeId); for (const s of this.sessions.values()) if (s.owner.runtimeId === runtimeId) this.closeSession(s); }
-  shutdown() { this.liveSshPg?.shutdown(); this.portProbes?.shutdown(); this.tunnelTests?.shutdown(); this.closed = true; this.closeAll(); this.revocation?.dispose(); if (typeof this.unlock === "function") this.unlock(); else this.unlock?.dispose(); }
+  closeAll() { this.tcp.release(); this.releasePendingFiles(); this.liveSshPg?.closeAll(); this.portProbes?.closeAll(); this.tunnelTests?.closeAll(); for (const s of this.sessions.values()) this.closeSession(s); }
+  releaseRuntime(runtimeId) { this.tcp.release(c => c.runtimeId === runtimeId); this.releasePendingFiles((owner) => owner.runtimeId === runtimeId); this.liveSshPg?.releaseRuntime(runtimeId); this.portProbes?.releaseRuntime(runtimeId); this.tunnelTests?.releaseRuntime(runtimeId); for (const s of this.sessions.values()) if (s.owner.runtimeId === runtimeId) this.closeSession(s); }
+  shutdown() { this.tcp.closed = true; this.liveSshPg?.shutdown(); this.portProbes?.shutdown(); this.tunnelTests?.shutdown(); this.closed = true; this.closeAll(); this.revocation?.dispose(); if (typeof this.unlock === "function") this.unlock(); else this.unlock?.dispose(); }
 }
 function sqliteFixtureAvailable() {
   try { const { DatabaseSync } = require("node:sqlite"); return typeof DatabaseSync.prototype.setAuthorizer === "function" && typeof DatabaseSync.prototype.enableDefensive === "function"; }

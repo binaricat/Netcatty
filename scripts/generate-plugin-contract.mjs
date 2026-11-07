@@ -20,6 +20,9 @@ const electronBundlePath = path.join(
   rootDir,
   "electron/plugins/generated/plugin-contract.schema.json",
 );
+const driverRegistryPath = path.join(rootDir, "packages/plugin-contract/schema/database-drivers.json");
+const driverRegistryBundlePath = path.join(rootDir, "electron/plugins/generated/database-drivers.json");
+const driverRegistry = await readFile(driverRegistryPath, "utf8");
 const checkOnly = process.argv.includes("--check");
 const typescriptTypeOverrides = new Map([
   ["PermissionDeclaration", 'Exclude<PluginPermission, "network.stream"> | PermissionResourceDeclaration'],
@@ -376,6 +379,7 @@ if (checkOnly) {
   await assertCurrent(generatedTypesPath, generatedTypes, "Generated plugin TypeScript contract");
   await assertCurrent(generatedLimitsPath, generatedLimits, "Generated plugin JSON limits");
   await assertCurrent(electronBundlePath, normalizedSchema, "Electron plugin schema bundle");
+  await assertCurrent(driverRegistryBundlePath, driverRegistry, "Database driver registry");
   console.log("Plugin contract generated artifacts are current.");
 } else {
   await mkdir(path.dirname(generatedTypesPath), { recursive: true });
@@ -384,6 +388,7 @@ if (checkOnly) {
     writeFile(generatedTypesPath, generatedTypes, "utf8"),
     writeFile(generatedLimitsPath, generatedLimits, "utf8"),
     writeFile(electronBundlePath, normalizedSchema, "utf8"),
+    writeFile(driverRegistryBundlePath, driverRegistry, "utf8"),
   ]);
   console.log("Generated plugin TypeScript contract and Electron schema bundle.");
 }

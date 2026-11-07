@@ -9572,6 +9572,118 @@
         "closed"
       ],
       "additionalProperties": false
+    },
+    "DatabaseDriverId": {
+      "enum": [
+        "sqlite",
+        "postgres",
+        "mysql",
+        "mariadb",
+        "goldendb",
+        "opengauss",
+        "gaussdb",
+        "kingbase",
+        "highgo",
+        "vastbase",
+        "uxdb",
+        "gbase8c",
+        "tidb",
+        "oceanbase",
+        "dameng",
+        "oracle",
+        "sqlserver",
+        "clickhouse",
+        "redis",
+        "mongodb",
+        "firebird"
+      ]
+    },
+    "DatabaseTcpFeature": {
+      "type": "string",
+      "const": "database.tcp.v1"
+    },
+    "DatabaseTcpOpenRequest": {
+      "type": "object",
+      "properties": {
+        "driverId": {
+          "$ref": "#/$defs/DatabaseDriverId"
+        },
+        "hostname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253,
+          "pattern": "^[a-zA-Z0-9:.\\-]+$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "database": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "password": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "tls": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "driverId",
+        "hostname",
+        "port",
+        "database",
+        "username",
+        "password",
+        "tls"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseTcpOpenResult": {
+      "type": "object",
+      "properties": {
+        "handleId": {
+          "$ref": "#/$defs/DatabaseHandle"
+        },
+        "engine": {
+          "enum": [
+            "postgres",
+            "mysql"
+          ]
+        },
+        "driverId": {
+          "$ref": "#/$defs/DatabaseDriverId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "readOnly": {
+          "const": true
+        },
+        "fixture": {
+          "const": false
+        }
+      },
+      "required": [
+        "handleId",
+        "engine",
+        "driverId",
+        "label",
+        "readOnly",
+        "fixture"
+      ],
+      "additionalProperties": false
     }
   }
 }
