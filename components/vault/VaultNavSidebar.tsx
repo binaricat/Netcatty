@@ -83,6 +83,7 @@ export const VaultNavSidebarList: React.FC<VaultNavSidebarListProps> = ({
   t,
 }) => {
   const draggedIdRef = useRef<VaultNavItemId | null>(null);
+  const openingCustomizeRef = useRef(false);
   const [draggedId, setDraggedId] = useState<VaultNavItemId | null>(null);
   const [dropTarget, setDropTarget] = useState<{
     id: VaultNavItemId;
@@ -247,7 +248,15 @@ export const VaultNavSidebarList: React.FC<VaultNavSidebarListProps> = ({
               </div>
             </ContextMenuTrigger>
 
-            <ContextMenuContent className="min-w-[12rem]">
+            <ContextMenuContent
+              className="min-w-[12rem]"
+              onCloseAutoFocus={(event) => {
+                if (openingCustomizeRef.current) {
+                  openingCustomizeRef.current = false;
+                  event.preventDefault();
+                }
+              }}
+            >
               {!item.locked && (
                 <ContextMenuItem
                   disabled={!itemCanHide}
@@ -277,7 +286,14 @@ export const VaultNavSidebarList: React.FC<VaultNavSidebarListProps> = ({
                 <span>{t('vault.nav.moveDown')}</span>
               </ContextMenuItem>
               <ContextMenuSeparator />
-              <ContextMenuItem onSelect={onOpenCustomize} className="gap-2">
+              <ContextMenuItem
+                data-vault-nav-context-customize="true"
+                onSelect={() => {
+                  openingCustomizeRef.current = true;
+                  onOpenCustomize();
+                }}
+                className="gap-2"
+              >
                 <SlidersHorizontal size={14} className="shrink-0 text-muted-foreground" />
                 <span>{t('vault.nav.customize')}</span>
               </ContextMenuItem>
