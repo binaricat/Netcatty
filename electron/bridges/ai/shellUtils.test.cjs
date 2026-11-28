@@ -204,11 +204,26 @@ test("recognizes bracketed time prompts without a hostname and preserves trailin
   }
 });
 
-test("bracketed time prompt recognition rejects pending input and prompts without time", () => {
+test("recognizes bracketed host/path prompts without a time field and preserves trailing space", () => {
+  for (const prompt of [
+    "[core-ssh ~]$",
+    "[core-ssh ~]$ ",
+    "[core-ssh /config]$",
+    "[core-ssh homeassistant]$",
+    "[core-ssh ~]#",
+    "[root ~]$",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(prompt), true, prompt);
+    assert.equal(extractTrailingIdlePrompt(`welcome\r\n${prompt}`), prompt, prompt);
+  }
+});
+
+test("bracketed prompt recognition rejects pending input and loose single-word output", () => {
   for (const line of [
     "[root 12:04:23 ~]$ hostname",
     "[root 12:04:23 ~]$ echo $",
-    "[root ~]$",
+    "[core-ssh ~]$ date",
+    "[core-ssh ~]$ echo $",
     "[word]$",
   ]) {
     assert.equal(isDefaultPosixPromptLine(line), false, line);
@@ -596,6 +611,13 @@ test("extractTrailingIdlePrompt recognizes an ANSI-colored bracketed time prompt
   assert.equal(
     extractTrailingIdlePrompt("welcome\r\n[\x1b[1;34mroot \x1b[1;36m12:04:23 \x1b[1;32m~\x1b[0m]$ "),
     "[root 12:04:23 ~]$ ",
+  );
+});
+
+test("extractTrailingIdlePrompt recognizes an ANSI-colored bracketed host/path prompt", () => {
+  assert.equal(
+    extractTrailingIdlePrompt("welcome\r\n[\x1b[1;34mcore-ssh \x1b[1;32m~\x1b[0m]$ "),
+    "[core-ssh ~]$ ",
   );
 });
 
@@ -1417,6 +1439,14 @@ test("trackSessionIdlePrompt and getFreshIdlePrompt accept an Oracle/RHEL bracke
 test("trackSessionIdlePrompt and getFreshIdlePrompt accept a bracketed time prompt", () => {
   const session = {};
   const prompt = "[root 12:04:23 ~]$ ";
+  assert.equal(trackSessionIdlePrompt(session, `Last login...\r\n${prompt}`), prompt);
+  assert.equal(session.lastIdlePrompt, prompt);
+  assert.equal(getFreshIdlePrompt(session), prompt);
+});
+
+test("trackSessionIdlePrompt and getFreshIdlePrompt accept a bracketed host/path prompt", () => {
+  const session = {};
+  const prompt = "[core-ssh ~]$ ";
   assert.equal(trackSessionIdlePrompt(session, `Last login...\r\n${prompt}`), prompt);
   assert.equal(session.lastIdlePrompt, prompt);
   assert.equal(getFreshIdlePrompt(session), prompt);
