@@ -1325,6 +1325,7 @@ Vaults 标签保持扁平，不使用这块背景。
   "settings.plugins.market.note": "精选开源插件。审核不代表安全认证，更新由你手动确认。",
   "settings.plugins.market.back": "所有插件",
   "settings.plugins.market.install": "安装",
+  "settings.plugins.market.installing": "安装中...",
   "settings.plugins.market.installNote": "这会替换并停止已安装版本。请在已安装列表检查权限后再启用。",
   "settings.plugins.market.sourceOnly": "第一方源码示例。请用本地 CLI 构建并导入 .ncpkg；尚未发布可下载发行包。",
   "settings.plugins.market.readmeNote": "固定到上面的提交。HTML 不执行，远程图片不加载。内容由插件作者提供。",
