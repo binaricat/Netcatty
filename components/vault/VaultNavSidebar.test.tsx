@@ -57,6 +57,7 @@ test('VaultNavSidebar supports drag-and-drop reorder (expanded + collapsed), sho
     'Event',
     'KeyboardEvent',
     'MouseEvent',
+    'DOMRect',
     'ResizeObserver',
   ]) {
     if (key === 'ResizeObserver') {
@@ -180,7 +181,6 @@ test('VaultNavSidebar supports drag-and-drop reorder (expanded + collapsed), sho
           <VaultNavCustomizePopover
             open={customizeOpen}
             onOpenChange={setCustomizeOpen}
-            collapsed={collapsed}
             items={customizeItems}
             isCustomized={nav.isCustomized}
             onToggleVisible={handleToggle}
@@ -271,7 +271,12 @@ test('VaultNavSidebar supports drag-and-drop reorder (expanded + collapsed), sho
     });
     assert.equal(getVisibleOrder()[1], 'logs', 'Logs moved after Hosts in collapsed mode');
 
-    // 4. Select Logs, open Customize popover, toggle Logs off -> active section auto-falls back to Hosts.
+    // 4. Select Logs, verify no standalone Customize button exists, open Customize via right-click context menu on a normal nav button, and toggle Logs off -> active section auto-falls back to Hosts.
+    assert.equal(
+      document.querySelector('[data-vault-nav-customize-trigger="true"]'),
+      null,
+      'sidebar must not render a standalone Customize button',
+    );
     await act(async () => {
       document.querySelector<HTMLButtonElement>('[data-vault-nav-item="logs"] button')!.click();
       await settle();
@@ -279,7 +284,15 @@ test('VaultNavSidebar supports drag-and-drop reorder (expanded + collapsed), sho
     assert.equal(currentSectionRef, 'logs');
 
     await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-vault-nav-customize-trigger="true"]')!.click();
+      document
+        .querySelector<HTMLElement>('[data-vault-nav-item="logs"]')!
+        .dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      await settle();
+    });
+    const contextCustomizeItem = document.querySelector<HTMLElement>('[data-vault-nav-context-customize="true"]');
+    assert.ok(contextCustomizeItem, 'right-clicking a nav button opens the Customize Sidebar context menu item');
+    await act(async () => {
+      contextCustomizeItem.click();
       await settle();
     });
     assert.ok(document.querySelector('[data-vault-nav-customize-popover="true"]'));
@@ -404,6 +417,7 @@ test('VaultNavSidebar renders plugin view badges in expanded and collapsed modes
     'Event',
     'KeyboardEvent',
     'MouseEvent',
+    'DOMRect',
     'ResizeObserver',
   ]) {
     if (key === 'ResizeObserver') {

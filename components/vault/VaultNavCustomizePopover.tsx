@@ -4,7 +4,6 @@ import {
   GripVertical,
   Pin,
   RotateCcw,
-  SlidersHorizontal,
 } from 'lucide-react';
 import React, { useCallback, useRef, useState } from 'react';
 
@@ -14,7 +13,7 @@ import type {
 } from '../../domain/vaultNavConfig';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
-import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { primaryOnlyDragHandlers } from '../ui/primaryOnlyDrag';
 import { Switch } from '../ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
@@ -34,7 +33,6 @@ export interface VaultNavCustomizeItem {
 export interface VaultNavCustomizePopoverProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  collapsed: boolean;
   items: VaultNavCustomizeItem[];
   isCustomized: boolean;
   onToggleVisible: (id: VaultNavItemId) => void;
@@ -51,7 +49,6 @@ export interface VaultNavCustomizePopoverProps {
 export const VaultNavCustomizePopover: React.FC<VaultNavCustomizePopoverProps> = ({
   open,
   onOpenChange,
-  collapsed,
   items,
   isCustomized,
   onToggleVisible,
@@ -81,41 +78,13 @@ export const VaultNavCustomizePopover: React.FC<VaultNavCustomizePopoverProps> =
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant={open ? 'secondary' : 'ghost'}
-              aria-label={t('vault.nav.customize')}
-              data-vault-nav-customize-trigger="true"
-              className={cn(
-                'w-full',
-                collapsed ? 'justify-center p-0' : 'justify-start gap-3',
-                open && 'bg-foreground/10 text-foreground hover:bg-foreground/15',
-              )}
-            >
-              <span className="relative flex-shrink-0">
-                <SlidersHorizontal size={16} />
-                {isCustomized && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-primary"
-                  />
-                )}
-              </span>
-              {!collapsed && (
-                <span className="truncate">{t('vault.nav.customize')}</span>
-              )}
-            </Button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        {collapsed && !open && (
-          <TooltipContent side="right">
-            {t('vault.nav.customize')}
-          </TooltipContent>
-        )}
-      </Tooltip>
+      <PopoverAnchor asChild>
+        <div
+          aria-hidden="true"
+          data-vault-nav-customize-anchor="true"
+          className="pointer-events-none h-0 w-full"
+        />
+      </PopoverAnchor>
 
       <PopoverContent
         side="right"
