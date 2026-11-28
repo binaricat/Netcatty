@@ -1409,6 +1409,8 @@ Resalta el panel dividido enfocado:
   "settings.plugins.market.back": "Todos los plugins",
   "settings.plugins.market.install": "Instalar",
   "settings.plugins.market.installing": "Instalando...",
+  "settings.plugins.market.update": "Actualizar",
+  "settings.plugins.market.updating": "Actualizando...",
   "settings.plugins.market.installNote": "Esto reemplaza y detiene la versión instalada. Revisa sus permisos antes de activarla.",
   "settings.plugins.market.sourceOnly": "Ejemplo propio con código fuente. Compílalo con la CLI local e importa el .ncpkg; no hay versión publicada para descargar.",
   "settings.plugins.market.readmeNote": "Fijado al commit indicado. El HTML no se ejecuta y las imágenes remotas no se cargan. Contenido del autor.",

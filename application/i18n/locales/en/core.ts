@@ -1409,6 +1409,8 @@ Highlight the focused split pane:
   "settings.plugins.market.back": "All plugins",
   "settings.plugins.market.install": "Install",
   "settings.plugins.market.installing": "Installing...",
+  "settings.plugins.market.update": "Update",
+  "settings.plugins.market.updating": "Updating...",
   "settings.plugins.market.installNote": "This replaces and stops the installed version. Review its permissions in Installed plugins before enabling.",
   "settings.plugins.market.sourceOnly": "First-party source example. Build with the local CLI and import the .ncpkg; no downloadable release has been published.",
   "settings.plugins.market.readmeNote": "Pinned to the commit above. HTML is inert and remote images are not loaded. Written by the plugin author.",

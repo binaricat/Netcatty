@@ -1356,6 +1356,8 @@ Vaults 分頁維持扁平，不使用這塊背景。
   "settings.plugins.market.back": "所有外掛",
   "settings.plugins.market.install": "安裝",
   "settings.plugins.market.installing": "安裝中...",
+  "settings.plugins.market.update": "更新",
+  "settings.plugins.market.updating": "更新中...",
   "settings.plugins.market.installNote": "這會替換並停止已安裝版本。請在已安裝列表檢查權限後再啟用。",
   "settings.plugins.market.sourceOnly": "第一方源碼示例。請用本地 CLI 構建並匯入 .ncpkg；尚未發佈可下載發行包。",
   "settings.plugins.market.readmeNote": "固定到上面的提交。HTML 不執行，遠端圖片不載入。內容由外掛作者提供。",
