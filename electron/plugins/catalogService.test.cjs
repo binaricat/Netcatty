@@ -14,7 +14,7 @@ test("curated catalog uses pinned public first-party source and rejects advanced
   assert.equal(validateCatalog(entries).length, 2);
   const database = entries.find((item) => item.id === "com.binaricat.netcatty-database");
   assert.ok(database, "catalog should include official com.binaricat.netcatty-database");
-  assert.equal(database.version, "0.3.1");
+  assert.equal(database.version, "0.3.2");
   assert.equal(isOfficialMaintained(database, OFFICIAL_SOURCE), true);
   const monitor = entries.find((item) => item.id === "com.binaricat.netcatty-monitor");
   assert.ok(monitor, "catalog should include official com.binaricat.netcatty-monitor");
