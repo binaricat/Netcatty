@@ -52,7 +52,8 @@ test('landing rows expose real sources/status/settings and quick toggles preserv
     assert.ok(content.classList.contains('min-w-0'));
     assert.equal(content.firstElementChild?.querySelector('[title="Alpha"]')?.textContent, 'Alpha');
     assert.ok(content.firstElementChild?.classList.contains('text-sm'), 'title remains 14px');
-    assert.equal(content.lastElementChild?.textContent, 'Synthetic description');
+    assert.equal(content.lastElementChild, sourceRows[0], 'landing rows omit verbose description text');
+    assert.doesNotMatch(installedSection().textContent!, /Synthetic description/);
     assert.ok(content.classList.contains('text-xs'), 'metadata and description remain 12px');
     assert.ok(!content.parentElement?.classList.contains('mt-0.5'), 'shared SettingRow margin does not compress the local stack');
     const thirdParty = sourceRows[1].querySelector<HTMLElement>('[data-plugin-source]')!;
