@@ -61,7 +61,6 @@ export function PluginSettingsLanding({ manager, settingsAvailable, settingsErro
         {visible.length === 0 ? <p role="status" className="text-sm text-muted-foreground">{t('settings.plugins.market.noResults')}</p> : <SettingCard divided>
           {visible.map((plugin) => {
             const name = nameOf(plugin);
-            const description = localized(plugin.manifest?.description);
             const status = statusOf(plugin);
             const hasError = manager.statusKnown && ['error', 'quarantined'].includes(plugin.runtime.status);
             const availableUpdate = updates?.result?.updates.find((item) => item.pluginId === plugin.id && item.sourceId === plugin.source?.id);
@@ -87,7 +86,6 @@ export function PluginSettingsLanding({ manager, settingsAvailable, settingsErro
                 </button>}
               </span>
               <PluginAuthorRow plugin={plugin} showSource />
-              {description && <span className="line-clamp-2 break-words">{description}</span>}
             </div>}>
               <div className="flex shrink-0 items-center gap-2">
                 {declaredSettings && <Button className="h-8 w-8 rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" variant="ghost" size="icon" disabled={manager.busy || !manager.statusKnown || !settingsAvailable.has(plugin.id)} aria-label={t('settings.plugins.landing.settingsFor').replace('{name}', name)} title={t(settingsAvailable.has(plugin.id) ? 'common.settings' : !plugin.enabled ? 'settings.plugins.landing.enableSettings' : 'settings.plugins.landing.settingsUnavailable')} onClick={(event) => onManage(plugin.id, event.currentTarget)}><Settings size={15} /></Button>}
