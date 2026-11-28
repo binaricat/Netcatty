@@ -158,7 +158,7 @@ test('manual refresh remains available after success and is disabled while loadi
   assert.match(loading, /<button[^>]*disabled=""[^>]*>Refresh<\/button>/);
 });
 
-test('replacing an installed plugin discloses that its running version will stop and offers inline enable/disable', () => {
+test('installing shows a spinner, same-version install hides Install and toggles Enable/Enabled, and upgrades keep replacement notice', () => {
   const downloadable = { ...entries[0], artifact: { url: 'https://github.com/example/plugin/releases/download/v1/plugin.ncpkg', sha256: 'a'.repeat(64) } };
   const freshHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
     catalog={{ ...catalog, entries: [downloadable] }} selected={downloadable.id} onSelect={() => {}}
@@ -166,13 +166,35 @@ test('replacing an installed plugin discloses that its running version will stop
   assert.doesNotMatch(freshHtml, /This replaces and stops/);
   assert.match(freshHtml, />Install<\/button>/);
   assert.doesNotMatch(freshHtml, /disabled\)/i);
-  const html = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+
+  const busyHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+    catalog={{ ...catalog, entries: [downloadable], busy: true }} selected={downloadable.id} onSelect={() => {}}
+    installed={[]} onToggleEnabled={() => {}} /></I18nProvider>);
+  assert.match(busyHtml, /animate-spin/);
+  assert.match(busyHtml, /Installing\.\.\./);
+
+  const sameDisabledHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+    catalog={{ ...catalog, entries: [downloadable] }} selected={downloadable.id} onSelect={() => {}}
+    installed={[{ id: downloadable.id, activeVersion: '1.0.0', enabled: false, source: { id: 'official', kind: 'official', name: 'Official', origin: 'https://plugins.netcatty.app' } } as NetcattyInstalledPlugin]}
+    onToggleEnabled={() => {}} /></I18nProvider>);
+  assert.doesNotMatch(sameDisabledHtml, />Install<\/button>/);
+  assert.doesNotMatch(sameDisabledHtml, /This replaces and stops/);
+  assert.match(sameDisabledHtml, /aria-pressed="false"[^>]*>Enable<\/button>/);
+
+  const sameEnabledHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+    catalog={{ ...catalog, entries: [downloadable] }} selected={downloadable.id} onSelect={() => {}}
+    installed={[{ id: downloadable.id, activeVersion: '1.0.0', enabled: true, source: { id: 'official', kind: 'official', name: 'Official', origin: 'https://plugins.netcatty.app' } } as NetcattyInstalledPlugin]}
+    onToggleEnabled={() => {}} /></I18nProvider>);
+  assert.doesNotMatch(sameEnabledHtml, />Install<\/button>/);
+  assert.match(sameEnabledHtml, /aria-pressed="true"[^>]*>.*Enabled<\/button>/);
+
+  const upgradeHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
     catalog={{ ...catalog, entries: [downloadable] }} selected={downloadable.id} onSelect={() => {}}
     installed={[{ id: downloadable.id, activeVersion: '0.9.0', enabled: true, source: { id: 'official', kind: 'official', name: 'Official', origin: 'https://plugins.netcatty.app' } } as NetcattyInstalledPlugin]}
     onToggleEnabled={() => {}} /></I18nProvider>);
-  assert.match(html, /<p[^>]*>This replaces and stops the installed version\./);
-  assert.ok(html.indexOf('This replaces and stops') < html.indexOf('>Install</button>'));
-  assert.match(html, />Disable<\/button>/);
+  assert.match(upgradeHtml, /<p[^>]*>This replaces and stops the installed version\./);
+  assert.ok(upgradeHtml.indexOf('This replaces and stops') < upgradeHtml.indexOf('>Install</button>'));
+  assert.match(upgradeHtml, /aria-pressed="true"[^>]*>.*Enabled<\/button>/);
 });
 
 test('a mirror cannot claim another source installation or offer cross-source replacement', () => {
