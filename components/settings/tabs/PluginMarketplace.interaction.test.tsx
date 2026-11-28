@@ -193,7 +193,8 @@ test('installing shows a spinner, same-version install hides Install and toggles
     installed={[{ id: downloadable.id, activeVersion: '0.9.0', enabled: true, source: { id: 'official', kind: 'official', name: 'Official', origin: 'https://plugins.netcatty.app' } } as NetcattyInstalledPlugin]}
     onToggleEnabled={() => {}} /></I18nProvider>);
   assert.match(upgradeHtml, /<p[^>]*>This replaces and stops the installed version\./);
-  assert.ok(upgradeHtml.indexOf('This replaces and stops') < upgradeHtml.indexOf('>Install</button>'));
+  assert.match(upgradeHtml, /bg-emerald-600[^>]*>.*Update<\/button>/);
+  assert.ok(upgradeHtml.indexOf('This replaces and stops') < upgradeHtml.indexOf('Update</button>'));
   assert.match(upgradeHtml, /aria-pressed="true"[^>]*>.*Enabled<\/button>/);
 });
 
