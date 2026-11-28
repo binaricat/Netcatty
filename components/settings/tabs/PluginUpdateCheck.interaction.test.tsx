@@ -44,6 +44,9 @@ test('manual update action coalesces clicks, never runs on mount, and reports in
     assert.match(document.body.textContent!, /Published updates: 1/);
     assert.match(document.body.textContent!, /Version 1.1.0 available/);
     assert.equal(mutations, 0);
+    const quickUpdate = document.querySelector<HTMLButtonElement>('[data-plugin-quick-update="com.example.alpha"]');
+    assert.ok(quickUpdate, 'quick update pill renders beside installed version');
+    assert.match(quickUpdate.textContent!, /Update 1\.1\.0/);
     await act(async () => window.dispatchEvent(new Event('netcatty:plugin-packages-changed')));
     assert.doesNotMatch(document.body.textContent!, /Version 1.1.0 available/, 'source/package changes invalidate prior results');
     offline = true;
