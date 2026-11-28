@@ -12,13 +12,14 @@ import { PluginLogSettings } from './PluginLogSettings';
 
 type Manager = ReturnType<typeof usePluginManager>;
 
-export function PluginSettingsLanding({ manager, settingsAvailable, settingsError, managerButtonRef, updates, onManage }: {
+export function PluginSettingsLanding({ manager, settingsAvailable, settingsError, managerButtonRef, updates, onManage, onOpenDetail }: {
   manager: Manager;
   settingsAvailable: ReadonlySet<string>;
   settingsError?: string;
   managerButtonRef?: React.Ref<HTMLButtonElement>;
   updates?: ReturnType<typeof usePluginUpdateCheck>;
   onManage: (pluginId: string | null, opener: HTMLElement) => void;
+  onOpenDetail?: (pluginId: string, opener: HTMLElement) => void;
 }) {
   const { t, resolvedLocale } = useI18n();
   const [search, setSearch] = useState('');
@@ -65,9 +66,9 @@ export function PluginSettingsLanding({ manager, settingsAvailable, settingsErro
             const hasError = manager.statusKnown && ['error', 'quarantined'].includes(plugin.runtime.status);
             const availableUpdate = updates?.result?.updates.find((item) => item.pluginId === plugin.id && item.sourceId === plugin.source?.id);
             const declaredSettings = Boolean(plugin.manifest?.contributes?.settings?.length);
-            return <SettingRow key={plugin.id} leading={<PluginBrandIcon plugin={plugin} size={40} />} description={<div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+            return <SettingRow key={plugin.id} leading={onOpenDetail ? <button type="button" data-plugin-open-detail={plugin.id} aria-label={`${t('settings.plugins.manager.details')} ${name}`} title={`${t('settings.plugins.manager.details')} · ${name}`} onClick={(event) => onOpenDetail(plugin.id, event.currentTarget)} className="rounded-lg transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><PluginBrandIcon plugin={plugin} size={40} /></button> : <PluginBrandIcon plugin={plugin} size={40} />} description={<div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
               <span className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-foreground">
-                <span className="truncate" title={name}>{name}</span>
+                {onOpenDetail ? <button type="button" onClick={(event) => onOpenDetail(plugin.id, event.currentTarget)} className="min-w-0 truncate rounded text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" title={name}>{name}</button> : <span className="truncate" title={name}>{name}</span>}
                 {status && <span role="status" className={`inline-flex h-5 shrink-0 items-center justify-center rounded-full px-2 text-[10px] font-medium leading-4 ${hasError ? 'bg-red-500/15 text-red-600 dark:text-red-400' : 'bg-muted text-muted-foreground'}`}>{status}</span>}
                 {plugin.activeVersion && <span className="shrink-0 text-xs font-normal text-muted-foreground">{plugin.activeVersion}</span>}
                 {availableUpdate && <button
