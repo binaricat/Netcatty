@@ -1,12 +1,12 @@
 [
   {
     "id": "com.binaricat.netcatty-database",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "name": "Netcatty Database",
     "description": "Enterprise-grade multi-database IDE inside Netcatty covering 113 engine profiles (76 live pure-TS drivers across 13 families incl. SQL, CQL, Redis, MongoDB, Neo4j, Search/Vector, KV, RabbitMQ/Pulsar/MQTT/Kafka + 37 catalog entries), BI Dashboard across 53 engines (SQL/CQL/HTTP-SQL + MongoDB Aggregation), Catty Agent tools, Server Monitor, Users Admin, Data Compare, Mock Data, Data Dictionary/Model Codegen, Global Search, Dolt VC, and Vault SSH tunnels.",
     "author": "Netcatty",
     "repository": "binaricat/netcatty-database-plugin",
-    "commit": "e198669e6a2db84ccdbaa5687464bc77113a08db",
+    "commit": "84928ba5ca9638e509a11b7a578c400c0a320d06",
     "license": "GPL-3.0-or-later",
     "readme": "README.md",
     "manifest": {
@@ -21,7 +21,7 @@
         "en": "Enterprise-grade multi-database IDE inside Netcatty covering 113 engine profiles (76 live pure-TS drivers across 13 families incl. SQL, CQL, Redis, MongoDB, Neo4j, Search/Vector, KV, RabbitMQ/Pulsar/MQTT/Kafka + 37 catalog entries), BI Dashboard across 53 engines (SQL/CQL/HTTP-SQL + MongoDB Aggregation), Catty Agent tools, Server Monitor, Users Admin, Data Compare, Mock Data, Data Dictionary/Model Codegen, Global Search, Dolt VC, and Vault SSH tunnels.",
         "zh-CN": "内置于 Netcatty 的全功能企业级多数据库 IDE，覆盖 113 种引擎配置（76 个跨 13 大协议族原生驱动，含 SQL/CQL/Redis/MongoDB/Neo4j/检索向量/KV/RabbitMQ/Pulsar/MQTT/Kafka + 37 个目录引擎），支持 53 种引擎 BI 看板（SQL/CQL/HTTP-SQL + MongoDB 聚合）、Catty Agent 工具、服务监控、用户权限、数据对比、测试数据生成、数据字典与代码生成、全局搜索、Dolt 版本控制与 Vault SSH 隧道。"
       },
-      "version": "0.3.0",
+      "version": "0.3.1",
       "publisher": "binaricat",
       "license": "GPL-3.0-or-later",
       "engines": {
@@ -134,16 +134,20 @@
         "light": "assets/plugin-icon-light.png",
         "dark": "assets/plugin-icon-dark.png"
       }
+    },
+    "artifact": {
+      "url": "https://plugins.netcatty.app/assets/fd3d464d92aaf2e8a08b8c7b8b2601a17853ff7832427d60507f13f0683532a4.ncpkg",
+      "sha256": "fd3d464d92aaf2e8a08b8c7b8b2601a17853ff7832427d60507f13f0683532a4"
     }
   },
   {
     "id": "com.binaricat.netcatty-monitor",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "name": "Netcatty Monitor",
     "description": "Official agentless SSH fleet monitoring and server operations workbench with real-time CPU, memory, disk I/O, network, GPU & thermal charts, live process explorer, systemd/Docker/Podman services & logs, listening ports, and configurable threshold alerts.",
     "author": "Netcatty",
     "repository": "binaricat/netcatty-monitor-plugin",
-    "commit": "580f8aeecb47431ba3fd575e6344fca4abc233ae",
+    "commit": "bee26d2092666940c881f93b83d923550571fe63",
     "license": "GPL-3.0-or-later",
     "readme": "README.md",
     "manifest": {
@@ -158,7 +162,7 @@
         "en": "Agentless SSH fleet monitoring and server operations workbench inside Netcatty with real-time CPU, memory, disk I/O, network, GPU & thermal charts, live process explorer, systemd/Docker/Podman services & log tails, listening ports, and configurable threshold alerts.",
         "zh-CN": "内置于 Netcatty 的无 Agent SSH 服务器集群监控与运维工作台，提供实时 CPU、内存、磁盘 I/O、网络、GPU 与温度曲线，以及实时进程管理、systemd/Docker/Podman 服务与日志查看、监听端口分析与可配置阈值告警。"
       },
-      "version": "0.2.1",
+      "version": "0.2.2",
       "publisher": "binaricat",
       "license": "GPL-3.0-or-later",
       "homepage": "https://github.com/binaricat/netcatty-monitor-plugin",
@@ -243,8 +247,8 @@
       }
     },
     "artifact": {
-      "url": "https://plugins.netcatty.app/assets/931af68a0f0bd474fe1687ebed45ccfdc12d4fc1ab93f943bacac5b72b6b2118.ncpkg",
-      "sha256": "931af68a0f0bd474fe1687ebed45ccfdc12d4fc1ab93f943bacac5b72b6b2118"
+      "url": "https://plugins.netcatty.app/assets/4d00a1bcc5aedc64858695e428e92b60a50e85d8397e580df9fa83a357ea70fd.ncpkg",
+      "sha256": "4d00a1bcc5aedc64858695e428e92b60a50e85d8397e580df9fa83a357ea70fd"
     }
   }
 ]
