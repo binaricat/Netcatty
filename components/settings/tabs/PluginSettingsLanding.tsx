@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { RefreshCw, Settings } from 'lucide-react';
+import { ArrowUpCircle, Loader2, RefreshCw, Settings } from 'lucide-react';
 import { useI18n } from '../../../application/i18n/I18nProvider';
 import type { usePluginUpdateCheck } from '../../../application/state/usePluginUpdateCheck';
 import type { usePluginManager } from '../../../application/state/usePluginManager';
@@ -49,6 +49,7 @@ export function PluginSettingsLanding({ manager, settingsAvailable, settingsErro
       <Button className="focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" variant="ghost" size="icon" disabled={manager.busy} aria-label={t('settings.plugins.landing.refresh')} onClick={() => void manager.refresh({ clearError: true }).catch(() => {})}><RefreshCw size={16} /></Button>
     </>}>
       {updates?.error && <p role="alert" className="text-sm text-destructive">{updates.error}</p>}
+      {updates?.updateError && <p role="alert" className="text-sm text-destructive">{updates.updateError}</p>}
       {updates?.result && <p role="status" className="text-xs text-muted-foreground">{t('settings.plugins.landing.updateSummary').replace('{checked}', String(updates.result.checked)).replace('{updates}', String(updates.result.updates.length)).replace('{skipped}', String(updates.result.skipped))}{updates.result.failedSources > 0 && ` ${t('settings.plugins.landing.updateSourcesFailed').replace('{count}', String(updates.result.failedSources))}`} {t('settings.plugins.landing.updateReview')}</p>}
       {settingsError && <p role="alert" className="text-sm text-destructive">{settingsError}</p>}
       {manager.error && <p role="alert" className="text-sm text-destructive">{manager.error}</p>}
@@ -66,13 +67,26 @@ export function PluginSettingsLanding({ manager, settingsAvailable, settingsErro
             const availableUpdate = updates?.result?.updates.find((item) => item.pluginId === plugin.id && item.sourceId === plugin.source?.id);
             const declaredSettings = Boolean(plugin.manifest?.contributes?.settings?.length);
             return <SettingRow key={plugin.id} leading={<PluginBrandIcon plugin={plugin} size={40} />} description={<div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-              <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
+              <span className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-foreground">
                 <span className="truncate" title={name}>{name}</span>
                 {status && <span role="status" className={`inline-flex h-5 shrink-0 items-center justify-center rounded-full px-2 text-[10px] font-medium leading-4 ${hasError ? 'bg-red-500/15 text-red-600 dark:text-red-400' : 'bg-muted text-muted-foreground'}`}>{status}</span>}
                 {plugin.activeVersion && <span className="shrink-0 text-xs font-normal text-muted-foreground">{plugin.activeVersion}</span>}
+                {availableUpdate && <button
+                  type="button"
+                  data-plugin-quick-update={plugin.id}
+                  disabled={manager.busy || Boolean(updates?.updatingId)}
+                  onClick={() => void updates?.installUpdate(availableUpdate, plugin.enabled)}
+                  title={t('settings.plugins.landing.updateAvailable').replace('{version}', availableUpdate.availableVersion)}
+                  className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-emerald-600 px-2 text-[11px] font-medium text-white transition-colors hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                >
+                  {updates?.updatingId === plugin.id
+                    ? <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                    : <ArrowUpCircle size={11} aria-hidden="true" />}
+                  <span>{updates?.updatingId === plugin.id ? t('settings.plugins.market.updating') : `${t('settings.plugins.market.update')} ${availableUpdate.availableVersion}`}</span>
+                  <span className="sr-only">{t('settings.plugins.landing.updateAvailable').replace('{version}', availableUpdate.availableVersion)}</span>
+                </button>}
               </span>
               <PluginAuthorRow plugin={plugin} showSource />
-              {availableUpdate && <span className="block text-primary">{t('settings.plugins.landing.updateAvailable').replace('{version}', availableUpdate.availableVersion)}</span>}
               {description && <span className="line-clamp-2 break-words">{description}</span>}
             </div>}>
               <div className="flex shrink-0 items-center gap-2">
