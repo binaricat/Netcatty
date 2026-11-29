@@ -262,7 +262,7 @@ const TOOL_INPUT_FIELDS = Object.freeze({
   "vault.group.list": {},
   "vault.group.create": {
     path: { type: "string", description: "New group path, for example prod/web." },
-    defaults: { type: "string", optional: true, description: "JSON object of group defaults: username, identityId, proxyProfileId, jumpHostIds, startupCommand, environmentVariables, moshEnabled, moshServerPath, etEnabled, etPort." },
+    defaults: { type: "string", optional: true, description: "JSON object of group defaults: username, identityId, proxyProfileId, directProxy, jumpHostIds, startupCommand, environmentVariables, moshEnabled, moshServerPath, etEnabled, etPort." },
   },
   "vault.group.update": {
     path: { type: "string", description: "Existing group path." },

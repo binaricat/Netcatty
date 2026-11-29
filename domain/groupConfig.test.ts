@@ -1239,3 +1239,106 @@ test("applyGroupDefaults lets standalone RDP host with inline password inherit a
 
   assert.equal(result.rdpConfig?.username, "Administrator");
 });
+
+test("resolveGroupDefaults and applyGroupDefaults let a child group Direct override parent group and global proxies", () => {
+  const configs: GroupConfig[] = [
+    { path: "corp", proxyProfileId: "corp-proxy" },
+    { path: "corp/local", directProxy: true },
+  ];
+
+  const childDefaults = resolveGroupDefaults("corp/local", configs);
+  assert.equal(childDefaults.directProxy, true);
+  assert.equal(childDefaults.proxyProfileId, undefined);
+  assert.equal(childDefaults.proxyConfig, undefined);
+
+  const grandchildDefaults = resolveGroupDefaults("corp/local/lab", configs);
+  assert.equal(grandchildDefaults.directProxy, true);
+  assert.equal(grandchildDefaults.proxyProfileId, undefined);
+
+  const effective = applyGroupDefaults(
+    host({ group: "corp/local/lab" }),
+    grandchildDefaults,
+    globalProxyOptions,
+  );
+  assert.equal(effective.directProxy, true);
+  assert.equal(effective.proxyProfileId, undefined);
+  assert.equal(effective.proxyConfig, undefined);
+});
+
+test("resolveGroupDefaults lets a child group proxy override a parent group Direct setting", () => {
+  const configs: GroupConfig[] = [
+    { path: "corp", directProxy: true },
+    { path: "corp/bastion", proxyProfileId: "bastion-proxy" },
+    { path: "corp/custom", proxyConfig: { type: "http", host: "custom.example.com", port: 8080 } },
+  ];
+
+  const withProfile = resolveGroupDefaults("corp/bastion", configs);
+  assert.equal(withProfile.directProxy, undefined);
+  assert.equal(withProfile.proxyProfileId, "bastion-proxy");
+
+  const withCustom = resolveGroupDefaults("corp/custom", configs);
+  assert.equal(withCustom.directProxy, undefined);
+  assert.equal(withCustom.proxyConfig?.host, "custom.example.com");
+
+  const effective = applyGroupDefaults(host({ group: "corp/bastion" }), withProfile, globalProxyOptions);
+  assert.equal(effective.directProxy, undefined);
+  assert.equal(effective.proxyProfileId, "bastion-proxy");
+});
+
+test("resolveGroupDefaults prioritizes directProxy when co-present with proxy fields on the same group", () => {
+  const resolved = resolveGroupDefaults("corp", [
+    {
+      path: "corp",
+      directProxy: true,
+      proxyProfileId: "stale-profile",
+      proxyConfig: { type: "http", host: "stale.example.com", port: 8080 },
+    },
+  ]);
+
+  assert.equal(resolved.directProxy, true);
+  assert.equal(resolved.proxyProfileId, undefined);
+  assert.equal(resolved.proxyConfig, undefined);
+});
+
+test("applyGroupDefaults lets a host choose its own proxy inside a Direct group", () => {
+  const groupDefaults = resolveGroupDefaults("corp/local", [
+    { path: "corp", proxyProfileId: "corp-proxy" },
+    { path: "corp/local", directProxy: true },
+  ]);
+
+  const hostWithProfile = applyGroupDefaults(
+    host({ group: "corp/local", proxyProfileId: "host-proxy" }),
+    groupDefaults,
+    globalProxyOptions,
+  );
+  assert.equal(hostWithProfile.proxyProfileId, "host-proxy");
+  assert.equal(hostWithProfile.directProxy, undefined);
+
+  const customProxy = { type: "socks5" as const, host: "host-proxy.example.com", port: 1080 };
+  const hostWithCustom = applyGroupDefaults(
+    host({ group: "corp/local", proxyConfig: customProxy }),
+    groupDefaults,
+    globalProxyOptions,
+  );
+  assert.deepEqual(hostWithCustom.proxyConfig, customProxy);
+  assert.equal(hostWithCustom.directProxy, undefined);
+  assert.equal(hostWithCustom.proxyProfileId, undefined);
+});
+
+test("applyGroupDefaults inherits group directProxy for vnc/rdp hosts and skips global default", () => {
+  const groupDefaults = resolveGroupDefaults("corp/local", [
+    { path: "corp", proxyProfileId: "corp-proxy" },
+    { path: "corp/local", directProxy: true },
+  ]);
+
+  for (const protocol of ["rdp", "vnc"] as const) {
+    const result = applyGroupDefaults(
+      host({ group: "corp/local", protocol }),
+      groupDefaults,
+      globalProxyOptions,
+    );
+    assert.equal(result.directProxy, true);
+    assert.equal(result.proxyProfileId, undefined);
+    assert.equal(result.proxyConfig, undefined);
+  }
+});
