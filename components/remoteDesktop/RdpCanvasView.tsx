@@ -29,6 +29,7 @@ import {
   resolveKeyToRdpScancode,
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
+import { buildRdpFileContentsResponse } from '../../infrastructure/remoteDesktop/rdpFileContents';
 import type { RemoteDesktopSharedFolder } from '../../infrastructure/remoteDesktop/remoteDesktopSharedFolders';
 import {
   captureFrameFromCanvas,
@@ -1272,11 +1273,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                 if (!file) {
                   try {
                     session.invokeExtension(
-                      new mod.Extension('submit_file_contents', {
-                        streamId: req.streamId,
-                        isError: true,
-                        data: new Uint8Array(0),
-                      }),
+                      new mod.Extension(
+                        'submit_file_contents',
+                        buildRdpFileContentsResponse(req.streamId, true, new Uint8Array(0)),
+                      ),
                     );
                   } catch { /* ignore */ }
                   return;
@@ -1291,11 +1291,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                   dv.setUint32(4, high, true);
                   try {
                     session.invokeExtension(
-                      new mod.Extension('submit_file_contents', {
-                        streamId: req.streamId,
-                        isError: false,
-                        data: new Uint8Array(sizeBuf),
-                      }),
+                      new mod.Extension(
+                        'submit_file_contents',
+                        buildRdpFileContentsResponse(req.streamId, false, new Uint8Array(sizeBuf)),
+                      ),
                     );
                   } catch { /* ignore */ }
                   return;
@@ -1309,11 +1308,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                   .then((ab) => {
                     if (disposed || !sessionRef.current) return;
                     sessionRef.current.invokeExtension(
-                      new mod.Extension('submit_file_contents', {
-                        streamId: req.streamId,
-                        isError: false,
-                        data: new Uint8Array(ab),
-                      }),
+                      new mod.Extension(
+                        'submit_file_contents',
+                        buildRdpFileContentsResponse(req.streamId, false, new Uint8Array(ab)),
+                      ),
                     );
                     const prevHighWater = uploadedHighWaterByIndexRef.current.get(req.index) ?? 0;
                     const nextHighWater = Math.max(
@@ -1351,11 +1349,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                     if (disposed || !sessionRef.current) return;
                     try {
                       sessionRef.current.invokeExtension(
-                        new mod.Extension('submit_file_contents', {
-                          streamId: req.streamId,
-                          isError: true,
-                          data: new Uint8Array(0),
-                        }),
+                        new mod.Extension(
+                          'submit_file_contents',
+                          buildRdpFileContentsResponse(req.streamId, true, new Uint8Array(0)),
+                        ),
                       );
                     } catch { /* ignore */ }
                     const errMessage = err instanceof Error
