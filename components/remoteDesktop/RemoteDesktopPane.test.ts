@@ -4,6 +4,22 @@ import test from 'node:test';
 
 const source = readFileSync(new URL('./RemoteDesktopPane.tsx', import.meta.url), 'utf8');
 
+test('RemoteDesktopPane keeps keyboard grab in visible solo and focus panes and honors split focus', () => {
+  const terminalLayerSource = readFileSync(new URL('../terminalLayer/TerminalLayerSupport.tsx', import.meta.url), 'utf8');
+  const paneProps = terminalLayerSource.match(/<LazyRemoteDesktopPane\b[\s\S]*?\/>/)?.[0];
+  assert.ok(paneProps, 'RemoteDesktopPane must be wired into the terminal layer');
+  assert.match(paneProps, /isVisible=\{isVisible\}/);
+  // Solo and focus modes have no split contention; only split siblings use the focus boolean.
+  assert.match(paneProps, /isFocused=\{paneState.mode === 'split' \? isFocusedPane : true\}/);
+});
+
+test('RemoteDesktopPane releases keyboard grab for an unfocused split sibling, hidden, disconnected, or view-only pane', () => {
+  assert.match(
+    source,
+    /useEffect\(\(\) => \{\s*if \(\(!isVisible \|\| !isFocused \|\| status !== 'connected' \|\| viewOnly\) && keyboardGrabActive\) \{\s*releaseKeyboardGrab\(\);\s*\}\s*\}, \[isFocused, isVisible, keyboardGrabActive, releaseKeyboardGrab, status, viewOnly\]\)/,
+  );
+});
+
 test('RemoteDesktopPane scopes all pane UI portals to the pane only in session fullscreen', () => {
   assert.match(source, /import \{ PortalContainerProvider \} from '\.\.\/ui\/portal-container'/);
   assert.match(source, /const \[portalContainer, setPortalContainer\] = useState<HTMLDivElement \| null>\(null\)/);
