@@ -107,6 +107,91 @@ function subscribeControlPropertyMutations(container: HTMLElement, onMutation: (
 const MAX_PLUGIN_CSS_LENGTH = 131072;
 const MAX_PLUGIN_EVENT_VALUE_LENGTH = 131072;
 
+function createForwardedPointerEvent(
+  win: (Window & typeof globalThis) | null,
+  eventType: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  event: HostDrawnViewEvent,
+  pointerId: number,
+): Event {
+  const pointerType = event.pointerType ?? 'mouse';
+  const button = typeof event.button === 'number' && Number.isFinite(event.button)
+    ? Math.trunc(event.button)
+    : (eventType === 'pointermove' || eventType === 'pointercancel' ? -1 : 0);
+  const buttons = typeof event.buttons === 'number' && Number.isFinite(event.buttons)
+    ? Math.trunc(event.buttons)
+    : 0;
+  const init: PointerEventInit = {
+    bubbles: true,
+    cancelable: eventType !== 'pointercancel',
+    composed: true,
+    clientX: event.x ?? 0,
+    clientY: event.y ?? 0,
+    button,
+    buttons,
+    ctrlKey: Boolean(event.ctrlKey),
+    metaKey: Boolean(event.metaKey),
+    altKey: Boolean(event.altKey),
+    shiftKey: Boolean(event.shiftKey),
+    pointerId,
+    pointerType,
+    isPrimary: true,
+  };
+  const PointerCtor = win?.PointerEvent ?? (typeof PointerEvent === 'function' ? PointerEvent : undefined);
+  const MouseCtor = win?.MouseEvent ?? MouseEvent;
+  const created = PointerCtor ? new PointerCtor(eventType, init) : new MouseCtor(eventType, init);
+  // JSDOM either omits PointerEvent or aliases it to MouseEvent, which drops pointer* fields.
+  if ((created as PointerEvent).pointerId !== pointerId) {
+    Object.defineProperty(created, 'pointerId', { value: pointerId, configurable: true });
+  }
+  if ((created as PointerEvent).pointerType !== pointerType) {
+    Object.defineProperty(created, 'pointerType', { value: pointerType, configurable: true });
+  }
+  if ((created as PointerEvent).isPrimary !== true) {
+    Object.defineProperty(created, 'isPrimary', { value: true, configurable: true });
+  }
+  return created;
+}
+
+function createForwardedWheelEvent(
+  win: (Window & typeof globalThis) | null,
+  event: HostDrawnViewEvent,
+): Event {
+  const deltaX = typeof event.deltaX === 'number' && Number.isFinite(event.deltaX) ? event.deltaX : 0;
+  const deltaY = typeof event.deltaY === 'number' && Number.isFinite(event.deltaY) ? event.deltaY : 0;
+  const deltaMode = typeof event.deltaMode === 'number' && Number.isFinite(event.deltaMode) ? Math.trunc(event.deltaMode) : 0;
+  const init: WheelEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    clientX: event.x ?? 0,
+    clientY: event.y ?? 0,
+    deltaX,
+    deltaY,
+    deltaZ: 0,
+    deltaMode,
+    ctrlKey: Boolean(event.ctrlKey),
+    metaKey: Boolean(event.metaKey),
+    altKey: Boolean(event.altKey),
+    shiftKey: Boolean(event.shiftKey),
+  };
+  const WheelCtor = win?.WheelEvent ?? (typeof WheelEvent === 'function' ? WheelEvent : undefined);
+  const MouseCtor = win?.MouseEvent ?? MouseEvent;
+  const created = WheelCtor ? new WheelCtor('wheel', init) : new MouseCtor('wheel', init);
+  if ((created as WheelEvent).deltaX !== deltaX) {
+    Object.defineProperty(created, 'deltaX', { value: deltaX, configurable: true });
+  }
+  if ((created as WheelEvent).deltaY !== deltaY) {
+    Object.defineProperty(created, 'deltaY', { value: deltaY, configurable: true });
+  }
+  if ((created as WheelEvent).deltaZ !== 0) {
+    Object.defineProperty(created, 'deltaZ', { value: 0, configurable: true });
+  }
+  if ((created as WheelEvent).deltaMode !== deltaMode) {
+    Object.defineProperty(created, 'deltaMode', { value: deltaMode, configurable: true });
+  }
+  return created;
+}
+
 function matchShortcutFromKeyEvent(event: HostDrawnViewEvent, isTextControl: boolean): string | null {
   const key = event.key ?? '';
   if (key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey) return 'escape';
@@ -144,6 +229,7 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
     acknowledgedEvent: number;
     sentAck: number;
     controls: Map<string, string>;
+    pointerAncestors: Map<number, Element[]>;
   };
   const instances = new Map<string, View>();
   const close = (id: string) => {
@@ -156,14 +242,58 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
     view.elementsById.clear();
     view.controlElements.clear();
     view.controls.clear();
+    view.pointerAncestors.clear();
     view.unmount();
     view.container.remove();
   };
   const sendEvent = (view: View, event: HostDrawnViewEvent) => {
     view.syncElementIndex();
-    const element = view.elementsById.get(event.nodeId);
-    if (!element || !(element instanceof HTMLElement)) return;
     const eventType = event.type;
+    const lookedUp = view.elementsById.get(event.nodeId);
+    if (
+      eventType === 'pointerdown'
+      || eventType === 'pointermove'
+      || eventType === 'pointerup'
+      || eventType === 'pointercancel'
+    ) {
+      const pointerId = typeof event.pointerId === 'number' && Number.isFinite(event.pointerId)
+        ? Math.trunc(event.pointerId)
+        : 1;
+      let target: HTMLElement | null = lookedUp instanceof HTMLElement && lookedUp.isConnected ? lookedUp : null;
+      if (eventType === 'pointerdown') {
+        if (!target) return;
+        const chain: Element[] = [];
+        let cur: Element | null = target;
+        while (cur && view.container.contains(cur)) {
+          chain.push(cur);
+          if (cur === view.container) break;
+          cur = cur.parentElement;
+        }
+        view.pointerAncestors.set(pointerId, chain);
+      } else {
+        if (!target) {
+          const chain = view.pointerAncestors.get(pointerId);
+          if (chain) {
+            const surviving = chain.find((node): node is HTMLElement => node instanceof HTMLElement && node.isConnected);
+            target = surviving ?? (view.container.isConnected ? view.container : null);
+          }
+        }
+        if (eventType === 'pointerup' || eventType === 'pointercancel') {
+          view.pointerAncestors.delete(pointerId);
+        }
+        if (!target) return;
+      }
+      const win = target.ownerDocument?.defaultView as (Window & typeof globalThis) | null;
+      target.dispatchEvent(createForwardedPointerEvent(win, eventType, event, pointerId));
+      return;
+    }
+    const element = lookedUp;
+    if (!element || !(element instanceof HTMLElement)) return;
+    if (eventType === 'wheel') {
+      const win = element.ownerDocument?.defaultView as (Window & typeof globalThis) | null;
+      element.dispatchEvent(createForwardedWheelEvent(win, event));
+      return;
+    }
     if (eventType === 'dismiss') { element.dispatchEvent(new Event('netcatty-dismiss')); return; }
     if (eventType === 'widget') {
       const widgetEvent = new CustomEvent('netcatty-widget-event', {
@@ -391,6 +521,7 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
         acknowledgedEvent: 0,
         sentAck: 0,
         controls: new Map(),
+        pointerAncestors: new Map(),
       };
       instances.set(id, view);
       domObserver.observe(container, { childList: true, subtree: true });

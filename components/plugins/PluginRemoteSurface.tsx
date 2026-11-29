@@ -19,8 +19,13 @@ export type PluginSurfaceEvent = import('@netcatty/plugin-contract').HostDrawnVi
 
 const MAX_EVENT_VALUE_LENGTH = 131072;
 const SCROLL_THROTTLE_MS = 60;
+const POINTER_MOVE_THROTTLE_MS = 24;
+const POINTER_MOVE_BACKPRESSURE_MAX_MS = 96;
+const WHEEL_THROTTLE_MS = 24;
 const SURFACE_EVENTS = [
   'click', 'dblclick', 'contextmenu',
+  'pointerdown', 'pointermove', 'pointerup', 'pointercancel',
+  'wheel',
   'input', 'change',
   'keydown', 'keyup',
   'focusin', 'focusout',
@@ -337,6 +342,163 @@ function readSelectionRange(
   return undefined;
 }
 
+function readSurfacePoint(
+  event: MouseEvent,
+  surfaceEl: HTMLElement | null,
+): { x: number; y: number } {
+  const rect = surfaceEl?.getBoundingClientRect();
+  const rawX = rect ? event.clientX - rect.left : event.clientX;
+  const rawY = rect ? event.clientY - rect.top : event.clientY;
+  return {
+    x: Number.isFinite(rawX) ? Math.round(rawX) : 0,
+    y: Number.isFinite(rawY) ? Math.round(rawY) : 0,
+  };
+}
+
+function readModifierKeys(event: MouseEvent | WheelEvent): {
+  ctrlKey?: true;
+  metaKey?: true;
+  altKey?: true;
+  shiftKey?: true;
+} {
+  return {
+    ...(event.ctrlKey ? { ctrlKey: true as const } : {}),
+    ...(event.metaKey ? { metaKey: true as const } : {}),
+    ...(event.altKey ? { altKey: true as const } : {}),
+    ...(event.shiftKey ? { shiftKey: true as const } : {}),
+  };
+}
+
+function readPointerId(event: Event): number {
+  const raw = (event as PointerEvent).pointerId;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(-2147483648, Math.min(2147483647, Math.trunc(raw)));
+  }
+  return 1;
+}
+
+function readPointerType(event: Event): 'mouse' | 'pen' | 'touch' | undefined {
+  const raw = (event as PointerEvent).pointerType;
+  return raw === 'mouse' || raw === 'pen' || raw === 'touch' ? raw : undefined;
+}
+
+function readPointerButton(event: MouseEvent): number {
+  return typeof event.button === 'number' && Number.isFinite(event.button)
+    ? Math.max(-1, Math.min(32, Math.trunc(event.button)))
+    : 0;
+}
+
+function readPointerButtons(event: MouseEvent): number {
+  return typeof event.buttons === 'number' && Number.isFinite(event.buttons)
+    ? Math.max(0, Math.min(65535, Math.trunc(event.buttons)))
+    : 0;
+}
+
+function roundWheelDelta(value: number): number {
+  return Number.isFinite(value) ? Math.round(value * 100) / 100 : 0;
+}
+
+function isScrollableOverflowValue(value: string | undefined): boolean {
+  return value === 'auto' || value === 'scroll' || value === 'overlay';
+}
+
+function readOverflowToken(value: string | undefined, axis: 'x' | 'y'): string | undefined {
+  if (!value) return undefined;
+  const parts = value.trim().split(/\s+/);
+  return axis === 'y' ? (parts[1] ?? parts[0]) : parts[0];
+}
+
+function readAxisOverflow(
+  el: HTMLElement,
+  style: CSSStyleDeclaration | undefined,
+  axis: 'x' | 'y',
+): string | undefined {
+  // Prefer a scrollable value from computed or inline styles. Some test DOMs
+  // report the initial `visible` computed overflow even when the element has
+  // an inline `overflow: auto` shorthand.
+  const candidates = [
+    axis === 'y' ? style?.overflowY : style?.overflowX,
+    axis === 'y' ? el.style.overflowY : el.style.overflowX,
+    readOverflowToken(style?.overflow, axis),
+    readOverflowToken(el.style.overflow, axis),
+  ];
+  for (const value of candidates) {
+    if (isScrollableOverflowValue(value)) return value;
+  }
+  return candidates.find((value) => value && value !== 'visible') ?? candidates[0];
+}
+
+function canElementScrollForWheel(
+  el: HTMLElement,
+  view: Window & typeof globalThis,
+  deltaX: number,
+  deltaY: number,
+): boolean {
+  const style = view.getComputedStyle?.(el);
+  const canScrollY = deltaY !== 0
+    && isScrollableOverflowValue(readAxisOverflow(el, style, 'y'))
+    && el.scrollHeight > el.clientHeight + 1;
+  const canScrollX = deltaX !== 0
+    && isScrollableOverflowValue(readAxisOverflow(el, style, 'x'))
+    && el.scrollWidth > el.clientWidth + 1;
+  return canScrollY || canScrollX;
+}
+
+/**
+ * Wheel vs native scroll rule:
+ * Walk ancestors inside the shadow root (and then the surface's own scroll host
+ * unless a non-scrollable element declares `touch-action: none` to claim canvas
+ * gestures). If an ancestor has `overflow: auto|scroll|overlay` with actual
+ * overflow along the wheel axis, leave the event to native scrolling (existing
+ * throttled `scroll` events still forward). Otherwise `preventDefault()` so the
+ * surrounding workbench does not steal the gesture, and forward coalesced `wheel`.
+ */
+function hasScrollableAncestorForWheel(
+  target: HTMLElement,
+  shadow: ShadowRoot,
+  host: HTMLElement | null,
+  view: Window & typeof globalThis,
+  deltaX: number,
+  deltaY: number,
+): boolean {
+  let current: HTMLElement | null = target;
+  let hitGestureBoundary = false;
+  while (current) {
+    if (canElementScrollForWheel(current, view, deltaX, deltaY)) return true;
+    const touchAction = view.getComputedStyle?.(current)?.touchAction || current.style.touchAction;
+    if (touchAction === 'none') {
+      hitGestureBoundary = true;
+      break;
+    }
+    const parent = current.parentElement;
+    if (!parent || parent.getRootNode() !== shadow) break;
+    current = parent;
+  }
+  if (!hitGestureBoundary && host && canElementScrollForWheel(host, view, deltaX, deltaY)) {
+    return true;
+  }
+  // Nested popover surfaces live in a portaled PluginViewPopover panel. That
+  // panel (not the inner overflow-auto host) is often the only element with a
+  // bounded max-height, so include it when deciding who owns the wheel.
+  if (!hitGestureBoundary) {
+    const popover = (host ?? target).closest?.('[data-plugin-view-popover]') as HTMLElement | null;
+    if (popover && canElementScrollForWheel(popover, view, deltaX, deltaY)) return true;
+  }
+  return false;
+}
+
+type ActivePointerGesture = {
+  nodeId: string;
+  pointerId: number;
+  capturedElement: HTMLElement | null;
+  lastSentX: number;
+  lastSentY: number;
+  lastMoveSentAt: number;
+  pendingMove: PluginSurfaceEvent | null;
+  pendingMoveSince: number;
+  moveTimer: ReturnType<typeof setTimeout> | null;
+};
+
 /** Host-owned DOM, kept inside a closed shadow root and a clipped stacking context. */
 export function PluginRemoteSurface({ tree, css, onEvent, settled = true, loadImage, depth = 0 }: { depth?: number; tree: unknown; css: string; settled?: boolean; loadImage?(path: string): Promise<string>; onEvent(event: PluginSurfaceEvent): void }) {
   const checkedTree = useMemo(() => {
@@ -373,6 +535,8 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
   const surfaceRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const onEventRef = useRef(onEvent); onEventRef.current = onEvent;
+  const settledRef = useRef(settled); settledRef.current = settled;
+  const flushPendingMovesRef = useRef<(() => void) | null>(null);
   const shadowRef = useRef<ShadowRoot | null>(null);
   const [shadow, setShadow] = useState<ShadowRoot | null>(null);
   const [shadowHost, setShadowHost] = useState<HTMLDivElement | null>(null);
@@ -387,6 +551,10 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
     setShadowHost(host);
   }, []);
 
+  useEffect(() => {
+    if (settled) flushPendingMovesRef.current?.();
+  }, [settled]);
+
   const surfaceContextValue = useMemo(
     () => ({ css, onEvent, depth, shadowHost }),
     [css, onEvent, depth, shadowHost],
@@ -394,8 +562,15 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
 
   useEffect(() => {
     if (!shadow) return;
+    const view = shadow.ownerDocument.defaultView;
     const scrollTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const pendingScroll = new Map<string, PluginSurfaceEvent>();
+    const activeGestures = new Map<number, ActivePointerGesture>();
+    const handledPointerEvents = new WeakSet<Event>();
+    let windowPointerListenersAttached = false;
+    let wheelTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingWheel: PluginSurfaceEvent | null = null;
+    let lastWheelSentAt = 0;
 
     const flushScroll = (nodeId: string) => {
       scrollTimers.delete(nodeId);
@@ -406,10 +581,203 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
       }
     };
 
+    const flushWheel = () => {
+      if (wheelTimer !== null) {
+        clearTimeout(wheelTimer);
+        wheelTimer = null;
+      }
+      const evt = pendingWheel;
+      pendingWheel = null;
+      if (!evt || ((evt.deltaX ?? 0) === 0 && (evt.deltaY ?? 0) === 0)) return;
+      lastWheelSentAt = Date.now();
+      onEventRef.current(evt);
+    };
+
+    const emitGestureMove = (gesture: ActivePointerGesture, moveEvent: PluginSurfaceEvent, now: number) => {
+      if (gesture.moveTimer !== null) {
+        clearTimeout(gesture.moveTimer);
+        gesture.moveTimer = null;
+      }
+      gesture.pendingMove = null;
+      gesture.pendingMoveSince = 0;
+      if (moveEvent.x === gesture.lastSentX && moveEvent.y === gesture.lastSentY) return;
+      gesture.lastSentX = moveEvent.x ?? gesture.lastSentX;
+      gesture.lastSentY = moveEvent.y ?? gesture.lastSentY;
+      gesture.lastMoveSentAt = now;
+      onEventRef.current(moveEvent);
+    };
+
+    const scheduleGestureMoveFlush = (gesture: ActivePointerGesture) => {
+      if (gesture.moveTimer !== null || !gesture.pendingMove) return;
+      const now = Date.now();
+      const throttleWait = Math.max(0, POINTER_MOVE_THROTTLE_MS - (now - gesture.lastMoveSentAt));
+      const backpressureWait = settledRef.current
+        ? 0
+        : Math.max(0, POINTER_MOVE_BACKPRESSURE_MAX_MS - (now - gesture.pendingMoveSince));
+      const delay = Math.max(1, throttleWait, backpressureWait);
+      gesture.moveTimer = setTimeout(() => {
+        gesture.moveTimer = null;
+        if (activeGestures.get(gesture.pointerId) !== gesture || !gesture.pendingMove) return;
+        const tickNow = Date.now();
+        const elapsed = tickNow - gesture.lastMoveSentAt;
+        const waitedEnough = settledRef.current || tickNow - gesture.pendingMoveSince >= POINTER_MOVE_BACKPRESSURE_MAX_MS;
+        if (elapsed >= POINTER_MOVE_THROTTLE_MS && waitedEnough) {
+          emitGestureMove(gesture, gesture.pendingMove, tickNow);
+        } else {
+          scheduleGestureMoveFlush(gesture);
+        }
+      }, delay);
+    };
+
+    const releaseGesture = (gesture: ActivePointerGesture) => {
+      if (gesture.moveTimer !== null) {
+        clearTimeout(gesture.moveTimer);
+        gesture.moveTimer = null;
+      }
+      gesture.pendingMove = null;
+      gesture.pendingMoveSince = 0;
+      if (gesture.capturedElement) {
+        try {
+          gesture.capturedElement.releasePointerCapture?.(gesture.pointerId);
+        } catch {
+          // Capture may already have been released natively.
+        }
+        gesture.capturedElement = null;
+      }
+      activeGestures.delete(gesture.pointerId);
+      if (activeGestures.size === 0) detachWindowPointerListeners();
+    };
+
+    /**
+     * Active pointer gestures are tracked at the host surface so plugin drags
+     * continue after leaving the originating node or surface (plugin-side
+     * setPointerCapture cannot capture the visible host pointer). Moves skip
+     * unchanged coordinates, coalesce under POINTER_MOVE_THROTTLE_MS, and adapt
+     * to host-ui acknowledgedEvent backpressure via `settled`.
+     */
+    const onGesturePointerEvent = (event: Event) => {
+      if (!view || activeGestures.size === 0 || handledPointerEvents.has(event)) return;
+      const pointerId = readPointerId(event);
+      const gesture = activeGestures.get(pointerId);
+      if (!gesture) return;
+      handledPointerEvents.add(event);
+
+      const isMouseLike = event instanceof view.MouseEvent;
+      const coords = isMouseLike
+        ? readSurfacePoint(event, surfaceRef.current ?? hostRef.current)
+        : { x: gesture.lastSentX, y: gesture.lastSentY };
+      const pointerType = readPointerType(event);
+      const button = isMouseLike ? readPointerButton(event) : -1;
+      const buttons = isMouseLike ? readPointerButtons(event) : 0;
+      const modifiers = isMouseLike ? readModifierKeys(event) : {};
+
+      if (event.type === 'pointermove') {
+        const moveEvent: PluginSurfaceEvent = {
+          nodeId: gesture.nodeId,
+          type: 'pointermove',
+          ...coords,
+          pointerId: gesture.pointerId,
+          button,
+          buttons,
+          ...(pointerType ? { pointerType } : {}),
+          ...modifiers,
+        };
+        if (gesture.pendingMove === null && coords.x === gesture.lastSentX && coords.y === gesture.lastSentY) {
+          return;
+        }
+        const now = Date.now();
+        const elapsed = now - gesture.lastMoveSentAt;
+        const canSendNow =
+          elapsed >= POINTER_MOVE_THROTTLE_MS
+          && (settledRef.current || (gesture.pendingMoveSince > 0 && now - gesture.pendingMoveSince >= POINTER_MOVE_BACKPRESSURE_MAX_MS));
+        if (canSendNow) {
+          emitGestureMove(gesture, moveEvent, now);
+        } else {
+          gesture.pendingMove = moveEvent;
+          if (gesture.pendingMoveSince === 0) gesture.pendingMoveSince = now;
+          scheduleGestureMoveFlush(gesture);
+        }
+        return;
+      }
+
+      if (event.type === 'pointerup' && gesture.pendingMove) {
+        emitGestureMove(gesture, gesture.pendingMove, Date.now());
+      }
+      releaseGesture(gesture);
+      onEventRef.current({
+        nodeId: gesture.nodeId,
+        type: event.type as 'pointerup' | 'pointercancel',
+        ...coords,
+        pointerId: gesture.pointerId,
+        button,
+        buttons,
+        ...(pointerType ? { pointerType } : {}),
+        ...modifiers,
+      });
+    };
+
+    const onWindowBlur = (event: Event) => {
+      if (!view || event.target !== view || activeGestures.size === 0) return;
+      for (const gesture of [...activeGestures.values()]) {
+        const { nodeId, pointerId, lastSentX, lastSentY } = gesture;
+        releaseGesture(gesture);
+        onEventRef.current({
+          nodeId,
+          type: 'pointercancel',
+          x: lastSentX,
+          y: lastSentY,
+          pointerId,
+          button: -1,
+          buttons: 0,
+        });
+      }
+    };
+
+    const attachWindowPointerListeners = () => {
+      if (!view || windowPointerListenersAttached) return;
+      windowPointerListenersAttached = true;
+      view.addEventListener('pointermove', onGesturePointerEvent, true);
+      view.addEventListener('pointerup', onGesturePointerEvent, true);
+      view.addEventListener('pointercancel', onGesturePointerEvent, true);
+      view.addEventListener('blur', onWindowBlur, false);
+    };
+
+    const detachWindowPointerListeners = () => {
+      if (!view || !windowPointerListenersAttached) return;
+      windowPointerListenersAttached = false;
+      view.removeEventListener('pointermove', onGesturePointerEvent, true);
+      view.removeEventListener('pointerup', onGesturePointerEvent, true);
+      view.removeEventListener('pointercancel', onGesturePointerEvent, true);
+      view.removeEventListener('blur', onWindowBlur, false);
+    };
+
+    flushPendingMovesRef.current = () => {
+      const now = Date.now();
+      for (const gesture of activeGestures.values()) {
+        if (!gesture.pendingMove) continue;
+        const elapsed = now - gesture.lastMoveSentAt;
+        if (elapsed >= POINTER_MOVE_THROTTLE_MS) {
+          emitGestureMove(gesture, gesture.pendingMove, now);
+        } else {
+          if (gesture.moveTimer !== null) {
+            clearTimeout(gesture.moveTimer);
+            gesture.moveTimer = null;
+          }
+          scheduleGestureMoveFlush(gesture);
+        }
+      }
+    };
+
     const listener = (event: Event) => {
+      if (!view || !SURFACE_EVENT_SET.has(event.type)) return;
+
+      if (event.type === 'pointermove' || event.type === 'pointerup' || event.type === 'pointercancel') {
+        onGesturePointerEvent(event);
+        return;
+      }
+
       const target = event.target;
-      const view = shadow.ownerDocument.defaultView;
-      if (!view || !(target instanceof view.HTMLElement) || !SURFACE_EVENT_SET.has(event.type)) return;
+      if (!(target instanceof view.HTMLElement)) return;
 
       // Closed-shadow events hide their editable target from window capture.
       if (event.type === 'focusin') {
@@ -420,8 +788,12 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
       }
       if (event.type === 'focusout') hostRef.current?.removeAttribute('data-plugin-editing');
 
-      // Internal events inside slotted host-rendered widgets are handled by the widget itself.
-      if (target.closest('[data-plugin-widget-host]')) return;
+      // Internal events inside slotted host-rendered widgets or split-pane dividers are handled by the widget itself.
+      if (
+        target.closest('[data-plugin-widget-host]')
+        || target.closest('[data-split-handle]')
+        || SLOTTED_WIDGET_KINDS.has(target.dataset.pluginWidget ?? '')
+      ) return;
 
       if (event.type === 'submit') event.preventDefault();
       if (event.type === 'contextmenu') event.preventDefault();
@@ -435,6 +807,120 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
       const nodeId = target.dataset.netcattyRemoteNode
         ?? (event.type === 'keydown' ? (shadow.querySelector('[data-netcatty-remote-node]') as HTMLElement | null)?.dataset.netcattyRemoteNode : undefined);
       if (!nodeId) return;
+
+      if (event.type === 'pointerdown') {
+        if (!(event instanceof view.MouseEvent)) return;
+        const pointerId = readPointerId(event);
+        const existing = activeGestures.get(pointerId);
+        if (existing) releaseGesture(existing);
+
+        const coords = readSurfacePoint(event, surfaceRef.current ?? hostRef.current);
+        const pointerType = readPointerType(event);
+        const button = readPointerButton(event);
+        const buttons = readPointerButtons(event);
+        const modifiers = readModifierKeys(event);
+
+        // Engage native pointer capture only on non-control elements that explicitly
+        // declare `touch-action: none` so text selection, native form controls, and
+        // normal button click cancellation stay intact. Window capture listeners still
+        // sustain cross-node/cross-surface drags for every remote node.
+        let capturedElement: HTMLElement | null = null;
+        if (!target.matches('input, textarea, select, option')) {
+          const touchAction = view.getComputedStyle?.(target)?.touchAction || target.style.touchAction;
+          if (touchAction === 'none') {
+            try {
+              target.setPointerCapture?.(pointerId);
+              capturedElement = target;
+            } catch {
+              // Synthetic or unsupported pointer capture environments rely on window listeners.
+            }
+          }
+        }
+
+        activeGestures.set(pointerId, {
+          nodeId,
+          pointerId,
+          capturedElement,
+          lastSentX: coords.x,
+          lastSentY: coords.y,
+          lastMoveSentAt: 0,
+          pendingMove: null,
+          pendingMoveSince: 0,
+          moveTimer: null,
+        });
+        attachWindowPointerListeners();
+
+        onEventRef.current({
+          nodeId,
+          type: 'pointerdown',
+          ...coords,
+          pointerId,
+          button,
+          buttons,
+          ...(pointerType ? { pointerType } : {}),
+          ...modifiers,
+        });
+        return;
+      }
+
+      if (event.type === 'wheel') {
+        const wheel = event as WheelEvent;
+        const deltaX = roundWheelDelta(wheel.deltaX);
+        const deltaY = roundWheelDelta(wheel.deltaY);
+        if (deltaX === 0 && deltaY === 0) return;
+
+        if (hasScrollableAncestorForWheel(target, shadow, hostRef.current, view, deltaX, deltaY)) {
+          return;
+        }
+        event.preventDefault();
+
+        const rawMode = wheel.deltaMode;
+        const deltaMode = typeof rawMode === 'number' && Number.isFinite(rawMode)
+          ? Math.max(0, Math.min(2, Math.trunc(rawMode)))
+          : 0;
+        const coords = readSurfacePoint(wheel, surfaceRef.current ?? hostRef.current);
+        const modifiers = readModifierKeys(wheel);
+        const nextWheel: PluginSurfaceEvent = {
+          nodeId,
+          type: 'wheel',
+          ...coords,
+          deltaX,
+          deltaY,
+          deltaMode,
+          ...modifiers,
+        };
+
+        const now = Date.now();
+        if (!pendingWheel && now - lastWheelSentAt >= WHEEL_THROTTLE_MS) {
+          lastWheelSentAt = now;
+          onEventRef.current(nextWheel);
+          return;
+        }
+        if (
+          pendingWheel
+          && pendingWheel.nodeId === nodeId
+          && pendingWheel.deltaMode === deltaMode
+          && Boolean(pendingWheel.ctrlKey) === Boolean(modifiers.ctrlKey)
+          && Boolean(pendingWheel.metaKey) === Boolean(modifiers.metaKey)
+          && Boolean(pendingWheel.altKey) === Boolean(modifiers.altKey)
+          && Boolean(pendingWheel.shiftKey) === Boolean(modifiers.shiftKey)
+        ) {
+          pendingWheel = {
+            ...pendingWheel,
+            ...coords,
+            deltaX: roundWheelDelta((pendingWheel.deltaX ?? 0) + deltaX),
+            deltaY: roundWheelDelta((pendingWheel.deltaY ?? 0) + deltaY),
+          };
+        } else {
+          if (pendingWheel) flushWheel();
+          pendingWheel = nextWheel;
+        }
+        if (wheelTimer === null) {
+          const delay = Math.max(1, WHEEL_THROTTLE_MS - (Date.now() - lastWheelSentAt));
+          wheelTimer = setTimeout(flushWheel, delay);
+        }
+        return;
+      }
 
       if (event.type === 'scroll') {
         const scrollEvent: PluginSurfaceEvent = {
@@ -463,11 +949,7 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
 
       let pointerCoords: { x: number; y: number } | undefined;
       if ((event.type === 'dblclick' || event.type === 'contextmenu') && event instanceof view.MouseEvent) {
-        const rect = (surfaceRef.current ?? hostRef.current)?.getBoundingClientRect();
-        pointerCoords = {
-          x: Math.round(rect ? event.clientX - rect.left : event.clientX),
-          y: Math.round(rect ? event.clientY - rect.top : event.clientY),
-        };
+        pointerCoords = readSurfacePoint(event, surfaceRef.current ?? hostRef.current);
       }
 
       const selection =
@@ -488,12 +970,21 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
       });
     };
 
-    for (const event of SURFACE_EVENTS) shadow.addEventListener(event, listener, true);
+    for (const event of SURFACE_EVENTS) {
+      shadow.addEventListener(event, listener, event === 'wheel' ? { capture: true, passive: false } : true);
+    }
+    // Chromium only treats wheel as cancelable when a non-passive listener is
+    // registered on a real element. A closed ShadowRoot listener alone can see
+    // `cancelable: false`, so also listen on the shadow host (no-op targeting;
+    // the shadow capture listener still owns forwarding).
+    const shadowHostEl = hostRef.current;
+    const hostWheelOptions: AddEventListenerOptions = { capture: true, passive: false };
+    const hostWheelListener = (_event: Event) => {};
+    shadowHostEl?.addEventListener('wheel', hostWheelListener, hostWheelOptions);
 
     // When a full-bleed plugin view is visible and focus sits on document.body (e.g.
     // right after tab switch or drawer close), forward global Cmd/Ctrl+K / Cmd/Ctrl+S
     // into the plugin so its Command Palette and Save shortcuts work reliably.
-    const view = shadow.ownerDocument.defaultView;
     const onWindowKeyDown = (event: KeyboardEvent) => {
       if (depth !== 0 || event.defaultPrevented) return;
       const surfaceEl = surfaceRef.current;
@@ -531,7 +1022,28 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
     view?.addEventListener('keydown', onWindowKeyDown, false);
 
     return () => {
+      flushPendingMovesRef.current = null;
       view?.removeEventListener('keydown', onWindowKeyDown, false);
+      shadowHostEl?.removeEventListener('wheel', hostWheelListener, hostWheelOptions);
+      // The retained plugin session keeps its SDK DOM when this surface unmounts
+      // (tab hide). Send pointercancel so plugin drags do not stay stuck.
+      for (const gesture of [...activeGestures.values()]) {
+        const { nodeId, pointerId, lastSentX, lastSentY } = gesture;
+        releaseGesture(gesture);
+        onEventRef.current({
+          nodeId,
+          type: 'pointercancel',
+          x: lastSentX,
+          y: lastSentY,
+          pointerId,
+          button: -1,
+          buttons: 0,
+        });
+      }
+      detachWindowPointerListeners();
+      if (wheelTimer !== null) clearTimeout(wheelTimer);
+      wheelTimer = null;
+      pendingWheel = null;
       for (const timer of scrollTimers.values()) clearTimeout(timer);
       scrollTimers.clear();
       pendingScroll.clear();

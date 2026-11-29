@@ -272,7 +272,7 @@ export type HostConfirmRequest = {
 
 export type HostDrawnViewEvent = {
   nodeId: string;
-  type: "click" | "input" | "change" | "keydown" | "keyup" | "focusin" | "focusout" | "compositionstart" | "compositionupdate" | "compositionend" | "dismiss" | "submit" | "reset" | "dblclick" | "contextmenu" | "scroll" | "widget";
+  type: "click" | "input" | "change" | "keydown" | "keyup" | "focusin" | "focusout" | "compositionstart" | "compositionupdate" | "compositionend" | "dismiss" | "submit" | "reset" | "dblclick" | "contextmenu" | "pointerdown" | "pointermove" | "pointerup" | "pointercancel" | "wheel" | "scroll" | "widget";
   value?: string;
   checked?: boolean;
   eventId?: number;
@@ -285,6 +285,13 @@ export type HostDrawnViewEvent = {
   values?: Array<string>;
   x?: number;
   y?: number;
+  pointerId?: number;
+  button?: number;
+  buttons?: number;
+  pointerType?: "mouse" | "pen" | "touch";
+  deltaX?: number;
+  deltaY?: number;
+  deltaMode?: number;
   scrollTop?: number;
   scrollLeft?: number;
   clientHeight?: number;
