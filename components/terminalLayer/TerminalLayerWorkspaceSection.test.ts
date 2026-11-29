@@ -62,6 +62,7 @@ test("magnified terminal panes snap overlay bounds to the device-pixel grid and 
   assert.match(source, /layoutOrigin: \{ left: origin\.left, top: origin\.top, width: origin\.width, height: origin\.height \}/);
   assert.match(source, /const magnifiedDevicePixelRatio = typeof window === 'undefined' \? 1 : \(window\.devicePixelRatio \|\| 1\)/);
   assert.match(source, /shouldAnimatePaneMagnificationTransition\(/);
+  assert.match(source, /resolveNextMagnifiedSurfaceBounds\(current,/);
 });
 
 test("percentage zoom entry flushes pixel geometry before applying fixed bounds", () => {

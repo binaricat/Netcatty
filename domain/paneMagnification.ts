@@ -91,6 +91,43 @@ export function shouldAnimatePaneMagnificationTransition({
   return wasVisible && isVisible && wasMagnified !== isMagnified;
 }
 
+export type MagnifiedSurfaceBounds = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  layoutOrigin: { left: number; top: number; width: number; height: number };
+  animate: boolean;
+};
+
+/**
+ * Merge a magnified surface measurement into existing state while ignoring
+ * ResizeObserver notifications whose geometry has not actually changed (most
+ * notably the initial observation callback delivered right after observe(),
+ * which would otherwise overwrite `animate: true` and cancel user-triggered
+ * zoom animations).
+ */
+export function resolveNextMagnifiedSurfaceBounds(
+  current: MagnifiedSurfaceBounds | null,
+  next: MagnifiedSurfaceBounds,
+): MagnifiedSurfaceBounds {
+  if (
+    !next.animate
+    && current
+    && current.left === next.left
+    && current.top === next.top
+    && current.width === next.width
+    && current.height === next.height
+    && current.layoutOrigin.left === next.layoutOrigin.left
+    && current.layoutOrigin.top === next.layoutOrigin.top
+    && current.layoutOrigin.width === next.layoutOrigin.width
+    && current.layoutOrigin.height === next.layoutOrigin.height
+  ) {
+    return current;
+  }
+  return next;
+}
+
 export function setTabMagnifiedPane(
   current: ReadonlyMap<string, PaneMagnificationTarget>,
   tabId: string,

@@ -9,6 +9,7 @@ import {
   isPaneMagnificationSelectionValid,
   PANE_MAGNIFICATION_DURATION_MS,
   pruneMagnifiedPanesByTab,
+  resolveNextMagnifiedSurfaceBounds,
   resolvePaneMagnificationCandidate,
   resolvePaneMagnificationLayoutGeometry,
   resolvePaneMagnificationStyle,
@@ -424,4 +425,40 @@ test('per-tab magnification map preserves independent tab states and prunes clos
 
   const cleared = setTabMagnifiedPane(pruned, 'tab-a', null);
   assert.equal(cleared.size, 0);
+});
+
+test('resolveNextMagnifiedSurfaceBounds preserves entry animation on unchanged initial ResizeObserver callback', () => {
+  const initial = {
+    left: 0,
+    top: 40,
+    width: 1200,
+    height: 800,
+    layoutOrigin: { left: 0, top: 40, width: 1200, height: 800 },
+    animate: true,
+  };
+  // Unchanged resize notification with animate=false must preserve initial animate=true reference
+  const afterInitialObserver = resolveNextMagnifiedSurfaceBounds(initial, {
+    ...initial,
+    layoutOrigin: { ...initial.layoutOrigin },
+    animate: false,
+  });
+  assert.equal(afterInitialObserver, initial);
+  assert.equal(afterInitialObserver.animate, true);
+
+  // Real surface resize updates bounds with animate=false
+  const resized = resolveNextMagnifiedSurfaceBounds(initial, {
+    ...initial,
+    width: 1400,
+    layoutOrigin: { ...initial.layoutOrigin, width: 1400 },
+    animate: false,
+  });
+  assert.equal(resized.width, 1400);
+  assert.equal(resized.animate, false);
+
+  // Restoring from hidden tab (current=null) applies animate=false immediately
+  const restored = resolveNextMagnifiedSurfaceBounds(null, {
+    ...initial,
+    animate: false,
+  });
+  assert.equal(restored.animate, false);
 });

@@ -67,9 +67,11 @@ import type { SidePanelTool } from '../../domain/sidePanelLayout';
 import {
   getWorkspacePaneOuterEdges,
   PANE_MAGNIFICATION_DURATION_MS,
+  resolveNextMagnifiedSurfaceBounds,
   resolvePaneMagnificationLayoutGeometry,
   resolvePaneMagnificationStyle,
   shouldAnimatePaneMagnificationTransition,
+  type MagnifiedSurfaceBounds,
   type PaneMagnificationController,
   type PaneMagnificationTarget,
 } from '../../domain/paneMagnification';
@@ -1577,14 +1579,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
   const isCoveredByMagnification = isVisible
     && magnifiedPane?.tabId === (activeWorkspaceId ?? session.id)
     && !isMagnified;
-  const [magnifiedSurfaceBounds, setMagnifiedSurfaceBounds] = useState<{
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-    layoutOrigin: { left: number; top: number; width: number; height: number };
-    animate: boolean;
-  } | null>(null);
+  const [magnifiedSurfaceBounds, setMagnifiedSurfaceBounds] = useState<MagnifiedSurfaceBounds | null>(null);
   const prevMagnificationTransitionRef = useRef({
     isVisible,
     isMagnified,
@@ -1634,14 +1629,14 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
           pane.getBoundingClientRect();
         }
       }
-      setMagnifiedSurfaceBounds({
+      setMagnifiedSurfaceBounds((current) => resolveNextMagnifiedSurfaceBounds(current, {
         left: bounds.left,
         top: bounds.top,
         width: bounds.width,
         height: bounds.height,
         layoutOrigin: { left: origin.left, top: origin.top, width: origin.width, height: origin.height },
         animate,
-      });
+      }));
     };
     update(shouldAnimate);
     if (typeof ResizeObserver === 'undefined') return undefined;
