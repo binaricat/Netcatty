@@ -46,6 +46,8 @@
   <a href="./README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.ja-JP.md">日本語</a>
 </p>
 
+> **说明：** 插件系统和现有的官方插件（Netcatty 数据库、Netcatty 监控）目前仍处于不稳定阶段，使用时请多加留意。如果你遇到问题，欢迎随时[提交 Issue](https://github.com/binaricat/Netcatty/issues)，我会尽快修复。详见[公告](https://github.com/binaricat/Netcatty/discussions/4554)。
+
 ---
 
 <img width="3358" height="1984" alt="image" src="docs/assets/readme/overview.webp" />
@@ -83,6 +85,8 @@
 
 <a name="plugin-system"></a>
 # 🧩 插件系统 — 安全扩展你的工作台
+
+> **说明：** 插件系统和现有的官方插件（Netcatty 数据库、Netcatty 监控）目前仍处于不稳定阶段，使用时请多加留意。如果你遇到问题，欢迎随时[提交 Issue](https://github.com/binaricat/Netcatty/issues)，我会尽快修复。详见[公告](https://github.com/binaricat/Netcatty/discussions/4554)。
 
 > **在不暴露 SSH 密钥与主进程渲染器的前提下自由扩展 Netcatty。** Netcatty 的安全优先插件平台将普通插件隔离在离线沙箱中运行，并通过**宿主渲染 UI**（Closed Shadow DOM + 原生 Monaco 编辑器、虚拟化数据网格、实时监控/BI 图表与 Vault SSH 隧道代理）呈现原生手感界面。
 

@@ -46,6 +46,8 @@
   <a href="./README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.ja-JP.md">日本語</a>
 </p>
 
+> **お知らせ：** プラグインシステムおよび現在の公式プラグイン（Netcatty Database、Netcatty Monitor）は、まだ不安定な段階にあります。ご利用の際はご注意ください。問題があればいつでも [Issue を作成](https://github.com/binaricat/Netcatty/issues)してください。できるだけ早く対応します。詳しくは[お知らせ](https://github.com/binaricat/Netcatty/discussions/4554)をご覧ください。
+
 ---
 
 <img width="3358" height="1984" alt="image" src="docs/assets/readme/overview.webp" />
@@ -83,6 +85,8 @@ Catty Agent にサーバーの健全性チェックを依頼すると、適切�
 
 <a name="plugin-system"></a>
 # 🧩 プラグインシステム — Netcatty を安全に拡張
+
+> **お知らせ：** プラグインシステムおよび現在の公式プラグイン（Netcatty Database、Netcatty Monitor）は、まだ不安定な段階にあります。ご利用の際はご注意ください。問題があればいつでも [Issue を作成](https://github.com/binaricat/Netcatty/issues)してください。できるだけ早く対応します。詳しくは[お知らせ](https://github.com/binaricat/Netcatty/discussions/4554)をご覧ください。
 
 > **SSH 鍵やホストレンダラーを公開することなく機能を追加できます。** Netcatty のセキュリティ優先プラグイン基盤は、通常プラグインをオフラインのサンドボックス内で実行し、**ホストレンダリング UI**（Closed Shadow DOM + ネイティブ Monaco、DataGrid、BI/メトリクスチャート、Vault SSH トンネルプロキシ）のみで画面を描画します。
 
