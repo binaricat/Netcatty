@@ -307,6 +307,7 @@ const SAFE_GROUP_CONFIG_KEYS = [
   'deviceType',
   'agentForwarding',
   'proxyProfileId',
+  'directProxy',
   'hostChain',
   'startupCommandRunMode',
   'loginScriptId',

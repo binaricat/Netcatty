@@ -33,6 +33,11 @@ test("GroupDetailsPanel keeps the SSH section when X11 forwarding is set", () =>
   assert.equal(hasGroupSshFields({ x11Forwarding: false }), true);
 });
 
+test("GroupDetailsPanel keeps the SSH section when directProxy is set", () => {
+  assert.equal(hasGroupSshFields({ directProxy: true }), true);
+  assert.equal(hasGroupSshFields({ directProxy: false }), false);
+});
+
 test("GroupDetailsPanel treats cleared telnet credentials as explicit settings", () => {
   assert.equal(hasGroupTelnetFields({ telnetUsername: "" }), true);
   assert.equal(hasGroupTelnetFields({ telnetPassword: "" }), true);

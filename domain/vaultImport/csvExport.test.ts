@@ -456,6 +456,34 @@ test("CSV round-trips explicit direct proxy mode and still treats an empty Proxy
   assert.equal(literal.hosts[1]?.directProxy, undefined);
 });
 
+test("CSV export writes direct for hosts inheriting group directProxy and preserves host proxy overrides", () => {
+  const groupProxy = { type: "socks5" as const, host: "group.example.com", port: 1080 };
+  const hostProxy = { type: "http" as const, host: "host.example.com", port: 8080 };
+  const hosts: Host[] = [
+    { ...hostDefaults, id: "child-direct", label: "Child Direct", hostname: "child.example.com", group: "Corp/Local" },
+    {
+      ...hostDefaults,
+      id: "child-override",
+      label: "Child Override",
+      hostname: "override.example.com",
+      group: "Corp/Local",
+      proxyConfig: hostProxy,
+    },
+  ];
+  const { csv } = exportHostsToCsvWithStats(hosts, {
+    groupConfigs: [
+      { path: "Corp", proxyConfig: groupProxy },
+      { path: "Corp/Local", directProxy: true },
+    ],
+  });
+  const lines = csv.replace(/^\uFEFF/, "").trimEnd().split("\r\n");
+  const proxyIndex = lines[0].split(",").indexOf("Proxy");
+  const proxyCell = (line: string) => line.split(",")[proxyIndex];
+  assert.equal(proxyCell(lines[1]), "direct");
+  assert.equal(proxyCell(lines[2]), "http://host.example.com:8080");
+  assert.equal(csv.includes("group.example.com"), false);
+});
+
 test("CSV export keeps an empty Proxy cell when only the global default is set", () => {
   publishActiveGlobalDefaultProxyProfileId("global-proxy");
   try {

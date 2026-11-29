@@ -691,6 +691,34 @@ test("HostDetailsPanel direct proxy hides inherited group proxy", () => {
 
   assert.match(markup, /Direct \(no proxy\)/);
   assert.doesNotMatch(markup, /group-proxy\.example\.com/);
+  assert.doesNotMatch(markup, /Inherited from group/);
+});
+
+test("HostDetailsPanel displays inherited group directProxy and hides global default proxy", () => {
+  const previous = getActiveGlobalDefaultProxyProfileId();
+  try {
+    publishActiveGlobalDefaultProxyProfileId("global-proxy");
+    const markup = renderHostDetailsWithGroup(networkSshHost, {
+      directProxy: true,
+    });
+
+    assert.match(markup, /Direct \(no proxy\)/);
+    assert.match(markup, /Inherited from group/);
+    assert.doesNotMatch(markup, /Configure proxy/);
+
+    const overridden = renderHostDetailsWithGroup({
+      ...networkSshHost,
+      proxyConfig: { type: "http", host: "host-proxy.example.com", port: 9090 },
+    }, {
+      directProxy: true,
+    });
+
+    assert.match(overridden, /host-proxy\.example\.com/);
+    assert.doesNotMatch(overridden, /Direct \(no proxy\)/);
+    assert.doesNotMatch(overridden, /Inherited from group/);
+  } finally {
+    publishActiveGlobalDefaultProxyProfileId(previous);
+  }
 });
 
 test("HostDetailsPanel displays inherited group jump hosts", () => {

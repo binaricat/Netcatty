@@ -58,6 +58,7 @@ export const isAutoStartProxyReady = (
     host.proxyProfileId && !validProxyProfileIds.has(host.proxyProfileId),
   );
   const missingGroupProxyProfile = Boolean(
+    !host.directProxy &&
     !host.proxyConfig &&
     !host.proxyProfileId &&
     rawGroupDefaults.proxyProfileId &&
