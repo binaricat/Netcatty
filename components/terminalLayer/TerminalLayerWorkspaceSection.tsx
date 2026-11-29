@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import React, { memo, useEffect, useState, useSyncExternalStore } from 'react';
+import React, { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { LayoutGrid, Plus } from 'lucide-react';
 import { Button } from '../ui/button';
@@ -147,10 +147,34 @@ function TerminalLayerWorkspaceSectionInner({ ctx }: { ctx: WorkspaceContext }) 
     && magnifiedPane.target.kind === 'terminal'
     ? magnifiedPane
     : null;
+  const activeMagnifiedSessionId = activeMagnifiedTerminal?.target.kind === 'terminal'
+    ? activeMagnifiedTerminal.target.sessionId
+    : null;
+  const terminalMagHintRef = useRef<{
+    tabId: string | null;
+    sessionId: string | null;
+    shouldShowHint: boolean;
+  }>({
+    tabId: activeTabId ?? null,
+    sessionId: activeMagnifiedSessionId,
+    shouldShowHint: false,
+  });
+  if (
+    terminalMagHintRef.current.tabId !== (activeTabId ?? null)
+    || terminalMagHintRef.current.sessionId !== activeMagnifiedSessionId
+  ) {
+    const sameTab = terminalMagHintRef.current.tabId === (activeTabId ?? null);
+    const entering = !!activeMagnifiedSessionId && terminalMagHintRef.current.sessionId !== activeMagnifiedSessionId;
+    terminalMagHintRef.current = {
+      tabId: activeTabId ?? null,
+      sessionId: activeMagnifiedSessionId,
+      shouldShowHint: sameTab && entering,
+    };
+  }
   const paneMagnificationShortcutLabel = getPaneMagnificationShortcutLabel(keyBindings, hotkeyScheme);
   const [showMagnificationHint, setShowMagnificationHint] = useState(false);
   useEffect(() => {
-    if (!activeMagnifiedTerminal) {
+    if (!activeMagnifiedTerminal || !terminalMagHintRef.current.shouldShowHint) {
       setShowMagnificationHint(false);
       return undefined;
     }

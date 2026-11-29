@@ -604,7 +604,37 @@ export function AppSideEffects() {
   });
 
   // Window controls - must be before update toast effect which uses openSettingsWindow
-  const { openSettingsWindow } = useWindowControls();
+  const { openSettingsWindow, isFullscreen, onFullscreenChanged } = useWindowControls();
+
+  // Sync host platform and fullscreen state to DOM so platform-aware chrome
+  // (such as macOS rounded window corners on outer split-pane focus borders)
+  // stays accurate across fullscreen transitions without per-pane polling.
+  useEffect(() => {
+    const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
+    if (isMac) {
+      document.documentElement.setAttribute('data-platform', 'darwin');
+    } else {
+      document.documentElement.removeAttribute('data-platform');
+      document.documentElement.removeAttribute('data-window-fullscreen');
+      return undefined;
+    }
+    let cancelled = false;
+    const syncFullscreen = (value: boolean) => {
+      if (value) {
+        document.documentElement.setAttribute('data-window-fullscreen', 'true');
+      } else {
+        document.documentElement.removeAttribute('data-window-fullscreen');
+      }
+    };
+    void isFullscreen().then((value) => {
+      if (!cancelled) syncFullscreen(!!value);
+    });
+    const unsubscribe = onFullscreenChanged((value) => syncFullscreen(!!value));
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [isFullscreen, onFullscreenChanged]);
   const _handleTrayJumpToSession = useEffectEvent((sessionId: string) => {
     return handleTrayJumpToSessionImpl(() => ({
       sessionId,

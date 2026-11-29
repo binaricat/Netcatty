@@ -32,7 +32,8 @@ function closePane(tool: 'browser' | 'notes') {
     useCallback: (callback: unknown) => callback,
     activeTabIdRef: { current: 'terminal' }, sidePanelLayoutsRef: { current: layouts },
     collectSidePanelPanes,
-    setMagnifiedPane: () => {},
+    setMagnifiedPanesByTab: () => {},
+    setTabMagnifiedPane: (current: unknown) => current,
     closeSidePanelPaneForTab: (tabId: string, paneId: string) => {
       const next = closeSidePanelPane(layouts.get(tabId)!, paneId);
       assert.ok(next);
