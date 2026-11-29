@@ -6,13 +6,13 @@ const { isIP } = require("node:net");
 const OFFICIAL_ORIGIN = "https://plugins.netcatty.app";
 const OFFICIAL_SOURCE = Object.freeze({ id: "official", kind: "official", name: "Netcatty marketplace", origin: OFFICIAL_ORIGIN });
 const LOCAL_SOURCE = Object.freeze({ id: "local", kind: "local", name: "Local import", origin: null });
-// Curated first-party maintenance authority, independent of manifest publisher text.
-const FIRST_PARTY_PLUGINS = Object.freeze([
-  Object.freeze({ id: "com.netcatty.starter", repository: "binaricat/Netcatty" }),
-  Object.freeze({ id: "com.netcatty.hello", repository: "binaricat/Netcatty" }),
-  Object.freeze({ id: "com.binaricat.netcatty-database", repository: "binaricat/netcatty-database-plugin" }),
-  Object.freeze({ id: "com.binaricat.netcatty-monitor", repository: "binaricat/netcatty-monitor-plugin" }),
-]);
+// Host-owned first-party maintenance authority, derived from the trusted official
+// marketplace source + official GitHub owner + official plugin ID namespace + publisher.
+// Adding a new official plugin under binaricat/* no longer requires updating the app binary.
+const OFFICIAL_REPOSITORY_OWNERS = Object.freeze(["binaricat"]);
+const OFFICIAL_ID_PREFIXES = Object.freeze(["com.binaricat.", "com.netcatty."]);
+const OFFICIAL_PUBLISHERS = Object.freeze(["binaricat", "netcatty"]);
+const REPOSITORY_PATTERN = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/;
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const { parsePluginGitHubRepository } = require("../../domain/pluginGitHubRepository.cjs");
 
@@ -63,9 +63,22 @@ function privateOwner(source, pluginId) {
 
 function isOfficialMaintained(entry, source) {
   const trusted = assertSource(source);
-  return trusted.id === OFFICIAL_SOURCE.id && trusted.kind === OFFICIAL_SOURCE.kind
-    && trusted.origin === OFFICIAL_SOURCE.origin
-    && FIRST_PARTY_PLUGINS.some((pair) => pair.id === entry.id && pair.repository === entry.repository);
+  if (trusted.id !== OFFICIAL_SOURCE.id || trusted.kind !== OFFICIAL_SOURCE.kind
+    || trusted.origin !== OFFICIAL_SOURCE.origin) {
+    return false;
+  }
+  if (!entry || typeof entry.id !== "string" || typeof entry.repository !== "string") {
+    return false;
+  }
+  const repoMatch = REPOSITORY_PATTERN.exec(entry.repository);
+  if (!repoMatch || !OFFICIAL_REPOSITORY_OWNERS.includes(repoMatch[1].toLowerCase())) {
+    return false;
+  }
+  if (!OFFICIAL_ID_PREFIXES.some((prefix) => entry.id.startsWith(prefix))) {
+    return false;
+  }
+  const publisher = entry.manifest?.publisher;
+  return typeof publisher === "string" && OFFICIAL_PUBLISHERS.includes(publisher.toLowerCase());
 }
 
 module.exports = { OFFICIAL_SOURCE, LOCAL_SOURCE, canonicalSourceOrigin, thirdPartySource, githubSource, assertSource, privateOwner, isOfficialMaintained };
