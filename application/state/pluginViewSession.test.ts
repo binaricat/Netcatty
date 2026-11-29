@@ -197,3 +197,50 @@ test('pending CSS from a rejected duplicate update is published on the next acce
     console.warn = originalWarn;
   }
 });
+
+test('explicit CSS matching the last committed value supersedes pending CSS', () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    const f = fixture();
+    const store = new PluginViewSessions();
+    const view = store.acquire('css-supersede', f.bridge, request);
+    const id = f.opened[0].instanceId;
+    const node = { id: 'row-1', type: 1 as const, element: 'div', attributes: { class: 'row' }, children: [] };
+    f.update({ kind: 'host-ui.update', viewId: request.viewId, instanceId: id, sequence: 1, css: '.row{color:red}', mutations: [[0, '~', node, 0]] });
+    f.update({
+      kind: 'host-ui.update',
+      viewId: request.viewId,
+      instanceId: id,
+      sequence: 2,
+      css: '.row{color:blue}',
+      mutations: [[0, '~', { id: 'row-1', type: 1, element: 'span', attributes: {}, children: [] }, 1]],
+    } as Update);
+    assert.equal(view.getSnapshot().css.includes('red'), true);
+    f.update({
+      kind: 'host-ui.update',
+      viewId: request.viewId,
+      instanceId: id,
+      sequence: 3,
+      css: '.row{color:red}',
+      mutations: [[3, 'row-1', 'class', 'ready']],
+    } as Update);
+    assert.equal(view.getSnapshot().error, false);
+    assert.equal(view.getSnapshot().css.includes('blue'), false);
+    assert.equal(view.getSnapshot().css.includes('red'), true, 'explicit red supersedes pending blue');
+    f.update({
+      kind: 'host-ui.update',
+      viewId: request.viewId,
+      instanceId: id,
+      sequence: 4,
+      css: '',
+      cssUnchanged: true,
+      mutations: [[3, 'row-1', 'class', 'again']],
+    } as Update);
+    assert.equal(view.getSnapshot().css.includes('red'), true);
+    assert.equal(view.getSnapshot().css.includes('blue'), false);
+    store.dispose();
+  } finally {
+    console.warn = originalWarn;
+  }
+});

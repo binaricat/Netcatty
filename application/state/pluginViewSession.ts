@@ -48,7 +48,13 @@ export class PluginViewSessions {
       let stagedRawCss: string | null = null;
       try {
         if (update.sequence !== sequence++) throw new Error('Invalid plugin update order');
-        if (!update.cssUnchanged && (lastRawCss === null || update.css !== lastRawCss)) {
+        if (update.cssUnchanged) {
+          // keep pending CSS, if any, for the nextCss fallback below
+        } else if (lastRawCss !== null && update.css === lastRawCss) {
+          // Explicit CSS equal to the last committed raw CSS supersedes any pending stylesheet.
+          pendingCss = null;
+          pendingRawCss = null;
+        } else {
           stagedCss = validatePluginStylesheet(update.css);
           stagedRawCss = update.css;
         }
