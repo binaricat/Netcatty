@@ -112,7 +112,7 @@ function escapedLiteral(value) {
  * Session-local reversible pseudonyms. No reverse map leaves this closure.
  * Operate on parsed JSON, never on an RPC envelope or an encoded attachment.
  */
-function createRedactionSession(input) {
+function createRedactionSession(input, { passthroughUnknownTokens = false } = {}) {
   const config = normalizeRedactionConfig(input);
   if (!config.enabled) return Object.freeze({ redact: (value) => value, restore: (value) => value });
 
@@ -166,7 +166,7 @@ function createRedactionSession(input) {
     const aliases = [];
     if (acceptExistingTokens) {
       value = source.replace(RESERVED_TOKEN, (token, start) => {
-        if (!originals.has(token)) throw new Error(TOKEN_ERROR);
+        if (!originals.has(token) && !passthroughUnknownTokens) throw new Error(TOKEN_ERROR);
         if (++budget.ranges > MAX_NODES) throw new Error(VALUE_ERROR);
         aliases.push({ start, end: start + token.length, token });
         // Keep offsets and credential context around aliases. In particular,
@@ -395,7 +395,10 @@ function createRedactionSession(input) {
     return walk(value, (text) => {
       if (originals.has(text)) return originals.get(text);
       return text.replace(RESERVED_TOKEN, (token) => {
-        if (!originals.has(token)) throw new Error(TOKEN_ERROR);
+        if (!originals.has(token)) {
+          if (passthroughUnknownTokens) return token;
+          throw new Error(TOKEN_ERROR);
+        }
         // A replacement is not scanned again, including a source token literal.
         return String(originals.get(token));
       });

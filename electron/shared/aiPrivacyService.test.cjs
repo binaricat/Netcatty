@@ -87,11 +87,12 @@ test("maps are isolated per stable chat identity and per service instance", () =
   assert.notEqual(one, two);
   assert.equal(service.redact("chat-one", "8.8.8.8"), one);
   assert.equal(service.restore("chat-one", one), "8.8.8.8");
-  assert.throws(() => service.restore("chat-two", one), /Unknown AI privacy token/);
-  assert.throws(() => service.redact("chat-two", one), /Unknown AI privacy token/);
+  assert.equal(service.restore("chat-two", one), one);
+  assert.equal(service.redact("chat-two", one), one);
   const other = enabledService();
   other.checkSession("chat-one");
-  assert.throws(() => other.restore("chat-one", one), /Unknown AI privacy token/);
+  assert.equal(other.restore("chat-one", one), one);
+  assert.equal(other.redact("chat-one", one), one);
   assert.notEqual(other.redact("chat-one", "8.8.8.8"), one);
 });
 
@@ -113,16 +114,23 @@ test("multiple model boundaries preserve existing aliases, including numeric and
   assert.equal(service.restore("chat", later), "synthetic.example.test with synthetic-secret and 1.1.1.1");
 });
 
-test("unknown, malformed, cross-chat and modified aliases fail closed, including preserved keys", () => {
+test("unknown, malformed, cross-chat and modified aliases stay opaque, including preserved keys", () => {
   const service = enabledService();
   const token = service.redact("chat", "8.8.8.8");
+  const foreign = service.redact("other-chat", "1.1.1.1");
   for (const value of [
-    "[NC_literal]", "[NC_unclosed", token.replace("_IP_", "_HOST_"),
+    "[NC_literal]", "[NC_unclosed", foreign, token.replace("_IP_", "_HOST_"),
+    `${token.slice(0, -1)}0]`,
     { "[NC_unknown]": "ordinary" }, { text: "[NC_unknown]" },
+    { nested: { "[NC_unknown]": [foreign, "[NC_unclosed"] } },
   ]) {
-    assert.throws(() => service.redact("chat", value), { message: "Unknown AI privacy token; start a new chat" });
-    assert.throws(() => service.restore("chat", value), { message: "Unknown AI privacy token; start a new chat" });
+    assert.deepEqual(service.redact("chat", value), value);
+    assert.deepEqual(service.restore("chat", value), value);
   }
+  const mixed = `${foreign} before ${token} after [NC_unclosed`;
+  assert.equal(service.restore("chat", mixed), `${foreign} before 8.8.8.8 after [NC_unclosed`);
+  assert.equal(service.redact("chat", mixed), mixed);
+  assert.equal(service.restore("chat", token), "8.8.8.8");
   assert.throws(() => service.restore("unseen", token), NEW_CHAT);
   assert.equal(service.hasSession("unseen"), false);
 });

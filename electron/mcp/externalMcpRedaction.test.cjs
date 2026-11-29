@@ -256,6 +256,21 @@ test("managed aliases stay intact alongside new secrets and do not become learne
   assert.equal(session.redact(token, { acceptExistingTokens: true }), token);
 });
 
+test("AI opt-in keeps unknown aliases opaque alongside known tokens and new secrets", () => {
+  const session = createRedactionSession({ enabled: true }, { passthroughUnknownTokens: true });
+  const known = session.redact("8.8.8.8");
+  const foreign = enabledSession().redact("1.1.1.1");
+  for (const unknown of [foreign, "[NC_unknown]", "[NC_unclosed", known.replace("_IP_", "_HOST_")]) {
+    const source = { [unknown]: [`${known} ${unknown}`, unknown] };
+    assert.deepEqual(session.restore(source), { [unknown]: [`8.8.8.8 ${unknown}`, unknown] });
+    assert.deepEqual(session.redact(source, { acceptExistingTokens: true }), source);
+    const masked = session.redact({ password: `raw-prefix${unknown}` }, { acceptExistingTokens: true });
+    assert.equal(masked.password.includes(unknown), true);
+    assert.equal(masked.password.includes("raw-prefix"), false);
+    assert.deepEqual(session.restore(masked), { password: `raw-prefix${unknown}` });
+  }
+});
+
 test("managed aliases do not break credential or custom-pattern context around raw fragments", () => {
   const session = enabledSession({ patterns: ["SENSITIVE-BEGIN[\\s\\S]*?SENSITIVE-END"] });
   const token = session.redact("8.8.8.8");

@@ -21,7 +21,13 @@
  */
 function createStreamEmitter({ safeSend, sender, requestId, restoreValue }) {
   const pending = { "text-delta": "", "reasoning-delta": "" };
-  const restore = typeof restoreValue === "function" ? restoreValue : (value) => value;
+  const restoreStrict = typeof restoreValue === "function" ? restoreValue : (value) => value;
+  const restore = (value) => {
+    try { return restoreStrict(value); } catch {
+      // #4562: an unresolvable display fragment must not abort the turn.
+      return value;
+    }
+  };
   const streamFields = { "text-delta": "textDelta", "reasoning-delta": "delta" };
   const displayFields = {
     "tool-call": ["args", "input"],
@@ -58,7 +64,6 @@ function createStreamEmitter({ safeSend, sender, requestId, restoreValue }) {
         const suffix = text.slice(start);
         if ("[NC_".startsWith(suffix)
           || (suffix.startsWith("[NC_") && !suffix.includes("]"))) {
-          if (suffix.length > 128) throw new Error("AI privacy could not restore an incomplete response token.");
           end = start;
         }
       }
@@ -108,7 +113,7 @@ function createStreamEmitter({ safeSend, sender, requestId, restoreValue }) {
       pending["text-delta"] = "";
       pending["reasoning-delta"] = "";
       let restored;
-      try { restored = restore(error); } catch {
+      try { restored = restoreStrict(error); } catch {
         restored = "AI privacy could not restore the response. Start a new conversation.";
       }
       safeSend(sender, "netcatty:ai:sdk-agent:error", { requestId, error: restored });
