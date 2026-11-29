@@ -17,7 +17,7 @@
 
 <p align="center">
   Electron、React、xterm.js で構築された機能豊富な SSH ワークスペース。<br/>
-  🔥 内蔵 AI Agent · 分割ターミナル · Vault ビュー · SFTP ワークフロー · カスタムテーマ — すべてが一つに。
+  🔥 内蔵 AI Agent · 🧩 プラグインシステム · 分割ターミナル · Vault ビュー · SFTP ワークフロー · カスタムテーマ — すべてが一つに。
 </p>
 
 <p align="center">
@@ -79,9 +79,31 @@ Catty Agent にサーバーの健全性チェックを依頼すると、適切�
 
 ---
 
+<a name="plugin-system"></a>
+# 🧩 プラグインシステム — Netcatty を安全に拡張
+
+> **SSH 鍵やホストレンダラーを公開することなく機能を追加できます。** Netcatty のセキュリティ優先プラグイン基盤は、通常プラグインをオフラインのサンドボックス内で実行し、**ホストレンダリング UI**（Closed Shadow DOM + ネイティブ Monaco、DataGrid、BI/メトリクスチャート、Vault SSH トンネルプロキシ）のみで画面を描画します。
+
+### ✨ 主な特徴
+
+- 🔒 **オフラインサンドボックス & 最小権限モデル** — プラグインは SSH パスワードや秘密鍵に直接アクセスできず、すべての機能はホスト管理の **許可 / 毎回確認 / 拒否** ポリシーを経由します。
+- 🖥️ **ホストネイティブ IDE コンポーネント** — `@netcatty/plugin-sdk` を使い、React または DOM で Vault ページ、ターミナルサイドバー、モーダルを構築できます。
+- 🗄️ **公式プラグインをすぐ導入** — **設定 → プラグイン** から [**Netcatty Database**](https://netcatty.app/en/plugins/netcatty-database)（113 エンジン対応 SQL IDE・Catty Agent・BI ダッシュボード）や [**Netcatty Monitor**](https://netcatty.app/en/plugins/netcatty-monitor)（エージェントレス SSH サーバー監視・Monaco ライブ可視化ログ）をワンクリック導入できます。
+- 🚀 **柔軟な配布と自動更新チェック** — 内蔵の**公式マーケットプレイス**（`plugins.netcatty.app`）、GitHub Release からの直接インストール、ローカル `.ncpkg` インポート、自社ホスト静的ソースに対応します。
+
+### 🔗 関連リンク & ガイド
+
+- 🛒 [**公式プラグインマーケットプレイス**](https://netcatty.app/en/plugins) — 公式・コミュニティプラグインを閲覧
+- 📖 [**プラグイン基盤概要**](https://netcatty.app/en/docs/plugins-overview) — サンドボックス設計・ホストレンダリング UI・権限モデル
+- 🛠️ [**プラグイン開発ガイド**](https://netcatty.app/en/docs/plugins-development) — プロジェクト作成・UI 実装・権限宣言・`.ncpkg` パッケージング
+- 📤 [**マーケットプレイス公開・提出ガイド**](https://netcatty.app/en/docs/plugins-marketplace) — GitHub Release 規約と公式カタログ PR 手順（[`binaricat/netcatty-plugins`](https://github.com/binaricat/netcatty-plugins)）
+
+---
+
 # 目次 <!-- omit in toc -->
 
 - [🔥 Catty Agent — AI パートナー](#catty-agent)
+- [🧩 プラグインシステム](#plugin-system)
 - [Netcatty とは](#netcatty-とは)
 - [なぜ Netcatty](#なぜ-netcatty)
 - [機能](#機能)

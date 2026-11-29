@@ -17,7 +17,7 @@
 
 <p align="center">
   一个基于 Electron、React 和 xterm.js 构建的功能丰富的 SSH 工作空间。<br/>
-  🔥 内置 AI Agent · 分屏终端 · Vault 多视图 · SFTP 工作流 · 自定义主题 —— 一应俱全。
+  🔥 内置 AI Agent · 🧩 插件系统 · 分屏终端 · Vault 多视图 · SFTP 工作流 · 自定义主题 —— 一应俱全。
 </p>
 
 <p align="center">
@@ -79,9 +79,31 @@
 
 ---
 
+<a name="plugin-system"></a>
+# 🧩 插件系统 — 安全扩展你的工作台
+
+> **在不暴露 SSH 密钥与主进程渲染器的前提下自由扩展 Netcatty。** Netcatty 的安全优先插件平台将普通插件隔离在离线沙箱中运行，并通过**宿主渲染 UI**（Closed Shadow DOM + 原生 Monaco 编辑器、虚拟化数据网格、实时监控/BI 图表与 Vault SSH 隧道代理）呈现原生手感界面。
+
+### ✨ 核心亮点
+
+- 🔒 **离线沙箱与最小权限控制** —— 插件永远无法读取 SSH 密码或私钥，所有宿主能力均受 **允许 / 询问 / 拒绝** 三态权限代理与审计保护。
+- 🖥️ **宿主原生 IDE 组件** —— 通过 `@netcatty/plugin-sdk` 使用 React 或原生 DOM 构建 Vault 页面、终端侧栏与弹窗，无缝复用宿主主题。
+- 🗄️ **官方插件开箱即用** —— 在 **设置 → 插件** 一键安装 [**Netcatty 数据库**](https://netcatty.app/zh/plugins/netcatty-database)（覆盖 113 种数据库配置、SQL IDE、Catty Agent 侧栏与 BI 看板）和 [**Netcatty 监控**](https://netcatty.app/zh/plugins/netcatty-monitor)（无 Agent 跨平台 SSH 集群监控、Monaco 实时日志与多机对比）。
+- 🚀 **多渠道分发与自动检查更新** —— 支持内置**官方插件市场**（`plugins.netcatty.app`）、**从 GitHub 安装**公开 Release、本地导入 `.ncpkg` 以及自建第三方静态市场源。
+
+### 🔗 相关链接与指南
+
+- 🛒 [**官方插件市场**](https://netcatty.app/zh/plugins) —— 浏览官方与社区插件
+- 📖 [**插件平台概览**](https://netcatty.app/zh/docs/plugins-overview) —— 隔离架构、宿主渲染 UI 与权限安全模型
+- 🛠️ [**插件开发指南**](https://netcatty.app/zh/docs/plugins-development) —— 脚手架初始化、UI 开发、权限声明与 `.ncpkg` 打包调试
+- 📤 [**插件市场发布与提交指南**](https://netcatty.app/zh/docs/plugins-marketplace) —— GitHub Release 契约与官方市场 PR 提交流程（[`binaricat/netcatty-plugins`](https://github.com/binaricat/netcatty-plugins)）
+
+---
+
 # 目录 <!-- omit in toc -->
 
 - [🔥 Catty Agent — AI 搭档](#catty-agent)
+- [🧩 插件系统](#plugin-system)
 - [Netcatty 是什么](#netcatty-是什么)
 - [为什么是 Netcatty](#为什么是-netcatty)
 - [功能特性](#功能特性)
