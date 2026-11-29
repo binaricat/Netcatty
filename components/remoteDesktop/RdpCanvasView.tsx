@@ -10,7 +10,7 @@ import React, {
 import { AlertCircle, UploadCloud } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
-import { fingerprintRdpClipboardPng, selectRdpClipboardData } from '../../domain/rdpClipboard';
+import { nextRdpClipboardGuardState, selectRdpClipboardData } from '../../domain/rdpClipboard';
 import {
   computeMonitorVirtualBounds,
   mapViewportToVirtualDesktopCoords,
@@ -202,8 +202,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const modRef = useRef<IronRdpModule | null>(null);
     const audioPlayerRef = useRef<RdpAudioPlayer | null>(null);
     const lastAltRightUpRef = useRef(0);
-    const lastRemoteClipboardTextRef = useRef('');
-    const lastClipboardPngFingerprintRef = useRef<string | null>(null);
+    const lastClipboardGuardStateRef = useRef<ReturnType<typeof nextRdpClipboardGuardState>>({
+      lastText: '', lastPngFingerprint: null,
+    });
     const uploadedFilesRef = useRef<File[]>([]);
     const uploadTransferIdRef = useRef<string>('');
     const uploadedHighWaterByIndexRef = useRef<Map<number, number>>(new Map());
@@ -610,11 +611,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           Promise.resolve().then(() => navigator.clipboard?.readText()),
           readClipboardImagePng(),
         ]);
-        const { text, pngBytes, pngFingerprint } = selectRdpClipboardData({
+        const { text, pngBytes } = selectRdpClipboardData({
           text: textResult.status === 'fulfilled' ? textResult.value : null,
           pngBytes: pngResult.status === 'fulfilled' ? pngResult.value : null,
-          lastText: lastRemoteClipboardTextRef.current,
-          lastPngFingerprint: lastClipboardPngFingerprintRef.current,
+          ...lastClipboardGuardStateRef.current,
           force,
         });
         if (!text && !pngBytes) return;
@@ -622,9 +622,8 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         try {
           if (text) data.addText('text/plain', text);
           if (pngBytes) data.addBinary('image/png', pngBytes);
-          if (text) lastRemoteClipboardTextRef.current = text;
-          if (pngFingerprint) lastClipboardPngFingerprintRef.current = pngFingerprint;
           await session.onClipboardPaste(data);
+          lastClipboardGuardStateRef.current = nextRdpClipboardGuardState({ text, pngBytes });
         } finally {
           try { data.free(); } catch { /* ignore */ }
         }
@@ -1184,19 +1183,17 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                 pngBytes = val;
               }
             }
-            if (pngBytes) lastClipboardPngFingerprintRef.current = fingerprintRdpClipboardPng(pngBytes);
+            lastClipboardGuardStateRef.current = nextRdpClipboardGuardState({ text: plainText, pngBytes });
             if (pngBytes && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
               const pngCopy = new Uint8Array(pngBytes.byteLength);
               pngCopy.set(pngBytes);
               const blob = new Blob([pngCopy], { type: 'image/png' });
               void navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(() => {
                 if (plainText) {
-                  lastRemoteClipboardTextRef.current = plainText;
                   void navigator.clipboard?.writeText(plainText).catch(() => {});
                 }
               });
             } else if (plainText !== null) {
-              lastRemoteClipboardTextRef.current = plainText;
               void navigator.clipboard?.writeText(plainText).catch(() => {});
             }
           } catch {

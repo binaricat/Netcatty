@@ -7,6 +7,16 @@ export function fingerprintRdpClipboardPng(bytes: Uint8Array): string {
   return `${bytes.length}:${(hash >>> 0).toString(16)}`;
 }
 
+export function nextRdpClipboardGuardState({ text, pngBytes }: {
+  text: string | null | undefined;
+  pngBytes: Uint8Array | null;
+}) {
+  return {
+    lastText: text || '',
+    lastPngFingerprint: pngBytes?.length ? fingerprintRdpClipboardPng(pngBytes) : null,
+  };
+}
+
 export function selectRdpClipboardData({
   text,
   pngBytes,
@@ -20,11 +30,13 @@ export function selectRdpClipboardData({
   lastPngFingerprint: string | null;
   force?: boolean;
 }) {
-  const pngFingerprint = pngBytes?.length ? fingerprintRdpClipboardPng(pngBytes) : null;
-  const sendPng = pngFingerprint !== null && (force || pngFingerprint !== lastPngFingerprint);
+  const current = nextRdpClipboardGuardState({ text, pngBytes });
+  if (!force && current.lastText === lastText && current.lastPngFingerprint === lastPngFingerprint) {
+    return { text: null, pngBytes: null, pngFingerprint: null };
+  }
   return {
-    text: text && (force || text !== lastText) ? text : null,
-    pngBytes: sendPng ? pngBytes : null,
-    pngFingerprint: sendPng ? pngFingerprint : null,
+    text: current.lastText || null,
+    pngBytes: current.lastPngFingerprint !== null ? pngBytes : null,
+    pngFingerprint: current.lastPngFingerprint,
   };
 }

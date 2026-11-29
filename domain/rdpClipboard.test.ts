@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fingerprintRdpClipboardPng, selectRdpClipboardData } from './rdpClipboard';
+import { fingerprintRdpClipboardPng, nextRdpClipboardGuardState, selectRdpClipboardData } from './rdpClipboard';
 
 const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
 const emptyState = { lastText: '', lastPngFingerprint: null };
@@ -38,7 +38,7 @@ test('text and PNG are selected together', () => {
   assert.equal(result.pngBytes, pngBytes);
 });
 
-test('text and PNG echo guards are independent', () => {
+test('a changed clipboard snapshot sends every present format', () => {
   const result = selectRdpClipboardData({
     ...emptyState,
     text: 'new text',
@@ -46,15 +46,77 @@ test('text and PNG echo guards are independent', () => {
     lastPngFingerprint: fingerprintRdpClipboardPng(pngBytes),
   });
   assert.equal(result.text, 'new text');
-  assert.equal(result.pngBytes, null);
+  assert.equal(result.pngBytes, pngBytes);
   const imageResult = selectRdpClipboardData({
     ...emptyState,
     text: 'same text',
     lastText: 'same text',
     pngBytes,
   });
-  assert.equal(imageResult.text, null);
+  assert.equal(imageResult.text, 'same text');
   assert.equal(imageResult.pngBytes, pngBytes);
+});
+
+test('text then image then the same text replaces each clipboard snapshot', () => {
+  const imageResult = selectRdpClipboardData({
+    lastText: 'B', lastPngFingerprint: null, text: null, pngBytes,
+  });
+  const pngFingerprint = fingerprintRdpClipboardPng(pngBytes);
+  assert.deepEqual(imageResult, { text: null, pngBytes, pngFingerprint });
+  const imageState = nextRdpClipboardGuardState(imageResult);
+  assert.deepEqual(imageState, { lastText: '', lastPngFingerprint: pngFingerprint });
+
+  const textResult = selectRdpClipboardData({ ...imageState, text: 'B', pngBytes: null });
+  assert.deepEqual(textResult, { text: 'B', pngBytes: null, pngFingerprint: null });
+  const textState = nextRdpClipboardGuardState(textResult);
+  assert.deepEqual(textState, { lastText: 'B', lastPngFingerprint: null });
+  assert.deepEqual(selectRdpClipboardData({ ...textState, text: null, pngBytes }), imageResult);
+});
+
+test('text-only replacement sends unchanged text when the previous snapshot included a PNG', () => {
+  assert.deepEqual(selectRdpClipboardData({
+    lastText: 'B',
+    lastPngFingerprint: fingerprintRdpClipboardPng(pngBytes),
+    text: 'B',
+    pngBytes: null,
+  }), { text: 'B', pngBytes: null, pngFingerprint: null });
+});
+
+test('image-only replacement sends the same PNG when the previous snapshot included text', () => {
+  const pngFingerprint = fingerprintRdpClipboardPng(pngBytes);
+  assert.deepEqual(selectRdpClipboardData({
+    lastText: 'B',
+    lastPngFingerprint: pngFingerprint,
+    text: null,
+    pngBytes,
+  }), { text: null, pngBytes, pngFingerprint });
+});
+
+test('an identical text and PNG snapshot is skipped unless forced', () => {
+  const pngFingerprint = fingerprintRdpClipboardPng(pngBytes);
+  const input = {
+    lastText: 'B',
+    lastPngFingerprint: pngFingerprint,
+    text: 'B',
+    pngBytes: new Uint8Array(pngBytes),
+  };
+  assert.deepEqual(selectRdpClipboardData(input), {
+    text: null, pngBytes: null, pngFingerprint: null,
+  });
+  assert.deepEqual(selectRdpClipboardData({ ...input, force: true }), {
+    text: 'B', pngBytes, pngFingerprint,
+  });
+  assert.deepEqual(nextRdpClipboardGuardState(input), {
+    lastText: 'B', lastPngFingerprint: pngFingerprint,
+  });
+});
+
+test('an empty clipboard snapshot clears both guard fields and sends nothing', () => {
+  const input = { text: undefined, pngBytes: new Uint8Array() };
+  assert.deepEqual(nextRdpClipboardGuardState(input), emptyState);
+  assert.deepEqual(selectRdpClipboardData({ ...emptyState, ...input }), {
+    text: null, pngBytes: null, pngFingerprint: null,
+  });
 });
 
 test('empty clipboard formats are ignored even when forced', () => {
