@@ -10,7 +10,7 @@ import React, {
 import { AlertCircle, UploadCloud } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
-import { nextRdpClipboardGuardState, selectRdpClipboardData } from '../../domain/rdpClipboard';
+import { buildRdpClipboardItemData, nextRdpClipboardGuardState, selectRdpClipboardData } from '../../domain/rdpClipboard';
 import {
   computeMonitorVirtualBounds,
   mapViewportToVirtualDesktopCoords,
@@ -1185,12 +1185,15 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             }
             lastClipboardGuardStateRef.current = nextRdpClipboardGuardState({ text: plainText, pngBytes });
             if (pngBytes && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-              const pngCopy = new Uint8Array(pngBytes.byteLength);
-              pngCopy.set(pngBytes);
-              const blob = new Blob([pngCopy], { type: 'image/png' });
-              void navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(() => {
-                if (plainText) {
-                  void navigator.clipboard?.writeText(plainText).catch(() => {});
+              const data = buildRdpClipboardItemData({ text: plainText, pngBytes });
+              void navigator.clipboard.write([new ClipboardItem(data)]).catch(async () => {
+                if (plainText !== null) {
+                  // Some clipboards reject mixed formats; keep the PNG if possible.
+                  try {
+                    await navigator.clipboard.write([new ClipboardItem({ 'image/png': data['image/png'] })]);
+                  } catch {
+                    await navigator.clipboard?.writeText(plainText).catch(() => {});
+                  }
                 }
               });
             } else if (plainText !== null) {

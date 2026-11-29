@@ -1,3 +1,19 @@
+export function buildRdpClipboardItemData({ text, pngBytes }: {
+  text: string | null;
+  pngBytes: Uint8Array | null;
+}): Record<string, Blob> {
+  const data: Record<string, Blob> = {};
+  if (pngBytes) {
+    const pngCopy = new Uint8Array(pngBytes.byteLength);
+    pngCopy.set(pngBytes);
+    data['image/png'] = new Blob([pngCopy], { type: 'image/png' });
+  }
+  if (text !== null) {
+    data['text/plain'] = new Blob([text], { type: 'text/plain' });
+  }
+  return data;
+}
+
 export function fingerprintRdpClipboardPng(bytes: Uint8Array): string {
   // FNV-1a plus the byte length is sufficient for clipboard echo detection.
   let hash = 0x811c9dc5;

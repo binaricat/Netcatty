@@ -1,9 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fingerprintRdpClipboardPng, nextRdpClipboardGuardState, selectRdpClipboardData } from './rdpClipboard';
+import { buildRdpClipboardItemData, fingerprintRdpClipboardPng, nextRdpClipboardGuardState, selectRdpClipboardData } from './rdpClipboard';
 
 const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
 const emptyState = { lastText: '', lastPngFingerprint: null };
+
+test('mixed remote clipboard data preserves both local formats and does not echo on refocus', async () => {
+  const snapshot = { text: 'caption', pngBytes };
+  const data = buildRdpClipboardItemData(snapshot);
+  assert.deepEqual(Object.keys(data).sort(), ['image/png', 'text/plain']);
+  assert.equal(data['image/png'].type, 'image/png');
+  assert.equal(data['text/plain'].type, 'text/plain');
+  const localSnapshot = {
+    text: await data['text/plain'].text(),
+    pngBytes: new Uint8Array(await data['image/png'].arrayBuffer()),
+  };
+  assert.deepEqual(localSnapshot, snapshot);
+  assert.deepEqual(selectRdpClipboardData({
+    ...nextRdpClipboardGuardState(snapshot),
+    ...localSnapshot,
+  }), { text: null, pngBytes: null, pngFingerprint: null });
+});
+
+test('local clipboard item data preserves image-only, text-only and empty text formats', async () => {
+  const imageData = buildRdpClipboardItemData({ text: null, pngBytes });
+  assert.deepEqual(Object.keys(imageData), ['image/png']);
+  assert.deepEqual(new Uint8Array(await imageData['image/png'].arrayBuffer()), pngBytes);
+  for (const text of ['hello', '']) {
+    const textData = buildRdpClipboardItemData({ text, pngBytes: null });
+    assert.deepEqual(Object.keys(textData), ['text/plain']);
+    assert.equal(await textData['text/plain'].text(), text);
+  }
+});
 
 test('image-only RDP clipboard data is sent', () => {
   assert.deepEqual(selectRdpClipboardData({ ...emptyState, text: '', pngBytes }), {
