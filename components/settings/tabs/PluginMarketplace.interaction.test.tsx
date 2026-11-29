@@ -82,7 +82,12 @@ test('catalog keeps search during selection/back, switches detail, and displays 
 });
 
 
-test('README failure leaves the permissions and source visible, before the failure message', () => {
+test('README renders before Compatibility and permissions, and README failure still leaves permissions and source visible below', () => {
+  const readyHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+    catalog={catalog}
+    selected={entries[0].id} onSelect={() => {}} installed={[]} /></I18nProvider>);
+  assert.ok(readyHtml.indexOf('Author documentation') < readyHtml.indexOf('Compatibility and permissions'), 'README content renders before Compatibility and permissions');
+
   const html = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
     catalog={{ ...catalog, readmeStatus: 'error', readme: null, readmeError: 'Network unavailable' }}
     selected={entries[0].id} onSelect={() => {}} installed={[]} /></I18nProvider>);
@@ -94,7 +99,7 @@ test('README failure leaves the permissions and source visible, before the failu
   assert.match(html, /Host validation and the selected permission mode still apply/);
   assert.doesNotMatch(html, /Check the actual scope in the permission prompt/);
   assert.match(html, /Source example/);
-  assert.ok(html.indexOf('settings.read') < html.indexOf('Network unavailable'));
+  assert.ok(html.indexOf('Network unavailable') < html.indexOf('settings.read'), 'README section stays above Compatibility and permissions');
   assert.match(html, /Retry/);
   assert.doesNotMatch(html, /<details/);
 });

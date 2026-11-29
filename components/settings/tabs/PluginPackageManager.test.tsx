@@ -76,4 +76,10 @@ test('installed cards and detail header expose one-click emerald Update action w
   assert.match(detailHtml, /data-plugin-detail-update="com\.example\.synthetic"/);
   assert.match(detailHtml, /bg-emerald-600/);
   assert.ok(detailHtml.indexOf('Update 1.2.0') < detailHtml.indexOf('>Enabled</button>'));
+  assert.match(detailHtml, /data-plugin-readme-section=""/);
+  assert.match(detailHtml, /data-plugin-permissions-section=""/);
+  assert.ok(
+    detailHtml.indexOf('data-plugin-readme-section=""') < detailHtml.indexOf('data-plugin-permissions-section=""'),
+    'installed marketplace plugin detail renders README before Compatibility and permissions',
+  );
 });

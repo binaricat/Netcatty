@@ -11,7 +11,7 @@ import { usePluginCatalog } from '../../../application/state/usePluginCatalog';
 import { Input } from '../../ui/input';
 import { Button } from '../../ui/button';
 import { PluginPackageDetails } from './PluginPackageManager';
-import { PluginReadme } from './PluginReadme';
+import { PluginReadmeSection } from './PluginReadmeSection';
 
 export function PluginMarketplace({ installed = [], toolbarContainer, noVault, source, onToggleEnabled, managerBusy }: { source?: NetcattyPluginSource; noVault?: boolean; installed?: NetcattyInstalledPlugin[]; toolbarContainer?: HTMLElement | null; onToggleEnabled?: (pluginId: string, enabled: boolean) => Promise<unknown> | void; managerBusy?: boolean }) {
   const [selected, setSelected] = useState<string | null>(null);
@@ -104,11 +104,17 @@ export function PluginMarketplaceContent({ catalog, installed, selected, onSelec
         <a className="block break-all text-xs text-primary underline underline-offset-4" href={`https://github.com/${entry.repository}/tree/${entry.commit}`} target="_blank" rel="noopener noreferrer">{entry.repository} @ {entry.commit.slice(0, 12)}</a>
         {conflictingInstall && <p role="status" className="text-xs text-muted-foreground">{t('settings.plugins.sources.conflict')} {conflictingInstall.source?.origin ?? t('settings.plugins.sources.local')}</p>}
         {entry.artifact ? <div className="space-y-2">{isUpdateAvailable && <p className="text-xs text-muted-foreground">{t('settings.plugins.market.installNote')}</p>}{!isSameVersionInstalled && catalog.listError && <p role="status" className="text-xs text-muted-foreground">{t('settings.plugins.market.offlineShort')}</p>}<div className="flex flex-wrap items-center gap-2">{!isSameVersionInstalled && <Button ref={installButtonRef} size="sm" aria-busy={catalog.busy} className={isUpdateAvailable ? 'bg-emerald-600 text-white hover:bg-emerald-500 dark:bg-emerald-600 dark:hover:bg-emerald-500' : undefined} disabled={catalog.busy || managerBusy || Boolean(catalog.listError) || Boolean(conflictingInstall)} onClick={() => { if (marketSource?.kind === 'third-party' || (catalog.sourceBinding && catalog.sourceBinding.id !== (marketSource?.id ?? 'official'))) { setClearPreviousSource(false); setConfirmInstall(true); } else void catalog.install(entry.id); }}>{catalog.busy ? <Loader2 size={14} className="mr-1.5 animate-spin" aria-hidden="true" /> : isUpdateAvailable ? <ArrowUpCircle size={14} className="mr-1.5" aria-hidden="true" /> : null}{t(isUpdateAvailable ? (catalog.busy ? 'settings.plugins.market.updating' : 'settings.plugins.market.update') : (catalog.busy ? 'settings.plugins.market.installing' : 'settings.plugins.market.install'))}</Button>}{installedEntry && onToggleEnabled && <Button variant={installedEntry.enabled ? 'secondary' : 'default'} size="sm" aria-pressed={installedEntry.enabled} aria-busy={managerBusy} title={t(installedEntry.enabled ? 'settings.plugins.manager.disable' : 'settings.plugins.manager.enable')} className={installedEntry.enabled ? 'bg-primary/15 text-primary hover:bg-primary/20' : undefined} disabled={catalog.busy || managerBusy} onClick={() => void onToggleEnabled(installedEntry.id, !installedEntry.enabled)}>{managerBusy ? <Loader2 size={14} className="mr-1.5 animate-spin" aria-hidden="true" /> : installedEntry.enabled ? <Check size={14} className="mr-1.5" aria-hidden="true" /> : null}{t(installedEntry.enabled ? 'settings.plugins.manager.enabled' : 'settings.plugins.manager.enable')}</Button>}</div></div> : <div className="flex items-center gap-1 text-xs text-muted-foreground"><span>{t('settings.plugins.market.sourceBadge')}</span><PluginInfo label={t('settings.plugins.market.sourceBadge')}>{t(marketSource?.kind === 'third-party' ? 'settings.plugins.sources.sourceOnly' : 'settings.plugins.market.sourceOnly')}</PluginInfo></div>}
-        <section><h4 className="mb-3 text-sm font-semibold">{t('settings.plugins.market.manifest')}</h4><PluginPackageDetails plugin={{ id: entry.id, activeVersion: entry.version, enabled: false, manifest: entry.manifest, archiveSha256: entry.artifact?.sha256, runtime: { status: 'stopped', kind: null, lastError: null, quarantinedAt: null } }} /></section>
-        <div className="min-w-0 border-t pt-4"><div className="flex items-center gap-1"><h4 className="text-sm font-semibold">README</h4><PluginInfo label={t('settings.plugins.market.readmeInfo')}>{t('settings.plugins.market.readmeNote')}</PluginInfo></div>{catalog.readmeStatus === 'loading' && <p className="mt-3 text-xs text-muted-foreground">{t('settings.plugins.loading')}</p>}
-          {catalog.readmeStatus === 'error' && <div role="alert" className="mt-3 space-y-2 text-xs text-destructive"><p>{catalog.readmeError}</p><Button variant="outline" size="sm" onClick={catalog.retryReadme}>{t('settings.plugins.market.retry')}</Button></div>}
-          {catalog.readmeStatus === 'ready' && (catalog.readme?.trim() ? <PluginReadme markdown={catalog.readme} images={catalog.readmeImages} /> : <p className="mt-3 text-xs text-muted-foreground">{t('settings.plugins.market.emptyReadme')}</p>)}
-        </div>
+        <PluginReadmeSection
+          status={catalog.readmeStatus}
+          markdown={catalog.readme}
+          images={catalog.readmeImages}
+          error={catalog.readmeError}
+          onRetry={catalog.retryReadme}
+        />
+        <section data-plugin-permissions-section="" className="border-t border-border/60 pt-4">
+          <h4 className="mb-3 text-sm font-semibold">{t('settings.plugins.market.manifest')}</h4>
+          <PluginPackageDetails plugin={{ id: entry.id, activeVersion: entry.version, enabled: false, manifest: entry.manifest, archiveSha256: entry.artifact?.sha256, runtime: { status: 'stopped', kind: null, lastError: null, quarantinedAt: null } }} />
+        </section>
       </article>}
     </div>
     <Dialog open={confirmInstall && Boolean(entry)} onOpenChange={setConfirmInstall}><DialogContent className="max-h-[85vh] overflow-y-auto" onCloseAutoFocus={(event) => { event.preventDefault(); installButtonRef.current?.focus(); }}>
