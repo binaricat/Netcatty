@@ -387,6 +387,102 @@ test("snippet accept deletes only the mid-line word (#3622)", () => {
   );
 });
 
+test("snippet accept clears a whole-line label prefix (#4549)", () => {
+  for (const snippetKind of [undefined, "snippet"] as const) {
+    for (const line of ["Check size", "Check si", "check size"]) {
+      for (const os of ["linux", "windows"]) {
+        assert.equal(
+          computeSnippetAcceptClearSequence({
+            line,
+            os,
+            promptText: os === "windows" ? "C:\\Users\\me>" : "user@host:~$ ",
+            snippetKind,
+            snippetLabel: "Check size",
+          }),
+          os === "windows" ? "\b".repeat(line.length) : "\x15",
+        );
+      }
+    }
+  }
+});
+
+test("snippet accept deletes the longest matching label suffix at a word boundary (#4549)", () => {
+  for (const os of ["linux", "windows"]) {
+    for (const suffix of ["Check size", "Check si", "check size", "Check \u{1F680}"]) {
+      assert.equal(
+        computeSnippetAcceptClearSequence({
+          line: `git pull ${suffix}`,
+          os,
+          promptText: os === "windows" ? "C:\\Users\\me>" : "user@host:~$ ",
+          snippetKind: "snippet",
+          snippetLabel: suffix === "Check \u{1F680}" ? suffix : "Check size",
+        }),
+        (os === "windows" ? "\b" : "\x7f").repeat(Array.from(suffix).length),
+      );
+    }
+  }
+  assert.equal(
+    computeSnippetAcceptClearSequence({
+      line: "git pull\tCheck\tsize",
+      os: "linux",
+      promptText: "user@host:~$ ",
+      snippetLabel: "Check\tsize",
+    }),
+    "\x7f".repeat("Check\tsize".length),
+  );
+  assert.equal(
+    computeSnippetAcceptClearSequence({
+      line: "git pull use use",
+      os: "linux",
+      promptText: "user@host:~$ ",
+      snippetLabel: "use use more",
+    }),
+    "\x7f".repeat("use use".length),
+  );
+});
+
+test("snippet accept preserves word deletion with a single-word or unmatched label (#3622, #4549)", () => {
+  for (const snippetLabel of [undefined, "use", "user name", "Check size"]) {
+    assert.equal(
+      computeSnippetAcceptClearSequence({
+        line: "git pull use",
+        os: "linux",
+        promptText: "user@host:~$ ",
+        snippetLabel,
+      }),
+      "\x7f".repeat(3),
+    );
+  }
+  for (const line of ["size", "git pull size", "git pull xCheck size"]) {
+    assert.equal(
+      computeSnippetAcceptClearSequence({
+        line,
+        os: "linux",
+        promptText: "user@host:~$ ",
+        snippetLabel: "Check size",
+      }),
+      line === "size" ? "\x15" : "\x7f".repeat(4),
+    );
+  }
+});
+
+test("script snippet accept ignores matching labels and clears the whole line (#4549)", () => {
+  for (const os of ["linux", "windows"]) {
+    for (const promptText of ["user@host:~$ ", "Email: "]) {
+      assert.equal(
+        computeSnippetAcceptClearSequence({
+          line: "git pull Check size",
+          os,
+          promptText,
+          snippetKind: "script",
+          snippetLabel: "Check size",
+        }),
+        os === "windows" ? "\b".repeat("git pull Check size".length) : "\x15",
+      );
+    }
+  }
+});
+
 test("script snippet accept still clears the whole line (#3622)", () => {
   assert.equal(
     computeSnippetAcceptClearSequence({
