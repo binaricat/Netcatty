@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import type { AISession } from '../infrastructure/ai/types';
 import type { SyncPayload } from '../domain/sync';
 import { withSyncReliabilityMeta } from '../domain/syncReliability';
+import { stripAiSessionPayloadForSync } from '../domain/syncMerge';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { getAgentRuntime } from '../infrastructure/ai/harness/globalAgentRuntime';
@@ -488,4 +489,37 @@ test('changed remote transcript resets the local native SDK thread before contin
   assert.equal(getAISessionsSnapshot().sessions[0].externalSessionId, undefined);
   assert.equal(getAISessionsSnapshot().sessions[0].messages.at(-1)?.content, 'Added on another device');
   delete (window as unknown as { netcatty?: unknown }).netcatty;
+});
+
+test('a downloaded transcript reset keeps local attachment bytes for surviving messages', async () => {
+  const idb = installFakeIndexedDb();
+  try {
+    const original = session();
+    const local: AISession = {
+      ...original,
+      updatedAt: 4,
+      messages: [...original.messages, { id: 'removed', role: 'assistant', content: 'Discarded turn', timestamp: 4 }],
+    };
+    save([local]);
+    snapshots.writeSessionsForStorage([local]);
+    await snapshots.__flushIdbWritesForTests();
+    const [incoming] = stripAiSessionPayloadForSync([{
+      ...original,
+      historyReset: { at: 5, id: 'backup-restore' },
+      messages: [{ ...original.messages[0], content: 'Restored request' }],
+    }]);
+    assert.equal(incoming.messages[0].attachments?.[0].base64Data, '');
+
+    await applySyncPayload(remotePayload([incoming]), { importVaultData: () => undefined });
+    await snapshots.__flushIdbWritesForTests();
+
+    const [persisted] = idb.db.dumpStore('sessions') as AISession[];
+    assert.deepEqual(persisted.messages.map(message => [message.id, message.content]), [
+      ['message', 'Restored request'],
+    ]);
+    assert.deepEqual(persisted.messages[0].attachments, original.messages[0].attachments);
+    assert.deepEqual(persisted.historyReset, incoming.historyReset);
+  } finally {
+    idb.restore();
+  }
 });

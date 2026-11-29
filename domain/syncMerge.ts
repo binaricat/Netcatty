@@ -618,6 +618,11 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
   const resetOrder = (a.historyReset?.at ?? 0) - (b.historyReset?.at ?? 0)
     || (a.historyReset?.id ?? '').localeCompare(b.historyReset?.id ?? '');
   const historySource = resetOrder === 0 ? undefined : resetOrder > 0 ? a : b;
+  // A reset controls which messages survive. The losing generation can still
+  // supply device-local attachment bodies for those same messages.
+  const attachmentSources = historySource
+    ? new Map(((historySource === a ? b : a).messages ?? []).map(message => [aiMessageKey(message), message]))
+    : undefined;
   const baseMessages = new Map(
     (base?.historyReset?.id === a.historyReset?.id ? base?.messages ?? [] : [])
       .map(message => [aiMessageKey(message), message]),
@@ -627,7 +632,10 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
     for (const message of session.messages ?? []) {
       const key = aiMessageKey(message);
       const existing = seen.get(key);
-      seen.set(key, existing ? mergeAiMessage(existing, message, baseMessages.get(key)) : message);
+      const attachmentSource = attachmentSources?.get(key);
+      seen.set(key, existing
+        ? mergeAiMessage(existing, message, baseMessages.get(key))
+        : attachmentSource ? retainAvailableAttachments(message, attachmentSource) : message);
     }
   }
   // Copies that already contain the same turns in different orders need one
