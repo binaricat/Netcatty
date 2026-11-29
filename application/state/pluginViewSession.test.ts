@@ -88,3 +88,74 @@ test('update and event failures warn concisely with error message before disposi
     console.warn = originalWarn;
   }
 });
+test('duplicate node update warns without failing the session and accepts subsequent valid updates', () => {
+  const warns: unknown[][] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warns.push(args); };
+  try {
+    const f = fixture();
+    const store = new PluginViewSessions();
+    const view = store.acquire('dup-recovery', f.bridge, request);
+    const id = f.opened[0].instanceId;
+    const initialNode = {
+      id: 'row-1',
+      type: 1 as const,
+      element: 'div',
+      attributes: { class: 'row' },
+      children: [{ id: 'cell-1', type: 3 as const, data: 'alpha' }],
+    };
+    f.update({ kind: 'host-ui.update', viewId: request.viewId, instanceId: id, sequence: 1, css: '.row{display:flex}', mutations: [[0, '~', initialNode, 0]] });
+    assert.equal(view.getSnapshot().loading, false);
+    assert.equal(view.getSnapshot().error, false);
+    assert.deepEqual(view.getSnapshot().tree.children, [initialNode]);
+
+    f.update({
+      kind: 'host-ui.update',
+      viewId: request.viewId,
+      instanceId: id,
+      sequence: 2,
+      css: '',
+      cssUnchanged: true,
+      mutations: [[0, '~', { id: 'row-1', type: 1, element: 'div', attributes: {}, children: [] }, 1]],
+    } as Update);
+    assert.equal(warns.length, 1);
+    assert.match(String(warns[0][0]), /Duplicate view node/);
+    assert.equal(view.getSnapshot().error, false);
+    assert.deepEqual(view.getSnapshot().tree.children, [initialNode]);
+    assert.equal(f.closes.length, 0);
+    assert.equal(store.peek('dup-recovery'), view);
+
+    f.update({
+      kind: 'host-ui.update',
+      viewId: request.viewId,
+      instanceId: id,
+      sequence: 3,
+      css: '',
+      cssUnchanged: true,
+      mutations: [
+        [2, 'cell-1', 'beta'],
+        [0, '~', { id: 'row-2', type: 3, data: 'second' }, 1],
+      ],
+    } as Update);
+    assert.equal(view.getSnapshot().error, false);
+    assert.deepEqual(view.getSnapshot().tree.children, [
+      { ...initialNode, children: [{ id: 'cell-1', type: 3, data: 'beta' }] },
+      { id: 'row-2', type: 3, data: 'second' },
+    ]);
+
+    f.update({
+      kind: 'host-ui.update',
+      viewId: request.viewId,
+      instanceId: id,
+      sequence: 4,
+      css: '',
+      cssUnchanged: true,
+      mutations: [[3, 'row-1', 'onclick', 'attack()']],
+    } as Update);
+    assert.equal(view.getSnapshot().error, true);
+    assert.deepEqual(view.getSnapshot().tree.children, []);
+    store.dispose();
+  } finally {
+    console.warn = originalWarn;
+  }
+});

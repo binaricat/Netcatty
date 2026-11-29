@@ -12,6 +12,10 @@ export function isValidatedPluginRemoteTree(tree: unknown): boolean {
   return Boolean(tree && typeof tree === 'object' && validatedTrees.has(tree));
 }
 
+export function isDuplicatePluginViewNodeError(error: unknown): error is TypeError {
+  return error instanceof TypeError && error.message === 'Duplicate view node';
+}
+
 /** Data-only staging area: untrusted changes are never applied directly to the host DOM. */
 export function createPluginRemoteTree() {
   const receiver = new RemoteReceiver();
@@ -31,16 +35,25 @@ export function createPluginRemoteTree() {
         // Ordinary DOM attribute mutations do not specify a channel. RemoteReceiver
         // defaults those to properties, so explicitly mark them as attributes.
         const batch = (input as unknown[][]).map((record) => record[0] === 3 && record.length === 4 ? [...record, 2] : record);
-        receiver.connection.mutate(batch as unknown as Parameters<typeof receiver.connection.mutate>[0]);
-        const next = { children: receiver.root.children.map(project) };
+        const scratch = new RemoteReceiver();
+        if (current.children.length > 0) {
+          scratch.connection.mutate(
+            current.children.map((child, index) => [0, '~', child, index]) as unknown as Parameters<typeof scratch.connection.mutate>[0],
+          );
+        }
+        scratch.connection.mutate(batch as unknown as Parameters<typeof scratch.connection.mutate>[0]);
+        const next = { children: scratch.root.children.map(project) };
         validatePluginRemoteTree(next);
+        receiver.connection.mutate(batch as unknown as Parameters<typeof receiver.connection.mutate>[0]);
         validatedTrees.add(next);
         current = next;
         return next;
       } catch (error) {
-        failed = true;
-        current = { children: [] };
-        validatedTrees.add(current);
+        if (!isDuplicatePluginViewNodeError(error)) {
+          failed = true;
+          current = { children: [] };
+          validatedTrees.add(current);
+        }
         throw error;
       }
     },

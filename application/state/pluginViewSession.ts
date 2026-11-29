@@ -1,4 +1,4 @@
-import { createPluginRemoteTree } from './pluginRemoteTree';
+import { createPluginRemoteTree, isDuplicatePluginViewNodeError } from './pluginRemoteTree';
 import { registerLoadedPluginViewSessions } from './pluginViewSessionRegistry';
 import { validatePluginStylesheet } from '@/domain/pluginViewStylePolicy.cjs';
 import type { HostDrawnViewEvent } from '@netcatty/plugin-contract';
@@ -71,6 +71,7 @@ export class PluginViewSessions {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.warn(`[PluginViewSession] Failed to apply update for ${request.viewId}: ${message}`, error);
+        if (isDuplicatePluginViewNodeError(error)) return;
         dispose(true);
       }
     }));

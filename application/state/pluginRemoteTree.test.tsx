@@ -65,3 +65,27 @@ test('inserting a child into an existing void element fails the view', async () 
   assert.equal(tree.isFailed(), true);
   assert.deepEqual(tree.snapshot(), { children: [] });
 });
+
+test('duplicate view node throws without failing the tree or corrupting later updates', async () => {
+  const { createPluginRemoteTree } = await import('./pluginRemoteTree');
+  const tree = createPluginRemoteTree();
+  tree.apply([[0, '~', { id: 'a', type: 1, element: 'div', attributes: { class: 'first' }, children: [] }, 0]]);
+  assert.throws(
+    () => tree.apply([
+      [3, 'a', 'class', 'rejected'],
+      [0, '~', { id: 'a', type: 1, element: 'span', attributes: {}, children: [] }, 1],
+    ]),
+    /Duplicate view node/,
+  );
+  assert.equal(tree.isFailed(), false);
+  assert.deepEqual(tree.snapshot(), {
+    children: [{ id: 'a', type: 1, element: 'div', attributes: { class: 'first' }, children: [] }],
+  });
+  const updated = tree.apply([[0, '~', { id: 'b', type: 3, data: 'second' }, 1]]);
+  assert.deepEqual(updated, {
+    children: [
+      { id: 'a', type: 1, element: 'div', attributes: { class: 'first' }, children: [] },
+      { id: 'b', type: 3, data: 'second' },
+    ],
+  });
+});
