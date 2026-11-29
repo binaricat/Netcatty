@@ -1685,6 +1685,56 @@ for (const cancelPendingShow of [false, true]) {
 }
 
 for (const idleDestroyMs of [undefined, "20000"]) {
+  test(`Windows pre-warmed tray panel ${idleDestroyMs ? "can opt into idle destruction before the first right-click" : "stays warm past 20s without interaction by default"}`, async () => {
+    const previous = process.env.NETCATTY_TRAY_IDLE_DESTROY_MS;
+    if (idleDestroyMs === undefined) delete process.env.NETCATTY_TRAY_IDLE_DESTROY_MS;
+    else process.env.NETCATTY_TRAY_IDLE_DESTROY_MS = idleDestroyMs;
+    try {
+      await withPatchedTimers(async ({ advanceTimersByTime, getPendingTimerCount }) => {
+        await withPlatform("win32", async () => {
+          const { bridge, electronModule, FakePanelWindow } = createTrayPanelTestContext();
+          try {
+            await enableCloseToTray(bridge, electronModule);
+            flushImmediates();
+            const panel = bridge.getTrayPanelWindow();
+            assert.ok(panel);
+            assert.equal(panel.visible, false);
+            assert.equal(panel.showCalls, 0);
+            assert.equal(getPendingTimerCount(), idleDestroyMs ? 1 : 0);
+            advanceTimersByTime(19_999);
+            assert.equal(panel.destroyed, false);
+            assert.equal(bridge.getTrayPanelWindow(), panel);
+            if (idleDestroyMs) {
+              advanceTimersByTime(1_001);
+              assert.equal(panel.destroyed, true);
+              assert.equal(bridge.getTrayPanelWindow(), null);
+              bridge.getTray().handlers.get("right-click")();
+              const replacement = bridge.getTrayPanelWindow();
+              assert.notEqual(replacement, panel);
+              assert.equal(FakePanelWindow.instances.length, 2);
+              assert.equal(replacement.showCalls, 0);
+              replacement.webContents.emit("did-finish-load");
+              assert.equal(replacement.showCalls, 1);
+              assert.equal(replacement.focusCalls, 1);
+            } else {
+              advanceTimersByTime(60_000);
+              assert.equal(panel.destroyed, false);
+              assert.equal(bridge.getTrayPanelWindow(), panel);
+              assert.equal(getPendingTimerCount(), 0);
+            }
+          } finally {
+            bridge.cleanup();
+          }
+        });
+      });
+    } finally {
+      if (previous === undefined) delete process.env.NETCATTY_TRAY_IDLE_DESTROY_MS;
+      else process.env.NETCATTY_TRAY_IDLE_DESTROY_MS = previous;
+    }
+  });
+}
+
+for (const idleDestroyMs of [undefined, "20000"]) {
   test(`Windows hidden tray panel ${idleDestroyMs ? "can opt into idle destruction" : "stays warm past 20s by default"}`, async () => {
     const previous = process.env.NETCATTY_TRAY_IDLE_DESTROY_MS;
     if (idleDestroyMs === undefined) delete process.env.NETCATTY_TRAY_IDLE_DESTROY_MS;

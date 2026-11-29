@@ -1157,7 +1157,10 @@ function createTray() {
     const createdTray = tray;
     setImmediate(() => {
       if (tray !== createdTray) return;
-      ensureTrayPanelWindow();
+      const panelWin = ensureTrayPanelWindow();
+      if (panelWin && !panelWin.isDestroyed() && !panelWin.isVisible()) {
+        scheduleTrayPanelIdleDestroy(panelWin);
+      }
     });
 
     console.log("[GlobalShortcut] System tray created");
