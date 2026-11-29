@@ -68,7 +68,11 @@ export class PluginViewSessions {
           emptyFrameTimer = undefined;
         }
         publish({ tree: nextTree, css: nextCss, loading: false, error: false, settled });
-      } catch { dispose(true); }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(`[PluginViewSession] Failed to apply update for ${request.viewId}: ${message}`, error);
+        dispose(true);
+      }
     }));
     cleanup.push(bridge.onPluginViewClosed((event) => { if (event.instanceId === id) dispose(true); }));
     void bridge.openHostDrawnPluginView({ ...request, instanceId: id }).then(() => {
@@ -100,7 +104,11 @@ export class PluginViewSessions {
       send: (event: HostDrawnViewEvent) => {
         if (disposed || users === 0) return;
         publish({ ...state, settled: false });
-        void bridge.sendHostDrawnPluginViewEvent?.(id, { ...event, eventId: ++eventId }).catch(() => dispose(true));
+        void bridge.sendHostDrawnPluginViewEvent?.(id, { ...event, eventId: ++eventId }).catch((error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          console.warn(`[PluginViewSession] Failed to send event for ${request.viewId}: ${message}`);
+          dispose(true);
+        });
       },
       dispose,
     };

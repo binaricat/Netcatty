@@ -15,6 +15,7 @@ const GUTTER_WIDTH = 64;
 const DEFAULT_COL_WIDTH = 156;
 const MIN_COL_WIDTH = 68;
 const MAX_COL_WIDTH = 640;
+export const SORT_CLICK_DEBOUNCE_MS = 500;
 
 export interface PluginDataGridProps extends PluginDataGridWidgetProps {
   onWidgetEvent: PluginWidgetEventCallback;
@@ -60,6 +61,7 @@ export function PluginDataGrid({
   const scrollRef = useRef<HTMLDivElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSortClickAtRef = useRef<number | null>(null);
 
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
   const [activeCell, setActiveCell] = useState<{ rowIndex: number; colIndex: number } | null>(null);
@@ -226,6 +228,15 @@ export function PluginDataGrid({
   const handleSortClick = useCallback((col: PluginDataGridColumn, event?: React.MouseEvent<HTMLButtonElement>) => {
     if (col.sortable === false) return;
     if (event && event.detail > 1) return;
+    const now = Date.now();
+    if (
+      lastSortClickAtRef.current !== null &&
+      now >= lastSortClickAtRef.current &&
+      now - lastSortClickAtRef.current < SORT_CLICK_DEBOUNCE_MS
+    ) {
+      return;
+    }
+    lastSortClickAtRef.current = now;
     const nextDirection = sort?.column === col.name && sort.direction === 'asc' ? 'desc' : 'asc';
     onWidgetEvent('sortChange', { column: col.name, direction: nextDirection });
   }, [sort, onWidgetEvent]);

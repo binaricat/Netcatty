@@ -76,7 +76,7 @@ test('PluginDataGrid header clicks toggle sort on single clicks, ignore double-c
   const env = installDom();
   const { act, useState } = await import('react');
   const { createRoot } = await import('react-dom/client');
-  const { PluginDataGrid } = await import('./PluginDataGrid');
+  const { PluginDataGrid, SORT_CLICK_DEBOUNCE_MS } = await import('./PluginDataGrid');
   type SortState = { column: string; direction: 'asc' | 'desc' } | null;
 
   const events: Array<{ name: string; detail?: Record<string, unknown> }> = [];
@@ -121,7 +121,13 @@ test('PluginDataGrid header clicks toggle sort on single clicks, ignore double-c
     assert.ok(payloadBtn, 'non-sortable payload header button mounted');
     assert.equal(payloadBtn.disabled, true);
 
-    // 1. Single click (detail 1) -> asc
+    // 1. Single click (detail 1) -> asc; immediate second detail=1 click is debounced
+    await act(async () => {
+      emailBtn.dispatchEvent(new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    });
+    assert.deepEqual(events, [
+      { name: 'sortChange', detail: { column: 'email', direction: 'asc' } },
+    ]);
     await act(async () => {
       emailBtn.dispatchEvent(new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
     });
@@ -129,7 +135,8 @@ test('PluginDataGrid header clicks toggle sort on single clicks, ignore double-c
       { name: 'sortChange', detail: { column: 'email', direction: 'asc' } },
     ]);
 
-    // 2. Second genuine single click (detail 1) -> desc
+    // 2. Genuine later single click after debounce window (detail 1) -> desc
+    await new Promise((resolve) => setTimeout(resolve, SORT_CLICK_DEBOUNCE_MS + 30));
     await act(async () => {
       emailBtn.dispatchEvent(new env.dom.window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
     });
@@ -139,6 +146,7 @@ test('PluginDataGrid header clicks toggle sort on single clicks, ignore double-c
     ]);
 
     // 3. Double-click sequence: click (detail 1), click (detail 2), dblclick -> only one sortChange total
+    await new Promise((resolve) => setTimeout(resolve, SORT_CLICK_DEBOUNCE_MS + 30));
     events.length = 0;
     await act(async () => {
       resetSort();

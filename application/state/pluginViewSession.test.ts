@@ -60,3 +60,31 @@ test('empty first update holds loading briefly to prevent blank-frame flash then
   assert.equal(view.getSnapshot().loading, false, 'truly empty view finishes loading after grace window');
   store.dispose();
 });
+test('update and event failures warn concisely with error message before disposing without logging event payloads', async () => {
+  const warns: unknown[][] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warns.push(args); };
+  try {
+    const f1 = fixture();
+    const store = new PluginViewSessions();
+    const view1 = store.acquire('bad-seq', f1.bridge, request);
+    f1.update({ kind: 'host-ui.update', viewId: request.viewId, instanceId: f1.opened[0].instanceId, sequence: 99, css: '', mutations: [] });
+    assert.equal(view1.getSnapshot().error, true);
+    assert.equal(warns.length, 1);
+    assert.match(String(warns[0][0]), /Invalid plugin update order/);
+    assert.ok(warns[0][1] instanceof Error);
+
+    const f2 = fixture();
+    f2.bridge.sendHostDrawnPluginViewEvent = async () => { throw new Error('IPC channel closed'); };
+    const view2 = store.acquire('bad-send', f2.bridge, request);
+    view2.send({ type: 'input', nodeId: 'field', value: 'secret@example.com' });
+    await Promise.resolve();
+    assert.equal(view2.getSnapshot().error, true);
+    assert.equal(warns.length, 2);
+    assert.match(String(warns[1][0]), /IPC channel closed/);
+    assert.doesNotMatch(warns[1].map(String).join(' '), /secret@example\.com/);
+    store.dispose();
+  } finally {
+    console.warn = originalWarn;
+  }
+});
