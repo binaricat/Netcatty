@@ -63,6 +63,7 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
   proxySummaryType,
   proxySummaryLabel,
   proxySummaryTooltip,
+  displayDirectProxy = Boolean(form.directProxy),
   proxyInherited = false,
   clearProxyConfig,
 }) => {
@@ -784,7 +785,7 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
           title={t("hostDetails.proxy")}
           className="overflow-hidden"
         >
-          {form.directProxy ? (
+          {displayDirectProxy ? (
             <div className="w-full min-w-0 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
               <button
                 type="button"
@@ -796,8 +797,10 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
                 </Badge>
                 <span className="block min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm">
                   {t("hostDetails.proxy.directHint")}
+                  {proxyInherited ? ` · ${t("vault.groups.details.inherited")}` : ""}
                 </span>
               </button>
+              {!proxyInherited && (
               <Button
                 type="button"
                 variant="ghost"
@@ -808,6 +811,7 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
               >
                 <X size={14} />
               </Button>
+              )}
             </div>
           ) : form.proxyConfig?.host || form.proxyConfig?.command || form.proxyProfileId || proxyInherited ? (
             <div className="w-full min-w-0 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">

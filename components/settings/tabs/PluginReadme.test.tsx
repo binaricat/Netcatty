@@ -43,3 +43,15 @@ test('README renders GitHub-style centered HTML headers and GFM pipe tables clea
   assert.doesNotMatch(html, /shields\.io/);
   assert.match(html, /<table[^>]*>.*<th[^>]*>Engine<\/th>.*<td[^>]*>PostgreSQL<\/td>.*<strong>Live<\/strong>/);
 });
+
+test('README renders verified theme-aware <picture> dark/light screenshots when present in images map', () => {
+  const darkPath = `/assets/${'a'.repeat(64)}.webp`;
+  const lightPath = `/assets/${'b'.repeat(64)}.webp`;
+  const md = `<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="${darkPath}"><source media="(prefers-color-scheme: light)" srcset="${lightPath}"><img src="${darkPath}" alt="Workbench"></picture></p>`;
+  const html = renderToStaticMarkup(<PluginReadme markdown={md} images={{
+    [darkPath]: 'data:image/png;base64,REFS',
+    [lightPath]: 'data:image/png;base64,TElH',
+  }} />);
+  assert.match(html, /src="data:image\/png;base64,TElH"[^>]*dark:hidden/);
+  assert.match(html, /src="data:image\/png;base64,REFS"[^>]*dark:inline-block/);
+});

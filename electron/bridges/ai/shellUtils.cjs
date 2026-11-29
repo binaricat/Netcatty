@@ -77,6 +77,10 @@ const POSIX_PROMPT_PATTERN = /^(?:[^\s@]+@[^\s:]+(?::[^\n\r]*)?|\[[^\s@\]]+@[^\s
 // Require HH:MM:SS so loose `[word]$` output cannot count as idle.
 const BRACKET_TIME_POSIX_PROMPT_PATTERN = /^\[[^\s@\]]+\s+\d{2}:\d{2}:\d{2}(?:\s+[^\n\r\]]+)?\][#$]$/;
 
+// Home Assistant / bash `[\h \W]$` or `[\u \W]$` prompts (#4527).
+// Require a path field, not a time field, to keep loose `[word]$` rejected as in #4276.
+const BRACKET_PATH_POSIX_PROMPT_PATTERN = /^\[[^\s@\]]+\s+[^\n\r\]]+\][#$]$/;
+
 // Space-separated bash PS1 `\u@\h \w $ ` renders as `user@host ~ $`.
 // macOS ships zsh with `%n@%m %1~ %#`, which renders as
 // `user@host ~ %` / `user@host My Project %`; privileged shells end in `#`.
@@ -184,6 +188,7 @@ function isDefaultPosixPromptLine(line) {
     (prompt) => (
       POSIX_PROMPT_PATTERN.test(prompt) ||
       BRACKET_TIME_POSIX_PROMPT_PATTERN.test(prompt) ||
+      BRACKET_PATH_POSIX_PROMPT_PATTERN.test(prompt) ||
       PAREN_POSIX_PROMPT_PATTERN.test(prompt) ||
       ALPINE_PROMPT_PATTERN.test(prompt) ||
       MACOS_ROOT_PROMPT_PATTERN.test(prompt) ||

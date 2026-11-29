@@ -529,6 +529,11 @@ export interface GroupConfig {
   x11Forwarding?: boolean;
   proxyProfileId?: string;
   proxyConfig?: ProxyConfig;
+  /**
+   * Explicit direct connection default for hosts in this group. Overrides
+   * parent group proxies and the global default proxy. Absent means inherit.
+   */
+  directProxy?: boolean;
   hostChain?: HostChainConfig;
   startupCommand?: string;
   startupCommandRunMode?: MultiLineRunMode;

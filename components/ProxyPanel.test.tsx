@@ -226,3 +226,15 @@ test("ProxyPanel offers keychain identities for HTTP and SOCKS5 proxy credential
   assert.match(markup, /Proxy login/);
   assert.match(markup, /proxy-user/);
 });
+
+test("ProxyPanel shows saved proxy selector and enables saving without profiles when directProxy is selected", () => {
+  const markup = renderPanel({
+    directProxy: true,
+    onSelectDirectProxy: () => {},
+  });
+
+  assert.match(markup, /Saved proxy/);
+  assert.match(markup, /Remove Proxy/);
+  assert.doesNotMatch(markup, /Proxy host/);
+  assert.doesNotMatch(markup, /disabled=""/);
+});

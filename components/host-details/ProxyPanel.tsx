@@ -77,7 +77,7 @@ export const ProxyPanel: React.FC<ProxyPanelPropsWithResize> = ({
     const hasManualProxyCommand = Boolean(proxyConfig?.command?.trim());
     const hasManualProxyValue = isCommandProxy ? hasManualProxyCommand : hasManualProxyHost;
     const hasInvalidManualProxyPort = !isCommandProxy && hasManualProxyHost && !isValidProxyPort(proxyConfig?.port);
-    const effectiveProxyConfig = selectedProfile?.config ?? proxyConfig;
+    const effectiveProxyConfig = directProxy ? undefined : (selectedProfile?.config ?? proxyConfig);
     const hasMissingIdentity = hasMissingProxyIdentity(effectiveProxyConfig, identities);
     const hasIncompleteIdentity = hasIncompleteProxyIdentity(effectiveProxyConfig, identities);
     const hasUnreadableIdentity = hasUnreadableProxyCredential(effectiveProxyConfig, identities);
@@ -92,9 +92,9 @@ export const ProxyPanel: React.FC<ProxyPanelPropsWithResize> = ({
     );
     const selectedIdentityValue = selectedIdentity?.id || (hasMissingIdentity ? missingIdentityValue : manualCredentialsValue);
     const handleBack = useCallback(() => {
-        if (hasInvalidManualProxyPort || hasInvalidIdentity) return;
+        if (!directProxy && (hasInvalidManualProxyPort || hasInvalidIdentity)) return;
         onBack();
-    }, [hasInvalidManualProxyPort, hasInvalidIdentity, onBack]);
+    }, [directProxy, hasInvalidManualProxyPort, hasInvalidIdentity, onBack]);
 
     return (
         <AsidePanel
@@ -153,7 +153,7 @@ export const ProxyPanel: React.FC<ProxyPanelPropsWithResize> = ({
                                 {t('hostDetails.proxyPanel.missingSaved')}
                             </div>
                         )}
-                        {selectedProfile && (
+                        {isUsingProfile && selectedProfile && (
                             <div className="min-w-0 rounded-md bg-secondary/50 p-2 text-sm">
                                 <div className="flex min-w-0 items-center gap-2">
                                     <Badge variant="secondary" className="text-xs shrink-0">
@@ -165,17 +165,17 @@ export const ProxyPanel: React.FC<ProxyPanelPropsWithResize> = ({
                                 </div>
                             </div>
                         )}
-                        {selectedProfile && hasMissingIdentity && (
+                        {isUsingProfile && selectedProfile && hasMissingIdentity && (
                             <div className="min-w-0 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-sm text-destructive">
                                 {t('hostDetails.proxyPanel.missingIdentity')}
                             </div>
                         )}
-                        {selectedProfile && hasIncompleteIdentity && (
+                        {isUsingProfile && selectedProfile && hasIncompleteIdentity && (
                             <div className="min-w-0 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-sm text-destructive">
                                 {t('hostDetails.proxyPanel.incompleteIdentity')}
                             </div>
                         )}
-                        {selectedProfile && hasUnreadableIdentity && (
+                        {isUsingProfile && selectedProfile && hasUnreadableIdentity && (
                             <div className="min-w-0 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-sm text-destructive">
                                 {t('hostDetails.proxyPanel.unreadableIdentity')}
                             </div>

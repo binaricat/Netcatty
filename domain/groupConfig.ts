@@ -183,7 +183,20 @@ export function resolveGroupDefaults(
         }
       }
 
+      const groupSetsDirectProxy = config.directProxy === true;
+      if (groupSetsDirectProxy) {
+        delete merged.proxyProfileId;
+        delete merged.proxyConfig;
+        merged.directProxy = true;
+      }
+
       for (const [key, value] of Object.entries(config)) {
+        if (key === 'directProxy') {
+          continue;
+        }
+        if (groupSetsDirectProxy && (key === 'proxyProfileId' || key === 'proxyConfig')) {
+          continue;
+        }
         if (
           key === 'proxyProfileId' &&
           typeof value === 'string' &&
@@ -217,9 +230,11 @@ export function resolveGroupDefaults(
           }
           if (key === 'proxyProfileId') {
             delete merged.proxyConfig;
+            delete merged.directProxy;
           }
           if (key === 'proxyConfig') {
             delete merged.proxyProfileId;
+            delete merged.directProxy;
           }
           merged[key] = value;
         }
@@ -243,7 +258,7 @@ export function resolveGroupDefaults(
 
 const INHERITABLE_KEYS: (keyof GroupConfig)[] = [
   'username', 'password', 'savePassword', 'authMethod', 'identityId', 'identityFileId', 'identityFilePaths',
-  'port', 'protocol', 'deviceType', 'agentForwarding', 'x11Forwarding', 'proxyProfileId', 'proxyConfig', 'hostChain', 'startupCommand', 'startupCommandRunMode',
+  'port', 'protocol', 'deviceType', 'agentForwarding', 'x11Forwarding', 'proxyProfileId', 'proxyConfig', 'directProxy', 'hostChain', 'startupCommand', 'startupCommandRunMode',
   'legacyAlgorithms', 'skipEcdsaHostKey', 'algorithms',
   'environmentVariables', 'charset', 'moshEnabled', 'moshServerPath',
   'etEnabled', 'etPort',
@@ -297,6 +312,7 @@ const REMOTE_DESKTOP_INHERITABLE_KEYS = new Set<keyof GroupConfig>([
   'hostChain',
   'proxyProfileId',
   'proxyConfig',
+  'directProxy',
 ]);
 
 const STANDALONE_REMOTE_DESKTOP_SKIP_KEYS = new Set<string>([
@@ -460,6 +476,13 @@ export function applyGroupDefaults(
       if (host.proxyConfig !== undefined || !groupDefaults.proxyProfileId) continue;
     }
     if (key === 'proxyConfig' && (host.proxyProfileId !== undefined || hostHasUsableProxyProfile)) continue;
+    if (key === 'directProxy') {
+      if (
+        groupDefaults.directProxy !== true ||
+        Boolean(host.proxyProfileId) ||
+        host.proxyConfig !== undefined
+      ) continue;
+    }
     const hostValue = (effective as unknown as Record<string, unknown>)[key];
     const groupValue = (groupDefaults as unknown as Record<string, unknown>)[key];
     const emptyStringIsOverride = EMPTY_STRING_OVERRIDES_GROUP_DEFAULT.has(key);
@@ -471,9 +494,6 @@ export function applyGroupDefaults(
       (effective as unknown as Record<string, unknown>)[key] = groupValue;
     }
   }
-  // Explicit direct beats a host proxy, the nearest group proxy, and the
-  // global default. Clearing the host setting leaves directProxy unset and
-  // still inherits.
   const isPluginHost = typeof host.protocol === 'string' && host.protocol.startsWith('plugin:');
   if (!isLocalShellHost && !isSerialHost && !isPluginHost) {
     const isStandaloneRdp = host.protocol === 'rdp';
@@ -506,7 +526,12 @@ export function applyGroupDefaults(
       }
     }
   }
-  if (host.directProxy === true) return withoutInheritedProxy(effective);
+  // Explicit direct (on the host or inherited from the nearest group) beats
+  // parent group proxies and the global default. Clearing the setting leaves
+  // directProxy unset and still inherits.
+  if (host.directProxy === true || effective.directProxy === true) {
+    return withoutInheritedProxy(effective);
+  }
   if (!effective.proxyConfig && !effective.proxyProfileId) {
     const globalProxyProfileId = resolveGlobalProxyProfileId(options);
     if (globalProxyProfileId) effective.proxyProfileId = globalProxyProfileId;

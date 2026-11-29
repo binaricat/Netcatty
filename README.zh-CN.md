@@ -17,7 +17,7 @@
 
 <p align="center">
   一个基于 Electron、React 和 xterm.js 构建的功能丰富的 SSH 工作空间。<br/>
-  🔥 内置 AI Agent · 分屏终端 · Vault 多视图 · SFTP 工作流 · 自定义主题 —— 一应俱全。
+  🔥 内置 AI Agent · 🧩 插件系统 · 分屏终端 · Vault 多视图 · SFTP 工作流 · 自定义主题 —— 一应俱全。
 </p>
 
 <p align="center">
@@ -38,6 +38,8 @@
   <a href="https://github.com/sponsors/binaricat"><img src="https://img.shields.io/badge/GitHub-Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" height="28" alt="通过 GitHub 赞助我"></a>
   &nbsp;
   <a href="https://ko-fi.com/binaricat"><img src="https://img.shields.io/badge/Ko--fi-Support-29abe0?style=for-the-badge&logo=kofi&logoColor=white" height="28" alt="在 Ko-fi 上支持我"></a>
+  &nbsp;
+  <a href="docs/assets/readme/wechat-group.jpg"><img src="https://img.shields.io/badge/%E5%BE%AE%E4%BF%A1%E7%BE%A4-%E5%AE%98%E6%96%B9%E4%BA%A4%E6%B5%81%E7%BE%A4-07C160?style=for-the-badge&logo=wechat&logoColor=white" height="28" alt="加入官方微信交流群"></a>
 </p>
 
 <p align="center">
@@ -79,9 +81,31 @@
 
 ---
 
+<a name="plugin-system"></a>
+# 🧩 插件系统 — 安全扩展你的工作台
+
+> **在不暴露 SSH 密钥与主进程渲染器的前提下自由扩展 Netcatty。** Netcatty 的安全优先插件平台将普通插件隔离在离线沙箱中运行，并通过**宿主渲染 UI**（Closed Shadow DOM + 原生 Monaco 编辑器、虚拟化数据网格、实时监控/BI 图表与 Vault SSH 隧道代理）呈现原生手感界面。
+
+### ✨ 核心亮点
+
+- 🔒 **离线沙箱与最小权限控制** —— 插件永远无法读取 SSH 密码或私钥，所有宿主能力均受 **允许 / 询问 / 拒绝** 三态权限代理与审计保护。
+- 🖥️ **宿主原生 IDE 组件** —— 通过 `@netcatty/plugin-sdk` 使用 React 或原生 DOM 构建 Vault 页面、终端侧栏与弹窗，无缝复用宿主主题。
+- 🗄️ **官方插件开箱即用** —— 在 **设置 → 插件** 一键安装 [**Netcatty 数据库**](https://netcatty.app/zh/plugins/netcatty-database)（覆盖 113 种数据库配置、SQL IDE、Catty Agent 侧栏与 BI 看板）和 [**Netcatty 监控**](https://netcatty.app/zh/plugins/netcatty-monitor)（无 Agent 跨平台 SSH 集群监控、Monaco 实时日志与多机对比）。
+- 🚀 **多渠道分发与自动检查更新** —— 支持内置**官方插件市场**（`plugins.netcatty.app`）、**从 GitHub 安装**公开 Release、本地导入 `.ncpkg` 以及自建第三方静态市场源。
+
+### 🔗 相关链接与指南
+
+- 🛒 [**官方插件市场**](https://netcatty.app/zh/plugins) —— 浏览官方与社区插件
+- 📖 [**插件平台概览**](https://netcatty.app/zh/docs/plugins-overview) —— 隔离架构、宿主渲染 UI 与权限安全模型
+- 🛠️ [**插件开发指南**](https://netcatty.app/zh/docs/plugins-development) —— 脚手架初始化、UI 开发、权限声明与 `.ncpkg` 打包调试
+- 📤 [**插件市场发布与提交指南**](https://netcatty.app/zh/docs/plugins-marketplace) —— GitHub Release 契约与官方市场 PR 提交流程（[`binaricat/netcatty-plugins`](https://github.com/binaricat/netcatty-plugins)）
+
+---
+
 # 目录 <!-- omit in toc -->
 
 - [🔥 Catty Agent — AI 搭档](#catty-agent)
+- [🧩 插件系统](#plugin-system)
 - [Netcatty 是什么](#netcatty-是什么)
 - [为什么是 Netcatty](#为什么是-netcatty)
 - [功能特性](#功能特性)
@@ -94,6 +118,7 @@
 - [快速开始](#快速开始)
 - [构建与打包](#构建与打包)
 - [技术栈](#技术栈)
+- [社区交流](#社区交流)
 - [参与贡献](#参与贡献)
 - [贡献者](#贡献者)
 - [Star 历史](#star-历史)
@@ -323,6 +348,17 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 | SSH/SFTP | ssh2, ssh2-sftp-client |
 | PTY | node-pty |
 | 图标 | Lucide React |
+
+---
+
+<a name="社区交流"></a>
+# 💬 社区交流
+
+欢迎使用微信扫码加入 **Netcatty 官方用户交流群**，交流使用技巧、插件开发与反馈建议：
+
+<p align="center">
+  <img src="docs/assets/readme/wechat-group.jpg" alt="Netcatty 官方用户交流群二维码" width="260" />
+</p>
 
 ---
 

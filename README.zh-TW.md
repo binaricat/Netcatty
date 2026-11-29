@@ -17,7 +17,7 @@
 
 <p align="center">
   以 Electron、React 與 xterm.js 打造，介面精緻、功能完整的 SSH 工作區。<br/>
-  🔥 內建 AI Agent · 分割終端 · Vault 檢視 · SFTP 工作流 · 自訂主題 —— 全部整合在一起。
+  🔥 內建 AI Agent · 🧩 外掛系統 · 分割終端 · Vault 檢視 · SFTP 工作流 · 自訂主題 —— 全部整合在一起。
 </p>
 
 <p align="center">
@@ -38,6 +38,8 @@
   <a href="https://github.com/sponsors/binaricat"><img src="https://img.shields.io/badge/GitHub-Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" height="28" alt="透過 GitHub 贊助我"></a>
   &nbsp;
   <a href="https://ko-fi.com/binaricat"><img src="https://img.shields.io/badge/Ko--fi-Support-29abe0?style=for-the-badge&logo=kofi&logoColor=white" height="28" alt="Support on Ko-fi"></a>
+  &nbsp;
+  <a href="docs/assets/readme/wechat-group.jpg"><img src="https://img.shields.io/badge/%E5%BE%AE%E4%BF%A1%E7%BE%A4-%E5%AE%98%E6%96%B9%E4%BA%A4%E6%B5%81%E7%BE%A4-07C160?style=for-the-badge&logo=wechat&logoColor=white" height="28" alt="加入官方微信交流群"></a>
 </p>
 
 <p align="center">
@@ -79,9 +81,31 @@
 
 ---
 
+<a name="plugin-system"></a>
+# 🧩 外掛系統 —— 安全擴充你的工作台
+
+> **在不暴露 SSH 金鑰與宿主渲染器的前提下自由擴充 Netcatty。** Netcatty 的安全優先外掛平台將一般外掛隔離於離線沙箱中執行，並透過**宿主渲染 UI**（Closed Shadow DOM + 原生 Monaco 編輯器、虛擬化資料格、即時監控/BI 圖表與 Vault SSH 通道代理）呈現原生體驗。
+
+### ✨ 核心亮點
+
+- 🔒 **離線沙箱與最小權限控制** —— 外掛永遠無法讀取 SSH 密碼或私鑰，所有宿主能力均受 **允許 / 詢問 / 拒絕** 三態權限代理保護。
+- 🖥️ **宿主原生 IDE 元件** —— 透過 `@netcatty/plugin-sdk` 以 React 或原生 DOM 開發 Vault 頁面、終端側欄與視窗，無縫跟隨宿主主題。
+- 🗄️ **官方外掛開箱即用** —— 在 **設定 → 外掛** 一鍵安裝 [**Netcatty 資料庫**](https://netcatty.app/zh/plugins/netcatty-database)（113 種資料庫設定、SQL IDE、Catty Agent 側欄與 BI 看板）與 [**Netcatty 監控**](https://netcatty.app/zh/plugins/netcatty-monitor)（無 Agent 跨平台 SSH 叢集監控、Monaco 即時日誌與多機對比）。
+- 🚀 **多元分發與自動檢查更新** —— 支援內建**官方外掛市場**（`plugins.netcatty.app`）、**從 GitHub 安裝**公開 Release、本機匯入 `.ncpkg` 以及自建第三方靜態市場源。
+
+### 🔗 相關連結與指南
+
+- 🛒 [**官方外掛市場**](https://netcatty.app/zh/plugins) —— 瀏覽官方與社群外掛
+- 📖 [**外掛平台概覽**](https://netcatty.app/zh/docs/plugins-overview) —— 隔離架構、宿主渲染 UI 與權限安全模型
+- 🛠️ [**外掛開發指南**](https://netcatty.app/zh/docs/plugins-development) —— 初始化專案、UI 開發、權限宣告與 `.ncpkg` 打包除錯
+- 📤 [**外掛市場發布與提交指南**](https://netcatty.app/zh/docs/plugins-marketplace) —— GitHub Release 契約與官方市場 PR 提交流程（[`binaricat/netcatty-plugins`](https://github.com/binaricat/netcatty-plugins)）
+
+---
+
 # 目錄 <!-- omit in toc -->
 
 - [🔥 Catty Agent —— AI 夥伴](#catty-agent)
+- [🧩 外掛系統](#plugin-system)
 - [Netcatty 是什麼](#netcatty-是什麼)
 - [為什麼選 Netcatty](#為什麼選-netcatty)
 - [功能特色](#功能特色)
@@ -94,6 +118,7 @@
 - [快速開始](#快速開始)
 - [建置與打包](#建置與打包)
 - [技術堆疊](#技術堆疊)
+- [社群交流](#社群交流)
 - [參與貢獻](#參與貢獻)
 - [貢獻者](#貢獻者)
 - [Star 紀錄](#star-紀錄)
@@ -322,6 +347,17 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 | SSH/SFTP | ssh2, ssh2-sftp-client |
 | PTY | node-pty |
 | 圖示 | Lucide React |
+
+---
+
+<a name="社群交流"></a>
+# 💬 社群交流
+
+歡迎使用微信掃描下方 QR Code 加入 **Netcatty 官方用戶交流群**，交流使用技巧、外掛開發與回饋建議：
+
+<p align="center">
+  <img src="docs/assets/readme/wechat-group.jpg" alt="Netcatty 官方用戶交流群 QR Code" width="260" />
+</p>
 
 ---
 

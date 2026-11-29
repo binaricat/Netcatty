@@ -1492,3 +1492,26 @@ test("settings accept host-owned groups but reject custom rendering and settings
     assert.equal(view({ id: "com.example.contract-test.view", title: "Custom", location }), true, JSON.stringify(view.errors));
   }
 });
+
+test("HostDrawnViewEvent accepts pointer and wheel fields while rejecting out-of-range or unknown fields", () => {
+  const validate = validator("HostDrawnViewEvent");
+  for (const valid of [
+    { nodeId: "stage", type: "pointerdown", x: 120, y: 80, pointerId: 1, button: 0, buttons: 1, pointerType: "mouse" },
+    { nodeId: "stage", type: "pointermove", x: -12, y: 240, pointerId: 1, button: -1, buttons: 1, shiftKey: true },
+    { nodeId: "stage", type: "pointerup", x: 140, y: 90, pointerId: 1, button: 0, buttons: 0, pointerType: "touch" },
+    { nodeId: "stage", type: "pointercancel", x: 140, y: 90, pointerId: 2, button: -1, buttons: 0, pointerType: "pen" },
+    { nodeId: "stage", type: "wheel", x: 200, y: 150, deltaX: 12.5, deltaY: -120, deltaMode: 0, ctrlKey: true },
+  ]) {
+    assert.equal(validate(valid), true, JSON.stringify(validate.errors));
+  }
+  for (const invalid of [
+    { nodeId: "stage", type: "pointerdown", pointerId: 1.5 },
+    { nodeId: "stage", type: "pointerdown", button: -2 },
+    { nodeId: "stage", type: "pointerdown", buttons: 70000 },
+    { nodeId: "stage", type: "pointerdown", pointerType: "unknown" },
+    { nodeId: "stage", type: "wheel", deltaMode: 3 },
+    { nodeId: "stage", type: "wheel", deltaY: -100, extra: 1 },
+  ]) {
+    assert.equal(validate(invalid), false, JSON.stringify(invalid));
+  }
+});

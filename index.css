@@ -796,6 +796,16 @@ html[data-theme-transition] *::after {
   border-right: var(--terminal-workspace-sidebar-border, none);
 }
 
+/* Host window corner radius for split-pane focus borders touching the outer
+   window edge. Non-fullscreen macOS windows have native rounded corners;
+   Linux/Windows and fullscreen windows stay square. */
+:root {
+  --window-corner-radius: 0px;
+}
+:root[data-platform="darwin"]:not([data-window-fullscreen="true"]) {
+  --window-corner-radius: 10px;
+}
+
 /* Dim terminal text in unfocused workspace panes (default) */
 .workspace-pane:not(:focus-within) .xterm-screen {
   opacity: 0.82;
@@ -805,21 +815,37 @@ html[data-theme-transition] *::after {
 .workspace-pane[data-menu-open] .xterm-screen {
   opacity: 1;
 }
-/* Border-style focus indicator (opt-in via data attribute) */
+/* Border-style focus indicator (opt-in via data attribute).
+   Driven by deterministic workspace focus state (data-focused) rather than
+   DOM :focus-within so dialogs, settings, and app switches do not drop the
+   indicator. Suppressed for single-pane workspaces and magnified panes (which
+   render their own independent 1px magnification stroke). */
 [data-workspace-focus="border"] .workspace-pane:not(:focus-within) .xterm-screen {
   opacity: 1;
 }
-[data-workspace-focus="border"] .workspace-pane::after {
+[data-workspace-focus="border"] .workspace-pane[data-multi-pane="true"]::after {
   content: "";
   position: absolute;
   inset: 0;
-  border: 2px solid transparent;
+  box-sizing: border-box;
+  border: var(--workspace-focus-border-width, 1px) solid transparent;
+  border-radius: inherit;
   pointer-events: none;
   transition: border-color 120ms ease;
   z-index: 40;
 }
-[data-workspace-focus="border"] .workspace-pane:focus-within::after {
-  border-color: hsl(var(--primary));
+[data-workspace-focus="border"] .workspace-pane[data-multi-pane="true"][data-workspace-corner-bl="true"]:not([data-magnified="true"])::after {
+  border-bottom-left-radius: var(--workspace-corner-bl-radius, 0px);
+}
+[data-workspace-focus="border"] .workspace-pane[data-multi-pane="true"][data-workspace-corner-br="true"]:not([data-magnified="true"])::after {
+  border-bottom-right-radius: var(--workspace-corner-br-radius, 0px);
+}
+[data-workspace-focus="border"] .workspace-pane[data-multi-pane="true"][data-focused="true"]:not([data-magnified="true"])::after {
+  border-color: var(--workspace-focus-border-color, hsl(var(--primary)));
+}
+[data-workspace-focus="border"] .workspace-pane[data-magnified="true"]::after {
+  border-color: transparent;
+  transition: none;
 }
 
 /* ── Streamdown code block overrides ── */

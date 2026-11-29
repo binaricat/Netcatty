@@ -121,6 +121,7 @@ export const hasGroupSshFields = (c: Partial<GroupConfig>): boolean => {
   return Boolean(
     c.proxyProfileId ||
       c.proxyConfig ||
+      c.directProxy === true ||
       c.hostChain ||
       c.startupCommand ||
       c.startupCommandRunMode !== undefined,
@@ -350,23 +351,29 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
     () => proxyProfiles.find((profile) => profile.id === form.proxyProfileId),
     [form.proxyProfileId, proxyProfiles],
   );
-  const hasMissingProxyProfile = Boolean(form.proxyProfileId && !selectedProxyProfile);
+  const hasMissingProxyProfile = Boolean(!form.directProxy && form.proxyProfileId && !selectedProxyProfile);
   const hasProxyConfig = Boolean(
-    form.proxyConfig?.host || form.proxyConfig?.command || form.proxyProfileId,
+    form.directProxy || form.proxyConfig?.host || form.proxyConfig?.command || form.proxyProfileId,
   );
-  const proxySummaryType = hasMissingProxyProfile
-    ? t("hostDetails.proxyPanel.missing")
-    : formatProxyConfigType(selectedProxyProfile?.config || form.proxyConfig) || "HTTP";
-  const proxySummaryLabel = hasMissingProxyProfile
-    ? t("hostDetails.proxyPanel.missingSaved")
-    : selectedProxyProfile
-      ? selectedProxyProfile.label
-      : formatProxyConfigEndpoint(form.proxyConfig);
-  const proxySummaryTooltip = hasMissingProxyProfile
-    ? t("hostDetails.proxyPanel.missingSaved")
-    : selectedProxyProfile
-      ? `${selectedProxyProfile.label} - ${formatProxyConfigEndpoint(selectedProxyProfile.config)}`
-      : `${formatProxyConfigType(form.proxyConfig)} ${formatProxyConfigEndpoint(form.proxyConfig)}`;
+  const proxySummaryType = form.directProxy
+    ? t("hostDetails.proxy.direct")
+    : hasMissingProxyProfile
+      ? t("hostDetails.proxyPanel.missing")
+      : formatProxyConfigType(selectedProxyProfile?.config || form.proxyConfig) || "HTTP";
+  const proxySummaryLabel = form.directProxy
+    ? t("hostDetails.proxy.directHint")
+    : hasMissingProxyProfile
+      ? t("hostDetails.proxyPanel.missingSaved")
+      : selectedProxyProfile
+        ? selectedProxyProfile.label
+        : formatProxyConfigEndpoint(form.proxyConfig);
+  const proxySummaryTooltip = form.directProxy
+    ? `${t("hostDetails.proxy.direct")} - ${t("hostDetails.proxy.directHint")}`
+    : hasMissingProxyProfile
+      ? t("hostDetails.proxyPanel.missingSaved")
+      : selectedProxyProfile
+        ? `${selectedProxyProfile.label} - ${formatProxyConfigEndpoint(selectedProxyProfile.config)}`
+        : `${formatProxyConfigType(form.proxyConfig)} ${formatProxyConfigEndpoint(form.proxyConfig)}`;
 
   const update = <K extends keyof GroupConfig>(key: K, value: GroupConfig[K] | undefined) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -463,6 +470,7 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
           if (!hasAnyProtocol) {
             delete next.proxyProfileId;
             delete next.proxyConfig;
+            delete next.directProxy;
           }
           return next;
         });
@@ -479,6 +487,7 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
           if (!hasAnyProtocol) {
             delete next.proxyProfileId;
             delete next.proxyConfig;
+            delete next.directProxy;
           }
           return next;
         });
@@ -494,6 +503,7 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
           if (!hasAnyProtocol) {
             delete next.proxyProfileId;
             delete next.proxyConfig;
+            delete next.directProxy;
           }
           return next;
         });
@@ -513,6 +523,7 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
           if (!hasAnyProtocol) {
             delete next.proxyProfileId;
             delete next.proxyConfig;
+            delete next.directProxy;
           }
           return next;
         });
@@ -525,7 +536,7 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
   const updateProxyConfig = useCallback(
     (field: keyof ProxyConfig, value: ProxyConfig[keyof ProxyConfig]) => {
       setForm((prev) => {
-        const { proxyProfileId: _proxyProfileId, ...rest } = prev;
+        const { proxyProfileId: _proxyProfileId, directProxy: _directProxy, ...rest } = prev;
         return {
           ...rest,
           proxyConfig: updateProxyConfigField(prev.proxyConfig, field, value),
@@ -537,16 +548,23 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
 
   const clearProxyConfig = useCallback(() => {
     setForm((prev) => {
-      const { proxyConfig: _proxyConfig, proxyProfileId: _proxyProfileId, ...rest } = prev;
+      const { proxyConfig: _proxyConfig, proxyProfileId: _proxyProfileId, directProxy: _directProxy, ...rest } = prev;
       return rest;
     });
   }, []);
 
   const selectProxyProfile = useCallback((profileId: string | undefined) => {
     setForm((prev) => {
-      const { proxyConfig: _proxyConfig, proxyProfileId: _proxyProfileId, ...rest } = prev;
+      const { proxyConfig: _proxyConfig, proxyProfileId: _proxyProfileId, directProxy: _directProxy, ...rest } = prev;
       if (!profileId) return rest;
       return { ...rest, proxyProfileId: profileId };
+    });
+  }, []);
+
+  const selectDirectProxy = useCallback(() => {
+    setForm((prev) => {
+      const { proxyConfig: _proxyConfig, proxyProfileId: _proxyProfileId, ...rest } = prev;
+      return { ...rest, directProxy: true };
     });
   }, []);
 
@@ -751,7 +769,6 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
       setNameError(t("vault.groups.errors.invalidChars"));
       return;
     }
-
     const newPath = parentGroup ? `${parentGroup}/${trimmedName}` : trimmedName;
     if (newPath !== groupPath && groups.includes(newPath)) {
       setNameError(t("vault.groups.errors.duplicatePath"));
@@ -772,7 +789,7 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
 
     const anyProtocolEnabled = sshEnabled || rdpEnabled || vncEnabled || telnetEnabled;
     const anyRoutingProtocolEnabled = sshEnabled || rdpEnabled || vncEnabled;
-    const proxySave = anyProtocolEnabled
+    const proxySave = anyProtocolEnabled && !form.directProxy
       ? prepareProxyConfigForSave({
           proxyConfig: form.proxyConfig,
           proxyProfileId: form.proxyProfileId,
@@ -917,10 +934,14 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
       }),
       ...(finalRdpConfig && { rdpConfig: finalRdpConfig }),
       ...(finalVncConfig && { vncConfig: finalVncConfig }),
-      ...(anyProtocolEnabled && {
-        ...(form.proxyProfileId !== undefined && { proxyProfileId: form.proxyProfileId }),
-        ...(normalizedProxyConfig !== undefined && { proxyConfig: normalizedProxyConfig }),
-      }),
+      ...(anyProtocolEnabled && (
+        form.directProxy === true
+          ? { directProxy: true }
+          : {
+              ...(form.proxyProfileId !== undefined && { proxyProfileId: form.proxyProfileId }),
+              ...(normalizedProxyConfig !== undefined && { proxyConfig: normalizedProxyConfig }),
+            }
+      )),
       ...(anyRoutingProtocolEnabled && {
         ...(form.hostChain !== undefined && { hostChain: form.hostChain }),
       }),
@@ -954,8 +975,10 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
         proxyProfiles={proxyProfiles}
         identities={identities}
         selectedProxyProfileId={form.proxyProfileId}
+        directProxy={form.directProxy}
         onUpdateProxy={updateProxyConfig}
         onSelectProxyProfile={selectProxyProfile}
+        onSelectDirectProxy={selectDirectProxy}
         onClearProxy={clearProxyConfig}
         onBack={() => setActiveSubPanel("none")}
         onCancel={onCancel}

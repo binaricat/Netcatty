@@ -1,9 +1,9 @@
 [
   {
     "id": "com.binaricat.netcatty-database",
-    "version": "0.3.0",
+    "version": "0.3.2",
     "repository": "binaricat/netcatty-database-plugin",
-    "commit": "e198669e6a2db84ccdbaa5687464bc77113a08db",
+    "commit": "81c3dd7ad9193b0d3a44df1531daeb6c758b4ee8",
     "icon": {
       "kind": "package",
       "light": "assets/plugin-icon-light.png",
@@ -16,9 +16,9 @@
   },
   {
     "id": "com.binaricat.netcatty-monitor",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "repository": "binaricat/netcatty-monitor-plugin",
-    "commit": "580f8aeecb47431ba3fd575e6344fca4abc233ae",
+    "commit": "bee26d2092666940c881f93b83d923550571fe63",
     "icon": {
       "kind": "package",
       "light": "assets/plugin-icon-light.png",

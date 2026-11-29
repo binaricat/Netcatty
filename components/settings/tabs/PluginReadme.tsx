@@ -153,6 +153,31 @@ function renderHtmlAst(nodes: HtmlAstNode[], images: Record<string, string>, dep
     const center = attrs.align?.toLowerCase() === 'center' ? ' text-center' : '';
 
     if (tag === 'picture') {
+      const darkSrc = node.children.find((child) =>
+        child.kind === 'element'
+        && child.tag === 'source'
+        && /prefers-color-scheme:\s*dark/i.test(child.attrs.media ?? ''))?.attrs.srcset?.trim();
+      const lightSrc = node.children.find((child) =>
+        child.kind === 'element'
+        && child.tag === 'source'
+        && /prefers-color-scheme:\s*light/i.test(child.attrs.media ?? ''))?.attrs.srcset?.trim();
+      const imgChild = node.children.find((child) => child.kind === 'element' && child.tag === 'img');
+      const alt = imgChild && imgChild.kind === 'element' ? (imgChild.attrs.alt ?? '') : '';
+      const darkData = darkSrc && Object.hasOwn(images, darkSrc) && DATA_PNG_RE.test(images[darkSrc]) ? images[darkSrc] : undefined;
+      const lightData = lightSrc && Object.hasOwn(images, lightSrc) && DATA_PNG_RE.test(images[lightSrc]) ? images[lightSrc] : undefined;
+      if (darkData && lightData) {
+        out.push(
+          <React.Fragment key={idx}>
+            <img src={lightData} alt={alt} className="my-2 inline-block max-w-full rounded-md border border-border/50 dark:hidden" />
+            <img src={darkData} alt={alt} className="my-2 hidden max-w-full rounded-md border border-border/50 dark:inline-block" />
+          </React.Fragment>,
+        );
+        return;
+      }
+      if (darkData || lightData) {
+        out.push(<img key={idx} src={darkData ?? lightData} alt={alt} className="my-2 inline-block max-w-full rounded-md border border-border/50" />);
+        return;
+      }
       if (hasVisibleContent(children)) out.push(<React.Fragment key={idx}>{children}</React.Fragment>);
       return;
     }
@@ -316,7 +341,7 @@ function renderNode(node: Root | RootContent, key: number, images: Record<string
     case 'image': {
       const src = Object.hasOwn(images, node.url) ? images[node.url] : undefined;
       return src && DATA_PNG_RE.test(src)
-        ? <img key={key} src={src} alt={node.alt ?? ''} className="my-2 max-w-full rounded" />
+        ? <img key={key} src={src} alt={node.alt ?? ''} className="my-2 max-w-full rounded-md border border-border/50" />
         : <span key={key} className="text-muted-foreground">[{node.alt ?? 'image'}]</span>;
     }
     case 'imageReference': return <span key={key} className="text-muted-foreground">[{node.alt ?? 'image'}]</span>;

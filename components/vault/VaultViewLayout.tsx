@@ -868,14 +868,13 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
 
           <div
             className={cn(
-              "mt-auto shrink-0 pb-4 space-y-1",
+              "mt-auto shrink-0 pb-4",
               sidebarCollapsed ? "px-1.5" : "px-2.5",
             )}
           >
             <VaultNavCustomizePopover
               open={isNavCustomizeOpen}
               onOpenChange={setIsNavCustomizeOpen}
-              collapsed={sidebarCollapsed}
               items={customizeNavItems}
               isCustomized={Boolean(vaultNavConfig?.isCustomized)}
               onToggleVisible={handleToggleVaultNavItemVisible}

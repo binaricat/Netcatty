@@ -196,9 +196,26 @@ test("extended surface and widget events validate schema and bound detail payloa
   const f = fixture(); await open(f);
   await f.host.event("instance-1", { nodeId: "1", type: "contextmenu", x: 42, y: 84 }, f.sender);
   await f.host.event("instance-1", { nodeId: "1", type: "dblclick", x: 10, y: 20 }, f.sender);
+  await f.host.event("instance-1", { nodeId: "1", type: "pointerdown", x: 120, y: 80, pointerId: 1, button: 0, buttons: 1, pointerType: "mouse" }, f.sender);
+  await f.host.event("instance-1", { nodeId: "1", type: "pointermove", x: 165, y: 95, pointerId: 1, button: -1, buttons: 1, pointerType: "mouse", shiftKey: true }, f.sender);
+  await f.host.event("instance-1", { nodeId: "1", type: "pointerup", x: 165, y: 95, pointerId: 1, button: 0, buttons: 0, pointerType: "mouse" }, f.sender);
+  await f.host.event("instance-1", { nodeId: "1", type: "pointercancel", x: -10, y: 40, pointerId: 1, button: -1, buttons: 0 }, f.sender);
+  await f.host.event("instance-1", { nodeId: "1", type: "wheel", x: 200, y: 150, deltaX: 0, deltaY: -120.5, deltaMode: 0, ctrlKey: true }, f.sender);
+  assert.equal(f.notifications.at(-1)[2].message.event.type, "wheel");
+  assert.equal(f.notifications.at(-1)[2].message.event.deltaY, -120.5);
   await f.host.event("instance-1", { nodeId: "1", type: "scroll", scrollTop: 100, scrollLeft: 0, clientHeight: 400, clientWidth: 600 }, f.sender);
   await f.host.event("instance-1", { nodeId: "1", type: "widget", widgetEvent: "execute", detail: { value: "SELECT 1;", currentStatement: "SELECT 1" } }, f.sender);
   assert.equal(f.notifications.at(-1)[2].message.event.widgetEvent, "execute");
+  for (const invalid of [
+    { nodeId: "1", type: "pointerdown", pointerId: 1.5 },
+    { nodeId: "1", type: "pointerdown", button: -2 },
+    { nodeId: "1", type: "pointerdown", buttons: -1 },
+    { nodeId: "1", type: "pointerdown", pointerType: "stylus" },
+    { nodeId: "1", type: "wheel", deltaMode: 3 },
+    { nodeId: "1", type: "wheel", deltaY: -100, unknownField: true },
+  ]) {
+    await assert.rejects(f.host.event("instance-1", invalid, f.sender), /Invalid plugin view event/);
+  }
   await assert.rejects(
     f.host.event("instance-1", { nodeId: "1", type: "widget", widgetEvent: "change", detail: { value: "x".repeat(260 * 1024) } }, f.sender),
     /exceeds limits/,

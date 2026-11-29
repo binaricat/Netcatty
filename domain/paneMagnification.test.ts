@@ -2,14 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  canMagnifyPaneSurface,
   getAvailablePaneMagnificationController,
   getPaneMagnificationShortcutLabel,
+  getWorkspacePaneOuterEdges,
   isPaneMagnificationSelectionValid,
   PANE_MAGNIFICATION_DURATION_MS,
+  pruneMagnifiedPanesByTab,
+  resolveNextMagnifiedSurfaceBounds,
   resolvePaneMagnificationCandidate,
   resolvePaneMagnificationLayoutGeometry,
   resolvePaneMagnificationStyle,
   resolveTwoPaneMagnificationStyle,
+  setTabMagnifiedPane,
+  shouldAnimatePaneMagnificationTransition,
   snapCssRectToDevicePixels,
   type PaneMagnificationController,
 } from './paneMagnification.ts';
@@ -298,4 +304,161 @@ test('keeps a valid magnified pane focused and rejects a single-pane surface', (
     sidePanelPanes: [],
     current: null,
   }), null);
+});
+
+test('canMagnifyPaneSurface disables magnification for a lone terminal without a side panel', () => {
+  assert.equal(canMagnifyPaneSurface(0, 0), false);
+  assert.equal(canMagnifyPaneSurface(1, 0), false);
+  assert.equal(canMagnifyPaneSurface(0, 1), false);
+  assert.equal(canMagnifyPaneSurface(1, 1), true);
+  assert.equal(canMagnifyPaneSurface(2, 0), true);
+});
+
+test('getWorkspacePaneOuterEdges identifies bottom-left and bottom-right corner panes in nested splits', () => {
+  const root = {
+    id: 'root',
+    type: 'split' as const,
+    direction: 'vertical' as const,
+    children: [
+      { id: 'left', type: 'pane' as const, sessionId: 's-left' },
+      {
+        id: 'right-col',
+        type: 'split' as const,
+        direction: 'horizontal' as const,
+        children: [
+          { id: 'top-right', type: 'pane' as const, sessionId: 's-top-right' },
+          { id: 'bottom-right', type: 'pane' as const, sessionId: 's-bottom-right' },
+        ],
+      },
+    ],
+  };
+
+  assert.deepEqual(getWorkspacePaneOuterEdges(root, 's-left'), {
+    left: true,
+    right: false,
+    top: true,
+    bottom: true,
+  });
+  assert.deepEqual(getWorkspacePaneOuterEdges(root, 's-top-right'), {
+    left: false,
+    right: true,
+    top: true,
+    bottom: false,
+  });
+  assert.deepEqual(getWorkspacePaneOuterEdges(root, 's-bottom-right'), {
+    left: false,
+    right: true,
+    top: false,
+    bottom: true,
+  });
+  assert.deepEqual(getWorkspacePaneOuterEdges(root, 'missing'), {
+    left: false,
+    right: false,
+    top: false,
+    bottom: false,
+  });
+});
+
+test('shouldAnimatePaneMagnificationTransition skips zoom animation on tab-switch restore', () => {
+  // User triggers magnify on active visible tab -> animate
+  assert.equal(shouldAnimatePaneMagnificationTransition({
+    wasVisible: true,
+    isVisible: true,
+    wasMagnified: false,
+    isMagnified: true,
+  }), true);
+  // User triggers restore on active visible tab -> animate
+  assert.equal(shouldAnimatePaneMagnificationTransition({
+    wasVisible: true,
+    isVisible: true,
+    wasMagnified: true,
+    isMagnified: false,
+  }), true);
+  // Switching back to an already-magnified tab -> no animation
+  assert.equal(shouldAnimatePaneMagnificationTransition({
+    wasVisible: false,
+    isVisible: true,
+    wasMagnified: false,
+    isMagnified: true,
+  }), false);
+  // Switching away from a magnified tab -> no animation
+  assert.equal(shouldAnimatePaneMagnificationTransition({
+    wasVisible: true,
+    isVisible: false,
+    wasMagnified: true,
+    isMagnified: false,
+  }), false);
+});
+
+test('resolvePaneMagnificationStyle omits transition properties when animate is false', () => {
+  const original = { left: '0px', top: '0px', width: '500px', height: '400px' };
+  const surface = { left: 0, top: 40, width: 1000, height: 800 };
+  const origin = { left: 0, top: 40, width: 1000, height: 800 };
+  const snapped = resolvePaneMagnificationStyle(original, true, surface, 1, origin, false);
+
+  assert.equal(snapped.position, 'fixed');
+  assert.equal(snapped.zIndex, 50);
+  assert.equal(snapped.transitionProperty, undefined);
+  assert.equal(snapped.transitionDuration, undefined);
+  assert.equal(snapped.transitionTimingFunction, undefined);
+  assert.equal(snapped.left, '12px');
+  assert.equal(snapped.top, '12px');
+  assert.equal(snapped.width, '976px');
+  assert.equal(snapped.height, '776px');
+});
+
+test('per-tab magnification map preserves independent tab states and prunes closed panes', () => {
+  let byTab = new Map();
+  byTab = new Map(setTabMagnifiedPane(byTab, 'tab-a', { kind: 'terminal', sessionId: 's1' }));
+  byTab = new Map(setTabMagnifiedPane(byTab, 'tab-b', { kind: 'side-panel', paneId: 'p1', tool: 'sftp' }));
+
+  assert.deepEqual(byTab.get('tab-a'), { kind: 'terminal', sessionId: 's1' });
+  assert.deepEqual(byTab.get('tab-b'), { kind: 'side-panel', paneId: 'p1', tool: 'sftp' });
+
+  const pruned = pruneMagnifiedPanesByTab(
+    byTab,
+    [{ tabId: 'tab-a', sessionId: 's1' }],
+    [],
+  );
+  assert.deepEqual(pruned.get('tab-a'), { kind: 'terminal', sessionId: 's1' });
+  assert.equal(pruned.has('tab-b'), false);
+
+  const cleared = setTabMagnifiedPane(pruned, 'tab-a', null);
+  assert.equal(cleared.size, 0);
+});
+
+test('resolveNextMagnifiedSurfaceBounds preserves entry animation on unchanged initial ResizeObserver callback', () => {
+  const initial = {
+    left: 0,
+    top: 40,
+    width: 1200,
+    height: 800,
+    layoutOrigin: { left: 0, top: 40, width: 1200, height: 800 },
+    animate: true,
+  };
+  // Unchanged resize notification with animate=false must preserve initial animate=true reference
+  const afterInitialObserver = resolveNextMagnifiedSurfaceBounds(initial, {
+    ...initial,
+    layoutOrigin: { ...initial.layoutOrigin },
+    animate: false,
+  });
+  assert.equal(afterInitialObserver, initial);
+  assert.equal(afterInitialObserver.animate, true);
+
+  // Real surface resize updates bounds with animate=false
+  const resized = resolveNextMagnifiedSurfaceBounds(initial, {
+    ...initial,
+    width: 1400,
+    layoutOrigin: { ...initial.layoutOrigin, width: 1400 },
+    animate: false,
+  });
+  assert.equal(resized.width, 1400);
+  assert.equal(resized.animate, false);
+
+  // Restoring from hidden tab (current=null) applies animate=false immediately
+  const restored = resolveNextMagnifiedSurfaceBounds(null, {
+    ...initial,
+    animate: false,
+  });
+  assert.equal(restored.animate, false);
 });

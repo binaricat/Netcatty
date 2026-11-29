@@ -15,6 +15,7 @@ const GUTTER_WIDTH = 64;
 const DEFAULT_COL_WIDTH = 156;
 const MIN_COL_WIDTH = 68;
 const MAX_COL_WIDTH = 640;
+export const SORT_CLICK_DEBOUNCE_MS = 500;
 
 export interface PluginDataGridProps extends PluginDataGridWidgetProps {
   onWidgetEvent: PluginWidgetEventCallback;
@@ -60,6 +61,7 @@ export function PluginDataGrid({
   const scrollRef = useRef<HTMLDivElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSortClickAtRef = useRef<number | null>(null);
 
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
   const [activeCell, setActiveCell] = useState<{ rowIndex: number; colIndex: number } | null>(null);
@@ -88,6 +90,22 @@ export function PluginDataGrid({
     [columns, hiddenSet],
   );
   const totalRows = rows.length + insertedRows.length;
+
+  useEffect(() => {
+    if (!editingCell) return;
+    const colAtIdx = visibleCols[editingCell.colIndex];
+    const invalidRow =
+      editingCell.rowIndex < 0 || editingCell.rowIndex >= totalRows || deletedSet.has(editingCell.rowIndex);
+    const invalidCol = !colAtIdx || colAtIdx.col.name !== editingCell.colName;
+    if (invalidRow || invalidCol) {
+      if (blurTimerRef.current !== null) {
+        clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+      editingCellRef.current = null;
+      setEditingCell(null);
+    }
+  }, [editingCell, totalRows, deletedSet, visibleCols]);
 
   const getColWidth = useCallback((col: PluginDataGridColumn): number => {
     const custom = colWidths[col.name];
@@ -207,8 +225,18 @@ export function PluginDataGrid({
     onWidgetEvent('rowSelect', { selectedRowIndices: next });
   }, [totalRows, selectedSet.size, onWidgetEvent]);
 
-  const handleSortClick = useCallback((col: PluginDataGridColumn) => {
+  const handleSortClick = useCallback((col: PluginDataGridColumn, event?: React.MouseEvent<HTMLButtonElement>) => {
     if (col.sortable === false) return;
+    if (event && event.detail > 1) return;
+    const now = Date.now();
+    if (
+      lastSortClickAtRef.current !== null &&
+      now >= lastSortClickAtRef.current &&
+      now - lastSortClickAtRef.current < SORT_CLICK_DEBOUNCE_MS
+    ) {
+      return;
+    }
+    lastSortClickAtRef.current = now;
     const nextDirection = sort?.column === col.name && sort.direction === 'asc' ? 'desc' : 'asc';
     onWidgetEvent('sortChange', { column: col.name, direction: nextDirection });
   }, [sort, onWidgetEvent]);
@@ -436,7 +464,11 @@ export function PluginDataGrid({
                       <button
                         type="button"
                         disabled={!sortable}
-                        onClick={() => handleSortClick(col)}
+                        onClick={(event) => handleSortClick(col, event)}
+                        onDoubleClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }}
                         className={`flex min-w-0 flex-1 items-center gap-1.5 text-left ${sortable ? 'cursor-pointer hover:text-primary' : 'cursor-default'}`}
                         title={col.foreignKey
                           ? `${col.name}${col.type ? ` (${col.type})` : ''} -> ${col.foreignKey.schema ? `${col.foreignKey.schema}.` : ''}${col.foreignKey.table}.${col.foreignKey.column}`

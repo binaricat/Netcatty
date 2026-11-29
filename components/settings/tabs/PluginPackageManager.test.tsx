@@ -54,3 +54,32 @@ test('package detail renders manifest resources as text and explains advanced au
   assert.doesNotMatch(html, /before granting/);
   assert.match(html, /aaaaaaaaaaaaaaaa/);
 });
+
+test('installed cards and detail header expose one-click emerald Update action when an update is available', () => {
+  const plugin = {
+    id: 'com.example.synthetic', enabled: true, activeVersion: '1.0.0',
+    source: { id: 'official', kind: 'official', name: 'Official', origin: 'https://plugins.netcatty.app' },
+    manifest: { manifestVersion: 1, id: 'com.example.synthetic', name: 'Synthetic', publisher: 'Publisher', version: '1.0.0', engines: { netcatty: '*', api: '*' }, main: { browser: 'index.js' } },
+    runtime: { status: 'running', kind: 'browser', lastError: null, quarantinedAt: null },
+  } as NetcattyInstalledPlugin;
+  const manager = { plugins: [plugin], available: true, statusKnown: true, busy: false } as ReturnType<typeof usePluginManager>;
+  const updates = {
+    result: { checkedAt: 1, checked: 1, skipped: 0, failedSources: 0, updates: [{ pluginId: plugin.id, sourceId: 'official', installedVersion: '1.0.0', availableVersion: '1.2.0' }] },
+    error: null, busy: false, updatingId: null, updateError: null, async check() {}, async installUpdate() {},
+  };
+  const cardHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginPackageManager manager={manager} updates={updates} initialSelectedId={null} /></I18nProvider>);
+  assert.match(cardHtml, /data-plugin-card-update="com\.example\.synthetic"/);
+  assert.match(cardHtml, /bg-emerald-600/);
+  assert.match(cardHtml, /Update 1\.2\.0/);
+
+  const detailHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginPackageManager manager={manager} updates={updates} initialSelectedId={plugin.id} /></I18nProvider>);
+  assert.match(detailHtml, /data-plugin-detail-update="com\.example\.synthetic"/);
+  assert.match(detailHtml, /bg-emerald-600/);
+  assert.ok(detailHtml.indexOf('Update 1.2.0') < detailHtml.indexOf('>Enabled</button>'));
+  assert.match(detailHtml, /data-plugin-readme-section=""/);
+  assert.match(detailHtml, /data-plugin-permissions-section=""/);
+  assert.ok(
+    detailHtml.indexOf('data-plugin-readme-section=""') < detailHtml.indexOf('data-plugin-permissions-section=""'),
+    'installed marketplace plugin detail renders README before Compatibility and permissions',
+  );
+});

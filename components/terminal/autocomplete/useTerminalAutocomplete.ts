@@ -1340,7 +1340,7 @@ export function useTerminalAutocomplete(
     [handleCommandHistoryCleared],
   );
 
-  /** Accept a snippet: clear the matched word (or the whole line for a script
+  /** Accept a snippet: clear the matched label or word (or the whole line for a script
    *  or a shell prompt), then run it via onAcceptSnippet. */
   const acceptSnippet = useCallback((snippet: Snippet): boolean => {
     const term = termRef.current;
@@ -1358,6 +1358,7 @@ export function useTerminalAutocomplete(
           os: hostOsRef.current,
           promptText: prompt.promptText,
           snippetKind: snippet.kind,
+          snippetLabel: snippet.label,
         });
         if (clearSequence) writeToTerminal(clearSequence);
       }
