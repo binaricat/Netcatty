@@ -46,9 +46,9 @@ Object.defineProperty(globalThis, "localStorage", {
 Object.defineProperty(globalThis, "window", {
   value: {
     netcatty: {
-      listFigSpecs: async () => ["su", "readlink", "date", "base64", "cp", "mv", "rm", "find", "ls", "kubectl", "make", "nvm", "airflow", "mdfind"],
+      listFigSpecs: async () => ["su", "readlink", "date", "base64", "cp", "mv", "rm", "find", "ls", "bzip2", "kubectl", "make", "nvm", "airflow", "mdfind"],
       loadFigSpec: async (name: string, hostOs?: string) =>
-        ["cp", "mv", "rm", "find", "ls", "kubectl", "make", "nvm", "airflow", "mdfind"].includes(name)
+        ["cp", "mv", "rm", "find", "ls", "bzip2", "kubectl", "make", "nvm", "airflow", "mdfind"].includes(name)
           ? loadFigSpec(electronDir, name, hostOs)
           : byPlatform[hostOs ?? "linux"]?.[name] ?? null,
     },
@@ -284,8 +284,16 @@ test("GNU ls uses correct Linux option meanings", async () => {
   );
 });
 
+test("bzip2 imported spec localizes and inserts correctly", async () => {
+  const items = await suggestions("bzip2 -", "linux", "zh-CN");
+  assert.equal(items.find((item) => item.displayText === "-d")?.description, "强制解压缩");
+  assert.equal(items.find((item) => item.displayText === "-d")?.text, "bzip2 -d");
+  assert.equal(items.find((item) => item.displayText === "--best")?.description, "等同于 -9");
+  assert.equal(items.find((item) => item.displayText === "--best")?.text, "bzip2 --best");
+});
+
 test("mv and rm platform specs have complete Simplified and Traditional Chinese descriptions", async () => {
-  for (const [command, os] of [["mv", "linux"], ["mv", "macos"], ["rm", "linux"], ["rm", "macos"], ["find", "linux"], ["find", "macos"], ["ls", "linux"], ["ls", "macos"]]) {
+  for (const [command, os] of [["mv", "linux"], ["mv", "macos"], ["rm", "linux"], ["rm", "macos"], ["find", "linux"], ["find", "macos"], ["ls", "linux"], ["ls", "macos"], ["bzip2", "linux"], ["bzip2", "macos"]]) {
     const spec = await loadFigSpec(electronDir, command, os);
     assert.ok(spec);
     for (const [locale, dictionary] of Object.entries(dictionaries)) {

@@ -68,6 +68,7 @@ export const COMMAND_DESCRIPTIONS: Record<string, CommandDescription> = {
   "bw": { en: "Bitwarden CLI", zhCN: "Bitwarden 命令行工具", zhTW: "Bitwarden 命令列工具" },
   "bwdc": { en: "Bitwarden Directory Connector", zhCN: "Bitwarden 目录连接器", zhTW: "Bitwarden 目錄連接器" },
   "bws": { en: "Bitwarden Secrets Manager CLI", zhCN: "Bitwarden Secrets Manager 命令行工具", zhTW: "Bitwarden Secrets Manager 命令列工具" },
+  "bzip2": { en: "Block-sorting file compressor", zhCN: "块排序文件压缩工具", zhTW: "塊排序檔案壓縮工具" },
   "c++": { en: "C++ compiler", zhCN: "C++ 编译器", zhTW: "C++ 編譯器" },
   "caffeinate": { en: "Prevent the system from sleeping on behalf of a utility", zhCN: "代表某个工具阻止系统休眠", zhTW: "代表某個工具阻止系統休眠" },
   "cal": { en: "Displays a calendar and the date of Easter", zhCN: "显示日历和复活节日期", zhTW: "顯示日曆和復活節日期" },
