@@ -704,3 +704,107 @@ test('RemoteImageElement renders a transparent placeholder while loading and nev
     Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
   }
 });
+
+test('PluginDataGrid clears stale editingCell and pending blur timer when insertedRows shrink or row is deleted', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost', pretendToBeVisual: true });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'FocusEvent', 'ShadowRoot']) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, {
+      configurable: true,
+      writable: true,
+      value: key === 'window' ? dom.window : dom.window[key as keyof typeof dom.window],
+    });
+  }
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
+  Object.assign(dom.window, {
+    ResizeObserver: class {
+      private cb: (entries: unknown[]) => void;
+      constructor(cb: (entries: unknown[]) => void) { this.cb = cb; }
+      observe(target: Element) {
+        this.cb([{ target, borderBoxSize: [{ inlineSize: 800, blockSize: 600 }], contentRect: { width: 800, height: 600 } }]);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+  dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({
+    x: 0, y: 0, width: 800, height: 600, top: 0, left: 0, right: 800, bottom: 600, toJSON() {},
+  });
+
+  const { act } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { PluginRemoteSurface } = await import('./PluginRemoteSurface');
+
+  const events: Array<Record<string, unknown>> = [];
+  const makeTree = (insertedRows: Array<Record<string, unknown>>, deletedRowIndices: number[] = []) => ({
+    children: [
+      {
+        id: 'grid',
+        type: 1,
+        element: 'div',
+        attributes: {
+          'data-plugin-widget': 'data-grid',
+          'data-plugin-widget-props': JSON.stringify({
+            columns: [
+              { name: 'id', type: 'INTEGER', primaryKey: true },
+              { name: 'name', type: 'TEXT' },
+            ],
+            rows: [[1, 'Alice']],
+            insertedRows,
+            deletedRowIndices,
+            editable: true,
+          }),
+        },
+        children: [],
+      },
+    ],
+  });
+
+  const root = createRoot(document.getElementById('root')!);
+  try {
+    await act(async () => {
+      root.render(<PluginRemoteSurface tree={makeTree([{ id: null, name: null }])} css="" onEvent={(e) => events.push(e as unknown as Record<string, unknown>)} />);
+    });
+
+    const gridHost = document.querySelector('[data-plugin-widget-node="grid"]') as HTMLElement;
+    const insertedNameCell = gridHost.querySelector('[role="gridcell"][data-row-index="1"][data-col-name="name"]') as HTMLElement;
+    assert.ok(insertedNameCell, 'inserted row cell rendered');
+    await act(async () => {
+      insertedNameCell.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }));
+    });
+    const input = gridHost.querySelector('[role="gridcell"][data-row-index="1"][data-col-name="name"] input') as HTMLInputElement;
+    assert.ok(input, 'cell input opened on inserted row');
+    await act(async () => {
+      input.dispatchEvent(new dom.window.FocusEvent('blur', { bubbles: false }));
+    });
+
+    // Discard insertedRows immediately after blur and before blurTimeout(0) fires
+    await act(async () => {
+      root.render(<PluginRemoteSurface tree={makeTree([])} css="" onEvent={(e) => events.push(e as unknown as Record<string, unknown>)} />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    assert.equal(
+      events.some((e) => e.widgetEvent === 'cellEdit' && (e.detail as { rowIndex?: number })?.rowIndex === 1),
+      false,
+      'discarding inserted row must cancel pending blur cellEdit for removed row',
+    );
+
+    // Re-adding an inserted row must NOT reopen the stale editing input
+    await act(async () => {
+      root.render(<PluginRemoteSurface tree={makeTree([{ id: null, name: null }])} css="" onEvent={(e) => events.push(e as unknown as Record<string, unknown>)} />);
+    });
+    assert.equal(
+      gridHost.querySelector('[role="gridcell"][data-row-index="1"][data-col-name="name"] input'),
+      null,
+      're-adding inserted row starts clean without stale editingCell input',
+    );
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, value] of saved) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); }
+    Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+  }
+});
