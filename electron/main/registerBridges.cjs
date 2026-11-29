@@ -2,7 +2,7 @@
 
 let cloudSyncSessionPassword = null;
 const perfTrace = require("../perfTrace.cjs");
-const { readClipboardFiles, readClipboardImage, hasClipboardImage } = require("../bridges/clipboardFiles.cjs");
+const { readClipboardFiles, readClipboardImage, readClipboardImagePngBytes, hasClipboardImage } = require("../bridges/clipboardFiles.cjs");
 const { registerSystemNotificationHandlers } = require("../bridges/systemNotification.cjs");
 const {
   installWindowAttention,
@@ -1205,6 +1205,10 @@ function createBridgeRegistrar(context) {
 
     ipcMain.handle("netcatty:clipboard:readImage", async () => {
       return await readClipboardImage({ clipboard, fsImpl: fs, tempDirBridge });
+    });
+
+    ipcMain.handle("netcatty:clipboard:readImagePng", async () => {
+      return await readClipboardImagePngBytes({ clipboard });
     });
 
     ipcMain.handle("netcatty:clipboard:hasImage", async () => {

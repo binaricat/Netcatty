@@ -11,6 +11,7 @@ const {
   parseClipboardTextFilePaths,
   readClipboardFiles,
   readClipboardImage,
+  readClipboardImagePngBytes,
 } = require("./clipboardFiles.cjs");
 
 const createFs = (entries) => ({
@@ -156,6 +157,59 @@ test("creates stable clipboard image file names", () => {
     createClipboardImageFileName(new Date(2026, 5, 11, 3, 4, 5, 6)),
     "netcatty-paste-20260611-030405-006.png",
   );
+});
+
+test("reads native clipboard PNG bytes without a temp directory", async () => {
+  const content = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const result = await readClipboardImagePngBytes({
+    clipboard: {
+      readImage: () => ({ isEmpty: () => false, toPNG: () => content }),
+      read: () => assert.fail("native image read should take precedence"),
+    },
+  });
+
+  assert.deepEqual(result, content);
+});
+
+test("PNG bytes helper returns null for empty native images or PNG buffers", async () => {
+  assert.equal(await readClipboardImagePngBytes({
+    clipboard: {
+      readImage: () => ({
+        isEmpty: () => true,
+        toPNG: () => assert.fail("empty image must not be encoded"),
+      }),
+    },
+  }), null);
+  assert.equal(await readClipboardImagePngBytes({
+    clipboard: { readImage: () => ({ toPNG: () => Buffer.alloc(0) }) },
+  }), null);
+});
+
+test("PNG bytes helper returns null for missing or failing clipboard reads", async () => {
+  assert.equal(await readClipboardImagePngBytes(), null);
+  assert.equal(await readClipboardImagePngBytes({
+    clipboard: { readImage: () => { throw new Error("clipboard unavailable"); } },
+  }), null);
+});
+
+test("PNG bytes helper converts async clipboard images through nativeImage", async () => {
+  const rawBytes = Buffer.from("jpeg");
+  const pngBytes = Buffer.from("png");
+  const result = await readClipboardImagePngBytes({
+    clipboard: {
+      read: async () => [{
+        types: ["image/jpeg"],
+        getType: async () => new Blob([rawBytes], { type: "image/jpeg" }),
+      }],
+    },
+    nativeImageImpl: {
+      createFromBuffer: (bytes) => {
+        assert.deepEqual(bytes, rawBytes);
+        return { isEmpty: () => false, toPNG: () => pngBytes };
+      },
+    },
+  });
+  assert.deepEqual(result, pngBytes);
 });
 
 test("writes clipboard image to Netcatty temp directory", async () => {
@@ -346,6 +400,7 @@ test("readClipboardImage and hasClipboardImage support Electron 44+ async W3C cl
   };
 
   assert.equal(await hasClipboardImage({ clipboard }), true);
+  assert.deepEqual(await readClipboardImagePngBytes({ clipboard }), pngBytes);
   const saved = await readClipboardImage({
     clipboard,
     fsImpl: {

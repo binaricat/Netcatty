@@ -2047,6 +2047,9 @@ function createPreloadApi(ctx) {
   readClipboardImage: async () => {
     return ipcRenderer.invoke("netcatty:clipboard:readImage");
   },
+  readClipboardImagePng: async () => {
+    return ipcRenderer.invoke("netcatty:clipboard:readImagePng");
+  },
   hasClipboardImage: async () => {
     return ipcRenderer.invoke("netcatty:clipboard:hasImage");
   },

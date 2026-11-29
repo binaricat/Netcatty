@@ -9,6 +9,8 @@ import React, {
 } from 'react';
 import { AlertCircle, UploadCloud } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { useClipboardBackend } from '../../application/state/useClipboardBackend';
+import { fingerprintRdpClipboardPng, selectRdpClipboardData } from '../../domain/rdpClipboard';
 import {
   computeMonitorVirtualBounds,
   mapViewportToVirtualDesktopCoords,
@@ -186,6 +188,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     ref,
   ) {
     const { t } = useI18n();
+    const { readClipboardImagePng } = useClipboardBackend();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const viewportRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -200,6 +203,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const audioPlayerRef = useRef<RdpAudioPlayer | null>(null);
     const lastAltRightUpRef = useRef(0);
     const lastRemoteClipboardTextRef = useRef('');
+    const lastClipboardPngFingerprintRef = useRef<string | null>(null);
     const uploadedFilesRef = useRef<File[]>([]);
     const uploadTransferIdRef = useRef<string>('');
     const uploadedHighWaterByIndexRef = useRef<Map<number, number>>(new Map());
@@ -601,21 +605,33 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const mod = modRef.current;
       if (!session || !mod) return;
       try {
-        const text = await navigator.clipboard?.readText();
-        if (text && (force || text !== lastRemoteClipboardTextRef.current)) {
-          lastRemoteClipboardTextRef.current = text;
-          const data = new mod.ClipboardData();
-          try {
-            data.addText('text/plain', text);
-            await session.onClipboardPaste(data);
-          } finally {
-            try { data.free(); } catch { /* ignore */ }
-          }
+        // A denied or unsupported read of one format must not block the other.
+        const [textResult, pngResult] = await Promise.allSettled([
+          Promise.resolve().then(() => navigator.clipboard?.readText()),
+          readClipboardImagePng(),
+        ]);
+        const { text, pngBytes, pngFingerprint } = selectRdpClipboardData({
+          text: textResult.status === 'fulfilled' ? textResult.value : null,
+          pngBytes: pngResult.status === 'fulfilled' ? pngResult.value : null,
+          lastText: lastRemoteClipboardTextRef.current,
+          lastPngFingerprint: lastClipboardPngFingerprintRef.current,
+          force,
+        });
+        if (!text && !pngBytes) return;
+        const data = new mod.ClipboardData();
+        try {
+          if (text) data.addText('text/plain', text);
+          if (pngBytes) data.addBinary('image/png', pngBytes);
+          if (text) lastRemoteClipboardTextRef.current = text;
+          if (pngFingerprint) lastClipboardPngFingerprintRef.current = pngFingerprint;
+          await session.onClipboardPaste(data);
+        } finally {
+          try { data.free(); } catch { /* ignore */ }
         }
       } catch {
         // Clipboard permission or empty
       }
-    }, []);
+    }, [readClipboardImagePng]);
 
     const syncClipboardNow = useCallback(() => syncLocalClipboardToRdp(true), [syncLocalClipboardToRdp]);
 
@@ -1168,6 +1184,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                 pngBytes = val;
               }
             }
+            if (pngBytes) lastClipboardPngFingerprintRef.current = fingerprintRdpClipboardPng(pngBytes);
             if (pngBytes && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
               const pngCopy = new Uint8Array(pngBytes.byteLength);
               pngCopy.set(pngBytes);

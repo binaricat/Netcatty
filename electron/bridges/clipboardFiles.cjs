@@ -237,16 +237,11 @@ function createClipboardImageFileName(date = new Date()) {
   return `netcatty-paste-${formatClipboardImageTimestamp(date)}.png`;
 }
 
-async function readClipboardImage({
+async function readClipboardImagePngBytes({
   clipboard,
-  fsImpl = fs,
-  tempDirBridge,
   nativeImageImpl = null,
-  now = () => new Date(),
 } = {}) {
-  if (!clipboard || !tempDirBridge?.getTempFilePath) {
-    return null;
-  }
+  if (!clipboard) return null;
 
   try {
     let content = null;
@@ -297,7 +292,24 @@ async function readClipboardImage({
     }
 
     if (!Buffer.isBuffer(content) || content.length === 0) return null;
+    return content;
+  } catch {
+    return null;
+  }
+}
 
+async function readClipboardImage({
+  clipboard,
+  fsImpl = fs,
+  tempDirBridge,
+  nativeImageImpl = null,
+  now = () => new Date(),
+} = {}) {
+  if (!clipboard || !tempDirBridge?.getTempFilePath) return null;
+
+  try {
+    const content = await readClipboardImagePngBytes({ clipboard, nativeImageImpl });
+    if (!content) return null;
     const name = createClipboardImageFileName(now());
     const imagePath = tempDirBridge.getTempFilePath(name);
     await fsImpl.promises.writeFile(imagePath, content);
@@ -381,4 +393,5 @@ module.exports = {
   parseClipboardTextFilePaths,
   readClipboardFiles,
   readClipboardImage,
+  readClipboardImagePngBytes,
 };
