@@ -28,6 +28,7 @@ import {
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
 import type { RemoteDesktopSharedFolder } from '../../infrastructure/remoteDesktop/remoteDesktopSharedFolders';
+import { readLocalRdpClipboard } from '../../infrastructure/remoteDesktop/rdpClipboard';
 import {
   captureFrameFromCanvas,
   type RemoteDesktopCaptureRequest,
@@ -601,12 +602,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const mod = modRef.current;
       if (!session || !mod) return;
       try {
-        const text = await navigator.clipboard?.readText();
-        if (text && (force || text !== lastRemoteClipboardTextRef.current)) {
-          lastRemoteClipboardTextRef.current = text;
+        const { text, pngBytes } = await readLocalRdpClipboard(navigator.clipboard);
+        if (pngBytes || (text && (force || text !== lastRemoteClipboardTextRef.current))) {
+          if (text) lastRemoteClipboardTextRef.current = text;
           const data = new mod.ClipboardData();
           try {
-            data.addText('text/plain', text);
+            if (text) data.addText('text/plain', text);
+            if (pngBytes) data.addBinary('image/png', pngBytes);
             await session.onClipboardPaste(data);
           } finally {
             try { data.free(); } catch { /* ignore */ }
