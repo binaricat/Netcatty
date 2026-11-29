@@ -589,6 +589,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         });
         toast.info(stagedMessage);
       } catch (err) {
+        uploadedFilesRef.current = [];
+        uploadedHighWaterByIndexRef.current.clear();
+        uploadTransferIdRef.current = '';
+        lastUploadProgressEmitRef.current = 0;
         const errMessage = err instanceof Error ? err.message : 'Server does not support clipboard file transfer';
         emitClipboardTransfer({
           id: transferId,
