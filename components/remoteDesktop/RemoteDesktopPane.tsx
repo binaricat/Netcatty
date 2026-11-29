@@ -79,6 +79,7 @@ import {
   VncProtocolIcon,
 } from '../icons/RemoteDesktopIcons';
 import { Button } from '../ui/button';
+import { PortalContainerProvider } from '../ui/portal-container';
 import { toast } from '../ui/toast';
 import {
   trustKnownRemoteDesktopCert,
@@ -208,6 +209,11 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const { t } = useI18n();
   const isRdp = protocol === 'rdp';
   const paneRootRef = useRef<HTMLDivElement | null>(null);
+  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
+  const setPaneRoot = useCallback((node: HTMLDivElement | null) => {
+    paneRootRef.current = node;
+    setPortalContainer(node);
+  }, []);
   const canvasAreaRef = useRef<HTMLDivElement | null>(null);
   const canvasHandleRef = useRef<RemoteDesktopCanvasHandle | null>(null);
   const activeBackendSessionIdRef = useRef<string | null>(null);
@@ -1747,9 +1753,9 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const showRemoteAppNotice =
     isRdp && Boolean(spec.rdpConfig?.remoteApplicationMode) && !remoteAppBannerDismissed;
 
-  return (
+  const paneContent = (
     <div
-      ref={paneRootRef}
+      ref={setPaneRoot}
       className={cn(
         'relative flex h-full w-full flex-col overflow-hidden bg-black text-foreground select-none',
         keyboardGrabActive && 'ring-2 ring-inset ring-primary/80',
@@ -2308,6 +2314,13 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         hostLabel={effectiveLabel}
       />
     </div>
+  );
+
+  // Fullscreen portals must stay inside the pane; windowed menus need to escape its overflow clipping.
+  return (
+    <PortalContainerProvider container={isFullscreen ? portalContainer : null}>
+      {paneContent}
+    </PortalContainerProvider>
   );
 });
 RemoteDesktopPane.displayName = 'RemoteDesktopPane';
