@@ -143,6 +143,7 @@ function createAiPrivacyService({ maxSessions = 64, initialized = true } = {}) {
     if (!redactor) return value;
     try {
       if (operation === "restore") return redactor.restore(value);
+      if (operation === "restoreStrict") return redactor.restore(value, { strict: true });
       // Also validate preserved root keys. Do not use this restored
       // value for redaction: whole-string numeric/boolean aliases must keep
       // their token and type when they cross another model boundary.
@@ -173,6 +174,8 @@ function createAiPrivacyService({ maxSessions = 64, initialized = true } = {}) {
     checkSession,
     redact: (chatSessionId, value) => transform("redact", chatSessionId, value),
     restore: (chatSessionId, value) => transform("restore", chatSessionId, value),
+    // Execution boundaries must reject aliases that this chat does not own.
+    restoreStrict: (chatSessionId, value) => transform("restoreStrict", chatSessionId, value),
     clearSession,
   });
 }

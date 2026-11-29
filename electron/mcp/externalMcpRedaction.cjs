@@ -398,12 +398,12 @@ function createRedactionSession(input, { passthroughUnknownTokens = false } = {}
     ), "", false, state(preserveRootKeys));
   }
 
-  function restore(value) {
+  function restore(value, { strict = false } = {}) {
     return walk(value, (text) => {
       if (originals.has(text)) return originals.get(text);
       return text.replace(RESERVED_TOKEN, (token) => {
         if (!originals.has(token)) {
-          if (passthroughUnknownTokens) {
+          if (passthroughUnknownTokens && !strict) {
             // A malformed prefix can swallow an issued alias up to its closing bracket.
             return token.replace(/\[NC_[a-f0-9]{12}_(?:IP|HOST|SECRET)_\d+\]/g,
               (alias) => originals.has(alias) ? String(originals.get(alias)) : alias);
@@ -428,7 +428,7 @@ function createRedactionSession(input, { passthroughUnknownTokens = false } = {}
   }
   return Object.freeze({
     redact: (value, options) => safeTransform(redact, value, options),
-    restore: (value) => safeTransform(restore, value),
+    restore: (value, options) => safeTransform(restore, value, options),
   });
 }
 

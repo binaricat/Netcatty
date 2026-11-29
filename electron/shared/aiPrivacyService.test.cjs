@@ -137,6 +137,24 @@ test("unknown, malformed, cross-chat and modified aliases stay opaque, including
   assert.equal(service.hasSession("unseen"), false);
 });
 
+test("strict execution restore shares the chat map but rejects unknown aliases", () => {
+  const service = enabledService();
+  const source = { host: "8.8.8.8", token: 123456, secret: false };
+  const masked = service.redact("chat", source);
+  const foreign = service.redact("other-chat", "1.1.1.1");
+  assert.deepEqual(service.restoreStrict("chat", masked), source);
+  for (const value of [
+    "[NC_unknown_IP_1]", foreign, { nested: [foreign] },
+    { [foreign]: "ordinary" }, `[NC_x ${masked.host}]`,
+  ]) {
+    assert.throws(() => service.restoreStrict("chat", value), /could not safely process/);
+  }
+  assert.equal(service.restore("chat", foreign), foreign);
+  assert.equal(service.redact("chat", foreign), foreign);
+  assert.throws(() => service.restoreStrict("unseen", masked), NEW_CHAT);
+  assert.equal(service.hasSession("unseen"), false);
+});
+
 test("outbound privacy scans passwords and addresses inside malformed token spans", () => {
   const service = enabledService({ redactPrivateIps: true });
   for (const source of [
