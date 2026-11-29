@@ -13,7 +13,7 @@ function createManagedPrivacyBoundary(dispatch, privacyService) {
       } });
     }
     const enabled = privacyService.checkSession(chatSessionId);
-    const restored = enabled ? privacyService.restore(chatSessionId, params) : params;
+    const restored = enabled ? privacyService.restoreStrict(chatSessionId, params) : params;
     let result;
     try {
       result = await dispatch(method, restored, {

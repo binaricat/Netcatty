@@ -256,6 +256,47 @@ test("managed aliases stay intact alongside new secrets and do not become learne
   assert.equal(session.redact(token, { acceptExistingTokens: true }), token);
 });
 
+test("AI opt-in keeps unknown aliases opaque alongside known tokens and new secrets", () => {
+  const session = createRedactionSession({ enabled: true }, { passthroughUnknownTokens: true });
+  const known = session.redact("8.8.8.8");
+  const foreign = enabledSession().redact("1.1.1.1");
+  for (const unknown of [foreign, "[NC_unknown]", "[NC_unclosed", known.replace("_IP_", "_HOST_")]) {
+    const source = { [unknown]: [`${known} ${unknown}`, unknown] };
+    assert.deepEqual(session.restore(source), { [unknown]: [`8.8.8.8 ${unknown}`, unknown] });
+    assert.equal(session.restore(`[NC_x ${known} ${unknown}]`), `[NC_x 8.8.8.8 ${unknown}]`);
+    assert.equal(session.restore(`[NC_x ${unknown} ${known}]`), `[NC_x ${unknown} 8.8.8.8]`);
+    assert.deepEqual(session.redact(source, { acceptExistingTokens: true }), source);
+    const masked = session.redact({ password: `raw-prefix${unknown}` }, { acceptExistingTokens: true });
+    // Malformed literals inside a password value are credential text too.
+    if (TOKEN.test(unknown)) assert.equal(masked.password.includes(unknown), true);
+    else assert.match(masked.password, TOKEN);
+    assert.equal(masked.password.includes("raw-prefix"), false);
+    assert.deepEqual(session.restore(masked), { password: `raw-prefix${unknown}` });
+  }
+});
+
+test("AI opt-in scans credentials, IPs and custom patterns inside malformed token spans", () => {
+  for (const prefix of ["[NC_unclosed", "[NC_x"]) {
+    for (const address of ["8.8.8.8", "10.0.0.8"]) {
+      const session = createRedactionSession({
+        enabled: true, redactPrivateIps: true, patterns: ["ACCOUNT-[0-9]+"],
+      }, { passthroughUnknownTokens: true });
+      const suffix = prefix === "[NC_x" ? "]" : "";
+      const source = `${prefix} password=hunter2 host=${address} ACCOUNT-123${suffix}`;
+      const masked = session.redact(source, { acceptExistingTokens: true });
+      assert.equal(masked.startsWith(`${prefix} password=`), true);
+      assert.equal(masked.includes("hunter2"), false);
+      assert.equal(masked.includes(address), false);
+      assert.equal(masked.includes("ACCOUNT-123"), false);
+      assert.match(masked, /password=\[NC_[a-f0-9]{12}_SECRET_\d+\]/);
+      assert.match(masked, /host=\[NC_[a-f0-9]{12}_IP_\d+\]/);
+      assert.equal(session.restore(masked), source);
+      assert.throws(() => enabledSession().redact(source, { acceptExistingTokens: true }),
+        /Unknown External MCP redaction token/);
+    }
+  }
+});
+
 test("managed aliases do not break credential or custom-pattern context around raw fragments", () => {
   const session = enabledSession({ patterns: ["SENSITIVE-BEGIN[\\s\\S]*?SENSITIVE-END"] });
   const token = session.redact("8.8.8.8");
@@ -325,6 +366,7 @@ test("unknown, modified, cross-session tokens and tokens in object keys fail clo
   const issued = session.redact("8.8.8.8");
   for (const unknown of [
     "[NC_unknown_IP_1]", "[NC_unclosed", issued.replace("_IP_", "_HOST_"), `${issued.slice(0, -1)}0]`,
+    `[NC_x ${issued}]`, `[NC_unclosed ${issued}`,
   ]) {
     assert.throws(() => session.restore(`ping ${unknown}`), /Unknown External MCP redaction token/);
     assert.throws(() => session.restore({ [unknown]: "test" }), /Unknown External MCP redaction token/);
