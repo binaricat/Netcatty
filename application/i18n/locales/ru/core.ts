@@ -1271,6 +1271,8 @@ export const ruCoreMessages: Messages = {
   "plugins.sidebar.selectTerminal": "Сначала выберите открытый терминал.",
   "plugins.sidebar.loading": "Загрузка страницы расширения…",
   "plugins.vault.loading": "Загрузка страницы плагина…",
+  "plugins.vault.viewError": "Не удалось отобразить страницу плагина.",
+  "plugins.vault.retry": "Повторить",
   "plugins.interaction.title": "Запрос плагина",
   "plugins.interaction.openUrlTitle": "Открыть внешнюю ссылку?",
   "plugins.interaction.openUrlNote": "Этот плагин запрашивает открытие следующего HTTPS-адреса в браузере по умолчанию:",

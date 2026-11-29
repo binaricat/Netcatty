@@ -1330,6 +1330,8 @@ Resalta el panel dividido enfocado:
   "plugins.sidebar.selectTerminal": "Selecciona primero un terminal abierto.",
   "plugins.sidebar.loading": "Cargando página de extensión…",
   "plugins.vault.loading": "Cargando página del plugin…",
+  "plugins.vault.viewError": "No se pudo renderizar la página del plugin.",
+  "plugins.vault.retry": "Reintentar",
   "plugins.interaction.title": "Solicitud de complemento",
   "plugins.interaction.openUrlTitle": "¿Abrir enlace externo?",
   "plugins.interaction.openUrlNote": "Este complemento solicita abrir la siguiente URL HTTPS en tu navegador predeterminado:",

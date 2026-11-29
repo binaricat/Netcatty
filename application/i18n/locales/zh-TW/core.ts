@@ -1248,6 +1248,8 @@ Vaults 分頁維持扁平，不使用這塊背景。
   "plugins.sidebar.selectTerminal": "請先選擇已開啟的終端。",
   "plugins.sidebar.loading": "正在載入擴充功能頁面…",
   "plugins.vault.loading": "正在載入擴充功能頁面…",
+  "plugins.vault.viewError": "擴充功能頁面無法顯示。",
+  "plugins.vault.retry": "重試",
   "plugins.interaction.title": "外掛請求",
   "plugins.interaction.openUrlTitle": "開啟外部連結？",
   "plugins.interaction.openUrlNote": "此外掛請求在預設瀏覽器中開啟以下 HTTPS 連結：",

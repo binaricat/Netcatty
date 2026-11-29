@@ -223,8 +223,9 @@ export function PluginDataGrid({
     onWidgetEvent('rowSelect', { selectedRowIndices: next });
   }, [totalRows, selectedSet.size, onWidgetEvent]);
 
-  const handleSortClick = useCallback((col: PluginDataGridColumn) => {
+  const handleSortClick = useCallback((col: PluginDataGridColumn, event?: React.MouseEvent<HTMLButtonElement>) => {
     if (col.sortable === false) return;
+    if (event && event.detail > 1) return;
     const nextDirection = sort?.column === col.name && sort.direction === 'asc' ? 'desc' : 'asc';
     onWidgetEvent('sortChange', { column: col.name, direction: nextDirection });
   }, [sort, onWidgetEvent]);
@@ -452,7 +453,11 @@ export function PluginDataGrid({
                       <button
                         type="button"
                         disabled={!sortable}
-                        onClick={() => handleSortClick(col)}
+                        onClick={(event) => handleSortClick(col, event)}
+                        onDoubleClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }}
                         className={`flex min-w-0 flex-1 items-center gap-1.5 text-left ${sortable ? 'cursor-pointer hover:text-primary' : 'cursor-default'}`}
                         title={col.foreignKey
                           ? `${col.name}${col.type ? ` (${col.type})` : ''} -> ${col.foreignKey.schema ? `${col.foreignKey.schema}.` : ''}${col.foreignKey.table}.${col.foreignKey.column}`

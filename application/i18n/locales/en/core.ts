@@ -1330,6 +1330,8 @@ Highlight the focused split pane:
   "plugins.sidebar.selectTerminal": "Select an open terminal first.",
   "plugins.sidebar.loading": "Loading extension page…",
   "plugins.vault.loading": "Loading plugin page…",
+  "plugins.vault.viewError": "The plugin page failed to render.",
+  "plugins.vault.retry": "Retry",
   "plugins.interaction.title": "Plugin request",
   "plugins.interaction.openUrlTitle": "Open external link?",
   "plugins.interaction.openUrlNote": "This plugin wants to open the following HTTPS URL in your default browser:",

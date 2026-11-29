@@ -39,7 +39,11 @@ export function useHostDrawnPluginView({ viewId, version, slot, active, context,
     try {
       const session = pluginViewSessions.acquire(JSON.stringify([resolvedScopeId, key]), bridge, { viewId, scopeId: resolvedScopeId, context: JSON.parse(contextKey) });
       sessionRef.current = { key, send: session.send, image: session.image };
-      const update = () => { const snapshot = session.getSnapshot(); setState({ key, snapshot, image: session.image }); if (snapshot.error) unavailableRef.current(); };
+      const update = () => {
+        const snapshot = session.getSnapshot();
+        if (snapshot.error) sessionRef.current = null;
+        setState({ key, snapshot, image: session.image });
+      };
       const stop = session.subscribe(update); update(); setHidden(false);
       const stopHidden = subscribeHidden(() => { sessionRef.current = null; setHidden(true); });
       return () => { sessionRef.current = null; stopHidden(); stop(); session.release(); };
@@ -49,7 +53,9 @@ export function useHostDrawnPluginView({ viewId, version, slot, active, context,
     const session = sessionRef.current;
     return active && session?.key === key ? session.image(path) : Promise.reject(new Error('Plugin view unavailable'));
   }, [active, key]);
-  const hasCurrentState = active && state.key === key && cachedSession !== null && state.image === cachedSession.image;
+  const hasCurrentState = active
+    && state.key === key
+    && (cachedSession !== null ? state.image === cachedSession.image : state.snapshot.error);
   const resolvedSnapshot = hasCurrentState
     ? state.snapshot
     : cachedSession
