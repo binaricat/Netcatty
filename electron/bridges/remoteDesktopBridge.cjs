@@ -1,5 +1,6 @@
 "use strict";
 
+const childProcess = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -17,6 +18,12 @@ const { createProxySocket } = require("./proxyUtils.cjs");
 const { safeSend } = require("./ipcUtils.cjs");
 const { openBoundedForwardOutCallback } = require("./boundedSshChannelOpen.cjs");
 const { probeRemoteDesktop } = require("./remoteDesktopProbe.cjs");
+const {
+  buildTermsRVTarget,
+  formatWindowsCredentialUsername,
+  resolveMstscExecutable,
+  defaultWindowsCredentialManager,
+} = require("./windowsCredentialManager.cjs");
 
 // ── VNC Binary WebSocket Protocol Opcodes ──
 // Server -> Client
@@ -1900,6 +1907,112 @@ function rewriteRdpFullAddress(rdpContent, host, port) {
   return `${line}\r\n${rdpContent}`;
 }
 
+function setRdpPromptForCredentials(rdpContent, promptForCredentials) {
+  const value = promptForCredentials ? 1 : 0;
+  const line = `prompt for credentials:i:${value}`;
+  if (/^prompt for credentials:i:[^\r\n]*/im.test(rdpContent)) {
+    return rdpContent.replace(/^prompt for credentials:i:[^\r\n]*/gim, line);
+  }
+  const suffix = rdpContent.endsWith("\n") ? "" : "\r\n";
+  return `${rdpContent}${suffix}${line}\r\n`;
+}
+
+function extractRdpStringProperty(rdpContent, key) {
+  if (typeof rdpContent !== "string" || !rdpContent) return "";
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = rdpContent.match(new RegExp(`^${escapedKey}:s:([^\\r\\n]*)`, "im"));
+  return match ? match[1].trim() : "";
+}
+
+async function launchMstscWithCredentialCleanup({
+  rdpPath,
+  credTarget,
+  processImpl,
+  spawnImpl,
+  deleteCreatedCredential,
+}) {
+  const mstscExe = resolveMstscExecutable(processImpl);
+  let child;
+  try {
+    child = spawnImpl(mstscExe, [rdpPath], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+    });
+  } catch {
+    return false;
+  }
+  if (!child || typeof child.once !== "function") {
+    return false;
+  }
+
+  let spawnConfirmed = false;
+  let exited = false;
+  const onExit = () => {
+    exited = true;
+    if (spawnConfirmed) {
+      void deleteCreatedCredential(credTarget);
+    }
+  };
+  child.once("exit", onExit);
+
+  const spawned = await new Promise((resolve) => {
+    let settled = false;
+    let immediateHandle = null;
+    let timeoutHandle = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (immediateHandle !== null) {
+        clearImmediate(immediateHandle);
+        immediateHandle = null;
+      }
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+      child.removeListener?.("spawn", onSpawn);
+      child.removeListener?.("error", onPreSpawnError);
+      resolve(ok);
+    };
+    const onSpawn = () => finish(true);
+    const onPreSpawnError = () => finish(false);
+
+    child.once("spawn", onSpawn);
+    child.once("error", onPreSpawnError);
+
+    if (typeof child.pid === "number" && child.pid > 0) {
+      immediateHandle = setImmediate(() => finish(true));
+    } else if (exited) {
+      finish(false);
+    } else {
+      timeoutHandle = setTimeout(() => finish(false), 500);
+    }
+  });
+
+  if (!spawned) {
+    child.removeListener?.("exit", onExit);
+    if (typeof child.on === "function") {
+      child.on("error", () => {});
+    }
+    return false;
+  }
+
+  spawnConfirmed = true;
+  if (typeof child.on === "function") {
+    child.on("error", () => {});
+  }
+  try {
+    child.unref?.();
+  } catch {
+    // ignore
+  }
+  if (exited) {
+    void deleteCreatedCredential(credTarget);
+  }
+  return true;
+}
+
 function buildSystemVncUrl(host, port, username) {
   const hostPart = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   const userPart = typeof username === "string" && username.trim()
@@ -1917,11 +2030,35 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     terminalWorkerManager,
     fsImpl = fs,
     pathImpl = path,
+    processImpl = process,
+    platform = processImpl.platform,
+    spawnImpl = childProcess.spawn,
+    windowsCredentialManager = defaultWindowsCredentialManager,
   } = options;
 
   const activeClipboardWriteStreams = new Map();
   const trackedClipboardSenders = new WeakSet();
   const ephemeralSystemTunnels = new Set();
+  const createdWindowsCredentials = new Set();
+  const pendingCredentialCleanups = new Set();
+
+  const deleteCreatedCredential = (target) => {
+    if (!target || !createdWindowsCredentials.has(target)) {
+      return Promise.resolve();
+    }
+    createdWindowsCredentials.delete(target);
+    if (!windowsCredentialManager || typeof windowsCredentialManager.delete !== "function") {
+      return Promise.resolve();
+    }
+    const cleanupPromise = Promise.resolve()
+      .then(() => windowsCredentialManager.delete(target))
+      .catch(() => {})
+      .finally(() => {
+        pendingCredentialCleanups.delete(cleanupPromise);
+      });
+    pendingCredentialCleanups.add(cleanupPromise);
+    return cleanupPromise;
+  };
 
   const abortClipboardStreamEntry = async (streamId, entry) => {
     activeClipboardWriteStreams.delete(streamId);
@@ -2128,7 +2265,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
       if (!tempDirBridge?.getTempFilePath) {
         return { ok: false, error: "Temporary directory bridge is unavailable" };
       }
-      const rawContent = typeof payload.rdpContent === "string" && payload.rdpContent.trim()
+      const baseContent = typeof payload.rdpContent === "string" && payload.rdpContent.trim()
         ? (ephemeralTunnelId ? rewriteRdpFullAddress(payload.rdpContent, targetHost, targetPort) : payload.rdpContent)
         : buildDefaultRdpFileContent({
             host: targetHost,
@@ -2145,7 +2282,88 @@ function registerMainOsHandlers(ipcMain, options = {}) {
         .replace(/[^A-Za-z0-9._-]+/g, "_")
         .slice(0, 64);
       const rdpPath = tempDirBridge.getTempFilePath(`${labelSlug}.rdp`);
-      await fsImpl.promises.writeFile(rdpPath, rawContent, { encoding: "utf8", mode: 0o600 });
+
+      const password = typeof payload.password === "string" && payload.password.length > 0
+        ? payload.password
+        : "";
+      const credTarget = platform === "win32" && password
+        ? buildTermsRVTarget(targetHost, targetPort)
+        : "";
+
+      let createdCredTarget = null;
+      if (
+        platform === "win32"
+        && password
+        && credTarget
+        && windowsCredentialManager
+        && typeof windowsCredentialManager.read === "function"
+        && typeof windowsCredentialManager.write === "function"
+        && typeof windowsCredentialManager.delete === "function"
+      ) {
+        let shouldWrite = false;
+        try {
+          const readResult = await windowsCredentialManager.read(credTarget);
+          shouldWrite = Boolean(readResult && readResult.ok === true && readResult.exists === false);
+        } catch {
+          shouldWrite = false;
+        }
+
+        if (shouldWrite) {
+          const rawUsername = typeof payload.username === "string" && payload.username.trim()
+            ? payload.username.trim()
+            : extractRdpStringProperty(baseContent, "username");
+          const rawDomain = typeof payload.domain === "string" && payload.domain.trim()
+            ? payload.domain.trim()
+            : extractRdpStringProperty(baseContent, "domain");
+          const formattedUsername = formatWindowsCredentialUsername(rawUsername, rawDomain);
+          try {
+            const writeResult = await windowsCredentialManager.write({
+              target: credTarget,
+              username: formattedUsername,
+              password,
+            });
+            if (writeResult && writeResult.ok === true) {
+              createdCredTarget = credTarget;
+              createdWindowsCredentials.add(credTarget);
+            }
+          } catch {
+            // Fall back to prompt-for-credentials behavior.
+          }
+        }
+      }
+
+      if (createdCredTarget) {
+        const autoLoginContent = setRdpPromptForCredentials(baseContent, false);
+        try {
+          await fsImpl.promises.writeFile(rdpPath, autoLoginContent, { encoding: "utf8", mode: 0o600 });
+        } catch (writeErr) {
+          await deleteCreatedCredential(createdCredTarget);
+          throw writeErr;
+        }
+
+        const launched = await launchMstscWithCredentialCleanup({
+          rdpPath,
+          credTarget: createdCredTarget,
+          processImpl,
+          spawnImpl,
+          deleteCreatedCredential,
+        });
+        if (launched) {
+          return { ok: true, filePath: rdpPath, tunnelId: ephemeralTunnelId };
+        }
+
+        await deleteCreatedCredential(createdCredTarget);
+        const fallbackContent = setRdpPromptForCredentials(baseContent, true);
+        await fsImpl.promises.writeFile(rdpPath, fallbackContent, { encoding: "utf8", mode: 0o600 });
+        const openErr = await shell.openPath(rdpPath);
+        if (openErr) {
+          return { ok: false, error: openErr, filePath: rdpPath, tunnelId: ephemeralTunnelId };
+        }
+        return { ok: true, filePath: rdpPath, tunnelId: ephemeralTunnelId };
+      }
+
+      const fallbackContent = setRdpPromptForCredentials(baseContent, true);
+      await fsImpl.promises.writeFile(rdpPath, fallbackContent, { encoding: "utf8", mode: 0o600 });
       const openErr = await shell.openPath(rdpPath);
       if (openErr) {
         return { ok: false, error: openErr, filePath: rdpPath, tunnelId: ephemeralTunnelId };
@@ -2185,6 +2403,12 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     }
     activeClipboardWriteStreams.clear();
     ephemeralSystemTunnels.clear();
+    for (const target of [...createdWindowsCredentials]) {
+      void deleteCreatedCredential(target);
+    }
+    if (pendingCredentialCleanups.size > 0) {
+      await Promise.allSettled([...pendingCredentialCleanups]);
+    }
     try { await rdpdrHandlers.cleanupAll(); } catch { /* ignore */ }
   };
 
@@ -2339,6 +2563,8 @@ module.exports = {
   createRemoteDesktopService,
   buildDefaultRdpFileContent,
   rewriteRdpFullAddress,
+  setRdpPromptForCredentials,
+  buildTermsRVTarget,
   buildSystemVncUrl,
   registerHandlers,
   registerMainOsHandlers,

@@ -1167,6 +1167,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         keys,
         identities,
         knownHosts,
+        credentials,
       });
       const res = await rdBridge.openSystemClient(opts);
       if (!res?.ok) {
@@ -1175,7 +1176,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to launch system client');
     }
-  }, [chainHosts, host, identities, keys, knownHosts, protocol]);
+  }, [chainHosts, credentials, host, identities, keys, knownHosts, protocol]);
 
   const handleToggleFullscreen = useCallback(() => {
     const root = paneRootRef.current;

@@ -14,6 +14,8 @@ const {
   createRemoteDesktopService,
   buildDefaultRdpFileContent,
   rewriteRdpFullAddress,
+  setRdpPromptForCredentials,
+  buildTermsRVTarget,
   buildSystemVncUrl,
   registerMainOsHandlers,
 } = require("./remoteDesktopBridge.cjs");
@@ -320,6 +322,378 @@ describe("remoteDesktopBridge system client helpers", () => {
     assert.equal(buildSystemVncUrl("10.0.0.5", 5901, "bob"), "vnc://bob@10.0.0.5:5901");
     assert.equal(buildSystemVncUrl("10.0.0.5", 5900, ""), "vnc://10.0.0.5:5900");
     assert.equal(buildSystemVncUrl("::1", 5900, ""), "vnc://[::1]:5900");
+  });
+
+  it("rewrites prompt for credentials in .rdp files without embedding passwords", () => {
+    const content = buildDefaultRdpFileContent({
+      host: "10.1.2.3",
+      port: 3389,
+      username: "admin",
+    });
+    assert.match(content, /^prompt for credentials:i:1\r?$/m);
+    const autoLogin = setRdpPromptForCredentials(content, false);
+    assert.match(autoLogin, /^prompt for credentials:i:0\r?$/m);
+    assert.ok(autoLogin.includes("\r\nprompt for credentials:i:0\r\n"));
+    const backToPrompt = setRdpPromptForCredentials(autoLogin, true);
+    assert.match(backToPrompt, /^prompt for credentials:i:1\r?$/m);
+  });
+
+  it("builds TERMSRV targets for default, non-default, and tunneled ports", () => {
+    assert.equal(buildTermsRVTarget("10.1.2.3", 3389), "TERMSRV/10.1.2.3");
+    assert.equal(buildTermsRVTarget("10.1.2.3", 3390), "TERMSRV/10.1.2.3:3390");
+    assert.equal(buildTermsRVTarget("127.0.0.1", 54321), "TERMSRV/127.0.0.1:54321");
+  });
+});
+
+describe("remoteDesktopBridge Windows mstsc Credential Manager lifecycle", () => {
+  function setupSystemClientHarness(overrides = {}) {
+    const handlers = new Map();
+    const writtenFiles = [];
+    const openPathCalls = [];
+    const openExternalCalls = [];
+    const spawnCalls = [];
+    const credCalls = { read: [], write: [], delete: [] };
+
+    const fakeIpcMain = {
+      handle: (channel, fn) => handlers.set(channel, fn),
+    };
+    const fakeFs = {
+      promises: {
+        writeFile: async (filePath, content, opts) => {
+          writtenFiles.push({ filePath, content: String(content), opts });
+        },
+        open: async () => ({ write: async () => {}, close: async () => {} }),
+        unlink: async () => {},
+      },
+    };
+    const fakeTempDirBridge = {
+      getTempFilePath: (name) => `C:\\Temp\\netcatty\\${name}`,
+    };
+    const fakeElectron = {
+      shell: {
+        openPath: async (filePath) => {
+          openPathCalls.push(filePath);
+          return "";
+        },
+        openExternal: async (url) => {
+          openExternalCalls.push(url);
+        },
+      },
+      screen: {
+        getAllDisplays: () => [],
+        getPrimaryDisplay: () => null,
+      },
+    };
+
+    const defaultCredManager = {
+      read: async (target) => {
+        credCalls.read.push(target);
+        return { ok: true, exists: false };
+      },
+      write: async (entry) => {
+        credCalls.write.push(entry);
+        return { ok: true };
+      },
+      delete: async (target) => {
+        credCalls.delete.push(target);
+        return { ok: true, deleted: true };
+      },
+    };
+
+    const spawnedChildren = [];
+    const defaultSpawn = (cmd, args, opts) => {
+      const child = new EventEmitter();
+      child.pid = 4242 + spawnedChildren.length;
+      child.unrefCalled = false;
+      child.killCalled = false;
+      child.unref = () => {
+        child.unrefCalled = true;
+      };
+      child.kill = () => {
+        child.killCalled = true;
+      };
+      spawnCalls.push({ cmd, args, opts, child });
+      spawnedChildren.push(child);
+      return child;
+    };
+
+    const registered = registerMainOsHandlers(fakeIpcMain, {
+      electronModule: fakeElectron,
+      tempDirBridge: fakeTempDirBridge,
+      fsImpl: fakeFs,
+      processImpl: { platform: "win32", env: { SystemRoot: "C:\\Windows" } },
+      spawnImpl: overrides.spawnImpl ?? defaultSpawn,
+      windowsCredentialManager: "windowsCredentialManager" in overrides
+        ? overrides.windowsCredentialManager
+        : defaultCredManager,
+      ...overrides,
+    });
+
+    return {
+      openSystemClient: handlers.get("netcatty:remote-desktop:open-system-client"),
+      cleanupMainOsResources: registered.cleanupMainOsResources,
+      writtenFiles,
+      openPathCalls,
+      openExternalCalls,
+      spawnCalls,
+      spawnedChildren,
+      credCalls,
+    };
+  }
+
+  it("writes temporary TERMSRV credential, sets prompt i:0, spawns mstsc with only rdp path, and deletes on exit", async () => {
+    const secret = "Vaulted!Rdp#Pass99";
+    const h = setupSystemClientHarness();
+
+    const rdpFromRenderer = "full address:s:10.0.0.5\r\nprompt for credentials:i:1\r\nusername:s:CORP\\alice\r\ndomain:s:CORP\r\n";
+    const result = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.5",
+      port: 3389,
+      username: "alice",
+      domain: "CORP",
+      password: secret,
+      label: "WinServer",
+      rdpContent: rdpFromRenderer,
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(h.credCalls.read, ["TERMSRV/10.0.0.5"]);
+    assert.deepEqual(h.credCalls.write, [{
+      target: "TERMSRV/10.0.0.5",
+      username: "CORP\\alice",
+      password: secret,
+    }]);
+    assert.deepEqual(h.credCalls.delete, []);
+    assert.equal(h.openPathCalls.length, 0);
+
+    // .rdp file has prompt i:0 and never contains the password
+    assert.equal(h.writtenFiles.length, 1);
+    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:0\r?$/m);
+    assert.equal(h.writtenFiles[0].content.includes(secret), false);
+    assert.equal(h.writtenFiles[0].opts.mode, 0o600);
+
+    // mstsc spawned with SystemRoot path and ONLY the .rdp path; password not in args/env
+    assert.equal(h.spawnCalls.length, 1);
+    assert.equal(h.spawnCalls[0].cmd, "C:\\Windows\\System32\\mstsc.exe");
+    assert.deepEqual(h.spawnCalls[0].args, [result.filePath]);
+    assert.equal(h.spawnCalls[0].args.join(" ").includes(secret), false);
+    assert.equal(JSON.stringify(h.spawnCalls[0].opts).includes(secret), false);
+    assert.equal(h.spawnedChildren[0].unrefCalled, true);
+
+    // After mstsc exits, delete only the target we created
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(h.credCalls.delete, ["TERMSRV/10.0.0.5"]);
+
+    // Subsequent shutdown cleanup does not double-delete
+    await h.cleanupMainOsResources();
+    assert.deepEqual(h.credCalls.delete, ["TERMSRV/10.0.0.5"]);
+  });
+
+  it("uses unique TERMSRV/127.0.0.1:<ephemeralPort> target for tunneled RDP launches", async () => {
+    const h = setupSystemClientHarness({
+      portForwardingBridge: {
+        startPortForward: async () => ({ success: true, localPort: 54321 }),
+        stopPortForward: async () => ({ ok: true }),
+      },
+    });
+
+    const result = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.5",
+      port: 3389,
+      username: "alice",
+      password: "tunnel-secret",
+      jumpHosts: [{ hostname: "bastion.example.com", port: 22, username: "ops" }],
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(h.credCalls.read, ["TERMSRV/127.0.0.1:54321"]);
+    assert.equal(h.credCalls.write[0].target, "TERMSRV/127.0.0.1:54321");
+    assert.notEqual(h.credCalls.write[0].target, "TERMSRV/127.0.0.1");
+    assert.match(h.writtenFiles[0].content, /^full address:s:127\.0\.0\.1:54321\r?$/m);
+    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:0\r?$/m);
+
+    await h.cleanupMainOsResources();
+    assert.deepEqual(h.credCalls.delete, ["TERMSRV/127.0.0.1:54321"]);
+  });
+
+  it("does not overwrite or delete an existing TERMSRV credential and keeps prompt i:1", async () => {
+    const credCalls = { read: [], write: [], delete: [] };
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: {
+        read: async (target) => {
+          credCalls.read.push(target);
+          return { ok: true, exists: true };
+        },
+        write: async (entry) => {
+          credCalls.write.push(entry);
+          return { ok: true };
+        },
+        delete: async (target) => {
+          credCalls.delete.push(target);
+          return { ok: true, deleted: true };
+        },
+      },
+    });
+
+    const result = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.5",
+      port: 3389,
+      username: "admin",
+      password: "do-not-overwrite",
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(credCalls.read, ["TERMSRV/10.0.0.5"]);
+    assert.deepEqual(credCalls.write, []);
+    assert.deepEqual(credCalls.delete, []);
+    assert.equal(h.spawnCalls.length, 0);
+    assert.equal(h.openPathCalls.length, 1);
+    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:1\r?$/m);
+    assert.equal(h.writtenFiles[0].content.includes("do-not-overwrite"), false);
+
+    await h.cleanupMainOsResources();
+    assert.deepEqual(credCalls.delete, []);
+  });
+
+  it("cleanupMainOsResources deletes credentials we created even if mstsc has not exited, without killing mstsc", async () => {
+    const h = setupSystemClientHarness();
+
+    const result = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.9",
+      port: 3390,
+      username: "admin",
+      password: "still-running-secret",
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(h.credCalls.delete, []);
+
+    await h.cleanupMainOsResources();
+    assert.deepEqual(h.credCalls.delete, ["TERMSRV/10.0.0.9:3390"]);
+    assert.equal(h.spawnedChildren[0].killCalled, false);
+  });
+
+  it("deletes created credential and falls back to shell.openPath with i:1 when mstsc spawn fails", async () => {
+    const h = setupSystemClientHarness({
+      spawnImpl: () => {
+        const child = new EventEmitter();
+        child.pid = undefined;
+        setImmediate(() => child.emit("error", Object.assign(new Error("ENOENT"), { code: "ENOENT" })));
+        return child;
+      },
+    });
+
+    const result = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.8",
+      port: 3389,
+      username: "admin",
+      password: "spawn-fail-secret",
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(h.credCalls.write.map((c) => c.target), ["TERMSRV/10.0.0.8"]);
+    assert.deepEqual(h.credCalls.delete, ["TERMSRV/10.0.0.8"]);
+    assert.equal(h.openPathCalls.length, 1);
+    assert.equal(h.writtenFiles.length, 2);
+    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:0\r?$/m);
+    assert.match(h.writtenFiles[1].content, /^prompt for credentials:i:1\r?$/m);
+    assert.equal(h.writtenFiles[1].content.includes("spawn-fail-secret"), false);
+  });
+
+  it("falls back honestly with prompt i:1 on CredRead error, CredWrite failure, missing password, and non-Windows", async () => {
+    // 1. CredRead unexpected error
+    const readErrCalls = { read: 0, write: 0, delete: 0 };
+    const hReadErr = setupSystemClientHarness({
+      windowsCredentialManager: {
+        read: async () => { readErrCalls.read += 1; return { ok: false, exists: false, errorCode: 5 }; },
+        write: async () => { readErrCalls.write += 1; return { ok: true }; },
+        delete: async () => { readErrCalls.delete += 1; return { ok: true }; },
+      },
+    });
+    const resReadErr = await hReadErr.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.10",
+      port: 3389,
+      username: "admin",
+      password: "secret",
+    });
+    assert.equal(resReadErr.ok, true);
+    assert.deepEqual(readErrCalls, { read: 1, write: 0, delete: 0 });
+    assert.match(hReadErr.writtenFiles[0].content, /^prompt for credentials:i:1\r?$/m);
+    assert.equal(hReadErr.openPathCalls.length, 1);
+
+    // 2. CredWrite failure
+    const writeErrCalls = { read: 0, write: 0, delete: 0 };
+    const hWriteErr = setupSystemClientHarness({
+      windowsCredentialManager: {
+        read: async () => { writeErrCalls.read += 1; return { ok: true, exists: false }; },
+        write: async () => { writeErrCalls.write += 1; return { ok: false, errorCode: 87 }; },
+        delete: async () => { writeErrCalls.delete += 1; return { ok: true }; },
+      },
+    });
+    const resWriteErr = await hWriteErr.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.11",
+      port: 3389,
+      username: "admin",
+      password: "secret",
+    });
+    assert.equal(resWriteErr.ok, true);
+    assert.deepEqual(writeErrCalls, { read: 1, write: 1, delete: 0 });
+    assert.match(hWriteErr.writtenFiles[0].content, /^prompt for credentials:i:1\r?$/m);
+    assert.equal(hWriteErr.openPathCalls.length, 1);
+    await hWriteErr.cleanupMainOsResources();
+    assert.equal(writeErrCalls.delete, 0);
+
+    // 3. No password
+    const hNoPass = setupSystemClientHarness();
+    const resNoPass = await hNoPass.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.12",
+      port: 3389,
+      username: "admin",
+    });
+    assert.equal(resNoPass.ok, true);
+    assert.deepEqual(hNoPass.credCalls, { read: [], write: [], delete: [] });
+    assert.match(hNoPass.writtenFiles[0].content, /^prompt for credentials:i:1\r?$/m);
+    assert.equal(hNoPass.openPathCalls.length, 1);
+
+    // 4. Non-Windows (darwin)
+    const hMac = setupSystemClientHarness({
+      processImpl: { platform: "darwin", env: {} },
+    });
+    const resMac = await hMac.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.13",
+      port: 3389,
+      username: "admin",
+      password: "mac-secret-never-written",
+    });
+    assert.equal(resMac.ok, true);
+    assert.deepEqual(hMac.credCalls, { read: [], write: [], delete: [] });
+    assert.match(hMac.writtenFiles[0].content, /^prompt for credentials:i:1\r?$/m);
+    assert.equal(hMac.writtenFiles[0].content.includes("mac-secret-never-written"), false);
+    assert.equal(hMac.openPathCalls.length, 1);
+
+    // 5. VNC never uses Credential Manager and never embeds password in URL
+    const hVnc = setupSystemClientHarness();
+    const resVnc = await hVnc.openSystemClient({}, {
+      protocol: "vnc",
+      hostname: "10.0.0.14",
+      port: 5901,
+      username: "bob",
+      password: "vnc-secret-never-in-url",
+    });
+    assert.equal(resVnc.ok, true);
+    assert.equal(resVnc.url, "vnc://bob@10.0.0.14:5901");
+    assert.equal(resVnc.url.includes("vnc-secret"), false);
+    assert.deepEqual(hVnc.credCalls, { read: [], write: [], delete: [] });
   });
 });
 

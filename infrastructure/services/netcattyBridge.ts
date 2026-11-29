@@ -278,6 +278,7 @@ export interface RemoteDesktopOpenSystemClientOptions {
   hostname: string;
   port?: number;
   username?: string;
+  password?: string;
   domain?: string;
   label?: string;
   rdpContent?: string;
