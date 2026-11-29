@@ -1,9 +1,9 @@
 [
   {
     "id": "com.binaricat.netcatty-database",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "repository": "binaricat/netcatty-database-plugin",
-    "commit": "84928ba5ca9638e509a11b7a578c400c0a320d06",
+    "commit": "81c3dd7ad9193b0d3a44df1531daeb6c758b4ee8",
     "icon": {
       "kind": "package",
       "light": "assets/plugin-icon-light.png",
