@@ -265,9 +265,32 @@ test("AI opt-in keeps unknown aliases opaque alongside known tokens and new secr
     assert.deepEqual(session.restore(source), { [unknown]: [`8.8.8.8 ${unknown}`, unknown] });
     assert.deepEqual(session.redact(source, { acceptExistingTokens: true }), source);
     const masked = session.redact({ password: `raw-prefix${unknown}` }, { acceptExistingTokens: true });
-    assert.equal(masked.password.includes(unknown), true);
+    // Malformed literals inside a password value are credential text too.
+    if (TOKEN.test(unknown)) assert.equal(masked.password.includes(unknown), true);
+    else assert.match(masked.password, TOKEN);
     assert.equal(masked.password.includes("raw-prefix"), false);
     assert.deepEqual(session.restore(masked), { password: `raw-prefix${unknown}` });
+  }
+});
+
+test("AI opt-in scans credentials, IPs and custom patterns inside malformed token spans", () => {
+  for (const prefix of ["[NC_unclosed", "[NC_x"]) {
+    for (const address of ["8.8.8.8", "10.0.0.8"]) {
+      const session = createRedactionSession({
+        enabled: true, redactPrivateIps: true, patterns: ["ACCOUNT-[0-9]+"],
+      }, { passthroughUnknownTokens: true });
+      const suffix = prefix === "[NC_x" ? "]" : "";
+      const source = `${prefix} password=hunter2 host=${address} ACCOUNT-123${suffix}`;
+      const masked = session.redact(source, { acceptExistingTokens: true });
+      assert.equal(masked.startsWith(`${prefix} password=`), true);
+      assert.equal(masked.includes("hunter2"), false);
+      assert.equal(masked.includes(address), false);
+      assert.equal(masked.includes("ACCOUNT-123"), false);
+      assert.match(masked, /password=\[NC_[a-f0-9]{12}_SECRET_\d+\]/);
+      assert.match(masked, /host=\[NC_[a-f0-9]{12}_IP_\d+\]/);
+      assert.throws(() => enabledSession().redact(source, { acceptExistingTokens: true }),
+        /Unknown External MCP redaction token/);
+    }
   }
 });
 

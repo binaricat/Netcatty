@@ -135,6 +135,23 @@ test("unknown, malformed, cross-chat and modified aliases stay opaque, including
   assert.equal(service.hasSession("unseen"), false);
 });
 
+test("outbound privacy scans passwords and addresses inside malformed token spans", () => {
+  const service = enabledService({ redactPrivateIps: true });
+  for (const source of [
+    "[NC_unclosed password=hunter2 host=8.8.8.8",
+    "[NC_x password=hunter2 host=8.8.8.8]",
+    "[NC_unclosed password=hunter2 host=10.0.0.8",
+    "[NC_x password=hunter2 host=10.0.0.8]",
+  ]) {
+    const masked = service.redact("chat", source);
+    assert.equal(masked.includes("hunter2"), false);
+    assert.equal(masked.includes("8.8.8.8"), false);
+    assert.equal(masked.includes("10.0.0.8"), false);
+    assert.match(masked, /password=\[NC_[a-f0-9]{12}_SECRET_\d+\]/);
+    assert.match(masked, /host=\[NC_[a-f0-9]{12}_IP_\d+\]/);
+  }
+});
+
 test("semantic root control keys stay intact while nested user-data keys are protected", () => {
   const service = enabledService();
   const source = {

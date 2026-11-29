@@ -19,6 +19,7 @@ const MAX_NODES = 100000;
 const MAX_DEPTH = 100;
 const CONFIG_KEYS = new Set(["enabled", "redactPrivateIps", "cidrs", "patterns"]);
 const RESERVED_TOKEN = /\[NC_[^\]\r\n]*(?:\]|(?=[\r\n]|$))/g;
+const PLACEHOLDER_TOKEN = /^\[NC_[a-f0-9]{12}_(?:IP|HOST|SECRET)_\d+\]$/;
 
 function plainObject(value) {
   return value !== null && typeof value === "object"
@@ -166,7 +167,11 @@ function createRedactionSession(input, { passthroughUnknownTokens = false } = {}
     const aliases = [];
     if (acceptExistingTokens) {
       value = source.replace(RESERVED_TOKEN, (token, start) => {
-        if (!originals.has(token) && !passthroughUnknownTokens) throw new Error(TOKEN_ERROR);
+        if (!originals.has(token)) {
+          if (!passthroughUnknownTokens) throw new Error(TOKEN_ERROR);
+          // Loose or unclosed reserved text must still be scanned for secrets.
+          if (!PLACEHOLDER_TOKEN.test(token)) return token;
+        }
         if (++budget.ranges > MAX_NODES) throw new Error(VALUE_ERROR);
         aliases.push({ start, end: start + token.length, token });
         // Keep offsets and credential context around aliases. In particular,
@@ -210,8 +215,10 @@ function createRedactionSession(input, { passthroughUnknownTokens = false } = {}
 
     // Source text that resembles a token must survive a one-pass round trip.
     // Do not remember these literals as credentials or scan replacement tokens.
-    for (const match of value.matchAll(RESERVED_TOKEN)) {
-      add(match.index, match.index + match[0].length, "SECRET", false);
+    if (!acceptExistingTokens) {
+      for (const match of value.matchAll(RESERVED_TOKEN)) {
+        add(match.index, match.index + match[0].length, "SECRET", false);
+      }
     }
     if (value && (inheritedSecret || secretKey(key))) add(0, value.length);
     matches(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?-----END \1-----/gd, () => 0);
