@@ -1871,7 +1871,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
               identities={identities}
               knownHosts={knownHosts}
               isVisible={isVisible}
-              isFocused={isFocusedPane}
+              isFocused={paneState.mode === 'split' ? isFocusedPane : true}
               inWorkspace={keepsWorkspacePresentation}
               onStatusChange={handleRemoteDesktopStatusChange}
               onCloseSession={onCloseSession}
