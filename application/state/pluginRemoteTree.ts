@@ -31,6 +31,117 @@ export function assertDuplicateOnlyPluginRemoteTree(tree: WireTree): void {
   validatePluginRemoteTree(withUniqueViewIds(tree));
 }
 
+type WorkingNode = {
+  id: string;
+  parentId: string | null;
+  children: WorkingNode[];
+};
+
+function collectSubtreeIds(node: WireNode, out: string[] = []): string[] {
+  out.push(node.id);
+  if (node.type === 1) {
+    for (const child of node.children) collectSubtreeIds(child, out);
+  }
+  return out;
+}
+
+function buildWorkingNode(node: WireNode, parentId: string, nodes: Map<string, WorkingNode>): WorkingNode {
+  const working: WorkingNode = { id: node.id, parentId, children: [] };
+  nodes.set(node.id, working);
+  if (node.type === 1) {
+    for (const child of node.children) {
+      working.children.push(buildWorkingNode(child, node.id, nodes));
+    }
+  }
+  return working;
+}
+
+function detachWorkingSubtree(node: WorkingNode, nodes: Map<string, WorkingNode>): void {
+  nodes.delete(node.id);
+  node.parentId = null;
+  for (const child of node.children) detachWorkingSubtree(child, nodes);
+}
+
+function hasAncestorInSet(startId: string, ids: Set<string>, nodes: Map<string, WorkingNode>): boolean {
+  let cursor: string | null = startId;
+  while (cursor !== null) {
+    if (ids.has(cursor)) return true;
+    cursor = nodes.get(cursor)?.parentId ?? null;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a duplicate-only mutation batch so inserts referencing IDs already
+ * attached in the tree first emit explicit removals from their previous parents.
+ * Returns null if an insert would detach its own destination parent (cycle).
+ */
+function rewriteDuplicateInsertBatch(current: WireTree, batch: unknown[][]): unknown[][] | null {
+  const root: WorkingNode = { id: '~', parentId: null, children: [] };
+  const nodes = new Map<string, WorkingNode>([['~', root]]);
+  for (const child of current.children) {
+    root.children.push(buildWorkingNode(child, '~', nodes));
+  }
+
+  const rewritten: unknown[][] = [];
+  for (const record of batch) {
+    const type = record[0];
+    if (type === 0) {
+      const parentId = record[1] as string;
+      const node = record[2] as WireNode;
+      let insertIndex = record[3] as number;
+      const parent = nodes.get(parentId);
+      if (!parent) {
+        // Detached parent: RemoteReceiver drops this insert as a no-op.
+        rewritten.push(record);
+        continue;
+      }
+
+      const subtreeIds = collectSubtreeIds(node);
+      if (hasAncestorInSet(parentId, new Set(subtreeIds), nodes)) {
+        return null;
+      }
+
+      for (const existingId of subtreeIds) {
+        const existing = nodes.get(existingId);
+        if (!existing || existing.parentId === null) continue;
+        const oldParent = nodes.get(existing.parentId);
+        if (!oldParent) continue;
+        const oldIndex = oldParent.children.indexOf(existing);
+        if (oldIndex < 0) continue;
+
+        rewritten.push([1, oldParent.id, oldIndex]);
+        oldParent.children.splice(oldIndex, 1);
+        detachWorkingSubtree(existing, nodes);
+
+        if (oldParent.id === parentId && oldIndex < insertIndex) {
+          insertIndex -= 1;
+        }
+      }
+
+      rewritten.push(insertIndex === record[3] ? record : [0, parentId, node, insertIndex]);
+      const inserted = buildWorkingNode(node, parentId, nodes);
+      if (insertIndex >= parent.children.length) {
+        parent.children.push(inserted);
+      } else {
+        parent.children.splice(insertIndex, 0, inserted);
+      }
+    } else if (type === 1) {
+      const parentId = record[1] as string;
+      const removeIndex = record[2] as number;
+      rewritten.push(record);
+      const parent = nodes.get(parentId);
+      if (!parent) continue;
+      const [removed] = parent.children.splice(removeIndex, 1);
+      if (removed) detachWorkingSubtree(removed, nodes);
+    } else {
+      rewritten.push(record);
+    }
+  }
+
+  return rewritten;
+}
+
 /** Data-only staging area: untrusted changes are never applied directly to the host DOM. */
 export function createPluginRemoteTree() {
   const receiver = new RemoteReceiver();
@@ -42,6 +153,16 @@ export function createPluginRemoteTree() {
     if (value.type === 3 || value.type === 8) return { id: value.id, type: value.type, data: value.data ?? '' };
     return { id: value.id, type: 1, element: value.element ?? '', attributes: Object.fromEntries(Object.entries(value.attributes ?? {}).filter(([, attribute]) => attribute !== null)), children: (value.children ?? []).map(project) };
   };
+  const applyToScratch = (records: unknown[][]): WireTree => {
+    const scratch = new RemoteReceiver();
+    if (current.children.length > 0) {
+      scratch.connection.mutate(
+        current.children.map((child, index) => [0, '~', child, index]) as unknown as Parameters<typeof scratch.connection.mutate>[0],
+      );
+    }
+    scratch.connection.mutate(records as unknown as Parameters<typeof scratch.connection.mutate>[0]);
+    return { children: scratch.root.children.map(project) };
+  };
   return {
     apply(input: unknown): WireTree {
       if (failed) throw new Error('Plugin view has been closed after an invalid update');
@@ -50,21 +171,26 @@ export function createPluginRemoteTree() {
         // Ordinary DOM attribute mutations do not specify a channel. RemoteReceiver
         // defaults those to properties, so explicitly mark them as attributes.
         const batch = (input as unknown[][]).map((record) => record[0] === 3 && record.length === 4 ? [...record, 2] : record);
-        const scratch = new RemoteReceiver();
-        if (current.children.length > 0) {
-          scratch.connection.mutate(
-            current.children.map((child, index) => [0, '~', child, index]) as unknown as Parameters<typeof scratch.connection.mutate>[0],
-          );
-        }
-        scratch.connection.mutate(batch as unknown as Parameters<typeof scratch.connection.mutate>[0]);
-        const next = { children: scratch.root.children.map(project) };
+        let appliedBatch = batch;
+        let next = applyToScratch(batch);
         try {
           validatePluginRemoteTree(next);
         } catch (error) {
-          if (isDuplicatePluginViewNodeError(error)) assertDuplicateOnlyPluginRemoteTree(next);
-          throw error;
+          if (!isDuplicatePluginViewNodeError(error)) throw error;
+          assertDuplicateOnlyPluginRemoteTree(next);
+          const rewritten = rewriteDuplicateInsertBatch(current, batch);
+          if (!rewritten) throw error;
+          const rewrittenNext = applyToScratch(rewritten);
+          try {
+            validatePluginRemoteTree(rewrittenNext);
+          } catch (rewrittenError) {
+            if (isDuplicatePluginViewNodeError(rewrittenError)) assertDuplicateOnlyPluginRemoteTree(rewrittenNext);
+            throw rewrittenError;
+          }
+          appliedBatch = rewritten;
+          next = rewrittenNext;
         }
-        receiver.connection.mutate(batch as unknown as Parameters<typeof receiver.connection.mutate>[0]);
+        receiver.connection.mutate(appliedBatch as unknown as Parameters<typeof receiver.connection.mutate>[0]);
         validatedTrees.add(next);
         current = next;
         return next;

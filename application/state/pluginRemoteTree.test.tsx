@@ -66,14 +66,166 @@ test('inserting a child into an existing void element fails the view', async () 
   assert.deepEqual(tree.snapshot(), { children: [] });
 });
 
-test('duplicate view node throws without failing the tree or corrupting later updates', async () => {
+test('duplicate insert of an existing id applies as a move or replace and keeps follow-up updates in sync', async () => {
+  const { createPluginRemoteTree } = await import('./pluginRemoteTree');
+  const tree = createPluginRemoteTree();
+  tree.apply([[0, '~', { id: 'a', type: 1, element: 'div', attributes: { class: 'first' }, children: [] }, 0]]);
+
+  // Inserting an existing id at a later sibling index replaces the existing node in place.
+  const replaced = tree.apply([
+    [3, 'a', 'class', 'stale'],
+    [0, '~', { id: 'a', type: 1, element: 'span', attributes: { class: 'replaced' }, children: [] }, 1],
+  ]);
+  assert.equal(tree.isFailed(), false);
+  assert.deepEqual(replaced, {
+    children: [{ id: 'a', type: 1, element: 'span', attributes: { class: 'replaced' }, children: [] }],
+  });
+
+  // Follow-up mutations must apply against the replaced live node (desync gate).
+  const afterFollowUp = tree.apply([
+    [3, 'a', 'class', 'after-sort'],
+    [0, '~', { id: 'b', type: 1, element: 'div', attributes: {}, children: [{ id: 'b-text', type: 3, data: 'second' }] }, 1],
+  ]);
+  assert.deepEqual(afterFollowUp, {
+    children: [
+      { id: 'a', type: 1, element: 'span', attributes: { class: 'after-sort' }, children: [] },
+      { id: 'b', type: 1, element: 'div', attributes: {}, children: [{ id: 'b-text', type: 3, data: 'second' }] },
+    ],
+  });
+
+  // Moving an existing sibling forward adjusts the insert index after detaching the old slot.
+  const movedForward = tree.apply([
+    [0, '~', { id: 'a', type: 1, element: 'span', attributes: { class: 'moved-end' }, children: [] }, 2],
+  ]);
+  assert.deepEqual(movedForward.children.map((node) => node.id), ['b', 'a']);
+  assert.deepEqual(movedForward.children[1], { id: 'a', type: 1, element: 'span', attributes: { class: 'moved-end' }, children: [] });
+
+  // Moving an existing sibling backward preserves index 0 and keeps subsequent updates working.
+  const movedBack = tree.apply([
+    [0, '~', { id: 'a', type: 1, element: 'span', attributes: { class: 'moved-start' }, children: [] }, 0],
+  ]);
+  assert.deepEqual(movedBack.children.map((node) => node.id), ['a', 'b']);
+  const postMoveAttr = tree.apply([[2, 'b-text', 'updated-second'], [3, 'a', 'class', 'synced']]);
+  assert.deepEqual(postMoveAttr, {
+    children: [
+      { id: 'a', type: 1, element: 'span', attributes: { class: 'synced' }, children: [] },
+      { id: 'b', type: 1, element: 'div', attributes: {}, children: [{ id: 'b-text', type: 3, data: 'updated-second' }] },
+    ],
+  });
+});
+
+test('inserting a parent whose subtree re-includes an already-present child detaches the child and preserves later updates', async () => {
+  const { createPluginRemoteTree } = await import('./pluginRemoteTree');
+  const tree = createPluginRemoteTree();
+  tree.apply([
+    [0, '~', {
+      id: 'old-parent',
+      type: 1,
+      element: 'div',
+      attributes: {},
+      children: [{
+        id: 'cell-1',
+        type: 1,
+        element: 'span',
+        attributes: { class: 'unsorted' },
+        children: [{ id: 'cell-text', type: 3, data: 'alpha' }],
+      }],
+    }, 0],
+  ]);
+
+  // Parent insertion repeats already-attached descendant IDs without a preceding remove.
+  const reparented = tree.apply([
+    [0, '~', {
+      id: 'new-parent',
+      type: 1,
+      element: 'section',
+      attributes: {},
+      children: [{
+        id: 'cell-1',
+        type: 1,
+        element: 'span',
+        attributes: { class: 'sorted-asc' },
+        children: [{ id: 'cell-text', type: 3, data: 'alpha' }],
+      }],
+    }, 1],
+  ]);
+  assert.equal(tree.isFailed(), false);
+  assert.deepEqual(reparented, {
+    children: [
+      { id: 'old-parent', type: 1, element: 'div', attributes: {}, children: [] },
+      {
+        id: 'new-parent',
+        type: 1,
+        element: 'section',
+        attributes: {},
+        children: [{
+          id: 'cell-1',
+          type: 1,
+          element: 'span',
+          attributes: { class: 'sorted-asc' },
+          children: [{ id: 'cell-text', type: 3, data: 'alpha' }],
+        }],
+      },
+    ],
+  });
+
+  // A subsequent sort-like incremental update on the moved child applies cleanly.
+  const secondSort = tree.apply([
+    [3, 'cell-1', 'class', 'sorted-desc'],
+    [2, 'cell-text', 'omega'],
+  ]);
+  assert.deepEqual(secondSort.children[1], {
+    id: 'new-parent',
+    type: 1,
+    element: 'section',
+    attributes: {},
+    children: [{
+      id: 'cell-1',
+      type: 1,
+      element: 'span',
+      attributes: { class: 'sorted-desc' },
+      children: [{ id: 'cell-text', type: 3, data: 'omega' }],
+    }],
+  });
+
+  // Same-batch case: descendant inserted first, then a new parent serializing that descendant.
+  const sameBatch = tree.apply([
+    [0, 'old-parent', { id: 'child-2', type: 1, element: 'span', attributes: {}, children: [{ id: 'child-2-text', type: 3, data: 'one' }] }, 0],
+    [0, '~', {
+      id: 'wrapper',
+      type: 1,
+      element: 'div',
+      attributes: {},
+      children: [{ id: 'child-2', type: 1, element: 'span', attributes: {}, children: [{ id: 'child-2-text', type: 3, data: 'one' }] }],
+    }, 2],
+  ]);
+  assert.equal(tree.isFailed(), false);
+  assert.deepEqual(sameBatch.children[0], { id: 'old-parent', type: 1, element: 'div', attributes: {}, children: [] });
+  assert.deepEqual(sameBatch.children[2], {
+    id: 'wrapper',
+    type: 1,
+    element: 'div',
+    attributes: {},
+    children: [{ id: 'child-2', type: 1, element: 'span', attributes: {}, children: [{ id: 'child-2-text', type: 3, data: 'one' }] }],
+  });
+  const afterSameBatch = tree.apply([[2, 'child-2-text', 'two']]);
+  assert.deepEqual(afterSameBatch.children[2], {
+    id: 'wrapper',
+    type: 1,
+    element: 'div',
+    attributes: {},
+    children: [{ id: 'child-2', type: 1, element: 'span', attributes: {}, children: [{ id: 'child-2-text', type: 3, data: 'two' }] }],
+  });
+});
+
+test('unrecoverable self-nesting duplicate throws without failing the tree or corrupting later updates', async () => {
   const { createPluginRemoteTree } = await import('./pluginRemoteTree');
   const tree = createPluginRemoteTree();
   tree.apply([[0, '~', { id: 'a', type: 1, element: 'div', attributes: { class: 'first' }, children: [] }, 0]]);
   assert.throws(
     () => tree.apply([
       [3, 'a', 'class', 'rejected'],
-      [0, '~', { id: 'a', type: 1, element: 'span', attributes: {}, children: [] }, 1],
+      [0, 'a', { id: 'a', type: 1, element: 'span', attributes: {}, children: [] }, 0],
     ]),
     /Duplicate view node/,
   );
@@ -105,6 +257,20 @@ test('a duplicate id combined with a forbidden mutation still hard-fails the vie
   );
   assert.equal(tree.isFailed(), true);
   assert.deepEqual(tree.snapshot(), { children: [] });
+
+  // Even when the duplicate node appears earlier in root order than the void-element violation,
+  // unique-id revalidation must still hard-fail instead of rewriting the batch.
+  const duplicateFirstTree = createPluginRemoteTree();
+  duplicateFirstTree.apply([[0, '~', { id: 'input', type: 1, element: 'input', attributes: { type: 'text' }, children: [] }, 0]]);
+  assert.throws(
+    () => duplicateFirstTree.apply([
+      [0, 'input', { id: 'child', type: 3, data: 'invalid' }, 0],
+      [0, '~', { id: 'input', type: 1, element: 'div', attributes: {}, children: [] }, 0],
+    ]),
+    /Void view elements/,
+  );
+  assert.equal(duplicateFirstTree.isFailed(), true);
+  assert.deepEqual(duplicateFirstTree.snapshot(), { children: [] });
 
   // Defense in depth: if a projected tree already has both issues, unique-id revalidation
   // must still surface the void-element violation instead of treating it as recoverable.

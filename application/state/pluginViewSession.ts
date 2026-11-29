@@ -85,6 +85,8 @@ export class PluginViewSessions {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.warn(`[PluginViewSession] Failed to apply update for ${request.viewId}: ${message}`, error);
+        // Recoverable duplicate-only batches are normalized as moves in
+        // createPluginRemoteTree(); only unrecoverable duplicates reach here.
         if (isDuplicatePluginViewNodeError(error)) {
           if (stagedCss !== null && stagedRawCss !== null) {
             pendingCss = stagedCss;
