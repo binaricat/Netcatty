@@ -1247,6 +1247,8 @@ Vaults 标签保持扁平，不使用这块背景。
   "plugins.sidebar.selectTerminal": "请先选择已打开的终端。",
   "plugins.sidebar.loading": "正在加载扩展页面…",
   "plugins.vault.loading": "正在加载插件页面…",
+  "plugins.vault.viewError": "插件页面渲染失败。",
+  "plugins.vault.retry": "重试",
   "plugins.interaction.title": "插件请求",
   "plugins.interaction.openUrlTitle": "打开外部链接？",
   "plugins.interaction.openUrlNote": "此插件请求在默认浏览器中打开以下 HTTPS 链接：",

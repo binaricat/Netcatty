@@ -1,4 +1,7 @@
+import { useCallback, useState } from 'react';
+import { useI18n } from '../../application/i18n/I18nProvider';
 import { useHostDrawnPluginView } from '../../application/state/useHostDrawnPluginView';
+import { Button } from '../ui/button';
 import { PluginViewLoadingSurface } from './LazyPluginHostDrawnPage';
 import { PluginSettingsEntry } from './PluginSettingsEntry';
 import { PluginRemoteSurface } from './PluginRemoteSurface';
@@ -30,12 +33,33 @@ function hasFullBleedChrome(tree: unknown): boolean {
   return check(children, 0);
 }
 
-export function PluginHostDrawnPage(props: PluginHostDrawnPageProps) {
+function PluginHostDrawnPageSession({
+  onRetry,
+  ...props
+}: PluginHostDrawnPageProps & { onRetry: () => void }) {
+  const { t } = useI18n();
   const view = useHostDrawnPluginView(props);
   if (!view.visible) return null;
-  if (view.loading) return <PluginViewLoadingSurface slot={props.slot.split(':')[0]} loadingLabel={props.loadingLabel} />;
+  const slotName = props.slot.split(':')[0];
+  if (view.loading) return <PluginViewLoadingSurface slot={slotName} loadingLabel={props.loadingLabel} />;
+  if (view.error) {
+    return (
+      <div
+        className="relative isolate flex h-full min-h-0 w-full flex-1 flex-col items-center justify-center gap-3 bg-background p-6 text-center"
+        data-plugin-view-slot={slotName}
+        data-plugin-view-error=""
+      >
+        <p role="alert" className="text-sm text-destructive">
+          {t('plugins.vault.viewError')}
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+          {t('plugins.vault.retry')}
+        </Button>
+      </div>
+    );
+  }
   const fullBleed = hasFullBleedChrome(view.tree);
-  return <div className="relative isolate h-full min-h-0 w-full flex-1" data-plugin-view-slot={props.slot.split(':')[0]} data-plugin-chrome={fullBleed ? 'full-bleed' : undefined}>
+  return <div className="relative isolate h-full min-h-0 w-full flex-1" data-plugin-view-slot={slotName} data-plugin-chrome={fullBleed ? 'full-bleed' : undefined}>
     <PluginRemoteSurface key={`${props.viewId}:${props.version}:${props.slot}`} tree={view.tree} css={view.css} settled={view.settled} loadImage={view.loadImage} onEvent={view.sendEvent} />
     {!fullBleed && (
       <div className="absolute right-3 top-3 z-10" data-plugin-settings-entry="">
@@ -43,4 +67,12 @@ export function PluginHostDrawnPage(props: PluginHostDrawnPageProps) {
       </div>
     )}
   </div>;
+}
+
+export function PluginHostDrawnPage(props: PluginHostDrawnPageProps) {
+  const [generation, setGeneration] = useState(0);
+  const handleRetry = useCallback(() => {
+    setGeneration((n) => n + 1);
+  }, []);
+  return <PluginHostDrawnPageSession key={generation} {...props} onRetry={handleRetry} />;
 }
