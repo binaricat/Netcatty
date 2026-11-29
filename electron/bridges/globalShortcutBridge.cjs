@@ -500,6 +500,7 @@ function ensureTrayPanelWindow() {
   void trayPanelWindow.loadURL(url);
 
   trayPanelWindow.webContents.on("did-finish-load", () => {
+    if (trayPanelWindow !== panelWin || panelWin.isDestroyed()) return;
     trayPanelReady = true;
     try {
       pushTrayMenuDataToPanel(trayPanelWindow);
@@ -522,7 +523,8 @@ function ensureTrayPanelWindow() {
   return trayPanelWindow;
 }
 
-const DEFAULT_TRAY_PANEL_IDLE_DESTROY_MS = 20_000;
+// Keep the hidden panel warm for #4557; positive env overrides retain #4476 idle destroy.
+const DEFAULT_TRAY_PANEL_IDLE_DESTROY_MS = 0;
 let trayPanelIdleDestroyTimer = null;
 
 function resolveTrayPanelIdleDestroyMs() {
@@ -1151,6 +1153,13 @@ function createTray() {
       });
     }
 
+    // Pre-warm for #4557 after startup yields; #2505 still gates showing on load.
+    const createdTray = tray;
+    setImmediate(() => {
+      if (tray !== createdTray) return;
+      ensureTrayPanelWindow();
+    });
+
     console.log("[GlobalShortcut] System tray created");
   } catch (err) {
     console.error("[GlobalShortcut] Error creating tray:", err);
@@ -1369,6 +1378,17 @@ function setTrayMenuData(data) {
  */
 function destroyTray() {
   hideTrayPanel();
+  clearTrayPanelIdleDestroyTimer();
+  if (trayPanelWindow && !trayPanelWindow.isDestroyed()) {
+    try {
+      trayPanelWindow.destroy();
+    } catch {
+      // ignore
+    }
+  }
+  trayPanelWindow = null;
+  trayPanelReady = false;
+  trayPanelShowWhenReady = false;
   unbindWindowsTrayScaleListener();
   if (tray) {
     try {

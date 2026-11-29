@@ -2,15 +2,28 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 
+let pendingImmediates;
+test.beforeEach((context) => {
+  pendingImmediates = [];
+  context.mock.method(global, "setImmediate", (fn, ...args) => {
+    pendingImmediates.push(() => fn(...args));
+  });
+});
+
+function flushImmediates() {
+  for (const fn of pendingImmediates.splice(0)) fn();
+}
+
 function withPatchedTimers(run) {
   const originalSetTimeout = global.setTimeout;
   const originalClearTimeout = global.clearTimeout;
   let nextTimerId = 1;
+  let now = 0;
   const timers = new Map();
 
-  global.setTimeout = (fn, _delay, ...args) => {
+  global.setTimeout = (fn, delay, ...args) => {
     const id = nextTimerId++;
-    timers.set(id, () => fn(...args));
+    timers.set(id, { fn: () => fn(...args), due: now + delay });
     return id;
   };
 
@@ -21,16 +34,31 @@ function withPatchedTimers(run) {
   const flushNextTimer = () => {
     const nextEntry = timers.entries().next().value;
     if (!nextEntry) return false;
-    const [id, fn] = nextEntry;
+    const [id, { fn, due }] = nextEntry;
     timers.delete(id);
+    now = Math.max(now, due);
     fn();
     return true;
   };
 
   const getPendingTimerCount = () => timers.size;
+  const advanceTimersByTime = (ms) => {
+    const target = now + ms;
+    while (true) {
+      const next = [...timers.entries()]
+        .filter(([, timer]) => timer.due <= target)
+        .sort((a, b) => a[1].due - b[1].due)[0];
+      if (!next) break;
+      const [id, { fn, due }] = next;
+      timers.delete(id);
+      now = due;
+      fn();
+    }
+    now = target;
+  };
 
   return Promise.resolve()
-    .then(() => run({ flushNextTimer, getPendingTimerCount }))
+    .then(() => run({ flushNextTimer, getPendingTimerCount, advanceTimersByTime }))
     .finally(() => {
       global.setTimeout = originalSetTimeout;
       global.clearTimeout = originalClearTimeout;
@@ -1539,12 +1567,16 @@ function installFakeTrayPanelWindow(electronModule, { getBoundsSize } = {}) {
       this.setBoundsCalls = [];
       this.destroyed = false;
       this.visible = false;
+      this.showCalls = 0;
+      this.focusCalls = 0;
+      this.loadURLCalls = [];
+      this.sentMessages = [];
       const webContents = new EventEmitter();
-      webContents.send = () => {};
+      webContents.send = (...args) => this.sentMessages.push(args);
       this.webContents = webContents;
     }
 
-    async loadURL() {}
+    async loadURL(url) { this.loadURLCalls.push(url); }
     getBounds() {
       if (getBoundsSize) return { ...this.bounds, ...getBoundsSize };
       return { ...this.bounds };
@@ -1556,15 +1588,21 @@ function installFakeTrayPanelWindow(electronModule, { getBoundsSize } = {}) {
     isDestroyed() {
       return this.destroyed;
     }
+    isVisible() {
+      return this.visible;
+    }
     show() {
+      this.showCalls += 1;
       this.visible = true;
+      this.emit("show");
     }
     hide() {
       this.visible = false;
     }
-    focus() {}
+    focus() { this.focusCalls += 1; }
     destroy() {
       this.destroyed = true;
+      this.emit("closed");
     }
   }
 
@@ -1573,6 +1611,186 @@ function installFakeTrayPanelWindow(electronModule, { getBoundsSize } = {}) {
   electronModule.BrowserWindow = FakePanelWindow;
   return FakePanelWindow;
 }
+
+function createTrayPanelTestContext() {
+  const bridge = loadBridge();
+  const electronModule = createElectronStub();
+  const FakePanelWindow = installFakeTrayPanelWindow(electronModule);
+  electronModule.screen = {
+    getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+  };
+  return { bridge, electronModule, FakePanelWindow };
+}
+
+test("Windows tray creation pre-warms a hidden panel and the first right-click reuses it immediately", async () => {
+  await withPlatform("win32", async () => {
+    const { bridge, electronModule, FakePanelWindow } = createTrayPanelTestContext();
+    try {
+      const { ipcMain } = await enableCloseToTray(bridge, electronModule);
+      assert.ok(bridge.getTray());
+      assert.equal(FakePanelWindow.instances.length, 0, "warm-up must yield first");
+      flushImmediates();
+      const panel = bridge.getTrayPanelWindow();
+      assert.equal(FakePanelWindow.instances.length, 1);
+      assert.equal(panel.opts.show, false);
+      assert.equal(panel.loadURLCalls.length, 1);
+      assert.match(panel.loadURLCalls[0], /#\/tray$/);
+      assert.equal(panel.showCalls, 0);
+      assert.equal(panel.focusCalls, 0);
+
+      panel.webContents.emit("did-finish-load");
+      assert.equal(panel.visible, false);
+      assert.equal(panel.showCalls, 0);
+      await ipcMain.handlers.get("netcatty:tray:updateMenuData")(null, {
+        sessions: [{ id: "warm-session", label: "Warm session", status: "connected" }],
+      });
+      panel.sentMessages.length = 0;
+      bridge.getTray().handlers.get("right-click")();
+      assert.equal(bridge.getTrayPanelWindow(), panel);
+      assert.equal(panel.showCalls, 1);
+      assert.equal(panel.focusCalls, 1);
+      assert.equal(FakePanelWindow.instances.length, 1);
+      assert.equal(panel.loadURLCalls.length, 1);
+      assert.ok(panel.sentMessages.some(([channel, data]) =>
+        channel === "netcatty:trayPanel:setMenuData" && data.sessions[0]?.id === "warm-session"));
+      assert.ok(panel.sentMessages.some(([channel]) => channel === "netcatty:app-lock:reopen"));
+    } finally {
+      bridge.cleanup();
+    }
+  });
+});
+
+for (const cancelPendingShow of [false, true]) {
+  test(`Windows right-click during pre-warm ${cancelPendingShow ? "can cancel a pending show" : "waits for did-finish-load"}`, async () => {
+    await withPlatform("win32", async () => {
+      const { bridge, electronModule, FakePanelWindow } = createTrayPanelTestContext();
+      try {
+        await enableCloseToTray(bridge, electronModule);
+        flushImmediates();
+        const panel = bridge.getTrayPanelWindow();
+        const rightClick = bridge.getTray().handlers.get("right-click");
+        rightClick();
+        assert.equal(panel.showCalls, 0);
+        assert.equal(panel.focusCalls, 0);
+        if (cancelPendingShow) rightClick();
+        panel.webContents.emit("did-finish-load");
+        assert.equal(panel.showCalls, cancelPendingShow ? 0 : 1);
+        assert.equal(panel.focusCalls, cancelPendingShow ? 0 : 1);
+        assert.equal(FakePanelWindow.instances.length, 1);
+      } finally {
+        bridge.cleanup();
+      }
+    });
+  });
+}
+
+for (const idleDestroyMs of [undefined, "20000"]) {
+  test(`Windows hidden tray panel ${idleDestroyMs ? "can opt into idle destruction" : "stays warm past 20s by default"}`, async () => {
+    const previous = process.env.NETCATTY_TRAY_IDLE_DESTROY_MS;
+    if (idleDestroyMs === undefined) delete process.env.NETCATTY_TRAY_IDLE_DESTROY_MS;
+    else process.env.NETCATTY_TRAY_IDLE_DESTROY_MS = idleDestroyMs;
+    try {
+      await withPatchedTimers(async ({ advanceTimersByTime, getPendingTimerCount }) => {
+        await withPlatform("win32", async () => {
+          const { bridge, electronModule, FakePanelWindow } = createTrayPanelTestContext();
+          try {
+            await enableCloseToTray(bridge, electronModule);
+            flushImmediates();
+            const panel = bridge.getTrayPanelWindow();
+            panel.webContents.emit("did-finish-load");
+            const rightClick = bridge.getTray().handlers.get("right-click");
+            rightClick();
+            rightClick();
+            assert.equal(panel.visible, false);
+            assert.equal(getPendingTimerCount(), idleDestroyMs ? 1 : 0);
+            advanceTimersByTime(19_999);
+            assert.equal(panel.destroyed, false);
+            advanceTimersByTime(1_001);
+            assert.equal(panel.destroyed, Boolean(idleDestroyMs));
+            rightClick();
+            if (idleDestroyMs) {
+              const replacement = bridge.getTrayPanelWindow();
+              assert.notEqual(replacement, panel);
+              assert.equal(FakePanelWindow.instances.length, 2);
+              assert.equal(replacement.showCalls, 0);
+              replacement.webContents.emit("did-finish-load");
+              assert.equal(replacement.showCalls, 1);
+              assert.equal(replacement.focusCalls, 1);
+            } else {
+              assert.equal(bridge.getTrayPanelWindow(), panel);
+              assert.equal(FakePanelWindow.instances.length, 1);
+              assert.equal(panel.loadURLCalls.length, 1);
+              assert.equal(panel.showCalls, 2);
+              assert.equal(panel.focusCalls, 2);
+            }
+          } finally {
+            bridge.cleanup();
+          }
+        });
+      });
+    } finally {
+      if (previous === undefined) delete process.env.NETCATTY_TRAY_IDLE_DESTROY_MS;
+      else process.env.NETCATTY_TRAY_IDLE_DESTROY_MS = previous;
+    }
+  });
+}
+
+test("hiding the tray icon destroys the pre-warmed panel and restoring it pre-warms again", async () => {
+  await withPlatform("win32", async () => {
+    const { bridge, electronModule, FakePanelWindow } = createTrayPanelTestContext();
+    try {
+      const { ipcMain } = await enableCloseToTray(bridge, electronModule);
+      flushImmediates();
+      const panel = bridge.getTrayPanelWindow();
+      await ipcMain.handlers.get("netcatty:tray:setShowTrayIcon")(null, { enabled: false });
+      assert.equal(panel.destroyed, true);
+      assert.equal(bridge.getTrayPanelWindow(), null);
+      flushImmediates();
+      assert.equal(FakePanelWindow.instances.length, 1);
+
+      await ipcMain.handlers.get("netcatty:tray:setShowTrayIcon")(null, { enabled: true });
+      flushImmediates();
+      const replacement = bridge.getTrayPanelWindow();
+      assert.notEqual(replacement, panel);
+      assert.equal(FakePanelWindow.instances.length, 2);
+      assert.equal(replacement.loadURLCalls.length, 1);
+      bridge.getTray().handlers.get("right-click")();
+      panel.webContents.emit("did-finish-load");
+      assert.equal(replacement.showCalls, 0, "a destroyed panel's late load cannot show its replacement");
+      replacement.webContents.emit("did-finish-load");
+      assert.equal(replacement.showCalls, 1);
+      bridge.cleanup();
+      assert.equal(replacement.destroyed, true);
+      assert.equal(bridge.getTrayPanelWindow(), null);
+    } finally {
+      bridge.cleanup();
+    }
+  });
+});
+
+test("tray pre-warm is skipped without a tray and after removal before the deferred callback", async () => {
+  await withPlatform("win32", async () => {
+    const { bridge, electronModule, FakePanelWindow } = createTrayPanelTestContext();
+    bridge.init({ electronModule, getMainWindow: () => null });
+    const ipcMain = createIpcMainStub();
+    bridge.registerHandlers(ipcMain);
+    try {
+      flushImmediates();
+      assert.equal(FakePanelWindow.instances.length, 0);
+      await ipcMain.handlers.get("netcatty:tray:setShowTrayIcon")(null, { enabled: true });
+      await ipcMain.handlers.get("netcatty:tray:setShowTrayIcon")(null, { enabled: false });
+      flushImmediates();
+      assert.equal(FakePanelWindow.instances.length, 0);
+      assert.equal(bridge.getTrayPanelWindow(), null);
+      await ipcMain.handlers.get("netcatty:tray:setShowTrayIcon")(null, { enabled: true });
+      bridge.cleanup();
+      flushImmediates();
+      assert.equal(FakePanelWindow.instances.length, 0);
+    } finally {
+      bridge.cleanup();
+    }
+  });
+});
 
 test("Windows right-click places the designed panel above the taskbar from event bounds", async () => {
   await withPlatform("win32", async () => {
