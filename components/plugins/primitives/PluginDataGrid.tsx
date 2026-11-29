@@ -89,6 +89,22 @@ export function PluginDataGrid({
   );
   const totalRows = rows.length + insertedRows.length;
 
+  useEffect(() => {
+    if (!editingCell) return;
+    const colAtIdx = visibleCols[editingCell.colIndex];
+    const invalidRow =
+      editingCell.rowIndex < 0 || editingCell.rowIndex >= totalRows || deletedSet.has(editingCell.rowIndex);
+    const invalidCol = !colAtIdx || colAtIdx.col.name !== editingCell.colName;
+    if (invalidRow || invalidCol) {
+      if (blurTimerRef.current !== null) {
+        clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+      editingCellRef.current = null;
+      setEditingCell(null);
+    }
+  }, [editingCell, totalRows, deletedSet, visibleCols]);
+
   const getColWidth = useCallback((col: PluginDataGridColumn): number => {
     const custom = colWidths[col.name];
     if (custom !== undefined) return custom;
