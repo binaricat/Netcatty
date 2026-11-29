@@ -11,6 +11,7 @@ import { useI18n } from '../../../application/i18n/I18nProvider';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
 import { PluginInfo } from './PluginInfo';
+import { PluginInstalledReadme } from './PluginReadmeSection';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '../../ui/dialog';
 
 export function PluginPackageDetails({ plugin }: { plugin: NetcattyInstalledPlugin }) {
@@ -96,12 +97,12 @@ export function PluginPackageManager({ manager, updates, onSelectionChange, init
     {visible.map((plugin) => {
       const availableUpdate = updates?.result?.updates.find((item) => item.pluginId === plugin.id && item.sourceId === plugin.source?.id);
       const isUpdating = updates?.updatingId === plugin.id;
-      return <article key={plugin.id} data-plugin-detail={selectedPlugin ? true : undefined} tabIndex={selectedPlugin ? -1 : undefined} aria-label={nameOf(plugin)} className={`min-w-0 rounded-lg focus:outline-none ${selectedPlugin ? 'space-y-4' : 'plugin-card flex min-h-[200px] flex-col gap-3 bg-card p-4'}`}>
+      return <article key={plugin.id} data-plugin-detail={selectedPlugin ? true : undefined} tabIndex={selectedPlugin ? -1 : undefined} aria-label={nameOf(plugin)} className={`min-w-0 rounded-lg focus:outline-none ${selectedPlugin ? 'mx-auto w-full max-w-[920px] space-y-6' : 'plugin-card flex min-h-[200px] flex-col gap-3 bg-card p-4'}`}>
       <div className="flex flex-wrap items-center gap-3">
-        {!selectedPlugin ? <button type="button" aria-label={`${t('settings.plugins.manager.details')} ${nameOf(plugin)}`} onClick={() => choose(plugin.id)} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><PluginBrandIcon plugin={plugin} size={32} /></button> : <div className="flex h-12 w-12 shrink-0 items-center justify-center"><PluginBrandIcon plugin={plugin} size={40} /></div>}
+        {!selectedPlugin ? <button type="button" aria-label={`${t('settings.plugins.manager.details')} ${nameOf(plugin)}`} onClick={() => choose(plugin.id)} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><PluginBrandIcon plugin={plugin} size={32} /></button> : <div className="flex h-12 w-12 shrink-0 items-center justify-center"><PluginBrandIcon plugin={plugin} size={48} /></div>}
         <div className="flex min-w-0 flex-1 items-center gap-1">
         <button type="button" data-plugin-card={plugin.id} className="min-w-0 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-expanded={selected === plugin.id} onClick={() => choose(selected === plugin.id ? null : plugin.id)}>
-          <div className="break-words text-sm font-medium">{nameOf(plugin)}</div>
+          <div className={`break-words ${selectedPlugin ? 'text-xl font-semibold' : 'text-sm font-medium'}`}>{nameOf(plugin)}</div>
 
         </button>
         {plugin.runtime.lastError && <PluginInfo variant="error" label={`${t('settings.plugins.manager.lastError')} — ${nameOf(plugin)}`}>
@@ -148,7 +149,11 @@ export function PluginPackageManager({ manager, updates, onSelectionChange, init
         <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => choose(plugin.id)} aria-label={`${t('settings.plugins.manager.details')} ${nameOf(plugin)}`}>{t('settings.plugins.manager.details')}</Button>
       </div> : <p className="text-xs text-muted-foreground">{plugin.activeVersion}{plugin.manifest?.license ? ` · ${plugin.manifest.license}` : ''}</p>}
       {selected === plugin.id && <>
-        <PluginPackageDetails plugin={plugin} />
+        <PluginInstalledReadme plugin={plugin} />
+        <section data-plugin-permissions-section="" className="border-t border-border/60 pt-4">
+          <h4 className="mb-3 text-sm font-semibold">{t('settings.plugins.market.manifest')}</h4>
+          <PluginPackageDetails plugin={plugin} />
+        </section>
         <PluginPermissionPanel key={plugin.id} pluginId={plugin.id} onChanged={async () => { await manager.refresh(); }}
           actions={<Dialog open={removing === plugin.id} onOpenChange={(open) => {
             if (manager.busy) return;
