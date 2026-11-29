@@ -333,12 +333,19 @@ test('RemoteMutationObserver wrapping a sibling preserves kept siblings and foll
 
     assert.equal(staged.isFailed(), false);
     const afterWrap = staged.snapshot();
-    const aNode = afterWrap.children.find((node) => node.type === 1 && node.attributes.id === 'a');
-    const wrapperNode = afterWrap.children.find((node) => node.type === 1 && node.attributes.id === 'wrapper');
-    assert.ok(aNode && aNode.type === 1, 'Expected sibling a to remain in host tree');
-    assert.ok(wrapperNode && wrapperNode.type === 1, 'Expected wrapper to be present in host tree');
+    assert.deepEqual(
+      afterWrap.children.map((node) => (node.type === 1 ? node.attributes.id : null)),
+      ['a', 'wrapper'],
+    );
+    const [aNode, wrapperNode] = afterWrap.children;
+    assert.ok(aNode && aNode.type === 1, 'Expected sibling a first in host tree');
+    assert.ok(wrapperNode && wrapperNode.type === 1, 'Expected wrapper second in host tree');
     assert.equal(aNode.children[0]?.type === 3 ? aNode.children[0].data : null, 'Alpha');
-    const bNode = wrapperNode.children.find((node) => node.type === 1 && node.attributes.id === 'b');
+    assert.deepEqual(
+      wrapperNode.children.map((node) => (node.type === 1 ? node.attributes.id : null)),
+      ['b'],
+    );
+    const bNode = wrapperNode.children[0];
     assert.ok(bNode && bNode.type === 1, 'Expected b inside wrapper');
     assert.equal(bNode.children[0]?.type === 3 ? bNode.children[0].data : null, 'Beta');
 
@@ -348,10 +355,33 @@ test('RemoteMutationObserver wrapping a sibling preserves kept siblings and foll
 
     assert.equal(staged.isFailed(), false);
     const afterText = staged.snapshot();
-    const updatedANode = afterText.children.find((node) => node.type === 1 && node.attributes.id === 'a');
+    assert.deepEqual(
+      afterText.children.map((node) => (node.type === 1 ? node.attributes.id : null)),
+      ['a', 'wrapper'],
+    );
+    const updatedANode = afterText.children[0];
     assert.ok(updatedANode && updatedANode.type === 1);
     assert.equal(updatedANode.children[0]?.type === 3 ? updatedANode.children[0].data : null, 'Alpha updated');
-    assert.ok(batches.length >= 3);
+
+    // Later turn: removing wrapper at index 1 must keep a and leave a updatable.
+    wrapper.remove();
+    await flush();
+
+    assert.equal(staged.isFailed(), false);
+    const afterRemove = staged.snapshot();
+    assert.deepEqual(
+      afterRemove.children.map((node) => (node.type === 1 ? node.attributes.id : null)),
+      ['a'],
+    );
+    aText.data = 'Alpha after remove';
+    await flush();
+
+    assert.equal(staged.isFailed(), false);
+    const afterRemoveText = staged.snapshot();
+    const survivingANode = afterRemoveText.children[0];
+    assert.ok(survivingANode && survivingANode.type === 1);
+    assert.equal(survivingANode.children[0]?.type === 3 ? survivingANode.children[0].data : null, 'Alpha after remove');
+    assert.ok(batches.length >= 5);
   } finally {
     observer.disconnect();
     for (const [key, value] of saved) {
@@ -382,8 +412,8 @@ test('rewriteDuplicateInsertBatch skips matched detaches and remaps subsequent p
     [1, '~', 1],
   ]);
   assert.equal(tree.isFailed(), false);
-  assert.deepEqual(wrapped.children.map((node) => node.id), ['4', '0']);
-  const wrapperNode = wrapped.children[0];
+  assert.deepEqual(wrapped.children.map((node) => node.id), ['0', '4']);
+  const wrapperNode = wrapped.children[1];
   assert.equal(wrapperNode.type, 1);
   if (wrapperNode.type === 1) {
     assert.deepEqual(wrapperNode.children.map((node) => node.id), ['2']);
@@ -392,12 +422,28 @@ test('rewriteDuplicateInsertBatch skips matched detaches and remaps subsequent p
   // Subsequent text update to a must still apply.
   const updated = tree.apply([[2, '1', 'Alpha updated']]);
   assert.equal(tree.isFailed(), false);
-  assert.deepEqual(updated.children[1], {
+  assert.deepEqual(updated.children[0], {
     id: '0',
     type: 1,
     element: 'div',
     attributes: { id: 'a' },
     children: [{ id: '1', type: 3, data: 'Alpha updated' }],
+  });
+
+  // Later producer remove of wrapper at index 1 must remove wrapper and keep a alive.
+  const afterRemove = tree.apply([[1, '~', 1]]);
+  assert.equal(tree.isFailed(), false);
+  assert.deepEqual(afterRemove.children.map((node) => node.id), ['0']);
+  const afterRemoveUpdate = tree.apply([[2, '1', 'Alpha after remove']]);
+  assert.equal(tree.isFailed(), false);
+  assert.deepEqual(afterRemoveUpdate, {
+    children: [{
+      id: '0',
+      type: 1,
+      element: 'div',
+      attributes: { id: 'a' },
+      children: [{ id: '1', type: 3, data: 'Alpha after remove' }],
+    }],
   });
 
   // Producer remove at a larger index after a rewrite detach at a smaller index remaps to the right sibling.

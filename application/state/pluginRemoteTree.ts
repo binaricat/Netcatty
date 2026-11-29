@@ -122,8 +122,12 @@ function rewriteDuplicateInsertBatch(current: WireTree, batch: unknown[][]): unk
         oldParent.children.splice(oldIndex, 1);
         detachWorkingSubtree(existing, nodes);
 
-        if (oldParent.id === parentId && oldIndex < insertIndex) {
-          insertIndex -= 1;
+        if (oldParent.id === parentId) {
+          if (oldIndex < insertIndex) {
+            insertIndex -= 1;
+          } else if (existing.id !== node.id && oldIndex > insertIndex) {
+            insertIndex = oldIndex;
+          }
         }
       }
 
