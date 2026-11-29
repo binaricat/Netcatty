@@ -283,3 +283,145 @@ test('a duplicate id combined with a forbidden mutation still hard-fails the vie
   assert.equal(isDuplicatePluginViewNodeError(new TypeError('Duplicate view node')), true);
   assert.throws(() => assertDuplicateOnlyPluginRemoteTree(mixed), /Void view elements/);
 });
+
+test('RemoteMutationObserver wrapping a sibling preserves kept siblings and follow-up text updates', async () => {
+  const dom = new JSDOM('<!doctype html><div id="remote"></div>', { url: 'http://localhost', pretendToBeVisual: true });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'MutationObserver', 'Event', 'MouseEvent']) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? dom.window : dom.window[key as keyof typeof dom.window] });
+  }
+  const { RemoteMutationObserver } = await import('@remote-dom/core/elements');
+  const { createPluginRemoteTree } = await import('./pluginRemoteTree');
+  const staged = createPluginRemoteTree();
+  const batches: unknown[][][] = [];
+  const observer = new RemoteMutationObserver({
+    mutate(records) {
+      const cloned = JSON.parse(JSON.stringify(records)) as unknown[][];
+      batches.push(cloned);
+      staged.apply(cloned);
+    },
+    call() { throw new Error('Host method calls are unavailable'); },
+  });
+  const container = document.getElementById('remote')!;
+  observer.observe(container);
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+  try {
+    const a = document.createElement('div');
+    a.id = 'a';
+    const aText = document.createTextNode('Alpha');
+    a.appendChild(aText);
+
+    const b = document.createElement('div');
+    b.id = 'b';
+    b.appendChild(document.createTextNode('Beta'));
+
+    container.appendChild(a);
+    container.appendChild(b);
+    await flush();
+
+    assert.equal(staged.isFailed(), false);
+    assert.equal(staged.snapshot().children.length, 2);
+
+    // Same-tick wrap: append wrapper and move b into it.
+    const wrapper = document.createElement('section');
+    wrapper.id = 'wrapper';
+    container.appendChild(wrapper);
+    wrapper.appendChild(b);
+    await flush();
+
+    assert.equal(staged.isFailed(), false);
+    const afterWrap = staged.snapshot();
+    const aNode = afterWrap.children.find((node) => node.type === 1 && node.attributes.id === 'a');
+    const wrapperNode = afterWrap.children.find((node) => node.type === 1 && node.attributes.id === 'wrapper');
+    assert.ok(aNode && aNode.type === 1, 'Expected sibling a to remain in host tree');
+    assert.ok(wrapperNode && wrapperNode.type === 1, 'Expected wrapper to be present in host tree');
+    assert.equal(aNode.children[0]?.type === 3 ? aNode.children[0].data : null, 'Alpha');
+    const bNode = wrapperNode.children.find((node) => node.type === 1 && node.attributes.id === 'b');
+    assert.ok(bNode && bNode.type === 1, 'Expected b inside wrapper');
+    assert.equal(bNode.children[0]?.type === 3 ? bNode.children[0].data : null, 'Beta');
+
+    // Desync gate: a subsequent text update to a must apply cleanly.
+    aText.data = 'Alpha updated';
+    await flush();
+
+    assert.equal(staged.isFailed(), false);
+    const afterText = staged.snapshot();
+    const updatedANode = afterText.children.find((node) => node.type === 1 && node.attributes.id === 'a');
+    assert.ok(updatedANode && updatedANode.type === 1);
+    assert.equal(updatedANode.children[0]?.type === 3 ? updatedANode.children[0].data : null, 'Alpha updated');
+    assert.ok(batches.length >= 3);
+  } finally {
+    observer.disconnect();
+    for (const [key, value] of saved) {
+      if (value) Object.defineProperty(globalThis, key, value);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    dom.window.close();
+  }
+});
+
+test('rewriteDuplicateInsertBatch skips matched detaches and remaps subsequent producer removals', async () => {
+  const { createPluginRemoteTree } = await import('./pluginRemoteTree');
+  const tree = createPluginRemoteTree();
+  tree.apply([
+    [0, '~', { id: '0', type: 1, element: 'div', attributes: { id: 'a' }, children: [{ id: '1', type: 3, data: 'Alpha' }] }, 0],
+    [0, '~', { id: '2', type: 1, element: 'div', attributes: { id: 'b' }, children: [{ id: '3', type: 3, data: 'Beta' }] }, 1],
+  ]);
+
+  // Exact mutation batch from RemoteMutationObserver when appending wrapper and moving b into it.
+  const wrapped = tree.apply([
+    [0, '~', {
+      id: '4',
+      type: 1,
+      element: 'section',
+      attributes: { id: 'wrapper' },
+      children: [{ id: '2', type: 1, element: 'div', attributes: { id: 'b' }, children: [{ id: '3', type: 3, data: 'Beta' }] }],
+    }, 0],
+    [1, '~', 1],
+  ]);
+  assert.equal(tree.isFailed(), false);
+  assert.deepEqual(wrapped.children.map((node) => node.id), ['4', '0']);
+  const wrapperNode = wrapped.children[0];
+  assert.equal(wrapperNode.type, 1);
+  if (wrapperNode.type === 1) {
+    assert.deepEqual(wrapperNode.children.map((node) => node.id), ['2']);
+  }
+
+  // Subsequent text update to a must still apply.
+  const updated = tree.apply([[2, '1', 'Alpha updated']]);
+  assert.equal(tree.isFailed(), false);
+  assert.deepEqual(updated.children[1], {
+    id: '0',
+    type: 1,
+    element: 'div',
+    attributes: { id: 'a' },
+    children: [{ id: '1', type: 3, data: 'Alpha updated' }],
+  });
+
+  // Producer remove at a larger index after a rewrite detach at a smaller index remaps to the right sibling.
+  const remapTree = createPluginRemoteTree();
+  remapTree.apply([
+    [0, '~', { id: 'a', type: 1, element: 'div', attributes: {}, children: [] }, 0],
+    [0, '~', { id: 'b', type: 1, element: 'div', attributes: {}, children: [{ id: 'b-text', type: 3, data: 'keep' }] }, 1],
+    [0, '~', { id: 'c', type: 1, element: 'div', attributes: {}, children: [] }, 2],
+  ]);
+  const remapped = remapTree.apply([
+    [0, '~', { id: 'wrap', type: 1, element: 'section', attributes: {}, children: [{ id: 'a', type: 1, element: 'div', attributes: {}, children: [] }] }, 3],
+    // Producer removes c (original index 2) while a (index 0) was already detached by the rewrite.
+    [1, '~', 2],
+    // Producer then removes a at original index 0 (already detached -> skipped).
+    [1, '~', 0],
+  ]);
+  assert.equal(remapTree.isFailed(), false);
+  assert.deepEqual(remapped.children.map((node) => node.id), ['b', 'wrap']);
+  const followUp = remapTree.apply([[2, 'b-text', 'still-alive']]);
+  assert.deepEqual(followUp.children[0], {
+    id: 'b',
+    type: 1,
+    element: 'div',
+    attributes: {},
+    children: [{ id: 'b-text', type: 3, data: 'still-alive' }],
+  });
+});

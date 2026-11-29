@@ -37,6 +37,12 @@ type WorkingNode = {
   children: WorkingNode[];
 };
 
+type RewriteDetach = {
+  parentId: string;
+  index: number;
+  id: string;
+};
+
 function collectSubtreeIds(node: WireNode, out: string[] = []): string[] {
   out.push(node.id);
   if (node.type === 1) {
@@ -84,6 +90,7 @@ function rewriteDuplicateInsertBatch(current: WireTree, batch: unknown[][]): unk
   }
 
   const rewritten: unknown[][] = [];
+  const rewriteDetaches: RewriteDetach[] = [];
   for (const record of batch) {
     const type = record[0];
     if (type === 0) {
@@ -111,6 +118,7 @@ function rewriteDuplicateInsertBatch(current: WireTree, batch: unknown[][]): unk
         if (oldIndex < 0) continue;
 
         rewritten.push([1, oldParent.id, oldIndex]);
+        rewriteDetaches.push({ parentId: oldParent.id, index: oldIndex, id: existing.id });
         oldParent.children.splice(oldIndex, 1);
         detachWorkingSubtree(existing, nodes);
 
@@ -129,11 +137,37 @@ function rewriteDuplicateInsertBatch(current: WireTree, batch: unknown[][]): unk
     } else if (type === 1) {
       const parentId = record[1] as string;
       const removeIndex = record[2] as number;
-      rewritten.push(record);
+      const exactMatchIndex = rewriteDetaches.findIndex(
+        (detach) => detach.parentId === parentId && detach.index === removeIndex,
+      );
+      if (exactMatchIndex !== -1) {
+        rewriteDetaches.splice(exactMatchIndex, 1);
+        continue;
+      }
+
+      let smallerCount = 0;
+      for (const detach of rewriteDetaches) {
+        if (detach.parentId === parentId && detach.index < removeIndex) {
+          smallerCount += 1;
+        }
+      }
+      const remappedIndex = removeIndex - smallerCount;
       const parent = nodes.get(parentId);
-      if (!parent) continue;
-      const [removed] = parent.children.splice(removeIndex, 1);
+      if (!parent) {
+        if (smallerCount === 0) rewritten.push(record);
+        continue;
+      }
+      if (remappedIndex < 0 || remappedIndex >= parent.children.length) {
+        continue;
+      }
+      rewritten.push(remappedIndex === removeIndex ? record : [1, parentId, remappedIndex]);
+      const [removed] = parent.children.splice(remappedIndex, 1);
       if (removed) detachWorkingSubtree(removed, nodes);
+      for (const detach of rewriteDetaches) {
+        if (detach.parentId === parentId && detach.index > removeIndex) {
+          detach.index -= 1;
+        }
+      }
     } else {
       rewritten.push(record);
     }
