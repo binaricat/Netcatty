@@ -89,3 +89,31 @@ test('duplicate view node throws without failing the tree or corrupting later up
     ],
   });
 });
+
+test('a duplicate id combined with a forbidden mutation still hard-fails the view', async () => {
+  const { createPluginRemoteTree, isDuplicatePluginViewNodeError, assertDuplicateOnlyPluginRemoteTree } = await import('./pluginRemoteTree');
+  const tree = createPluginRemoteTree();
+  tree.apply([[0, '~', { id: 'input', type: 1, element: 'input', attributes: { type: 'text' }, children: [] }, 0]]);
+  // Mutation order matters for RemoteReceiver: the void-element child is applied first so the
+  // projected tree actually contains both the policy violation and a later duplicate id.
+  assert.throws(
+    () => tree.apply([
+      [0, 'input', { id: 'child', type: 3, data: 'invalid' }, 0],
+      [0, '~', { id: 'input', type: 1, element: 'div', attributes: {}, children: [] }, 1],
+    ]),
+    /Void view elements/,
+  );
+  assert.equal(tree.isFailed(), true);
+  assert.deepEqual(tree.snapshot(), { children: [] });
+
+  // Defense in depth: if a projected tree already has both issues, unique-id revalidation
+  // must still surface the void-element violation instead of treating it as recoverable.
+  const mixed = {
+    children: [
+      { id: 'input', type: 1 as const, element: 'input', attributes: { type: 'text' }, children: [{ id: 'child', type: 3 as const, data: 'invalid' }] },
+      { id: 'input', type: 1 as const, element: 'div', attributes: {}, children: [] },
+    ],
+  };
+  assert.equal(isDuplicatePluginViewNodeError(new TypeError('Duplicate view node')), true);
+  assert.throws(() => assertDuplicateOnlyPluginRemoteTree(mixed), /Void view elements/);
+});

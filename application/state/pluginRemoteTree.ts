@@ -16,6 +16,21 @@ export function isDuplicatePluginViewNodeError(error: unknown): error is TypeErr
   return error instanceof TypeError && error.message === 'Duplicate view node';
 }
 
+function withUniqueViewIds(tree: WireTree): WireTree {
+  let n = 0;
+  const rewrite = (node: WireNode): WireNode => {
+    const id = `n${n++}`;
+    if (node.type === 3 || node.type === 8) return { id, type: node.type, data: node.data };
+    return { id, type: 1, element: node.element, attributes: node.attributes, children: node.children.map(rewrite) };
+  };
+  return { children: tree.children.map(rewrite) };
+}
+
+/** If a projected tree has duplicate IDs, still hard-fail when other policy violations exist. */
+export function assertDuplicateOnlyPluginRemoteTree(tree: WireTree): void {
+  validatePluginRemoteTree(withUniqueViewIds(tree));
+}
+
 /** Data-only staging area: untrusted changes are never applied directly to the host DOM. */
 export function createPluginRemoteTree() {
   const receiver = new RemoteReceiver();
@@ -43,7 +58,12 @@ export function createPluginRemoteTree() {
         }
         scratch.connection.mutate(batch as unknown as Parameters<typeof scratch.connection.mutate>[0]);
         const next = { children: scratch.root.children.map(project) };
-        validatePluginRemoteTree(next);
+        try {
+          validatePluginRemoteTree(next);
+        } catch (error) {
+          if (isDuplicatePluginViewNodeError(error)) assertDuplicateOnlyPluginRemoteTree(next);
+          throw error;
+        }
         receiver.connection.mutate(batch as unknown as Parameters<typeof receiver.connection.mutate>[0]);
         validatedTrees.add(next);
         current = next;

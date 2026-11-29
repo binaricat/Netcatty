@@ -159,3 +159,41 @@ test('duplicate node update warns without failing the session and accepts subseq
     console.warn = originalWarn;
   }
 });
+
+test('pending CSS from a rejected duplicate update is published on the next accepted update', () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    const f = fixture();
+    const store = new PluginViewSessions();
+    const view = store.acquire('css-pending', f.bridge, request);
+    const id = f.opened[0].instanceId;
+    const node = { id: 'row-1', type: 1 as const, element: 'div', attributes: { class: 'row' }, children: [] };
+    f.update({ kind: 'host-ui.update', viewId: request.viewId, instanceId: id, sequence: 1, css: '.row{color:red}', mutations: [[0, '~', node, 0]] });
+    assert.equal(view.getSnapshot().css.includes('red'), true);
+    f.update({
+      kind: 'host-ui.update',
+      viewId: request.viewId,
+      instanceId: id,
+      sequence: 2,
+      css: '.row{color:blue}',
+      mutations: [[0, '~', { id: 'row-1', type: 1, element: 'span', attributes: {}, children: [] }, 1]],
+    } as Update);
+    assert.equal(view.getSnapshot().error, false);
+    assert.equal(view.getSnapshot().css.includes('red'), true, 'rejected update does not publish CSS immediately');
+    f.update({
+      kind: 'host-ui.update',
+      viewId: request.viewId,
+      instanceId: id,
+      sequence: 3,
+      css: '',
+      cssUnchanged: true,
+      mutations: [[3, 'row-1', 'class', 'ready']],
+    } as Update);
+    assert.equal(view.getSnapshot().error, false);
+    assert.equal(view.getSnapshot().css.includes('blue'), true, 'next accepted update publishes the stashed CSS');
+    store.dispose();
+  } finally {
+    console.warn = originalWarn;
+  }
+});

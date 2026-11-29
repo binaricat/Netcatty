@@ -27,6 +27,8 @@ export class PluginViewSessions {
     const tree = createPluginRemoteTree();
     let state = empty(); let sequence = 1; let eventId = 0; let disposed = false; let users = 0;
     let lastRawCss: string | null = null;
+    let pendingCss: string | null = null;
+    let pendingRawCss: string | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let emptyFrameTimer: ReturnType<typeof setTimeout> | undefined;
     const listeners = new Set<() => void>();
@@ -42,14 +44,20 @@ export class PluginViewSessions {
     if (!bridge.openHostDrawnPluginView || !bridge.onHostDrawnPluginViewUpdate || !bridge.onPluginViewClosed) throw new Error('Plugin views unavailable');
     cleanup.push(bridge.onHostDrawnPluginViewUpdate((update) => {
       if (disposed || update.kind !== 'host-ui.update' || update.instanceId !== id || update.viewId !== request.viewId) return;
+      let stagedCss: string | null = null;
+      let stagedRawCss: string | null = null;
       try {
         if (update.sequence !== sequence++) throw new Error('Invalid plugin update order');
-        const nextCss = update.cssUnchanged
-          ? state.css
-          : (lastRawCss !== null && update.css === lastRawCss)
-            ? state.css
-            : ((lastRawCss = update.css), validatePluginStylesheet(update.css));
+        if (!update.cssUnchanged && (lastRawCss === null || update.css !== lastRawCss)) {
+          stagedCss = validatePluginStylesheet(update.css);
+          stagedRawCss = update.css;
+        }
+        const nextCss = stagedCss ?? pendingCss ?? state.css;
         const nextTree = tree.apply(update.mutations);
+        if (stagedRawCss !== null) lastRawCss = stagedRawCss;
+        else if (pendingRawCss !== null) lastRawCss = pendingRawCss;
+        pendingCss = null;
+        pendingRawCss = null;
         const settled = (update.acknowledgedEvent ?? 0) >= eventId;
         if (state.loading && !hasRenderableTreeContent(nextTree)) {
           // Hold the host loading surface briefly while an older SDK flushes its
@@ -71,7 +79,13 @@ export class PluginViewSessions {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.warn(`[PluginViewSession] Failed to apply update for ${request.viewId}: ${message}`, error);
-        if (isDuplicatePluginViewNodeError(error)) return;
+        if (isDuplicatePluginViewNodeError(error)) {
+          if (stagedCss !== null && stagedRawCss !== null) {
+            pendingCss = stagedCss;
+            pendingRawCss = stagedRawCss;
+          }
+          return;
+        }
         dispose(true);
       }
     }));
