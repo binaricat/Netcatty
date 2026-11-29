@@ -263,6 +263,8 @@ test("AI opt-in keeps unknown aliases opaque alongside known tokens and new secr
   for (const unknown of [foreign, "[NC_unknown]", "[NC_unclosed", known.replace("_IP_", "_HOST_")]) {
     const source = { [unknown]: [`${known} ${unknown}`, unknown] };
     assert.deepEqual(session.restore(source), { [unknown]: [`8.8.8.8 ${unknown}`, unknown] });
+    assert.equal(session.restore(`[NC_x ${known} ${unknown}]`), `[NC_x 8.8.8.8 ${unknown}]`);
+    assert.equal(session.restore(`[NC_x ${unknown} ${known}]`), `[NC_x ${unknown} 8.8.8.8]`);
     assert.deepEqual(session.redact(source, { acceptExistingTokens: true }), source);
     const masked = session.redact({ password: `raw-prefix${unknown}` }, { acceptExistingTokens: true });
     // Malformed literals inside a password value are credential text too.
@@ -288,6 +290,7 @@ test("AI opt-in scans credentials, IPs and custom patterns inside malformed toke
       assert.equal(masked.includes("ACCOUNT-123"), false);
       assert.match(masked, /password=\[NC_[a-f0-9]{12}_SECRET_\d+\]/);
       assert.match(masked, /host=\[NC_[a-f0-9]{12}_IP_\d+\]/);
+      assert.equal(session.restore(masked), source);
       assert.throws(() => enabledSession().redact(source, { acceptExistingTokens: true }),
         /Unknown External MCP redaction token/);
     }
@@ -363,6 +366,7 @@ test("unknown, modified, cross-session tokens and tokens in object keys fail clo
   const issued = session.redact("8.8.8.8");
   for (const unknown of [
     "[NC_unknown_IP_1]", "[NC_unclosed", issued.replace("_IP_", "_HOST_"), `${issued.slice(0, -1)}0]`,
+    `[NC_x ${issued}]`, `[NC_unclosed ${issued}`,
   ]) {
     assert.throws(() => session.restore(`ping ${unknown}`), /Unknown External MCP redaction token/);
     assert.throws(() => session.restore({ [unknown]: "test" }), /Unknown External MCP redaction token/);

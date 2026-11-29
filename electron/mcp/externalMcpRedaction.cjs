@@ -403,7 +403,11 @@ function createRedactionSession(input, { passthroughUnknownTokens = false } = {}
       if (originals.has(text)) return originals.get(text);
       return text.replace(RESERVED_TOKEN, (token) => {
         if (!originals.has(token)) {
-          if (passthroughUnknownTokens) return token;
+          if (passthroughUnknownTokens) {
+            // A malformed prefix can swallow an issued alias up to its closing bracket.
+            return token.replace(/\[NC_[a-f0-9]{12}_(?:IP|HOST|SECRET)_\d+\]/g,
+              (alias) => originals.has(alias) ? String(originals.get(alias)) : alias);
+          }
           throw new Error(TOKEN_ERROR);
         }
         // A replacement is not scanned again, including a source token literal.

@@ -129,6 +129,8 @@ test("unknown, malformed, cross-chat and modified aliases stay opaque, including
   }
   const mixed = `${foreign} before ${token} after [NC_unclosed`;
   assert.equal(service.restore("chat", mixed), `${foreign} before 8.8.8.8 after [NC_unclosed`);
+  assert.equal(service.restore("chat", `[NC_x ${token} ${foreign}]`), `[NC_x 8.8.8.8 ${foreign}]`);
+  assert.equal(service.restore("chat", `[NC_x ${foreign} ${token}]`), `[NC_x ${foreign} 8.8.8.8]`);
   assert.equal(service.redact("chat", mixed), mixed);
   assert.equal(service.restore("chat", token), "8.8.8.8");
   assert.throws(() => service.restore("unseen", token), NEW_CHAT);
@@ -149,6 +151,7 @@ test("outbound privacy scans passwords and addresses inside malformed token span
     assert.equal(masked.includes("10.0.0.8"), false);
     assert.match(masked, /password=\[NC_[a-f0-9]{12}_SECRET_\d+\]/);
     assert.match(masked, /host=\[NC_[a-f0-9]{12}_IP_\d+\]/);
+    assert.equal(service.restore("chat", masked), source);
   }
 });
 
