@@ -65,9 +65,11 @@ import type { ResolvedAppearance, TerminalAppearanceHostScope } from '../../doma
 import type { TerminalSidePanelAutoOpenTab } from '../../domain/terminalSidePanelAutoOpen';
 import type { SidePanelTool } from '../../domain/sidePanelLayout';
 import {
+  getWorkspacePaneOuterEdges,
   PANE_MAGNIFICATION_DURATION_MS,
   resolvePaneMagnificationLayoutGeometry,
   resolvePaneMagnificationStyle,
+  shouldAnimatePaneMagnificationTransition,
   type PaneMagnificationController,
   type PaneMagnificationTarget,
 } from '../../domain/paneMagnification';
@@ -1560,6 +1562,14 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
   }, [deferPaneLayoutUpdate, isFocusedPane, isFocusMode, isSplitViewVisible, isVisible, livePaneLayoutKey]);
 
   const paneLayoutKey = paneLayoutKeyRef.current;
+  const workspacePaneCount = layoutWorkspace ? collectSessionIds(layoutWorkspace.root).length : 0;
+  const hasMultipleWorkspacePanes = inActiveWorkspace && !isFocusMode && workspacePaneCount > 1;
+  const paneOuterEdges = useMemo(
+    () => (hasMultipleWorkspacePanes
+      ? getWorkspacePaneOuterEdges(layoutWorkspace?.root, session.id)
+      : { left: false, right: false, top: false, bottom: false }),
+    [hasMultipleWorkspacePanes, layoutWorkspace?.root, session.id],
+  );
   const isMagnified = isVisible
     && magnifiedPane?.target.kind === 'terminal'
     && magnifiedPane.target.sessionId === session.id
@@ -1573,10 +1583,23 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
     width: number;
     height: number;
     layoutOrigin: { left: number; top: number; width: number; height: number };
+    animate: boolean;
   } | null>(null);
+  const prevMagnificationTransitionRef = useRef({
+    isVisible,
+    isMagnified,
+  });
   useLayoutEffect(() => {
+    const prev = prevMagnificationTransitionRef.current;
+    prevMagnificationTransitionRef.current = { isVisible, isMagnified };
+    const shouldAnimate = shouldAnimatePaneMagnificationTransition({
+      wasVisible: prev.isVisible,
+      isVisible,
+      wasMagnified: prev.isMagnified,
+      isMagnified,
+    });
     if (!isMagnified) {
-      if (!isVisible) {
+      if (!isVisible || !shouldAnimate) {
         setMagnifiedSurfaceBounds(null);
         return undefined;
       }
@@ -1593,10 +1616,10 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
     // the pane is fixed (offsetParent would be null during a quick re-zoom).
     const layoutParent = pane?.parentElement;
     if (!surface || !layoutParent) return undefined;
-    const update = () => {
+    const update = (animate: boolean) => {
       const bounds = surface.getBoundingClientRect();
       const origin = layoutParent.getBoundingClientRect();
-      if (pane && pane.style.position !== 'fixed') {
+      if (animate && pane && pane.style.position !== 'fixed') {
         const geometry = {
           left: pane.style.left,
           top: pane.style.top,
@@ -1617,21 +1640,24 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
         width: bounds.width,
         height: bounds.height,
         layoutOrigin: { left: origin.left, top: origin.top, width: origin.width, height: origin.height },
+        animate,
       });
     };
-    update();
+    update(shouldAnimate);
     if (typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(() => update(false));
     observer.observe(surface);
     return () => observer.disconnect();
   }, [isMagnified, isVisible]);
   const magnifiedDevicePixelRatio = typeof window === 'undefined' ? 1 : (window.devicePixelRatio || 1);
+  const animateMagnification = !isMagnified || (magnifiedSurfaceBounds?.animate ?? true);
   const style: React.CSSProperties = resolvePaneMagnificationStyle(
     layoutStyle,
     isMagnified && !!magnifiedSurfaceBounds,
     magnifiedSurfaceBounds,
     magnifiedDevicePixelRatio,
     magnifiedSurfaceBounds?.layoutOrigin,
+    animateMagnification,
   );
 
   useLayoutEffect(() => {
@@ -1821,6 +1847,10 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
       data-session-id={session.id}
       data-section="terminal-split-pane"
       data-focused={isFocusedPane ? 'true' : undefined}
+      data-multi-pane={hasMultipleWorkspacePanes ? 'true' : undefined}
+      data-magnified={magnifiedSurfaceBounds ? 'true' : undefined}
+      data-workspace-corner-bl={paneOuterEdges.left && paneOuterEdges.bottom ? 'true' : undefined}
+      data-workspace-corner-br={paneOuterEdges.right && paneOuterEdges.bottom ? 'true' : undefined}
       inert={isVisible && !isCoveredByMagnification ? undefined : true}
       className={cn(
         "absolute bg-background",
@@ -1999,7 +2029,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
           className="pointer-events-none absolute inset-0 z-50"
           style={{
             boxSizing: 'border-box',
-            border: `1px solid ${sessionAppearanceTheme.colors.cursor}`,
+            border: '1px solid hsl(var(--primary))',
             borderRadius: 'inherit',
           }}
         />

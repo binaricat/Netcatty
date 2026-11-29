@@ -1148,10 +1148,32 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
   const magnifiedSidePane = activeMagnifiedPane?.target.kind === 'side-panel'
     ? activeSidePanelPanes.find((pane) => pane.id === activeMagnifiedPane.target.paneId) ?? null
     : null;
+  const sidePaneMagAnimRef = useRef<{
+    tabId: string | null;
+    paneId: string | null;
+    animate: boolean;
+  }>({
+    tabId: activeTabId ?? null,
+    paneId: magnifiedSidePane?.id ?? null,
+    animate: false,
+  });
+  if (
+    sidePaneMagAnimRef.current.tabId !== (activeTabId ?? null)
+    || sidePaneMagAnimRef.current.paneId !== (magnifiedSidePane?.id ?? null)
+  ) {
+    const sameTab = sidePaneMagAnimRef.current.tabId === (activeTabId ?? null);
+    const entering = !!magnifiedSidePane && sidePaneMagAnimRef.current.paneId !== magnifiedSidePane.id;
+    sidePaneMagAnimRef.current = {
+      tabId: activeTabId ?? null,
+      paneId: magnifiedSidePane?.id ?? null,
+      animate: sameTab && entering,
+    };
+  }
+  const animateMagnifiedSidePane = sidePaneMagAnimRef.current.animate;
   const paneMagnificationShortcutLabel = getPaneMagnificationShortcutLabel(keyBindings, hotkeyScheme);
   const [showMagnificationHint, setShowMagnificationHint] = useState(false);
   useEffect(() => {
-    if (!magnifiedSidePane) {
+    if (!magnifiedSidePane || !sidePaneMagAnimRef.current.animate) {
       setShowMagnificationHint(false);
       return undefined;
     }
@@ -1583,7 +1605,10 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
           data-section="pane-magnification-backdrop"
         />
         <div
-          className="absolute inset-3 flex flex-col overflow-hidden rounded-md bg-background shadow-2xl [clip-path:inset(0_round_0.375rem)] animate-in fade-in zoom-in-95 duration-150"
+          className={cn(
+            "absolute inset-3 flex flex-col overflow-hidden rounded-md bg-background shadow-2xl [clip-path:inset(0_round_0.375rem)]",
+            animateMagnifiedSidePane && "animate-in fade-in zoom-in-95 duration-150",
+          )}
           style={{
             backgroundColor: sidePanelTheme.termBg,
             color: sidePanelTheme.termFg,
@@ -1616,7 +1641,7 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
             className="pointer-events-none absolute inset-0 z-50"
             style={{
               boxSizing: 'border-box',
-              border: `1px solid ${sidePanelTheme.accent}`,
+              border: '1px solid hsl(var(--primary))',
               borderRadius: 'inherit',
             }}
           />

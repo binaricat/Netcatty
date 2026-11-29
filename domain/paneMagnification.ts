@@ -1,4 +1,5 @@
 import type React from 'react';
+import type { WorkspaceNode } from './models';
 
 export type PaneMagnificationState = 'unavailable' | 'focusable' | 'focused';
 
@@ -12,6 +13,124 @@ export type PaneMagnificationController = {
 export type PaneMagnificationTarget =
   | { kind: 'terminal'; sessionId: string }
   | { kind: 'side-panel'; paneId: string; tool: string };
+
+export type WorkspacePaneOuterEdges = {
+  left: boolean;
+  right: boolean;
+  top: boolean;
+  bottom: boolean;
+};
+
+/**
+ * Pure threshold check matching resolvePaneMagnificationCandidate:
+ * a surface with fewer than 2 total panes (e.g. a single terminal with no side
+ * panel) is already full-size and must not magnify.
+ */
+export function canMagnifyPaneSurface(
+  terminalPaneCount: number,
+  sidePanelPaneCount: number,
+): boolean {
+  return terminalPaneCount + sidePanelPaneCount >= 2;
+}
+
+/**
+ * Determine which outer edges of the workspace split tree a terminal session
+ * touches, so focus borders can match the host window's rounded corners on
+ * macOS without clipping while keeping interior split edges crisp.
+ */
+export function getWorkspacePaneOuterEdges(
+  root: WorkspaceNode | null | undefined,
+  sessionId: string,
+): WorkspacePaneOuterEdges {
+  const empty: WorkspacePaneOuterEdges = { left: false, right: false, top: false, bottom: false };
+  if (!root) return empty;
+  const walk = (node: WorkspaceNode, edges: WorkspacePaneOuterEdges): WorkspacePaneOuterEdges | null => {
+    if (node.type === 'pane') {
+      return node.sessionId === sessionId ? edges : null;
+    }
+    const count = node.children.length;
+    for (let index = 0; index < count; index += 1) {
+      const child = node.children[index];
+      const childEdges: WorkspacePaneOuterEdges = node.direction === 'vertical'
+        ? {
+          left: edges.left && index === 0,
+          right: edges.right && index === count - 1,
+          top: edges.top,
+          bottom: edges.bottom,
+        }
+        : {
+          left: edges.left,
+          right: edges.right,
+          top: edges.top && index === 0,
+          bottom: edges.bottom && index === count - 1,
+        };
+      const found = walk(child, childEdges);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(root, { left: true, right: true, top: true, bottom: true }) ?? empty;
+}
+
+/**
+ * Animate magnification/restore only when the pane stays visible across the
+ * state transition (user action on the active tab). Returning to an already
+ * magnified tab must snap directly without replaying a zoom animation.
+ */
+export function shouldAnimatePaneMagnificationTransition({
+  wasVisible,
+  isVisible,
+  wasMagnified,
+  isMagnified,
+}: {
+  wasVisible: boolean;
+  isVisible: boolean;
+  wasMagnified: boolean;
+  isMagnified: boolean;
+}): boolean {
+  return wasVisible && isVisible && wasMagnified !== isMagnified;
+}
+
+export function setTabMagnifiedPane(
+  current: ReadonlyMap<string, PaneMagnificationTarget>,
+  tabId: string,
+  target: PaneMagnificationTarget | null,
+): ReadonlyMap<string, PaneMagnificationTarget> {
+  const existing = current.get(tabId);
+  if (!target) {
+    if (!existing) return current;
+    const next = new Map(current);
+    next.delete(tabId);
+    return next;
+  }
+  const sameTarget = existing && existing.kind === target.kind && (
+    existing.kind === 'terminal'
+      ? target.kind === 'terminal' && existing.sessionId === target.sessionId
+      : target.kind === 'side-panel' && existing.paneId === target.paneId && existing.tool === target.tool
+  );
+  if (sameTarget) return current;
+  const next = new Map(current);
+  next.set(tabId, target);
+  return next;
+}
+
+export function pruneMagnifiedPanesByTab(
+  current: ReadonlyMap<string, PaneMagnificationTarget>,
+  terminalPanes: Array<{ tabId: string; sessionId: string }>,
+  sidePanelPanes: Array<{ tabId: string; paneId: string }>,
+): ReadonlyMap<string, PaneMagnificationTarget> {
+  if (current.size === 0) return current;
+  let changed = false;
+  const next = new Map<string, PaneMagnificationTarget>();
+  for (const [tabId, target] of current) {
+    if (isPaneMagnificationSelectionValid({ tabId, target }, terminalPanes, sidePanelPanes)) {
+      next.set(tabId, target);
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : current;
+}
 
 export function isPaneMagnificationSelectionValid(
   selection: { tabId: string; target: PaneMagnificationTarget },
@@ -42,7 +161,7 @@ export function resolvePaneMagnificationCandidate({
   lastTarget?: PaneMagnificationTarget;
   current: { tabId: string; target: PaneMagnificationTarget } | null;
 }): { target: PaneMagnificationTarget; focused: boolean } | null {
-  if (terminalSessionIds.length + sidePanelPanes.length < 2) return null;
+  if (!canMagnifyPaneSurface(terminalSessionIds.length, sidePanelPanes.length)) return null;
   const targetIsValid = (target: PaneMagnificationTarget) => (
     target.kind === 'terminal'
       ? terminalSessionIds.includes(target.sessionId)
@@ -140,15 +259,24 @@ export function resolvePaneMagnificationStyle(
   surfaceBounds?: { left: number; top: number; width: number; height: number } | null,
   devicePixelRatio = 1,
   layoutOrigin?: { left: number; top: number; width?: number; height?: number },
+  animate = true,
 ): React.CSSProperties {
   // Keep the fixed overlay and transition while restoring too, so the split
   // container cannot clip the pane before it has finished shrinking.
-  const transition: React.CSSProperties = surfaceBounds ? {
-    transitionProperty: 'left, top, width, height',
-    transitionDuration: `${PANE_MAGNIFICATION_DURATION_MS}ms`,
-    transitionTimingFunction: 'ease-out',
-    zIndex: 50,
-  } : {};
+  // When restoring magnification after a tab switch (`animate = false`), skip
+  // transition properties so the pane snaps immediately before paint.
+  const transition: React.CSSProperties = surfaceBounds ? (
+    animate
+      ? {
+        transitionProperty: 'left, top, width, height',
+        transitionDuration: `${PANE_MAGNIFICATION_DURATION_MS}ms`,
+        transitionTimingFunction: 'ease-out',
+        zIndex: 50,
+      }
+      : {
+        zIndex: 50,
+      }
+  ) : {};
   // Margins compensate for the containing-block switch without animating or
   // transforming the terminal and its descendants. Local split offsets then
   // keep the same viewport origin when fixed positioning starts or ends.

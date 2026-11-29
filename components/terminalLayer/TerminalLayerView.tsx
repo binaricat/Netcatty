@@ -44,6 +44,11 @@ function TerminalLayerViewInner({ ctx }: { ctx: TerminalLayerViewContext }) {
   const hostTreeLayoutAnimated = useTerminalHostTreeLayoutTransitionAnimated();
 
   const isBottomDock = ctx.sidePanelPosition === 'bottom';
+  const workspaceTouchesBottom = !ctx.isComposeBarOpen && !(ctx.isSidePanelOpenForCurrentTab && isBottomDock);
+  const workspaceTouchesLeft = hostTreeLayoutWidth <= 0
+    && !ctx.isFocusMode
+    && !(ctx.isSidePanelOpenForCurrentTab && ctx.sidePanelPosition === 'left');
+  const workspaceTouchesRight = !(ctx.isSidePanelOpenForCurrentTab && ctx.sidePanelPosition === 'right');
 
   return (
     <div
@@ -51,12 +56,20 @@ function TerminalLayerViewInner({ ctx }: { ctx: TerminalLayerViewContext }) {
       className={`absolute inset-0 bg-background flex min-h-0${isBottomDock ? ' flex-col' : ''}`}
       data-section="terminal-workspace"
       inert={ctx.isTerminalLayerVisible ? undefined : true}
-      style={getTerminalLayerViewStyle({
-        isTerminalLayerVisible: ctx.isTerminalLayerVisible,
-        hibernateHiddenTabs: ctx.hibernateHiddenTabs,
-        hostTreeLayoutWidth,
-        hostTreeLayoutAnimated,
-      })}
+      style={{
+        ...getTerminalLayerViewStyle({
+          isTerminalLayerVisible: ctx.isTerminalLayerVisible,
+          hibernateHiddenTabs: ctx.hibernateHiddenTabs,
+          hostTreeLayoutWidth,
+          hostTreeLayoutAnimated,
+        }),
+        '--workspace-corner-bl-radius': workspaceTouchesBottom && workspaceTouchesLeft
+          ? 'var(--window-corner-radius)'
+          : '0px',
+        '--workspace-corner-br-radius': workspaceTouchesBottom && workspaceTouchesRight
+          ? 'var(--window-corner-radius)'
+          : '0px',
+      } as React.CSSProperties}
     >
       {/* Keep TerminalLayerSidePanelSection at a stable tree position (first
           child) so cycling between side and bottom docks reorders it via flex

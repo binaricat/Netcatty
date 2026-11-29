@@ -38,19 +38,21 @@ test('per-pane close button keeps shrink-0 so a narrow pane cannot squeeze it aw
   );
 });
 
-test('magnified side panels use an inner rounded 1px border in the side panel accent', () => {
+test('magnified side panels use an inner rounded 1px theme-accent border and skip zoom animation on tab switch', () => {
   const source = readFileSync(new URL('./TerminalLayerSidePanelSection.tsx', import.meta.url), 'utf8');
-  const chromeStart = source.indexOf('className="absolute inset-3');
+  const chromeStart = source.indexOf('"absolute inset-3 flex flex-col overflow-hidden rounded-md bg-background shadow-2xl [clip-path:inset(0_round_0.375rem)]"');
+  assert.ok(chromeStart > 0, 'magnified side panel chrome must exist');
   const chromeSource = source.slice(chromeStart, source.indexOf('\n        >', chromeStart));
   const strokeStart = source.indexOf('data-section="pane-magnification-stroke"', chromeStart);
   const strokeSource = source.slice(strokeStart, source.indexOf('/>', strokeStart));
 
   assert.match(chromeSource, /overflow-hidden rounded-md bg-background shadow-2xl/);
   assert.match(chromeSource, /\[clip-path:inset\(0_round_0\.375rem\)\]/);
+  assert.match(chromeSource, /animateMagnifiedSidePane && "animate-in fade-in zoom-in-95 duration-150"/);
   assert.doesNotMatch(chromeSource, /\b(?:outline|outlineOffset|border|borderColor|borderWidth|borderStyle)\b/);
   assert.match(strokeSource, /className="pointer-events-none absolute inset-0 z-50"/);
   assert.match(strokeSource, /boxSizing: 'border-box'/);
-  assert.match(strokeSource, /border: `1px solid \$\{sidePanelTheme\.accent\}`/);
+  assert.match(strokeSource, /border: '1px solid hsl\(var\(--primary\)\)'/);
   assert.match(strokeSource, /borderRadius: 'inherit'/);
 });
 
