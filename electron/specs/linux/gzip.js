@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "gzip",
+  description: "Compress files",
+  options: [
+    { name: ["-a","--ascii"], description: "Use ASCII text mode" },
+    { name: ["-d","--decompress","--uncompress"], description: "Decompress files" },
+    { name: ["-f","--force"], description: "Force compression, ignoring whether the file name or hard link exists and whether the file is a symbolic link" },
+    { name: ["-h","--help"], description: "Online help" },
+    { name: ["-l","--list"], description: "List information about compressed files" },
+    { name: ["-L","--license"], description: "Display version and copyright information" },
+    { name: ["-n","--no-name"], description: "Do not save the original file name and timestamp when compressing" },
+    { name: ["-N","--name"], description: "Save the original file name and timestamp when compressing" },
+    { name: ["-q","--quiet"], description: "Suppress warning messages" },
+    { name: ["-r","--recursive"], description: "Recurse into directories and process all files and subdirectories" },
+    { name: ["-S","--suffix"], description: "Change the compression suffix string", args: { name: "压缩字尾字符串" } },
+    { name: ["-t","--test"], description: "Test the compressed file for integrity" },
+    { name: ["-v","--verbose"], description: "Show the execution process" },
+    { name: ["-V","--version"], description: "Display version information" },
+    { name: "-1", description: "Compression level 1, the fastest method (low compression ratio)" },
+    { name: "-9", description: "Compression level 9, the slowest method (high compression ratio)" },
+    { name: "--best", description: "Has the same effect as specifying -9" },
+    { name: "--fast", description: "Has the same effect as specifying -1" },
+    { name: ["-c","--stdout","--to-stdout"], description: "Keep original files and write to standard output (use with redirection)" },
+  ],
+};

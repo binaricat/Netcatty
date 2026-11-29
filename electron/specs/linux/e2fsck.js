@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "e2fsck",
+  description: "Check the integrity of the second extended file system",
+  options: [
+    { name: "-a", description: "Automatically repair the file system without asking the user" },
+    { name: "-b", description: "Use the specified superblock instead of the default superblock", args: { name: "superblock" } },
+    { name: "-B", description: "Specify the block size in bytes", args: { name: "区块大小" } },
+    { name: "-c", description: "Also run badblocks to mark bad blocks" },
+    { name: "-C", description: "Record full check progress information in a file descriptor so the entire check can be monitored" },
+    { name: "-d", description: "Display debugging information" },
+    { name: "-f", description: "Force a check even if the file system shows no sign of errors" },
+    { name: "-F", description: "Flush the device buffers before running" },
+    { name: "-l", description: "Add the blocks listed in the file to the bad block list", args: { name: "文件" } },
+    { name: "-L", description: "Clear the bad block list first, then add the blocks listed in the file, so the list matches the file's blocks", args: { name: "文件" } },
+    { name: "-n", description: "Open the file system read-only and run non-interactively, answering \"no\" to all questions" },
+    { name: "-p", description: "Automatically repair the file system without asking the user" },
+    { name: "-r", description: "Present only for compatibility; has no actual effect" },
+    { name: "-s", description: "Swap the byte order if the file system's byte order is inappropriate, otherwise do nothing" },
+    { name: "-S", description: "Always swap the byte order regardless of the file system's byte order" },
+    { name: "-t", description: "Display timing information" },
+    { name: "-v", description: "Display detailed information while running" },
+    { name: "-V", description: "Display version information" },
+    { name: "-y", description: "Run non-interactively and answer \"yes\" to all questions" },
+  ],
+};

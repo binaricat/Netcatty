@@ -1,0 +1,28 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "ltrace",
+  description: "Trace the library function calls made by a process",
+  options: [
+    { name: "-a", description: "Align the return value in a specific column" },
+    { name: "-c", description: "Count time and calls, and print a summary when the program exits" },
+    { name: "-C", description: "Decode low-level (kernel) names into user-level names" },
+    { name: "-d", description: "Print debugging information" },
+    { name: "-e", description: "Change the events being traced" },
+    { name: "-f", description: "Follow child processes" },
+    { name: "-h", description: "Print help information" },
+    { name: "-i", description: "Print the instruction pointer at each library call" },
+    { name: "-l", description: "Print only calls from the specified library" },
+    { name: "-L", description: "Do not print library calls" },
+    { name: ["-n","--indent"], description: "Indent each nesting level of calls by NR spaces", args: { name: "NR" } },
+    { name: ["-o","--output"], description: "Direct output to file", args: { name: "file" } },
+    { name: "-p", description: "Attach to the process with the given PID and trace it", args: { name: "PID" } },
+    { name: "-r", description: "Print relative timestamps" },
+    { name: "-s", description: "Set the maximum length of printed strings", args: { name: "STRLEN" } },
+    { name: "-S", description: "Show system calls" },
+    { name: ["-t","-tt","-ttt"], description: "Print absolute timestamps" },
+    { name: "-T", description: "Show the time cost of each call" },
+    { name: "-u", description: "Run the command with the given user or group ID", args: { name: "USERNAME" } },
+    { name: ["-V","--version"], description: "Print version information and exit" },
+    { name: "-x", description: "Treat the global symbol NAME like a library subroutine", args: { name: "NAME" } },
+  ],
+};

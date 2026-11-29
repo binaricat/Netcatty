@@ -29,26 +29,40 @@ function filterExcludedFigSpecs(specNames) {
 // bundled versions in macOS sessions.
 const macBundledFigSpecs = new Set(["base64", "date", "ls"]);
 
+function isSpecFile(filePath) {
+  try {
+    return require("fs").statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 async function loadFigSpec(electronDir, commandName, hostOs) {
-  // The renderer supplies command names; never allow them to escape the specs
-  // directory or resolve to excluded packages.
-  if (typeof commandName !== "string" || !commandName || commandName.startsWith("/") ||
-      commandName.startsWith("\\") || commandName.includes("..") ||
-      !/^[@a-zA-Z0-9._/+-]+$/.test(commandName) || isExcludedFigSpec(commandName)) return null;
+  // Normalize before resolving: reject path-qualified names for platform and
+  // local candidates so `./aws`, `macos/date` or `linux/<name>` cannot bypass
+  // the exclusion and platform-selection rules. Scoped bundled names such as
+  // `@capgo/cli` stay valid and resolve from the package only.
+  if (typeof commandName !== "string" || !commandName) return null;
+  const normalized = commandName.replace(/^\.\//, "");
+  if (normalized !== commandName || normalized.startsWith("/") || normalized.includes("\\") ||
+      normalized.split("/").some((segment) => !segment || segment === "." || segment === "..") ||
+      !/^[@a-zA-Z0-9._/+-]+$/.test(normalized) || isExcludedFigSpec(normalized)) return null;
 
   const fs = require("fs");
   const path = require("path");
   const { pathToFileURL } = require("url");
   const specDir = path.join(electronDir, "specs");
-  const platformSpec = hostOs === "macos" ? path.join(specDir, "macos", `${commandName}.js`) : null;
-  const localSpec = path.join(specDir, `${commandName}.js`);
-  const bundledSpec = path.join(electronDir, "..", "node_modules", "@withfig", "autocomplete", "build", `${commandName}.js`);
-  const specFile = platformSpec && fs.existsSync(platformSpec)
+  const scoped = normalized.includes("/");
+  const platformSpecDir = hostOs === "macos" ? "macos" : hostOs === "linux" ? "linux" : null;
+  const platformSpec = !scoped && platformSpecDir ? path.join(specDir, platformSpecDir, `${normalized}.js`) : null;
+  const localSpec = scoped ? null : path.join(specDir, `${normalized}.js`);
+  const bundledSpec = path.join(electronDir, "..", "node_modules", "@withfig", "autocomplete", "build", `${normalized}.js`);
+  const specFile = platformSpec && isSpecFile(platformSpec)
     ? platformSpec
-    : !(hostOs === "macos" && macBundledFigSpecs.has(commandName)) && fs.existsSync(localSpec)
+    : localSpec && !(hostOs === "macos" && macBundledFigSpecs.has(normalized)) && isSpecFile(localSpec)
       ? localSpec
       : bundledSpec;
-  if (!fs.existsSync(specFile)) return null;
+  if (!isSpecFile(specFile)) return null;
   const mod = await import(pathToFileURL(specFile).href);
   const spec = mod.default?.default ?? mod.default ?? null;
   // IPC requires serializable data — JSON round-trip strips functions/symbols.
@@ -62,9 +76,10 @@ async function listFigSpecs(electronDir, hostOs) {
   const figSpecs = mod.default || [];
   const specDir = path.join(electronDir, "specs");
   const localNames = [];
-  // A macOS-only command must not appear in another session's command list:
+  // A platform-only command must not appear in another session's command list:
   // it would be suggested, then always load as null.
-  const dirs = hostOs === "macos" ? [specDir, path.join(specDir, "macos")] : [specDir];
+  const platformDir = hostOs === "macos" ? "macos" : hostOs === "linux" ? "linux" : null;
+  const dirs = platformDir ? [specDir, path.join(specDir, platformDir)] : [specDir];
 
   // Every directory is optional and must be read independently.
   for (const dir of dirs) {

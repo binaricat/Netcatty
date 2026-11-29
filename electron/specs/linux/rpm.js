@@ -1,0 +1,27 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "rpm",
+  description: "A management tool for RPM software packages",
+  options: [
+    { name: "-a", description: "Query all installed packages" },
+    { name: ["-b","-t"], description: "Set the completion stage for building a package and specify the package file name", args: { name: "完成阶段 套件档" } },
+    { name: "-c", description: "List only configuration files; this option must be used with -l" },
+    { name: "-d", description: "List only text files; this option must be used with -l" },
+    { name: ["-e","--erase"], description: "Erase the specified package", args: { name: "套件档" } },
+    { name: "-f", description: "Query the package that owns the specified file", args: { name: "文件" } },
+    { name: ["-h","--hash"], description: "Print hash marks while installing packages" },
+    { name: "-i", description: "Display information about a package" },
+    { name: "--install", description: "Install the specified package file", args: { name: "套件档" } },
+    { name: "-l", description: "Display the file list of a package" },
+    { name: "-p", description: "Query the specified RPM package file", args: { name: "套件档" } },
+    { name: "-q", description: "Use query mode; when any question arises, the rpm command asks the user first" },
+    { name: "-R", description: "Display the package's dependency information" },
+    { name: "-s", description: "Display file states; this option must be used with -l" },
+    { name: "-K", description: "Check package signatures and checksums; can be used to verify RPM packages" },
+    { name: ["-F","--freshen"], description: "Upgrade the specified package files only if an older version is already installed", args: { name: "套件档" } },
+    { name: "-V", description: "Verify the integrity of packages or files" },
+    { name: ["-U","--upgrade"], description: "Upgrade the specified package file", args: { name: "套件档" } },
+    { name: "-v", description: "Display the command execution process" },
+    { name: "-vv", description: "Display the command execution process in more detail for troubleshooting" },
+  ],
+};

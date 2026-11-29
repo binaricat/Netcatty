@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "setfacl",
+  description: "Set file access control lists",
+  options: [
+    { name: ["-b","--remove-all"], description: "Remove all extended ACL entries; basic ACL entries (owner, group, other) are retained" },
+    { name: ["-k","--remove-default"], description: "Remove the default ACL entries; no warning is given if there are none" },
+    { name: ["-n","--no-mask"], description: "Do not recalculate effective permissions; by default setfacl recalculates the ACL mask unless it is explicitly specified" },
+    { name: "--mask", description: "Recalculate effective permissions even if the ACL mask is explicitly specified" },
+    { name: ["-d","--default"], description: "Set the default ACL entries" },
+    { name: "--restore", description: "Restore backed-up ACLs from a file (created by getfacl -R), including directory trees; cannot be combined with any option except --test", args: { name: "file" } },
+    { name: "--test", description: "Test mode; do not change any file ACLs, list the resulting ACLs instead" },
+    { name: ["-R","--recursive"], description: "Operate recursively on all files and directories" },
+    { name: ["-L","--logical"], description: "Follow symbolic links; by default only symbolic link files are followed, symbolic link directories are skipped" },
+    { name: ["-P","--physical"], description: "Skip all symbolic links, including symbolic link files" },
+    { name: "--version", description: "Output the setfacl version and exit" },
+    { name: "--help", description: "Output help information" },
+    { name: ["-m","--modify"], description: "Modify the ACL entries of files or directories; ACL entries follow the option, separated by commas", args: { name: "acl" } },
+    { name: ["-M","--modify-file"], description: "Read ACL entries from a file or standard input to modify ACLs", args: { name: "file" } },
+    { name: ["-x","--remove"], description: "Remove ACL entries", args: { name: "acl" } },
+    { name: ["-X","--remove-file"], description: "Read ACL entries from a file or standard input to remove ACLs", args: { name: "file" } },
+    { name: "--set", description: "Set the ACL entries of files or directories, overwriting previous settings", args: { name: "acl" } },
+    { name: "--set-file", description: "Read ACL entries from a file to set them, overwriting previous settings", args: { name: "file" } },
+  ],
+};

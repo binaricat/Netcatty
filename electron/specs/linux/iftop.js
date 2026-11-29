@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "iftop",
+  description: "A real-time traffic monitoring tool",
+  options: [
+    { name: "-h", description: "Display help information" },
+    { name: "-n", description: "Do not resolve IP addresses to hostnames" },
+    { name: "-N", description: "Do not resolve ports to service names" },
+    { name: "-p", description: "Run in promiscuous mode; show traffic between other hosts on the same subnet" },
+    { name: "-b", description: "Do not display the traffic bar graph" },
+    { name: "-B", description: "Display traffic in bytes (bits by default)" },
+    { name: "-i", description: "Specify the network interface to listen on, e.g. -i eth0", args: { name: "interface" } },
+    { name: "-f", description: "Use filter code to select packets to count (by default only IP packets are counted)", args: { name: "filter" } },
+    { name: "-F", description: "Show traffic for the specified IPv4 network; the argument may be a hostname, IP or netmask", args: { name: "net/mask" } },
+    { name: "-G", description: "Show traffic for the specified IPv6 network; the argument may be a hostname, IP or netmask", args: { name: "net6/mask6" } },
+    { name: "-l", description: "Show local, loopback and IPv6 traffic (off by default)" },
+    { name: "-P", description: "Show host ports" },
+    { name: "-m", description: "Set the upper limit of the bandwidth scale", args: { name: "limit" } },
+    { name: "-c", description: "Specify an optional configuration file", args: { name: "file" } },
+    { name: "-t", description: "Display in text mode" },
+    { name: "-o", description: "Sort by the first, second or third column (2s/10s/40s averages) or by source/destination address", args: { name: "2s|10s|40s|source|destination" } },
+    { name: "-s", description: "Print a text output after num seconds and then exit (text mode only)", args: { name: "num" } },
+    { name: "-L", description: "Number of lines to print (text mode only)", args: { name: "num" } },
+  ],
+};

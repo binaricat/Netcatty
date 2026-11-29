@@ -1,0 +1,27 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "lha",
+  description: "Compress or extract files in lzh format",
+  options: [
+    { name: "-a", description: "Compress files and add them to the archive" },
+    { name: "-c", description: "Compress files, rebuild a new archive, then add them" },
+    { name: "-d", description: "Delete the specified files from the archive" },
+    { name: ["-ad","-cd","-ud"], description: "Compress, add, rebuild or update the archive and then delete the originals, i.e. move files into the archive" },
+    { name: "-e", description: "Extract the archive" },
+    { name: "-f", description: "Force execution; overwrite existing files during extraction without asking" },
+    { name: "-g", description: "Use a generic compression format to improve compatibility" },
+    { name: ["-ei","-xi"], description: "Ignore stored file paths when extracting and unpack into the current or specified directory" },
+    { name: "-l", description: "List information about the archive" },
+    { name: "-m", description: "Same effect as specifying the `-ad` option" },
+    { name: "-n", description: "Do not execute; only list the actions that would be performed" },
+    { name: ["-ao","-uo"], description: "Use the lharc-compatible format to add compressed files or update the archive" },
+    { name: "-p", description: "Output from the archive to standard output" },
+    { name: "-q", description: "Do not show the command execution process" },
+    { name: "-t", description: "Check that every file in the archive is correct" },
+    { name: "-u", description: "Update newer files into the archive" },
+    { name: "-v", description: "List detailed information about the archive" },
+    { name: ["-ew","-xw"], description: "Specify the destination directory for extraction", args: { name: "目的目录" } },
+    { name: "-x", description: "Extract the archive" },
+    { name: ["-az","-uz"], description: "Add or update files in the archive without compressing them" },
+  ],
+};

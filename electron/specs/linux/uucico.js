@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "uucico",
+  description: "UUCP file transfer service program",
+  options: [
+    { name: ["-c","--quiet"], description: "Do not change the log file contents or update the current status when no work is performed" },
+    { name: ["-C","--ifwork"], description: "Only call the host specified by -s or -S when there is work to perform" },
+    { name: ["-D","--nodetach"], description: "Do not detach from the controlling terminal" },
+    { name: ["-e","--loop"], description: "Run in slave mode and display the login prompt" },
+    { name: ["-f","--force"], description: "Retry the host immediately on error without waiting" },
+    { name: ["-i","--stdin"], description: "Specify the connection port type when standard input is used", args: { name: "类型" } },
+    { name: ["-I","--config"], description: "Specify the configuration file to use", args: { name: "文件" } },
+    { name: ["-l","--prompt"], description: "Show the login prompt" },
+    { name: ["-p","--port"], description: "Specify the connection port number", args: { name: "连接端口号码" } },
+    { name: "-q", description: "Do not start the uuxqt service program" },
+    { name: ["-r0","--slave"], description: "Start in slave mode" },
+    { name: ["-s","--system"], description: "Call the specified host", args: { name: "主机" } },
+    { name: ["-u","--login"], description: "Specify the login user account and disallow arbitrary login accounts", args: { name: "用户" } },
+    { name: ["-v","--version"], description: "Display version information and exit" },
+    { name: ["-w","--wait"], description: "In master mode, show the login prompt when making a call" },
+    { name: ["-x","-X"], description: "Enable the specified debugging mode", args: { name: "类型" } },
+    { name: ["-z","--try-next"], description: "Try the next choice instead of exiting when execution fails" },
+    { name: "--help", description: "Display help and exit" },
+  ],
+};

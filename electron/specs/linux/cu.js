@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "cu",
+  description: "Connect to another host system",
+  options: [
+    { name: ["-a","-p","--port"], description: "Use the specified communication port for the connection", args: { name: "通信端口" } },
+    { name: ["-c","--phone"], description: "Dial the specified phone number", args: { name: "电话号码" } },
+    { name: "-d", description: "Enter debugging mode" },
+    { name: "-e", description: "Use even parity (--parity=even)" },
+    { name: ["-E","--escape"], description: "Set the escape character", args: { name: "脱离字符" } },
+    { name: ["-h","--halfduple"], description: "Use half-duplex mode" },
+    { name: ["-I","--config"], description: "Specify the configuration file to use", args: { name: "配置文件" } },
+    { name: ["-l","--line"], description: "Specify a peripheral device to use for the connection", args: { name: "外围设备代号" } },
+    { name: ["-n","--prompt"], description: "Wait for the user to enter a phone number when dialing" },
+    { name: "-o", description: "Use odd parity (--parity=odd)" },
+    { name: ["-s","--speed","--baud"], description: "Set the connection speed in baud", args: { name: "连线速率" } },
+    { name: ["-t","--maper"], description: "Map CR characters to LF+CR" },
+    { name: ["-v","--version"], description: "Show version information" },
+    { name: ["-x","--debug"], description: "Use debug mode", args: { name: "排错模式" } },
+    { name: ["-z","--system"], description: "Connect to the specified host system", args: { name: "系统主机" } },
+    { name: "--help", description: "Show online help" },
+    { name: "--nostop", description: "Disable Xon/Xoff software flow control" },
+    { name: "--parity", description: "Set the parity mode; none disables parity checking (--parity=none)", args: { name: "value" } },
+  ],
+};

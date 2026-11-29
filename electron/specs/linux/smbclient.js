@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "smbclient",
+  description: "Access a Samba server interactively",
+  options: [
+    { name: "-B", description: "IP address used when sending broadcast packets", args: { name: "ip地址" } },
+    { name: "-d", description: "Specify the level of detail recorded in the log file", args: { name: "排错层级" } },
+    { name: "-E", description: "Send messages to the standard error output device" },
+    { name: "-h", description: "Display help" },
+    { name: "-i", description: "Set the NetBIOS name scope", args: { name: "范围" } },
+    { name: "-I", description: "Specify the IP address of the server", args: { name: "IP地址" } },
+    { name: "-l", description: "Specify the name of the log file", args: { name: "记录文件" } },
+    { name: "-L", description: "List all resources shared by the server" },
+    { name: "-M", description: "Use the WinPopup protocol to send a message to the host specified in the option", args: { name: "NetBIOS名称" } },
+    { name: "-n", description: "Specify the NetBIOS name to be used by the client", args: { name: "NetBIOS名称" } },
+    { name: "-N", description: "Do not ask for a password" },
+    { name: "-O", description: "Set options for the client TCP socket", args: { name: "连接槽选项" } },
+    { name: "-p", description: "Specify the TCP port number of the server", args: { name: "TCP连接端口" } },
+    { name: "-R", description: "Set the order of NetBIOS name resolution", args: { name: "名称解析顺序" } },
+    { name: "-s", description: "Specify the directory containing smb.conf", args: { name: "目录" } },
+    { name: "-t", description: "Set which character code is used to parse server-side file names", args: { name: "服务器字码" } },
+    { name: "-T", description: "Back up all files shared by the server and package them into a tar file", args: { name: "tar选项" } },
+    { name: "-U", description: "Specify the user name", args: { name: "用户名称" } },
+    { name: "-w", description: "Specify the workgroup name", args: { name: "工作群组" } },
+  ],
+};

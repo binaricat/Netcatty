@@ -1,0 +1,28 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "lilo",
+  description: "Install the kernel-loading boot manager",
+  options: [
+    { name: "-b", description: "Specify the code of the peripheral device where lilo is installed", args: { name: "外围设备代号" } },
+    { name: "-c", description: "Use compact map mode" },
+    { name: "-C", description: "Specify the lilo configuration file", args: { name: "配置文件" } },
+    { name: "-d", description: "Set the boot delay time", args: { name: "延迟时间" } },
+    { name: "-D", description: "Specify the default operating system or kernel label to boot", args: { name: "识别标签" } },
+    { name: "-f", description: "Specify the disk geometry parameters file", args: { name: "几何参数文件" } },
+    { name: "-i", description: "Specify the boot sector file to use; default is boot.b in the /boot directory", args: { name: "开机磁区文件" } },
+    { name: "-I", description: "Show where the system kernel is stored", args: { name: "识别标签" } },
+    { name: "-l", description: "Generate linear sector addresses" },
+    { name: "-m", description: "Specify the map file", args: { name: "映射文件" } },
+    { name: "-P", description: "Decide whether to fix or ignore partition table errors", args: { name: "fix/ignore" } },
+    { name: "-q", description: "List the mapped system kernel files" },
+    { name: "-r", description: "Set the directory to mount as root when the system boots", args: { name: "根目录" } },
+    { name: "-R", description: "Set the command to execute first on the next boot", args: { name: "执行指令" } },
+    { name: "-s", description: "Specify the backup file", args: { name: "备份文件" } },
+    { name: "-S", description: "Force the specified backup file", args: { name: "备份文件" } },
+    { name: "-t", description: "Do not execute; only list the actions that would be performed" },
+    { name: "-u", description: "Remove lilo", args: { name: "外围设备代号" } },
+    { name: "-U", description: "Similar to `-u`, but does not check timestamps", args: { name: "外围设备代号" } },
+    { name: "-v", description: "Show the command execution process" },
+    { name: "-V", description: "Show version information" },
+  ],
+};

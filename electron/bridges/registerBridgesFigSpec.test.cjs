@@ -77,6 +77,47 @@ test("selects GNU or native macOS specifications for the target session", async 
   assert.equal(macReadlink.args.template, "filepaths");
 });
 
+test("Linux-only specs stay invisible to macOS and unspecified sessions", async (t) => {
+  const { electronDir, specDir } = createSpecFixture(t);
+  const linuxDir = path.join(specDir, "linux");
+  fs.mkdirSync(linuxDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(linuxDir, "fixture-linux-only.js"),
+    'export default { name: "fixture-linux-only", description: "Linux only", options: [] };',
+  );
+  const handlers = createFigHandlers(electronDir);
+  assert.ok((await handlers.list("linux")).includes("fixture-linux-only"));
+  assert.equal((await handlers.list("macos")).includes("fixture-linux-only"), false);
+  assert.equal((await handlers.list("windows")).includes("fixture-linux-only"), false);
+  assert.equal((await handlers.list()).includes("fixture-linux-only"), false);
+  assert.equal((await handlers.load("fixture-linux-only", "linux"))?.name, "fixture-linux-only");
+  assert.equal(await handlers.load("fixture-linux-only", "macos"), null);
+  assert.equal(await handlers.load("fixture-linux-only", "windows"), null);
+  assert.equal(await handlers.load("fixture-linux-only"), null);
+});
+
+test("path-qualified spec names cannot bypass platform or exclusion rules", async (t) => {
+  const { electronDir, specDir } = createSpecFixture(t);
+  const linuxDir = path.join(specDir, "linux");
+  fs.mkdirSync(linuxDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(linuxDir, "fixture-linux-only.js"),
+    'export default { name: "fixture-linux-only", options: [] };',
+  );
+  fs.writeFileSync(
+    path.join(specDir, "fixture-fallback.js"),
+    'export default { name: "fixture-fallback", options: [] };',
+  );
+  // A directory named like a spec must fall through to the next candidate.
+  fs.mkdirSync(path.join(linuxDir, "fixture-fallback.js"));
+  const handlers = createFigHandlers(electronDir);
+  assert.equal(await handlers.load("./fixture-linux-only", "linux"), null);
+  assert.equal(await handlers.load("linux/fixture-linux-only", "macos"), null);
+  assert.equal(await handlers.load("linux/fixture-linux-only"), null);
+  assert.equal(await handlers.load("macos/date", "linux"), null);
+  assert.equal((await handlers.load("fixture-fallback", "linux"))?.name, "fixture-fallback");
+});
+
 test("rejects excluded and invalid specification names", async () => {
   const electronDir = path.resolve(__dirname, "..");
   for (const name of ["../date", "/date", "aws/s3", "gcloud", 42]) {

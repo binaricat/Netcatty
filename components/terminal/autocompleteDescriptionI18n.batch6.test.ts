@@ -12,8 +12,11 @@ const FIG_SPEC_DIR = path.join(ROOT, "node_modules/@withfig/autocomplete/build")
 const LOCAL_SPEC_DIR = path.join(ROOT, "electron/specs");
 
 function resolveSpecPath(name: string): string {
-  const local = path.join(LOCAL_SPEC_DIR, `${name}.js`);
-  return fs.existsSync(local) ? local : path.join(FIG_SPEC_DIR, `${name}.js`);
+  for (const dir of [path.join(LOCAL_SPEC_DIR, "linux"), LOCAL_SPEC_DIR]) {
+    const local = path.join(dir, `${name}.js`);
+    if (fs.existsSync(local)) return local;
+  }
+  return path.join(FIG_SPEC_DIR, `${name}.js`);
 }
 
 const DICT_DIR = path.join(HERE, "autocomplete");
