@@ -556,6 +556,9 @@ function scheduleTrayPanelIdleDestroy(panelWin) {
         && !trayPanelShowWhenReady
       ) {
         panelWin.destroy();
+        if (panelWin.isDestroyed() && tray) {
+          ensureTrayPanelWindow();
+        }
       }
     } catch {
       // ignore
@@ -1150,6 +1153,9 @@ function createTray() {
         toggleTrayPanel(bounds);
       });
     }
+
+    // Load the hidden panel before the first click needs it.
+    ensureTrayPanelWindow();
 
     console.log("[GlobalShortcut] System tray created");
   } catch (err) {
