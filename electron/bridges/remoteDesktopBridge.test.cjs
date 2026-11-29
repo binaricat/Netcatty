@@ -695,6 +695,82 @@ describe("remoteDesktopBridge Windows mstsc Credential Manager lifecycle", () =>
     assert.equal(resVnc.url.includes("vnc-secret"), false);
     assert.deepEqual(hVnc.credCalls, { read: [], write: [], delete: [] });
   });
+
+  it("retries Credential Manager delete on shutdown if mstsc-exit delete failed", async () => {
+    let deleteAttempts = 0;
+    const credCalls = { read: [], write: [], delete: [] };
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: {
+        read: async (target) => {
+          credCalls.read.push(target);
+          return { ok: true, exists: false };
+        },
+        write: async (entry) => {
+          credCalls.write.push(entry);
+          return { ok: true };
+        },
+        delete: async (target) => {
+          credCalls.delete.push(target);
+          deleteAttempts += 1;
+          if (deleteAttempts === 1) {
+            return { ok: false, errorCode: 5 };
+          }
+          return { ok: true, deleted: true };
+        },
+      },
+    });
+
+    const result = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.20",
+      port: 3389,
+      username: "admin",
+      password: "retry-delete-secret",
+    });
+    assert.equal(result.ok, true);
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(credCalls.delete, ["TERMSRV/10.0.0.20"]);
+
+    await h.cleanupMainOsResources();
+    assert.deepEqual(credCalls.delete, ["TERMSRV/10.0.0.20", "TERMSRV/10.0.0.20"]);
+  });
+
+  it("preserves supplied .rdp prompt setting on non-Windows platforms", async () => {
+    const supplied = "full address:s:10.0.0.21\r\nprompt for credentials:i:0\r\nusername:s:admin\r\n";
+    const hMac = setupSystemClientHarness({
+      processImpl: { platform: "darwin", env: {} },
+    });
+    const resMac = await hMac.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.21",
+      port: 3389,
+      username: "admin",
+      password: "darwin-secret",
+      rdpContent: supplied,
+    });
+    assert.equal(resMac.ok, true);
+    assert.deepEqual(hMac.credCalls, { read: [], write: [], delete: [] });
+    assert.equal(hMac.writtenFiles[0].content, supplied);
+    assert.match(hMac.writtenFiles[0].content, /^prompt for credentials:i:0\r?$/m);
+    assert.equal(hMac.writtenFiles[0].content.includes("darwin-secret"), false);
+    assert.equal(hMac.openPathCalls.length, 1);
+
+    const hLinux = setupSystemClientHarness({
+      processImpl: { platform: "linux", env: {} },
+    });
+    const resLinux = await hLinux.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.21",
+      port: 3389,
+      username: "admin",
+      password: "linux-secret",
+      rdpContent: supplied,
+    });
+    assert.equal(resLinux.ok, true);
+    assert.equal(hLinux.writtenFiles[0].content, supplied);
+    assert.equal(hLinux.writtenFiles[0].content.includes("linux-secret"), false);
+  });
 });
 
 describe("remoteDesktopBridge VNC Fence RTT, stats IPC, and RDPDR OS handler wiring", () => {

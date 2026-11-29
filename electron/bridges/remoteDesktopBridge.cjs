@@ -2046,13 +2046,20 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     if (!target || !createdWindowsCredentials.has(target)) {
       return Promise.resolve();
     }
-    createdWindowsCredentials.delete(target);
     if (!windowsCredentialManager || typeof windowsCredentialManager.delete !== "function") {
       return Promise.resolve();
     }
     const cleanupPromise = Promise.resolve()
       .then(() => windowsCredentialManager.delete(target))
-      .catch(() => {})
+      .then((result) => {
+        // Drop tracking only after a successful delete or confirmed absence.
+        if (result && result.ok === true) {
+          createdWindowsCredentials.delete(target);
+        }
+      })
+      .catch(() => {
+        // Keep tracking so shutdown can retry a failed delete.
+      })
       .finally(() => {
         pendingCredentialCleanups.delete(cleanupPromise);
       });
@@ -2362,7 +2369,9 @@ function registerMainOsHandlers(ipcMain, options = {}) {
         return { ok: true, filePath: rdpPath, tunnelId: ephemeralTunnelId };
       }
 
-      const fallbackContent = setRdpPromptForCredentials(baseContent, true);
+      const fallbackContent = platform === "win32"
+        ? setRdpPromptForCredentials(baseContent, true)
+        : baseContent;
       await fsImpl.promises.writeFile(rdpPath, fallbackContent, { encoding: "utf8", mode: 0o600 });
       const openErr = await shell.openPath(rdpPath);
       if (openErr) {
@@ -2403,6 +2412,9 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     }
     activeClipboardWriteStreams.clear();
     ephemeralSystemTunnels.clear();
+    if (pendingCredentialCleanups.size > 0) {
+      await Promise.allSettled([...pendingCredentialCleanups]);
+    }
     for (const target of [...createdWindowsCredentials]) {
       void deleteCreatedCredential(target);
     }
