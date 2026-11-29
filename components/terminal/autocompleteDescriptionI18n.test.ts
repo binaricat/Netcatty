@@ -227,9 +227,9 @@ test("committed zh-TW dictionary keeps zh-CN keys and Taiwan terminology", () =>
   // Semantic fixes: registry is a package source or image registry, not the
   // Windows Registry; git --source prints a ref name, not source code.
   assert.equal(simplified["Log in to a Docker registry"], "登录 Docker 镜像仓库");
-  assert.equal(traditional["Log in to a Docker registry"], "登入 Docker 映象倉庫");
+  assert.equal(traditional["Log in to a Docker registry"], "登入 Docker 映像倉庫");
   assert.equal(simplified["Publishes a package to the npm registry"], "将软件包发布到 npm 软件源");
-  assert.equal(traditional["Publishes a package to the npm registry"], "將軟體包釋出到 npm 軟體源");
+  assert.equal(traditional["Publishes a package to the npm registry"], "將套件釋出到 npm 軟體源");
   assert.equal(simplified["Show source"], "显示来源");
   assert.equal(traditional["Show source"], "顯示來源");
   // git worktree is a working tree (工作树), not a workspace (工作区); the
@@ -335,7 +335,7 @@ test("command-name suggestions carry Chinese descriptions", async () => {
     skipPathCompletion: true,
     maxResults: 10,
   });
-  assert.equal(suggestionNamed(traditional, "cat")?.description, "連線並列印檔案");
+  assert.equal(suggestionNamed(traditional, "cat")?.description, "串接並列印檔案");
   assert.equal(suggestionNamed(traditional, "cp")?.description, "複製檔案和目錄");
 
   const english = await getCompletions("c", {

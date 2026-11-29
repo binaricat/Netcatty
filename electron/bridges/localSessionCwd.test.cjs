@@ -27,8 +27,13 @@ test("parseLsofCwdOutput decodes lsof byte escapes in non-ASCII paths", () => {
     parseLsofCwdOutput("p4242\nfcwd\nn/Users/me/\\xe9\\xa1\\xb9\\xe7\\x9b\\xae\n"),
     "/Users/me/项目",
   );
-  assert.equal(parseLsofCwdOutput("p4242\nfcwd\nn/tmp/a\\tb\n"), "/tmp/a\tb");
+  assert.equal(parseLsofCwdOutput("p4242\nfcwd\nn/tmp/a\\tb\n"), null);
   assert.equal(parseLsofCwdOutput("p4242\nfcwd\nn/tmp/\\101\n"), "/tmp/A");
+  assert.equal(parseLsofCwdOutput("p4242\nfcwd\nn/tmp/a\\bb\n"), null);
+  assert.equal(parseLsofCwdOutput("p4242\nfcwd\nn/tmp/a\\x7fb\n"), null);
+  assert.equal(parseLsofCwdOutput("p4242\nfcwd\nn/tmp/\\400\n"), null);
+  assert.equal(parseLsofCwdOutput("p4242\nfcwd\nn/tmp/\\xff\n"), null);
+  assert.equal(parseLsofCwdOutput("p4242\nfcwd\nn/tmp/😀\n"), "/tmp/😀");
   // lsof's caret form cannot distinguish a BEL byte from literal "^G".
   assert.equal(parseLsofCwdOutput("p4242\nfcwd\nn/tmp/^G\n"), null);
 });

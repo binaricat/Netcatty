@@ -109,8 +109,12 @@ for (const name of names) {
   const manual = MANUAL[name];
   const en = manual?.[0] || spec?.description?.trim() || existing[name]?.en || '';
   if (!en) continue;
-  const zhCN = manual?.[1] ?? simplified[en] ?? existing[name]?.zhCN;
-  const zhTW = manual?.[2] ?? traditional[en] ?? existing[name]?.zhTW;
+  // Only carry the previous translation over when the English source is
+  // unchanged; otherwise the new description would silently pair with an old
+  // translation.
+  const sameEnglish = existing[name]?.en === en;
+  const zhCN = manual?.[1] ?? simplified[en] ?? (sameEnglish ? existing[name]?.zhCN : undefined);
+  const zhTW = manual?.[2] ?? traditional[en] ?? (sameEnglish ? existing[name]?.zhTW : undefined);
   result[name] = {
     en,
     ...(zhCN ? { zhCN } : {}),

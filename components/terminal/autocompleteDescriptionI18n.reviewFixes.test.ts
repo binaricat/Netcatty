@@ -46,9 +46,9 @@ Object.defineProperty(globalThis, "localStorage", {
 Object.defineProperty(globalThis, "window", {
   value: {
     netcatty: {
-      listFigSpecs: async () => ["su", "readlink", "date", "base64", "cp", "kubectl", "make", "nvm", "airflow", "mdfind"],
+      listFigSpecs: async () => ["su", "readlink", "date", "base64", "cp", "mv", "rm", "find", "ls", "kubectl", "make", "nvm", "airflow", "mdfind"],
       loadFigSpec: async (name: string, hostOs?: string) =>
-        ["cp", "kubectl", "make", "nvm", "airflow", "mdfind"].includes(name)
+        ["cp", "mv", "rm", "find", "ls", "kubectl", "make", "nvm", "airflow", "mdfind"].includes(name)
           ? loadFigSpec(electronDir, name, hostOs)
           : byPlatform[hostOs ?? "linux"]?.[name] ?? null,
     },
@@ -79,7 +79,7 @@ test("su -m distinguishes BSD login shells from util-linux shell selection", asy
   const expected: Record<Locale, string> = {
     en: "Leave the environment unmodified.  The invoked shell is your login shell, and no directory changes are made.  As a security precaution, if the target user's shell is a non-standard shell (as defined by getusershell(3)) and the caller's real uid is non-zero, su will fail",
     "zh-CN": "尝试保留环境并通常保持当前工作目录。BSD 使用调用者的登录 shell；目标 shell 不在 getusershell(3) 列表且调用者非 root 时会失败。Linux util-linux 优先使用 -s 指定的 shell，其次使用 SHELL；受限 shell、登录选项及 PAM 可能影响结果",
-    "zh-TW": "嘗試保留環境並通常保持當前工作目錄。BSD 使用呼叫者的登入 shell；目標 shell 不在 getusershell(3) 列表且呼叫者非 root 時會失敗。Linux util-linux 優先使用 -s 指定的 shell，其次使用 SHELL；受限 shell、登入選項及 PAM 可能影響結果",
+    "zh-TW": "嘗試保留環境並通常保持目前工作目錄。BSD 使用呼叫者的登入 shell；目標 shell 不在 getusershell(3) 清單且呼叫者非 root 時會失敗。Linux util-linux 優先使用 -s 指定的 shell，其次使用 SHELL；受限 shell、登入選項及 PAM 可能影響結果",
   };
   for (const os of ["linux", "macos"] as const) {
     for (const locale of ["en", "zh-CN", "zh-TW"] as const) {
@@ -211,6 +211,90 @@ test("command-name suggestions use the generated Chinese descriptions", async ()
   );
 });
 
+test("mv and rm specs localize platform-specific options", async () => {
+  const mvCn = await suggestions("mv --", "linux", "zh-CN");
+  const targetDir = mvCn.find((item) => item.displayText === "--target-directory");
+  assert.equal(targetDir?.text, "mv --target-directory");
+  assert.equal(targetDir?.description, "将所有源参数移动到目标目录");
+  assert.equal(mvCn.some((item) => item.displayText === "--update"), true);
+
+  const mvMac = await suggestions("mv -", "macos", "zh-CN");
+  assert.equal(
+    mvMac.find((item) => item.displayText === "-h")?.description,
+    "如果目标是目录的符号链接，则不跟随",
+  );
+  assert.equal(mvMac.some((item) => item.displayText === "--target-directory"), false);
+
+  const rmCn = await suggestions("rm -", "linux", "zh-CN");
+  assert.equal(
+    rmCn.find((item) => item.displayText === "-I")?.description,
+    "删除三个以上文件或递归删除前提示一次",
+  );
+  assert.equal(rmCn.some((item) => item.displayText === "-P"), false);
+
+  const rmMac = await suggestions("rm -", "macos", "zh-CN");
+  assert.equal(
+    rmMac.find((item) => item.displayText === "-P")?.description,
+    "无效果，仅为向后兼容保留",
+  );
+  assert.equal(
+    rmMac.find((item) => item.displayText === "-x")?.description,
+    "删除目录层级时不跨越挂载点",
+  );
+});
+
+test("find specs localize common primaries", async () => {
+  const findCn = await suggestions("find . -", "linux", "zh-CN");
+  assert.equal(
+    findCn.find((item) => item.displayText === "-name")?.description,
+    "查找名称匹配给定模式的文件",
+  );
+  assert.equal(findCn.some((item) => item.displayText === "-delete"), true);
+  assert.equal(findCn.some((item) => item.displayText === "-exec"), true);
+
+  const findMac = await suggestions("find . -", "macos", "zh-CN");
+  assert.equal(
+    findMac.find((item) => item.displayText === "-E")?.description,
+    "将正则表达式解释为扩展（现代）正则表达式",
+  );
+  assert.equal(findMac.some((item) => item.displayText === "-X"), true);
+});
+
+test("GNU ls uses correct Linux option meanings", async () => {
+  const lsCn = await suggestions("ls -", "linux", "zh-CN");
+  assert.equal(
+    lsCn.find((item) => item.displayText === "-G")?.description,
+    "长格式列表中不打印组名",
+  );
+  assert.equal(
+    lsCn.find((item) => item.displayText === "-B")?.description,
+    "不列出以波浪号结尾的隐含条目",
+  );
+  assert.equal(
+    lsCn.find((item) => item.displayText === "-v")?.description,
+    "对文本中的版本号进行自然排序",
+  );
+  assert.equal(lsCn.some((item) => item.displayText === "--group-directories-first"), true);
+  assert.equal(lsCn.some((item) => item.displayText === "-Z"), true);
+
+  const lsMac = await suggestions("ls -", "macos", "zh-CN");
+  assert.equal(
+    lsMac.find((item) => item.displayText === "-G")?.description,
+    "启用彩色输出。此选项等同于在环境中定义 CLICOLOR。（见下文。）",
+  );
+});
+
+test("mv and rm platform specs have complete Simplified and Traditional Chinese descriptions", async () => {
+  for (const [command, os] of [["mv", "linux"], ["mv", "macos"], ["rm", "linux"], ["rm", "macos"], ["find", "linux"], ["find", "macos"], ["ls", "linux"], ["ls", "macos"]]) {
+    const spec = await loadFigSpec(electronDir, command, os);
+    assert.ok(spec);
+    for (const [locale, dictionary] of Object.entries(dictionaries)) {
+      const missing = [...collectDescriptions(spec)].filter((description) => !dictionary[description]?.trim());
+      assert.deepEqual(missing, [], `${command} (${os}): missing ${locale} translations`);
+    }
+  }
+});
+
 test("macOS date falls back to the bundled spec and keeps its original option semantics", async () => {
   // This existing directory has no local specs but shares the real node_modules.
   const electronDirWithoutOverrides = path.join(ROOT, "scripts");
@@ -222,7 +306,7 @@ test("macOS date falls back to the bundled spec and keeps its original option se
   const cases = [
     ["-d", "Set the kernel's value for daylight saving time", "设置内核的夏令时标志", "設定核心的夏令時標誌"],
     ["-t", "Set the system's value for minutes west of GMT", "设置系统中相对于 GMT 向西的分钟数", "設定系統中相對於 GMT 向西的分鐘數"],
-    ["-n", "Only set time on the current machine, instead of all machines in the local group", "仅设置当前机器的时间，不设置本地组内其他机器的时间", "僅設定當前機器的時間，不設定本地組內其他機器的時間"],
+    ["-n", "Only set time on the current machine, instead of all machines in the local group", "仅设置当前机器的时间，不设置本地组内其他机器的时间", "僅設定目前機器的時間，不設定本地組內其他機器的時間"],
     ["-r", "Print the date and time represented by the specified number of seconds since the Epoch", "显示自纪元起指定秒数所对应的日期和时间", "顯示自紀元起指定秒數所對應的日期和時間"],
   ];
   const { localizeSpecSuggestionDescriptions } = await import("./autocomplete/autocompleteDescriptionI18n.ts");
@@ -283,7 +367,7 @@ test("macOS readlink shows the localized BSD canonicalization option", async () 
   const expected: Record<Locale, string> = {
     en: "Resolve symbolic links and print the canonical path only if all components exist",
     "zh-CN": "解析符号链接，仅当所有路径组件都存在时才打印规范路径",
-    "zh-TW": "解析符號連結，僅當所有路徑元件都存在時才打印規範路徑",
+    "zh-TW": "解析符號連結，僅當所有路徑元件都存在時才列印規範路徑",
   };
   for (const locale of ["en", "zh-CN", "zh-TW"] as const) {
     const result = await suggestions("readlink -", "macos", locale);

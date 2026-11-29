@@ -178,7 +178,7 @@ test("batch 4 spot checks preserve verified semantics, placeholders and upstream
   );
   assert.equal(
     simplified["Treat every argument as a string"],
-    "支持多个路径名，将每个参数作为路径名处理",
+    "将每个参数都视为字符串",
   );
   assert.equal(
     simplified["End each output line with NUL, not newline"],
@@ -235,7 +235,7 @@ test("batch 4 descriptions localize without changing insertion text", async () =
     { command: "which", option: "-a", key: "List all instances of executables found, instead of just the first", zhCn: "列出找到的所有可执行文件实例，而不只是第一个" },
     { command: "pwd", option: "-P", key: "Display the physical current working directory", zhCn: "显示物理当前工作目录" },
     { command: "seq", option: "-w", key: "Equalize the widths of all numbers by padding with zeros as necessary", zhCn: "必要时用零填充，使所有数字宽度一致" },
-    { command: "basename", option: "-a", key: "Treat every argument as a string", zhCn: "支持多个路径名，将每个参数作为路径名处理" },
+    { command: "basename", option: "-a", key: "Treat every argument as a string", zhCn: "将每个参数都视为字符串" },
     { command: "more", option: "-s", key: "Squeeze multiple blank lines into one", zhCn: "把多个空行压缩为一行" },
     { command: "clear", option: "-T", key: "Indicates the type of terminal", zhCn: "指定终端类型" },
     { command: "date", option: "-u", key: "Display or set the date in UTC (Coordinated Universal) time", zhCn: "以 UTC（协调世界时）显示或设置日期" },

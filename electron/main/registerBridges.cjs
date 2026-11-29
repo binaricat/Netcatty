@@ -27,7 +27,7 @@ function filterExcludedFigSpecs(specNames) {
 // The bundled specs for these commands describe the native BSD tools. Their
 // root-level local overrides describe GNU tools, so they must not replace the
 // bundled versions in macOS sessions.
-const macBundledFigSpecs = new Set(["base64", "date"]);
+const macBundledFigSpecs = new Set(["base64", "date", "ls"]);
 
 async function loadFigSpec(electronDir, commandName, hostOs) {
   // The renderer supplies command names; never allow them to escape the specs

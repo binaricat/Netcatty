@@ -253,6 +253,8 @@ const isRestoreCwdPathEligible = (cwd: string | undefined): cwd is string => {
   if (!cwd) return false;
   const trimmed = cwd.trim();
   if (!trimmed) return false;
+  // Readline acts on C0/DEL bytes before the shell parses the quoted cd.
+  if (pathHasInteractivePtyControlBytes(trimmed)) return false;
   if (/^[A-Za-z]:[\\/]/.test(trimmed)) return false;
   return trimmed.startsWith("/") || trimmed === "~" || trimmed.startsWith("~/");
 };

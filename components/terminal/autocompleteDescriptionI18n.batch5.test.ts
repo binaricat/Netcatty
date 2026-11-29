@@ -127,7 +127,7 @@ test("batch 5 spot checks podman terminology", () => {
     "操作清单列表和镜像索引",
   );
 
-  assert.equal(traditional["Log in to a container registry"], "登入容器映象倉庫");
+  assert.equal(traditional["Log in to a container registry"], "登入容器映像倉庫");
   assert.equal(traditional["Manage a virtual machine"], "管理虛擬機器");
   assert.deepEqual(Object.keys(traditional), Object.keys(simplified));
 });
