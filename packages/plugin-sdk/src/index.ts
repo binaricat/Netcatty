@@ -256,6 +256,8 @@ export interface PluginViews {
   /** Sets or clears a notification badge on one of this plugin's declared vault-page or terminal-sidebar views. */
   setBadge(badge: import("@netcatty/plugin-contract").ViewBadgeParams): Promise<void>;
   setBadge(viewId: string, badge: Omit<import("@netcatty/plugin-contract").ViewBadgeParams, "viewId"> | null): Promise<void>;
+  /** Opens or focuses one of this plugin's contributed views and delivers an optional activation payload. */
+  open(params: import("@netcatty/plugin-contract").ViewOpenParams): Promise<Readonly<import("@netcatty/plugin-contract").ViewOpenResult>>;
 }
 
 export interface PluginProviderInvocation<TPayload extends JsonValue = JsonValue> {

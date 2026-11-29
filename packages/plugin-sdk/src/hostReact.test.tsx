@@ -865,3 +865,78 @@ test('hostDom dispatches pointer drag, pan, cancel, and wheel zoom events into a
     dom.window.close();
   }
 });
+
+test('registerHostReactView ignores host-ui.activate without remounting or dropping the mounted view', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost', pretendToBeVisual: true });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLFormElement', 'Node', 'MutationObserver', 'Event', 'MouseEvent']) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? dom.window : dom.window[key as keyof typeof dom.window] });
+  }
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
+  const { act, useEffect, useState } = await import('react');
+  const { registerHostReactView } = await import('./hostReact.js');
+
+  const listeners = new Set<(value: JsonValue) => void>();
+  const messages: Array<Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>> = [];
+  const views = {
+    onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) {
+      listeners.add(listener);
+      return { dispose() { listeners.delete(listener); } };
+    },
+    postMessage(_id: string, value: JsonValue) {
+      messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>);
+    },
+    getState: async () => undefined,
+    setState: async () => {},
+    setBadge: async () => {},
+    open: async () => ({ opened: true, focused: true }),
+  };
+  const deliver = (value: JsonValue) => { for (const listener of listeners) listener(value); };
+
+  let mountCount = 0;
+  let unmountCount = 0;
+  const activatedPayloads: JsonValue[] = [];
+  const pluginListener = views.onDidReceiveMessage('com.example.workbench', (msg) => {
+    if (msg && typeof msg === 'object' && !Array.isArray(msg) && msg.kind === 'host-ui.activate') {
+      activatedPayloads.push(msg);
+    }
+  });
+
+  function Workbench() {
+    const [count] = useState(() => ++mountCount);
+    useEffect(() => () => { unmountCount += 1; }, []);
+    return <div id="workbench-root">Mount #{count}</div>;
+  }
+
+  const registration = registerHostReactView(views, 'com.example.workbench', () => <Workbench />);
+  try {
+    await act(async () => {
+      deliver({ kind: 'host-ui.open', instanceId: 'wb-1' });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.equal(mountCount, 1);
+    assert.equal(unmountCount, 0);
+    assert.equal(document.querySelectorAll('#workbench-root').length, 1);
+    assert.equal(document.getElementById('workbench-root')?.textContent, 'Mount #1');
+
+    // Sending host-ui.activate must neither remount nor drop the existing view.
+    await act(async () => {
+      deliver({ kind: 'host-ui.activate', instanceId: 'wb-1', params: { connectionId: 'db-42' } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.equal(mountCount, 1, 'host-ui.activate must not remount the view');
+    assert.equal(unmountCount, 0, 'host-ui.activate must not unmount the view');
+    assert.equal(document.querySelectorAll('#workbench-root').length, 1, 'host-ui.activate must not create a second instance');
+    assert.deepEqual(activatedPayloads, [{ kind: 'host-ui.activate', instanceId: 'wb-1', params: { connectionId: 'db-42' } }]);
+
+    await act(async () => { deliver({ kind: 'host-ui.close', instanceId: 'wb-1' }); });
+    assert.equal(unmountCount, 1);
+  } finally {
+    pluginListener.dispose();
+    await act(async () => { registration.dispose(); });
+    for (const [key, value] of saved) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); }
+    Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    dom.window.close();
+  }
+});

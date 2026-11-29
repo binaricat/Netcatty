@@ -1515,3 +1515,67 @@ test("HostDrawnViewEvent accepts pointer and wheel fields while rejecting out-of
     assert.equal(validate(invalid), false, JSON.stringify(invalid));
   }
 });
+
+test("ViewOpenParams, ViewOpenResult, and HostDrawnViewMessage host-ui.activate schemas enforce bounds and reject unknown keys", async () => {
+  const { PLUGIN_VIEW_OPEN_MAX_PARAMS_BYTES, serializeJsonValue } = await import("./index.ts");
+  assert.equal(PLUGIN_VIEW_OPEN_MAX_PARAMS_BYTES, 16384);
+
+  const validateOpenParams = validator("ViewOpenParams");
+  for (const valid of [
+    { viewId: "com.example.db.workbench" },
+    { viewId: "com.example.db.workbench", params: { connectionId: "conn-1", focus: true } },
+    { viewId: "com.example.db.workbench", params: null },
+  ]) {
+    assert.equal(validateOpenParams(valid), true, JSON.stringify(validateOpenParams.errors));
+  }
+  for (const invalid of [
+    {},
+    { viewId: "" },
+    { viewId: "bad" },
+    { viewId: "com.example.db.workbench", extra: true },
+    { viewId: "com.example.db.workbench", context: { "netcatty.surface": "vault-page" } },
+  ]) {
+    assert.equal(validateOpenParams(invalid), false, JSON.stringify(invalid));
+  }
+  const atLimit = { payload: "a".repeat(PLUGIN_VIEW_OPEN_MAX_PARAMS_BYTES - 14) };
+  assert.equal(Buffer.byteLength(serializeJsonValue(atLimit), "utf8"), PLUGIN_VIEW_OPEN_MAX_PARAMS_BYTES);
+  const overLimit = { payload: "a".repeat(PLUGIN_VIEW_OPEN_MAX_PARAMS_BYTES) };
+  assert.ok(Buffer.byteLength(serializeJsonValue(overLimit), "utf8") > PLUGIN_VIEW_OPEN_MAX_PARAMS_BYTES);
+
+  const validateOpenResult = validator("ViewOpenResult");
+  for (const valid of [
+    { opened: true, focused: true },
+    { opened: true, focused: true, location: "vault-page" },
+    { opened: true, focused: true, location: "terminal-sidebar" },
+    { opened: true, focused: true, location: "modal" },
+  ]) {
+    assert.equal(validateOpenResult(valid), true, JSON.stringify(validateOpenResult.errors));
+  }
+  for (const invalid of [
+    { opened: true },
+    { focused: true },
+    { opened: true, focused: true, location: "settings" },
+    { opened: true, focused: true, location: "vault-page", extra: 1 },
+  ]) {
+    assert.equal(validateOpenResult(invalid), false, JSON.stringify(invalid));
+  }
+
+  const validateViewMessage = validator("HostDrawnViewMessage");
+  for (const valid of [
+    { kind: "host-ui.open", instanceId: "inst-1" },
+    { kind: "host-ui.open", instanceId: "inst-1", stateScope: "scope-hash" },
+    { kind: "host-ui.activate", instanceId: "inst-1" },
+    { kind: "host-ui.activate", instanceId: "inst-1", params: { connectionId: "conn-1" } },
+    { kind: "host-ui.activate", instanceId: "inst-1", params: null },
+  ]) {
+    assert.equal(validateViewMessage(valid), true, JSON.stringify(validateViewMessage.errors));
+  }
+  for (const invalid of [
+    { kind: "host-ui.activate" },
+    { kind: "host-ui.activate", instanceId: "" },
+    { kind: "host-ui.activate", instanceId: "inst-1", extra: true },
+    { kind: "host-ui.open", instanceId: "inst-1", extra: true },
+  ]) {
+    assert.equal(validateViewMessage(invalid), false, JSON.stringify(invalid));
+  }
+});

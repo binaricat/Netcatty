@@ -645,3 +645,102 @@ test("actual SDK directory call rejects an unnegotiated feature without sending 
   await host.request("plugin.activate", {});
   assert.equal(requests, 0);
 });
+
+test("runtime peer views.open enforces view feature gating, ownership, and payload bounds", async (context) => {
+  const { startPluginRuntime } = await import("./runtime/runtimePeer.mjs");
+
+  // 1. Rejects when no view location feature is enabled without sending host RPC
+  {
+    const { port1, port2 } = new MessageChannel();
+    let rpcCalls = 0;
+    const host = new PluginRpcRouter({
+      pluginId: "com.example.db",
+      send: (message) => port1.postMessage(message),
+      handlers: {
+        "views.open": async () => { rpcCalls += 1; return { opened: true, focused: true, location: "vault-page" }; },
+      },
+    });
+    port1.on("message", (message) => host.accept(message));
+    const peer = await startPluginRuntime({
+      port: port2,
+      config: { pluginId: "com.example.db", pluginVersion: "1.0.0", netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", enabledFeatures: [] },
+      async loadPlugin() {
+        return {
+          default: {
+            async activate(pluginContext) {
+              await assert.rejects(
+                () => pluginContext.views.open({ viewId: "com.example.db.workbench" }),
+                (error) => error?.code === "unsupported" && /views\./.test(error.message),
+              );
+            },
+          },
+        };
+      },
+    });
+    context.after(async () => { await peer.dispose(); host.close(); port1.close(); port2.close(); });
+    await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: [] });
+    await host.request("plugin.activate", {});
+    assert.equal(rpcCalls, 0);
+  }
+
+  // 2. Happy path forwards params, rejects foreign view ids and oversize payloads
+  {
+    const { port1, port2 } = new MessageChannel();
+    const received = [];
+    const host = new PluginRpcRouter({
+      pluginId: "com.example.db",
+      send: (message) => port1.postMessage(message),
+      handlers: {
+        "views.open": async (params) => {
+          received.push(params);
+          return { opened: true, focused: true, location: "vault-page" };
+        },
+      },
+    });
+    port1.on("message", (message) => host.accept(message));
+    const peer = await startPluginRuntime({
+      port: port2,
+      config: {
+        pluginId: "com.example.db",
+        pluginVersion: "1.0.0",
+        netcattyVersion: "1.0.0",
+        apiVersion: "0.1.0-internal",
+        enabledFeatures: ["views.vault-pages"],
+      },
+      async loadPlugin() {
+        return {
+          default: {
+            async activate(pluginContext) {
+              const result = await pluginContext.views.open({
+                viewId: "com.example.db.workbench",
+                params: { connectionId: "conn-42", autoConnect: true },
+              });
+              assert.deepEqual(result, { opened: true, focused: true, location: "vault-page" });
+              assert.equal(Object.isFrozen(result), true);
+
+              await assert.rejects(
+                () => pluginContext.views.open({ viewId: "com.other.db.workbench" }),
+                (error) => error?.code === "invalid_argument",
+              );
+              await assert.rejects(
+                () => pluginContext.views.open({ viewId: "com.example.db.workbench", params: { blob: "x".repeat(17_000) } }),
+                (error) => error?.code === "invalid_argument",
+              );
+              await assert.rejects(
+                () => pluginContext.views.open({ viewId: "com.example.db.workbench", unknownKey: 1 }),
+                (error) => error?.code === "invalid_argument",
+              );
+            },
+          },
+        };
+      },
+    });
+    context.after(async () => { await peer.dispose(); host.close(); port1.close(); port2.close(); });
+    await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: ["views.vault-pages"] });
+    await host.request("plugin.activate", {});
+    assert.deepEqual(received, [{
+      viewId: "com.example.db.workbench",
+      params: { connectionId: "conn-42", autoConnect: true },
+    }]);
+  }
+});
