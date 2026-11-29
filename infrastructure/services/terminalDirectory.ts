@@ -19,11 +19,11 @@ export function createTerminalDirectoryIO(bridge: NetcattyBridge, sessionId: str
 ): TerminalDirectoryIO {
   const check = (signal?: AbortSignal) => { if (!isCurrent() || signal?.aborted) throw new DirectoryPickerError('unavailable'); };
   const flavor = endpoint.pathFlavor ?? 'posix';
-  const wsl = endpoint.local && endpoint.windowsShell === 'wsl';
-  const integratedLocal = endpoint.local && (flavor === 'win32' || wsl);
+  const sessionFilesystem = endpoint.local && (endpoint.windowsShell === 'wsl' || endpoint.windowsShell === 'cygwin');
+  const integratedLocal = endpoint.local && (flavor === 'win32' || sessionFilesystem);
   const windowsShell = endpoint.windowsShell ?? 'powershell';
   const integrationError = {
-    powershell: 'integrationUnavailable', cmd: 'cmdIntegrationUnavailable', 'git-bash': 'gitBashIntegrationUnavailable', wsl: 'wslIntegrationUnavailable',
+    powershell: 'integrationUnavailable', cmd: 'cmdIntegrationUnavailable', 'git-bash': 'gitBashIntegrationUnavailable', wsl: 'wslIntegrationUnavailable', cygwin: 'cygwinIntegrationUnavailable',
   } as const;
   let lastNativeRevision = 0;
   let submittedNativeRevision = -1;
@@ -44,8 +44,8 @@ export function createTerminalDirectoryIO(bridge: NetcattyBridge, sessionId: str
     lastNativeRevision = state.revision;
     return { cwd: result.cwd, home: valid(state.home) ? state.home : null };
   }
-  async function readWslPath(operation: 'list' | 'realpath', path: string, signal?: AbortSignal) {
-    const result = await bridge.readWslSessionDirectory?.(sessionId, operation, path);
+  async function readSessionPath(operation: 'list' | 'realpath', path: string, signal?: AbortSignal) {
+    const result = await bridge.readLocalSessionDirectory?.(sessionId, operation, path);
     check(signal);
     if (!result?.success) throw new DirectoryPickerError(result?.error ?? 'unavailable');
     return result;
@@ -88,8 +88,8 @@ export function createTerminalDirectoryIO(bridge: NetcattyBridge, sessionId: str
     async list(path, signal) {
       check(signal);
       if (!valid(path)) throw new DirectoryPickerError('unsupportedPath');
-      if (wsl) {
-        const { files, home } = await readWslPath('list', path, signal);
+      if (sessionFilesystem) {
+        const { files, home } = await readSessionPath('list', path, signal);
         return { entries: directoryEntries(path, files ?? [], flavor), home: valid(home) ? home : null };
       }
       if (endpoint.local) {
@@ -116,8 +116,8 @@ export function createTerminalDirectoryIO(bridge: NetcattyBridge, sessionId: str
     async realpath(path, signal) {
       check(signal);
       if (!valid(path)) throw new DirectoryPickerError('unsupportedPath');
-      if (wsl) {
-        const result = await readWslPath('realpath', path, signal);
+      if (sessionFilesystem) {
+        const result = await readSessionPath('realpath', path, signal);
         if (!valid(result.path)) throw new DirectoryPickerError('unsupportedPath');
         return result.path;
       }

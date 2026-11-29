@@ -99,6 +99,7 @@ const tempDirBridge = require("./tempDirBridge.cjs");
 const { preparePowerShellDirectoryIntegration } = require('./powerShellDirectoryIntegration.cjs');
 const { prepareCmdDirectoryIntegration } = require('./cmdDirectoryIntegration.cjs');
 const { prepareGitBashDirectoryIntegration } = require('./gitBashDirectoryIntegration.cjs');
+const { prepareCygwinDirectoryIntegration } = require('./cygwinDirectoryIntegration.cjs');
 const { prepareWslDirectoryIntegration } = require('./wslDirectoryIntegration.cjs');
 const { createTelnetAutoLogin, isAutoLoginWakeInput } = require("./telnetAutoLogin.cjs");
 const telnetProtocol = require("./telnetProtocol.cjs");
@@ -1168,7 +1169,8 @@ async function startLocalSession(event, payload) {
     ?? (isWslExecutable(shell) ? prepareWslDirectoryIntegration(shell, shellArgs, env,
       discoverShells().find(item => item.id.startsWith('wsl-') && item.args?.[1] === shellArgs[1])) : null)
     ?? (process.platform === 'win32' && path.win32.basename(shell).toLowerCase() === 'bash.exe'
-      ? prepareGitBashDirectoryIntegration(shell, shellArgs, env, discoverShells().find(item => item.id === 'git-bash')?.command) : null);
+      ? (prepareGitBashDirectoryIntegration(shell, shellArgs, env, discoverShells().find(item => item.id === 'git-bash')?.command)
+        ?? prepareCygwinDirectoryIntegration(shell, shellArgs, env, discoverShells().find(item => item.id === 'cygwin')?.command)) : null);
   let proc;
   try {
     proc = getPty().spawn(shell, directoryIntegration?.args ?? shellArgs, {
@@ -2663,16 +2665,16 @@ function registerWorkerSend(ipcMain, terminalWorkerManager, channel) {
   });
 }
 
-const WSL_DIRECTORY_CHANNEL = "netcatty:local:wslDirectory";
-const wslDirectoryUnavailable = Object.freeze({ success: false, error: "unavailable" });
+const SESSION_DIRECTORY_CHANNEL = "netcatty:local:sessionDirectory";
+const sessionDirectoryUnavailable = Object.freeze({ success: false, error: "unavailable" });
 
-async function readWslSessionDirectory(event, { sessionId, operation, path } = {}, workerRuntime = false) {
+async function readLocalSessionDirectory(event, { sessionId, operation, path } = {}, workerRuntime = false) {
   const session = sessions.get(sessionId);
   const canRead = () => session && !session.closed && sessions.get(sessionId) === session
     && (workerRuntime || session.webContentsId === event.sender.id);
-  if (!canRead() || !session.directoryIntegration?.readPath) return wslDirectoryUnavailable;
+  if (!canRead() || !session.directoryIntegration?.readPath) return sessionDirectoryUnavailable;
   const result = await session.directoryIntegration.readPath(operation, path);
-  return canRead() ? result : wslDirectoryUnavailable;
+  return canRead() ? result : sessionDirectoryUnavailable;
 }
 
 function registerHandlers(ipcMain, options = {}) {
@@ -2828,13 +2830,13 @@ function registerHandlers(ipcMain, options = {}) {
     terminalWorkerManager.onSessionClosed?.(({ sessionId }) => {
       terminalFlowPauseArbiter.clearSession(sessionId);
     });
-    // Output routing lives in main. Only the current routed window can read WSL paths.
-    ipcMain.handle(WSL_DIRECTORY_CHANNEL, async (event, { sessionId, operation, path } = {}) => {
+    // Output routing lives in main. Only the current routed window can read session paths.
+    ipcMain.handle(SESSION_DIRECTORY_CHANNEL, async (event, { sessionId, operation, path } = {}) => {
       const webContentsId = event.sender.id;
       const ownsOutput = () => terminalWorkerManager.getSessionOwnerWebContentsId(sessionId) === webContentsId;
-      if (!ownsOutput()) return wslDirectoryUnavailable;
-      const result = await terminalWorkerManager.request(WSL_DIRECTORY_CHANNEL, { sessionId, operation, path }, { webContentsId });
-      return ownsOutput() ? result : wslDirectoryUnavailable;
+      if (!ownsOutput()) return sessionDirectoryUnavailable;
+      const result = await terminalWorkerManager.request(SESSION_DIRECTORY_CHANNEL, { sessionId, operation, path }, { webContentsId });
+      return ownsOutput() ? result : sessionDirectoryUnavailable;
     });
     [
       "netcatty:local:start",
@@ -2917,8 +2919,8 @@ function registerHandlers(ipcMain, options = {}) {
     : (handler) => handler;
   ipcMain.handle("netcatty:local:start", wrapSessionStart(startLocalSession));
   // The worker endpoint is reachable only through main's authorized proxy.
-  ipcMain.handle(WSL_DIRECTORY_CHANNEL, (event, payload) =>
-    readWslSessionDirectory(event, payload, options.workerRuntime === true));
+  ipcMain.handle(SESSION_DIRECTORY_CHANNEL, (event, payload) =>
+    readLocalSessionDirectory(event, payload, options.workerRuntime === true));
   ipcMain.handle("netcatty:telnet:start", wrapSessionStart(startTelnetSession));
   ipcMain.handle("netcatty:mosh:start", wrapSessionStart(startMoshSession));
   ipcMain.handle("netcatty:et:start", wrapSessionStart(startEtSession));

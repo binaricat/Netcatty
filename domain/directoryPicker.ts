@@ -3,8 +3,8 @@ import { resolveInteractiveTerminalCdIntent } from './sessionRestore';
 import { isAbsoluteDirectoryPath, joinDirectoryPath, labelDirectoryPath, parentDirectoryPath, type DirectoryPathFlavor } from './directoryPath';
 
 export type DirectoryEntry = { name: string; path: string; hidden: boolean };
-export type WindowsDirectoryShell = 'powershell' | 'cmd' | 'git-bash' | 'wsl';
-export type DirectoryPickerErrorCode = 'unavailable' | 'unknown' | 'busy' | 'readFailed' | 'accessDenied' | 'changeFailed' | 'unsupportedPath' | 'integrationUnavailable' | 'cmdIntegrationUnavailable' | 'gitBashIntegrationUnavailable' | 'wslIntegrationUnavailable' | 'nonFilesystem';
+export type WindowsDirectoryShell = 'powershell' | 'cmd' | 'git-bash' | 'wsl' | 'cygwin';
+export type DirectoryPickerErrorCode = 'unavailable' | 'unknown' | 'busy' | 'readFailed' | 'accessDenied' | 'changeFailed' | 'unsupportedPath' | 'integrationUnavailable' | 'cmdIntegrationUnavailable' | 'gitBashIntegrationUnavailable' | 'wslIntegrationUnavailable' | 'cygwinIntegrationUnavailable' | 'nonFilesystem';
 
 export class DirectoryPickerError extends Error {
   constructor(public readonly code: DirectoryPickerErrorCode) { super(code); }
@@ -55,7 +55,8 @@ export function directoryChangeCommand(path: string, shell: 'posix' | WindowsDir
     const target = path.replace(/\\/g, '/').replace(/'/g, "'\\''");
     return `\\builtin cd -- '${target}'`;
   }
-  if (shell === 'wsl') return flavor === 'posix' ? `\\builtin cd -- '${path.replace(/'/g, "'\\''")}'` : null;
+  if (shell === 'cygwin' && path.startsWith('//')) return null;
+  if (shell === 'wsl' || shell === 'cygwin') return flavor === 'posix' ? `\\builtin cd -- '${path.replace(/'/g, "'\\''")}'` : null;
   return flavor === 'posix' ? resolveInteractiveTerminalCdIntent(path)?.command ?? null : null;
 }
 

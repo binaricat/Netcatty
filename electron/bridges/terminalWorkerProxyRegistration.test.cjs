@@ -395,16 +395,16 @@ test("fallback log restart guard wraps all six starts only when main explicitly 
   assert.equal(wrappers.size, 0, "worker proxies must not also apply the main fallback guard");
 });
 
-test("WSL directory requests follow the active output window and discard results after a handoff", async () => {
-  const channel = "netcatty:local:wslDirectory";
+test("Local session directory requests follow the active output window and discard results after a handoff", async () => {
+  const channel = "netcatty:local:sessionDirectory";
   const unavailable = { success: false, error: "unavailable" };
   const listing = { success: true, files: [{ name: "child", type: "directory" }] };
   const home = { sender: { id: 42 } };
   const popup = { sender: { id: 43 } };
-  const payload = { sessionId: "wsl", operation: "list", path: "/home/example" };
+  const payload = { sessionId: "posix-shell", operation: "list", path: "/home/example" };
   let outputOwner = home.sender.id;
   let finish;
-  const sessions = new Map([["wsl", {
+  const sessions = new Map([["posix-shell", {
     webContentsId: home.sender.id,
     directoryIntegration: {
       readPath: () => new Promise(resolve => { finish = resolve; }),
@@ -418,7 +418,7 @@ test("WSL directory requests follow the active output window and discard results
   terminalBridge.registerHandlers(fallback);
   terminalBridge.registerHandlers(main, {
     terminalWorkerManager: {
-      getSessionOwnerWebContentsId: id => id === "wsl" ? outputOwner : null,
+      getSessionOwnerWebContentsId: id => id === "posix-shell" ? outputOwner : null,
       request: (name, data, { webContentsId }) =>
         worker.handlers.get(name)({ sender: { id: webContentsId } }, data),
     },
@@ -436,7 +436,7 @@ test("WSL directory requests follow the active output window and discard results
   assert.deepEqual(await afterHandoff, listing);
 
   const beforeClose = read(popup, payload);
-  sessions.delete("wsl");
+  sessions.delete("posix-shell");
   finish(listing);
   assert.deepEqual(await beforeClose, unavailable);
 });

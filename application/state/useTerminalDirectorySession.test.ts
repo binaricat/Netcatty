@@ -11,11 +11,11 @@ type SessionProps = Parameters<typeof useTerminalDirectorySession>[0];
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-function installBridge(t: TestContext, getAppInfo?: NetcattyBridge['getAppInfo']) {
+function installBridge(t: TestContext, getAppInfo?: NetcattyBridge['getAppInfo'], discoverShells?: NetcattyBridge['discoverShells']) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   let probes = 0; let lists = 0;
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { netcatty: {
-    getAppInfo,
+    getAppInfo, discoverShells,
     getSessionPwd: async () => { probes++; return { success: true, cwd: '/actual' }; },
     listLocalDir: async () => { lists++; return []; },
   } } });
@@ -54,6 +54,19 @@ for (const wrapper of ['wsl-Ubuntu', 'git-bash', 'cygwin']) {
     assert.deepEqual(bridge.counts(), { probes: 0, lists: 0 });
   });
 }
+
+test('a discovered Cygwin terminal registers its own POSIX directory controller', async t => {
+  installBridge(t, async () => ({ name: 'Netcatty', version: 'test', platform: 'win32' }), async () => [
+    { id: 'cygwin', name: 'Cygwin', command: 'C:/cygwin64/bin/bash.exe', args: ['--login', '-i'], icon: 'cygwin' },
+  ]);
+  const props = options('cygwin-tab');
+  props.host = { ...props.host, localShell: 'cygwin' };
+  function Harness() { useTerminalDirectorySession(props); return null; }
+  let root!: ReactTestRenderer;
+  await act(async () => { root = create(React.createElement(Harness)); });
+  t.after(async () => { await act(async () => { root.unmount(); }); });
+  assert.deepEqual(getTerminalDirectory(props.sessionId)?.target, { authority: 'cygwin:cygwin-tab', pathFlavor: 'posix' });
+});
 
 for (const platform of ['linux', 'darwin']) {
   test(`local POSIX directory controller registers on ${platform}`, async t => {

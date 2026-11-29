@@ -11,6 +11,7 @@
 | C：CMD | 交互 CMD 的 PROMPT 上报；盘符目录读取与 `cd /d` 切换；原进程和新提示符确认 | 复用目录控制器，按 CMD 的变量展开和进程继承划定支持范围 |
 | D1：Git Bash | 绑定原 Git for Windows Bash，读取 MSYS cwd 并映射为 Windows 盘符路径 | 保留 Bash 启动行为，复用 Windows 文件系统和目录控制器 |
 | D2：WSL | 从原交互 Bash 读取 POSIX cwd，在同发行版和用户下解析路径、枚举目录并确认切换 | 保留 WSL 启动配置，让 Linux 目录和 Windows 挂载盘共享同一会话身份 |
+| D3：Cygwin | 在原 Bash 的路径命名空间中读取、枚举和切换目录 | 由同一安装的工具解析盘符挂载和目录符号链接 |
 | 状态恢复 | provider 切换清空旧目录与列表；恢复 FileSystem 后重新读取；提交输入使旧报告失效 | 让菜单始终对应当前有效的文件系统位置 |
 | 生命周期 | 单会话请求排序、旧控制器失效、受管脚本清理、终端就绪门控 | 将异步操作与实际会话代次绑定 |
 
@@ -20,12 +21,10 @@ Windows CI 使用原生 ConPTY 覆盖 PowerShell 5.1／7 以及 CMD 的特殊字
 
 | PR 顺序 | 交付范围 |
 | --- | --- |
-| 1. WSL | Ubuntu Bash 的 Directory Picker，覆盖 Linux 目录和挂载盘。 |
-| 2. Cygwin | 识别原 Bash 及其挂载，接入目录枚举、跳转和确认。 |
-| 3. Git Branch | 识别当前工作树，读取分支并确认切换。见 [Git Branch](git-branch.md)。 |
-| 4. Git Changes | 复用工作树状态，提供变更统计和详情入口。见 [Git Changes](git-changes.md)。 |
-| 5. Pull Request | 使用当前工作树和分支关联托管服务。见 [Pull Request](pull-request.md)。 |
-| 6. Node Version | 独立接入当前 shell 和版本管理器。见 [Node Version](node-version.md)。 |
+| 1. Git Branch | 识别当前工作树，读取分支并确认切换。见 [Git Branch](git-branch.md)。 |
+| 2. Git Changes | 复用工作树状态，提供变更统计和详情入口。见 [Git Changes](git-changes.md)。 |
+| 3. Pull Request | 使用当前工作树和分支关联托管服务。见 [Pull Request](pull-request.md)。 |
+| 4. Node Version | 独立接入当前 shell 和版本管理器。见 [Node Version](node-version.md)。 |
 
 ### PowerShell 覆盖扩展
 
@@ -54,7 +53,7 @@ Windows CI 使用原生 ConPTY 覆盖 PowerShell 5.1／7 以及 CMD 的特殊字
 
 ### D3：Cygwin
 
-先确认 Cygwin 进程与终端的对应关系，再验证 `/cygdrive`、自定义挂载、符号链接和 Unicode。由同一安装的工具读取 cwd 和目录，保留原路径命名空间。Git Bash 后续扩展共享路径和虚拟挂载。
+已覆盖 `/cygdrive`、Unicode、目录符号链接与多窗口会话。后续验证自定义挂载前缀和共享路径，再扩展对应的根目录和父级规则。Git Bash 的共享路径和虚拟挂载单独扩展。
 
 ### E：扩展远程与嵌套 shell
 
