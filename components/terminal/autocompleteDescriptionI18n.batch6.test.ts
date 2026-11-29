@@ -120,7 +120,7 @@ test("batch 6 spot checks ip terminology", () => {
     traditional["Show / manipulate routing, network devices, interfaces and tunnels"],
     "顯示/操作路由、網路裝置、介面和隧道",
   );
-  assert.equal(traditional["Manage addresses"], "管理地址");
+  assert.equal(traditional["Manage addresses"], "管理位址");
   assert.equal(traditional["Manage network devices"], "管理網路裝置");
   assert.deepEqual(Object.keys(traditional), Object.keys(simplified));
 });

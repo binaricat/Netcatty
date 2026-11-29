@@ -230,8 +230,34 @@ const TAIWAN_TERM_FIXES = [
   ["併發運算元", "並行操作數"],
   ["通過 HTTP", "透過 HTTP"],
   ["通過命令列", "透過命令列"],
+  ["通過管線", "透過管線"],
   ["通過 --set", "透過 --set"],
   ["重定向", "重新導向"],
+  ["資料包", "封包"],
+  ["克隆", "複製"],
+  ["重命名", "重新命名"],
+  ["補丁", "修補"],
+  ["流水線", "管線"],
+  ["製表符", "定位字元"],
+  ["連字元", "連字號"],
+  ["下劃線", "底線"],
+  ["子網", "子網路"],
+  ["掩碼", "遮罩"],
+  ["組播", "多播"],
+  ["資源組", "資源群組"],
+  ["主機名", "主機名稱"],
+  ["審批", "核准"],
+  ["分割槽", "分割區"],
+  ["堆棧", "堆疊"],
+  ["棧", "堆疊"],
+  ["宏", "巨集"],
+  ["註釋", "註解"],
+  ["便攜", "可攜式"],
+  ["拉取請求", "提取要求"],
+  ["類别", "類別"],
+  ["管道", "管線"],
+  ["執行執行時", "執行環境"],
+  ["地址", "位址"],
 ];
 
 const TAIWAN_TERM_PATTERNS = [
@@ -246,6 +272,9 @@ const TAIWAN_TERM_PATTERNS = [
   // 區塊儲存 is already correct; keep the negative lookbehind to avoid
   // doubling it when a reviewed override already spells the full term.
   [/(?<!區)塊儲存/g, "區塊儲存"],
+  // Git/package repositories are 儲存庫, but image/package registries keep
+  // their established 倉庫 wording.
+  [/(?<!映像|套件|軟體|外掛)倉庫/g, "儲存庫"],
 ];
 
 function applyTaiwanTerms(text) {
@@ -315,6 +344,11 @@ const descriptionOverrides = new Map([
   ["Generate a JSON file of documentation", "產生說明文件的 JSON 檔案"],
   ["Enable/disable accurate seeking with -ss", "啟用/停用使用 -ss 精確定位"],
   ["Background Color for item", "項目的背景顏色"],
+  ["Unregister all submodules in the working tree", "取消註冊工作區中的所有子模組"],
+  ["Output documentation for plugin and tool", "輸出外掛和工具的說明文件"],
+  ["Make `git gc --auto` return immediately and run in background if the system supports it. Default is true", "若系統支援，使 `git gc --auto` 立即返回並在背景執行。預設為 true"],
+  ["Avoid running the watch process that compiles components in the background", "避免在背景執行編譯元件的監視行程"],
+  ["Do not send policy checks metadata to the backend", "不向後端傳送策略檢查後設資料"],
   ["Find files modified the given number of days ago", "尋找在指定天數前修改的檔案"],
   ["Find files modified the given number of minutes ago", "尋找在指定分鐘數前修改的檔案"],
   ["Remove trailing slashes from source arguments", "去除來源引數末尾的斜線"],

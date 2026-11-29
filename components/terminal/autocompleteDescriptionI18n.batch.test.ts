@@ -149,7 +149,7 @@ test("batch command descriptions localize and English remains the fallback", asy
   const [en] = await localizeSpecSuggestionDescriptions([{ description: nano }], "en");
 
   assert.equal(zhCn.description, "Nano 的 ANOther 编辑器，一个增强的免费 Pico 克隆");
-  assert.equal(zhTw.description, "Nano 的 ANOther 編輯器，一個增強的免費 Pico 克隆");
+  assert.equal(zhTw.description, "Nano 的 ANOther 編輯器，一個增強的免費 Pico 複製");
   assert.equal(en.description, nano);
   assert.equal(specs.nano.description, nano);
 });
