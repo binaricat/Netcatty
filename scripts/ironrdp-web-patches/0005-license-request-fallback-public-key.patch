@@ -1,0 +1,537 @@
+diff --git a/crates/ironrdp-connector/src/connection.rs b/crates/ironrdp-connector/src/connection.rs
+index 35c546e3..3e1329c7 100644
+--- a/crates/ironrdp-connector/src/connection.rs
++++ b/crates/ironrdp-connector/src/connection.rs
+@@ -491,6 +491,8 @@ pub struct ClientConnector {
+     pending_standard_security: Option<gcc::ServerSecurityData>,
+     /// Active Standard RDP Security cipher context once `SecurityExchange` has completed.
+     standard_rdp_security: Option<StandardRdpSecurity>,
++    /// DER public key retained from the Standard RDP Security exchange for licensing.
++    fallback_server_public_key: Option<Vec<u8>>,
+ }
+ 
+ impl ClientConnector {
+@@ -521,6 +523,7 @@ impl ClientConnector {
+             license_rng: Arc::new(DefaultLicenseRng),
+             pending_standard_security: None,
+             standard_rdp_security: None,
++            fallback_server_public_key: None,
+         }
+     }
+ 
+@@ -1955,6 +1958,14 @@ impl ClientConnector {
+                 )
+                 .map_err(|err| reason_err!("SecurityExchange", "{err}"))?;
+ 
++                let certificate = decode::<rdp::server_license::ServerCertificate>(&server_security.server_cert)
++                    .map_err(ConnectorError::decode)?;
++                self.fallback_server_public_key = Some(
++                    certificate
++                        .get_server_security_public_key()
++                        .map_err(|err| crate::custom_err!("SecurityExchange", err))?,
++                );
++
+                 info!(
+                     method = ?security.info().encryption_method,
+                     level = ?security.info().encryption_level,
+@@ -2016,6 +2027,7 @@ impl ClientConnector {
+                 // the phase. Without a message channel nothing is read and we go
+                 // straight to licensing, as before.
+                 let license_exchange = LicenseExchangeSequence {
++                    fallback_server_public_key: self.fallback_server_public_key.take(),
+                     rng: Arc::clone(&self.license_rng),
+                     ..LicenseExchangeSequence::new(
+                         io_channel_id,
+diff --git a/crates/ironrdp-connector/src/license_exchange.rs b/crates/ironrdp-connector/src/license_exchange.rs
+index 3ff98dfa..0f0ca536 100644
+--- a/crates/ironrdp-connector/src/license_exchange.rs
++++ b/crates/ironrdp-connector/src/license_exchange.rs
+@@ -65,6 +65,8 @@ pub struct LicenseExchangeSequence {
+     pub hardware_id: [u32; 4],
+     pub license_cache: Arc<dyn LicenseCache>,
+     pub rng: Arc<dyn LicenseRng>,
++    /// DER public key from Server Security Data, used only if the license request omits its certificate.
++    pub fallback_server_public_key: Option<Vec<u8>>,
+ }
+ 
+ // Use RefUnwindSafe so that types that embed LicenseCache remain UnwindSafe
+@@ -139,6 +141,7 @@ impl LicenseExchangeSequence {
+             hardware_id,
+             license_cache,
+             rng: Arc::new(DefaultLicenseRng),
++            fallback_server_public_key: None,
+         }
+     }
+ }
+@@ -206,6 +209,7 @@ impl Sequence for LicenseExchangeSequence {
+                         if let Some(info) = license_info {
+                             match server_license::ClientLicenseInfo::from_server_license_request(
+                                 &license_request,
++                                self.fallback_server_public_key.as_deref(),
+                                 &client_random,
+                                 &premaster_secret,
+                                 self.hardware_id,
+@@ -237,6 +241,7 @@ impl Sequence for LicenseExchangeSequence {
+                             let hwid = self.hardware_id;
+                             match server_license::ClientNewLicenseRequest::from_server_license_request(
+                                 &license_request,
++                                self.fallback_server_public_key.as_deref(),
+                                 &client_random,
+                                 &premaster_secret,
+                                 &self.username,
+diff --git a/crates/ironrdp-fuzzing/src/oracles/mod.rs b/crates/ironrdp-fuzzing/src/oracles/mod.rs
+index 2e2a089b..fcfc8348 100644
+--- a/crates/ironrdp-fuzzing/src/oracles/mod.rs
++++ b/crates/ironrdp-fuzzing/src/oracles/mod.rs
+@@ -185,6 +185,7 @@ pub fn pdu_decode(data: &[u8]) {
+     {
+         let _ = server_license::ClientNewLicenseRequest::from_server_license_request(
+             &license_request,
++            None,
+             &[0; 32],
+             &[0; 48],
+             "user",
+@@ -192,6 +193,7 @@ pub fn pdu_decode(data: &[u8]) {
+         );
+         let _ = server_license::ClientLicenseInfo::from_server_license_request(
+             &license_request,
++            None,
+             &[0; 32],
+             &[0; 48],
+             [0; 4],
+diff --git a/crates/ironrdp-pdu/src/rdp/server_license/client_license_info.rs b/crates/ironrdp-pdu/src/rdp/server_license/client_license_info.rs
+index 782a6330..6efc617b 100644
+--- a/crates/ironrdp-pdu/src/rdp/server_license/client_license_info.rs
++++ b/crates/ironrdp-pdu/src/rdp/server_license/client_license_info.rs
+@@ -44,15 +44,17 @@ impl ClientLicenseInfo {
+ 
+     pub fn from_server_license_request(
+         license_request: &ServerLicenseRequest,
++        fallback_server_public_key: Option<&[u8]>,
+         client_random: &[u8],
+         premaster_secret: &[u8],
+         hardware_data: [u32; 4],
+         license_info: Vec<u8>,
+     ) -> Result<(Self, LicenseEncryptionData), ServerLicenseError> {
+-        let public_key = license_request.get_public_key()?
++        let license_public_key = license_request.get_public_key()?;
++        let public_key = license_public_key.as_deref().or(fallback_server_public_key)
+             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData,
+                                           "attempted to retrieve the server public key from a server license request message that does not have a certificate"))?;
+-        let encrypted_premaster_secret = encrypt_with_public_key(premaster_secret, &public_key)?;
++        let encrypted_premaster_secret = encrypt_with_public_key(premaster_secret, public_key)?;
+ 
+         let master_secret = compute_master_secret(
+             premaster_secret,
+diff --git a/crates/ironrdp-pdu/src/rdp/server_license/client_new_license_request/mod.rs b/crates/ironrdp-pdu/src/rdp/server_license/client_new_license_request/mod.rs
+index 9f0b0d4b..e5e1ed49 100644
+--- a/crates/ironrdp-pdu/src/rdp/server_license/client_new_license_request/mod.rs
++++ b/crates/ironrdp-pdu/src/rdp/server_license/client_new_license_request/mod.rs
+@@ -65,16 +65,18 @@ impl ClientNewLicenseRequest {
+ 
+     pub fn from_server_license_request(
+         license_request: &ServerLicenseRequest,
++        fallback_server_public_key: Option<&[u8]>,
+         client_random: &[u8],
+         premaster_secret: &[u8],
+         client_username: &str,
+         client_machine_name: &str,
+     ) -> Result<(Self, LicenseEncryptionData), ServerLicenseError> {
+-        let public_key = license_request.get_public_key()?
++        let license_public_key = license_request.get_public_key()?;
++        let public_key = license_public_key.as_deref().or(fallback_server_public_key)
+             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData,
+                                           "attempted to retrieve the server public key from a server license request message that does not have a certificate"))?;
+ 
+-        let encrypted_premaster_secret = encrypt_with_public_key(premaster_secret, &public_key)?;
++        let encrypted_premaster_secret = encrypt_with_public_key(premaster_secret, public_key)?;
+ 
+         let master_secret = compute_master_secret(
+             premaster_secret,
+diff --git a/crates/ironrdp-pdu/src/rdp/server_license/client_new_license_request/tests.rs b/crates/ironrdp-pdu/src/rdp/server_license/client_new_license_request/tests.rs
+index ac8eb9cd..ad8158dd 100644
+--- a/crates/ironrdp-pdu/src/rdp/server_license/client_new_license_request/tests.rs
++++ b/crates/ironrdp-pdu/src/rdp/server_license/client_new_license_request/tests.rs
+@@ -325,6 +325,7 @@ fn client_new_license_request_creates_correctly() {
+         LicensePdu::ServerLicenseRequest(license_request) => {
+             let (client_new_license_request, encryption_data) = ClientNewLicenseRequest::from_server_license_request(
+                 license_request,
++                None,
+                 CLIENT_RANDOM_BUFFER.as_ref(),
+                 PREMASTER_SECRET_BUFFER.as_ref(),
+                 CLIENT_USERNAME,
+diff --git a/crates/ironrdp-pdu/src/rdp/server_license/server_license_request/mod.rs b/crates/ironrdp-pdu/src/rdp/server_license/server_license_request/mod.rs
+index 7b8bdbc8..b30b1cb4 100644
+--- a/crates/ironrdp-pdu/src/rdp/server_license/server_license_request/mod.rs
++++ b/crates/ironrdp-pdu/src/rdp/server_license/server_license_request/mod.rs
+@@ -218,6 +218,25 @@ impl ServerCertificate {
+ 
+     const FIXED_PART_SIZE: usize = CERT_VERSION_FIELD_SIZE;
+ 
++    /// Extracts the DER public key from a Server Security Data certificate.
++    pub fn get_server_security_public_key(&self) -> Result<Vec<u8>, ServerLicenseError> {
++        use pkcs1::der::Encode as _;
++
++        if let CertificateType::Proprietary(certificate) = &self.certificate {
++            // MCS proprietary RSA integers are little-endian and the modulus includes eight padding bytes.
++            let mut modulus = certificate.public_key.modulus.clone();
++            modulus.truncate(modulus.len().saturating_sub(8));
++            modulus.reverse();
++            let public_exponent = certificate.public_key.public_exponent.to_be_bytes();
++            return Ok(pkcs1::RsaPublicKey {
++                modulus: pkcs1::UintRef::new(&modulus)?,
++                public_exponent: pkcs1::UintRef::new(&public_exponent)?,
++            }
++            .to_der()?);
++        }
++        self.get_public_key()
++    }
++
+     pub fn get_public_key(&self) -> Result<Vec<u8>, ServerLicenseError> {
+         use pkcs1::der::Encode as _;
+         use x509_cert::der::Decode as _;
+diff --git a/crates/ironrdp-pdu/src/rdp/server_license/server_license_request/tests.rs b/crates/ironrdp-pdu/src/rdp/server_license/server_license_request/tests.rs
+index c5aa22ab..1189f75c 100644
+--- a/crates/ironrdp-pdu/src/rdp/server_license/server_license_request/tests.rs
++++ b/crates/ironrdp-pdu/src/rdp/server_license/server_license_request/tests.rs
+@@ -638,3 +638,202 @@ fn buffer_length_is_correct_for_x509_certificate_chain() {
+ 
+     assert_eq!(CERT_CHAIN.size(), chain_buffer.len());
+ }
++
++// oracle: regression Netcatty #4540; encryption is raw RSA with little-endian premaster and eight padding bytes.
++#[test]
++fn license_responses_reuse_the_fallback_public_key_without_a_certificate() {
++    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
++
++    let LicensePdu::ServerLicenseRequest(mut request) =
++        decode::<LicensePdu>(&encode_vec(&*SERVER_LICENSE_REQUEST).unwrap()).unwrap()
++    else {
++        panic!("expected a Server License Request");
++    };
++    let public_key = request.get_public_key().unwrap().unwrap();
++    request.server_certificate = None;
++    // RSA maps the integer one to one for any valid key, so this checks ciphertext independently of the encryptor.
++    let mut premaster = [0; 48];
++    premaster[0] = 1;
++    let mut expected_ciphertext = vec![0; 256 + 8];
++    expected_ciphertext[0] = 1;
++
++    let (new_request, _) = ClientNewLicenseRequest::from_server_license_request(
++        &request,
++        Some(&public_key),
++        &[0x11; 32],
++        &premaster,
++        "user",
++        "machine",
++    )
++    .unwrap();
++    assert_eq!(new_request.encrypted_premaster_secret, expected_ciphertext);
++    let (info, _) = ClientLicenseInfo::from_server_license_request(
++        &request,
++        Some(&public_key),
++        &[0x11; 32],
++        &premaster,
++        [0; 4],
++        vec![0x33; 16],
++    )
++    .unwrap();
++    assert_eq!(info.encrypted_premaster_secret, expected_ciphertext);
++}
++
++// oracle: regression Netcatty #4540; absence of both keys retains the existing missing-certificate error.
++#[test]
++fn license_responses_without_a_certificate_or_fallback_still_fail() {
++    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
++
++    let LicensePdu::ServerLicenseRequest(mut request) =
++        decode::<LicensePdu>(&encode_vec(&*SERVER_LICENSE_REQUEST).unwrap()).unwrap()
++    else {
++        panic!("expected a Server License Request");
++    };
++    request.server_certificate = None;
++    let error = "IO error: attempted to retrieve the server public key from a server license request message that does not have a certificate";
++    assert_eq!(
++        ClientNewLicenseRequest::from_server_license_request(
++            &request,
++            None,
++            &[0x11; 32],
++            &[0x22; 48],
++            "user",
++            "machine",
++        )
++        .unwrap_err()
++        .to_string(),
++        error
++    );
++    assert_eq!(
++        ClientLicenseInfo::from_server_license_request(
++            &request,
++            None,
++            &[0x11; 32],
++            &[0x22; 48],
++            [0; 4],
++            vec![0x33; 16],
++        )
++        .unwrap_err()
++        .to_string(),
++        error
++    );
++}
++
++// oracle: regression Netcatty #4540; the license certificate takes precedence over a fallback key.
++#[test]
++fn license_responses_ignore_fallback_when_the_license_certificate_is_present() {
++    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
++
++    let LicensePdu::ServerLicenseRequest(request) = &*SERVER_LICENSE_REQUEST else {
++        panic!("expected a Server License Request");
++    };
++    // An invalid fallback would fail DER decoding if it were used.
++    assert!(
++        ClientNewLicenseRequest::from_server_license_request(
++            request,
++            Some(&[0]),
++            &[0x11; 32],
++            &[0x22; 48],
++            "user",
++            "machine",
++        )
++        .is_ok()
++    );
++    assert!(
++        ClientLicenseInfo::from_server_license_request(
++            request,
++            Some(&[0]),
++            &[0x11; 32],
++            &[0x22; 48],
++            [0; 4],
++            vec![0x33; 16],
++        )
++        .is_ok()
++    );
++}
++
++// oracle: regression Netcatty #4540; a malformed license certificate must not trigger fallback.
++#[test]
++fn license_responses_do_not_hide_invalid_certificates_with_the_fallback() {
++    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
++
++    let LicensePdu::ServerLicenseRequest(mut request) =
++        decode::<LicensePdu>(&encode_vec(&*SERVER_LICENSE_REQUEST).unwrap()).unwrap()
++    else {
++        panic!("expected a Server License Request");
++    };
++    let public_key = request.get_public_key().unwrap().unwrap();
++    request.server_certificate = Some(ServerCertificate {
++        issued_permanently: true,
++        certificate: CertificateType::X509(X509CertificateChain {
++            certificate_array: vec![vec![0]],
++        }),
++    });
++    assert!(matches!(
++        ClientNewLicenseRequest::from_server_license_request(
++            &request,
++            Some(&public_key),
++            &[0x11; 32],
++            &[0x22; 48],
++            "user",
++            "machine",
++        ),
++        Err(ServerLicenseError::InvalidX509Certificate { .. })
++    ));
++    assert!(matches!(
++        ClientLicenseInfo::from_server_license_request(
++            &request,
++            Some(&public_key),
++            &[0x11; 32],
++            &[0x22; 48],
++            [0; 4],
++            vec![0x33; 16],
++        ),
++        Err(ServerLicenseError::InvalidX509Certificate { .. })
++    ));
++}
++
++// oracle: regression Netcatty #4540; Python pow(int.from_bytes([0x22] * 48, "little"), 65537, n),
++// with n from the proprietary MCS certificate's little-endian modulus (MS-RDPBCGR 4.1.4).
++#[test]
++fn license_fallback_preserves_the_proprietary_mcs_public_key() {
++    use crate::rdp::server_license::{ClientLicenseInfo, ClientNewLicenseRequest};
++
++    let certificate = ServerCertificate {
++        issued_permanently: true,
++        certificate: CertificateType::Proprietary(decode(&encode_vec(&*PROPRIETARY_CERTIFICATE).unwrap()).unwrap()),
++    };
++    let public_key = certificate.get_server_security_public_key().unwrap();
++    let LicensePdu::ServerLicenseRequest(mut request) =
++        decode::<LicensePdu>(&encode_vec(&*SERVER_LICENSE_REQUEST).unwrap()).unwrap()
++    else {
++        panic!("expected a Server License Request");
++    };
++    request.server_certificate = None;
++    let expected_ciphertext = [
++        0x97, 0xc6, 0x48, 0x9e, 0x02, 0x1c, 0x44, 0xb2, 0x67, 0x54, 0xd4, 0xbe, 0x10, 0x5a, 0x13, 0xfa, 0x9b, 0x02,
++        0xc9, 0x65, 0xcf, 0xfe, 0x2b, 0x2f, 0x4d, 0xe2, 0x06, 0xee, 0x7c, 0xeb, 0x58, 0x4c, 0xef, 0x70, 0xc8, 0x06,
++        0xad, 0x9b, 0xa2, 0x23, 0x4c, 0xd0, 0xe0, 0xa4, 0x34, 0x90, 0x90, 0xdc, 0xd5, 0x13, 0x85, 0x4d, 0x75, 0x25,
++        0x62, 0x14, 0x4d, 0x66, 0x9f, 0xd6, 0x41, 0xb3, 0x2b, 0xa8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++    ];
++    let (new_request, _) = ClientNewLicenseRequest::from_server_license_request(
++        &request,
++        Some(&public_key),
++        &[0x11; 32],
++        &[0x22; 48],
++        "user",
++        "machine",
++    )
++    .unwrap();
++    assert_eq!(new_request.encrypted_premaster_secret, expected_ciphertext);
++    let (info, _) = ClientLicenseInfo::from_server_license_request(
++        &request,
++        Some(&public_key),
++        &[0x11; 32],
++        &[0x22; 48],
++        [0; 4],
++        vec![0x33; 16],
++    )
++    .unwrap();
++    assert_eq!(info.encrypted_premaster_secret, expected_ciphertext);
++}
+diff --git a/crates/ironrdp-testsuite-core/tests/connector/license_exchange.rs b/crates/ironrdp-testsuite-core/tests/connector/license_exchange.rs
+index bb5022e3..5d6c4caf 100644
+--- a/crates/ironrdp-testsuite-core/tests/connector/license_exchange.rs
++++ b/crates/ironrdp-testsuite-core/tests/connector/license_exchange.rs
+@@ -52,10 +52,17 @@ impl LicenseCache for StoredLicense {
+ }
+ 
+ /// Enters the licensing exchange and answers a Server License Request.
+-fn answer_license_request(mut connector: ClientConnector) -> (Vec<u8>, LicenseEncryptionData) {
++fn answer_license_request(connector: ClientConnector) -> (Vec<u8>, LicenseEncryptionData) {
++    answer_license_request_with_certificate(connector, true)
++}
++
++fn answer_license_request_with_certificate(
++    mut connector: ClientConnector,
++    include_certificate: bool,
++) -> (Vec<u8>, LicenseEncryptionData) {
+     // A Server License Request on the I/O channel, carrying a proprietary certificate with a 512-bit key.
+     let server_license_request = {
+-        let license = LicensePdu::ServerLicenseRequest(ServerLicenseRequest {
++        let mut request = ServerLicenseRequest {
+             license_header: LicenseHeader {
+                 security_header: BasicSecurityHeader {
+                     flags: BasicSecurityHeaderFlags::LICENSE_PKT,
+@@ -83,7 +90,11 @@ fn answer_license_request(mut connector: ClientConnector) -> (Vec<u8>, LicenseEn
+             }),
+             // The connector looks a license up once per scope, so a stored license needs one to be found.
+             scope_list: vec![Scope("microsoft.com".to_owned())],
+-        });
++        };
++        if !include_certificate {
++            request.server_certificate = None;
++        }
++        let license = LicensePdu::ServerLicenseRequest(request);
+ 
+         encode_vec(&X224(McsMessage::SendDataIndication(SendDataIndication {
+             initiator_id: USER_CHANNEL_ID,
+@@ -208,3 +219,80 @@ fn each_connection_gets_new_values_from_the_default_rng() {
+         second_encryption_data.premaster_secret
+     );
+ }
++
++// oracle: regression Netcatty #4540; MCS carries the key that an encrypted session's license request may omit.
++#[rstest::rstest]
++#[case::new_license(false)]
++#[case::cached_license(true)]
++fn licensing_reuses_the_standard_security_public_key(#[case] cached_license: bool) {
++    use ironrdp_pdu::gcc::{ConferenceCreateResponse, EncryptionLevel, EncryptionMethod, ServerSecurityData};
++    use ironrdp_pdu::mcs::ConnectResponse;
++    use ironrdp_pdu::nego::SecurityProtocol;
++    use ironrdp_pdu::x224::X224Data;
++    use ironrdp_testsuite_core::{gcc::SERVER_GCC_WITHOUT_OPTIONAL_FIELDS, mcs::CONNECT_RESPONSE};
++
++    let mut connector = connector();
++    connector.config.enable_standard_rdp_security = true;
++    if cached_license {
++        connector.config.license_cache = Some(Arc::new(StoredLicense(vec![0x33; 16])));
++    }
++    connector.state = ClientConnectorState::BasicSettingsExchangeSendInitial {
++        selected_protocol: SecurityProtocol::empty(),
++    };
++    let mut output = WriteBuf::new();
++    connector.step(&[], None, &mut output).unwrap();
++    output.clear();
++
++    let certificate = ServerCertificate {
++        issued_permanently: true,
++        certificate: CertificateType::Proprietary(ProprietaryCertificate {
++            public_key: RsaPublicKey {
++                public_exponent: 0x0001_0001,
++                modulus: [vec![0xff; 64], vec![0; 8]].concat(),
++            },
++            signature: vec![0; 72],
++        }),
++    };
++    let mut gcc_blocks = SERVER_GCC_WITHOUT_OPTIONAL_FIELDS.clone();
++    gcc_blocks.security = ServerSecurityData {
++        encryption_method: EncryptionMethod::BIT_128,
++        encryption_level: EncryptionLevel::ClientCompatible,
++        server_random: Some([0x44; 32]),
++        server_cert: encode_vec(&certificate).unwrap(),
++    };
++    let response = ConnectResponse {
++        conference_create_response: ConferenceCreateResponse::new(0x79f3, gcc_blocks).unwrap(),
++        ..CONNECT_RESPONSE.clone()
++    };
++    let response = encode_vec(&X224(X224Data {
++        data: Cow::Owned(encode_vec(&response).unwrap()),
++    }))
++    .unwrap();
++    connector.step(&response, None, &mut output).unwrap();
++
++    // Channel joins carry no security data; enter Security Exchange with the MCS data just received.
++    connector.state = ClientConnectorState::SecurityExchange {
++        io_channel_id: IO_CHANNEL_ID,
++        user_channel_id: USER_CHANNEL_ID,
++    };
++    connector.step(&[], None, &mut output).unwrap();
++    let (response, _) = answer_license_request_with_certificate(connector, false);
++    let mut cursor = ReadCursor::new(&response);
++    let header = LicenseHeader::decode(&mut cursor).unwrap();
++    let encrypted_premaster = match header.preamble_message_type {
++        PreambleType::NewLicenseRequest => {
++            assert!(!cached_license);
++            ClientNewLicenseRequest::decode(header, &mut cursor)
++                .unwrap()
++                .encrypted_premaster_secret
++        }
++        PreambleType::LicenseInfo => {
++            assert!(cached_license);
++            ironrdp_pdu::rdp::server_license::ClientLicenseInfo::decode(header, &mut cursor)
++                .unwrap()
++                .encrypted_premaster_secret
++        }
++        _ => panic!("expected a client licensing response"),
++    };
++    assert_eq!(encrypted_premaster.len(), 64 + 8);
++}
+diff --git a/crates/ironrdp-testsuite-core/tests/pdu/server_license.rs b/crates/ironrdp-testsuite-core/tests/pdu/server_license.rs
+index 59b6b05c..04aff362 100644
+--- a/crates/ironrdp-testsuite-core/tests/pdu/server_license.rs
++++ b/crates/ironrdp-testsuite-core/tests/pdu/server_license.rs
+@@ -35,6 +35,7 @@ impl LicenseResponse {
+         match self {
+             Self::NewLicenseRequest => ClientNewLicenseRequest::from_server_license_request(
+                 license_request,
++                None,
+                 &client_random,
+                 &premaster_secret,
+                 "user",
+@@ -43,6 +44,7 @@ impl LicenseResponse {
+             .is_ok(),
+             Self::LicenseInfo => ClientLicenseInfo::from_server_license_request(
+                 license_request,
++                None,
+                 &client_random,
+                 &premaster_secret,
+                 [0; 4],
