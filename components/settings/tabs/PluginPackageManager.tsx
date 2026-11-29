@@ -1,6 +1,6 @@
 import { describePluginPermission } from '@/domain/pluginPermissionDescriptions.cjs';
 import { describePluginRuntime } from '@/domain/pluginRuntimePolicy.cjs';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { PluginPermissionPanel } from './PluginPermissionPanel';
 import { PluginBrandIcon } from '../../plugins/PluginBrandIcon';
 import { PluginAuthorRow } from '../../plugins/PluginAuthorRow';
@@ -64,6 +64,11 @@ export function PluginPackageManager({ manager, updates, onSelectionChange, init
   const scrollTop = useRef(0);
   const lastSelection = useRef<string | null>(null);
   const selectedPlugin = manager.plugins.find((plugin) => plugin.id === selected);
+  const checkUpdates = updates?.check;
+  useEffect(() => {
+    if (!checkUpdates || !manager.available || manager.statusKnown === false || manager.plugins.length === 0) return;
+    void checkUpdates({ silent: true });
+  }, [checkUpdates, manager.available, manager.statusKnown, manager.plugins.length, selected]);
   const nameOf = (plugin: NetcattyInstalledPlugin) => typeof plugin.manifest?.displayName === 'string' ? plugin.manifest.displayName : plugin.manifest?.displayName?.[resolvedLocale] ?? plugin.manifest?.displayName?.en ?? plugin.manifest?.name ?? plugin.id;
   const descriptionOf = (plugin: NetcattyInstalledPlugin) => {
     const value = plugin.manifest?.description;
