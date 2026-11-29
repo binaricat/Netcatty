@@ -118,6 +118,7 @@ Watch Catty Agent orchestrate a Docker Swarm cluster across two servers in one c
   - [Open a local terminal from the command line](#open-a-local-terminal-from-the-command-line)
 - [Build & Package](#build--package)
 - [Tech Stack](#tech-stack)
+- [Community](#community)
 - [Contributing](#contributing)
 - [Contributors](#contributors)
 - [Star History](#star-history)
@@ -378,6 +379,17 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 | SSH/SFTP | ssh2, ssh2-sftp-client |
 | PTY | node-pty |
 | Icons | Lucide React |
+
+---
+
+<a name="community"></a>
+# 💬 Community
+
+Scan the QR code with WeChat to join the **Netcatty Official User Group** for feedback, tips, and plugin discussions:
+
+<p align="center">
+  <img src="docs/assets/readme/wechat-group.jpg" alt="Netcatty Official WeChat Group QR Code" width="260" />
+</p>
 
 ---
 

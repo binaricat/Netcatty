@@ -116,6 +116,7 @@ Catty Agent にサーバーの健全性チェックを依頼すると、適切�
 - [はじめに](#はじめに)
 - [ビルドとパッケージ](#ビルドとパッケージ)
 - [技術スタック](#技術スタック)
+- [コミュニティ](#コミュニティ)
 - [コントリビューション](#コントリビューション)
 - [コントリビューター](#コントリビューター)
 - [Star 履歴](#star-履歴)
@@ -345,6 +346,17 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 | SSH/SFTP | ssh2, ssh2-sftp-client |
 | PTY | node-pty |
 | アイコン | Lucide React |
+
+---
+
+<a name="コミュニティ"></a>
+# 💬 コミュニティ
+
+WeChat で QR コードをスキャンして **Netcatty 公式ユーザーグループ** に参加し、フィードバックやプラグインの話題を共有しましょう：
+
+<p align="center">
+  <img src="docs/assets/readme/wechat-group.jpg" alt="Netcatty 公式 WeChat グループ QR コード" width="260" />
+</p>
 
 ---
 

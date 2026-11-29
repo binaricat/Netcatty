@@ -116,6 +116,7 @@
 - [快速開始](#快速開始)
 - [建置與打包](#建置與打包)
 - [技術堆疊](#技術堆疊)
+- [社群交流](#社群交流)
 - [參與貢獻](#參與貢獻)
 - [貢獻者](#貢獻者)
 - [Star 紀錄](#star-紀錄)
@@ -344,6 +345,17 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 | SSH/SFTP | ssh2, ssh2-sftp-client |
 | PTY | node-pty |
 | 圖示 | Lucide React |
+
+---
+
+<a name="社群交流"></a>
+# 💬 社群交流
+
+歡迎使用微信掃描下方 QR Code 加入 **Netcatty 官方用戶交流群**，交流使用技巧、外掛開發與回饋建議：
+
+<p align="center">
+  <img src="docs/assets/readme/wechat-group.jpg" alt="Netcatty 官方用戶交流群 QR Code" width="260" />
+</p>
 
 ---
 
