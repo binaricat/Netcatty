@@ -279,13 +279,22 @@ test("committed zh-TW dictionary keeps zh-CN keys and Taiwan terminology", () =>
 
   // OpenCC s2twp mis-resolves these ambiguous characters in command copy;
   // the generator's correction table must keep them out of the dictionary.
-  for (const bad of ["隻", "髮", "錶", "複用", "后", "登錄檔", "註冊表"]) {
+  for (const bad of ["隻", "髮", "複用", "后", "登錄檔", "註冊表"]) {
     assert.equal(
       Object.values(traditional).filter((value) => value.includes(bad)).length,
       0,
       `zh-TW still contains ${bad}`,
     );
   }
+  // 錶 is correct in 手錶 (wristwatch, e.g. watch/phone pairing); any other
+  // occurrence is the OpenCC mis-resolution of 表现.
+  assert.equal(
+    Object.values(traditional).filter((value) =>
+      value.replace(/手錶/g, "").includes("錶"),
+    ).length,
+    0,
+    "zh-TW still contains 錶 outside 手錶",
+  );
   assert.equal(
     Object.values(traditional).filter((value) => /(?<!合)併為/.test(value)).length,
     0,

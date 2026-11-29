@@ -182,7 +182,7 @@ test("batch 4 spot checks preserve verified semantics, placeholders and upstream
   );
   assert.equal(
     simplified["End each output line with NUL, not newline"],
-    "每条环境变量记录以 NUL 而非换行符结束",
+    "每行输出以 NUL 而非换行符结束",
   );
   assert.equal(simplified["Decode input instead of encoding it"], "解码输入而不是编码");
   assert.equal(
