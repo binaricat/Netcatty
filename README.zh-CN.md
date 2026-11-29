@@ -116,6 +116,7 @@
 - [快速开始](#快速开始)
 - [构建与打包](#构建与打包)
 - [技术栈](#技术栈)
+- [社区交流](#社区交流)
 - [参与贡献](#参与贡献)
 - [贡献者](#贡献者)
 - [Star 历史](#star-历史)
@@ -345,6 +346,17 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 | SSH/SFTP | ssh2, ssh2-sftp-client |
 | PTY | node-pty |
 | 图标 | Lucide React |
+
+---
+
+<a name="社区交流"></a>
+# 💬 社区交流
+
+欢迎使用微信扫码加入 **Netcatty 官方用户交流群**，交流使用技巧、插件开发与反馈建议：
+
+<p align="center">
+  <img src="docs/assets/readme/wechat-group.jpg" alt="Netcatty 官方用户交流群二维码" width="260" />
+</p>
 
 ---
 
