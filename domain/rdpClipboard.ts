@@ -33,6 +33,22 @@ export function nextRdpClipboardGuardState({ text, pngBytes }: {
   };
 }
 
+export function shouldPushLocalClipboardToRdp({
+  clipboardSyncEnabled,
+  viewOnly,
+  force = false,
+  stagedLocalFileCount,
+}: {
+  clipboardSyncEnabled: boolean;
+  viewOnly: boolean;
+  force?: boolean;
+  stagedLocalFileCount: number;
+}): boolean {
+  if (viewOnly) return false;
+  if (!force && (!clipboardSyncEnabled || stagedLocalFileCount > 0)) return false;
+  return true;
+}
+
 export function selectRdpClipboardData({
   text,
   pngBytes,
