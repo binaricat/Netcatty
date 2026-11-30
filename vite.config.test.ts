@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
+  PREBUNDLED_LOCAL_CJS_ENTRIES,
+  computeLocalCjsOptimizeHash,
   isFontsourceStylesheetId,
   stripFontsourceWoffFallbacks,
 } from "./vite.config.ts";
@@ -58,4 +63,26 @@ test("bundled Nerd Font uses valid WOFF2 binary and retains its license", () => 
   assert.equal(readFileSync(woff2Url).subarray(0, 4).toString("ascii"), "wOF2");
   assert.match(indexCss, /url\("\/fonts\/SymbolsNerdFontMono-Regular\.woff2"\) format\("woff2"\)/);
   assert.doesNotMatch(indexCss, /SymbolsNerdFontMono-Regular\.ttf/);
+});
+
+test("computeLocalCjsOptimizeHash changes when any pre-bundled local CJS file changes", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "netcatty-vite-cjs-hash-"));
+  try {
+    const fileA = path.join(dir, "policy.cjs");
+    writeFileSync(fileA, "module.exports = { v: 1 };\n", "utf8");
+    const first = computeLocalCjsOptimizeHash(dir, ["@/policy.cjs"]);
+    assert.equal(first, computeLocalCjsOptimizeHash(dir, ["@/policy.cjs"]));
+
+    writeFileSync(fileA, "module.exports = { v: 2 };\n", "utf8");
+    const second = computeLocalCjsOptimizeHash(dir, ["@/policy.cjs"]);
+    assert.notEqual(second, first);
+
+    const repoRoot = path.dirname(fileURLToPath(new URL("./vite.config.ts", import.meta.url)));
+    for (const entry of PREBUNDLED_LOCAL_CJS_ENTRIES) {
+      const rel = entry.replace(/^@\//, "");
+      assert.equal(existsSync(path.join(repoRoot, rel)), true, `Missing pre-bundled CJS entry: ${entry}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
