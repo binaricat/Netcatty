@@ -349,6 +349,12 @@ function createEmitter() {
 
 const FILE_CHUNK_BYTES = 2 * 1024 * 1024;
 const FILE_DIALOG_DEADLINE_MS = 300_000;
+const VIEW_OPEN_FEATURES = Object.freeze([
+  "views.host-drawn",
+  "views.vault-pages",
+  "views.terminal-sidebar",
+]);
+const VIEW_OPEN_MAX_PARAMS_BYTES = 16_384;
 
 function bytesToBase64(bytes) {
   if (typeof Buffer === "function") return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
@@ -911,6 +917,43 @@ function createPluginContext(config, client, runtimeApi) {
         return Promise.reject(new PluginError("invalid_argument", "Plugin view badge must be an object"));
       }
       return client.request("views.setBadge", params).then(() => undefined);
+    },
+    async open(options) {
+      if (!VIEW_OPEN_FEATURES.some((feature) => config.enabledFeatures?.includes(feature))) {
+        throw new PluginError(
+          "unsupported",
+          "Required view feature is not enabled: views.host-drawn, views.vault-pages, or views.terminal-sidebar",
+        );
+      }
+      if (!options || typeof options !== "object" || Array.isArray(options)) {
+        throw new PluginError("invalid_argument", "Plugin view open parameters must be an object");
+      }
+      for (const key of Object.keys(options)) {
+        if (key !== "viewId" && key !== "params") {
+          throw new PluginError("invalid_argument", `Unknown plugin view open parameter: ${key}`);
+        }
+      }
+      const viewId = assertOwnedContributionId(config.pluginId, options.viewId, "Plugin view");
+      const hasParams = Object.hasOwn(options, "params") && options.params !== undefined;
+      if (hasParams) {
+        let serialized;
+        try {
+          serialized = JSON.stringify(options.params);
+        } catch {
+          throw new PluginError("invalid_argument", "Plugin view open params must be valid JSON");
+        }
+        if (serialized === undefined) {
+          throw new PluginError("invalid_argument", "Plugin view open params must be valid JSON");
+        }
+        if (new TextEncoder().encode(serialized).byteLength > VIEW_OPEN_MAX_PARAMS_BYTES) {
+          throw new PluginError("invalid_argument", `Plugin view open params exceed ${VIEW_OPEN_MAX_PARAMS_BYTES} bytes`);
+        }
+      }
+      const result = await client.request("views.open", {
+        viewId,
+        ...(hasParams ? { params: options.params } : {}),
+      });
+      return Object.freeze(result);
     },
   };
   const providers = {

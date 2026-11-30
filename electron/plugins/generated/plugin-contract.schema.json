@@ -4078,6 +4078,45 @@
       },
       "additionalProperties": false
     },
+    "ViewOpenLimits": {
+      "const": {
+        "maxParamsBytes": 16384
+      }
+    },
+    "ViewOpenParams": {
+      "type": "object",
+      "required": [
+        "viewId"
+      ],
+      "properties": {
+        "viewId": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "params": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ViewOpenResult": {
+      "type": "object",
+      "required": [
+        "opened",
+        "focused"
+      ],
+      "properties": {
+        "opened": {
+          "type": "boolean"
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "location": {
+          "$ref": "#/$defs/ViewLocation"
+        }
+      },
+      "additionalProperties": false
+    },
     "PluginViewBadge": {
       "type": "object",
       "required": [
@@ -4258,6 +4297,27 @@
             },
             "event": {
               "$ref": "#/$defs/HostDrawnViewEvent"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "instanceId"
+          ],
+          "properties": {
+            "kind": {
+              "const": "host-ui.activate"
+            },
+            "instanceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "params": {
+              "$ref": "#/$defs/JsonValue"
             }
           },
           "additionalProperties": false

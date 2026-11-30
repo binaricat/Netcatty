@@ -35,6 +35,7 @@ const ALLOWED_KINDS = new Set([
   "terminals.openLocal",
   "workspace.listTabs",
   "workspace.focusTab",
+  "views.open",
 ]);
 
 /**

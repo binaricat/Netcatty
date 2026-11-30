@@ -239,3 +239,69 @@ test("transient resource decode failures are evicted so retries can succeed", as
   assert.equal(calls, 2);
   await f.host.shutdown();
 });
+
+test("activateViewInstances delivers host-ui.activate to reused and newly created instances without changing host-ui.open", async () => {
+  // 1. Existing retained instance receives host-ui.activate with and without params
+  const f1 = fixture();
+  await open(f1);
+  assert.equal(f1.notifications.length, 1);
+  assert.equal(f1.notifications[0][2].message.kind, "host-ui.open");
+  assert.equal("params" in f1.notifications[0][2].message, false);
+
+  const reusedWithParams = await f1.host.activateViewInstances({
+    pluginId: "com.test.plugin",
+    viewId: "com.test.plugin.view",
+    sender: f1.sender,
+    hasParams: true,
+    params: { connectionId: "db-1" },
+  });
+  assert.deepEqual(reusedWithParams, { activated: 1 });
+  assert.deepEqual(f1.notifications.at(-1)[2], {
+    viewId: "com.test.plugin.view",
+    message: { kind: "host-ui.activate", instanceId: "instance-1", params: { connectionId: "db-1" } },
+  });
+
+  const reusedWithoutParams = await f1.host.activateViewInstances({
+    pluginId: "com.test.plugin",
+    viewId: "com.test.plugin.view",
+    sender: f1.sender,
+    hasParams: false,
+  });
+  assert.deepEqual(reusedWithoutParams, { activated: 1 });
+  assert.deepEqual(f1.notifications.at(-1)[2], {
+    viewId: "com.test.plugin.view",
+    message: { kind: "host-ui.activate", instanceId: "instance-1" },
+  });
+
+  // Wrong window sender receives 0 activations after bounded wait
+  const wrongWindow = await f1.host.activateViewInstances({
+    pluginId: "com.test.plugin",
+    viewId: "com.test.plugin.view",
+    sender: f1.other,
+    hasParams: false,
+    timeoutMs: 20,
+  });
+  assert.deepEqual(wrongWindow, { activated: 0 });
+  await f1.host.shutdown();
+
+  // 2. Newly created instance opened asynchronously receives host-ui.open followed by host-ui.activate
+  const f2 = fixture();
+  const pendingActivation = f2.host.activateViewInstances({
+    pluginId: "com.test.plugin",
+    viewId: "com.test.plugin.view",
+    sender: f2.sender,
+    hasParams: true,
+    params: { connectionId: "db-2" },
+    timeoutMs: 500,
+  });
+  setTimeout(() => { void open(f2); }, 15);
+  const freshResult = await pendingActivation;
+  assert.deepEqual(freshResult, { activated: 1 });
+  assert.equal(f2.notifications.length, 2);
+  assert.equal(f2.notifications[0][2].message.kind, "host-ui.open");
+  assert.deepEqual(f2.notifications[1][2], {
+    viewId: "com.test.plugin.view",
+    message: { kind: "host-ui.activate", instanceId: "instance-1", params: { connectionId: "db-2" } },
+  });
+  await f2.host.shutdown();
+});

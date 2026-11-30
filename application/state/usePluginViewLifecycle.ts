@@ -26,6 +26,7 @@ export const OPEN_PLUGIN_VIEW_EVENT = 'netcatty:open-plugin-view';
 export interface OpenPluginViewDetail {
   viewId: string;
   context?: Record<string, unknown>;
+  params?: unknown;
 }
 
 export type ResolvedPluginView = {

@@ -87,6 +87,17 @@ stores only the plugin's own data, not host records or credentials. State scopes
 separate placements and terminal sessions but are not an authorization boundary
 against other code in the same plugin.
 
+A plugin can open or focus one of its own contributed views with
+`context.views.open({ viewId, params? })` (permission `views`; gated by
+`views.vault-pages` for `vault-page`, `views.terminal-sidebar` for
+`terminal-sidebar`, and `views.host-drawn` for `tab`, `aside`, `panel`, and
+`modal`). Once the view is visible and focused in the main window, the host
+delivers `{ kind: "host-ui.activate", instanceId, params? }` over
+`context.views.onDidReceiveMessage(viewId, listener)` for both newly created
+and retained instances without remounting an existing view. `params` is
+optional plugin-defined JSON (at most 16 KiB UTF-8 serialized), never host
+records or credentials, and is not merged into contribution `context`.
+
 The main process binds each instance to its actual owner window and exact
 plugin/runtime version. Close during activation, owner navigation/crash, plugin
 disable/replacement/uninstall, runtime failure and App Lock invalidate it.

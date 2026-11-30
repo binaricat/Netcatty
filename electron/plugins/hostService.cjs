@@ -17,6 +17,7 @@ const { PluginCredentialBroker, assertLeaseParams } = require("./credentialBroke
 const { PluginCredentialCatalog } = require("./credentialCatalog.cjs");
 const { PluginContributionService } = require("./contributionService.cjs");
 const { PluginViewBadgeService } = require("./viewBadgeService.cjs");
+const { PluginViewOpenService } = require("./viewOpenService.cjs");
 const { PluginViewResources } = require("./viewResourceService.cjs");
 const { HostDrawnViewHost } = require("./hostDrawnViewHost.cjs");
 const { createPooledContributionIconRasterizer } = require("./contributionIconRasterizer.cjs");
@@ -137,6 +138,7 @@ function createPluginHostService(options) {
   let permissionDecisionHost;
   let browserRuntimePool;
   let viewBadgeService;
+  let viewOpenService;
   let aiSidebarService;
   let manager;
   const logService = new PluginLogService({ paths, electron: options.electron, resolveProvenance: options.resolvePluginProvenance ?? createPluginLogProvenanceResolver(database) });
@@ -604,6 +606,14 @@ function createPluginHostService(options) {
           subscribeLock: options.subscribeAppLock,
         })
       : null;
+    viewOpenService = new PluginViewOpenService({
+      vaultDataBridge,
+      hostDrawnViewHost,
+      supportedFeatures,
+      getWindow: options.getInteractionWindow,
+      isLocked: options.isAppLocked,
+    });
+    viewOpenService.registerRpcCapabilities(rpcRegistry);
     const themeService = new PluginThemeService({database,packageStore,contributionService});
     manager = new PluginManager({
       secretStore,
@@ -615,6 +625,7 @@ function createPluginHostService(options) {
       beforeClose: async () => {
         try {
           viewBadgeService?.shutdown();
+          viewOpenService?.shutdown();
           aiSidebarService?.shutdown();
           themeService.shutdown();
           capabilitiesService?.shutdown();
@@ -682,10 +693,12 @@ function createPluginHostService(options) {
       terminalDataPipelineService,
       hostDrawnViewHost,
       viewBadgeService,
+      viewOpenService,
       aiSidebarService,
     };
   } catch (error) {
     try { viewBadgeService?.shutdown(); } catch {}
+    try { viewOpenService?.shutdown(); } catch {}
     try { aiSidebarService?.shutdown(); } catch {}
     try { browserRuntimePool?.dispose(); } catch {}
     try { permissionDecisionHost?.shutdown(); } catch {}
