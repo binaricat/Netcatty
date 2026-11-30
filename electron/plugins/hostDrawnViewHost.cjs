@@ -11,11 +11,12 @@ const validateEvent = createDefinitionValidator("HostDrawnViewEvent");
 
 /** Owns logical views only: never creates a native view or exposes plugin code to the host. */
 class HostDrawnViewHost {
-  constructor({ electron, contributionService, resources, packageStore, permissionEngine, runtimePool, isLocked = () => false, subscribeLock }) {
+  constructor({ electron, contributionService, resources, packageStore, permissionEngine, runtimePool, isLocked = () => false, subscribeLock, logger = console }) {
     this.resources = resources;
     this.packageStore = packageStore ?? null;
     this.permissionEngine = permissionEngine ?? null;
     this.runtimePool = runtimePool ?? null;
+    this.logger = logger ?? null;
     this.electron = electron; this.contributions = contributionService; this.isLocked = isLocked;
     this.instances = new Map(); this.opening = new Map(); this.activationWaiters = new Set(); this.closed = false;
     this.messageSubscription = contributionService.onDidPostViewMessage((event) => this.receive(event));
@@ -94,7 +95,14 @@ class HostDrawnViewHost {
   receive(event) {
     if (!event) return;
     const message = event.message;
-    if (!validateMessage(message) || message.kind !== "host-ui.update") return;
+    if (!validateMessage(message) || message.kind !== "host-ui.update") {
+      if (message && typeof message === "object" && message.kind === "host-ui.update") {
+        this.logger?.warn?.(
+          `[HostDrawnViewHost] Dropped schema-invalid update for ${event.viewId ?? "unknown"} (${event.pluginId ?? "unknown"})`,
+        );
+      }
+      return;
+    }
     const instance = this.instances.get(message.instanceId);
     if (!instance || instance.pluginId !== event.pluginId || instance.viewId !== event.viewId || this.isLocked()) return;
     try {
@@ -118,7 +126,13 @@ class HostDrawnViewHost {
           : { viewId: instance.viewId, ...message, css: canonicalCss };
         instance.sender.send("netcatty:plugins:host-ui-update", outgoing);
       }
-    } catch { void this.close(instance.id, undefined, "invalid-update"); }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger?.warn?.(
+        `[HostDrawnViewHost] Closing view ${instance.viewId} (${instance.pluginId}) after invalid update #${message.sequence}: ${reason}`,
+      );
+      void this.close(instance.id, undefined, "invalid-update");
+    }
   }
   prewarm(viewId, sender) {
     if (this.closed || this.isLocked()) return false;

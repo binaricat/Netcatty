@@ -14,8 +14,9 @@ function fixture(resources) {
     assertViewActivationCurrent() { if (!valid) throw new Error("stale"); return { plugin: { id: identity.pluginId } }; },
     runtimeSupervisor: { async notify(...args) { notifications.push(args); } },
   };
-  const host = new HostDrawnViewHost({ electron: { BrowserWindow: { fromWebContents: (s) => s === sender ? owner : null } }, contributionService: contributions, resources, isLocked: () => locked });
-  return { host, sender, other, owner, notifications, message: (message, overrides = {}) => onMessage({ pluginId: identity.pluginId, viewId: "com.test.plugin.view", message, ...overrides }), change: (event) => onChange(event), lock() { locked = true; }, stale() { valid = false; } };
+  const warnings = [];
+  const host = new HostDrawnViewHost({ electron: { BrowserWindow: { fromWebContents: (s) => s === sender ? owner : null } }, contributionService: contributions, resources, isLocked: () => locked, logger: { warn: (msg) => warnings.push(msg) } });
+  return { host, sender, other, owner, notifications, warnings, message: (message, overrides = {}) => onMessage({ pluginId: identity.pluginId, viewId: "com.test.plugin.view", message, ...overrides }), change: (event) => onChange(event), lock() { locked = true; }, stale() { valid = false; } };
 }
 const open = (f) => f.host.open({ viewId: "com.test.plugin.view", instanceId: "instance-1", scopeId: "scope", context: {} }, f.sender);
 const update = (sequence = 1) => ({ kind: "host-ui.update", instanceId: "instance-1", sequence, css: '.x{display:grid}', mutations: [[0, "~", { id: "1", type: 1, element: "div", attributes: {}, children: [] }, 0]] });
@@ -34,10 +35,17 @@ test("logical views route validated updates only to their owning window", async 
 });
 
 test("invalid updates and replay close the logical view without forwarding them", async () => {
-  for (const message of [update(2), { ...update(), css: '@import "https://example.invalid";' }, { ...update(), mutations: [[0, "~", { id: "1", type: 1, element: "script", attributes: {}, children: [] }, 0]] }]) {
+  for (const [message, expectedReason] of [
+    [update(2), /Invalid view update sequence/],
+    [{ ...update(), css: '@import "https://example.invalid";' }, /forbidden rule/i],
+    [{ ...update(), mutations: [[0, "~", { id: "1", type: 1, element: "script", attributes: {}, children: [] }, 0]] }, /Forbidden view element/],
+  ]) {
     const f = fixture(); await open(f); f.message(message);
     assert.equal(f.sender.sent.some(([channel]) => channel === "netcatty:plugins:host-ui-update"), false);
-    assert.equal(f.host.instances.size, 0); await f.host.shutdown();
+    assert.equal(f.host.instances.size, 0);
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], expectedReason);
+    await f.host.shutdown();
   }
 });
 

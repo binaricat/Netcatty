@@ -1152,3 +1152,118 @@ test('hostDom reconciles physical DOM moves across parents, newly created wrappe
     dom.window.close();
   }
 });
+
+test('hostDom preserves leading header and nav siblings across React Suspense lazy tab switches', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost', pretendToBeVisual: true });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLOptionElement', 'HTMLFormElement', 'Node', 'MutationObserver', 'Event', 'MouseEvent']) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? dom.window : dom.window[key as keyof typeof dom.window] });
+  }
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
+
+  const React = await import('react');
+  const { act } = React;
+  const { registerHostReactView } = await import('./hostReact.js');
+  const { createPluginRemoteTree } = await import('../../../application/state/pluginRemoteTree.js');
+  const staged = createPluginRemoteTree();
+  let latestTree = staged.snapshot();
+  let receive: (value: JsonValue) => void = () => {};
+  const views = {
+    onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
+    postMessage(_id: string, value: JsonValue) {
+      const msg = value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>;
+      if (msg.kind === 'host-ui.update') latestTree = staged.apply(msg.mutations);
+    },
+    getState: async () => undefined,
+    setState: async () => {},
+  };
+
+  const makeLazyTab = (name: string) => React.lazy(
+    () => new Promise<{ default: React.ComponentType }>((resolve) => {
+      setTimeout(() => {
+        resolve({
+          default: () => React.createElement('div', { className: 'nm-content', 'data-tab': name }, `Tab ${name}`),
+        });
+      }, 15);
+    }),
+  );
+  const HealthTab = makeLazyTab('health');
+  const ProcessTab = makeLazyTab('processes');
+  const ServiceTab = makeLazyTab('services');
+
+  function HostWorkbenchFixture() {
+    const [tab, setTab] = React.useState<'overview' | 'health' | 'processes' | 'services'>('overview');
+    return React.createElement(
+      'div',
+      { className: 'nm-main' },
+      React.createElement(
+        'header',
+        { className: 'nm-topbar' },
+        React.createElement('h2', null, 'Host Header'),
+        tab === 'overview' && React.createElement('button', { type: 'button', id: 'overview-only-btn' }, 'Customize'),
+      ),
+      React.createElement(
+        'nav',
+        { className: 'nm-tabs', role: 'tablist' },
+        (['overview', 'health', 'processes', 'services'] as const).map((key) =>
+          React.createElement(
+            'button',
+            { key, type: 'button', role: 'tab', 'data-tab-btn': key, onClick: () => setTab(key) },
+            key,
+          ),
+        ),
+      ),
+      tab === 'overview'
+        ? React.createElement('div', { className: 'nm-content', 'data-tab': 'overview' }, 'Tab overview')
+        : React.createElement(
+            React.Suspense,
+            { fallback: React.createElement('div', { className: 'nm-content' }, 'Loading...') },
+            tab === 'health' && React.createElement(HealthTab),
+            tab === 'processes' && React.createElement(ProcessTab),
+            tab === 'services' && React.createElement(ServiceTab),
+          ),
+    );
+  }
+
+  const findByAttr = (node: unknown, attr: string, expected: string): { id: string; element?: string; attributes?: Record<string, string> } | null => {
+    if (!node || typeof node !== 'object') return null;
+    const item = node as { id?: string; element?: string; attributes?: Record<string, string>; children?: unknown[] };
+    if (item.attributes?.[attr] === expected && item.id) return { id: item.id, element: item.element, attributes: item.attributes };
+    for (const child of item.children ?? []) {
+      const hit = findByAttr(child, attr, expected);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const registration = registerHostReactView(views, 'com.example.workbench', () => React.createElement(HostWorkbenchFixture), '');
+  let eventId = 1;
+  try {
+    await act(async () => {
+      receive({ kind: 'host-ui.open', instanceId: 'wb-1' });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    assert.ok(findByAttr(latestTree, 'class', 'nm-topbar'), 'initial header must exist');
+    assert.ok(findByAttr(latestTree, 'class', 'nm-tabs'), 'initial nav must exist');
+
+    for (const nextTab of ['health', 'processes', 'services', 'overview', 'processes'] as const) {
+      const tabBtn = findByAttr(latestTree, 'data-tab-btn', nextTab);
+      assert.ok(tabBtn, `tab button ${nextTab} must remain mounted`);
+      await act(async () => {
+        receive({ kind: 'host-ui.event', instanceId: 'wb-1', event: { eventId: eventId++, type: 'click', nodeId: tabBtn.id } });
+        await new Promise((resolve) => setTimeout(resolve, 35));
+      });
+      assert.equal(staged.isFailed(), false, `tree must not fail on tab ${nextTab}`);
+      assert.ok(findByAttr(latestTree, 'class', 'nm-topbar'), `header must survive switch to ${nextTab}`);
+      assert.ok(findByAttr(latestTree, 'class', 'nm-tabs'), `nav must survive switch to ${nextTab}`);
+      assert.ok(findByAttr(latestTree, 'data-tab', nextTab), `active content must be ${nextTab}`);
+    }
+    await act(async () => { receive({ kind: 'host-ui.close', instanceId: 'wb-1' }); });
+  } finally {
+    await act(async () => { registration.dispose(); });
+    for (const [key, value] of saved) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); }
+    Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    dom.window.close();
+  }
+});
