@@ -438,6 +438,8 @@ export const zhTWCoreMessages: Messages = {
   'settings.vault.showSftpTab': '顯示 SFTP 分頁',
   'settings.vault.showSftpTabDesc': '在頂部分頁列顯示獨立的 SFTP 檢視。關閉後可改用工作階段內左側的 SFTP 側欄。',
   'settings.vault.showHostTreeSidebar': '顯示主機列表側欄',
+  'settings.vault.removeTopTabsDragArea': '移除頂部視窗拖曳區域',
+  'settings.vault.removeTopTabsDragAreaDesc': '開啟後移除分頁上方的拖曳空白區域，讓頂部可供點擊分頁與視窗按鈕。',
   'settings.vault.showHostTreeSidebarDesc': '在終端和編輯器分頁顯示主機列表側欄及頂部開關。',
   'settings.vault.autoImportSystemKnownHosts': '自動匯入系統 known_hosts',
   'settings.vault.autoImportSystemKnownHostsDesc': '開啟主機庫時靜默匯入 OpenSSH known_hosts 中的記錄。關閉後，Netcatty 已知主機與系統信任庫保持獨立；仍可透過「掃描系統」手動匯入。',

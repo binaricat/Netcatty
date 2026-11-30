@@ -733,6 +733,11 @@ html[data-theme-transition] *::after {
   app-region: none;
 }
 
+/* Removing the Windows titlebar drag space moves tabs and caption controls up to the physical top edge. */
+html.platform-win32 [data-top-tabs-root][data-remove-top-tabs-drag-area="true"] [data-section="top-tabs-toolbar-row"] {
+  height: 1.75rem;
+}
+
 /* Selected top-tab hooks. Fill and text stay on the tab's inline style so the
    unset custom properties fall through to the existing chrome colors. The
    border is a 1px inset outline and stays invisible until
