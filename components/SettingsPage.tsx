@@ -587,6 +587,8 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 setShowSftpTab={settings.setShowSftpTab}
                                 showHostTreeSidebar={settings.showHostTreeSidebar}
                                 setShowHostTreeSidebar={settings.setShowHostTreeSidebar}
+                                showTopTabsDragStrip={settings.showTopTabsDragStrip}
+                                setShowTopTabsDragStrip={settings.setShowTopTabsDragStrip}
                                 windowOpacity={settings.windowOpacity}
                                 setWindowOpacity={settings.setWindowOpacity}
                                 windowBackgroundBlur={settings.windowBackgroundBlur}

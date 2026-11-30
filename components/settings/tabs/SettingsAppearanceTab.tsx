@@ -68,6 +68,8 @@ function SettingsAppearanceTab(props: {
   setShowSftpTab: (enabled: boolean) => void;
   showHostTreeSidebar: boolean;
   setShowHostTreeSidebar: (enabled: boolean) => void;
+  showTopTabsDragStrip: boolean;
+  setShowTopTabsDragStrip: (enabled: boolean) => void;
   windowOpacity: number;
   setWindowOpacity: (opacity: number) => void;
   windowBackgroundBlur: boolean;
@@ -141,6 +143,8 @@ function SettingsAppearanceTab(props: {
     setShowSftpTab,
     showHostTreeSidebar,
     setShowHostTreeSidebar,
+    showTopTabsDragStrip,
+    setShowTopTabsDragStrip,
     windowOpacity,
     setWindowOpacity,
     windowBackgroundBlur,
@@ -524,6 +528,13 @@ function SettingsAppearanceTab(props: {
           description={t('settings.vault.showHostTreeSidebarDesc')}
         >
           <Toggle checked={showHostTreeSidebar} onChange={setShowHostTreeSidebar} />
+        </SettingRow>
+        <SettingRow
+          anchorId="appearance-vault-top-tabs-drag-strip"
+          label={t('settings.vault.showTopTabsDragStrip')}
+          description={t('settings.vault.showTopTabsDragStripDesc')}
+        >
+          <Toggle checked={showTopTabsDragStrip} onChange={setShowTopTabsDragStrip} />
         </SettingRow>
         <SettingRow
           anchorId="appearance-vault-auto-import-known-hosts"

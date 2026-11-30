@@ -290,6 +290,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   const {
     hotkeyScheme,
     showTabNumberBadges,
+    showTopTabsDragStrip,
     shellOnlyTabNumberShortcuts,
   } = useSettingsChromeStore();
   const switchTabKey = hotkeyScheme === 'mac'
@@ -1102,6 +1103,9 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
         tabsContainerRef={tabsContainerRef}
         updateScrollState={updateScrollState}
       />
+      {showTopTabsDragStrip && (
+        <div className="absolute inset-x-0 top-0 h-1 app-drag pointer-events-auto z-10" style={dragRegionStyle} aria-hidden />
+      )}
       <div
         data-section="top-tabs-toolbar-row"
         className="h-9 flex items-end gap-0 app-drag overflow-visible"
