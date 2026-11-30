@@ -465,6 +465,19 @@ const AIStateMaintenanceHostInner: React.FC<AIStateMaintenanceHostProps> = ({
     workspaces,
   ]);
 
+  // Rebind always resolves the destination workspace title from live state,
+  // so the chat's snapshot reflects the binding rather than the caller's label.
+  const rebindSessionScopeWithSnapshot = useCallback((
+    sessionId: string,
+    scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] },
+  ) => aiConfig.rebindSessionScope(
+    sessionId,
+    scope,
+    scope.type === 'workspace'
+      ? workspaces.find((workspace) => workspace.id === scope.targetId)?.title
+      : undefined,
+  ), [aiConfig, workspaces]);
+
   return null;
 };
 
@@ -738,7 +751,7 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
                     undoLastTurnInSession={aiConfig.undoLastTurnInSession}
                     deleteSession={aiConfig.deleteSession}
                     updateSessionTitle={aiConfig.updateSessionTitle}
-                    rebindSessionScope={aiConfig.rebindSessionScope}
+                    rebindSessionScope={rebindSessionScopeWithSnapshot}
                     exportSessionsBackup={aiConfig.exportSessionsBackup}
                     importSessionsBackup={aiConfig.importSessionsBackup}
                     updateSessionExternalSessionId={aiConfig.updateSessionExternalSessionId}

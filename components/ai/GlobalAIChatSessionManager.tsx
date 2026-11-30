@@ -262,7 +262,7 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                 const isMenuOpen = openMenuSessionId === row.session.id;
                 const subtitleParts: string[] = [];
                 if (row.scopeLabel) subtitleParts.push(row.scopeLabel);
-                if (showAgentMeta) subtitleParts.push(row.agentLabel);
+                subtitleParts.push(row.agentLabel);
                 if (row.messageCount > 0) {
                   subtitleParts.push(
                     t('ai.chat.managerMessagesCount').replace('{n}', String(row.messageCount)),
@@ -336,11 +336,13 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                           )}
                         </div>
                         {subtitleParts.length > 0 && (
-                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/50 min-w-0">
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/70 min-w-0">
                             {subtitleParts.map((part, index) => (
                               <React.Fragment key={`${row.session.id}-meta-${index}`}>
                                 {index > 0 && <span aria-hidden>·</span>}
-                                <span className={index === 0 ? 'truncate' : 'shrink-0'}>
+                                <span className={index === 0
+                                  ? 'truncate font-medium'
+                                  : index === 1 ? 'shrink-0 font-medium' : 'shrink-0'}>
                                   {part}
                                 </span>
                               </React.Fragment>

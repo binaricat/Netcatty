@@ -283,6 +283,9 @@ export function stripAiSessionDeviceState<T extends { messages?: unknown[] }>(se
   // External SDK IDs refer to provider threads/local runtime files on the
   // source device. Fresh receivers must replay the portable history instead.
   delete portableSession.externalSessionId;
+  // Workspace names are device-local labels; a name from another machine is
+  // meaningless (or stale) here, so never let the snapshot travel.
+  delete portableSession.workspaceNameSnapshot;
   return portableSession as T;
 }
 

@@ -724,6 +724,14 @@ export function useAIState() {
       createdAt: now,
       updatedAt: now,
     };
+    // Keep the source workspace name when the fork stays in that workspace;
+    // a fork into a different/terminal scope must not inherit a stale name.
+    if (
+      source.workspaceNameSnapshot
+      && (!viewingScope || (viewingScope.type === 'workspace' && viewingScope.targetId === source.scope.targetId))
+    ) {
+      fork.workspaceNameSnapshot = source.workspaceNameSnapshot;
+    }
     if (plan.contextCompaction) {
       fork.contextCompaction = plan.contextCompaction;
     }
@@ -739,13 +747,20 @@ export function useAIState() {
     return fork;
   }, [persistSessions, setActiveSessionId]);
 
-  const createSession = useCallback((scope: AISessionScope, agentId?: string): AISession => {
+  const createSession = useCallback((
+    scope: AISessionScope,
+    agentId?: string,
+    workspaceNameSnapshot?: string,
+  ): AISession => {
     const now = Date.now();
     const session: AISession = {
       id: `ai_${now}_${Math.random().toString(36).slice(2, 8)}`,
       title: 'New Chat',
       agentId: agentId || defaultAgentId,
       scope,
+      ...(scope.type === 'workspace' && workspaceNameSnapshot
+        ? { workspaceNameSnapshot }
+        : {}),
       messages: [],
       createdAt: now,
       updatedAt: now,
@@ -879,6 +894,7 @@ export function useAIState() {
   const rebindSessionScope = useCallback((
     sessionId: string,
     scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] },
+    workspaceNameSnapshot?: string,
   ) => {
     const scopeKey = `${scope.type}:${scope.targetId}`;
     // Capture the PRE-rebind active map before rebindActiveSessionMap drops the
@@ -903,9 +919,15 @@ export function useAIState() {
         if (scope.hostIds && scope.hostIds.length > 0) {
           nextScope.hostIds = [...scope.hostIds];
         }
+        // Snapshot follows the binding: keep it only for workspace scopes.
+        // `rest` may still carry a stale snapshot from a previous workspace.
+        const { workspaceNameSnapshot: _staleSnapshot, ...withoutSnapshot } = rest;
         return {
-          ...rest,
+          ...withoutSnapshot,
           scope: nextScope,
+          ...(scope.type === 'workspace' && workspaceNameSnapshot
+            ? { workspaceNameSnapshot }
+            : {}),
           updatedAt: Date.now(),
         } as AISession;
       });
