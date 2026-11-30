@@ -83,6 +83,7 @@ test("newly indexed gated settings retain visible parent destinations in search"
     "system-network-proxy-url": "system-network-proxy-mode",
     "system-network-proxy-bypass": "system-network-proxy-mode",
     "system-app-lock-timeout": "system-app-lock",
+    "ai-chat-history-title-model": "ai-chat-history-auto-llm-title",
   };
   const hits = filterSettingsSearchCatalog("", (key) => en[key] ?? key, { limit: 500 });
   for (const [id, fallbackId] of Object.entries(fallbacks)) {
@@ -246,6 +247,8 @@ test("later-added settings retain their tab and sub-tab destinations", () => {
     ["terminal-local-shell-side-panel-auto-open", "terminal", undefined, "settings.terminal.localShellSidePanel.autoOpen"],
     ["terminal-system-manager-process-refresh-interval", "terminal", undefined, "settings.terminal.systemManager.processRefreshInterval"],
     ["ai-chat-history-message-cap", "ai", "tools", "ai.chatHistory.messageCap"],
+    ["ai-chat-history-auto-llm-title", "ai", "tools", "ai.chatHistory.autoLlmTitle"],
+    ["ai-chat-history-title-model", "ai", "tools", "ai.chatHistory.titleModel"],
     ["ai-web-search-max-results", "ai", "search", "ai.webSearch.maxResults"],
     ["ai-safety-max-iterations", "ai", "safety", "ai.safety.maxIterations"],
     ["ai-safety-tool-output-max-chars", "ai", "safety", "ai.safety.toolOutputMaxChars"],

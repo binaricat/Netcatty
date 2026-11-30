@@ -245,6 +245,10 @@ export const STORAGE_KEY_AI_QUICK_MESSAGES = 'netcatty_ai_quick_messages_v1';
 /** Confirm-mode permission grant memory (capability + session/command patterns). */
 export const STORAGE_KEY_AI_PERMISSION_GRANTS = 'netcatty_ai_permission_grants_v1';
 export const STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION = 'netcatty_ai_show_terminal_selection_action_v1';
+/** Generate AI session titles with a one-shot LLM call (local-only setting). */
+export const STORAGE_KEY_AI_AUTO_LLM_TITLE = 'netcatty_ai_auto_llm_title_v1';
+/** Optional provider+model dedicated to one-shot title generation (local-only). */
+export const STORAGE_KEY_AI_TITLE_MODEL = 'netcatty_ai_title_model_v1';
 /** External MCP: whether the user last enabled the public catalog MCP endpoint. */
 export const STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED = 'netcatty_ai_external_mcp_enabled_v1';
 /** External MCP lifecycle mode: temporary (idle timeout) or persistent (restore on launch). */

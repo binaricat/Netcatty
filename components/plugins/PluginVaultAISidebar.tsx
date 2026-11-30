@@ -141,6 +141,7 @@ export const PluginVaultAISidebar: React.FC<PluginVaultAISidebarProps> = ({
               undoLastTurnInSession={aiConfig.undoLastTurnInSession}
               deleteSession={aiConfig.deleteSession}
               updateSessionTitle={aiConfig.updateSessionTitle}
+              autoTitleSession={aiConfig.autoTitleSession}
               exportSessionsBackup={aiConfig.exportSessionsBackup}
               importSessionsBackup={aiConfig.importSessionsBackup}
               updateSessionExternalSessionId={aiConfig.updateSessionExternalSessionId}

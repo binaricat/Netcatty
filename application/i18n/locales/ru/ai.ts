@@ -687,6 +687,15 @@ export const ruAiMessages: Messages = {
   'ai.chatHistory.messageCap': 'Сообщений, сохраняемых в чате',
   'ai.chatHistory.messageCap.description': 'Максимальное число сообщений, хранимых для одного чата (50–2000). При уменьшении самые старые сообщения удаляются из хранилища при следующей записи. Большие значения увеличивают объём хранилища и синхронизации с облаком.',
   'ai.chatHistory.messageCap.unit': 'сообщений',
+  'ai.chatHistory.autoLlmTitle': 'Автосоздание заголовков чатов',
+  'ai.chatHistory.autoLlmTitle.description': 'Короткий запрос к LLM создаёт заголовок после первого сообщения. Если недоступно, используется первая строка. Локальная настройка.',
+  'ai.chatHistory.titleModel': 'Модель для заголовков',
+  'ai.chatHistory.titleModel.description': 'Провайдер и модель для создания заголовков. Выберите небольшую недорогую модель. По умолчанию — текущая модель Catty.',
+  'ai.chatHistory.titleModel.none': 'Нет включённых провайдеров.',
+  'ai.chatHistory.titleModel.useCurrentCatty': 'Использовать текущую модель Catty',
+  'ai.chatHistory.titleModel.unavailable': 'Недоступно',
+  'ai.chatHistory.titleModel.providerPlaceholder': 'Выбрать провайдер',
+  'ai.chatHistory.titleModel.modelPlaceholder': 'Выбрать модель',
 
   // AI Error
   'ai.codex.bridgeError': 'Обработчики главного процесса Codex ещё не загружены. Полностью перезапустите Netcatty или dev-процесс Electron и попробуйте снова.',

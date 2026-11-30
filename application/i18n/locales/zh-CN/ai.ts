@@ -688,6 +688,15 @@ export const zhCNAiMessages: Messages = {
   'ai.chatHistory.messageCap': '每个会话保留的消息数',
   'ai.chatHistory.messageCap.description': '每个会话最多存储的消息条数（50–2000）。调低后会在下一次写入时从存储中丢弃最旧的消息。数值越大，存储占用和云同步体积也越大。',
   'ai.chatHistory.messageCap.unit': '条消息',
+  'ai.chatHistory.autoLlmTitle': '自动生成会话标题',
+  'ai.chatHistory.autoLlmTitle.description': '首条消息后用一次轻量 LLM 调用生成简短标题；不可用时回退为首句。仅本机生效。',
+  'ai.chatHistory.titleModel': '标题模型',
+  'ai.chatHistory.titleModel.description': '用于生成会话标题的 provider 和模型，建议选小巧便宜的模型。默认使用当前 Catty 模型。',
+  'ai.chatHistory.titleModel.none': '没有可用的 provider。',
+  'ai.chatHistory.titleModel.useCurrentCatty': '使用当前 Catty 模型',
+  'ai.chatHistory.titleModel.unavailable': '不可用',
+  'ai.chatHistory.titleModel.providerPlaceholder': '选择 provider',
+  'ai.chatHistory.titleModel.modelPlaceholder': '选择模型',
 
   // AI Error
   'ai.codex.bridgeError': 'Codex 主进程处理器尚未加载。请完全重启 Netcatty 或重启 Electron 开发进程，然后重试。',

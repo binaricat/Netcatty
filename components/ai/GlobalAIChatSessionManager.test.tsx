@@ -542,3 +542,24 @@ test("clicking an active-elsewhere chat falls back to opening locally when focus
     dom.cleanup();
   }
 });
+
+test("subtitle styling keeps agent label emphasized and message count normal when scopeLabel is empty", async () => {
+  const dom = installDomEnvironment();
+  try {
+    const props = baseProps();
+    props.sessions = [
+      makeSession({ id: "no-scope-label", title: "Orphan chat", scope: { type: "terminal", targetId: "t-gone" } }),
+    ];
+    const renderer = await renderManager(dom, props);
+    const row = rows(renderer)[0];
+    const spans = Array.from(row.querySelectorAll("span")).filter((el) => !el.getAttribute("aria-hidden"));
+    const agentSpan = spans.find((el) => el.textContent === "Catty Agent");
+    const countSpan = spans.find((el) => (el.textContent ?? "").includes("1"));
+    assert.ok(agentSpan?.className.includes("font-medium"));
+    assert.ok(!agentSpan?.className.includes("truncate"));
+    assert.ok(countSpan);
+    assert.ok(!countSpan.className.includes("font-medium"));
+  } finally {
+    dom.cleanup();
+  }
+});

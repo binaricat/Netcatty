@@ -165,10 +165,14 @@ export function buildGlobalManagerRows(input: BuildGlobalManagerRowsInput): Glob
       if (session.scope.type === 'workspace') {
         const title = workspaceTitles.get(session.scope.targetId ?? '');
         if (title != null && !session.scopeDangling) {
+          // Live title wins so a rename is reflected immediately.
           scopeLabel = title;
           isDangling = false;
         } else {
-          scopeLabel = resolveHistoricalHostLabel(session.scope.hostIds, hostNamesById);
+          // Workspace is gone/dangling: prefer the name captured at bind time,
+          // then fall back to the historical host labels.
+          scopeLabel = session.workspaceNameSnapshot
+            || resolveHistoricalHostLabel(session.scope.hostIds, hostNamesById);
           isDangling = true;
         }
       } else if (session.scope.type === 'terminal') {
