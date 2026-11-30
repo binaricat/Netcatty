@@ -52,6 +52,33 @@ test("visible SFTP host override can disable command cwd probing", () => {
   );
 });
 
+test("turning Follow on refreshes a panel host snapshot captured before the toggle", () => {
+  assert.equal(shouldProbeCommandCwd({
+    restoreTerminalCwd: false,
+    visibleSftpHost: { id: 'ssh-host' },
+    latestVisibleSftpHost: { id: 'ssh-host', sftpFollowTerminalCwd: true },
+    globalSftpFollowTerminalCwd: false,
+  }), true);
+});
+
+test("turning Follow off overrides an enabled panel host snapshot", () => {
+  assert.equal(shouldProbeCommandCwd({
+    restoreTerminalCwd: false,
+    visibleSftpHost: { id: 'ssh-host', sftpFollowTerminalCwd: true },
+    latestVisibleSftpHost: { id: 'ssh-host', sftpFollowTerminalCwd: false },
+    globalSftpFollowTerminalCwd: true,
+  }), false);
+});
+
+test("a different host preference cannot change the visible SFTP target's probe gate", () => {
+  assert.equal(shouldProbeCommandCwd({
+    restoreTerminalCwd: false,
+    visibleSftpHost: { id: 'sftp-host', sftpFollowTerminalCwd: false },
+    latestVisibleSftpHost: { id: 'terminal-host', sftpFollowTerminalCwd: true },
+    globalSftpFollowTerminalCwd: true,
+  }), false);
+});
+
 test("schedules the post-command cwd probe for a connected local POSIX shell", () => {
   assert.equal(
     canScheduleCommandCwdProbe({ protocol: "local", status: "connected", shellType: "posix" }),

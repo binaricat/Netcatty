@@ -1,14 +1,16 @@
 import { isTerminalSessionEligibleForSftpReuse } from "../../application/state/terminalConnectionReuse";
 import type { TerminalSession } from "../../domain/models";
-import { resolveHostFollowTerminalCwd, resolveSftpFollowTerminalCwdTargetHost } from "../../domain/sftpFollowTerminalCwd";
+import { mergeLatestFollowTerminalCwdHostSetting, resolveHostFollowTerminalCwd, resolveSftpFollowTerminalCwdTargetHost } from "../../domain/sftpFollowTerminalCwd";
 
 type FollowTerminalCwdHost = {
+  id?: string;
   sftpFollowTerminalCwd?: boolean;
 };
 
 type ShouldProbeCommandCwdOptions = {
   restoreTerminalCwd: boolean;
   visibleSftpHost?: FollowTerminalCwdHost | null;
+  latestVisibleSftpHost?: FollowTerminalCwdHost | null;
   sessionHost?: FollowTerminalCwdHost | null;
   globalSftpFollowTerminalCwd: boolean;
   restrictExtraSshChannels?: boolean;
@@ -37,6 +39,7 @@ export const canScheduleCommandCwdProbe = (session: CommandCwdProbeSession): boo
 export const shouldProbeCommandCwd = ({
   restoreTerminalCwd,
   visibleSftpHost,
+  latestVisibleSftpHost,
   sessionHost,
   globalSftpFollowTerminalCwd,
   restrictExtraSshChannels = false,
@@ -45,7 +48,12 @@ export const shouldProbeCommandCwd = ({
   if (restoreTerminalCwd) return true;
 
   if (!visibleSftpHost) return false;
-  const followHost = resolveSftpFollowTerminalCwdTargetHost(visibleSftpHost, sessionHost);
+  // The panel pins its connected host profile. Follow can change after that
+  // snapshot was captured, so use the latest preference for the same host.
+  const followHost = resolveSftpFollowTerminalCwdTargetHost(
+    mergeLatestFollowTerminalCwdHostSetting(visibleSftpHost, latestVisibleSftpHost),
+    sessionHost,
+  );
   return resolveHostFollowTerminalCwd(
     followHost?.sftpFollowTerminalCwd,
     globalSftpFollowTerminalCwd,
