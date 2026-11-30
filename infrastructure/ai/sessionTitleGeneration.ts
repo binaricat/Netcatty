@@ -14,14 +14,29 @@ import {
   SESSION_TITLE_MAX_CHARS,
   SESSION_TITLE_PLACEHOLDER,
 } from '../../domain/aiSessionTitle';
-import { initializeModelPrivacy, protectModel, type ModelPrivacyBridge } from './harness/modelPrivacy';
-import { setReversibleModelPrivacy } from './harness/modelSecretRedaction';
+import {
+  applyResponsesApiStatelessStoreOption,
+  buildCattyReasoningProviderOptions,
+  estimateReasoningOutputReserve,
+  type CattyReasoningProviderOptions,
+} from './cattyReasoning';
+import {
+  initializeModelPrivacy,
+  protectModel,
+  type ModelPrivacy,
+  type ModelPrivacyBridge,
+} from './harness/modelPrivacy';
+import { redactSecretsForModel, setReversibleModelPrivacy } from './harness/modelSecretRedaction';
 import { createModelFromConfig } from './sdk/providers';
 import type { ChatMessage, ProviderConfig } from './types';
 
 export { buildFallbackTitle, SESSION_TITLE_MAX_CHARS, SESSION_TITLE_PLACEHOLDER };
 const TITLE_INPUT_MAX_CHARS = 600;
 const TITLE_INPUT_TOTAL_MAX_CHARS = 1200;
+const TITLE_MAX_OUTPUT_TOKENS = 64;
+const TITLE_REASONING_MIN_OUTPUT_TOKENS = 1536;
+const TITLE_REASONING_BUFFER_TOKENS = 256;
+const PRIVACY_TOKEN_PREFIX = '[NC_';
 
 const TITLE_SYSTEM_PROMPT = [
   'You write a concise title for a chat session.',
@@ -46,6 +61,114 @@ export interface SessionTitleGenerationOptions {
   signal?: AbortSignal;
   /** Test injection point; defaults to the SDK `generateText`. */
   generateTextImpl?: typeof generateText;
+  /** Test injection point; defaults to `createModelFromConfig`. */
+  createModelImpl?: typeof createModelFromConfig;
+  /** Test injection point; defaults to `window.netcatty` privacy bridge. */
+  privacyBridge?: TitlePrivacyBridge;
+}
+
+export interface TitleGenerationRequestOptions {
+  maxOutputTokens: number;
+  temperature?: number;
+  providerOptions?: CattyReasoningProviderOptions;
+}
+
+function isThinkingExplicitlyDisabled(
+  options: CattyReasoningProviderOptions | undefined,
+): boolean {
+  if (!options) return false;
+  if (options.openai?.reasoningEffort === 'none') return true;
+  const anthropicThinking = options.anthropic?.thinking as { type?: unknown } | undefined;
+  if (anthropicThinking?.type === 'disabled') return true;
+  const googleThinking = options.google?.thinkingConfig as { thinkingBudget?: unknown } | undefined;
+  if (googleThinking?.thinkingBudget === 0) return true;
+  return false;
+}
+
+function hasActiveReasoningOptions(
+  options: CattyReasoningProviderOptions | undefined,
+): boolean {
+  if (!options || isThinkingExplicitlyDisabled(options)) return false;
+  if (typeof options.openai?.reasoningEffort === 'string') return true;
+  const anthropicThinking = options.anthropic?.thinking as { type?: unknown } | undefined;
+  if (anthropicThinking && anthropicThinking.type !== 'disabled') return true;
+  const googleThinking = options.google?.thinkingConfig as {
+    thinkingBudget?: unknown;
+    thinkingLevel?: unknown;
+  } | undefined;
+  if (googleThinking && (googleThinking.thinkingBudget !== 0 || typeof googleThinking.thinkingLevel === 'string')) {
+    return true;
+  }
+  return false;
+}
+
+function isLikelyAlwaysThinkingModelId(modelId: string): boolean {
+  const id = modelId.trim().toLowerCase();
+  if (!id) return false;
+  return (
+    /(^|[^a-z0-9])(o[1-4]|r1|qwq|qwen-?3)(?:[^a-z0-9]|$)/.test(id)
+    || /reasoner|reasoning|thinking/.test(id)
+  );
+}
+
+/**
+ * Derive output-token budget and reasoning options for a one-shot title call.
+ *
+ * Minimizes or disables thinking wherever the provider supports it (`effort = 'off'`),
+ * and gives models whose thinking remains active (e.g. `deepseek-reasoner`, `o3`,
+ * `gemini-2.5-pro`, always-on thinking relays) enough completion headroom so
+ * reasoning tokens do not exhaust the budget before the visible title is emitted.
+ * Visible title length is still capped separately by `normalizeGeneratedTitle`.
+ */
+export function resolveTitleGenerationRequestOptions(
+  config: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi' | 'defaultModel'>,
+): TitleGenerationRequestOptions {
+  const modelId = config.defaultModel;
+  const reasoningOptions = buildCattyReasoningProviderOptions(config, 'off', modelId);
+  const providerOptions = applyResponsesApiStatelessStoreOption(config, reasoningOptions, modelId);
+  const explicitlyDisabled = isThinkingExplicitlyDisabled(reasoningOptions);
+  const reasoningActive = hasActiveReasoningOptions(reasoningOptions)
+    || (!explicitlyDisabled && !!modelId && isLikelyAlwaysThinkingModelId(modelId));
+
+  if (!reasoningActive) {
+    return {
+      maxOutputTokens: TITLE_MAX_OUTPUT_TOKENS,
+      temperature: 0,
+      ...(providerOptions ? { providerOptions } : {}),
+    };
+  }
+
+  const reserve = estimateReasoningOutputReserve(reasoningOptions);
+  return {
+    maxOutputTokens: Math.max(TITLE_REASONING_MIN_OUTPUT_TOKENS, reserve + TITLE_REASONING_BUFFER_TOKENS),
+    ...(providerOptions ? { providerOptions } : {}),
+  };
+}
+
+function truncateTitleInput(content: string, maxChars: number): string {
+  if (content.length <= maxChars) return content;
+  let end = maxChars;
+  // Avoid splitting a UTF-16 surrogate pair.
+  if (end > 0) {
+    const code = content.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  let sliced = content.slice(0, end);
+  // Avoid cutting inside a reversible privacy placeholder token (`[NC_...]`),
+  // since a broken prefix would trip downstream privacy validation or corrupt the token.
+  const openToken = sliced.lastIndexOf(PRIVACY_TOKEN_PREFIX);
+  if (openToken >= 0 && sliced.indexOf(']', openToken) < 0 && content.indexOf(']', openToken) >= end) {
+    sliced = sliced.slice(0, openToken).trimEnd();
+  } else {
+    for (let prefixLen = PRIVACY_TOKEN_PREFIX.length - 1; prefixLen >= 1; prefixLen -= 1) {
+      const start = end - prefixLen;
+      if (start >= 0 && content.startsWith(PRIVACY_TOKEN_PREFIX, start) && content.indexOf(']', start) >= end) {
+        sliced = sliced.slice(0, start).trimEnd();
+        break;
+      }
+    }
+  }
+  return sliced ? `${sliced}...` : '...';
 }
 
 /**
@@ -67,12 +190,98 @@ export function buildTitlePrompt(source: SessionTitleSource): string {
         .join(', ');
     }
     if (!content) continue;
-    if (content.length > TITLE_INPUT_MAX_CHARS) content = `${content.slice(0, TITLE_INPUT_MAX_CHARS)}...`;
+    if (content.length > TITLE_INPUT_MAX_CHARS) content = truncateTitleInput(content, TITLE_INPUT_MAX_CHARS);
     if (total + content.length > TITLE_INPUT_TOTAL_MAX_CHARS) break;
     parts.push(content);
     total += content.length;
   }
   return parts.join('\n');
+}
+
+/**
+ * Redact complete, un-normalized user messages BEFORE truncation so multi-line
+ * secrets (such as PEM private keys longer than `TITLE_INPUT_MAX_CHARS`) keep
+ * their closing delimiters intact for the privacy detector.
+ */
+async function redactTitleSource(
+  source: SessionTitleSource,
+  privacy: ModelPrivacy,
+): Promise<SessionTitleSource> {
+  const selected = source.messages
+    .filter((message) => message?.role === 'user')
+    .slice(0, 2);
+  const rawValues: string[] = [];
+  const apply: Array<(redacted: string) => void> = [];
+  const redactedMessages: Array<Pick<ChatMessage, 'role' | 'content' | 'attachments'>> = selected.map((message) => {
+    const copy: Pick<ChatMessage, 'role' | 'content' | 'attachments'> = {
+      role: 'user',
+      content: typeof message.content === 'string' ? message.content : '',
+    };
+    if (copy.content) {
+      rawValues.push(copy.content);
+      apply.push((value) => { copy.content = value; });
+    }
+    if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+      copy.attachments = message.attachments.map((attachment) => {
+        const rec = attachment as { filename?: string; name?: string };
+        const attachmentCopy = { ...rec };
+        if (typeof attachmentCopy.filename === 'string' && attachmentCopy.filename) {
+          rawValues.push(attachmentCopy.filename);
+          apply.push((value) => { attachmentCopy.filename = value; });
+        }
+        if (typeof attachmentCopy.name === 'string' && attachmentCopy.name) {
+          rawValues.push(attachmentCopy.name);
+          apply.push((value) => { attachmentCopy.name = value; });
+        }
+        return attachmentCopy as NonNullable<ChatMessage['attachments']>[number];
+      });
+    }
+    return copy;
+  });
+
+  if (rawValues.length === 0) return { messages: redactedMessages };
+  const redacted = await privacy.transform('redact', rawValues);
+  if (!Array.isArray(redacted) || redacted.length !== apply.length) {
+    throw new Error('AI privacy protection returned an unexpected redaction result.');
+  }
+  for (let i = 0; i < apply.length; i += 1) {
+    if (typeof redacted[i] !== 'string') {
+      throw new Error('AI privacy protection returned a non-string redaction result.');
+    }
+    apply[i](redacted[i]);
+  }
+  return { messages: redactedMessages };
+}
+
+function redactTitleSourceFallback(
+  source: SessionTitleSource,
+  chatSessionId: string,
+): SessionTitleSource {
+  const selected = source.messages
+    .filter((message) => message?.role === 'user')
+    .slice(0, 2);
+  return {
+    messages: selected.map((message) => ({
+      role: 'user' as const,
+      content: typeof message.content === 'string'
+        ? redactSecretsForModel(message.content, chatSessionId)
+        : '',
+      attachments: Array.isArray(message.attachments)
+        ? message.attachments.map((attachment) => {
+            const rec = attachment as { filename?: string; name?: string };
+            return {
+              ...rec,
+              ...(typeof rec.filename === 'string'
+                ? { filename: redactSecretsForModel(rec.filename, chatSessionId) }
+                : {}),
+              ...(typeof rec.name === 'string'
+                ? { name: redactSecretsForModel(rec.name, chatSessionId) }
+                : {}),
+            } as NonNullable<ChatMessage['attachments']>[number];
+          })
+        : undefined,
+    })),
+  };
 }
 
 /** Normalize a generated title: strip wrappers/prefix, collapse to one line, cap length. */
@@ -89,7 +298,7 @@ export function normalizeGeneratedTitle(raw: string, fallback: string): string {
     : title;
 }
 
-type TitlePrivacyBridge = ModelPrivacyBridge & {
+export type TitlePrivacyBridge = ModelPrivacyBridge & {
   aiPrivacyClearSession?: (chatSessionId: string) => Promise<unknown>;
 };
 
@@ -106,25 +315,33 @@ export async function generateSessionLlmTitle(
   source: SessionTitleSource,
   options: SessionTitleGenerationOptions,
 ): Promise<string> {
-  const prompt = buildTitlePrompt(source);
-  const fallback = buildFallbackTitle(prompt);
+  const rawPrompt = buildTitlePrompt(source);
+  const fallback = buildFallbackTitle(rawPrompt);
   const config = options.config;
   if (!config || config.enabled === false || !config.defaultModel) return fallback;
-  if (!prompt) return fallback;
+  if (!rawPrompt) return fallback;
 
   const generate = options.generateTextImpl ?? generateText;
+  const createModel = options.createModelImpl ?? createModelFromConfig;
   const titleSessionId = `title_${options.chatSessionId}`;
-  const privacyBridge = getPrivacyBridge();
+  const privacyBridge = options.privacyBridge ?? getPrivacyBridge();
   try {
     const privacy = privacyBridge
       ? await initializeModelPrivacy(privacyBridge, titleSessionId)
       : undefined;
+    const promptSource = privacy?.enabled
+      ? await redactTitleSource(source, privacy)
+      : redactTitleSourceFallback(source, titleSessionId);
+    const prompt = buildTitlePrompt(promptSource);
+    if (!prompt) return fallback;
+
+    const requestOptions = resolveTitleGenerationRequestOptions(config);
     const model = protectModel(
-      createModelFromConfig(config, {
+      createModel(config, {
         requireBridge: true,
         chatSessionId: titleSessionId,
         requestIdPrefix: `session-title_${options.chatSessionId}_`,
-        streamIdleTimeoutMs: 15_000,
+        streamIdleTimeoutMs: 20_000,
       }),
       privacy,
     );
@@ -132,11 +349,16 @@ export async function generateSessionLlmTitle(
       model,
       instructions: TITLE_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: prompt }],
-      maxOutputTokens: 40,
-      temperature: 0,
+      maxOutputTokens: requestOptions.maxOutputTokens,
+      ...(requestOptions.temperature !== undefined ? { temperature: requestOptions.temperature } : {}),
+      ...(requestOptions.providerOptions
+        ? {
+            providerOptions: requestOptions.providerOptions as Parameters<typeof generateText>[0]['providerOptions'],
+          }
+        : {}),
       maxRetries: 0,
       abortSignal: options.signal,
-      timeout: { totalMs: 20_000, chunkMs: 15_000 },
+      timeout: { totalMs: 30_000, chunkMs: 20_000 },
     });
     return normalizeGeneratedTitle(result.text, fallback);
   } catch {
