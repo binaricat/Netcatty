@@ -412,6 +412,31 @@ test("windows installer registers and removes Explorer folder context menu entri
   assert.match(installerScript, new RegExp(`DeleteRegKey SHCTX "${backgroundKey.replaceAll("\\", "\\\\")}"`));
 });
 
+test("windows installer offers finish-page desktop shortcut toggle without recreating deleted shortcuts", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+
+  assert.equal(
+    config.nsis.createDesktopShortcut,
+    false,
+    "electron-builder must not unconditionally auto-create desktop shortcuts during INSTFILES",
+  );
+
+  const installerScript = fs.readFileSync(
+    path.join(__dirname, "..", config.nsis.include),
+    "utf8",
+  );
+
+  assert.match(installerScript, /!macro customPageAfterChangeDir\b/);
+  assert.match(installerScript, /!macro customFinishPage\b/);
+  assert.match(installerScript, /MUI_FINISHPAGE_SHOWREADME/);
+  assert.match(installerScript, /CREATE_DESKTOP_SHORTCUT_TEXT/);
+  assert.match(installerScript, /CreateDesktopShortcut/);
+  assert.match(installerScript, /CaptureDesktopShortcutState/);
+  assert.match(installerScript, /Delete "\$oldDesktopLink"/);
+});
+
+
 test("windows zip follows the requested build architecture", () => {
   const { Arch } = require("builder-util");
   const { Platform } = require("app-builder-lib");
