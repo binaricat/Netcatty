@@ -1062,6 +1062,7 @@ Resalta el panel dividido enfocado:
   'settings.shortcuts.binding.command-palette': 'Abrir paleta de comandos',
   'settings.shortcuts.binding.quick-switch': 'Cambio rápido',
   'settings.shortcuts.binding.new-workspace': 'Nuevo espacio de trabajo',
+  'settings.shortcuts.binding.add-session-to-workspace': 'Añadir sesión al espacio de trabajo',
   'settings.shortcuts.binding.snippets': 'Abrir fragmentos',
   'settings.shortcuts.binding.broadcast': 'Alternar modo de transmisión',
   'settings.shortcuts.binding.toggle-opacity': 'Alternar la transparencia de la ventana',
