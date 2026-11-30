@@ -1,6 +1,67 @@
-import { RemoteMutationObserver, remoteId } from '@remote-dom/core/elements';
+import { remoteId } from '@remote-dom/core/elements';
 import type { HostDrawnViewEvent, JsonValue } from '@netcatty/plugin-contract';
 import type { Disposable, PluginViews } from './index.js';
+
+const ROOT_ID = '~';
+const MUTATION_INSERT = 0;
+const MUTATION_REMOVE = 1;
+const MUTATION_TEXT = 2;
+const MUTATION_PROPERTY = 3;
+const PROPERTY_ATTRIBUTE = 2;
+
+type SerializedRemoteNode =
+  | { id: string; type: 3 | 8; data: string }
+  | { id: string; type: 1; element: string; attributes: Record<string, string>; children: SerializedRemoteNode[] };
+
+type DomMutationRecord =
+  | [typeof MUTATION_INSERT, string, SerializedRemoteNode, number]
+  | [typeof MUTATION_REMOVE, string, number]
+  | [typeof MUTATION_TEXT, string, string]
+  | [typeof MUTATION_PROPERTY, string, string, string | null, typeof PROPERTY_ATTRIBUTE];
+
+function readElementAttributes(el: Element): Record<string, string> {
+  if (el.tagName.includes('-')) return {};
+  const attrs: Record<string, string> = {};
+  for (let i = 0; i < el.attributes.length; i++) {
+    const attr = el.attributes[i]!;
+    attrs[attr.name] = attr.value;
+  }
+  return attrs;
+}
+
+function listLiveChildren(parent: Node): Node[] {
+  const children: Node[] = [];
+  for (let child = parent.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 1 || child.nodeType === 3 || child.nodeType === 8) {
+      children.push(child);
+    }
+  }
+  return children;
+}
+
+/** Longest strictly increasing subsequence of prior sibling indices to minimize host moves. */
+function longestIncreasingNodeSet(items: ReadonlyArray<{ node: Node; oldIndex: number }>): Set<Node> {
+  if (items.length === 0) return new Set();
+  const tails: number[] = [];
+  const prev = new Array<number>(items.length).fill(-1);
+  for (let i = 0; i < items.length; i++) {
+    const target = items[i]!.oldIndex;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (items[tails[mid]!]!.oldIndex < target) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[i] = tails[lo - 1]!;
+    tails[lo] = i;
+  }
+  const keep = new Set<Node>();
+  for (let cur = tails.length > 0 ? tails[tails.length - 1]! : -1; cur !== -1; cur = prev[cur]!) {
+    keep.add(items[cur]!.node);
+  }
+  return keep;
+}
 
 type ControlPropertyTarget = {
   ctor: 'HTMLInputElement' | 'HTMLTextAreaElement' | 'HTMLSelectElement' | 'HTMLOptionElement';
@@ -216,10 +277,10 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
   type View = {
     container: HTMLDivElement;
     unmount: () => void;
-    observer: RemoteMutationObserver;
     domObserver: MutationObserver;
     flushObserver: MutationObserver;
     disposeWatchers: () => void;
+    clearMirror: () => void;
     elementsById: Map<string, Element>;
     controlElements: Set<Element>;
     syncElementIndex: () => void;
@@ -238,7 +299,7 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
     view.disposeWatchers();
     view.flushObserver.disconnect();
     view.domObserver.disconnect();
-    view.observer.disconnect();
+    view.clearMirror();
     view.elementsById.clear();
     view.controlElements.clear();
     view.controls.clear();
@@ -407,50 +468,172 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
       const container = document.createElement('div'); document.body.appendChild(container);
       const elementsById = new Map<string, Element>();
       const controlElements = new Set<Element>();
+      const childrenByParent = new Map<Node, Node[]>([[container, []]]);
+      const parentByNode = new Map<Node, Node>();
+      const attrsByElement = new Map<Element, Record<string, string>>();
+      const textByNode = new Map<Node, string>();
+      const pendingMutations: DomMutationRecord[] = [];
       let view: View;
-      const indexSubtree = (node: Node) => {
-        if (!(node instanceof Element)) return;
-        elementsById.set(remoteId(node), node);
-        if (CONTROL_TAG_NAMES.has(node.tagName)) controlElements.add(node);
-        for (const child of node.querySelectorAll('*')) {
-          elementsById.set(remoteId(child), child);
-          if (CONTROL_TAG_NAMES.has(child.tagName)) controlElements.add(child);
+      const nodeIdOf = (node: Node): string => (node === container ? ROOT_ID : remoteId(node));
+      const mirrorDepth = (node: Node): number => {
+        let depth = 0;
+        for (let cur: Node | undefined = node; (cur = parentByNode.get(cur)); ) depth++;
+        return depth;
+      };
+      const unregisterSubtree = (node: Node) => {
+        parentByNode.delete(node);
+        textByNode.delete(node);
+        if (node.nodeType !== 1) return;
+        const el = node as Element;
+        const nodeId = remoteId(el);
+        if (elementsById.get(nodeId) === el) elementsById.delete(nodeId);
+        controlElements.delete(el);
+        view.controls.delete(nodeId);
+        attrsByElement.delete(el);
+        const children = childrenByParent.get(el);
+        if (children) {
+          for (const child of children) unregisterSubtree(child);
+          childrenByParent.delete(el);
         }
       };
-      const removeSubtree = (node: Node) => {
-        if (!(node instanceof Element)) return;
-        if (!container.contains(node)) {
-          const nodeId = remoteId(node);
-          if (elementsById.get(nodeId) === node) elementsById.delete(nodeId);
-          controlElements.delete(node);
-          view.controls.delete(nodeId);
+      const registerAndSerialize = (node: Node): SerializedRemoteNode => {
+        const nodeId = remoteId(node);
+        if (node.nodeType === 3 || node.nodeType === 8) {
+          const data = (node as Text | Comment).data;
+          textByNode.set(node, data);
+          return { id: nodeId, type: node.nodeType, data };
         }
-        for (const child of node.querySelectorAll('*')) {
-          if (!container.contains(child)) {
-            const childId = remoteId(child);
-            if (elementsById.get(childId) === child) elementsById.delete(childId);
-            controlElements.delete(child);
-            view.controls.delete(childId);
+        const el = node as Element;
+        elementsById.set(nodeId, el);
+        if (CONTROL_TAG_NAMES.has(el.tagName)) controlElements.add(el);
+        const attrs = readElementAttributes(el);
+        attrsByElement.set(el, attrs);
+        const childNodes = listLiveChildren(el);
+        childrenByParent.set(el, childNodes);
+        const children: SerializedRemoteNode[] = [];
+        for (const child of childNodes) {
+          parentByNode.set(child, el);
+          children.push(registerAndSerialize(child));
+        }
+        return { id: nodeId, type: 1, element: el.localName, attributes: attrs, children };
+      };
+      // Reconcile against the tracked host mirror instead of @remote-dom/core's
+      // RemoteMutationObserver, whose post-batch previousSibling lookups corrupt
+      // host indices and re-insert still-attached nodes when siblings reorder.
+      const reconcileRecords = (records: readonly MutationRecord[]) => {
+        const dirtyParents = new Set<Node>();
+        const dirtyAttrNodes = new Set<Element>();
+        const dirtyTextNodes = new Set<Node>();
+        for (const record of records) {
+          if (record.type === 'childList') dirtyParents.add(record.target);
+          else if (record.type === 'attributes' && record.target instanceof Element && !record.target.tagName.includes('-')) {
+            dirtyAttrNodes.add(record.target);
+          } else if (record.type === 'characterData' && (record.target.nodeType === 3 || record.target.nodeType === 8)) {
+            dirtyTextNodes.add(record.target);
+          }
+        }
+        if (dirtyParents.size > 0) {
+          const orderedParents = [...dirtyParents]
+            .filter((parent) => childrenByParent.has(parent))
+            .sort((a, b) => mirrorDepth(a) - mirrorDepth(b));
+          // Phase 1: emit removals for every detached or cross-parent-moved child
+          // before inserting into new parents so no node ID is ever duplicated.
+          for (const parent of orderedParents) {
+            const mirrorChildren = childrenByParent.get(parent);
+            if (!mirrorChildren) continue;
+            const parentId = nodeIdOf(parent);
+            for (let i = mirrorChildren.length - 1; i >= 0; i--) {
+              const child = mirrorChildren[i]!;
+              if (child.parentNode !== parent) {
+                pendingMutations.push([MUTATION_REMOVE, parentId, i]);
+                mirrorChildren.splice(i, 1);
+                unregisterSubtree(child);
+              }
+            }
+          }
+          // Phase 2: reorder kept siblings using LIS removals + forward insertions,
+          // and serialize newly attached subtrees at their settled post-batch state.
+          for (const parent of orderedParents) {
+            const mirrorChildren = childrenByParent.get(parent);
+            if (!mirrorChildren || (parent !== container && !container.contains(parent))) continue;
+            const live = listLiveChildren(parent);
+            if (mirrorChildren.length === live.length && mirrorChildren.every((child, index) => child === live[index])) {
+              continue;
+            }
+            const oldIndexByNode = new Map<Node, number>();
+            for (let i = 0; i < mirrorChildren.length; i++) oldIndexByNode.set(mirrorChildren[i]!, i);
+            const keptOrder: Array<{ node: Node; oldIndex: number }> = [];
+            for (const child of live) {
+              const oldIndex = oldIndexByNode.get(child);
+              if (oldIndex !== undefined) keptOrder.push({ node: child, oldIndex });
+            }
+            const stableNodes = longestIncreasingNodeSet(keptOrder);
+            const parentId = nodeIdOf(parent);
+            for (let i = mirrorChildren.length - 1; i >= 0; i--) {
+              const child = mirrorChildren[i]!;
+              if (!stableNodes.has(child)) {
+                pendingMutations.push([MUTATION_REMOVE, parentId, i]);
+                mirrorChildren.splice(i, 1);
+                unregisterSubtree(child);
+              }
+            }
+            for (let i = 0; i < live.length; i++) {
+              const child = live[i]!;
+              if (mirrorChildren[i] === child) continue;
+              // Defensive cleanup in case a custom node shifted without a parent childList record.
+              const staleParent = parentByNode.get(child);
+              if (staleParent) {
+                const staleSiblings = childrenByParent.get(staleParent);
+                const staleIdx = staleSiblings ? staleSiblings.indexOf(child) : -1;
+                if (staleIdx !== -1 && staleSiblings) {
+                  pendingMutations.push([MUTATION_REMOVE, nodeIdOf(staleParent), staleIdx]);
+                  staleSiblings.splice(staleIdx, 1);
+                }
+                unregisterSubtree(child);
+              }
+              parentByNode.set(child, parent);
+              const serialized = registerAndSerialize(child);
+              mirrorChildren.splice(i, 0, child);
+              pendingMutations.push([MUTATION_INSERT, parentId, serialized, i]);
+            }
+          }
+        }
+        // Phase 3: emit attribute and text deltas for surviving mirrored nodes.
+        for (const el of dirtyAttrNodes) {
+          if (!parentByNode.has(el)) continue;
+          const prevAttrs = attrsByElement.get(el) ?? {};
+          const nextAttrs = readElementAttributes(el);
+          const elId = remoteId(el);
+          let changed = false;
+          for (const name of Object.keys(prevAttrs)) {
+            if (!Object.hasOwn(nextAttrs, name)) {
+              pendingMutations.push([MUTATION_PROPERTY, elId, name, null, PROPERTY_ATTRIBUTE]);
+              changed = true;
+            }
+          }
+          for (const [name, value] of Object.entries(nextAttrs)) {
+            if (prevAttrs[name] !== value) {
+              pendingMutations.push([MUTATION_PROPERTY, elId, name, value, PROPERTY_ATTRIBUTE]);
+              changed = true;
+            }
+          }
+          if (changed) attrsByElement.set(el, nextAttrs);
+        }
+        for (const node of dirtyTextNodes) {
+          if (!parentByNode.has(node)) continue;
+          const nextData = (node as Text | Comment).data;
+          if (textByNode.get(node) !== nextData) {
+            textByNode.set(node, nextData);
+            pendingMutations.push([MUTATION_TEXT, remoteId(node), nextData]);
           }
         }
       };
-      const applyDomRecords = (records: MutationRecord[]) => {
-        for (const record of records) {
-          for (const removed of record.removedNodes) removeSubtree(removed);
-          for (const added of record.addedNodes) indexSubtree(added);
-        }
-      };
-      const domObserver = new MutationObserver((records) => {
-        applyDomRecords(records);
-      });
-      const syncElementIndex = () => {
-        const pending = domObserver.takeRecords();
-        if (pending.length > 0) applyDomRecords(pending);
-      };
-      const send = (mutations: readonly unknown[]) => {
+      const send = (records: readonly MutationRecord[]) => {
         if (instances.get(id) !== view) return;
-        if (mutations.length > 0) syncElementIndex();
-        const records = [...mutations]; const live = new Set<string>();
+        const queued = domObserver.takeRecords();
+        if (records.length > 0 || queued.length > 0) reconcileRecords(queued.length > 0 ? [...records, ...queued] : records);
+        const mutations: unknown[] = pendingMutations.splice(0, pendingMutations.length);
+        const live = new Set<string>();
         for (const control of controlElements) {
           if (!container.contains(control)) {
             controlElements.delete(control);
@@ -464,12 +647,12 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
           const signature = JSON.stringify(properties);
           if (view.controls.get(nodeId) === signature) continue;
           view.controls.set(nodeId, signature);
-          for (const [name, value] of Object.entries(properties)) records.push([3, nodeId, name, value, 2]);
+          for (const [name, value] of Object.entries(properties)) mutations.push([MUTATION_PROPERTY, nodeId, name, value, PROPERTY_ATTRIBUTE]);
         }
         for (const nodeId of view.controls.keys()) if (!live.has(nodeId)) view.controls.delete(nodeId);
-        if (!records.length && view.sentAck === view.acknowledgedEvent) return;
+        if (!mutations.length && view.sentAck === view.acknowledgedEvent) return;
         view.sentAck = view.acknowledgedEvent;
-        const safeMutations = JSON.parse(JSON.stringify(records)) as JsonValue;
+        const safeMutations = JSON.parse(JSON.stringify(mutations)) as JsonValue;
         views.postMessage(viewId, {
           kind: 'host-ui.update',
           instanceId: id,
@@ -479,12 +662,22 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
           mutations: safeMutations,
         } as JsonValue);
       };
-      const observer = new RemoteMutationObserver({
-        mutate(mutations) { send(mutations); },
-        call() { throw new Error('Direct host methods are unavailable'); },
+      const domObserver = new MutationObserver((records) => {
+        send(records);
       });
-      // Created after domObserver and RemoteMutationObserver so DOM MutationObserver
-      // creation-order delivery guarantees structural insertions precede control flushes.
+      const syncElementIndex = () => {
+        const pending = domObserver.takeRecords();
+        if (pending.length > 0) reconcileRecords(pending);
+      };
+      const clearMirror = () => {
+        childrenByParent.clear();
+        parentByNode.clear();
+        attrsByElement.clear();
+        textByNode.clear();
+        pendingMutations.length = 0;
+      };
+      // Created after domObserver so DOM MutationObserver creation-order delivery
+      // guarantees structural insertions precede control flushes.
       const flushNode = document.createTextNode('');
       let flushToggle = 0;
       const flushObserver = new MutationObserver(() => {
@@ -508,10 +701,10 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
       view = {
         container,
         unmount: () => {},
-        observer,
         domObserver,
         flushObserver,
         disposeWatchers,
+        clearMirror,
         elementsById,
         controlElements,
         syncElementIndex,
@@ -524,8 +717,7 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
         pointerAncestors: new Map(),
       };
       instances.set(id, view);
-      domObserver.observe(container, { childList: true, subtree: true });
-      observer.observe(container);
+      domObserver.observe(container, { subtree: true, childList: true, attributes: true, characterData: true });
       flushObserver.observe(flushNode, { characterData: true });
       const mountRoot = document.createElement('div');
       mountRoot.setAttribute('style', 'min-height:100%;height:100%');

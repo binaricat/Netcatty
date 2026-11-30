@@ -11,7 +11,7 @@ test('ordinary React view renders data updates and responds to its own forwarded
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? dom.window : dom.window[key as keyof typeof dom.window] });
   }
   Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
-  const { default: React, act, useState } = await import('react');
+  const { act, useState } = await import('react');
   const { registerHostReactView } = await import('./hostReact.js');
   let receive: (value: JsonValue) => void = () => {};
   const messages: Array<Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>> = [];
@@ -937,6 +937,218 @@ test('registerHostReactView ignores host-ui.activate without remounting or dropp
     await act(async () => { registration.dispose(); });
     for (const [key, value] of saved) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); }
     Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    dom.window.close();
+  }
+});
+
+test('registerHostReactView keeps host remote tree valid when keyed siblings reorder in a single commit', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost', pretendToBeVisual: true });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLOptionElement', 'HTMLFormElement', 'Node', 'MutationObserver', 'Event', 'MouseEvent']) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? dom.window : dom.window[key as keyof typeof dom.window] });
+  }
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
+
+  const { act, useState } = await import('react');
+  const { registerHostReactView } = await import('./hostReact.js');
+  const { createPluginRemoteTree } = await import('../../../application/state/pluginRemoteTree.js');
+
+  const staged = createPluginRemoteTree();
+  let latestTree = staged.snapshot();
+  let receive: (value: JsonValue) => void = () => {};
+  const views = {
+    onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
+    postMessage(_id: string, value: JsonValue) {
+      const msg = value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>;
+      if (msg.kind === 'host-ui.update') {
+        latestTree = staged.apply(msg.mutations);
+      }
+    },
+    getState: async () => undefined,
+    setState: async () => {},
+  };
+
+  let setOrder!: (next: string[]) => void;
+  let setSplit!: (moved: boolean) => void;
+  function ReorderableList() {
+    const [order, updateOrder] = useState(['1', '3', '2']);
+    const [moved, updateMoved] = useState(false);
+    setOrder = updateOrder;
+    setSplit = updateMoved;
+    return (
+      <div>
+        <div id="menu-list">
+          {order.map((label) => (
+            <button key={label} type="button">
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+        <div id="box-a">{!moved ? <span key="x" id="mover">moved</span> : null}</div>
+        <div id="box-b">{moved ? <span key="x" id="mover">moved</span> : null}</div>
+      </div>
+    );
+  }
+
+  const registration = registerHostReactView(views, 'com.example.reorder', () => <ReorderableList />);
+  const collectTexts = (node: unknown): string[] => {
+    if (!node || typeof node !== 'object') return [];
+    const n = node as { type?: number; data?: string; children?: unknown[] };
+    if (n.type === 3) return [n.data ?? ''];
+    return (n.children ?? []).flatMap(collectTexts);
+  };
+  const findMenuTexts = () => {
+    const root = JSON.stringify(latestTree);
+    const match = root.match(/"id":"[^"]*","type":1,"element":"div","attributes":\{"id":"menu-list"\}[^]*/);
+    assert.ok(match, 'menu-list must exist');
+    const walk = (n: unknown): unknown => {
+      if (!n || typeof n !== 'object') return null;
+      const el = n as { element?: string; attributes?: Record<string, string>; children?: unknown[] };
+      if (el.element === 'div' && el.attributes?.id === 'menu-list') return el;
+      for (const c of el.children ?? []) {
+        const hit = walk(c);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    return collectTexts(walk(latestTree));
+  };
+
+  try {
+    await act(async () => {
+      receive({ kind: 'host-ui.open', instanceId: 'reorder-1' });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.deepEqual(findMenuTexts(), ['1', '3', '2']);
+
+    // Reverse / reorder 3 keyed siblings in a single React commit (exact Issue #6 Distinct list scenario)
+    await act(async () => {
+      setOrder(['2', '3', '1']);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.deepEqual(findMenuTexts(), ['2', '3', '1']);
+
+    await act(async () => {
+      setOrder(['3', '1', '2']);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.deepEqual(findMenuTexts(), ['3', '1', '2']);
+
+    // Cross-parent reparenting + sibling reorder in the same commit
+    await act(async () => {
+      setOrder(['1', '2', '3']);
+      setSplit(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.deepEqual(findMenuTexts(), ['1', '2', '3']);
+    assert.equal(staged.isFailed(), false);
+
+    await act(async () => { receive({ kind: 'host-ui.close', instanceId: 'reorder-1' }); });
+  } finally {
+    await act(async () => { registration.dispose(); });
+    for (const [key, value] of saved) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); }
+    Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    dom.window.close();
+  }
+});
+
+test('hostDom reconciles physical DOM moves across parents, newly created wrappers, and 5-child permutations cleanly', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost', pretendToBeVisual: true });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLOptionElement', 'HTMLFormElement', 'Node', 'MutationObserver', 'Event', 'MouseEvent']) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? dom.window : dom.window[key as keyof typeof dom.window] });
+  }
+
+  const { registerHostDomView } = await import('./hostDom.js');
+  const { createPluginRemoteTree } = await import('../../../application/state/pluginRemoteTree.js');
+  const staged = createPluginRemoteTree();
+  let latestTree = staged.snapshot();
+  let receive: (value: JsonValue) => void = () => {};
+  const views = {
+    onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
+    postMessage(_id: string, value: JsonValue) {
+      const msg = value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>;
+      if (msg.kind === 'host-ui.update') latestTree = staged.apply(msg.mutations);
+    },
+    getState: async () => undefined,
+    setState: async () => {},
+  };
+
+  let boxA!: HTMLDivElement;
+  let boxB!: HTMLDivElement;
+  let list!: HTMLDivElement;
+  let items: HTMLSpanElement[] = [];
+  const registration = registerHostDomView(views, 'com.example.dommove', (container) => {
+    boxA = document.createElement('div');
+    boxA.id = 'box-a';
+    boxB = document.createElement('div');
+    boxB.id = 'box-b';
+    list = document.createElement('div');
+    list.id = 'list';
+    items = ['a', 'b', 'c', 'd', 'e'].map((label) => {
+      const span = document.createElement('span');
+      span.setAttribute('data-k', label);
+      span.textContent = label;
+      list.appendChild(span);
+      return span;
+    });
+    const mover = document.createElement('p');
+    mover.id = 'mover';
+    mover.setAttribute('title', 'before');
+    mover.textContent = 'initial';
+    boxA.appendChild(mover);
+    container.append(boxA, boxB, list);
+  });
+
+  const textsInside = (id: string): string[] => {
+    const walk = (n: unknown): unknown => {
+      if (!n || typeof n !== 'object') return null;
+      const el = n as { attributes?: Record<string, string>; children?: unknown[] };
+      if (el.attributes?.id === id) return el;
+      for (const c of el.children ?? []) {
+        const hit = walk(c);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const collect = (n: unknown): string[] => {
+      if (!n || typeof n !== 'object') return [];
+      const x = n as { type?: number; data?: string; children?: unknown[] };
+      return x.type === 3 ? [x.data ?? ''] : (x.children ?? []).flatMap(collect);
+    };
+    return collect(walk(latestTree));
+  };
+
+  try {
+    receive({ kind: 'host-ui.open', instanceId: 'dom-move-1' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(textsInside('list'), ['a', 'b', 'c', 'd', 'e']);
+    assert.deepEqual(textsInside('box-a'), ['initial']);
+
+    // Mutate attributes & text, move #mover into a newly created wrapper inside #box-b,
+    // and shuffle #list + insert a new element in one synchronous task.
+    const mover = boxA.querySelector('#mover')!;
+    mover.removeAttribute('title');
+    mover.setAttribute('data-state', 'moved');
+    mover.firstChild!.nodeValue = 'after';
+    const wrapper = document.createElement('section');
+    wrapper.appendChild(mover);
+    boxB.appendChild(wrapper);
+
+    const extra = document.createElement('span');
+    extra.textContent = 'f';
+    list.replaceChildren(items[4]!, extra, items[1]!, items[3]!, items[0]!);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(staged.isFailed(), false);
+    assert.deepEqual(textsInside('box-a'), []);
+    assert.deepEqual(textsInside('box-b'), ['after']);
+    assert.deepEqual(textsInside('list'), ['e', 'f', 'b', 'd', 'a']);
+  } finally {
+    registration.dispose();
+    for (const [key, value] of saved) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); }
     dom.window.close();
   }
 });

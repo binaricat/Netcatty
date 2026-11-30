@@ -481,6 +481,152 @@ test("clipboard write supports up to 4 MiB and native file dialogs support open,
   assert.deepEqual(await f.service.openFile({}, f.context), { cancelled: true });
 });
 
+test("durable file bindings survive runtime restart without leaking path while keeping raw handleIds ephemeral and scoped", async (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { PluginDatabase } = require("./database.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-file-binding-"));
+  const dbPath = path.join(dir, "orders.backup");
+  const initialBytes = Buffer.from("SQLite format 3\0orders-initial");
+  fs.writeFileSync(dbPath, initialBytes);
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const database = new PluginDatabase(path.join(dir, "plugins.db"));
+  database.installVersion({
+    pluginId: "com.binaricat.database",
+    version: "0.3.2",
+    manifest: { manifestVersion: 1, id: "com.binaricat.database", name: "Database", version: "0.3.2", permissions: ["ui.interact"] },
+    archiveSha256: "a".repeat(64),
+    packageRelativePath: "p",
+  }, { enable: true });
+
+  const dialog = {
+    showOpenDialog: async () => ({ canceled: false, filePaths: [dbPath] }),
+    showSaveDialog: async () => ({ canceled: true }),
+  };
+  const owner = new EventEmitter();
+  owner.id = 1;
+  owner.isDestroyed = () => false;
+  const sender = owner;
+  const service1 = new PluginHostInteractionService({
+    database,
+    permissionEngine: { getMode: () => "allow", onDidRevoke: () => ({ dispose() {} }) },
+    quotaManager: { chargeBytes() {} },
+    dialog,
+    getWindow: () => ({ webContents: sender, isDestroyed: () => false, isVisible: () => true, isFocused: () => true }),
+    isLocked: () => false,
+  });
+  const ctx1 = {
+    pluginId: "com.binaricat.database",
+    pluginVersion: "0.3.2",
+    runtimeId: "runtime-1",
+    sourceOwner: "owner-a",
+    assertActive: async () => {},
+  };
+
+  const opened = await service1.openFile({ title: "Open SQLite", readAs: "bytes" }, ctx1);
+  assert.equal(opened.cancelled, false);
+  const bound = await service1.bindFileHandle({ handleId: opened.handleId }, ctx1);
+  assert.equal(typeof bound.bindingToken, "string");
+  assert.equal(JSON.stringify(bound).includes(dir), false);
+
+  // Simulate full host + plugin runtime restart on a new PluginHostInteractionService and runtimeId
+  service1.shutdown();
+  const service2 = new PluginHostInteractionService({
+    database,
+    permissionEngine: { getMode: () => "allow", onDidRevoke: () => ({ dispose() {} }) },
+    quotaManager: { chargeBytes() {} },
+    dialog,
+    getWindow: () => ({ webContents: sender, isDestroyed: () => false, isVisible: () => true, isFocused: () => true }),
+    isLocked: () => false,
+  });
+  t.after(() => service2.shutdown());
+  const ctx2 = { ...ctx1, runtimeId: "runtime-2" };
+
+  // Ephemeral raw handleId remains dead across restart.
+  await assert.rejects(
+    service2.readFileHandle({ handleId: opened.handleId }, ctx2),
+    /invalid or closed/,
+  );
+
+  // Durable binding reopens the exact file with a fresh live handleId without re-prompting.
+  const reopened = await service2.reopenFileHandle({ bindingToken: bound.bindingToken, readAs: "bytes" }, ctx2);
+  assert.equal(reopened.found, true);
+  assert.equal(reopened.name, "orders.backup");
+  assert.equal(JSON.stringify(reopened).includes(dir), false);
+  assert.deepEqual(Buffer.from(reopened.data, "base64"), initialBytes);
+  assert.notEqual(reopened.handleId, opened.handleId);
+
+  // Fresh handleId supports in-place atomic writeFileHandle!
+  const updated = Buffer.from("SQLite format 3\0orders-updated");
+  await service2.writeFileHandle({
+    handleId: reopened.handleId,
+    data: updated.toString("base64"),
+    encoding: "base64",
+    mode: "replace",
+    commit: true,
+  }, ctx2);
+  assert.deepEqual(fs.readFileSync(dbPath), updated);
+
+  // Different pluginId or sourceOwner cannot hijack the binding.
+  const otherPlugin = await service2.reopenFileHandle(
+    { bindingToken: bound.bindingToken, readAs: "bytes" },
+    { ...ctx2, pluginId: "com.other.plugin" },
+  );
+  assert.deepEqual(otherPlugin, { found: false });
+  const otherOwner = await service2.reopenFileHandle(
+    { bindingToken: bound.bindingToken, readAs: "bytes" },
+    { ...ctx2, sourceOwner: "owner-b" },
+  );
+  assert.deepEqual(otherOwner, { found: false });
+
+  // Revoking removes it cleanly.
+  await service2.revokeFileBinding({ bindingToken: bound.bindingToken }, ctx2);
+  assert.deepEqual(
+    await service2.reopenFileHandle({ bindingToken: bound.bindingToken, readAs: "bytes" }, ctx2),
+    { found: false },
+  );
+
+  // Deleting the target file degrades gracefully to { found: false } instead of crashing.
+  const bound2 = await service2.bindFileHandle({ handleId: reopened.handleId }, ctx2);
+  fs.unlinkSync(dbPath);
+  assert.deepEqual(
+    await service2.reopenFileHandle({ bindingToken: bound2.bindingToken, readAs: "bytes" }, ctx2),
+    { found: false },
+  );
+
+  // Revoking ui.interact clears durable file bindings for that plugin.
+  let revokeListener;
+  const service3 = new PluginHostInteractionService({
+    database,
+    permissionEngine: {
+      getMode: () => "allow",
+      onDidRevoke: (listener) => {
+        revokeListener = listener;
+        return { dispose() {} };
+      },
+    },
+    quotaManager: { chargeBytes() {} },
+    dialog,
+    getWindow: () => ({ webContents: sender, isDestroyed: () => false, isVisible: () => true, isFocused: () => true }),
+    isLocked: () => false,
+  });
+  t.after(() => service3.shutdown());
+  fs.writeFileSync(dbPath, initialBytes);
+  const bound3 = await service3.openFile({ readAs: "bytes" }, { ...ctx2, runtimeId: "runtime-3" });
+  const durable3 = await service3.bindFileHandle({ handleId: bound3.handleId }, { ...ctx2, runtimeId: "runtime-3" });
+  revokeListener({ pluginId: ctx2.pluginId, permission: "clipboard.read" });
+  const stillBound = await service3.reopenFileHandle({ bindingToken: durable3.bindingToken, readAs: "bytes" }, { ...ctx2, runtimeId: "runtime-3" });
+  assert.equal(stillBound.found, true);
+  revokeListener({ pluginId: ctx2.pluginId, permission: "ui.interact" });
+  assert.deepEqual(
+    await service3.reopenFileHandle({ bindingToken: durable3.bindingToken, readAs: "bytes" }, { ...ctx2, runtimeId: "runtime-3" }),
+    { found: false },
+  );
+  database.close();
+});
+
 test("stream endpoint and TLS certificate confirmation prompts return approval and remember choice", async (t) => {
   const f = fixture(t);
   const streamPromise = f.service.request({
