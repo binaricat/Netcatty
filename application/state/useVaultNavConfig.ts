@@ -28,6 +28,8 @@ export interface UseVaultNavConfigOptions {
   activePluginIds: readonly PluginVaultNavId[];
   /** Pass true while plugin contributions are still loading on cold start. */
   pluginsLoading?: boolean;
+  /** Pass true once plugin contributions are available from the plugin runtime. */
+  pluginsAvailable?: boolean;
 }
 
 export interface UseVaultNavConfigResult {
@@ -76,13 +78,14 @@ function writeStoredVaultNavConfig(config: VaultNavConfig): void {
 export function useVaultNavConfig({
   activePluginIds,
   pluginsLoading = false,
+  pluginsAvailable = false,
 }: UseVaultNavConfigOptions): UseVaultNavConfigResult {
   const pluginKey = activePluginIds.join('\0');
   const stablePluginIds = useMemo<PluginVaultNavId[]>(
     () => (pluginKey ? (pluginKey.split('\0') as PluginVaultNavId[]) : []),
     [pluginKey],
   );
-  const pruneMissingPlugins = !pluginsLoading;
+  const pruneMissingPlugins = !pluginsLoading && pluginsAvailable;
 
   const [config, setConfig] = useState<VaultNavConfig>(() =>
     readStoredVaultNavConfig(stablePluginIds, pruneMissingPlugins),

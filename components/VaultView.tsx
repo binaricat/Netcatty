@@ -394,6 +394,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   const vaultNavConfig = useVaultNavConfig({
     activePluginIds: activePluginNavIds,
     pluginsLoading: pluginVault.contributions.loading,
+    pluginsAvailable: pluginVault.contributions.available,
   });
   const previousHiddenNavRef = useRef<ReadonlySet<VaultNavItemId>>(vaultNavConfig.hiddenSet);
   useEffect(() => {
