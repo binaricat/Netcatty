@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { abbreviateSqlType, buildStandaloneErSvg } from './erFormat';
+import { abbreviateSqlType, buildStandaloneErSvg, placeErRelationLabel } from './erFormat';
 import { matchWorkbenchShortcut } from './shortcuts';
 
 test('abbreviateSqlType shortens verbose SQL catalog types cleanly without mid-word clipping', () => {
@@ -38,6 +38,28 @@ test('buildStandaloneErSvg generates valid self-contained SVG markup with tables
   assert.match(svg, />PK</);
   assert.match(svg, />FK</);
   assert.match(svg, /<path d="M /);
+});
+
+test('ER labels avoid unrelated card rectangles and fit vertical corridors', () => {
+  const text = 'customer_id -> id (ON DELETE CASCADE)';
+  const cards = [
+    { x: 40, y: 40, width: 252, height: 90 },
+    { x: 584, y: 40, width: 252, height: 90 },
+  ];
+  const label = placeErRelationLabel(text, 438, 98, cards);
+  assert.ok(label);
+  assert.equal(label.text, text);
+  assert.ok(label.x > 292 && label.x + label.width < 584);
+  // An unrelated card can block an otherwise wide corridor.
+  assert.equal(placeErRelationLabel(text, 438, 98, [...cards, { x: 400, y: 40, width: 252, height: 90 }]), null);
+  // Vertically aligned tables leave a free label band between the rows.
+  const vertical = placeErRelationLabel(text, 166, 170, [cards[0], { ...cards[0], y: 210 }]);
+  assert.ok(vertical);
+  assert.ok(vertical.y > 130 && vertical.y + vertical.height < 210);
+  const long = placeErRelationLabel('very_long_column_name'.repeat(30), 438, 98, cards);
+  assert.ok(long);
+  assert.ok(long.width <= 260);
+  assert.match(long.text, /\.\.\.$/);
 });
 
 test('matchWorkbenchShortcut normalizes mod+k/s/t/w/z/shift+z and escape while respecting includeUndoRedo', () => {
