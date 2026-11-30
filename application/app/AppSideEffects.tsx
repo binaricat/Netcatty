@@ -1847,6 +1847,7 @@ export function AppSideEffects() {
           hostname: result.target.hostname,
           port: result.target.port,
           username: result.target.username || undefined,
+          ...(result.target.password ? { password: result.target.password } : {}),
           domain: result.target.domain || undefined,
           label: result.target.label,
           rdpContent: result.target.rawRdpFileContent,
