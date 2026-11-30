@@ -692,6 +692,8 @@ export const zhTWAiMessages: Messages = {
   'ai.chatHistory.titleModel': '標題模型',
   'ai.chatHistory.titleModel.description': '用於產生工作階段標題的 provider 與模型，建議選擇輕巧便宜的模型。預設使用目前的 Catty 模型。',
   'ai.chatHistory.titleModel.none': '沒有可用的 provider。',
+  'ai.chatHistory.titleModel.useCurrentCatty': '使用目前的 Catty 模型',
+  'ai.chatHistory.titleModel.unavailable': '無法使用',
   'ai.chatHistory.titleModel.providerPlaceholder': '選擇 provider',
   'ai.chatHistory.titleModel.modelPlaceholder': '選擇模型',
 

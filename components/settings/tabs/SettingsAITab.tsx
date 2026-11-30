@@ -31,7 +31,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../ui/tabs";
 import { AgentIconBadge } from "../../ai/AgentIconBadge";
 import { canSendWithAgent } from "../../ai/agentSendEligibility";
 import { notifyUserSkillsStatusChanged } from "../../ai/userSkillsStatusEvents";
-import { useProviderModelCatalog } from "../../ai/useProviderModelCatalog";
 
 import type {
   AgentPathInfo,
@@ -64,6 +63,7 @@ import {
 } from "../../../domain/aiSessionMessageCap";
 import { WebSearchSettings } from "./ai/WebSearchSettings";
 import { QuickMessagesSettings } from "./ai/QuickMessagesSettings";
+import { TitleModelPicker } from "./ai/TitleModelPicker";
 import type { AIQuickMessage } from "../../../infrastructure/ai/quickMessages";
 import { encryptField } from "../../../infrastructure/persistence/secureFieldAdapter";
 import { CursorSdkCard } from "./ai/CursorSdkCard";
@@ -81,52 +81,6 @@ import { splitCodebuddyEnv } from "./ai/codebuddyConfigEnv";
 type IdleWindow = Window & {
   requestIdleCallback?: (callback: IdleRequestCallback, options?: IdleRequestOptions) => number;
   cancelIdleCallback?: (handle: number) => void;
-};
-
-/** Provider + model pickers for the one-shot title model. Uses the cached
- * provider model catalog so opening settings does not re-fetch model lists. */
-const TitleModelPicker: React.FC<{
-  providers: ProviderConfig[];
-  value: TitleModelConfig | null;
-  onChange: (config: TitleModelConfig | null) => void;
-  t: (key: string) => string;
-}> = ({ providers, value, onChange, t }) => {
-  const enabledProviders = providers.filter((provider) => provider.enabled !== false);
-  const selectedProvider = enabledProviders.find((p) => p.id === value?.providerId) ?? enabledProviders[0];
-  const catalog = useProviderModelCatalog(selectedProvider, Boolean(selectedProvider));
-  const modelOptions = catalog.models.map((model) => ({ value: model.id, label: model.name || model.id }));
-  const activeModelId = value?.providerId === selectedProvider?.id && value.modelId
-    ? value.modelId
-    : (selectedProvider?.defaultModel ?? '');
-
-  if (enabledProviders.length === 0) {
-    return <span className="text-xs text-muted-foreground">{t('ai.chatHistory.titleModel.none')}</span>;
-  }
-
-  return (
-    <div className="flex flex-wrap items-center justify-end gap-2">
-      <Select
-        value={selectedProvider?.id ?? ''}
-        options={enabledProviders.map((p) => ({ value: p.id, label: p.name }))}
-        onChange={(providerId) => {
-          const provider = enabledProviders.find((p) => p.id === providerId);
-          onChange({ providerId, modelId: provider?.defaultModel ?? '' });
-        }}
-        className="w-40"
-        placeholder={t('ai.chatHistory.titleModel.providerPlaceholder')}
-      />
-      <Select
-        value={activeModelId}
-        options={modelOptions}
-        onChange={(modelId) => {
-          if (selectedProvider) onChange({ providerId: selectedProvider.id, modelId });
-        }}
-        className="w-48"
-        disabled={catalog.loading && !catalog.fetched}
-        placeholder={t('ai.chatHistory.titleModel.modelPlaceholder')}
-      />
-    </div>
-  );
 };
 
 function scheduleAfterFirstPaint(callback: () => void, delayMs = 0): () => void {
@@ -227,6 +181,8 @@ interface SettingsAITabProps {
   setAutoLlmTitle: (value: boolean | ((prev: boolean) => boolean)) => void;
   titleModel: TitleModelConfig | null;
   setTitleModel: (config: TitleModelConfig | null) => void;
+  agentProviderMap: Record<string, string>;
+  agentModelMap: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -240,7 +196,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
   removeProvider,
   activeProviderId,
   setActiveProviderId,
-  activeModelId: _activeModelId,
+  activeModelId,
   setActiveModelId,
   globalPermissionMode,
   setGlobalPermissionMode,
@@ -272,6 +228,8 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
   setAutoLlmTitle,
   titleModel,
   setTitleModel,
+  agentProviderMap,
+  agentModelMap,
 }) => {
   const {
     permissionGrants,
@@ -1444,6 +1402,10 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
                 >
                   <TitleModelPicker
                     providers={providers}
+                    activeProviderId={activeProviderId}
+                    activeModelId={activeModelId}
+                    agentProviderMap={agentProviderMap}
+                    agentModelMap={agentModelMap}
                     value={titleModel}
                     onChange={setTitleModel}
                     t={t}

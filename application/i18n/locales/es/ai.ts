@@ -693,6 +693,8 @@ export const esAiMessages: Messages = {
   'ai.chatHistory.titleModel': 'Modelo de título',
   'ai.chatHistory.titleModel.description': 'Proveedor y modelo usados para generar títulos. Elige un modelo pequeño y económico. Por defecto usa el modelo actual de Catty.',
   'ai.chatHistory.titleModel.none': 'No hay proveedores habilitados.',
+  'ai.chatHistory.titleModel.useCurrentCatty': 'Usar el modelo actual de Catty',
+  'ai.chatHistory.titleModel.unavailable': 'No disponible',
   'ai.chatHistory.titleModel.providerPlaceholder': 'Seleccionar proveedor',
   'ai.chatHistory.titleModel.modelPlaceholder': 'Seleccionar modelo',
 

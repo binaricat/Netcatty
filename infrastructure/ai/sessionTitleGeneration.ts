@@ -9,11 +9,17 @@
  * on the critical path of a turn.
  */
 import { generateText } from 'ai';
+import {
+  buildFallbackTitle,
+  SESSION_TITLE_MAX_CHARS,
+  SESSION_TITLE_PLACEHOLDER,
+} from '../../domain/aiSessionTitle';
+import { initializeModelPrivacy, protectModel, type ModelPrivacyBridge } from './harness/modelPrivacy';
+import { setReversibleModelPrivacy } from './harness/modelSecretRedaction';
 import { createModelFromConfig } from './sdk/providers';
 import type { ChatMessage, ProviderConfig } from './types';
 
-export const SESSION_TITLE_PLACEHOLDER = 'New Chat';
-export const SESSION_TITLE_MAX_CHARS = 50;
+export { buildFallbackTitle, SESSION_TITLE_MAX_CHARS, SESSION_TITLE_PLACEHOLDER };
 const TITLE_INPUT_MAX_CHARS = 600;
 const TITLE_INPUT_TOTAL_MAX_CHARS = 1200;
 
@@ -40,14 +46,6 @@ export interface SessionTitleGenerationOptions {
   signal?: AbortSignal;
   /** Test injection point; defaults to the SDK `generateText`. */
   generateTextImpl?: typeof generateText;
-}
-
-/** Deterministic fallback: first user message truncated to 50 chars + "...". */
-export function buildFallbackTitle(text: string): string {
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  return normalized.length > SESSION_TITLE_MAX_CHARS
-    ? `${normalized.slice(0, SESSION_TITLE_MAX_CHARS)}...`
-    : normalized;
 }
 
 /**
@@ -80,13 +78,24 @@ export function buildTitlePrompt(source: SessionTitleSource): string {
 /** Normalize a generated title: strip wrappers/prefix, collapse to one line, cap length. */
 export function normalizeGeneratedTitle(raw: string, fallback: string): string {
   let title = stripControlChars(raw ?? '').replace(/\s+/g, ' ').trim();
-  title = title.replace(/^(?:title\s*[:：]\s*)/i, '');
-  // Strip matching surrounding quotes / markdown bold or backticks.
+  // Strip wrapping quotes/markdown both before and after an optional `Title:` prefix.
+  title = title.replace(/^[`"“'*#]+|[`"”'*#]+$/g, '').trim();
+  title = title.replace(/^(?:title\s*[:：]\s*)/i, '').trim();
   title = title.replace(/^[`"“'*#]+|[`"”'*#]+$/g, '').trim();
   if (!title) return fallback;
-  return title.length > SESSION_TITLE_MAX_CHARS
-    ? `${title.slice(0, SESSION_TITLE_MAX_CHARS)}...`
+  const chars = Array.from(title);
+  return chars.length > SESSION_TITLE_MAX_CHARS
+    ? `${chars.slice(0, SESSION_TITLE_MAX_CHARS).join('')}...`
     : title;
+}
+
+type TitlePrivacyBridge = ModelPrivacyBridge & {
+  aiPrivacyClearSession?: (chatSessionId: string) => Promise<unknown>;
+};
+
+function getPrivacyBridge(): TitlePrivacyBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { netcatty?: TitlePrivacyBridge }).netcatty;
 }
 
 /**
@@ -97,21 +106,28 @@ export async function generateSessionLlmTitle(
   source: SessionTitleSource,
   options: SessionTitleGenerationOptions,
 ): Promise<string> {
-  const fallback = buildFallbackTitle(buildTitlePrompt(source));
+  const prompt = buildTitlePrompt(source);
+  const fallback = buildFallbackTitle(prompt);
   const config = options.config;
   if (!config || config.enabled === false || !config.defaultModel) return fallback;
-
-  const prompt = buildTitlePrompt(source);
   if (!prompt) return fallback;
 
   const generate = options.generateTextImpl ?? generateText;
+  const titleSessionId = `title_${options.chatSessionId}`;
+  const privacyBridge = getPrivacyBridge();
   try {
-    const model = createModelFromConfig(config, {
-      requireBridge: true,
-      chatSessionId: `title_${options.chatSessionId}`,
-      requestIdPrefix: `session-title_${options.chatSessionId}_`,
-      streamIdleTimeoutMs: 15_000,
-    });
+    const privacy = privacyBridge
+      ? await initializeModelPrivacy(privacyBridge, titleSessionId)
+      : undefined;
+    const model = protectModel(
+      createModelFromConfig(config, {
+        requireBridge: true,
+        chatSessionId: titleSessionId,
+        requestIdPrefix: `session-title_${options.chatSessionId}_`,
+        streamIdleTimeoutMs: 15_000,
+      }),
+      privacy,
+    );
     const result = await generate({
       model,
       instructions: TITLE_SYSTEM_PROMPT,
@@ -125,5 +141,10 @@ export async function generateSessionLlmTitle(
     return normalizeGeneratedTitle(result.text, fallback);
   } catch {
     return fallback;
+  } finally {
+    setReversibleModelPrivacy(titleSessionId, false);
+    if (privacyBridge?.aiPrivacyClearSession) {
+      void privacyBridge.aiPrivacyClearSession(titleSessionId).catch(() => {});
+    }
   }
 }

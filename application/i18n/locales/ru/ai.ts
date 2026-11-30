@@ -692,6 +692,8 @@ export const ruAiMessages: Messages = {
   'ai.chatHistory.titleModel': 'Модель для заголовков',
   'ai.chatHistory.titleModel.description': 'Провайдер и модель для создания заголовков. Выберите небольшую недорогую модель. По умолчанию — текущая модель Catty.',
   'ai.chatHistory.titleModel.none': 'Нет включённых провайдеров.',
+  'ai.chatHistory.titleModel.useCurrentCatty': 'Использовать текущую модель Catty',
+  'ai.chatHistory.titleModel.unavailable': 'Недоступно',
   'ai.chatHistory.titleModel.providerPlaceholder': 'Выбрать провайдер',
   'ai.chatHistory.titleModel.modelPlaceholder': 'Выбрать модель',
 

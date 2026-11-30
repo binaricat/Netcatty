@@ -517,6 +517,23 @@ function mergeAiMessageOrder(
   return [...ordered];
 }
 
+type AiSessionWorkspaceFields = {
+  scope?: { type?: string; targetId?: string };
+  workspaceNameSnapshot?: string;
+};
+
+function hasSameWorkspaceBinding(
+  a: AiSessionWorkspaceFields,
+  b: AiSessionWorkspaceFields,
+): boolean {
+  return (
+    a.scope?.type === 'workspace'
+    && Boolean(a.scope.targetId)
+    && b.scope?.type === 'workspace'
+    && a.scope.targetId === b.scope.targetId
+  );
+}
+
 function mergeAiSessionPair<T extends { id: string; updatedAt?: number; messages?: Array<{ id?: string; timestamp?: number }> }>(
   a: T,
   b: T,
@@ -542,7 +559,16 @@ function mergeAiSessionPair<T extends { id: string; updatedAt?: number; messages
   const messages = mergeAiMessageOrder(primary.messages ?? [], secondary.messages ?? []).map((key) => seen.get(key)!);
   const merged = { ...newer, messages, updatedAt: Math.max(a.updatedAt ?? 0, b.updatedAt ?? 0) } as T & {
     contextCompaction?: { compactedMessageCount: number };
+    workspaceNameSnapshot?: string;
   };
+  // Cloud payloads strip workspaceNameSnapshot because workspace titles are
+  // device-local. Keep the receiver's captured snapshot when the newer incoming
+  // update preserves the same workspace binding; drop it on rebind.
+  const newerFields = newer as T & AiSessionWorkspaceFields;
+  const olderFields = older as T & AiSessionWorkspaceFields;
+  if (!merged.workspaceNameSnapshot && olderFields.workspaceNameSnapshot && hasSameWorkspaceBinding(newerFields, olderFields)) {
+    merged.workspaceNameSnapshot = olderFields.workspaceNameSnapshot;
+  }
   const count = merged.contextCompaction?.compactedMessageCount;
   if (count && count > 0) {
     const portablePrefix = (items: typeof messages) => stripAiSessionPayloadForSync([{ messages: items.slice(0, count) }])[0].messages;

@@ -262,6 +262,8 @@ const SettingsAITabContainer: React.FC = () => {
                 setAutoLlmTitle={aiState.setAutoLlmTitle}
                 titleModel={aiState.titleModel}
                 setTitleModel={aiState.setTitleModel}
+                agentProviderMap={aiState.agentProviderMap}
+                agentModelMap={aiState.agentModelMap}
             />
         </AITabErrorBoundary>
     );

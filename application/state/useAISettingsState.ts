@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import {
   STORAGE_KEY_AI_PROVIDERS,
@@ -48,6 +48,7 @@ import {
   DEFAULT_AI_TOOL_OUTPUT_MAX_CHARS,
   normalizeAiToolOutputMaxChars,
 } from '../../domain/aiToolOutputLimit';
+import type { TitleModelConfig } from '../../domain/aiSessionTitle';
 import { AI_STATE_CHANGED_EVENT, emitAIStateChanged } from './aiStateEvents';
 import { getAIBridge } from './aiStateSnapshots';
 import { useStoredBoolean } from './useStoredBoolean';
@@ -56,21 +57,23 @@ import {
   readCommandBlocklistSetting,
 } from './commandBlocklistSettings';
 
-/** Provider + model chosen for one-shot session-title generation. */
-export interface TitleModelConfig {
-  providerId: string;
-  modelId: string;
-}
+export type { TitleModelConfig };
 
 function readTitleModelSetting(): TitleModelConfig | null {
   const stored = localStorageAdapter.read<unknown>(STORAGE_KEY_AI_TITLE_MODEL);
   if (!stored || typeof stored !== 'object') return null;
   const providerId = (stored as TitleModelConfig).providerId;
   const modelId = (stored as TitleModelConfig).modelId;
-  return typeof providerId === 'string' && providerId
-    && typeof modelId === 'string' && modelId
-    ? { providerId, modelId }
+  return typeof providerId === 'string' && providerId.trim()
+    && typeof modelId === 'string' && modelId.trim()
+    ? { providerId: providerId.trim(), modelId: modelId.trim() }
     : null;
+}
+
+function readAgentStringMap(key: string): Record<string, string> {
+  const stored = localStorageAdapter.read<unknown>(key);
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+  return stored as Record<string, string>;
 }
 
 function readPermissionMode(): AIPermissionMode {
@@ -173,6 +176,21 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
   const [titleModel, setTitleModelRaw] = useState<TitleModelConfig | null>(() =>
     readTitleModelSetting(),
   );
+  const titleModelRef = useRef(titleModel);
+  titleModelRef.current = titleModel;
+
+  const setTitleModel = useCallback((config: TitleModelConfig | null) => {
+    const normalized = config
+      && typeof config.providerId === 'string' && config.providerId.trim()
+      && typeof config.modelId === 'string' && config.modelId.trim()
+      ? { providerId: config.providerId.trim(), modelId: config.modelId.trim() }
+      : null;
+    titleModelRef.current = normalized;
+    setTitleModelRaw(normalized);
+    if (normalized) localStorageAdapter.write(STORAGE_KEY_AI_TITLE_MODEL, normalized);
+    else localStorageAdapter.remove(STORAGE_KEY_AI_TITLE_MODEL);
+    emitAIStateChanged(STORAGE_KEY_AI_TITLE_MODEL);
+  }, []);
 
   const setProviders = useCallback((value: ProviderConfig[] | ((prev: ProviderConfig[]) => ProviderConfig[])) => {
     setProvidersRaw((prev) => {
@@ -206,6 +224,9 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
       localStorageAdapter.writeString(STORAGE_KEY_AI_ACTIVE_PROVIDER, '');
       return '';
     });
+    if (titleModelRef.current?.providerId === id) {
+      setTitleModel(null);
+    }
 
     if (onRemoveProvider) {
       onRemoveProvider(id);
@@ -219,11 +240,13 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
     const cleanup = removeProviderReferences(id, agentProviderMap, agentModelMap);
     if (cleanup.providerMapChanged) {
       localStorageAdapter.write(STORAGE_KEY_AI_AGENT_PROVIDER_MAP, cleanup.agentProviderMap);
+      emitAIStateChanged(STORAGE_KEY_AI_AGENT_PROVIDER_MAP);
     }
     if (cleanup.modelMapChanged) {
       localStorageAdapter.write(STORAGE_KEY_AI_AGENT_MODEL_MAP, cleanup.agentModelMap);
+      emitAIStateChanged(STORAGE_KEY_AI_AGENT_MODEL_MAP);
     }
-  }, [onRemoveProvider, setProviders]);
+  }, [onRemoveProvider, setProviders, setTitleModel]);
 
   const setActiveProviderId = useCallback((id: string) => {
     setActiveProviderIdRaw(id);
@@ -309,12 +332,6 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
       emitAIStateChanged(STORAGE_KEY_AI_QUICK_MESSAGES);
       return next;
     });
-  }, []);
-  const setTitleModel = useCallback((config: TitleModelConfig | null) => {
-    setTitleModelRaw(config);
-    if (config) localStorageAdapter.write(STORAGE_KEY_AI_TITLE_MODEL, config);
-    else localStorageAdapter.remove(STORAGE_KEY_AI_TITLE_MODEL);
-    emitAIStateChanged(STORAGE_KEY_AI_TITLE_MODEL);
   }, []);
 
   useEffect(() => {
@@ -526,6 +543,12 @@ export function useAISettingsState() {
     STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION,
     true,
   );
+  const [agentProviderMap, setAgentProviderMapRaw] = useState<Record<string, string>>(() =>
+    readAgentStringMap(STORAGE_KEY_AI_AGENT_PROVIDER_MAP),
+  );
+  const [agentModelMap, setAgentModelMapRaw] = useState<Record<string, string>>(() =>
+    readAgentStringMap(STORAGE_KEY_AI_AGENT_MODEL_MAP),
+  );
 
   const setAiSessionMessageCap = useCallback((value: number) => {
     const normalizedValue = normalizeAiSessionMessageCap(value);
@@ -534,23 +557,32 @@ export function useAISettingsState() {
   }, []);
 
   useEffect(() => {
-    const syncMessageCap = (key: string | null) => {
-      if (key !== STORAGE_KEY_AI_SESSION_MESSAGE_CAP) return;
+    const syncSettingsOnlyKey = (key: string | null) => {
       try {
-        setAiSessionMessageCapRaw(
-          normalizeAiSessionMessageCap(
-            localStorageAdapter.readNumber(STORAGE_KEY_AI_SESSION_MESSAGE_CAP)
-              ?? DEFAULT_AI_SESSION_MESSAGE_CAP,
-          ),
-        );
+        switch (key) {
+          case STORAGE_KEY_AI_SESSION_MESSAGE_CAP:
+            setAiSessionMessageCapRaw(
+              normalizeAiSessionMessageCap(
+                localStorageAdapter.readNumber(STORAGE_KEY_AI_SESSION_MESSAGE_CAP)
+                  ?? DEFAULT_AI_SESSION_MESSAGE_CAP,
+              ),
+            );
+            break;
+          case STORAGE_KEY_AI_AGENT_PROVIDER_MAP:
+            setAgentProviderMapRaw(readAgentStringMap(STORAGE_KEY_AI_AGENT_PROVIDER_MAP));
+            break;
+          case STORAGE_KEY_AI_AGENT_MODEL_MAP:
+            setAgentModelMapRaw(readAgentStringMap(STORAGE_KEY_AI_AGENT_MODEL_MAP));
+            break;
+        }
       } catch (err) {
         console.warn('[useAISettingsState] Failed to process AI settings storage change', key, err);
       }
     };
 
-    const handleStorage = (event: StorageEvent) => syncMessageCap(event.key);
+    const handleStorage = (event: StorageEvent) => syncSettingsOnlyKey(event.key);
     const handleLocalStateChanged = (event: Event) => {
-      syncMessageCap((event as CustomEvent<{ key?: string }>).detail?.key ?? null);
+      syncSettingsOnlyKey((event as CustomEvent<{ key?: string }>).detail?.key ?? null);
     };
 
     window.addEventListener('storage', handleStorage);
@@ -567,11 +599,15 @@ export function useAISettingsState() {
     setAiSessionMessageCap,
     showTerminalSelectionAIAction,
     setShowTerminalSelectionAIAction,
+    agentProviderMap,
+    agentModelMap,
   }), [
     shared,
     aiSessionMessageCap,
     setAiSessionMessageCap,
     showTerminalSelectionAIAction,
     setShowTerminalSelectionAIAction,
+    agentProviderMap,
+    agentModelMap,
   ]);
 }

@@ -15,10 +15,10 @@ import type {
 } from '../infrastructure/ai/types';
 import type { VaultNote } from '../domain/models';
 import {
-  generateSessionLlmTitle,
   buildFallbackTitle,
-  SESSION_TITLE_PLACEHOLDER,
-} from '../infrastructure/ai/sessionTitleGeneration';
+  canAutoTitleSession,
+  resolveCattyEffectiveModel,
+} from '../domain/aiSessionTitle';
 import type { ExecutorContext } from '../infrastructure/ai/cattyAgent/executor';
 import {
   DEFAULT_MAX_ITERATIONS,
@@ -299,6 +299,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   undoLastTurnInSession,
   deleteSession,
   updateSessionTitle,
+  autoTitleSession,
   rebindSessionScope,
   exportSessionsBackup,
   importSessionsBackup,
@@ -321,8 +322,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   setAgentProvider,
   agentThinkingMap,
   setAgentThinking,
-  autoLlmTitle = true,
-  titleModel,
   updateProvider,
   globalPermissionMode,
   setGlobalPermissionMode,
@@ -1045,38 +1044,16 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     [providers, activeProviderId],
   );
 
-  const cattyAgentProvider = useMemo(() => {
-    const overrideId = agentProviderMap['catty'];
-    if (overrideId) {
-      const p = providers.find((cfg) => cfg.id === overrideId);
-      if (p) return p;
-    }
-    return activeProvider;
-  }, [agentProviderMap, providers, activeProvider]);
-
-  const cattyAgentModelId = useMemo(() => {
-    const trim = (s: string | undefined | null): string => (s ?? '').trim();
-    const overrideId = agentProviderMap['catty'];
-    const overrideProvider = overrideId
-      ? providers.find((cfg) => cfg.id === overrideId)
-      : undefined;
-    if (overrideProvider) {
-      return trim(agentModelMap['catty']) || trim(overrideProvider.defaultModel);
-    }
-    return trim(cattyAgentProvider?.defaultModel) || trim(activeModelId);
-  }, [agentModelMap, agentProviderMap, providers, cattyAgentProvider, activeModelId]);
-
-  // Resolve the model used for one-shot title generation: an explicit,
-  // user-picked title model if set, otherwise the current Catty provider/model.
-  const titleModelConfig = useMemo(() => {
-    const providerId = titleModel?.providerId || cattyAgentProvider?.id;
-    const modelId = titleModel?.modelId || cattyAgentModelId;
-    const base = titleModel?.providerId
-      ? providers.find((cfg) => cfg.id === titleModel.providerId)
-      : cattyAgentProvider;
-    if (!base || !base.enabled || !providerId || !modelId) return null;
-    return { ...base, id: providerId, defaultModel: modelId };
-  }, [titleModel, cattyAgentProvider, cattyAgentModelId, providers]);
+  const { provider: cattyAgentProvider, modelId: cattyAgentModelId } = useMemo(
+    () => resolveCattyEffectiveModel({
+      providers,
+      activeProviderId,
+      activeModelId,
+      agentProviderMap,
+      agentModelMap,
+    }),
+    [providers, activeProviderId, activeModelId, agentProviderMap, agentModelMap],
+  );
 
   const effectiveActiveProvider = currentAgentId === 'catty' ? cattyAgentProvider : activeProvider;
   const effectiveActiveModelId = currentAgentId === 'catty' ? cattyAgentModelId : activeModelId;
@@ -1699,49 +1676,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   }, [openSettingsWindow]);
 
 
-  /** Ref to always access latest sessions (avoids stale closure in autoTitleSession). */
+  /** Ref to always access latest sessions inside async send callbacks. */
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
-
-  // One title request per session at a time.
-  const titleInFlightRef = useRef<Set<string>>(new Set());
-
-  /**
-   * Auto-title a session if it still has the placeholder title. Writes a
-   * deterministic fallback immediately, then (when enabled and a model is
-   * configured) upgrades it with a one-shot LLM summary. The result is only
-   * applied if the session still exists AND still carries the fallback title,
-   * so a user edit during generation always wins.
-   */
-  const autoTitleSession = useCallback(async (
-    sessionId: string,
-    text: string,
-    signal?: AbortSignal,
-  ) => {
-    let s = sessionsRef.current.find(x => x.id === sessionId);
-    if (!s || (s.title && s.title !== SESSION_TITLE_PLACEHOLDER)) return;
-    const fallback = buildFallbackTitle(text);
-    // Always land the deterministic fallback first so the session is never
-    // stuck on "New Chat" while an LLM call is in flight.
-    updateSessionTitle(sessionId, fallback);
-    if (!autoLlmTitle || !titleModelConfig) return;
-    if (titleInFlightRef.current.has(sessionId)) return;
-    titleInFlightRef.current.add(sessionId);
-    try {
-      const generated = await generateSessionLlmTitle(
-        { messages: s.messages },
-        { config: titleModelConfig, chatSessionId: sessionId, signal },
-      );
-      // Re-read: session may have been deleted or renamed while awaiting.
-      s = sessionsRef.current.find(x => x.id === sessionId);
-      if (!s || (s.title && s.title !== fallback)) return;
-      updateSessionTitle(sessionId, generated);
-    } catch {
-      // Generation never throws; fallback was already applied above.
-    } finally {
-      titleInFlightRef.current.delete(sessionId);
-    }
-  }, [autoLlmTitle, titleModelConfig, updateSessionTitle]);
 
   const buildExecutorContextForScope = useCallback((scope: {
     type: 'terminal' | 'workspace' | 'global';
@@ -2064,7 +2001,14 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       }
       // Single title-generation trigger for both agent branches. Pass the
       // signal explicitly: sendToCattyAgent's finally removes its controller.
-      void autoTitleSession(sessionId, titleText, abortController.signal);
+      if (autoTitleSession) {
+        void autoTitleSession(sessionId, titleText, abortController.signal);
+      } else {
+        const current = sessionsRef.current.find((s) => s.id === sessionId);
+        if (canAutoTitleSession(current)) {
+          updateSessionTitle(sessionId, buildFallbackTitle(titleText));
+        }
+      }
     } finally {
       setIsSending(false);
       endSendForKey(sendGateKey);
@@ -2076,7 +2020,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     validateNoteMentions, loadCodexConfigModel,
     isStreaming, isUndoingLastTurn, activeProvider, effectiveActiveProvider, effectiveActiveModelId, selectedCattyThinking, scopeKey, currentAgentId,
     activeModelId, externalAgents,
-    createSession, addMessageToSession, updateMessageById, updateLastMessage,
+    createSession, addMessageToSession, updateMessageById, updateLastMessage, updateSessionTitle,
     setStreamingForScope,
     sendToExternalAgent, sendToCattyAgent, reportStreamError, autoTitleSession, t,
     abortControllersRef, terminalSessions, defaultTargetSession, providers, selectedAgentModel, updateSessionExternalSessionId,
@@ -2720,6 +2664,7 @@ const AI_CHAT_SIDE_PANEL_AI_STATE_KEYS = [
   'createSession',
   'deleteSession',
   'updateSessionTitle',
+  'autoTitleSession',
   'rebindSessionScope',
   'exportSessionsBackup',
   'importSessionsBackup',
@@ -2742,8 +2687,6 @@ const AI_CHAT_SIDE_PANEL_AI_STATE_KEYS = [
   'setAgentProvider',
   'agentThinkingMap',
   'setAgentThinking',
-  'autoLlmTitle',
-  'titleModel',
   'updateProvider',
   'globalPermissionMode',
   'setGlobalPermissionMode',

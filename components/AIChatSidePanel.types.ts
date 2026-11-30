@@ -10,7 +10,6 @@ import type {
   ProviderConfig,
   WebSearchConfig,
 } from '../infrastructure/ai/types';
-import type { TitleModelConfig } from '../application/state/useAISettingsState';
 import type { AIQuickMessage } from '../infrastructure/ai/quickMessages';
 import type { ExecutorContext } from '../infrastructure/ai/cattyAgent/executor';
 import type { Host, Snippet, VaultNote } from '../types';
@@ -45,6 +44,7 @@ export interface AIChatSidePanelProps {
   ) => Promise<{ sessionId: string; restored: { text: string; attachments: import('../infrastructure/ai/types').UploadedFile[]; selectedUserSkillSlugs: string[] } } | null>;
   deleteSession: (sessionId: string, scopeKey?: string) => void;
   updateSessionTitle: (sessionId: string, title: string) => void;
+  autoTitleSession?: (sessionId: string, text: string, signal?: AbortSignal) => void | Promise<void>;
   /** Issue #4015 R2: rebind a dangling chat to this panel's scope (panel action, never agent content). */
   rebindSessionScope?: (sessionId: string, scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] }) => void;
   /** Manual durability escape hatch: export the store to a JSON file (returns the path, '' when fixed-path). With `sessionIds`, exports only those chats. */
@@ -88,10 +88,6 @@ export interface AIChatSidePanelProps {
   agentThinkingMap: Record<string, string>;
   setAgentThinking: (agentId: string, thinkingLevel: string) => void;
   updateProvider?: (id: string, updates: Partial<ProviderConfig>) => void;
-
-  /** One-shot LLM title generation (local-only settings). */
-  autoLlmTitle?: boolean;
-  titleModel?: TitleModelConfig | null;
 
   // Safety
   globalPermissionMode: AIPermissionMode;

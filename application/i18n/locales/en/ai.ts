@@ -693,6 +693,8 @@ export const enAiMessages: Messages = {
   'ai.chatHistory.titleModel': 'Title model',
   'ai.chatHistory.titleModel.description': 'Provider and model used to generate chat titles. Pick a small, cheap model. Defaults to the current Catty model.',
   'ai.chatHistory.titleModel.none': 'No enabled provider available.',
+  'ai.chatHistory.titleModel.useCurrentCatty': 'Use current Catty model',
+  'ai.chatHistory.titleModel.unavailable': 'Unavailable',
   'ai.chatHistory.titleModel.providerPlaceholder': 'Select provider',
   'ai.chatHistory.titleModel.modelPlaceholder': 'Select model',
 

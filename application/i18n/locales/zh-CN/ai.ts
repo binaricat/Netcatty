@@ -693,6 +693,8 @@ export const zhCNAiMessages: Messages = {
   'ai.chatHistory.titleModel': '标题模型',
   'ai.chatHistory.titleModel.description': '用于生成会话标题的 provider 和模型，建议选小巧便宜的模型。默认使用当前 Catty 模型。',
   'ai.chatHistory.titleModel.none': '没有可用的 provider。',
+  'ai.chatHistory.titleModel.useCurrentCatty': '使用当前 Catty 模型',
+  'ai.chatHistory.titleModel.unavailable': '不可用',
   'ai.chatHistory.titleModel.providerPlaceholder': '选择 provider',
   'ai.chatHistory.titleModel.modelPlaceholder': '选择模型',
 

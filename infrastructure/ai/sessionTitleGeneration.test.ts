@@ -54,6 +54,8 @@ test('buildTitlePrompt falls back to attachment filenames for empty user text', 
 test('normalizeGeneratedTitle strips wrappers, prefixes, markdown and caps length', () => {
   assert.equal(normalizeGeneratedTitle('"SSH 连接超时排查"', 'fb'), 'SSH 连接超时排查');
   assert.equal(normalizeGeneratedTitle('Title: Fix login bug', 'fb'), 'Fix login bug');
+  assert.equal(normalizeGeneratedTitle('"Title: Fix login bug"', 'fb'), 'Fix login bug');
+  assert.equal(normalizeGeneratedTitle('**Title: Fix login bug**', 'fb'), 'Fix login bug');
   assert.equal(normalizeGeneratedTitle('**Fix login bug**', 'fb'), 'Fix login bug');
   assert.equal(normalizeGeneratedTitle('line one\nline two', 'fb'), 'line one line two');
   assert.equal(normalizeGeneratedTitle('', 'fallback'), 'fallback');
