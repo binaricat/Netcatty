@@ -1,0 +1,15 @@
+# Settings for the workflow scan in .github/workflows/plumber.yml.
+# Every Plumber check keeps its default. The one change is the list below.
+extends: plumber:default
+version: "2.0"
+
+github:
+  controls:
+    githubActionMustComeFromAuthorizedSources:
+      includePlumberDefaults: true
+      # The two third-party actions the workflows use, both recorded in actions.lock
+      trustedGithubActions:
+        # MSVC environment for the Windows builds (build.yml, build-et-binaries.yml)
+        - ilammy/msvc-dev-cmd
+        # Creates the GitHub release (build.yml)
+        - softprops/action-gh-release
