@@ -25,7 +25,7 @@ export type SettingsChromeSnapshot = {
   windowOpacity: number;
   showSftpTab: boolean;
   showHostTreeSidebar: boolean;
-  showTopTabsDragStrip: boolean;
+  removeTopTabsDragArea: boolean;
   showRecentHosts: boolean;
   hostClickBehavior: HostClickBehavior;
   showOnlyUngroupedHostsInRoot: boolean;
@@ -60,7 +60,7 @@ export const DEFAULT_SETTINGS_CHROME_SNAPSHOT: SettingsChromeSnapshot = Object.f
   windowOpacity: 1,
   showSftpTab: true,
   showHostTreeSidebar: true,
-  showTopTabsDragStrip: false,
+  removeTopTabsDragArea: false,
   showRecentHosts: true,
   hostClickBehavior: 'connect',
   showOnlyUngroupedHostsInRoot: false,
@@ -88,7 +88,7 @@ export function settingsChromeSnapshotsEqual(
     && a.windowOpacity === b.windowOpacity
     && a.showSftpTab === b.showSftpTab
     && a.showHostTreeSidebar === b.showHostTreeSidebar
-    && a.showTopTabsDragStrip === b.showTopTabsDragStrip
+    && a.removeTopTabsDragArea === b.removeTopTabsDragArea
     && a.showRecentHosts === b.showRecentHosts
     && a.hostClickBehavior === b.hostClickBehavior
     && a.showOnlyUngroupedHostsInRoot === b.showOnlyUngroupedHostsInRoot

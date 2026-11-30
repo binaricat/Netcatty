@@ -313,8 +313,8 @@ export const STORAGE_KEY_SHOW_ONLY_UNGROUPED_HOSTS_IN_ROOT = 'netcatty_show_only
 export const STORAGE_KEY_SHOW_SFTP_TAB = 'netcatty_show_sftp_tab_v1';
 export const STORAGE_KEY_SHOW_HOST_TREE_SIDEBAR = 'netcatty_show_host_tree_sidebar_v1';
 
-// Window chrome: restore the one-pixel drag strip above the top tabs
-export const STORAGE_KEY_SHOW_TOP_TABS_DRAG_STRIP = 'netcatty_show_top_tabs_drag_strip_v1';
+// Window chrome: remove the draggable space above the top tabs
+export const STORAGE_KEY_REMOVE_TOP_TABS_DRAG_AREA = 'netcatty_remove_top_tabs_drag_area_v1';
 
 // Shortcuts: Cmd/Ctrl+[1...9] and Ctrl+Tab skip pinned Vault/SFTP tabs
 export const STORAGE_KEY_SHELL_ONLY_TAB_NUMBER_SHORTCUTS = 'netcatty_shell_only_tab_number_shortcuts_v1';

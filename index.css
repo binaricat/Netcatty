@@ -733,8 +733,8 @@ html[data-theme-transition] *::after {
   app-region: none;
 }
 
-/* Move Windows tabs and caption controls to the physical top edge. Mac retains its inset titlebar. */
-html.platform-win32 [data-section="top-tabs-toolbar-row"] {
+/* Removing the Windows titlebar drag space moves tabs and caption controls up to the physical top edge. */
+html.platform-win32 [data-top-tabs-root][data-remove-top-tabs-drag-area="true"] [data-section="top-tabs-toolbar-row"] {
   height: 1.75rem;
 }
 

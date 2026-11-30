@@ -68,8 +68,8 @@ function SettingsAppearanceTab(props: {
   setShowSftpTab: (enabled: boolean) => void;
   showHostTreeSidebar: boolean;
   setShowHostTreeSidebar: (enabled: boolean) => void;
-  showTopTabsDragStrip: boolean;
-  setShowTopTabsDragStrip: (enabled: boolean) => void;
+  removeTopTabsDragArea: boolean;
+  setRemoveTopTabsDragArea: (enabled: boolean) => void;
   windowOpacity: number;
   setWindowOpacity: (opacity: number) => void;
   windowBackgroundBlur: boolean;
@@ -143,8 +143,8 @@ function SettingsAppearanceTab(props: {
     setShowSftpTab,
     showHostTreeSidebar,
     setShowHostTreeSidebar,
-    showTopTabsDragStrip,
-    setShowTopTabsDragStrip,
+    removeTopTabsDragArea,
+    setRemoveTopTabsDragArea,
     windowOpacity,
     setWindowOpacity,
     windowBackgroundBlur,
@@ -530,11 +530,11 @@ function SettingsAppearanceTab(props: {
           <Toggle checked={showHostTreeSidebar} onChange={setShowHostTreeSidebar} />
         </SettingRow>
         <SettingRow
-          anchorId="appearance-vault-top-tabs-drag-strip"
-          label={t('settings.vault.showTopTabsDragStrip')}
-          description={t('settings.vault.showTopTabsDragStripDesc')}
+          anchorId="appearance-vault-remove-top-tabs-drag-area"
+          label={t('settings.vault.removeTopTabsDragArea')}
+          description={t('settings.vault.removeTopTabsDragAreaDesc')}
         >
-          <Toggle checked={showTopTabsDragStrip} onChange={setShowTopTabsDragStrip} />
+          <Toggle checked={removeTopTabsDragArea} onChange={setRemoveTopTabsDragArea} />
         </SettingRow>
         <SettingRow
           anchorId="appearance-vault-auto-import-known-hosts"
