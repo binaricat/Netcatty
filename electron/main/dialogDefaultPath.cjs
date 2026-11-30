@@ -26,12 +26,15 @@ function normalizeDirectoryOptions(options) {
   const preferredDirectory = typeof options.preferredDirectory === "string"
     ? options.preferredDirectory.trim()
     : "";
+  const secondaryDirectory = typeof options.secondaryDirectory === "string"
+    ? options.secondaryDirectory.trim()
+    : "";
   const fallbackDirectory = typeof options.fallbackDirectory === "string"
     && FALLBACK_DIRECTORY_NAMES.has(options.fallbackDirectory)
     ? options.fallbackDirectory
     : null;
-  if (!preferredDirectory && !fallbackDirectory) return null;
-  return { preferredDirectory, fallbackDirectory };
+  if (!preferredDirectory && !secondaryDirectory && !fallbackDirectory) return null;
+  return { preferredDirectory, secondaryDirectory, fallbackDirectory };
 }
 
 function resolveFallbackDirectory(app, name) {
@@ -51,13 +54,11 @@ function resolveFallbackDirectory(app, name) {
 function resolveDialogDirectory(options, { app, fs, path }) {
   const normalized = normalizeDirectoryOptions(options);
   if (!normalized) return null;
-  const { preferredDirectory, fallbackDirectory } = normalized;
-  if (
-    preferredDirectory
-    && path.isAbsolute(preferredDirectory)
-    && isExistingDirectory(fs, preferredDirectory)
-  ) {
-    return preferredDirectory;
+  const { preferredDirectory, secondaryDirectory, fallbackDirectory } = normalized;
+  for (const directory of [preferredDirectory, secondaryDirectory]) {
+    if (directory && path.isAbsolute(directory) && isExistingDirectory(fs, directory)) {
+      return directory;
+    }
   }
   const fallback = resolveFallbackDirectory(app, fallbackDirectory);
   if (fallback && path.isAbsolute(fallback) && isExistingDirectory(fs, fallback)) {

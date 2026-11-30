@@ -5,6 +5,10 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { SftpFileEntry } from "../../types";
 import type { SftpStateApi } from "../../application/state/useSftpState";
 import { useSftpViewFileOps } from "./hooks/useSftpViewFileOps";
+import {
+  STORAGE_KEY_SFTP_DEFAULT_DOWNLOAD_DIR,
+  STORAGE_KEY_SFTP_LAST_DOWNLOAD_DIR,
+} from "../../infrastructure/config/storageKeys";
 
 const file = (
   name: string, size: number, type: SftpFileEntry["type"] = "file",
@@ -213,7 +217,7 @@ test("duplicate-name downloads keep captured paths and stop when the source conn
   }
 });
 
-test("download dialogs open in the configured default download folder", async () => {
+test("download dialogs remember confirmed choices without changing settings or remembering uploads", async () => {
   const globals = globalThis as typeof globalThis & {
     IS_REACT_ACT_ENVIRONMENT?: boolean;
     localStorage?: Storage;
@@ -221,6 +225,8 @@ test("download dialogs open in the configured default download folder", async ()
   const previousAct = globals.IS_REACT_ACT_ENVIRONMENT;
   const hadLocalStorage = Object.prototype.hasOwnProperty.call(globals, "localStorage");
   const previousLocalStorage = globals.localStorage;
+  const previousWindow = Object.getOwnPropertyDescriptor(globals, "window");
+  Object.defineProperty(globals, "window", { configurable: true, value: { confirm: () => true } });
   globals.IS_REACT_ACT_ENVIRONMENT = true;
   const store = new Map<string, string>();
   Object.defineProperty(globals, "localStorage", {
@@ -243,13 +249,24 @@ test("download dialogs open in the configured default download folder", async ()
   ]);
   const saveOptions: unknown[] = [];
   const directoryOptions: unknown[] = [];
+  let saveResult: string | null | undefined;
+  let directoryResult: string | null = "/picked-folder";
+  let directoryResults: string[] = [];
+  let packedConflict = false;
   const connection = { id: "conn-1", hostId: "host-1", hostLabel: "Host", currentPath: "/remote", isLocal: false };
   const pane = { connection, filenameEncoding: "auto" };
   const sftpRef = { current: {
     leftPane: pane, rightPane: pane,
     joinPath: (parent: string, name: string) => `${parent}/${name}`,
-    tryPackedDownload: async () => "regular",
+    tryPackedDownload: async () => {
+      if (packedConflict) {
+        packedConflict = false;
+        return "conflict";
+      }
+      return "regular";
+    },
     downloadToLocal: async () => "completed",
+    uploadExternalFolderPath: async () => [],
   } as unknown as SftpStateApi };
   let ops: ReturnType<typeof useSftpViewFileOps> | undefined;
   let renderer: ReactTestRenderer | undefined;
@@ -261,8 +278,14 @@ test("download dialogs open in the configured default download folder", async ()
       getOpenerForFileRef: { current: () => null },
       setOpenerForExtension: () => undefined,
       t: (key) => key,
-      showSaveDialog: async (name, _filters, options) => { saveOptions.push(options); return `/picked/${name}`; },
-      selectDirectory: async (_title, _defaultPath, options) => { directoryOptions.push(options); return "/picked"; },
+      showSaveDialog: async (name, _filters, options) => {
+        saveOptions.push(options);
+        return saveResult === undefined ? `/picked/${name}` : saveResult;
+      },
+      selectDirectory: async (_title, _defaultPath, options) => {
+        directoryOptions.push(options);
+        return directoryResults.length ? directoryResults.shift()! : directoryResult;
+      },
       getSftpIdForConnection: () => "sftp-1",
       statSftp: async (_id, path) => types.get(path) ?? null as unknown as SftpStatResult,
       listSftp: async () => [],
@@ -278,18 +301,60 @@ test("download dialogs open in the configured default download folder", async ()
     await act(async () => { await single(file("a.txt", 1)); });
     assert.deepEqual(saveOptions.at(-1), { fallbackDirectory: "downloads" },
       "unset preference falls back to the system Downloads folder");
+    assert.equal(store.get(STORAGE_KEY_SFTP_LAST_DOWNLOAD_DIR), "/picked", "Save As remembers the parent directory");
+    await act(async () => { await single(file("b.txt", 1)); });
+    assert.deepEqual(saveOptions.at(-1), { preferredDirectory: "/picked", fallbackDirectory: "downloads" },
+      "the next Save As opens in the last chosen folder");
 
-    store.set("netcatty_sftp_default_download_dir_v1", "/home/me/server-files");
+    store.delete(STORAGE_KEY_SFTP_LAST_DOWNLOAD_DIR);
+    store.set(STORAGE_KEY_SFTP_DEFAULT_DOWNLOAD_DIR, "/home/me/server-files");
     const configured = { preferredDirectory: "/home/me/server-files", fallbackDirectory: "downloads" };
     await act(async () => { await single(file("a.txt", 1)); });
     assert.deepEqual(saveOptions.at(-1), configured, "Save As opens in the configured folder");
+    const remembered = (preferredDirectory: string) => ({
+      preferredDirectory, secondaryDirectory: "/home/me/server-files", fallbackDirectory: "downloads",
+    });
     await act(async () => { await single(file("dir", 0, "directory")); });
-    assert.deepEqual(directoryOptions.at(-1), configured, "folder downloads use the configured folder");
+    assert.deepEqual(directoryOptions.at(-1), remembered("/picked"), "folder downloads prefer the last Save As folder");
+    assert.equal(store.get(STORAGE_KEY_SFTP_LAST_DOWNLOAD_DIR), "/picked-folder");
+    directoryResult = "/picked-batch";
     await act(async () => { await batch([file("a.txt", 1), file("b.txt", 1)]); });
-    assert.deepEqual(directoryOptions.at(-1), configured, "multi-select downloads use the configured folder");
+    assert.deepEqual(directoryOptions.at(-1), remembered("/picked-folder"), "multi-select prefers the last folder pick");
+    assert.equal(store.get(STORAGE_KEY_SFTP_LAST_DOWNLOAD_DIR), "/picked-batch");
+
+    packedConflict = true;
+    directoryResults = ["/initial-retry", "/picked-retry"];
+    await act(async () => { await single(file("dir", 0, "directory")); });
+    assert.deepEqual(directoryOptions.slice(-2), [remembered("/picked-batch"), remembered("/initial-retry")],
+      "packed-download retries see the preceding confirmed folder");
+    assert.equal(store.get(STORAGE_KEY_SFTP_LAST_DOWNLOAD_DIR), "/picked-retry");
+
+    for (const cancelled of [null, ""]) {
+      saveResult = cancelled;
+      directoryResult = cancelled;
+      await act(async () => {
+        await single(file("a.txt", 1));
+        await single(file("dir", 0, "directory"));
+        await batch([file("a.txt", 1), file("b.txt", 1)]);
+      });
+      assert.equal(store.get(STORAGE_KEY_SFTP_LAST_DOWNLOAD_DIR), "/picked-retry", "cancelled or empty picks preserve memory");
+    }
+
+    directoryResult = "/upload-only";
+    await act(async () => { await ops!.onUploadExternalFolderLeft(); });
+    assert.equal(directoryOptions.at(-1), undefined, "upload picker receives no download directory hints");
+    assert.equal(store.get(STORAGE_KEY_SFTP_LAST_DOWNLOAD_DIR), "/picked-retry", "uploads do not change download memory");
+
+    saveResult = "C:\\picked\\a.txt";
+    await act(async () => { await single(file("a.txt", 1)); });
+    assert.deepEqual(saveOptions.at(-1), remembered("/picked-retry"));
+    assert.equal(store.get(STORAGE_KEY_SFTP_LAST_DOWNLOAD_DIR), "C:\\picked", "Save As handles Windows parent paths");
+    assert.equal(store.get(STORAGE_KEY_SFTP_DEFAULT_DOWNLOAD_DIR), "/home/me/server-files", "the Settings default is preserved");
   } finally {
     await act(async () => { renderer?.unmount(); });
     globals.IS_REACT_ACT_ENVIRONMENT = previousAct;
+    if (previousWindow) Object.defineProperty(globals, "window", previousWindow);
+    else Reflect.deleteProperty(globals, "window");
     if (hadLocalStorage) {
       Object.defineProperty(globals, "localStorage", { configurable: true, writable: true, value: previousLocalStorage });
     } else {

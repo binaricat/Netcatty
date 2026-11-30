@@ -12,7 +12,10 @@ import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge"
 import { getFileExtension, getLanguageId, FileOpenerType, SystemAppInfo } from "../../../lib/sftpFileUtils";
 import { isNavigableDirectory } from "../utils";
 import { resolveDownloadSourceSnapshot } from "../../../application/state/sftp/downloadSourceSnapshot";
-import { getSftpDownloadDialogDirectoryOptions } from "../../../application/state/sftp/downloadLocation";
+import {
+  getSftpDownloadDialogDirectoryOptions,
+  rememberSftpDownloadDirectory,
+} from "../../../application/state/sftp/downloadLocation";
 import { reportSftpUploadResults } from "../reportSftpUploadResults";
 import { editorTabStore } from "../../../application/state/editorTabStore";
 import { popOutEditorTab } from "../../../application/state/editorWindowClient";
@@ -469,6 +472,7 @@ export const useSftpViewFileOps = ({
           getSftpDownloadDialogDirectoryOptions(),
         );
         if (!destination) return null;
+        rememberSftpDownloadDirectory(destination);
         localDirectory = destination;
         continue;
       }
@@ -547,6 +551,7 @@ export const useSftpViewFileOps = ({
             getSftpDownloadDialogDirectoryOptions(),
           );
           if (!selectedDirectory) return;
+          rememberSftpDownloadDirectory(selectedDirectory);
 
           // The picker may stay open while the remote entry changes again.
           const selectedSnapshot = await resolveDownloadSourceSnapshot(
@@ -601,6 +606,7 @@ export const useSftpViewFileOps = ({
           getSftpDownloadDialogDirectoryOptions(),
         );
         if (!targetPath) return;
+        rememberSftpDownloadDirectory(getParentPath(targetPath));
 
         const selectedSnapshot = await resolveDownloadSourceSnapshot(
           statSftp,
@@ -793,6 +799,7 @@ export const useSftpViewFileOps = ({
         getSftpDownloadDialogDirectoryOptions(),
       );
       if (!selectedDirectory) return;
+      rememberSftpDownloadDirectory(selectedDirectory);
 
       if (parents.every((parent) => parent === parents[0]) && files.every((file) => file.type !== "symlink")) {
         try {

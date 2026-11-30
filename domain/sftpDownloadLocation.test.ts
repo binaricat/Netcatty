@@ -22,3 +22,22 @@ test("buildSftpDownloadDialogDirectoryOptions always falls back to system Downlo
     fallbackDirectory: "downloads",
   });
 });
+
+test("last-used takes priority while retaining the settings default as a second choice", () => {
+  assert.deepEqual(buildSftpDownloadDialogDirectoryOptions(" /settings ", " /last-used "), {
+    preferredDirectory: "/last-used",
+    secondaryDirectory: "/settings",
+    fallbackDirectory: "downloads",
+  });
+  assert.deepEqual(buildSftpDownloadDialogDirectoryOptions(null, "/last-used"), {
+    preferredDirectory: "/last-used",
+    fallbackDirectory: "downloads",
+  });
+  assert.deepEqual(buildSftpDownloadDialogDirectoryOptions("/settings", "  "), {
+    preferredDirectory: "/settings",
+    fallbackDirectory: "downloads",
+  });
+  assert.deepEqual(buildSftpDownloadDialogDirectoryOptions(null, null), {
+    fallbackDirectory: "downloads",
+  });
+});
