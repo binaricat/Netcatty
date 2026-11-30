@@ -30,6 +30,7 @@ export const getAppLevelActions = (): Set<string> => {
     'openSftp',
     'quickSwitch',
     'newWorkspace',
+    'addSessionToWorkspace',
     'commandPalette',
     'portForwarding',
     'snippets',

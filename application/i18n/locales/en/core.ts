@@ -1061,6 +1061,7 @@ Highlight the focused split pane:
   'settings.shortcuts.binding.command-palette': 'Open Command Palette',
   'settings.shortcuts.binding.quick-switch': 'Quick Switch',
   'settings.shortcuts.binding.new-workspace': 'New Workspace',
+  'settings.shortcuts.binding.add-session-to-workspace': 'Add Session to Workspace',
   'settings.shortcuts.binding.snippets': 'Open Snippets',
   'settings.shortcuts.binding.broadcast': 'Switch the Broadcast Mode',
   'settings.shortcuts.binding.toggle-side-panel': 'Toggle Side Panel',

@@ -1046,6 +1046,7 @@ export const ruCoreMessages: Messages = {
   'settings.shortcuts.binding.command-palette': 'Открыть палитру команд',
   'settings.shortcuts.binding.quick-switch': 'Быстрое переключение',
   'settings.shortcuts.binding.new-workspace': 'Новая рабочая область',
+  'settings.shortcuts.binding.add-session-to-workspace': 'Добавить сессию в рабочую область',
   'settings.shortcuts.binding.snippets': 'Открыть сниппеты',
   'settings.shortcuts.binding.broadcast': 'Переключить режим трансляции',
   'settings.shortcuts.binding.toggle-opacity': 'Переключить прозрачность окна',

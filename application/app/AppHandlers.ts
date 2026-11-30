@@ -1218,6 +1218,15 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
         // button, but without having to open QS first.
         setAddToWorkspaceDialog({ mode: 'create' });
         break;
+      case 'addSessionToWorkspace': {
+        // Open the same append-mode picker the workspace tab context menu
+        // uses, targeting the currently active workspace. A standalone tab
+        // (or vault/settings) has no workspace to append into, so no-op.
+        const currentId = activeTabStore.getActiveTabId();
+        const activeWs = workspaces.find((w) => w.id === currentId);
+        if (activeWs) setAddToWorkspaceDialog({ mode: 'append', workspaceId: activeWs.id });
+        break;
+      }
       case 'portForwarding':
         // Navigate to vault and open port forwarding section
         setActiveTabId('vault');
