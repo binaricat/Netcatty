@@ -719,6 +719,8 @@ export const zhCNTerminalMessages: Messages = {
   'keychain.export.script': '脚本 *',
   'keychain.export.scriptPlaceholder': '导出脚本...',
   'keychain.export.missingCredentials': '主机未保存密码或密钥。请先为该主机添加密码凭据。',
+  'keychain.export.missingPublicKey': '此密钥没有公钥。请先在编辑页粘贴公钥，然后再试「导出并绑定」。',
+  'keychain.export.missingPublicKeyNote': '此密钥没有公钥。请先在密钥编辑页粘贴公钥，然后再导出。',
   'keychain.export.successTitle': '导出成功',
   'keychain.export.successMessage': '已导出公钥并绑定到 {host}',
   'keychain.export.failedTitle': '导出失败',

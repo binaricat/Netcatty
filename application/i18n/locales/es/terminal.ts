@@ -619,6 +619,10 @@ export const esTerminalMessages: Messages = {
   'keychain.export.scriptPlaceholder': 'Script de exportación...',
   'keychain.export.missingCredentials':
     'El host no tiene contraseña ni clave guardadas. Primero agrega credenciales de contraseña al host.',
+  'keychain.export.missingPublicKey':
+    'Esta clave no tiene clave pública. Ábrela en Editar, pega la clave pública y vuelve a intentar Exportar y adjuntar.',
+  'keychain.export.missingPublicKeyNote':
+    'Esta clave no tiene clave pública. Pégala en el editor de claves antes de exportar.',
   'keychain.export.successTitle': 'Exportación exitosa',
   'keychain.export.successMessage': 'Clave pública exportada y adjuntada a {host}',
   'keychain.export.failedTitle': 'Falló la exportación',
