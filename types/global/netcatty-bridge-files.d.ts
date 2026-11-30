@@ -4,10 +4,11 @@ declare global {
   /**
    * Opt-in directory hints for native open/save dialogs. The main process
    * opens `preferredDirectory` when it is an existing absolute directory and
-   * otherwise falls back to the named system folder.
+   * otherwise tries `secondaryDirectory` before the named system folder.
    */
   interface NetcattyDialogDirectoryOptions {
     preferredDirectory?: string;
+    secondaryDirectory?: string;
     fallbackDirectory?: "downloads";
   }
 
