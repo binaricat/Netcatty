@@ -1,9 +1,47 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildRdpClipboardItemData, fingerprintRdpClipboardPng, nextRdpClipboardGuardState, selectRdpClipboardData } from './rdpClipboard';
+import { buildRdpClipboardItemData, fingerprintRdpClipboardPng, nextRdpClipboardGuardState, selectRdpClipboardData, shouldPushLocalClipboardToRdp } from './rdpClipboard';
 
 const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
 const emptyState = { lastText: '', lastPngFingerprint: null };
+
+test('automatic local clipboard sync preserves staged file offers', () => {
+  assert.equal(shouldPushLocalClipboardToRdp({
+    clipboardSyncEnabled: true, viewOnly: false, stagedLocalFileCount: 2,
+  }), false);
+});
+
+test('explicit local clipboard push can replace staged files', () => {
+  assert.equal(shouldPushLocalClipboardToRdp({
+    clipboardSyncEnabled: true, viewOnly: false, stagedLocalFileCount: 2, force: true,
+  }), true);
+});
+
+test('disabled clipboard sync blocks automatic pushes but allows explicit pushes', () => {
+  for (const stagedLocalFileCount of [0, 2]) {
+    const input = { clipboardSyncEnabled: false, viewOnly: false, stagedLocalFileCount };
+    assert.equal(shouldPushLocalClipboardToRdp(input), false);
+    assert.equal(shouldPushLocalClipboardToRdp({ ...input, force: true }), true);
+  }
+});
+
+test('view-only mode blocks local clipboard pushes even when forced', () => {
+  for (const clipboardSyncEnabled of [false, true]) {
+    for (const stagedLocalFileCount of [0, 2]) {
+      for (const force of [false, true]) {
+        assert.equal(shouldPushLocalClipboardToRdp({
+          clipboardSyncEnabled, viewOnly: true, stagedLocalFileCount, force,
+        }), false);
+      }
+    }
+  }
+});
+
+test('automatic local clipboard sync is allowed with no staged files', () => {
+  assert.equal(shouldPushLocalClipboardToRdp({
+    clipboardSyncEnabled: true, viewOnly: false, stagedLocalFileCount: 0,
+  }), true);
+});
 
 test('mixed remote clipboard data preserves both local formats and does not echo on refocus', async () => {
   const snapshot = { text: 'caption', pngBytes };
