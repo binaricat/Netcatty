@@ -1,5 +1,5 @@
 import { Download, Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   abbreviateSqlType,
   buildStandaloneErSvg,
@@ -7,7 +7,11 @@ import {
   ER_CARD_ROW_HEIGHT,
   ER_CARD_WIDTH,
   erCardHeight,
+  erCardRects,
+  erRelationLabelText,
+  erRelationLabelWidth,
   erTableKey,
+  placeErRelationLabel,
 } from './erFormat';
 import { matchWorkbenchShortcut } from './shortcuts';
 import type {
@@ -16,8 +20,7 @@ import type {
   PluginWidgetEventCallback,
 } from './types';
 
-const GRID_GAP_X = 80;
-const GRID_GAP_Y = 56;
+const GRID_GAP_Y = 80;
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.5;
 
@@ -25,7 +28,7 @@ export interface PluginErCanvasProps extends PluginErCanvasWidgetProps {
   onWidgetEvent: PluginWidgetEventCallback;
 }
 
-function computeInitialPositions(tables: PluginErTable[]): Record<string, { x: number; y: number }> {
+function computeInitialPositions(tables: PluginErTable[], gapX: number): Record<string, { x: number; y: number }> {
   const result: Record<string, { x: number; y: number }> = {};
   const colsPerRow = Math.max(1, Math.min(4, Math.ceil(Math.sqrt(tables.length || 1))));
   const colY = Array.from({ length: colsPerRow }, () => 40);
@@ -37,7 +40,7 @@ function computeInitialPositions(tables: PluginErTable[]): Record<string, { x: n
       return;
     }
     const colIdx = index % colsPerRow;
-    const x = 40 + colIdx * (ER_CARD_WIDTH + GRID_GAP_X);
+    const x = 40 + colIdx * (ER_CARD_WIDTH + gapX);
     const y = colY[colIdx];
     result[key] = { x, y };
     colY[colIdx] = y + erCardHeight(table) + GRID_GAP_Y;
@@ -69,8 +72,10 @@ export function PluginErCanvas({
   relations = [],
   onWidgetEvent,
 }: PluginErCanvasProps) {
+  const gapX = relations.reduce((gap, rel) => Math.max(gap, erRelationLabelWidth(erRelationLabelText(rel)) + 32), 160);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>(() => computeInitialPositions(tables));
+  const relationMaskId = useId();
+  const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>(() => computeInitialPositions(tables, gapX));
   const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 });
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
   const [hoveredRelation, setHoveredRelation] = useState<number | null>(null);
@@ -83,7 +88,7 @@ export function PluginErCanvas({
 
   useEffect(() => {
     setPositions((prev) => {
-      const defaults = computeInitialPositions(tables);
+      const defaults = computeInitialPositions(tables, gapX);
       const next: Record<string, { x: number; y: number }> = {};
       for (const tbl of tables) {
         const key = erTableKey(tbl);
@@ -91,7 +96,17 @@ export function PluginErCanvas({
       }
       return next;
     });
-  }, [tableSignature, tables]);
+  }, [tableSignature, tables, gapX]);
+
+  const cardRects = useMemo(() => erCardRects(tables, positions), [tables, positions]);
+  const edgeBounds = {
+    x: Math.min(...cardRects.map((card) => card.x)) - 64,
+    y: Math.min(...cardRects.map((card) => card.y)) - 64,
+    width: 0,
+    height: 0,
+  };
+  edgeBounds.width = Math.max(...cardRects.map((card) => card.x + card.width)) - edgeBounds.x + 64;
+  edgeBounds.height = Math.max(...cardRects.map((card) => card.y + card.height)) - edgeBounds.y + 64;
 
   const tableLookup = useMemo(() => {
     const byKey = new Map<string, PluginErTable>();
@@ -262,13 +277,13 @@ export function PluginErCanvas({
   }, []);
 
   const resetLayout = useCallback(() => {
-    setPositions(computeInitialPositions(tables));
+    setPositions(computeInitialPositions(tables, gapX));
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(fitToView);
+      requestAnimationFrame(() => fitToViewRef.current());
     } else {
       fitToView();
     }
-  }, [tables, fitToView]);
+  }, [tables, gapX, fitToView]);
 
   const handleExportSvg = useCallback(() => {
     const palette = resolveCanvasPalette(containerRef.current);
@@ -360,6 +375,10 @@ export function PluginErCanvas({
           onPointerDown={handleCanvasPointerDown}
         >
           <defs>
+            <mask id={relationMaskId} maskUnits="userSpaceOnUse" {...edgeBounds}>
+              <rect {...edgeBounds} fill="white" />
+              {cardRects.map((card, index) => <rect key={index} {...card} fill="black" />)}
+            </mask>
             <pattern id="nc-er-dots" width="20" height="20" patternUnits="userSpaceOnUse">
               <circle cx="1" cy="1" r="1" fill="hsl(var(--border))" opacity="0.55" />
             </pattern>
@@ -394,15 +413,12 @@ export function PluginErCanvas({
               const isHovered = hoveredRelation === idx;
               const highlighted = isHovered || selectedTable === fromKey || selectedTable === toKey;
               const stroke = highlighted ? 'hsl(var(--primary))' : 'hsl(var(--muted-foreground))';
-              const midX = (x1 + x2) / 2;
-              const midY = (y1 + y2) / 2;
-              const edgeLabel = `${rel.fromColumn} -> ${rel.toColumn}${rel.onDelete ? ` (ON DELETE ${rel.onDelete})` : ''}`;
-              const labelWidth = Math.min(260, Math.max(72, edgeLabel.length * 6.2 + 14));
 
               return (
                 <g
                   key={rel.name ?? `${fromKey}.${rel.fromColumn}->${toKey}.${rel.toColumn}:${idx}`}
                   data-er-relation={`${rel.fromTable}.${rel.fromColumn}->${rel.toTable}.${rel.toColumn}`}
+                  mask={`url(#${relationMaskId})`}
                   onPointerEnter={() => setHoveredRelation(idx)}
                   onPointerLeave={() => setHoveredRelation(null)}
                 >
@@ -421,28 +437,6 @@ export function PluginErCanvas({
                   />
                   <circle cx={x1} cy={y1} r={3.5} fill={stroke} />
                   <circle cx={x2} cy={y2} r={3.5} fill="hsl(var(--background))" stroke={stroke} strokeWidth={1.8} />
-                  {isHovered && (
-                    <g transform={`translate(${midX - labelWidth / 2}, ${midY - 12})`}>
-                      <rect
-                        width={labelWidth}
-                        height={18}
-                        rx={4}
-                        fill="hsl(var(--popover))"
-                        stroke="hsl(var(--primary))"
-                        strokeWidth={1}
-                      />
-                      <text
-                        x={labelWidth / 2}
-                        y={12}
-                        textAnchor="middle"
-                        fontSize={10}
-                        fontFamily="var(--font-mono)"
-                        fill="hsl(var(--popover-foreground))"
-                      >
-                        {edgeLabel}
-                      </text>
-                    </g>
-                  )}
                 </g>
               );
             })}
@@ -558,6 +552,48 @@ export function PluginErCanvas({
                 </g>
               );
             })}
+            {/* Hover labels stay above cards, but only inside a free corridor. */}
+            {hoveredRelation !== null && (() => {
+              const rel = relations[hoveredRelation];
+              if (!rel) return null;
+              const fromTable = resolveTable(rel.fromTable);
+              const toTable = resolveTable(rel.toTable);
+              if (!fromTable || !toTable) return null;
+              const fromPos = positions[erTableKey(fromTable)] ?? { x: 0, y: 0 };
+              const toPos = positions[erTableKey(toTable)] ?? { x: 0, y: 0 };
+              const fromColIdx = Math.max(0, fromTable.columns.findIndex((col) => col.name === rel.fromColumn));
+              const toColIdx = Math.max(0, toTable.columns.findIndex((col) => col.name === rel.toColumn));
+              const midX = (fromPos.x + toPos.x + ER_CARD_WIDTH) / 2;
+              const midY = (fromPos.y + toPos.y) / 2 + ER_CARD_HEADER_HEIGHT
+                + (fromColIdx + toColIdx + 1) * ER_CARD_ROW_HEIGHT / 2;
+              const text = erRelationLabelText(rel);
+              const label = placeErRelationLabel(text, midX, midY, cardRects);
+              if (!label) return null;
+              return (
+                <g data-er-relation-label="" transform={`translate(${label.x}, ${label.y})`} pointerEvents="none">
+                  <rect
+                    width={label.width}
+                    height={label.height}
+                    rx={4}
+                    fill="hsl(var(--popover))"
+                    stroke="hsl(var(--primary))"
+                    strokeWidth={1}
+                  />
+                  <svg x={7} y={0} width={label.width - 14} height={label.height} overflow="hidden">
+                    <text
+                      x={(label.width - 14) / 2}
+                      y={12}
+                      textAnchor="middle"
+                      fontSize={10}
+                      fontFamily="var(--font-mono)"
+                      fill="hsl(var(--popover-foreground))"
+                    >
+                      {label.text}
+                    </text>
+                  </svg>
+                </g>
+              );
+            })()}
           </g>
         </svg>
       )}
