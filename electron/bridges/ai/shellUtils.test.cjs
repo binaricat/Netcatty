@@ -441,6 +441,28 @@ test("isDefaultPosixPromptLine matches Powerline separator idle prompts", () => 
   }
 });
 
+test("Powerline recognition matches Oh My Posh dracula username-only idle prompts", () => {
+  for (const prompt of [
+    "\uE0B6 root \uE0B0 ~ \uE0B0 \u2665 14:43 \uE0B0",
+    "\uE0B6root\uE0B0~\uE0B0\u2665 14:43\uE0B0",
+    "\uE0B6 \uF49C root \uE0B0 ~ \uE0B0 \u2665 14:43 \uE0B0",
+    "\uE0B6\uF49Croot\uE0B0~\uE0B0\u2665 14:43\uE0B0",
+    "root \uE0B0 ~ \uE0B0 \u2665 14:43 \uE0B0",
+    "\uE0B6\uE0B6 root \uE0B0 /opt/src \uE0B0 git:main \uE0B0",
+  ]) {
+    for (const suffix of ["", " "]) {
+      const visiblePrompt = `${prompt}${suffix}`;
+      assert.equal(isDefaultPosixPromptLine(visiblePrompt), true, visiblePrompt);
+      assert.equal(extractTrailingIdlePrompt(`welcome\r\n${visiblePrompt}`), visiblePrompt, visiblePrompt);
+    }
+    for (const input of [" ls", "echo"]) {
+      const line = `${prompt}${input}`;
+      assert.equal(isDefaultPosixPromptLine(line), false, line);
+      assert.equal(extractTrailingIdlePrompt(`welcome\r\n${line}`), "", line);
+    }
+  }
+});
+
 test("Powerline recognition rejects pending input, bare separators, and other PUA endings", () => {
   for (const line of [
     " ubuntu@VM-0-10-ubuntu \uE0B0 /opt/xxxx \uE0B0 ls",
@@ -449,11 +471,19 @@ test("Powerline recognition rejects pending input, bare separators, and other PU
     "~/src \uE0B0 echo hi",
     "proj \uE0B0 ",
     "copied output \uE0B0 ",
+    "\uE0B6 copied output \uE0B0 ~ \uE0B0 ",
+    "\uE0B6 root \uE0B0 proj \uE0B0 ",
+    "\uE0B6 root ~ \uE0B0 ",
+    "\uE0B6 \uF49C\uF49C\uF49C\uF49C\uF49C root \uE0B0 ~ \uE0B0 ",
+    "\uE0B6\uE0B0\uE0B7 ",
     " ubuntu@VM-0-10-ubuntu  /opt/xxxx ",
     ...Array.from({ length: 8 }, (_, i) => String.fromCharCode(0xE0B0 + i))
       .flatMap(separator => [separator, `${separator} `]),
     ...[0xE000, 0xE0AF, 0xE0B8, 0xF000, 0xF8FF]
-      .map(code => `~/src ${String.fromCharCode(code)} `),
+      .flatMap(code => [
+        `~/src ${String.fromCharCode(code)} `,
+        `\uE0B6 root \uE0B0 ~ \uE0B0 \u2665 14:43 ${String.fromCharCode(code)} `,
+      ]),
   ]) {
     assert.equal(isDefaultPosixPromptLine(line), false, line);
     assert.equal(extractTrailingIdlePrompt(`welcome\r\n${line}`), "", line);

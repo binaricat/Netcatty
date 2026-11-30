@@ -152,7 +152,7 @@ const POWERLEVEL10K_PROMPT_PATTERN =
   /^(?:[^\s@]+@[^\s:]+\s+)?[^\s❯][^❯\r\n]*\s+❯$/;
 
 const POWERLINE_PROMPT_PATTERN =
-  /^\s*(?:[\uE0B0-\uE0B7]\s*)?(?:[^\s@\uE0B0-\uE0B7]+@[^\s:\uE0B0-\uE0B7]+|[~/])[^\r\n]*[\uE0B0-\uE0B7]$/;
+  /^\s*(?:[\uE0B0-\uE0B7]\s*)*(?:[^\s@\uE0B0-\uE0B7]+@[^\s:\uE0B0-\uE0B7]+|(?:[\uE000-\uE0AF\uE0B8-\uF8FF]{1,4}\s*)?[A-Za-z0-9_.-]+\s*(?:[\uE0B0-\uE0B7]\s*)+[~/]|[~/])[^\r\n]*[\uE0B0-\uE0B7]$/;
 
 // Oh My Zsh default theme (robbyrussell): leading ➜ (U+279C) then cwd (%c),
 // optionally ` git:(branch)` and a dirty/clean marker. Idle forms look like
