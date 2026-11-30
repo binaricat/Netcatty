@@ -619,6 +619,10 @@ export const enTerminalMessages: Messages = {
   'keychain.export.scriptPlaceholder': 'Export script...',
   'keychain.export.missingCredentials':
     'Host has no saved password or key. Please add password credentials to the host first.',
+  'keychain.export.missingPublicKey':
+    'This key has no public key. Open Edit, paste the public key, then try Export and Attach again.',
+  'keychain.export.missingPublicKeyNote':
+    'This key has no public key. Paste it in the key editor before exporting.',
   'keychain.export.successTitle': 'Export Successful',
   'keychain.export.successMessage': 'Public key exported and attached to {host}',
   'keychain.export.failedTitle': 'Export Failed',

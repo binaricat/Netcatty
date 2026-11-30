@@ -719,6 +719,8 @@ export const zhTWTerminalMessages: Messages = {
   'keychain.export.script': '指令碼 *',
   'keychain.export.scriptPlaceholder': '匯出指令碼...',
   'keychain.export.missingCredentials': '主機未儲存密碼或金鑰。請先為該主機新增密碼憑證。',
+  'keychain.export.missingPublicKey': '此金鑰沒有公鑰。請先在編輯頁貼上公鑰，然後再試「匯出並繫結」。',
+  'keychain.export.missingPublicKeyNote': '此金鑰沒有公鑰。請先在金鑰編輯頁貼上公鑰，然後再匯出。',
   'keychain.export.successTitle': '匯出成功',
   'keychain.export.successMessage': '已匯出公鑰並繫結到 {host}',
   'keychain.export.failedTitle': '匯出失敗',

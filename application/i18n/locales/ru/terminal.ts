@@ -636,6 +636,8 @@ export const ruTerminalMessages: Messages = {
   'keychain.export.script': 'Скрипт *',
   'keychain.export.scriptPlaceholder': 'Скрипт экспорта...',
   'keychain.export.missingCredentials': 'У хоста нет сохранённого пароля или ключа. Сначала добавьте в хост учётные данные с паролем.',
+  'keychain.export.missingPublicKey': 'У этого ключа нет публичного ключа. Откройте «Редактировать», вставьте публичный ключ и снова нажмите «Экспортировать и привязать».',
+  'keychain.export.missingPublicKeyNote': 'У этого ключа нет публичного ключа. Вставьте его в редакторе ключа перед экспортом.',
   'keychain.export.successTitle': 'Экспорт выполнен успешно',
   'keychain.export.successMessage': 'Публичный ключ экспортирован и привязан к {host}',
   'keychain.export.failedTitle': 'Ошибка экспорта',
