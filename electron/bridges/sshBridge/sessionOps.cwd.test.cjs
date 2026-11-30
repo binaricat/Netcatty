@@ -889,6 +889,113 @@ test("cwd probe couples login-shell fallback to home fallback when unset", async
 
   assert.match(command, /ALLOW_HOME_FALLBACK=0/);
   assert.match(command, /ALLOW_LOGIN_FALLBACK=0/);
+  assert.equal(command.includes('print (bp != "" ? bp : start)'), false);
+  assert.equal(command.includes('[ -n "$pid" ] || pid="$login"'), false);
+});
+
+async function captureCwdProbeScript(options) {
+  let script = "";
+  const api = makeApi({
+    shellPid: options.shellPid || "7259",
+    connRef: { count: 1 },
+    stream: {},
+    conn: {
+      exec(_command, callback) {
+        callback(null, makePwdStream("/opt", options.shellPid || "7259"));
+      },
+    },
+  }, [], {
+    quoteShellArg(value) {
+      if (value.startsWith("SELF=")) script = value;
+      return quoteShellArg(value);
+    },
+  });
+  await api.getSessionPwd(null, { sessionId: "session-1", ...options });
+  assert.ok(script, "expected inner POSIX cwd probe script");
+  return script;
+}
+
+test("cwd probe respects ALLOW_LOGIN_FALLBACK for nested shells when idle or running a foreground command (#4583, #2886)", async () => {
+  const { spawnSync } = require("node:child_process");
+  const idleTree = [
+    "7258 1 Ss sshd-session",
+    "7259 7258 Ss bash",
+    "7263 7259 S+ sudo",
+    "7265 7263 Ss sudo",
+    "7266 7265 S+ bash",
+  ].join("\n") + "\n";
+  const sleepTree = [
+    "7258 1 Ss sshd-session",
+    "7259 7258 Ss bash",
+    "7263 7259 S+ sudo",
+    "7265 7263 Ss sudo",
+    "7266 7265 S bash",
+    "7380 7266 S+ sleep",
+  ].join("\n") + "\n";
+
+  const runProbe = (script, psOutput, readlinkMode = "both") => spawnSync("sh", ["-c", `
+    ps() { printf '%s' "$TEST_PS_OUTPUT"; }
+    readlink() {
+      case "$1" in
+        /proc/7259/cwd) printf '/root\\n'; return 0 ;;
+        /proc/7266/cwd)
+          if [ "$TEST_READLINK_MODE" = "both" ]; then
+            printf '/opt\\n'; return 0
+          fi
+          return 1 ;;
+        *) return 1 ;;
+      esac
+    }
+    lsof() { return 1; }
+    ${script}
+  `], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      TEST_PS_OUTPUT: psOutput,
+      TEST_READLINK_MODE: readlinkMode,
+    },
+  });
+
+  const strictScript = await captureCwdProbeScript({
+    allowHomeFallback: false,
+    allowLoginShellFallback: false,
+  });
+  assert.match(strictScript, /ALLOW_LOGIN_FALLBACK=0/);
+  assert.equal(strictScript.includes('print (bp != "" ? bp : start)'), false);
+  assert.equal(strictScript.includes('[ -n "$pid" ] || pid="$login"'), false);
+
+  // Idle nested shell: picks deepest foreground shell 7266 (#1065).
+  const strictIdle = runProbe(strictScript, idleTree, "both");
+  assert.equal(strictIdle.status, 0, strictIdle.stderr);
+  assert.equal(strictIdle.stdout, "/opt\n");
+
+  // Running `sleep 10` in nested shell: no foreground shell exists; must fail
+  // closed instead of returning outer login shell 7259's /root (#4583).
+  const strictSleep = runProbe(strictScript, sleepTree, "both");
+  assert.equal(strictSleep.status, 1, strictSleep.stderr);
+  assert.equal(strictSleep.stdout, "");
+
+  // Unreadable foreground sudo shell with fallback disabled: fails closed.
+  const strictUnreadable = runProbe(strictScript, idleTree, "login-only");
+  assert.equal(strictUnreadable.status, 1, strictUnreadable.stderr);
+  assert.equal(strictUnreadable.stdout, "");
+
+  const loginFallbackScript = await captureCwdProbeScript({
+    allowHomeFallback: false,
+    allowLoginShellFallback: true,
+  });
+  assert.match(loginFallbackScript, /ALLOW_LOGIN_FALLBACK=1/);
+
+  // Unreadable foreground sudo shell with fallback enabled: returns login cwd (#2886).
+  const fallbackUnreadable = runProbe(loginFallbackScript, idleTree, "login-only");
+  assert.equal(fallbackUnreadable.status, 0, fallbackUnreadable.stderr);
+  assert.equal(fallbackUnreadable.stdout, "/root\n");
+
+  // Running command with login fallback enabled: falls back to login shell cwd.
+  const fallbackSleep = runProbe(loginFallbackScript, sleepTree, "both");
+  assert.equal(fallbackSleep.status, 0, fallbackSleep.stderr);
+  assert.equal(fallbackSleep.stdout, "/root\n");
 });
 
 test("getSessionPwd skips extra exec when singleChannelSsh is set", async () => {
