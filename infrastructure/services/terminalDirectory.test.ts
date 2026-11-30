@@ -167,7 +167,7 @@ test('WSL directory IO uses the owning session and never falls back to a Windows
       return { success: true, cwd, directoryState: { cwd, home: cwd, provider: 'FileSystem',
         revision: 1, shellKind: 'wsl', pathFlavor: 'posix' } };
     },
-    readWslSessionDirectory: async (...args: [string, string, string]) => {
+    readLocalSessionDirectory: async (...args: [string, string, string]) => {
       calls.push(args);
       if (args[1] === 'list') return { success: true, home: cwd, files: [{ type: 'directory', name: "child's folder" }] };
       return { success: true, path: '/mnt/c/destination' };

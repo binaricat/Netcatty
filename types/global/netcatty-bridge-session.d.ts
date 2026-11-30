@@ -253,13 +253,13 @@ declare global {
       },
     ): Promise<{ success: boolean; cwd?: string; error?: string; directoryState?: {
       revision: number;
-      shellKind: 'powershell' | 'cmd' | 'git-bash' | 'wsl';
+      shellKind: 'powershell' | 'cmd' | 'git-bash' | 'wsl' | 'cygwin';
       pathFlavor: 'win32' | 'posix';
       provider: string;
       cwd: string | null;
       home: string | null;
     } }>;
-    readWslSessionDirectory?(sessionId: string, operation: 'list' | 'realpath', path: string): Promise<{
+    readLocalSessionDirectory?(sessionId: string, operation: 'list' | 'realpath', path: string): Promise<{
       success: boolean;
       error?: 'unavailable' | 'readFailed' | 'accessDenied';
       files?: Pick<import('../../domain/models').RemoteFile, 'name' | 'type' | 'linkTarget' | 'hidden'>[];

@@ -24,3 +24,5 @@ export function isDiscoveredGitBash(
 ): boolean {
   return isSharedDiscoveredGitBash(shell, discoveredCommand);
 }
+
+export { isDiscoveredCygwin } from "@/lib/localShell.cjs";
