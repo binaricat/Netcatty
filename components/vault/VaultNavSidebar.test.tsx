@@ -121,7 +121,11 @@ test('VaultNavSidebar supports drag-and-drop reorder (expanded + collapsed), sho
     setCollapsedExternally = setCollapsed;
     setPluginsExternally = setPluginIds;
 
-    const nav = useVaultNavConfig({ activePluginIds: pluginIds, pluginsLoading: false });
+    const nav = useVaultNavConfig({
+      activePluginIds: pluginIds,
+      pluginsLoading: false,
+      pluginsAvailable: true,
+    });
 
     const makeDescriptor = (id: VaultNavItemId): VaultNavItemDescriptor => ({
       id,
