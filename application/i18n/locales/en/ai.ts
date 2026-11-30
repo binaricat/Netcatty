@@ -688,6 +688,13 @@ export const enAiMessages: Messages = {
   'ai.chatHistory.messageCap': 'Messages kept per chat',
   'ai.chatHistory.messageCap.description': 'Maximum number of messages stored per chat (50–2000). Lowering it drops the oldest messages from storage on the next write. Larger values increase storage and cloud-sync size.',
   'ai.chatHistory.messageCap.unit': 'messages',
+  'ai.chatHistory.autoLlmTitle': 'Auto-generate chat titles',
+  'ai.chatHistory.autoLlmTitle.description': 'Use a small one-shot LLM call to write a short title after the first message. Falls back to the first line if unavailable. Local setting only.',
+  'ai.chatHistory.titleModel': 'Title model',
+  'ai.chatHistory.titleModel.description': 'Provider and model used to generate chat titles. Pick a small, cheap model. Defaults to the current Catty model.',
+  'ai.chatHistory.titleModel.none': 'No enabled provider available.',
+  'ai.chatHistory.titleModel.providerPlaceholder': 'Select provider',
+  'ai.chatHistory.titleModel.modelPlaceholder': 'Select model',
 
   // AI Error
   'ai.codex.bridgeError': 'Codex main-process handlers are not loaded yet. Fully restart Netcatty, or restart the Electron dev process, then try again.',

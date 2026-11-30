@@ -18,6 +18,7 @@ import type {
   ProviderConfig,
   WebSearchConfig,
 } from "../../../infrastructure/ai/types";
+import type { TitleModelConfig } from "../../../application/state/useAISettingsState";
 import type { ManagedAgentKey } from "../../../infrastructure/ai/managedAgents";
 import { PROVIDER_PRESETS } from "../../../infrastructure/ai/types";
 import { withOpencodeGoAutoConfiguredModel, shouldAutoActivateOpencodeGo } from "../../../infrastructure/ai/opencodeGo";
@@ -30,6 +31,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../ui/tabs";
 import { AgentIconBadge } from "../../ai/AgentIconBadge";
 import { canSendWithAgent } from "../../ai/agentSendEligibility";
 import { notifyUserSkillsStatusChanged } from "../../ai/userSkillsStatusEvents";
+import { useProviderModelCatalog } from "../../ai/useProviderModelCatalog";
 
 import type {
   AgentPathInfo,
@@ -79,6 +81,52 @@ import { splitCodebuddyEnv } from "./ai/codebuddyConfigEnv";
 type IdleWindow = Window & {
   requestIdleCallback?: (callback: IdleRequestCallback, options?: IdleRequestOptions) => number;
   cancelIdleCallback?: (handle: number) => void;
+};
+
+/** Provider + model pickers for the one-shot title model. Uses the cached
+ * provider model catalog so opening settings does not re-fetch model lists. */
+const TitleModelPicker: React.FC<{
+  providers: ProviderConfig[];
+  value: TitleModelConfig | null;
+  onChange: (config: TitleModelConfig | null) => void;
+  t: (key: string) => string;
+}> = ({ providers, value, onChange, t }) => {
+  const enabledProviders = providers.filter((provider) => provider.enabled !== false);
+  const selectedProvider = enabledProviders.find((p) => p.id === value?.providerId) ?? enabledProviders[0];
+  const catalog = useProviderModelCatalog(selectedProvider, Boolean(selectedProvider));
+  const modelOptions = catalog.models.map((model) => ({ value: model.id, label: model.name || model.id }));
+  const activeModelId = value?.providerId === selectedProvider?.id && value.modelId
+    ? value.modelId
+    : (selectedProvider?.defaultModel ?? '');
+
+  if (enabledProviders.length === 0) {
+    return <span className="text-xs text-muted-foreground">{t('ai.chatHistory.titleModel.none')}</span>;
+  }
+
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <Select
+        value={selectedProvider?.id ?? ''}
+        options={enabledProviders.map((p) => ({ value: p.id, label: p.name }))}
+        onChange={(providerId) => {
+          const provider = enabledProviders.find((p) => p.id === providerId);
+          onChange({ providerId, modelId: provider?.defaultModel ?? '' });
+        }}
+        className="w-40"
+        placeholder={t('ai.chatHistory.titleModel.providerPlaceholder')}
+      />
+      <Select
+        value={activeModelId}
+        options={modelOptions}
+        onChange={(modelId) => {
+          if (selectedProvider) onChange({ providerId: selectedProvider.id, modelId });
+        }}
+        className="w-48"
+        disabled={catalog.loading && !catalog.fetched}
+        placeholder={t('ai.chatHistory.titleModel.modelPlaceholder')}
+      />
+    </div>
+  );
 };
 
 function scheduleAfterFirstPaint(callback: () => void, delayMs = 0): () => void {
@@ -175,6 +223,10 @@ interface SettingsAITabProps {
   setQuickMessages: (value: AIQuickMessage[] | ((prev: AIQuickMessage[]) => AIQuickMessage[])) => void;
   showTerminalSelectionAIAction: boolean;
   setShowTerminalSelectionAIAction: (value: boolean | ((prev: boolean) => boolean)) => void;
+  autoLlmTitle: boolean;
+  setAutoLlmTitle: (value: boolean | ((prev: boolean) => boolean)) => void;
+  titleModel: TitleModelConfig | null;
+  setTitleModel: (config: TitleModelConfig | null) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -216,6 +268,10 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
   setQuickMessages,
   showTerminalSelectionAIAction,
   setShowTerminalSelectionAIAction,
+  autoLlmTitle,
+  setAutoLlmTitle,
+  titleModel,
+  setTitleModel,
 }) => {
   const {
     permissionGrants,
@@ -1369,6 +1425,31 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
                   <span className="text-xs text-muted-foreground">{t('ai.chatHistory.messageCap.unit')}</span>
                 </div>
               </SettingRow>
+              <SettingRow
+                anchorId="ai-chat-history-auto-llm-title"
+                label={t('ai.chatHistory.autoLlmTitle')}
+                description={t('ai.chatHistory.autoLlmTitle.description')}
+              >
+                <Toggle
+                  checked={autoLlmTitle}
+                  onChange={setAutoLlmTitle}
+                  ariaLabel={t('ai.chatHistory.autoLlmTitle')}
+                />
+              </SettingRow>
+              {autoLlmTitle && (
+                <SettingRow
+                  anchorId="ai-chat-history-title-model"
+                  label={t('ai.chatHistory.titleModel')}
+                  description={t('ai.chatHistory.titleModel.description')}
+                >
+                  <TitleModelPicker
+                    providers={providers}
+                    value={titleModel}
+                    onChange={setTitleModel}
+                    t={t}
+                  />
+                </SettingRow>
+              )}
             </SettingCard>
           </SettingsSection>
 

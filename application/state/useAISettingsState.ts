@@ -19,6 +19,8 @@ import {
   STORAGE_KEY_AI_WEB_SEARCH,
   STORAGE_KEY_AI_QUICK_MESSAGES,
   STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION,
+  STORAGE_KEY_AI_AUTO_LLM_TITLE,
+  STORAGE_KEY_AI_TITLE_MODEL,
 } from '../../infrastructure/config/storageKeys';
 import type { AIQuickMessage } from '../../infrastructure/ai/quickMessages';
 import { sanitizeQuickMessages } from '../../infrastructure/ai/quickMessages';
@@ -53,6 +55,23 @@ import {
   persistCommandBlocklistSetting,
   readCommandBlocklistSetting,
 } from './commandBlocklistSettings';
+
+/** Provider + model chosen for one-shot session-title generation. */
+export interface TitleModelConfig {
+  providerId: string;
+  modelId: string;
+}
+
+function readTitleModelSetting(): TitleModelConfig | null {
+  const stored = localStorageAdapter.read<unknown>(STORAGE_KEY_AI_TITLE_MODEL);
+  if (!stored || typeof stored !== 'object') return null;
+  const providerId = (stored as TitleModelConfig).providerId;
+  const modelId = (stored as TitleModelConfig).modelId;
+  return typeof providerId === 'string' && providerId
+    && typeof modelId === 'string' && modelId
+    ? { providerId, modelId }
+    : null;
+}
 
 function readPermissionMode(): AIPermissionMode {
   const stored = localStorageAdapter.readString(STORAGE_KEY_AI_PERMISSION_MODE);
@@ -149,6 +168,10 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
   );
   const [quickMessages, setQuickMessagesRaw] = useState<AIQuickMessage[]>(() =>
     sanitizeQuickMessages(localStorageAdapter.read<unknown>(STORAGE_KEY_AI_QUICK_MESSAGES)),
+  );
+  const [autoLlmTitle, setAutoLlmTitle] = useStoredBoolean(STORAGE_KEY_AI_AUTO_LLM_TITLE, true);
+  const [titleModel, setTitleModelRaw] = useState<TitleModelConfig | null>(() =>
+    readTitleModelSetting(),
   );
 
   const setProviders = useCallback((value: ProviderConfig[] | ((prev: ProviderConfig[]) => ProviderConfig[])) => {
@@ -287,6 +310,12 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
       return next;
     });
   }, []);
+  const setTitleModel = useCallback((config: TitleModelConfig | null) => {
+    setTitleModelRaw(config);
+    if (config) localStorageAdapter.write(STORAGE_KEY_AI_TITLE_MODEL, config);
+    else localStorageAdapter.remove(STORAGE_KEY_AI_TITLE_MODEL);
+    emitAIStateChanged(STORAGE_KEY_AI_TITLE_MODEL);
+  }, []);
 
   useEffect(() => {
     const syncFromStorageKey = (key: string | null) => {
@@ -375,6 +404,9 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
           case STORAGE_KEY_AI_QUICK_MESSAGES:
             setQuickMessagesRaw(sanitizeQuickMessages(localStorageAdapter.read<unknown>(STORAGE_KEY_AI_QUICK_MESSAGES)));
             break;
+          case STORAGE_KEY_AI_TITLE_MODEL:
+            setTitleModelRaw(readTitleModelSetting());
+            break;
         }
       } catch (err) {
         console.warn('[useAISettingsState] Failed to process AI settings storage change', key, err);
@@ -438,6 +470,10 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
   }), [
     providers,
     setProviders,
@@ -471,6 +507,10 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
   ]);
 }
 

@@ -402,6 +402,10 @@ export function useAIState() {
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
   } = useSharedAISettingsState({
     ignoreInvalidPermissionModeOnStorage: true,
     onRemoveProvider: handleRemoveProviderReferences,
@@ -1475,6 +1479,10 @@ export function useAIState() {
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
     // sessions / activeSessionIdMap / draftsByScope / panelViewByScope live in
     // aiSessionsStore so streaming updates do not rebuild this config object.
     setActiveSessionId,
@@ -1544,6 +1552,10 @@ export function useAIState() {
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
     setActiveSessionId,
     ensureDraftForScope,
     updateDraft,

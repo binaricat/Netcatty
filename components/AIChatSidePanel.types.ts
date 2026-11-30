@@ -10,6 +10,7 @@ import type {
   ProviderConfig,
   WebSearchConfig,
 } from '../infrastructure/ai/types';
+import type { TitleModelConfig } from '../application/state/useAISettingsState';
 import type { AIQuickMessage } from '../infrastructure/ai/quickMessages';
 import type { ExecutorContext } from '../infrastructure/ai/cattyAgent/executor';
 import type { Host, Snippet, VaultNote } from '../types';
@@ -36,7 +37,7 @@ export interface AIChatSidePanelProps {
   clearDraftForScope: (scopeKey: string) => void;
   addDraftFiles: (scopeKey: string, fallbackAgentId: string, inputFiles: File[]) => Promise<void>;
   removeDraftFile: (scopeKey: string, fallbackAgentId: string, fileId: string) => void;
-  createSession: (scope: AISessionScope, agentId?: string) => AISession;
+  createSession: (scope: AISessionScope, agentId?: string, workspaceNameSnapshot?: string) => AISession;
   /** Non-destructively branch before the last user turn; returns the branch id + restored composer content. */
   undoLastTurnInSession?: (
     sessionId: string,
@@ -87,6 +88,10 @@ export interface AIChatSidePanelProps {
   agentThinkingMap: Record<string, string>;
   setAgentThinking: (agentId: string, thinkingLevel: string) => void;
   updateProvider?: (id: string, updates: Partial<ProviderConfig>) => void;
+
+  /** One-shot LLM title generation (local-only settings). */
+  autoLlmTitle?: boolean;
+  titleModel?: TitleModelConfig | null;
 
   // Safety
   globalPermissionMode: AIPermissionMode;

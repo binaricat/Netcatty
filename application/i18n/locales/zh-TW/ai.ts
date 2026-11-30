@@ -687,6 +687,13 @@ export const zhTWAiMessages: Messages = {
   'ai.chatHistory.messageCap': '每個會話保留的訊息數',
   'ai.chatHistory.messageCap.description': '每個會話最多儲存的訊息數（50–2000）。調低後會在下一次寫入時從儲存中捨棄最舊的訊息。數值越大，儲存空間與雲端同步體積也越大。',
   'ai.chatHistory.messageCap.unit': '則訊息',
+  'ai.chatHistory.autoLlmTitle': '自動產生工作階段標題',
+  'ai.chatHistory.autoLlmTitle.description': '首則訊息後以一次輕量 LLM 呼叫產生簡短標題；不可用時退回首行。僅本機生效。',
+  'ai.chatHistory.titleModel': '標題模型',
+  'ai.chatHistory.titleModel.description': '用於產生工作階段標題的 provider 與模型，建議選擇輕巧便宜的模型。預設使用目前的 Catty 模型。',
+  'ai.chatHistory.titleModel.none': '沒有可用的 provider。',
+  'ai.chatHistory.titleModel.providerPlaceholder': '選擇 provider',
+  'ai.chatHistory.titleModel.modelPlaceholder': '選擇模型',
 
   // AI Error
   'ai.codex.bridgeError': 'Codex 主行程處理器尚未載入。請完全重新啟動 Netcatty 或重新啟動 Electron 開發行程，然後重試。',

@@ -688,6 +688,13 @@ export const esAiMessages: Messages = {
   'ai.chatHistory.messageCap': 'Mensajes conservados por chat',
   'ai.chatHistory.messageCap.description': 'Número máximo de mensajes almacenados por chat (50–2000). Al reducirlo, los mensajes más antiguos se descartan del almacenamiento en la siguiente escritura. Los valores más altos aumentan el almacenamiento y el tamaño de la sincronización en la nube.',
   'ai.chatHistory.messageCap.unit': 'mensajes',
+  'ai.chatHistory.autoLlmTitle': 'Generar títulos automáticamente',
+  'ai.chatHistory.autoLlmTitle.description': 'Usa una breve llamada LLM para crear un título corto tras el primer mensaje. Si no está disponible, usa la primera línea. Ajuste solo local.',
+  'ai.chatHistory.titleModel': 'Modelo de título',
+  'ai.chatHistory.titleModel.description': 'Proveedor y modelo usados para generar títulos. Elige un modelo pequeño y económico. Por defecto usa el modelo actual de Catty.',
+  'ai.chatHistory.titleModel.none': 'No hay proveedores habilitados.',
+  'ai.chatHistory.titleModel.providerPlaceholder': 'Seleccionar proveedor',
+  'ai.chatHistory.titleModel.modelPlaceholder': 'Seleccionar modelo',
 
   // AI Error
   'ai.codex.bridgeError': 'Los controladores del proceso principal de Codex aún no están cargados. Reinicia Netcatty por completo o reinicia el proceso de desarrollo de Electron y vuelve a intentarlo.',

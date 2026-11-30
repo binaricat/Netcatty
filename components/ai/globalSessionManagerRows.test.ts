@@ -97,8 +97,10 @@ test("global rows cover every scope: live terminal, other terminal, workspace, c
 });
 
 test("workspace name snapshot is the fallback for a dangling workspace, but live title wins", () => {
-  const input = baseInput();
-  input.hosts = [{ id: "h-old", label: "old-host", hostname: "10.0.0.5" }];
+  const input = {
+    ...baseInput(),
+    hosts: [{ id: "h-old", label: "old-host", hostname: "10.0.0.5" }],
+  };
   input.sessions = [
     // Workspace gone: the captured name wins over the host fallback.
     baseSession({

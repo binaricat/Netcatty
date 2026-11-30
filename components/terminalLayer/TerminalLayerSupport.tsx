@@ -465,19 +465,6 @@ const AIStateMaintenanceHostInner: React.FC<AIStateMaintenanceHostProps> = ({
     workspaces,
   ]);
 
-  // Rebind always resolves the destination workspace title from live state,
-  // so the chat's snapshot reflects the binding rather than the caller's label.
-  const rebindSessionScopeWithSnapshot = useCallback((
-    sessionId: string,
-    scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] },
-  ) => aiConfig.rebindSessionScope(
-    sessionId,
-    scope,
-    scope.type === 'workspace'
-      ? workspaces.find((workspace) => workspace.id === scope.targetId)?.title
-      : undefined,
-  ), [aiConfig, workspaces]);
-
   return null;
 };
 
@@ -633,6 +620,19 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
     return next;
   }, [workspaces, appTerminalSessions]);
 
+  // Rebind resolves the destination workspace title from live state so the
+  // chat's name snapshot always reflects its actual binding.
+  const rebindSessionScopeWithSnapshot = useCallback((
+    sessionId: string,
+    scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] },
+  ) => aiConfig.rebindSessionScope(
+    sessionId,
+    scope,
+    scope.type === 'workspace'
+      ? (workspaces ?? []).find((workspace) => workspace.id === scope.targetId)?.title
+      : undefined,
+  ), [aiConfig, workspaces]);
+
   useEffect(() => {
     if (!pendingTerminalSelection) return;
     if (consumedTerminalSelectionRequestIds.has(pendingTerminalSelection.requestId)) {
@@ -763,6 +763,8 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
                     providers={aiConfig.providers}
                     activeProviderId={aiConfig.activeProviderId}
                     activeModelId={aiConfig.activeModelId}
+                    autoLlmTitle={aiConfig.autoLlmTitle}
+                    titleModel={aiConfig.titleModel}
                     defaultAgentId={aiConfig.defaultAgentId}
                     toolIntegrationMode={aiConfig.toolIntegrationMode}
                     externalAgents={aiConfig.externalAgents}
