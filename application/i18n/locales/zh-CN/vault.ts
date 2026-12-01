@@ -848,6 +848,7 @@ export const zhCNVaultMessages: Messages = {
   'cloudSync.localBackups.reason.beforeRestore': '恢复前',
   'cloudSync.localBackups.versionChange': '{from} -> {to}',
   'cloudSync.localBackups.counts': '{hosts} 台主机，{keys} 个密钥，{snippets} 个代码片段，{notes} 条笔记',
+  'cloudSync.localBackups.aiCounts': '{sessions} 个 AI 会话，{settings} 项设置',
   'cloudSync.localBackups.restore': '恢复',
   'cloudSync.localBackups.restoreSuccess': '已恢复本地备份。',
   'cloudSync.localBackups.restoreFailedTitle': '恢复失败',

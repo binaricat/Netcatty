@@ -490,6 +490,7 @@ export const ruTerminalMessages: Messages = {
   'cloudSync.localBackups.reason.beforeRestore': 'Перед восстановлением',
   'cloudSync.localBackups.versionChange': '{from} -> {to}',
   'cloudSync.localBackups.counts': '{hosts} хостов, {keys} ключей, {snippets} сниппетов, {notes} заметок',
+  'cloudSync.localBackups.aiCounts': '{sessions} чатов ИИ, {settings} настроек',
   'cloudSync.localBackups.restore': 'Восстановить',
   'cloudSync.localBackups.restoreSuccess': 'Локальная резервная копия восстановлена.',
   'cloudSync.localBackups.restoreFailedTitle': 'Ошибка восстановления',

@@ -848,6 +848,7 @@ export const zhTWVaultMessages: Messages = {
   'cloudSync.localBackups.reason.beforeRestore': '恢復前',
   'cloudSync.localBackups.versionChange': '{from} -> {to}',
   'cloudSync.localBackups.counts': '{hosts} 台主機，{keys} 個金鑰，{snippets} 個程式碼片段，{notes} 條筆記',
+  'cloudSync.localBackups.aiCounts': '{sessions} 個 AI 工作階段，{settings} 項設定',
   'cloudSync.localBackups.restore': '恢復',
   'cloudSync.localBackups.restoreSuccess': '已恢復本機備份。',
   'cloudSync.localBackups.restoreFailedTitle': '恢復失敗',

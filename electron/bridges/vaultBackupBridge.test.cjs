@@ -10,6 +10,7 @@ const {
   VaultBackupEncryptionUnavailableError,
   VaultBackupTooLargeError,
   createVaultBackupService,
+  buildPreview,
 } = require("./vaultBackupBridge.cjs");
 
 function createTempRoot() {
@@ -841,4 +842,17 @@ test('clearBackups persists deletion and retries a failed directory sync even wh
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("buildPreview counts AI sessions and settings alongside vault data", () => {
+  const preview = buildPreview({
+    ...samplePayload(),
+    aiSessions: [{ id: "a1" }, { id: "a2" }],
+    settings: { theme: "dark", uiLanguage: "zh-CN", accentMode: undefined },
+  });
+  assert.equal(preview.aiSessionCount, 2);
+  assert.equal(preview.settingCount, 2);
+  const bare = buildPreview({});
+  assert.equal(bare.aiSessionCount, 0);
+  assert.equal(bare.settingCount, 0);
 });
