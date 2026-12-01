@@ -372,7 +372,7 @@ export async function syncToProviderImpl(this: any,
   } = {},
 ): Promise<SyncResult> {
     const convergentConfig = getConvergentSyncLocalConfig();
-    if (convergentConfig.initialized && !opts.forceSingleProvider) {
+    if (convergentConfig.initialized) {
       if (!convergentConfig.enabled) {
         return {
           success: false,
@@ -384,6 +384,7 @@ export async function syncToProviderImpl(this: any,
       const results = await syncAllProvidersConvergentlyImpl.call(this, payload, {
         overrideShrink: opts.overrideShrink,
         applyPayload: opts.applyConvergentPayload,
+        ...(opts.forceSingleProvider ? { targetProviders: [provider] } : {}),
       });
       return selectConvergentSyncToProviderResult(provider, results);
     }
