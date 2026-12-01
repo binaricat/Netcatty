@@ -1,0 +1,12 @@
+diff --git a/crates/ironrdp-session/src/x224/mod.rs b/crates/ironrdp-session/src/x224/mod.rs
+--- a/crates/ironrdp-session/src/x224/mod.rs
++++ b/crates/ironrdp-session/src/x224/mod.rs
+@@ -503,6 +503,8 @@
+             ShareDataPdu::MonitorLayout(monitor_layout) => {
+                 Ok(vec![ProcessorOutput::MonitorLayout(monitor_layout.monitors)])
+             }
++            // Connection finalization has already consumed a Font Map PDU.
++            ShareDataPdu::FontMap(_) => Ok(Vec::new()),
+             pdu => Err(reason_err!("IO channel", "unhandled PDU: {:?}", pdu.as_short_name())),
+         }
+     }

@@ -33,7 +33,8 @@
       "0002-load-balance-info-and-shell.patch",
       "0003-rdpdr-drives-and-multimonitor.patch",
       "0004-standard-rdp-security.patch",
-      "0005-license-request-fallback-public-key.patch"
+      "0005-license-request-fallback-public-key.patch",
+      "0006-tolerate-late-font-map.patch"
     ]
   }
 }
