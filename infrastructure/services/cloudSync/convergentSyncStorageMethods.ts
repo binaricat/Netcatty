@@ -78,31 +78,45 @@ async function writeLargeSyncRecord(
       }
       return;
     } catch (idbWriteError) {
-      // Never leave a stale record in IndexedDB when falling back to localStorage,
-      // otherwise the next read would prefer IndexedDB and silently roll back state.
-      let idbClearedOrAbsent = false;
+      // Preserve any existing durable IndexedDB record until the localStorage
+      // fallback write has actually succeeded.
+      const previousLegacy = typeof manager.loadFromStorage === 'function'
+        ? manager.loadFromStorage(key)
+        : null;
+      const encoded = await encryptLocalStorageValue(value, encryptionKey);
+      if (manager.saveToStorage(key, encoded) === false) {
+        throw new Error(`${errorMessage} (local storage quota exceeded)`);
+      }
+
+      // Now clear any stale IndexedDB copy so subsequent reads cannot silently
+      // prefer an older IDB record over the newly written fallback copy.
+      let idbClearedOrUnreachable = false;
       try {
         await idbDeleteSyncRecord(key);
-        idbClearedOrAbsent = true;
+        idbClearedOrUnreachable = true;
       } catch {
-        // If IndexedDB itself cannot even be opened, confirm whether an older
-        // record could exist; if open failed, fall back only when IDB is unreachable.
         try {
           const existing = await idbGetSyncRecord(key);
-          idbClearedOrAbsent = existing == null;
+          idbClearedOrUnreachable = existing == null;
         } catch {
           // IndexedDB is completely unreachable (e.g. open failure); reads will
-          // also miss IDB and read localStorage, so fallback is authoritative.
-          idbClearedOrAbsent = true;
+          // also miss IDB and load localStorage, so fallback is authoritative.
+          idbClearedOrUnreachable = true;
         }
       }
-      if (!idbClearedOrAbsent) {
+      if (!idbClearedOrUnreachable) {
+        if (previousLegacy == null) {
+          if (typeof manager.removeFromStorage === 'function') manager.removeFromStorage(key);
+        } else {
+          manager.saveToStorage(key, previousLegacy);
+        }
         throw new Error(
           `${errorMessage} (IndexedDB write failed and stale record could not be cleared: ${
             idbWriteError instanceof Error ? idbWriteError.message : String(idbWriteError)
           })`,
         );
       }
+      return;
     }
   }
   const encoded = await encryptLocalStorageValue(value, encryptionKey);

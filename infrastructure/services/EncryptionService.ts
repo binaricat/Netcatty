@@ -258,7 +258,9 @@ export const encryptPayload = async (
   appVersion: string,
   existingVersion?: number
 ): Promise<SyncedFile> => {
-  const syncSchemaVersion = payload.convergentSync?.schemaVersion;
+  const syncSchemaVersion: 2 | 3 | undefined = payload.convergentSync?.schemaVersion !== undefined
+    ? (payload.aiSessionShards ? 3 : payload.convergentSync.schemaVersion)
+    : undefined;
   if (syncSchemaVersion !== undefined) {
     validateConvergentSyncPayload(
       { syncSchemaVersion },

@@ -493,8 +493,12 @@ export const useAutoSync = (config: AutoSyncConfig) => {
       // Apply merged payloads first (before checking for failures) so local
       // state gets updated even when some providers failed
       const resultList = Array.from(results.values());
-      const allProvidersSynced = resultList.length > 0
-        && resultList.every((result) => result.success);
+      if (resultList.length === 0) {
+        // Every connected provider was skipped (e.g. cooling down or circuit-broken).
+        // Do not advance lastSyncedDataRef or clear pendingLocalSync.
+        return false;
+      }
+      const allProvidersSynced = resultList.every((result) => result.success);
       const anyProviderSynced = resultList.some((result) => result.success);
 
       for (const result of resultList) {

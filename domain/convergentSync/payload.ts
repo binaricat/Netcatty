@@ -560,11 +560,11 @@ export function validateConvergentSyncPayload(
     }
     return null;
   }
-  if (schemaVersion !== 2) {
+  if (schemaVersion !== 2 && schemaVersion !== 3) {
     throw new Error(`Unsupported sync schema version: ${String(schemaVersion)}`);
   }
   if (!payload.convergentSync) {
-    throw new Error('Sync schema v2 payload is missing its convergent envelope');
+    throw new Error(`Sync schema v${schemaVersion} payload is missing its convergent envelope`);
   }
   return hydrateConvergentSyncEnvelope(payload.convergentSync, payload);
 }
@@ -577,7 +577,7 @@ export function assertConvergentSyncWriteCompatible(
   if (!remoteMeta) return;
   const remoteSchema = (remoteMeta as { syncSchemaVersion?: unknown }).syncSchemaVersion;
   if (remoteSchema === undefined) return;
-  if (remoteSchema !== 2) {
+  if (remoteSchema !== 2 && remoteSchema !== 3) {
     throw new Error(`Cannot overwrite unsupported sync schema version: ${String(remoteSchema)}`);
   }
   if (!outgoingPayload.convergentSync) {

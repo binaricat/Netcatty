@@ -254,8 +254,8 @@ export interface SyncFileMeta {
   algorithm: 'AES-256-GCM'; // Encryption algorithm identifier
   kdf: 'PBKDF2' | 'Argon2id'; // Key derivation function
   kdfIterations?: number;   // PBKDF2 iterations (if applicable)
-  /** Present only for convergent-sync payloads. Unknown future versions fail closed. */
-  syncSchemaVersion?: 2;
+  /** Present only for convergent-sync payloads (2 = inline, 3 = sharded AI sessions). Unknown future versions fail closed. */
+  syncSchemaVersion?: 2 | 3;
 }
 
 /**

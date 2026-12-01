@@ -317,3 +317,42 @@ test('fallback write to localStorage invalidates any stale IndexedDB record so r
     fake.restore();
   }
 });
+
+test('failed IndexedDB put plus failed localStorage fallback preserves the last durable IndexedDB replica', async () => {
+  let putAttempts = 0;
+  const fake = installFakeIndexedDb({
+    onOperation: (_storeName, op) => {
+      if (op === 'put') {
+        putAttempts += 1;
+        if (putAttempts >= 2) {
+          throw new Error('simulated IDB put failure');
+        }
+      }
+    },
+  });
+  resetConvergentSyncIdbForTests();
+  try {
+    const storage = new Map<string, unknown>();
+    const key = await generateKey();
+    const subject = createManager(storage, key);
+    const state = createConvergentSyncStateFromPayload(samplePayload(), 'device-a', NOW);
+
+    // 1. Persist v1 into IndexedDB.
+    await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state, updatedAt: NOW });
+
+    // 2. Fail both IDB put and localStorage fallback -> last durable IDB replica must survive!
+    subject.saveToStorage = () => false;
+
+    await assert.rejects(
+      () => saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state, updatedAt: NOW + 5000 }),
+      /local storage quota exceeded/i,
+    );
+
+    // The previous durable replica in IndexedDB must remain intact and readable.
+    const surviving = await loadConvergentReplicaImpl.call(subject);
+    assert.equal(surviving?.updatedAt, NOW);
+  } finally {
+    resetConvergentSyncIdbForTests();
+    fake.restore();
+  }
+});

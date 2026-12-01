@@ -28,12 +28,22 @@ import {
   registerPluginProviderIdImpl,
   unregisterPluginProviderIdImpl,
 } from './stateAndSecurityMethods';
+import {
+  idbDeleteSyncRecord,
+  isConvergentSyncIdbAvailable,
+} from './convergentSyncIdbStorage';
+import { sharedProviderHealthTracker } from '../../../domain/syncProviderHealth';
 
 const SYNC_REMOTE_ANCHOR_STORAGE_KEY = 'netcatty_sync_remote_anchor_v1';
 
 export function clearProviderMergeStateImpl(this: any, provider: CloudProvider): void {
+  const baselineKey = this.convergentProviderBaselineKey(provider);
   this.removeFromStorage(this.syncBaseKey(provider));
-  this.removeFromStorage(this.convergentProviderBaselineKey(provider));
+  this.removeFromStorage(baselineKey);
+  if (isConvergentSyncIdbAvailable()) {
+    void idbDeleteSyncRecord(baselineKey).catch(() => {});
+  }
+  sharedProviderHealthTracker.resetProvider(provider);
   this.clearSyncAnchor(provider);
 }
 
