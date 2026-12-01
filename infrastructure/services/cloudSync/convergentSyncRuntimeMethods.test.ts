@@ -1614,3 +1614,139 @@ test('all five provider adapters converge independent field edits into one repli
     encryption.restore();
   }
 });
+
+test('targetProviders narrows convergent sync to the selected provider while staying on the v2 writer', async () => {
+  const encryption = installEncryptionDouble();
+  try {
+    const basePayload = payload('base');
+    const editedPayload = payload('local-edit');
+    const base = createConvergentSyncStateFromPayload(basePayload, 'seed', NOW);
+
+    const initialGithubRemote = encryption.register(withConvergentSyncEnvelope(base, { syncedAt: NOW }), 1, 'seed');
+    const initialWebdavRemote = encryption.register(withConvergentSyncEnvelope(base, { syncedAt: NOW }), 1, 'seed');
+    const github = adapter(initialGithubRemote);
+    const webdav = adapter(initialWebdavRemote);
+    let webdavDownloads = 0;
+    const originalWebdavDownload = webdav.download;
+    webdav.download = async (opts) => {
+      webdavDownloads += 1;
+      return originalWebdavDownload(opts);
+    };
+    const subject = manager(base, { github, webdav });
+
+    const narrowedResults = await syncConvergentProvidersUnlockedImpl.call(
+      subject,
+      editedPayload,
+      {
+        targetProviders: ['github'],
+        jitter: async () => {},
+        now: () => NOW + 10,
+        applyPayload: applyAndCommit,
+      },
+    );
+
+    assert.equal(narrowedResults.size, 1);
+    assert.equal(narrowedResults.get('github')?.success, true);
+    assert.equal(narrowedResults.has('webdav'), false);
+    assert.ok(github.uploads >= 1, 'targeted provider should upload the local edit');
+    assert.equal(webdav.uploads, 0, 'untargeted provider must not upload');
+    assert.equal(webdavDownloads, 0, 'untargeted provider must not be downloaded');
+    assert.equal(webdav.remote, initialWebdavRemote);
+    assert.equal(github.remote?.meta.syncSchemaVersion, 2);
+    const uploaded = await EncryptionService.decryptPayload(github.remote!, 'pw');
+    const uploadedState = validateConvergentSyncPayload(github.remote!.meta, uploaded);
+    assert.ok(uploadedState, 'narrowed sync must stay on the convergent v2 envelope');
+    assert.equal(
+      materializeSyncPayloadFromConvergentState(uploadedState, { syncedAt: NOW }).hosts[0]?.label,
+      'local-edit',
+    );
+
+    // Confirm omitting targetProviders still fans out to all connected providers.
+    const fanOutGithub = adapter(encryption.register(withConvergentSyncEnvelope(base, { syncedAt: NOW }), 1, 'seed'));
+    const fanOutWebdav = adapter(encryption.register(withConvergentSyncEnvelope(base, { syncedAt: NOW }), 1, 'seed'));
+    const fanOutSubject = manager(base, { github: fanOutGithub, webdav: fanOutWebdav });
+
+    const fanOutResults = await syncConvergentProvidersUnlockedImpl.call(
+      fanOutSubject,
+      editedPayload,
+      {
+        jitter: async () => {},
+        now: () => NOW + 10,
+        applyPayload: applyAndCommit,
+      },
+    );
+
+    assert.equal(fanOutResults.size, 2);
+    assert.equal(fanOutResults.get('github')?.success, true);
+    assert.equal(fanOutResults.get('webdav')?.success, true);
+    assert.ok(fanOutGithub.uploads >= 1);
+    assert.ok(fanOutWebdav.uploads >= 1);
+  } finally {
+    encryption.restore();
+  }
+});
+
+test('syncAllProvidersConvergentlyImpl scopes both success and lock-error paths to targetProviders', async () => {
+  const encryption = installEncryptionDouble();
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    let lockAvailable = true;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        locks: {
+          request: async (
+            _name: string,
+            _options: unknown,
+            callback: (lock: object | null) => unknown,
+          ) => callback(lockAvailable ? {} : null),
+        },
+      },
+    });
+
+    const basePayload = payload('base');
+    const editedPayload = payload('local-edit');
+    const base = createConvergentSyncStateFromPayload(basePayload, 'seed', NOW);
+
+    const github = adapter(encryption.register(withConvergentSyncEnvelope(base, { syncedAt: NOW }), 1, 'seed'));
+    const webdav = adapter(encryption.register(withConvergentSyncEnvelope(base, { syncedAt: NOW }), 1, 'seed'));
+    const subject = manager(base, { github, webdav });
+
+    const okResults = await syncAllProvidersConvergentlyImpl.call(subject, editedPayload, {
+      targetProviders: ['github'],
+      applyPayload: applyAndCommit,
+    });
+
+    assert.equal(okResults.size, 1);
+    assert.equal(okResults.get('github')?.success, true);
+    assert.equal(okResults.has('webdav'), false);
+    assert.ok(github.uploads >= 1);
+    assert.equal(webdav.uploads, 0);
+    assert.equal(github.remote?.meta.syncSchemaVersion, 2);
+
+    lockAvailable = false;
+    const lockedGithub = adapter(encryption.register(withConvergentSyncEnvelope(base, { syncedAt: NOW }), 1, 'seed'));
+    const lockedWebdav = adapter(encryption.register(withConvergentSyncEnvelope(base, { syncedAt: NOW }), 1, 'seed'));
+    const lockedSubject = manager(base, { github: lockedGithub, webdav: lockedWebdav });
+
+    const lockResults = await syncAllProvidersConvergentlyImpl.call(lockedSubject, editedPayload, {
+      targetProviders: ['github'],
+      applyPayload: applyAndCommit,
+    });
+
+    assert.equal(lockResults.size, 1);
+    assert.equal(lockResults.get('github')?.success, false);
+    assert.match(lockResults.get('github')?.error ?? '', /already running/i);
+    assert.equal(lockResults.has('webdav'), false);
+    assert.equal(lockedSubject.state.providers.github.status, 'error');
+    assert.equal(lockedSubject.state.providers.webdav.status, 'connected');
+    assert.equal(
+      lockedSubject.events.some((event) => (event as { provider?: CloudProvider }).provider === 'webdav'),
+      false,
+    );
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+    encryption.restore();
+  }
+});
