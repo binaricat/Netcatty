@@ -367,10 +367,12 @@ export async function syncToProviderImpl(this: any,
       payload: SyncPayload,
       commitReplica: () => Promise<void>,
     ) => Promise<void>;
+    /** One-shot manual sync: skip the convergent fan-out to all providers. */
+    forceSingleProvider?: boolean;
   } = {},
 ): Promise<SyncResult> {
     const convergentConfig = getConvergentSyncLocalConfig();
-    if (convergentConfig.initialized) {
+    if (convergentConfig.initialized && !opts.forceSingleProvider) {
       if (!convergentConfig.enabled) {
         return {
           success: false,
