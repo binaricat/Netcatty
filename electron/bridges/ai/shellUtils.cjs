@@ -175,11 +175,7 @@ function isDefaultCmdPromptLine(line) {
 
 function stripLeadingDecorativeToken(line) {
   // Optional short decorative tokens, stripped only for recognition (#4354).
-  while (true) {
-    const stripped = line.replace(/^\s*[^\s\w\p{L}\p{N}@:#$\\\/>\[\]().]{1,4}\s+/u, "");
-    if (stripped === line) return line;
-    line = stripped;
-  }
+  return line.replace(/^\s*[^\s\w\p{L}\p{N}@:#$\\\/>\[\]().]{1,4}\s+/u, "");
 }
 
 function isDefaultPosixPromptLine(line) {
@@ -187,9 +183,11 @@ function isDefaultPosixPromptLine(line) {
   // Optional virtualenv / conda / BT-panel style env name prefix: "(name) "
   // before the shell prompt. Recognition only; callers still return the full
   // prompt line so suffix matching sees the visible prefix (#3947).
-  const withoutEnvPrefix = normalized.replace(/^\([^()\n\r]+\)\s+/, "");
-  return [withoutEnvPrefix, stripLeadingDecorativeToken(withoutEnvPrefix)].some(
-    (prompt) => (
+  let prompt = normalized.replace(/^\([^()\n\r]+\)\s+/, "");
+  // Check each candidate before stripping again: a glyph such as the
+  // robbyrussell arrow may be part of the prompt itself (#4354).
+  while (true) {
+    if (
       POSIX_PROMPT_PATTERN.test(prompt) ||
       BRACKET_TIME_POSIX_PROMPT_PATTERN.test(prompt) ||
       BRACKET_PATH_POSIX_PROMPT_PATTERN.test(prompt) ||
@@ -200,8 +198,11 @@ function isDefaultPosixPromptLine(line) {
       POWERLEVEL10K_PROMPT_PATTERN.test(prompt) ||
       POWERLINE_PROMPT_PATTERN.test(prompt) ||
       OH_MY_ZSH_ROBBYRUSSELL_PROMPT_PATTERN.test(prompt)
-    ),
-  );
+    ) return true;
+    const stripped = stripLeadingDecorativeToken(prompt);
+    if (stripped === prompt) return false;
+    prompt = stripped;
+  }
 }
 
 function extractTrailingIdlePrompt(output) {

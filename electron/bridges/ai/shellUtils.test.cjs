@@ -525,8 +525,13 @@ test("stacked decorative prefixes preserve the full extracted and tracked prompt
       `${status} \u26A1 root@testhost:~#`,
       `${status} \u26A1 root@testhost \uE0B0 ~ \uE0B0 `,
       `(venv) ${status} \u26A1 user@host:~# `,
+      `${status} \u279C  netcatty`,
+      `${status} \u279C  netcatty `,
+      `${status} \u279C ~ git:(main) \u2717`,
+      `(venv) ${status} \u279C  netcatty git:(main) \u2713 `,
     ]),
     "\u2718 \u2714 \u26A1 root@testhost:~# ",
+    "\u2718 \u2714 \u279C  netcatty ",
   ]) {
     assert.equal(isDefaultPosixPromptLine(prompt), true, prompt);
     assert.equal(extractTrailingIdlePrompt(`welcome\r\n${prompt}`), prompt, prompt);
@@ -543,6 +548,11 @@ test("decorative prefix recognition rejects pending input and non-decorative pre
     " \u26A1 root@testhost \uE0B0 ~ \uE0B0  ls",
     "\u2718 \u26A1 root@testhost:~# echo hi",
     "\u2718 \u26A1 root@testhost \uE0B0 ~ \uE0B0  ls",
+    ...["\u2718", "\u2714", "\u2717", "\u2713"].flatMap(status => [
+      `${status} \u279C  netcatty ls`,
+      `(venv) ${status} \u279C  netcatty git:(main) \u2713 ls`,
+    ]),
+    "\u2718 \u2714 \u279C  netcatty ls",
     "OK root@testhost:~# ",
     "yes root@testhost:~# ",
     "git:(main) root@testhost:~# ",
