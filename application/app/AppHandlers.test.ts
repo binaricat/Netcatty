@@ -1,8 +1,41 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copySessionWithCurrentShellImpl, copyWorkspaceWithCurrentShellImpl, duplicateSessionWithCurrentShellImpl, splitSessionWithCurrentShellImpl } from "./AppHandlers";
+import {
+  copySessionWithCurrentShellImpl,
+  copyWorkspaceWithCurrentShellImpl,
+  duplicateSessionWithCurrentShellImpl,
+  handleConnectRemoteDesktopImpl,
+  handleConnectToHostImpl,
+  splitSessionWithCurrentShellImpl,
+} from "./AppHandlers";
+import { sanitizeRdpConfig } from "../../domain/remoteDesktop";
 import { createCopiedTerminalSessionClone } from "../state/terminalConnectionReuse";
-import type { TerminalSession } from "../../domain/models";
+import type { Host, TerminalSession } from "../../domain/models";
+
+test("saved system RDP preference routes both normal connection paths to the OS client", () => {
+  const host = {
+    id: "rdp-host",
+    hostname: "rdp.example.test",
+    protocol: "rdp",
+    rdpConfig: sanitizeRdpConfig({ useSystemClient: true }),
+  } as Host;
+  const opened: Host[] = [];
+  const getCtx = () => ({
+    resolveEffectiveHost: (candidate: Host) => candidate,
+    systemInfoRef: { current: {} },
+    resolveHostAuth: () => ({}),
+    handleOpenSystemRemoteDesktop: (candidate: Host, protocol: string) => {
+      assert.equal(protocol, "rdp");
+      opened.push(candidate);
+    },
+    connectToHost: () => assert.fail("unexpected embedded session"),
+    connectToHostRemoteDesktop: () => assert.fail("unexpected embedded session"),
+  });
+
+  assert.equal(handleConnectToHostImpl(getCtx, host), null);
+  assert.equal(handleConnectRemoteDesktopImpl(getCtx, host, "rdp"), null);
+  assert.deepEqual(opened, [host, host]);
+});
 
 type CloneOpts = { localShellType?: string; inheritedCwd?: string; reuseConnection?: boolean };
 type Calls = {

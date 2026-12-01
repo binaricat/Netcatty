@@ -540,6 +540,8 @@ export const sanitizeRdpConfig = (value: unknown): RdpConfig | undefined => {
   if (!isRecord(value)) return undefined;
 
   const out: RdpConfig = {};
+  const useSystemClient = readBoolean(value.useSystemClient);
+  if (useSystemClient !== undefined) out.useSystemClient = useSystemClient;
   const enabled = readBoolean(value.enabled);
   if (enabled !== undefined) out.enabled = enabled;
   const defaultConnect = readBoolean(value.defaultConnect);

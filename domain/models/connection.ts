@@ -71,6 +71,7 @@ export type RdpSecurityMode = 'auto' | 'nla' | 'tls' | 'rdp';
 export interface RdpConfig {
   enabled?: boolean;
   defaultConnect?: boolean;
+  useSystemClient?: boolean;
   port?: number;
   domain?: string;
   identityId?: string;

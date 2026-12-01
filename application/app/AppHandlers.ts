@@ -1433,6 +1433,16 @@ export function handleConnectToHostImpl(getCtx: AppContextGetter, host: Host, hi
     }
 
     const protocol = resolveEffectiveTerminalProtocol(effectiveHost);
+    const { handleOpenSystemRemoteDesktop } = getCtx();
+    if (
+      !hidden &&
+      handleOpenSystemRemoteDesktop &&
+      protocol === 'rdp' &&
+      effectiveHost.rdpConfig?.useSystemClient === true
+    ) {
+      handleOpenSystemRemoteDesktop(effectiveHost, 'rdp');
+      return null;
+    }
     const resolvedAuth = resolveHostAuth({ host: effectiveHost, keys, identities });
     const sessionId = connectToHost(effectiveHost, { hidden });
     if (!sessionId) return null;
@@ -1466,8 +1476,12 @@ export function handleConnectRemoteDesktopImpl(
   protocol: RemoteDesktopProtocol,
   options?: { splitFromSessionId?: string },
 ) {
-  const { addConnectionLog, connectToHostRemoteDesktop, identities, resolveEffectiveHost, systemInfoRef } = getCtx();
+  const { addConnectionLog, connectToHostRemoteDesktop, handleOpenSystemRemoteDesktop, identities, resolveEffectiveHost, systemInfoRef } = getCtx();
   const effectiveHost = resolveEffectiveHost(host);
+  if (protocol === 'rdp' && !options?.splitFromSessionId && effectiveHost.rdpConfig?.useSystemClient === true) {
+    handleOpenSystemRemoteDesktop(effectiveHost, 'rdp');
+    return null;
+  }
   const spec = resolveRemoteDesktopConnectionSpec(effectiveHost, protocol, identities ?? []);
   const sessionId = connectToHostRemoteDesktop(effectiveHost, protocol, options);
   if (!sessionId) return null;

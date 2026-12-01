@@ -1515,6 +1515,24 @@ export function AppSideEffects() {
   const temporaryConnectionSettingsRef = useRef(terminalSettings);
   temporaryConnectionSettingsRef.current = terminalSettings;
 
+  const handleOpenSystemRemoteDesktop = useCallback((
+    host: Host,
+    protocol: RemoteDesktopProtocol,
+    rawRdpContent?: string,
+  ) => {
+    void handleOpenSystemRemoteDesktopImpl(() => ({
+      groupConfigs,
+      hosts,
+      identities,
+      keys,
+      knownHosts: knownHostsRef.current,
+      netcattyBridge,
+      proxyProfiles,
+      resolveEffectiveHost,
+      toast,
+    }), host, protocol, rawRdpContent);
+  }, [groupConfigs, hosts, identities, keys, proxyProfiles, resolveEffectiveHost]);
+
   // Wrapper to connect to host with logging
   const handleConnectToHost = useCallback((host: Host, alreadyEffective = false, hidden = false, workspaceId?: string) => {
     const liveTerminalSettings = temporaryConnectionSettingsRef.current;
@@ -1534,6 +1552,7 @@ export function AppSideEffects() {
       : resolveEffectiveHost;
     return handleConnectToHostImpl(() => ({
       addConnectionLog,
+      handleOpenSystemRemoteDesktop: workspaceId ? undefined : handleOpenSystemRemoteDesktop,
       connectToHost: workspaceId
         ? (candidate: Host) => appendHostToWorkspaceConfirmed(workspaceId, candidate)
         : connectToHost,
@@ -1547,7 +1566,7 @@ export function AppSideEffects() {
       systemInfoRef,
       terminalSettings: liveTerminalSettings,
     }), connectionHost, hidden);
-  }, [addConnectionLog, appendHostToWorkspaceConfirmed, connectToHost, resolveEffectiveHost, identities, keys, discoveredShells]);
+  }, [addConnectionLog, handleOpenSystemRemoteDesktop, appendHostToWorkspaceConfirmed, connectToHost, resolveEffectiveHost, identities, keys, discoveredShells]);
 
   const handleConnectRemoteDesktop = useCallback((
     host: Host,
@@ -1556,30 +1575,13 @@ export function AppSideEffects() {
   ) => {
     return handleConnectRemoteDesktopImpl(() => ({
       addConnectionLog,
+      handleOpenSystemRemoteDesktop,
       connectToHostRemoteDesktop,
       identities,
       resolveEffectiveHost,
       systemInfoRef,
     }), host, protocol, options);
-  }, [addConnectionLog, connectToHostRemoteDesktop, identities, resolveEffectiveHost]);
-
-  const handleOpenSystemRemoteDesktop = useCallback((
-    host: Host,
-    protocol: RemoteDesktopProtocol,
-    rawRdpContent?: string,
-  ) => {
-    void handleOpenSystemRemoteDesktopImpl(() => ({
-      groupConfigs,
-      hosts,
-      identities,
-      keys,
-      knownHosts: knownHostsRef.current,
-      netcattyBridge,
-      proxyProfiles,
-      resolveEffectiveHost,
-      toast,
-    }), host, protocol, rawRdpContent);
-  }, [groupConfigs, hosts, identities, keys, proxyProfiles, resolveEffectiveHost]);
+  }, [addConnectionLog, handleOpenSystemRemoteDesktop, connectToHostRemoteDesktop, identities, resolveEffectiveHost]);
 
   const handleConnectToHostWithTabName = useCallback((host: Host, tabName?: string) => {
     const sessionId = handleConnectToHost(host);

@@ -1309,6 +1309,8 @@ export const ruVaultMessages: Messages = {
   'remoteDesktop.toolbar.popOut': 'Открыть в новом окне',
   'remoteDesktop.toolbar.reconnect': 'Переподключиться',
   'remoteDesktop.toolbar.disconnect': 'Отключиться',
+  'hostDetails.rdp.useSystemClient': 'Использовать системный клиент RDP',
+  'hostDetails.rdp.useSystemClientDesc': 'Открывает этот хост в системном клиенте RDP для входа с многофакторной аутентификацией.',
   'remoteDesktop.toolbar.openSystemRdp': 'Открыть в системном RDP',
   'remoteDesktop.toolbar.openSystemVnc': 'Открыть в общем экране',
   'remoteDesktop.display.dynamic': 'Динамический размер',

@@ -90,6 +90,16 @@ export const RemoteDesktopOptionsSection: React.FC<RemoteDesktopOptionsSectionPr
         title={t("hostDetails.remoteDesktop.sectionTitle")}
       >
         <HostDetailsSettingRow
+          icon={<Monitor />}
+          label={t("hostDetails.rdp.useSystemClient")}
+          hint={t("hostDetails.rdp.useSystemClientDesc")}
+        >
+          <Switch
+            checked={rdp.useSystemClient === true}
+            onCheckedChange={(checked) => updateRdp("useSystemClient", checked)}
+          />
+        </HostDetailsSettingRow>
+        <HostDetailsSettingRow
           icon={<Maximize2 />}
           label={t("hostDetails.rdp.resolutionMode")}
         >

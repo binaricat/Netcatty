@@ -1252,6 +1252,8 @@ export const zhCNVaultMessages: Messages = {
   'remoteDesktop.toolbar.popOut': '在新窗口中打开',
   'remoteDesktop.toolbar.reconnect': '重新连接',
   'remoteDesktop.toolbar.disconnect': '断开连接',
+  'hostDetails.rdp.useSystemClient': '使用系统 RDP 客户端',
+  'hostDetails.rdp.useSystemClientDesc': '通过系统 RDP 客户端连接此主机，以完成多因素身份验证等登录流程。',
   'remoteDesktop.toolbar.openSystemRdp': '使用系统 RDP 打开',
   'remoteDesktop.toolbar.openSystemVnc': '使用系统屏幕共享打开',
   'remoteDesktop.display.dynamic': '动态自适应',

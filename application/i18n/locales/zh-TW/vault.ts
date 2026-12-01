@@ -1281,6 +1281,8 @@ export const zhTWVaultMessages: Messages = {
   'remoteDesktop.toolbar.popOut': '在新視窗中開啟',
   'remoteDesktop.toolbar.reconnect': '重新連線',
   'remoteDesktop.toolbar.disconnect': '中斷連線',
+  'hostDetails.rdp.useSystemClient': '使用系統 RDP 用戶端',
+  'hostDetails.rdp.useSystemClientDesc': '透過系統 RDP 用戶端連線至此主機，以完成多因素驗證等登入流程。',
   'remoteDesktop.toolbar.openSystemRdp': '以系統 RDP 開啟',
   'remoteDesktop.toolbar.openSystemVnc': '以系統螢幕共享開啟',
   'remoteDesktop.display.dynamic': '動態調整大小',

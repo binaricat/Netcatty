@@ -1288,6 +1288,8 @@ export const enVaultMessages: Messages = {
   'remoteDesktop.toolbar.popOut': 'Open in New Window',
   'remoteDesktop.toolbar.reconnect': 'Reconnect',
   'remoteDesktop.toolbar.disconnect': 'Disconnect',
+  'hostDetails.rdp.useSystemClient': 'Use system RDP client',
+  'hostDetails.rdp.useSystemClientDesc': 'Open this host in your system RDP app for sign-in methods such as MFA.',
   'remoteDesktop.toolbar.openSystemRdp': 'Open in System RDP',
   'remoteDesktop.toolbar.openSystemVnc': 'Open in Screen Sharing',
   'remoteDesktop.display.dynamic': 'Dynamic Resize',

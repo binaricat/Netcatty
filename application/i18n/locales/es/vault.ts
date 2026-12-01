@@ -1290,6 +1290,8 @@ export const esVaultMessages: Messages = {
   'remoteDesktop.toolbar.popOut': 'Abrir en nueva ventana',
   'remoteDesktop.toolbar.reconnect': 'Reconectar',
   'remoteDesktop.toolbar.disconnect': 'Desconectar',
+  'hostDetails.rdp.useSystemClient': 'Usar el cliente RDP del sistema',
+  'hostDetails.rdp.useSystemClientDesc': 'Abre este equipo en la aplicación RDP del sistema para usar métodos de inicio de sesión como la autenticación multifactor.',
   'remoteDesktop.toolbar.openSystemRdp': 'Abrir en RDP del sistema',
   'remoteDesktop.toolbar.openSystemVnc': 'Abrir en Compartir pantalla',
   'remoteDesktop.display.dynamic': 'Ajuste dinámico',
