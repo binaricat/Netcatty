@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { assertJsonValue, MAX_SETTING_BYTES, PluginContributionService } = require("./contributionService.cjs");
+const { assertJsonValue, MAX_SETTING_BYTES, MAX_VIEW_MESSAGE_BYTES, PluginContributionService } = require("./contributionService.cjs");
 const { PluginDatabase } = require("./database.cjs");
 const { PluginHostRpcRegistry } = require("./hostRpcRegistry.cjs");
 const { PluginPermissionEngine } = require("./permissionEngine.cjs");
@@ -739,4 +739,61 @@ test("host settings groups are localized and preferences persist without activat
   assert.ok(!calls.some(call => call.startsWith("start:")), "editing host settings does not start plugin UI");
   await service.resetSetting(pluginManifest.id, settingId);
   assert.equal(snapshot().value, "hello");
+});
+
+test("views.postMessage allows view payloads above MAX_SETTING_BYTES up to MAX_VIEW_MESSAGE_BYTES", async (t) => {
+  const pluginManifest = manifest();
+  pluginManifest.permissions = { required: ["views"] };
+  const { service, database } = setup(t, pluginManifest);
+  const registry = new PluginHostRpcRegistry();
+  const permissionEngine = new PluginPermissionEngine({ database });
+  permissionEngine.setMode(database.getActivePlugin(pluginManifest.id), "views", "allow");
+  registry.use(permissionEngine.createMiddleware());
+  service.registerRpcCapabilities(registry);
+  const delivered = [];
+  service.onDidPostViewMessage((event) => delivered.push(event));
+
+  const routes = registry.createRoutes({
+    pluginId: pluginManifest.id,
+    pluginVersion: pluginManifest.version,
+    runtimeId: "runtime-views-budget",
+    runtimeKind: "browser",
+    manifest: pluginManifest,
+    assertCurrent() {},
+  });
+  const transport = { signal: new AbortController().signal };
+
+  // A 256 KiB host-ui.update payload exceeds MAX_SETTING_BYTES (128 KiB) but
+  // must succeed within MAX_VIEW_MESSAGE_BYTES (2 MiB).
+  const largeMessage = {
+    kind: "host-ui.update",
+    instanceId: "inst-large",
+    sequence: 1,
+    css: ".x{display:grid}",
+    mutations: [[0, "~", { id: "1", type: 3, data: "a".repeat(MAX_SETTING_BYTES + 64 * 1024) }, 0]],
+  };
+  await routes.notificationHandlers["views.postMessage"](
+    { viewId: `${pluginManifest.id}.view`, message: largeMessage },
+    transport,
+  );
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].message.instanceId, "inst-large");
+
+  // Non-host-ui.update view messages keep the tighter MAX_SETTING_BYTES cap.
+  await assert.rejects(
+    () => Promise.resolve(routes.notificationHandlers["views.postMessage"](
+      { viewId: `${pluginManifest.id}.view`, message: { kind: "custom.event", payload: "x".repeat(MAX_SETTING_BYTES) } },
+      transport,
+    )),
+    /Plugin view message must be a bounded JSON value/,
+  );
+
+  // host-ui.update payloads exceeding MAX_VIEW_MESSAGE_BYTES must still be rejected.
+  await assert.rejects(
+    () => Promise.resolve(routes.notificationHandlers["views.postMessage"](
+      { viewId: `${pluginManifest.id}.view`, message: { kind: "host-ui.update", payload: "x".repeat(MAX_VIEW_MESSAGE_BYTES) } },
+      transport,
+    )),
+    /Plugin view message must be a bounded JSON value/,
+  );
 });

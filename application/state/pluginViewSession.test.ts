@@ -337,3 +337,43 @@ test('explicit CSS matching the last committed value supersedes pending CSS', ()
     console.warn = originalWarn;
   }
 });
+
+test('omitted css preserves previous stylesheet and apply failures emit diagnostics', () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    const f = fixture();
+    const diagnostics: Array<{ source?: string; message: string; extra?: Record<string, unknown> }> = [];
+    const bridgeWithDiag = {
+      ...f.bridge,
+      logDiagnostic: async (payload: { source?: string; message: string; extra?: Record<string, unknown> }) => {
+        diagnostics.push(payload);
+        return { success: true };
+      },
+    };
+    const store = new PluginViewSessions();
+    const view = store.acquire('diag-test', bridgeWithDiag, request);
+    const id = f.opened[0].instanceId;
+    const node = { id: 'n1', type: 1 as const, element: 'div', attributes: {}, children: [] };
+    f.update({ kind: 'host-ui.update', viewId: request.viewId, instanceId: id, sequence: 1, css: '.n{display:flex}', mutations: [[0, '~', node, 0]] });
+    f.update({ kind: 'host-ui.update', viewId: request.viewId, instanceId: id, sequence: 2, mutations: [[3, 'n1', 'class', 'n']] });
+    assert.equal(view.getSnapshot().css.includes('display:flex'), true);
+    assert.equal(view.getSnapshot().error, false);
+
+    // Duplicate-node recoverable errors should emit at most one diagnostic per session.
+    f.update({ kind: 'host-ui.update', viewId: request.viewId, instanceId: id, sequence: 3, mutations: [[0, 'n1', { id: 'n1', type: 1, element: 'span', attributes: {}, children: [] }, 0]] } as Update);
+    f.update({ kind: 'host-ui.update', viewId: request.viewId, instanceId: id, sequence: 4, mutations: [[0, 'n1', { id: 'n1', type: 1, element: 'span', attributes: {}, children: [] }, 0]] } as Update);
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0].extra?.kind, 'duplicate-node-update');
+
+    // Trigger an out-of-order sequence failure and verify diagnostic is logged.
+    f.update({ kind: 'host-ui.update', viewId: request.viewId, instanceId: id, sequence: 99, mutations: [] });
+    assert.equal(view.getSnapshot().error, true);
+    assert.equal(diagnostics.length, 2);
+    assert.equal(diagnostics[1].source, 'plugin-view');
+    assert.match(diagnostics[1].message, /Invalid plugin update order/);
+    store.dispose();
+  } finally {
+    console.warn = originalWarn;
+  }
+});

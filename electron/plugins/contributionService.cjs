@@ -10,6 +10,11 @@ const { invalidArgument, freezeJson } = require("./validationUtils.cjs");
 const { InteractiveCommandFeature, InteractiveCommandLimits } = require("./generated/plugin-contract.schema.json").$defs;
 
 const MAX_SETTING_BYTES = 128 * 1024;
+// Host-drawn view updates may carry up to MAX_BATCH_BYTES (1 MiB) of remote DOM
+// mutations plus MAX_CSS_LENGTH (128 KiB) of stylesheet text and JSON escaping
+// overhead; keep a dedicated view-message cap aligned with those downstream
+// policies instead of reusing the 128 KiB setting cap.
+const MAX_VIEW_MESSAGE_BYTES = 2 * 1024 * 1024;
 const MAX_PATTERN_LENGTH = 512;
 const MAX_PATTERN_VALUE_LENGTH = 4_096;
 const MAX_SCOPE_ID_LENGTH = 256;
@@ -19,8 +24,8 @@ function notFound(message) {
   return new PluginRpcError(RPC_ERRORS.notFound, message);
 }
 
-function assertJsonValue(value, label = "value") {
-  try { assertPluginJsonValue(value, { maxBytes: MAX_SETTING_BYTES }); }
+function assertJsonValue(value, label = "value", maxBytes = MAX_SETTING_BYTES) {
+  try { assertPluginJsonValue(value, { maxBytes }); }
   catch (error) {
     throw invalidArgument(`Plugin ${label} must be a bounded JSON value: ${error?.message ?? error}`);
   }
@@ -201,7 +206,15 @@ class PluginContributionService {
     });
     registry.registerNotification("views.postMessage", (params, context) => {
       const view = this.#assertOwnedContribution(context.manifest, "views", params?.viewId, context.pluginId);
-      assertJsonValue(params?.message, "view message");
+      const isHostUiUpdate = params?.message
+        && typeof params.message === "object"
+        && !Array.isArray(params.message)
+        && params.message.kind === "host-ui.update";
+      assertJsonValue(
+        params?.message,
+        "view message",
+        isHostUiUpdate ? MAX_VIEW_MESSAGE_BYTES : MAX_SETTING_BYTES,
+      );
       const event = freezeJson({ pluginId: context.pluginId, viewId: view.id, message: params.message });
       for (const listener of [...this.viewMessageListeners]) {
         try { listener(event); } catch {}
@@ -611,6 +624,7 @@ class PluginContributionService {
 
 module.exports = {
   MAX_SETTING_BYTES,
+  MAX_VIEW_MESSAGE_BYTES,
   MAX_PATTERN_VALUE_LENGTH,
   PluginContributionService,
   assertJsonValue,

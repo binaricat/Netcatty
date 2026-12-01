@@ -306,6 +306,7 @@ export type HostDrawnViewMessage = ({
   kind: "host-ui.open";
   instanceId: string;
   stateScope?: string;
+  supportsOptionalCss?: boolean;
 }) | ({
   kind: "host-ui.close";
   instanceId: string;
@@ -315,7 +316,7 @@ export type HostDrawnViewMessage = ({
   sequence: number;
   acknowledgedEvent?: number;
   mutations: Array<JsonValue>;
-  css: string;
+  css?: string;
 }) | ({
   kind: "host-ui.event";
   instanceId: string;

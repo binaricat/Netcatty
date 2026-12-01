@@ -220,7 +220,9 @@ class PluginRpcRouter {
     }
     this.#forgetPending(message.id, pending);
     if (Object.hasOwn(message, "error")) {
-      pending.reject(new PluginRpcError(message.error.code, message.error.message, message.error.data));
+      const remoteError = new PluginRpcError(message.error.code, message.error.message, message.error.data);
+      remoteError.remote = true;
+      pending.reject(remoteError);
       return;
     }
     try {

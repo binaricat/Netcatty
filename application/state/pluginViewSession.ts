@@ -3,7 +3,9 @@ import { registerLoadedPluginViewSessions } from './pluginViewSessionRegistry';
 import { validatePluginStylesheet } from '@/domain/pluginViewStylePolicy.cjs';
 import type { HostDrawnViewEvent } from '@netcatty/plugin-contract';
 
-type Bridge = Pick<NonNullable<ReturnType<typeof import('../../infrastructure/services/netcattyBridge').netcattyBridge.get>>, 'openHostDrawnPluginView' | 'closeHostDrawnPluginView' | 'onHostDrawnPluginViewUpdate' | 'onPluginViewClosed' | 'sendHostDrawnPluginViewEvent' | 'getPluginViewResource'>;
+type NetcattyBridgeApi = NonNullable<ReturnType<typeof import('../../infrastructure/services/netcattyBridge').netcattyBridge.get>>;
+type Bridge = Pick<NetcattyBridgeApi, 'openHostDrawnPluginView' | 'closeHostDrawnPluginView' | 'onHostDrawnPluginViewUpdate' | 'onPluginViewClosed' | 'sendHostDrawnPluginViewEvent' | 'getPluginViewResource'>
+  & Partial<Pick<NetcattyBridgeApi, 'logDiagnostic'>>;
 export type PluginViewSnapshot = { tree: ReturnType<ReturnType<typeof createPluginRemoteTree>['snapshot']>; css: string; loading: boolean; error: boolean; settled: boolean };
 const empty = (): PluginViewSnapshot => ({ tree: { children: [] }, css: '', loading: true, error: false, settled: true });
 const EMPTY_FIRST_FRAME_GRACE_MS = 60;
@@ -26,6 +28,7 @@ export class PluginViewSessions {
     const id = crypto.randomUUID();
     const tree = createPluginRemoteTree();
     let state = empty(); let sequence = 1; let eventId = 0; let disposed = false; let users = 0;
+    let loggedDuplicateNode = false;
     let lastRawCss: string | null = null;
     let pendingCss: string | null = null;
     let pendingRawCss: string | null = null;
@@ -48,7 +51,7 @@ export class PluginViewSessions {
       let stagedRawCss: string | null = null;
       try {
         if (update.sequence !== sequence++) throw new Error('Invalid plugin update order');
-        if (update.cssUnchanged) {
+        if (update.cssUnchanged || update.css === undefined) {
           // keep pending CSS, if any, for the nextCss fallback below
         } else if (lastRawCss !== null && update.css === lastRawCss) {
           // Explicit CSS equal to the last committed raw CSS supersedes any pending stylesheet.
@@ -85,9 +88,23 @@ export class PluginViewSessions {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.warn(`[PluginViewSession] Failed to apply update for ${request.viewId}: ${message}`, error);
+        const duplicateNode = isDuplicatePluginViewNodeError(error);
+        if (!duplicateNode || !loggedDuplicateNode) {
+          if (duplicateNode) loggedDuplicateNode = true;
+          void bridge.logDiagnostic?.({
+            source: 'plugin-view',
+            message: `Failed to apply update for ${request.viewId}: ${message}`,
+            extra: {
+              kind: duplicateNode ? 'duplicate-node-update' : 'apply-update-failed',
+              viewId: request.viewId,
+              sequence: update.sequence,
+              mutationCount: Array.isArray(update.mutations) ? update.mutations.length : null,
+            },
+          }).catch(() => {});
+        }
         // Recoverable duplicate-only batches are normalized as moves in
         // createPluginRemoteTree(); only unrecoverable duplicates reach here.
-        if (isDuplicatePluginViewNodeError(error)) {
+        if (duplicateNode) {
           if (stagedCss !== null && stagedRawCss !== null) {
             pendingCss = stagedCss;
             pendingRawCss = stagedRawCss;
@@ -130,6 +147,13 @@ export class PluginViewSessions {
         void bridge.sendHostDrawnPluginViewEvent?.(id, { ...event, eventId: ++eventId }).catch((error) => {
           const message = error instanceof Error ? error.message : String(error);
           console.warn(`[PluginViewSession] Failed to send event for ${request.viewId}: ${message}`);
+          if (!disposed) {
+            void bridge.logDiagnostic?.({
+              source: 'plugin-view',
+              message: `Failed to send event for ${request.viewId}: ${message}`,
+              extra: { kind: 'send-event-failed', viewId: request.viewId, eventType: event.type },
+            }).catch(() => {});
+          }
           dispose(true);
         });
       },

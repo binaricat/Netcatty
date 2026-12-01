@@ -4215,6 +4215,9 @@
             "stateScope": {
               "type": "string",
               "maxLength": 128
+            },
+            "supportsOptionalCss": {
+              "type": "boolean"
             }
           },
           "additionalProperties": false
@@ -4243,8 +4246,7 @@
             "kind",
             "instanceId",
             "sequence",
-            "mutations",
-            "css"
+            "mutations"
           ],
           "properties": {
             "kind": {
