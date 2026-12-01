@@ -418,7 +418,9 @@ module.exports = {
         perMachine: false,
         allowElevation: true,
         allowToChangeInstallationDirectory: true,
-        createDesktopShortcut: true,
+        // Handled by build/installer.nsh so users can toggle desktop shortcut creation on the finish page
+        // and updates never recreate a shortcut the user deleted or opted out of.
+        createDesktopShortcut: false,
         createStartMenuShortcut: true,
         shortcutName: 'Netcatty'
     },
