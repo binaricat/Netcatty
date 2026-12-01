@@ -639,6 +639,8 @@ export const zhTWAiMessages: Messages = {
   'ai.chat.managerMessagesCount': '{n} 則訊息',
   'ai.chat.managerDeleteTitle': '刪除此會話？',
   'ai.chat.managerDeleteMessage': '「{title}」及其訊息將從所有面板中移除，且無法復原。',
+  'ai.chat.managerBulkDeleteTitle': '刪除選取的 {n} 個工作階段？',
+  'ai.chat.managerBulkDeleteMessage': '選取的 {n} 個工作階段及其訊息將從所有面板中移除，且無法復原。',
   'ai.chat.justNow': '剛剛',
   'ai.chat.minutesAgo': '{n}分鐘前',
   'ai.chat.hoursAgo': '{n}小時前',

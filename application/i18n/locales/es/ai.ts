@@ -640,6 +640,8 @@ export const esAiMessages: Messages = {
   'ai.chat.managerMessagesCount': '{n} mensajes',
   'ai.chat.managerDeleteTitle': '¿Eliminar este chat?',
   'ai.chat.managerDeleteMessage': '«{title}» y sus mensajes se eliminarán de todos los paneles. Esta acción no se puede deshacer.',
+  'ai.chat.managerBulkDeleteTitle': '¿Eliminar {n} chats?',
+  'ai.chat.managerBulkDeleteMessage': 'Los {n} chats seleccionados y sus mensajes se eliminarán de todos los paneles. Esta acción no se puede deshacer.',
   'ai.chat.justNow': 'Ahora mismo',
   'ai.chat.minutesAgo': 'hace {n} min',
   'ai.chat.hoursAgo': 'hace {n} h',
