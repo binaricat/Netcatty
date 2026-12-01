@@ -65,6 +65,11 @@ export interface SessionTitleGenerationOptions {
   createModelImpl?: typeof createModelFromConfig;
   /** Test injection point; defaults to `window.netcatty` privacy bridge. */
   privacyBridge?: TitlePrivacyBridge;
+  /**
+   * When false, return an empty string instead of the deterministic fallback
+   * on failure so explicit title regeneration preserves the existing title.
+   */
+  fallbackOnFailure?: boolean;
 }
 
 export interface TitleGenerationRequestOptions {
@@ -316,10 +321,10 @@ export async function generateSessionLlmTitle(
   options: SessionTitleGenerationOptions,
 ): Promise<string> {
   const rawPrompt = buildTitlePrompt(source);
-  const fallback = buildFallbackTitle(rawPrompt);
+  const failureResult = options.fallbackOnFailure === false ? '' : buildFallbackTitle(rawPrompt);
   const config = options.config;
-  if (!config || config.enabled === false || !config.defaultModel) return fallback;
-  if (!rawPrompt) return fallback;
+  if (!config || config.enabled === false || !config.defaultModel) return failureResult;
+  if (!rawPrompt) return failureResult;
 
   const generate = options.generateTextImpl ?? generateText;
   const createModel = options.createModelImpl ?? createModelFromConfig;
@@ -333,7 +338,7 @@ export async function generateSessionLlmTitle(
       ? await redactTitleSource(source, privacy)
       : redactTitleSourceFallback(source, titleSessionId);
     const prompt = buildTitlePrompt(promptSource);
-    if (!prompt) return fallback;
+    if (!prompt) return failureResult;
 
     const requestOptions = resolveTitleGenerationRequestOptions(config);
     const model = protectModel(
@@ -360,9 +365,9 @@ export async function generateSessionLlmTitle(
       abortSignal: options.signal,
       timeout: { totalMs: 30_000, chunkMs: 20_000 },
     });
-    return normalizeGeneratedTitle(result.text, fallback);
+    return normalizeGeneratedTitle(result.text, failureResult);
   } catch {
-    return fallback;
+    return failureResult;
   } finally {
     setReversibleModelPrivacy(titleSessionId, false);
     if (privacyBridge?.aiPrivacyClearSession) {
