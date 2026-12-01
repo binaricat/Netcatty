@@ -1083,7 +1083,12 @@ export function useAIState(options?: UseAIStateOptions) {
         ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
       const generated = await generateTitle(
         { messages: session.messages },
-        { config: resolvedTitleConfig, chatSessionId: sessionId, signal: controller.signal },
+        {
+          config: resolvedTitleConfig,
+          chatSessionId: sessionId,
+          signal: controller.signal,
+          fallbackOnFailure: false,
+        },
       );
       if (controller.signal.aborted || !generated || generated === session.title) return;
       const previousTitle = session.title;

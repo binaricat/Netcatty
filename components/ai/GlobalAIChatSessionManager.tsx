@@ -372,9 +372,16 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                       }}
                       onKeyDown={(e) => {
                         if (e.target !== e.currentTarget) return;
-                        if (!isRenaming && row.canActivate && (e.key === 'Enter' || e.key === ' ')) {
-                          e.preventDefault();
-                          activateRow(row);
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          if (selectionMode) {
+                            e.preventDefault();
+                            toggleSelected(row.session.id);
+                            return;
+                          }
+                          if (!isRenaming && row.canActivate) {
+                            e.preventDefault();
+                            activateRow(row);
+                          }
                         }
                       }}
                       className={cn(
