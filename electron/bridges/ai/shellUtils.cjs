@@ -174,8 +174,12 @@ function isDefaultCmdPromptLine(line) {
 }
 
 function stripLeadingDecorativeToken(line) {
-  // Optional short decorative token, stripped only for recognition (#4354).
-  return line.replace(/^\s*[^\s\w\p{L}\p{N}@:#$\\\/>\[\]().]{1,4}\s+/u, "");
+  // Optional short decorative tokens, stripped only for recognition (#4354).
+  while (true) {
+    const stripped = line.replace(/^\s*[^\s\w\p{L}\p{N}@:#$\\\/>\[\]().]{1,4}\s+/u, "");
+    if (stripped === line) return line;
+    line = stripped;
+  }
 }
 
 function isDefaultPosixPromptLine(line) {
