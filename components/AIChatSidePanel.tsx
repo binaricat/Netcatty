@@ -833,16 +833,14 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
   const discardPendingComposerText = useCallback(() => {
     pendingComposerTextRef.current = null;
+    if (currentDraftRef.current) {
+      currentDraftRef.current = { ...currentDraftRef.current, text: '' };
+    }
+    setComposerValueRevision((rev) => rev + 1);
   }, []);
 
   const clearScopeDraft = useCallback((options?: { keepPendingText?: boolean }) => {
-    if (!options?.keepPendingText) {
-      discardPendingComposerText();
-      if (currentDraftRef.current) {
-        currentDraftRef.current = { ...currentDraftRef.current, text: '' };
-      }
-      setComposerValueRevision((rev) => rev + 1);
-    }
+    if (!options?.keepPendingText) discardPendingComposerText();
     clearDraftForScope(scopeKey);
   }, [clearDraftForScope, discardPendingComposerText, scopeKey]);
 
