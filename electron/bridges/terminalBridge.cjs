@@ -1215,6 +1215,7 @@ async function startLocalSession(event, payload) {
     label: "Local Terminal",
     shellExecutable: shell,
     shellKind,
+    gitPathOverride: typeof payload?.env?.PATH === "string" ? payload.env.PATH : undefined,
     directoryIntegration: directoryIntegration?.reader,
     flushPendingData: null,
     lastIdlePrompt: "",
@@ -2686,7 +2687,7 @@ async function readSessionGitHead(event, { sessionId, cwd } = {}, workerRuntime 
     && (workerRuntime || session.webContentsId === event.sender.id);
   if (!canRead()) return gitHeadUnavailable;
   const { readLocalGitHead } = require('./localGitHead.cjs');
-  const result = await readLocalGitHead(cwd);
+  const result = await readLocalGitHead(cwd, session.gitPathOverride);
   return canRead() ? result : gitHeadUnavailable;
 }
 

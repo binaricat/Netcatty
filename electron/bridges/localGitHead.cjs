@@ -1,12 +1,13 @@
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { getShellEnv } = require('./ai/shellUtils.cjs');
 
 const run = promisify(execFile);
 const unavailable = Object.freeze({ kind: 'unavailable' });
 const outsideWorktree = Object.freeze({ kind: 'outside-worktree' });
 
-async function readLocalGitHead(cwd) {
+async function readLocalGitHead(cwd, pathOverride) {
   if (typeof cwd !== 'string' || cwd.length > 8192 || !path.posix.isAbsolute(cwd)
     || Array.from(cwd).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return unavailable;
 
@@ -17,7 +18,10 @@ async function readLocalGitHead(cwd) {
   env.GIT_TERMINAL_PROMPT = '0';
   env.GIT_OPTIONAL_LOCKS = '0';
   env.GIT_NO_LAZY_FETCH = '1';
-  env.PATH = (env.PATH ?? '/usr/bin:/bin').split(':').filter(entry => path.posix.isAbsolute(entry)).join(':') || '/usr/bin:/bin';
+  const shellPath = pathOverride ?? (await getShellEnv()).PATH;
+  const searchPath = (shellPath ?? '').split(path.delimiter).filter(entry => path.posix.isAbsolute(entry)).join(path.delimiter);
+  if (!searchPath && pathOverride !== undefined) return unavailable;
+  env.PATH = searchPath || '/usr/bin:/bin';
   const git = async (directory, args) => {
     const { stdout } = await run('git', args, { cwd: directory, env, timeout: 2000, maxBuffer: 16384 });
     return stdout.replace(/\n$/, '');
