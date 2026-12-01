@@ -267,6 +267,83 @@ test("keeps a single trailing space as a word-boundary soft wrap", () => {
   assert.equal(getNormalizedTerminalSelection(term), "hello world");
 });
 
+for (const { first, next, expected } of [
+  {
+    first: "vllm serve --enable-chunked-pre",
+    next: "fill --max-model-len 1",
+    expected: "vllm serve --enable-chunked-prefill --max-model-len 1",
+  },
+  {
+    first: "vllm serve --max-model-len",
+    next: " 1 --max-num-seqs 32",
+    expected: "vllm serve --max-model-len 1 --max-num-seqs 32",
+  },
+  {
+    first: "vllm serve --max-model-len 1",
+    next: " --max-num-seqs 32",
+    expected: "vllm serve --max-model-len 1 --max-num-seqs 32",
+  },
+]) {
+  test(`joins unmarked visual wraps at ${JSON.stringify(next)}`, () => {
+    const term = makeTerm(
+      [
+        { text: first },
+        { text: next, emptyCells: first.length - next.length, isWrapped: false },
+      ],
+      { start: { x: 0, y: 0 }, end: { x: first.length, y: 1 } },
+    );
+    assert.equal(getTerminalSelectionForClipboard(term), expected);
+  });
+}
+
+test("checks the full buffer row when selection starts mid-row", () => {
+  const term = makeTerm(
+    [
+      { text: "prompt$ vllm serve --enable-chunked-pre" },
+      { text: "fill", emptyCells: 33 },
+    ],
+    { start: { x: 8, y: 0 }, end: { x: 4, y: 1 } },
+  );
+  assert.equal(getNormalizedTerminalSelection(term), "vllm serve --enable-chunked-prefill");
+});
+
+test("checks each previous physical row instead of the accumulated logical line", () => {
+  const term = makeTerm(
+    [
+      { text: "12345" },
+      { text: "678", emptyCells: 2 },
+      { text: "done", emptyCells: 1 },
+    ],
+    { start: { x: 0, y: 0 }, end: { x: 5, y: 2 } },
+  );
+  assert.equal(getNormalizedTerminalSelection(term), "12345678\ndone");
+});
+
+test("does not treat empty cells or written whitespace padding as full-width content", () => {
+  for (const first of [
+    { text: "echo one", emptyCells: 5 },
+    { text: "echo one     " },
+    { text: "echo one    \t" },
+  ]) {
+    const term = makeTerm(
+      [first, { text: "echo two", emptyCells: 5 }],
+      { start: { x: 0, y: 0 }, end: { x: 13, y: 1 } },
+    );
+    assert.equal(getNormalizedTerminalSelection(term), "echo one\necho two");
+  }
+});
+
+test("uses terminal columns for full-width rows ending in a wide character", () => {
+  const term = makeTerm(
+    [
+      { text: "ab\u4e2d", cellWidths: [1, 1, 2] },
+      { text: "cd", emptyCells: 2 },
+    ],
+    { start: { x: 0, y: 0 }, end: { x: 4, y: 1 } },
+  );
+  assert.equal(getNormalizedTerminalSelection(term), "ab\u4e2dcd");
+});
+
 test("preserves hard line breaks between non-wrapped rows while trimming padding", () => {
   const term = makeTerm(
     [
@@ -347,7 +424,7 @@ test("handles multi-row soft wrap chains", () => {
     [
       { text: "aaa" },
       { text: "bbb", isWrapped: true },
-      { text: "ccc", isWrapped: true },
+      { text: "ccc", isWrapped: true, emptyCells: 1 },
       { text: "ddd" },
     ],
     { start: { x: 0, y: 0 }, end: { x: 3, y: 3 } },

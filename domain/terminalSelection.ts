@@ -7,8 +7,8 @@
  *
  * This helper rebuilds the selection from buffer coordinates so we can:
  * - strip written trailing padding on completed physical rows
- * - join only rows marked soft-wrapped by xterm
- * - keep genuine hard line breaks
+ * - join soft wraps marked by xterm or inferred from full-width content
+ * - keep hard line breaks after short or padded rows
  * - preserve rectangular (column) selections and partial end-column spaces
  * - convert non-breaking spaces like xterm's selectionText path
  */
@@ -166,7 +166,7 @@ function buildLinearSelection(
       continue;
     }
 
-    if (line.isWrapped) {
+    if (line.isWrapped || isFullWidthContent(buffer.getLine(y - 1))) {
       current = joinSoftWrappedRows(current, rowText);
       continue;
     }
@@ -187,8 +187,14 @@ function buildLinearSelection(
   return normalizeClipboardText(logicalLines.join("\n"));
 }
 
+function isFullWidthContent(line: SelectionBufferLine | undefined): boolean {
+  return !!line && line.length > 0 &&
+    measureContentEnd(line) === line.length &&
+    /\S$/u.test(line.translateToString(true, 0, line.length));
+}
+
 /**
- * Join two physical rows that xterm marked as a soft wrap.
+ * Join two physical rows of a soft wrap.
  *
  * Trailing whitespace is either a real word separator or TUI display padding.
  * Policy (tuned for #2162 Pi/TUI prose + common tokens):
