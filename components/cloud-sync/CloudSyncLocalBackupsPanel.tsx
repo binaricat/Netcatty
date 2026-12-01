@@ -345,6 +345,14 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                                             notes: String(backup.preview.noteCount ?? 0),
                                         })}
                                     </div>
+                                    {(backup.preview.aiSessionCount || backup.preview.settingCount) ? (
+                                        <div className="text-xs text-muted-foreground mt-0.5">
+                                            {t('cloudSync.localBackups.aiCounts', {
+                                                sessions: String(backup.preview.aiSessionCount ?? 0),
+                                                settings: String(backup.preview.settingCount ?? 0),
+                                            })}
+                                        </div>
+                                    ) : null}
                                 </div>
                                 {restoreAllowed && (
                                     <Button
@@ -443,6 +451,14 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                                     notes: String(pendingRestoreBackup.preview.noteCount ?? 0),
                                 })}
                             </div>
+                            {(pendingRestoreBackup.preview.aiSessionCount || pendingRestoreBackup.preview.settingCount) ? (
+                                <div className="text-muted-foreground mt-0.5">
+                                    {t('cloudSync.localBackups.aiCounts', {
+                                        sessions: String(pendingRestoreBackup.preview.aiSessionCount ?? 0),
+                                        settings: String(pendingRestoreBackup.preview.settingCount ?? 0),
+                                    })}
+                                </div>
+                            ) : null}
                         </div>
                     )}
                     <DialogFooter className="gap-2 sm:gap-0">

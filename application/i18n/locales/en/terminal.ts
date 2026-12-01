@@ -470,6 +470,7 @@ export const enTerminalMessages: Messages = {
   'cloudSync.localBackups.reason.beforeRestore': 'Before restore',
   'cloudSync.localBackups.versionChange': '{from} -> {to}',
   'cloudSync.localBackups.counts': '{hosts} hosts, {keys} keys, {snippets} snippets, {notes} notes',
+  'cloudSync.localBackups.aiCounts': '{sessions} AI chats, {settings} settings',
   'cloudSync.localBackups.restore': 'Restore',
   'cloudSync.localBackups.restoreSuccess': 'Local backup restored.',
   'cloudSync.localBackups.restoreFailedTitle': 'Restore failed',

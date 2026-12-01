@@ -470,6 +470,7 @@ export const esTerminalMessages: Messages = {
   'cloudSync.localBackups.reason.beforeRestore': 'Antes de la restauración',
   'cloudSync.localBackups.versionChange': '{from} -> {to}',
   'cloudSync.localBackups.counts': '{hosts} hosts, {keys} claves, {snippets} snippets, {notes} notas',
+  'cloudSync.localBackups.aiCounts': '{sessions} chats de IA, {settings} ajustes',
   'cloudSync.localBackups.restore': 'Restaurar',
   'cloudSync.localBackups.restoreSuccess': 'Copia de seguridad local restaurada.',
   'cloudSync.localBackups.restoreFailedTitle': 'Falló la restauración',

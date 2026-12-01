@@ -57,6 +57,9 @@ export interface LocalVaultBackupPreview {
     noteCount: number;
     identityCount: number;
     portForwardingRuleCount: number;
+    /** Optional so backups written before these counters existed still load. */
+    aiSessionCount?: number;
+    settingCount?: number;
   };
 }
 
