@@ -1075,3 +1075,35 @@ test("registerTarget derives distinct canonical bridge aliases from backend-reso
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("netcatty-ssh-proxy launcher ignores ancestor Netcatty directory matching ../../../../Netcatty", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("POSIX shell wrapper test");
+    return;
+  }
+
+  const tmpDir = makeTempDir("nc-proxy-dir-check-");
+  try {
+    // Reproduce GitHub Actions checkout layout: <root>/Netcatty/Netcatty/electron/cli/
+    // where ../../../../Netcatty resolves to the ancestor directory <root>/Netcatty.
+    const cliDir = path.join(tmpDir, "Netcatty", "Netcatty", "electron", "cli");
+    fs.mkdirSync(cliDir, { recursive: true });
+    const srcLauncher = path.join(__dirname, "..", "cli", "netcatty-ssh-proxy");
+    const dstLauncher = path.join(cliDir, "netcatty-ssh-proxy");
+    fs.copyFileSync(srcLauncher, dstLauncher);
+    fs.chmodSync(dstLauncher, 0o755);
+    fs.writeFileSync(
+      path.join(cliDir, "netcatty-ssh-proxy.cjs"),
+      "process.stdout.write('OK:' + process.argv.slice(2).join(','));\n",
+      "utf8",
+    );
+
+    const { stdout } = await execFileAsync(dstLauncher, ["demo-1234abcd.netcatty"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(stdout, "OK:demo-1234abcd.netcatty");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

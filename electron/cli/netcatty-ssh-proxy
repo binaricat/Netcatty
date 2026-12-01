@@ -6,13 +6,13 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROXY_SCRIPT="$SCRIPT_DIR/netcatty-ssh-proxy.cjs"
 
 APP_BIN=""
-if [ -n "${NETCATTY_CLI_ELECTRON_EXEC_PATH:-}" ] && [ -x "${NETCATTY_CLI_ELECTRON_EXEC_PATH}" ]; then
+if [ -n "${NETCATTY_CLI_ELECTRON_EXEC_PATH:-}" ] && [ -f "${NETCATTY_CLI_ELECTRON_EXEC_PATH}" ] && [ -x "${NETCATTY_CLI_ELECTRON_EXEC_PATH}" ]; then
   APP_BIN="${NETCATTY_CLI_ELECTRON_EXEC_PATH}"
-elif [ -x "$SCRIPT_DIR/../../../../MacOS/Netcatty" ]; then
+elif [ -f "$SCRIPT_DIR/../../../../MacOS/Netcatty" ] && [ -x "$SCRIPT_DIR/../../../../MacOS/Netcatty" ]; then
   APP_BIN="$SCRIPT_DIR/../../../../MacOS/Netcatty"
-elif [ -x "$SCRIPT_DIR/../../../../Netcatty" ]; then
+elif [ -f "$SCRIPT_DIR/../../../../Netcatty" ] && [ -x "$SCRIPT_DIR/../../../../Netcatty" ]; then
   APP_BIN="$SCRIPT_DIR/../../../../Netcatty"
-elif [ -x "$SCRIPT_DIR/../../../../netcatty" ]; then
+elif [ -f "$SCRIPT_DIR/../../../../netcatty" ] && [ -x "$SCRIPT_DIR/../../../../netcatty" ]; then
   APP_BIN="$SCRIPT_DIR/../../../../netcatty"
 fi
 
