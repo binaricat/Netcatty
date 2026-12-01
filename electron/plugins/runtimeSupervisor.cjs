@@ -12,7 +12,7 @@ const {
   PLUGIN_CRASH_QUARANTINE_THRESHOLD,
   PLUGIN_CRASH_WINDOW_MS,
 } = require("./constants.cjs");
-const { PluginLogger } = require("./pluginLogger.cjs");
+const { PluginLogger, redactLogValue } = require("./pluginLogger.cjs");
 const { PluginRpcError, RPC_ERRORS, raceWithAbort } = require("./rpcRouter.cjs");
 const {
   assertHostMethod,
@@ -48,6 +48,15 @@ function resolveDefaultRuntimeKind({ plugin }) {
   return describePluginRuntime(plugin.manifest).defaultRuntimeKind;
 }
 
+function sanitizeHostErrorMessage(error) {
+  if (error?.remote === true) {
+    const code = Number.isInteger(error.code) ? error.code : "unknown";
+    return `Remote plugin RPC error (code ${code})`;
+  }
+  const raw = error instanceof Error ? error.message : String(error ?? "unknown");
+  return String(redactLogValue(raw)).slice(0, 512);
+}
+
 class RuntimeSupervisor {
   constructor(options) {
     this.electron = options.electron;
@@ -69,6 +78,7 @@ class RuntimeSupervisor {
     if (this.runtimeMessageGuard != null && typeof this.runtimeMessageGuard !== "function") {
       throw new TypeError("Plugin runtime message guard must be a function");
     }
+    this.onRuntimeFailure = typeof options.onRuntimeFailure === "function" ? options.onRuntimeFailure : null;
     this.getInitialEnvironment = options.getInitialEnvironment ?? (() => null);
     if (typeof this.getInitialEnvironment !== "function") {
       throw new TypeError("Plugin initial-environment provider must be a function");
@@ -429,6 +439,25 @@ class RuntimeSupervisor {
     return error;
   }
 
+  #reportRuntimeFailure(kind, identity, error, extra = {}) {
+    if (!this.onRuntimeFailure) return;
+    const safeError = new Error(sanitizeHostErrorMessage(error));
+    if (error instanceof Error && error.remote !== true && typeof error.code !== "undefined") {
+      safeError.code = error.code;
+    }
+    try {
+      this.onRuntimeFailure({
+        kind,
+        pluginId: identity.pluginId,
+        pluginVersion: identity.pluginVersion,
+        runtimeId: identity.runtimeId,
+        runtimeKind: identity.runtimeKind,
+        ...extra,
+        error: safeError,
+      });
+    } catch {}
+  }
+
   #recordContainmentFailure(identity, error) {
     this.uncontainedPlugins.add(identity.pluginId);
     const active = this.database.getActivePlugin(identity.pluginId);
@@ -439,6 +468,7 @@ class RuntimeSupervisor {
       error: error?.message ?? String(error),
       quarantinedAt: Date.now(),
     });
+    this.#reportRuntimeFailure("containment-failure", identity, error, { quarantined: true });
   }
 
   async #handleExit(pluginId, runtime, identity, details) {
@@ -469,6 +499,7 @@ class RuntimeSupervisor {
       this.#emitRuntimeState(identity, "error", {
         error: error?.message ?? String(error),
       });
+      this.#reportRuntimeFailure("runtime-error", identity, error, { quarantined: false });
       return;
     }
     const crash = this.database.recordCrash(
@@ -480,6 +511,10 @@ class RuntimeSupervisor {
     this.#setRuntimeState(identity, crash.quarantined ? "quarantined" : "error", {
       error: error?.message ?? String(error),
       quarantinedAt: crash.quarantinedAt,
+    });
+    this.#reportRuntimeFailure("runtime-crash", identity, error, {
+      crashCount: crash.count,
+      quarantined: crash.quarantined,
     });
   }
 
@@ -581,6 +616,7 @@ class RuntimeSupervisor {
     if (plugin?.enabled) this.database.setEnabled(identity.pluginId, false);
     await this.stop(identity.pluginId);
     this.#setRuntimeState(identity, "error", { error: error?.message ?? String(error) });
+    this.#reportRuntimeFailure("policy-violation", identity, error, { quarantined: false });
   }
 
   getRuntimeIdentity(pluginId) {

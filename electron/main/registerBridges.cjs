@@ -343,6 +343,23 @@ function createBridgeRegistrar(context) {
           isAppLocked: () => getAppLockController?.()?.getRuntimeState?.()?.locked !== false,
           subscribeAppLock: (listener) => getAppLockController?.()?.subscribe?.(listener),
           getLocale: () => getWindowManager().getCurrentLanguage?.() ?? "en",
+          onRuntimeFailure: ({ kind, pluginId, pluginVersion, runtimeId, runtimeKind, crashCount, quarantined, error }) => {
+            crashLogBridge.captureError("plugin-runtime", error ?? new Error(`Plugin runtime failure (${kind})`), {
+              kind,
+              pluginId,
+              pluginVersion,
+              runtimeId,
+              runtimeKind,
+              crashCount,
+              quarantined,
+            });
+          },
+          onViewDiagnostic: (kind, message, extra) => {
+            crashLogBridge.captureDiagnostic("plugin-view", message, {
+              kind,
+              ...(extra && typeof extra === "object" ? extra : {}),
+            });
+          },
           requestTerminalInterceptorSelection: async ({ direction, providers }) => {
             const messages = terminalInterceptorMessages(getWindowManager().getCurrentLanguage?.() ?? "en");
             const buttons = [

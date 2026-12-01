@@ -215,6 +215,7 @@ test("repeated activation failures quarantine after the third crash window event
 
 test("unexpected process exit is contained and recorded without touching other runtimes", async (context) => {
   let exit;
+  const failures = [];
   const fixture = createFixture(context, (options) => {
     exit = options.onExit;
     return {
@@ -228,6 +229,8 @@ test("unexpected process exit is contained and recorded without touching other r
       },
       async stop() {},
     };
+  }, {
+    onRuntimeFailure: (event) => failures.push(event),
   });
   await fixture.supervisor.start(fixture.manifest.id);
   exit({ expected: false, error: new Error("process crashed") });
@@ -235,6 +238,29 @@ test("unexpected process exit is contained and recorded without touching other r
   const plugin = fixture.database.getActivePlugin(fixture.manifest.id);
   assert.equal(plugin.runtime.status, "error");
   assert.match(plugin.runtime.lastError, /process crashed/);
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].kind, "runtime-crash");
+  assert.equal(failures[0].pluginId, fixture.manifest.id);
+  assert.equal(failures[0].crashCount, 1);
+  assert.match(failures[0].error.message, /process crashed/);
+
+  // Remote plugin-authored RPC errors must be redacted before reaching onRuntimeFailure.
+  const remoteErr = new Error("SELECT * FROM users WHERE password='super-secret-value'");
+  remoteErr.code = -32603;
+  remoteErr.remote = true;
+  await fixture.supervisor.start(fixture.manifest.id);
+  exit({ expected: false, error: remoteErr });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(failures.length, 2);
+  assert.equal(failures[1].error.message, "Remote plugin RPC error (code -32603)");
+  assert.doesNotMatch(failures[1].error.message, /super-secret-value/);
+
+  // Policy violation stops the runtime and reports policy-violation failure.
+  const identity = await fixture.supervisor.start(fixture.manifest.id);
+  await fixture.supervisor.enforcePolicyViolation(identity, new Error("Plugin memory limit exceeded"));
+  assert.equal(failures.length, 3);
+  assert.equal(failures[2].kind, "policy-violation");
+  assert.match(failures[2].error.message, /Plugin memory limit exceeded/);
 });
 
 test("a startup exit and its rejected start count as one crash", async (context) => {

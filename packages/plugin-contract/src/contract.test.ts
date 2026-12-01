@@ -1564,6 +1564,9 @@ test("ViewOpenParams, ViewOpenResult, and HostDrawnViewMessage host-ui.activate 
   for (const valid of [
     { kind: "host-ui.open", instanceId: "inst-1" },
     { kind: "host-ui.open", instanceId: "inst-1", stateScope: "scope-hash" },
+    { kind: "host-ui.open", instanceId: "inst-1", stateScope: "scope-hash", supportsOptionalCss: true },
+    { kind: "host-ui.update", instanceId: "inst-1", sequence: 1, css: ".a{color:red}", mutations: [] },
+    { kind: "host-ui.update", instanceId: "inst-1", sequence: 2, mutations: [] },
     { kind: "host-ui.activate", instanceId: "inst-1" },
     { kind: "host-ui.activate", instanceId: "inst-1", params: { connectionId: "conn-1" } },
     { kind: "host-ui.activate", instanceId: "inst-1", params: null },

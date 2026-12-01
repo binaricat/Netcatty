@@ -15,8 +15,16 @@ function fixture(resources) {
     runtimeSupervisor: { async notify(...args) { notifications.push(args); } },
   };
   const warnings = [];
-  const host = new HostDrawnViewHost({ electron: { BrowserWindow: { fromWebContents: (s) => s === sender ? owner : null } }, contributionService: contributions, resources, isLocked: () => locked, logger: { warn: (msg) => warnings.push(msg) } });
-  return { host, sender, other, owner, notifications, warnings, message: (message, overrides = {}) => onMessage({ pluginId: identity.pluginId, viewId: "com.test.plugin.view", message, ...overrides }), change: (event) => onChange(event), lock() { locked = true; }, stale() { valid = false; } };
+  const diagnostics = [];
+  const host = new HostDrawnViewHost({
+    electron: { BrowserWindow: { fromWebContents: (s) => s === sender ? owner : null } },
+    contributionService: contributions,
+    resources,
+    isLocked: () => locked,
+    logger: { warn: (msg) => warnings.push(msg) },
+    onDiagnostic: (kind, message, extra) => diagnostics.push({ kind, message, extra }),
+  });
+  return { host, sender, other, owner, notifications, warnings, diagnostics, message: (message, overrides = {}) => onMessage({ pluginId: identity.pluginId, viewId: "com.test.plugin.view", message, ...overrides }), change: (event) => onChange(event), lock() { locked = true; }, stale() { valid = false; } };
 }
 const open = (f) => f.host.open({ viewId: "com.test.plugin.view", instanceId: "instance-1", scopeId: "scope", context: {} }, f.sender);
 const update = (sequence = 1) => ({ kind: "host-ui.update", instanceId: "instance-1", sequence, css: '.x{display:grid}', mutations: [[0, "~", { id: "1", type: 1, element: "div", attributes: {}, children: [] }, 0]] });
@@ -87,14 +95,48 @@ test("updates are rate limited and resource caches are bounded", async () => {
   assert.equal(f.host.instances.size, 0); await f.host.shutdown();
 });
 
-test("unchanged CSS is deduplicated over internal host-to-renderer IPC", async () => {
+test("unchanged CSS is deduplicated over internal host-to-renderer IPC and omitted CSS is accepted", async () => {
   const f = fixture(); await open(f);
+  assert.equal(f.notifications[0][2].message.supportsOptionalCss, true);
   f.message(update(1));
   f.message(update(2));
-  assert.equal(f.sender.sent.length, 2);
+  const omittedCssUpdate = { kind: "host-ui.update", instanceId: "instance-1", sequence: 3, mutations: [] };
+  f.message(omittedCssUpdate);
+  assert.equal(f.sender.sent.length, 3);
   assert.equal(f.sender.sent[0][1].css, ".x{display:grid}");
   assert.equal(f.sender.sent[0][1].cssUnchanged, undefined);
   assert.equal(f.sender.sent[1][1].css, "");
+  assert.equal(f.sender.sent[1][1].cssUnchanged, true);
+  assert.equal(f.sender.sent[2][1].css, "");
+  assert.equal(f.sender.sent[2][1].cssUnchanged, true);
+  await f.host.shutdown();
+});
+
+test("diagnostics hook receives schema-invalid and invalid-update events with rate limiting and safe fields", async () => {
+  const f = fixture(); await open(f);
+  // Untrusted oversized instanceId must never be logged verbatim, and spam is rate-limited.
+  for (let i = 0; i < 10; i++) {
+    f.message({ kind: "host-ui.update", instanceId: "secret-".repeat(100), sequence: 0, mutations: [] });
+  }
+  assert.equal(f.diagnostics.length, 5);
+  assert.equal(f.diagnostics[0].kind, "schema-invalid-update");
+  assert.equal(f.diagnostics[0].extra.instanceId, null);
+
+  f.message(update(2));
+  assert.equal(f.diagnostics.length, 6);
+  assert.equal(f.diagnostics[5].kind, "invalid-update");
+  assert.equal(f.diagnostics[5].extra.pluginId, "com.test.plugin");
+  assert.match(f.diagnostics[5].extra.reason, /Invalid view update sequence/);
+  await f.host.shutdown();
+});
+
+test("sequence 1 with omitted css defaults cleanly to empty stylesheet", async () => {
+  const f = fixture(); await open(f);
+  f.message({ kind: "host-ui.update", instanceId: "instance-1", sequence: 1, mutations: [] });
+  assert.equal(f.sender.sent.length, 1);
+  assert.equal(f.sender.sent[0][1].css, "");
+  assert.equal(f.sender.sent[0][1].cssUnchanged, undefined);
+  f.message({ kind: "host-ui.update", instanceId: "instance-1", sequence: 2, mutations: [] });
   assert.equal(f.sender.sent[1][1].cssUnchanged, true);
   await f.host.shutdown();
 });

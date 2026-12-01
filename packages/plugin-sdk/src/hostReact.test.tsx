@@ -1267,3 +1267,80 @@ test('hostDom preserves leading header and nav siblings across React Suspense la
     dom.window.close();
   }
 });
+
+test('hostDom omits unchanged css after sequence 1 when host advertises supportsOptionalCss', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost', pretendToBeVisual: true });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLFormElement', 'Node', 'MutationObserver', 'Event', 'MouseEvent']) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? dom.window : dom.window[key as keyof typeof dom.window] });
+  }
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
+  const { act, useState } = await import('react');
+  const { registerHostReactView } = await import('./hostReact.js');
+  let receive: (value: JsonValue) => void = () => {};
+  const messages: Array<Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>> = [];
+  const views = {
+    onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
+    postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
+    getState: async () => undefined,
+    setState: async () => {},
+  };
+  function Counter() {
+    const [count, setCount] = useState(0);
+    return <button onClick={() => setCount((v) => v + 1)}>Count {count}</button>;
+  }
+  const stylesheet = '.btn{display:flex}';
+  const registration = registerHostReactView(views, 'com.example.optional-css', () => <Counter />, stylesheet);
+  try {
+    // 1. Host advertises supportsOptionalCss: css sent once on sequence 1, omitted afterwards.
+    await act(async () => { receive({ kind: 'host-ui.open', instanceId: 'opt-1', supportsOptionalCss: true }); await new Promise((r) => setTimeout(r, 20)); });
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].css, stylesheet);
+    const mountRoot = (messages[0].mutations[0] as unknown[])[2] as { children: Array<{ id: string }> };
+    const buttonId = mountRoot.children[0].id;
+    await act(async () => { receive({ kind: 'host-ui.event', instanceId: 'opt-1', event: { eventId: 1, type: 'click', nodeId: buttonId } }); await new Promise((r) => setTimeout(r, 20)); });
+    assert.ok(messages.length >= 2);
+    for (const subsequent of messages.slice(1)) {
+      assert.equal(Object.hasOwn(subsequent, 'css'), false, 'subsequent updates must omit unchanged css when supportsOptionalCss is true');
+    }
+    await act(async () => { receive({ kind: 'host-ui.close', instanceId: 'opt-1' }); });
+
+    // 2. Legacy host without supportsOptionalCss (or supportsOptionalCss: false): css continues to be included on every update.
+    messages.length = 0;
+    await act(async () => { receive({ kind: 'host-ui.open', instanceId: 'legacy-1', supportsOptionalCss: false }); await new Promise((r) => setTimeout(r, 20)); });
+    assert.equal(messages[0].css, stylesheet);
+    const legacyRoot = (messages[0].mutations[0] as unknown[])[2] as { children: Array<{ id: string }> };
+    await act(async () => { receive({ kind: 'host-ui.event', instanceId: 'legacy-1', event: { eventId: 1, type: 'click', nodeId: legacyRoot.children[0].id } }); await new Promise((r) => setTimeout(r, 20)); });
+    assert.ok(messages.length >= 2);
+    assert.equal(messages.at(-1)!.css, stylesheet, 'legacy hosts without supportsOptionalCss must still receive css');
+    await act(async () => { receive({ kind: 'host-ui.close', instanceId: 'legacy-1' }); });
+
+    // 3. Empty initial render (null component) sends css on sequence 1 and omits it on subsequent render.
+    messages.length = 0;
+    let triggerShow: (() => void) | null = null;
+    function Delayed() {
+      const [shown, setShown] = useState(false);
+      triggerShow = () => setShown(true);
+      return shown ? <div>ready</div> : null;
+    }
+    const delayedReg = registerHostReactView(views, 'com.example.optional-css-empty', () => <Delayed />, stylesheet);
+    try {
+      await act(async () => { receive({ kind: 'host-ui.open', instanceId: 'empty-1', supportsOptionalCss: true }); await new Promise((r) => setTimeout(r, 20)); });
+      assert.ok(messages.length >= 1);
+      assert.equal(messages[0].css, stylesheet);
+      const countBefore = messages.length;
+      await act(async () => { triggerShow?.(); await new Promise((r) => setTimeout(r, 20)); });
+      assert.ok(messages.length > countBefore);
+      assert.equal(Object.hasOwn(messages.at(-1)!, 'css'), false);
+      await act(async () => { receive({ kind: 'host-ui.close', instanceId: 'empty-1' }); });
+    } finally {
+      delayedReg.dispose();
+    }
+  } finally {
+    registration.dispose();
+    for (const [key, value] of saved) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); }
+    Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    dom.window.close();
+  }
+});
