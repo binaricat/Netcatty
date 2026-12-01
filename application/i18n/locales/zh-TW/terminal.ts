@@ -2,6 +2,8 @@ import type { Messages } from '../types';
 
 export const zhTWTerminalMessages: Messages = {
   'terminal.directory.open': '目前目錄：{path}。變更目錄',
+  'terminal.gitBranch.current': 'Git 分支：{{value}}',
+  'terminal.gitBranch.detached': '分離的 HEAD：{{value}}',
   'terminal.directory.unknown': '目錄未知',
   'terminal.directory.search': '搜尋目前目錄下的資料夾…',
   'terminal.directory.directories': '目錄',

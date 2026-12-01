@@ -266,6 +266,7 @@ declare global {
       home?: string | null;
       path?: string;
     }>;
+    readLocalSessionGitHead?(sessionId: string, cwd: string): Promise<import('../../domain/terminalGitHead').TerminalGitHeadResult>;
     /**
      * Get metadata about an already-connected SSH session — currently the
      * SSH server identification string (the `software` part of the

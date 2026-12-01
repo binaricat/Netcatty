@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { directoryDisplayName, directoryEntries, directoryLabel, directoryParent, filterDirectories, isDirectoryPath } from './directoryPicker';
+import { directoryDisplayName, directoryEntries, filterDirectories } from './directoryPicker';
+import { isAbsoluteDirectoryPath, labelDirectoryPath, parentDirectoryPath } from './directoryPath';
 
 test('directory paths preserve names, enforce home boundaries, and stop at root', () => {
-  assert.equal(directoryLabel('/home/me/a ', '/home/me'), '~/a ');
-  assert.equal(directoryLabel('/home/metal/a', '/home/me'), '/home/metal/a');
-  assert.equal(directoryParent('/'), null);
-  assert.equal(directoryParent('/one/'), '/');
-  assert.equal(directoryParent('/one/two '), '/one');
-  assert.ok(isDirectoryPath("/a '$()`中文"));
-  for (const value of ['~/a', 'C:\\a', '/a\n', '/a\x1b', '/a\0']) assert.equal(isDirectoryPath(value), false);
+  assert.equal(labelDirectoryPath('/home/me/a ', '/home/me', 'posix'), '~/a ');
+  assert.equal(labelDirectoryPath('/home/metal/a', '/home/me', 'posix'), '/home/metal/a');
+  assert.equal(parentDirectoryPath('/', 'posix'), null);
+  assert.equal(parentDirectoryPath('/one/', 'posix'), '/');
+  assert.equal(parentDirectoryPath('/one/two ', 'posix'), '/one');
+  assert.ok(isAbsoluteDirectoryPath("/a '$()`中文", 'posix'));
+  for (const value of ['~/a', 'C:\\a', '/a\n', '/a\x1b', '/a\0']) assert.equal(isAbsoluteDirectoryPath(value, 'posix'), false);
   assert.equal(directoryDisplayName('a\n\x1b'), 'a\\x0a\\x1b');
 });
 
@@ -32,5 +33,5 @@ test('POSIX control-byte names remain visible as escaped data but cannot become 
   const entries = directoryEntries('/base', [{ name: 'line\nbreak', type: 'directory', size: '', lastModified: '' }]);
   assert.equal(entries[0].path, '/base/line\nbreak');
   assert.equal(directoryDisplayName(entries[0].name), 'line\\x0abreak');
-  assert.equal(isDirectoryPath(entries[0].path), false);
+  assert.equal(isAbsoluteDirectoryPath(entries[0].path, 'posix'), false);
 });

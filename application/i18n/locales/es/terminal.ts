@@ -2,6 +2,8 @@ import type { Messages } from '../types';
 
 export const esTerminalMessages: Messages = {
   'terminal.directory.open': 'Directorio actual: {path}. Cambiar directorio',
+  'terminal.gitBranch.current': 'Rama de Git: {{value}}',
+  'terminal.gitBranch.detached': 'HEAD separado: {{value}}',
   'terminal.directory.unknown': 'Directorio desconocido',
   'terminal.directory.search': 'Buscar subdirectorios...',
   'terminal.directory.directories': 'Directorios',

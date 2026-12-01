@@ -2,6 +2,8 @@ import type { Messages } from '../types';
 
 export const zhCNTerminalMessages: Messages = {
   'terminal.directory.open': '当前目录：{path}。更改目录',
+  'terminal.gitBranch.current': 'Git 分支：{{value}}',
+  'terminal.gitBranch.detached': '分离的 HEAD：{{value}}',
   'terminal.directory.unknown': '目录未知',
   'terminal.directory.search': '搜索当前目录下的文件夹…',
   'terminal.directory.directories': '目录',
