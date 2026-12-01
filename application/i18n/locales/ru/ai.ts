@@ -639,6 +639,8 @@ export const ruAiMessages: Messages = {
   'ai.chat.managerMessagesCount': '{n} сообщений',
   'ai.chat.managerDeleteTitle': 'Удалить этот чат?',
   'ai.chat.managerDeleteMessage': '«{title}» и его сообщения будут удалены из всех панелей. Это действие нельзя отменить.',
+  'ai.chat.managerBulkDeleteTitle': 'Удалить выбранные чаты ({n})?',
+  'ai.chat.managerBulkDeleteMessage': 'Выбранные чаты ({n}) и их сообщения будут удалены из всех панелей. Это действие нельзя отменить.',
   'ai.chat.justNow': 'Только что',
   'ai.chat.minutesAgo': '{n}м назад',
   'ai.chat.hoursAgo': '{n}ч назад',

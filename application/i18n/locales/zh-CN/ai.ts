@@ -640,6 +640,8 @@ export const zhCNAiMessages: Messages = {
   'ai.chat.managerMessagesCount': '{n} 条消息',
   'ai.chat.managerDeleteTitle': '删除此会话？',
   'ai.chat.managerDeleteMessage': '“{title}”及其消息将从所有面板中移除，且无法撤销。',
+  'ai.chat.managerBulkDeleteTitle': '删除选中的 {n} 个会话？',
+  'ai.chat.managerBulkDeleteMessage': '选中的 {n} 个会话及其消息将从所有面板中移除，且无法撤销。',
   'ai.chat.justNow': '刚刚',
   'ai.chat.minutesAgo': '{n}分钟前',
   'ai.chat.hoursAgo': '{n}小时前',

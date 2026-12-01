@@ -566,9 +566,16 @@ test("subtitle styling keeps agent label emphasized and message count normal whe
   }
 });
 
-test("selection mode batches delete and title regeneration without activating rows", async () => {
+test("selection mode is triggered from the drawer overflow menu, confirms bulk delete, and supports Cancel/Escape/tab exit", async () => {
   const dom = installDomEnvironment();
+  const restoreGlobals = installRadixGlobals(dom);
   try {
+    const { SessionHistoryDrawer } = await import("../AIChatSessionHistoryDrawer.tsx");
+    const { GlobalAIChatSessionManager } = await import("./GlobalAIChatSessionManager.tsx");
+    const { I18nProvider } = await import("../../application/i18n/I18nProvider.tsx");
+    const { TooltipProvider } = await import("../ui/tooltip.tsx");
+    const renderer = await createDomRenderer(dom.document);
+
     const props = baseProps();
     props.sessions = [
       makeSession({ id: "s-a", title: "A" }),
@@ -581,30 +588,141 @@ test("selection mode batches delete and title regeneration without activating ro
     props.onRegenerateTitle = (id) => regenerated.push(id);
     props.onSelect = (id) => activated.push(id);
 
-    const renderer = await renderManager(dom, props);
-    const toggle = renderer.container.querySelector<HTMLElement>(
-      `button[aria-label="${t("ai.chat.managerToggleSelection")}"]`,
+    await renderer.render(
+      <I18nProvider locale="en">
+        <TooltipProvider>
+          <SessionHistoryDrawer
+            sessions={props.sessions}
+            activeSessionId="s-a"
+            onSelect={() => {}}
+            onDelete={() => {}}
+            onExportSessions={() => {}}
+            onClose={() => {}}
+            globalManager={<GlobalAIChatSessionManager {...props} />}
+          />
+        </TooltipProvider>
+      </I18nProvider>,
     );
-    assert.ok(toggle, "selection toggle present");
-    await dispatchDomEvent(toggle, new dom.window.MouseEvent("click", { bubbles: true }));
 
-    // Clicking rows toggles selection instead of opening the chat.
+    const openHeaderMenu = async () => {
+      const trigger = renderer.container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${t("ai.chat.managerMoreActions")}"]`,
+      );
+      assert.ok(trigger, "drawer overflow trigger present");
+      await dispatchDomEvent(trigger, new dom.window.MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+
+    // On the default "Current chats" tab, "Select chats" is not shown in the overflow menu.
+    await openHeaderMenu();
+    const scopedSelectItem = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"));
+    assert.equal(scopedSelectItem, undefined, "Select chats is hidden on current tab");
+    // Close header menu before switching tabs.
+    await openHeaderMenu();
+
+    // Switch to the "All chats" tab.
+    const tabs = renderer.container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    await dispatchDomEvent(tabs[1], new dom.window.MouseEvent("click", { bubbles: true }));
+
+    // Search/filter bar must not contain an inline selection toggle button.
+    const manager = renderer.container.querySelector('[data-section="ai-global-session-manager"]')!;
+    assert.equal(
+      manager.querySelector(`button[aria-label="${t("ai.chat.managerToggleSelection")}"]`),
+      null,
+      "no standalone selection button in filter bar",
+    );
+
+    // Trigger selection mode from the drawer's top-right overflow menu.
+    await openHeaderMenu();
+    const selectItem = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"));
+    assert.ok(selectItem, "Select chats menu item present on All chats tab");
+    await dispatchDomEvent(selectItem, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.ok(
+      manager.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      "selection action bar opens",
+    );
+
+    // Clicking Cancel exits selection mode cleanly.
+    const cancelBtn = Array.from(
+      manager.querySelectorAll<HTMLButtonElement>('[data-section="ai-global-session-selection-bar"] button'),
+    ).find((b) => b.textContent?.trim() === t("common.cancel"));
+    assert.ok(cancelBtn, "Cancel button present in selection bar");
+    await dispatchDomEvent(cancelBtn, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.equal(
+      manager.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      null,
+      "Cancel exits selection mode",
+    );
+
+    // Re-enter selection mode, verify Escape exits, then re-enter for bulk actions.
+    await openHeaderMenu();
+    const selectItem2 = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"))!;
+    await dispatchDomEvent(selectItem2, new dom.window.MouseEvent("click", { bubbles: true }));
+    await dispatchDomEvent(dom.window, new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(
+      manager.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      null,
+      "Escape exits selection mode",
+    );
+
+    // Switching back to "Current chats" and returning to "All chats" clears selection mode.
+    await openHeaderMenu();
+    const selectItemTab = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"))!;
+    await dispatchDomEvent(selectItemTab, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.ok(
+      manager.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      "selection bar open before tab switch",
+    );
+    await dispatchDomEvent(tabs[0], new dom.window.MouseEvent("click", { bubbles: true }));
+    await dispatchDomEvent(tabs[1], new dom.window.MouseEvent("click", { bubbles: true }));
+    const managerAfterTabSwitch = renderer.container.querySelector('[data-section="ai-global-session-manager"]')!;
+    assert.equal(
+      managerAfterTabSwitch.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      null,
+      "switching away from All chats resets selection mode",
+    );
+
+    await openHeaderMenu();
+    const selectItem3 = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"))!;
+    await dispatchDomEvent(selectItem3, new dom.window.MouseEvent("click", { bubbles: true }));
+
+    // Clicking and keyboard-activating rows toggles selection instead of opening the chat.
     await dispatchDomEvent(rows(renderer)[0], new dom.window.MouseEvent("click", { bubbles: true }));
-    await dispatchDomEvent(rows(renderer)[1], new dom.window.MouseEvent("click", { bubbles: true }));
+    await dispatchDomEvent(rows(renderer)[1], new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     assert.deepEqual(activated, []);
 
-    const bulkRegen = Array.from(renderer.container.querySelectorAll<HTMLButtonElement>("button"))
-      .find((b) => b.textContent?.includes(t("ai.chat.managerRegenerateTitle")));
+    const bulkRegen = Array.from(
+      managerAfterTabSwitch.querySelectorAll<HTMLButtonElement>('[data-section="ai-global-session-selection-bar"] button'),
+    ).find((b) => b.textContent?.includes(t("ai.chat.managerRegenerateTitle")));
     assert.ok(bulkRegen, "bulk regenerate button present");
     await dispatchDomEvent(bulkRegen, new dom.window.MouseEvent("click", { bubbles: true }));
     assert.deepEqual(regenerated.sort(), ["s-a", "s-b"]);
 
-    const bulkDelete = Array.from(renderer.container.querySelectorAll<HTMLButtonElement>("button"))
-      .find((b) => b.textContent?.includes(t("common.delete")));
+    // Bulk delete is confirm-gated.
+    const bulkDelete = Array.from(
+      managerAfterTabSwitch.querySelectorAll<HTMLButtonElement>('[data-section="ai-global-session-selection-bar"] button'),
+    ).find((b) => b.textContent?.includes(t("common.delete")));
     assert.ok(bulkDelete, "bulk delete button present");
     await dispatchDomEvent(bulkDelete, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(deletedMany, [], "no bulk deletion before confirmation");
+
+    const confirmButton = dom.document.body.querySelector<HTMLButtonElement>("button.bg-destructive");
+    assert.ok(confirmButton, "destructive confirm button rendered for bulk delete");
+    await dispatchDomEvent(confirmButton, new dom.window.MouseEvent("click", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
     assert.deepEqual(deletedMany, [["s-a", "s-b"]]);
+    assert.equal(
+      managerAfterTabSwitch.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      null,
+      "selection mode exits after confirmed bulk delete",
+    );
   } finally {
+    restoreGlobals();
     dom.cleanup();
   }
 });

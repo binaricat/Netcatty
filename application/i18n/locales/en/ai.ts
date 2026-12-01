@@ -640,6 +640,8 @@ export const enAiMessages: Messages = {
   'ai.chat.managerMessagesCount': '{n} messages',
   'ai.chat.managerDeleteTitle': 'Delete this chat?',
   'ai.chat.managerDeleteMessage': '"{title}" and its messages will be removed from every panel. This cannot be undone.',
+  'ai.chat.managerBulkDeleteTitle': 'Delete {n} chats?',
+  'ai.chat.managerBulkDeleteMessage': '{n} selected chats and their messages will be removed from every panel. This cannot be undone.',
   'ai.chat.justNow': 'Just now',
   'ai.chat.minutesAgo': '{n}m ago',
   'ai.chat.hoursAgo': '{n}h ago',
