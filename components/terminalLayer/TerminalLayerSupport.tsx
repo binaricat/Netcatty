@@ -752,6 +752,7 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
                     deleteSession={aiConfig.deleteSession}
                     updateSessionTitle={aiConfig.updateSessionTitle}
                     autoTitleSession={aiConfig.autoTitleSession}
+                    regenerateSessionTitle={aiConfig.regenerateSessionTitle}
                     rebindSessionScope={rebindSessionScopeWithSnapshot}
                     exportSessionsBackup={aiConfig.exportSessionsBackup}
                     importSessionsBackup={aiConfig.importSessionsBackup}

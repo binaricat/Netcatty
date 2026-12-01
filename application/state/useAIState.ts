@@ -1057,6 +1057,58 @@ export function useAIState(options?: UseAIStateOptions) {
     }
   }, [persistSessions]);
 
+  /**
+   * Explicitly regenerate an existing chat's title with the configured LLM
+   * (session-history management: no placeholder gate). The old title is the
+   * expected value, so a user rename during generation still wins.
+   */
+  const regenerateSessionTitle = useCallback(async (sessionId: string): Promise<void> => {
+    if (!sessionId || titleAbortControllersRef.current.has(sessionId)) return;
+    const snapshot = latestAISessionsSnapshot ?? sessionsRef.current;
+    const session = snapshot.find((s) => s.id === sessionId);
+    if (!session || session.messages.length === 0) return;
+    const resolvedTitleConfig = resolveEffectiveTitleModelConfig({
+      titleModel: titleModelRef.current,
+      providers: providersRef.current,
+      activeProviderId: activeProviderIdRef.current,
+      activeModelId: activeModelIdRef.current,
+      agentProviderMap: agentProviderMapRef.current,
+      agentModelMap: agentModelMapRef.current,
+    });
+    if (!resolvedTitleConfig) return;
+    const controller = new AbortController();
+    titleAbortControllersRef.current.set(sessionId, controller);
+    try {
+      const generateTitle = generateSessionTitleRef.current
+        ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
+      const generated = await generateTitle(
+        { messages: session.messages },
+        { config: resolvedTitleConfig, chatSessionId: sessionId, signal: controller.signal },
+      );
+      if (controller.signal.aborted || !generated || generated === session.title) return;
+      const previousTitle = session.title;
+      const commit = (sessions: AISession[]) => {
+        const result = applySessionTitleIfCurrent(sessions, sessionId, generated, previousTitle);
+        if (!result.updated) return sessions;
+        setLatestAISessionsSnapshot(result.sessions);
+        persistSessions(result.sessions);
+        return result.sessions;
+      };
+      if (mountedRef.current) setSessionsRaw(commit);
+      else {
+        const result = commit(latestAISessionsSnapshot ?? getPersistedAiSessionsSnapshot());
+        emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
+        void result;
+      }
+    } catch {
+      // Title generation never throws; keep the existing title on failure.
+    } finally {
+      if (titleAbortControllersRef.current.get(sessionId) === controller) {
+        titleAbortControllersRef.current.delete(sessionId);
+      }
+    }
+  }, [persistSessions]);
+
   // Issue #4015 R2: rebind a dangling chat to the panel's current scope.
   // Rewrites `scope`, clears the dangling marker and makes the chat the
   // active session of its new scope so it shows in the scoped history again.
@@ -1664,6 +1716,7 @@ export function useAIState(options?: UseAIStateOptions) {
     deleteSessionsByTarget,
     updateSessionTitle,
     autoTitleSession,
+    regenerateSessionTitle,
     rebindSessionScope,
     exportSessionsBackup,
     importSessionsBackup,
@@ -1736,6 +1789,7 @@ export function useAIState(options?: UseAIStateOptions) {
     deleteSessionsByTarget,
     updateSessionTitle,
     autoTitleSession,
+    regenerateSessionTitle,
     rebindSessionScope,
     exportSessionsBackup,
     importSessionsBackup,

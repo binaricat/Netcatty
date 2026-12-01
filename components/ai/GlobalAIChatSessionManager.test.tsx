@@ -52,6 +52,8 @@ function baseProps() {
     onRebind: (_sessionId: string, _target: { type: string; targetId: string; hostIds?: string[] }) => {},
     onRename: undefined as ((_sessionId: string, _title: string) => void) | undefined,
     onDelete: (_sessionId: string) => {},
+    onDeleteMany: undefined as ((_ids: string[]) => void) | undefined,
+    onRegenerateTitle: undefined as ((_sessionId: string) => void) | undefined,
     onExport: (_sessionId: string) => {},
   };
 }
@@ -559,6 +561,49 @@ test("subtitle styling keeps agent label emphasized and message count normal whe
     assert.ok(!agentSpan?.className.includes("truncate"));
     assert.ok(countSpan);
     assert.ok(!countSpan.className.includes("font-medium"));
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test("selection mode batches delete and title regeneration without activating rows", async () => {
+  const dom = installDomEnvironment();
+  try {
+    const props = baseProps();
+    props.sessions = [
+      makeSession({ id: "s-a", title: "A" }),
+      makeSession({ id: "s-b", title: "B" }),
+    ];
+    const deletedMany: string[][] = [];
+    const regenerated: string[] = [];
+    const activated: string[] = [];
+    props.onDeleteMany = (ids) => deletedMany.push(ids);
+    props.onRegenerateTitle = (id) => regenerated.push(id);
+    props.onSelect = (id) => activated.push(id);
+
+    const renderer = await renderManager(dom, props);
+    const toggle = renderer.container.querySelector<HTMLElement>(
+      `button[aria-label="${t("ai.chat.managerToggleSelection")}"]`,
+    );
+    assert.ok(toggle, "selection toggle present");
+    await dispatchDomEvent(toggle, new dom.window.MouseEvent("click", { bubbles: true }));
+
+    // Clicking rows toggles selection instead of opening the chat.
+    await dispatchDomEvent(rows(renderer)[0], new dom.window.MouseEvent("click", { bubbles: true }));
+    await dispatchDomEvent(rows(renderer)[1], new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(activated, []);
+
+    const bulkRegen = Array.from(renderer.container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.includes(t("ai.chat.managerRegenerateTitle")));
+    assert.ok(bulkRegen, "bulk regenerate button present");
+    await dispatchDomEvent(bulkRegen, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(regenerated.sort(), ["s-a", "s-b"]);
+
+    const bulkDelete = Array.from(renderer.container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.includes(t("common.delete")));
+    assert.ok(bulkDelete, "bulk delete button present");
+    await dispatchDomEvent(bulkDelete, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(deletedMany, [["s-a", "s-b"]]);
   } finally {
     dom.cleanup();
   }

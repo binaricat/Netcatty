@@ -300,6 +300,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   deleteSession,
   updateSessionTitle,
   autoTitleSession,
+  regenerateSessionTitle,
   rebindSessionScope,
   exportSessionsBackup,
   importSessionsBackup,
@@ -2428,6 +2429,23 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     deleteSession(sessionId);
   }, [abortControllersRef, deleteSession, stopStreamingForSession, streamingSessionIds]);
 
+  // Regeneration lives in useAIState so it can reuse the maintainer's
+  // title-model resolution and atomic title-write helpers.
+  const handleManagerRegenerateTitle = useCallback((sessionId: string) => {
+    void regenerateSessionTitle?.(sessionId);
+  }, [regenerateSessionTitle]);
+
+  const handleManagerDeleteMany = useCallback(async (sessionIds: string[]) => {
+    for (const sessionId of sessionIds) {
+      if (abortControllersRef.current.has(sessionId) || streamingSessionIds.has(sessionId)) {
+        await stopStreamingForSession(sessionId);
+      }
+      // Each delete records an intentional tombstone so sync can propagate
+      // the removal (the "decrease" side of session-history sync).
+      deleteSession(sessionId);
+    }
+  }, [abortControllersRef, deleteSession, stopStreamingForSession, streamingSessionIds]);
+
   const handleManagerExport = useCallback((sessionId: string) => {
     void exportSessionsBackup?.([sessionId]).then((filePath) => {
       if (filePath == null) {
@@ -2462,6 +2480,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             onRebind={handleManagerRebind}
             onRename={handleRenameSession}
             onDelete={(sessionId) => { void handleManagerDelete(sessionId); }}
+            onDeleteMany={(ids) => { void handleManagerDeleteMany(ids); }}
+            onRegenerateTitle={(sessionId) => { void handleManagerRegenerateTitle(sessionId); }}
             onExport={handleManagerExport}
           />
         )
@@ -2481,6 +2501,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     handleManagerRebind,
     handleRenameSession,
     handleManagerDelete,
+    handleManagerDeleteMany,
+    handleManagerRegenerateTitle,
     handleManagerExport,
     onFocusAIScopeTarget,
   ]);
@@ -2665,6 +2687,7 @@ const AI_CHAT_SIDE_PANEL_AI_STATE_KEYS = [
   'deleteSession',
   'updateSessionTitle',
   'autoTitleSession',
+  'regenerateSessionTitle',
   'rebindSessionScope',
   'exportSessionsBackup',
   'importSessionsBackup',
