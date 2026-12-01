@@ -1,6 +1,6 @@
-import { DirectoryPickerError, directoryEntries, isDirectoryPath, type WindowsDirectoryShell } from '../../domain/directoryPicker';
+import { DirectoryPickerError, directoryEntries, type WindowsDirectoryShell } from '../../domain/directoryPicker';
 import { shouldProbeSessionCwd } from '../../domain/host';
-import { sameDirectoryPath, type DirectoryPathFlavor } from '../../domain/directoryPath';
+import { isAbsoluteDirectoryPath, sameDirectoryPath, type DirectoryPathFlavor } from '../../domain/directoryPath';
 
 export interface TerminalDirectoryIO {
   cwd(): Promise<string>;
@@ -27,7 +27,7 @@ export function createTerminalDirectoryIO(bridge: NetcattyBridge, sessionId: str
   } as const;
   let lastNativeRevision = 0;
   let submittedNativeRevision = -1;
-  const valid = (path: string | null | undefined): path is string => isDirectoryPath(path, flavor);
+  const valid = (path: string | null | undefined): path is string => isAbsoluteDirectoryPath(path, flavor);
   async function readNative() {
     check();
     const result = await bridge.getSessionPwd?.(sessionId, {
