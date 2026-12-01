@@ -2,6 +2,8 @@ import type { Messages } from '../types';
 
 export const enTerminalMessages: Messages = {
   'terminal.directory.open': 'Current directory: {path}. Change directory',
+  'terminal.gitBranch.current': 'Git branch: {{value}}',
+  'terminal.gitBranch.detached': 'Detached HEAD: {{value}}',
   'terminal.directory.unknown': 'Directory unknown',
   'terminal.directory.search': 'Search child directories...',
   'terminal.directory.directories': 'Directories',

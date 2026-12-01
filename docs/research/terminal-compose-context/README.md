@@ -8,8 +8,8 @@ Context Chips 位于终端撰写栏的快捷命令与输入区之间，为当前
 
 | 功能 | 当前范围 | 文档 |
 | --- | --- | --- |
-| Directory Picker | 目录展示、当前层搜索和导航，覆盖 POSIX、PowerShell、CMD、Git Bash 和 WSL Bash | [功能规格](directory-picker.md) · [跨平台设计](directory-picker-cross-platform.md) · [开发计划](directory-picker-follow-up.md) |
-| Git Branch | 后续接入仓库识别、分支读取与切换 | [Git Branch](git-branch.md) |
+| Directory Picker | 目录展示、当前层搜索和导航，覆盖 POSIX、PowerShell、CMD、Git Bash、WSL Bash 和 Cygwin Bash | [功能规格](directory-picker.md) · [跨平台设计](directory-picker-cross-platform.md) · [开发计划](directory-picker-follow-up.md) |
+| Git Branch | 本地 macOS／Linux 显示当前分支或 detached HEAD 的短哈希，分支列表和切换为下一阶段 | [Git Branch](git-branch.md) |
 | Git Changes | 后续接入变更统计与详情入口 | [Git Changes](git-changes.md) |
 | Node Version | 后续接入当前 shell 的运行时与版本管理器 | [Node Version](node-version.md) |
 | Pull Request | 后续接入仓库／分支对应的托管服务查询 | [Pull Request](pull-request.md) |

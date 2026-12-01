@@ -1,3 +1,4 @@
+import { ComposeGitBranchChip } from './ComposeGitBranchChip';
 import { ComposeDirectoryPicker } from './ComposeDirectoryPicker';
 /**
  * Terminal Compose Bar
@@ -824,6 +825,7 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
               theme={theme}
               onReturnFocus={handleReturnFocus}
             />
+            <ComposeGitBranchChip key={`git-${sessionId}`} sessionId={sessionId} theme={theme} />
             {pinnedSnippets.length > 0 && (
               <span
                 aria-hidden="true"

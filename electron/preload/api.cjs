@@ -521,6 +521,8 @@ function createPreloadApi(ctx) {
   },
   readLocalSessionDirectory: (sessionId, operation, path) =>
     ipcRenderer.invoke('netcatty:local:sessionDirectory', { sessionId, operation, path }),
+  readLocalSessionGitHead: (sessionId, cwd) =>
+    ipcRenderer.invoke("netcatty:local:gitHead", { sessionId, cwd }),
   getSessionRemoteInfo: async (sessionId) => {
     return ipcRenderer.invoke("netcatty:ssh:remoteInfo", { sessionId });
   },

@@ -39,6 +39,7 @@ export function useTerminalDirectorySession(options: {
       const sessionFilesystem = integration === 'wsl' || integration === 'cygwin';
       const controller = createTerminalDirectoryController({
         sessionId,
+        localPosixSessionId: local && !integration ? backendId : undefined,
         io: createTerminalDirectoryIO(bridge, backendId, {
           local, hostname: host.hostname, username: host.username || 'root', port: host.port,
           encoding: host.sftpEncoding,

@@ -2665,6 +2665,8 @@ function registerWorkerSend(ipcMain, terminalWorkerManager, channel) {
   });
 }
 
+const LOCAL_GIT_HEAD_CHANNEL = "netcatty:local:gitHead";
+const gitHeadUnavailable = Object.freeze({ kind: "unavailable" });
 const SESSION_DIRECTORY_CHANNEL = "netcatty:local:sessionDirectory";
 const sessionDirectoryUnavailable = Object.freeze({ success: false, error: "unavailable" });
 
@@ -2675,6 +2677,17 @@ async function readLocalSessionDirectory(event, { sessionId, operation, path } =
   if (!canRead() || !session.directoryIntegration?.readPath) return sessionDirectoryUnavailable;
   const result = await session.directoryIntegration.readPath(operation, path);
   return canRead() ? result : sessionDirectoryUnavailable;
+}
+
+async function readSessionGitHead(event, { sessionId, cwd } = {}, workerRuntime = false) {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return gitHeadUnavailable;
+  const session = sessions.get(sessionId);
+  const canRead = () => session?.type === 'local' && !session.closed && sessions.get(sessionId) === session
+    && (workerRuntime || session.webContentsId === event.sender.id);
+  if (!canRead()) return gitHeadUnavailable;
+  const { readLocalGitHead } = require('./localGitHead.cjs');
+  const result = await readLocalGitHead(cwd);
+  return canRead() ? result : gitHeadUnavailable;
 }
 
 function registerHandlers(ipcMain, options = {}) {
@@ -2831,13 +2844,18 @@ function registerHandlers(ipcMain, options = {}) {
       terminalFlowPauseArbiter.clearSession(sessionId);
     });
     // Output routing lives in main. Only the current routed window can read session paths.
-    ipcMain.handle(SESSION_DIRECTORY_CHANNEL, async (event, { sessionId, operation, path } = {}) => {
-      const webContentsId = event.sender.id;
-      const ownsOutput = () => terminalWorkerManager.getSessionOwnerWebContentsId(sessionId) === webContentsId;
-      if (!ownsOutput()) return sessionDirectoryUnavailable;
-      const result = await terminalWorkerManager.request(SESSION_DIRECTORY_CHANNEL, { sessionId, operation, path }, { webContentsId });
-      return ownsOutput() ? result : sessionDirectoryUnavailable;
-    });
+    for (const [channel, unavailable] of [
+      [SESSION_DIRECTORY_CHANNEL, sessionDirectoryUnavailable],
+      [LOCAL_GIT_HEAD_CHANNEL, gitHeadUnavailable],
+    ]) {
+      ipcMain.handle(channel, async (event, payload) => {
+        const webContentsId = event.sender.id;
+        const ownsOutput = () => terminalWorkerManager.getSessionOwnerWebContentsId(payload?.sessionId) === webContentsId;
+        if (!ownsOutput()) return unavailable;
+        const result = await terminalWorkerManager.request(channel, payload, { webContentsId });
+        return ownsOutput() ? result : unavailable;
+      });
+    }
     [
       "netcatty:local:start",
       "netcatty:telnet:start",
@@ -2921,6 +2939,8 @@ function registerHandlers(ipcMain, options = {}) {
   // The worker endpoint is reachable only through main's authorized proxy.
   ipcMain.handle(SESSION_DIRECTORY_CHANNEL, (event, payload) =>
     readLocalSessionDirectory(event, payload, options.workerRuntime === true));
+  ipcMain.handle(LOCAL_GIT_HEAD_CHANNEL, (event, payload) =>
+    readSessionGitHead(event, payload, options.workerRuntime === true));
   ipcMain.handle("netcatty:telnet:start", wrapSessionStart(startTelnetSession));
   ipcMain.handle("netcatty:mosh:start", wrapSessionStart(startMoshSession));
   ipcMain.handle("netcatty:et:start", wrapSessionStart(startEtSession));

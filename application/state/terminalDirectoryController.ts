@@ -17,6 +17,7 @@ export function createTerminalDirectoryController(options: {
   capabilities?: DirectoryCapabilities;
   buildChangeCommand?: (path: string) => string | null;
   trustOsc7?: boolean;
+  localPosixSessionId?: string;
 }) {
   const target = Object.freeze({ ...options.target ?? { authority: `session:${options.sessionId}`, pathFlavor: 'posix' as const } });
   const capabilities = Object.freeze({ ...options.capabilities ?? COMPLETE_DIRECTORY_CAPABILITIES });
@@ -186,6 +187,7 @@ export function createTerminalDirectoryController(options: {
   }
   return {
     target,
+    localPosixSessionId: options.localPosixSessionId,
     capabilities,
     getConfirmedCwd,
     subscribeCwd(listener: () => void) {

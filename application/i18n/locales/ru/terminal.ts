@@ -2,6 +2,8 @@ import type { Messages } from '../types';
 
 export const ruTerminalMessages: Messages = {
   'terminal.directory.open': 'Текущий каталог: {path}. Сменить каталог',
+  'terminal.gitBranch.current': 'Ветка Git: {{value}}',
+  'terminal.gitBranch.detached': 'Отсоединённый HEAD: {{value}}',
   'terminal.directory.unknown': 'Каталог неизвестен',
   'terminal.directory.search': 'Поиск подкаталогов...',
   'terminal.directory.directories': 'Каталоги',

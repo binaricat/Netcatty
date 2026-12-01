@@ -17,14 +17,21 @@
 
 Windows CI 使用原生 ConPTY 覆盖 PowerShell 5.1／7 以及 CMD 的特殊字符、跨盘符和嵌套会话。macOS／Linux 继续覆盖真实 POSIX PTY 和 SSH fixture。
 
+## 目录状态收敛
+
+目录菜单和 Git Branch 通过 `terminalDirectoryController` 读取当前会话确认的 cwd。目录菜单保留用于展示的短路径，Git Branch 以控制器确认的路径查询工作树，并随会话切换、重连或目录确认状态刷新。
+
+`directoryPath` 统一负责路径校验、父目录和显示标签。shell 适配器负责生成导航命令，文件系统适配器负责读取目录。WSL 与 Cygwin 共享请求、身份校验和取消逻辑，各自解析进程与目录。
+
 ## 后续阶段
 
 | PR 顺序 | 交付范围 |
 | --- | --- |
-| 1. Git Branch | 识别当前工作树，读取分支并确认切换。见 [Git Branch](git-branch.md)。 |
-| 2. Git Changes | 复用工作树状态，提供变更统计和详情入口。见 [Git Changes](git-changes.md)。 |
-| 3. Pull Request | 使用当前工作树和分支关联托管服务。见 [Pull Request](pull-request.md)。 |
-| 4. Node Version | 独立接入当前 shell 和版本管理器。见 [Node Version](node-version.md)。 |
+| 1. Git Branch 只读 | 显示本地 macOS／Linux 会话的分支和 detached HEAD。见 [Git Branch](git-branch.md)。 |
+| 2. Git Branch 切换 | 提供本地分支列表和切换确认。 |
+| 3. Git Changes | 复用工作树识别，提供变更统计和详情入口。见 [Git Changes](git-changes.md)。 |
+| 4. Pull Request | 使用当前工作树和分支关联托管服务。见 [Pull Request](pull-request.md)。 |
+| 后续扩展 | 验证 Windows 和 SSH 的 Git 运行环境。Node Version 独立接入当前 shell 和版本管理器。见 [Node Version](node-version.md)。 |
 
 ### PowerShell 覆盖扩展
 
