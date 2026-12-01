@@ -42,14 +42,17 @@ function getSshBridgeKnownHostsPath(options = {}) {
 
 function getSshBridgeSocketPath(options = {}) {
   const platform = options.platform || process.platform;
-  const suffix = `${process.pid}-${options.nonce || "default"}`;
+  const rawNonce = String(options.nonce || "default");
+  const suffix = `${process.pid}-${rawNonce}`;
   if (platform === "win32") {
     return `\\\\.\\pipe\\netcatty-ssh-bridge-${suffix}`;
   }
   // Unix domain socket paths are capped around 104-108 bytes on macOS/Linux.
-  // 1. Prefer the private ssh-bridge state dir when within the safe byte limit.
+  // 1. Prefer the private ssh-bridge state dir with a compact filename so longer
+  //    macOS/Linux home paths stay inside the 0700 state directory.
   const stateDir = getSshBridgeStateDir(options);
-  const candidate = path.join(stateDir, `bridge-${suffix}.sock`);
+  const shortNonce = rawNonce.slice(0, 6);
+  const candidate = path.join(stateDir, `b-${process.pid}-${shortNonce}.sock`);
   if (Buffer.byteLength(candidate, "utf8") <= MAX_UNIX_SOCKET_PATH_BYTES) {
     return candidate;
   }

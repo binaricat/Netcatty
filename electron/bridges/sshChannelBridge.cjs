@@ -876,10 +876,33 @@ function attachClientChannelMultiplexer(client, remoteConn) {
     });
 
     // Reverse port forwarding (`ssh -R`)
+    const LOOPBACK_BIND_ADDRS = new Set(["localhost", "127.0.0.1", "::1"]);
+    const WILDCARD_BIND_ADDRS = new Set(["", "0.0.0.0", "::", "*"]);
+
+    const findMatchingReverseForward = (destIP, destPort) => {
+      const normalizedDest = String(destIP ?? "").trim().toLowerCase();
+      const exactKey = `${normalizedDest}:${destPort}`;
+      if (activeReverseForwards.has(exactKey)) {
+        return activeReverseForwards.get(exactKey);
+      }
+      const destIsLoopback = LOOPBACK_BIND_ADDRS.has(normalizedDest);
+      for (const entry of activeReverseForwards.values()) {
+        if (entry.bindPort !== destPort) continue;
+        const normalizedBind = String(entry.bindAddr ?? "").trim().toLowerCase();
+        if (WILDCARD_BIND_ADDRS.has(normalizedBind)) {
+          return entry;
+        }
+        if (destIsLoopback && LOOPBACK_BIND_ADDRS.has(normalizedBind)) {
+          return entry;
+        }
+      }
+      return null;
+    };
+
     client.on("request", (accept, reject, name, info) => {
       if (name === "tcpip-forward" && typeof remoteConn.forwardIn === "function") {
-        const bindAddr = info.bindAddr || "127.0.0.1";
-        const bindPort = info.bindPort || 0;
+        const bindAddr = typeof info?.bindAddr === "string" ? info.bindAddr : "127.0.0.1";
+        const bindPort = info?.bindPort || 0;
         if (clientClosed) {
           reject?.();
           return;
@@ -904,7 +927,7 @@ function attachClientChannelMultiplexer(client, remoteConn) {
               }
               return;
             }
-            const key = `${bindAddr}:${assignedPort}`;
+            const key = `${bindAddr.trim().toLowerCase()}:${assignedPort}`;
             activeReverseForwards.set(key, { bindAddr, bindPort: assignedPort });
             accept?.(assignedPort);
           });
@@ -914,9 +937,9 @@ function attachClientChannelMultiplexer(client, remoteConn) {
         return;
       }
       if (name === "cancel-tcpip-forward" && typeof remoteConn.unforwardIn === "function") {
-        const bindAddr = info.bindAddr || "127.0.0.1";
-        const bindPort = info.bindPort || 0;
-        const key = `${bindAddr}:${bindPort}`;
+        const bindAddr = typeof info?.bindAddr === "string" ? info.bindAddr : "127.0.0.1";
+        const bindPort = info?.bindPort || 0;
+        const key = `${bindAddr.trim().toLowerCase()}:${bindPort}`;
         activeReverseForwards.delete(key);
         try {
           remoteConn.unforwardIn(bindAddr, bindPort, (err) => {
@@ -932,26 +955,42 @@ function attachClientChannelMultiplexer(client, remoteConn) {
     });
 
     const onRemoteTcpConnection = (details, acceptRemote, rejectRemote) => {
-      const key = `${details.destIP}:${details.destPort}`;
-      if (!activeReverseForwards.has(key)) return;
+      const matched = findMatchingReverseForward(details?.destIP, details?.destPort);
+      if (!matched) return;
+      if (clientClosed) {
+        try { rejectRemote(); } catch {}
+        return;
+      }
       try {
         client.forwardOut(
-          details.destIP,
+          matched.bindAddr || details.destIP,
           details.destPort,
           details.srcIP,
           details.srcPort,
           (err, clientStream) => {
             if (err || !clientStream) {
-              rejectRemote();
+              try { rejectRemote(); } catch {}
+              return;
+            }
+            if (clientClosed) {
+              try { clientStream.destroy?.(); } catch {}
+              try { clientStream.end?.(); } catch {}
+              try { rejectRemote(); } catch {}
               return;
             }
             const remoteStream = acceptRemote();
+            const cleanup = () => {
+              try { clientStream.destroy?.(); } catch {}
+              try { remoteStream.destroy?.(); } catch {}
+            };
+            clientStream.on("error", cleanup);
+            remoteStream.on("error", cleanup);
             remoteStream.pipe(clientStream);
             clientStream.pipe(remoteStream);
           },
         );
       } catch {
-        rejectRemote();
+        try { rejectRemote(); } catch {}
       }
     };
 

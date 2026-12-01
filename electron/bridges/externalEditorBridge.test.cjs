@@ -445,3 +445,104 @@ test("installSshBridgeConfig aborts and preserves existing ~/.ssh/config when re
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("installSshBridgeConfig and removeSshBridgeConfig preserve symlinked ~/.ssh/config", (t) => {
+  if (process.platform === "win32") {
+    t.skip("POSIX symlink test");
+    return;
+  }
+
+  const tmpDir = makeTempDir("nc-ext-editor-symlink-");
+  const dotfilesDir = path.join(tmpDir, "dotfiles");
+  const realConfigPath = path.join(dotfilesDir, "ssh_config");
+  const sshDir = path.join(tmpDir, ".ssh");
+  const sshConfigPath = path.join(sshDir, "config");
+  const stateDir = path.join(tmpDir, "state");
+
+  fs.mkdirSync(dotfilesDir, { recursive: true });
+  fs.mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+  const initialContent = "Host work\n    HostName 10.0.0.10\n";
+  fs.writeFileSync(realConfigPath, initialContent, { encoding: "utf8", mode: 0o600 });
+  fs.symlinkSync(realConfigPath, sshConfigPath);
+
+  try {
+    const installed = installSshBridgeConfig({
+      sshConfigPath,
+      stateDir,
+      proxyLauncherPath: "/opt/netcatty/netcatty-ssh-proxy",
+      platform: "darwin",
+    });
+    assert.equal(installed.installed, true);
+    assert.equal(fs.lstatSync(sshConfigPath).isSymbolicLink(), true, "symlink must not be replaced by a regular file");
+    assert.equal(fs.realpathSync(sshConfigPath), fs.realpathSync(realConfigPath));
+    assert.ok(fs.readFileSync(realConfigPath, "utf8").includes("Host *.netcatty"));
+
+    const removed = removeSshBridgeConfig({
+      sshConfigPath,
+      stateDir,
+      proxyLauncherPath: "/opt/netcatty/netcatty-ssh-proxy",
+      platform: "darwin",
+    });
+    assert.equal(removed.installed, false);
+    assert.equal(fs.lstatSync(sshConfigPath).isSymbolicLink(), true, "symlink must remain intact after removal");
+    assert.equal(fs.readFileSync(realConfigPath, "utf8"), initialContent);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("buildSshBridgeConfigBlock escapes POSIX shell metacharacters and rejects newlines", () => {
+  const block = buildSshBridgeConfigBlock({
+    proxyLauncherPath: "/opt/my$dir/`app`/netcatty-ssh-proxy",
+    knownHostsPath: "/tmp/kh",
+    discoveryPath: "/tmp/$HOME/discovery.json",
+    platform: "darwin",
+  });
+  assert.ok(
+    block.includes('ProxyCommand "/opt/my\\$dir/\\`app\\`/netcatty-ssh-proxy" %h "/tmp/\\$HOME/discovery.json"'),
+  );
+  assert.throws(() => buildSshBridgeConfigBlock({
+    proxyLauncherPath: "/opt/netcatty\nHost evil",
+    knownHostsPath: "/tmp/kh",
+    platform: "linux",
+  }));
+});
+
+test("buildLaunchSpec resolves bundled CLI inside macOS .app bundles and avoids --args for single URLs", () => {
+  const vscodeBundled = buildLaunchSpec({
+    editorId: "vscode",
+    executablePath: "/Applications/Visual Studio Code.app",
+    sshTarget: "prod-1234abcd.netcatty",
+    remotePath: "/srv/app",
+    kind: "dir",
+    platform: "darwin",
+    existsSync: (p) => p === "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+  });
+  assert.equal(vscodeBundled.command, "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code");
+  assert.deepEqual(vscodeBundled.args, ["--folder-uri", "vscode-remote://ssh-remote+prod-1234abcd.netcatty/srv/app"]);
+
+  const zedBundled = buildLaunchSpec({
+    editorId: "zed",
+    executablePath: "/Applications/Zed.app",
+    sshTarget: "prod-1234abcd.netcatty",
+    remotePath: "/srv/app",
+    kind: "dir",
+    platform: "darwin",
+    existsSync: (p) => p === "/Applications/Zed.app/Contents/MacOS/cli",
+  });
+  assert.equal(zedBundled.command, "/Applications/Zed.app/Contents/MacOS/cli");
+  assert.deepEqual(zedBundled.args, ["ssh://prod-1234abcd.netcatty/srv/app"]);
+
+  // Without a bundled CLI, Zed's single ssh:// URI is passed directly to `open -a` (works for running apps).
+  const zedFallback = buildLaunchSpec({
+    editorId: "zed",
+    executablePath: "/Applications/Zed.app",
+    sshTarget: "prod-1234abcd.netcatty",
+    remotePath: "/srv/app",
+    kind: "dir",
+    platform: "darwin",
+    existsSync: () => false,
+  });
+  assert.equal(zedFallback.command, "open");
+  assert.deepEqual(zedFallback.args, ["-a", "/Applications/Zed.app", "ssh://prod-1234abcd.netcatty/srv/app"]);
+});

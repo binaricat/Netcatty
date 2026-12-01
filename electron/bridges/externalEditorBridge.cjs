@@ -13,6 +13,7 @@
  *    `sshChannelBridge` (in `bridge` mode) or formatting a sanitized direct target.
  */
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -36,8 +37,28 @@ function getDefaultSshConfigPath(homedir = os.homedir()) {
   return path.join(homedir, ".ssh", "config");
 }
 
+function assertSafeSshConfigValue(value, label) {
+  const str = String(value || "");
+  if (/[\r\n\0]/.test(str)) {
+    throw new Error(`${label} contains invalid control characters`);
+  }
+  return str;
+}
+
 function quoteSshConfigValue(value) {
-  const escaped = String(value || "").replace(/"/g, '\\"');
+  const escaped = assertSafeSshConfigValue(value, "SSH config value").replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
+function quoteSshProxyCommandArg(value, platform = process.platform) {
+  const safe = assertSafeSshConfigValue(value, "ProxyCommand path");
+  if (platform === "win32") {
+    return `"${safe.replace(/"/g, '\\"')}"`;
+  }
+  // OpenSSH executes ProxyCommand via `$SHELL -c` on POSIX; escape shell-active
+  // characters inside double quotes so `$`, backticks, or backslashes in paths
+  // cannot be expanded or executed.
+  const escaped = safe.replace(/([\\"$`])/g, "\\$1");
   return `"${escaped}"`;
 }
 
@@ -60,8 +81,8 @@ function buildSshBridgeConfigBlock({
   const khPath = formatSshConfigPath(knownHostsPath, platform);
   const discPath = discoveryPath ? formatSshConfigPath(discoveryPath, platform) : "";
   const proxyCommand = discPath
-    ? `${quoteSshConfigValue(proxyCmdPath)} %h ${quoteSshConfigValue(discPath)}`
-    : `${quoteSshConfigValue(proxyCmdPath)} %h`;
+    ? `${quoteSshProxyCommandArg(proxyCmdPath, platform)} %h ${quoteSshProxyCommandArg(discPath, platform)}`
+    : `${quoteSshProxyCommandArg(proxyCmdPath, platform)} %h`;
   return [
     SSH_CONFIG_MARKER_START,
     "Host *.netcatty",
@@ -300,6 +321,77 @@ function getSshBridgeConfigStatus(options = {}) {
   };
 }
 
+function resolveSshConfigWriteTarget(sshConfigPath) {
+  let lstat = null;
+  try {
+    lstat = fs.lstatSync(sshConfigPath);
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      throw err;
+    }
+    return { targetPath: sshConfigPath, isSymlink: false, mode: 0o600 };
+  }
+
+  if (!lstat.isSymbolicLink()) {
+    return {
+      targetPath: sshConfigPath,
+      isSymlink: false,
+      mode: (lstat.mode & 0o777) || 0o600,
+    };
+  }
+
+  // Preserve symlinks (common with dotfiles managers like stow, chezmoi, or
+  // home-manager) by writing atomically to the resolved target path instead of
+  // replacing the symlink itself via renameSync.
+  let targetPath;
+  try {
+    targetPath = fs.realpathSync(sshConfigPath);
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      throw err;
+    }
+    const linkDest = fs.readlinkSync(sshConfigPath);
+    targetPath = path.resolve(path.dirname(sshConfigPath), linkDest);
+  }
+
+  let targetMode = 0o600;
+  try {
+    const targetStat = fs.statSync(targetPath);
+    targetMode = (targetStat.mode & 0o777) || 0o600;
+  } catch {
+    // Target does not exist yet (dangling symlink); default to 0600.
+  }
+
+  return { targetPath, isSymlink: true, mode: targetMode };
+}
+
+function writeSshConfigAtomically(sshConfigPath, content, platform = process.platform) {
+  const { targetPath, isSymlink, mode } = resolveSshConfigWriteTarget(sshConfigPath);
+  const nonce = crypto.randomBytes(6).toString("hex");
+  const tmpPath = `${targetPath}.netcatty-${process.pid}-${nonce}.tmp`;
+  const fileMode = isSymlink ? mode : 0o600;
+
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: fileMode });
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
+  }
+
+  if (platform !== "win32") {
+    try {
+      fs.chmodSync(targetPath, fileMode);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function installSshBridgeConfig(options = {}) {
   const platform = options.platform || process.platform;
   const sshConfigPath = options.sshConfigPath || getDefaultSshConfigPath(options.homedir);
@@ -339,25 +431,7 @@ function installSshBridgeConfig(options = {}) {
   });
   const next = upsertSshBridgeConfigContent(existing, block);
 
-  const tmpPath = `${sshConfigPath}.netcatty-${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, next, { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmpPath, sshConfigPath);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore temp cleanup failure
-    }
-    throw err;
-  }
-  if (platform !== "win32") {
-    try {
-      fs.chmodSync(sshConfigPath, 0o600);
-    } catch {
-      // ignore
-    }
-  }
+  writeSshConfigAtomically(sshConfigPath, next, platform);
 
   return getSshBridgeConfigStatus({
     ...options,
@@ -383,25 +457,7 @@ function removeSshBridgeConfig(options = {}) {
   }
   const next = removeSshBridgeConfigContent(existing);
   if (next !== existing) {
-    const tmpPath = `${sshConfigPath}.netcatty-${process.pid}.tmp`;
-    try {
-      fs.writeFileSync(tmpPath, next, { encoding: "utf8", mode: 0o600 });
-      fs.renameSync(tmpPath, sshConfigPath);
-    } catch (err) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // ignore temp cleanup failure
-      }
-      throw err;
-    }
-    if (platform !== "win32") {
-      try {
-        fs.chmodSync(sshConfigPath, 0o600);
-      } catch {
-        // ignore
-      }
-    }
+    writeSshConfigAtomically(sshConfigPath, next, platform);
   }
   return getSshBridgeConfigStatus({ ...options, sshConfigPath, platform });
 }
@@ -647,6 +703,32 @@ function validateDirectSshTarget(target) {
   return trimmed;
 }
 
+function resolveMacAppBundledCli(editorId, bundlePath, existsSync = fs.existsSync) {
+  let relPath = null;
+  switch (editorId) {
+    case "zed":
+      relPath = path.join("Contents", "MacOS", "cli");
+      break;
+    case "vscode":
+      relPath = path.join("Contents", "Resources", "app", "bin", "code");
+      break;
+    case "cursor":
+      relPath = path.join("Contents", "Resources", "app", "bin", "cursor");
+      break;
+    case "windsurf":
+      relPath = path.join("Contents", "Resources", "app", "bin", "windsurf");
+      break;
+    default:
+      return null;
+  }
+  const candidate = path.join(bundlePath, relPath);
+  try {
+    return existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 function buildLaunchSpec({
   editorId,
   executablePath,
@@ -655,6 +737,7 @@ function buildLaunchSpec({
   remotePath,
   kind = "auto",
   platform = process.platform,
+  existsSync = fs.existsSync,
 }) {
   if (!VALID_EDITOR_IDS.has(editorId)) {
     throw new Error(`Unsupported external editor: ${editorId}`);
@@ -700,9 +783,30 @@ function buildLaunchSpec({
   }
 
   if (platform === "darwin" && /\.app\/?$/i.test(cleanExe)) {
+    const bundlePath = cleanExe.replace(/\/+$/, "");
+    // Prefer the bundled CLI binary inside known macOS .app bundles because
+    // `open -a App.app --args ...` silently drops `--args` when the app is
+    // already running.
+    const bundledCli = resolveMacAppBundledCli(editorId, bundlePath, existsSync);
+    if (bundledCli) {
+      return {
+        command: bundledCli,
+        args: editorArgs,
+        displayUri,
+      };
+    }
+    // For single URL arguments (e.g. Zed `ssh://...` without a bundled CLI),
+    // passing the URL directly to `open -a` delivers it to already-running apps.
+    if (editorArgs.length === 1 && /^(?:ssh|vscode-remote):\/\//i.test(editorArgs[0])) {
+      return {
+        command: "open",
+        args: ["-a", bundlePath, editorArgs[0]],
+        displayUri,
+      };
+    }
     return {
       command: "open",
-      args: ["-a", cleanExe.replace(/\/+$/, ""), "--args", ...editorArgs],
+      args: ["-a", bundlePath, "--args", ...editorArgs],
       displayUri,
     };
   }

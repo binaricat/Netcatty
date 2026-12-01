@@ -433,6 +433,15 @@ test('buildExternalEditorAutoSetupCommand installs session-scoped ~/.netcatty/bi
     const cleanedBashrc = fs.readFileSync(bashrc, 'utf8');
     assert.ok(cleanedBashrc.includes('export FOO=bar'));
     assert.ok(!cleanedBashrc.includes('external-editor.sh'));
+
+    // Symlinked rc files must not be replaced by legacy rc cleanup.
+    const realZshrc = path.join(fakeHome, 'real_zshrc');
+    const symlinkZshrc = path.join(fakeHome, '.zshrc');
+    const legacyZshrc = `${EXTERNAL_EDITOR_SHELL_MARKER_START}\n[ -r "$HOME/.netcatty/external-editor.sh" ] && . "$HOME/.netcatty/external-editor.sh"\n${EXTERNAL_EDITOR_SHELL_MARKER_END}\n`;
+    fs.writeFileSync(realZshrc, legacyZshrc);
+    fs.symlinkSync(realZshrc, symlinkZshrc);
+    execFileSync('sh', ['-c', cmd], { encoding: 'utf8', env });
+    assert.equal(fs.lstatSync(symlinkZshrc).isSymbolicLink(), true);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }

@@ -1107,3 +1107,61 @@ test("netcatty-ssh-proxy launcher ignores ancestor Netcatty directory matching .
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("attachClientChannelMultiplexer handles reverse-forward stream errors and loopback bindAddr matching without crashing", () => {
+  const client = new EventEmitter();
+  client.end = () => {};
+
+  const forwardOutCalls = [];
+  let clientStreamRef = null;
+  client.forwardOut = (destIP, destPort, srcIP, srcPort, cb) => {
+    forwardOutCalls.push({ destIP, destPort, srcIP, srcPort });
+    clientStreamRef = new Duplex({ read() {}, write(_c, _e, done) { done(); } });
+    cb(null, clientStreamRef);
+  };
+
+  const remoteConn = new EventEmitter();
+  remoteConn._sock = { destroyed: false };
+  remoteConn.exec = () => {};
+  remoteConn.forwardIn = (_bindAddr, _bindPort, cb) => cb(null, 8080);
+  remoteConn.unforwardIn = (_bindAddr, _bindPort, cb) => cb?.();
+
+  attachClientChannelMultiplexer(client, remoteConn);
+  client.emit("ready");
+
+  let assignedPort = null;
+  client.emit(
+    "request",
+    (port) => { assignedPort = port; },
+    () => {},
+    "tcpip-forward",
+    { bindAddr: "localhost", bindPort: 0 },
+  );
+  assert.equal(assignedPort, 8080);
+
+  let remoteStreamRef = null;
+  let rejected = false;
+  remoteConn.emit(
+    "tcp connection",
+    { destIP: "127.0.0.1", destPort: 8080, srcIP: "127.0.0.1", srcPort: 54321 },
+    () => {
+      remoteStreamRef = new Duplex({ read() {}, write(_c, _e, done) { done(); } });
+      return remoteStreamRef;
+    },
+    () => { rejected = true; },
+  );
+
+  assert.equal(rejected, false);
+  assert.equal(forwardOutCalls.length, 1);
+  assert.ok(clientStreamRef);
+  assert.ok(remoteStreamRef);
+
+  // Stream errors on either side must be caught and destroy both streams instead of crashing the worker.
+  assert.doesNotThrow(() => {
+    remoteStreamRef.emit("error", new Error("ECONNRESET"));
+  });
+  assert.equal(clientStreamRef.destroyed, true);
+  assert.equal(remoteStreamRef.destroyed, true);
+
+  client.emit("close");
+});

@@ -581,6 +581,7 @@ function createBridgeRegistrar(context) {
           electronModule,
           terminalOutputChannel,
           MessageChannelMain: electronModule.MessageChannelMain,
+          userDataDir,
         })
       : null;
     registerTransportIdleTtlSettingsSync(ipcMain, terminalWorkerManager);
