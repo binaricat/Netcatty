@@ -28,6 +28,11 @@ export interface CloudAdapter {
   /** Validator tied to the exact snapshot read or successfully written. */
   readonly remoteValidator?: { signature: string; etag: string };
   inspectRemote?(etag: string): Promise<{ remoteFile: SyncedFile | null; notModified?: boolean }>;
+  /** True when the adapter can store/fetch additional keyed binary shard objects. */
+  readonly supportsShardedObjects?: boolean;
+  readShardObject?(objectKey: string, options?: { signal?: AbortSignal }): Promise<Uint8Array | null>;
+  writeShardObject?(objectKey: string, bytes: Uint8Array, options?: { signal?: AbortSignal }): Promise<void>;
+  deleteShardObject?(objectKey: string, options?: { signal?: AbortSignal }): Promise<void>;
   
   signOut(): void;
   initializeSync(): Promise<string | null>;

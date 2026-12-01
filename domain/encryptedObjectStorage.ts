@@ -15,6 +15,8 @@ export interface EncryptedObjectStorageCapabilities {
   revisions: boolean;
   conditionalWrites: boolean;
   atomicReplacement: boolean;
+  /** True when the backend supports reading/writing additional keyed objects (e.g. session shards). */
+  multiObject?: boolean;
   maxObjectBytes?: number;
   maxObjects?: number;
 }

@@ -19,7 +19,7 @@ import { Switch } from '../ui/switch';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
-import { Select, SelectContent, SelectItem, SelectTrigger } from '../ui/select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { toast } from '../ui/toast';
@@ -619,6 +619,36 @@ export const CloudSyncDashboardTabs: React.FC<CloudSyncDashboardTabsProps> = ({
                                 }}
                             />
                         </div>
+                        {sync.aiSessionsSyncEnabled && (
+                            <div className="mt-3 pt-3 border-t space-y-2">
+                                <div className="flex items-center justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <div className="text-xs font-medium">{t('cloudSync.aiSessions.storageMode.title')}</div>
+                                        <div className="text-xs text-muted-foreground mt-0.5">
+                                            {t('cloudSync.aiSessions.storageMode.desc')}
+                                        </div>
+                                    </div>
+                                    <Select
+                                        value={sync.aiSessionSyncMode}
+                                        onValueChange={(value) => {
+                                            sync.setAiSessionSyncMode(value === 'sharded' ? 'sharded' : 'legacy');
+                                        }}
+                                    >
+                                        <SelectTrigger className="w-[180px] h-8 text-xs">
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="sharded">
+                                                {t('cloudSync.aiSessions.storageMode.sharded')}
+                                            </SelectItem>
+                                            <SelectItem value="legacy">
+                                                {t('cloudSync.aiSessions.storageMode.legacy')}
+                                            </SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                            </div>
+                        )}
                     </SettingsAnchor>
 
                     {sync.hasAnyConnectedProvider && (

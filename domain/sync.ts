@@ -298,6 +298,12 @@ export interface SyncPayload {
    * are stripped — only their metadata travels.
    */
   aiSessions?: import('../infrastructure/ai/types').AISession[];
+  /**
+   * Sharded AI chat session manifest (optional).
+   * When present, AI sessions are stored in separate content-addressed,
+   * envelope-encrypted shard objects rather than inline inside `aiSessions`.
+   */
+  aiSessionShards?: import('./syncShards').AiSessionShardManifestV1;
   browserBookmarks?: import('./browserBookmark').BrowserBookmark[];
   
   // Known hosts

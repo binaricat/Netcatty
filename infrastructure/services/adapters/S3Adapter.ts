@@ -44,6 +44,39 @@ export class S3Adapter {
     return this.resource;
   }
 
+  get supportsShardedObjects(): boolean {
+    return true;
+  }
+
+  async readShardObject(objectKey: string): Promise<Uint8Array | null> {
+    if (!this.config) throw new Error('Missing S3 config');
+    const bridge = netcattyBridge.get() as unknown as Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined> | null;
+    if (!bridge?.cloudSyncS3ReadObject) {
+      throw new Error('S3 shard read requires the Netcatty desktop sync bridge');
+    }
+    const result = await bridge.cloudSyncS3ReadObject(this.config, objectKey) as { found?: boolean; bytes?: Uint8Array | null } | null;
+    if (!result?.found || !result.bytes) return null;
+    return result.bytes instanceof Uint8Array ? result.bytes : new Uint8Array(result.bytes);
+  }
+
+  async writeShardObject(objectKey: string, bytes: Uint8Array): Promise<void> {
+    if (!this.config) throw new Error('Missing S3 config');
+    const bridge = netcattyBridge.get() as unknown as Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined> | null;
+    if (!bridge?.cloudSyncS3WriteObject) {
+      throw new Error('S3 shard write requires the Netcatty desktop sync bridge');
+    }
+    await bridge.cloudSyncS3WriteObject(this.config, objectKey, bytes);
+  }
+
+  async deleteShardObject(objectKey: string): Promise<void> {
+    if (!this.config) return;
+    const bridge = netcattyBridge.get() as unknown as Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined> | null;
+    if (!bridge?.cloudSyncS3DeleteObject) {
+      throw new Error('S3 shard delete requires the Netcatty desktop sync bridge');
+    }
+    await bridge.cloudSyncS3DeleteObject(this.config, objectKey);
+  }
+
   signOut(): void {
     this.config = null;
     this.resource = null;

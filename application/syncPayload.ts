@@ -1371,7 +1371,13 @@ export async function setAiSessionsSyncPreference(
   loadRemotePayloads: () => Promise<SyncPayload[]>,
   preserveDeletions = false,
 ): Promise<void> {
-  const wasEnabled = localStorageAdapter.read<{ enabled?: boolean }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.enabled === true;
+  const existingPref = localStorageAdapter.read<{ enabled?: boolean; mode?: 'legacy' | 'sharded' }>(
+    STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS,
+  );
+  const wasEnabled = existingPref?.enabled === true;
+  const nextPref = existingPref?.mode === 'sharded'
+    ? { enabled, mode: 'sharded' as const }
+    : { enabled };
   if (enabled && !wasEnabled) {
     const remotes = await loadRemotePayloads();
     // Reuse the ordinary no-base deletion rules, including cloud tombstones,
@@ -1386,7 +1392,7 @@ export async function setAiSessionsSyncPreference(
       if ((localStorageAdapter.readNumber(STORAGE_KEY_VAULT_RESTORE_IN_PROGRESS_UNTIL) ?? 0) <= Date.now()) {
         throw new Error('Unable to pause sync while enabling chat history');
       }
-      if (!localStorageAdapter.write(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS, { enabled })) {
+      if (!localStorageAdapter.write(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS, nextPref)) {
         throw new Error('Unable to save the chat sync preference');
       }
       try {
@@ -1399,7 +1405,7 @@ export async function setAiSessionsSyncPreference(
     });
     return;
   }
-  if (!localStorageAdapter.write(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS, { enabled })) {
+  if (!localStorageAdapter.write(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS, nextPref)) {
     throw new Error('Unable to save the chat sync preference');
   }
 }

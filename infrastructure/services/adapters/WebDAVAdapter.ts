@@ -135,6 +135,45 @@ export class WebDAVAdapter {
     return null;
   }
 
+  get supportsShardedObjects(): boolean {
+    return true;
+  }
+
+  async readShardObject(objectKey: string): Promise<Uint8Array | null> {
+    return this.withWebdavErrorContext('readObject', async () => {
+      if (!this.config) throw new Error('Missing WebDAV config');
+      const bridge = netcattyBridge.get() as unknown as Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined> | null;
+      if (!bridge?.cloudSyncWebdavReadObject) {
+        throw new Error('WebDAV shard read requires the Netcatty desktop sync bridge');
+      }
+      const result = await bridge.cloudSyncWebdavReadObject(this.config, objectKey) as { found?: boolean; bytes?: Uint8Array | null } | null;
+      if (!result?.found || !result.bytes) return null;
+      return result.bytes instanceof Uint8Array ? result.bytes : new Uint8Array(result.bytes);
+    });
+  }
+
+  async writeShardObject(objectKey: string, bytes: Uint8Array): Promise<void> {
+    return this.withWebdavErrorContext('writeObject', async () => {
+      if (!this.config) throw new Error('Missing WebDAV config');
+      const bridge = netcattyBridge.get() as unknown as Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined> | null;
+      if (!bridge?.cloudSyncWebdavWriteObject) {
+        throw new Error('WebDAV shard write requires the Netcatty desktop sync bridge');
+      }
+      await bridge.cloudSyncWebdavWriteObject(this.config, objectKey, bytes);
+    });
+  }
+
+  async deleteShardObject(objectKey: string): Promise<void> {
+    return this.withWebdavErrorContext('deleteObject', async () => {
+      if (!this.config) return;
+      const bridge = netcattyBridge.get() as unknown as Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined> | null;
+      if (!bridge?.cloudSyncWebdavDeleteObject) {
+        throw new Error('WebDAV shard delete requires the Netcatty desktop sync bridge');
+      }
+      await bridge.cloudSyncWebdavDeleteObject(this.config, objectKey);
+    });
+  }
+
   private async withWebdavErrorContext<T>(
     operation: string,
     fn: () => Promise<T>,

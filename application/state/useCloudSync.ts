@@ -178,6 +178,8 @@ export interface CloudSyncHook {
   /** Whether AI chat sessions are included in cloud sync payloads (opt-in). */
   aiSessionsSyncEnabled: boolean;
   setAiSessionsSyncEnabled: (enabled: boolean) => Promise<void>;
+  aiSessionSyncMode: 'legacy' | 'sharded';
+  setAiSessionSyncMode: (mode: 'legacy' | 'sharded') => void;
   setConvergentSyncEnabled: (enabled: boolean) => ConvergentSyncLocalConfig;
   refreshConvergentSyncConfig: () => ConvergentSyncLocalConfig;
 
@@ -256,6 +258,12 @@ const getSnapshot = (): SyncManagerState => {
 
 function readAiSessionsSyncEnabled(): boolean {
   return localStorageAdapter.read<{ enabled?: boolean }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.enabled === true;
+}
+
+function readAiSessionSyncMode(): 'legacy' | 'sharded' {
+  return localStorageAdapter.read<{ mode?: unknown }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.mode === 'sharded'
+    ? 'sharded'
+    : 'legacy';
 }
 
 function subscribeAiSessionsSyncEnabled(listener: () => void): () => void {
@@ -751,6 +759,16 @@ export const useCloudSync = (): CloudSyncHook => {
   const aiSessionsSyncEnabled = useSyncExternalStore(
     subscribeAiSessionsSyncEnabled, readAiSessionsSyncEnabled, readAiSessionsSyncEnabled,
   );
+  const aiSessionSyncMode = useSyncExternalStore(
+    subscribeAiSessionsSyncEnabled, readAiSessionSyncMode, readAiSessionSyncMode,
+  );
+  const setAiSessionSyncMode = useCallback((mode: 'legacy' | 'sharded') => {
+    const existing = localStorageAdapter.read<{ enabled?: boolean; mode?: 'legacy' | 'sharded' }>(
+      STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS,
+    );
+    const enabled = existing?.enabled === true;
+    localStorageAdapter.write(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS, { enabled, mode });
+  }, []);
   const setAiSessionsSyncEnabled = useCallback(async (enabled: boolean) => {
     const { setAiSessionsSyncPreference } = await import('../syncPayload');
     await setAiSessionsSyncPreference(enabled, async () => {
@@ -996,6 +1014,8 @@ export const useCloudSync = (): CloudSyncHook => {
     setSyncStrategy,
     aiSessionsSyncEnabled,
     setAiSessionsSyncEnabled,
+    aiSessionSyncMode,
+    setAiSessionSyncMode,
     setConvergentSyncEnabled,
     refreshConvergentSyncConfig,
 

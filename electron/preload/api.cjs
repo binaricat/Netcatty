@@ -1483,6 +1483,12 @@ function createPreloadApi(ctx) {
     ipcRenderer.invoke("netcatty:cloudSync:webdav:download", { config, etag }),
   cloudSyncWebdavDelete: (config) =>
     ipcRenderer.invoke("netcatty:cloudSync:webdav:delete", { config }),
+  cloudSyncWebdavReadObject: (config, objectKey) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:readObject", { config, objectKey }),
+  cloudSyncWebdavWriteObject: (config, objectKey, bytes) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:writeObject", { config, objectKey, bytes }),
+  cloudSyncWebdavDeleteObject: (config, objectKey) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:deleteObject", { config, objectKey }),
 
   cloudSyncS3Initialize: (config) =>
     ipcRenderer.invoke("netcatty:cloudSync:s3:initialize", { config }),
@@ -1492,6 +1498,12 @@ function createPreloadApi(ctx) {
     ipcRenderer.invoke("netcatty:cloudSync:s3:download", { config }),
   cloudSyncS3Delete: (config) =>
     ipcRenderer.invoke("netcatty:cloudSync:s3:delete", { config }),
+  cloudSyncS3ReadObject: (config, objectKey) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:readObject", { config, objectKey }),
+  cloudSyncS3WriteObject: (config, objectKey, bytes) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:writeObject", { config, objectKey, bytes }),
+  cloudSyncS3DeleteObject: (config, objectKey) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:deleteObject", { config, objectKey }),
   
   // Open URL in default browser
   openExternal: (url) => ipcRenderer.invoke("netcatty:openExternal", url),

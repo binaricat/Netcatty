@@ -481,6 +481,138 @@ const handleS3Delete = async (config) => {
   return { ok: true };
 };
 
+const SAFE_OBJECT_KEY_RE = /^[a-zA-Z0-9._-]{1,128}$/;
+
+const assertSafeObjectKey = (objectKey) => {
+  const key = String(objectKey || "").trim();
+  if (!SAFE_OBJECT_KEY_RE.test(key) || key === "." || key === ".." || key.includes("..")) {
+    throw new Error(`Invalid sync object key: ${key}`);
+  }
+  return key;
+};
+
+const toBodyBuffer = async (body) => {
+  if (!body) return Buffer.alloc(0);
+  if (Buffer.isBuffer(body)) return body;
+  if (body instanceof Uint8Array) return Buffer.from(body);
+  if (typeof body === "string") return Buffer.from(body, "utf8");
+  if (typeof body.transformToByteArray === "function") {
+    return Buffer.from(await body.transformToByteArray());
+  }
+  if (typeof body.on === "function") {
+    return await new Promise((resolve, reject) => {
+      const chunks = [];
+      body.on("data", (chunk) => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      body.on("end", () => resolve(Buffer.concat(chunks)));
+      body.on("error", reject);
+    });
+  }
+  throw new Error("Unsupported S3 binary response body");
+};
+
+const handleWebdavReadObject = async (config, objectKey) => {
+  try {
+    const safeKey = assertSafeObjectKey(objectKey);
+    const client = await buildWebdavClient(config);
+    const path = ensureLeadingSlash(safeKey);
+    const data = await client.getFileContents(path, { format: "binary" });
+    if (!data) return { found: false, bytes: null };
+    const bytes = Buffer.isBuffer(data) ? new Uint8Array(data) : new Uint8Array(data);
+    return { found: true, bytes };
+  } catch (error) {
+    if (error?.status === 404) return { found: false, bytes: null };
+    throw wrapWebdavError("readObject", error, config);
+  }
+};
+
+const handleWebdavWriteObject = async (config, objectKey, bytes) => {
+  try {
+    const safeKey = assertSafeObjectKey(objectKey);
+    const client = await buildWebdavClient(config);
+    const path = ensureLeadingSlash(safeKey);
+    const body = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    await client.putFileContents(path, body, { overwrite: true });
+    return { ok: true };
+  } catch (error) {
+    throw wrapWebdavError("writeObject", error, config);
+  }
+};
+
+const handleWebdavDeleteObject = async (config, objectKey) => {
+  try {
+    const safeKey = assertSafeObjectKey(objectKey);
+    const client = await buildWebdavClient(config);
+    const path = ensureLeadingSlash(safeKey);
+    const exists = await client.exists(path);
+    if (!exists) return { ok: true };
+    await client.deleteFile(path);
+    return { ok: true };
+  } catch (error) {
+    if (error?.status === 404) return { ok: true };
+    throw wrapWebdavError("deleteObject", error, config);
+  }
+};
+
+const getS3NamedObjectKey = (config, objectKey) => {
+  const safeKey = assertSafeObjectKey(objectKey);
+  const prefix = String(config.prefix || "").trim().replace(/^\/+|\/+$/g, "");
+  return prefix ? `${prefix}/${safeKey}` : safeKey;
+};
+
+const handleS3ReadObject = async (config, objectKey) => {
+  const { GetObjectCommand } = loadS3();
+  if (!config) throw new Error("Missing S3 config");
+  const client = await buildS3Client(config);
+  const key = getS3NamedObjectKey(config, objectKey);
+  try {
+    const response = await client.send(
+      new GetObjectCommand({ Bucket: config.bucket, Key: key })
+    );
+    const buf = await toBodyBuffer(response.Body);
+    return { found: true, bytes: new Uint8Array(buf) };
+  } catch (error) {
+    if (isS3NotFound(error)) return { found: false, bytes: null };
+    throw wrapS3Error("readObject", error, config);
+  }
+};
+
+const handleS3WriteObject = async (config, objectKey, bytes) => {
+  const { PutObjectCommand } = loadS3();
+  if (!config) throw new Error("Missing S3 config");
+  const client = await buildS3Client(config);
+  const key = getS3NamedObjectKey(config, objectKey);
+  try {
+    const body = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    await client.send(
+      new PutObjectCommand({
+        Bucket: config.bucket,
+        Key: key,
+        Body: body,
+        ContentType: "application/octet-stream",
+      })
+    );
+    return { ok: true };
+  } catch (error) {
+    throw wrapS3Error("writeObject", error, config);
+  }
+};
+
+const handleS3DeleteObject = async (config, objectKey) => {
+  const { DeleteObjectCommand } = loadS3();
+  if (!config) throw new Error("Missing S3 config");
+  const client = await buildS3Client(config);
+  const key = getS3NamedObjectKey(config, objectKey);
+  try {
+    await client.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
+    return { ok: true };
+  } catch (error) {
+    if (isS3NotFound(error)) return { ok: true };
+    throw wrapS3Error("deleteObject", error, config);
+  }
+};
+
 const registerHandlers = (ipcMain, electronModule) => {
   electronModuleRef = electronModule || null;
   ipcMain.handle("netcatty:cloudSync:webdav:initialize", async (_event, payload) => {
@@ -495,6 +627,15 @@ const registerHandlers = (ipcMain, electronModule) => {
   ipcMain.handle("netcatty:cloudSync:webdav:delete", async (_event, payload) => {
     return handleWebdavDelete(payload?.config);
   });
+  ipcMain.handle("netcatty:cloudSync:webdav:readObject", async (_event, payload) => {
+    return handleWebdavReadObject(payload?.config, payload?.objectKey);
+  });
+  ipcMain.handle("netcatty:cloudSync:webdav:writeObject", async (_event, payload) => {
+    return handleWebdavWriteObject(payload?.config, payload?.objectKey, payload?.bytes);
+  });
+  ipcMain.handle("netcatty:cloudSync:webdav:deleteObject", async (_event, payload) => {
+    return handleWebdavDeleteObject(payload?.config, payload?.objectKey);
+  });
 
   ipcMain.handle("netcatty:cloudSync:s3:initialize", async (_event, payload) => {
     return handleS3Initialize(payload?.config);
@@ -507,6 +648,15 @@ const registerHandlers = (ipcMain, electronModule) => {
   });
   ipcMain.handle("netcatty:cloudSync:s3:delete", async (_event, payload) => {
     return handleS3Delete(payload?.config);
+  });
+  ipcMain.handle("netcatty:cloudSync:s3:readObject", async (_event, payload) => {
+    return handleS3ReadObject(payload?.config, payload?.objectKey);
+  });
+  ipcMain.handle("netcatty:cloudSync:s3:writeObject", async (_event, payload) => {
+    return handleS3WriteObject(payload?.config, payload?.objectKey, payload?.bytes);
+  });
+  ipcMain.handle("netcatty:cloudSync:s3:deleteObject", async (_event, payload) => {
+    return handleS3DeleteObject(payload?.config, payload?.objectKey);
   });
 };
 

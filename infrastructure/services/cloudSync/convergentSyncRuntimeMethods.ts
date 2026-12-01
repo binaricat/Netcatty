@@ -29,8 +29,16 @@ import { isPreserveDeletionsStrategy, type CloudSyncStrategy } from '../../../do
 import type { CloudSyncConflictAction } from '../../../domain/syncStrategy';
 import { mergeAiSessionLists, mergeSyncPayloads } from '../../../domain/syncMerge';
 import { detectSuspiciousShrink } from '../../../domain/syncGuards';
+import type { AiSessionShardManifestV1, AiSessionSyncStorageMode } from '../../../domain/syncShards';
 import { EncryptionService } from '../EncryptionService';
 import type { CloudAdapter } from '../adapters';
+import { STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS } from '../../config/storageKeys';
+import { localStorageAdapter } from '../../persistence/localStorageAdapter';
+import {
+  cleanupStaleShardsBestEffort,
+  hydrateShardedAiSessionsFromRemote,
+  prepareShardedOutgoingPayload,
+} from './shardedAiSessionSync';
 
 const CONVERGENT_SYNC_LOCK = 'netcatty-convergent-sync-v2';
 const MAX_VERIFY_ROUNDS = 3;
@@ -42,6 +50,10 @@ interface ProviderRuntime {
   latestRemote: SyncedFile | null;
   /** Decrypted payload from the most recent successful download for this cycle. */
   latestRemotePayload?: SyncPayload;
+  /** Most recent sharded AI session manifest observed on this provider. */
+  latestRemoteShardManifest?: AiSessionShardManifestV1 | null;
+  /** Superseded shard object keys pending best-effort GC after upload verification. */
+  pendingStaleShardKeys?: string[];
   verifiedState?: ConvergentSyncStateV2;
   verifiedFile?: SyncedFile;
   /** Decrypted payload retained when the provider is marked verified. */
@@ -233,10 +245,22 @@ async function fullJitter(round: number): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, delay));
 }
 
+function readAiSessionSyncStorageMode(): AiSessionSyncStorageMode {
+  try {
+    const pref = localStorageAdapter.read<{ enabled?: boolean; mode?: unknown }>(
+      STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS,
+    );
+    return pref?.mode === 'sharded' ? 'sharded' : 'legacy';
+  } catch {
+    return 'legacy';
+  }
+}
+
 async function downloadProviderState(
   manager: any,
   runtime: ProviderRuntime,
   syncSecurityGeneration?: number,
+  localSessions?: SyncPayload['aiSessions'],
 ): Promise<DecodedRemote | null> {
   const file = await runtime.adapter.download({
     signal: manager.activeSyncAbortSignal,
@@ -245,9 +269,21 @@ async function downloadProviderState(
   runtime.latestRemote = file;
   if (!file) {
     runtime.latestRemotePayload = undefined;
+    runtime.latestRemoteShardManifest = null;
     return null;
   }
   const decoded = await decodeRemote(manager, runtime.provider, file, syncSecurityGeneration);
+  runtime.latestRemoteShardManifest = decoded.payload.aiSessionShards ?? null;
+  if (decoded.payload.aiSessionShards) {
+    const hydrated = await hydrateShardedAiSessionsFromRemote(
+      runtime.adapter,
+      decoded.payload,
+      Array.isArray(localSessions) ? localSessions : [],
+      { signal: manager.activeSyncAbortSignal },
+    );
+    assertSyncSecurityGeneration(manager, syncSecurityGeneration);
+    decoded.payload = hydrated;
+  }
   runtime.latestRemotePayload = decoded.payload;
   return decoded;
 }
@@ -562,7 +598,12 @@ export async function syncConvergentProvidersUnlockedImpl(
 
     const preflight = await Promise.all(usable.map(async (runtime) => {
       try {
-        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(
+          this,
+          runtime,
+          syncSecurityGeneration,
+          inputPayload.aiSessions,
+        );
         runtime.error = undefined;
         return decoded;
       } catch (error) {
@@ -696,8 +737,17 @@ export async function syncConvergentProvidersUnlockedImpl(
       if (!outgoingPayload) return;
       try {
         const remoteVersion = runtime.latestRemote?.meta.version ?? this.state.localVersion;
-        const file = await EncryptionService.encryptPayload(
+        const preferredShardMode = readAiSessionSyncStorageMode();
+        const prepared = await prepareShardedOutgoingPayload(
+          runtime.adapter,
           outgoingPayload!,
+          runtime.latestRemoteShardManifest,
+          preferredShardMode,
+          { signal: this.activeSyncAbortSignal },
+        );
+        assertSyncSecurityGeneration(this, syncSecurityGeneration);
+        const file = await EncryptionService.encryptPayload(
+          prepared.payloadForVault,
           this.masterPassword,
           this.state.deviceId,
           this.state.deviceName,
@@ -710,6 +760,7 @@ export async function syncConvergentProvidersUnlockedImpl(
         });
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         runtime.latestRemote = file;
+        runtime.pendingStaleShardKeys = prepared.staleKeysToGc;
         // Sidecar-only (or any) upload invalidates preflight verification so the
         // post-write payload is re-downloaded and baselines stay current.
         preflightVerified.delete(runtime.provider);
@@ -726,7 +777,12 @@ export async function syncConvergentProvidersUnlockedImpl(
       const preflightDecoded = preflightVerified.get(runtime.provider);
       if (preflightDecoded) return preflightDecoded;
       try {
-        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(
+          this,
+          runtime,
+          syncSecurityGeneration,
+          aiSessions,
+        );
         if (!decoded) throw new Error('Provider returned no file after upload');
         if (!versionVectorDominates(decoded.state.vector, expected.vector)) {
           throw new Error('Remote verification did not retain the expected convergent state');
@@ -735,6 +791,15 @@ export async function syncConvergentProvidersUnlockedImpl(
           throw new Error('Remote verification did not retain the expected chat history');
         }
         markProviderVerified(runtime, decoded);
+        // Phase 3: Only sweep superseded shard objects AFTER remote verification
+        // confirms the new manifest and shards are durably readable.
+        if (runtime.pendingStaleShardKeys && runtime.pendingStaleShardKeys.length > 0) {
+          const toSweep = runtime.pendingStaleShardKeys;
+          runtime.pendingStaleShardKeys = undefined;
+          void cleanupStaleShardsBestEffort(runtime.adapter, toSweep, {
+            signal: this.activeSyncAbortSignal,
+          });
+        }
         return decoded;
       } catch (error) {
         runtime.error = errorMessage(error);

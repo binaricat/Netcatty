@@ -102,6 +102,16 @@ export function cloudAdapterAsEncryptedObjectStorage(
     },
     async readObject(key: string): Promise<EncryptedObjectReadResult> {
       if (key !== objectKey) {
+        if (adapter.supportsShardedObjects && typeof adapter.readShardObject === 'function') {
+          const shardBytes = await adapter.readShardObject(key);
+          if (!shardBytes) return { found: false, key, bytes: null };
+          return {
+            found: true,
+            key,
+            bytes: shardBytes,
+            contentType: 'application/octet-stream',
+          };
+        }
         return { found: false, key, bytes: null };
       }
       const file = await adapter.download();
@@ -117,6 +127,10 @@ export function cloudAdapterAsEncryptedObjectStorage(
     },
     async writeObject(key: string, bytes: Uint8Array): Promise<EncryptedObjectWriteResult> {
       if (key !== objectKey) {
+        if (adapter.supportsShardedObjects && typeof adapter.writeShardObject === 'function') {
+          await adapter.writeShardObject(key, bytes);
+          return { created: true };
+        }
         throw new Error(`Cloud adapter ${providerId} only supports object key ${objectKey}`);
       }
       const syncedFile = bytesToSyncedFile(bytes);
@@ -130,6 +144,10 @@ export function cloudAdapterAsEncryptedObjectStorage(
     },
     async deleteObject(key: string): Promise<EncryptedObjectDeleteResult> {
       if (key !== objectKey) {
+        if (adapter.supportsShardedObjects && typeof adapter.deleteShardObject === 'function') {
+          await adapter.deleteShardObject(key);
+          return { deleted: true };
+        }
         return { deleted: false };
       }
       const existing = await adapter.download();
@@ -372,6 +390,22 @@ export function encryptedObjectStorageAsCloudAdapter(
     getTokens(): OAuthTokens | null {
       return null;
     },
+    get supportsShardedObjects(): boolean {
+      return capabilities?.multiObject === true || options.assumeVerifiedWrites === true;
+    },
+    async readShardObject(shardKey: string, readOptions?: { signal?: AbortSignal }): Promise<Uint8Array | null> {
+      await ensureConnected();
+      const result = await storage.readObject(shardKey, { signal: readOptions?.signal });
+      return result.found && result.bytes ? result.bytes : null;
+    },
+    async writeShardObject(shardKey: string, bytes: Uint8Array, writeOptions?: { signal?: AbortSignal }): Promise<void> {
+      await ensureConnected();
+      await storage.writeObject(shardKey, bytes, { signal: writeOptions?.signal });
+    },
+    async deleteShardObject(shardKey: string, deleteOptions?: { signal?: AbortSignal }): Promise<void> {
+      await ensureConnected();
+      await storage.deleteObject(shardKey, { signal: deleteOptions?.signal });
+    },
   };
 }
 
@@ -383,5 +417,6 @@ export function webdavEncryptedObjectCapabilities(): EncryptedObjectStorageCapab
     revisions: false,
     conditionalWrites: false,
     atomicReplacement: true,
+    multiObject: true,
   };
 }
