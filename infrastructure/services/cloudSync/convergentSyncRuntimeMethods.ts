@@ -30,6 +30,10 @@ import type { CloudSyncConflictAction } from '../../../domain/syncStrategy';
 import { mergeAiSessionLists, mergeSyncPayloads } from '../../../domain/syncMerge';
 import { detectSuspiciousShrink } from '../../../domain/syncGuards';
 import type { AiSessionShardManifestV1, AiSessionSyncStorageMode } from '../../../domain/syncShards';
+import {
+  sharedProviderHealthTracker,
+  type ProviderHealthTracker,
+} from '../../../domain/syncProviderHealth';
 import { EncryptionService } from '../EncryptionService';
 import type { CloudAdapter } from '../adapters';
 import { STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS } from '../../config/storageKeys';
@@ -43,6 +47,30 @@ import {
 const CONVERGENT_SYNC_LOCK = 'netcatty-convergent-sync-v2';
 const MAX_VERIFY_ROUNDS = 3;
 const MAX_JITTER_MS = 180;
+const DEFAULT_PROVIDER_TIMEOUT_MS = 45_000;
+
+async function withProviderTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return promise;
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
 
 interface ProviderRuntime {
   provider: CloudProvider;
@@ -442,6 +470,9 @@ export async function syncConvergentProvidersUnlockedImpl(
     jitter?: (round: number) => Promise<void>;
     strategyOverride?: CloudSyncStrategy;
     overrideShrink?: boolean;
+    providerTimeoutMs?: number;
+    skipCoolingDownProviders?: boolean;
+    providerHealthTracker?: ProviderHealthTracker;
     applyPayload?: (
       payload: SyncPayload,
       commitReplica: () => Promise<void>,
@@ -449,16 +480,25 @@ export async function syncConvergentProvidersUnlockedImpl(
   } = {},
 ): Promise<Map<CloudProvider, SyncResult>> {
   const results = new Map<CloudProvider, SyncResult>();
-  const providers = connectedProviders(this);
-  if (providers.length === 0) return results;
+  const allConnectedProviders = connectedProviders(this);
+  if (allConnectedProviders.length === 0) return results;
   if (this.state.securityState !== 'UNLOCKED' || !this.masterPassword) {
-    for (const provider of providers) results.set(provider, failedResult(provider, 'Vault is locked'));
+    for (const provider of allConnectedProviders) results.set(provider, failedResult(provider, 'Vault is locked'));
     return results;
   }
 
   const now = options.now ?? Date.now;
   const jitter = options.jitter ?? fullJitter;
   const maxRounds = options.maxRounds ?? MAX_VERIFY_ROUNDS;
+  const providerTimeoutMs = options.providerTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
+  const healthTracker = options.providerHealthTracker;
+
+  const providers = options.skipCoolingDownProviders && healthTracker
+    ? allConnectedProviders.filter((provider) => healthTracker.isEligibleForAutoSync(provider, now()))
+    : allConnectedProviders;
+  if (providers.length === 0) {
+    return results;
+  }
   const syncSecurityGeneration = getSyncSecurityGeneration(this);
   this.state.syncState = 'SYNCING';
   this.state.lastError = null;
@@ -597,12 +637,21 @@ export async function syncConvergentProvidersUnlockedImpl(
     if (round > 0) await jitter(round);
 
     const preflight = await Promise.all(usable.map(async (runtime) => {
+      // Do not keep dragging a provider that already failed earlier in this cycle
+      // through subsequent verification rounds; let healthy providers finish fast.
+      if (round > 0 && runtime.error) {
+        return null;
+      }
       try {
-        const decoded = await downloadProviderState(
-          this,
-          runtime,
-          syncSecurityGeneration,
-          inputPayload.aiSessions,
+        const decoded = await withProviderTimeout(
+          downloadProviderState(
+            this,
+            runtime,
+            syncSecurityGeneration,
+            inputPayload.aiSessions,
+          ),
+          providerTimeoutMs,
+          `${runtime.provider} download`,
         );
         runtime.error = undefined;
         return decoded;
@@ -755,9 +804,13 @@ export async function syncConvergentProvidersUnlockedImpl(
           remoteVersion,
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        runtime.resourceId = await runtime.adapter.upload(file, {
-          signal: this.activeSyncAbortSignal,
-        });
+        runtime.resourceId = await withProviderTimeout(
+          runtime.adapter.upload(file, {
+            signal: this.activeSyncAbortSignal,
+          }),
+          providerTimeoutMs,
+          `${runtime.provider} upload`,
+        );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         runtime.latestRemote = file;
         runtime.pendingStaleShardKeys = prepared.staleKeysToGc;
@@ -809,15 +862,18 @@ export async function syncConvergentProvidersUnlockedImpl(
 
     canonical = mergeStates(canonical, verified.flatMap((decoded) => decoded ? [decoded.state] : []));
 
-    const activeVerified = usable.filter((runtime) => runtime.verifiedState && !runtime.error);
+    const healthyRuntimes = usable.filter((runtime) => !runtime.error);
+    const activeVerified = healthyRuntimes.filter((runtime) => Boolean(runtime.verifiedState));
     if (
-      activeVerified.length === usable.length
+      healthyRuntimes.length > 0
+      && activeVerified.length === healthyRuntimes.length
       && activeVerified.every((runtime) => versionVectorDominates(
         runtime.verifiedState!.vector,
         canonical.vector,
       ))
       && versionVectorsEqual(expected.vector, canonical.vector)
     ) break;
+    if (healthyRuntimes.length === 0) break;
   }
 
   const successfulRuntimes = runtimes.filter((runtime) => (
@@ -923,6 +979,7 @@ export async function syncConvergentProvidersUnlockedImpl(
         convergentConflictCount: conflicts.length,
       };
       results.set(runtime.provider, result);
+      healthTracker?.recordSuccess(runtime.provider);
       this.emit({ type: 'SYNC_COMPLETED', provider: runtime.provider, result });
       this.addSyncHistoryEntry({
         timestamp: now(),
@@ -937,6 +994,7 @@ export async function syncConvergentProvidersUnlockedImpl(
       const message = runtime.error ?? `Provider did not converge after ${maxRounds} verification rounds`;
       runtime.error = message;
       results.set(runtime.provider, failedResult(runtime.provider, message));
+      healthTracker?.recordFailure(runtime.provider, message, now());
       updateProviderFailure(this, runtime.provider, message);
       this.emit({ type: 'SYNC_ERROR', provider: runtime.provider, error: message });
       this.addSyncHistoryEntry({
@@ -991,6 +1049,7 @@ export async function syncAllProvidersConvergentlyImpl(
   opts: {
     conflictActionOverride?: CloudSyncConflictAction;
     overrideShrink?: boolean;
+    skipCoolingDownProviders?: boolean;
     applyPayload?: (
       payload: SyncPayload,
       commitReplica: () => Promise<void>,
@@ -1008,6 +1067,8 @@ export async function syncAllProvidersConvergentlyImpl(
         strategyOverride,
         overrideShrink: opts.overrideShrink,
         applyPayload: opts.applyPayload,
+        providerHealthTracker: sharedProviderHealthTracker,
+        skipCoolingDownProviders: opts.skipCoolingDownProviders,
       }),
     );
   } catch (error) {

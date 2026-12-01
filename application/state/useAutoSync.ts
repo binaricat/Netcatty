@@ -20,6 +20,7 @@ import {
   stripSyncPayloadEncryptedCredentials,
 } from '../../domain/credentials';
 import { isProviderReadyForSync, SYNC_STORAGE_KEYS, type CloudProvider, type SyncPayload } from '../../domain/sync';
+import { sharedProviderHealthTracker } from '../../domain/syncProviderHealth';
 import { mergeSyncPayloads } from '../../domain/syncMerge';
 import { materializeSyncPayloadFromConvergentState } from '../../domain/convergentSync';
 import {
@@ -474,6 +475,10 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         throw new Error(t('sync.autoSync.emptyVaultManual'));
       }
 
+      if (trigger === 'manual') {
+        sharedProviderHealthTracker.resetAll();
+      }
+
       const results = await sync.syncNow(
         payload,
         {
@@ -489,6 +494,15 @@ export const useAutoSync = (config: AutoSyncConfig) => {
       const resultList = Array.from(results.values());
       const allProvidersSynced = resultList.length > 0
         && resultList.every((result) => result.success);
+      const anyProviderSynced = resultList.some((result) => result.success);
+
+      for (const result of resultList) {
+        if (result.success) {
+          sharedProviderHealthTracker.recordSuccess(result.provider);
+        } else if (result.error) {
+          sharedProviderHealthTracker.recordFailure(result.provider, result.error);
+        }
+      }
 
       for (const result of resultList) {
         if (result.mergedPayload && !result.mergedPayloadApplied) {
@@ -499,21 +513,48 @@ export const useAutoSync = (config: AutoSyncConfig) => {
               recordDownload: true,
             });
           }
-          skipNextSyncHashRef.current = allProvidersSynced ? getSyncPayloadDataHash(portableMerged) : null;
+          skipNextSyncHashRef.current = anyProviderSynced ? getSyncPayloadDataHash(portableMerged) : null;
           if (!allProvidersSynced) {
-            console.warn('[AutoSync] Remote payload applied locally, but not every provider synced; leaving next auto-sync enabled for retry.');
+            console.warn('[AutoSync] Remote payload applied locally, but not every provider synced; failing providers will retry with backoff.');
           }
           break; // All providers share the same merged payload
         }
       }
 
-      for (const result of resultList) {
-        if (!result.success) {
-          if (result.conflictDetected) {
+      const failedResults = resultList.filter((result) => !result.success);
+      if (failedResults.length > 0) {
+        // On manual sync, surface the first failure directly to the caller.
+        if (trigger === 'manual') {
+          const firstFailure = failedResults[0];
+          if (firstFailure.conflictDetected) {
             throw new Error(t('sync.autoSync.conflictDetected'));
           }
-          throw new Error(result.error || t('sync.autoSync.syncFailed'));
+          throw new Error(firstFailure.error || t('sync.autoSync.syncFailed'));
         }
+
+        // On auto-sync: if at least one healthy provider succeeded, advance
+        // local sync markers so a broken provider cannot trap healthy providers
+        // in an endless retry loop. Failing providers retry independently after
+        // their backoff window elapses.
+        if (anyProviderSynced) {
+          commitPluginSidecarsAfterSuccessfulSync(payload, resultList);
+          lastSyncedDataRef.current = dataHash;
+          manager.setPendingLocalSync(false);
+          hasCheckedRemoteRef.current = true;
+          remoteCheckDoneRef.current = true;
+        }
+
+        if (options?.notifyOnFailure !== false) {
+          for (const failed of failedResults) {
+            const errMsg = failed.conflictDetected
+              ? t('sync.autoSync.conflictDetected')
+              : (failed.error || t('sync.autoSync.syncFailed'));
+            if (sharedProviderHealthTracker.shouldNotifyError(failed.provider, errMsg)) {
+              notify.error(errMsg, t('sync.autoSync.failedTitle'));
+            }
+          }
+        }
+        return anyProviderSynced;
       }
 
       // Commit sidecar last-known after a successful sync (also done inside
