@@ -825,6 +825,7 @@ export class CloudSyncManager {
     opts: {
       overrideShrink?: boolean;
       conflictActionOverride?: CloudSyncConflictAction;
+      skipCoolingDownProviders?: boolean;
       applyConvergentPayload?: (
         payload: SyncPayload,
         commitReplica: () => Promise<void>,

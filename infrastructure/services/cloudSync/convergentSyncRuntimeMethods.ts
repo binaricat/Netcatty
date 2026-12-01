@@ -49,6 +49,18 @@ const MAX_VERIFY_ROUNDS = 3;
 const MAX_JITTER_MS = 180;
 const DEFAULT_PROVIDER_TIMEOUT_MS = 45_000;
 
+/**
+ * Tracks still-running upload promises per provider so that if a previous
+ * upload timed out without settling at the bridge/network layer, subsequent
+ * syncs will not issue a second concurrent write to the same provider that
+ * could later be overwritten by the late-completing timed-out request.
+ */
+const inFlightUploadByProvider = new Map<CloudProvider, Promise<unknown>>();
+
+export function resetInFlightUploadsForTests(): void {
+  inFlightUploadByProvider.clear();
+}
+
 async function withProviderTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -289,6 +301,7 @@ async function downloadProviderState(
   runtime: ProviderRuntime,
   syncSecurityGeneration?: number,
   localSessions?: SyncPayload['aiSessions'],
+  options?: { skipLocalReuse?: boolean },
 ): Promise<DecodedRemote | null> {
   const file = await runtime.adapter.download({
     signal: manager.activeSyncAbortSignal,
@@ -307,7 +320,10 @@ async function downloadProviderState(
       runtime.adapter,
       decoded.payload,
       Array.isArray(localSessions) ? localSessions : [],
-      { signal: manager.activeSyncAbortSignal },
+      {
+        signal: manager.activeSyncAbortSignal,
+        skipLocalReuse: options?.skipLocalReuse,
+      },
     );
     assertSyncSecurityGeneration(manager, syncSecurityGeneration);
     decoded.payload = hydrated;
@@ -785,6 +801,11 @@ export async function syncConvergentProvidersUnlockedImpl(
       if (preflightVerified.has(runtime.provider) && !providerSidecarMismatch(runtime) && !providerChatMismatch(runtime)) return;
       if (!outgoingPayload) return;
       try {
+        if (inFlightUploadByProvider.has(runtime.provider)) {
+          throw new Error(
+            `${runtime.provider} previous upload is still in flight; deferring new write to prevent late-overwrite corruption`,
+          );
+        }
         const remoteVersion = runtime.latestRemote?.meta.version ?? this.state.localVersion;
         const preferredShardMode = readAiSessionSyncStorageMode();
         const prepared = await prepareShardedOutgoingPayload(
@@ -792,7 +813,7 @@ export async function syncConvergentProvidersUnlockedImpl(
           outgoingPayload!,
           runtime.latestRemoteShardManifest,
           preferredShardMode,
-          { signal: this.activeSyncAbortSignal },
+          { signal: this.activeSyncAbortSignal, now: now() },
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const file = await EncryptionService.encryptPayload(
@@ -804,10 +825,21 @@ export async function syncConvergentProvidersUnlockedImpl(
           remoteVersion,
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        runtime.resourceId = await withProviderTimeout(
+        const rawUpload = Promise.resolve().then(() =>
           runtime.adapter.upload(file, {
             signal: this.activeSyncAbortSignal,
           }),
+        );
+        const trackedUpload = rawUpload.finally(() => {
+          if (inFlightUploadByProvider.get(runtime.provider) === trackedUpload) {
+            inFlightUploadByProvider.delete(runtime.provider);
+          }
+        });
+        inFlightUploadByProvider.set(runtime.provider, trackedUpload);
+        // Prevent unhandled rejection if the caller times out before the bridge settles.
+        void trackedUpload.catch(() => {});
+        runtime.resourceId = await withProviderTimeout(
+          rawUpload,
           providerTimeoutMs,
           `${runtime.provider} upload`,
         );
@@ -835,6 +867,7 @@ export async function syncConvergentProvidersUnlockedImpl(
           runtime,
           syncSecurityGeneration,
           aiSessions,
+          { skipLocalReuse: true },
         );
         if (!decoded) throw new Error('Provider returned no file after upload');
         if (!versionVectorDominates(decoded.state.vector, expected.vector)) {

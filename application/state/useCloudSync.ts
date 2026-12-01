@@ -61,6 +61,7 @@ type ConvergentPayloadApplier = (
 interface CloudSyncRunOptions {
   overrideShrink?: boolean;
   conflictActionOverride?: CloudSyncConflictAction;
+  skipCoolingDownProviders?: boolean;
   applyConvergentPayload?: ConvergentPayloadApplier;
   signal?: AbortSignal;
 }

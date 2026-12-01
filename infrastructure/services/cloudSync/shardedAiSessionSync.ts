@@ -1,17 +1,20 @@
 /**
  * Sharded Incremental AI Session Sync Runtime
  *
- * Implements envelope-encrypted, content-addressed shard upload/download with:
+ * Implements envelope-encrypted, key-namespaced, content-addressed shard
+ * upload/download with:
  * - AES-256-GCM + gzip compression per shard
+ * - DEK fingerprint (`keyId`) namespacing to prevent cross-device DEK collision
  * - Post-decryption SHA-256 contentHash verification
  * - Bounded concurrency
  * - Strict fail-closed behavior on missing or corrupted shards
- * - Best-effort post-commit garbage collection of superseded shards
+ * - Retention-window garbage collection (24h) to protect concurrent writers
  */
 
 import type { AISession } from '../../ai/types';
 import type { SyncPayload } from '../../../domain/sync';
 import {
+  SHARD_GC_RETENTION_MS,
   canonicalizeSessionForHash,
   planShardedDownload,
   planShardedUpload,
@@ -56,10 +59,13 @@ function base64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
-async function sha256Hex(text: string): Promise<string> {
-  const data = new TextEncoder().encode(text);
+async function sha256HexBytes(data: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', toArrayBuffer(data));
   return bytesToHex(new Uint8Array(digest));
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  return sha256HexBytes(new TextEncoder().encode(text));
 }
 
 export async function computeSessionContentHash(session: AISession): Promise<string> {
@@ -68,6 +74,12 @@ export async function computeSessionContentHash(session: AISession): Promise<str
 
 export async function computeSessionIdHash(sessionId: string): Promise<string> {
   return sha256Hex(sessionId);
+}
+
+export async function computeShardKeyId(dekBase64: string): Promise<string> {
+  const raw = base64ToBytes(dekBase64);
+  const hash = await sha256HexBytes(raw);
+  return hash.slice(0, 8);
 }
 
 export function generateShardDekBase64(): string {
@@ -151,15 +163,17 @@ export function adapterSupportsShards(adapter: CloudAdapter | null | undefined):
 /**
  * Hydrate a downloaded SyncPayload whose AI sessions are stored in shards.
  * - If `payload.aiSessionShards` is absent, returns `payload` unchanged (v2 single-file compatibility).
- * - If present, validates manifest, reuses unchanged local sessions by SHA-256,
+ * - If present, validates manifest, optionally reuses unchanged local sessions by SHA-256,
  *   downloads missing/updated shards, verifies AES-GCM + SHA-256, and fails
  *   closed if any shard is missing or corrupted.
+ * - Pass `skipLocalReuse: true` during post-upload verification so every shard
+ *   referenced by the committed manifest is actually read and decrypted from remote.
  */
 export async function hydrateShardedAiSessionsFromRemote(
   adapter: CloudAdapter,
   remotePayload: SyncPayload,
   localSessions: readonly AISession[] = [],
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; skipLocalReuse?: boolean },
 ): Promise<SyncPayload> {
   if (!remotePayload.aiSessionShards) {
     return remotePayload;
@@ -177,18 +191,22 @@ export async function hydrateShardedAiSessionsFromRemote(
   const dekKey = await importShardDek(manifest.dek);
   const localById = new Map<string, AISession>();
   const localHashes = new Map<string, string>();
-  for (const session of localSessions) {
-    localById.set(session.id, session);
+  if (!options?.skipLocalReuse) {
+    for (const session of localSessions) {
+      localById.set(session.id, session);
+    }
+
+    // Only hash local sessions whose IDs appear in the remote manifest.
+    const idsToHash = Object.keys(manifest.entries).filter((id) => localById.has(id));
+    await runWithConcurrency(idsToHash, SHARD_CONCURRENCY, async (id) => {
+      const session = localById.get(id)!;
+      localHashes.set(id, await computeSessionContentHash(session));
+    });
   }
 
-  // Only hash local sessions whose IDs appear in the remote manifest.
-  const idsToHash = Object.keys(manifest.entries).filter((id) => localById.has(id));
-  await runWithConcurrency(idsToHash, SHARD_CONCURRENCY, async (id) => {
-    const session = localById.get(id)!;
-    localHashes.set(id, await computeSessionContentHash(session));
+  const plan = planShardedDownload(manifest, localById, localHashes, {
+    skipLocalReuse: options?.skipLocalReuse,
   });
-
-  const plan = planShardedDownload(manifest, localById, localHashes);
   const downloaded = await runWithConcurrency(plan.toDownload, SHARD_CONCURRENCY, async (entry) => {
     const bytes = await adapter.readShardObject!(entry.objectKey, { signal: options?.signal });
     if (!bytes || bytes.byteLength === 0) {
@@ -208,6 +226,7 @@ export async function hydrateShardedAiSessionsFromRemote(
 
 export interface PreparedShardedUpload {
   payloadForVault: SyncPayload;
+  /** Superseded shard keys whose retention window has expired and can be safely swept. */
   staleKeysToGc: string[];
   uploadedShardCount: number;
   reusedShardCount: number;
@@ -217,18 +236,20 @@ export interface PreparedShardedUpload {
  * Prepare an outgoing SyncPayload for upload.
  * - When sharded mode is active (explicitly chosen OR remote already uses shards)
  *   and the adapter supports multi-object shards:
- *   1. Uploads only new/changed immutable shard objects first (Phase 1).
- *   2. Returns a lightweight core vault payload containing `aiSessionShards`
- *      without inline `aiSessions` (Phase 2).
- *   3. Returns `staleKeysToGc` for best-effort cleanup AFTER core vault commit (Phase 3).
- * - Otherwise returns the original inline single-file payload unchanged.
+ *   1. Namespaces shard keys with the DEK fingerprint (`keyId`) so concurrent
+ *      initial migrations with distinct DEKs never collide.
+ *   2. Uploads only new/changed immutable shard objects first (Phase 1).
+ *   3. Returns a lightweight core vault payload containing `aiSessionShards`
+ *      (including `retiredShards` still within the 24h retention window) without
+ *      inline `aiSessions` (Phase 2).
+ *   4. Returns only retention-expired keys in `staleKeysToGc` for post-verification GC (Phase 3).
  */
 export async function prepareShardedOutgoingPayload(
   adapter: CloudAdapter,
   outgoingPayload: SyncPayload,
   previousManifest: AiSessionShardManifestV1 | null | undefined,
   preferredMode: AiSessionSyncStorageMode,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; now?: number; retentionMs?: number },
 ): Promise<PreparedShardedUpload> {
   const sessions = outgoingPayload.aiSessions;
   const shouldUseShards = Array.isArray(sessions)
@@ -236,7 +257,6 @@ export async function prepareShardedOutgoingPayload(
     && (preferredMode === 'sharded' || Boolean(previousManifest));
 
   if (!shouldUseShards || !Array.isArray(sessions)) {
-    // Ensure we don't leak a stale shard manifest when writing inline legacy format.
     const { aiSessionShards: _omitted, ...legacyPayload } = outgoingPayload;
     void _omitted;
     return {
@@ -248,7 +268,10 @@ export async function prepareShardedOutgoingPayload(
   }
 
   const dekBase64 = previousManifest?.dek || generateShardDekBase64();
-  const dekKey = await importShardDek(dekBase64);
+  const [dekKey, keyId] = await Promise.all([
+    importShardDek(dekBase64),
+    computeShardKeyId(dekBase64),
+  ]);
 
   const hashesById = new Map<string, { idHash: string; contentHash: string }>();
   await runWithConcurrency(sessions, SHARD_CONCURRENCY, async (session) => {
@@ -259,10 +282,16 @@ export async function prepareShardedOutgoingPayload(
     hashesById.set(session.id, { idHash, contentHash });
   });
 
-  const plan = planShardedUpload(sessions, hashesById, previousManifest);
+  const plan = planShardedUpload(
+    sessions,
+    hashesById,
+    keyId,
+    previousManifest,
+    options?.now ?? Date.now(),
+    options?.retentionMs ?? SHARD_GC_RETENTION_MS,
+  );
 
   // Phase 1: Upload all new/changed immutable shards BEFORE committing the core vault.
-  // Any failure here aborts the upload cleanly without touching the remote manifest.
   await runWithConcurrency(plan.toUpload, SHARD_CONCURRENCY, async (item) => {
     const encrypted = await encryptSessionShard(item.session, dekKey);
     await adapter.writeShardObject!(item.objectKey, encrypted, { signal: options?.signal });
@@ -273,6 +302,7 @@ export async function prepareShardedOutgoingPayload(
     mode: 'sharded',
     dek: dekBase64,
     entries: plan.nextEntries,
+    ...(plan.nextRetiredShards.length > 0 ? { retiredShards: plan.nextRetiredShards } : {}),
   };
 
   const { aiSessions: _inlineSessions, ...corePayload } = outgoingPayload;
@@ -283,15 +313,15 @@ export async function prepareShardedOutgoingPayload(
       ...corePayload,
       aiSessionShards: nextManifest,
     },
-    staleKeysToGc: plan.staleKeysToGc,
+    staleKeysToGc: plan.eligibleKeysToGc,
     uploadedShardCount: plan.toUpload.length,
     reusedShardCount: plan.reusedKeys.length,
   };
 }
 
 /**
- * Phase 3: Best-effort garbage collection of superseded shard objects AFTER
- * the new manifest has been durably committed to the core vault.
+ * Phase 3: Best-effort garbage collection of retention-expired shard objects
+ * AFTER the new manifest has been durably verified on the remote provider.
  */
 export async function cleanupStaleShardsBestEffort(
   adapter: CloudAdapter,

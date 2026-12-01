@@ -4,6 +4,7 @@ import test from 'node:test';
 import type { AISession } from '../../ai/types.ts';
 import type { SyncPayload } from '../../../domain/sync.ts';
 import {
+  SHARD_GC_RETENTION_MS,
   isSafeShardObjectKey,
   validateShardManifest,
   type AiSessionShardManifestV1,
@@ -111,6 +112,7 @@ test('incremental sharded sync uploads only changed sessions, reuses unchanged l
   assert.equal(first.staleKeysToGc.length, 0);
 
   // Modify only s2 -> only 1 new shard should be uploaded, s1 and s3 reused!
+  // Superseded shard enters retiredShards and is NOT immediately deleted (24h retention).
   const s2Updated = makeSession('s2', 'second chat with new message', NOW + 5000);
   writes.length = 0;
   const second = await prepareShardedOutgoingPayload(
@@ -118,13 +120,15 @@ test('incremental sharded sync uploads only changed sessions, reuses unchanged l
     makePayload([s1, s2Updated, s3]),
     first.payloadForVault.aiSessionShards,
     'sharded',
+    { now: NOW + 5000 },
   );
   assert.equal(second.uploadedShardCount, 1);
   assert.equal(second.reusedShardCount, 2);
   assert.equal(writes.length, 1);
-  assert.equal(second.staleKeysToGc.length, 1);
-  // Old shard is still present BEFORE post-commit GC (concurrent readers stay safe).
-  assert.equal(objects.has(second.staleKeysToGc[0]), true);
+  assert.equal(second.staleKeysToGc.length, 0);
+  assert.equal(second.payloadForVault.aiSessionShards?.retiredShards?.length, 1);
+  const retiredKey = second.payloadForVault.aiSessionShards!.retiredShards![0].objectKey;
+  assert.equal(objects.has(retiredKey), true);
 
   // Hydrate on another device that already has s1 & s3 locally -> only s2 should be downloaded!
   reads.length = 0;
@@ -138,11 +142,50 @@ test('incremental sharded sync uploads only changed sessions, reuses unchanged l
   const byId = new Map(hydrated.aiSessions!.map((s) => [s.id, s]));
   assert.deepEqual(byId.get('s2'), s2Updated);
 
-  // Phase 3: post-verification GC removes only the superseded s2 shard.
-  await cleanupStaleShardsBestEffort(adapter, second.staleKeysToGc);
+  // Post-upload verification with skipLocalReuse=true reads & decrypts all 3 shards from remote.
+  reads.length = 0;
+  const verified = await hydrateShardedAiSessionsFromRemote(
+    adapter,
+    second.payloadForVault,
+    [s1, s2Updated, s3],
+    { skipLocalReuse: true },
+  );
+  assert.equal(reads.length, 3);
+  assert.equal(verified.aiSessions?.length, 3);
+
+  // After the 24h retention window elapses, the retired shard becomes eligible for GC.
+  const third = await prepareShardedOutgoingPayload(
+    adapter,
+    makePayload([s1, s2Updated, s3]),
+    second.payloadForVault.aiSessionShards,
+    'sharded',
+    { now: NOW + 5000 + SHARD_GC_RETENTION_MS },
+  );
+  assert.deepEqual(third.staleKeysToGc, [retiredKey]);
+  assert.equal(third.payloadForVault.aiSessionShards?.retiredShards, undefined);
+
+  await cleanupStaleShardsBestEffort(adapter, third.staleKeysToGc);
   assert.equal(deletes.length, 1);
-  assert.equal(objects.has(second.staleKeysToGc[0]), false);
+  assert.equal(objects.has(retiredKey), false);
   assert.equal(objects.size, 3);
+});
+
+test('concurrent initial shard migrations with distinct DEKs produce non-colliding key-namespaced shard keys', async () => {
+  const { adapter } = createInMemoryShardedAdapter();
+  const s1 = makeSession('s1', 'identical initial chat', NOW);
+
+  const deviceA = await prepareShardedOutgoingPayload(adapter, makePayload([s1]), null, 'sharded', { now: NOW });
+  const deviceB = await prepareShardedOutgoingPayload(adapter, makePayload([s1]), null, 'sharded', { now: NOW });
+
+  const keyA = deviceA.payloadForVault.aiSessionShards!.entries.s1.objectKey;
+  const keyB = deviceB.payloadForVault.aiSessionShards!.entries.s1.objectKey;
+  assert.notEqual(keyA, keyB, 'distinct DEKs must write to distinct shard object keys');
+
+  // Both manifests remain independently readable and decryptable from remote without corruption.
+  const hydratedA = await hydrateShardedAiSessionsFromRemote(adapter, deviceA.payloadForVault, [], { skipLocalReuse: true });
+  const hydratedB = await hydrateShardedAiSessionsFromRemote(adapter, deviceB.payloadForVault, [], { skipLocalReuse: true });
+  assert.deepEqual(hydratedA.aiSessions, [s1]);
+  assert.deepEqual(hydratedB.aiSessions, [s1]);
 });
 
 test('backward compatibility: legacy inline payloads pass through and unsupported adapters fall back to single-file mode', async () => {

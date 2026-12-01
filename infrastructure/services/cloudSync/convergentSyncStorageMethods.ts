@@ -77,8 +77,32 @@ async function writeLargeSyncRecord(
         manager.removeFromStorage(key);
       }
       return;
-    } catch {
-      // Fall back to compressed localStorage below if IndexedDB is unavailable/blocked.
+    } catch (idbWriteError) {
+      // Never leave a stale record in IndexedDB when falling back to localStorage,
+      // otherwise the next read would prefer IndexedDB and silently roll back state.
+      let idbClearedOrAbsent = false;
+      try {
+        await idbDeleteSyncRecord(key);
+        idbClearedOrAbsent = true;
+      } catch {
+        // If IndexedDB itself cannot even be opened, confirm whether an older
+        // record could exist; if open failed, fall back only when IDB is unreachable.
+        try {
+          const existing = await idbGetSyncRecord(key);
+          idbClearedOrAbsent = existing == null;
+        } catch {
+          // IndexedDB is completely unreachable (e.g. open failure); reads will
+          // also miss IDB and read localStorage, so fallback is authoritative.
+          idbClearedOrAbsent = true;
+        }
+      }
+      if (!idbClearedOrAbsent) {
+        throw new Error(
+          `${errorMessage} (IndexedDB write failed and stale record could not be cleared: ${
+            idbWriteError instanceof Error ? idbWriteError.message : String(idbWriteError)
+          })`,
+        );
+      }
     }
   }
   const encoded = await encryptLocalStorageValue(value, encryptionKey);

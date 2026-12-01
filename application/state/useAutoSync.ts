@@ -485,6 +485,7 @@ export const useAutoSync = (config: AutoSyncConfig) => {
           ...(options?.conflictActionOverride
             ? { conflictActionOverride: options.conflictActionOverride }
             : {}),
+          skipCoolingDownProviders: trigger === 'auto',
           applyConvergentPayload: onApplyConvergentPayload,
         },
       );

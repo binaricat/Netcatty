@@ -11,6 +11,7 @@ import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction } from '../
 import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
+import { hydrateShardedAiSessionsFromRemote } from './shardedAiSessionSync';
 import type { CloudAdapter } from '../adapters';
 import type GitHubAdapter from '../adapters/GitHubAdapter';
 import type {
@@ -711,6 +712,12 @@ export async function downloadFromProviderImpl(this: any,provider: CloudProvider
         payload = await EncryptionService.decryptPayload(remoteFile, this.masterPassword);
       } catch (decryptError) {
         throw new Error(`Decryption failed (master password may differ between devices): ${decryptError instanceof Error ? decryptError.message : String(decryptError)}`);
+      }
+
+      if (payload.aiSessionShards) {
+        payload = await hydrateShardedAiSessionsFromRemote(adapter, payload, [], {
+          signal: this.activeSyncAbortSignal,
+        });
       }
 
       return { provider, payload, remoteFile };

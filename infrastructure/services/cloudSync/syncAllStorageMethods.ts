@@ -380,6 +380,7 @@ export async function syncAllProvidersImpl(this: any,
   opts: {
     overrideShrink?: boolean;
     conflictActionOverride?: CloudSyncConflictAction;
+    skipCoolingDownProviders?: boolean;
     applyConvergentPayload?: (
       payload: SyncPayload,
       commitReplica: () => Promise<void>,

@@ -283,3 +283,37 @@ test('master key rotation re-encrypts IndexedDB records and rolls them back on c
     fake.restore();
   }
 });
+
+test('fallback write to localStorage invalidates any stale IndexedDB record so reads never roll back', async () => {
+  const fake = installFakeIndexedDb();
+  resetConvergentSyncIdbForTests();
+  try {
+    const storage = new Map<string, unknown>();
+    const key = await generateKey();
+    const subject = createManager(storage, key);
+    const state = createConvergentSyncStateFromPayload(samplePayload(), 'device-a', NOW);
+
+    // 1. Persist v1 into IndexedDB.
+    await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state, updatedAt: NOW });
+
+    // 2. Make the next IndexedDB put fail while delete still works -> must clear IDB before falling back.
+    const store = fake.db.getOrCreateStore(CONVERGENT_SYNC_IDB_STORE);
+    const originalPut = store.put.bind(store);
+    store.put = () => {
+      throw new Error('simulated IDB put failure');
+    };
+
+    try {
+      await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state, updatedAt: NOW + 5000 });
+    } finally {
+      store.put = originalPut;
+    }
+
+    // Subsequent read must return the newer fallback record (NOW + 5000), NOT the stale IDB record (NOW).
+    const loaded = await loadConvergentReplicaImpl.call(subject);
+    assert.equal(loaded?.updatedAt, NOW + 5000);
+  } finally {
+    resetConvergentSyncIdbForTests();
+    fake.restore();
+  }
+});
