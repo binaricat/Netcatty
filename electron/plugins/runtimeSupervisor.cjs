@@ -113,6 +113,7 @@ class RuntimeSupervisor {
     this.starting = new Map();
     this.startControllers = new Map();
     this.stopping = new Map();
+    this.exitCleanups = new Map();
     this.runtimeListeners = new Set();
     this.progressListeners = new Set();
     this.uncontainedPlugins = new Set();
@@ -232,6 +233,8 @@ class RuntimeSupervisor {
     }
     const stopping = this.stopping.get(pluginId);
     if (stopping) await stopping;
+    const exitCleanup = this.exitCleanups.get(pluginId);
+    if (exitCleanup) await exitCleanup;
     if (this.shuttingDown) throw new Error("Plugin runtime supervisor is shutting down");
     if (this.starting.has(pluginId)) return this.starting.get(pluginId);
     if (this.runtimes.has(pluginId)) {
@@ -325,7 +328,13 @@ class RuntimeSupervisor {
     });
     logger = this.logService?.createLogger(identity, plugin) ?? new PluginLogger();
     const routes = this.rpcRegistry.createRoutes(identity);
-    const onExit = (details) => { void this.#handleExit(pluginId, runtime, identity, details); };
+    const onExit = (details) => {
+      const cleanup = this.#handleExit(pluginId, runtime, identity, details).catch(() => {});
+      this.exitCleanups.set(pluginId, cleanup);
+      void cleanup.finally(() => {
+        if (this.exitCleanups.get(pluginId) === cleanup) this.exitCleanups.delete(pluginId);
+      });
+    };
     const onProtocolError = (error) => {
       logger.audit({ operation: "runtime.protocol", authorization: "not-reached", result: "error", errorCode: error?.code });
       return logger.write("error", "Plugin protocol violation", { error: error?.message });
@@ -482,14 +491,19 @@ class RuntimeSupervisor {
       this.#recordContainmentFailure(identity, error);
       return;
     }
+    if (this.shuttingDown) {
+      try { this.#setRuntimeState(identity, "stopped"); } catch {}
+      return;
+    }
     if (details.containmentFailed) {
       this.#recordContainmentFailure(identity, details.error);
       return;
     }
-    if (details.expected || this.shuttingDown) {
+    if (details.expected) {
       this.#setRuntimeState(identity, "stopped");
       return;
     }
+    if (this.runtimes.has(pluginId)) return;
     await this.#recordFailure(identity, details.error);
   }
 
@@ -538,11 +552,16 @@ class RuntimeSupervisor {
       if (starting) {
         try { await starting; } catch {}
       }
-      if (plugin && plugin.runtime.quarantinedAt == null && plugin.runtime.status !== "stopped") {
+      const exitCleanup = this.exitCleanups.get(pluginId);
+      if (exitCleanup) {
+        try { await exitCleanup; } catch {}
+      }
+      const latestPlugin = this.database.getActivePlugin(pluginId);
+      if (latestPlugin && latestPlugin.runtime.quarantinedAt == null && latestPlugin.runtime.status !== "stopped" && latestPlugin.runtime.status !== "error") {
         this.#setRuntimeState(identity, "stopped", {
           pluginId,
-          pluginVersion: plugin.activeVersion,
-          kind: plugin.runtime.kind,
+          pluginVersion: latestPlugin.activeVersion,
+          kind: latestPlugin.runtime.kind,
         });
       }
       return;
@@ -746,6 +765,7 @@ class RuntimeSupervisor {
     await Promise.allSettled([...this.runtimes.keys()].map((pluginId) => this.stop(pluginId)));
     await Promise.allSettled([...this.starting.values()]);
     await Promise.allSettled([...this.stopping.values()]);
+    await Promise.allSettled([...this.exitCleanups.values()]);
     for (const identity of this.runtimeIdentities.values()) this.#releaseRuntimeResources(identity);
     this.resourceMonitors.clear();
     this.runtimeListeners.clear();

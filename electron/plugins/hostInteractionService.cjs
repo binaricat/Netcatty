@@ -630,6 +630,10 @@ class PluginHostInteractionService {
         await fs.unlink(stagingPath).catch(() => {});
         throw error;
       }
+      if (this.fileHandles.get(handle.id) !== handle) {
+        await fs.unlink(stagingPath).catch(() => {});
+        throw fail("unavailable", "File handle was closed during write");
+      }
       handle.stagingPath = stagingPath;
       handle.stagingBytes = buf.byteLength;
     } else {
@@ -649,11 +653,11 @@ class PluginHostInteractionService {
     }
     const totalSize = handle.stagingBytes;
     if (commit) {
-      await context.assertActive();
       const temp = handle.stagingPath;
       handle.stagingPath = null;
       handle.stagingBytes = 0;
       try {
+        await context.assertActive();
         await fs.rename(temp, handle.filePath);
       } catch (error) {
         await fs.unlink(temp).catch(() => {});
@@ -687,7 +691,7 @@ class PluginHostInteractionService {
 
   setReady(sender, ready) {
     const window = this.getWindow();
-    if (!sender || window?.webContents !== sender || sender.isDestroyed?.()) {
+    if (!sender || !window || window.isDestroyed?.() || window.webContents !== sender || sender.isDestroyed?.()) {
       throw fail("permissionDenied", "Host interaction window is not the owner");
     }
     if (typeof ready !== "boolean") throw fail("invalidArgument", "Host interaction readiness is invalid");
@@ -726,7 +730,7 @@ class PluginHostInteractionService {
   #assertWindow(sender = this.owner) {
     const window = this.getWindow();
     if (this.closed || this.isLocked() || !sender || sender !== this.owner
-      || window?.webContents !== sender || window.isDestroyed?.()
+      || !window || window.isDestroyed?.() || window.webContents !== sender
       || sender.isDestroyed?.() || window.isVisible?.() === false || window.isFocused?.() !== true) {
       throw fail("unavailable", "Host interactions require the focused unlocked main window");
     }
@@ -820,8 +824,8 @@ class PluginHostInteractionService {
           throw fail("cancelled", "Host interaction admission was revoked");
         }
         const window = this.getWindow();
-        if (this.closed || this.isLocked() || window?.webContents !== admission.sender
-          || window.isDestroyed?.() || admission.sender.isDestroyed?.() || window.isVisible?.() === false) {
+        if (this.closed || this.isLocked() || !window || window.isDestroyed?.() || window.webContents !== admission.sender
+          || admission.sender.isDestroyed?.() || window.isVisible?.() === false) {
           throw fail("unavailable", "Host interaction owner is unavailable");
         }
         if (window.isFocused?.() === true) break;
@@ -935,6 +939,14 @@ class PluginHostInteractionService {
         });
       }
       if (this.vaultService?.isRequest(entry.params)) {
+        const hostStreamConnectMs = schema.$defs.HostByteStreamLimits?.const?.connectMs ?? 120_000;
+        if (entry.params.kind === "network.stream.connectViaHost" && response.action === "commit") {
+          const extendedMs = Math.max(this.timeoutMs, hostStreamConnectMs);
+          if (entry.timer) clearTimeout(entry.timer);
+          entry.expiresAt = this.clock() + extendedMs;
+          entry.timer = setTimeout(() => this.#finish(entry, null, fail("deadlineExceeded", "Host interaction expired")), extendedMs);
+          entry.timer.unref?.();
+        }
         const outcome = await this.vaultService.respond(entry, response, nativeOptions);
         await entry.context.assertActive();
         this.#assertWindow(sender);
@@ -972,6 +984,9 @@ class PluginHostInteractionService {
         let rawText;
         try { rawText = await this.clipboard.readText(); }
         catch { throw fail("unavailable", "Host clipboard text is unavailable"); }
+        await entry.context.assertActive();
+        this.#assertWindow(sender);
+        if (this.pending.get(entry.id) !== entry) return false;
         const text = assertTextBytes(rawText, LIMITS.clipboardBytes);
         this.quotaManager.chargeBytes(entry.context.runtimeId, "clipboard", Buffer.byteLength(text));
         entry.previewText = text;

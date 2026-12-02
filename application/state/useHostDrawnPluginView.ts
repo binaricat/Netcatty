@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
+import { useAppLockChrome } from './appRuntimeBridge';
 import { resolvePluginViewWindowScope } from './pluginViewScopes';
 import { pluginViewSessions, type PluginViewSnapshot } from './pluginViewSession';
 import type { HostDrawnViewEvent } from '@netcatty/plugin-contract';
@@ -7,15 +8,17 @@ import type { HostDrawnViewEvent } from '@netcatty/plugin-contract';
 const initial = (): PluginViewSnapshot => ({ tree: { children: [] }, css: '', loading: true, error: false, settled: true });
 export function useHostDrawnPluginView({ viewId, version, slot, active, context, subscribeHidden, unavailable }: {
   viewId: string; version: string; slot: string; active: boolean; context: Record<string, unknown>;
-  subscribeHidden(listener: () => void): () => void; unavailable(): void;
+  subscribeHidden(listener: (hidden?: boolean) => void): () => void; unavailable(): void;
 }) {
+  const { locked } = useAppLockChrome();
+  const effectiveActive = active && !locked;
   const contextKey = JSON.stringify(context);
   const key = JSON.stringify([viewId, version, slot, contextKey]);
   const scopeId = typeof window !== 'undefined'
     ? resolvePluginViewWindowScope({ pathname: window.location.pathname, search: window.location.search, hash: `${window.location.hash}|plugin-slot:${slot}` })
     : '';
   const sessionKey = scopeId ? JSON.stringify([scopeId, key]) : '';
-  const cachedSession = active && sessionKey ? pluginViewSessions.peek(sessionKey) : null;
+  const cachedSession = effectiveActive && sessionKey ? pluginViewSessions.peek(sessionKey) : null;
   const [state, setState] = useState<{
     key: string;
     snapshot: PluginViewSnapshot;
@@ -29,7 +32,7 @@ export function useHostDrawnPluginView({ viewId, version, slot, active, context,
   const unavailableRef = useRef(unavailable); unavailableRef.current = unavailable;
   const sessionRef = useRef<{ key: string; image(path: string): Promise<string>; send(event: HostDrawnViewEvent): void } | null>(null);
   useEffect(() => {
-    if (!active) {
+    if (!effectiveActive) {
       setHidden(false);
       return;
     }
@@ -38,22 +41,31 @@ export function useHostDrawnPluginView({ viewId, version, slot, active, context,
     const resolvedScopeId = resolvePluginViewWindowScope({ pathname: window.location.pathname, search: window.location.search, hash: `${window.location.hash}|plugin-slot:${slot}` });
     try {
       const session = pluginViewSessions.acquire(JSON.stringify([resolvedScopeId, key]), bridge, { viewId, scopeId: resolvedScopeId, context: JSON.parse(contextKey) });
-      sessionRef.current = { key, send: session.send, image: session.image };
+      const activeHandle = { key, send: session.send, image: session.image };
+      sessionRef.current = activeHandle;
       const update = () => {
         const snapshot = session.getSnapshot();
         if (snapshot.error) sessionRef.current = null;
         setState({ key, snapshot, image: session.image });
       };
       const stop = session.subscribe(update); update(); setHidden(false);
-      const stopHidden = subscribeHidden(() => { sessionRef.current = null; setHidden(true); });
+      const stopHidden = subscribeHidden((nextHidden = true) => {
+        if (nextHidden) {
+          sessionRef.current = null;
+          setHidden(true);
+        } else {
+          if (!session.getSnapshot().error) sessionRef.current = activeHandle;
+          setHidden(false);
+        }
+      });
       return () => { sessionRef.current = null; stopHidden(); stop(); session.release(); };
     } catch { unavailableRef.current(); }
-  }, [active, contextKey, key, slot, subscribeHidden, viewId]);
+  }, [effectiveActive, contextKey, key, slot, subscribeHidden, viewId]);
   const fallbackLoadImage = useCallback((path: string) => {
     const session = sessionRef.current;
-    return active && session?.key === key ? session.image(path) : Promise.reject(new Error('Plugin view unavailable'));
-  }, [active, key]);
-  const hasCurrentState = active
+    return effectiveActive && session?.key === key ? session.image(path) : Promise.reject(new Error('Plugin view unavailable'));
+  }, [effectiveActive, key]);
+  const hasCurrentState = effectiveActive
     && state.key === key
     && (cachedSession !== null ? state.image === cachedSession.image : state.snapshot.error);
   const resolvedSnapshot = hasCurrentState
@@ -65,9 +77,9 @@ export function useHostDrawnPluginView({ viewId, version, slot, active, context,
     ? state.image
     : (cachedSession?.image ?? fallbackLoadImage);
   const sendEvent = useCallback((event: HostDrawnViewEvent) => {
-    const session = sessionRef.current; if (active && session?.key === key) session.send(event);
-  }, [active, key]);
+    const session = sessionRef.current; if (effectiveActive && session?.key === key) session.send(event);
+  }, [effectiveActive, key]);
   // A newly selected plugin must never receive values from the previous tree,
   // even during the render before effect cleanup and the next activation.
-  return { ...resolvedSnapshot, visible: active && !hidden, loadImage, sendEvent };
+  return { ...resolvedSnapshot, visible: effectiveActive && !hidden, loadImage, sendEvent };
 }

@@ -755,3 +755,49 @@ test("PluginHostSshExecTransport dials with reuseTransport: false and reconnects
 
   transport.shutdown();
 });
+
+test("SSH_EXEC_OPEN_PENDING evicts the wedged pooled connection so the next retry dials fresh", async () => {
+  let dialCount = 0;
+  let execCalls = 0;
+  const portForwardingBridge = {
+    async startPortForward(_event, opts, hooks) {
+      dialCount += 1;
+      const conn = createFakeConn();
+      await hooks.bindChannels({
+        conn,
+        tunnelState: { status: "connecting", tunnelId: opts.tunnelId },
+        chainConnections: [],
+      });
+      return { success: true };
+    },
+    async stopPortForward(_event, { tunnelId }) {
+      return { tunnelId, success: true };
+    },
+  };
+  const transport = new PluginHostSshExecTransport({
+    portForwardingBridge,
+    execCommand: async (_conn, command) => {
+      execCalls += 1;
+      if (execCalls === 1) {
+        const err = new Error("SSH exec channel open still pending on this connection");
+        err.code = "SSH_EXEC_OPEN_PENDING";
+        throw err;
+      }
+      return { stdout: `ok:${command}`, stderr: "", code: 0 };
+    },
+    measurePing: async () => 2,
+    getSender: () => ({ id: 4 }),
+  });
+
+  await assert.rejects(
+    transport.exec(createBaseExecArgs({ command: "stuck" })),
+    (err) => err.code === RPC_ERRORS.unavailable,
+  );
+  assert.equal(transport.connections.size, 0, "wedged connection must be evicted on SSH_EXEC_OPEN_PENDING");
+
+  const recovered = await transport.exec(createBaseExecArgs({ command: "recovered" }));
+  assert.equal(recovered.stdout, "ok:recovered");
+  assert.equal(dialCount, 2, "next retry must dial a fresh SSH connection");
+
+  transport.shutdown();
+});
