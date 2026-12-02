@@ -34,8 +34,8 @@ export type ImeTextInputEvent = Pick<InputEvent, "data" | "inputType">;
 /** Printable ASCII punctuation IMEs commonly remap to full-width forms. */
 const ASCII_PUNCTUATION_RE = /^[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]$/;
 
-/** Single non-ASCII punctuation glyphs, including CJK and full-width forms. */
-const NON_ASCII_PUNCTUATION_RE = /^(?![\x00-\x7f])\p{P}$/u;
+/** Single Unicode punctuation glyphs, including CJK and full-width forms. */
+const UNICODE_PUNCTUATION_RE = /^\p{P}$/u;
 
 export function isAsciiPunctuationKey(key: string): boolean {
   return ASCII_PUNCTUATION_RE.test(key);
@@ -47,7 +47,8 @@ export function shouldDeferKeyDownForImeTextInput(
   if (event.type !== undefined && event.type !== "keydown") return false;
   if (event.isComposing === true || event.keyCode === 229) return false;
   if (event.altKey || event.ctrlKey || event.metaKey) return false;
-  return isAsciiPunctuationKey(event.key) || NON_ASCII_PUNCTUATION_RE.test(event.key);
+  return isAsciiPunctuationKey(event.key) ||
+    (event.key.charCodeAt(0) > 0x7f && UNICODE_PUNCTUATION_RE.test(event.key));
 }
 
 /** Key releases that carry no keystroke of their own. */
