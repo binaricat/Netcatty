@@ -932,6 +932,14 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     sectionKey: "settings.terminal.section.autocomplete",
   },
   {
+    id: "terminal-autocomplete-show-snippets",
+    tab: "terminal",
+    labelKey: "settings.terminal.autocomplete.showSnippets",
+    descriptionKey: "settings.terminal.autocomplete.showSnippets.desc",
+    sectionKey: "settings.terminal.section.autocomplete",
+    keywords: ["snippet", "snippets", "code snippets", "代码片段", "程式碼片段", "补全", "補全"],
+  },
+  {
     id: "terminal-password-prompt-assist",
     tab: "terminal",
     labelKey: "settings.terminal.passwordPromptAssist.mode",

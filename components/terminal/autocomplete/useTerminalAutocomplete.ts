@@ -68,6 +68,8 @@ export interface AutocompleteSettings {
   shiftEnterNewlineEnabled: boolean;
   /** Which history pool suggestions draw from (current host vs all hosts). */
   historyScope: "host" | "global";
+  /** Whether matching code snippets are included in autocomplete suggestions. */
+  showSnippets: boolean;
 }
 
 export const DEFAULT_AUTOCOMPLETE_SETTINGS: AutocompleteSettings = {
@@ -82,6 +84,7 @@ export const DEFAULT_AUTOCOMPLETE_SETTINGS: AutocompleteSettings = {
   fastTypingThresholdMs: 40,
   shiftEnterNewlineEnabled: true,
   historyScope: "host",
+  showSnippets: true,
 };
 
 /** Max time to poll for shell echo after a pre-echo debounce cycle (#2813). */
@@ -302,6 +305,7 @@ export function useTerminalAutocomplete(
   const settings: AutocompleteSettings = {
     ...rawSettings,
     showGhostText: rawSettings.showPopupMenu ? false : rawSettings.showGhostText,
+    showSnippets: rawSettings.showSnippets !== false,
     livePreview: shouldWriteAutocompleteLivePreview(rawSettings.livePreview, isNetworkDevice),
   };
 
@@ -486,6 +490,16 @@ export function useTerminalAutocomplete(
       prev.popupVisible || prev.suggestions.length > 0 ? { ...EMPTY_STATE } : prev,
     );
   }, []);
+
+  // Drop visible snippet suggestions if the user turns showSnippets off mid-session.
+  useEffect(() => {
+    if (
+      !settings.showSnippets
+      && stateRef.current.suggestions.some((suggestion) => suggestion.source === "snippet")
+    ) {
+      clearState();
+    }
+  }, [settings.showSnippets, clearState]);
 
   /**
    * Reconcile the visible popup with the newly edited input synchronously.
@@ -1165,7 +1179,8 @@ export function useTerminalAutocomplete(
         skipPathCompletion: isNetworkDeviceRef.current,
         cwd: cwdResolution.cwd,
         cwdSource: cwdResolution.source,
-        snippets: snippetsRef.current,
+        snippets: settingsRef.current.showSnippets ? snippetsRef.current : undefined,
+        showSnippets: settingsRef.current.showSnippets,
         promptText: prompt.promptText,
         allowExternalProviders,
         signal: completionController.signal,
@@ -1188,6 +1203,9 @@ export function useTerminalAutocomplete(
       if (completionAbortRef.current === completionController) completionAbortRef.current = null;
     }
     if (completionController.signal.aborted) return;
+    if (!settingsRef.current.showSnippets) {
+      completions = completions.filter((completion) => completion.source !== "snippet");
+    }
     if (!settingsRef.current.allowLineReplacement) {
       completions = completions.filter((completion) =>
         completion.source !== "snippet" && completion.text.startsWith(input),

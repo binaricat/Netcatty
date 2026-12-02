@@ -1603,6 +1603,17 @@ function SettingsTerminalTab(props: {
             disabled={!terminalSettings.autocompleteEnabled}
           />
         </SettingRow>
+        <SettingRow
+          anchorId="terminal-autocomplete-show-snippets"
+          label={t("settings.terminal.autocomplete.showSnippets")}
+          description={t("settings.terminal.autocomplete.showSnippets.desc")}
+        >
+          <Toggle
+            checked={terminalSettings.autocompleteShowSnippets !== false}
+            onChange={(v) => updateTerminalSetting("autocompleteShowSnippets", v)}
+            disabled={!terminalSettings.autocompleteEnabled}
+          />
+        </SettingRow>
       </div>
 
       <SectionHeader title={t("settings.terminal.section.passwordPromptAssist")} />

@@ -99,3 +99,17 @@ test("clearing command history restores the live-preview baseline (#3632)", () =
   );
 });
 
+test("useTerminalAutocomplete excludes snippets when showSnippets is false", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("./autocomplete/useTerminalAutocomplete.ts", import.meta.url)),
+    "utf8",
+  );
+  assert.match(source, /showSnippets: true,/);
+  assert.match(source, /snippets: settingsRef\.current\.showSnippets \? snippetsRef\.current : undefined,/);
+  assert.match(source, /showSnippets: settingsRef\.current\.showSnippets,/);
+  assert.match(
+    source,
+    /if \(!settingsRef\.current\.showSnippets\) \{\s*completions = completions\.filter\(\(completion\) => completion\.source !== "snippet"\);/,
+  );
+});
+
