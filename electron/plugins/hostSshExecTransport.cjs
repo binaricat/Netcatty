@@ -37,8 +37,9 @@ function loadVendorDetector() {
  * Host-owned pooled SSH exec transport for sandboxed plugins.
  *
  * - Reuses Netcatty's main-process SSH dialer (`portForwardingBridge.startPortForward`
- *   with `reuseTransport: true` and `bindChannels`), inheriting jump hosts, proxies,
- *   passphrase prompts, FIDO2, and host-key verification.
+ *   with `reuseTransport: false` and `bindChannels`), inheriting jump hosts, proxies,
+ *   passphrase prompts, FIDO2, and host-key verification while keeping plugin
+ *   connections isolated in this transport's own `(runtimeId, hostId)` pool.
  * - Caches live authenticated `ssh2` transports per `(runtimeId, hostId)` with idle
  *   eviction so periodic monitoring polls execute in ~5-30ms without new SSH handshakes
  *   or renderer IPC roundtrips.
@@ -455,7 +456,7 @@ class PluginHostSshExecTransport {
               bindAddress: "127.0.0.1",
               remoteHost: "127.0.0.1",
               remotePort: 1,
-              reuseTransport: true,
+              reuseTransport: false,
               sshTcpConnectTimeoutMs,
               sshAuthReadyTimeoutMs,
             },

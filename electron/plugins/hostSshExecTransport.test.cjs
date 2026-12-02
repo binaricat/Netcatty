@@ -708,3 +708,50 @@ test("post-return abort stops tunnel after early Tunnel not found on both succes
 
   transport.shutdown();
 });
+
+test("PluginHostSshExecTransport dials with reuseTransport: false and reconnects cleanly after idle eviction", async () => {
+  const observedReuseFlags = [];
+  let dialCount = 0;
+
+  const portForwardingBridge = {
+    async startPortForward(_event, opts, hooks) {
+      dialCount += 1;
+      observedReuseFlags.push(opts.reuseTransport);
+      const conn = createFakeConn();
+      await hooks.bindChannels({
+        conn,
+        tunnelState: { status: "connecting", tunnelId: opts.tunnelId },
+        chainConnections: [],
+      });
+      return { success: true };
+    },
+    async stopPortForward(_event, { tunnelId }) {
+      return { tunnelId, success: true };
+    },
+  };
+
+  const transport = new PluginHostSshExecTransport({
+    portForwardingBridge,
+    execCommand: async (_conn, command) => ({ stdout: `ok:${command}`, stderr: "", code: 0 }),
+    measurePing: async () => 4,
+    getSender: () => ({ id: 3 }),
+    idleTtlMs: 25,
+  });
+
+  const first = await transport.exec(createBaseExecArgs({ command: "poll-1" }));
+  assert.equal(first.stdout, "ok:poll-1");
+  assert.equal(dialCount, 1);
+
+  // Wait for idle eviction to tear down the pooled connection.
+  for (let i = 0; i < 40 && transport.connections.size > 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(transport.connections.size, 0, "idle entry should be evicted");
+
+  const second = await transport.exec(createBaseExecArgs({ command: "poll-2" }));
+  assert.equal(second.stdout, "ok:poll-2");
+  assert.equal(dialCount, 2);
+  assert.deepEqual(observedReuseFlags, [false, false]);
+
+  transport.shutdown();
+});
