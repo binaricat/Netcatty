@@ -1016,6 +1016,10 @@ async function runGrokAcpTurn({
     });
   }
 
+  const questionLifetime = new AbortController();
+  const questionSignal = signal ? AbortSignal.any([signal, questionLifetime.signal]) : questionLifetime.signal;
+  const questionRequests = new Set();
+
   const writeLine = (line) => {
     const stdin = child?.stdin;
     if (!stdin || stdin.destroyed || stdin.writable === false) return;
@@ -1031,9 +1035,6 @@ async function runGrokAcpTurn({
   state.writeResponse = (id, result) => {
     writeLine(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
   };
-  const questionLifetime = new AbortController();
-  const questionSignal = signal ? AbortSignal.any([signal, questionLifetime.signal]) : questionLifetime.signal;
-  const questionRequests = new Set();
 
   rpc = createJsonRpcClient({
     write: writeLine,
@@ -1208,12 +1209,12 @@ async function runGrokAcpTurn({
       ));
     }
   } finally {
-    questionLifetime.abort();
     try { child.stdin?.end(); } catch { /* ignore */ }
     // Give the process a moment to exit cleanly after prompt completes.
     if (!settled && child.exitCode == null && !child.killed) {
       signalProcessTree(child, "SIGTERM", forceKillImpl);
     }
+    questionLifetime.abort();
     await closePromise;
     abortGuard?.dispose();
   }
