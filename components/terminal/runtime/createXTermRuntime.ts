@@ -1936,6 +1936,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     // Unchanged ASCII must keep the Kitty press/release path. Composition
     // encoding under report-all emits unidentified CSI 0 u (or associated
     // text without a physical key), so ordinary punctuation breaks in TUIs.
+    // Unchanged CJK glyphs use the literal/composition path below so Kitty
+    // cannot turn the physical key back into ASCII (#4653).
     if (
       isUnchangedDeferredImeTextInput(deferredKey, text) &&
       deferredKittyEvent &&
@@ -2050,8 +2052,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   const armImeTextInputDeferral = (event: KeyboardEvent) => {
     clearImeTextInputDeferral();
     clearBroadcastLegacyDataPending();
-    // Wait for insertText (full-width) before keyup; keyup/blur flushes ASCII
-    // when the IME did not remap the key (English punctuation mode).
+    // Wait for insertText before keyup; keyup/blur flushes the original glyph
+    // when the IME did not remap the key.
     imeTextInputDeferredKey = event.key;
     // Keep the physical key even when the source is not in Kitty mode so
     // broadcast targets can still receive paired key events.
@@ -2755,10 +2757,10 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       return false;
     }
 
-    // Sogou/macOS CJK punctuation: keydown still reports ASCII "," while the
-    // full-width "，" arrives on insertText. Returning false (without
-    // preventDefault) stops xterm/Kitty from sending the half-width key so the
-    // input listener can commit the real glyph (#2833).
+    // Sogou/macOS reports ASCII "," before insertText commits "，" (#2833);
+    // macOS Pinyin halfwidth mode reports the inverse (#4653). Returning false
+    // (without preventDefault) stops xterm/Kitty from sending the keydown glyph
+    // so the input listener can commit the real glyph.
     if (shouldDeferKeyDownForImeTextInput(e)) {
       armImeTextInputDeferral(e);
       return false;
