@@ -2070,13 +2070,21 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
    * physical key so the TUI does not see the key held until focus loss.
    */
   const releaseForwardedKittyPress = (
-    event: Pick<KittyKeyboardEvent, "code" | "key"> & KittyKeyboardEvent,
+    keyupEvent: Pick<KittyKeyboardEvent, "code" | "key"> & KittyKeyboardEvent,
     identityOverride?: string,
   ): boolean => {
     // The Command+Period interrupt press is keyed independently from its normalized
     // Ctrl+C event identity, so its release must delete the entry it was
     // stored under rather than the physical key's (#3408).
-    const identity = identityOverride ?? (event.code || event.key);
+    const identity = identityOverride ?? (keyupEvent.code || keyupEvent.key);
+    // A half-width IME commit re-keyed the press ("，" → ","), but its keyup
+    // still reports "，". Release the key that was pressed.
+    const pressedKey = (
+      kittyForwardedKeys.get(identity) ?? broadcastForwardedKeys.get(identity)
+    )?.event.key;
+    const event = pressedKey === undefined
+      ? keyupEvent
+      : { ...keyupEvent, key: resolveDeferredImeTypedKey(keyupEvent.key, pressedKey) ?? keyupEvent.key };
     const forwardedPress = broadcastForwardedKeys.get(identity);
     if (forwardedPress) {
       broadcastForwardedKeys.delete(identity);

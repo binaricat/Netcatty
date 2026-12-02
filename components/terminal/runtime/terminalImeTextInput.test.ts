@@ -446,27 +446,47 @@ test("resolveDeferredImeTypedKey treats a half-width commit of a full-width key 
   // No half-width commit: the flush keeps the original key.
   assert.equal(resolveDeferredImeTypedKey("，", "，"), "，");
   assert.equal(resolveDeferredImeTypedKey(null, ","), null);
+  // Only Pinyin full-width keys resolve: Shift released before "1" reports
+  // keyup "1" for a "!" press, and keys the IME keeps CJK stay as reported.
+  assert.equal(resolveDeferredImeTypedKey("1", "!"), "1");
+  assert.equal(resolveDeferredImeTypedKey("·", "`"), "·");
 });
 
-test("half-width commit keeps the Kitty report-all identity of the physical key", () => {
+test("half-width commit keeps Kitty press and release on the same key", () => {
   const state = createKittyKeyboardModeState();
   // report event types + report all keys as escape codes + associated text
   setKittyKeyboardModeFlags(state, 2 | 8 | 16);
-  const keyEvent = (key: string) => ({
-    type: "keydown",
+  // No unshiftedKey: navigator.keyboard.getLayoutMap() may be unavailable,
+  // so the key number comes from event.key alone.
+  const keyEvent = (type: string, key: string) => ({
+    type,
     key,
     code: "Comma",
-    unshiftedKey: ",",
     getModifierState: () => false,
   });
-  const rekeyed = { ...keyEvent("，"), key: resolveDeferredImeTypedKey("，", ",")! };
-  assert.equal(encodeKittyKeyEvent(state, rekeyed), encodeKittyKeyEvent(state, keyEvent(",")));
-  assert.equal(encodeKittyKeyEvent(state, rekeyed), "\u001b[44;;44u");
+  const press = { ...keyEvent("keydown", "，"), key: resolveDeferredImeTypedKey("，", ",")! };
+  const keyup = keyEvent("keyup", "，");
+  const release = { ...keyup, key: resolveDeferredImeTypedKey(keyup.key, press.key)! };
+  assert.equal(encodeKittyKeyEvent(state, press), "\u001b[44;;44u");
+  assert.equal(encodeKittyKeyEvent(state, release), "\u001b[44;1:3u");
+  // Without resolving the keyup, the release would name a different key.
+  assert.equal(encodeKittyKeyEvent(state, keyup), "\u001b[65292;1:3u");
 });
 
-test("createXTermRuntime re-keys the deferred Kitty event for half-width commits", () => {
+test("createXTermRuntime keys half-width commits and their releases alike", () => {
   assert.match(runtimeSource, /resolveDeferredImeTypedKey\(imeTextInputDeferredKey, text\)/);
   assert.match(runtimeSource, /\{ \.\.\.imeTextInputDeferredKittyEvent, key: text \}/);
+  // Every forwarded release (local and broadcast) is keyed like its press.
+  const releaseIdx = runtimeSource.indexOf("const releaseForwardedKittyPress = (");
+  const resolveIdx = runtimeSource.indexOf(
+    "resolveDeferredImeTypedKey(keyupEvent.key, pressedKey)",
+    releaseIdx,
+  );
+  const encodeIdx = runtimeSource.indexOf(
+    "encodeKittyKeyEvent(kittyKeyboardMode, event)",
+    releaseIdx,
+  );
+  assert.ok(releaseIdx >= 0 && resolveIdx > releaseIdx && encodeIdx > resolveIdx);
 });
 
 test("createXTermRuntime defers punctuation keydowns to insertText", () => {

@@ -189,14 +189,18 @@ export function shouldCommitDeferredImeTextInput(
 
 /**
  * The key the user actually typed for a deferred keystroke. A half-width
- * commit of a full-width key ("，" → ",") is the keystroke itself, not an IME
- * remap, so it must stay on the physical key path.
+ * commit of a macOS Pinyin full-width key ("，" → ",") is the keystroke itself,
+ * not an IME remap, so it must stay on the physical key path. The keyup of
+ * that keystroke still reports "，" and is resolved the same way, so the Kitty
+ * release matches the press.
  */
 export function resolveDeferredImeTypedKey(
   deferredKey: string | null,
   text: string,
 ): string | null {
-  if (deferredKey == null || isAsciiPunctuationKey(deferredKey)) return deferredKey;
+  if (deferredKey == null || !MAC_PINYIN_FULLWIDTH_PUNCTUATION_RE.test(deferredKey)) {
+    return deferredKey;
+  }
   return isAsciiPunctuationKey(text) ? text : deferredKey;
 }
 
