@@ -1046,7 +1046,7 @@ async function runGrokAcpTurn({
         const canRoute = state.acceptUpdates && state.sessionId
           && params?.sessionId === state.sessionId && typeof params.toolCallId === "string";
         const ask = canRoute && requestUserForm
-          ? form => requestUserForm(form, questionSignal) : undefined;
+          ? (form, validateContent) => requestUserForm(form, questionSignal, validateContent) : undefined;
         void require("./grokQuestion.cjs").replyToGrokQuestion(params, ask)
           .catch(() => ({ outcome: "cancelled" }))
           .then(result => {

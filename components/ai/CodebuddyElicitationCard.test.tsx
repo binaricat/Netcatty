@@ -71,6 +71,30 @@ test('the same form displays Grok questions without an action approval', () => {
   assert.doesNotMatch(markup, /Decline|Approve|CodeBuddy needs/);
 });
 
+test('Grok text questions keep submission disabled for whitespace and cleared answers', async () => {
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(
+    <I18nProvider locale="en"><CodebuddyElicitationCard
+      elicitation={{ elicitationId: 'grok-text', chatSessionId: 'chat-1', request: {
+        source: 'grok', requestedSchema: { type: 'object', required: ['q0'],
+          properties: { q0: { type: 'string', title: 'Note', minLength: 1, maxLength: 2000 } } },
+      } }}
+      onRespond={async () => {}}
+    /></I18nProvider>,
+  ); });
+  const submit = () => renderer.root.findAllByType('button').find(button => button.children.includes('Send answers'))!;
+  const change = async (value: string) => act(async () => {
+    renderer.root.findByType('input').props.onChange({ target: { value } });
+  });
+  await change('valid');
+  assert.equal(submit().props.disabled, false);
+  await change(' \t ');
+  assert.equal(submit().props.disabled, true);
+  await change('');
+  assert.equal(submit().props.disabled, true);
+  await act(async () => renderer.unmount());
+});
+
 test('CodebuddyElicitationCard renders constraint errors and blocks submission', () => {
   const markup = renderToStaticMarkup(
     <I18nProvider locale="en">

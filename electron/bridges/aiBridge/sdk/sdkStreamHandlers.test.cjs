@@ -418,7 +418,8 @@ test("SDK form elicitation IPC checks renderer ownership and applies chat privac
   let notify;
   const formStarted = new Promise(resolve => { notify = resolve; });
   const h = createPrivacyStreamHarness(createTestPrivacy(), async (turn) => {
-    const pending = turn.requestUserForm({ source: "grok" }, turn.signal);
+    const pending = turn.requestUserForm({ source: "grok" }, turn.signal,
+      (content) => typeof content?.q0 === "string" && !!content.q0.trim());
     notify();
     received = await pending;
     return { sessionId: "native-grok" };
@@ -430,6 +431,8 @@ test("SDK form elicitation IPC checks renderer ownership and applies chat privac
   const respond = h.handlers.get("netcatty:ai:sdk-agent:elicitation-response");
   const payload = { elicitationId: request.elicitationId, action: "accept", content: { q0: "secret-user" } };
   assert.equal((await respond({ sender: { id: 43 } }, payload)).ok, false);
+  assert.equal((await respond({ sender }, { ...payload, content: { q0: " " } })).ok, false);
+  assert.equal(h.messages.some(message => message.payload.event?.type === "elicitation-complete"), false);
   assert.equal((await respond({ sender }, payload)).ok, true);
   assert.equal((await respond({ sender }, payload)).ok, false);
   assert.equal((await turn).ok, true);

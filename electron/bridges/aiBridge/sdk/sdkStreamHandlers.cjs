@@ -1149,8 +1149,8 @@ function registerSdkStreamHandlers(ctx) {
               : undefined,
             skillsPathAllowlist,
             emitter: driverEmitter,
-            requestUserForm: delegatedAgent ? undefined : (form, signal) => agentForms.request(form, {
-              chatSessionId, signal, sender: event.sender, emitter: driverEmitter,
+            requestUserForm: delegatedAgent ? undefined : (form, signal, validateContent) => agentForms.request(form, {
+              chatSessionId, signal, sender: event.sender, emitter: driverEmitter, validateContent,
             }),
             signal: abortController.signal,
             abortController,
@@ -1960,6 +1960,9 @@ function registerSdkStreamHandlers(ctx) {
       const form = agentForms.get(elicitationId);
       if (form && form.sender.id !== event.sender?.id) {
         return { ok: false, error: "Elicitation does not belong to this renderer" };
+      }
+      if (form && action === "accept" && form.validateContent && !form.validateContent(content)) {
+        return { ok: false, error: "Please check the answers and try again." };
       }
       const sessionManager = getCodebuddySessionManagerIfLoaded();
       const pending = form || sessionManager?.elicitationPending?.get(elicitationId);

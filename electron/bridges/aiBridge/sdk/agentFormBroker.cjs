@@ -9,7 +9,7 @@ function createAgentFormBroker() {
   const pending = new Map();
   return {
     get: (id) => pending.get(id),
-    request(request, { sender, chatSessionId, signal, emitter }) {
+    request(request, { sender, chatSessionId, signal, emitter, validateContent }) {
       if (!Number.isInteger(sender?.id) || !chatSessionId || sender.isDestroyed?.() || signal?.aborted) return;
       const elicitationId = `agent-form:${randomUUID()}`;
       return new Promise((resolve) => {
@@ -24,7 +24,7 @@ function createAgentFormBroker() {
         };
         const onAbort = () => finish(undefined);
         const timer = setTimeout(onAbort, MCP_APPROVAL_TIMEOUT_MS);
-        pending.set(elicitationId, { sender, chatSessionId, finish });
+        pending.set(elicitationId, { sender, chatSessionId, finish, validateContent });
         signal?.addEventListener("abort", onAbort, { once: true });
         try {
           emitter.emitEvent({ type: "elicitation-create", elicitationId, request });

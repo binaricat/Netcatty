@@ -56,12 +56,16 @@ export const CodebuddyElicitationCard: React.FC<{
   const [touchedFields, setTouchedFields] = useState<Set<string>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const validationIssues = validateCodebuddyElicitationValues(fields, values);
+  const isGrokQuestion = elicitation.request.source === 'grok';
+  const formValues = isGrokQuestion
+    ? Object.fromEntries(Object.entries(values).map(([id, value]) =>
+      [id, typeof value === 'string' ? value.trim() : value]))
+    : values;
+  const validationIssues = validateCodebuddyElicitationValues(fields, formValues);
   const validationByField = new Map(
     validationIssues.map((validationIssue) => [validationIssue.fieldId, validationIssue]),
   );
   const complete = validationIssues.length === 0;
-  const isGrokQuestion = elicitation.request.source === 'grok';
 
   const markFieldTouched = useCallback((fieldId: string) => {
     setTouchedFields((current) => {
@@ -265,7 +269,7 @@ export const CodebuddyElicitationCard: React.FC<{
           disabled={submitting || !complete}
           onClick={() => void respond(
             'accept',
-            buildCodebuddyElicitationContent(values, fields),
+            buildCodebuddyElicitationContent(formValues, fields),
           )}
         >
           {t(isGrokQuestion ? 'ai.grok.userQuestion.submit' : 'ai.codebuddy.elicitation.accept')}

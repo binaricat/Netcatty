@@ -22,7 +22,7 @@ async function replyToGrokQuestion(params, requestForm) {
     }));
     const title = item.question;
     properties[`q${index}`] = !options.length
-      ? { type: "string", title, maxLength: 2_000 }
+      ? { type: "string", title, minLength: 1, maxLength: 2_000 }
       : item.multiSelect === true
         ? { type: "array", title, minItems: 1, items: { oneOf } }
         : { type: "string", title, oneOf };
@@ -31,14 +31,19 @@ async function replyToGrokQuestion(params, requestForm) {
   const content = await requestForm({
     source: "grok",
     requestedSchema: { type: "object", properties, required: Object.keys(properties) },
-  });
+  }, (raw) => mapGrokQuestionAnswers(questions, raw, true).outcome === "accepted");
+  return mapGrokQuestionAnswers(questions, content, false);
+}
+
+function mapGrokQuestionAnswers(questions, content, validateRawLength) {
   if (!content || typeof content !== "object" || Array.isArray(content)) return CANCELLED;
   const answers = Object.create(null);
   const annotations = Object.create(null);
   for (const [index, { question, options = [], multiSelect }] of questions.entries()) {
     const value = content[`q${index}`];
     if (!options?.length) {
-      if (!isText(value, 2_000)) return CANCELLED;
+      if (typeof value !== "string" || !value.trim()
+        || (validateRawLength && value.trim().length > 2_000)) return CANCELLED;
       answers[question] = ["Other"];
       annotations[question] = { notes: value.trim() };
       continue;

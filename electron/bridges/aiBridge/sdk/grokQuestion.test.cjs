@@ -30,6 +30,18 @@ test("malformed, missing or unrecognized answers never become approvals", async 
   assert.equal(Object.hasOwn((await replyToGrokQuestion(request, async () => ({ q0: "0" }))).answers, "__proto__"), true);
 });
 
+test("Grok validates raw text before masking can expand a valid response", async () => {
+  const result = await replyToGrokQuestion({ questions: [{ question: "Note?" }] },
+    async (_form, validateContent) => {
+      assert.equal(validateContent({ q0: " \t " }), false);
+      assert.equal(validateContent({ q0: "x".repeat(2001) }), false);
+      assert.equal(validateContent({ q0: "x".repeat(1991) + " 10.0.0.1" }), true);
+      return { q0: "x".repeat(1991) + " [NC_IP_token]" };
+    });
+  assert.equal(result.outcome, "accepted");
+  assert.match(result.annotations["Note?"].notes, /\[NC_IP_token\]$/);
+});
+
 test("form replies belong to the originating renderer, and an aborted form settles once", async () => {
   const broker = createAgentFormBroker();
   const events = [];
