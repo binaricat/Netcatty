@@ -103,8 +103,20 @@ import {
   buildUndoLastTurnBranch,
   type UndoLastTurnRestoredDraft,
 } from '../../domain/aiUndoLastTurn';
+import {
+  applySessionTitleIfCurrent,
+  buildFallbackTitle,
+  canAutoTitleSession,
+  resolveEffectiveTitleModelConfig,
+} from '../../domain/aiSessionTitle';
+import type { generateSessionLlmTitle as GenerateSessionLlmTitleFn } from '../../infrastructure/ai/sessionTitleGeneration';
 
-export function useAIState() {
+export interface UseAIStateOptions {
+  /** Optional test injection for one-shot LLM title generation. */
+  generateSessionTitle?: typeof GenerateSessionLlmTitleFn;
+}
+
+export function useAIState(options?: UseAIStateOptions) {
   const [hostPermissions, setHostPermissionsRaw] = useState<HostAIPermission[]>(() =>
     localStorageAdapter.read<HostAIPermission[]>(STORAGE_KEY_AI_HOST_PERMISSIONS) ?? []
   );
@@ -407,10 +419,34 @@ export function useAIState() {
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
   } = useSharedAISettingsState({
     ignoreInvalidPermissionModeOnStorage: true,
     onRemoveProvider: handleRemoveProviderReferences,
   });
+
+  const providersRef = useRef(providers);
+  providersRef.current = providers;
+  const activeProviderIdRef = useRef(activeProviderId);
+  activeProviderIdRef.current = activeProviderId;
+  const activeModelIdRef = useRef(activeModelId);
+  activeModelIdRef.current = activeModelId;
+  const autoLlmTitleRef = useRef(autoLlmTitle);
+  autoLlmTitleRef.current = autoLlmTitle;
+  const titleModelRef = useRef(titleModel);
+  titleModelRef.current = titleModel;
+  const generateSessionTitleRef = useRef(options?.generateSessionTitle);
+  generateSessionTitleRef.current = options?.generateSessionTitle;
+  const pendingCreatedSessionIdsRef = useRef<Set<string>>(new Set());
+  const titleAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  useEffect(() => {
+    for (const session of sessions) {
+      pendingCreatedSessionIdsRef.current.delete(session.id);
+    }
+  }, [sessions]);
 
   useEffect(() => {
     setLatestAISessionsSnapshot(sessions);
@@ -732,6 +768,14 @@ export function useAIState() {
       createdAt: now,
       updatedAt: now,
     };
+    // Keep the source workspace name when the fork stays in that workspace;
+    // a fork into a different/terminal scope must not inherit a stale name.
+    if (
+      source.workspaceNameSnapshot
+      && (!viewingScope || (viewingScope.type === 'workspace' && viewingScope.targetId === source.scope.targetId))
+    ) {
+      fork.workspaceNameSnapshot = source.workspaceNameSnapshot;
+    }
     if (plan.contextCompaction) {
       fork.contextCompaction = plan.contextCompaction;
     }
@@ -747,7 +791,12 @@ export function useAIState() {
     return fork;
   }, [persistSessions, setActiveSessionId]);
 
-  const createSession = useCallback((scope: AISessionScope, agentId?: string, scopeLabel?: string): AISession => {
+  const createSession = useCallback((
+    scope: AISessionScope,
+    agentId?: string,
+    workspaceNameSnapshot?: string,
+    scopeLabel?: string,
+  ): AISession => {
     const now = Date.now();
     const session: AISession = {
       id: `ai_${now}_${Math.random().toString(36).slice(2, 8)}`,
@@ -756,10 +805,14 @@ export function useAIState() {
       agentId: agentId || defaultAgentId,
       scope,
       ...(scopeLabel ? { scopeLabel } : {}),
+      ...(scope.type === 'workspace' && workspaceNameSnapshot
+        ? { workspaceNameSnapshot }
+        : {}),
       messages: [],
       createdAt: now,
       updatedAt: now,
     };
+    pendingCreatedSessionIdsRef.current.add(session.id);
     setSessionsRaw(prev => {
       const next = [session, ...prev];
       setLatestAISessionsSnapshot(next);
@@ -806,6 +859,12 @@ export function useAIState() {
   }, [persistSessions, setActiveSessionId]);
 
   const deleteSession = useCallback((sessionId: string, scopeKey?: string) => {
+    pendingCreatedSessionIdsRef.current.delete(sessionId);
+    const pendingTitleController = titleAbortControllersRef.current.get(sessionId);
+    if (pendingTitleController) {
+      titleAbortControllersRef.current.delete(sessionId);
+      pendingTitleController.abort();
+    }
     cleanupDeletedAIChatSessions([sessionId]);
     if (persistTimerRef.current) {
       clearTimeout(persistTimerRef.current);
@@ -848,6 +907,14 @@ export function useAIState() {
     const removedSessionIds = sessionsRef.current
       .filter(s => s.scope.type === scopeType && s.scope.targetId === targetId)
       .map(s => s.id);
+    for (const removedId of removedSessionIds) {
+      pendingCreatedSessionIdsRef.current.delete(removedId);
+      const pendingTitleController = titleAbortControllersRef.current.get(removedId);
+      if (pendingTitleController) {
+        titleAbortControllersRef.current.delete(removedId);
+        pendingTitleController.abort();
+      }
+    }
     cleanupDeletedAIChatSessions(removedSessionIds);
     if (persistTimerRef.current) {
       clearTimeout(persistTimerRef.current);
@@ -875,6 +942,12 @@ export function useAIState() {
   }, [persistSessions]);
 
   const updateSessionTitle = useCallback((sessionId: string, title: string) => {
+    // Manual rename supersedes any in-flight automatic title generation.
+    const pendingTitleController = titleAbortControllersRef.current.get(sessionId);
+    if (pendingTitleController) {
+      titleAbortControllersRef.current.delete(sessionId);
+      pendingTitleController.abort();
+    }
     setSessionsRaw(prev => {
       const session = prev.find(s => s.id === sessionId);
       if (!session || session.title === title) return prev;
@@ -888,12 +961,182 @@ export function useAIState() {
     });
   }, [persistSessions]);
 
+  /**
+   * Auto-title a session if it still carries the placeholder title. Writes a
+   * deterministic fallback immediately, then (when enabled and a model is
+   * configured) upgrades it with a one-shot LLM summary. Lives in application
+   * state so panel close/reopen cannot break the in-flight lifecycle, and
+   * compares against live state atomically so a user rename always wins.
+   */
+  const autoTitleSession = useCallback(async (
+    sessionId: string,
+    text: string,
+    callerSignal?: AbortSignal,
+  ): Promise<void> => {
+    if (!sessionId) return;
+    if (titleAbortControllersRef.current.has(sessionId)) return;
+
+    const snapshot = latestAISessionsSnapshot ?? sessionsRef.current;
+    const existing = snapshot.find((s) => s.id === sessionId);
+    if (existing && !canAutoTitleSession(existing)) return;
+    if (!existing && !pendingCreatedSessionIdsRef.current.has(sessionId)) return;
+
+    const fallback = buildFallbackTitle(text);
+
+    // Phase 1: Atomically apply the deterministic fallback while still untitled.
+    setSessionsRaw((prev) => {
+      const result = applySessionTitleIfCurrent(prev, sessionId, fallback);
+      if (!result.updated) return prev;
+      setLatestAISessionsSnapshot(result.sessions);
+      persistSessions(result.sessions);
+      return result.sessions;
+    });
+
+    if (!autoLlmTitleRef.current || callerSignal?.aborted) return;
+
+    const resolvedTitleConfig = resolveEffectiveTitleModelConfig({
+      titleModel: titleModelRef.current,
+      providers: providersRef.current,
+      activeProviderId: activeProviderIdRef.current,
+      activeModelId: activeModelIdRef.current,
+      agentProviderMap: agentProviderMapRef.current,
+      agentModelMap: agentModelMapRef.current,
+    });
+    if (!resolvedTitleConfig) return;
+
+    const requestController = new AbortController();
+    titleAbortControllersRef.current.set(sessionId, requestController);
+    const onCallerAbort = () => requestController.abort();
+    if (callerSignal) {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+
+    try {
+      const latestBeforeCall = (latestAISessionsSnapshot ?? sessionsRef.current)
+        .find((s) => s.id === sessionId);
+      if (
+        latestBeforeCall
+        && !canAutoTitleSession(latestBeforeCall)
+        && latestBeforeCall.title !== fallback
+      ) {
+        return;
+      }
+      const sourceMessages = latestBeforeCall?.messages?.length
+        ? latestBeforeCall.messages
+        : (text ? [{ role: 'user' as const, content: text }] : []);
+      if (sourceMessages.length === 0) return;
+
+      const generateTitle = generateSessionTitleRef.current
+        ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
+
+      const generated = await generateTitle(
+        { messages: sourceMessages },
+        {
+          config: resolvedTitleConfig,
+          chatSessionId: sessionId,
+          signal: requestController.signal,
+        },
+      );
+
+      if (requestController.signal.aborted || !generated || generated === fallback) {
+        return;
+      }
+
+      // Phase 2: Atomically promote the LLM title only if the session still
+      // exists and still holds the exact fallback title applied in Phase 1.
+      if (mountedRef.current) {
+        setSessionsRaw((prev) => {
+          const result = applySessionTitleIfCurrent(prev, sessionId, generated, fallback);
+          if (!result.updated) return prev;
+          setLatestAISessionsSnapshot(result.sessions);
+          persistSessions(result.sessions);
+          return result.sessions;
+        });
+      } else {
+        const current = latestAISessionsSnapshot ?? getPersistedAiSessionsSnapshot();
+        const result = applySessionTitleIfCurrent(current, sessionId, generated, fallback);
+        if (result.updated) {
+          setLatestAISessionsSnapshot(result.sessions);
+          persistSessions(result.sessions);
+          emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
+        }
+      }
+    } catch {
+      // Generation never throws; fallback was already applied above.
+    } finally {
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+      if (titleAbortControllersRef.current.get(sessionId) === requestController) {
+        titleAbortControllersRef.current.delete(sessionId);
+      }
+    }
+  }, [persistSessions]);
+
+  /**
+   * Explicitly regenerate an existing chat's title with the configured LLM
+   * (session-history management: no placeholder gate). The old title is the
+   * expected value, so a user rename during generation still wins.
+   */
+  const regenerateSessionTitle = useCallback(async (sessionId: string): Promise<void> => {
+    if (!sessionId || titleAbortControllersRef.current.has(sessionId)) return;
+    const snapshot = latestAISessionsSnapshot ?? sessionsRef.current;
+    const session = snapshot.find((s) => s.id === sessionId);
+    if (!session || session.messages.length === 0) return;
+    const resolvedTitleConfig = resolveEffectiveTitleModelConfig({
+      titleModel: titleModelRef.current,
+      providers: providersRef.current,
+      activeProviderId: activeProviderIdRef.current,
+      activeModelId: activeModelIdRef.current,
+      agentProviderMap: agentProviderMapRef.current,
+      agentModelMap: agentModelMapRef.current,
+    });
+    if (!resolvedTitleConfig) return;
+    const controller = new AbortController();
+    titleAbortControllersRef.current.set(sessionId, controller);
+    try {
+      const generateTitle = generateSessionTitleRef.current
+        ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
+      const generated = await generateTitle(
+        { messages: session.messages },
+        {
+          config: resolvedTitleConfig,
+          chatSessionId: sessionId,
+          signal: controller.signal,
+          fallbackOnFailure: false,
+        },
+      );
+      if (controller.signal.aborted || !generated || generated === session.title) return;
+      const previousTitle = session.title;
+      const commit = (sessions: AISession[]) => {
+        const result = applySessionTitleIfCurrent(sessions, sessionId, generated, previousTitle);
+        if (!result.updated) return sessions;
+        setLatestAISessionsSnapshot(result.sessions);
+        persistSessions(result.sessions);
+        return result.sessions;
+      };
+      if (mountedRef.current) setSessionsRaw(commit);
+      else {
+        const result = commit(latestAISessionsSnapshot ?? getPersistedAiSessionsSnapshot());
+        emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
+        void result;
+      }
+    } catch {
+      // Title generation never throws; keep the existing title on failure.
+    } finally {
+      if (titleAbortControllersRef.current.get(sessionId) === controller) {
+        titleAbortControllersRef.current.delete(sessionId);
+      }
+    }
+  }, [persistSessions]);
+
   // Issue #4015 R2: rebind a dangling chat to the panel's current scope.
   // Rewrites `scope`, clears the dangling marker and makes the chat the
   // active session of its new scope so it shows in the scoped history again.
   const rebindSessionScope = useCallback((
     sessionId: string,
     scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] },
+    workspaceNameSnapshot?: string,
   ) => {
     const scopeKey = `${scope.type}:${scope.targetId}`;
     // Capture the PRE-rebind active map before rebindActiveSessionMap drops the
@@ -918,10 +1161,17 @@ export function useAIState() {
         if (scope.hostIds && scope.hostIds.length > 0) {
           nextScope.hostIds = [...scope.hostIds];
         }
+        // Snapshot follows the binding: keep it only for workspace scopes.
+        // `rest` may still carry a stale snapshot from a previous workspace.
+        const { workspaceNameSnapshot: _staleSnapshot, ...withoutSnapshot } = rest;
         return {
-          ...rest,
+          ...withoutSnapshot,
           scope: nextScope,
           scopeOrigin: getAiSessionScopeOrigin(s),
+          ...(scope.type === 'workspace' && workspaceNameSnapshot
+            ? { workspaceNameSnapshot }
+            : {}),
+          updatedAt: Date.now(),
         } as AISession;
       });
       setLatestAISessionsSnapshot(next);
@@ -1502,6 +1752,10 @@ export function useAIState() {
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
     // sessions / activeSessionIdMap / draftsByScope / panelViewByScope live in
     // aiSessionsStore so streaming updates do not rebuild this config object.
     setActiveSessionId,
@@ -1517,6 +1771,8 @@ export function useAIState() {
     deleteSession,
     deleteSessionsByTarget,
     updateSessionTitle,
+    autoTitleSession,
+    regenerateSessionTitle,
     rebindSessionScope,
     exportSessionsBackup,
     importSessionsBackup,
@@ -1571,6 +1827,10 @@ export function useAIState() {
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
     setActiveSessionId,
     ensureDraftForScope,
     updateDraft,
@@ -1584,6 +1844,8 @@ export function useAIState() {
     deleteSession,
     deleteSessionsByTarget,
     updateSessionTitle,
+    autoTitleSession,
+    regenerateSessionTitle,
     rebindSessionScope,
     exportSessionsBackup,
     importSessionsBackup,

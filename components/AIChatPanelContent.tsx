@@ -59,6 +59,7 @@ interface AIChatPanelContentProps {
   activeCompaction?: import('../application/state/useAgentCompactionUi').ActiveCompactionUi | null;
   contextUsage?: import('../application/state/useAgentCompactionUi').AgentContextUsage | null;
   inputValue: string;
+  inputValueRevision?: number;
   setInputValue: (value: string) => void;
   handleSend: (textOverride?: string) => void;
   handleSendQuickPrompt?: (promptText: string) => void;
@@ -171,6 +172,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   activeCompaction = null,
   contextUsage = null,
   inputValue,
+  inputValueRevision,
   setInputValue,
   handleSend,
   handleSendQuickPrompt,
@@ -568,6 +570,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                 <ChatInput
                   parked={parked}
                   value={inputValue}
+                  valueRevision={inputValueRevision}
                   onChange={setInputValue}
                   onSend={handleSend}
                   onSendQuickPrompt={handleSendQuickPrompt}

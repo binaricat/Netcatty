@@ -329,6 +329,7 @@ module.exports = {
         'electron/capabilities/**/*',
         'electron/shared/**/*',
         'electron/mcp/**/*',
+        'electron/bridges/windowsCredentialManager.ps1',
         'skills/**/*'
     ],
     mac: {
@@ -343,6 +344,7 @@ module.exports = {
         files: [
             'dist/icons/variants/macos/**/*',
             '!node_modules/@vscode/windows-process-tree/**/*',
+            '!electron/bridges/windowsCredentialManager.ps1',
         ],
         target: [
             {
@@ -416,7 +418,9 @@ module.exports = {
         perMachine: false,
         allowElevation: true,
         allowToChangeInstallationDirectory: true,
-        createDesktopShortcut: true,
+        // Handled by build/installer.nsh so users can toggle desktop shortcut creation on the finish page
+        // and updates never recreate a shortcut the user deleted or opted out of.
+        createDesktopShortcut: false,
         createStartMenuShortcut: true,
         shortcutName: 'Netcatty'
     },
@@ -433,6 +437,7 @@ module.exports = {
         files: [
             'package.json',
             '!node_modules/@vscode/windows-process-tree/**/*',
+            '!electron/bridges/windowsCredentialManager.ps1',
         ],
         target: ['AppImage', 'deb', 'rpm', 'pacman'],
         category: 'Development',

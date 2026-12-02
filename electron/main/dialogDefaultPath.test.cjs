@@ -60,6 +60,47 @@ test("missing, relative or file preferred directories fall back to system Downlo
   });
 });
 
+test("last-used wins, then settings default, then system Downloads", () => {
+  withDirs(({ root, preferred, downloads, deps }) => {
+    const settings = path.join(root, "settings");
+    fs.mkdirSync(settings);
+    const options = {
+      preferredDirectory: preferred,
+      secondaryDirectory: settings,
+      fallbackDirectory: "downloads",
+    };
+    const checkDirectory = (expected) => {
+      assert.equal(resolveDialogDirectory(options, deps), expected);
+      assert.equal(resolveDirectoryDialogDefaultPath(undefined, options, deps), expected);
+      assert.equal(resolveSaveDialogDefaultPath("a.txt", options, deps), path.join(expected, "a.txt"));
+    };
+    checkDirectory(preferred);
+
+    fs.rmdirSync(preferred);
+    checkDirectory(settings);
+    fs.rmdirSync(settings);
+    checkDirectory(downloads);
+  });
+});
+
+test("directory candidates must be existing absolute directories", () => {
+  withDirs(({ root, preferred, downloads, deps }) => {
+    const file = path.join(root, "not-a-dir.txt");
+    fs.writeFileSync(file, "x");
+    const invalid = [path.join(root, "gone"), "relative/dir", file, "", "   ", 7];
+    for (const preferredDirectory of invalid) {
+      assert.equal(resolveDialogDirectory({
+        preferredDirectory, secondaryDirectory: preferred, fallbackDirectory: "downloads",
+      }, deps), preferred);
+      for (const secondaryDirectory of invalid) {
+        assert.equal(resolveDialogDirectory({
+          preferredDirectory, secondaryDirectory, fallbackDirectory: "downloads",
+        }, deps), downloads);
+      }
+    }
+  });
+});
+
 test("unknown fallback names are ignored and missing fallbacks keep the legacy path", () => {
   withDirs(({ root, deps }) => {
     assert.equal(resolveDialogDirectory({ fallbackDirectory: "home" }, deps), null);

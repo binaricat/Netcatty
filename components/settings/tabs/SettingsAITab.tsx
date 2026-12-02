@@ -18,6 +18,7 @@ import type {
   ProviderConfig,
   WebSearchConfig,
 } from "../../../infrastructure/ai/types";
+import type { TitleModelConfig } from "../../../application/state/useAISettingsState";
 import type { ManagedAgentKey } from "../../../infrastructure/ai/managedAgents";
 import { PROVIDER_PRESETS } from "../../../infrastructure/ai/types";
 import { withOpencodeGoAutoConfiguredModel, shouldAutoActivateOpencodeGo } from "../../../infrastructure/ai/opencodeGo";
@@ -62,6 +63,7 @@ import {
 } from "../../../domain/aiSessionMessageCap";
 import { WebSearchSettings } from "./ai/WebSearchSettings";
 import { QuickMessagesSettings } from "./ai/QuickMessagesSettings";
+import { TitleModelPicker } from "./ai/TitleModelPicker";
 import type { AIQuickMessage } from "../../../infrastructure/ai/quickMessages";
 import { encryptField } from "../../../infrastructure/persistence/secureFieldAdapter";
 import { CursorSdkCard } from "./ai/CursorSdkCard";
@@ -175,6 +177,12 @@ interface SettingsAITabProps {
   setQuickMessages: (value: AIQuickMessage[] | ((prev: AIQuickMessage[]) => AIQuickMessage[])) => void;
   showTerminalSelectionAIAction: boolean;
   setShowTerminalSelectionAIAction: (value: boolean | ((prev: boolean) => boolean)) => void;
+  autoLlmTitle: boolean;
+  setAutoLlmTitle: (value: boolean | ((prev: boolean) => boolean)) => void;
+  titleModel: TitleModelConfig | null;
+  setTitleModel: (config: TitleModelConfig | null) => void;
+  agentProviderMap: Record<string, string>;
+  agentModelMap: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -188,7 +196,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
   removeProvider,
   activeProviderId,
   setActiveProviderId,
-  activeModelId: _activeModelId,
+  activeModelId,
   setActiveModelId,
   globalPermissionMode,
   setGlobalPermissionMode,
@@ -216,6 +224,12 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
   setQuickMessages,
   showTerminalSelectionAIAction,
   setShowTerminalSelectionAIAction,
+  autoLlmTitle,
+  setAutoLlmTitle,
+  titleModel,
+  setTitleModel,
+  agentProviderMap,
+  agentModelMap,
 }) => {
   const {
     permissionGrants,
@@ -1369,6 +1383,35 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
                   <span className="text-xs text-muted-foreground">{t('ai.chatHistory.messageCap.unit')}</span>
                 </div>
               </SettingRow>
+              <SettingRow
+                anchorId="ai-chat-history-auto-llm-title"
+                label={t('ai.chatHistory.autoLlmTitle')}
+                description={t('ai.chatHistory.autoLlmTitle.description')}
+              >
+                <Toggle
+                  checked={autoLlmTitle}
+                  onChange={setAutoLlmTitle}
+                  ariaLabel={t('ai.chatHistory.autoLlmTitle')}
+                />
+              </SettingRow>
+              {autoLlmTitle && (
+                <SettingRow
+                  anchorId="ai-chat-history-title-model"
+                  label={t('ai.chatHistory.titleModel')}
+                  description={t('ai.chatHistory.titleModel.description')}
+                >
+                  <TitleModelPicker
+                    providers={providers}
+                    activeProviderId={activeProviderId}
+                    activeModelId={activeModelId}
+                    agentProviderMap={agentProviderMap}
+                    agentModelMap={agentModelMap}
+                    value={titleModel}
+                    onChange={setTitleModel}
+                    t={t}
+                  />
+                </SettingRow>
+              )}
             </SettingCard>
           </SettingsSection>
 

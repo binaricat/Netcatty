@@ -1,5 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'path';
 import { defineConfig, type Plugin } from 'vite';
 
@@ -128,7 +130,54 @@ function resolveVendorChunk(id: string): string | undefined {
   return undefined;
 }
 
+export const PREBUNDLED_LOCAL_CJS_ENTRIES = [
+  // Keep the renderer alias pre-bundled so dev serves ESM instead of raw CommonJS.
+  '@/domain/systemManager/containerRuntime.shared.cjs',
+  '@/domain/sshPublicKey.shared.cjs',
+  '@/domain/singleChannelSshBanner.shared.cjs',
+  '@/domain/terminalPromptSecurity.shared.cjs',
+  '@/domain/terminalInterruptParsing.shared.cjs',
+  '@/domain/programmaticCommandLog.shared.cjs',
+  '@/domain/sdkSessionIdentity.shared.cjs',
+  '@/domain/totpPrompt.shared.cjs',
+  '@/lib/localShell.cjs',
+  '@/domain/pluginRuntimePolicy.cjs',
+  '@/domain/pluginGitHubRepository.cjs',
+  '@/domain/pluginPermissionDescriptions.cjs',
+  '@/domain/pluginThemePack.cjs',
+  '@/domain/pluginRemoteTreePolicy.cjs',
+  '@/domain/pluginViewStylePolicy.cjs',
+] as const;
+
+/**
+ * Vite's optimizeDeps cache hash only tracks lockfiles and config, not local
+ * source files listed in `optimizeDeps.include`. Hashing their contents into
+ * `optimizeDeps.esbuildOptions.define` ensures `git pull` or local edits to
+ * shared CommonJS modules automatically invalidate stale `node_modules/.vite`
+ * pre-bundles without requiring a manual `npm run dev:clean`.
+ */
+export function computeLocalCjsOptimizeHash(
+  rootDir: string,
+  entries: readonly string[] = PREBUNDLED_LOCAL_CJS_ENTRIES,
+): string {
+  const hash = createHash('sha256');
+  for (const entry of entries) {
+    const relativePath = entry.startsWith('@/') ? entry.slice(2) : entry;
+    const resolvedPath = path.resolve(rootDir, relativePath);
+    hash.update(entry);
+    hash.update('\0');
+    try {
+      hash.update(fs.readFileSync(resolvedPath));
+    } catch {
+      hash.update('__missing__');
+    }
+    hash.update('\0');
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
 export default defineConfig(() => {
+    const localCjsHash = computeLocalCjsOptimizeHash(__dirname, PREBUNDLED_LOCAL_CJS_ENTRIES);
     return {
       base: "./",
       server: {
@@ -179,22 +228,7 @@ export default defineConfig(() => {
           'ironrdp-wasm',
         ],
         include: [
-          // Keep the renderer alias pre-bundled so dev serves ESM instead of raw CommonJS.
-          '@/domain/systemManager/containerRuntime.shared.cjs',
-          '@/domain/sshPublicKey.shared.cjs',
-          '@/domain/singleChannelSshBanner.shared.cjs',
-          '@/domain/terminalPromptSecurity.shared.cjs',
-          '@/domain/terminalInterruptParsing.shared.cjs',
-          '@/domain/programmaticCommandLog.shared.cjs',
-          '@/domain/sdkSessionIdentity.shared.cjs',
-          '@/domain/totpPrompt.shared.cjs',
-          '@/lib/localShell.cjs',
-          '@/domain/pluginRuntimePolicy.cjs',
-          '@/domain/pluginGitHubRepository.cjs',
-          '@/domain/pluginPermissionDescriptions.cjs',
-          '@/domain/pluginThemePack.cjs',
-          '@/domain/pluginRemoteTreePolicy.cjs',
-          '@/domain/pluginViewStylePolicy.cjs',
+          ...PREBUNDLED_LOCAL_CJS_ENTRIES,
           'ai',
           '@ai-sdk/openai',
           '@ai-sdk/anthropic',
@@ -203,6 +237,11 @@ export default defineConfig(() => {
           '@streamdown/cjk',
           'zod',
         ],
+        esbuildOptions: {
+          define: {
+            __NETCATTY_LOCAL_CJS_HASH__: JSON.stringify(localCjsHash),
+          },
+        },
       },
       resolve: {
         alias: {

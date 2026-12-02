@@ -270,6 +270,12 @@ export interface AISession {
    * rebound or its target becomes live again.
    */
   scopeDangling?: boolean;
+  /**
+   * Title of the workspace this chat was bound to at bind time. Used only as a
+   * display fallback when the workspace is gone/dangling; the live workspace
+   * title always wins while it exists. Deliberately local-only (never synced).
+   */
+  workspaceNameSnapshot?: string;
   messages: ChatMessage[];
   /** Explicit backup replacement starts a new transcript generation. */
   historyReset?: { at: number; id: string };

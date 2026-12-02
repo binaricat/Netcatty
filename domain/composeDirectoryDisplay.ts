@@ -1,5 +1,5 @@
-import { directoryDisplayName, directoryLabel } from './directoryPicker';
-import type { DirectoryPathFlavor } from './directoryPath';
+import { directoryDisplayName } from './directoryPicker';
+import { labelDirectoryPath, type DirectoryPathFlavor } from './directoryPath';
 
 export type ComposeDirectoryDisplay = {
   home: string | null;
@@ -18,6 +18,6 @@ export function resolveComposeDirectoryDisplay(
   // Native Windows nulls can mean a non-filesystem provider or integration failure.
   if (!cwd) return flavor === 'posix' ? previous : null;
   const displayHome = home ?? previous?.home ?? null;
-  const ariaPath = directoryLabel(cwd, displayHome, flavor);
+  const ariaPath = labelDirectoryPath(cwd, displayHome, flavor);
   return { home: displayHome, label: directoryDisplayName(ariaPath), title: directoryDisplayName(cwd), ariaPath };
 }

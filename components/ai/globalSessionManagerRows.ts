@@ -58,6 +58,7 @@ export interface GlobalManagerRow {
    * Clicking the row jumps to the owning open panel when active elsewhere, or
    * opens the chat in the viewing panel directly when in scope or historical.
    */
+  canActivate: boolean;
   messageCount: number;
   lastMessageAt: number;
 }
@@ -175,10 +176,15 @@ export function buildGlobalManagerRows(input: BuildGlobalManagerRowsInput): Glob
       if (session.scope.type === 'workspace') {
         const title = workspaceTitles.get(session.scope.targetId ?? '');
         if (title != null && !session.scopeDangling) {
+          // Live title wins so a rename is reflected immediately.
           scopeLabel = title;
           isDangling = false;
         } else {
-          scopeLabel = session.scopeLabel || resolveHistoricalHostLabel(session.scope.hostIds, hostNamesById);
+          // Workspace is gone/dangling: prefer the name captured at bind time,
+          // then fall back to persisted scopeLabel or historical host labels.
+          scopeLabel = session.workspaceNameSnapshot
+            || session.scopeLabel
+            || resolveHistoricalHostLabel(session.scope.hostIds, hostNamesById);
           isDangling = true;
         }
       } else if (session.scope.type === 'terminal') {
@@ -216,6 +222,7 @@ export function buildGlobalManagerRows(input: BuildGlobalManagerRowsInput): Glob
         isCurrentActive,
         isActiveElsewhere,
         activeElsewhereTarget,
+        canActivate: Boolean(isCurrentView || currentScopeTargetId || isActiveElsewhere),
         messageCount: session.messages.length,
         lastMessageAt: getLastMessageAt(session),
       } satisfies GlobalManagerRow;

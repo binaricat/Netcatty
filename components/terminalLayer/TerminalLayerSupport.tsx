@@ -620,6 +620,19 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
     return next;
   }, [workspaces, appTerminalSessions]);
 
+  // Rebind resolves the destination workspace title from live state so the
+  // chat's name snapshot always reflects its actual binding.
+  const rebindSessionScopeWithSnapshot = useCallback((
+    sessionId: string,
+    scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] },
+  ) => aiConfig.rebindSessionScope(
+    sessionId,
+    scope,
+    scope.type === 'workspace'
+      ? (workspaces ?? []).find((workspace) => workspace.id === scope.targetId)?.title
+      : undefined,
+  ), [aiConfig, workspaces]);
+
   useEffect(() => {
     if (!pendingTerminalSelection) return;
     if (consumedTerminalSelectionRequestIds.has(pendingTerminalSelection.requestId)) {
@@ -738,7 +751,9 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
                     undoLastTurnInSession={aiConfig.undoLastTurnInSession}
                     deleteSession={aiConfig.deleteSession}
                     updateSessionTitle={aiConfig.updateSessionTitle}
-                    rebindSessionScope={aiConfig.rebindSessionScope}
+                    autoTitleSession={aiConfig.autoTitleSession}
+                    regenerateSessionTitle={aiConfig.regenerateSessionTitle}
+                    rebindSessionScope={rebindSessionScopeWithSnapshot}
                     exportSessionsBackup={aiConfig.exportSessionsBackup}
                     importSessionsBackup={aiConfig.importSessionsBackup}
                     updateSessionExternalSessionId={aiConfig.updateSessionExternalSessionId}
@@ -1871,7 +1886,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
               identities={identities}
               knownHosts={knownHosts}
               isVisible={isVisible}
-              isFocused={isFocusedPane}
+              isFocused={paneState.mode === 'split' ? isFocusedPane : true}
               inWorkspace={keepsWorkspacePresentation}
               onStatusChange={handleRemoteDesktopStatusChange}
               onCloseSession={onCloseSession}

@@ -2,6 +2,8 @@ import type { Messages } from '../types';
 
 export const esTerminalMessages: Messages = {
   'terminal.directory.open': 'Directorio actual: {path}. Cambiar directorio',
+  'terminal.gitBranch.current': 'Rama de Git: {{value}}',
+  'terminal.gitBranch.detached': 'HEAD separado: {{value}}',
   'terminal.directory.unknown': 'Directorio desconocido',
   'terminal.directory.search': 'Buscar subdirectorios...',
   'terminal.directory.directories': 'Directorios',
@@ -16,6 +18,7 @@ export const esTerminalMessages: Messages = {
   'terminal.directory.cmdIntegrationUnavailable': 'Esperando el directorio de la sesión original del símbolo del sistema.',
   'terminal.directory.gitBashIntegrationUnavailable': 'Esperando un directorio accesible de la sesión original de Git Bash.',
   'terminal.directory.wslIntegrationUnavailable': 'Esperando una sesión de Bash inactiva en la distribución WSL seleccionada.',
+  'terminal.directory.cygwinIntegrationUnavailable': 'Esperando que Bash de Cygwin vuelva a un indicador inactivo.',
   'terminal.directory.nonFilesystem': 'La ubicación actual de PowerShell no es un directorio del sistema de archivos.',
   'terminal.directory.accessDenied': 'Permiso denegado al listar este directorio.',
   'terminal.directory.busy': 'Espera a que el prompt esté vacío.',
@@ -469,6 +472,7 @@ export const esTerminalMessages: Messages = {
   'cloudSync.localBackups.reason.beforeRestore': 'Antes de la restauración',
   'cloudSync.localBackups.versionChange': '{from} -> {to}',
   'cloudSync.localBackups.counts': '{hosts} hosts, {keys} claves, {snippets} snippets, {notes} notas',
+  'cloudSync.localBackups.aiCounts': '{sessions} chats de IA, {settings} ajustes',
   'cloudSync.localBackups.restore': 'Restaurar',
   'cloudSync.localBackups.restoreSuccess': 'Copia de seguridad local restaurada.',
   'cloudSync.localBackups.restoreFailedTitle': 'Falló la restauración',
@@ -619,6 +623,10 @@ export const esTerminalMessages: Messages = {
   'keychain.export.scriptPlaceholder': 'Script de exportación...',
   'keychain.export.missingCredentials':
     'El host no tiene contraseña ni clave guardadas. Primero agrega credenciales de contraseña al host.',
+  'keychain.export.missingPublicKey':
+    'Esta clave no tiene clave pública. Ábrela en Editar, pega la clave pública y vuelve a intentar Exportar y adjuntar.',
+  'keychain.export.missingPublicKeyNote':
+    'Esta clave no tiene clave pública. Pégala en el editor de claves antes de exportar.',
   'keychain.export.successTitle': 'Exportación exitosa',
   'keychain.export.successMessage': 'Clave pública exportada y adjuntada a {host}',
   'keychain.export.failedTitle': 'Falló la exportación',
@@ -697,6 +705,7 @@ export const esTerminalMessages: Messages = {
   'tabs.logPrefix': 'Registro:',
   'tabs.logLocal': 'Local',
   'tabs.copyTab': 'Copiar pestaña',
+  'tabs.addSessionToWorkspace': 'Añadir sesión al espacio de trabajo',
   'tabs.duplicateSession': 'Duplicar sesión',
   'tabs.copyTabToNewWindow': 'Copiar pestaña a una nueva ventana',
   'tabs.copyTabToNewWindowFailed': 'No se pudo abrir la pestaña en una nueva ventana',
@@ -990,4 +999,12 @@ export const esTerminalMessages: Messages = {
   'terminal.browser.allScopeHint': 'Mostrar en el navegador de todos los hosts.',
   'terminal.browser.downloadLocation': 'Guardado en la carpeta Descargas',
   'terminal.browser.saveAs': 'Guardar como…',
+  'terminal.externalEditor.opened': 'Se abrió {path} en {editor}',
+  'terminal.externalEditor.failed': 'No se pudo abrir en {editor}',
+  'terminal.externalEditor.prompt.title': '¿Abrir en {editor}?',
+  'terminal.externalEditor.prompt.desc': 'El equipo remoto {host} solicitó abrir esta ruta remota en {editor}:',
+  'terminal.externalEditor.prompt.deny': 'Denegar',
+  'terminal.externalEditor.prompt.allowOnce': 'Permitir una vez',
+  'terminal.externalEditor.prompt.alwaysTrust': 'Confiar siempre en este equipo',
+  'terminal.externalEditor.autoSetupConfigured': 'Comandos de editor remoto configurados ({editor})',
 };

@@ -14,8 +14,17 @@ function fixture(resources) {
     assertViewActivationCurrent() { if (!valid) throw new Error("stale"); return { plugin: { id: identity.pluginId } }; },
     runtimeSupervisor: { async notify(...args) { notifications.push(args); } },
   };
-  const host = new HostDrawnViewHost({ electron: { BrowserWindow: { fromWebContents: (s) => s === sender ? owner : null } }, contributionService: contributions, resources, isLocked: () => locked });
-  return { host, sender, other, owner, notifications, message: (message, overrides = {}) => onMessage({ pluginId: identity.pluginId, viewId: "com.test.plugin.view", message, ...overrides }), change: (event) => onChange(event), lock() { locked = true; }, stale() { valid = false; } };
+  const warnings = [];
+  const diagnostics = [];
+  const host = new HostDrawnViewHost({
+    electron: { BrowserWindow: { fromWebContents: (s) => s === sender ? owner : null } },
+    contributionService: contributions,
+    resources,
+    isLocked: () => locked,
+    logger: { warn: (msg) => warnings.push(msg) },
+    onDiagnostic: (kind, message, extra) => diagnostics.push({ kind, message, extra }),
+  });
+  return { host, sender, other, owner, notifications, warnings, diagnostics, message: (message, overrides = {}) => onMessage({ pluginId: identity.pluginId, viewId: "com.test.plugin.view", message, ...overrides }), change: (event) => onChange(event), lock() { locked = true; }, stale() { valid = false; } };
 }
 const open = (f) => f.host.open({ viewId: "com.test.plugin.view", instanceId: "instance-1", scopeId: "scope", context: {} }, f.sender);
 const update = (sequence = 1) => ({ kind: "host-ui.update", instanceId: "instance-1", sequence, css: '.x{display:grid}', mutations: [[0, "~", { id: "1", type: 1, element: "div", attributes: {}, children: [] }, 0]] });
@@ -34,10 +43,17 @@ test("logical views route validated updates only to their owning window", async 
 });
 
 test("invalid updates and replay close the logical view without forwarding them", async () => {
-  for (const message of [update(2), { ...update(), css: '@import "https://example.invalid";' }, { ...update(), mutations: [[0, "~", { id: "1", type: 1, element: "script", attributes: {}, children: [] }, 0]] }]) {
+  for (const [message, expectedReason] of [
+    [update(2), /Invalid view update sequence/],
+    [{ ...update(), css: '@import "https://example.invalid";' }, /forbidden rule/i],
+    [{ ...update(), mutations: [[0, "~", { id: "1", type: 1, element: "script", attributes: {}, children: [] }, 0]] }, /Forbidden view element/],
+  ]) {
     const f = fixture(); await open(f); f.message(message);
     assert.equal(f.sender.sent.some(([channel]) => channel === "netcatty:plugins:host-ui-update"), false);
-    assert.equal(f.host.instances.size, 0); await f.host.shutdown();
+    assert.equal(f.host.instances.size, 0);
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], expectedReason);
+    await f.host.shutdown();
   }
 });
 
@@ -79,14 +95,48 @@ test("updates are rate limited and resource caches are bounded", async () => {
   assert.equal(f.host.instances.size, 0); await f.host.shutdown();
 });
 
-test("unchanged CSS is deduplicated over internal host-to-renderer IPC", async () => {
+test("unchanged CSS is deduplicated over internal host-to-renderer IPC and omitted CSS is accepted", async () => {
   const f = fixture(); await open(f);
+  assert.equal(f.notifications[0][2].message.supportsOptionalCss, true);
   f.message(update(1));
   f.message(update(2));
-  assert.equal(f.sender.sent.length, 2);
+  const omittedCssUpdate = { kind: "host-ui.update", instanceId: "instance-1", sequence: 3, mutations: [] };
+  f.message(omittedCssUpdate);
+  assert.equal(f.sender.sent.length, 3);
   assert.equal(f.sender.sent[0][1].css, ".x{display:grid}");
   assert.equal(f.sender.sent[0][1].cssUnchanged, undefined);
   assert.equal(f.sender.sent[1][1].css, "");
+  assert.equal(f.sender.sent[1][1].cssUnchanged, true);
+  assert.equal(f.sender.sent[2][1].css, "");
+  assert.equal(f.sender.sent[2][1].cssUnchanged, true);
+  await f.host.shutdown();
+});
+
+test("diagnostics hook receives schema-invalid and invalid-update events with rate limiting and safe fields", async () => {
+  const f = fixture(); await open(f);
+  // Untrusted oversized instanceId must never be logged verbatim, and spam is rate-limited.
+  for (let i = 0; i < 10; i++) {
+    f.message({ kind: "host-ui.update", instanceId: "secret-".repeat(100), sequence: 0, mutations: [] });
+  }
+  assert.equal(f.diagnostics.length, 5);
+  assert.equal(f.diagnostics[0].kind, "schema-invalid-update");
+  assert.equal(f.diagnostics[0].extra.instanceId, null);
+
+  f.message(update(2));
+  assert.equal(f.diagnostics.length, 6);
+  assert.equal(f.diagnostics[5].kind, "invalid-update");
+  assert.equal(f.diagnostics[5].extra.pluginId, "com.test.plugin");
+  assert.match(f.diagnostics[5].extra.reason, /Invalid view update sequence/);
+  await f.host.shutdown();
+});
+
+test("sequence 1 with omitted css defaults cleanly to empty stylesheet", async () => {
+  const f = fixture(); await open(f);
+  f.message({ kind: "host-ui.update", instanceId: "instance-1", sequence: 1, mutations: [] });
+  assert.equal(f.sender.sent.length, 1);
+  assert.equal(f.sender.sent[0][1].css, "");
+  assert.equal(f.sender.sent[0][1].cssUnchanged, undefined);
+  f.message({ kind: "host-ui.update", instanceId: "instance-1", sequence: 2, mutations: [] });
   assert.equal(f.sender.sent[1][1].cssUnchanged, true);
   await f.host.shutdown();
 });
@@ -238,4 +288,70 @@ test("transient resource decode failures are evicted so retries can succeed", as
   assert.equal(recovered.url, "data:image/png;base64,AAAA");
   assert.equal(calls, 2);
   await f.host.shutdown();
+});
+
+test("activateViewInstances delivers host-ui.activate to reused and newly created instances without changing host-ui.open", async () => {
+  // 1. Existing retained instance receives host-ui.activate with and without params
+  const f1 = fixture();
+  await open(f1);
+  assert.equal(f1.notifications.length, 1);
+  assert.equal(f1.notifications[0][2].message.kind, "host-ui.open");
+  assert.equal("params" in f1.notifications[0][2].message, false);
+
+  const reusedWithParams = await f1.host.activateViewInstances({
+    pluginId: "com.test.plugin",
+    viewId: "com.test.plugin.view",
+    sender: f1.sender,
+    hasParams: true,
+    params: { connectionId: "db-1" },
+  });
+  assert.deepEqual(reusedWithParams, { activated: 1 });
+  assert.deepEqual(f1.notifications.at(-1)[2], {
+    viewId: "com.test.plugin.view",
+    message: { kind: "host-ui.activate", instanceId: "instance-1", params: { connectionId: "db-1" } },
+  });
+
+  const reusedWithoutParams = await f1.host.activateViewInstances({
+    pluginId: "com.test.plugin",
+    viewId: "com.test.plugin.view",
+    sender: f1.sender,
+    hasParams: false,
+  });
+  assert.deepEqual(reusedWithoutParams, { activated: 1 });
+  assert.deepEqual(f1.notifications.at(-1)[2], {
+    viewId: "com.test.plugin.view",
+    message: { kind: "host-ui.activate", instanceId: "instance-1" },
+  });
+
+  // Wrong window sender receives 0 activations after bounded wait
+  const wrongWindow = await f1.host.activateViewInstances({
+    pluginId: "com.test.plugin",
+    viewId: "com.test.plugin.view",
+    sender: f1.other,
+    hasParams: false,
+    timeoutMs: 20,
+  });
+  assert.deepEqual(wrongWindow, { activated: 0 });
+  await f1.host.shutdown();
+
+  // 2. Newly created instance opened asynchronously receives host-ui.open followed by host-ui.activate
+  const f2 = fixture();
+  const pendingActivation = f2.host.activateViewInstances({
+    pluginId: "com.test.plugin",
+    viewId: "com.test.plugin.view",
+    sender: f2.sender,
+    hasParams: true,
+    params: { connectionId: "db-2" },
+    timeoutMs: 500,
+  });
+  setTimeout(() => { void open(f2); }, 15);
+  const freshResult = await pendingActivation;
+  assert.deepEqual(freshResult, { activated: 1 });
+  assert.equal(f2.notifications.length, 2);
+  assert.equal(f2.notifications[0][2].message.kind, "host-ui.open");
+  assert.deepEqual(f2.notifications[1][2], {
+    viewId: "com.test.plugin.view",
+    message: { kind: "host-ui.activate", instanceId: "instance-1", params: { connectionId: "db-2" } },
+  });
+  await f2.host.shutdown();
 });

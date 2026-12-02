@@ -848,6 +848,7 @@ export const zhCNVaultMessages: Messages = {
   'cloudSync.localBackups.reason.beforeRestore': '恢复前',
   'cloudSync.localBackups.versionChange': '{from} -> {to}',
   'cloudSync.localBackups.counts': '{hosts} 台主机，{keys} 个密钥，{snippets} 个代码片段，{notes} 条笔记',
+  'cloudSync.localBackups.aiCounts': '{sessions} 个 AI 会话，{settings} 项设置',
   'cloudSync.localBackups.restore': '恢复',
   'cloudSync.localBackups.restoreSuccess': '已恢复本地备份。',
   'cloudSync.localBackups.restoreFailedTitle': '恢复失败',
@@ -1427,5 +1428,8 @@ export const zhCNVaultMessages: Messages = {
   'settings.remoteDesktopRecordings.clearAllConfirmDesc': '将从此设备永久删除 {count} 个 .webm 录屏文件。',
   'settings.remoteDesktopRecordings.clearResult': '已删除 {count} 个录屏文件。',
   'settings.remoteDesktopRecordings.hint': '录屏文件仅保存在本设备本地，绝不上传云同步；已收藏的连接日志录屏不会在自动清理中被删除。',
+  'sftp.context.openInExternalEditor': '在 {editor} 中打开',
+  'hostDetails.externalEditorShellIntegration': '在此会话中启用外部编辑器命令',
+  'hostDetails.externalEditorShellIntegration.desc': '通过 ~/.netcatty/bin 仅在当前 Netcatty 终端会话中启用 `zed` / `ncedit`（支持 tmux），不修改 ~/.bashrc 或 ~/.zshrc。',
 
 };

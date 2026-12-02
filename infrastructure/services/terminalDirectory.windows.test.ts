@@ -360,3 +360,88 @@ test('Git Bash ConPTY lists and changes directories in the original shell', { sk
   await waitFor(at(fixture));
   send('exit\r');
 });
+
+test('Cygwin ConPTY browses POSIX paths and follows directory links in the original Bash', { skip: !enabled, timeout: 90000 }, async t => {
+  const { discoverShells } = require('../../electron/bridges/shellDiscovery.cjs');
+  const cygwin = discoverShells().find((shell: { id: string }) => shell.id === 'cygwin');
+  if (!cygwin) return t.skip('Cygwin is required');
+  const { prepareCygwinDirectoryIntegration } = require('../../electron/bridges/cygwinDirectoryIntegration.cjs');
+  const tempDir = require('../../electron/bridges/tempDirBridge.cjs');
+  const pty = require('node-pty') as typeof import('node-pty');
+  tempDir.ensureTempDir();
+  const fixture = fs.mkdtempSync(tempDir.getTempFilePath('cygwin-directory-'));
+  const name = "space ' [$]`;&!% \u4e2d\u6587";
+  fs.mkdirSync(path.join(fixture, name));
+  fs.mkdirSync(path.join(fixture, '.hidden'));
+  const args = ['--noprofile', '--norc', '-i'];
+  const env = { ...process.env, TERM: 'xterm-256color', LC_ALL: 'C.UTF-8', PS1: 'CYGWIN-READY> ' };
+  const plan = prepareCygwinDirectoryIntegration(cygwin.command, args, env, cygwin.command);
+  assert.ok(plan);
+  execFileSync(path.join(path.dirname(cygwin.command), 'ln.exe'), ['-s', name, 'link'], { cwd: fixture, env });
+  execFileSync(path.join(path.dirname(cygwin.command), 'ln.exe'), ['-s', 'loop', 'loop'], { cwd: fixture, env });
+  const proc = pty.spawn(cygwin.command, args, { cwd: fixture, env, cols: 140, rows: 40, useConptyDll: true });
+  const exited = new Promise<void>(resolve => { proc.onExit(() => resolve()); });
+  t.after(async () => {
+    plan.cleanup();
+    try { proc.kill(); } catch { /* The shell may already have exited. */ }
+    await exited;
+    fs.rmSync(fixture, { recursive: true, force: true });
+  });
+  const other = pty.spawn(cygwin.command, args, { cwd: fixture, env, cols: 140, rows: 40, useConptyDll: true });
+  const otherExited = new Promise<void>(resolve => { other.onExit(() => resolve()); });
+  t.after(async () => {
+    try { other.kill(); } catch { /* The shell may already have exited. */ }
+    await otherExited;
+  });
+  let otherReady = false;
+  other.onData(data => { otherReady ||= data.includes('CYGWIN-READY> '); });
+  plan.reader.setProcessId(proc.pid);
+  let output = '';
+  proc.onData(data => { output += data; });
+  const send = (data: string) => { plan.reader.invalidate(); proc.write(data); };
+  const io = createTerminalDirectoryIO({
+    getSessionPwd: () => plan.reader.read(),
+    readLocalSessionDirectory: (_id: string, operation: string, target: string) => plan.reader.readPath(operation, target),
+    writeToSession: (_id: string, data: string) => send(data),
+  } as unknown as NetcattyBridge, 'cygwin', { local: true, hostname: '', username: '', windowsShell: 'cygwin' });
+  const waitFor = async (check: () => boolean | Promise<boolean>) => {
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline) {
+      if (await check()) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail(output.slice(-2000));
+  };
+  const cwd = execFileSync(path.join(path.dirname(cygwin.command), 'cygpath.exe'), ['-au', '.'], { cwd: fixture, env, encoding: 'utf8' }).trim().replace(/\/$/, '');
+  const at = (target: string) => async () => await io.cwd().catch(() => '') === target;
+  await waitFor(() => otherReady && output.includes('CYGWIN-READY> '));
+  const first = await plan.reader.read();
+  assert.equal(first.cwd, cwd, JSON.stringify(first));
+  assert.deepEqual((await io.list(cwd)).entries.map(entry => entry.name).sort(), ['.hidden', 'link', name]);
+  const controller = createTerminalDirectoryController({ sessionId: 'cygwin', io,
+    target: { authority: 'cygwin:' + proc.pid, pathFlavor: 'posix' }, publish: () => {},
+    isCurrent: () => true, isReady: () => true,
+    buildChangeCommand: value => directoryChangeCommand(value, 'cygwin', 'posix'),
+  });
+  t.after(() => controller.dispose());
+  const signal = new AbortController().signal;
+  await controller.change(cwd + '/link', signal, () => {});
+  await waitFor(at(cwd + '/' + name));
+  await controller.change(cwd, signal, () => {});
+  await waitFor(at(cwd));
+  const driveRoot = '/' + cwd.split('/').slice(1, 3).join('/');
+  await controller.change(driveRoot, signal, () => {});
+  await waitFor(at(driveRoot));
+  assert.ok((await io.list(driveRoot)).entries.length > 0);
+  await controller.change(cwd, signal, () => {});
+  await waitFor(at(cwd));
+  const nestedStart = output.length;
+  send("PS1='CYGWIN-NESTED> ' /bin/bash --noprofile --norc -i\r");
+  await waitFor(() => output.slice(nestedStart).includes('CYGWIN-NESTED> '));
+  await assert.rejects(io.cwd(), { code: 'cygwinIntegrationUnavailable' });
+  await assert.rejects(io.list(cwd), { code: 'unavailable' });
+  send('exit\r');
+  await waitFor(at(cwd));
+  other.write('exit\r');
+  send('exit\r');
+});

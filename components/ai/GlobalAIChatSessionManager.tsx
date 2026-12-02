@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Download, FolderInput, MoreHorizontal, Pencil, Search, Trash2, X } from 'lucide-react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { CheckSquare, Download, FolderInput, MoreHorizontal, Pencil, RefreshCw, Search, Square, Trash2, X } from 'lucide-react';
 import type { AISession, ExternalAgentConfig } from '../../infrastructure/ai/types';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { cn } from '../../lib/utils';
@@ -15,6 +15,7 @@ import {
 } from '../ui/select';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { SESSION_HISTORY_ROW_CLASSNAMES } from './sessionHistoryLayout';
+import { GlobalSessionSelectionContext } from './sessionHistorySelectionContext';
 import { formatRelativeTime } from '../AIChatSessionHistoryDrawer';
 import {
   buildGlobalManagerRows,
@@ -28,7 +29,11 @@ import {
 // -------------------------------------------------------------------
 // Global AI Session Manager
 // -------------------------------------------------------------------
-// History can be inspected without moving the chat into the current panel.
+// Scope-agnostic view over all saved AI chats. Clicking any chat opens
+// it directly in the viewing panel (automatically attaching past chats
+// to the current panel). Secondary management actions (rename, export,
+// move to another open terminal/workspace, confirm-gated delete) live
+// inside a single overflow menu so rows stay calm and scannable.
 // -------------------------------------------------------------------
 
 interface GlobalAIChatSessionManagerProps {
@@ -52,12 +57,17 @@ interface GlobalAIChatSessionManagerProps {
   onRebind: (sessionId: string, target: GlobalManagerScopeTarget) => void;
   onRename?: (sessionId: string, title: string) => void;
   onDelete: (sessionId: string) => void;
+  onDeleteMany?: (sessionIds: string[]) => void;
+  /** Re-run LLM title generation for an existing chat (no placeholder gate). */
+  onRegenerateTitle?: (sessionId: string) => void;
   onExport: (sessionId: string) => void;
+  /** Optional controlled selection mode; falls back to SessionHistoryDrawer context. */
+  selectionMode?: boolean;
+  onSelectionModeChange?: (active: boolean) => void;
 }
 
 const MANAGER_RENDER_BATCH = 80;
 const MANAGER_RENDER_STEP = 60;
-const SESSION_COLUMNS = 'grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)_1rem] items-center gap-1.5';
 
 export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProps> = ({
   sessions,
@@ -75,20 +85,43 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
   onRebind,
   onRename,
   onDelete,
+  onDeleteMany,
+  onRegenerateTitle,
   onExport,
+  selectionMode: controlledSelectionMode,
+  onSelectionModeChange,
 }) => {
-  const { t, resolvedLocale } = useI18n();
+  const { t } = useI18n();
+  const selectionContext = useContext(GlobalSessionSelectionContext);
   const [searchQuery, setSearchQuery] = useState('');
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const [renderCount, setRenderCount] = useState(MANAGER_RENDER_BATCH);
   const [deleteTarget, setDeleteTarget] = useState<AISession | null>(null);
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
   const [moveSession, setMoveSession] = useState<AISession | null>(null);
   const [openMenuSessionId, setOpenMenuSessionId] = useState<string | null>(null);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [uncontrolledSelectionMode, setUncontrolledSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [renameDraft, setRenameDraft] = useState('');
-  const [previewSessionId, setPreviewSessionId] = useState<string | null>(null);
-  const [previewLimit, setPreviewLimit] = useState(MANAGER_RENDER_BATCH);
   const renameInputRef = useRef<HTMLInputElement>(null);
+
+  const selectionMode =
+    controlledSelectionMode ?? selectionContext?.selectionMode ?? uncontrolledSelectionMode;
+  const setSelectionMode = useCallback(
+    (active: boolean) => {
+      if (controlledSelectionMode !== undefined) {
+        onSelectionModeChange?.(active);
+      } else if (selectionContext) {
+        selectionContext.setSelectionMode(active);
+        onSelectionModeChange?.(active);
+      } else {
+        setUncontrolledSelectionMode(active);
+        onSelectionModeChange?.(active);
+      }
+    },
+    [controlledSelectionMode, onSelectionModeChange, selectionContext],
+  );
 
   const rows = useMemo(
     () => buildGlobalManagerRows({
@@ -128,9 +161,28 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
     if (renamingSessionId) renameInputRef.current?.focus();
   }, [renamingSessionId]);
 
+  useEffect(() => {
+    if (!selectionMode) {
+      setSelectedIds(new Set());
+      setBulkDeleteConfirmOpen(false);
+    }
+  }, [selectionMode]);
+
+  const rowSessionIds = useMemo(
+    () => new Set(rows.map((row) => row.session.id)),
+    [rows],
+  );
+  const activeSelectedIds = useMemo(() => {
+    if (selectedIds.size === 0) return selectedIds;
+    const next = new Set<string>();
+    selectedIds.forEach((id) => {
+      if (rowSessionIds.has(id)) next.add(id);
+    });
+    return next;
+  }, [selectedIds, rowSessionIds]);
+
   const displayedRows = filteredRows.slice(0, renderCount);
   const hiddenRowCount = Math.max(0, filteredRows.length - renderCount);
-  const preview = rows.find(row => row.session.id === previewSessionId);
 
   const commitDelete = () => {
     if (!deleteTarget) return;
@@ -150,6 +202,50 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
     }
     setRenamingSessionId(null);
     setRenameDraft('');
+  };
+
+  const toggleSelected = (sessionId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(sessionId)) next.delete(sessionId); else next.add(sessionId);
+      return next;
+    });
+  };
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setBulkDeleteConfirmOpen(false);
+  }, [setSelectionMode]);
+
+  useEffect(() => {
+    if (!selectionMode || bulkDeleteConfirmOpen || renamingSessionId) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        exitSelectionMode();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectionMode, bulkDeleteConfirmOpen, renamingSessionId, exitSelectionMode]);
+
+  const toggleSelectAll = () => {
+    const visibleIds = displayedRows.map((row) => row.session.id);
+    setSelectedIds((prev) => {
+      const allSelected = visibleIds.length > 0 && visibleIds.every((id) => prev.has(id));
+      return allSelected ? new Set() : new Set(visibleIds);
+    });
+  };
+  const commitBulkDelete = () => {
+    if (activeSelectedIds.size === 0) return;
+    const ids = [...activeSelectedIds];
+    if (onDeleteMany) onDeleteMany(ids);
+    else ids.forEach((id) => onDelete(id));
+    exitSelectionMode();
+  };
+  const commitBulkRegenerate = () => {
+    if (!onRegenerateTitle || activeSelectedIds.size === 0) return;
+    activeSelectedIds.forEach((id) => onRegenerateTitle(id));
   };
 
   const getOtherMoveTargets = (session: AISession) =>
@@ -184,69 +280,8 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
       const focused = onFocusScope(row.activeElsewhereTarget);
       if (focused !== false) return;
     }
-    if (row.isCurrentView || row.isCurrentActive) {
-      onSelect(row.session.id);
-      return;
-    }
-    setPreviewLimit(MANAGER_RENDER_BATCH);
-    setPreviewSessionId(row.session.id);
+    onSelect(row.session.id);
   };
-
-  if (preview) {
-    const messages = preview.session.messages.filter(message => message.role === 'user' || message.role === 'assistant');
-    return (
-      <div className="flex flex-1 min-h-0 flex-col" data-section="ai-manager-preview">
-        <div className="flex items-center gap-2 border-b border-border/30 px-3 py-2">
-          <button
-            type="button"
-            onClick={() => setPreviewSessionId(null)}
-            aria-label={t('common.back')}
-            className="shrink-0 text-muted-foreground hover:text-foreground"
-          >
-            <ArrowLeft size={15} />
-          </button>
-          <span className="min-w-0 flex-1 truncate text-sm" title={preview.title}>{preview.title}</span>
-          {currentScopeTargetId && (
-            <button
-              type="button"
-              className="shrink-0 text-xs text-primary hover:underline"
-              onClick={() => {
-                onRebind(preview.session.id, {
-                  type: currentScopeType,
-                  targetId: currentScopeTargetId,
-                  label: '',
-                  hostIds: currentScopeHostIds?.length ? [...currentScopeHostIds] : undefined,
-                });
-                setPreviewSessionId(null);
-              }}
-            >
-              {t('ai.chat.managerContinueHere')}
-            </button>
-          )}
-        </div>
-        <ScrollArea className="flex-1">
-          <div className="space-y-3 px-3 py-3">
-            {messages.length > previewLimit && (
-              <button type="button" className="text-xs text-primary hover:underline"
-                onClick={() => setPreviewLimit(limit => limit + MANAGER_RENDER_STEP)}
-              >
-                {t('ai.chat.managerEarlierMessages')}
-              </button>
-            )}
-            {messages.slice(-previewLimit).map(message => (
-              <div key={message.id} className="rounded-md bg-muted/40 p-2 text-sm">
-                <div className="mb-1 text-xs font-medium text-muted-foreground">
-                  {message.role === 'user' ? t('ai.chat.managerYou') : preview.agentLabel}
-                </div>
-                <div className="whitespace-pre-wrap break-words">{message.content}</div>
-              </div>
-            ))}
-            {messages.length === 0 && <p className="text-xs text-muted-foreground">{t('ai.chat.managerNoMessages')}</p>}
-          </div>
-        </ScrollArea>
-      </div>
-    );
-  }
 
   return (
     <div className="flex-1 flex flex-col min-h-0" data-section="ai-global-session-manager">
@@ -297,8 +332,56 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
           </Select>
         )}
       </div>
+      {selectionMode && (
+        <div
+          className="px-3 py-1.5 shrink-0 border-b border-border/30 bg-muted/30 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]"
+          data-section="ai-global-session-selection-bar"
+        >
+          <button
+            type="button"
+            onClick={toggleSelectAll}
+            className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground whitespace-nowrap cursor-pointer"
+          >
+            {displayedRows.length > 0 && displayedRows.every((row) => activeSelectedIds.has(row.session.id))
+              ? <CheckSquare size={13} className="text-primary" /> : <Square size={13} />}
+            {t('ai.chat.managerSelectAll')}
+          </button>
+          <span className="text-muted-foreground/60 whitespace-nowrap">
+            {t('ai.chat.managerSelectedCount', { n: String(activeSelectedIds.size) })}
+          </span>
+          <div className="ml-auto flex items-center gap-1">
+            {onRegenerateTitle && (
+              <button
+                type="button"
+                disabled={activeSelectedIds.size === 0}
+                onClick={commitBulkRegenerate}
+                className="flex items-center gap-1 rounded px-2 py-1 text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-40 whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw size={12} />
+                {t('ai.chat.managerRegenerateTitle')}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={activeSelectedIds.size === 0}
+              onClick={() => setBulkDeleteConfirmOpen(true)}
+              className="flex items-center gap-1 rounded px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+            >
+              <Trash2 size={12} />
+              {t('common.delete')}
+            </button>
+            <button
+              type="button"
+              onClick={exitSelectionMode}
+              className="rounded px-2 py-1 text-muted-foreground hover:text-foreground hover:bg-muted whitespace-nowrap cursor-pointer"
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
       <ScrollArea className="flex-1">
-        <div className="px-3" role="table" aria-label={t('ai.chat.allSessions')}>
+        <div className="px-3">
           {filteredRows.length === 0 ? (
             <div className="py-12 text-center">
               <p className="text-[13px] text-muted-foreground/40">
@@ -307,13 +390,6 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
             </div>
           ) : (
             <>
-              <div role="row" className={cn(SESSION_COLUMNS, 'border-b border-border/30 py-2 text-[11px] text-muted-foreground')}>
-                <span role="columnheader" className="truncate">{t('ai.chat.managerColumnChat')}</span>
-                <span role="columnheader" className="truncate">{t('ai.chat.managerColumnAgent')}</span>
-                <span role="columnheader" className="truncate">{t('ai.chat.managerColumnScope')}</span>
-                <span role="columnheader" className="truncate">{t('ai.chat.managerColumnTime')}</span>
-                <span role="columnheader" className="sr-only">{t('ai.chat.managerMoreActions')}</span>
-              </div>
               {hiddenRowCount > 0 && (
                 <button
                   type="button"
@@ -328,91 +404,135 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                 const canMoveElsewhere = otherMoveTargets.length > 0;
                 const isRenaming = renamingSessionId === row.session.id;
                 const isMenuOpen = openMenuSessionId === row.session.id;
-                const historicalScope = row.session.scopeLabel || row.scopeLabel;
-                const lastMessage = new Date(row.lastMessageAt);
+                const subtitleParts: Array<{ text: string; bold: boolean; truncate: boolean }> = [];
+                if (row.scopeLabel) {
+                  subtitleParts.push({ text: row.scopeLabel, bold: true, truncate: true });
+                }
+                subtitleParts.push({ text: row.agentLabel, bold: true, truncate: false });
+                if (row.messageCount > 0) {
+                  subtitleParts.push({
+                    text: t('ai.chat.managerMessagesCount').replace('{n}', String(row.messageCount)),
+                    bold: false,
+                    truncate: false,
+                  });
+                }
 
                 return (
                   <React.Fragment key={row.session.id}>
                     <div
-                      role="row"
-                      tabIndex={0}
+                      role="button"
+                      tabIndex={selectionMode || row.canActivate ? 0 : -1}
                       onClick={() => {
-                        if (!isRenaming) activateRow(row);
+                        if (selectionMode) {
+                          toggleSelected(row.session.id);
+                          return;
+                        }
+                        if (!isRenaming && row.canActivate) activateRow(row);
                       }}
                       onKeyDown={(e) => {
                         if (e.target !== e.currentTarget) return;
-                        if (!isRenaming && (e.key === 'Enter' || e.key === ' ')) {
-                          e.preventDefault();
-                          activateRow(row);
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          if (selectionMode) {
+                            e.preventDefault();
+                            toggleSelected(row.session.id);
+                            return;
+                          }
+                          if (!isRenaming && row.canActivate) {
+                            e.preventDefault();
+                            activateRow(row);
+                          }
                         }
                       }}
                       className={cn(
-                        SESSION_COLUMNS,
-                        'group cursor-pointer border-b border-border/20 py-2.5 text-left transition-colors',
+                        SESSION_HISTORY_ROW_CLASSNAMES.row,
                         row.isCurrentActive
                           ? 'text-foreground'
                           : 'text-foreground/75 hover:text-foreground',
+                        !selectionMode && !row.canActivate && 'cursor-default',
                       )}
                       data-session-id={row.session.id}
                       data-scope-state={row.scopeState}
                     >
-                      <div role="cell" className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {row.isCurrentActive && (
-                            <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
-                              aria-hidden
-                            />
-                          )}
-                          <span className={cn(SESSION_HISTORY_ROW_CLASSNAMES.title, 'shrink')}>
-                            {isRenaming ? (
-                              <Input
-                                ref={renameInputRef}
-                                type="text"
-                                value={renameDraft}
-                                aria-label={t('ai.chat.renameChat')}
-                                onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => {
-                                  e.stopPropagation();
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    commitRename();
-                                  } else if (e.key === 'Escape') {
-                                    e.preventDefault();
-                                    setRenamingSessionId(null);
-                                    setRenameDraft('');
-                                  }
-                                }}
-                                onChange={(e) => setRenameDraft(e.target.value)}
-                                onBlur={commitRename}
-                                className="h-6 text-[12px]"
+                      <div className={cn('min-w-0', selectionMode && 'flex items-center gap-2.5')}>
+                        {selectionMode && (
+                          <button
+                            type="button"
+                            aria-label={t('ai.chat.managerSelectRow')}
+                            aria-pressed={activeSelectedIds.has(row.session.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleSelected(row.session.id);
+                            }}
+                            className="shrink-0 text-muted-foreground/60 hover:text-primary cursor-pointer"
+                          >
+                            {activeSelectedIds.has(row.session.id)
+                              ? <CheckSquare size={14} className="text-primary" />
+                              : <Square size={14} />}
+                          </button>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {row.isCurrentActive && (
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+                                aria-hidden
                               />
-                            ) : (
-                              row.title
                             )}
-                          </span>
-                          {row.isActiveElsewhere && (
-                            <span className="shrink-0 rounded bg-muted px-1 text-[10px] leading-4 text-muted-foreground/75">
-                              {t('ai.chat.managerBadgeActive')}
+                            <span className={cn(SESSION_HISTORY_ROW_CLASSNAMES.title, 'shrink')}>
+                              {isRenaming ? (
+                                <Input
+                                  ref={renameInputRef}
+                                  type="text"
+                                  value={renameDraft}
+                                  aria-label={t('ai.chat.renameChat')}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitRename();
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      setRenamingSessionId(null);
+                                      setRenameDraft('');
+                                    }
+                                  }}
+                                  onChange={(e) => setRenameDraft(e.target.value)}
+                                  onBlur={commitRename}
+                                  className="h-6 text-[12px]"
+                                />
+                              ) : (
+                                row.title
+                              )}
                             </span>
+                            {row.isActiveElsewhere && (
+                              <span className="shrink-0 rounded bg-muted px-1 text-[10px] leading-4 text-muted-foreground/75">
+                                {t('ai.chat.managerBadgeActive')}
+                              </span>
+                            )}
+                          </div>
+                          {subtitleParts.length > 0 && (
+                            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/70 min-w-0">
+                              {subtitleParts.map((part, index) => (
+                                <React.Fragment key={`${row.session.id}-meta-${index}`}>
+                                  {index > 0 && <span aria-hidden>·</span>}
+                                  <span className={cn(
+                                    part.truncate ? 'truncate' : 'shrink-0',
+                                    part.bold && 'font-medium',
+                                  )}>
+                                    {part.text}
+                                  </span>
+                                </React.Fragment>
+                              ))}
+                            </div>
                           )}
                         </div>
-                        {row.messageCount > 0 && (
-                          <div className="mt-0.5 truncate text-[11px] text-muted-foreground/70">
-                            {t('ai.chat.managerMessagesCount').replace('{n}', String(row.messageCount))}
-                          </div>
-                        )}
                       </div>
-                      <div role="cell" className="truncate text-xs text-muted-foreground" title={row.agentLabel}>{row.agentLabel}</div>
-                      <div role="cell" className="truncate text-xs text-muted-foreground" title={historicalScope}>{historicalScope}</div>
-                      <div role="cell" className="min-w-0 truncate text-xs text-muted-foreground">
-                        {Number.isFinite(lastMessage.getTime()) && (
-                          <time dateTime={lastMessage.toISOString()} title={lastMessage.toLocaleString(resolvedLocale)}>
-                            {formatRelativeTime(lastMessage, t)}
-                          </time>
-                        )}
-                      </div>
-                      <div role="cell" className="flex justify-end">
+                      <div className={SESSION_HISTORY_ROW_CLASSNAMES.meta}>
+                        <span className={SESSION_HISTORY_ROW_CLASSNAMES.time}>
+                          {formatRelativeTime(new Date(row.session.updatedAt), t)}
+                        </span>
+                        {!selectionMode && (
                         <Dropdown
                           open={isMenuOpen}
                           onOpenChange={(open) => setOpenMenuSessionId(open ? row.session.id : null)}
@@ -446,6 +566,20 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                               >
                                 <Pencil size={12} className="shrink-0 text-muted-foreground" />
                                 <span>{t('ai.chat.renameChat')}</span>
+                              </button>
+                            )}
+                            {onRegenerateTitle && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenMenuSessionId(null);
+                                  onRegenerateTitle(row.session.id);
+                                }}
+                                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-foreground/85 hover:bg-muted cursor-pointer"
+                              >
+                                <RefreshCw size={12} className="shrink-0 text-muted-foreground" />
+                                <span>{t('ai.chat.managerRegenerateTitle')}</span>
                               </button>
                             )}
                             <button
@@ -491,6 +625,7 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                             </button>
                           </DropdownContent>
                         </Dropdown>
+                        )}
                       </div>
                     </div>
                     {moveSession?.id === row.session.id && (
@@ -550,6 +685,17 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
           if (!open) setDeleteTarget(null);
         }}
         onConfirm={commitDelete}
+      />
+      <ConfirmDialog
+        open={bulkDeleteConfirmOpen && activeSelectedIds.size > 0}
+        title={t('ai.chat.managerBulkDeleteTitle', { n: String(activeSelectedIds.size) })}
+        message={t('ai.chat.managerBulkDeleteMessage', { n: String(activeSelectedIds.size) })}
+        confirmLabel={t('common.delete')}
+        destructive
+        onOpenChange={(open) => {
+          if (!open) setBulkDeleteConfirmOpen(false);
+        }}
+        onConfirm={commitBulkDelete}
       />
     </div>
   );

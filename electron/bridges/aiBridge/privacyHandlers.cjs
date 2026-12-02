@@ -21,7 +21,7 @@ function registerPrivacyHandlers({ ipcMain, validateSender, aiPrivacyService }) 
   ipcMain.handle("netcatty:ai:privacy:transform", (event, request = {}) => {
     if (!validateSender(event)) return { ok: false, error: "Unauthorized" };
     try {
-      if (request.operation !== "redact" && request.operation !== "restore") {
+      if (request.operation !== "redact" && request.operation !== "restore" && request.operation !== "restoreStrict") {
         throw new Error("Invalid AI privacy operation.");
       }
       return {

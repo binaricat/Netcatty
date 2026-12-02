@@ -3475,6 +3475,45 @@
       },
       "additionalProperties": false
     },
+    "ViewOpenLimits": {
+      "const": {
+        "maxParamsBytes": 16384
+      }
+    },
+    "ViewOpenParams": {
+      "type": "object",
+      "required": [
+        "viewId"
+      ],
+      "properties": {
+        "viewId": {
+          "$ref": "#/$defs/ContributionId"
+        },
+        "params": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ViewOpenResult": {
+      "type": "object",
+      "required": [
+        "opened",
+        "focused"
+      ],
+      "properties": {
+        "opened": {
+          "type": "boolean"
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "location": {
+          "$ref": "#/$defs/ViewLocation"
+        }
+      },
+      "additionalProperties": false
+    },
     "PluginViewBadge": {
       "type": "object",
       "required": [
@@ -3573,6 +3612,9 @@
             "stateScope": {
               "type": "string",
               "maxLength": 128
+            },
+            "supportsOptionalCss": {
+              "type": "boolean"
             }
           },
           "additionalProperties": false
@@ -3601,8 +3643,7 @@
             "kind",
             "instanceId",
             "sequence",
-            "mutations",
-            "css"
+            "mutations"
           ],
           "properties": {
             "kind": {
@@ -3655,6 +3696,27 @@
             },
             "event": {
               "$ref": "#/$defs/HostDrawnViewEvent"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "instanceId"
+          ],
+          "properties": {
+            "kind": {
+              "const": "host-ui.activate"
+            },
+            "instanceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "params": {
+              "$ref": "#/$defs/JsonValue"
             }
           },
           "additionalProperties": false
@@ -10162,6 +10224,60 @@
         "handleId": {
           "type": "string",
           "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HostFileHandleBindRequest": {
+      "type": "object",
+      "required": [
+        "handleId"
+      ],
+      "properties": {
+        "handleId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HostFileHandleReopenRequest": {
+      "type": "object",
+      "required": [
+        "bindingToken"
+      ],
+      "properties": {
+        "bindingToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "readAs": {
+          "enum": [
+            "bytes",
+            "utf8"
+          ]
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        }
+      },
+      "additionalProperties": false
+    },
+    "HostFileHandleRevokeRequest": {
+      "type": "object",
+      "required": [
+        "bindingToken"
+      ],
+      "properties": {
+        "bindingToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
         }
       },
       "additionalProperties": false

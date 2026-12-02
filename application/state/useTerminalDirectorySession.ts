@@ -7,7 +7,7 @@ import { createTerminalDirectoryController } from './terminalDirectoryController
 import { registerTerminalDirectory } from './terminalDirectoryRegistry';
 import { directoryChangeCommand, COMPLETE_DIRECTORY_CAPABILITIES, type WindowsDirectoryShell } from '../../domain/directoryPicker';
 import type { DirectoryPathFlavor } from '../../domain/directoryPath';
-import { isDiscoveredGitBash } from '../../lib/localShell';
+import { isDiscoveredCygwin, isDiscoveredGitBash } from '../../lib/localShell';
 
 export function useTerminalDirectorySession(options: {
   sessionId: string;
@@ -36,16 +36,18 @@ export function useTerminalDirectorySession(options: {
     let unregister = () => {};
     const register = (pathFlavor: DirectoryPathFlavor = 'posix', integration?: WindowsDirectoryShell) => {
       if (!isCurrent()) return;
+      const sessionFilesystem = integration === 'wsl' || integration === 'cygwin';
       const controller = createTerminalDirectoryController({
         sessionId,
+        localPosixSessionId: local && !integration ? backendId : undefined,
         io: createTerminalDirectoryIO(bridge, backendId, {
           local, hostname: host.hostname, username: host.username || 'root', port: host.port,
           encoding: host.sftpEncoding,
           pathFlavor,
           windowsShell: integration,
         }, isCurrent),
-        target: { authority: `${integration === 'wsl' ? 'wsl' : local ? 'local' : 'ssh'}:${backendId}`, pathFlavor },
-        trustOsc7: integration !== 'wsl',
+        target: { authority: `${sessionFilesystem ? integration : local ? 'local' : 'ssh'}:${backendId}`, pathFlavor },
+        trustOsc7: !sessionFilesystem,
         capabilities: COMPLETE_DIRECTORY_CAPABILITIES,
         buildChangeCommand: path => directoryChangeCommand(path, integration ?? 'posix', pathFlavor),
         isCurrent,
@@ -67,6 +69,8 @@ export function useTerminalDirectorySession(options: {
             register('posix', 'wsl');
           } else if (isDiscoveredGitBash(host.localShell, shells?.find(item => item.id === 'git-bash')?.command)) {
             register('win32', 'git-bash');
+          } else if (isDiscoveredCygwin(host.localShell, shells?.find(item => item.id === 'cygwin')?.command)) {
+            register('posix', 'cygwin');
           }
         }
       }).catch(() => {});

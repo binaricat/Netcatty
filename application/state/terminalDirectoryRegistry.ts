@@ -2,6 +2,7 @@ import type { TerminalDirectoryController } from './terminalDirectoryController'
 
 const sessions = new Map<string, TerminalDirectoryController>();
 const consumers = new Map<string, number>();
+const refreshListeners = new Map<string, Set<() => void>>();
 const scheduledRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
 const OUTPUT_SETTLE_MS = 150;
 
@@ -36,10 +37,24 @@ export function observeTerminalDirectory(id: string) {
     else { consumers.delete(id); cancelScheduledRefresh(id); }
   };
 }
+export function subscribeTerminalDirectoryRefresh(id: string, listener: () => void) {
+  const listeners = refreshListeners.get(id) ?? new Set<() => void>();
+  listeners.add(listener);
+  refreshListeners.set(id, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) refreshListeners.delete(id);
+  };
+}
+
 /** Called by the existing command completion path, only while chips are visible. */
 export function refreshObservedTerminalDirectory(id: string) {
   cancelScheduledRefresh(id);
-  if (consumers.has(id)) void sessions.get(id)?.refresh().catch(() => {});
+  const controller = consumers.has(id) ? sessions.get(id) : undefined;
+  if (!controller) return;
+  void controller.refresh().then(() => {
+    if (sessions.get(id) === controller) refreshListeners.get(id)?.forEach(listener => listener());
+  }).catch(() => {});
 }
 
 /**

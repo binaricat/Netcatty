@@ -52,6 +52,8 @@ function baseProps() {
     onRebind: (_sessionId: string, _target: { type: string; targetId: string; hostIds?: string[] }) => {},
     onRename: undefined as ((_sessionId: string, _title: string) => void) | undefined,
     onDelete: (_sessionId: string) => {},
+    onDeleteMany: undefined as ((_ids: string[]) => void) | undefined,
+    onRegenerateTitle: undefined as ((_sessionId: string) => void) | undefined,
     onExport: (_sessionId: string) => {},
   };
 }
@@ -222,7 +224,7 @@ test("manager lists chats from every scope with host context and no detached jar
   }
 });
 
-test("viewing history does not move it until Continue here is selected", async () => {
+test("clicking any row opens it directly; overflow menu handles export", async () => {
   const dom = installDomEnvironment();
   const restoreGlobals = installRadixGlobals(dom);
   try {
@@ -234,30 +236,15 @@ test("viewing history does not move it until Continue here is selected", async (
     ];
     const selected: string[] = [];
     const exported: string[] = [];
-    const moved: string[] = [];
     props.onSelect = (id) => selected.push(id);
     props.onExport = (id) => exported.push(id);
-    props.onRebind = (id) => moved.push(id);
     const renderer = await renderManager(dom, props);
 
-    assert.deepEqual(
-      Array.from(renderer.container.querySelectorAll('[role="columnheader"]')).slice(0, 4).map(el => el.textContent),
-      ['Chat', 'Agent', 'Workspace / terminal', 'Last message'],
-    );
-    const clickRow = (id: string) => dispatchDomEvent(
-      rows(renderer).find(el => el.dataset.sessionId === id)!,
-      new dom.window.MouseEvent("click", { bubbles: true }),
-    );
-    await clickRow('here');
-    await clickRow('gone');
-    const preview = renderer.container.querySelector('[data-section="ai-manager-preview"]')!;
-    assert.match(preview.textContent ?? '', /hello/);
-    assert.deepEqual(selected, ['here']);
-    assert.deepEqual(moved, []);
-    const continueHere = Array.from(preview.querySelectorAll('button'))
-      .find(button => button.textContent === t('ai.chat.managerContinueHere'))!;
-    await dispatchDomEvent(continueHere, new dom.window.MouseEvent("click", { bubbles: true }));
-    assert.deepEqual(moved, ['gone']);
+    for (const id of ["here", "other", "gone"]) {
+      const row = rows(renderer).find((el) => el.dataset.sessionId === id)!;
+      await dispatchDomEvent(row, new dom.window.MouseEvent("click", { bubbles: true }));
+    }
+    assert.deepEqual(selected, ["here", "other", "gone"], "every row is 1-click openable");
 
     await clickMenuItemInRow(dom, renderer, "other", t("ai.chat.managerExportOne"));
     assert.deepEqual(exported, ["other"]);
@@ -269,7 +256,7 @@ test("viewing history does not move it until Continue here is selected", async (
     )!;
     await dispatchDomEvent(menuTrigger, new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await dispatchDomEvent(menuTrigger, new dom.window.KeyboardEvent("keydown", { key: " ", bubbles: true }));
-    assert.deepEqual(selected, ["here"], "nested button keydown does not activate the row");
+    assert.deepEqual(selected, ["here", "other", "gone"], "nested button keydown does not activate the row");
   } finally {
     restoreGlobals();
     dom.cleanup();
@@ -501,7 +488,7 @@ test("history drawer hosts the manager behind a current/all toggle", async () =>
   }
 });
 
-test("active chats focus their owning panel and past chats open the history preview", async () => {
+test("clicking an active-elsewhere chat jumps to its open panel instead of moving it; past chats still open directly", async () => {
   const dom = installDomEnvironment();
   try {
     const props = baseProps();
@@ -532,14 +519,13 @@ test("active chats focus their owning panel and past chats open the history prev
       { type: "terminal", targetId: "t-2" },
       { type: "workspace", targetId: "w-1" },
     ]);
-    assert.deepEqual(selected, []);
-    assert.ok(renderer.container.querySelector('[data-section="ai-manager-preview"]'));
+    assert.deepEqual(selected, ["past-chat"]);
   } finally {
     dom.cleanup();
   }
 });
 
-test("a failed jump to the owning panel falls back to history preview", async () => {
+test("clicking an active-elsewhere chat falls back to opening locally when focusing the target panel fails", async () => {
   const dom = installDomEnvironment();
   try {
     const props = baseProps();
@@ -553,9 +539,190 @@ test("a failed jump to the owning panel falls back to history preview", async ()
     const renderer = await renderManager(dom, props);
 
     await dispatchDomEvent(rows(renderer)[0], new dom.window.MouseEvent("click", { bubbles: true }));
-    assert.deepEqual(selected, []);
-    assert.ok(renderer.container.querySelector('[data-section="ai-manager-preview"]'));
+    assert.deepEqual(selected, ["elsewhere-term"]);
   } finally {
+    dom.cleanup();
+  }
+});
+
+test("subtitle styling keeps agent label emphasized and message count normal when scopeLabel is empty", async () => {
+  const dom = installDomEnvironment();
+  try {
+    const props = baseProps();
+    props.sessions = [
+      makeSession({ id: "no-scope-label", title: "Orphan chat", scope: { type: "terminal", targetId: "t-gone" } }),
+    ];
+    const renderer = await renderManager(dom, props);
+    const row = rows(renderer)[0];
+    const spans = Array.from(row.querySelectorAll("span")).filter((el) => !el.getAttribute("aria-hidden"));
+    const agentSpan = spans.find((el) => el.textContent === "Catty Agent");
+    const countSpan = spans.find((el) => (el.textContent ?? "").includes("1"));
+    assert.ok(agentSpan?.className.includes("font-medium"));
+    assert.ok(!agentSpan?.className.includes("truncate"));
+    assert.ok(countSpan);
+    assert.ok(!countSpan.className.includes("font-medium"));
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test("selection mode is triggered from the drawer overflow menu, confirms bulk delete, and supports Cancel/Escape/tab exit", async () => {
+  const dom = installDomEnvironment();
+  const restoreGlobals = installRadixGlobals(dom);
+  try {
+    const { SessionHistoryDrawer } = await import("../AIChatSessionHistoryDrawer.tsx");
+    const { GlobalAIChatSessionManager } = await import("./GlobalAIChatSessionManager.tsx");
+    const { I18nProvider } = await import("../../application/i18n/I18nProvider.tsx");
+    const { TooltipProvider } = await import("../ui/tooltip.tsx");
+    const renderer = await createDomRenderer(dom.document);
+
+    const props = baseProps();
+    props.sessions = [
+      makeSession({ id: "s-a", title: "A" }),
+      makeSession({ id: "s-b", title: "B" }),
+    ];
+    const deletedMany: string[][] = [];
+    const regenerated: string[] = [];
+    const activated: string[] = [];
+    props.onDeleteMany = (ids) => deletedMany.push(ids);
+    props.onRegenerateTitle = (id) => regenerated.push(id);
+    props.onSelect = (id) => activated.push(id);
+
+    await renderer.render(
+      <I18nProvider locale="en">
+        <TooltipProvider>
+          <SessionHistoryDrawer
+            sessions={props.sessions}
+            activeSessionId="s-a"
+            onSelect={() => {}}
+            onDelete={() => {}}
+            onExportSessions={() => {}}
+            onClose={() => {}}
+            globalManager={<GlobalAIChatSessionManager {...props} />}
+          />
+        </TooltipProvider>
+      </I18nProvider>,
+    );
+
+    const openHeaderMenu = async () => {
+      const trigger = renderer.container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${t("ai.chat.managerMoreActions")}"]`,
+      );
+      assert.ok(trigger, "drawer overflow trigger present");
+      await dispatchDomEvent(trigger, new dom.window.MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+
+    // On the default "Current chats" tab, "Select chats" is not shown in the overflow menu.
+    await openHeaderMenu();
+    const scopedSelectItem = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"));
+    assert.equal(scopedSelectItem, undefined, "Select chats is hidden on current tab");
+    // Close header menu before switching tabs.
+    await openHeaderMenu();
+
+    // Switch to the "All chats" tab.
+    const tabs = renderer.container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    await dispatchDomEvent(tabs[1], new dom.window.MouseEvent("click", { bubbles: true }));
+
+    // Search/filter bar must not contain an inline selection toggle button.
+    const manager = renderer.container.querySelector('[data-section="ai-global-session-manager"]')!;
+    assert.equal(
+      manager.querySelector(`button[aria-label="${t("ai.chat.managerToggleSelection")}"]`),
+      null,
+      "no standalone selection button in filter bar",
+    );
+
+    // Trigger selection mode from the drawer's top-right overflow menu.
+    await openHeaderMenu();
+    const selectItem = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"));
+    assert.ok(selectItem, "Select chats menu item present on All chats tab");
+    await dispatchDomEvent(selectItem, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.ok(
+      manager.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      "selection action bar opens",
+    );
+
+    // Clicking Cancel exits selection mode cleanly.
+    const cancelBtn = Array.from(
+      manager.querySelectorAll<HTMLButtonElement>('[data-section="ai-global-session-selection-bar"] button'),
+    ).find((b) => b.textContent?.trim() === t("common.cancel"));
+    assert.ok(cancelBtn, "Cancel button present in selection bar");
+    await dispatchDomEvent(cancelBtn, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.equal(
+      manager.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      null,
+      "Cancel exits selection mode",
+    );
+
+    // Re-enter selection mode, verify Escape exits, then re-enter for bulk actions.
+    await openHeaderMenu();
+    const selectItem2 = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"))!;
+    await dispatchDomEvent(selectItem2, new dom.window.MouseEvent("click", { bubbles: true }));
+    await dispatchDomEvent(dom.window, new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(
+      manager.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      null,
+      "Escape exits selection mode",
+    );
+
+    // Switching back to "Current chats" and returning to "All chats" clears selection mode.
+    await openHeaderMenu();
+    const selectItemTab = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"))!;
+    await dispatchDomEvent(selectItemTab, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.ok(
+      manager.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      "selection bar open before tab switch",
+    );
+    await dispatchDomEvent(tabs[0], new dom.window.MouseEvent("click", { bubbles: true }));
+    await dispatchDomEvent(tabs[1], new dom.window.MouseEvent("click", { bubbles: true }));
+    const managerAfterTabSwitch = renderer.container.querySelector('[data-section="ai-global-session-manager"]')!;
+    assert.equal(
+      managerAfterTabSwitch.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      null,
+      "switching away from All chats resets selection mode",
+    );
+
+    await openHeaderMenu();
+    const selectItem3 = Array.from(dom.document.body.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.trim() === t("ai.chat.managerToggleSelection"))!;
+    await dispatchDomEvent(selectItem3, new dom.window.MouseEvent("click", { bubbles: true }));
+
+    // Clicking and keyboard-activating rows toggles selection instead of opening the chat.
+    await dispatchDomEvent(rows(renderer)[0], new dom.window.MouseEvent("click", { bubbles: true }));
+    await dispatchDomEvent(rows(renderer)[1], new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    assert.deepEqual(activated, []);
+
+    const bulkRegen = Array.from(
+      managerAfterTabSwitch.querySelectorAll<HTMLButtonElement>('[data-section="ai-global-session-selection-bar"] button'),
+    ).find((b) => b.textContent?.includes(t("ai.chat.managerRegenerateTitle")));
+    assert.ok(bulkRegen, "bulk regenerate button present");
+    await dispatchDomEvent(bulkRegen, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(regenerated.sort(), ["s-a", "s-b"]);
+
+    // Bulk delete is confirm-gated.
+    const bulkDelete = Array.from(
+      managerAfterTabSwitch.querySelectorAll<HTMLButtonElement>('[data-section="ai-global-session-selection-bar"] button'),
+    ).find((b) => b.textContent?.includes(t("common.delete")));
+    assert.ok(bulkDelete, "bulk delete button present");
+    await dispatchDomEvent(bulkDelete, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(deletedMany, [], "no bulk deletion before confirmation");
+
+    const confirmButton = dom.document.body.querySelector<HTMLButtonElement>("button.bg-destructive");
+    assert.ok(confirmButton, "destructive confirm button rendered for bulk delete");
+    await dispatchDomEvent(confirmButton, new dom.window.MouseEvent("click", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(deletedMany, [["s-a", "s-b"]]);
+    assert.equal(
+      managerAfterTabSwitch.querySelector('[data-section="ai-global-session-selection-bar"]'),
+      null,
+      "selection mode exits after confirmed bulk delete",
+    );
+  } finally {
+    restoreGlobals();
     dom.cleanup();
   }
 });

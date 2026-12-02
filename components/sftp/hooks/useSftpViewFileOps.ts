@@ -1,5 +1,10 @@
 import { useCallback, useRef, useState } from "react";
-import type { SftpFileEntry } from "../../../types";
+import type { Host, SftpFileEntry } from "../../../types";
+import { getExternalEditorLabel } from "../../../domain/externalEditor";
+import {
+  getExternalEditorSettingsSnapshot,
+  launchRemoteExternalEditor,
+} from "../../../application/state/useExternalEditorSettings";
 import type { TransferStatus } from "../../../domain/models";
 import { getParentPath, joinTransferTargetPath } from "../../../application/state/sftp/utils";
 import {
@@ -12,7 +17,10 @@ import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge"
 import { getFileExtension, getLanguageId, FileOpenerType, SystemAppInfo } from "../../../lib/sftpFileUtils";
 import { isNavigableDirectory } from "../utils";
 import { resolveDownloadSourceSnapshot } from "../../../application/state/sftp/downloadSourceSnapshot";
-import { getSftpDownloadDialogDirectoryOptions } from "../../../application/state/sftp/downloadLocation";
+import {
+  getSftpDownloadDialogDirectoryOptions,
+  rememberSftpDownloadDirectory,
+} from "../../../application/state/sftp/downloadLocation";
 import { reportSftpUploadResults } from "../reportSftpUploadResults";
 import { editorTabStore } from "../../../application/state/editorTabStore";
 import { popOutEditorTab } from "../../../application/state/editorWindowClient";
@@ -361,6 +369,59 @@ export const useSftpViewFileOps = ({
     [handleOpenFileWithForSide],
   );
 
+  const handleOpenInExternalEditorForSide = useCallback(
+    (side: "left" | "right", entry: SftpFileEntry, fullPath?: string, host?: Host) => {
+      const pane = side === "left" ? sftpRef.current.leftPane : sftpRef.current.rightPane;
+      const conn = pane.connection;
+      if (!conn || conn.isLocal) return;
+
+      const resolvedFullPath = fullPath ?? sftpRef.current.joinPath(conn.currentPath, entry.name);
+      const settings = getExternalEditorSettingsSnapshot();
+      const editorLabel = getExternalEditorLabel(settings.defaultEditor);
+      const sftpId = getSftpIdForConnection?.(conn.id);
+
+      void launchRemoteExternalEditor({
+        host: {
+          hostId: host?.id ?? conn.hostId,
+          hostname: conn.hostname ?? host?.hostname,
+          port: conn.port ?? host?.port,
+          username: conn.username ?? host?.username,
+          label: host?.label ?? conn.hostLabel,
+        },
+        remotePath: resolvedFullPath,
+        kind: isNavigableDirectory(entry) ? "dir" : "file",
+        sessionId: conn.sourceSessionId,
+        sftpId,
+        settings,
+      }).then(() => {
+        toast.success(
+          t("terminal.externalEditor.opened", { editor: editorLabel, path: resolvedFullPath }),
+          editorLabel,
+        );
+      }).catch((error) => {
+        logger.error("[SftpView] Failed to open remote path in external editor:", error);
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : t("terminal.externalEditor.failed", { editor: editorLabel }),
+          editorLabel,
+        );
+      });
+    },
+    [getSftpIdForConnection, sftpRef, t],
+  );
+
+  const onOpenInExternalEditorLeft = useCallback(
+    (entry: SftpFileEntry, fullPath?: string, host?: Host) =>
+      handleOpenInExternalEditorForSide("left", entry, fullPath, host),
+    [handleOpenInExternalEditorForSide],
+  );
+  const onOpenInExternalEditorRight = useCallback(
+    (entry: SftpFileEntry, fullPath?: string, host?: Host) =>
+      handleOpenInExternalEditorForSide("right", entry, fullPath, host),
+    [handleOpenInExternalEditorForSide],
+  );
+
   const handleUploadExternalFilesForSide = useCallback(
     async (side: "left" | "right", dataTransfer: DataTransfer, targetPath?: string) => {
       try {
@@ -469,6 +530,7 @@ export const useSftpViewFileOps = ({
           getSftpDownloadDialogDirectoryOptions(),
         );
         if (!destination) return null;
+        rememberSftpDownloadDirectory(destination);
         localDirectory = destination;
         continue;
       }
@@ -547,6 +609,7 @@ export const useSftpViewFileOps = ({
             getSftpDownloadDialogDirectoryOptions(),
           );
           if (!selectedDirectory) return;
+          rememberSftpDownloadDirectory(selectedDirectory);
 
           // The picker may stay open while the remote entry changes again.
           const selectedSnapshot = await resolveDownloadSourceSnapshot(
@@ -601,6 +664,7 @@ export const useSftpViewFileOps = ({
           getSftpDownloadDialogDirectoryOptions(),
         );
         if (!targetPath) return;
+        rememberSftpDownloadDirectory(getParentPath(targetPath));
 
         const selectedSnapshot = await resolveDownloadSourceSnapshot(
           statSftp,
@@ -793,6 +857,7 @@ export const useSftpViewFileOps = ({
         getSftpDownloadDialogDirectoryOptions(),
       );
       if (!selectedDirectory) return;
+      rememberSftpDownloadDirectory(selectedDirectory);
 
       if (parents.every((parent) => parent === parents[0]) && files.every((file) => file.type !== "symlink")) {
         try {
@@ -982,6 +1047,8 @@ export const useSftpViewFileOps = ({
     onOpenFileWithSystemDefaultRight,
     onOpenFileWithLeft,
     onOpenFileWithRight,
+    onOpenInExternalEditorLeft,
+    onOpenInExternalEditorRight,
     onDownloadFileLeft,
     onDownloadFileRight,
     onExtractArchiveLeft,

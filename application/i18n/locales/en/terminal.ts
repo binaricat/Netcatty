@@ -2,6 +2,8 @@ import type { Messages } from '../types';
 
 export const enTerminalMessages: Messages = {
   'terminal.directory.open': 'Current directory: {path}. Change directory',
+  'terminal.gitBranch.current': 'Git branch: {{value}}',
+  'terminal.gitBranch.detached': 'Detached HEAD: {{value}}',
   'terminal.directory.unknown': 'Directory unknown',
   'terminal.directory.search': 'Search child directories...',
   'terminal.directory.directories': 'Directories',
@@ -16,6 +18,7 @@ export const enTerminalMessages: Messages = {
   'terminal.directory.cmdIntegrationUnavailable': 'Waiting for a directory report from the original Command Prompt session.',
   'terminal.directory.gitBashIntegrationUnavailable': 'Waiting for an accessible directory from the original Git Bash session.',
   'terminal.directory.wslIntegrationUnavailable': 'Waiting for an idle Bash session in the selected WSL distribution.',
+  'terminal.directory.cygwinIntegrationUnavailable': 'Waiting for Cygwin Bash to return to an idle prompt.',
   'terminal.directory.nonFilesystem': 'The current PowerShell location is not a filesystem directory.',
   'terminal.directory.busy': 'Wait for an empty shell prompt.',
   'terminal.directory.readFailed': 'Could not read this directory. Try refreshing.',
@@ -469,6 +472,7 @@ export const enTerminalMessages: Messages = {
   'cloudSync.localBackups.reason.beforeRestore': 'Before restore',
   'cloudSync.localBackups.versionChange': '{from} -> {to}',
   'cloudSync.localBackups.counts': '{hosts} hosts, {keys} keys, {snippets} snippets, {notes} notes',
+  'cloudSync.localBackups.aiCounts': '{sessions} AI chats, {settings} settings',
   'cloudSync.localBackups.restore': 'Restore',
   'cloudSync.localBackups.restoreSuccess': 'Local backup restored.',
   'cloudSync.localBackups.restoreFailedTitle': 'Restore failed',
@@ -619,6 +623,10 @@ export const enTerminalMessages: Messages = {
   'keychain.export.scriptPlaceholder': 'Export script...',
   'keychain.export.missingCredentials':
     'Host has no saved password or key. Please add password credentials to the host first.',
+  'keychain.export.missingPublicKey':
+    'This key has no public key. Open Edit, paste the public key, then try Export and Attach again.',
+  'keychain.export.missingPublicKeyNote':
+    'This key has no public key. Paste it in the key editor before exporting.',
   'keychain.export.successTitle': 'Export Successful',
   'keychain.export.successMessage': 'Public key exported and attached to {host}',
   'keychain.export.failedTitle': 'Export Failed',
@@ -695,6 +703,7 @@ export const enTerminalMessages: Messages = {
   'tabs.logPrefix': 'Log:',
   'tabs.logLocal': 'Local',
   'tabs.copyTab': 'Copy Tab',
+  'tabs.addSessionToWorkspace': 'Add Session to Workspace',
   'tabs.duplicateSession': 'Duplicate Session',
   'tabs.copyTabToNewWindow': 'Copy Tab to New Window',
   'tabs.copyTabToNewWindowFailed': 'Failed to open tab in a new window',
@@ -988,4 +997,12 @@ export const enTerminalMessages: Messages = {
   'terminal.browser.allScopeHint': 'Show in every host’s browser.',
   'terminal.browser.downloadLocation': 'Saved to your Downloads folder',
   'terminal.browser.saveAs': 'Save as…',
+  'terminal.externalEditor.opened': 'Opened {path} in {editor}',
+  'terminal.externalEditor.failed': 'Failed to open in {editor}',
+  'terminal.externalEditor.prompt.title': 'Open in {editor}?',
+  'terminal.externalEditor.prompt.desc': 'Remote host {host} requested opening this remote path in {editor}:',
+  'terminal.externalEditor.prompt.deny': 'Deny',
+  'terminal.externalEditor.prompt.allowOnce': 'Allow Once',
+  'terminal.externalEditor.prompt.alwaysTrust': 'Always Trust Host',
+  'terminal.externalEditor.autoSetupConfigured': 'Remote editor commands configured ({editor})',
 };

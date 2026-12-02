@@ -8,6 +8,7 @@ import { selectConnectionLogForTerminalDataCapture } from '../../domain/connecti
 import type { ConnectionLog } from '../../domain/models';
 import type { Host, TerminalSession } from '../../types';
 import {
+  buildSystemRemoteDesktopPayload,
   canOpenCompanionRemoteDesktopSftp,
   computeClipboardUploadProgress,
   formatRecordingDuration,
@@ -154,4 +155,78 @@ test('stampRemoteDesktopSessionEndTimes and handleTerminalDataCaptureImpl stamp 
   assert.equal(updates[0].id, 'log-rdp');
   assert.ok(typeof updates[0].patch.endTime === 'number' && updates[0].patch.endTime > 0);
   assert.equal('terminalData' in updates[0].patch, false);
+});
+
+test('buildSystemRemoteDesktopPayload passes RDP password via payload without embedding it in rdpContent', () => {
+  const rdpHost = {
+    id: 'rdp-1',
+    label: 'Prod Win',
+    hostname: '10.10.0.5',
+    port: 3389,
+    username: 'CORP\\alice',
+    password: 'VaultedPassword123!',
+    group: '',
+    tags: [],
+    os: 'windows',
+    protocol: 'rdp',
+  } as unknown as Host;
+
+  const vaultedPayload = buildSystemRemoteDesktopPayload({
+    host: rdpHost,
+    protocol: 'rdp',
+    keys: [],
+    identities: [],
+  });
+
+  assert.equal(vaultedPayload.protocol, 'rdp');
+  assert.equal(vaultedPayload.username, 'alice');
+  assert.equal(vaultedPayload.domain, 'CORP');
+  assert.equal(vaultedPayload.password, 'VaultedPassword123!');
+  assert.ok(vaultedPayload.rdpContent);
+  assert.equal(vaultedPayload.rdpContent.includes('VaultedPassword123!'), false);
+  assert.match(vaultedPayload.rdpContent, /^prompt for credentials:i:1\r?$/m);
+
+  // Runtime credentials override (typed in auth dialog)
+  const runtimePayload = buildSystemRemoteDesktopPayload({
+    host: rdpHost,
+    protocol: 'rdp',
+    keys: [],
+    identities: [],
+    credentials: {
+      username: 'localadmin',
+      domain: '',
+      password: 'TypedRuntimePassword!',
+    },
+  });
+
+  assert.equal(runtimePayload.username, 'localadmin');
+  assert.equal(runtimePayload.domain, undefined);
+  assert.equal(runtimePayload.password, 'TypedRuntimePassword!');
+  assert.ok(runtimePayload.rdpContent);
+  assert.equal(runtimePayload.rdpContent.includes('TypedRuntimePassword!'), false);
+  assert.match(runtimePayload.rdpContent, /^username:s:localadmin\r?$/m);
+
+  // VNC never passes password on the system client payload
+  const vncHost = {
+    ...rdpHost,
+    id: 'vnc-1',
+    port: 5900,
+    protocol: 'vnc',
+  } as unknown as Host;
+
+  const vncPayload = buildSystemRemoteDesktopPayload({
+    host: vncHost,
+    protocol: 'vnc',
+    keys: [],
+    identities: [],
+    credentials: {
+      username: 'bob',
+      domain: '',
+      password: 'VncPasswordShouldNotPass',
+    },
+  });
+
+  assert.equal(vncPayload.protocol, 'vnc');
+  assert.equal(vncPayload.password, undefined);
+  assert.equal(vncPayload.rdpContent, undefined);
 });

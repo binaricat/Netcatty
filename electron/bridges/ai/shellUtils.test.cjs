@@ -441,6 +441,28 @@ test("isDefaultPosixPromptLine matches Powerline separator idle prompts", () => 
   }
 });
 
+test("Powerline recognition matches Oh My Posh dracula username-only idle prompts", () => {
+  for (const prompt of [
+    "\uE0B6 root \uE0B0 ~ \uE0B0 \u2665 14:43 \uE0B0",
+    "\uE0B6root\uE0B0~\uE0B0\u2665 14:43\uE0B0",
+    "\uE0B6 \uF49C root \uE0B0 ~ \uE0B0 \u2665 14:43 \uE0B0",
+    "\uE0B6\uF49Croot\uE0B0~\uE0B0\u2665 14:43\uE0B0",
+    "root \uE0B0 ~ \uE0B0 \u2665 14:43 \uE0B0",
+    "\uE0B6\uE0B6 root \uE0B0 /opt/src \uE0B0 git:main \uE0B0",
+  ]) {
+    for (const suffix of ["", " "]) {
+      const visiblePrompt = `${prompt}${suffix}`;
+      assert.equal(isDefaultPosixPromptLine(visiblePrompt), true, visiblePrompt);
+      assert.equal(extractTrailingIdlePrompt(`welcome\r\n${visiblePrompt}`), visiblePrompt, visiblePrompt);
+    }
+    for (const input of [" ls", "echo"]) {
+      const line = `${prompt}${input}`;
+      assert.equal(isDefaultPosixPromptLine(line), false, line);
+      assert.equal(extractTrailingIdlePrompt(`welcome\r\n${line}`), "", line);
+    }
+  }
+});
+
 test("Powerline recognition rejects pending input, bare separators, and other PUA endings", () => {
   for (const line of [
     " ubuntu@VM-0-10-ubuntu \uE0B0 /opt/xxxx \uE0B0 ls",
@@ -449,11 +471,19 @@ test("Powerline recognition rejects pending input, bare separators, and other PU
     "~/src \uE0B0 echo hi",
     "proj \uE0B0 ",
     "copied output \uE0B0 ",
+    "\uE0B6 copied output \uE0B0 ~ \uE0B0 ",
+    "\uE0B6 root \uE0B0 proj \uE0B0 ",
+    "\uE0B6 root ~ \uE0B0 ",
+    "\uE0B6 \uF49C\uF49C\uF49C\uF49C\uF49C root \uE0B0 ~ \uE0B0 ",
+    "\uE0B6\uE0B0\uE0B7 ",
     " ubuntu@VM-0-10-ubuntu  /opt/xxxx ",
     ...Array.from({ length: 8 }, (_, i) => String.fromCharCode(0xE0B0 + i))
       .flatMap(separator => [separator, `${separator} `]),
     ...[0xE000, 0xE0AF, 0xE0B8, 0xF000, 0xF8FF]
-      .map(code => `~/src ${String.fromCharCode(code)} `),
+      .flatMap(code => [
+        `~/src ${String.fromCharCode(code)} `,
+        `\uE0B6 root \uE0B0 ~ \uE0B0 \u2665 14:43 ${String.fromCharCode(code)} `,
+      ]),
   ]) {
     assert.equal(isDefaultPosixPromptLine(line), false, line);
     assert.equal(extractTrailingIdlePrompt(`welcome\r\n${line}`), "", line);
@@ -488,10 +518,41 @@ test("isDefaultPosixPromptLine matches short decorative prefixes and keeps the f
   }
 });
 
+test("stacked decorative prefixes preserve the full extracted and tracked prompt", () => {
+  for (const prompt of [
+    ...["\u2718", "\u2714", "\u2717", "\u2713"].flatMap(status => [
+      `${status} \u26A1 root@testhost:~# `,
+      `${status} \u26A1 root@testhost:~#`,
+      `${status} \u26A1 root@testhost \uE0B0 ~ \uE0B0 `,
+      `(venv) ${status} \u26A1 user@host:~# `,
+      `${status} \u279C  netcatty`,
+      `${status} \u279C  netcatty `,
+      `${status} \u279C ~ git:(main) \u2717`,
+      `(venv) ${status} \u279C  netcatty git:(main) \u2713 `,
+    ]),
+    "\u2718 \u2714 \u26A1 root@testhost:~# ",
+    "\u2718 \u2714 \u279C  netcatty ",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(prompt), true, prompt);
+    assert.equal(extractTrailingIdlePrompt(`welcome\r\n${prompt}`), prompt, prompt);
+    const session = {};
+    trackSessionIdlePrompt(session, `welcome\r\n${prompt}`);
+    assert.equal(session.lastIdlePrompt, prompt, prompt);
+    assert.equal(getFreshIdlePrompt(session), prompt, prompt);
+  }
+});
+
 test("decorative prefix recognition rejects pending input and non-decorative prefixes", () => {
   for (const line of [
     "\u26A1 root@testhost:~# echo hi",
     " \u26A1 root@testhost \uE0B0 ~ \uE0B0  ls",
+    "\u2718 \u26A1 root@testhost:~# echo hi",
+    "\u2718 \u26A1 root@testhost \uE0B0 ~ \uE0B0  ls",
+    ...["\u2718", "\u2714", "\u2717", "\u2713"].flatMap(status => [
+      `${status} \u279C  netcatty ls`,
+      `(venv) ${status} \u279C  netcatty git:(main) \u2713 ls`,
+    ]),
+    "\u2718 \u2714 \u279C  netcatty ls",
     "OK root@testhost:~# ",
     "yes root@testhost:~# ",
     "git:(main) root@testhost:~# ",

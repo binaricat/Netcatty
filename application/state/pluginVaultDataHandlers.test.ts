@@ -218,3 +218,52 @@ test('portForward.start surfaces live error status and message when tunnel start
     restore();
   }
 });
+
+test('views.open resolves visible contribution, triggers open without polluting context, and rejects missing/hidden views', async () => {
+  const opened: Array<{ viewId: string; context?: Record<string, unknown>; params?: unknown }> = [];
+  const queries: unknown[] = [];
+  const ctx: PluginVaultDataContext = {
+    ...makeContext({}),
+    viewOpenRuntime: {
+      getPluginContributions: async (query) => {
+        queries.push(query);
+        return {
+          locale: 'en',
+          plugins: [{
+            id: 'com.example.db',
+            version: '1.0.0',
+            displayName: 'Database',
+            commands: [],
+            keybindings: [],
+            menus: [],
+            settings: [],
+            views: [
+              { id: 'com.example.db.workbench', title: 'Database', location: 'vault-page', visible: true },
+              { id: 'com.example.db.hidden', title: 'Hidden', location: 'vault-page', visible: false },
+            ],
+          }],
+        };
+      },
+      requestOpenPluginView: (detail) => { opened.push(detail); },
+    },
+  };
+
+  const result = await handlePluginVaultDataRequest(
+    'views.open',
+    { viewId: 'com.example.db.workbench', location: 'vault-page' },
+    ctx,
+  );
+  assert.deepEqual(result, { opened: true, focused: true, location: 'vault-page' });
+  assert.deepEqual(queries[0], { context: { 'netcatty.surface': 'vault-page' } });
+  assert.deepEqual(opened, [{ viewId: 'com.example.db.workbench' }]);
+
+  await assert.rejects(
+    () => handlePluginVaultDataRequest('views.open', { viewId: 'com.example.db.hidden', location: 'vault-page' }, ctx),
+    /not available/,
+  );
+  await assert.rejects(
+    () => handlePluginVaultDataRequest('views.open', { viewId: 'com.example.db.missing', location: 'vault-page' }, ctx),
+    /not available/,
+  );
+  assert.equal(opened.length, 1);
+});

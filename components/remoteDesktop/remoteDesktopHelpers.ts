@@ -1,6 +1,7 @@
 import type { Host, Identity, KnownHost, SSHKey } from '../../types';
 import {
   resolveRemoteDesktopConnectionSpec,
+  splitWindowsUserDomain,
   type MonitorLayoutSpec,
   type RemoteDesktopConnectionSpec,
   type RemoteDesktopProtocol,
@@ -447,18 +448,42 @@ export function buildSystemRemoteDesktopPayload(args: {
   identities: readonly Identity[];
   knownHosts?: readonly KnownHost[];
   rawRdpContent?: string;
+  credentials?: {
+    username?: string;
+    password?: string;
+    domain?: string;
+  };
 }): RemoteDesktopOpenSystemClientOptions {
-  const { host, protocol, chainHosts, keys, identities, knownHosts, rawRdpContent } = args;
+  const { host, protocol, chainHosts, keys, identities, knownHosts, rawRdpContent, credentials } = args;
   const spec = resolveRemoteDesktopConnectionSpec(host, protocol, identities);
   const jumpHosts = buildSshJumpHostConfigs(chainHosts, keys, identities);
   const proxy = toBridgeProxy(host, identities);
+
+  const rawUsername = credentials?.username !== undefined ? credentials.username : spec.username;
+  const rawDomain = protocol === 'rdp'
+    ? (credentials?.domain !== undefined ? credentials.domain : spec.domain)
+    : '';
+  const resolvedUserDomain = protocol === 'rdp'
+    ? splitWindowsUserDomain(rawUsername, rawDomain)
+    : { username: (rawUsername || '').trim(), domain: '' };
+  const effectiveUsername = resolvedUserDomain.username || undefined;
+  const effectiveDomain = protocol === 'rdp' ? (resolvedUserDomain.domain || undefined) : undefined;
+  const rawPassword = protocol === 'rdp'
+    ? (credentials?.password !== undefined && credentials.password.length > 0
+        ? credentials.password
+        : spec.password)
+    : undefined;
+  const sanitizedPassword = sanitizeCredentialValue(rawPassword);
+  const effectivePassword = sanitizedPassword && sanitizedPassword.length > 0
+    ? sanitizedPassword
+    : undefined;
 
   const rdpContent = protocol === 'rdp'
     ? (rawRdpContent?.trim() || generateRdpFileContent({
         hostname: spec.hostname,
         port: spec.port,
-        username: spec.username || undefined,
-        domain: spec.domain || undefined,
+        username: effectiveUsername,
+        domain: effectiveDomain,
         width: spec.rdpConfig?.width,
         height: spec.rdpConfig?.height,
         colorDepth: spec.rdpConfig?.colorDepth,
@@ -479,8 +504,9 @@ export function buildSystemRemoteDesktopPayload(args: {
     protocol,
     hostname: spec.hostname,
     port: spec.port,
-    username: spec.username || undefined,
-    domain: spec.domain || undefined,
+    username: effectiveUsername,
+    ...(effectivePassword !== undefined ? { password: effectivePassword } : {}),
+    domain: effectiveDomain,
     label: spec.label,
     rdpContent,
     loadBalanceInfo: spec.rdpConfig?.loadBalanceInfo,

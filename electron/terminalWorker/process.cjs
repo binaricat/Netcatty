@@ -343,6 +343,14 @@ function main() {
       sshBridge.registerHandlers(ipcMain);
       terminalBridge.registerHandlers(ipcMain, { workerRuntime: true });
       sftpBridge.registerHandlers(ipcMain);
+      const sshChannelBridge = require("../bridges/sshChannelBridge.cjs");
+      const workerUserDataDir = process.env.NETCATTY_USER_DATA_DIR || undefined;
+      sshChannelBridge.init({
+        sessions,
+        sftpClients,
+        ...(workerUserDataDir ? { userDataDir: workerUserDataDir } : {}),
+      });
+      sshChannelBridge.registerHandlers(ipcMain);
       registerPortForwardingWorkerBridge(ipcMain);
       registerRemoteDesktopWorkerBridge(ipcMain);
       transferBridge.registerHandlers(ipcMain);

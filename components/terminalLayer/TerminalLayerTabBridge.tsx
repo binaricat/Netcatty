@@ -578,6 +578,7 @@ export function TerminalLayerTabBridge({ stableRef }: { stableRef: StableRef }) 
     isFocusMode,
     isSidePanelOpenForCurrentTab,
     isTerminalLayerVisible,
+    isVaultInitialized: s.isVaultInitialized,
     keyBindings: s.keyBindings,
     keys: s.keys,
     knownHosts: s.knownHosts,
@@ -703,9 +704,17 @@ export function TerminalLayerTabBridge({ stableRef }: { stableRef: StableRef }) 
     workspaceRectsById,
     X: s.X,
     Zap: s.Zap,
-    // stableRef fields are intentionally omitted from deps — they update every parent render.
+    // Re-read stableRef fields whenever TerminalLayerInner publishes a new
+    // stableRef.current snapshot (`s`); tab-switch / CWD re-renders keep `s`
+    // identical. Also list vault/auth fields explicitly in case a harness
+    // mutates stableRef.current in place.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [
+    s,
+    s.isVaultInitialized,
+    s.keys,
+    s.identities,
+    s.knownHosts,
     activeHostIdForSidebar,
     activeResizers,
     activeSidePanelLayout,

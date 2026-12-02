@@ -289,8 +289,11 @@ export function stripAiSessionDeviceState<T extends { messages?: unknown[] }>(se
   // External SDK IDs refer to provider threads/local runtime files on the
   // source device. Fresh receivers must replay the portable history instead.
   delete portableSession.externalSessionId;
+  // Workspace names are device-local labels; a name from another machine is
+  // meaningless (or stale) here, so never let the snapshot travel.
+  delete portableSession.workspaceNameSnapshot;
   delete portableSession.scopeDangling;
-  if (portableSession.scope && typeof portableSession.scope === 'object') {
+  if (portableSession.scopeOrigin && portableSession.scope && typeof portableSession.scope === 'object') {
     portableSession.scope = getAiSessionScopeOrigin(session as T & AISession);
   }
   delete portableSession.scopeOrigin;
@@ -560,6 +563,23 @@ function mergeAiMessageOrder(
   return [...ordered];
 }
 
+type AiSessionWorkspaceFields = {
+  scope?: { type?: string; targetId?: string };
+  workspaceNameSnapshot?: string;
+};
+
+function hasSameWorkspaceBinding(
+  a: AiSessionWorkspaceFields,
+  b: AiSessionWorkspaceFields,
+): boolean {
+  return (
+    a.scope?.type === 'workspace'
+    && Boolean(a.scope.targetId)
+    && b.scope?.type === 'workspace'
+    && a.scope.targetId === b.scope.targetId
+  );
+}
+
 function chooseAiTitle<T extends MergeableAiSession>(newer: T, older: T, base?: T): T {
   const newerRevision = newer.titleUpdatedAt ?? 0;
   const olderRevision = older.titleUpdatedAt ?? 0;
@@ -649,6 +669,7 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
     : mergeAiMessageOrder(primary.messages ?? [], secondary.messages ?? []).map((key) => seen.get(key)!);
   const merged = { ...newer, messages, updatedAt: Math.max(a.updatedAt ?? 0, b.updatedAt ?? 0) } as T & {
     contextCompaction?: { compactedMessageCount: number };
+    workspaceNameSnapshot?: string;
   };
   if (titleSource.title !== undefined) merged.title = titleSource.title;
   if (titleSource.titleUpdatedAt !== undefined) merged.titleUpdatedAt = titleSource.titleUpdatedAt;
@@ -659,6 +680,14 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
     merged.historyReset = historySource.historyReset;
     if (compactionSource.contextCompaction) merged.contextCompaction = compactionSource.contextCompaction;
     else delete merged.contextCompaction;
+  }
+  // Cloud payloads strip workspaceNameSnapshot because workspace titles are
+  // device-local. Keep the receiver's captured snapshot when the newer incoming
+  // update preserves the same workspace binding; drop it on rebind.
+  const newerFields = newer as T & AiSessionWorkspaceFields;
+  const olderFields = older as T & AiSessionWorkspaceFields;
+  if (!merged.workspaceNameSnapshot && olderFields.workspaceNameSnapshot && hasSameWorkspaceBinding(newerFields, olderFields)) {
+    merged.workspaceNameSnapshot = olderFields.workspaceNameSnapshot;
   }
   const count = merged.contextCompaction?.compactedMessageCount;
   if (count && count > 0) {

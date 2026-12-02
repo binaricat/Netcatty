@@ -46,6 +46,8 @@
   <a href="./README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.ja-JP.md">日本語</a>
 </p>
 
+> **說明：** 外掛系統與現有的官方外掛（Netcatty 資料庫、Netcatty 監控）目前仍處於不穩定階段，使用時請多加留意。若遇到問題，歡迎隨時[提交 Issue](https://github.com/binaricat/Netcatty/issues)，我會盡快修復。詳見[公告](https://github.com/binaricat/Netcatty/discussions/4554)。
+
 ---
 
 <img width="3358" height="1984" alt="image" src="docs/assets/readme/overview.webp" />
@@ -83,6 +85,8 @@
 
 <a name="plugin-system"></a>
 # 🧩 外掛系統 —— 安全擴充你的工作台
+
+> **說明：** 外掛系統與現有的官方外掛（Netcatty 資料庫、Netcatty 監控）目前仍處於不穩定階段，使用時請多加留意。若遇到問題，歡迎隨時[提交 Issue](https://github.com/binaricat/Netcatty/issues)，我會盡快修復。詳見[公告](https://github.com/binaricat/Netcatty/discussions/4554)。
 
 > **在不暴露 SSH 金鑰與宿主渲染器的前提下自由擴充 Netcatty。** Netcatty 的安全優先外掛平台將一般外掛隔離於離線沙箱中執行，並透過**宿主渲染 UI**（Closed Shadow DOM + 原生 Monaco 編輯器、虛擬化資料格、即時監控/BI 圖表與 Vault SSH 通道代理）呈現原生體驗。
 

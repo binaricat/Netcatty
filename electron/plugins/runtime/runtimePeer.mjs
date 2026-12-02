@@ -5,7 +5,13 @@ import {
   PLUGIN_ERROR_WIRE_CODES,
   pluginErrorToRpcError,
 } from "@netcatty/plugin-sdk";
-import { createMessagePortStreamEnvelope, PLUGIN_HOST_INTERACTION_LIMITS, PLUGIN_FILESYSTEM_DIRECTORY_ENUMERATION_FEATURE } from "@netcatty/plugin-contract";
+import {
+  createMessagePortStreamEnvelope,
+  PLUGIN_FILESYSTEM_DIRECTORY_ENUMERATION_FEATURE,
+  PLUGIN_HOST_INTERACTION_LIMITS,
+  PLUGIN_JSON_MAX_DEPTH,
+  PLUGIN_JSON_MAX_NODES,
+} from "@netcatty/plugin-contract";
 import { createPluginStreamEndpoint } from "./pluginStreamEndpoint.mjs";
 import { connectByteStream } from "./byteStreamClient.mjs";
 
@@ -85,6 +91,96 @@ function freezeRuntimeJson(value) {
     return Object.freeze(item);
   };
   return freeze(clone);
+}
+
+/**
+ * Normalizes outbound JSON-RPC values so HTML structured cloning over Electron
+ * MessagePort matches JSON serialization semantics (omitting `undefined` object
+ * properties, normalizing non-finite numbers and `undefined` array entries to
+ * `null`) instead of failing host `assertPluginJsonValue` as a protocol error.
+ */
+function sanitizeOutboundJsonValueInternal(value, depth, ancestors, budget) {
+  if (depth > PLUGIN_JSON_MAX_DEPTH) {
+    throw new RangeError(`Plugin JSON exceeds ${PLUGIN_JSON_MAX_DEPTH} levels`);
+  }
+  budget.nodes += 1;
+  if (budget.nodes > PLUGIN_JSON_MAX_NODES) {
+    throw new RangeError(`Plugin JSON exceeds ${PLUGIN_JSON_MAX_NODES} values`);
+  }
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+    return null;
+  }
+  if (typeof value !== "object") {
+    throw new TypeError("Plugin wire values must be JSON values");
+  }
+  if (ancestors.has(value)) {
+    throw new TypeError("Plugin JSON values must not contain cycles");
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("Plugin JSON objects must be plain objects");
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (Object.keys(value).length !== value.length || Reflect.ownKeys(value).length !== value.length + 1) {
+        throw new TypeError("Plugin JSON arrays must be dense and contain no named properties");
+      }
+      const out = new Array(value.length);
+      for (let index = 0; index < value.length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+        if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
+          throw new TypeError("Plugin JSON arrays must contain enumerable data properties only");
+        }
+        out[index] = sanitizeOutboundJsonValueInternal(descriptor.value, depth + 1, ancestors, budget);
+      }
+      return out;
+    }
+    const stringKeys = Object.keys(value);
+    const out = {};
+    for (const key of stringKeys) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !("value" in descriptor)) {
+        throw new TypeError("Plugin JSON objects must contain own data properties");
+      }
+      if (
+        descriptor.value === undefined
+        || typeof descriptor.value === "function"
+        || typeof descriptor.value === "symbol"
+      ) {
+        continue;
+      }
+      const sanitized = sanitizeOutboundJsonValueInternal(descriptor.value, depth + 1, ancestors, budget);
+      Object.defineProperty(out, key, {
+        value: sanitized,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+function sanitizeOutboundJsonValue(value, initialDepth = 1) {
+  return sanitizeOutboundJsonValueInternal(value, initialDepth, new WeakSet(), { nodes: 0 });
+}
+
+function sanitizeLogFields(fields) {
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) return undefined;
+  try {
+    return sanitizeOutboundJsonValue(fields, 2);
+  } catch {
+    return { note: "[unserializable log fields]" };
+  }
 }
 
 function messageData(value) {
@@ -179,27 +275,50 @@ function createHostClient(transport) {
   }
   function request(method, params, options = {}) {
     if (options.cancellationToken?.isCancellationRequested) return Promise.reject(new PluginError("cancelled", "Plugin request cancelled"));
+    let sanitizedParams;
+    if (params !== undefined) {
+      try {
+        sanitizedParams = sanitizeOutboundJsonValue(params, 1);
+      } catch (error) {
+        return Promise.reject(new PluginError(
+          "invalid_argument",
+          error instanceof Error ? error.message : "Plugin RPC parameters must be JSON values",
+        ));
+      }
+    }
     const id = nextId;
     nextId = nextId === Number.MAX_SAFE_INTEGER ? 0 : nextId + 1;
     return new Promise((resolve, reject) => {
       const cancellationId = options.cancellationToken ? `browser-${id}` : undefined;
       const pendingRequest = { resolve, reject };
-      pending.set(`${typeof id}:${String(id)}`, pendingRequest);
-      transport.post({
-        jsonrpc: "2.0",
-        id,
-        method,
-        params,
-        ...(cancellationId === undefined ? {} : { cancellationId }),
-        ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
-      });
+      const pendingKey = `${typeof id}:${String(id)}`;
+      pending.set(pendingKey, pendingRequest);
+      try {
+        transport.post({
+          jsonrpc: "2.0",
+          id,
+          method,
+          ...(sanitizedParams === undefined ? {} : { params: sanitizedParams }),
+          ...(cancellationId === undefined ? {} : { cancellationId }),
+          ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+        });
+      } catch (error) {
+        pending.delete(pendingKey);
+        reject(new PluginError("unavailable", error instanceof Error ? error.message : "Plugin host transport failed"));
+        return;
+      }
       pendingRequest.cancellation = options.cancellationToken?.onCancellationRequested(() => {
-        notify("$/cancelRequest", { cancellationId });
+        try { notify("$/cancelRequest", { cancellationId }); } catch {}
       });
     });
   }
   function notify(method, params) {
-    transport.post({ jsonrpc: "2.0", method, params });
+    const sanitizedParams = params === undefined ? undefined : sanitizeOutboundJsonValue(params, 1);
+    transport.post({
+      jsonrpc: "2.0",
+      method,
+      ...(sanitizedParams === undefined ? {} : { params: sanitizedParams }),
+    });
   }
   function close() {
     const error = new PluginError("unavailable", "Plugin host disconnected");
@@ -349,6 +468,12 @@ function createEmitter() {
 
 const FILE_CHUNK_BYTES = 2 * 1024 * 1024;
 const FILE_DIALOG_DEADLINE_MS = 300_000;
+const VIEW_OPEN_FEATURES = Object.freeze([
+  "views.host-drawn",
+  "views.vault-pages",
+  "views.terminal-sidebar",
+]);
+const VIEW_OPEN_MAX_PARAMS_BYTES = 16_384;
 
 function bytesToBase64(bytes) {
   if (typeof Buffer === "function") return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
@@ -422,8 +547,8 @@ function createPluginContext(config, client, runtimeApi) {
   const credentials = {
     createLease: (secret, options) => client.request("credentials.createLease", {
       secret: assertCredentialRef(secret),
-      operationId: options?.operationId,
-      purpose: options?.purpose,
+      ...(options?.operationId === undefined ? {} : { operationId: options.operationId }),
+      ...(options?.purpose === undefined ? {} : { purpose: options.purpose }),
       ...(options?.ttlMs === undefined ? {} : { ttlMs: options.ttlMs }),
     }),
   };
@@ -472,6 +597,15 @@ function createPluginContext(config, client, runtimeApi) {
     }
     return { bytesWritten: bytes.byteLength, totalSize: lastResult?.totalSize ?? bytes.byteLength };
   };
+  const materializeOpenedPayload = async (result, readAs) => {
+    if (result.streamed) {
+      return readFileHandleAll(result.handleId, { readAs });
+    }
+    if (readAs === "utf8") {
+      return result.encoding === "utf8" ? result.data : new TextDecoder().decode(base64ToBytes(result.data ?? ""));
+    }
+    return result.encoding === "base64" ? base64ToBytes(result.data ?? "") : new TextEncoder().encode(result.data ?? "");
+  };
   const ui = {
     quickPick: (title, items) => interact({ kind: "quickPick", title, items }),
     input: (title, initialValue) => interact({ kind: "input", title, ...(initialValue === undefined ? {} : { initialValue }) }),
@@ -485,14 +619,7 @@ function createPluginContext(config, client, runtimeApi) {
         ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
       }, { deadlineMs: FILE_DIALOG_DEADLINE_MS });
       if (result?.cancelled) return { cancelled: true };
-      let data;
-      if (result.streamed) {
-        data = await readFileHandleAll(result.handleId, { readAs: options?.readAs });
-      } else if (options?.readAs === "utf8") {
-        data = result.encoding === "utf8" ? result.data : new TextDecoder().decode(base64ToBytes(result.data ?? ""));
-      } else {
-        data = result.encoding === "base64" ? base64ToBytes(result.data ?? "") : new TextEncoder().encode(result.data ?? "");
-      }
+      const data = await materializeOpenedPayload(result, options?.readAs);
       return {
         cancelled: false,
         name: result.name,
@@ -531,6 +658,24 @@ function createPluginContext(config, client, runtimeApi) {
     readFileHandle: readFileHandleAll,
     writeFileHandle: writeFileHandleAll,
     closeFileHandle: (handleId) => client.request("ui.closeFileHandle", { handleId }).then(() => undefined),
+    bindFileHandle: (handleId) => client.request("ui.bindFileHandle", { handleId }, { deadlineMs: 20_000 }),
+    reopenFileHandle: async (bindingToken, options = {}) => {
+      const result = await client.request("ui.reopenFileHandle", {
+        bindingToken,
+        ...(options?.readAs === undefined ? {} : { readAs: options.readAs }),
+        ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+      }, { deadlineMs: FILE_DIALOG_DEADLINE_MS });
+      if (!result?.found) return { found: false };
+      const data = await materializeOpenedPayload(result, options?.readAs);
+      return {
+        found: true,
+        name: result.name,
+        size: result.size,
+        handleId: result.handleId,
+        data,
+      };
+    },
+    revokeFileBinding: (bindingToken) => client.request("ui.revokeFileBinding", { bindingToken }, { deadlineMs: 20_000 }).then(() => undefined),
   };
   const vaultSftp = {
     listDir: (params, cancellationToken) => {
@@ -653,7 +798,7 @@ function createPluginContext(config, client, runtimeApi) {
     }),
   };
   const aiBase = Object.fromEntries(["openChat", "startTurn", "readTurn", "stopTurn", "closeChat"].map((operation) => [
-    operation, (params) => client.request(`ai.${operation}`, params, operation === "readTurn" ? { deadlineMs: 65_000 } : {}),
+    operation, (params) => client.request(`ai.${operation}`, params, { deadlineMs: 65_000 }),
   ]));
   const ai = {
     ...aiBase,
@@ -683,23 +828,49 @@ function createPluginContext(config, client, runtimeApi) {
           ...(toolViewId ? { viewId: toolViewId } : {}),
         };
       });
-      await client.request("ai.registerTools", {
-        ...(viewId ? { viewId } : {}),
-        tools: normalizedTools,
-      });
       const prevBucket = runtimeApi.aiToolBuckets.get(scopeKey);
+      const prevExecutors = new Map();
       if (prevBucket) {
         for (const name of prevBucket.names) {
-          if (runtimeApi.aiToolExecutors.get(name)?.scopeKey === scopeKey) {
+          const existing = runtimeApi.aiToolExecutors.get(name);
+          if (existing?.scopeKey === scopeKey) {
+            prevExecutors.set(name, existing);
             runtimeApi.aiToolExecutors.delete(name);
           }
         }
       }
       const names = normalizedTools.map((toolDef) => toolDef.name);
       const token = Symbol("aiToolRegistration");
+      const displacedExecutors = new Map();
       runtimeApi.aiToolBuckets.set(scopeKey, { token, names });
       for (const name of names) {
+        if (runtimeApi.aiToolExecutors.has(name)) {
+          displacedExecutors.set(name, runtimeApi.aiToolExecutors.get(name));
+        }
         runtimeApi.aiToolExecutors.set(name, { scopeKey, token, executor });
+      }
+      try {
+        await client.request("ai.registerTools", {
+          ...(viewId ? { viewId } : {}),
+          tools: normalizedTools,
+        });
+      } catch (error) {
+        if (runtimeApi.aiToolBuckets.get(scopeKey)?.token === token) {
+          if (prevBucket) runtimeApi.aiToolBuckets.set(scopeKey, prevBucket);
+          else runtimeApi.aiToolBuckets.delete(scopeKey);
+          for (const name of names) {
+            if (runtimeApi.aiToolExecutors.get(name)?.token === token) {
+              runtimeApi.aiToolExecutors.delete(name);
+            }
+          }
+          for (const [name, entry] of displacedExecutors) {
+            if (!runtimeApi.aiToolExecutors.has(name)) runtimeApi.aiToolExecutors.set(name, entry);
+          }
+          for (const [name, entry] of prevExecutors) {
+            if (!runtimeApi.aiToolExecutors.has(name)) runtimeApi.aiToolExecutors.set(name, entry);
+          }
+        }
+        throw error;
       }
       let disposed = false;
       return Object.freeze({
@@ -770,7 +941,7 @@ function createPluginContext(config, client, runtimeApi) {
     read: (params) => client.request("context.selected.read", params),
   };
   const agent = Object.fromEntries(["listBackends", "selectTargets", "listChats", "openChat", "send", "read", "history", "stop", "closeChat"].map((operation) => [
-    operation, (params) => client.request(`agent.${operation}`, params, operation === "read" ? { deadlineMs: 65_000 } : {}),
+    operation, (params) => client.request(`agent.${operation}`, params, { deadlineMs: 65_000 }),
   ]));
   const filesystem = {
     readFile: (filePath, options = {}) => client.request("filesystem.readFile", {
@@ -886,7 +1057,7 @@ function createPluginContext(config, client, runtimeApi) {
     }),
     getState: (viewId, scopeId) => client.request("views.getState", {
       viewId: assertOwnedContributionId(config.pluginId, viewId, "Plugin view"),
-      scopeId,
+      ...(scopeId === undefined ? {} : { scopeId }),
     }).then((result) => result?.state),
     setState: (viewId, scopeId, state) => client.request("views.setState", {
       viewId: assertOwnedContributionId(config.pluginId, viewId, "Plugin view"),
@@ -911,6 +1082,43 @@ function createPluginContext(config, client, runtimeApi) {
         return Promise.reject(new PluginError("invalid_argument", "Plugin view badge must be an object"));
       }
       return client.request("views.setBadge", params).then(() => undefined);
+    },
+    async open(options) {
+      if (!VIEW_OPEN_FEATURES.some((feature) => config.enabledFeatures?.includes(feature))) {
+        throw new PluginError(
+          "unsupported",
+          "Required view feature is not enabled: views.host-drawn, views.vault-pages, or views.terminal-sidebar",
+        );
+      }
+      if (!options || typeof options !== "object" || Array.isArray(options)) {
+        throw new PluginError("invalid_argument", "Plugin view open parameters must be an object");
+      }
+      for (const key of Object.keys(options)) {
+        if (key !== "viewId" && key !== "params") {
+          throw new PluginError("invalid_argument", `Unknown plugin view open parameter: ${key}`);
+        }
+      }
+      const viewId = assertOwnedContributionId(config.pluginId, options.viewId, "Plugin view");
+      const hasParams = Object.hasOwn(options, "params") && options.params !== undefined;
+      if (hasParams) {
+        let serialized;
+        try {
+          serialized = JSON.stringify(options.params);
+        } catch {
+          throw new PluginError("invalid_argument", "Plugin view open params must be valid JSON");
+        }
+        if (serialized === undefined) {
+          throw new PluginError("invalid_argument", "Plugin view open params must be valid JSON");
+        }
+        if (new TextEncoder().encode(serialized).byteLength > VIEW_OPEN_MAX_PARAMS_BYTES) {
+          throw new PluginError("invalid_argument", `Plugin view open params exceed ${VIEW_OPEN_MAX_PARAMS_BYTES} bytes`);
+        }
+      }
+      const result = await client.request("views.open", {
+        viewId,
+        ...(hasParams ? { params: options.params } : {}),
+      });
+      return Object.freeze(result);
     },
   };
   const providers = {
@@ -969,11 +1177,18 @@ function createPluginContext(config, client, runtimeApi) {
   };
   const logger = Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [
     level,
-    (message, fields) => client.notify("log.write", {
-      level,
-      message: String(message).slice(0, 2_048),
-      ...(fields === undefined ? {} : { fields }),
-    }),
+    (message, fields) => {
+      const safeFields = sanitizeLogFields(fields);
+      try {
+        client.notify("log.write", {
+          level,
+          message: String(message).slice(0, 2_048),
+          ...(safeFields === undefined ? {} : { fields: safeFields }),
+        });
+      } catch {
+        // Ignore logging transport errors inside runtime error handlers.
+      }
+    },
   ]));
   return {
     pluginId: config.pluginId,
@@ -1071,8 +1286,11 @@ export async function startPluginRuntime({
     if (message.method === "plugin.deactivate") {
       if (!deactivated) {
         deactivated = true;
-        await plugin.deactivate?.();
-        context?.subscriptions.dispose();
+        try {
+          await plugin.deactivate?.();
+        } finally {
+          context?.subscriptions.dispose();
+        }
       }
       return null;
     }
@@ -1398,16 +1616,33 @@ export async function startPluginRuntime({
     const cancellationId = message.cancellationId;
     const source = new CancellationTokenSource();
     if (cancellationId) cancellation.set(cancellationId, source);
-    void handleRequest(message, source.token, ports).then(
-      (result) => transport.post({
-        jsonrpc: "2.0",
-        id: message.id,
-        result: result === undefined ? null : result,
-      }),
-      (error) => {
-        const rpcError = normalizeError(error);
+    const sendRpcFailure = (error) => {
+      const rpcError = normalizeError(error);
+      try {
         transport.post(makeRpcFailure(message.id, rpcError.code, rpcError.message, rpcError.data));
+      } catch {}
+    };
+    void handleRequest(message, source.token, ports).then(
+      (result) => {
+        let safeResult;
+        try {
+          safeResult = result === undefined ? null : sanitizeOutboundJsonValue(result, 1);
+        } catch (error) {
+          sendRpcFailure(new PluginError(
+            "internal",
+            error instanceof Error ? error.message : "Plugin RPC result must be a JSON value",
+          ));
+          return;
+        }
+        try {
+          transport.post({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: safeResult,
+          });
+        } catch {}
       },
+      sendRpcFailure,
     ).finally(() => {
       if (cancellationId) cancellation.delete(cancellationId);
       source.dispose();
@@ -1421,6 +1656,8 @@ export async function startPluginRuntime({
       for (const source of cancellation.values()) source.cancel();
       runtimeApi.commandHandlers.clear();
       runtimeApi.providerHandlers.clear();
+      runtimeApi.aiToolBuckets.clear();
+      runtimeApi.aiToolExecutors.clear();
       runtimeApi.settingsChanged.clear();
       runtimeApi.environmentChanged.clear();
       runtimeApi.terminalEvents.clear();
@@ -1430,8 +1667,12 @@ export async function startPluginRuntime({
       for (const emitter of runtimeApi.viewMessages.values()) emitter.clear();
       cancellation.clear();
       if (!deactivated) {
-        await plugin.deactivate?.();
-        context?.subscriptions.dispose();
+        deactivated = true;
+        try {
+          await plugin.deactivate?.();
+        } finally {
+          context?.subscriptions.dispose();
+        }
       }
       transport.close();
     },

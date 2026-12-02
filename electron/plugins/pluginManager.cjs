@@ -37,7 +37,11 @@ class PluginManager {
 
   #mutate(operation) {
     if (this.shuttingDown) return Promise.reject(new Error("Plugin manager is shutting down"));
-    const result = this.mutationTail.then(operation, operation);
+    const guarded = () => {
+      if (this.shuttingDown) return Promise.reject(new Error("Plugin manager is shutting down"));
+      return operation();
+    };
+    const result = this.mutationTail.then(guarded, guarded);
     this.mutationTail = result.then(() => undefined, () => undefined);
     return result;
   }

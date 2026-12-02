@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Download, MoreHorizontal, Pencil, Search, Trash2, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckSquare, Download, MoreHorizontal, Pencil, Search, Trash2, Upload, X } from 'lucide-react';
 import type { AISession } from '../infrastructure/ai/types';
 import { useI18n } from '../application/i18n/I18nProvider';
 import { cn } from '../lib/utils';
@@ -11,6 +11,7 @@ import { Input } from './ui/input';
 import { ScrollArea } from './ui/scroll-area';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import { SESSION_HISTORY_ROW_CLASSNAMES } from './ai/sessionHistoryLayout';
+import { GlobalSessionSelectionContext } from './ai/sessionHistorySelectionContext';
 import { useSessionHistorySearch } from '../application/state/useSessionHistorySearch';
 
 // -------------------------------------------------------------------
@@ -54,6 +55,7 @@ export const SessionHistoryDrawer: React.FC<SessionHistoryDrawerProps> = ({
   const [view, setView] = useState<'scoped' | 'global'>('scoped');
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [confirmReplacement, setConfirmReplacement] = useState(false);
+  const [globalSelectionMode, setGlobalSelectionMode] = useState(false);
   const [renderCount, setRenderCount] = useState(SESSION_RENDER_BATCH);
   const [searchQuery, setSearchQuery] = useState('');
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
@@ -71,6 +73,22 @@ export const SessionHistoryDrawer: React.FC<SessionHistoryDrawerProps> = ({
   useEffect(() => {
     setRenderCount(SESSION_RENDER_BATCH);
   }, [sessions, searchQuery]);
+
+  useEffect(() => {
+    if (view !== 'global' || !globalManager) {
+      setGlobalSelectionMode(false);
+    }
+  }, [view, globalManager]);
+
+  const selectionContextValue = useMemo(
+    () => ({
+      selectionMode: globalSelectionMode,
+      setSelectionMode: setGlobalSelectionMode,
+    }),
+    [globalSelectionMode],
+  );
+  const canSelectGlobalChats = view === 'global' && Boolean(globalManager);
+  const hasHeaderMenu = Boolean(canSelectGlobalChats || onImportSessions || onExportSessions);
 
   const displayedSessions = filteredSessions.slice(0, renderCount);
   const hiddenSessionCount = Math.max(0, filteredSessions.length - renderCount);
@@ -134,7 +152,7 @@ export const SessionHistoryDrawer: React.FC<SessionHistoryDrawerProps> = ({
           )}
         </div>
         <div className="flex items-center gap-2">
-          {(onImportSessions || onExportSessions) && (
+          {hasHeaderMenu && (
             <Dropdown open={headerMenuOpen} onOpenChange={setHeaderMenuOpen}>
               <DropdownTrigger asChild>
                 <button
@@ -146,6 +164,31 @@ export const SessionHistoryDrawer: React.FC<SessionHistoryDrawerProps> = ({
                 </button>
               </DropdownTrigger>
               <DropdownContent align="end" className="min-w-[152px] p-1" keyboardNavigation>
+                {canSelectGlobalChats && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setHeaderMenuOpen(false);
+                        setGlobalSelectionMode((prev) => !prev);
+                      }}
+                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-foreground/85 hover:bg-muted cursor-pointer"
+                    >
+                      <CheckSquare
+                        size={12}
+                        className={cn(
+                          'shrink-0',
+                          globalSelectionMode ? 'text-primary' : 'text-muted-foreground',
+                        )}
+                      />
+                      <span>{t('ai.chat.managerToggleSelection')}</span>
+                    </button>
+                    {(onImportSessions || onExportSessions) && (
+                      <div className="my-1 h-px bg-border/50" />
+                    )}
+                  </>
+                )}
                 {onImportSessions && (
                   <>
                     <button
@@ -212,7 +255,9 @@ export const SessionHistoryDrawer: React.FC<SessionHistoryDrawerProps> = ({
         destructive
       />
       {view === 'global' && globalManager ? (
-        globalManager
+        <GlobalSessionSelectionContext.Provider value={selectionContextValue}>
+          {globalManager}
+        </GlobalSessionSelectionContext.Provider>
       ) : (
       <>
       <div className="px-3 py-2 shrink-0 border-b border-border/30">

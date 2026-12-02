@@ -27,6 +27,7 @@ import {
   applyPortForwardingRuntimeStatus,
   getPortForwardingRuntimeRules,
 } from './usePortForwardingState';
+import { requestOpenPluginView } from './usePluginViewLifecycle';
 
 export interface PluginPortForwardRuntimeDeps {
   startPortForward?: typeof startPortForward;
@@ -36,10 +37,16 @@ export interface PluginPortForwardRuntimeDeps {
   applyRuntimeStatus?: typeof applyPortForwardingRuntimeStatus;
 }
 
+export interface PluginViewOpenRuntimeDeps {
+  getPluginContributions?: NonNullable<ReturnType<typeof netcattyBridge.get>>['getPluginContributions'];
+  requestOpenPluginView?: typeof requestOpenPluginView;
+}
+
 export type PluginVaultDataContext = {
   getVault: () => AppVaultRuntime & ReturnType<AppVaultRuntime['readCurrentHostActionState']>;
   resources: PluginHostActionResources;
   portForwardRuntime?: PluginPortForwardRuntimeDeps;
+  viewOpenRuntime?: PluginViewOpenRuntimeDeps;
 };
 
 type PortForwardSummaryStatus = 'inactive' | 'connecting' | 'active' | 'error';
@@ -470,6 +477,42 @@ export async function handlePluginVaultDataRequest(
       if (sessionRuntime?.setActiveTabId) sessionRuntime.setActiveTabId(resolvedTabId);
       else activeTabStore.setActiveTabId(resolvedTabId);
       return { focused: true };
+    }
+
+    case 'views.open': {
+      const viewId = typeof payload.viewId === 'string' ? payload.viewId : '';
+      const location = typeof payload.location === 'string' ? payload.location : '';
+      if (!viewId) throw new Error('Plugin view ID is required');
+      const queryContext = location === 'vault-page'
+        ? { 'netcatty.surface': 'vault-page' }
+        : location === 'terminal-sidebar'
+          ? { 'netcatty.surface': 'terminal-sidebar' }
+          : { 'netcatty.surface': 'view' };
+      const getContributions = ctx.viewOpenRuntime?.getPluginContributions ?? netcattyBridge.get()?.getPluginContributions;
+      if (!getContributions) {
+        throw new Error('Plugin contributions are unavailable');
+      }
+      const snapshot = await getContributions({ context: queryContext });
+      const resolved = snapshot.plugins
+        .flatMap((plugin) => plugin.views)
+        .find((view) => view.id === viewId && view.visible);
+      if (!resolved) {
+        throw new Error(`Plugin view is not available: ${viewId}`);
+      }
+      if (resolved.location === 'terminal-sidebar') {
+        const sessionRuntime = getAppSessionRuntime();
+        const activeTabId = activeTabStore.getActiveTabId();
+        const isTerminalTab = Boolean(
+          sessionRuntime?.sessions.some((s) => s.id === activeTabId)
+          || sessionRuntime?.workspaces.some((w) => w.id === activeTabId),
+        );
+        if (!isTerminalTab) {
+          throw new Error('An active terminal tab is required to open a terminal sidebar view');
+        }
+      }
+      const openView = ctx.viewOpenRuntime?.requestOpenPluginView ?? requestOpenPluginView;
+      openView({ viewId: resolved.id });
+      return { opened: true, focused: true, location: resolved.location };
     }
 
     default:

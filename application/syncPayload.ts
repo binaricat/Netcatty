@@ -1361,7 +1361,9 @@ async function applyAiSessionData(
     const transcriptChanged = local && !aiSessionTranscriptsEqual(local, session);
     if (transcriptChanged) resetSdkSessions.push(session.id);
     const { externalSessionId: _remoteThread, ...rest } = session;
-    const placed = !includeLocalOnlyData && local
+    const preserveLocalScope = !includeLocalOnlyData && local
+      && (Boolean(local.scopeOrigin) || !rest.scope?.targetId);
+    const placed = preserveLocalScope
       ? { ...rest, scope: local.scope,
         ...(local.scopeDangling ? { scopeDangling: true } : {}),
         ...(local.scopeOrigin ? { scopeOrigin: local.scopeOrigin } : {}),

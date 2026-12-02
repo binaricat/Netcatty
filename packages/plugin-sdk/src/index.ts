@@ -158,6 +158,26 @@ export interface PluginFileHandleWriteResult {
   readonly totalSize: number;
 }
 
+export interface PluginFileBindingResult {
+  readonly bindingToken: string;
+  readonly name: string;
+}
+
+export interface PluginReopenFileOptions {
+  readonly readAs?: "bytes" | "utf8";
+  readonly maxBytes?: number;
+}
+
+export type PluginReopenFileResult<TData extends Uint8Array | string = Uint8Array | string> =
+  | Readonly<{ found: false }>
+  | Readonly<{
+      found: true;
+      name: string;
+      size: number;
+      handleId: string;
+      data: TData;
+    }>;
+
 export interface PluginHostUI {
   quickPick(title: string, items: readonly import("@netcatty/plugin-contract").HostQuickPickItem[]): Promise<string | undefined>;
   /** Single-line text. The host rejects CR/LF in initial values and submitted responses. */
@@ -180,6 +200,14 @@ export interface PluginHostUI {
   writeFileHandle(handleId: string, data: Uint8Array | ArrayBuffer | string, options?: Readonly<{ encoding?: "base64" | "utf8" }>): Promise<PluginFileHandleWriteResult>;
   /** Releases a user-picked file handle. */
   closeFileHandle(handleId: string): Promise<void>;
+  /** Upgrades a live user-picked file handle to an opaque durable binding token stored by the host. */
+  bindFileHandle?(handleId: string): Promise<PluginFileBindingResult>;
+  /** Reopens a durably bound user-selected file in a new runtime without exposing its host path. */
+  reopenFileHandle?(bindingToken: string, options: PluginReopenFileOptions & Readonly<{ readAs: "utf8" }>): Promise<PluginReopenFileResult<string>>;
+  reopenFileHandle?(bindingToken: string, options?: PluginReopenFileOptions & Readonly<{ readAs?: "bytes" }>): Promise<PluginReopenFileResult<Uint8Array>>;
+  reopenFileHandle?(bindingToken: string, options?: PluginReopenFileOptions): Promise<PluginReopenFileResult>;
+  /** Revokes a durable user-selected file binding token. */
+  revokeFileBinding?(bindingToken: string): Promise<void>;
 }
 
 export interface PluginVaultSftp {
@@ -256,6 +284,8 @@ export interface PluginViews {
   /** Sets or clears a notification badge on one of this plugin's declared vault-page or terminal-sidebar views. */
   setBadge(badge: import("@netcatty/plugin-contract").ViewBadgeParams): Promise<void>;
   setBadge(viewId: string, badge: Omit<import("@netcatty/plugin-contract").ViewBadgeParams, "viewId"> | null): Promise<void>;
+  /** Opens or focuses one of this plugin's contributed views and delivers an optional activation payload. */
+  open(params: import("@netcatty/plugin-contract").ViewOpenParams): Promise<Readonly<import("@netcatty/plugin-contract").ViewOpenResult>>;
 }
 
 export interface PluginProviderInvocation<TPayload extends JsonValue = JsonValue> {

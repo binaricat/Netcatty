@@ -394,8 +394,13 @@ export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: Keybo
 
       // An unavailable action must leave the chord to the terminal.
       // Broadcast keeps Ctrl/Cmd+B for tmux; the host list keeps Ctrl/Cmd+Shift+B
-      // when the sidebar cannot show. Dispatch once before consuming it.
-      if (binding.action === 'broadcast' || binding.action === 'toggleHostTree') {
+      // when the sidebar cannot show; addSessionToWorkspace keeps Ctrl/Cmd+N
+      // when no workspace tab is active. Dispatch once before consuming it.
+      if (
+        binding.action === 'broadcast'
+        || binding.action === 'toggleHostTree'
+        || binding.action === 'addSessionToWorkspace'
+      ) {
         if (executeHotkeyAction(binding.action, e) === true) {
           e.preventDefault();
           e.stopPropagation();
@@ -1218,6 +1223,17 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
         // button, but without having to open QS first.
         setAddToWorkspaceDialog({ mode: 'create' });
         break;
+      case 'addSessionToWorkspace': {
+        // Open the same append-mode picker the workspace tab context menu
+        // uses, targeting the currently active workspace. A standalone tab
+        // (or vault/settings) has no workspace to append into, so return false
+        // to leave the chord for the active surface or terminal.
+        const currentId = activeTabStore.getActiveTabId();
+        const activeWs = (workspaces ?? []).find((w) => w.id === currentId);
+        if (!activeWs || typeof setAddToWorkspaceDialog !== 'function') return false;
+        setAddToWorkspaceDialog({ mode: 'append', workspaceId: activeWs.id });
+        return true;
+      }
       case 'portForwarding':
         // Navigate to vault and open port forwarding section
         setActiveTabId('vault');

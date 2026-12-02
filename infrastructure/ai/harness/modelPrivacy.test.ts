@@ -208,6 +208,36 @@ test('stream restores tokens split at every character and flushes an ordinary br
   assert.equal(text, `host=${ADDRESS}; [`);
 });
 
+test('unknown placeholders stay opaque in outgoing prompts and generated or streamed text', async (t) => {
+  const { privacy } = await fixture(t);
+  const token = await privacy.transform('redact', ADDRESS);
+  const text = `[NC_unknown_IP_1] then ${token}`;
+  const expected = `[NC_unknown_IP_1] then ${ADDRESS}`;
+  const model = new MockLanguageModelV4({
+    doGenerate: {
+      content: [{ type: 'text', text }],
+      finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [],
+    },
+    doStream: stream([
+      { type: 'text-start', id: 'text-1' },
+      ...[...text].map(delta => ({ type: 'text-delta' as const, id: 'text-1', delta })),
+      { type: 'text-end', id: 'text-1' },
+    ]),
+  });
+  const protectedModel = protectModel(model, privacy);
+  const params: LanguageModelV4CallOptions = {
+    prompt: [{ role: 'user', content: [{ type: 'text', text }] }],
+  };
+  const generated = await protectedModel.doGenerate(params);
+  assert.deepEqual(generated.content, [{ type: 'text', text: expected }]);
+  const response = await protectedModel.doStream(params);
+  const chunks = await drain(response.stream);
+  assert.equal(chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.delta).join(''), expected);
+  for (const call of [...model.doGenerateCalls, ...model.doStreamCalls]) {
+    assert.deepEqual(call.prompt, params.prompt);
+  }
+});
+
 test('stream preserves reasoning bytes and provider continuation metadata', async (t) => {
   const { privacy } = await fixture(t);
   const token = await privacy.transform('redact', ADDRESS);
@@ -449,6 +479,33 @@ test('unknown tool tokens cannot reach execution', async (t) => {
     },
     maxRetries: 0,
   }), /privacy protection is unavailable/);
+  assert.equal(executed, false);
+});
+
+test('unknown streamed tool tokens cannot reach execution', async (t) => {
+  const { privacy } = await fixture(t);
+  const model = new MockLanguageModelV4({
+    doStream: stream([
+      { type: 'tool-call', toolCallId: 'call-1', toolName: 'inspect', input: '{"target":"[NC_unknown_IP_1]"}' },
+    ]),
+  });
+  let executed = false;
+  const result = streamText({
+    model: protectModel(model, privacy),
+    messages: [{ role: 'user', content: ADDRESS }],
+    tools: {
+      inspect: tool({
+        inputSchema: z.object({ target: z.string() }),
+        execute: async () => { executed = true; return 'unsafe'; },
+      }),
+    },
+    maxRetries: 0,
+  });
+  await assert.rejects(async () => {
+    for await (const chunk of result.stream) {
+      if (chunk.type === 'error') throw chunk.error;
+    }
+  }, /privacy protection is unavailable/);
   assert.equal(executed, false);
 });
 
