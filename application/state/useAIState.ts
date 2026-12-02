@@ -1337,20 +1337,12 @@ export function useAIState(options?: UseAIStateOptions) {
   }, [persistSessions]);
 
   const ensureDraftForScope = useCallback((scopeKey: string, agentId: string): void => {
-    let nextDraftsByScope: DraftsByScope | null = null;
-    let textOnly = false;
-
-    setDraftsByScopeRaw((prev) => {
-      const next = ensureDraftForScopeState(prev, scopeKey, agentId);
-      if (next === prev) return prev;
-      nextDraftsByScope = next;
-      textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
-      return next;
-    });
-
-    if (!nextDraftsByScope) return;
-
-    setLatestAIDraftsByScopeSnapshot(nextDraftsByScope);
+    const prev = latestAIDraftsByScopeSnapshot;
+    const next = ensureDraftForScopeState(prev, scopeKey, agentId);
+    if (next === prev) return;
+    const textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
+    setLatestAIDraftsByScopeSnapshot(next);
+    setDraftsByScopeRaw(next);
     if (textOnly) return;
     bumpDraftMutationVersion(scopeKey);
     emitAIStateChanged(AI_STATE_CHANGED_DRAFTS_BY_SCOPE);
@@ -1361,31 +1353,24 @@ export function useAIState(options?: UseAIStateOptions) {
     fallbackAgentId: string,
     updater: (draft: AIDraft) => AIDraft,
   ): void => {
-    let nextDraftsByScope: DraftsByScope | null = null;
-    let textOnly = false;
-
-    setDraftsByScopeRaw((prev) => {
-      const next = updateDraftForScope(
-        prev,
-        scopeKey,
-        fallbackAgentId,
-        (draft) => {
-          const updated = updater(draft);
-          if (updated === draft) return draft;
-          return {
-            ...updated,
-            updatedAt: Date.now(),
-          };
-        },
-      );
-      if (next === prev) return prev;
-      nextDraftsByScope = next;
-      textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
-      return next;
-    });
-
-    if (!nextDraftsByScope) return;
-    setLatestAIDraftsByScopeSnapshot(nextDraftsByScope);
+    const prev = latestAIDraftsByScopeSnapshot;
+    const next = updateDraftForScope(
+      prev,
+      scopeKey,
+      fallbackAgentId,
+      (draft) => {
+        const updated = updater(draft);
+        if (updated === draft) return draft;
+        return {
+          ...updated,
+          updatedAt: Date.now(),
+        };
+      },
+    );
+    if (next === prev) return;
+    const textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
+    setLatestAIDraftsByScopeSnapshot(next);
+    setDraftsByScopeRaw(next);
     if (textOnly) return;
     bumpDraftMutationVersion(scopeKey);
     emitAIStateChanged(AI_STATE_CHANGED_DRAFTS_BY_SCOPE);
@@ -1395,32 +1380,25 @@ export function useAIState(options?: UseAIStateOptions) {
     scopeKey: string,
     updater: (draft: AIDraft) => AIDraft,
   ): void => {
-    let nextDraftsByScope: DraftsByScope | null = null;
-    let textOnly = false;
+    const prev = latestAIDraftsByScopeSnapshot;
+    const currentDraft = prev[scopeKey];
+    if (!currentDraft) return;
 
-    setDraftsByScopeRaw((prev) => {
-      const currentDraft = prev[scopeKey];
-      if (!currentDraft) return prev;
-
-      const updated = updater(currentDraft);
-      const nextDraft = updated === currentDraft
-        ? currentDraft
-        : {
-          ...updated,
-          updatedAt: Date.now(),
-        };
-      if (nextDraft === currentDraft) return prev;
-      const next = {
-        ...prev,
-        [scopeKey]: nextDraft,
+    const updated = updater(currentDraft);
+    const nextDraft = updated === currentDraft
+      ? currentDraft
+      : {
+        ...updated,
+        updatedAt: Date.now(),
       };
-      nextDraftsByScope = next;
-      textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
-      return next;
-    });
-
-    if (!nextDraftsByScope) return;
-    setLatestAIDraftsByScopeSnapshot(nextDraftsByScope);
+    if (nextDraft === currentDraft) return;
+    const next: DraftsByScope = {
+      ...prev,
+      [scopeKey]: nextDraft,
+    };
+    const textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
+    setLatestAIDraftsByScopeSnapshot(next);
+    setDraftsByScopeRaw(next);
     if (textOnly) return;
     bumpDraftMutationVersion(scopeKey);
     emitAIStateChanged(AI_STATE_CHANGED_DRAFTS_BY_SCOPE);
@@ -1455,38 +1433,30 @@ export function useAIState(options?: UseAIStateOptions) {
   }, [setPanelViewByScope]);
 
   const clearDraftForScope = useCallback((scopeKey: string) => {
-    const currentPanelViewByScope = panelViewByScope;
-    let nextDraftsByScope: DraftsByScope | null = null;
-    let nextPanelViewByScope: PanelViewByScope | null = null;
-    let draftsChanged = false;
-    let panelViewChanged = false;
-
-    setDraftsByScopeRaw((prevDraftsByScope) => {
-      const next = clearScopeDraftState(
-        prevDraftsByScope,
-        currentPanelViewByScope,
-        scopeKey,
-      );
-      draftsChanged = next.draftsByScope !== prevDraftsByScope;
-      panelViewChanged = next.panelViewByScope !== currentPanelViewByScope;
-      nextDraftsByScope = next.draftsByScope;
-      nextPanelViewByScope = next.panelViewByScope;
-      return draftsChanged ? next.draftsByScope : prevDraftsByScope;
-    });
+    const prevDraftsByScope = latestAIDraftsByScopeSnapshot;
+    const currentPanelViewByScope = latestAIPanelViewByScopeSnapshot ?? panelViewByScope;
+    const next = clearScopeDraftState(
+      prevDraftsByScope,
+      currentPanelViewByScope,
+      scopeKey,
+    );
+    const draftsChanged = next.draftsByScope !== prevDraftsByScope;
+    const panelViewChanged = next.panelViewByScope !== currentPanelViewByScope;
 
     if (!draftsChanged && !panelViewChanged) return;
 
     bumpDraftMutationVersion(scopeKey);
     bumpDraftUploadGeneration(scopeKey);
 
-    if (draftsChanged && nextDraftsByScope) {
-      setLatestAIDraftsByScopeSnapshot(nextDraftsByScope);
+    if (draftsChanged) {
+      setLatestAIDraftsByScopeSnapshot(next.draftsByScope);
+      setDraftsByScopeRaw(next.draftsByScope);
       emitAIStateChanged(AI_STATE_CHANGED_DRAFTS_BY_SCOPE);
     }
 
-    if (panelViewChanged && nextPanelViewByScope) {
-      setLatestAIPanelViewByScopeSnapshot(nextPanelViewByScope);
-      setPanelViewByScopeRaw(nextPanelViewByScope);
+    if (panelViewChanged) {
+      setLatestAIPanelViewByScopeSnapshot(next.panelViewByScope);
+      setPanelViewByScopeRaw(next.panelViewByScope);
       emitAIStateChanged(AI_STATE_CHANGED_PANEL_VIEW_BY_SCOPE);
     }
   }, [panelViewByScope]);
