@@ -644,6 +644,9 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 setDisableTerminalFontZoom={settings.setDisableTerminalFontZoom}
                                 keyBindings={settings.keyBindings}
                                 updateKeyBinding={settings.updateKeyBinding}
+                                addKeyBindingExtra={settings.addKeyBindingExtra}
+                                updateKeyBindingExtra={settings.updateKeyBindingExtra}
+                                removeKeyBindingExtra={settings.removeKeyBindingExtra}
                                 resetKeyBinding={settings.resetKeyBinding}
                                 resetAllKeyBindings={settings.resetAllKeyBindings}
                                 setIsHotkeyRecording={settings.setIsHotkeyRecording}

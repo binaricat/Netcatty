@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Ban, RotateCcw } from "lucide-react";
+import { Ban, Plus, RotateCcw, X } from "lucide-react";
 import type { HotkeyScheme, KeyBinding } from "../../../domain/models";
 import { keyEventToString } from "../../../domain/models";
 import { useI18n } from "../../../application/i18n/I18nProvider";
@@ -19,6 +19,9 @@ export default function SettingsShortcutsTab(props: {
   setDisableTerminalFontZoom: (enabled: boolean) => void;
   keyBindings: KeyBinding[];
   updateKeyBinding?: (bindingId: string, scheme: "mac" | "pc", newKey: string) => void;
+  addKeyBindingExtra?: (bindingId: string, scheme: "mac" | "pc", newKey: string) => void;
+  updateKeyBindingExtra?: (bindingId: string, index: number, scheme: "mac" | "pc", newKey: string) => void;
+  removeKeyBindingExtra?: (bindingId: string, index: number) => void;
   resetKeyBinding?: (bindingId: string, scheme?: "mac" | "pc") => void;
   resetAllKeyBindings: () => void;
   setIsHotkeyRecording?: (isRecording: boolean) => void;
@@ -34,6 +37,9 @@ export default function SettingsShortcutsTab(props: {
     setDisableTerminalFontZoom,
     keyBindings,
     updateKeyBinding,
+    addKeyBindingExtra,
+    updateKeyBindingExtra,
+    removeKeyBindingExtra,
     resetKeyBinding,
     resetAllKeyBindings,
     setIsHotkeyRecording,
@@ -42,10 +48,13 @@ export default function SettingsShortcutsTab(props: {
 
   const [recordingBindingId, setRecordingBindingId] = useState<string | null>(null);
   const [recordingScheme, setRecordingScheme] = useState<"mac" | "pc" | null>(null);
+  // index -1 records a new secondary chord, >= 0 re-records an existing one
+  const [recordingExtra, setRecordingExtra] = useState<{ bindingId: string; index: number } | null>(null);
 
   const cancelRecording = useCallback(() => {
     setRecordingBindingId(null);
     setRecordingScheme(null);
+    setRecordingExtra(null);
   }, []);
 
   const getSpecialSuffix = useCallback(
@@ -59,6 +68,28 @@ export default function SettingsShortcutsTab(props: {
     },
     [keyBindings, hotkeyScheme],
   );
+
+  const commitShortcut = useCallback((keyString: string) => {
+    if (!recordingBindingId || !recordingScheme) return;
+    if (recordingExtra && recordingExtra.bindingId === recordingBindingId) {
+      if (recordingExtra.index < 0) {
+        addKeyBindingExtra?.(recordingBindingId, recordingScheme, keyString);
+      } else {
+        updateKeyBindingExtra?.(recordingBindingId, recordingExtra.index, recordingScheme, keyString);
+      }
+    } else {
+      updateKeyBinding?.(recordingBindingId, recordingScheme, keyString);
+    }
+    cancelRecording();
+  }, [
+    addKeyBindingExtra,
+    cancelRecording,
+    recordingBindingId,
+    recordingExtra,
+    recordingScheme,
+    updateKeyBinding,
+    updateKeyBindingExtra,
+  ]);
 
   useEffect(() => {
     if (!recordingBindingId || !recordingScheme) return;
@@ -99,15 +130,13 @@ export default function SettingsShortcutsTab(props: {
           return;
         }
 
-        updateKeyBinding?.(recordingBindingId, recordingScheme, fullKeyString);
-        cancelRecording();
+        commitShortcut(fullKeyString);
         return;
       }
 
       if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) return;
       const keyString = keyEventToString(e, recordingScheme === "mac");
-      updateKeyBinding?.(recordingBindingId, recordingScheme, keyString);
-      cancelRecording();
+      commitShortcut(keyString);
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
@@ -117,8 +146,7 @@ export default function SettingsShortcutsTab(props: {
       e.stopPropagation();
       // Wait for release so a modifier-only editor can capture Ctrl+Alt, etc.
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      updateKeyBinding?.(recordingBindingId, recordingScheme, pendingModifierBinding);
-      cancelRecording();
+      commitShortcut(pendingModifierBinding);
     };
 
     const handleClick = () => {
@@ -137,7 +165,7 @@ export default function SettingsShortcutsTab(props: {
       window.removeEventListener("keyup", handleKeyUp, true);
       window.removeEventListener("click", handleClick, true);
     };
-  }, [recordingBindingId, recordingScheme, updateKeyBinding, cancelRecording, getSpecialSuffix]);
+  }, [recordingBindingId, recordingScheme, commitShortcut, cancelRecording, getSpecialSuffix]);
 
   useEffect(() => {
     const isRecording = Boolean(recordingBindingId && recordingScheme);
@@ -220,7 +248,7 @@ export default function SettingsShortcutsTab(props: {
           </div>
 
           {categories.map((category) => {
-            const categoryBindings = keyBindings.filter((kb) => kb.category === category);
+            const categoryBindings = keyBindings.filter((kb) => kb.category === category && !kb.extraOf);
             if (categoryBindings.length === 0) return null;
             return (
               <div key={category}>
@@ -241,23 +269,52 @@ export default function SettingsShortcutsTab(props: {
                       ? currentKey.replace(specialSuffix!, "").trim().replace(/\+\s*$/, "").trim()
                       : null;
 
-                    const isRecordingThis = recordingBindingId === binding.id;
                     const scheme = hotkeyScheme === "mac" ? "mac" : "pc";
+                    const extras = keyBindings
+                      .filter((kb) => kb.extraOf === binding.id)
+                      .map((kb) => ({ binding: kb, index: Number(kb.id.split("::extra-")[1]) }));
+                    const isRecordingThis = recordingBindingId === binding.id && !recordingExtra;
 
                     return (
-                      <div key={binding.id} className="flex items-center justify-between px-4 py-2">
-                        <span className="text-sm">{t(`settings.shortcuts.binding.${binding.id}`) !== `settings.shortcuts.binding.${binding.id}` ? t(`settings.shortcuts.binding.${binding.id}`) : binding.label}</span>
-                        <div className="flex items-center gap-2">
-                          {isSpecialBinding ? (
-                            <div className="flex items-center gap-1">
+                      <div key={binding.id}>
+                        <div className="flex items-center justify-between px-4 py-2">
+                          <span className="text-sm">{t(`settings.shortcuts.binding.${binding.id}`) !== `settings.shortcuts.binding.${binding.id}` ? t(`settings.shortcuts.binding.${binding.id}`) : binding.label}</span>
+                          <div className="flex items-center gap-2">
+                            {isSpecialBinding ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setRecordingExtra(null);
+                                    setRecordingBindingId(binding.id);
+                                    setRecordingScheme(scheme);
+                                  }}
+                                  className={cn(
+                                    "px-2 py-1 text-xs font-mono rounded border transition-colors min-w-[60px] text-center",
+                                    isRecordingThis
+                                      ? "border-primary bg-primary/10 animate-pulse"
+                                      : "border-border hover:border-primary/50",
+                                  )}
+                                >
+                                  {isRecordingThis
+                                    ? t("settings.shortcuts.recording")
+                                    : modifierPrefix || t("settings.shortcuts.none")}
+                                </button>
+                                <span className="text-xs text-muted-foreground">+</span>
+                                <span className="px-2 py-1 text-xs font-mono rounded border border-border bg-muted/30 text-muted-foreground">
+                                  {specialSuffix}
+                                </span>
+                              </div>
+                            ) : (
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  setRecordingExtra(null);
                                   setRecordingBindingId(binding.id);
                                   setRecordingScheme(scheme);
                                 }}
                                 className={cn(
-                                  "px-2 py-1 text-xs font-mono rounded border transition-colors min-w-[60px] text-center",
+                                  "px-2 py-1 text-xs font-mono rounded border transition-colors min-w-[80px] text-center",
                                   isRecordingThis
                                     ? "border-primary bg-primary/10 animate-pulse"
                                     : "border-border hover:border-primary/50",
@@ -265,51 +322,87 @@ export default function SettingsShortcutsTab(props: {
                               >
                                 {isRecordingThis
                                   ? t("settings.shortcuts.recording")
-                                  : modifierPrefix || t("settings.shortcuts.none")}
+                                  : currentKey === "Disabled"
+                                    ? t("settings.shortcuts.scheme.disabled")
+                                    : currentKey || t("settings.shortcuts.scheme.disabled")}
                               </button>
-                              <span className="text-xs text-muted-foreground">+</span>
-                              <span className="px-2 py-1 text-xs font-mono rounded border border-border bg-muted/30 text-muted-foreground">
-                                {specialSuffix}
-                              </span>
-                            </div>
-                          ) : (
+                            )}
+                            {!isSpecialBinding && (
+                              <button
+                                onClick={() => updateKeyBinding?.(binding.id, scheme, "Disabled")}
+                                className="p-1 hover:bg-muted rounded"
+                                aria-label={t("settings.shortcuts.setDisabled")}
+                              >
+                                <Ban size={12} />
+                              </button>
+                            )}
+                            {!isSpecialBinding && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRecordingExtra({ bindingId: binding.id, index: -1 });
+                                  setRecordingBindingId(binding.id);
+                                  setRecordingScheme(scheme);
+                                }}
+                                className="p-1 hover:bg-muted rounded"
+                                aria-label={t("settings.shortcuts.addExtra")}
+                                title={t("settings.shortcuts.addExtra")}
+                              >
+                                <Plus size={12} />
+                              </button>
+                            )}
                             <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setRecordingBindingId(binding.id);
-                                setRecordingScheme(scheme);
-                              }}
-                              className={cn(
-                                "px-2 py-1 text-xs font-mono rounded border transition-colors min-w-[80px] text-center",
-                                isRecordingThis
-                                  ? "border-primary bg-primary/10 animate-pulse"
-                                  : "border-border hover:border-primary/50",
-                              )}
-                            >
-                              {isRecordingThis
-                                ? t("settings.shortcuts.recording")
-                                : currentKey === "Disabled"
-                                  ? t("settings.shortcuts.scheme.disabled")
-                                  : currentKey || t("settings.shortcuts.scheme.disabled")}
-                            </button>
-                          )}
-                          {!isSpecialBinding && (
-                            <button
-                              onClick={() => updateKeyBinding?.(binding.id, scheme, "Disabled")}
+                              onClick={() => resetKeyBinding?.(binding.id, scheme)}
                               className="p-1 hover:bg-muted rounded"
-                              aria-label={t("settings.shortcuts.setDisabled")}
+                              aria-label={t("settings.shortcuts.resetToDefault")}
                             >
-                              <Ban size={12} />
+                              <RotateCcw size={12} />
                             </button>
-                          )}
-                          <button
-                            onClick={() => resetKeyBinding?.(binding.id, scheme)}
-                            className="p-1 hover:bg-muted rounded"
-                            aria-label={t("settings.shortcuts.resetToDefault")}
-                          >
-                            <RotateCcw size={12} />
-                          </button>
+                          </div>
                         </div>
+                        {extras.map(({ binding: extraBinding, index }) => {
+                          const extraKey = hotkeyScheme === "mac" ? extraBinding.mac : extraBinding.pc;
+                          const isRecordingExtra = recordingBindingId === binding.id
+                            && recordingExtra?.bindingId === binding.id
+                            && recordingExtra.index === index;
+                          return (
+                            <div key={extraBinding.id} className="flex items-center justify-between bg-muted/20 px-4 py-2">
+                              <span className="pl-4 text-xs text-muted-foreground">
+                                {t("settings.shortcuts.additional")}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setRecordingExtra({ bindingId: binding.id, index });
+                                    setRecordingBindingId(binding.id);
+                                    setRecordingScheme(scheme);
+                                  }}
+                                  className={cn(
+                                    "px-2 py-1 text-xs font-mono rounded border transition-colors min-w-[80px] text-center",
+                                    isRecordingExtra
+                                      ? "border-primary bg-primary/10 animate-pulse"
+                                      : "border-border hover:border-primary/50",
+                                  )}
+                                >
+                                  {isRecordingExtra
+                                    ? t("settings.shortcuts.recording")
+                                    : extraKey === "Disabled" || !extraKey
+                                      ? t("settings.shortcuts.none")
+                                      : extraKey}
+                                </button>
+                                <button
+                                  onClick={() => removeKeyBindingExtra?.(binding.id, index)}
+                                  className="p-1 hover:bg-muted rounded"
+                                  aria-label={t("settings.shortcuts.removeExtra")}
+                                  title={t("settings.shortcuts.removeExtra")}
+                                >
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     );
                   })}
