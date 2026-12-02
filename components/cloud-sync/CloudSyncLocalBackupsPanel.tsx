@@ -337,22 +337,27 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                                             </>
                                         )}
                                     </div>
-                                    <div className="text-xs text-muted-foreground mt-1">
-                                        {t('cloudSync.localBackups.counts', {
-                                            hosts: String(backup.preview.hostCount),
-                                            keys: String(backup.preview.keyCount),
-                                            snippets: String(backup.preview.snippetCount),
-                                            notes: String(backup.preview.noteCount ?? 0),
-                                        })}
-                                    </div>
-                                    {(backup.preview.aiSessionCount || backup.preview.settingCount) ? (
-                                        <div className="text-xs text-muted-foreground mt-0.5">
-                                            {t('cloudSync.localBackups.aiCounts', {
-                                                sessions: String(backup.preview.aiSessionCount ?? 0),
-                                                settings: String(backup.preview.settingCount ?? 0),
+                                    <div className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-1.5">
+                                        <span>
+                                            {t('cloudSync.localBackups.counts', {
+                                                hosts: String(backup.preview.hostCount),
+                                                keys: String(backup.preview.keyCount),
+                                                snippets: String(backup.preview.snippetCount),
+                                                notes: String(backup.preview.noteCount ?? 0),
                                             })}
-                                        </div>
-                                    ) : null}
+                                        </span>
+                                        {(backup.preview.aiSessionCount || backup.preview.settingCount) ? (
+                                            <>
+                                                <span aria-hidden="true">·</span>
+                                                <span>
+                                                    {t('cloudSync.localBackups.aiCounts', {
+                                                        sessions: String(backup.preview.aiSessionCount ?? 0),
+                                                        settings: String(backup.preview.settingCount ?? 0),
+                                                    })}
+                                                </span>
+                                            </>
+                                        ) : null}
+                                    </div>
                                 </div>
                                 {restoreAllowed && (
                                     <Button
@@ -443,22 +448,27 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                                     </>
                                 )}
                             </div>
-                            <div className="text-muted-foreground">
-                                {t('cloudSync.localBackups.counts', {
-                                    hosts: String(pendingRestoreBackup.preview.hostCount),
-                                    keys: String(pendingRestoreBackup.preview.keyCount),
-                                    snippets: String(pendingRestoreBackup.preview.snippetCount),
-                                    notes: String(pendingRestoreBackup.preview.noteCount ?? 0),
-                                })}
-                            </div>
-                            {(pendingRestoreBackup.preview.aiSessionCount || pendingRestoreBackup.preview.settingCount) ? (
-                                <div className="text-muted-foreground mt-0.5">
-                                    {t('cloudSync.localBackups.aiCounts', {
-                                        sessions: String(pendingRestoreBackup.preview.aiSessionCount ?? 0),
-                                        settings: String(pendingRestoreBackup.preview.settingCount ?? 0),
+                            <div className="text-muted-foreground flex flex-wrap items-center gap-x-1.5">
+                                <span>
+                                    {t('cloudSync.localBackups.counts', {
+                                        hosts: String(pendingRestoreBackup.preview.hostCount),
+                                        keys: String(pendingRestoreBackup.preview.keyCount),
+                                        snippets: String(pendingRestoreBackup.preview.snippetCount),
+                                        notes: String(pendingRestoreBackup.preview.noteCount ?? 0),
                                     })}
-                                </div>
-                            ) : null}
+                                </span>
+                                {(pendingRestoreBackup.preview.aiSessionCount || pendingRestoreBackup.preview.settingCount) ? (
+                                    <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>
+                                            {t('cloudSync.localBackups.aiCounts', {
+                                                sessions: String(pendingRestoreBackup.preview.aiSessionCount ?? 0),
+                                                settings: String(pendingRestoreBackup.preview.settingCount ?? 0),
+                                            })}
+                                        </span>
+                                    </>
+                                ) : null}
+                            </div>
                         </div>
                     )}
                     <DialogFooter className="gap-2 sm:gap-0">
