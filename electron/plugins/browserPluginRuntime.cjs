@@ -215,9 +215,20 @@ class BrowserPluginRuntime {
     port1.on("close", () => this.#handleExit(new Error("Plugin message port closed")));
     port1.start();
     let resolvePreloadReady;
-    const preloadReady = new Promise((resolve) => { resolvePreloadReady = resolve; });
+    let rejectPreloadReady;
+    const preloadReady = new Promise((resolve, reject) => {
+      resolvePreloadReady = resolve;
+      rejectPreloadReady = reject;
+    });
+    preloadReady.catch(() => {});
     let resolveRuntimeConnected;
-    const runtimeConnected = new Promise((resolve) => { resolveRuntimeConnected = resolve; });
+    let rejectRuntimeConnected;
+    const runtimeConnected = new Promise((resolve, reject) => {
+      resolveRuntimeConnected = resolve;
+      rejectRuntimeConnected = reject;
+    });
+    runtimeConnected.catch(() => {});
+    this.startupRejecters = [rejectPreloadReady, rejectRuntimeConnected];
     const onPreloadMessage = (_event, channel) => {
       if (channel === "netcatty-plugin:preload-ready") {
         void this.logger.write("debug", "Plugin browser preload ready");
@@ -229,6 +240,7 @@ class BrowserPluginRuntime {
       }
     };
     contents.on("ipc-message", onPreloadMessage);
+    let port2Transferred = false;
     const loading = contents.loadURL(this.registration.url);
     let preloadTimer;
     const preloadDeadline = new Promise((_, reject) => {
@@ -238,32 +250,41 @@ class BrowserPluginRuntime {
       );
     });
     try {
-      await Promise.race([
-        preloadReady,
-        preloadDeadline,
-        loading.then(() => preloadReady),
-      ]);
+      try {
+        await Promise.race([
+          preloadReady,
+          preloadDeadline,
+          loading.then(() => preloadReady),
+        ]);
+      } finally {
+        clearTimeout(preloadTimer);
+      }
+      this.#assertStarting(signal);
+      port2Transferred = true;
+      contents.postMessage("netcatty-plugin:connect", null, [port2]);
+      let connectionTimer;
+      const connectionDeadline = new Promise((_, reject) => {
+        connectionTimer = setTimeout(
+          () => reject(new Error("Plugin browser runtime did not accept its message port")),
+          PLUGIN_ACTIVATION_TIMEOUT_MS,
+        );
+      });
+      try {
+        await Promise.all([
+          loading,
+          Promise.race([runtimeConnected, connectionDeadline]),
+        ]);
+      } finally {
+        clearTimeout(connectionTimer);
+      }
     } finally {
-      clearTimeout(preloadTimer);
-    }
-    this.#assertStarting(signal);
-    contents.postMessage("netcatty-plugin:connect", null, [port2]);
-    let connectionTimer;
-    const connectionDeadline = new Promise((_, reject) => {
-      connectionTimer = setTimeout(
-        () => reject(new Error("Plugin browser runtime did not accept its message port")),
-        PLUGIN_ACTIVATION_TIMEOUT_MS,
-      );
-    });
-    try {
-      await Promise.all([
-        loading,
-        Promise.race([runtimeConnected, connectionDeadline]),
-      ]);
-    } finally {
-      clearTimeout(connectionTimer);
+      this.startupRejecters = null;
       contents.removeListener("ipc-message", onPreloadMessage);
+      if (!port2Transferred) {
+        try { port2.close(); } catch {}
+      }
     }
+    this.connected = true;
     this.#assertStarting(signal);
     const initialized = await this.router.request("plugin.initialize", {
       netcattyVersion: config.netcattyVersion,
@@ -281,16 +302,28 @@ class BrowserPluginRuntime {
     return initialized;
   }
 
-  async stop() {
-    if (this.stopping) return;
+  stop() {
+    this.stopPromise ??= this.#stop();
+    return this.stopPromise;
+  }
+
+  async #stop() {
     this.stopping = true;
+    if (this.startupRejecters) {
+      const stopErr = new Error("Plugin browser runtime stopped");
+      for (const reject of this.startupRejecters) reject(stopErr);
+      this.startupRejecters = null;
+    }
     try {
-      await this.router?.request("plugin.deactivate", {}, {
-        timeoutMs: PLUGIN_DEACTIVATION_TIMEOUT_MS,
-      });
+      if (this.connected) {
+        await this.router?.request("plugin.deactivate", {}, {
+          timeoutMs: PLUGIN_DEACTIVATION_TIMEOUT_MS,
+        });
+      }
     } finally {
       const router = this.router;
       this.router = null;
+      this.connected = false;
       router?.close();
       this.port?.close();
       this.registration?.dispose();
@@ -320,9 +353,14 @@ class BrowserPluginRuntime {
   }
 
   #handleExit(error) {
+    if (this.startupRejecters) {
+      for (const reject of this.startupRejecters) reject(error);
+      this.startupRejecters = null;
+    }
     if (!this.router) return;
     const router = this.router;
     this.router = null;
+    this.connected = false;
     router.close(error);
     this.port?.close();
     this.registration?.dispose();

@@ -305,8 +305,11 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
     view.controlElements.clear();
     view.controls.clear();
     view.pointerAncestors.clear();
-    view.unmount();
-    view.container.remove();
+    try {
+      view.unmount();
+    } finally {
+      view.container.remove();
+    }
   };
   const sendEvent = (view: View, event: HostDrawnViewEvent) => {
     view.syncElementIndex();
@@ -757,5 +760,18 @@ export function registerHostDomView(views: PluginViews, viewId: string, mount: (
       }
     }
   });
-  return { dispose() { subscription.dispose(); for (const id of [...instances.keys()]) close(id); } };
+  return {
+    dispose() {
+      subscription.dispose();
+      let firstError: unknown;
+      for (const id of [...instances.keys()]) {
+        try {
+          close(id);
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) throw firstError;
+    },
+  };
 }

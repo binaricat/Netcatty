@@ -58,9 +58,12 @@ export function PluginTerminalSidebarPageHost({ page, tabId, sessionId, getSessi
   showHeader?: boolean;
 }) {
   const { t } = useI18n();
-  const subscribeHidden = useMemo(() => (hide: () => void) => {
-    const stopTab = activeTabStore.subscribeSync((id) => { if (id !== tabId) hide(); });
-    const stopSession = subscribeSidePanelLiveSnapshot(true, () => { if (getSession() !== sessionId) hide(); });
+  const subscribeHidden = useMemo(() => (onVisibilityChange: (hidden?: boolean) => void) => {
+    const sync = (tab = activeTabStore.getActiveTabId()) => {
+      onVisibilityChange(tab !== tabId || getSession() !== sessionId);
+    };
+    const stopTab = activeTabStore.subscribeSync((id) => sync(id));
+    const stopSession = subscribeSidePanelLiveSnapshot(true, () => sync());
     return () => { stopTab(); stopSession(); };
   }, [getSession, sessionId, tabId]);
   return <section className="flex h-full min-h-0 flex-col overflow-hidden" aria-label={`${page.title} — ${page.pluginName}`} data-plugin-terminal-sidebar>

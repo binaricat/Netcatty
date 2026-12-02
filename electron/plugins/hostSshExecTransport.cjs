@@ -611,6 +611,10 @@ class PluginHostSshExecTransport {
       });
       await assertActive?.();
       controller.signal.throwIfAborted();
+      if (!this.#isEntryHealthy(entry)) {
+        void this.#closeEntry(entry);
+        throw fail("unavailable", "Host SSH connection closed before acquisition");
+      }
       entry.activeCount += 1;
       acquired = true;
       if (entry.idleTimer) {
@@ -692,6 +696,10 @@ class PluginHostSshExecTransport {
 
       await assertActive?.();
       controller.signal.throwIfAborted();
+      if (!this.#isEntryHealthy(entry)) {
+        void this.#closeEntry(entry);
+        throw fail("unavailable", "Host SSH connection closed before execution");
+      }
 
       entry.activeCount += 1;
       acquired = true;
@@ -723,6 +731,7 @@ class PluginHostSshExecTransport {
           || err?.code === "ECONNRESET"
           || err?.code === "EPIPE"
           || err?.code === "SSH_EXEC_OPEN_TIMEOUT"
+          || err?.code === "SSH_EXEC_OPEN_PENDING"
           || isDeadlineAbort
         ) {
           void this.#closeEntry(entry);
