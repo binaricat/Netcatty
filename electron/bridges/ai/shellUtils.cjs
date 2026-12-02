@@ -17,6 +17,10 @@ const {
 
 const ANSI_ESCAPE_REGEX = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 const ANSI_OSC_REGEX = /\u001B\][^\u0007]*?(?:\u0007|\u001B\\)/g;
+// Non-CSI/OSC escapes: zle paints `ESC =` (keypad mode) right after the prompt;
+// also `ESC 7`/`ESC 8`, `ESC M`, and charset designators like `ESC ( B`.
+// `[` and `]` stay excluded so an incomplete CSI/OSC keeps its ESC.
+const ANSI_SHORT_ESCAPE_REGEX = /\u001B(?:[ -/]+[0-~]|[0-Z\\^-~])/g;
 const URL_CANDIDATE_REGEX = /https?:\/\/[^\s]+/g;
 const WINDOWS_RUNNABLE_EXTENSIONS = [".exe", ".cmd", ".bat", ".com"];
 const MAX_PROMPT_TRACK_TAIL = 4096;
@@ -38,7 +42,10 @@ function execFileAsync(command, args, options) {
 // ── ANSI stripping ──
 
 function stripAnsi(input) {
-  return String(input || "").replace(ANSI_OSC_REGEX, "").replace(ANSI_ESCAPE_REGEX, "");
+  return String(input || "")
+    .replace(ANSI_OSC_REGEX, "")
+    .replace(ANSI_ESCAPE_REGEX, "")
+    .replace(ANSI_SHORT_ESCAPE_REGEX, "");
 }
 
 // ── Synthetic command echo ──
@@ -106,6 +113,17 @@ const POSIX_PROMPT_HOST_LINE_PATTERN = /^[^\s@]+@[^\s:]+(?::[^\n\r]*)?$/;
 // exit code). Example: `# user @ host in ~ [12:34:56]`. Arbitrary text before
 // a bare `$`/`#` still does not match.
 const OH_MY_ZSH_YS_HOST_LINE_PATTERN = /^#\s+[^\s@]+\s+@\s+[^\s]+(?:\s+[^\n\r]+)?$/;
+
+// Kali Linux default two-line bash/zsh prompt:
+//   ┌──(root㉿kali)-[~]
+//   └─#
+// Also handles non-root `└─$` and ASCII `@`. Chroot/venv groups precede the
+// user group: zsh joins them with `─`, bash with `──` (chroot) or nothing (venv).
+const KALI_PROMPT_HOST_LINE_PATTERN =
+  /^┌──(?:\([^()\r\n]+\)─{0,2})*\([^\s@㉿()]+[@㉿][^\s()]+\)-\[[^\r\n]+\]$/;
+// Kali's zsh RPROMPT appends ` <code> ⨯` after a failed command and
+// ` <jobs> ⚙` with background jobs; anything else is pending input.
+const KALI_PROMPT_MARKER_LINE_PATTERN = /^└─[$#](?:\s+\d+\s+[⨯⚙])*$/;
 
 // Alpine's default ash PS1 omits the username: `\h:\w\$ ` -> `localhost:~# `.
 // Require a hostname and a home/absolute path, excluding prompt delimiters
@@ -246,14 +264,21 @@ function extractTrailingIdlePrompt(output) {
   // getFreshIdlePrompt uses the same normalize, and hasExpectedPromptSuffix
   // compares this CR-as-LF form against live PTY bytes. A lone `$`/`#` must
   // not satisfy endsWith; the previous non-empty line has to be a recognized
-  // host line (classic `user@host[:path]` or Oh My Zsh `ys`).
-  if (rightTrimmed === "$" || rightTrimmed === "#") {
+  // host line (classic `user@host[:path]`, Oh My Zsh `ys`, or Kali `┌──(...)`
+  // paired only with a Kali `└─$`/`└─#` marker).
+  const isBareMarker = rightTrimmed === "$" || rightTrimmed === "#";
+  const isKaliMarker = KALI_PROMPT_MARKER_LINE_PATTERN.test(rightTrimmed);
+  if (isBareMarker || isKaliMarker) {
     let hostIndex = lines.length - 1;
     while (hostIndex >= 0) {
       const candidate = lines[hostIndex].replace(/\s+$/, "");
       // Some Prompts redraw the same bare marker multiple times with CR + EL.
       // Those intermediate marker lines are still part of the idle prompt.
-      if (candidate === "" || candidate === rightTrimmed) {
+      if (
+        candidate === ""
+        || candidate === rightTrimmed
+        || (isKaliMarker && KALI_PROMPT_MARKER_LINE_PATTERN.test(candidate))
+      ) {
         hostIndex -= 1;
       } else {
         break;
@@ -264,11 +289,14 @@ function extractTrailingIdlePrompt(output) {
     // Same optional "(name) " env prefix as isDefaultPosixPromptLine (#3947).
     // Recognition only; the returned prompt keeps the visible prefix.
     const previousHostLine = previousRightTrimmed.replace(/^\([^()\n\r]+\)\s+/, "");
-    if (
-      POSIX_PROMPT_HOST_LINE_PATTERN.test(previousHostLine)
-      || OH_MY_ZSH_YS_HOST_LINE_PATTERN.test(previousHostLine)
-      || extractTerminalPromptHostname(`${previousRightTrimmed}\n${rightTrimmed}`)
-    ) {
+    const matched = isKaliMarker
+      ? KALI_PROMPT_HOST_LINE_PATTERN.test(previousHostLine)
+      : (
+        POSIX_PROMPT_HOST_LINE_PATTERN.test(previousHostLine)
+        || OH_MY_ZSH_YS_HOST_LINE_PATTERN.test(previousHostLine)
+        || extractTerminalPromptHostname(`${previousRightTrimmed}\n${rightTrimmed}`)
+      );
+    if (matched) {
       return `${lines.slice(hostIndex).join("\n")}\n${lastLine}${trailingLineBreaks}`;
     }
   }
