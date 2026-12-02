@@ -328,6 +328,9 @@ export const zhTWAiMessages: Messages = {
   'ai.grok.check': '檢查',
   'ai.grok.resetPath': '重設',
   'ai.grok.runtime.acp.title': '使用 Grok ACP（agent stdio）',
+  'ai.grok.userQuestion.title': 'Grok 正在等待你的回答',
+  'ai.grok.userQuestion.description': '回答不會變更權限。請勿填寫密碼或權杖。',
+  'ai.grok.userQuestion.submit': '傳送回答',
   'ai.grok.runtime.acp.default': '預設',
   'ai.grok.runtime.acp.description':
     '透過 Agent Client Protocol（grok agent stdio）接入 Grok。在 session/new 注入 Netcatty MCP。關閉後使用原始 headless streaming-json CLI 路徑。',

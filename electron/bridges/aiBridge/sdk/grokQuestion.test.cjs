@@ -1,0 +1,48 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createAgentFormBroker } = require("./agentFormBroker.cjs");
+const { replyToGrokQuestion } = require("./grokQuestion.cjs");
+
+test("Grok questions display single and multiple choices and return native labels", async () => {
+  let form;
+  const result = await replyToGrokQuestion({
+    questions: [
+      { question: "Environment?", options: [{ label: "Staging" }, { label: "Sandbox" }] },
+      { question: "Checks?", multiSelect: true, options: [{ label: "Unit" }, { label: "Build" }] },
+      { question: "Note?" },
+    ],
+  }, async request => {
+    form = request;
+    return { q0: "1", q1: ["0", "1"], q2: "Nothing to deploy" };
+  });
+  assert.equal(form.requestedSchema.properties.q1.type, "array");
+  assert.deepEqual(result, {
+    outcome: "accepted",
+    answers: { "Environment?": ["Sandbox"], "Checks?": ["Unit", "Build"], "Note?": ["Other"] },
+    annotations: { "Note?": { notes: "Nothing to deploy" } },
+  });
+});
+
+test("malformed, missing or unrecognized answers never become approvals", async () => {
+  const request = { questions: [{ question: "__proto__", options: [{ label: "Safe" }] }] };
+  assert.deepEqual(await replyToGrokQuestion(request, async () => ({ q0: "1" })), { outcome: "cancelled" });
+  assert.deepEqual(await replyToGrokQuestion(request, async () => undefined), { outcome: "cancelled" });
+  assert.equal(Object.hasOwn((await replyToGrokQuestion(request, async () => ({ q0: "0" }))).answers, "__proto__"), true);
+});
+
+test("form replies belong to the originating renderer, and an aborted form settles once", async () => {
+  const broker = createAgentFormBroker();
+  const events = [];
+  const sender = { id: 1 };
+  const controller = new AbortController();
+  const req = { sender, chatSessionId: "chat", signal: controller.signal,
+    emitter: { emitEvent: event => events.push(event) } };
+  const answer = broker.request({ source: "grok" }, req);
+  const id = events[0].elicitationId;
+  assert.equal(broker.respond(id, { id: 2 }, "accept", { q0: "0" }), false);
+  controller.abort();
+  assert.equal(await answer, undefined);
+  assert.equal(broker.respond(id, sender, "accept", {}), false);
+  assert.equal(events[1].notification.elicitationId, id);
+  assert.equal(events.length, 2);
+});

@@ -51,6 +51,26 @@ test('CodebuddyElicitationCard renders MCP form fields and response actions', ()
   assert.doesNotMatch(markup, /role="alert"/);
 });
 
+test('the same form displays Grok questions without an action approval', () => {
+  const markup = renderToStaticMarkup(
+    <I18nProvider locale="en"><CodebuddyElicitationCard
+      elicitation={{ elicitationId: 'grok-1', chatSessionId: 'chat-1', request: {
+        source: 'grok', requestedSchema: {
+          type: 'object', required: ['q0'], properties: {
+            q0: { type: 'string', title: 'Which color?', oneOf: [{ const: '0', title: 'Blue' }] },
+          },
+        },
+      } }}
+      onRespond={async () => {}}
+    /></I18nProvider>,
+  );
+  assert.match(markup, /Grok needs your input/);
+  assert.match(markup, /Which color\?/);
+  assert.match(markup, /<option value="variant:0">Blue<\/option>/);
+  assert.match(markup, /Send answers/);
+  assert.doesNotMatch(markup, /Decline|Approve|CodeBuddy needs/);
+});
+
 test('CodebuddyElicitationCard renders constraint errors and blocks submission', () => {
   const markup = renderToStaticMarkup(
     <I18nProvider locale="en">

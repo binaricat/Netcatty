@@ -3,6 +3,7 @@
 const { getDriver, listBackends } = require("./index.cjs");
 const { buildSdkAgentEnv } = require("./env.cjs");
 const { createStreamEmitter } = require("./emit.cjs");
+const { createAgentFormBroker } = require("./agentFormBroker.cjs");
 const { getToolCliStateDir } = require("../../../cli/discoveryPath.cjs");
 const tempDirBridge = require("../../tempDirBridge.cjs");
 const { realpathSync } = require("node:fs");
@@ -750,6 +751,7 @@ function registerSdkStreamHandlers(ctx) {
   with (ctx) {
     // chatSessionId -> { sessionId } for resume; controller per requestId.
     const sdkActiveStreams = new Map(); // requestId -> AbortController
+    const agentForms = createAgentFormBroker();
     const sdkRequestSessions = new Map(); // requestId -> chatSessionId
     const sdkRequestRuntimes = new Map(); // requestId -> { backendKey, codexRuntime }
     const sdkSessionIds = new Map(); // chatSessionId -> last sessionId
@@ -1147,6 +1149,9 @@ function registerSdkStreamHandlers(ctx) {
               : undefined,
             skillsPathAllowlist,
             emitter: driverEmitter,
+            requestUserForm: delegatedAgent ? undefined : (form, signal) => agentForms.request(form, {
+              chatSessionId, signal, sender: event.sender, emitter: driverEmitter,
+            }),
             signal: abortController.signal,
             abortController,
             resumeSessionId,
@@ -1952,8 +1957,12 @@ function registerSdkStreamHandlers(ctx) {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
       const { elicitationId, action, content } = payload || {};
       if (!elicitationId) return { ok: false, error: "Missing elicitationId" };
+      const form = agentForms.get(elicitationId);
+      if (form && form.sender.id !== event.sender?.id) {
+        return { ok: false, error: "Elicitation does not belong to this renderer" };
+      }
       const sessionManager = getCodebuddySessionManagerIfLoaded();
-      const pending = sessionManager?.elicitationPending?.get(elicitationId);
+      const pending = form || sessionManager?.elicitationPending?.get(elicitationId);
       if (!pending) return { ok: false, error: "Elicitation not found or already resolved" };
       let protectedContent = content;
       if (content !== undefined && content !== null) {
@@ -1964,7 +1973,8 @@ function registerSdkStreamHandlers(ctx) {
           return { ok: false, error: error.message };
         }
       }
-      const resolved = sessionManager.resolveElicitation(elicitationId, {
+      const resolved = form ? agentForms.respond(elicitationId, event.sender, action, protectedContent)
+        : sessionManager.resolveElicitation(elicitationId, {
         action: action || "cancel",
         content: protectedContent || undefined,
       });

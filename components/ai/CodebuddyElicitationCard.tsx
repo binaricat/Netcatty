@@ -61,6 +61,7 @@ export const CodebuddyElicitationCard: React.FC<{
     validationIssues.map((validationIssue) => [validationIssue.fieldId, validationIssue]),
   );
   const complete = validationIssues.length === 0;
+  const isGrokQuestion = elicitation.request.source === 'grok';
 
   const markFieldTouched = useCallback((fieldId: string) => {
     setTouchedFields((current) => {
@@ -91,9 +92,11 @@ export const CodebuddyElicitationCard: React.FC<{
       <div className="flex items-start gap-2">
         <MessageCircleQuestion size={16} className="mt-0.5 shrink-0 text-blue-500" />
         <div className="min-w-0">
-          <div className="text-sm font-medium">{t('ai.codebuddy.elicitation.title')}</div>
+          <div className="text-sm font-medium">{t(isGrokQuestion
+            ? 'ai.grok.userQuestion.title' : 'ai.codebuddy.elicitation.title')}</div>
           <div className="text-xs text-muted-foreground leading-5">
-            {elicitation.request.message || t('ai.codebuddy.elicitation.description')}
+            {elicitation.request.message || t(isGrokQuestion
+              ? 'ai.grok.userQuestion.description' : 'ai.codebuddy.elicitation.description')}
           </div>
         </div>
       </div>
@@ -249,14 +252,14 @@ export const CodebuddyElicitationCard: React.FC<{
         >
           {t('common.cancel')}
         </Button>
-        <Button
+        {!isGrokQuestion && <Button
           variant="outline"
           size="sm"
           disabled={submitting}
           onClick={() => void respond('decline')}
         >
           {t('ai.codebuddy.elicitation.decline')}
-        </Button>
+        </Button>}
         <Button
           size="sm"
           disabled={submitting || !complete}
@@ -265,7 +268,7 @@ export const CodebuddyElicitationCard: React.FC<{
             buildCodebuddyElicitationContent(values, fields),
           )}
         >
-          {t('ai.codebuddy.elicitation.accept')}
+          {t(isGrokQuestion ? 'ai.grok.userQuestion.submit' : 'ai.codebuddy.elicitation.accept')}
         </Button>
       </div>
     </div>

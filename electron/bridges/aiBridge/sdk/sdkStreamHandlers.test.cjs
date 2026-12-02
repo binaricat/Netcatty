@@ -149,8 +149,8 @@ function createPrivacyStreamHarness(privacy = createTestPrivacy(), runTurn) {
       updateAttachmentMetadata: () => {},
     },
   });
-  const stream = (overrides = {}) => registered.handlers.get("netcatty:ai:sdk-agent:stream")(
-    { sender: {} },
+  const stream = (overrides = {}, sender = {}) => registered.handlers.get("netcatty:ai:sdk-agent:stream")(
+    { sender },
     {
       requestId: `request-${turns.length + 1}`,
       chatSessionId: "chat-1",
@@ -411,6 +411,30 @@ test("Codex and CodeBuddy user answers are masked using the pending chat without
   });
   assert.equal(result.ok, true);
   assert.deepEqual(response.content, answers);
+});
+
+test("SDK form elicitation IPC checks renderer ownership and applies chat privacy to answers", async () => {
+  let received;
+  let notify;
+  const formStarted = new Promise(resolve => { notify = resolve; });
+  const h = createPrivacyStreamHarness(createTestPrivacy(), async (turn) => {
+    const pending = turn.requestUserForm({ source: "grok" }, turn.signal);
+    notify();
+    received = await pending;
+    return { sessionId: "native-grok" };
+  });
+  const sender = { id: 42 };
+  const turn = h.stream({ sdkBackend: "grok" }, sender);
+  await formStarted;
+  const request = h.messages.find(message => message.payload.event?.type === "elicitation-create").payload.event;
+  const respond = h.handlers.get("netcatty:ai:sdk-agent:elicitation-response");
+  const payload = { elicitationId: request.elicitationId, action: "accept", content: { q0: "secret-user" } };
+  assert.equal((await respond({ sender: { id: 43 } }, payload)).ok, false);
+  assert.equal((await respond({ sender }, payload)).ok, true);
+  assert.equal((await respond({ sender }, payload)).ok, false);
+  assert.equal((await turn).ok, true);
+  assert.deepEqual(received, { q0: h.privacy.redact("chat-1", "secret-user") });
+  assert.ok(h.messages.some(message => message.payload.event?.type === "elicitation-complete"));
 });
 
 test("real privacy batches user answers with secret ancestry and preserves all question IDs", async () => {
