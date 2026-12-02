@@ -39,6 +39,16 @@ function createPreloadApi(ctx) {
     }
     for (const listener of hostBrowserPanelListeners) listener(request);
   });
+  let coldStartIntentsSettled = false;
+  const coldStartIntentsSettledListeners = new Set();
+  // Main App mounts lazily; latch the cold-start settled signal so late
+  // subscribers still receive it once without racing live delivery.
+  ctx.ipcRenderer?.on?.("netcatty:startup:coldStartIntentsSettled", () => {
+    coldStartIntentsSettled = true;
+    for (const listener of [...coldStartIntentsSettledListeners]) {
+      listener();
+    }
+  });
   // Lightweight test contexts may omit this map; default so closeSession never throws.
   if (!ctx.moshSessionReadyListeners) {
     ctx.moshSessionReadyListeners = new Map();
@@ -1586,9 +1596,28 @@ function createPreloadApi(ctx) {
     return () => ipcRenderer.removeListener("netcatty:openTerminalPath", handler);
   },
   onColdStartIntentsSettled: (callback) => {
-    const handler = () => callback();
-    ipcRenderer.on("netcatty:startup:coldStartIntentsSettled", handler);
-    return () => ipcRenderer.removeListener("netcatty:startup:coldStartIntentsSettled", handler);
+    if (typeof callback !== "function") return () => {};
+    let active = true;
+    let delivered = false;
+    const deliver = () => {
+      if (!active || delivered) return;
+      delivered = true;
+      coldStartIntentsSettledListeners.delete(deliver);
+      try {
+        callback();
+      } catch (err) {
+        console.error("Cold-start intents settled callback failed", err);
+      }
+    };
+    if (coldStartIntentsSettled) {
+      queueMicrotask(deliver);
+    } else {
+      coldStartIntentsSettledListeners.add(deliver);
+    }
+    return () => {
+      active = false;
+      coldStartIntentsSettledListeners.delete(deliver);
+    };
   },
   setSshDeepLinkEnabled: (enabled) =>
     ipcRenderer.invoke("netcatty:deepLink:ssh:setEnabled", { enabled }),

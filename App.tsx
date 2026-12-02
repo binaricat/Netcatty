@@ -25,6 +25,7 @@ import { SessionPublisher } from './application/app/publishers/SessionPublisher'
 import { SettingsPublisher } from './application/app/publishers/SettingsPublisher';
 import { VaultPublisher } from './application/app/publishers/VaultPublisher';
 import { AppLockRuntimePublisher } from './application/app/publishers/AppLockRuntimePublisher';
+import { useReportRendererReady } from './components/AppLockGate';
 
 // Initialize fonts eagerly at app startup
 initializeFonts();
@@ -61,8 +62,10 @@ function App() {
 
 /**
  * `AppLockGate` (index.tsx) owns `useSettingsState` / `useAppLockState` so the
- * lock overlay can render before app children mount, and it owns the
- * splash-removal + rendererReady signal (deep links must wait for unlock).
+ * lock overlay can render before app children mount, and owns splash removal
+ * plus the lock-gated `rendererReady` policy. This lazy route reports ready
+ * after `AppSideEffects` and bridge listeners have mounted so cold-start
+ * intents and deep links never race a suspended chunk.
  * App forwards the gate's settings instance into SettingsPublisher so the
  * runtime slot/context still publish a single settings runtime.
  */
@@ -78,6 +81,9 @@ function AppWithProviders({ settings, appLock }: { settings: SettingsState; appL
   }, []);
 
   useExternalMcpGrantPersister();
+  // Signal rendererReady after child effects (AppSideEffects) and bridge setup
+  // have registered in this commit's effect flush.
+  useReportRendererReady();
 
   return (
     <SettingsPublisher settings={settings}>
