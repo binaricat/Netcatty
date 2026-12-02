@@ -12,6 +12,7 @@ import { useI18n } from '../../application/i18n/I18nProvider';
 import type { AISessionContextCompaction, ChatMessage, ToolCall as AgentToolCall } from '../../infrastructure/ai/types';
 import { getForkableMessageIds } from '../../domain/aiSessionFork';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
+import { Button } from '../ui/button';
 import {
   Conversation,
   ConversationContent,
@@ -946,6 +947,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
         {!hideToolCalls && Array.from(pendingApprovals.entries())
           .filter(([id, req]) => {
             if (!id.startsWith('mcp_approval_')) return false;
+            if (req.interactionKind === 'plan-review') return false;
             // External MCP approvals render in ExternalMcpApprovalsHost so they
             // remain visible even when the Catty AI panel is closed.
             if (req.chatSessionId === '__external_mcp__') return false;
@@ -976,6 +978,26 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
               </React.Profiler>
             );
           })}
+
+        {Array.from(pendingApprovals.entries())
+          .filter(([, request]) => request.interactionKind === 'plan-review'
+            && activeSessionId && request.chatSessionId === activeSessionId)
+          .map(([id, request]) => (
+            <section key={id} aria-label={t('ai.planReview.title')} className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3">
+              <h3 className="text-xs font-semibold">{t('ai.planReview.title')}</h3>
+              <div tabIndex={0} className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-muted/50 p-2 text-xs leading-relaxed focus-visible:outline focus-visible:outline-ring">
+                {typeof request.args.plan === 'string' ? request.args.plan : null}
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => handleReject(id)}>
+                  {t('ai.planReview.keepPlanning')}
+                </Button>
+                <Button type="button" size="sm" onClick={() => handleApproveOnce(id)}>
+                  {t('ai.planReview.approveAndImplement')}
+                </Button>
+              </div>
+            </section>
+          ))}
 
         {!hideToolCalls && standaloneCodexApprovals
           .map(({ approvalId, request }) => (

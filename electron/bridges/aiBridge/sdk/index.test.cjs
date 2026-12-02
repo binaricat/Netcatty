@@ -47,6 +47,24 @@ test("MiMo driver receives Netcatty permission mode and approval bridge", async 
   }
 });
 
+test("Grok ACP receives the chat-scoped review bridge only for non-delegated turns", async () => {
+  const driver = require("./grokAcpDriver.cjs");
+  const original = driver.runGrokAcpTurn;
+  let received;
+  const review = async () => true;
+  driver.runGrokAcpTurn = async (options) => { received = options; };
+  try {
+    const options = { chatSessionId: "chat-1", requestApprovalFromRenderer: review };
+    await getDriver("grok").runTurn(options);
+    assert.equal(received.chatSessionId, "chat-1");
+    assert.equal(received.requestApprovalFromRenderer, review);
+    await getDriver("grok").runTurn({ ...options, delegatedAgent: true });
+    assert.equal(received.requestApprovalFromRenderer, undefined);
+  } finally {
+    driver.runGrokAcpTurn = original;
+  }
+});
+
 test("CodeBuddy keeps V2 for SessionOptions fields and falls back for query-only fields", () => {
   assert.equal(hasCodebuddyQueryOnlyOptions({
     agents: { reviewer: { description: "Reviews changes", prompt: "Review" } },

@@ -1716,6 +1716,85 @@ test("handleGrokAcpMessage permission reply uses real optionId from params.optio
   assert.equal(written[0][1].outcome.optionId, "allow-once");
 });
 
+test("Grok plan review requires an explicit decision even with auto tool approval", async () => {
+  const written = [];
+  const reviews = [];
+  let decide;
+  const state = {
+    sessionId: "grok-session",
+    acceptUpdates: true,
+    autoAllowPermissions: true,
+    planReviewRequests: new Set(),
+    requestPlanReview: (plan) => {
+      reviews.push(plan);
+      return new Promise(resolve => { decide = resolve; });
+    },
+    writeResponse: (id, result) => written.push([id, result]),
+  };
+  const message = { id: 7, method: "_x.ai/exit_plan_mode", params: {
+    sessionId: "grok-session", toolCallId: "tool-1", planContent: "# A plan",
+  } };
+  const context = { emitter: makeEmitter(), state, pending: new Map() };
+  const decision = handleGrokAcpMessage(message, context);
+  handleGrokAcpMessage(message, context);
+  assert.deepEqual(reviews, ["# A plan"]);
+  assert.deepEqual(written, []);
+  decide(true);
+  await decision;
+  assert.deepEqual(written, [[7, { outcome: "approved" }]]);
+});
+
+test("Grok plan review fails closed on rejection, missing UI or session mismatch", async () => {
+  for (const [sessionId, requestPlanReview] of [
+    ["grok-session", () => false],
+    ["grok-session", undefined],
+    ["another-session", () => { assert.fail("must not show another session's plan"); }],
+    ["grok-session", () => Promise.reject(new Error("approval unavailable"))],
+  ]) {
+    const written = [];
+    const state = {
+      sessionId: "grok-session", acceptUpdates: true, planReviewRequests: new Set(),
+      requestPlanReview, writeResponse: (id, result) => written.push([id, result]),
+    };
+    await handleGrokAcpMessage({ id: 7, method: "_x.ai/exit_plan_mode", params: {
+      sessionId, toolCallId: "tool-1", planContent: "plan",
+    } }, { emitter: makeEmitter(), state, pending: new Map() });
+    assert.deepEqual(written, [[7, { outcome: "cancelled" }]]);
+  }
+});
+
+test("Grok plan review does not respond after its turn is aborted", async () => {
+  const controller = new AbortController();
+  const written = [];
+  let decide;
+  const state = {
+    sessionId: "grok-session", acceptUpdates: true, planReviewRequests: new Set(),
+    planReviewSignal: controller.signal,
+    requestPlanReview: () => new Promise(resolve => { decide = resolve; }),
+    writeResponse: (id, result) => written.push([id, result]),
+  };
+  const decision = handleGrokAcpMessage({ id: 8, method: "_x.ai/exit_plan_mode", params: {
+    sessionId: "grok-session", toolCallId: "tool-1", planContent: "plan",
+  } }, { emitter: makeEmitter(), state, pending: new Map() });
+  controller.abort();
+  decide(true);
+  await decision;
+  assert.deepEqual(written, []);
+});
+
+test("Grok reverse requests without a supported interaction fail without auto-approval", () => {
+  const unsupported = [];
+  const state = {
+    autoAllowPermissions: true,
+    writeResponse: () => assert.fail("no success response for an unsupported request"),
+    writeUnsupportedMethod: (id) => unsupported.push(id),
+  };
+  const context = { emitter: makeEmitter(), state, pending: new Map() };
+  handleGrokAcpMessage({ method: "_x.ai/ask_user_question", id: 0 }, context);
+  handleGrokAcpMessage({ method: "_x.ai/session_notification" }, context);
+  assert.deepEqual(unsupported, [0]);
+});
+
 test("shouldReportGrokProcessExitFailure treats any incomplete close as failure", () => {
   // Node close(null, "SIGTERM") when killed — must fail unfinished turns.
   assert.equal(

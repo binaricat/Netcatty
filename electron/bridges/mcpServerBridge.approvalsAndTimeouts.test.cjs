@@ -121,6 +121,36 @@ test("cancelApprovalTimeoutFromRenderer still allows explicit approve before abs
   mcpServerBridge.resolveApprovalFromRenderer(approvalId, true);
   assert.equal(await approvalPromise, true);
 });
+
+test("aborting a plan review clears only that one-time approval", async (t) => {
+  const win = createFakeWindow();
+  mcpServerBridge.setMainWindowGetter(() => win);
+  t.after(() => {
+    mcpServerBridge.clearPendingApprovals();
+    mcpServerBridge.setMainWindowGetter(() => null);
+  });
+  const requests = [];
+  const cleared = [];
+  win.webContents.on("send", (channel, payload) => {
+    if (channel === "netcatty:ai:mcp:approval-request") requests.push(payload);
+    if (channel === "netcatty:ai:mcp:approval-cleared") cleared.push(...payload.approvalIds);
+  });
+  const controller = new AbortController();
+  const planReview = mcpServerBridge.requestApprovalFromRenderer("Grok plan review",
+    { plan: "# The plan" }, "chat-1", {
+      interactionKind: "plan-review", requireFreshApproval: true, signal: controller.signal,
+    });
+  const otherApproval = mcpServerBridge.requestApprovalFromRenderer("terminal_execute", {}, "chat-1");
+  assert.equal(requests[0].interactionKind, "plan-review");
+  assert.equal(requests[0].allowSession, false);
+  assert.equal(requests[0].chatSessionId, "chat-1");
+  controller.abort();
+  assert.equal(await planReview, false);
+  assert.deepEqual(cleared, [requests[0].approvalId]);
+  assert.equal(mcpServerBridge.resolveApprovalFromRenderer(requests[0].approvalId, true), false);
+  assert.equal(mcpServerBridge.resolveApprovalFromRenderer(requests[1].approvalId, true), true);
+  assert.equal(await otherApproval, true);
+});
 }
 
 // --- merged from mcpServerBridge.hostApproval.test.cjs ---

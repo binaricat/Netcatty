@@ -269,9 +269,12 @@ function broadcastApprovalEvent(channel, payload) {
 
 function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalContext = {}) {
   return new Promise((resolve) => {
-    debugLog("requestApprovalFromRenderer", { toolName, args, chatSessionId });
+    const { interactionKind, signal } = approvalContext;
+    debugLog("requestApprovalFromRenderer", {
+      toolName, args: interactionKind === "plan-review" ? undefined : args, chatSessionId,
+    });
     const targets = listApprovalTargetWindows();
-    if (targets.length === 0) {
+    if (targets.length === 0 || signal?.aborted) {
       // No renderer available — deny to preserve confirm mode safety guarantee
       resolve(false);
       return;
@@ -282,9 +285,11 @@ function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalCont
     const absoluteExpiresAt = Date.now() + APPROVAL_TIMEOUT_MS;
     let timerId = null;
 
-    const denyTimedOut = () => {
+    const cancel = () => {
       if (!pendingApprovals.has(approvalId)) return;
       pendingApprovals.delete(approvalId);
+      clearTimer();
+      signal?.removeEventListener("abort", cancel);
       resolve(false);
       // Notify renderer(s) to remove the stale approval card
       broadcastApprovalEvent('netcatty:ai:mcp:approval-cleared', { approvalIds: [approvalId] });
@@ -301,10 +306,10 @@ function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalCont
     const armTimer = (ms) => {
       clearTimer();
       if (ms <= 0) {
-        denyTimedOut();
+        cancel();
         return;
       }
-      timerId = setTimeout(denyTimedOut, ms);
+      timerId = setTimeout(cancel, ms);
     };
 
     // Auto-deny after timeout so SDK/MCP tool calls don't hang indefinitely.
@@ -315,6 +320,7 @@ function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalCont
     pendingApprovals.set(approvalId, {
       resolve: (approved) => {
         clearTimer();
+        signal?.removeEventListener("abort", cancel);
         resolve(approved);
       },
       clearTimer,
@@ -326,12 +332,14 @@ function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalCont
       // Fan-out approvals are never widened to the whole external session.
       requireFresh: approvalContext.requireFreshApproval === true,
     });
+    signal?.addEventListener("abort", cancel, { once: true });
     broadcastApprovalEvent('netcatty:ai:mcp:approval-request', {
       approvalId,
       toolName,
       args,
       chatSessionId: chatSessionId || undefined,
       target: approvalContext.target || undefined,
+      ...(interactionKind === "plan-review" ? { interactionKind } : {}),
       allowSession: approvalContext.requireFreshApproval !== true
         && chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
         && externalMcpSockets.has(approvalContext.externalSocket),
