@@ -105,6 +105,45 @@ test("browser requests survive before the lazy terminal receiver subscribes", ()
   offAgain();
 });
 
+test("cold-start settled event replays to a late subscriber", async () => {
+  const { ipcRenderer } = createMockIpc();
+  const api = createPreloadApi({ ipcRenderer, webUtils: {} });
+  const calls = [];
+  ipcRenderer.emit("netcatty:startup:coldStartIntentsSettled", { sender: "private" });
+  const off = api.onColdStartIntentsSettled((...args) => calls.push(args));
+  assert.deepEqual(calls, [], "replay must wait for a microtask");
+  await Promise.resolve();
+  assert.deepEqual(calls, [[]]);
+  off();
+});
+
+test("cold-start settled event reaches a live subscriber and supports unsubscribe", () => {
+  const { ipcRenderer } = createMockIpc();
+  const api = createPreloadApi({ ipcRenderer, webUtils: {} });
+  const calls = [];
+  const off = api.onColdStartIntentsSettled((...args) => calls.push(args));
+  assert.deepEqual(calls, [], "do not settle before the main-process event");
+  ipcRenderer.emit("netcatty:startup:coldStartIntentsSettled", { sender: "private" });
+  assert.deepEqual(calls, [[]]);
+  off();
+  ipcRenderer.emit("netcatty:startup:coldStartIntentsSettled", {});
+  assert.deepEqual(calls, [[]]);
+});
+
+test("cold-start settled event remains available after replay and remount", async () => {
+  const { ipcRenderer } = createMockIpc();
+  const api = createPreloadApi({ ipcRenderer, webUtils: {} });
+  const calls = [];
+  ipcRenderer.emit("netcatty:startup:coldStartIntentsSettled", {});
+  const off = api.onColdStartIntentsSettled(() => calls.push("first"));
+  await Promise.resolve();
+  off();
+  const offAgain = api.onColdStartIntentsSettled(() => calls.push("remount"));
+  await Promise.resolve();
+  assert.deepEqual(calls, ["first", "remount"]);
+  offAgain();
+});
+
 test("local file drag exposes only the dedicated start and cancellation channels", async () => {
   const calls = [];
   const api = createPreloadApi({

@@ -39,6 +39,27 @@ function createPreloadApi(ctx) {
     }
     for (const listener of hostBrowserPanelListeners) listener(request);
   });
+  const coldStartIntentsSettledState = {
+    pending: null,
+    lastPayload: null,
+    listeners: new Set(),
+  };
+  // App mounts lazily, so latch the one-shot event before it subscribes.
+  ctx.ipcRenderer?.on?.("netcatty:startup:coldStartIntentsSettled", () => {
+    coldStartIntentsSettledState.lastPayload = true;
+    if (coldStartIntentsSettledState.listeners.size === 0) {
+      coldStartIntentsSettledState.pending = true;
+      return;
+    }
+    coldStartIntentsSettledState.pending = null;
+    coldStartIntentsSettledState.listeners.forEach((callback) => {
+      try {
+        callback();
+      } catch (err) {
+        console.error("Cold-start intents settled callback failed", err);
+      }
+    });
+  });
   // Lightweight test contexts may omit this map; default so closeSession never throws.
   if (!ctx.moshSessionReadyListeners) {
     ctx.moshSessionReadyListeners = new Map();
@@ -1586,9 +1607,20 @@ function createPreloadApi(ctx) {
     return () => ipcRenderer.removeListener("netcatty:openTerminalPath", handler);
   },
   onColdStartIntentsSettled: (callback) => {
-    const handler = () => callback();
-    ipcRenderer.on("netcatty:startup:coldStartIntentsSettled", handler);
-    return () => ipcRenderer.removeListener("netcatty:startup:coldStartIntentsSettled", handler);
+    coldStartIntentsSettledState.listeners.add(callback);
+    const replay = coldStartIntentsSettledState.pending ?? coldStartIntentsSettledState.lastPayload;
+    if (replay) {
+      // Drain pending, but retain lastPayload for StrictMode / App remounts.
+      coldStartIntentsSettledState.pending = null;
+      queueMicrotask(() => {
+        try {
+          callback();
+        } catch (err) {
+          console.error("Cold-start intents settled callback failed", err);
+        }
+      });
+    }
+    return () => coldStartIntentsSettledState.listeners.delete(callback);
   },
   setSshDeepLinkEnabled: (enabled) =>
     ipcRenderer.invoke("netcatty:deepLink:ssh:setEnabled", { enabled }),
