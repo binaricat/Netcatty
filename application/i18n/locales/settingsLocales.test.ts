@@ -304,3 +304,20 @@ test("localized settings include SFTP tree folder double-click labels across all
     }
   }
 });
+
+test("localized settings include autocomplete show code snippets labels across all locales", () => {
+  const keys = [
+    "settings.terminal.autocomplete.showSnippets",
+    "settings.terminal.autocomplete.showSnippets.desc",
+  ];
+
+  for (const locale of ALL_SETTINGS_LOCALES) {
+    const missing = keys.filter((key) => !locale.messages[key]);
+    assert.deepEqual(missing, [], `${locale.name} is missing autocomplete showSnippets labels`);
+    if (locale.name !== "en") {
+      for (const key of keys) {
+        assert.notEqual(locale.messages[key], en[key], `${locale.name}: ${key} should be translated`);
+      }
+    }
+  }
+});

@@ -106,6 +106,31 @@ test("normalizeTerminalSettings falls back for unsupported autocomplete history 
   );
 });
 
+test("normalizeTerminalSettings defaults autocompleteShowSnippets to true", () => {
+  assert.equal(normalizeTerminalSettings().autocompleteShowSnippets, true);
+  assert.equal(normalizeTerminalSettings({}).autocompleteShowSnippets, true);
+});
+
+test("normalizeTerminalSettings preserves explicit autocompleteShowSnippets values", () => {
+  assert.equal(
+    normalizeTerminalSettings({ autocompleteShowSnippets: false }).autocompleteShowSnippets,
+    false,
+  );
+  assert.equal(
+    normalizeTerminalSettings({ autocompleteShowSnippets: true }).autocompleteShowSnippets,
+    true,
+  );
+});
+
+test("normalizeTerminalSettings normalizes missing or non-boolean autocompleteShowSnippets to true", () => {
+  for (const invalid of [undefined, null, "false", 0, {}]) {
+    assert.equal(
+      normalizeTerminalSettings({ autocompleteShowSnippets: invalid as never }).autocompleteShowSnippets,
+      true,
+    );
+  }
+});
+
 test("normalizeTerminalSettings enables Shift+Enter newline by default", () => {
   const settings = normalizeTerminalSettings();
 
