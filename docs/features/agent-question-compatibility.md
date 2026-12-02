@@ -32,10 +32,11 @@ interview actions are out of scope for this adapter.
 | Claude Agent SDK | Native `AskUserQuestion` input and SDK tool callbacks exist. Netcatty currently disallows this tool in the Claude UI driver; a separate adapter must own its answer path before removing the block. |
 | CodeBuddy | Existing MCP elicitation is unchanged. The separate per-agent opt-in exposes only native `AskUserQuestion`; the driver uses its typed answer callback before tool approval logic, including in Auto and Observer. |
 | GitHub Copilot SDK | SDK offers `onUserInputRequest` for `ask_user`; the current driver does not register it. Local CLI 1.0.117 reported protocol 4 while both the pinned SDK 1.0.0 and the separately tested 1.0.34 supported protocol 3. Fix transport compatibility before enabling a question adapter. |
-| OpenCode | Its v2 SDK exposes `question.asked` and reply/reject APIs. Netcatty currently denies the `question` tool until a dedicated session-scoped adapter is wired. |
+| OpenCode 1.x | Optional native questions use the local sidecar's `question.asked` and reply/reject APIs. The driver probes the API before sending a prompt, routes only the current session, and does not change edit, shell, or network policies. Verified with CLI 1.19.6. |
+| OpenCode 2.x | Not enabled by this change. It has a separate transport adapter and needs separate validation. |
 | Cursor CLI, MiMo | This change does not wire or verify a native question path. Inspect the specific runtime before advertising support. |
 
-The two agent settings default off. They affect optional native questions, not
+The new per-agent settings default off. They affect optional native questions, not
 plan approvals or tool grants. No public MCP capability is added. A future optional
 MCP question tool should require an identified, live chat and opt-in, expose
 only bounded non-secret inputs, and apply rate/cancellation limits. A Skill can

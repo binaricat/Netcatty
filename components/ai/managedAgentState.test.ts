@@ -41,7 +41,7 @@ test('buildManagedAgentState removes stale managed agents when path detection fa
 });
 
 test('a temporary unavailable probe preserves the per-agent question preference', () => {
-  for (const key of ['codex', 'codebuddy'] as const) {
+  for (const key of ['codex', 'codebuddy', 'opencode'] as const) {
     const id = `discovered_${key}`;
     const state = buildManagedAgentState([{
       id, name: key, command: key, enabled: true, sdkBackend: key, allowNativeUserQuestions: true,

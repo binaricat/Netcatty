@@ -770,6 +770,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
     setExternalAgents(agents => agents.map(agent =>
       agent.id === agentId ? { ...agent, allowNativeUserQuestions: enabled } : agent));
   }, [setExternalAgents]);
+  const opencodeQuestionAgent = externalAgents.find(agent => agent.id === "discovered_opencode");
 
   const handleGrokRuntimeChange = useCallback((runtime: 'acp' | 'streaming-json') => {
     setExternalAgents((agents) => {
@@ -1258,6 +1259,16 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
               onResetPath={() => void handleResetCustomPath("opencode")}
               i18nPrefix="ai.opencode"
             />
+            {opencodeQuestionAgent && opencodePathInfo?.available
+              && /(?:^|\s)v?1\.\d+\.\d+\b/i.test(opencodePathInfo.version ?? '') && (
+              <SettingCard>
+                <SettingRow label={t('ai.agentQuestions.title')} description={t('ai.agentQuestions.description')}>
+                  <Toggle checked={opencodeQuestionAgent.allowNativeUserQuestions === true}
+                    onChange={enabled => setNativeQuestions(opencodeQuestionAgent.id, enabled)}
+                    ariaLabel={t('ai.agentQuestions.title')} />
+                </SettingRow>
+              </SettingCard>
+            )}
           </SettingsSection>
 
           <SettingsSection

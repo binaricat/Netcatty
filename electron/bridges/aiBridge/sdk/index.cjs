@@ -327,6 +327,7 @@ const DRIVER_REGISTRY = {
         binPath: ctx.binPath,
         injectedMcpServers: ctx.injectedMcpServers,
         toolIntegrationMode: ctx.toolIntegrationMode,
+        requestUserForm: ctx.allowNativeUserQuestions === true ? ctx.requestUserForm : undefined,
         skillsPathAllowlist: ctx.skillsPathAllowlist,
         resumeSessionId: ctx.resumeSessionId,
         emitter: ctx.emitter,

@@ -61,15 +61,14 @@ function toOpenCodeMcpConfig(injectedMcpServers) {
   return mcp;
 }
 
-function buildOpenCodeConfig({ model, injectedMcpServers, toolIntegrationMode, skillsPathAllowlist, nativeSkillOptions } = {}) {
+function buildOpenCodeConfig({ model, injectedMcpServers, toolIntegrationMode, skillsPathAllowlist, nativeSkillOptions, allowQuestions = false } = {}) {
   const allowBash = toolIntegrationMode === "skills";
   const permission = {
     edit: "deny",
     bash: allowBash ? "allow" : "deny",
     webfetch: "deny",
-    // Netcatty does not yet bridge OpenCode's question reply API to the UI.
-    // Leaving it enabled creates a tool call that can never be completed.
-    question: "deny",
+    // The question tool pauses for information; all action permissions are unchanged.
+    question: allowQuestions ? "allow" : "deny",
     // Keep external access locked down, but let OpenCode's native skills
     // (e.g. ~/.opencode/skills, ~/.config/opencode/skills) read their own
     // reference files in every mode (issue #1939).
@@ -505,11 +504,59 @@ async function createDefaultOpenCode(options, env, binPath) {
   }
 }
 
+async function openQuestionApi(instance, directory, signal) {
+  let api = instance.client.question;
+  if (!api) {
+    // The legacy SDK client does not expose question methods; use the newer
+    // generated client for this one endpoint on the same local sidecar.
+    const url = new URL(instance.server.url);
+    if (url.protocol !== "http:" || url.hostname !== "127.0.0.1") {
+      throw new Error("OpenCode questions require a local sidecar.");
+    }
+    const { createOpencodeClient } = await import("@opencode-ai/sdk/v2");
+    api = createOpencodeClient({ baseUrl: url.href,
+      fetch: (request) => fetch(new Request(request, { redirect: "error" })),
+    }).question;
+  }
+  const result = await api.list({ directory }, { signal, throwOnError: true });
+  if (!Array.isArray(result?.data)) throw new Error("This OpenCode server does not expose native questions.");
+  return api;
+}
+
+async function answerOpenCodeQuestion(api, request, requestUserForm, directory, signal) {
+  const { requestStructuredQuestion } = require("./structuredQuestion.cjs");
+  const questions = Array.isArray(request.questions)
+    ? request.questions.map(question => ({
+      question: question?.question, options: question?.options, multiSelect: question?.multiple === true,
+    }))
+    : [];
+  const result = await requestStructuredQuestion(questions,
+    (form, validateContent) => requestUserForm(form, signal, validateContent), "opencode-native")
+    .catch(() => ({ outcome: "cancelled" }));
+  if (signal.aborted) return;
+  const endpointSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+  const params = { requestID: request.id, directory };
+  const options = { signal: endpointSignal, throwOnError: true };
+  const response = result.outcome === "accepted"
+    ? await api.reply({
+      ...params,
+      answers: questions.map(({ question }) =>
+        result.annotations?.[question]?.notes ? [result.annotations[question].notes] : result.answers[question]),
+    }, options)
+    : await api.reject(params, options);
+  if (response?.data !== true) throw new Error("OpenCode did not accept the question response.");
+}
+
 async function runOpenCodeV1Turn({
   prompt, systemPrompt, attachments, cwd, model, injectedMcpServers, toolIntegrationMode,
   skillsPathAllowlist, resumeSessionId, env, binPath, emitter, abortController, openCodeFactory, assertSessionValid,
+  requestUserForm,
 }) {
-  const config = buildOpenCodeConfig({ model, injectedMcpServers, toolIntegrationMode, skillsPathAllowlist });
+  const allowQuestions = typeof requestUserForm === "function";
+  const config = buildOpenCodeConfig({ model, injectedMcpServers, toolIntegrationMode, skillsPathAllowlist, allowQuestions });
+  const questionLifetime = new AbortController();
+  const questionSignal = abortController?.signal
+    ? AbortSignal.any([questionLifetime.signal, abortController.signal]) : questionLifetime.signal;
   let opencode = null;
   let sessionId = resumeSessionId || null;
   let hasContent = false;
@@ -524,9 +571,14 @@ async function runOpenCodeV1Turn({
     const factory = openCodeFactory || ((options) => createDefaultOpenCode(options, env, binPath));
     opencode = await factory(await withOpenCodeServerPort({ config, signal: abortController?.signal }));
     const { client } = opencode;
+    const questionApi = allowQuestions
+      ? await openQuestionApi(opencode, cwd, AbortSignal.any([questionSignal, AbortSignal.timeout(8_000)]))
+      : null;
+    const seenQuestions = new Set();
     const abortOpenCode = async () => {
       if (abortSent) return;
       abortSent = true;
+      questionLifetime.abort();
       if (sessionId) {
         try { await client.session.abort({ path: { id: sessionId }, query: directoryQuery }); } catch {}
       }
@@ -576,6 +628,25 @@ async function runOpenCodeV1Turn({
           if (abortController?.signal?.aborted) break;
           const eventSessionId = getOpenCodeSessionIdFromEvent(event);
           if (eventSessionId && eventSessionId !== sessionId) continue;
+          const payload = getOpenCodeEventPayload(event);
+          const request = payload?.properties;
+          if (questionApi && payload?.type === "question.asked"
+            && eventSessionId === sessionId && typeof request?.id === "string") {
+            if (!seenQuestions.has(request.id)) {
+              seenQuestions.add(request.id);
+              try {
+                await answerOpenCodeQuestion(questionApi, request, requestUserForm, cwd, questionSignal);
+              } catch (error) {
+                if (!questionSignal.aborted) {
+                  failed = true;
+                  emitter.emitError(extractOpenCodeErrorMessage(error) || "OpenCode could not send the question response.");
+                  await abortOpenCode();
+                }
+                break;
+              }
+            }
+            continue;
+          }
           if (!eventSessionId && getOpenCodeEventPayload(event)?.type === "session.error") {
             const message = extractOpenCodeErrorMessage(getOpenCodeEventPayload(event).properties?.error)
               || "OpenCode reported a background error";
@@ -657,6 +728,7 @@ async function runOpenCodeV1Turn({
     }
     return { sessionId };
   } finally {
+    questionLifetime.abort();
     removeAbortListener?.();
     closeOpenCodeInstance(opencode);
   }

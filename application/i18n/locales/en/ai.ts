@@ -345,6 +345,7 @@ export const enAiMessages: Messages = {
   'ai.grok.userQuestion.title': 'Grok needs your input',
   'ai.grok.userQuestion.description': 'Answers do not grant permissions. Do not include passwords or tokens.',
   'ai.grok.userQuestion.submit': 'Send answers',
+  'ai.opencode.userQuestion.title': 'OpenCode needs your input',
   'ai.agentQuestions.title': 'Allow agent questions',
   'ai.agentQuestions.description': 'Let this agent ask for details during a turn. Answers do not grant tool permissions.',
   'ai.agentQuestions.codexDescription': 'Let Codex App Server ask for details in default mode. Answers do not grant tool permissions.',

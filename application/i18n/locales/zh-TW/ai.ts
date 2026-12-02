@@ -345,6 +345,7 @@ export const zhTWAiMessages: Messages = {
   'ai.grok.userQuestion.title': 'Grok 正在等待你的回答',
   'ai.grok.userQuestion.description': '回答不會變更權限。請勿填寫密碼或權杖。',
   'ai.grok.userQuestion.submit': '傳送回答',
+  'ai.opencode.userQuestion.title': 'OpenCode 正在等待你的回答',
   'ai.agentQuestions.title': '允許 Agent 主動提問',
   'ai.agentQuestions.description': '允許此 Agent 在對話中詢問細節。回答不會授予工具權限。',
   'ai.agentQuestions.codexDescription': '允許 Codex App Server 在預設模式下詢問細節。回答不會授予工具權限。',

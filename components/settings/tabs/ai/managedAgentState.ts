@@ -60,7 +60,7 @@ export function buildManagedAgentState(
       };
     }
     if (existingManaged?.allowNativeUserQuestions !== undefined
-      && (agentKey === "codex" || agentKey === "codebuddy")) {
+      && (agentKey === "codex" || agentKey === "codebuddy" || agentKey === "opencode")) {
       return {
         agents: prevAgents.map((agent) => agent.id === managedId ? { ...agent, available: false } : agent),
         defaultAgentId,
