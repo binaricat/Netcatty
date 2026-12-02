@@ -122,6 +122,45 @@ export async function idbPutSyncRecord(
   await transactionDone(transaction);
 }
 
+/**
+ * Atomically insert a record only when `key` is absent in IndexedDB.
+ * Used by lazy localStorage->IndexedDB migration so an asynchronous read path
+ * can never overwrite a newer record committed by a concurrent sync write.
+ */
+export async function idbPutSyncRecordIfAbsent(
+  key: string,
+  value: Uint8Array | string,
+  db?: IDBDatabase,
+): Promise<boolean> {
+  const database = db ?? await openConvergentSyncIdb();
+  const transaction = database.transaction(CONVERGENT_SYNC_IDB_STORE, 'readwrite');
+  const done = transactionDone(transaction);
+  const store = transaction.objectStore(CONVERGENT_SYNC_IDB_STORE);
+  let inserted = false;
+  await new Promise<void>((resolve, reject) => {
+    const getReq = store.get(key) as IDBRequest<ConvergentSyncIdbRecord | undefined>;
+    getReq.onsuccess = () => {
+      const existing = getReq.result;
+      if (existing && existing.value != null) {
+        inserted = false;
+        resolve();
+        return;
+      }
+      inserted = true;
+      const putReq = store.put({
+        key,
+        value,
+        updatedAt: Date.now(),
+      } satisfies ConvergentSyncIdbRecord);
+      putReq.onsuccess = () => resolve();
+      putReq.onerror = () => reject(putReq.error ?? new Error('IndexedDB put failed'));
+    };
+    getReq.onerror = () => reject(getReq.error ?? new Error('IndexedDB get failed'));
+  });
+  await done;
+  return inserted;
+}
+
 export async function idbDeleteSyncRecords(
   keys: readonly string[],
   db?: IDBDatabase,

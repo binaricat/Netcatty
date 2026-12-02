@@ -356,3 +356,22 @@ test('failed IndexedDB put plus failed localStorage fallback preserves the last 
     fake.restore();
   }
 });
+
+test('idbPutSyncRecordIfAbsent does not overwrite an existing newer IndexedDB record', async () => {
+  const fake = installFakeIndexedDb();
+  resetConvergentSyncIdbForTests();
+  try {
+    const { idbPutSyncRecordIfAbsent } = await import('./convergentSyncIdbStorage.ts');
+    const first = new Uint8Array([1, 2, 3]);
+    const stale = new Uint8Array([9, 9, 9]);
+
+    assert.equal(await idbPutSyncRecordIfAbsent('replica_key', first), true);
+    assert.equal(await idbPutSyncRecordIfAbsent('replica_key', stale), false);
+
+    const stored = await idbGetSyncRecord('replica_key');
+    assert.deepEqual(stored, first);
+  } finally {
+    resetConvergentSyncIdbForTests();
+    fake.restore();
+  }
+});

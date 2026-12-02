@@ -752,10 +752,18 @@ export async function inspectProviderRemoteImpl(this: any,provider: CloudProvide
       };
     }
 
+    const decrypted = await EncryptionService.decryptPayload(inspection.remoteFile, this.masterPassword);
+    const { hydrateShardedAiSessions } = await import('./shardedAiSessionSync');
+    const hydrated = await hydrateShardedAiSessions(adapter, decrypted);
+    // Strip source-specific shard manifest so legacy fan-out writers never
+    // forward another provider's manifest without its shard objects.
+    const { aiSessionShards: _omittedManifest, ...materialized } = hydrated;
+    void _omittedManifest;
+
     return {
       remoteChanged: inspection.remoteChanged,
       remoteFile: inspection.remoteFile,
-      payload: await EncryptionService.decryptPayload(inspection.remoteFile, this.masterPassword),
+      payload: materialized,
     };
   }
 

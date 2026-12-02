@@ -22,6 +22,7 @@ import {
   idbDeleteSyncRecords,
   idbGetSyncRecord,
   idbPutSyncRecord,
+  idbPutSyncRecordIfAbsent,
   isConvergentSyncIdbAvailable,
 } from './convergentSyncIdbStorage';
 
@@ -151,11 +152,12 @@ async function readLargeSyncRecord<T>(
   const decoded = await decryptLocalStorageValue<T>(legacyEncoded, encryptionKey);
 
   // Best-effort transparent migration from legacy localStorage to IndexedDB
-  // to reclaim localStorage quota on the first successful read.
+  // to reclaim localStorage quota on the first successful read. Uses atomic
+  // insert-if-absent so a concurrent sync write to IndexedDB is never clobbered.
   if (isConvergentSyncIdbAvailable()) {
     try {
       const bytes = await encryptSyncRecordBytes(decoded, encryptionKey);
-      await idbPutSyncRecord(key, bytes);
+      await idbPutSyncRecordIfAbsent(key, bytes);
       if (typeof manager.removeFromStorage === 'function') {
         manager.removeFromStorage(key);
       }

@@ -1750,3 +1750,32 @@ test('syncAllProvidersConvergentlyImpl scopes both success and lock-error paths 
     encryption.restore();
   }
 });
+
+test('convergent sync resets syncState from SYNCING to ERROR if persistReplica throws unexpectedly', async () => {
+  const encryption = installEncryptionDouble();
+  try {
+    const basePayload = payload('base');
+    const base = createConvergentSyncStateFromPayload(basePayload, 'seed', NOW);
+    const github = adapter(encryption.register(withConvergentSyncEnvelope(base, { syncedAt: NOW }), 1, 'seed'));
+    const subject = manager(base, { github });
+    subject.saveConvergentReplica = async () => {
+      throw new Error('Unable to persist convergent replica (local storage quota exceeded)');
+    };
+
+    await assert.rejects(
+      () => syncConvergentProvidersUnlockedImpl.call(subject, payload('edited'), {
+        now: () => NOW + 1,
+        jitter: async () => {},
+        applyPayload: applyAndCommit,
+      }),
+      /quota exceeded/i,
+    );
+
+    // syncState must never stay stuck at SYNCING after an unexpected failure.
+    assert.equal(subject.state.syncState, 'ERROR');
+    assert.equal(subject.state.pendingLocalSync, true);
+    assert.equal(subject.state.providers.github.status, 'error');
+  } finally {
+    encryption.restore();
+  }
+});

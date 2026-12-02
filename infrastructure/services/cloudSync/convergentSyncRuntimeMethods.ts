@@ -390,7 +390,12 @@ async function runInitialDownloads(
   providers: CloudProvider[],
   syncSecurityGeneration?: number,
   announce = true,
+  options?: {
+    providerTimeoutMs?: number;
+    localSessions?: SyncPayload['aiSessions'];
+  },
 ): Promise<ProviderRuntime[]> {
+  const providerTimeoutMs = options?.providerTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
   return Promise.all(providers.map(async (provider): Promise<ProviderRuntime> => {
     if (announce) {
       manager.updateProviderStatus(provider, 'syncing');
@@ -401,7 +406,11 @@ async function runInitialDownloads(
       assertSyncSecurityGeneration(manager, syncSecurityGeneration);
       const runtime: ProviderRuntime = { provider, adapter, latestRemote: null };
       try {
-        const decoded = await downloadProviderState(manager, runtime, syncSecurityGeneration);
+        const decoded = await withProviderTimeout(
+          downloadProviderState(manager, runtime, syncSecurityGeneration, options?.localSessions),
+          providerTimeoutMs,
+          `${provider} initial download`,
+        );
         if (decoded) {
           runtime.verifiedState = decoded.state;
           runtime.verifiedPayload = decoded.payload;
@@ -523,7 +532,7 @@ export async function syncConvergentProvidersUnlockedImpl(
   this.state.syncState = 'SYNCING';
   this.state.lastError = null;
   this.state.currentConflict = null;
-
+  try {
   const replica = await this.loadConvergentReplica();
   if (!replica) {
     const message = 'Convergent sync is initialized but its local replica is missing';
@@ -566,7 +575,10 @@ export async function syncConvergentProvidersUnlockedImpl(
     }
   }
 
-  const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration);
+  const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration, true, {
+    providerTimeoutMs,
+    localSessions: inputPayload.aiSessions,
+  });
   // Adapter acquisition failures are terminal for this cycle. Download,
   // decrypt, and verification failures remain retryable in later rounds.
   const usable = runtimes.filter((runtime) => Boolean(runtime.adapter));
@@ -866,12 +878,16 @@ export async function syncConvergentProvidersUnlockedImpl(
       const preflightDecoded = preflightVerified.get(runtime.provider);
       if (preflightDecoded) return preflightDecoded;
       try {
-        const decoded = await downloadProviderState(
-          this,
-          runtime,
-          syncSecurityGeneration,
-          aiSessions,
-          { skipLocalReuse: true },
+        const decoded = await withProviderTimeout(
+          downloadProviderState(
+            this,
+            runtime,
+            syncSecurityGeneration,
+            aiSessions,
+            { skipLocalReuse: true },
+          ),
+          providerTimeoutMs,
+          `${runtime.provider} verify download`,
         );
         if (!decoded) throw new Error('Provider returned no file after upload');
         if (!versionVectorDominates(decoded.state.vector, expected.vector)) {
@@ -1063,6 +1079,21 @@ export async function syncConvergentProvidersUnlockedImpl(
   this.saveSyncConfig();
   this.notifyStateChange();
   return results;
+  } catch (error) {
+    if (this.state.syncState === 'SYNCING') {
+      const message = errorMessage(error);
+      this.state.pendingLocalSync = true;
+      this.state.syncState = 'ERROR';
+      this.state.lastError = message;
+      for (const provider of providers) {
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'error', message);
+        }
+      }
+      this.notifyStateChange();
+    }
+    throw error;
+  }
 }
 
 export async function withConvergentSyncWebLock<T>(task: () => Promise<T>): Promise<T> {
@@ -1273,7 +1304,8 @@ export async function downgradeConvergentSyncImpl(
     const results = new Map<CloudProvider, SyncResult>();
     this.state.syncState = 'SYNCING';
     this.state.lastError = null;
-    const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration);
+    try {
+      const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration);
     const failedPreflight = runtimes.find((runtime) => runtime.error || !runtime.adapter);
     if (failedPreflight) {
       const message = `Downgrade preflight failed for ${failedPreflight.provider}: ${failedPreflight.error ?? 'provider adapter unavailable'}`;
@@ -1483,5 +1515,20 @@ export async function downgradeConvergentSyncImpl(
     this.state.lastError = failed?.error ?? null;
     this.notifyStateChange();
     return results;
+    } catch (error) {
+      if (this.state.syncState === 'SYNCING') {
+        const message = errorMessage(error);
+        this.state.pendingLocalSync = true;
+        this.state.syncState = 'ERROR';
+        this.state.lastError = message;
+        for (const provider of providers) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'error', message);
+          }
+        }
+        this.notifyStateChange();
+      }
+      throw error;
+    }
   });
 }

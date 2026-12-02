@@ -501,11 +501,16 @@ export const useAutoSync = (config: AutoSyncConfig) => {
       const allProvidersSynced = resultList.every((result) => result.success);
       const anyProviderSynced = resultList.some((result) => result.success);
 
-      for (const result of resultList) {
-        if (result.success) {
-          sharedProviderHealthTracker.recordSuccess(result.provider);
-        } else if (result.error) {
-          sharedProviderHealthTracker.recordFailure(result.provider, result.error);
+      // Convergent sync already updates sharedProviderHealthTracker inside
+      // syncConvergentProvidersUnlockedImpl; only record here for legacy sync
+      // so convergent failures are not counted twice.
+      if (!currentConvergentConfig.initialized) {
+        for (const result of resultList) {
+          if (result.success) {
+            sharedProviderHealthTracker.recordSuccess(result.provider);
+          } else if (result.error) {
+            sharedProviderHealthTracker.recordFailure(result.provider, result.error);
+          }
         }
       }
 
