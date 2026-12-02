@@ -61,6 +61,14 @@ import {
   MAX_AI_SESSION_MESSAGE_CAP,
   MIN_AI_SESSION_MESSAGE_CAP,
 } from "../../../domain/aiSessionMessageCap";
+import {
+  AI_SESSION_STORAGE_BUDGET_PRESETS_MB,
+  DEFAULT_AI_SESSION_STORAGE_BUDGET_MB,
+} from "../../../domain/aiSessionStorageBudget";
+import {
+  idbGetSessionStorageStats,
+  type AiSessionIdbStorageStats,
+} from "../../../application/state/aiSessionIdbStorage";
 import { WebSearchSettings } from "./ai/WebSearchSettings";
 import { QuickMessagesSettings } from "./ai/QuickMessagesSettings";
 import { TitleModelPicker } from "./ai/TitleModelPicker";
@@ -171,6 +179,8 @@ interface SettingsAITabProps {
   setToolOutputMaxChars: (value: number) => void;
   aiSessionMessageCap: number;
   setAiSessionMessageCap: (value: number) => void;
+  aiSessionStorageBudgetMb?: number;
+  setAiSessionStorageBudgetMb?: (value: number) => void;
   webSearchConfig: WebSearchConfig | null;
   setWebSearchConfig: (config: WebSearchConfig | null) => void;
   quickMessages: AIQuickMessage[];
@@ -218,6 +228,8 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
   setToolOutputMaxChars,
   aiSessionMessageCap,
   setAiSessionMessageCap,
+  aiSessionStorageBudgetMb = DEFAULT_AI_SESSION_STORAGE_BUDGET_MB,
+  setAiSessionStorageBudgetMb,
   webSearchConfig,
   setWebSearchConfig,
   quickMessages,
@@ -231,6 +243,21 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
   agentProviderMap,
   agentModelMap,
 }) => {
+  const [storageStats, setStorageStats] = useState<AiSessionIdbStorageStats | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void idbGetSessionStorageStats()
+      .then((stats) => {
+        if (!cancelled) setStorageStats(stats);
+      })
+      .catch(() => {
+        // IndexedDB stats are best-effort UI telemetry.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [aiSessionStorageBudgetMb]);
+
   const {
     permissionGrants,
     addGrant,
@@ -1382,6 +1409,44 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
                   />
                   <span className="text-xs text-muted-foreground">{t('ai.chatHistory.messageCap.unit')}</span>
                 </div>
+              </SettingRow>
+              <SettingRow
+                anchorId="ai-chat-history-storage-budget"
+                label={t('ai.chatHistory.storageBudget')}
+                description={
+                  storageStats && storageStats.sessionCount > 0
+                    ? `${t('ai.chatHistory.storageBudget.description')} ${t('ai.chatHistory.storageBudget.usage', {
+                        count: String(storageStats.sessionCount),
+                        usedMb: (storageStats.totalStoredBytes / (1024 * 1024)).toFixed(1),
+                        savedPct: storageStats.totalRawBytes > 0
+                          ? String(Math.max(0, Math.round((1 - storageStats.totalStoredBytes / storageStats.totalRawBytes) * 100)))
+                          : '0',
+                      })}`
+                    : t('ai.chatHistory.storageBudget.description')
+                }
+              >
+                <Select
+                  value={String(aiSessionStorageBudgetMb)}
+                  onValueChange={(value) => {
+                    const parsed = parseInt(value, 10);
+                    if (!Number.isNaN(parsed)) setAiSessionStorageBudgetMb?.(parsed);
+                  }}
+                >
+                  <SelectTrigger className="w-36 h-9" aria-label={t('ai.chatHistory.storageBudget')}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {AI_SESSION_STORAGE_BUDGET_PRESETS_MB.map((preset) => (
+                      <SelectItem key={preset} value={String(preset)}>
+                        {preset === 0
+                          ? t('ai.chatHistory.storageBudget.unlimited')
+                          : preset >= 1024
+                            ? `${preset / 1024} GB`
+                            : `${preset} MB`}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </SettingRow>
               <SettingRow
                 anchorId="ai-chat-history-auto-llm-title"

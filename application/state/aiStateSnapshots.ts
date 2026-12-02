@@ -3,12 +3,19 @@ import {
   STORAGE_KEY_AI_ACTIVE_SESSION_MAP,
   STORAGE_KEY_AI_SESSIONS,
   STORAGE_KEY_AI_SESSION_MESSAGE_CAP,
+  STORAGE_KEY_AI_SESSION_STORAGE_BUDGET_MB,
   STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS,
 } from '../../infrastructure/config/storageKeys';
 import {
   DEFAULT_AI_SESSION_MESSAGE_CAP,
   normalizeAiSessionMessageCap,
 } from '../../domain/aiSessionMessageCap';
+import {
+  DEFAULT_AI_SESSION_STORAGE_BUDGET_MB,
+  enforceAiSessionStorageBudget,
+  normalizeAiSessionStorageBudgetMb,
+  resolveMaxStoredSessionsForBudget,
+} from '../../domain/aiSessionStorageBudget';
 import type {
   AIDraft,
   AIPanelView,
@@ -222,13 +229,6 @@ export function cleanupOrphanedAISessions(activeTargetIds: Set<string>) {
 
 
 /**
- * Maximum number of sessions kept in the persisted store. IndexedDB has no
- * shared byte quota, so retention is a plain count cap; the cap only exists
- * to keep history from growing without bound.
- */
-const MAX_STORED_SESSIONS = 1000;
-
-/**
  * Per-session message cap, read from user settings (clamped to 50–2000,
  * default 200). Read on every write so a lowered cap trims the oldest
  * messages on the next write; a raised cap stops further trimming.
@@ -245,22 +245,38 @@ export function readAiSessionMessageCap(): number {
   }
 }
 
+export function readAiSessionStorageBudgetMb(): number {
+  try {
+    return normalizeAiSessionStorageBudgetMb(
+      localStorageAdapter.readNumber(STORAGE_KEY_AI_SESSION_STORAGE_BUDGET_MB)
+        ?? DEFAULT_AI_SESSION_STORAGE_BUDGET_MB,
+    );
+  } catch {
+    return DEFAULT_AI_SESSION_STORAGE_BUDGET_MB;
+  }
+}
+
 /**
  * Prune sessions before writing to the persisted store to bound retention.
  * Only affects what is persisted — the in-memory state retains all messages
  * until the session is reloaded.
  *
- * - Keeps only the MAX_STORED_SESSIONS most-recently-updated sessions.
+ * - Keeps up to the budget-scaled session count cap (1000 default, 5000 when
+ *   budget > 200 MB or unlimited).
  * - Trims each session's messages to the last `messageCap` messages.
+ * - Enforces the user-configured IndexedDB byte budget (evicting oldest and
+ *   largest unprotected sessions down to the 85% watermark when exceeded).
  */
 export function pruneSessionsForStorage(
   sessions: AISession[],
   messageCap: number = readAiSessionMessageCap(),
+  storageBudgetMb: number = readAiSessionStorageBudgetMb(),
 ): AISession[] {
   // Sort by updatedAt descending so we keep the newest
+  const maxSessions = resolveMaxStoredSessionsForBudget(storageBudgetMb);
   const sorted = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
-  const limited = sorted.slice(0, MAX_STORED_SESSIONS);
-  return limited.map(s => {
+  const limited = sorted.slice(0, maxSessions);
+  const trimmed = limited.map(s => {
     if (s.messages.length > messageCap) {
       // Do not start the retained tail with a tool result whose assistant call
       // was just trimmed. Reuse the same tool-safe boundary logic as context
@@ -286,6 +302,7 @@ export function pruneSessionsForStorage(
     }
     return s;
   });
+  return enforceAiSessionStorageBudget(trimmed, storageBudgetMb).retained;
 }
 
 export function prepareRestoredSessions(sessions: AISession[], syncEnabled: boolean): AISession[] {

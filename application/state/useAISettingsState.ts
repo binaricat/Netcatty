@@ -14,6 +14,7 @@ import {
   STORAGE_KEY_AI_MAX_ITERATIONS,
   STORAGE_KEY_AI_TOOL_OUTPUT_MAX_CHARS,
   STORAGE_KEY_AI_SESSION_MESSAGE_CAP,
+  STORAGE_KEY_AI_SESSION_STORAGE_BUDGET_MB,
   STORAGE_KEY_AI_AGENT_MODEL_MAP,
   STORAGE_KEY_AI_AGENT_PROVIDER_MAP,
   STORAGE_KEY_AI_WEB_SEARCH,
@@ -44,6 +45,10 @@ import {
   DEFAULT_AI_SESSION_MESSAGE_CAP,
   normalizeAiSessionMessageCap,
 } from '../../domain/aiSessionMessageCap';
+import {
+  DEFAULT_AI_SESSION_STORAGE_BUDGET_MB,
+  normalizeAiSessionStorageBudgetMb,
+} from '../../domain/aiSessionStorageBudget';
 import {
   DEFAULT_AI_TOOL_OUTPUT_MAX_CHARS,
   normalizeAiToolOutputMaxChars,
@@ -539,6 +544,12 @@ export function useAISettingsState() {
         ?? DEFAULT_AI_SESSION_MESSAGE_CAP,
     )
   );
+  const [aiSessionStorageBudgetMb, setAiSessionStorageBudgetMbRaw] = useState<number>(() =>
+    normalizeAiSessionStorageBudgetMb(
+      localStorageAdapter.readNumber(STORAGE_KEY_AI_SESSION_STORAGE_BUDGET_MB)
+        ?? DEFAULT_AI_SESSION_STORAGE_BUDGET_MB,
+    )
+  );
   const [showTerminalSelectionAIAction, setShowTerminalSelectionAIAction] = useStoredBoolean(
     STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION,
     true,
@@ -556,6 +567,12 @@ export function useAISettingsState() {
     localStorageAdapter.writeNumber(STORAGE_KEY_AI_SESSION_MESSAGE_CAP, normalizedValue);
   }, []);
 
+  const setAiSessionStorageBudgetMb = useCallback((value: number) => {
+    const normalizedValue = normalizeAiSessionStorageBudgetMb(value);
+    setAiSessionStorageBudgetMbRaw(normalizedValue);
+    localStorageAdapter.writeNumber(STORAGE_KEY_AI_SESSION_STORAGE_BUDGET_MB, normalizedValue);
+  }, []);
+
   useEffect(() => {
     const syncSettingsOnlyKey = (key: string | null) => {
       try {
@@ -565,6 +582,14 @@ export function useAISettingsState() {
               normalizeAiSessionMessageCap(
                 localStorageAdapter.readNumber(STORAGE_KEY_AI_SESSION_MESSAGE_CAP)
                   ?? DEFAULT_AI_SESSION_MESSAGE_CAP,
+              ),
+            );
+            break;
+          case STORAGE_KEY_AI_SESSION_STORAGE_BUDGET_MB:
+            setAiSessionStorageBudgetMbRaw(
+              normalizeAiSessionStorageBudgetMb(
+                localStorageAdapter.readNumber(STORAGE_KEY_AI_SESSION_STORAGE_BUDGET_MB)
+                  ?? DEFAULT_AI_SESSION_STORAGE_BUDGET_MB,
               ),
             );
             break;
@@ -597,6 +622,8 @@ export function useAISettingsState() {
     ...shared,
     aiSessionMessageCap,
     setAiSessionMessageCap,
+    aiSessionStorageBudgetMb,
+    setAiSessionStorageBudgetMb,
     showTerminalSelectionAIAction,
     setShowTerminalSelectionAIAction,
     agentProviderMap,
@@ -605,6 +632,8 @@ export function useAISettingsState() {
     shared,
     aiSessionMessageCap,
     setAiSessionMessageCap,
+    aiSessionStorageBudgetMb,
+    setAiSessionStorageBudgetMb,
     showTerminalSelectionAIAction,
     setShowTerminalSelectionAIAction,
     agentProviderMap,

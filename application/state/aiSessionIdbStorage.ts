@@ -1,4 +1,5 @@
 import type { AISession } from '../../infrastructure/ai/types';
+import { AI_SESSION_COMPRESSION_THRESHOLD_BYTES } from '../../domain/aiSessionStorageBudget';
 
 /**
  * IndexedDB persistence for AI chat sessions (issue #4123).
@@ -99,20 +100,155 @@ export function resetAiSessionsIdbForTests() {
   openPromise = null;
 }
 
+interface CompressedAiSessionRecord {
+  id: string;
+  __compressed: 'gzip-v1';
+  updatedAt: number;
+  rawBytes: number;
+  compressedBytes: number;
+  payload: Uint8Array;
+}
+
+type StoredAiSessionRecord = AISession | CompressedAiSessionRecord;
+
+export interface AiSessionIdbStorageStats {
+  sessionCount: number;
+  compressedCount: number;
+  totalStoredBytes: number;
+  totalRawBytes: number;
+}
+
+function isCompressedRecord(value: unknown): value is CompressedAiSessionRecord {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<CompressedAiSessionRecord>;
+  return candidate.__compressed === 'gzip-v1'
+    && typeof candidate.id === 'string'
+    && candidate.payload instanceof Uint8Array;
+}
+
+async function gzipBytes(input: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof CompressionStream === 'undefined') return null;
+  try {
+    const stream = new CompressionStream('gzip');
+    const outputPromise = new Response(stream.readable).arrayBuffer();
+    const writer = stream.writable.getWriter();
+    await writer.write(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+    await writer.close();
+    const buffer = await outputPromise;
+    return new Uint8Array(buffer);
+  } catch {
+    return null;
+  }
+}
+
+async function gunzipBytes(input: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('DecompressionStream is unavailable for compressed AI session record');
+  }
+  const stream = new DecompressionStream('gzip');
+  const outputPromise = new Response(stream.readable).arrayBuffer();
+  const writer = stream.writable.getWriter();
+  await writer.write(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+  await writer.close();
+  const buffer = await outputPromise;
+  return new Uint8Array(buffer);
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+async function encodeSessionForIdb(session: AISession): Promise<StoredAiSessionRecord> {
+  try {
+    const json = JSON.stringify(session);
+    const raw = textEncoder.encode(json);
+    if (raw.byteLength < AI_SESSION_COMPRESSION_THRESHOLD_BYTES) {
+      return session;
+    }
+    const compressed = await gzipBytes(raw);
+    if (!compressed || compressed.byteLength >= raw.byteLength) {
+      return session;
+    }
+    return {
+      id: session.id,
+      __compressed: 'gzip-v1',
+      updatedAt: session.updatedAt,
+      rawBytes: raw.byteLength,
+      compressedBytes: compressed.byteLength,
+      payload: compressed,
+    };
+  } catch {
+    return session;
+  }
+}
+
+async function decodeSessionFromIdb(record: StoredAiSessionRecord): Promise<AISession | null> {
+  if (!isCompressedRecord(record)) {
+    return record;
+  }
+  try {
+    const raw = await gunzipBytes(record.payload);
+    const parsed = JSON.parse(textDecoder.decode(raw)) as AISession;
+    return parsed && typeof parsed.id === 'string' ? parsed : null;
+  } catch (error) {
+    console.warn(`[AIState] Failed to decompress AI session "${record.id}":`, error);
+    return null;
+  }
+}
+
 export async function idbGetAllSessions(db?: IDBDatabase): Promise<AISession[]> {
   const database = db ?? await openAiSessionsIdb();
   const transaction = database.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readonly');
   const result = await requestToPromise(
-    transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE).getAll() as IDBRequest<AISession[]>,
+    transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE).getAll() as IDBRequest<StoredAiSessionRecord[]>,
   );
-  return Array.isArray(result) ? result : [];
+  if (!Array.isArray(result)) return [];
+  const decoded = await Promise.all(result.map(decodeSessionFromIdb));
+  return decoded.filter((session): session is AISession => session !== null);
+}
+
+export async function idbGetSessionStorageStats(db?: IDBDatabase): Promise<AiSessionIdbStorageStats> {
+  const database = db ?? await openAiSessionsIdb();
+  const transaction = database.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readonly');
+  const result = await requestToPromise(
+    transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE).getAll() as IDBRequest<StoredAiSessionRecord[]>,
+  );
+  if (!Array.isArray(result)) {
+    return { sessionCount: 0, compressedCount: 0, totalStoredBytes: 0, totalRawBytes: 0 };
+  }
+  let compressedCount = 0;
+  let totalStoredBytes = 0;
+  let totalRawBytes = 0;
+  for (const record of result) {
+    if (isCompressedRecord(record)) {
+      compressedCount += 1;
+      totalStoredBytes += record.compressedBytes || record.payload.byteLength;
+      totalRawBytes += record.rawBytes || record.payload.byteLength;
+    } else {
+      try {
+        const bytes = textEncoder.encode(JSON.stringify(record)).byteLength;
+        totalStoredBytes += bytes;
+        totalRawBytes += bytes;
+      } catch {
+        // Ignore unserializable records in telemetry calculation.
+      }
+    }
+  }
+  return {
+    sessionCount: result.length,
+    compressedCount,
+    totalStoredBytes,
+    totalRawBytes,
+  };
 }
 
 export async function idbPutSessions(db: IDBDatabase, sessions: AISession[]): Promise<void> {
   if (sessions.length === 0) return;
+  // Encode/compress outside the IndexedDB transaction so async compression
+  // never causes the transaction to auto-commit between awaits.
+  const encoded = await Promise.all(sessions.map(encodeSessionForIdb));
   const transaction = db.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readwrite');
   const store = transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE);
-  for (const session of sessions) store.put(session);
+  for (const record of encoded) store.put(record);
   await transactionDone(transaction);
 }
 
