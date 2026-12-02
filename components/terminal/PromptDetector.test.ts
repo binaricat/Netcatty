@@ -59,6 +59,26 @@ function createWrappedFakeTerm(rows: string[], cursorY: number, cursorX: number,
   };
 }
 
+test('recognizes the macOS Bash and sh login prompt without swallowing typed input', () => {
+  for (const prompt of [
+    'MacBook-Pro:~ tester$ ', 'MacBook-Pro:work tree tester$ ', 'MacBook-Pro:/ root# ',
+    'MacBook-Pro:C# repo tester$ ', 'MacBook-Pro:$ prices root# ',
+  ]) {
+    for (const input of ['', 'echo hi > output', 'echo value # comment', 'echo tester$ more', 'echo root# more']) {
+      const text = prompt + input;
+      const detected = detectPrompt(createPaddedFakeTerm(text, stringCellWidth(text)) as never);
+      assert.equal(detected.promptText, prompt);
+      assert.equal(detected.userInput, input);
+      assert.equal(isIdleShellReadyForCommandInjection({
+        hasLiveTerminal: true,
+        alternateScreenActive: false,
+        isAtPrompt: detected.isAtPrompt,
+        userInputLength: detected.userInput.length,
+      }), input === '');
+    }
+  }
+});
+
 test('long native Windows paths remain empty shell prompts for directory navigation', () => {
   const prompts = [
     String.raw`PS C:\Users\tester\git\Netcatty-directory-picker> `,

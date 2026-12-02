@@ -866,6 +866,9 @@ function isSpacedPromptSegment(lineText: string, boundary: number): boolean {
 function findPromptBoundary(lineText: string): number {
   const windowsBoundary = findWindowsPathPromptBoundary(lineText);
   if (windowsBoundary >= 0) return windowsBoundary;
+  // macOS /etc/bashrc uses hostname:directory username$ (or # for root).
+  const macShellPrompt = /^[\w.-]+:[^\r\n]+? [\w.-]+[$#](?: |$)/.exec(lineText);
+  if (macShellPrompt) return macShellPrompt[0].length;
   // Scan for prompt boundary. Take the LAST candidate.
   // For ambiguous chars like >, limit scan to first 60% to avoid matching redirections.
   // For unambiguous prompt chars ($, #), scan the full line since they're rarely
