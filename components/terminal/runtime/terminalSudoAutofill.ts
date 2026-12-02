@@ -350,9 +350,10 @@ export const createSudoPasswordAutofill = (_options: {
     if (!armActive) return false;
     // su always prompts with a bare Password: line (not Enter password / DB).
     if (armedKind === "su") return isSuBarePasswordPrompt(line);
-    // sudo: only sudo-scoped prompts, never generic "Enter password:" from
-    // child programs when sudo credentials are already cached.
-    if (armedKind === "sudo") return isSudoScopedBarePasswordPrompt(line);
+    // macOS / Synology / BSD sudo uses the same short bare Password: as su (#4628).
+    if (armedKind === "sudo") {
+      return isSudoScopedBarePasswordPrompt(line) || isSuBarePasswordPrompt(line);
+    }
     return false;
   };
 
@@ -442,8 +443,8 @@ export const createSudoPasswordAutofill = (_options: {
         dismissedWhileArmed = false;
         armedKind = null;
       }
-      // Explicit "[sudo] …" always; su arm accepts bare Password:; sudo arm only
-      // accepts sudo-scoped bare prompts (not generic Enter password from mysql).
+      // Explicit "[sudo] …" always; su/sudo arms accept short bare Password:;
+      // sudo also accepts scoped prompts (not generic Enter password from mysql).
       const isPrompt = isArmedPromptLine(lastLine, armActive);
       if (pending) {
         // The prompt moved on: a new line arrived and the latest line is no
