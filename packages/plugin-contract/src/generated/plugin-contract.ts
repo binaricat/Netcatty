@@ -306,6 +306,7 @@ export type HostDrawnViewMessage = ({
   kind: "host-ui.open";
   instanceId: string;
   stateScope?: string;
+  supportsOptionalCss?: boolean;
 }) | ({
   kind: "host-ui.close";
   instanceId: string;
@@ -315,7 +316,7 @@ export type HostDrawnViewMessage = ({
   sequence: number;
   acknowledgedEvent?: number;
   mutations: Array<JsonValue>;
-  css: string;
+  css?: string;
 }) | ({
   kind: "host-ui.event";
   instanceId: string;
@@ -340,6 +341,10 @@ export type HostFileDialogFilter = {
   extensions: Array<string>;
 };
 
+export type HostFileHandleBindRequest = {
+  handleId: string;
+};
+
 export type HostFileHandleCloseRequest = {
   handleId: string;
 };
@@ -349,6 +354,16 @@ export type HostFileHandleReadRequest = {
   offset?: number;
   length?: number;
   encoding?: "base64" | "utf8";
+};
+
+export type HostFileHandleReopenRequest = {
+  bindingToken: string;
+  readAs?: "bytes" | "utf8";
+  maxBytes?: number;
+};
+
+export type HostFileHandleRevokeRequest = {
+  bindingToken: string;
 };
 
 export type HostFileHandleWriteRequest = {

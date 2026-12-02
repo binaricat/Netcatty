@@ -725,6 +725,8 @@ export class CloudSyncManager {
         commitReplica: () => Promise<void>,
       ) => Promise<void>;
       signal?: AbortSignal;
+      /** One-shot manual sync: skip the convergent fan-out to all providers. */
+      forceSingleProvider?: boolean;
     } = {},
   ): Promise<SyncResult> {
     const previous = this.activeSyncAbortSignal;

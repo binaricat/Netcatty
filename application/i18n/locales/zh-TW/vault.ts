@@ -852,6 +852,7 @@ export const zhTWVaultMessages: Messages = {
   'cloudSync.localBackups.reason.beforeRestore': '恢復前',
   'cloudSync.localBackups.versionChange': '{from} -> {to}',
   'cloudSync.localBackups.counts': '{hosts} 台主機，{keys} 個金鑰，{snippets} 個程式碼片段，{notes} 條筆記',
+  'cloudSync.localBackups.aiCounts': '{sessions} 個 AI 工作階段，{settings} 項設定',
   'cloudSync.localBackups.restore': '恢復',
   'cloudSync.localBackups.restoreSuccess': '已恢復本機備份。',
   'cloudSync.localBackups.restoreFailedTitle': '恢復失敗',
@@ -1431,5 +1432,8 @@ export const zhTWVaultMessages: Messages = {
   'settings.remoteDesktopRecordings.clearAllConfirmDesc': '將從此裝置永久刪除 {count} 個 .webm 錄影檔案。',
   'settings.remoteDesktopRecordings.clearResult': '已刪除 {count} 個錄影檔案。',
   'settings.remoteDesktopRecordings.hint': '錄影檔案僅儲存在本裝置本機，絕不上傳雲端同步；已收藏的連線日誌錄影不會在自動清理中被刪除。',
+  'sftp.context.openInExternalEditor': '在 {editor} 中開啟',
+  'hostDetails.externalEditorShellIntegration': '於此工作階段啟用外部編輯器指令',
+  'hostDetails.externalEditorShellIntegration.desc': '透過 ~/.netcatty/bin 僅於目前 Netcatty 終端機工作階段啟用 `zed` / `ncedit`（支援 tmux），不修改 ~/.bashrc 或 ~/.zshrc。',
 
 };

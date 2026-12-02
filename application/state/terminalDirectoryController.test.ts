@@ -47,6 +47,7 @@ test('Win32 adapters confirm actual native cwd and reject stale revisions or for
     publish: value => terminalCwdStore.setCwd(id, value, 'backend-strict'),
   });
   t.after(() => controller.dispose());
+  assert.equal(await controller.refresh(), cwd);
   const revision = terminalCwdStore.getSessionRevision(id);
   terminalCwdStore.setCwd(id, 'C:\\other', 'backend-strict');
   terminalCwdStore.setCwd(id, 'C:\\base', 'backend-strict');
@@ -207,7 +208,7 @@ for (const probe of ['fails', 'stalls'] as const) {
     t.after(() => controller.dispose());
     await controller.change('/next', new AbortController().signal, () => {});
     assert.deepEqual(writes, ["cd -- '/next'\r"]);
-    assert.equal(controller.hasConfirmedCwd(), true);
+    assert.equal(controller.getConfirmedCwd(), '/next');
   });
 }
 

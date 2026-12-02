@@ -412,3 +412,17 @@ test('renders vault note attachment chips with the note title', () => {
   assert.match(source, /file\.vaultNoteId \? \(/);
   assert.match(source, /\{file\.vaultNoteTitle \|\| file\.filename\}/);
 });
+
+test('valueRevision clears the uncontrolled textarea even when value stays empty across renders', () => {
+  const chatInputSource = readFileSync(new URL('./ChatInput.tsx', import.meta.url), 'utf8');
+  const sidePanelSource = readFileSync(new URL('../AIChatSidePanel.tsx', import.meta.url), 'utf8');
+  const contentSource = readFileSync(new URL('../AIChatPanelContent.tsx', import.meta.url), 'utf8');
+
+  assert.match(chatInputSource, /valueRevision\?: number/);
+  assert.match(chatInputSource, /prev\.valueRevision === next\.valueRevision/);
+  assert.match(chatInputSource, /const revisionChanged = valueRevision !== lastValueRevisionRef\.current/);
+  assert.match(chatInputSource, /if \(!revisionChanged && value === pushedParentTextRef\.current\) return/);
+  assert.match(sidePanelSource, /setComposerValueRevision\(\(rev\) => rev \+ 1\)/);
+  assert.match(sidePanelSource, /inputValueRevision=\{composerValueRevision\}/);
+  assert.match(contentSource, /valueRevision=\{inputValueRevision\}/);
+});

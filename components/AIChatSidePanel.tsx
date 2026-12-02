@@ -14,6 +14,11 @@ import type {
   ExternalAgentConfig,
 } from '../infrastructure/ai/types';
 import type { VaultNote } from '../domain/models';
+import {
+  buildFallbackTitle,
+  canAutoTitleSession,
+  resolveCattyEffectiveModel,
+} from '../domain/aiSessionTitle';
 import type { ExecutorContext } from '../infrastructure/ai/cattyAgent/executor';
 import {
   DEFAULT_MAX_ITERATIONS,
@@ -294,6 +299,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   undoLastTurnInSession,
   deleteSession,
   updateSessionTitle,
+  autoTitleSession,
+  regenerateSessionTitle,
   rebindSessionScope,
   exportSessionsBackup,
   importSessionsBackup,
@@ -823,8 +830,14 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     showSessionView(scopeKey, sessionId);
   }, [scopeKey, showSessionView]);
 
+  const [composerValueRevision, setComposerValueRevision] = useState(0);
+
   const discardPendingComposerText = useCallback(() => {
     pendingComposerTextRef.current = null;
+    if (currentDraftRef.current) {
+      currentDraftRef.current = { ...currentDraftRef.current, text: '' };
+    }
+    setComposerValueRevision((rev) => rev + 1);
   }, []);
 
   const clearScopeDraft = useCallback((options?: { keepPendingText?: boolean }) => {
@@ -1038,26 +1051,16 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     [providers, activeProviderId],
   );
 
-  const cattyAgentProvider = useMemo(() => {
-    const overrideId = agentProviderMap['catty'];
-    if (overrideId) {
-      const p = providers.find((cfg) => cfg.id === overrideId);
-      if (p) return p;
-    }
-    return activeProvider;
-  }, [agentProviderMap, providers, activeProvider]);
-
-  const cattyAgentModelId = useMemo(() => {
-    const trim = (s: string | undefined | null): string => (s ?? '').trim();
-    const overrideId = agentProviderMap['catty'];
-    const overrideProvider = overrideId
-      ? providers.find((cfg) => cfg.id === overrideId)
-      : undefined;
-    if (overrideProvider) {
-      return trim(agentModelMap['catty']) || trim(overrideProvider.defaultModel);
-    }
-    return trim(cattyAgentProvider?.defaultModel) || trim(activeModelId);
-  }, [agentModelMap, agentProviderMap, providers, cattyAgentProvider, activeModelId]);
+  const { provider: cattyAgentProvider, modelId: cattyAgentModelId } = useMemo(
+    () => resolveCattyEffectiveModel({
+      providers,
+      activeProviderId,
+      activeModelId,
+      agentProviderMap,
+      agentModelMap,
+    }),
+    [providers, activeProviderId, activeModelId, agentProviderMap, agentModelMap],
+  );
 
   const effectiveActiveProvider = currentAgentId === 'catty' ? cattyAgentProvider : activeProvider;
   const effectiveActiveModelId = currentAgentId === 'catty' ? cattyAgentModelId : activeModelId;
@@ -1680,17 +1683,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   }, [openSettingsWindow]);
 
 
-  /** Ref to always access latest sessions (avoids stale closure in autoTitleSession). */
+  /** Ref to always access latest sessions inside async send callbacks. */
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
-
-  /** Auto-title a session from the first user message if untitled. */
-  const autoTitleSession = useCallback((sessionId: string, text: string) => {
-    const s = sessionsRef.current.find(x => x.id === sessionId);
-    if (s && (!s.title || s.title === 'New Chat')) {
-      updateSessionTitle(sessionId, text.length > 50 ? text.slice(0, 50) + '...' : text);
-    }
-  }, [updateSessionTitle]);
 
   const buildExecutorContextForScope = useCallback((scope: {
     type: 'terminal' | 'workspace' | 'global';
@@ -1875,7 +1870,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       let currentSession = currentSessionView ?? null;
       if (isDraftMode) {
         const scope: AISessionScope = { type: scopeType, targetId: scopeTargetId, hostIds: scopeHostIds };
-        const createdSession = createSession(scope, sendAgentId);
+        const createdSession = createSession(scope, sendAgentId, scopeLabel);
         sessionId = createdSession.id;
         currentSession = createdSession;
         if (useDraftAttachments) clearScopeDraft({ keepPendingText: keepPendingAfterSend() });
@@ -1983,7 +1978,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         updateLastMessage(sessionId, msg => msg.statusText ? { ...msg, statusText: '' } : msg);
         setStreamingForScope(sessionId, false);
         abortControllersRef.current.delete(sessionId);
-        autoTitleSession(sessionId, titleText);
       } else {
         const toolScope = {
           type: scopeType,
@@ -2005,11 +1999,22 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
           terminalSessions,
           webSearchConfig,
           getExecutorContext: () => buildExecutorContextForScope(toolScope),
-          autoTitleSession,
+          // Title generation is triggered once, below, for both agent branches.
+          autoTitleSession: () => {},
           selectedUserSkillSlugs: selectedSkillSlugs,
           titleText,
           pluginContext,
         }, modelAttachments.length > 0 ? modelAttachments : undefined);
+      }
+      // Single title-generation trigger for both agent branches. Pass the
+      // signal explicitly: sendToCattyAgent's finally removes its controller.
+      if (autoTitleSession) {
+        void autoTitleSession(sessionId, titleText, abortController.signal);
+      } else {
+        const current = sessionsRef.current.find((s) => s.id === sessionId);
+        if (canAutoTitleSession(current)) {
+          updateSessionTitle(sessionId, buildFallbackTitle(titleText));
+        }
       }
     } finally {
       setIsSending(false);
@@ -2022,7 +2027,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     validateNoteMentions, loadCodexConfigModel,
     isStreaming, isUndoingLastTurn, activeProvider, effectiveActiveProvider, effectiveActiveModelId, selectedCattyThinking, scopeKey, currentAgentId,
     activeModelId, externalAgents,
-    createSession, addMessageToSession, updateMessageById, updateLastMessage,
+    createSession, addMessageToSession, updateMessageById, updateLastMessage, updateSessionTitle,
     setStreamingForScope,
     sendToExternalAgent, sendToCattyAgent, reportStreamError, autoTitleSession, t,
     abortControllersRef, terminalSessions, defaultTargetSession, providers, selectedAgentModel, updateSessionExternalSessionId,
@@ -2430,6 +2435,23 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     deleteSession(sessionId);
   }, [abortControllersRef, deleteSession, stopStreamingForSession, streamingSessionIds]);
 
+  // Regeneration lives in useAIState so it can reuse the maintainer's
+  // title-model resolution and atomic title-write helpers.
+  const handleManagerRegenerateTitle = useCallback((sessionId: string) => {
+    void regenerateSessionTitle?.(sessionId);
+  }, [regenerateSessionTitle]);
+
+  const handleManagerDeleteMany = useCallback(async (sessionIds: string[]) => {
+    for (const sessionId of sessionIds) {
+      if (abortControllersRef.current.has(sessionId) || streamingSessionIds.has(sessionId)) {
+        await stopStreamingForSession(sessionId);
+      }
+      // Each delete records an intentional tombstone so sync can propagate
+      // the removal (the "decrease" side of session-history sync).
+      deleteSession(sessionId);
+    }
+  }, [abortControllersRef, deleteSession, stopStreamingForSession, streamingSessionIds]);
+
   const handleManagerExport = useCallback((sessionId: string) => {
     void exportSessionsBackup?.([sessionId]).then((filePath) => {
       if (filePath == null) {
@@ -2464,6 +2486,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             onRebind={handleManagerRebind}
             onRename={handleRenameSession}
             onDelete={(sessionId) => { void handleManagerDelete(sessionId); }}
+            onDeleteMany={(ids) => { void handleManagerDeleteMany(ids); }}
+            onRegenerateTitle={(sessionId) => { void handleManagerRegenerateTitle(sessionId); }}
             onExport={handleManagerExport}
           />
         )
@@ -2483,6 +2507,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     handleManagerRebind,
     handleRenameSession,
     handleManagerDelete,
+    handleManagerDeleteMany,
+    handleManagerRegenerateTitle,
     handleManagerExport,
     onFocusAIScopeTarget,
   ]);
@@ -2556,6 +2582,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         contextUsage={contextUsage}
         canCompact={canCompact}
         inputValue={inputValue}
+        inputValueRevision={composerValueRevision}
         setInputValue={setInputValue}
         handleSend={handleSend}
         handleSendQuickPrompt={handleSendQuickPrompt}
@@ -2666,6 +2693,8 @@ const AI_CHAT_SIDE_PANEL_AI_STATE_KEYS = [
   'createSession',
   'deleteSession',
   'updateSessionTitle',
+  'autoTitleSession',
+  'regenerateSessionTitle',
   'rebindSessionScope',
   'exportSessionsBackup',
   'importSessionsBackup',

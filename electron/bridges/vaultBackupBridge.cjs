@@ -83,6 +83,7 @@ function computePayloadFingerprint(payload) {
 }
 
 function buildPreview(payload) {
+  const settings = payload?.settings;
   return {
     hostCount: Array.isArray(payload?.hosts) ? payload.hosts.length : 0,
     keyCount: Array.isArray(payload?.keys) ? payload.keys.length : 0,
@@ -90,6 +91,13 @@ function buildPreview(payload) {
     noteCount: Array.isArray(payload?.notes) ? payload.notes.length : 0,
     identityCount: Array.isArray(payload?.identities) ? payload.identities.length : 0,
     portForwardingRuleCount: Array.isArray(payload?.portForwardingRules) ? payload.portForwardingRules.length : 0,
+    // Chat sessions and settings travel in the same payload but were invisible
+    // in the backup list; expose counts so a 0-host backup isn't mistaken for
+    // an empty one.
+    aiSessionCount: Array.isArray(payload?.aiSessions) ? payload.aiSessions.length : 0,
+    settingCount: settings && typeof settings === 'object' && !Array.isArray(settings)
+      ? Object.values(settings).filter((value) => value !== undefined && value !== null).length
+      : 0,
   };
 }
 

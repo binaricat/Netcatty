@@ -36,6 +36,52 @@ export function erCardHeight(table: PluginErTable): number {
   return ER_CARD_HEADER_HEIGHT + Math.max(1, table.columns.length) * ER_CARD_ROW_HEIGHT + ER_CARD_FOOTER_PADDING;
 }
 
+export interface ErRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function erCardRects(tables: PluginErTable[], positions: Record<string, { x: number; y: number }>): ErRect[] {
+  return tables.map((table) => ({
+    ...(positions[erTableKey(table)] ?? { x: 0, y: 0 }),
+    width: ER_CARD_WIDTH,
+    height: erCardHeight(table),
+  }));
+}
+
+export function erRelationLabelText(rel: PluginErRelation): string {
+  return `${rel.fromColumn} -> ${rel.toColumn}${rel.onDelete ? ` (ON DELETE ${rel.onDelete})` : ''}`;
+}
+
+export function erRelationLabelWidth(text: string): number {
+  return Math.min(260, Math.max(72, text.length * 6.2 + 14));
+}
+
+/** Fit the hover label into the free horizontal corridor at the edge midpoint. */
+export function placeErRelationLabel(text: string, midX: number, midY: number, cards: ErRect[]): (ErRect & { text: string }) | null {
+  const y = midY - 12;
+  const height = 18;
+  const clearance = 4;
+  let left = -Infinity;
+  let right = Infinity;
+  for (const card of cards) {
+    if (y + height <= card.y - clearance || y >= card.y + card.height + clearance) continue;
+    const cardLeft = card.x - clearance;
+    const cardRight = card.x + card.width + clearance;
+    // Hide rather than paint inside a card when dragging closes the corridor.
+    if (midX >= cardLeft && midX <= cardRight) return null;
+    if (cardRight < midX) left = Math.max(left, cardRight);
+    if (cardLeft > midX) right = Math.min(right, cardLeft);
+  }
+  const width = Math.min(erRelationLabelWidth(text), right - left);
+  if (width < 72) return null;
+  const x = Math.max(left, Math.min(midX - width / 2, right - width));
+  const maxChars = Math.floor((width - 14) / 6.2 + 1e-6);
+  return { x, y, width, height, text: text.length > maxChars ? `${text.slice(0, maxChars - 3)}...` : text };
+}
+
 function escapeXml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -94,6 +140,14 @@ export function buildStandaloneErSvg(
     `<rect x="${vbX}" y="${vbY}" width="${vbW}" height="${vbH}" fill="${escapeXml(palette.background)}" />`,
   ];
 
+  // Cut all edge decorations out of card rectangles, even with translucent fills.
+  lines.push(`<defs><mask id="er-edges" maskUnits="userSpaceOnUse" x="${vbX}" y="${vbY}" width="${vbW}" height="${vbH}">`);
+  lines.push(`<rect x="${vbX}" y="${vbY}" width="${vbW}" height="${vbH}" fill="white" />`);
+  for (const card of erCardRects(tables, positions)) {
+    lines.push(`<rect x="${card.x}" y="${card.y}" width="${card.width}" height="${card.height}" fill="black" />`);
+  }
+  lines.push('</mask></defs><g mask="url(#er-edges)">');
+
   for (const rel of relations) {
     const fromTable = resolveTable(rel.fromTable);
     const toTable = resolveTable(rel.toTable);
@@ -116,6 +170,7 @@ export function buildStandaloneErSvg(
       `<circle cx="${x2}" cy="${y2}" r="3.5" fill="${escapeXml(palette.background)}" stroke="${escapeXml(palette.mutedForeground)}" stroke-width="1.8" />`,
     );
   }
+  lines.push('</g>');
 
   for (const tbl of tables) {
     const pos = positions[erTableKey(tbl)] ?? { x: 0, y: 0 };

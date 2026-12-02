@@ -486,6 +486,7 @@ export async function syncConvergentProvidersUnlockedImpl(
     jitter?: (round: number) => Promise<void>;
     strategyOverride?: CloudSyncStrategy;
     overrideShrink?: boolean;
+    targetProviders?: CloudProvider[];
     providerTimeoutMs?: number;
     skipCoolingDownProviders?: boolean;
     providerHealthTracker?: ProviderHealthTracker;
@@ -497,9 +498,12 @@ export async function syncConvergentProvidersUnlockedImpl(
 ): Promise<Map<CloudProvider, SyncResult>> {
   const results = new Map<CloudProvider, SyncResult>();
   const allConnectedProviders = connectedProviders(this);
-  if (allConnectedProviders.length === 0) return results;
+  const requestedProviders = options.targetProviders
+    ? allConnectedProviders.filter((provider) => options.targetProviders!.includes(provider))
+    : allConnectedProviders;
+  if (requestedProviders.length === 0) return results;
   if (this.state.securityState !== 'UNLOCKED' || !this.masterPassword) {
-    for (const provider of allConnectedProviders) results.set(provider, failedResult(provider, 'Vault is locked'));
+    for (const provider of requestedProviders) results.set(provider, failedResult(provider, 'Vault is locked'));
     return results;
   }
 
@@ -510,8 +514,8 @@ export async function syncConvergentProvidersUnlockedImpl(
   const healthTracker = options.providerHealthTracker;
 
   const providers = options.skipCoolingDownProviders && healthTracker
-    ? allConnectedProviders.filter((provider) => healthTracker.isEligibleForAutoSync(provider, now()))
-    : allConnectedProviders;
+    ? requestedProviders.filter((provider) => healthTracker.isEligibleForAutoSync(provider, now()))
+    : requestedProviders;
   if (providers.length === 0) {
     return results;
   }
@@ -1083,6 +1087,7 @@ export async function syncAllProvidersConvergentlyImpl(
     conflictActionOverride?: CloudSyncConflictAction;
     overrideShrink?: boolean;
     skipCoolingDownProviders?: boolean;
+    targetProviders?: CloudProvider[];
     applyPayload?: (
       payload: SyncPayload,
       commitReplica: () => Promise<void>,
@@ -1099,6 +1104,7 @@ export async function syncAllProvidersConvergentlyImpl(
       () => syncConvergentProvidersUnlockedImpl.call(this, inputPayload, {
         strategyOverride,
         overrideShrink: opts.overrideShrink,
+        targetProviders: opts.targetProviders,
         applyPayload: opts.applyPayload,
         providerHealthTracker: sharedProviderHealthTracker,
         skipCoolingDownProviders: opts.skipCoolingDownProviders,
@@ -1107,7 +1113,11 @@ export async function syncAllProvidersConvergentlyImpl(
   } catch (error) {
     const message = errorMessage(error);
     const results = new Map<CloudProvider, SyncResult>();
-    for (const provider of connectedProviders(this)) {
+    const allConnected = connectedProviders(this);
+    const affected = opts.targetProviders
+      ? allConnected.filter((provider) => opts.targetProviders!.includes(provider))
+      : allConnected;
+    for (const provider of affected) {
       results.set(provider, failedResult(provider, message));
       updateProviderFailure(this, provider, error);
       this.emit({ type: 'SYNC_ERROR', provider, error: message });

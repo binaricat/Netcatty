@@ -258,6 +258,12 @@ const SettingsAITabContainer: React.FC = () => {
                 setQuickMessages={aiState.setQuickMessages}
                 showTerminalSelectionAIAction={aiState.showTerminalSelectionAIAction}
                 setShowTerminalSelectionAIAction={aiState.setShowTerminalSelectionAIAction}
+                autoLlmTitle={aiState.autoLlmTitle}
+                setAutoLlmTitle={aiState.setAutoLlmTitle}
+                titleModel={aiState.titleModel}
+                setTitleModel={aiState.setTitleModel}
+                agentProviderMap={aiState.agentProviderMap}
+                agentModelMap={aiState.agentModelMap}
             />
         </AITabErrorBoundary>
     );
@@ -581,6 +587,8 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 setShowSftpTab={settings.setShowSftpTab}
                                 showHostTreeSidebar={settings.showHostTreeSidebar}
                                 setShowHostTreeSidebar={settings.setShowHostTreeSidebar}
+                                removeTopTabsDragArea={settings.removeTopTabsDragArea}
+                                setRemoveTopTabsDragArea={settings.setRemoveTopTabsDragArea}
                                 windowOpacity={settings.windowOpacity}
                                 setWindowOpacity={settings.setWindowOpacity}
                                 windowBackgroundBlur={settings.windowBackgroundBlur}

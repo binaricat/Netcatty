@@ -41,11 +41,24 @@ function closedError(streamId) {
   return new PluginError("unavailable", `Plugin stream is closed: ${streamId}`);
 }
 
+const MAX_RETIRED_STREAM_IDS = 512;
+
+function rememberRetiredStreamId(set, streamId) {
+  set.delete(streamId);
+  set.add(streamId);
+  while (set.size > MAX_RETIRED_STREAM_IDS) {
+    const oldest = set.values().next().value;
+    set.delete(oldest);
+  }
+}
+
 export function createPluginStreamEndpoint(transport, options = {}) {
   const maxStreams = options.maxStreams ?? 128;
   const incoming = new Map();
   const outgoing = new Map();
   const pendingIncoming = new Map();
+  const retiredIncoming = new Set();
+  const retiredOutgoing = new Set();
   let closed = false;
 
   const sendEnvelope = (frame, transfer) => {
@@ -87,10 +100,22 @@ export function createPluginStreamEndpoint(transport, options = {}) {
   }
 
   function closeIncoming(state, error, notify = false, refundCancelledCredit = false) {
-    if (state.closed) return;
+    if (state.closed) {
+      // Peer already sent "end", but consumer cancelled/disposed before reading
+      // EOF null or draining buffered chunks. Refund remaining credit so the
+      // host can retire its outgoing stream slot.
+      if (notify && !state.error && (state.currentCreditBytes > 0 || state.queue.length > 0)) {
+        state.currentCreditBytes += state.queue.reduce((sum, chunk) => sum + chunk.creditBytes, 0);
+        state.queue.length = 0;
+        try { releaseCurrent(state); } catch {}
+        state.currentCreditBytes = 0;
+      }
+      return;
+    }
     state.closed = true;
     state.error = error ?? null;
     incoming.delete(state.streamId);
+    if (notify) rememberRetiredStreamId(retiredIncoming, state.streamId);
     if (error) {
       // Discard unread bytes on cancellation/failure and settle their credit
       // now. A later read must surface the error without sending more credit.
@@ -216,6 +241,7 @@ export function createPluginStreamEndpoint(transport, options = {}) {
         state.terminal = "error";
         state.closed = true;
         outgoing.delete(state.streamId);
+        rememberRetiredStreamId(retiredOutgoing, state.streamId);
         const failure = new PluginError("data_loss", String(error?.message ?? "Plugin stream failed"));
         for (const pending of state.queue.splice(0)) pending.reject(failure);
         state.queuedBytes = 0;
@@ -231,7 +257,7 @@ export function createPluginStreamEndpoint(transport, options = {}) {
         });
       },
       cancel() {
-        if (state.closed) return;
+        if (state.closed || state.terminalSent) return;
         state.closed = true;
         state.terminal = "cancel";
         const error = new PluginError("cancelled", "Plugin stream was cancelled");
@@ -246,7 +272,10 @@ export function createPluginStreamEndpoint(transport, options = {}) {
           });
           state.terminalSent = true;
         } finally {
-          if (!state.terminalSent || state.availableBytes === state.windowBytes) outgoing.delete(state.streamId);
+          if (!state.terminalSent || state.availableBytes === state.windowBytes) {
+            outgoing.delete(state.streamId);
+            if (state.terminalSent) rememberRetiredStreamId(retiredOutgoing, state.streamId);
+          }
         }
       },
       dispose() { this.cancel(); },
@@ -292,6 +321,7 @@ export function createPluginStreamEndpoint(transport, options = {}) {
       if (output.terminalSent && output.availableBytes === output.windowBytes) {
         output.closed = true;
         outgoing.delete(frame.streamId);
+        rememberRetiredStreamId(retiredOutgoing, frame.streamId);
       } else flushOutgoing(output);
       return true;
     }
@@ -304,8 +334,18 @@ export function createPluginStreamEndpoint(transport, options = {}) {
       output.endReject?.(error);
       return true;
     }
+    if ((frame.kind === "windowUpdate" || frame.kind === "cancel") && retiredOutgoing.has(frame.streamId)) {
+      if (frame.kind === "cancel") retiredOutgoing.delete(frame.streamId);
+      return true;
+    }
     const input = incoming.get(frame.streamId);
-    if (!input || input.closed) throw new PluginError("data_loss", `Unknown Plugin stream: ${frame.streamId}`);
+    if (!input || input.closed) {
+      if (retiredIncoming.has(frame.streamId)) {
+        if (frame.kind !== "chunk") retiredIncoming.delete(frame.streamId);
+        return true;
+      }
+      throw new PluginError("data_loss", `Unknown Plugin stream: ${frame.streamId}`);
+    }
     if (frame.sequence !== input.nextSequence) {
       throw new PluginError("data_loss", `Plugin stream frame is out of order: ${frame.streamId}`);
     }

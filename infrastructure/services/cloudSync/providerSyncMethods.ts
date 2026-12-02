@@ -368,6 +368,8 @@ export async function syncToProviderImpl(this: any,
       payload: SyncPayload,
       commitReplica: () => Promise<void>,
     ) => Promise<void>;
+    /** One-shot manual sync: skip the convergent fan-out to all providers. */
+    forceSingleProvider?: boolean;
   } = {},
 ): Promise<SyncResult> {
     const convergentConfig = getConvergentSyncLocalConfig();
@@ -383,6 +385,7 @@ export async function syncToProviderImpl(this: any,
       const results = await syncAllProvidersConvergentlyImpl.call(this, payload, {
         overrideShrink: opts.overrideShrink,
         applyPayload: opts.applyConvergentPayload,
+        ...(opts.forceSingleProvider ? { targetProviders: [provider] } : {}),
       });
       return selectConvergentSyncToProviderResult(provider, results);
     }

@@ -440,3 +440,43 @@ test('changed remote transcript resets the local native SDK thread before contin
   assert.equal(getAISessionsSnapshot().sessions[0].messages.at(-1)?.content, 'Added on another device');
   delete (window as unknown as { netcatty?: unknown }).netcatty;
 });
+
+test('cloud apply keeps receiver workspaceNameSnapshot when workspace binding is unchanged and drops it on rebind', async () => {
+  const local: AISession = {
+    ...session(),
+    id: 'ws-chat',
+    scope: { type: 'workspace', targetId: 'ws-1', hostIds: ['h-1'] },
+    workspaceNameSnapshot: 'Prod Cluster (this Mac)',
+    updatedAt: 10,
+  };
+  save([local]);
+
+  // Never uploaded to cloud.
+  const uploaded = await buildCloudSyncPayload(vault, [], { collectPluginSidecars: () => undefined });
+  assert.equal(Object.hasOwn(uploaded.aiSessions?.[0] ?? {}, 'workspaceNameSnapshot'), false);
+
+  // Newer remote update on the same workspace (stripped by remote device, or even
+  // carrying a foreign snapshot that must be stripped on apply) keeps local name.
+  const remoteSameWs: AISession = {
+    ...local,
+    updatedAt: 20,
+    title: 'Updated title from peer',
+    workspaceNameSnapshot: 'Peer stale name',
+  };
+  await applySyncPayload({ ...vault, aiSessions: [remoteSameWs], syncedAt: 20 }, { importVaultData: () => undefined });
+  const afterSameWs = getAISessionsSnapshot().sessions.find((s) => s.id === 'ws-chat');
+  assert.equal(afterSameWs?.title, 'Updated title from peer');
+  assert.equal(afterSameWs?.workspaceNameSnapshot, 'Prod Cluster (this Mac)');
+
+  // Newer remote update that rebinds to another workspace drops the old local name.
+  const remoteRebound: AISession = {
+    ...local,
+    updatedAt: 30,
+    scope: { type: 'workspace', targetId: 'ws-2', hostIds: ['h-2'] },
+    workspaceNameSnapshot: undefined,
+  };
+  await applySyncPayload({ ...vault, aiSessions: [remoteRebound], syncedAt: 30 }, { importVaultData: () => undefined });
+  const afterRebound = getAISessionsSnapshot().sessions.find((s) => s.id === 'ws-chat');
+  assert.equal(afterRebound?.scope.targetId, 'ws-2');
+  assert.equal(afterRebound?.workspaceNameSnapshot, undefined);
+});

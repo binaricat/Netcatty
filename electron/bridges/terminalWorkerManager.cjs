@@ -268,6 +268,7 @@ function createTerminalWorkerManager(options = {}) {
     workerScriptPath = defaultWorkerScriptPath(),
     electronModule = null,
     onRendererEvent = null,
+    userDataDir = "",
   } = options;
   let child = null;
   let pluginSessionAuthorityEpoch = 0;
@@ -1754,6 +1755,9 @@ function createTerminalWorkerManager(options = {}) {
         ...process.env,
         [SSH_TRANSPORT_IDLE_TTL_ENV]: String(transportIdleTtlMs),
         NETCATTY_CUSTOM_TEMP_DIR: customTempDir || "",
+        ...(typeof userDataDir === "string" && userDataDir
+          ? { NETCATTY_USER_DATA_DIR: userDataDir }
+          : {}),
       },
     });
     child = worker;

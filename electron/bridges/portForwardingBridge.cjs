@@ -1322,10 +1322,6 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
     sendStatus('error', error?.message || String(error));
     throw error;
   }
-  if (isTunnelCancelled(tunnelState)) {
-    portForwardingTunnels.delete(tunnelId);
-    return { tunnelId, success: false, cancelled: true };
-  }
   const abandonPendingDial = (reason) => {
     if (!pendingDialCoordination) return;
     failTransportDial(
@@ -1333,6 +1329,11 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
       reason instanceof Error ? reason : new Error(String(reason || "Port forward connection cancelled")),
     );
   };
+  if (isTunnelCancelled(tunnelState)) {
+    portForwardingTunnels.delete(tunnelId);
+    abandonPendingDial("Port forward connection cancelled");
+    return { tunnelId, success: false, cancelled: true };
+  }
 
   // Prefer an already-authenticated transport (live terminal or idle park).
   if (existingTransport?.conn) {
@@ -1744,7 +1745,7 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
       console.log(`[PortForward] SSH connection ready for tunnel ${tunnelId}`);
       const peerSingleChannelSsh = remoteSoftwareRequiresSingleChannel(conn._remoteVer);
 
-      bindChannels({
+      Promise.resolve().then(() => bindChannels({
         type,
         conn,
         tunnelId,
@@ -1762,9 +1763,17 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
           : reuseEndpoint,
         registerTransport: allowTransportReuse && !peerSingleChannelSsh,
         dialCoordination: pendingDialCoordination,
-      }).then((result) => {
-        if (!result?.success && pendingDialCoordination) {
-          failTransportDial(pendingDialCoordination, new Error("Port forward cancelled before activation"));
+      })).then((result) => {
+        if (pendingDialCoordination) {
+          // No-op when bindChannels already settled the leader via completeTransportDial().
+          // Guarantees custom bindChannels hooks or single-channel peers never leave an
+          // unsettled leader record in sshConnectionPool for later dials to hang on.
+          const reason = !result?.success
+            ? new Error("Port forward cancelled before activation")
+            : peerSingleChannelSsh
+              ? new Error("SSH server does not support shared transport reuse")
+              : new Error("Port forward did not publish a reusable SSH transport");
+          failTransportDial(pendingDialCoordination, reason);
         }
         settled = true;
         resolve(result);
@@ -1842,7 +1851,17 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
       conn.end();
     });
 
-    conn.connect(connectOpts);
+    try {
+      conn.connect(connectOpts);
+    } catch (connectErr) {
+      clearAuthReadyTimer();
+      if (pendingDialCoordination) failTransportDial(pendingDialCoordination, connectErr);
+      sendStatus('error', connectErr?.message || String(connectErr));
+      cleanupChainConnections(chainConnections);
+      portForwardingTunnels.delete(tunnelId);
+      settled = true;
+      reject(connectErr);
+    }
   });
 }
 

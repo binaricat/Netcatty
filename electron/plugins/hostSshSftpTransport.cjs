@@ -4,7 +4,11 @@ const posixPath = require("node:path").posix;
 const { PluginRpcError, RPC_ERRORS } = require("./rpcRouter.cjs");
 const schema = require("./generated/plugin-contract.schema.json");
 
-const fail = (code, message) => new PluginRpcError(RPC_ERRORS[code], message);
+const fail = (code, message, cause) => {
+  const err = new PluginRpcError(RPC_ERRORS[code], message);
+  if (cause !== undefined) err.cause = cause;
+  return err;
+};
 const SFTP_LIMITS = schema.$defs.VaultHostSftpLimits.const;
 
 const S_IFMT = 0o170000;
@@ -127,7 +131,7 @@ class PluginHostSshSftpTransport {
           }
           settled = true;
           if (err || !sftp) {
-            reject(fail("unavailable", err?.message || "Failed to open SFTP subsystem"));
+            reject(fail("unavailable", err?.message || "Failed to open SFTP subsystem", err));
             return;
           }
           const evict = () => {
@@ -147,15 +151,33 @@ class PluginHostSshSftpTransport {
     return raceWithCallerSignal(opening, callerSignal);
   }
 
+  #evictSftp(conn) {
+    const cached = this.sftpByConn.get(conn);
+    if (!cached) return;
+    this.sftpByConn.delete(conn);
+    void cached.then((sftp) => {
+      try { sftp?.end?.(); } catch { /* ignore */ }
+    }).catch(() => {});
+  }
+
   async #withSftp(ctx, operation) {
     const lease = await this.sshExecTransport.acquireConnection(ctx);
     try {
       const sftp = await this.#openSftp(lease.conn, lease.signal);
       return await runWithOperationSignal(lease.signal, SFTP_LIMITS.timeoutMs, (opSignal) => operation(sftp, opSignal));
     } catch (err) {
+      const rawCode = err?.cause?.code ?? err?.code;
+      const isTransportBroken =
+        rawCode === "ECONNRESET"
+        || rawCode === "EPIPE"
+        || rawCode === "ETIMEDOUT"
+        || err?.code === RPC_ERRORS.deadlineExceeded;
+      if (isTransportBroken) {
+        this.#evictSftp(lease.conn);
+        lease.invalidate();
+      }
       if (err instanceof PluginRpcError) throw err;
       if (lease.signal.aborted) throw fail("cancelled", "SFTP operation was cancelled");
-      if (err?.code === "ECONNRESET" || err?.code === "EPIPE") lease.invalidate();
       throw fail("unavailable", err?.message ? String(err.message).slice(0, 256) : "SFTP operation failed");
     } finally {
       lease.release();
@@ -167,7 +189,7 @@ class PluginHostSshSftpTransport {
     return this.#withSftp(ctx, (sftp) => new Promise((resolve, reject) => {
       sftp.readdir(p, (err, list) => {
         if (err) {
-          reject(fail(err.code === 2 ? "notFound" : "unavailable", err.message || "Failed to list directory"));
+          reject(fail(err.code === 2 ? "notFound" : "unavailable", err.message || "Failed to list directory", err));
           return;
         }
         const items = Array.isArray(list) ? list : [];
@@ -193,7 +215,7 @@ class PluginHostSshSftpTransport {
             resolve({ exists: false });
             return;
           }
-          reject(fail("unavailable", err.message || "Failed to stat remote path"));
+          reject(fail("unavailable", err.message || "Failed to stat remote path", err));
           return;
         }
         resolve({
@@ -215,6 +237,7 @@ class PluginHostSshSftpTransport {
       const chunks = [];
       let total = 0;
       let truncated = false;
+      let ended = false;
       const onAbort = () => {
         try { stream.destroy(); } catch { /* ignore */ }
       };
@@ -244,11 +267,17 @@ class PluginHostSshSftpTransport {
           });
           return;
         }
-        reject(fail(err?.code === 2 ? "notFound" : "unavailable", err?.message || "Failed to read remote file"));
+        const rpcErr = fail(err?.code === 2 ? "notFound" : "unavailable", err?.message || "Failed to read remote file");
+        rpcErr.cause = err;
+        reject(rpcErr);
       });
       stream.once("close", () => {
         signal.removeEventListener("abort", onAbort);
-        if (!truncated) return;
+        if (ended) return;
+        if (!truncated) {
+          reject(fail("unavailable", "Remote SFTP read closed before completion"));
+          return;
+        }
         const combined = Buffer.concat(chunks, total);
         resolve({
           data: encoding === "base64" ? combined.toString("base64") : combined.toString("utf8"),
@@ -258,6 +287,7 @@ class PluginHostSshSftpTransport {
         });
       });
       stream.once("end", () => {
+        ended = true;
         signal.removeEventListener("abort", onAbort);
         const combined = Buffer.concat(chunks, total);
         resolve({
@@ -288,7 +318,7 @@ class PluginHostSshSftpTransport {
       });
       stream.once("error", (err) => {
         signal.removeEventListener("abort", onAbort);
-        reject(fail("unavailable", err?.message || "Failed to write remote file"));
+        reject(fail("unavailable", err?.message || "Failed to write remote file", err));
       });
       stream.once("close", () => {
         signal.removeEventListener("abort", onAbort);
@@ -307,7 +337,7 @@ class PluginHostSshSftpTransport {
     return this.#withSftp(ctx, (sftp) => new Promise((resolve, reject) => {
       sftp.mkdir(p, (err) => {
         if (err) {
-          reject(fail("unavailable", err.message || "Failed to create remote directory"));
+          reject(fail("unavailable", err.message || "Failed to create remote directory", err));
           return;
         }
         resolve({ created: true });

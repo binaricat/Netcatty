@@ -164,6 +164,7 @@ class UtilityPluginRuntime {
     const ready = waitForUtilityReady(this.child, PLUGIN_ACTIVATION_TIMEOUT_MS);
     this.child.postMessage({ type: "netcatty-plugin:bootstrap", config });
     await ready;
+    this.connected = true;
     this.#assertStarting(signal);
     const initialized = await this.router.request("plugin.initialize", {
       netcattyVersion: config.netcattyVersion,
@@ -189,10 +190,13 @@ class UtilityPluginRuntime {
   async #stop() {
     this.stopping = true;
     try {
-      await this.router?.request("plugin.deactivate", {}, { timeoutMs: PLUGIN_DEACTIVATION_TIMEOUT_MS });
+      if (this.connected) {
+        await this.router?.request("plugin.deactivate", {}, { timeoutMs: PLUGIN_DEACTIVATION_TIMEOUT_MS });
+      }
     } finally {
       const router = this.router;
       this.router = null;
+      this.connected = false;
       router?.close();
       await this.#terminateAndWait();
     }

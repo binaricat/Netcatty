@@ -1,25 +1,13 @@
 import type { RemoteFile } from './models';
 import { resolveInteractiveTerminalCdIntent } from './sessionRestore';
-import { isAbsoluteDirectoryPath, joinDirectoryPath, labelDirectoryPath, parentDirectoryPath, type DirectoryPathFlavor } from './directoryPath';
+import { isAbsoluteDirectoryPath, joinDirectoryPath, type DirectoryPathFlavor } from './directoryPath';
 
 export type DirectoryEntry = { name: string; path: string; hidden: boolean };
-export type WindowsDirectoryShell = 'powershell' | 'cmd' | 'git-bash' | 'wsl';
-export type DirectoryPickerErrorCode = 'unavailable' | 'unknown' | 'busy' | 'readFailed' | 'accessDenied' | 'changeFailed' | 'unsupportedPath' | 'integrationUnavailable' | 'cmdIntegrationUnavailable' | 'gitBashIntegrationUnavailable' | 'wslIntegrationUnavailable' | 'nonFilesystem';
+export type WindowsDirectoryShell = 'powershell' | 'cmd' | 'git-bash' | 'wsl' | 'cygwin';
+export type DirectoryPickerErrorCode = 'unavailable' | 'unknown' | 'busy' | 'readFailed' | 'accessDenied' | 'changeFailed' | 'unsupportedPath' | 'integrationUnavailable' | 'cmdIntegrationUnavailable' | 'gitBashIntegrationUnavailable' | 'wslIntegrationUnavailable' | 'cygwinIntegrationUnavailable' | 'nonFilesystem';
 
 export class DirectoryPickerError extends Error {
   constructor(public readonly code: DirectoryPickerErrorCode) { super(code); }
-}
-
-export function isDirectoryPath(path: string | null | undefined, flavor: DirectoryPathFlavor = 'posix'): path is string {
-  return isAbsoluteDirectoryPath(path, flavor);
-}
-
-export function directoryParent(path: string, flavor: DirectoryPathFlavor = 'posix'): string | null {
-  return parentDirectoryPath(path, flavor);
-}
-
-export function directoryLabel(path: string, home?: string | null, flavor: DirectoryPathFlavor = 'posix'): string {
-  return labelDirectoryPath(path, home, flavor);
 }
 
 export function directoryEntries<T extends Pick<RemoteFile, 'name' | 'type' | 'linkTarget' | 'hidden'>>(path: string, files: readonly T[], flavor: DirectoryPathFlavor = 'posix'): DirectoryEntry[] {
@@ -40,7 +28,7 @@ export const COMPLETE_DIRECTORY_CAPABILITIES: DirectoryCapabilities = Object.fre
 
 /** A shell adapter constructs input for the original interactive shell. */
 export function directoryChangeCommand(path: string, shell: 'posix' | WindowsDirectoryShell, flavor: DirectoryPathFlavor): string | null {
-  if (!isDirectoryPath(path, flavor)) return null;
+  if (!isAbsoluteDirectoryPath(path, flavor)) return null;
   if (shell === 'cmd') {
     if (flavor !== 'win32' || !/^[a-z]:[\\/]/i.test(path) || /[%!]/.test(path)) return null;
     // A leading space bypasses DOSKEY aliases. CMD expands % and ! in quotes.
@@ -55,7 +43,8 @@ export function directoryChangeCommand(path: string, shell: 'posix' | WindowsDir
     const target = path.replace(/\\/g, '/').replace(/'/g, "'\\''");
     return `\\builtin cd -- '${target}'`;
   }
-  if (shell === 'wsl') return flavor === 'posix' ? `\\builtin cd -- '${path.replace(/'/g, "'\\''")}'` : null;
+  if (shell === 'cygwin' && path.startsWith('//')) return null;
+  if (shell === 'wsl' || shell === 'cygwin') return flavor === 'posix' ? `\\builtin cd -- '${path.replace(/'/g, "'\\''")}'` : null;
   return flavor === 'posix' ? resolveInteractiveTerminalCdIntent(path)?.command ?? null : null;
 }
 

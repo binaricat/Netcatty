@@ -96,6 +96,39 @@ test("global rows cover every scope: live terminal, other terminal, workspace, c
   assert.equal(byId.get("s-global")!.scopeLabel, t("ai.chat.chatsScopeGlobal"));
 });
 
+test("workspace name snapshot is the fallback for a dangling workspace, but live title wins", () => {
+  const input = {
+    ...baseInput(),
+    hosts: [{ id: "h-old", label: "old-host", hostname: "10.0.0.5" }],
+  };
+  input.sessions = [
+    // Workspace gone: the captured name wins over the host fallback.
+    baseSession({
+      id: "s-snap",
+      scope: { type: "workspace", targetId: "w-gone", hostIds: ["h-old"] },
+      workspaceNameSnapshot: "Prod (old)",
+    }),
+    // Workspace still live: the live title wins even if a stale snapshot exists.
+    baseSession({
+      id: "s-live",
+      scope: { type: "workspace", targetId: "w-1" },
+      workspaceNameSnapshot: "Stale name",
+    }),
+    // Dangling flag with a live workspace present still falls back to the snapshot.
+    baseSession({
+      id: "s-flagged",
+      scope: { type: "workspace", targetId: "w-1" },
+      scopeDangling: true,
+      workspaceNameSnapshot: "Prod (archived)",
+    }),
+  ];
+  const byId = new Map(buildGlobalManagerRows(input).map((row) => [row.session.id, row]));
+  assert.equal(byId.get("s-snap")!.scopeLabel, "Prod (old)");
+  assert.equal(byId.get("s-snap")!.scopeState, "dangling");
+  assert.equal(byId.get("s-live")!.scopeLabel, "Prod");
+  assert.equal(byId.get("s-flagged")!.scopeLabel, "Prod (archived)");
+});
+
 test("active marker distinguishes current panel active chat vs active elsewhere", () => {
   const input = baseInput();
   input.sessions = [

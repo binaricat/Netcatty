@@ -519,8 +519,10 @@ function createPreloadApi(ctx) {
       timeoutMs: options?.timeoutMs,
     });
   },
-  readWslSessionDirectory: (sessionId, operation, path) =>
-    ipcRenderer.invoke('netcatty:local:wslDirectory', { sessionId, operation, path }),
+  readLocalSessionDirectory: (sessionId, operation, path) =>
+    ipcRenderer.invoke('netcatty:local:sessionDirectory', { sessionId, operation, path }),
+  readLocalSessionGitHead: (sessionId, cwd) =>
+    ipcRenderer.invoke("netcatty:local:gitHead", { sessionId, cwd }),
   getSessionRemoteInfo: async (sessionId) => {
     return ipcRenderer.invoke("netcatty:ssh:remoteInfo", { sessionId });
   },
@@ -2562,6 +2564,13 @@ function createPreloadApi(ctx) {
     getStats: () => ipcRenderer.invoke("netcatty:remote-desktop-recording:stats"),
     openFolder: () => ipcRenderer.invoke("netcatty:remote-desktop-recording:open-folder"),
     runGc: (options) => ipcRenderer.invoke("netcatty:remote-desktop-recording:gc", options),
+  },
+  externalEditor: {
+    detect: () => ipcRenderer.invoke("netcatty:external-editor:detect"),
+    getBridgeConfigStatus: () => ipcRenderer.invoke("netcatty:external-editor:bridge-config-status"),
+    installBridgeConfig: () => ipcRenderer.invoke("netcatty:external-editor:install-bridge-config"),
+    removeBridgeConfig: () => ipcRenderer.invoke("netcatty:external-editor:remove-bridge-config"),
+    openRemote: (payload) => ipcRenderer.invoke("netcatty:external-editor:open-remote", payload),
   },
     };
   }

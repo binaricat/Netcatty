@@ -64,6 +64,8 @@ interface CloudSyncRunOptions {
   skipCoolingDownProviders?: boolean;
   applyConvergentPayload?: ConvergentPayloadApplier;
   signal?: AbortSignal;
+  /** One-shot manual sync: skip convergent fan-out (single-provider only). */
+  forceSingleProvider?: boolean;
 }
 
 export interface CloudSyncHook {
@@ -135,7 +137,7 @@ export interface CloudSyncHook {
   syncToProvider: (
     provider: CloudProvider,
     payload: SyncPayload,
-    opts?: Pick<CloudSyncRunOptions, 'overrideShrink' | 'applyConvergentPayload' | 'signal'>,
+    opts?: Pick<CloudSyncRunOptions, 'overrideShrink' | 'applyConvergentPayload' | 'signal' | 'forceSingleProvider'>,
   ) => Promise<SyncResult>;
   downloadFromProvider: (provider: CloudProvider) => Promise<RemoteSyncPayload | null>;
   commitRemoteInspection: (provider: CloudProvider, remoteFile: SyncedFile, payload: SyncPayload, opts?: { recordDownload?: boolean }) => Promise<void>;
@@ -837,7 +839,7 @@ export const useCloudSync = (): CloudSyncHook => {
   const syncToProviderWithUnlock = useCallback(async (
     provider: CloudProvider,
     payload: SyncPayload,
-    opts?: Pick<CloudSyncRunOptions, 'overrideShrink' | 'applyConvergentPayload' | 'signal'>,
+    opts?: Pick<CloudSyncRunOptions, 'overrideShrink' | 'applyConvergentPayload' | 'signal' | 'forceSingleProvider'>,
   ) => {
     await ensureUnlocked();
     const controller = new AbortController();

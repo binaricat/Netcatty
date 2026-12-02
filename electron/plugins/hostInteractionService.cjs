@@ -1,6 +1,6 @@
 "use strict";
 
-const { createHmac, randomBytes, randomUUID, timingSafeEqual } = require("node:crypto");
+const { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { createDefinitionValidator } = require("./contractValidator.cjs");
@@ -18,11 +18,24 @@ const validateSaveFile = createDefinitionValidator("HostSaveFileRequest");
 const validateReadFileHandle = createDefinitionValidator("HostFileHandleReadRequest");
 const validateWriteFileHandle = createDefinitionValidator("HostFileHandleWriteRequest");
 const validateCloseFileHandle = createDefinitionValidator("HostFileHandleCloseRequest");
+const validateBindFileHandle = createDefinitionValidator("HostFileHandleBindRequest");
+const validateReopenFileHandle = createDefinitionValidator("HostFileHandleReopenRequest");
+const validateRevokeFileBinding = createDefinitionValidator("HostFileHandleRevokeRequest");
 const PROMPT_CHANNEL = "netcatty:plugins:host-interaction";
 
 const INLINE_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_FILE_HANDLES_PER_RUNTIME = 16;
 const MAX_FILE_HANDLES_TOTAL = 64;
+const MAX_DURABLE_FILE_BINDINGS_PER_PLUGIN = 128;
+
+function hashBindingToken(token) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function timingSafeHexEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  return timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
 
 function tryLoadElectronDialog() {
   try {
@@ -109,6 +122,7 @@ class PluginHostInteractionService {
     this.key = randomBytes(32);
     this.pending = new Map();
     this.fileHandles = new Map();
+    this.memoryFileBindings = new Map();
     this.terminalSelection = new TerminalSelectionAuthority({database: this.database, getWindow: this.getWindow, getManager: options.getTerminalWorkerManager, clock: this.clock});
     this.terminalInvalidation = this.terminalSelection.onDidInvalidate(() => {
       for (const entry of [...this.pending.values()]) if (entry.terminalTarget && !this.#terminalCurrent(entry)) {
@@ -124,7 +138,12 @@ class PluginHostInteractionService {
     this.ownerGeneration = 0;
     this.ownerCleanup = null;
     this.closed = false;
-    this.revocation = this.permissionEngine.onDidRevoke((event) => this.releasePlugin(event.pluginId));
+    this.revocation = this.permissionEngine.onDidRevoke((event) => {
+      if (event.permission === undefined || event.permission === "ui.interact") {
+        this.#clearFileBindings(event.pluginId);
+      }
+      this.releasePlugin(event.pluginId);
+    });
     this.unsubscribeLock = options.subscribeLock?.((state) => { if (state.locked) this.cancelAll(); });
   }
 
@@ -190,6 +209,30 @@ class PluginHostInteractionService {
       },
       authorization: () => fileAuth("closeHandle"),
     });
+    registry.registerRequest("ui.bindFileHandle", (params, context) => this.bindFileHandle(params, context), {
+      metadata: { capability: "ui", mutating: false },
+      validateParams: (params) => {
+        if (!validateBindFileHandle(params)) throw fail("invalidArgument", "File handle bind parameters are invalid");
+        return Object.freeze(structuredClone(params));
+      },
+      authorization: () => fileAuth("bindHandle"),
+    });
+    registry.registerRequest("ui.reopenFileHandle", (params, context) => this.reopenFileHandle(params, context), {
+      metadata: { capability: "ui", mutating: false },
+      validateParams: (params) => {
+        if (!validateReopenFileHandle(params)) throw fail("invalidArgument", "File handle reopen parameters are invalid");
+        return Object.freeze(structuredClone(params));
+      },
+      authorization: () => fileAuth("reopenBinding"),
+    });
+    registry.registerRequest("ui.revokeFileBinding", (params, context) => this.revokeFileBinding(params, context), {
+      metadata: { capability: "ui", mutating: true },
+      validateParams: (params) => {
+        if (!validateRevokeFileBinding(params)) throw fail("invalidArgument", "File binding revoke parameters are invalid");
+        return Object.freeze(structuredClone(params));
+      },
+      authorization: () => fileAuth("revokeBinding"),
+    });
     registry.registerRequest("ui.interact", (params, context) => this.request(params, context), {
       metadata: { capability: "ui", mutating: true },
       validateParams: assertInteractionRequest,
@@ -246,6 +289,93 @@ class PluginHostInteractionService {
     }
   }
 
+  #fileBindingsPrefOwner(pluginId, contextOwner) {
+    if (typeof this.database?.privateOwner === "function") {
+      return this.database.privateOwner(pluginId);
+    }
+    return typeof contextOwner === "string" && contextOwner.length > 0 ? contextOwner : pluginId;
+  }
+
+  #effectiveSourceOwner(context) {
+    if (typeof context?.sourceOwner === "string" && context.sourceOwner.length > 0) {
+      return context.sourceOwner;
+    }
+    return this.#fileBindingsPrefOwner(context.pluginId, context.sourceOwner);
+  }
+
+  #fileBindingsPrefKey(pluginId, contextOwner) {
+    return `permission:${this.#fileBindingsPrefOwner(pluginId, contextOwner)}:file-bindings`;
+  }
+
+  #readFileBindings(pluginId, contextOwner) {
+    const key = this.#fileBindingsPrefKey(pluginId, contextOwner);
+    if (this.database?.db) {
+      try {
+        const row = this.database.db.prepare("SELECT value_json FROM plugin_host_preferences WHERE key = ?").get(key);
+        if (!row?.value_json) {
+          this.memoryFileBindings.delete(key);
+          return [];
+        }
+        const parsed = JSON.parse(row.value_json);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch { /* fall through only when mock db lacks table */ }
+    }
+    return this.memoryFileBindings.get(key) ?? [];
+  }
+
+  #writeFileBindings(pluginId, entries, contextOwner) {
+    const key = this.#fileBindingsPrefKey(pluginId, contextOwner);
+    const trimmed = entries.slice(-MAX_DURABLE_FILE_BINDINGS_PER_PLUGIN);
+    this.memoryFileBindings.set(key, trimmed);
+    if (this.database?.db) {
+      try {
+        if (trimmed.length === 0) {
+          this.database.db.prepare("DELETE FROM plugin_host_preferences WHERE key = ?").run(key);
+        } else {
+          this.database.db.prepare(
+            "INSERT INTO plugin_host_preferences(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at",
+          ).run(key, JSON.stringify(trimmed), this.clock());
+        }
+      } catch { /* ignore when mock db lacks table */ }
+    }
+  }
+
+  #clearFileBindings(pluginId) {
+    const key = this.#fileBindingsPrefKey(pluginId);
+    this.memoryFileBindings.delete(key);
+    if (this.database?.db) {
+      try {
+        this.database.db.prepare("DELETE FROM plugin_host_preferences WHERE key = ?").run(key);
+      } catch { /* ignore */ }
+    }
+  }
+
+  async #readOpenedHandlePayload(handle, stat, params, context, extraFields) {
+    const encoding = params.readAs === "utf8" ? "utf8" : "base64";
+    if (stat.size <= INLINE_FILE_BYTES) {
+      const raw = await fs.readFile(handle.filePath);
+      await context.assertActive();
+      this.quotaManager?.chargeBytes?.(context.runtimeId, "ui", raw.byteLength);
+      return {
+        ...extraFields,
+        name: handle.name,
+        size: raw.byteLength,
+        handleId: handle.id,
+        streamed: false,
+        encoding,
+        data: encoding === "utf8" ? raw.toString("utf8") : raw.toString("base64"),
+      };
+    }
+    return {
+      ...extraFields,
+      name: handle.name,
+      size: stat.size,
+      handleId: handle.id,
+      streamed: true,
+      encoding,
+    };
+  }
+
   async openFile(params, context) {
     await context.assertActive();
     this.#assertFileDialogPermission(context);
@@ -283,33 +413,107 @@ class PluginHostInteractionService {
     const handle = this.#allocateFileHandle(context, filePath);
     try {
       this.database?.recordSecurityAudit?.(context.pluginId, "ui.file.open", { size: stat.size });
-      const encoding = params.readAs === "utf8" ? "utf8" : "base64";
-      if (stat.size <= INLINE_FILE_BYTES) {
-        const raw = await fs.readFile(filePath);
-        await context.assertActive();
-        this.quotaManager?.chargeBytes?.(context.runtimeId, "ui", raw.byteLength);
-        return {
-          cancelled: false,
-          name: handle.name,
-          size: raw.byteLength,
-          handleId: handle.id,
-          streamed: false,
-          encoding,
-          data: encoding === "utf8" ? raw.toString("utf8") : raw.toString("base64"),
-        };
-      }
-      return {
-        cancelled: false,
-        name: handle.name,
-        size: stat.size,
-        handleId: handle.id,
-        streamed: true,
-        encoding,
-      };
+      return await this.#readOpenedHandlePayload(handle, stat, params, context, { cancelled: false });
     } catch (error) {
       await this.#disposeFileHandle(handle);
       throw error;
     }
+  }
+
+  async bindFileHandle(params, context) {
+    await context.assertActive();
+    this.#assertFileDialogPermission(context);
+    if (this.closed || this.isLocked()) {
+      throw fail("unavailable", "Host file bindings require an unlocked window");
+    }
+    const handle = this.#getFileHandle(params.handleId, context);
+    const sourceOwner = this.#effectiveSourceOwner(context);
+    const token = `fb_${randomBytes(24).toString("base64url")}`;
+    const entry = {
+      tokenHash: hashBindingToken(token),
+      pluginId: context.pluginId,
+      sourceOwner,
+      filePath: handle.filePath,
+      name: handle.name,
+      createdAt: this.clock(),
+    };
+    const current = this.#readFileBindings(context.pluginId, sourceOwner);
+    current.push(entry);
+    this.#writeFileBindings(context.pluginId, current, sourceOwner);
+    this.database?.recordSecurityAudit?.(context.pluginId, "ui.file.bindHandle", { count: current.length });
+    return { bindingToken: token, name: handle.name };
+  }
+
+  async reopenFileHandle(params, context) {
+    await context.assertActive();
+    this.#assertFileDialogPermission(context);
+    if (this.closed || this.isLocked()) {
+      throw fail("unavailable", "Host file bindings require an unlocked window");
+    }
+    const sourceOwner = this.#effectiveSourceOwner(context);
+    const candidateHash = hashBindingToken(params.bindingToken);
+    const entries = this.#readFileBindings(context.pluginId, sourceOwner);
+    const match = entries.find((entry) =>
+      entry.pluginId === context.pluginId
+      && entry.sourceOwner === sourceOwner
+      && timingSafeHexEqual(entry.tokenHash, candidateHash),
+    );
+    if (!match || typeof match.filePath !== "string" || match.filePath.length === 0) {
+      return { found: false };
+    }
+    let stat;
+    try {
+      stat = await fs.stat(match.filePath);
+    } catch (error) {
+      const code = error && typeof error === "object" ? error.code : undefined;
+      if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EPERM") {
+        return { found: false };
+      }
+      throw error;
+    }
+    if (!stat.isFile()) {
+      return { found: false };
+    }
+    const maxBytes = Math.min(params.maxBytes ?? LIMITS.fileMaxBytes, LIMITS.fileMaxBytes);
+    if (stat.size > maxBytes) {
+      throw fail("resourceExhausted", `Selected file exceeds the ${maxBytes} byte limit`);
+    }
+    const handle = this.#allocateFileHandle(context, match.filePath);
+    try {
+      this.database?.recordSecurityAudit?.(context.pluginId, "ui.file.reopenBinding", { size: stat.size });
+      return await this.#readOpenedHandlePayload(handle, stat, params, context, { found: true });
+    } catch (error) {
+      await this.#disposeFileHandle(handle);
+      throw error;
+    }
+  }
+
+  async revokeFileBinding(params, context) {
+    await context.assertActive();
+    this.#assertFileDialogPermission(context);
+    if (this.closed || this.isLocked()) {
+      throw fail("unavailable", "Host is locked");
+    }
+    const sourceOwner = this.#effectiveSourceOwner(context);
+    const candidateHash = hashBindingToken(params.bindingToken);
+    const current = this.#readFileBindings(context.pluginId, sourceOwner);
+    let revoked = false;
+    const next = current.filter((entry) => {
+      if (
+        entry.pluginId === context.pluginId
+        && entry.sourceOwner === sourceOwner
+        && timingSafeHexEqual(entry.tokenHash, candidateHash)
+      ) {
+        revoked = true;
+        return false;
+      }
+      return true;
+    });
+    if (revoked) {
+      this.#writeFileBindings(context.pluginId, next, sourceOwner);
+      this.database?.recordSecurityAudit?.(context.pluginId, "ui.file.revokeBinding", {});
+    }
+    return { revoked };
   }
 
   async saveFile(params, context) {
@@ -426,6 +630,10 @@ class PluginHostInteractionService {
         await fs.unlink(stagingPath).catch(() => {});
         throw error;
       }
+      if (this.fileHandles.get(handle.id) !== handle) {
+        await fs.unlink(stagingPath).catch(() => {});
+        throw fail("unavailable", "File handle was closed during write");
+      }
       handle.stagingPath = stagingPath;
       handle.stagingBytes = buf.byteLength;
     } else {
@@ -445,11 +653,11 @@ class PluginHostInteractionService {
     }
     const totalSize = handle.stagingBytes;
     if (commit) {
-      await context.assertActive();
       const temp = handle.stagingPath;
       handle.stagingPath = null;
       handle.stagingBytes = 0;
       try {
+        await context.assertActive();
         await fs.rename(temp, handle.filePath);
       } catch (error) {
         await fs.unlink(temp).catch(() => {});
@@ -483,7 +691,7 @@ class PluginHostInteractionService {
 
   setReady(sender, ready) {
     const window = this.getWindow();
-    if (!sender || window?.webContents !== sender || sender.isDestroyed?.()) {
+    if (!sender || !window || window.isDestroyed?.() || window.webContents !== sender || sender.isDestroyed?.()) {
       throw fail("permissionDenied", "Host interaction window is not the owner");
     }
     if (typeof ready !== "boolean") throw fail("invalidArgument", "Host interaction readiness is invalid");
@@ -522,7 +730,7 @@ class PluginHostInteractionService {
   #assertWindow(sender = this.owner) {
     const window = this.getWindow();
     if (this.closed || this.isLocked() || !sender || sender !== this.owner
-      || window?.webContents !== sender || window.isDestroyed?.()
+      || !window || window.isDestroyed?.() || window.webContents !== sender
       || sender.isDestroyed?.() || window.isVisible?.() === false || window.isFocused?.() !== true) {
       throw fail("unavailable", "Host interactions require the focused unlocked main window");
     }
@@ -616,8 +824,8 @@ class PluginHostInteractionService {
           throw fail("cancelled", "Host interaction admission was revoked");
         }
         const window = this.getWindow();
-        if (this.closed || this.isLocked() || window?.webContents !== admission.sender
-          || window.isDestroyed?.() || admission.sender.isDestroyed?.() || window.isVisible?.() === false) {
+        if (this.closed || this.isLocked() || !window || window.isDestroyed?.() || window.webContents !== admission.sender
+          || admission.sender.isDestroyed?.() || window.isVisible?.() === false) {
           throw fail("unavailable", "Host interaction owner is unavailable");
         }
         if (window.isFocused?.() === true) break;
@@ -731,6 +939,14 @@ class PluginHostInteractionService {
         });
       }
       if (this.vaultService?.isRequest(entry.params)) {
+        const hostStreamConnectMs = schema.$defs.HostByteStreamLimits?.const?.connectMs ?? 120_000;
+        if (entry.params.kind === "network.stream.connectViaHost" && response.action === "commit") {
+          const extendedMs = Math.max(this.timeoutMs, hostStreamConnectMs);
+          if (entry.timer) clearTimeout(entry.timer);
+          entry.expiresAt = this.clock() + extendedMs;
+          entry.timer = setTimeout(() => this.#finish(entry, null, fail("deadlineExceeded", "Host interaction expired")), extendedMs);
+          entry.timer.unref?.();
+        }
         const outcome = await this.vaultService.respond(entry, response, nativeOptions);
         await entry.context.assertActive();
         this.#assertWindow(sender);
@@ -768,6 +984,9 @@ class PluginHostInteractionService {
         let rawText;
         try { rawText = await this.clipboard.readText(); }
         catch { throw fail("unavailable", "Host clipboard text is unavailable"); }
+        await entry.context.assertActive();
+        this.#assertWindow(sender);
+        if (this.pending.get(entry.id) !== entry) return false;
         const text = assertTextBytes(rawText, LIMITS.clipboardBytes);
         this.quotaManager.chargeBytes(entry.context.runtimeId, "clipboard", Buffer.byteLength(text));
         entry.previewText = text;

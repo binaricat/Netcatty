@@ -228,3 +228,25 @@ test("AI tool output limit settings copy is localized across all five locales", 
   assert.match(zhTW["ai.safety.toolOutputMaxChars.description"], /傳回/);
   assert.equal(zhTW["ai.safety.toolOutputMaxChars.description"].includes("返回"), false);
 });
+
+test("LLM chat title settings copy is localized across all five locales", () => {
+  const keys = [
+    "ai.chatHistory.autoLlmTitle",
+    "ai.chatHistory.autoLlmTitle.description",
+    "ai.chatHistory.titleModel",
+    "ai.chatHistory.titleModel.description",
+    "ai.chatHistory.titleModel.none",
+    "ai.chatHistory.titleModel.useCurrentCatty",
+    "ai.chatHistory.titleModel.unavailable",
+    "ai.chatHistory.titleModel.providerPlaceholder",
+    "ai.chatHistory.titleModel.modelPlaceholder",
+  ] as const;
+  for (const [locale, messages] of Object.entries(ALL_LOCALES)) {
+    for (const key of keys) {
+      assert.ok(messages[key]?.trim(), `${locale}: missing ${key}`);
+      if (locale !== "en") {
+        assert.notEqual(messages[key], en[key], `${locale}: ${key} should be translated`);
+      }
+    }
+  }
+});

@@ -3612,6 +3612,9 @@
             "stateScope": {
               "type": "string",
               "maxLength": 128
+            },
+            "supportsOptionalCss": {
+              "type": "boolean"
             }
           },
           "additionalProperties": false
@@ -3640,8 +3643,7 @@
             "kind",
             "instanceId",
             "sequence",
-            "mutations",
-            "css"
+            "mutations"
           ],
           "properties": {
             "kind": {
@@ -10222,6 +10224,60 @@
         "handleId": {
           "type": "string",
           "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HostFileHandleBindRequest": {
+      "type": "object",
+      "required": [
+        "handleId"
+      ],
+      "properties": {
+        "handleId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HostFileHandleReopenRequest": {
+      "type": "object",
+      "required": [
+        "bindingToken"
+      ],
+      "properties": {
+        "bindingToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "readAs": {
+          "enum": [
+            "bytes",
+            "utf8"
+          ]
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        }
+      },
+      "additionalProperties": false
+    },
+    "HostFileHandleRevokeRequest": {
+      "type": "object",
+      "required": [
+        "bindingToken"
+      ],
+      "properties": {
+        "bindingToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
         }
       },
       "additionalProperties": false

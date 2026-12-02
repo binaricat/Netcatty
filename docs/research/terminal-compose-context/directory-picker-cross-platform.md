@@ -71,11 +71,15 @@ PSDrive 根的 ProviderPath 可能带尾部反斜杠，因此路径比较按根�
 
 通过 `WSLENV` 为所选发行版的交互会话传递标记。辅助进程在同一发行版和用户下读取 `/proc`，绑定原 Bash 的进程和终端，按 POSIX 路径处理 Linux 目录与挂载盘。检测到同终端的子进程时暂缓导航，原 Bash 恢复后重新读取位置。目录切换使用 Bash 内建 `cd`，以会话 cwd 确认结果。终端换窗口时保留原 shell 类型，目录请求跟随当前显示窗口。枚举目录时，按条目处理读取异常，保留可读的子目录。
 
+## Cygwin 会话集成
+
+通过 PTY 的 Windows PID 在同一 Cygwin 安装中定位原 Bash。辅助程序读取 `/proc/<pid>/cwd`，按 Cygwin 路径枚举目录并解析符号链接；切换后以原 Bash 的实际 cwd 确认。会话存在子进程时暂缓操作。WSL 和 Cygwin 共用目录请求与窗口归属检查，分别保留各自的路径解析。
+
 ## 后续设计方向
 
 - POSIX hook：分别处理 bash 的 PROMPT_COMMAND、zsh 的启动链和 fish 事件，补齐事件上报。
 - CMD：补充扩展关闭、提示符被启动脚本覆盖、变量展开字符和 UNC 映射场景。
-- WSL 扩展与 Cygwin：验证各自的发行版或挂载边界，复用目录控制器。
+- WSL 扩展与 Cygwin：分别覆盖 WSL 2 和其他发行版，以及 Cygwin 自定义挂载前缀和共享路径。
 - 扩展远程环境：逐项明确活动 shell 与 SFTP／provider 的文件系统对应关系。
 
 阶段交付与推进顺序统一维护在 [开发计划](directory-picker-follow-up.md)。

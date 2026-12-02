@@ -325,3 +325,48 @@ test("cloud application device cleanup preserves attachment bytes for existing l
   assert.deepEqual(clean.messages[0].attachments, source.messages[0].attachments);
   assert.equal(source.externalSessionId, "source-thread");
 });
+
+test("cloud strips the device-local workspace name snapshot", () => {
+  const source: Session = {
+    ...session("s1", 100, [msg("m1", 1)]),
+    workspaceNameSnapshot: "Prod (local)",
+  };
+  const clean = stripAiSessionDeviceState(source);
+  assert.equal(Object.hasOwn(clean, "workspaceNameSnapshot"), false);
+  assert.equal(source.workspaceNameSnapshot, "Prod (local)");
+  const [cloud] = stripAiSessionPayloadForSync([source]);
+  assert.equal(Object.hasOwn(cloud, "workspaceNameSnapshot"), false);
+});
+
+test("merging a newer cloud chat preserves the receiver's workspace snapshot when binding is unchanged", () => {
+  const local: Session = {
+    ...session("s1", 100, [msg("m1", 1)]),
+    scope: { type: "workspace", targetId: "w-1", hostIds: ["h-1"] },
+    workspaceNameSnapshot: "Prod (local)",
+  };
+  const [incomingSameWs] = stripAiSessionPayloadForSync<Session>([{
+    ...local,
+    updatedAt: 200,
+    title: "Remote renamed",
+    scope: { type: "workspace", targetId: "w-1", hostIds: ["h-1", "h-2"] },
+  }]);
+  const [sameWsMerged] = mergeAiSessionLists([local], [incomingSameWs]);
+  assert.equal(sameWsMerged.title, "Remote renamed");
+  assert.equal(sameWsMerged.workspaceNameSnapshot, "Prod (local)");
+
+  const [incomingReboundWs] = stripAiSessionPayloadForSync<Session>([{
+    ...local,
+    updatedAt: 300,
+    scope: { type: "workspace", targetId: "w-2", hostIds: ["h-2"] },
+  }]);
+  const [reboundWsMerged] = mergeAiSessionLists([local], [incomingReboundWs]);
+  assert.equal(reboundWsMerged.workspaceNameSnapshot, undefined);
+
+  const [incomingReboundTerm] = stripAiSessionPayloadForSync<Session>([{
+    ...local,
+    updatedAt: 300,
+    scope: { type: "terminal", targetId: "t-1", hostIds: ["h-1"] },
+  }]);
+  const [reboundTermMerged] = mergeAiSessionLists([local], [incomingReboundTerm]);
+  assert.equal(reboundTermMerged.workspaceNameSnapshot, undefined);
+});

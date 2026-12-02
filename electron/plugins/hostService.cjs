@@ -388,6 +388,7 @@ function createPluginHostService(options) {
       resolveRuntimeKind,
       resolveSecurityPrincipal: options.resolveSecurityPrincipal,
       runtimeMessageGuard,
+      onRuntimeFailure: options.onRuntimeFailure,
       getInitialEnvironment: () => contributionService.getEnvironment(),
       runtimeResourceMonitor: quotaManager,
       runtimeCleanup: async (identity) => {
@@ -604,6 +605,7 @@ function createPluginHostService(options) {
           }),
           isLocked: options.isAppLocked,
           subscribeLock: options.subscribeAppLock,
+          onDiagnostic: options.onViewDiagnostic,
         })
       : null;
     viewOpenService = new PluginViewOpenService({

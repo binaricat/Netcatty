@@ -690,11 +690,15 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
             if (!ensureSyncablePayload(payload)) return;
             const result = await sync.syncToProvider(provider, payload, {
                 applyConvergentPayload: onApplyConvergentPayload,
+                // A per-provider button must sync only that provider: skip the
+                // convergent fan-out even when convergent mode is active.
+                // Auto-sync / top-bar Sync Now still use syncAllProviders.
+                forceSingleProvider: true,
             });
 
-            // Convergent sync fans out to every provider. Even if the
-            // requested provider fails, another provider can verify a newer
-            // joined replica that must be applied before reporting the error.
+            // The selected provider may still carry a newer joined replica
+            // (e.g. written by another device); apply it locally before
+            // reporting the result. This is per-provider only now.
             if (result.mergedPayload && !result.mergedPayloadApplied && onApplyPayload) {
                 const portableMerged = stripSyncPayloadEncryptedCredentials(result.mergedPayload);
                 await Promise.resolve(onApplyPayload(portableMerged));
