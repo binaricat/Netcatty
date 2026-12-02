@@ -766,6 +766,11 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
     )));
   }, [setExternalAgents]);
 
+  const setNativeQuestions = useCallback((agentId: string, enabled: boolean) => {
+    setExternalAgents(agents => agents.map(agent =>
+      agent.id === agentId ? { ...agent, allowNativeUserQuestions: enabled } : agent));
+  }, [setExternalAgents]);
+
   const handleGrokRuntimeChange = useCallback((runtime: 'acp' | 'streaming-json') => {
     setExternalAgents((agents) => {
       const managedId = "discovered_grok";
@@ -1161,6 +1166,15 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
               appServerStatus={codexAppServerStatus}
               onAppServerRuntimeChange={handleCodexRuntimeChange}
             />
+            {codexRuntime === 'app-server' && codexManagedAgent && (
+              <SettingCard>
+                <SettingRow label={t('ai.agentQuestions.title')} description={t('ai.agentQuestions.codexDescription')}>
+                  <Toggle checked={codexManagedAgent.allowNativeUserQuestions === true}
+                    onChange={enabled => setNativeQuestions(codexManagedAgent.id, enabled)}
+                    ariaLabel={t('ai.agentQuestions.title')} />
+                </SettingRow>
+              </SettingCard>
+            )}
           </SettingsSection>
 
           <SettingsSection
@@ -1286,6 +1300,15 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
               advancedOptions={codebuddyAdvancedOptions}
               onAdvancedOptionsChange={updateCodebuddyAdvancedOptions}
             />
+            {codebuddyManagedAgent && (
+              <SettingCard>
+                <SettingRow label={t('ai.agentQuestions.title')} description={t('ai.agentQuestions.description')}>
+                  <Toggle checked={codebuddyManagedAgent.allowNativeUserQuestions === true}
+                    onChange={enabled => setNativeQuestions(codebuddyManagedAgent.id, enabled)}
+                    ariaLabel={t('ai.agentQuestions.title')} />
+                </SettingRow>
+              </SettingCard>
+            )}
           </SettingsSection>
 
           <SettingsSection

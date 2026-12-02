@@ -27,14 +27,16 @@ interview actions are out of scope for this adapter.
 | Runtime | Native path and Netcatty status |
 | --- | --- |
 | Grok ACP | Native question request wired through the shared SDK form. Streaming-JSON is not changed. |
-| Codex App Server | Already wired in Netcatty: `item/tool/requestUserInput` is separately routed, answered and tested. A future renderer consolidation can reuse the form without changing the Codex protocol. |
+| Codex App Server | Native `item/tool/requestUserInput` is already routed. The per-agent opt-in enables `features.default_mode_request_user_input` for its conversation threads without changing sandbox or approval rules. Codex SDK is unchanged. |
 | Codex SDK | Do not assume App Server support applies to the SDK path. No equivalent reverse request is wired here. |
 | Claude Agent SDK | Native `AskUserQuestion` input and SDK tool callbacks exist. Netcatty currently disallows this tool in the Claude UI driver; a separate adapter must own its answer path before removing the block. |
-| CodeBuddy | Existing SDK MCP elicitation is already wired to this form. That does not enable its separate native `AskUserQuestion` tool. |
-| GitHub Copilot SDK | SDK offers `onUserInputRequest` for `ask_user`; the current driver does not register it. A separate adapter is needed. |
-| Cursor CLI, OpenCode, MiMo | This change does not wire or verify a native question path. Inspect the specific runtime before advertising support. |
+| CodeBuddy | Existing MCP elicitation is unchanged. The separate per-agent opt-in exposes only native `AskUserQuestion`; the driver uses its typed answer callback before tool approval logic, including in Auto and Observer. |
+| GitHub Copilot SDK | SDK offers `onUserInputRequest` for `ask_user`; the current driver does not register it. Local CLI 1.0.117 reported protocol 4 while both the pinned SDK 1.0.0 and the separately tested 1.0.34 supported protocol 3. Fix transport compatibility before enabling a question adapter. |
+| OpenCode | Its v2 SDK exposes `question.asked` and reply/reject APIs. Netcatty currently denies the `question` tool until a dedicated session-scoped adapter is wired. |
+| Cursor CLI, MiMo | This change does not wire or verify a native question path. Inspect the specific runtime before advertising support. |
 
-No public MCP capability or configuration is added. A future optional
+The two agent settings default off. They affect optional native questions, not
+plan approvals or tool grants. No public MCP capability is added. A future optional
 MCP question tool should require an identified, live chat and opt-in, expose
 only bounded non-secret inputs, and apply rate/cancellation limits. A Skill can
 guide when to ask, but does not grant permissions or implement a reply channel.

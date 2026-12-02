@@ -59,6 +59,13 @@ export function buildManagedAgentState(
         defaultAgentId,
       };
     }
+    if (existingManaged?.allowNativeUserQuestions !== undefined
+      && (agentKey === "codex" || agentKey === "codebuddy")) {
+      return {
+        agents: prevAgents.map((agent) => agent.id === managedId ? { ...agent, available: false } : agent),
+        defaultAgentId,
+      };
+    }
     if (agentKey === "cursor" && (existingManaged?.apiKey || existingManaged?.cursorAuthMode === "cli-login")) {
       const defaults = AGENT_DEFAULTS[agentKey];
       const {

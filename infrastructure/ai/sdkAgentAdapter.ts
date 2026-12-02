@@ -73,6 +73,7 @@ interface SdkAgentBridge {
     permissionMode?: AIPermissionMode,
     codebuddyOptions?: ExternalAgentConfig['codebuddyOptions'],
     chooseGrokMode?: boolean,
+    allowNativeUserQuestions?: boolean,
   ): Promise<{ ok: boolean; error?: unknown }>;
   aiSdkAgentSteer?(
     requestId: string,
@@ -370,6 +371,7 @@ export async function runSdkAgentTurn(
     permissionMode,
     sdkBackend === 'codebuddy' ? getCodebuddySdkOptions(config) : undefined,
     chooseGrokMode,
+    config.allowNativeUserQuestions === true,
   ).then((result) => {
     if (result?.ok === false) {
       settle(() => {

@@ -345,6 +345,9 @@ export const zhCNAiMessages: Messages = {
   'ai.grok.userQuestion.title': 'Grok 正在等待你的回答',
   'ai.grok.userQuestion.description': '回答不会改变权限。请勿填写密码或令牌。',
   'ai.grok.userQuestion.submit': '发送回答',
+  'ai.agentQuestions.title': '允许 Agent 主动提问',
+  'ai.agentQuestions.description': '允许此 Agent 在对话中询问细节。回答不会授予工具权限。',
+  'ai.agentQuestions.codexDescription': '允许 Codex App Server 在默认模式下询问细节。回答不会授予工具权限。',
   'ai.grok.runtime.acp.default': '默认',
   'ai.grok.runtime.acp.description':
     '通过 Agent Client Protocol（grok agent stdio）接入 Grok。在 session/new 注入 Netcatty MCP。关闭后使用原始 headless streaming-json CLI 路径。',
