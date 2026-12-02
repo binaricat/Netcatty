@@ -38,11 +38,45 @@ const TITLE_REASONING_MIN_OUTPUT_TOKENS = 1536;
 const TITLE_REASONING_BUFFER_TOKENS = 256;
 const PRIVACY_TOKEN_PREFIX = '[NC_';
 
-const TITLE_SYSTEM_PROMPT = [
+const TITLE_SYSTEM_PROMPT_LINES = [
   'You write a concise title for a chat session.',
   'Reply with ONLY the title: at most 50 characters, one line, no quotes, no markdown, no explanation.',
   'Prefer the user\'s concrete goal or topic over a generic opening.',
-].join(' ');
+];
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  'zh-cn': 'Simplified Chinese',
+  'zh-hans': 'Simplified Chinese',
+  'zh': 'Simplified Chinese',
+  'zh-tw': 'Traditional Chinese',
+  'zh-hk': 'Traditional Chinese',
+  'zh-hant': 'Traditional Chinese',
+  'en': 'English',
+  'es': 'Spanish',
+  'ru': 'Russian',
+  'ja': 'Japanese',
+  'ko': 'Korean',
+  'fr': 'French',
+  'de': 'German',
+};
+
+export function resolveTitleLanguageLabel(language?: string | null): string | null {
+  const normalized = (language ?? '').trim().toLowerCase().replace(/_/g, '-');
+  if (!normalized) return null;
+  if (LANGUAGE_LABELS[normalized]) return LANGUAGE_LABELS[normalized];
+  const base = normalized.split('-')[0];
+  if (base && LANGUAGE_LABELS[base]) return LANGUAGE_LABELS[base];
+  return (language ?? '').trim();
+}
+
+export function buildTitleSystemPrompt(language?: string | null): string {
+  const languageLabel = resolveTitleLanguageLabel(language);
+  if (!languageLabel) return TITLE_SYSTEM_PROMPT_LINES.join(' ');
+  return [
+    ...TITLE_SYSTEM_PROMPT_LINES,
+    `Write the title in ${languageLabel}.`,
+  ].join(' ');
+}
 
 // Drop control characters before folding whitespace into a single space.
 function stripControlChars(text: string): string {
@@ -70,6 +104,10 @@ export interface SessionTitleGenerationOptions {
    * on failure so explicit title regeneration preserves the existing title.
    */
   fallbackOnFailure?: boolean;
+  /** User's configured UI language (e.g. 'zh-CN', 'en') for the generated title. */
+  language?: string | null;
+  /** Optional error observer for explicit UI feedback without breaking non-throwing contract. */
+  onError?: (error: unknown) => void;
 }
 
 export interface TitleGenerationRequestOptions {
@@ -352,7 +390,7 @@ export async function generateSessionLlmTitle(
     );
     const result = await generate({
       model,
-      instructions: TITLE_SYSTEM_PROMPT,
+      instructions: buildTitleSystemPrompt(options.language),
       messages: [{ role: 'user', content: prompt }],
       maxOutputTokens: requestOptions.maxOutputTokens,
       ...(requestOptions.temperature !== undefined ? { temperature: requestOptions.temperature } : {}),
@@ -366,7 +404,9 @@ export async function generateSessionLlmTitle(
       timeout: { totalMs: 30_000, chunkMs: 20_000 },
     });
     return normalizeGeneratedTitle(result.text, failureResult);
-  } catch {
+  } catch (error) {
+    console.warn('[AITitle] Session title generation failed:', error);
+    options.onError?.(error);
     return failureResult;
   } finally {
     setReversibleModelPrivacy(titleSessionId, false);

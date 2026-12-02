@@ -59,7 +59,9 @@ interface GlobalAIChatSessionManagerProps {
   onDelete: (sessionId: string) => void;
   onDeleteMany?: (sessionIds: string[]) => void;
   /** Re-run LLM title generation for an existing chat (no placeholder gate). */
-  onRegenerateTitle?: (sessionId: string) => void;
+  onRegenerateTitle?: (sessionId: string) => void | Promise<unknown>;
+  /** Batch re-run LLM title generation for multiple selected chats. */
+  onRegenerateTitles?: (sessionIds: string[]) => void | Promise<unknown>;
   onExport: (sessionId: string) => void;
   /** Optional controlled selection mode; falls back to SessionHistoryDrawer context. */
   selectionMode?: boolean;
@@ -87,6 +89,7 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
   onDelete,
   onDeleteMany,
   onRegenerateTitle,
+  onRegenerateTitles,
   onExport,
   selectionMode: controlledSelectionMode,
   onSelectionModeChange,
@@ -103,6 +106,7 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [uncontrolledSelectionMode, setUncontrolledSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [regeneratingIds, setRegeneratingIds] = useState<Set<string>>(new Set());
   const [renameDraft, setRenameDraft] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
 
@@ -243,9 +247,43 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
     else ids.forEach((id) => onDelete(id));
     exitSelectionMode();
   };
+  const runSingleRegenerate = useCallback((sessionId: string) => {
+    if (!onRegenerateTitle) return;
+    setRegeneratingIds((prev) => {
+      const next = new Set(prev);
+      next.add(sessionId);
+      return next;
+    });
+    void Promise.resolve(onRegenerateTitle(sessionId)).finally(() => {
+      setRegeneratingIds((prev) => {
+        if (!prev.has(sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
+    });
+  }, [onRegenerateTitle]);
+
   const commitBulkRegenerate = () => {
-    if (!onRegenerateTitle || activeSelectedIds.size === 0) return;
-    activeSelectedIds.forEach((id) => onRegenerateTitle(id));
+    if ((!onRegenerateTitles && !onRegenerateTitle) || activeSelectedIds.size === 0) return;
+    const ids = [...activeSelectedIds];
+    setRegeneratingIds((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => next.add(id));
+      return next;
+    });
+    const clearIds = () => {
+      setRegeneratingIds((prev) => {
+        const next = new Set(prev);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+    };
+    if (onRegenerateTitles) {
+      void Promise.resolve(onRegenerateTitles(ids)).finally(clearIds);
+      return;
+    }
+    void Promise.all(ids.map((id) => Promise.resolve(onRegenerateTitle!(id)))).finally(clearIds);
   };
 
   const getOtherMoveTargets = (session: AISession) =>
@@ -350,14 +388,17 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
             {t('ai.chat.managerSelectedCount', { n: String(activeSelectedIds.size) })}
           </span>
           <div className="ml-auto flex items-center gap-1">
-            {onRegenerateTitle && (
+            {(onRegenerateTitles || onRegenerateTitle) && (
               <button
                 type="button"
-                disabled={activeSelectedIds.size === 0}
+                disabled={activeSelectedIds.size === 0 || [...activeSelectedIds].some((id) => regeneratingIds.has(id))}
                 onClick={commitBulkRegenerate}
                 className="flex items-center gap-1 rounded px-2 py-1 text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-40 whitespace-nowrap cursor-pointer"
               >
-                <RefreshCw size={12} />
+                <RefreshCw
+                  size={12}
+                  className={[...activeSelectedIds].some((id) => regeneratingIds.has(id)) ? 'animate-spin' : undefined}
+                />
                 {t('ai.chat.managerRegenerateTitle')}
               </button>
             )}
@@ -529,8 +570,11 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                         </div>
                       </div>
                       <div className={SESSION_HISTORY_ROW_CLASSNAMES.meta}>
+                        {regeneratingIds.has(row.session.id) && (
+                          <RefreshCw size={11} className="animate-spin text-muted-foreground/70 shrink-0" />
+                        )}
                         <span className={SESSION_HISTORY_ROW_CLASSNAMES.time}>
-                          {formatRelativeTime(new Date(row.session.updatedAt), t)}
+                          {formatRelativeTime(new Date(row.lastMessageAt), t)}
                         </span>
                         {!selectionMode && (
                         <Dropdown
@@ -571,14 +615,21 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                             {onRegenerateTitle && (
                               <button
                                 type="button"
+                                disabled={regeneratingIds.has(row.session.id)}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setOpenMenuSessionId(null);
-                                  onRegenerateTitle(row.session.id);
+                                  runSingleRegenerate(row.session.id);
                                 }}
-                                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-foreground/85 hover:bg-muted cursor-pointer"
+                                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-foreground/85 hover:bg-muted disabled:opacity-40 cursor-pointer"
                               >
-                                <RefreshCw size={12} className="shrink-0 text-muted-foreground" />
+                                <RefreshCw
+                                  size={12}
+                                  className={cn(
+                                    'shrink-0 text-muted-foreground',
+                                    regeneratingIds.has(row.session.id) && 'animate-spin',
+                                  )}
+                                />
                                 <span>{t('ai.chat.managerRegenerateTitle')}</span>
                               </button>
                             )}

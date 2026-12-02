@@ -380,3 +380,49 @@ test('generateSessionLlmTitle passes reasoning budget and providerOptions for de
   });
   assert.equal(title, `${'a'.repeat(SESSION_TITLE_MAX_CHARS)}...`);
 });
+
+test('generateSessionLlmTitle includes the user configured language in system instructions and reports errors via onError', async () => {
+  let capturedInstructions = '';
+  const generateTextImpl = (async (args: Record<string, unknown>) => {
+    capturedInstructions = String(args.instructions ?? '');
+    return { text: '排查 Nginx 502 错误' };
+  }) as never;
+
+  const title = await generateSessionLlmTitle(source, {
+    config: {
+      id: 'p-1',
+      providerId: 'openai',
+      name: 'OpenAI',
+      enabled: true,
+      defaultModel: 'gpt-4o-mini',
+    },
+    chatSessionId: 'lang-1',
+    language: 'zh-CN',
+    generateTextImpl,
+    createModelImpl: () => createFakeLanguageModel(() => 'unused'),
+  });
+
+  assert.equal(title, '排查 Nginx 502 错误');
+  assert.match(capturedInstructions, /Write the title in Simplified Chinese\./);
+
+  let reportedError: unknown = null;
+  const failed = await generateSessionLlmTitle(source, {
+    config: {
+      id: 'p-1',
+      providerId: 'openai',
+      name: 'OpenAI',
+      enabled: true,
+      defaultModel: 'gpt-4o-mini',
+    },
+    chatSessionId: 'lang-err',
+    fallbackOnFailure: false,
+    onError: (err) => { reportedError = err; },
+    generateTextImpl: (async () => {
+      throw new Error('rate limited 429');
+    }) as never,
+    createModelImpl: () => createFakeLanguageModel(() => 'unused'),
+  });
+
+  assert.equal(failed, '');
+  assert.match(String(reportedError), /rate limited 429/);
+});

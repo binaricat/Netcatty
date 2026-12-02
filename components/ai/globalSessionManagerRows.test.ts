@@ -199,6 +199,30 @@ test("workspace member and hidden terminal active pointers are not treated as ju
   assert.equal(byId.get("s-hidden-active")!.scopeState, "idle");
 });
 
+test("renaming an older chat (bumping updatedAt) keeps its lastMessageAt and sort order", () => {
+  const input = baseInput();
+  input.sessions = [
+    baseSession({
+      id: "older-renamed",
+      title: "AI Renamed Older Chat",
+      createdAt: 1_000,
+      updatedAt: 999_999,
+      messages: [{ id: "m1", role: "user", timestamp: 2_000, content: "old question" }],
+    }),
+    baseSession({
+      id: "newer-chat",
+      title: "Newer Chat",
+      createdAt: 5_000,
+      updatedAt: 6_000,
+      messages: [{ id: "m2", role: "user", timestamp: 6_000, content: "recent question" }],
+    }),
+  ] as AISession[];
+  const rows = buildGlobalManagerRows(input);
+  assert.deepEqual(rows.map((row) => row.session.id), ["newer-chat", "older-renamed"]);
+  assert.equal(rows[0].lastMessageAt, 6_000);
+  assert.equal(rows[1].lastMessageAt, 2_000);
+});
+
 test("rows sort by updatedAt descending and carry agent labels + counts", () => {
   const input = baseInput();
   input.sessions = [

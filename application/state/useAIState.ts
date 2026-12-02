@@ -10,6 +10,7 @@ import {
   STORAGE_KEY_AI_AGENT_PROVIDER_MAP,
   STORAGE_KEY_AI_AGENT_THINKING_MAP,
   STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS,
+  STORAGE_KEY_UI_LANGUAGE,
 } from '../../infrastructure/config/storageKeys';
 import type {
   AIDraft,
@@ -18,6 +19,7 @@ import type {
   HostAIPermission,
   ChatMessage,
   AISessionScope,
+  ProviderConfig,
 } from '../../infrastructure/ai/types';
 import {
   activateDraftView,
@@ -105,6 +107,27 @@ import {
   resolveEffectiveTitleModelConfig,
 } from '../../domain/aiSessionTitle';
 import type { generateSessionLlmTitle as GenerateSessionLlmTitleFn } from '../../infrastructure/ai/sessionTitleGeneration';
+
+export type RegenerateSessionTitleResult =
+  | { status: 'updated'; title: string }
+  | { status: 'unchanged'; title: string }
+  | { status: 'busy' }
+  | { status: 'no-model' }
+  | { status: 'empty' }
+  | { status: 'error'; error: string };
+
+function readConfiguredUiLanguage(): string | undefined {
+  try {
+    const stored = localStorageAdapter.readString(STORAGE_KEY_UI_LANGUAGE);
+    if (stored && stored.trim()) return stored.trim();
+  } catch {
+    // Ignore storage read errors.
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string' && navigator.language.trim()) {
+    return navigator.language.trim();
+  }
+  return undefined;
+}
 
 export interface UseAIStateOptions {
   /** Optional test injection for one-shot LLM title generation. */
@@ -1010,6 +1033,13 @@ export function useAIState(options?: UseAIStateOptions) {
         : (text ? [{ role: 'user' as const, content: text }] : []);
       if (sourceMessages.length === 0) return;
 
+      const bridge = getAIBridge() as {
+        aiSyncProviders?: (providers: ProviderConfig[]) => Promise<unknown>;
+      } | undefined;
+      if (bridge?.aiSyncProviders && providersRef.current.length > 0) {
+        await bridge.aiSyncProviders(providersRef.current);
+      }
+
       const generateTitle = generateSessionTitleRef.current
         ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
 
@@ -1019,6 +1049,7 @@ export function useAIState(options?: UseAIStateOptions) {
           config: resolvedTitleConfig,
           chatSessionId: sessionId,
           signal: requestController.signal,
+          language: readConfiguredUiLanguage(),
         },
       );
 
@@ -1062,11 +1093,15 @@ export function useAIState(options?: UseAIStateOptions) {
    * (session-history management: no placeholder gate). The old title is the
    * expected value, so a user rename during generation still wins.
    */
-  const regenerateSessionTitle = useCallback(async (sessionId: string): Promise<void> => {
-    if (!sessionId || titleAbortControllersRef.current.has(sessionId)) return;
+  const regenerateSessionTitle = useCallback(async (sessionId: string): Promise<RegenerateSessionTitleResult> => {
+    if (!sessionId || titleAbortControllersRef.current.has(sessionId)) {
+      return { status: 'busy' };
+    }
     const snapshot = latestAISessionsSnapshot ?? sessionsRef.current;
     const session = snapshot.find((s) => s.id === sessionId);
-    if (!session || session.messages.length === 0) return;
+    if (!session || session.messages.length === 0) {
+      return { status: 'empty' };
+    }
     const resolvedTitleConfig = resolveEffectiveTitleModelConfig({
       titleModel: titleModelRef.current,
       providers: providersRef.current,
@@ -1075,10 +1110,19 @@ export function useAIState(options?: UseAIStateOptions) {
       agentProviderMap: agentProviderMapRef.current,
       agentModelMap: agentModelMapRef.current,
     });
-    if (!resolvedTitleConfig) return;
+    if (!resolvedTitleConfig) {
+      return { status: 'no-model' };
+    }
     const controller = new AbortController();
     titleAbortControllersRef.current.set(sessionId, controller);
+    let capturedError: unknown = null;
     try {
+      const bridge = getAIBridge() as {
+        aiSyncProviders?: (providers: ProviderConfig[]) => Promise<unknown>;
+      } | undefined;
+      if (bridge?.aiSyncProviders && providersRef.current.length > 0) {
+        await bridge.aiSyncProviders(providersRef.current);
+      }
       const generateTitle = generateSessionTitleRef.current
         ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
       const generated = await generateTitle(
@@ -1088,9 +1132,22 @@ export function useAIState(options?: UseAIStateOptions) {
           chatSessionId: sessionId,
           signal: controller.signal,
           fallbackOnFailure: false,
+          language: readConfiguredUiLanguage(),
+          onError: (err) => { capturedError = err; },
         },
       );
-      if (controller.signal.aborted || !generated || generated === session.title) return;
+      if (controller.signal.aborted) {
+        return { status: 'error', error: 'Aborted' };
+      }
+      if (!generated) {
+        const message = capturedError instanceof Error
+          ? capturedError.message
+          : (capturedError ? String(capturedError) : 'Model returned an empty title');
+        return { status: 'error', error: message };
+      }
+      if (generated === session.title) {
+        return { status: 'unchanged', title: generated };
+      }
       const previousTitle = session.title;
       const commit = (sessions: AISession[]) => {
         const result = applySessionTitleIfCurrent(sessions, sessionId, generated, previousTitle);
@@ -1105,8 +1162,10 @@ export function useAIState(options?: UseAIStateOptions) {
         emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
         void result;
       }
-    } catch {
-      // Title generation never throws; keep the existing title on failure.
+      return { status: 'updated', title: generated };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { status: 'error', error: message };
     } finally {
       if (titleAbortControllersRef.current.get(sessionId) === controller) {
         titleAbortControllersRef.current.delete(sessionId);
