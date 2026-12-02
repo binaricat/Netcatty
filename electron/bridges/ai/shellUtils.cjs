@@ -17,10 +17,13 @@ const {
 
 const ANSI_ESCAPE_REGEX = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 const ANSI_OSC_REGEX = /\u001B\][^\u0007]*?(?:\u0007|\u001B\\)/g;
+// DCS/SOS/PM/APC strings are removed whole so their payload never reads as
+// visible text; an unterminated one keeps its ESC like an incomplete OSC.
+const ANSI_CONTROL_STRING_REGEX = /\u001B[PX^_][\s\S]*?(?:\u001B\\|\u0007)/g;
 // Non-CSI/OSC escapes: zle paints `ESC =` (keypad mode) right after the prompt;
 // also `ESC 7`/`ESC 8`, `ESC M`, and charset designators like `ESC ( B`.
-// `[` and `]` stay excluded so an incomplete CSI/OSC keeps its ESC.
-const ANSI_SHORT_ESCAPE_REGEX = /\u001B(?:[ -/]+[0-~]|[0-Z\\^-~])/g;
+// `[`, `]` and the control-string introducers `P X ^ _` stay excluded.
+const ANSI_SHORT_ESCAPE_REGEX = /\u001B(?:[ -/]+[0-~]|[0-OQ-WYZ\\`-~])/g;
 const URL_CANDIDATE_REGEX = /https?:\/\/[^\s]+/g;
 const WINDOWS_RUNNABLE_EXTENSIONS = [".exe", ".cmd", ".bat", ".com"];
 const MAX_PROMPT_TRACK_TAIL = 4096;
@@ -44,6 +47,7 @@ function execFileAsync(command, args, options) {
 function stripAnsi(input) {
   return String(input || "")
     .replace(ANSI_OSC_REGEX, "")
+    .replace(ANSI_CONTROL_STRING_REGEX, "")
     .replace(ANSI_ESCAPE_REGEX, "")
     .replace(ANSI_SHORT_ESCAPE_REGEX, "");
 }
@@ -124,6 +128,20 @@ const KALI_PROMPT_HOST_LINE_PATTERN =
 // Kali's zsh RPROMPT appends ` <code> ⨯` after a failed command and
 // ` <jobs> ⚙` with background jobs; anything else is pending input.
 const KALI_PROMPT_MARKER_LINE_PATTERN = /^└─[$#](?:\s+\d+\s+[⨯⚙])*$/;
+
+// Shell-kind resolution only sees the last line, which for Kali is a bare
+// `└─$`; check the paired host line so nested Kali (e.g. WSL) reads as POSIX.
+function isKaliTwoLinePrompt(prompt) {
+  const lines = stripAnsi(String(prompt || ""))
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+$/, ""))
+    .filter(Boolean);
+  let index = lines.length - 1;
+  if (index < 1 || !KALI_PROMPT_MARKER_LINE_PATTERN.test(lines[index])) return false;
+  while (index >= 0 && KALI_PROMPT_MARKER_LINE_PATTERN.test(lines[index])) index -= 1;
+  return index >= 0 && KALI_PROMPT_HOST_LINE_PATTERN.test(lines[index]);
+}
 
 // Alpine's default ash PS1 omits the username: `\h:\w\$ ` -> `localhost:~# `.
 // Require a hostname and a home/absolute path, excluding prompt delimiters
@@ -1494,6 +1512,7 @@ module.exports = {
   isDefaultPowerShellPromptLine,
   isDefaultCmdPromptLine,
   isDefaultPosixPromptLine,
+  isKaliTwoLinePrompt,
   trackSessionIdlePrompt,
   getSessionReadinessGeneration,
   bumpSessionReadinessGeneration,

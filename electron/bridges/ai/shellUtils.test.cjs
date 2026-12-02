@@ -2047,6 +2047,13 @@ test("stripAnsi removes short ESC sequences but keeps incomplete CSI/OSC introdu
   assert.equal(stripAnsi("tail\x1b]0;title"), "tail\x1b]0;title");
 });
 
+test("stripAnsi removes DCS/SOS/PM/APC strings whole so payloads never look like prompts", () => {
+  assert.equal(stripAnsi("out\x1bPuser@host:~$ \x1b\\"), "out");
+  assert.equal(stripAnsi("a\x1bXsos\x1b\\b\x1b^pm\x1b\\c\x1b_apc\x07d"), "abcd");
+  assert.equal(stripAnsi("tail\x1bPunterminated"), "tail\x1bPunterminated");
+  assert.equal(extractTrailingIdlePrompt("vim\r\n\x1bPuser@host:~$ \x1b\\"), "");
+});
+
 // Bytes captured from Kali 2026.2 zsh over SSH (xterm-256color, 120 cols).
 const KALI_ZSH_PROMPT_BYTES =
   "\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m" + " ".repeat(119) + "\r \r"
