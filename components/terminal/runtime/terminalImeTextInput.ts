@@ -3,7 +3,8 @@
  * still the half-width ASCII punctuation, then commit the full-width glyph via
  * an `input`/`insertText` event. xterm.js sends the keydown character and then
  * drops the input event because `_keyDownSeen` is set — so the PTY receives
- * "," instead of "，".
+ * "," instead of "，". macOS Pinyin with half-width punctuation does the
+ * reverse: keydown reports "，" while insertText commits ",".
  *
  * Defer those keydowns to the following insertText. If no remap arrives before
  * keyup/blur, the original ASCII key is flushed. Composition (keyCode 229 /
@@ -32,17 +33,26 @@ export type ImeTextInputEvent = Pick<InputEvent, "data" | "inputType">;
 /** Printable ASCII punctuation IMEs commonly remap to full-width forms. */
 const ASCII_PUNCTUATION_RE = /^[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]$/;
 
+/**
+ * Full-width keys macOS Pinyin reports while committing their ASCII form in
+ * half-width punctuation mode. Exactly the punctuation keys whose keydown and
+ * commit differ; keys the IME keeps full-width (、「」《》…) are excluded.
+ */
+const MAC_PINYIN_FULLWIDTH_PUNCTUATION_RE = /^[，。；：？！【】（）～｜]$/;
+
 export function isAsciiPunctuationKey(key: string): boolean {
   return ASCII_PUNCTUATION_RE.test(key);
 }
 
 export function shouldDeferKeyDownForImeTextInput(
   event: ImeTextInputKeyEvent,
+  isMac = false,
 ): boolean {
   if (event.type !== undefined && event.type !== "keydown") return false;
   if (event.isComposing === true || event.keyCode === 229) return false;
   if (event.altKey || event.ctrlKey || event.metaKey) return false;
-  return isAsciiPunctuationKey(event.key);
+  return isAsciiPunctuationKey(event.key)
+    || (isMac && MAC_PINYIN_FULLWIDTH_PUNCTUATION_RE.test(event.key));
 }
 
 /** Key releases that carry no keystroke of their own. */
@@ -175,6 +185,19 @@ export function shouldCommitDeferredImeTextInput(
     typeof event.data === "string" &&
     event.data.length > 0
   );
+}
+
+/**
+ * The key the user actually typed for a deferred keystroke. A half-width
+ * commit of a full-width key ("，" → ",") is the keystroke itself, not an IME
+ * remap, so it must stay on the physical key path.
+ */
+export function resolveDeferredImeTypedKey(
+  deferredKey: string | null,
+  text: string,
+): string | null {
+  if (deferredKey == null || isAsciiPunctuationKey(deferredKey)) return deferredKey;
+  return isAsciiPunctuationKey(text) ? text : deferredKey;
 }
 
 /**

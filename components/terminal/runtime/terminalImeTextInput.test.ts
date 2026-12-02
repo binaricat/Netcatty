@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   isAsciiPunctuationKey,
   isUnchangedDeferredImeTextInput,
+  resolveDeferredImeTypedKey,
   shouldBlockKeyPressForImeTextInput,
   shouldCommitDeferredImeTextInput,
   shouldDeferKeyDownForImeTextInput,
@@ -14,6 +15,11 @@ import {
   shouldFlushDeferredImeTextInputOnKeyUp,
   shouldFlushStaleDeferredImeTextInput,
 } from "./terminalImeTextInput";
+import {
+  createKittyKeyboardModeState,
+  encodeKittyKeyEvent,
+  setKittyKeyboardModeFlags,
+} from "./kittyKeyboardProtocol";
 
 const runtimeSource = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "createXTermRuntime.ts"),
@@ -41,6 +47,38 @@ test("shouldDeferKeyDownForImeTextInput defers bare ASCII punctuation keydowns",
     shouldDeferKeyDownForImeTextInput({ type: "keydown", key: "?", keyCode: 191 }),
     true,
   );
+});
+
+test("macOS Pinyin defers full-width keys until the IME commits punctuation", () => {
+  const pairs = [
+    ["，", ","], ["。", "."], ["；", ";"], ["：", ":"],
+    ["？", "?"], ["！", "!"], ["【", "["], ["】", "]"],
+    ["（", "("], ["）", ")"], ["～", "~"], ["｜", "|"],
+  ];
+
+  for (const [key, data] of pairs) {
+    const keydown = { type: "keydown", key };
+    assert.equal(shouldDeferKeyDownForImeTextInput(keydown, true), true, key);
+    assert.equal(shouldDeferKeyDownForImeTextInput(keydown, false), false, key);
+    assert.equal(shouldBlockKeyPressForImeTextInput(key, { type: "keypress", key }), true, key);
+    assert.equal(shouldCommitDeferredImeTextInput(key, { inputType: "insertText", data }), true, key);
+    assert.equal(shouldCommitDeferredImeTextInput(key, { inputType: "insertText", data: key }), true, key);
+    assert.equal(shouldFlushDeferredImeTextInputOnKeyUp(key, { type: "keyup", key }), true, key);
+  }
+});
+
+test("macOS punctuation deferral leaves compositions and shortcuts alone", () => {
+  for (const event of [
+    { key: "。", isComposing: true },
+    { key: "。", keyCode: 229 },
+    { key: "。", metaKey: true },
+    { key: "。", ctrlKey: true },
+    { key: "。", altKey: true },
+    { key: "字" },
+    { key: "《" },
+  ]) {
+    assert.equal(shouldDeferKeyDownForImeTextInput({ type: "keydown", ...event }, true), false);
+  }
 });
 
 test("shouldDeferKeyDownForImeTextInput leaves composition and modified keys alone", () => {
@@ -397,8 +435,42 @@ test("isUnchangedDeferredImeTextInput detects English punctuation flush", () => 
   assert.equal(isUnchangedDeferredImeTextInput(null, ","), false);
 });
 
-test("createXTermRuntime defers ASCII punctuation keydowns to insertText", () => {
-  assert.match(runtimeSource, /shouldDeferKeyDownForImeTextInput\(e\)/);
+test("resolveDeferredImeTypedKey treats a half-width commit of a full-width key as the keystroke", () => {
+  // macOS Pinyin half-width mode: keydown "，", insertText ",".
+  assert.equal(resolveDeferredImeTypedKey("，", ","), ",");
+  assert.equal(resolveDeferredImeTypedKey("？", "?"), "?");
+  // Sogou remap (#2833) stays a remap: keydown ",", insertText "，".
+  assert.equal(resolveDeferredImeTypedKey(",", "，"), ",");
+  // ASCII keys never borrow another ASCII commit's identity.
+  assert.equal(resolveDeferredImeTypedKey(",", "."), ",");
+  // No half-width commit: the flush keeps the original key.
+  assert.equal(resolveDeferredImeTypedKey("，", "，"), "，");
+  assert.equal(resolveDeferredImeTypedKey(null, ","), null);
+});
+
+test("half-width commit keeps the Kitty report-all identity of the physical key", () => {
+  const state = createKittyKeyboardModeState();
+  // report event types + report all keys as escape codes + associated text
+  setKittyKeyboardModeFlags(state, 2 | 8 | 16);
+  const keyEvent = (key: string) => ({
+    type: "keydown",
+    key,
+    code: "Comma",
+    unshiftedKey: ",",
+    getModifierState: () => false,
+  });
+  const rekeyed = { ...keyEvent("，"), key: resolveDeferredImeTypedKey("，", ",")! };
+  assert.equal(encodeKittyKeyEvent(state, rekeyed), encodeKittyKeyEvent(state, keyEvent(",")));
+  assert.equal(encodeKittyKeyEvent(state, rekeyed), "\u001b[44;;44u");
+});
+
+test("createXTermRuntime re-keys the deferred Kitty event for half-width commits", () => {
+  assert.match(runtimeSource, /resolveDeferredImeTypedKey\(imeTextInputDeferredKey, text\)/);
+  assert.match(runtimeSource, /\{ \.\.\.imeTextInputDeferredKittyEvent, key: text \}/);
+});
+
+test("createXTermRuntime defers punctuation keydowns to insertText", () => {
+  assert.match(runtimeSource, /shouldDeferKeyDownForImeTextInput\(e, isMacPlatform\(\)\)/);
   assert.match(runtimeSource, /armImeTextInputDeferral\(e\)/);
   assert.match(
     runtimeSource,
@@ -428,8 +500,8 @@ test("createXTermRuntime defers ASCII punctuation keydowns to insertText", () =>
       clearSelIdx > commitIdx &&
       firstHandleIdx > clearSelIdx,
   );
-  // Must run before Kitty/xterm send the half-width key from keydown.
-  const deferIdx = runtimeSource.indexOf("shouldDeferKeyDownForImeTextInput(e)");
+  // Must run before Kitty/xterm send the keydown character.
+  const deferIdx = runtimeSource.indexOf("shouldDeferKeyDownForImeTextInput(e, isMacPlatform())");
   const kittySendIdx = runtimeSource.indexOf("if (kittySequenceForKeyDown)");
   assert.ok(deferIdx >= 0 && kittySendIdx > deferIdx);
   // Unchanged ASCII must encode via Kitty key events, not composition text.

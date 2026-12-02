@@ -139,6 +139,7 @@ import {
   shouldBlockKeyPressForImeTextInput,
   shouldCommitDeferredImeTextInput,
   shouldDeferKeyDownForImeTextInput,
+  resolveDeferredImeTypedKey,
   resolveDeferredKeyupRelease,
   shouldDiscardStaleDeferredImeTextInput,
   shouldFlushDeferredImeTextInputOnKeyUp,
@@ -1918,8 +1919,13 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   });
 
   const commitImeTextInput = (text: string) => {
-    const deferredKey = imeTextInputDeferredKey;
-    const deferredKittyEvent = imeTextInputDeferredKittyEvent;
+    // A half-width commit of a full-width key is the keystroke itself: re-key
+    // the deferred event so it takes the unchanged-key path below.
+    const deferredKey = resolveDeferredImeTypedKey(imeTextInputDeferredKey, text);
+    const deferredKittyEvent =
+      imeTextInputDeferredKittyEvent && deferredKey !== imeTextInputDeferredKey
+        ? { ...imeTextInputDeferredKittyEvent, key: text }
+        : imeTextInputDeferredKittyEvent;
     clearImeTextInputDeferral();
     clearBroadcastLegacyDataPending();
 
@@ -2758,8 +2764,9 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     // Sogou/macOS CJK punctuation: keydown still reports ASCII "," while the
     // full-width "，" arrives on insertText. Returning false (without
     // preventDefault) stops xterm/Kitty from sending the half-width key so the
-    // input listener can commit the real glyph (#2833).
-    if (shouldDeferKeyDownForImeTextInput(e)) {
+    // input listener can commit the real glyph (#2833). macOS Pinyin in
+    // half-width mode does the reverse ("，" keydown, "," commit).
+    if (shouldDeferKeyDownForImeTextInput(e, isMacPlatform())) {
       armImeTextInputDeferral(e);
       return false;
     }
