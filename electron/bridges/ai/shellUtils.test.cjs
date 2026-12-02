@@ -2049,9 +2049,19 @@ test("stripAnsi removes short ESC sequences but keeps incomplete CSI/OSC introdu
 
 test("stripAnsi removes DCS/SOS/PM/APC strings whole so payloads never look like prompts", () => {
   assert.equal(stripAnsi("out\x1bPuser@host:~$ \x1b\\"), "out");
-  assert.equal(stripAnsi("a\x1bXsos\x1b\\b\x1b^pm\x1b\\c\x1b_apc\x07d"), "abcd");
+  assert.equal(stripAnsi("a\x1bXsos\x1b\\b\x1b^pm\x1b\\c\x1b_apc\x1b\\d"), "abcd");
+  // BEL does not end a DCS: the payload after it must not leak as a prompt.
+  assert.equal(stripAnsi("x\x1bPdata\x07user@host:~$ \x1b\\"), "x");
+  assert.equal(extractTrailingIdlePrompt("vim\r\n\x1bPdata\x07user@host:~$ \x1b\\"), "");
   assert.equal(stripAnsi("tail\x1bPunterminated"), "tail\x1bPunterminated");
   assert.equal(extractTrailingIdlePrompt("vim\r\n\x1bPuser@host:~$ \x1b\\"), "");
+});
+
+test("stripAnsi stays linear on many unterminated control-string introducers", () => {
+  const input = "\x1bP".repeat(200000);
+  const started = Date.now();
+  stripAnsi(input);
+  assert.ok(Date.now() - started < 1000, "stripAnsi should not be quadratic");
 });
 
 // Bytes captured from Kali 2026.2 zsh over SSH (xterm-256color, 120 cols).

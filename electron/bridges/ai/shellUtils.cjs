@@ -18,8 +18,10 @@ const {
 const ANSI_ESCAPE_REGEX = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 const ANSI_OSC_REGEX = /\u001B\][^\u0007]*?(?:\u0007|\u001B\\)/g;
 // DCS/SOS/PM/APC strings are removed whole so their payload never reads as
-// visible text; an unterminated one keeps its ESC like an incomplete OSC.
-const ANSI_CONTROL_STRING_REGEX = /\u001B[PX^_][\s\S]*?(?:\u001B\\|\u0007)/g;
+// visible text. Only ST ends them (BEL is OSC-only), and the payload stops at
+// the next ESC so runs of unterminated introducers stay linear; an
+// unterminated one keeps its ESC like an incomplete OSC.
+const ANSI_CONTROL_STRING_REGEX = /\u001B[PX^_][^\u001B]*\u001B\\/g;
 // Non-CSI/OSC escapes: zle paints `ESC =` (keypad mode) right after the prompt;
 // also `ESC 7`/`ESC 8`, `ESC M`, and charset designators like `ESC ( B`.
 // `[`, `]` and the control-string introducers `P X ^ _` stay excluded.
