@@ -116,6 +116,12 @@ const OUTPUT_SIGNATURES: readonly OutputSignature[] = [
     id: 'kimi',
     test: (text) => /\bMoonshot\b/i.test(text) || /\bKimi\b/i.test(text),
   },
+  {
+    id: 'qoder',
+    // Qoder's TUI prints this banner on startup. Installer output and npm
+    // listings only ever mention the product name, so anchor on the banner.
+    test: (text) => /\bWelcome to Qoder CLI\b/i.test(text),
+  },
 ] as const;
 
 const OUTPUT_SCAN_BUFFER_LIMIT = 8192;

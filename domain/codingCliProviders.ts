@@ -11,7 +11,8 @@ export type CodingCliProviderId =
   | 'cursor'
   | 'codebuddy'
   | 'grok'
-  | 'mimo';
+  | 'mimo'
+  | 'qoder';
 
 export type CodingCliProvider = {
   id: CodingCliProviderId;
@@ -108,6 +109,15 @@ export const CODING_CLI_PROVIDERS: readonly CodingCliProvider[] = [
     command: 'mimo',
     titleHints: ['mimo code', 'mimocode', 'mimo'],
     iconKey: 'mimo',
+  },
+  {
+    id: 'qoder',
+    label: 'Qoder CLI',
+    command: 'qoder',
+    // Qoder CN ships the same interface under a region-specific launcher.
+    aliases: ['qodercn', 'qoderclicn'],
+    titleHints: ['qoder cli', 'qoder'],
+    iconKey: 'qoder',
   },
 ] as const;
 

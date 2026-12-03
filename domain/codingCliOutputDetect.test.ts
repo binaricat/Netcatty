@@ -21,6 +21,7 @@ test('inferCodingCliProviderFromOutput detects other CLI banners', () => {
   assert.equal(inferCodingCliProviderFromOutput('Welcome to Claude Code'), 'claude');
   assert.equal(inferCodingCliProviderFromOutput('GitHub Copilot CLI'), 'copilot');
   assert.equal(inferCodingCliProviderFromOutput('Factory Droid ready'), 'droid');
+  assert.equal(inferCodingCliProviderFromOutput('+ Welcome to Qoder CLI'), 'qoder');
   assert.equal(
     inferCodingCliProviderFromOutput(
       '█▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█\n'
@@ -53,6 +54,10 @@ test('inferCodingCliProviderFromOutput ignores coding CLI installer and package 
   );
   assert.equal(
     inferCodingCliProviderFromOutput('updated opencode-ai@1.2.3'),
+    undefined,
+  );
+  assert.equal(
+    inferCodingCliProviderFromOutput('Install Qoder CLI: curl -fsSL https://qoder.com/install | bash'),
     undefined,
   );
 });
