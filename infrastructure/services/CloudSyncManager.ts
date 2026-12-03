@@ -137,6 +137,8 @@ import {
   syncConvergentProvidersUnlockedImpl,
   withConvergentSyncWebLock,
 } from './cloudSync/convergentSyncRuntimeMethods';
+import { STORAGE_KEY_VAULT_APPLY_IN_PROGRESS } from '../config/storageKeys';
+import { localStorageAdapter } from '../persistence/localStorageAdapter';
 
 // ============================================================================
 // Types
@@ -193,6 +195,15 @@ interface ProviderAuthRestoreState {
 export type StartProviderAuthResult =
   | { type: 'device_code'; data: DeviceFlowState & { authAttemptId: number } }
   | { type: 'url'; data: { url: string; redirectUri: string; authAttemptId: number } };
+
+function assertNoInterruptedVaultApply(): void {
+  if (typeof globalThis.localStorage === 'undefined') return;
+  // Do not require valid JSON: a damaged marker is not proof that the
+  // previous apply finished. Read-only inspection and local restore stay open.
+  if (localStorageAdapter.readString(STORAGE_KEY_VAULT_APPLY_IN_PROGRESS) !== null) {
+    throw new Error('An interrupted Vault apply must be recovered before syncing. Restore from a local backup first.');
+  }
+}
 
 // ============================================================================
 // CloudSyncManager Class
@@ -729,6 +740,7 @@ export class CloudSyncManager {
       forceSingleProvider?: boolean;
     } = {},
   ): Promise<SyncResult> {
+    assertNoInterruptedVaultApply();
     const previous = this.activeSyncAbortSignal;
     this.activeSyncAbortSignal = opts.signal;
     try {
@@ -835,6 +847,7 @@ export class CloudSyncManager {
       signal?: AbortSignal;
     } = {},
   ): Promise<Map<CloudProvider, SyncResult>> {
+    assertNoInterruptedVaultApply();
     const previous = this.activeSyncAbortSignal;
     this.activeSyncAbortSignal = opts.signal;
     try {
@@ -969,6 +982,7 @@ export class CloudSyncManager {
       aiSessions?: SyncPayload['aiSessions'];
     },
   ): Promise<{ payload: SyncPayload; results: Map<CloudProvider, SyncResult> }> {
+    assertNoInterruptedVaultApply();
     return resolveConvergentConflictAndSyncImpl.call(
       this,
       addressKey,
@@ -990,6 +1004,7 @@ export class CloudSyncManager {
       commitReplica: () => Promise<void>,
     ) => Promise<void>,
   ): Promise<Map<CloudProvider, SyncResult>> {
+    assertNoInterruptedVaultApply();
     return downgradeConvergentSyncImpl.call(this, confirmed, buildLocalPayload, applyPayload);
   }
 
@@ -1005,6 +1020,7 @@ export class CloudSyncManager {
       commitReplica: () => Promise<void>,
     ) => Promise<void>,
   ): Promise<Map<CloudProvider, SyncResult>> {
+    assertNoInterruptedVaultApply();
     return syncConvergentProvidersUnlockedImpl.call(this, payload, { applyPayload });
   }
 

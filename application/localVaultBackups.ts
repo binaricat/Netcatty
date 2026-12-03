@@ -95,16 +95,22 @@ export const setLocalVaultBackupMaxCount = (value: number): number => {
 
 export async function trimLocalVaultBackups(maxCount = getLocalVaultBackupMaxCount()): Promise<void> {
   const bridge = netcattyBridge.get();
-  await bridge?.trimVaultBackups?.({ maxCount });
+  if (!bridge?.trimVaultBackups) return;
+  await withBackupCleanupLock(async () => { await bridge.trimVaultBackups!({ maxCount }); });
 }
 
 export async function clearLocalVaultBackups(): Promise<void> {
   const bridge = netcattyBridge.get();
+  if (!bridge?.clearVaultBackups) throw new Error('Local backup cleanup is unavailable.');
+  await withBackupCleanupLock(async () => { await bridge.clearVaultBackups!(); });
+}
+
+async function withBackupCleanupLock(cleanup: () => Promise<void>): Promise<void> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
-  if (!bridge?.clearVaultBackups || !locks) throw new Error('Local backup cleanup is unavailable.');
+  if (!locks) throw new Error('Local backup cleanup is unavailable.');
   await locks.request(BACKUP_APPLY_LOCK, { mode: 'exclusive', ifAvailable: true }, async (lock) => {
     if (!lock || readInterruptedVaultApply()) throw new LocalVaultBackupBusyError();
-    await bridge.clearVaultBackups!();
+    await cleanup();
   });
 }
 
@@ -353,18 +359,20 @@ export interface VaultApplyInProgressRecord {
  * was ever applied, or the last apply finished cleanly.
  */
 export function readInterruptedVaultApply(): VaultApplyInProgressRecord | null {
+  // An unreadable marker is not proof that the previous apply completed.
+  const unknownInterruptedApply = { startedAt: 0, protectiveBackupId: null };
   try {
+    if (typeof globalThis.localStorage === 'undefined') return null;
     const raw = localStorageAdapter.readString(STORAGE_KEY_VAULT_APPLY_IN_PROGRESS);
-    if (!raw) return null;
+    if (raw === null) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed || typeof parsed !== 'object') return unknownInterruptedApply;
     const startedAt = typeof parsed.startedAt === 'number' ? parsed.startedAt : 0;
     const protectiveBackupId =
       typeof parsed.protectiveBackupId === 'string' ? parsed.protectiveBackupId : null;
-    if (!startedAt) return null;
     return { startedAt, protectiveBackupId };
   } catch {
-    return null;
+    return unknownInterruptedApply;
   }
 }
 
@@ -431,6 +439,8 @@ type ProtectedApplyCallback = () => void | Promise<void>;
 export type ApplyProtectedSyncPayloadOptions = {
   buildPreApplyPayload: () => SyncPayload | Promise<SyncPayload>;
   translateProtectiveBackupFailure: (message: string) => string;
+  /** Only for an explicit restore from a local backup selected by the user. */
+  recoverFromInterruptedApply?: boolean;
 } & (
   | { applyPayload: ProtectedApplyCallback; prepareApply?: never }
   | { applyPayload?: never; prepareApply: () => Promise<ProtectedApplyCallback> }
@@ -441,9 +451,20 @@ export function applyProtectedSyncPayload(
 ): Promise<void> {
   const { buildPreApplyPayload, translateProtectiveBackupFailure } = options;
   return withRestoreBarrier(async () => {
+    const interruptedApply = readInterruptedVaultApply();
+    if (interruptedApply && !options.recoverFromInterruptedApply) {
+      throw new Error('An interrupted Vault apply must be recovered before syncing. Restore from a local backup first.');
+    }
     const applyPayload = options.prepareApply
       ? await options.prepareApply()
       : options.applyPayload;
+    if (interruptedApply) {
+      // The current data may be partial. Keep the first recovery marker and
+      // checkpoint rather than creating a new backup that can prune the good one.
+      await applyPayload();
+      clearInterruptedVaultApply();
+      return;
+    }
     const pre = await buildPreApplyPayload();
     let protectiveBackupId: string | null = null;
     try {
@@ -482,6 +503,9 @@ export async function ensureVersionChangeBackup(
   payload: SyncPayload,
   currentAppVersion: string | null | undefined,
 ): Promise<{ created: boolean; backup: LocalVaultBackupPreview | null }> {
+  // Do not let an automatic backup of partially applied data age out the
+  // pre-apply recovery point. Leave the version stamp unchanged so we retry.
+  if (readInterruptedVaultApply()) return { created: false, backup: null };
   const normalizedVersion = currentAppVersion?.trim() || '';
   if (!normalizedVersion) {
     return { created: false, backup: null };

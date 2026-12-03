@@ -146,6 +146,28 @@ test('an apply interrupted after the first write retains the pre-apply backup re
   assert.equal(readInterruptedVaultApply()?.protectiveBackupId, 'pre-apply');
 });
 
+test('only an explicit local recovery may apply over an interrupted Vault and retry preserves the original backup', async () => {
+  const { STORAGE_KEY_VAULT_APPLY_IN_PROGRESS } = await import('../infrastructure/config/storageKeys.ts');
+  const marker = JSON.stringify({ startedAt: 1, protectiveBackupId: 'original-backup' });
+  localStorageValues.set(STORAGE_KEY_VAULT_APPLY_IN_PROGRESS, marker);
+  const options = {
+    buildPreApplyPayload: () => assert.fail('do not snapshot partial local data'),
+    translateProtectiveBackupFailure: (message: string) => message,
+  };
+
+  await assert.rejects(() => applyProtectedSyncPayload({
+    ...options, applyPayload: () => assert.fail('cloud apply must not start'),
+  }), /interrupted Vault apply/i);
+  await assert.rejects(() => applyProtectedSyncPayload({
+    ...options, recoverFromInterruptedApply: true,
+    applyPayload: () => { throw new Error('second interruption'); },
+  }), /second interruption/);
+  assert.equal(localStorageValues.get(STORAGE_KEY_VAULT_APPLY_IN_PROGRESS), marker);
+
+  await applyProtectedSyncPayload({ ...options, recoverFromInterruptedApply: true, applyPayload: () => {} });
+  assert.equal(readInterruptedVaultApply(), null);
+});
+
 for (const localRestore of [false, true]) {
   for (const encryptionFails of [false, true]) {
     test(`protected header preparation (${localRestore ? 'restore' : 'sync'}, ${encryptionFails ? 'failure' : 'success'})`, async () => {
@@ -225,9 +247,9 @@ function installBackupLocks(t: TestContext) {
   });
 }
 
-function installClearBridge(t: TestContext, clearVaultBackups: () => Promise<unknown>) {
+function installClearBridge(t: TestContext, clearVaultBackups: () => Promise<unknown>, trimVaultBackups?: () => Promise<unknown>) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { netcatty: { clearVaultBackups } } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { netcatty: { clearVaultBackups, trimVaultBackups } } });
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, 'window', previous);
     else Reflect.deleteProperty(globalThis, 'window');
@@ -277,11 +299,18 @@ test('restore waits for an in-progress cleanup before reading or applying data',
 
 test('cleanup retains recovery backups after an interrupted protected apply', async (t) => {
   installBackupLocks(t);
-  const { clearLocalVaultBackups, LocalVaultBackupBusyError } = await import('./localVaultBackups.ts');
-  const { STORAGE_KEY_VAULT_APPLY_IN_PROGRESS } = await import('../infrastructure/config/storageKeys.ts');
+  const { clearLocalVaultBackups, trimLocalVaultBackups, ensureVersionChangeBackup, LocalVaultBackupBusyError } = await import('./localVaultBackups.ts');
+  const { STORAGE_KEY_LOCAL_VAULT_BACKUP_LAST_APP_VERSION, STORAGE_KEY_VAULT_APPLY_IN_PROGRESS } = await import('../infrastructure/config/storageKeys.ts');
   let clears = 0;
-  installClearBridge(t, async () => { clears += 1; });
+  let trims = 0;
+  installClearBridge(t, async () => { clears += 1; }, async () => { trims += 1; });
   localStorageValues.set(STORAGE_KEY_VAULT_APPLY_IN_PROGRESS, JSON.stringify({ startedAt: Date.now(), protectiveBackupId: 'recovery' }));
   await assert.rejects(clearLocalVaultBackups(), LocalVaultBackupBusyError);
+  localStorageValues.set(STORAGE_KEY_VAULT_APPLY_IN_PROGRESS, '{');
+  await assert.rejects(clearLocalVaultBackups(), LocalVaultBackupBusyError);
+  await assert.rejects(() => trimLocalVaultBackups(1), LocalVaultBackupBusyError);
+  await ensureVersionChangeBackup(emptyPayload(), '0.0.1');
+  assert.equal(localStorageValues.has(STORAGE_KEY_LOCAL_VAULT_BACKUP_LAST_APP_VERSION), false);
   assert.equal(clears, 0);
+  assert.equal(trims, 0);
 });

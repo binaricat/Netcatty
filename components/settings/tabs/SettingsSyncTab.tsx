@@ -92,6 +92,7 @@ export default function SettingsSyncTab(props: {
   const onApplyLocalPayload = useCallback(
     (payload: SyncPayload) =>
       applyProtectedSyncPayload({
+        recoverFromInterruptedApply: true,
         buildPreApplyPayload: onBuildLocalPayload,
         prepareApply: () =>
           prepareLocalVaultPayloadApply(payload, {
