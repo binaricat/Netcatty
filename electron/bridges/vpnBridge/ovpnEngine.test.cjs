@@ -817,4 +817,308 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       await server.close();
     }
   });
+
+  it("completes a full ssh2 handshake, userauth, and command exec over OpenVPN + lwIP without re-entrancy stall", async () => {
+    const { Client, Server } = require("ssh2");
+    const sshHostKey = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    }).privateKey;
+
+    const sshServer = new Server({ hostKeys: [sshHostKey] }, (client) => {
+      client.on("authentication", (ctx) => {
+        if (ctx.method === "password" && ctx.password === "vpn-pass") ctx.accept();
+        else ctx.reject(["password"]);
+      });
+      client.on("ready", () => {
+        client.on("session", (accept) => {
+          const session = accept();
+          session.on("exec", (acceptExec, _rejectExec, info) => {
+            const stream = acceptExec();
+            stream.write(`ok:${info.command}`);
+            stream.exit(0);
+            stream.end();
+          });
+        });
+      });
+    });
+    await new Promise((r) => sshServer.listen(0, "127.0.0.1", r));
+    const sshPort = sshServer.address().port;
+
+    // Spin up an lwIP server-side backend forwarding 10.56.1.81:22 -> sshServer
+    const wasmBytes = fs.readFileSync(resolveTcpipWasmPath());
+    let exp = null;
+    let onPkt = null;
+    let closed = false;
+    const tcpBridge = new Map();
+    const copy = (b) => {
+      const p = exp.malloc(b.length);
+      new Uint8Array(exp.memory.buffer, p, b.length).set(b);
+      return p;
+    };
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), {
+      wasi_snapshot_preview1: {
+        clock_time_get: (_a, _b, out) => {
+          new DataView(exp.memory.buffer).setBigUint64(out, BigInt(Date.now()) * 1000000n, true);
+          return 0;
+        },
+        fd_close: () => 0,
+        fd_fdstat_get: () => 0,
+        fd_seek: () => 0,
+        fd_write: (_f, iovs, len, nw) => {
+          const dv = new DataView(exp.memory.buffer);
+          let t = 0;
+          for (let i = 0; i < len; i += 1) t += dv.getUint32(iovs + i * 8 + 4, true);
+          dv.setUint32(nw, t, true);
+          return 0;
+        },
+      },
+      env: {
+        register_loopback_interface: () => {},
+        register_tap_interface: () => {},
+        receive_frame: () => {},
+        register_tun_interface: () => {},
+        receive_packet: (_h, p, l) => {
+          const b = Buffer.from(exp.memory.buffer.slice(p, p + l));
+          queueMicrotask(() => { if (!closed) onPkt?.(b); });
+        },
+        connected_tcp_connection: () => {},
+        closed_tcp_connection: (ch) => queueMicrotask(() => {
+          tcpBridge.get(ch)?.sock?.destroy();
+          tcpBridge.delete(ch);
+        }),
+        accept_tcp_connection: (_lh, ch) => queueMicrotask(() => {
+          if (closed) return;
+          const sock = net.connect(sshPort, "127.0.0.1");
+          const st = { sock, q: [], sending: false };
+          const flush = () => {
+            if (closed || st.sending) return;
+            st.sending = true;
+            try {
+              while (st.q.length > 0) {
+                const b = st.q[0];
+                const p = copy(b);
+                const n = exp.send_tcp_chunk(ch, p, b.length);
+                exp.free(p);
+                exp.process_queued_packets();
+                if (n <= 0) break;
+                if (n < b.length) st.q[0] = b.subarray(n);
+                else st.q.shift();
+              }
+            } finally {
+              st.sending = false;
+            }
+          };
+          st.flush = flush;
+          sock.on("data", (d) => { st.q.push(d); flush(); });
+          sock.on("end", () => { if (!closed) exp.shutdown_tcp_connection_write(ch); });
+          tcpBridge.set(ch, st);
+        }),
+        receive_tcp_chunk: (ch, p, l) => {
+          const d = Buffer.from(exp.memory.buffer.slice(p, p + l));
+          queueMicrotask(() => {
+            if (closed) return;
+            exp.update_tcp_receive_buffer(ch, l);
+            tcpBridge.get(ch)?.sock?.write(d);
+          });
+        },
+        sent_tcp_chunk: (ch) => queueMicrotask(() => { if (!closed) tcpBridge.get(ch)?.flush?.(); }),
+        receive_udp_datagram: () => {},
+        receive_icmp_echo_reply: () => 0,
+      },
+    });
+    exp = inst.exports;
+    exp._initialize();
+    const ipP = copy(Buffer.from([10, 56, 1, 81]));
+    const mP = copy(Buffer.from([0, 0, 0, 0]));
+    const tun = exp.create_tun_interface(ipP, mP);
+    exp.create_tcp_listener(ipP, 22);
+    exp.free(ipP);
+    exp.free(mP);
+    const tmr = setInterval(() => {
+      if (closed) return;
+      exp.process_queued_packets();
+      exp.process_timeouts();
+    }, 15);
+    tmr.unref?.();
+
+    const ovpnServer = net.createServer((sock) => {
+      sock.on("error", () => {});
+      const codec = new TlsAuthCodec({ staticKey: pki.staticKey, keyDirection: 0, auth: "SHA1" });
+      const serverSid = crypto.randomBytes(8);
+      let clientSid, txPid = 0, rxExp = 1, dataCipher, tlsSrv, tlsDup, tlsBuf = Buffer.alloc(0);
+      let km2 = false, preM, cr1, cr2, sr1, sr2;
+      const sendRaw = (pkt) => {
+        if (sock.destroyed || !sock.writable) return;
+        const f = Buffer.allocUnsafe(2 + pkt.length);
+        f.writeUInt16BE(pkt.length, 0);
+        pkt.copy(f, 2);
+        sock.write(f);
+      };
+      const sendCtrl = (op, acks, pid, pl) => {
+        const hs = Buffer.concat([Buffer.from([op << 3]), serverSid]);
+        const parts = [Buffer.from([acks.length]), ...acks.map((a) => {
+          const b = Buffer.allocUnsafe(4);
+          b.writeUInt32BE(a, 0);
+          return b;
+        })];
+        if (acks.length && clientSid) parts.push(clientSid);
+        if (op !== OPCODES.P_ACK_V1) {
+          const b = Buffer.allocUnsafe(4);
+          b.writeUInt32BE(pid, 0);
+          parts.push(b);
+          if (pl?.length) parts.push(pl);
+        }
+        sendRaw(codec.wrap(hs, Buffer.concat(parts)));
+      };
+      onPkt = (ip) => { if (dataCipher) sendRaw(dataCipher.encrypt(ip)); };
+      let rx = Buffer.alloc(0);
+      sock.on("data", (c) => {
+        rx = Buffer.concat([rx, c]);
+        while (rx.length >= 2) {
+          const len = rx.readUInt16BE(0);
+          if (rx.length < 2 + len) break;
+          const pkt = Buffer.from(rx.subarray(2, 2 + len));
+          rx = rx.subarray(2 + len);
+          const op = pkt[0] >> 3;
+          if (op === OPCODES.P_DATA_V1 || op === OPCODES.P_DATA_V2) {
+            if (!dataCipher || closed) continue;
+            const plain = dataCipher.decrypt(pkt);
+            if (plain.length >= 20 && (plain[0] >> 4) === 4) {
+              const p = copy(plain);
+              try {
+                exp.send_tun_interface(tun, p, plain.length);
+                exp.process_queued_packets();
+              } finally {
+                exp.free(p);
+              }
+            }
+            continue;
+          }
+          const { headerAndSid, body } = codec.unwrap(pkt);
+          const cop = headerAndSid[0] >> 3;
+          let off = 0;
+          const ac = body[off++];
+          off += ac * 4 + (ac ? 8 : 0);
+          if (cop === OPCODES.P_ACK_V1) continue;
+          const pid = body.readUInt32BE(off);
+          off += 4;
+          const pl = body.subarray(off);
+          if (cop === OPCODES.P_CONTROL_HARD_RESET_CLIENT_V2) {
+            clientSid = Buffer.from(headerAndSid.subarray(1, 9));
+            sendCtrl(OPCODES.P_CONTROL_HARD_RESET_SERVER_V2, [pid], txPid++, Buffer.alloc(0));
+            tlsDup = new Duplex({
+              read() {},
+              write(ch, _e, cb) {
+                for (let o = 0; o < ch.length; o += 900) {
+                  sendCtrl(OPCODES.P_CONTROL_V1, [], txPid++, ch.subarray(o, o + 900));
+                }
+                cb();
+              },
+            });
+            tlsSrv = new tls.TLSSocket(tlsDup, {
+              isServer: true,
+              ca: pki.caCert,
+              cert: pki.serverCert,
+              key: pki.serverKey,
+              requestCert: true,
+              rejectUnauthorized: true,
+            });
+            tlsSrv.on("data", (d) => {
+              tlsBuf = Buffer.concat([tlsBuf, d]);
+              if (!km2) {
+                if (tlsBuf.length < 119) return;
+                preM = Buffer.from(tlsBuf.subarray(5, 53));
+                cr1 = Buffer.from(tlsBuf.subarray(53, 85));
+                cr2 = Buffer.from(tlsBuf.subarray(85, 117));
+                const o1 = readOvpnString(tlsBuf, 117);
+                if (!o1) return;
+                const o2 = readOvpnString(tlsBuf, o1.nextOffset);
+                if (!o2) return;
+                const o3 = readOvpnString(tlsBuf, o2.nextOffset);
+                if (!o3) return;
+                const o4 = readOvpnString(tlsBuf, o3.nextOffset);
+                if (!o4) return;
+                tlsBuf = tlsBuf.subarray(o4.nextOffset);
+                km2 = true;
+                sr1 = crypto.randomBytes(32);
+                sr2 = crypto.randomBytes(32);
+                tlsSrv.write(Buffer.concat([
+                  Buffer.from([0, 0, 0, 0, 2]),
+                  sr1,
+                  sr2,
+                  writeOvpnString("V4,dev-type tun,cipher AES-256-GCM"),
+                  writeOvpnString(""),
+                  writeOvpnString(""),
+                ]));
+              }
+              const nul = tlsBuf.indexOf(0);
+              if (nul !== -1) {
+                const m = tlsBuf.subarray(0, nul).toString();
+                tlsBuf = tlsBuf.subarray(nul + 1);
+                if (m === "PUSH_REQUEST") {
+                  const keys = deriveKeyMethod2Keys({
+                    preMaster: preM,
+                    clientRandom1: cr1,
+                    serverRandom1: sr1,
+                    clientRandom2: cr2,
+                    serverRandom2: sr2,
+                    clientSid,
+                    serverSid,
+                    isServer: true,
+                  });
+                  dataCipher = new DataChannelCipher({ cipherName: "AES-256-GCM", keyId: 0, peerId: 5, keys });
+                  tlsSrv.write(Buffer.from("PUSH_REPLY,ifconfig 10.8.0.6 255.255.255.0,topology subnet,cipher AES-256-GCM,peer-id 5\0"));
+                }
+              }
+            });
+          } else if (cop === OPCODES.P_CONTROL_V1) {
+            sendCtrl(OPCODES.P_ACK_V1, [pid], 0, null);
+            if (pid === rxExp) {
+              rxExp += 1;
+              tlsDup.push(Buffer.from(pl));
+            }
+          }
+        }
+      });
+      sock.on("close", () => { try { tlsSrv?.destroy(); } catch { /* ignore */ } });
+    });
+    await new Promise((r) => ovpnServer.listen(0, "127.0.0.1", r));
+    const ovpnPort = ovpnServer.address().port;
+
+    const client = new OpenVpnClient({
+      ovpnContent: buildClientOvpn({ pki, port: ovpnPort, proto: "tcp", controlMode: "tls-auth" }),
+      connectTimeoutMs: 5000,
+    });
+
+    try {
+      await client.connect();
+      const vpnSock = await client.dialTcp("10.56.1.81", 22, { timeoutMs: 5000 });
+      const ssh = new Client();
+      const execOut = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("SSH ready timeout")), 8000);
+        ssh.on("ready", () => {
+          ssh.exec("echo hi", (err, stream) => {
+            if (err) { clearTimeout(timer); reject(err); return; }
+            let out = "";
+            stream.on("data", (d) => { out += d.toString(); });
+            stream.on("close", () => { clearTimeout(timer); resolve(out); });
+          });
+        });
+        ssh.on("error", (err) => { clearTimeout(timer); reject(err); });
+        ssh.connect({ sock: vpnSock, username: "alice", password: "vpn-pass" });
+      });
+      assert.equal(execOut, "ok:echo hi");
+      ssh.end();
+    } finally {
+      closed = true;
+      clearInterval(tmr);
+      for (const st of tcpBridge.values()) st.sock.destroy();
+      client.disconnect();
+      exp.remove_tun_interface(tun);
+      await new Promise((r) => ovpnServer.close(() => r()));
+      await new Promise((r) => sshServer.close(() => r()));
+    }
+  });
 });

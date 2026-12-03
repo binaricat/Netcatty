@@ -206,25 +206,36 @@ class LwipTunStack {
           if (this.closed || len <= 0) return;
           const pkt = Buffer.from(exportsRef.memory.buffer.slice(ptr, ptr + len));
           this._inspectOutboundPacket(pkt);
-          try {
-            this.onPacket(pkt);
-          } catch {
-            // Caller packet sink handles its own errors.
-          }
+          queueMicrotask(() => {
+            if (this.closed) return;
+            try {
+              this.onPacket(pkt);
+            } catch {
+              // Caller packet sink handles its own errors.
+            }
+          });
         },
         connected_tcp_connection: (handle) => {
-          this._onTcpConnected(handle);
+          queueMicrotask(() => {
+            if (!this.closed) this._onTcpConnected(handle);
+          });
         },
         closed_tcp_connection: (handle) => {
-          this._onTcpClosed(handle);
+          queueMicrotask(() => {
+            if (!this.closed) this._onTcpClosed(handle);
+          });
         },
         receive_tcp_chunk: (handle, ptr, len) => {
           if (this.closed || len <= 0) return;
           const chunk = Buffer.from(exportsRef.memory.buffer.slice(ptr, ptr + len));
-          this._onTcpData(handle, chunk);
+          queueMicrotask(() => {
+            if (!this.closed) this._onTcpData(handle, chunk);
+          });
         },
         sent_tcp_chunk: (handle, len) => {
-          this._onTcpSent(handle, len);
+          queueMicrotask(() => {
+            if (!this.closed) this._onTcpSent(handle, len);
+          });
         },
         accept_tcp_connection: () => {},
         receive_udp_datagram: (handle, ipPtr, port, dataPtr, dataLen) => {
@@ -233,7 +244,9 @@ class LwipTunStack {
           if (!handler) return;
           const ipBytes = Buffer.from(exportsRef.memory.buffer.slice(ipPtr, ipPtr + 4));
           const data = Buffer.from(exportsRef.memory.buffer.slice(dataPtr, dataPtr + dataLen));
-          handler(formatIpv4Bytes(ipBytes, 0), port, data);
+          queueMicrotask(() => {
+            if (!this.closed) handler(formatIpv4Bytes(ipBytes, 0), port, data);
+          });
         },
         receive_icmp_echo_reply: () => 0,
       },
