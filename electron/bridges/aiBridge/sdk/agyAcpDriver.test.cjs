@@ -8,6 +8,7 @@ const { PassThrough } = require("node:stream");
 const {
   buildAgyAcpSpawnArgs,
   formatAgyAcpMcpServers,
+  pickPermissionOptionId,
   parseAgyModelsCliOutput,
   extractAgyAcpModels,
   runAgyAcpTurn,
@@ -63,15 +64,54 @@ test("parseAgyModelsCliOutput parses tab-separated agy models lines and skips st
   ]);
 });
 
-test("formatAgyAcpMcpServers converts stdio and http MCP server configs", () => {
-  const formatted = formatAgyAcpMcpServers({
+test("formatAgyAcpMcpServers preserves buildInjectedMcpServers array and env pairs as well as keyed maps", () => {
+  const fromArray = formatAgyAcpMcpServers([
+    {
+      name: "netcatty",
+      type: "stdio",
+      command: "node",
+      args: ["server.js"],
+      env: [
+        { name: "NETCATTY_MCP_PORT", value: "9999" },
+        { name: "NETCATTY_MCP_TOKEN", value: "secret" },
+      ],
+    },
+  ]);
+  assert.deepEqual(fromArray, [
+    {
+      name: "netcatty",
+      command: "node",
+      args: ["server.js"],
+      env: [
+        { name: "NETCATTY_MCP_PORT", value: "9999" },
+        { name: "NETCATTY_MCP_TOKEN", value: "secret" },
+      ],
+    },
+  ]);
+
+  const fromMap = formatAgyAcpMcpServers({
     netcatty: { command: "node", args: ["server.js"], env: { PORT: "1234" } },
     remote: { type: "http", url: "https://example.test/mcp", headers: { Authorization: "Bearer x" } },
   });
-  assert.deepEqual(formatted, [
+  assert.deepEqual(fromMap, [
     { name: "netcatty", command: "node", args: ["server.js"], env: [{ name: "PORT", value: "1234" }] },
     { type: "http", name: "remote", url: "https://example.test/mcp", headers: [{ name: "Authorization", value: "Bearer x" }] },
   ]);
+});
+
+test("pickPermissionOptionId returns null in observer mode when only allow options exist", () => {
+  const allowOnly = [
+    { optionId: "opt-allow-1", kind: "allow_once" },
+    { optionId: "opt-allow-2", kind: "allow_always" },
+  ];
+  assert.equal(pickPermissionOptionId(allowOnly, "observer"), null);
+  assert.equal(pickPermissionOptionId(allowOnly, "confirm"), "opt-allow-1");
+
+  const withReject = [
+    { optionId: "opt-allow-1", kind: "allow_once" },
+    { optionId: "opt-reject-1", kind: "reject_once" },
+  ];
+  assert.equal(pickPermissionOptionId(withReject, "observer"), "opt-reject-1");
 });
 
 test("extractAgyAcpModels extracts availableModels and currentModelId from session/new", () => {
@@ -133,6 +173,22 @@ test("runAgyAcpTurn completes initialize, session/new, session/set_model, stream
       });
       send({
         jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "agy-sess-1",
+          update: { sessionUpdate: "tool_call", toolCallId: "tc-1", title: "shell", rawInput: { cmd: "ls" } },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "agy-sess-1",
+          update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", title: "shell", status: "completed", rawOutput: "ok" },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
         id: msg.id,
         result: { stopReason: "end_turn" },
       });
@@ -146,21 +202,141 @@ test("runAgyAcpTurn completes initialize, session/new, session/set_model, stream
     permissionMode: "auto",
     spawnImpl,
     emitter: {
-      session: (id) => events.push(["session", id]),
-      reasoningDelta: (t) => events.push(["thought", t]),
+      sessionId: (id) => events.push(["sessionId", id]),
+      reasoning: (t) => events.push(["thought", t]),
       reasoningEnd: () => events.push(["thoughtEnd"]),
-      textDelta: (t) => events.push(["text", t]),
+      text: (t) => events.push(["text", t]),
+      toolCall: (name, args, id) => events.push(["toolCall", name, args, id]),
+      toolResult: (id, output, name) => events.push(["toolResult", id, output, name]),
+      emitDone: () => events.push(["done"]),
     },
   });
 
   assert.equal(result.sessionId, "agy-sess-1");
   assert.deepEqual(methods, ["initialize", "session/new", "session/set_model", "session/prompt"]);
   assert.deepEqual(events, [
-    ["session", "agy-sess-1"],
+    ["sessionId", "agy-sess-1"],
     ["thought", "thinking..."],
     ["thoughtEnd"],
     ["text", "Hello from AGY"],
+    ["toolCall", "shell", { cmd: "ls" }, "tc-1"],
+    ["toolResult", "tc-1", "ok", "shell"],
+    ["done"],
   ]);
+});
+
+test("runAgyAcpTurn rechecks assertSessionValid after session/set_model before session/prompt", async () => {
+  const methods = [];
+  let checks = 0;
+  const spawnImpl = () => createFakeAcpChild((msg, send) => {
+    if (msg.method) methods.push(msg.method);
+    if (msg.method === "initialize") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === "session/new") {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { sessionId: "agy-sess-2", models: { currentModelId: "m1", availableModels: [] } },
+      });
+    } else if (msg.method === "session/set_model") {
+      send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    } else if (msg.method === "session/prompt") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+  });
+
+  await assert.rejects(
+    runAgyAcpTurn({
+      prompt: "hello",
+      cwd: process.cwd(),
+      model: "m2",
+      spawnImpl,
+      assertSessionValid: () => {
+        checks += 1;
+        if (checks === 2) throw new Error("AI privacy policy changed");
+      },
+      emitter: { sessionId: () => {}, emitDone: () => assert.fail("should not emitDone") },
+    }),
+    /AI privacy policy changed/,
+  );
+
+  assert.equal(checks, 2);
+  assert.deepEqual(methods, ["initialize", "session/new", "session/set_model"]);
+});
+
+test("runAgyAcpTurn replays historySeed when session/resume falls back to session/new", async () => {
+  let receivedPrompt = "";
+  const spawnImpl = () => createFakeAcpChild((msg, send) => {
+    if (msg.method === "initialize") {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } },
+      });
+    } else if (msg.method === "session/resume") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32001, message: "session not found" } });
+    } else if (msg.method === "session/new") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-fresh-1" } });
+    } else if (msg.method === "session/prompt") {
+      receivedPrompt = msg.params.prompt.map((b) => b.text).join("");
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+  });
+
+  const res = await runAgyAcpTurn({
+    prompt: "follow-up question",
+    historySeed: "<conversation_history>previous turn</conversation_history>",
+    resumeSessionId: "stale-sess-id",
+    cwd: process.cwd(),
+    spawnImpl,
+    emitter: { sessionId: () => {}, emitDone: () => {} },
+  });
+
+  assert.equal(res.sessionId, "agy-fresh-1");
+  assert.match(receivedPrompt, /previous turn/);
+  assert.match(receivedPrompt, /follow-up question/);
+});
+
+test("runAgyAcpTurn keeps SIGKILL abort escalation active when child ignores SIGTERM", async () => {
+  const signals = [];
+  const ac = new AbortController();
+  const spawnImpl = () => {
+    const child = createFakeAcpChild((msg, send) => {
+      if (msg.method === "initialize") {
+        send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+      } else if (msg.method === "session/new") {
+        send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-abort-1" } });
+      } else if (msg.method === "session/prompt") {
+        // Trigger abort while prompt is in flight
+        setTimeout(() => ac.abort(), 10);
+      }
+    });
+    child.kill = (sig) => {
+      signals.push(sig);
+      if (sig === "SIGKILL" && child.exitCode === null) {
+        child.exitCode = 137;
+        child.signalCode = "SIGKILL";
+        child.emit("close", 137);
+      }
+      return true;
+    };
+    return child;
+  };
+
+  await assert.rejects(
+    runAgyAcpTurn({
+      prompt: "hang",
+      cwd: process.cwd(),
+      signal: ac.signal,
+      abortGraceMs: 40,
+      spawnImpl,
+      emitter: { sessionId: () => {}, emitDone: () => assert.fail("should not emitDone on abort") },
+    }),
+    /Turn aborted/,
+  );
+
+  assert.ok(signals.includes("SIGTERM"), `expected SIGTERM in ${JSON.stringify(signals)}`);
+  assert.ok(signals.includes("SIGKILL"), `expected SIGKILL in ${JSON.stringify(signals)}`);
 });
 
 test("listAgyAcpModels returns catalog from ACP session/new", async () => {

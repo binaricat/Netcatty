@@ -50,33 +50,54 @@ function buildAgyAcpSpawnArgs({ permissionMode } = {}) {
   return args;
 }
 
+function toAcpNameValuePairs(input) {
+  if (Array.isArray(input)) {
+    const pairs = [];
+    for (const entry of input) {
+      if (!entry || typeof entry !== "object") continue;
+      const name = typeof entry.name === "string" ? entry.name.trim() : "";
+      if (!name) continue;
+      pairs.push({ name, value: String(entry.value ?? "") });
+    }
+    return pairs;
+  }
+  if (input && typeof input === "object") {
+    return Object.entries(input).map(([k, v]) => ({ name: k, value: String(v ?? "") }));
+  }
+  return [];
+}
+
 /**
- * Convert Netcatty's injected MCP server map into ACP `mcpServers` entries.
+ * Convert Netcatty's injected MCP server configs into ACP `mcpServers` entries.
+ * Supports both the canonical array shape returned by `buildInjectedMcpServers()`
+ * (`[{ name, type: 'stdio', command, args, env: [{ name, value }] }]`) and
+ * keyed `{ [name]: cfg }` maps.
  */
 function formatAgyAcpMcpServers(injectedMcpServers) {
   if (!injectedMcpServers || typeof injectedMcpServers !== "object") return [];
+  const entries = Array.isArray(injectedMcpServers)
+    ? injectedMcpServers
+      .filter((cfg) => cfg && typeof cfg === "object")
+      .map((cfg) => [String(cfg.name || "").trim(), cfg])
+    : Object.entries(injectedMcpServers);
   const servers = [];
-  for (const [name, cfg] of Object.entries(injectedMcpServers)) {
+  for (const [rawName, cfg] of entries) {
     if (!cfg || typeof cfg !== "object") continue;
+    const name = String(cfg.name || rawName || "").trim();
+    if (!name) continue;
     if (cfg.url && (cfg.type === "http" || cfg.type === "sse" || !cfg.command)) {
-      const headers = cfg.headers && typeof cfg.headers === "object"
-        ? Object.entries(cfg.headers).map(([k, v]) => ({ name: k, value: String(v ?? "") }))
-        : [];
       servers.push({
         type: cfg.type === "sse" ? "sse" : "http",
         name,
         url: String(cfg.url),
-        headers,
+        headers: toAcpNameValuePairs(cfg.headers),
       });
     } else if (cfg.command) {
-      const env = cfg.env && typeof cfg.env === "object"
-        ? Object.entries(cfg.env).map(([k, v]) => ({ name: k, value: String(v ?? "") }))
-        : [];
       servers.push({
         name,
         command: String(cfg.command),
         args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
-        env,
+        env: toAcpNameValuePairs(cfg.env),
       });
     }
   }
@@ -231,6 +252,9 @@ function pickPermissionOptionId(options, permissionMode) {
     const match = options.find((opt) => opt?.kind === kind && opt?.optionId);
     if (match) return match.optionId;
   }
+  // In observer mode, never fall back to an allow option; returning null
+  // instructs the permission handler to reply with { outcome: "cancelled" }.
+  if (!allow) return null;
   return options[0]?.optionId || null;
 }
 
@@ -368,6 +392,7 @@ function createAcpRpcClient(child, { onNotification, onRequest } = {}) {
  */
 async function runAgyAcpTurn({
   prompt,
+  historySeed,
   attachments,
   cwd,
   model,
@@ -380,6 +405,7 @@ async function runAgyAcpTurn({
   signal,
   assertSessionValid,
   spawnImpl = spawn,
+  abortGraceMs = AGY_ACP_ABORT_GRACE_MS,
 } = {}) {
   const resolvedCwd = resolveAgyAcpCwd(cwd);
   const args = buildAgyAcpSpawnArgs({ permissionMode });
@@ -405,7 +431,7 @@ async function runAgyAcpTurn({
       const text = extractTextFromContent(update.content);
       if (text) {
         reasoningState.reasoningOpen = true;
-        emitter?.reasoningDelta?.(text);
+        emitter?.reasoning?.(text);
       }
       return;
     }
@@ -414,7 +440,7 @@ async function runAgyAcpTurn({
       const text = extractTextFromContent(update.content);
       if (text) {
         emitCloseReasoning();
-        emitter?.textDelta?.(text);
+        emitter?.text?.(text);
       }
       return;
     }
@@ -425,35 +451,23 @@ async function runAgyAcpTurn({
       const toolName = String(update.title || update.name || update.kind || "tool");
       if (toolCallId && !startedTools.has(toolCallId)) {
         startedTools.add(toolCallId);
-        emitter?.toolCallStart?.({
-          id: toolCallId,
-          name: toolName,
-          arguments: update.rawInput ?? {},
-        });
+        emitter?.toolCall?.(toolName, update.rawInput ?? {}, toolCallId);
       }
       return;
     }
 
     if (kind === "tool_call_update") {
       const toolCallId = String(update.toolCallId || update.id || "");
+      const toolName = String(update.title || update.name || "tool");
       const status = String(update.status || "").toLowerCase();
       if (toolCallId && !startedTools.has(toolCallId) && (update.title || update.name)) {
         emitCloseReasoning();
         startedTools.add(toolCallId);
-        emitter?.toolCallStart?.({
-          id: toolCallId,
-          name: String(update.title || update.name || "tool"),
-          arguments: update.rawInput ?? {},
-        });
+        emitter?.toolCall?.(toolName, update.rawInput ?? {}, toolCallId);
       }
       if (toolCallId && (status === "completed" || status === "failed" || status === "cancelled")) {
         const resultText = sharedResultToText(update.rawOutput ?? update.content ?? "");
-        emitter?.toolCallResult?.({
-          toolCallId,
-          toolName: String(update.title || update.name || "tool"),
-          result: resultText,
-          isError: status === "failed" || status === "cancelled",
-        });
+        emitter?.toolResult?.(toolCallId, resultText, toolName);
       }
     }
   };
@@ -476,11 +490,11 @@ async function runAgyAcpTurn({
     },
   });
 
-  let settled = false;
+  let childExited = false;
   const abortGuard = attachAbortGraceKill(child, {
     signal,
-    abortGraceMs: AGY_ACP_ABORT_GRACE_MS,
-    isSettled: () => settled,
+    abortGraceMs,
+    isSettled: () => childExited,
     onBeforeSignal() {
       if (activeSessionId) {
         rpc.notify("session/cancel", { sessionId: activeSessionId });
@@ -491,16 +505,22 @@ async function runAgyAcpTurn({
 
   const exitPromise = new Promise((resolve) => {
     child.once("error", (err) => {
+      childExited = true;
+      abortGuard.clearTimer();
       rpc.rejectAll(err);
       resolve({ code: null, error: err });
     });
     child.once("close", (code) => {
+      childExited = true;
+      abortGuard.clearTimer();
       const stderrText = stderrCollector.text().trim();
       const suffix = stderrText ? `: ${stderrText.slice(-500)}` : "";
       rpc.rejectAll(new Error(`Antigravity ACP exited with code ${code}${suffix}`));
       resolve({ code, error: null });
     });
   });
+
+  let turnSucceeded = false;
 
   try {
     const initResult = await rpc.request("initialize", {
@@ -514,6 +534,7 @@ async function runAgyAcpTurn({
     const mcpServers = formatAgyAcpMcpServers(injectedMcpServers);
 
     let sessionResult = null;
+    let resumedNativeSession = false;
     if (resumeSessionId) {
       const resumeMethod = sessionCaps.resume ? "session/resume" : (caps.loadSession || caps.load_session ? "session/load" : null);
       if (resumeMethod) {
@@ -524,6 +545,7 @@ async function runAgyAcpTurn({
             mcpServers,
           });
           activeSessionId = sessionResult?.sessionId || resumeSessionId;
+          resumedNativeSession = true;
         } catch {
           // Fall through to creating a fresh ACP session.
           sessionResult = null;
@@ -546,7 +568,7 @@ async function runAgyAcpTurn({
     if (typeof assertSessionValid === "function") {
       assertSessionValid(activeSessionId);
     }
-    emitter?.session?.(activeSessionId);
+    emitter?.sessionId?.(activeSessionId);
 
     const requestedModel = String(model || "").trim();
     const currentModelId = String(sessionResult?.models?.currentModelId || "").trim();
@@ -561,10 +583,20 @@ async function runAgyAcpTurn({
       }
     }
 
+    // Recheck privacy/abort guard immediately before sending the prompt,
+    // because session/set_model introduces an async wait.
+    if (typeof assertSessionValid === "function") {
+      assertSessionValid(activeSessionId);
+    }
+
+    const effectivePrompt = resumeSessionId && !resumedNativeSession && typeof historySeed === "string" && historySeed.trim()
+      ? `${historySeed.trim()}\n\n${String(prompt || "")}`
+      : prompt;
+
     acceptUpdates = true;
     const promptResult = await rpc.request("session/prompt", {
       sessionId: activeSessionId,
-      prompt: buildAgyPromptBlocks(prompt, attachments),
+      prompt: buildAgyPromptBlocks(effectivePrompt, attachments),
     });
 
     emitCloseReasoning();
@@ -577,22 +609,39 @@ async function runAgyAcpTurn({
       }
     }
 
+    turnSucceeded = true;
     return { sessionId: activeSessionId };
   } finally {
-    settled = true;
-    abortGuard.dispose();
     try {
       child.stdin?.end();
     } catch {
       // ignore
     }
-    if (child.exitCode === null && child.signalCode === null) {
-      signalProcessTree(child, "SIGTERM");
+    if (signal?.aborted) {
+      // Keep abortGuard's SIGKILL escalation active until the child actually exits.
+      await Promise.race([
+        exitPromise,
+        new Promise((resolve) => setTimeout(resolve, abortGraceMs + 500)),
+      ]);
+      if (!childExited && child.exitCode === null && child.signalCode === null) {
+        signalProcessTree(child, "SIGKILL");
+      }
+    } else {
+      if (!childExited && child.exitCode === null && child.signalCode === null) {
+        signalProcessTree(child, "SIGTERM");
+      }
+      await Promise.race([
+        exitPromise,
+        new Promise((resolve) => setTimeout(resolve, 500)),
+      ]);
+      if (!childExited && child.exitCode === null && child.signalCode === null) {
+        signalProcessTree(child, "SIGKILL");
+      }
     }
-    await Promise.race([
-      exitPromise,
-      new Promise((resolve) => setTimeout(resolve, 500)),
-    ]);
+    abortGuard.dispose();
+    if (turnSucceeded && !signal?.aborted) {
+      emitter?.emitDone?.();
+    }
   }
 }
 
@@ -706,6 +755,7 @@ module.exports = {
   AGY_ACP_PROTOCOL_VERSION,
   buildAgyAcpSpawnArgs,
   formatAgyAcpMcpServers,
+  pickPermissionOptionId,
   parseAgyModelsCliOutput,
   extractAgyAcpModels,
   runAgyAcpTurn,
