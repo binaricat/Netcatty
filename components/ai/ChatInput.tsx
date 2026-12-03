@@ -43,7 +43,7 @@ import {
   type UserSkillSlashOption,
 } from '../../infrastructure/ai/quickMessages';
 import { SlashCommandPicker } from './SlashCommandPicker';
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { createPortal } from 'react-dom';
 import type { FormEvent } from 'react';
@@ -556,7 +556,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   ), []);
 
   const lastValueRevisionRef = useRef(valueRevision);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const revisionChanged = valueRevision !== lastValueRevisionRef.current;
     lastValueRevisionRef.current = valueRevision;
     if (!revisionChanged && value === pushedParentTextRef.current) return;
@@ -578,13 +578,20 @@ const ChatInput: React.FC<ChatInputProps> = ({
     onChange(next);
   }, [onChange, syncHasComposerText]);
 
+  const syncUncommittedComposerText = useCallback(() => {
+    const current = readComposerText();
+    if (current !== pushedParentTextRef.current) {
+      commitComposerText(current);
+    }
+  }, [commitComposerText, readComposerText]);
+
   const parkedRef = useRef(parked);
   useEffect(() => {
     const becameParked = parked && !parkedRef.current;
     parkedRef.current = parked;
     if (!becameParked) return;
-    commitComposerText(readComposerText());
-  }, [commitComposerText, parked, readComposerText]);
+    syncUncommittedComposerText();
+  }, [parked, syncUncommittedComposerText]);
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -1416,7 +1423,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
               setAiComposerComposing(false);
               handleInputChange(e.currentTarget.value);
             }}
-            onBlur={() => commitComposerText(readComposerText())}
+            onBlur={syncUncommittedComposerText}
             onKeyDown={handleTextareaKeyDown}
             placeholder={placeholder || (isStreaming && canSteer ? t('ai.codex.steer.placeholder') : defaultPlaceholder)}
             disabled={composerDisabled}

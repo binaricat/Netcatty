@@ -128,3 +128,64 @@ test('restored workspace enters a blank draft when New Chat is clicked', async (
   container.remove();
   dom.window.close();
 });
+
+test('async clearDraftForScope propagates draft removal to sibling useAIState subscribers', async () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://localhost',
+  });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: dom.window });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: dom.window.document });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: dom.window.localStorage });
+  Object.defineProperty(globalThis, 'CustomEvent', { configurable: true, value: dom.window.CustomEvent });
+  Object.defineProperty(globalThis, 'Event', { configurable: true, value: dom.window.Event });
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true });
+
+  let writer: ReturnType<typeof useAIState> | null = null;
+  let readerDraftText: string | undefined;
+
+  function Writer() {
+    writer = useAIState();
+    return null;
+  }
+
+  function Reader() {
+    useAIState();
+    const state = useAISessionsStore();
+    readerDraftText = state.draftsByScope[SCOPE_KEY]?.text;
+    return <span data-draft={readerDraftText ?? ''} />;
+  }
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <>
+        <Writer />
+        <Reader />
+      </>,
+    );
+  });
+
+  await act(async () => {
+    writer!.updateDraft(SCOPE_KEY, 'catty', () => ({
+      text: 'sent message',
+      agentId: 'catty',
+      attachments: [],
+      selectedUserSkillSlugs: [],
+      updatedAt: Date.now(),
+    }));
+  });
+
+  await act(async () => {
+    await Promise.resolve();
+    writer!.clearDraftForScope(SCOPE_KEY);
+  });
+
+  assert.equal(readerDraftText, undefined);
+  assert.equal(container.querySelector('span')?.dataset.draft, '');
+
+  await act(async () => root.unmount());
+  container.remove();
+  dom.window.close();
+});
