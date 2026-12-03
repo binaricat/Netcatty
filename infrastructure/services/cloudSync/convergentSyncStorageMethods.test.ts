@@ -4,10 +4,18 @@ import test from 'node:test';
 import { createConvergentSyncStateFromPayload } from '../../../domain/convergentSync/index.ts';
 import { SYNC_STORAGE_KEYS, type MasterKeyConfig, type SyncPayload } from '../../../domain/sync.ts';
 import {
+  clearConvergentSyncStorageImpl,
+  loadConvergentProviderBaselineImpl,
   loadConvergentReplicaImpl,
   reencryptSyncStorageImpl,
+  saveConvergentProviderBaselineImpl,
   saveConvergentReplicaImpl,
 } from './convergentSyncStorageMethods.ts';
+import { installFakeIndexedDb } from '../../../application/state/testSupport/fakeIndexedDb.ts';
+import {
+  idbGetSyncBlob,
+  resetSyncBlobIdbForTests,
+} from './syncBlobIdbStorage.ts';
 import {
   decryptLocalStorageValue,
   encryptLocalStorageValue,
@@ -257,8 +265,7 @@ test('failed local re-encryption leaves the active master key unchanged', async 
   }
 });
 
-test('real verified unlock keys decrypt existing records and survive master-key rotation', async () => {
-  const oldConfig = await EncryptionService.createMasterKeyConfig('old-integration-fixture');
+test('real verified unlock keys decrypt existing records and survive master-key rotation', async () => {  const oldConfig = await EncryptionService.createMasterKeyConfig('old-integration-fixture');
   const oldUnlocked = await EncryptionService.unlockMasterKey('old-integration-fixture', oldConfig);
   assert.ok(oldUnlocked);
   const record = { fixture: 'private sync baseline', revision: 7 };
@@ -289,4 +296,143 @@ test('real verified unlock keys decrypt existing records and survive master-key 
   assert.ok(reopened);
   assert.deepEqual(await decryptLocalStorageValue(rotatedCiphertext, reopened.derivedKey), record);
   assert.equal(await EncryptionService.unlockMasterKey('old-integration-fixture', subject.state.masterKeyConfig), null);
+});
+
+function baselineRecord(
+  state: ReturnType<typeof createConvergentSyncStateFromPayload>,
+  provider: 's3' = 's3',
+) {
+  return {
+    schemaVersion: 2 as const,
+    provider,
+    remoteVersion: 7,
+    remoteUpdatedAt: NOW,
+    remoteDeviceId: 'device-b',
+    materializedPayload: payload(),
+    state,
+  };
+}
+
+function withFakeIndexedDb<T>(run: () => Promise<T>): Promise<T> {
+  resetSyncBlobIdbForTests();
+  const fake = installFakeIndexedDb();
+  return run().finally(() => {
+    fake.restore();
+    resetSyncBlobIdbForTests();
+  });
+}
+
+test('convergent replica and provider baselines persist in IndexedDB, not localStorage', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const baseline = baselineRecord(state);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+
+    await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state, updatedAt: NOW });
+    await saveConvergentProviderBaselineImpl.call(subject, baseline);
+
+    assert.equal(storage.has(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), false);
+    assert.equal(storage.has(baselineKey), false);
+    assert.equal(typeof await idbGetSyncBlob(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), 'string');
+    assert.equal(typeof await idbGetSyncBlob(baselineKey), 'string');
+
+    assert.equal((await loadConvergentReplicaImpl.call(subject))?.updatedAt, NOW);
+    const loaded = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+    assert.equal(loaded?.provider, 's3');
+    assert.equal(loaded?.remoteVersion, 7);
+  });
+});
+
+test('legacy localStorage convergent records migrate to IndexedDB on first read', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const baseline = baselineRecord(state);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+    storage.set(
+      SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
+      await encryptLocalStorageValue({ schemaVersion: 2, state, updatedAt: NOW }, encryptionKey),
+    );
+    storage.set(baselineKey, await encryptLocalStorageValue(baseline, encryptionKey));
+
+    assert.deepEqual((await loadConvergentReplicaImpl.call(subject))?.state, state);
+    const loaded = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+    assert.equal(loaded?.remoteVersion, 7);
+
+    assert.equal(storage.has(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), false);
+    assert.equal(storage.has(baselineKey), false);
+    assert.equal(typeof await idbGetSyncBlob(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), 'string');
+    assert.equal(typeof await idbGetSyncBlob(baselineKey), 'string');
+  });
+});
+
+test('clearing convergent sync state removes IndexedDB and legacy localStorage copies', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+    await saveConvergentProviderBaselineImpl.call(subject, baselineRecord(state));
+    await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state, updatedAt: NOW });
+    storage.set(baselineKey, 'legacy-ciphertext');
+
+    await clearConvergentSyncStorageImpl.call(subject, true);
+
+    assert.equal(await idbGetSyncBlob(baselineKey), null);
+    assert.equal(await idbGetSyncBlob(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), null);
+    assert.equal(storage.has(baselineKey), false);
+    assert.equal(storage.has(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), false);
+  });
+});
+
+test('master key rotation re-encrypts provider baselines stored in IndexedDB', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const oldKey = await key();
+    const newKey = await key();
+    const subject = manager(storage, oldKey);
+    const oldConfig: MasterKeyConfig = {
+      verificationHash: 'old',
+      salt: 'old-salt',
+      kdf: 'PBKDF2',
+      createdAt: NOW,
+    };
+    const newConfig: MasterKeyConfig = { ...oldConfig, verificationHash: 'new', salt: 'new-salt' };
+    storage.set(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, oldConfig);
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+    await saveConvergentProviderBaselineImpl.call(subject, baselineRecord(state));
+
+    await reencryptSyncStorageImpl.call(subject, oldKey, newKey, newConfig);
+
+    const rotated = await idbGetSyncBlob(baselineKey);
+    assert.equal(typeof rotated, 'string');
+    const decrypted = await decryptLocalStorageValue<{ provider: string }>(rotated as string, newKey);
+    assert.equal(decrypted.provider, 's3');
+    await assert.rejects(() => decryptLocalStorageValue(rotated as string, oldKey));
+    assert.equal(storage.has(baselineKey), false);
+    assert.deepEqual(storage.get(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG), newConfig);
+  });
+});
+
+test('provider baselines fall back to localStorage when IndexedDB is unavailable', async () => {
+  const storage = new Map<string, unknown>();
+  const encryptionKey = await key();
+  const subject = manager(storage, encryptionKey);
+  const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+  const baseline = baselineRecord(state);
+  const baselineKey = subject.convergentProviderBaselineKey('s3');
+
+  await saveConvergentProviderBaselineImpl.call(subject, baseline);
+
+  assert.equal(typeof storage.get(baselineKey), 'string');
+  const loaded = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+  assert.equal(loaded?.provider, 's3');
+  assert.equal(loaded?.remoteVersion, 7);
 });

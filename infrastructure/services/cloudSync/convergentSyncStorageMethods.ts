@@ -17,9 +17,11 @@ import {
   encryptLocalStorageValue,
 } from './encryptedLocalStorage';
 import {
+  deleteSyncBlobsFromIdb,
   idbDeleteSyncBlobs,
   idbGetSyncBlob,
   idbPutSyncBlob,
+  idbPutSyncBlobIfAbsent,
   isSyncBlobIdbAvailable,
 } from './syncBlobIdbStorage';
 
@@ -40,6 +42,78 @@ function requireLocalEncryptionKey(manager: any): CryptoKey {
   return key;
 }
 
+/**
+ * Convergent state outgrows the Chromium DOM Storage quota once AI chat
+ * history is synced, so the encrypted replica and provider baselines live in
+ * IndexedDB when it is available (#4661). Legacy localStorage copies are
+ * migrated on read and removed on write.
+ */
+async function saveEncryptedConvergentRecord(
+  manager: any,
+  storageKey: string,
+  encrypted: string,
+  options: { idbLabel: string; localErrorMessage: string },
+): Promise<void> {
+  if (isSyncBlobIdbAvailable()) {
+    await idbPutSyncBlob(storageKey, encrypted, { errorLabel: options.idbLabel });
+    try {
+      manager.removeFromStorage?.(storageKey);
+    } catch (removeError) {
+      console.warn(
+        `[CloudSyncManager] Failed to remove legacy convergent sync key ${storageKey}`,
+        removeError,
+      );
+    }
+    return;
+  }
+  if (manager.saveToStorage(storageKey, encrypted) === false) {
+    throw new Error(options.localErrorMessage);
+  }
+}
+
+async function loadEncryptedConvergentRecord(
+  manager: any,
+  storageKey: string,
+): Promise<unknown> {
+  let idbEncoded: string | null = null;
+  let idbReadable = false;
+  if (isSyncBlobIdbAvailable()) {
+    try {
+      idbEncoded = await idbGetSyncBlob(storageKey);
+      idbReadable = true;
+    } catch (error) {
+      console.warn(
+        `[CloudSyncManager] Failed to read convergent sync record ${storageKey} from IndexedDB; falling back to legacy localStorage`,
+        error,
+      );
+    }
+  }
+  if (idbEncoded !== null) return idbEncoded;
+
+  const legacyEncoded = manager.loadFromStorage(storageKey) as unknown;
+  if (typeof legacyEncoded !== 'string' || !idbReadable) {
+    return legacyEncoded ?? null;
+  }
+
+  try {
+    await idbPutSyncBlobIfAbsent(storageKey, legacyEncoded);
+    try {
+      manager.removeFromStorage?.(storageKey);
+    } catch (removeError) {
+      console.warn(
+        `[CloudSyncManager] Failed to remove migrated legacy convergent sync key ${storageKey}`,
+        removeError,
+      );
+    }
+  } catch (migrateError) {
+    console.warn(
+      `[CloudSyncManager] Failed to migrate ${storageKey} to IndexedDB; keeping legacy localStorage copy`,
+      migrateError,
+    );
+  }
+  return legacyEncoded;
+}
+
 export async function saveConvergentReplicaImpl(
   this: any,
   record: ConvergentReplicaRecordV2,
@@ -51,14 +125,22 @@ export async function saveConvergentReplicaImpl(
     state: canonicalizeConvergentSyncState(record.state),
     updatedAt: record.updatedAt,
   };
-  if (this.saveToStorage(
+  await saveEncryptedConvergentRecord(
+    this,
     SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
     await encryptLocalStorageValue(normalized, requireLocalEncryptionKey(this)),
-  ) === false) throw new Error('Unable to persist convergent sync replica');
+    {
+      idbLabel: 'convergent sync replica',
+      localErrorMessage: 'Unable to persist convergent sync replica',
+    },
+  );
 }
 
 export async function loadConvergentReplicaImpl(this: any): Promise<ConvergentReplicaRecordV2 | null> {
-  const encoded = this.loadFromStorage(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA) as unknown;
+  const encoded = await loadEncryptedConvergentRecord(
+    this,
+    SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
+  );
   if (!encoded) return null;
   if (typeof encoded !== 'string') throw new Error('Convergent replica record is invalid');
   const record = await decryptLocalStorageValue<ConvergentReplicaRecordV2>(
@@ -87,17 +169,25 @@ export async function saveConvergentProviderBaselineImpl(
     materializedPayload: stripConvergentSyncEnvelope(baseline.materializedPayload),
     state: canonicalizeConvergentSyncState(baseline.state),
   };
-  if (this.saveToStorage(
+  await saveEncryptedConvergentRecord(
+    this,
     this.convergentProviderBaselineKey(baseline.provider),
     await encryptLocalStorageValue(normalized, requireLocalEncryptionKey(this)),
-  ) === false) throw new Error(`Unable to persist convergent baseline for ${baseline.provider}`);
+    {
+      idbLabel: `convergent baseline for ${baseline.provider}`,
+      localErrorMessage: `Unable to persist convergent baseline for ${baseline.provider}`,
+    },
+  );
 }
 
 export async function loadConvergentProviderBaselineImpl(
   this: any,
   provider: CloudProvider,
 ): Promise<ConvergentProviderBaselineV2 | null> {
-  const encoded = this.loadFromStorage(this.convergentProviderBaselineKey(provider)) as unknown;
+  const encoded = await loadEncryptedConvergentRecord(
+    this,
+    this.convergentProviderBaselineKey(provider),
+  );
   if (!encoded) return null;
   if (typeof encoded !== 'string') throw new Error(`Convergent baseline for ${provider} is invalid`);
   const baseline = await decryptLocalStorageValue<ConvergentProviderBaselineV2>(
@@ -115,16 +205,37 @@ export async function loadConvergentProviderBaselineImpl(
   };
 }
 
-export function clearConvergentSyncStorageImpl(this: any, confirmed: boolean): void {
-  if (!confirmed) throw new Error('Explicit confirmation is required to remove convergent sync state');
-  this.removeFromStorage(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA);
-  for (const provider of listedProviders(this)) {
-    this.removeFromStorage(this.convergentProviderBaselineKey(provider));
+function convergentStorageKeys(manager: any): string[] {
+  const keys = new Set<string>([SYNC_STORAGE_KEYS.CONVERGENT_REPLICA]);
+  const providers = new Set<CloudProvider>(listedProviders(manager));
+  if (typeof manager?.listRegisteredPluginProviderIds === 'function') {
+    for (const id of manager.listRegisteredPluginProviderIds()) {
+      providers.add(id as CloudProvider);
+    }
   }
+  for (const provider of providers) {
+    keys.add(manager.convergentProviderBaselineKey(provider));
+  }
+  return [...keys];
 }
 
-function syncBlobStorageKeys(manager: any): string[] {
-  const keys = new Set<string>([manager.syncBaseKey()]);
+export async function clearConvergentSyncStorageImpl(
+  this: any,
+  confirmed: boolean,
+): Promise<void> {
+  if (!confirmed) throw new Error('Explicit confirmation is required to remove convergent sync state');
+  const keys = convergentStorageKeys(this);
+  for (const key of keys) {
+    this.removeFromStorage(key);
+  }
+  await deleteSyncBlobsFromIdb(keys);
+}
+
+function idbBackedSyncStorageKeys(manager: any): string[] {
+  const keys = new Set<string>([
+    manager.syncBaseKey(),
+    SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
+  ]);
   if (typeof manager.syncSnapshotsKey === 'function') {
     keys.add(manager.syncSnapshotsKey());
   }
@@ -136,17 +247,12 @@ function syncBlobStorageKeys(manager: any): string[] {
   }
   for (const provider of providers) {
     keys.add(manager.syncBaseKey(provider));
+    if (typeof manager.convergentProviderBaselineKey === 'function') {
+      keys.add(manager.convergentProviderBaselineKey(provider));
+    }
     if (typeof manager.syncSnapshotsKey === 'function') {
       keys.add(manager.syncSnapshotsKey(provider));
     }
-  }
-  return [...keys];
-}
-
-function localOnlyEncryptedSyncKeys(manager: any): string[] {
-  const keys = new Set<string>([SYNC_STORAGE_KEYS.CONVERGENT_REPLICA]);
-  for (const provider of listedProviders(manager)) {
-    keys.add(manager.convergentProviderBaselineKey(provider));
   }
   return [...keys];
 }
@@ -163,8 +269,7 @@ export async function reencryptSyncStorageImpl(
   newKey: CryptoKey,
   newConfig: MasterKeyConfig,
 ): Promise<void> {
-  const localOnlyKeys = localOnlyEncryptedSyncKeys(this);
-  const idbBlobKeys = syncBlobStorageKeys(this);
+  const idbBlobKeys = idbBackedSyncStorageKeys(this);
   const idbAvailable = isSyncBlobIdbAvailable();
   const previousConfig = (
     this.loadFromStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG)
@@ -175,18 +280,6 @@ export async function reencryptSyncStorageImpl(
   const idbOriginals = new Map<string, string | null>();
   const idbReplacements = new Map<string, string>();
   const legacyKeysToRemove: string[] = [];
-
-  for (const key of localOnlyKeys) {
-    const encoded = this.loadFromStorage(key) as unknown;
-    if (encoded == null) {
-      localOriginals.set(key, null);
-      continue;
-    }
-    if (typeof encoded !== 'string') throw new Error(`Encrypted sync record ${key} is invalid`);
-    localOriginals.set(key, encoded);
-    const value = await decryptLocalStorageValue<unknown>(encoded, oldKey);
-    localReplacements.set(key, await encryptLocalStorageValue(value, newKey));
-  }
 
   for (const key of idbBlobKeys) {
     const legacyEncoded = this.loadFromStorage(key) as unknown;
