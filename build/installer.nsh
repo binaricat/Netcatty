@@ -160,14 +160,15 @@
   ${andIf} ${FileExists} "$oldDesktopLink"
     Rename "$oldDesktopLink" "$newDesktopLink"
     WinShell::UninstShortcut "$oldDesktopLink"
-    WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
-    System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
-  ${elseIfNot} ${FileExists} "$newDesktopLink"
-    CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
-    ClearErrors
-    WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
-    System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
   ${endif}
+
+  ; #4672: Always rewrite the .lnk from the newly installed $appExe so in-app
+  ; updates do not leave an existing desktop shortcut with a stale/blank icon.
+  CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+  ClearErrors
+  WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
+  System::Call 'Shell32::SHChangeNotify(i 0x00002000, i 0x0005, w "$newDesktopLink", i 0)'
+  System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
 !macroend
 
 !macro removeDesktopShortcut
