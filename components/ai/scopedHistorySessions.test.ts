@@ -298,3 +298,11 @@ test("implicit workspace auto-resume excludes other-workspace rank-1 chats after
     "chat-member",
   );
 });
+
+test("renaming an older chat preserves its position within a scope", () => {
+  const scope = { type: "terminal", targetId: "term-1" } as const;
+  const renamed = { ...createSession("older", scope, 1), updatedAt: 3 };
+  const recent = createSession("recent", scope, 2);
+  const history = getScopedHistorySessions([renamed, recent], "terminal", "term-1", [], new Set());
+  assert.deepEqual(history.map(session => session.id), ["recent", "older"]);
+});

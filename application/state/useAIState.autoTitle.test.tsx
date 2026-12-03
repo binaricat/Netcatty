@@ -343,3 +343,23 @@ test('autoTitleSession respects autoLlmTitle=false and removeProvider clears dan
     await cleanup();
   }
 });
+
+test('a queued regeneration preserves a title renamed before its request starts', async () => {
+  const session = untitledSession();
+  let calls = 0;
+  const { capture, cleanup } = await setupHook({
+    sessions: [session],
+    providers: [providerA],
+    activeProviderId: providerA.id,
+    generateSessionTitle: async () => { calls += 1; return 'Generated'; },
+  });
+  try {
+    await act(async () => { capture.ai!.updateSessionTitle(session.id, 'Manual'); });
+    const result = await capture.ai!.regenerateSessionTitle(session.id, session.title);
+    assert.deepEqual(result, { status: 'unchanged', title: 'Manual' });
+    assert.equal(calls, 0);
+    assert.equal(capture.sessions[0].title, 'Manual');
+  } finally {
+    await cleanup();
+  }
+});

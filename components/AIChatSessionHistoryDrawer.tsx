@@ -9,6 +9,7 @@ import { Input } from './ui/input';
 import { ScrollArea } from './ui/scroll-area';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import { SESSION_HISTORY_ROW_CLASSNAMES } from './ai/sessionHistoryLayout';
+import { getSessionLastMessageAt } from './ai/globalSessionManagerRows';
 import { GlobalSessionSelectionContext } from './ai/sessionHistorySelectionContext';
 import { useSessionHistorySearch } from '../application/state/useSessionHistorySearch';
 
@@ -295,7 +296,7 @@ export const SessionHistoryDrawer: React.FC<SessionHistoryDrawerProps> = ({
             )}
             {displayedSessions.map((session) => {
               const isActive = session.id === activeSessionId;
-              const time = new Date(session.updatedAt);
+              const time = new Date(getSessionLastMessageAt(session));
               const timeStr = formatRelativeTime(time, t);
 
               return (
