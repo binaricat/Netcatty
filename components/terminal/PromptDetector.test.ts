@@ -81,8 +81,8 @@ test('recognizes the macOS Bash and sh login prompt without swallowing typed inp
   }
 });
 
-test('a host:path prompt preserves recalled input even when the command ends with a prompt marker', () => {
-  for (const prompt of ['host:~/repo$ ', 'host:repo$ ']) {
+test('a host prompt preserves recalled input even when the command ends with a prompt marker', () => {
+  for (const prompt of ['host:~/repo$ ', 'host:repo$ ', 'host: ']) {
     const input = 'echo value$';
     const text = prompt + input;
     const term = createPaddedFakeTerm(text, stringCellWidth(text)) as never;

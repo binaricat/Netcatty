@@ -869,7 +869,8 @@ function findPromptBoundary(lineText: string, macShellCwd?: string | null): numb
   // macOS /etc/bashrc prints hostname:basename username$. Match the verified
   // directory literally so a recalled command cannot become part of the prompt.
   if (macShellCwd) {
-    const hostPrefix = /^[\w.-]+:/.exec(lineText)?.[0];
+    // A colon followed by whitespace already ends a host-only prompt.
+    const hostPrefix = /^[\w.-]+:(?=\S)/.exec(lineText)?.[0];
     if (hostPrefix) {
       const rest = lineText.slice(hostPrefix.length);
       const basename = macShellCwd.split('/').at(-1) || '/';
