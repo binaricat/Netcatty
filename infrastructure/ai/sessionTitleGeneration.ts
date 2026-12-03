@@ -366,7 +366,8 @@ export async function generateSessionLlmTitle(
 
   const generate = options.generateTextImpl ?? generateText;
   const createModel = options.createModelImpl ?? createModelFromConfig;
-  const titleSessionId = `title_${options.chatSessionId}`;
+  // Clearing a privacy session retires its identity, including for later title requests.
+  const titleSessionId = `title_${crypto.randomUUID()}`;
   const privacyBridge = options.privacyBridge ?? getPrivacyBridge();
   try {
     const privacy = privacyBridge

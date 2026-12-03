@@ -190,7 +190,7 @@ test('generateSessionLlmTitle redacts >600-char PEM private keys BEFORE truncati
       { messages: [{ role: 'user', content: userText }] },
       {
         config,
-        chatSessionId: `pem-${label.replace(/\s+/g, '-')}`,
+        chatSessionId: 'same-chat',
         privacyBridge: bridge,
         createModelImpl: () => fakeModel,
       },
@@ -203,6 +203,7 @@ test('generateSessionLlmTitle redacts >600-char PEM private keys BEFORE truncati
   }
 
   assert.equal(clearedSessions.length, 2);
+  assert.notEqual(clearedSessions[0], clearedSessions[1]);
 });
 
 test('generateSessionLlmTitle redacts >600-char PEM private keys before truncation even when AI privacy is disabled', async () => {
