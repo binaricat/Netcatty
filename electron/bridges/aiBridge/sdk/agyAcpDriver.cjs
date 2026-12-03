@@ -302,6 +302,15 @@ function extractTextFromContent(content) {
   return "";
 }
 
+function getAgyToolOutput(update) {
+  if (update.rawOutput != null) return sharedResultToText(update.rawOutput);
+  if (!Array.isArray(update.content)) return sharedResultToText(update.content ?? update.error ?? "");
+  return update.content.map((block) => {
+    const payload = block?.type === "content" ? block.content : block;
+    return payload?.type === "text" ? String(payload.text ?? "") : sharedResultToText(payload);
+  }).join("\n");
+}
+
 /**
  * Create a lightweight JSON-RPC 2.0 client over an ACP child process's stdio.
  */
@@ -504,7 +513,7 @@ async function runAgyAcpTurn({
         emitter?.toolCall?.(toolName, update.rawInput ?? {}, toolCallId);
       }
       if (toolCallId && (status === "completed" || status === "failed" || status === "cancelled")) {
-        const resultText = sharedResultToText(update.rawOutput ?? update.content ?? update.error ?? "");
+        const resultText = getAgyToolOutput(update);
         const output = status === "completed" ? resultText
           : JSON.stringify({ ok: false, error: resultText || `Tool call ${status}` });
         emitter?.toolResult?.(toolCallId, output, toolName);

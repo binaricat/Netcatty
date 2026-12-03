@@ -184,7 +184,10 @@ test("runAgyAcpTurn completes initialize, session/new, session/set_model, stream
         method: "session/update",
         params: {
           sessionId: "agy-sess-1",
-          update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed", rawOutput: "ok" },
+          update: {
+            sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed",
+            content: [{ type: "content", content: { type: "text", text: '{"summary":"ok"}' } }],
+          },
         },
       });
       send({
@@ -226,7 +229,7 @@ test("runAgyAcpTurn completes initialize, session/new, session/set_model, stream
     ["thoughtEnd"],
     ["text", "Hello from AGY"],
     ["toolCall", "shell", { cmd: "ls" }, "tc-1"],
-    ["toolResult", "tc-1", "ok", "shell"],
+    ["toolResult", "tc-1", '{"summary":"ok"}', "shell"],
     ["toolCall", "read", {}, "tc-fail"],
     ["toolResult", "tc-fail", JSON.stringify({ ok: false, error: "Permission denied" }), "read"],
     ["done"],
