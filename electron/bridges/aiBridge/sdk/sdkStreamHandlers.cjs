@@ -680,6 +680,7 @@ function shouldReplaySdkHistory({
   if (
     backendKey === "codebuddy"
     || backendKey === "grok"
+    || backendKey === "agy"
     || codexRuntime === "app-server"
   ) {
     return !resumeSessionId;
@@ -1026,9 +1027,9 @@ function registerSdkStreamHandlers(ctx) {
             toolIntegrationMode: effectiveMode,
             onStagedAttachment: (attachment) => stagedAttachments.push(attachment),
           });
-          // Grok may fall back to session/new when resume/load fails; keep a
-          // history seed so that path is not history-less (Codex review #2666).
-          const historySeed = backendKey === "grok" && resumeSessionId && !replayHistory
+          // Grok and Antigravity ACP may fall back to session/new when resume/load
+          // fails; keep a history seed so that path is not history-less (#2666).
+          const historySeed = (backendKey === "grok" || backendKey === "agy") && resumeSessionId && !replayHistory
             ? formatSdkHistoryReplaySection(payload?.historyMessages)
             : "";
           mcpServerBridge.updateAttachmentMetadata?.(stagedAttachments, chatSessionId);
@@ -1139,7 +1140,7 @@ function registerSdkStreamHandlers(ctx) {
             cursorAuthMode: backendKey === "cursor" ? cursorAuthMode : undefined,
             cursorCliBinPath: backendKey === "cursor" ? cursorCliBinPath : undefined,
             grokRuntime: backendKey === "grok" ? grokRuntime : undefined,
-            historySeed: backendKey === "grok" ? protectedHistorySeed : undefined,
+            historySeed: backendKey === "grok" || backendKey === "agy" ? protectedHistorySeed : undefined,
             getTempDir: () => tempDirBridge.getTempDir(),
             injectedMcpServers,
             claudeSettings,

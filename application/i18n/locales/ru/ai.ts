@@ -329,6 +329,16 @@ export const ruAiMessages: Messages = {
   'ai.opencode.v2.mcpSkipped': 'OpenCode 2 не смог подключить инструмент MCP. Чат продолжится без него.',
 
   // MiMo Code
+  'ai.agy.title': 'Antigravity CLI (Beta)',
+  'ai.agy.description': 'Экспериментальная бета-версия: CLI агента Google Antigravity через официальный протокол ACP (agy acp --stdio). Поддержка пока ограничена и не прошла полноценного тестирования — используйте на свой страх и риск. Выполните вход через agy в терминале и выберите его как внешнего агента.',
+  'ai.agy.detecting': 'Поиск…',
+  'ai.agy.detected': 'Найден',
+  'ai.agy.notFound': 'Не найден',
+  'ai.agy.path': 'Путь:',
+  'ai.agy.notFoundHint': 'Не удалось найти agy в PATH. Установите Antigravity CLI или укажите путь к исполняемому файлу ниже.',
+  'ai.agy.customPathPlaceholder': 'например, /usr/local/bin/agy',
+  'ai.agy.check': 'Проверить',
+  'ai.agy.resetPath': 'Сбросить',
   'ai.mimo.title': 'MiMo Code',
   'ai.mimo.description': 'MiMo Code от Xiaomi — форк OpenCode с интерфейсом командной строки. Установите его и настройте провайдеров в его конфигурации, затем выберите MiMo Code как внешнего агента для программирования.',
   'ai.mimo.detecting': 'Поиск…',

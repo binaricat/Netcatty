@@ -308,6 +308,16 @@ export const zhTWAiMessages: Messages = {
   'ai.opencode.v2.mcpSkipped': 'OpenCode 2 無法掛接 MCP 工具，對話會繼續，但沒有該工具。',
 
   // AI MiMo Code（小米 MiMo Code CLI，OpenCode 分支）
+  'ai.agy.title': 'Antigravity CLI（Beta）',
+  'ai.agy.description': 'Beta 測試中：透過官方 Agent Client Protocol（agy acp --stdio）接入 Google Antigravity CLI。目前支援程度有限且未經充分測試，使用請自負風險。請在終端完成 agy 登入後再作為外部程式設計 Agent 使用。',
+  'ai.agy.detecting': '偵測中...',
+  'ai.agy.detected': '已偵測到',
+  'ai.agy.notFound': '未找到',
+  'ai.agy.path': '路徑：',
+  'ai.agy.notFoundHint': '在 PATH 中未找到 agy。請安裝 Antigravity CLI 或在下方指定執行檔路徑。',
+  'ai.agy.customPathPlaceholder': '例如 /usr/local/bin/agy',
+  'ai.agy.check': '檢查',
+  'ai.agy.resetPath': '重設',
   'ai.mimo.title': 'MiMo Code',
   'ai.mimo.description': '小米 MiMo Code CLI（OpenCode 分支）。安裝後在它自己的設定裡設定 provider 和金鑰，偵測到後即可作為外部程式設計 Agent 使用。',
   'ai.mimo.detecting': '偵測中...',

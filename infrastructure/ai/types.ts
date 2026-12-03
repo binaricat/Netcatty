@@ -389,8 +389,8 @@ export interface DiscoveredAgent {
   /** @deprecated Legacy discovery field from the pre-SDK migration. */
   acpCommand?: string;
   acpArgs?: string[];
-  /** SDK backend key (claude|codex|copilot|cursor|codebuddy|opencode|grok|mimo) — the routing value. */
-  sdkBackend?: 'claude' | 'codex' | 'copilot' | 'cursor' | 'codebuddy' | 'opencode' | 'grok' | 'mimo';
+  /** SDK backend key (claude|codex|copilot|agy|cursor|codebuddy|opencode|grok|mimo) — the routing value. */
+  sdkBackend?: 'claude' | 'codex' | 'copilot' | 'agy' | 'cursor' | 'codebuddy' | 'opencode' | 'grok' | 'mimo';
   /** Absolute resolved CLI path (preferred over `path`). */
   binPath?: string;
   installed?: boolean;
@@ -1050,6 +1050,14 @@ export const GROK_MODEL_PRESETS: AgentModelPreset[] = [
   },
 ];
 
+export const AGY_MODEL_PRESETS: AgentModelPreset[] = [
+  { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+  { id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+  { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+  { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+  { id: 'claude-sonnet-5-5-high', name: 'Claude Sonnet 5.5 (High)' },
+];
+
 export function getAgentModelPresets(
   agentCommand?: string,
   sdkBackend?: string,
@@ -1059,6 +1067,7 @@ export function getAgentModelPresets(
   const backend = String(sdkBackend || '').trim().toLowerCase();
   if (backend === 'claude') return CLAUDE_MODEL_PRESETS;
   if (backend === 'codex') return CODEX_MODEL_PRESETS;
+  if (backend === 'agy') return AGY_MODEL_PRESETS;
   if (backend === 'cursor') return CURSOR_MODEL_PRESETS;
   if (backend === 'codebuddy') return CODEBUDDY_MODEL_PRESETS;
   if (backend === 'opencode') return OPENCODE_MODEL_PRESETS;
@@ -1074,6 +1083,7 @@ export function getAgentModelPresets(
   const basename = agentCommand.split(/[\\/]/).pop()?.toLowerCase() ?? '';
   if (basename.startsWith('claude')) return CLAUDE_MODEL_PRESETS;
   if (basename.startsWith('codex')) return CODEX_MODEL_PRESETS;
+  if (basename === 'agy' || basename.startsWith('agy.')) return AGY_MODEL_PRESETS;
   // Cursor CLI login resolves to `cursor-agent` on PATH.
   if (
     basename.startsWith('cursor')
