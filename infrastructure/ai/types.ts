@@ -399,7 +399,7 @@ export interface DiscoveredAgent {
 }
 
 // Web Search types
-export type WebSearchProviderId = 'tavily' | 'exa' | 'bocha' | 'zhipu' | 'searxng';
+export type WebSearchProviderId = 'tavily' | 'exa' | 'bocha' | 'deepseek' | 'zhipu' | 'searxng';
 
 export interface WebSearchConfig {
   providerId: WebSearchProviderId;
@@ -413,6 +413,7 @@ export const WEB_SEARCH_PROVIDER_PRESETS: Record<WebSearchProviderId, { name: st
   tavily: { name: 'Tavily', defaultApiHost: 'https://api.tavily.com', requiresApiKey: true },
   exa: { name: 'Exa', defaultApiHost: 'https://api.exa.ai', requiresApiKey: true },
   bocha: { name: 'Bocha', defaultApiHost: 'https://api.bochaai.com', requiresApiKey: true },
+  deepseek: { name: 'DeepSeek', defaultApiHost: 'https://api.deepseek.com', requiresApiKey: true },
   zhipu: { name: 'Zhipu', defaultApiHost: 'https://open.bigmodel.cn/api/paas/v4', requiresApiKey: true },
   searxng: { name: 'SearXNG', defaultApiHost: '', requiresApiKey: false },
 };
