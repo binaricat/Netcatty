@@ -548,14 +548,21 @@ function getVisibleIdlePrompt(session) {
   if (session.osc133Ready === false) return "";
   if (!matchesOsc133EmptyPrompt(session, view)) return "";
 
-  const { terminalCursorLine } = require("../terminalLogSanitizer.cjs");
-  const cursorLine = terminalCursorLine(tail, view);
+  const { terminalCursorLine, renderCursorBoundScreenText } = require("../terminalLogSanitizer.cjs");
+  const visibleTail = tail.replace(ANSI_CONTROL_STRING_REGEX, "");
+  const cursorLine = terminalCursorLine(visibleTail, view);
   const rightTrimmed = cursorLine.replace(/\s+$/, "");
   if (!rightTrimmed) return "";
   if (session.osc133Ready === true && session._osc133PromptLine != null) {
     // A complete B gives the custom prompt boundary; its unchanged cursor line
     // and lack of continuation are checked above before bypassing shape checks.
     return /\s$/.test(cursorLine) ? `${rightTrimmed} ` : rightTrimmed;
+  }
+  if (KALI_PROMPT_MARKER_LINE_PATTERN.test(rightTrimmed)) {
+    // After readline or zle erases input, verify the host and marker on the
+    // current screen together. The bare marker alone cannot establish readiness.
+    const screen = renderCursorBoundScreenText(visibleTail, view);
+    return screen ? extractTrailingIdlePrompt(screen.trimmedAboveText) : "";
   }
   if (
     !isDefaultPowerShellPromptLine(rightTrimmed)

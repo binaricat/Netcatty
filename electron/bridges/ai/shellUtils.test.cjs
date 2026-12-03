@@ -2110,3 +2110,17 @@ test("trackSessionIdlePrompt and getFreshIdlePrompt accept Kali Linux two-line p
   trackSessionIdlePrompt(session, "\r\nnmap -V\r\nNmap version 7.99\r\n");
   assert.equal(getFreshIdlePrompt(session), "");
 });
+
+test("Kali visible readiness recovers after bash and zsh erase the last character", () => {
+  for (const erase of ["\b\x1b[K", "\b \b"]) {
+    const session = {};
+    const hostLine = "┌──(kali㉿kali)-[~]";
+    trackSessionIdlePrompt(session, hostLine + "\r\n└─$ ");
+    trackSessionIdlePrompt(session, "a");
+    assert.equal(getVisibleIdlePrompt(session), "");
+    trackSessionIdlePrompt(session, erase);
+    assert.equal(getVisibleIdlePrompt(session), hostLine + "\n└─$ ");
+  }
+  assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "text\r\n└─$ a\b\x1b[K" }), "");
+  assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "busy\r\n\x1bPuser@host:~$ \x1b\\" }), "");
+});
