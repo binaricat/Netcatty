@@ -99,14 +99,17 @@ import {
 } from '../../infrastructure/config/storageKeys';
 import { resolveDefaultUiLocale, resolveSupportedLocale } from '../../infrastructure/config/i18n';
 import {
+  addCustomKeyBindingExtra,
   areCustomKeyBindingsEqual,
   nextCustomKeyBindingsSyncVersion,
   parseCustomKeyBindingsStorageRecord,
+  removeCustomKeyBindingExtra,
   resetCustomKeyBinding,
   resolveKeyBindings,
   serializeCustomKeyBindingsStorageRecord,
   shouldApplyIncomingCustomKeyBindingsRecord,
   updateCustomKeyBinding as updateCustomKeyBindingRecord,
+  updateCustomKeyBindingExtra,
 } from '../../domain/customKeyBindings';
 import { resolveGlobalTerminalAppearance, idleThemeUserIntent } from '../../domain/terminalAppearanceRuntime';
 import { DEFAULT_FONT_SIZE, TERMINAL_FONT_AUTO } from '../../infrastructure/config/fonts';
@@ -2131,6 +2134,21 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     setCustomKeyBindings(prev => resetCustomKeyBinding(prev, bindingId, scheme));
   }, [setCustomKeyBindings]);
 
+  // Add a secondary chord that triggers the same action as the default binding
+  const addKeyBindingExtra = useCallback((bindingId: string, scheme: 'mac' | 'pc', newKey: string) => {
+    setCustomKeyBindings(prev => addCustomKeyBindingExtra(prev, bindingId, scheme, newKey));
+  }, [setCustomKeyBindings]);
+
+  // Re-record an existing secondary chord
+  const updateKeyBindingExtra = useCallback((bindingId: string, index: number, scheme: 'mac' | 'pc', newKey: string) => {
+    setCustomKeyBindings(prev => updateCustomKeyBindingExtra(prev, bindingId, index, scheme, newKey));
+  }, [setCustomKeyBindings]);
+
+  // Remove a secondary chord
+  const removeKeyBindingExtra = useCallback((bindingId: string, index: number) => {
+    setCustomKeyBindings(prev => removeCustomKeyBindingExtra(prev, bindingId, index));
+  }, [setCustomKeyBindings]);
+
   // Reset all key bindings to defaults
   const resetAllKeyBindings = useCallback(() => {
     setCustomKeyBindings({});
@@ -2370,6 +2388,9 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     keyBindings,
     customKeyBindings,
     updateKeyBinding,
+    updateKeyBindingExtra,
+    addKeyBindingExtra,
+    removeKeyBindingExtra,
     resetKeyBinding,
     resetAllKeyBindings,
     isHotkeyRecording,

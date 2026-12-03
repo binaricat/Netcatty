@@ -28,8 +28,7 @@ import { setupMcpApprovalBridge } from "../infrastructure/ai/shared/approvalGate
 import { usePluginContributions } from "../application/state/usePluginContributions";
 import { PluginContributionHost } from "./plugins/PluginContributionHost";
 import { PluginPermissionHost } from "./plugins/PluginPermissionHost";
-import { matchesKeyBinding } from "../domain/models";
-import { isPrimaryModifierWBinding } from "../application/state/windowCommandClose";
+import { isNativeCloseTabBound } from "../application/state/windowCommandClose";
 import { getSettingsWindowClassName } from "./settings/settingsWindowChrome";
 
 const LazySettingsApplicationTab = lazy(() => import("./SettingsApplicationTab"));
@@ -351,13 +350,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
     const [activeTab, setActiveTab] = useState("application");
     const [mountedTabs, setMountedTabs] = useState(() => new Set(["application"]));
     const { available: pluginRuntimeAvailable } = usePluginContributions();
-    const closeTabKeyStr = useMemo(() => {
-        if (settings.hotkeyScheme === "disabled") return null;
-        const binding = settings.keyBindings.find((item) => item.action === "closeTab");
-        if (!binding) return null;
-        return settings.hotkeyScheme === "mac" ? binding.mac : binding.pc;
-    }, [settings.hotkeyScheme, settings.keyBindings]);
-    const nativeCommandWClosesSettings = isPrimaryModifierWBinding(closeTabKeyStr, matchesKeyBinding, true);
+    const nativeCommandWClosesSettings = isNativeCloseTabBound(settings.hotkeyScheme, settings.keyBindings, true);
 
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
@@ -644,6 +637,9 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 setDisableTerminalFontZoom={settings.setDisableTerminalFontZoom}
                                 keyBindings={settings.keyBindings}
                                 updateKeyBinding={settings.updateKeyBinding}
+                                addKeyBindingExtra={settings.addKeyBindingExtra}
+                                updateKeyBindingExtra={settings.updateKeyBindingExtra}
+                                removeKeyBindingExtra={settings.removeKeyBindingExtra}
                                 resetKeyBinding={settings.resetKeyBinding}
                                 resetAllKeyBindings={settings.resetAllKeyBindings}
                                 setIsHotkeyRecording={settings.setIsHotkeyRecording}

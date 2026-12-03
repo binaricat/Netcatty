@@ -270,7 +270,7 @@ export function flushQueuedTrayPanelConnectHostsImpl(getCtx: AppContextGetter) {
 }
 
 export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: KeyboardEvent) {
-  const { HOTKEY_DEBUG, closeTabKeyStr, executeHotkeyAction, hotkeyScheme, keyBindings, matchesKeyBinding } = getCtx();
+  const { HOTKEY_DEBUG, executeHotkeyAction, hotkeyScheme, keyBindings, matchesKeyBinding } = getCtx();
 {
     if (
       isTargetInsideRemoteDesktopCapture(e.target, e.composedPath?.bind(e))
@@ -280,8 +280,14 @@ export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: Keybo
     }
 
     const isMac = hotkeyScheme === 'mac';
+    // Secondary chords added in Settings share the action of their default
+    // binding, so every "is this action's shortcut?" check must scan all of them.
+    const matchesActionHotkey = (action: string): boolean => keyBindings.some((binding) => (
+      binding.action === action
+      && matchesKeyBinding(e, isMac ? binding.mac : binding.pc, isMac)
+    ));
     const target = e.target as HTMLElement;
-    const isCloseTabHotkey = closeTabKeyStr ? matchesKeyBinding(e, closeTabKeyStr, isMac) : false;
+    const isCloseTabHotkey = matchesActionHotkey('closeTab');
     const dialogHotkeyScope = target.closest?.('[data-hotkey-close-tab="true"]');
 
     if (isCloseTabHotkey && dialogHotkeyScope) {
@@ -308,15 +314,9 @@ export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: Keybo
       target instanceof HTMLElement &&
       !!target.closest?.(".xterm, .xterm-helper-textarea, .xterm-screen, .xterm-viewport");
 
-    const quickSwitchBinding = keyBindings.find((binding) => binding.action === 'quickSwitch');
-    const quickSwitchKeyStr = quickSwitchBinding ? (isMac ? quickSwitchBinding.mac : quickSwitchBinding.pc) : null;
-    const isQuickSwitchHotkey = quickSwitchKeyStr ? matchesKeyBinding(e, quickSwitchKeyStr, isMac) : false;
-    const paneZoomBinding = keyBindings.find((binding) => binding.action === 'togglePaneZoom');
-    const paneZoomKeyStr = paneZoomBinding ? (isMac ? paneZoomBinding.mac : paneZoomBinding.pc) : null;
-    const isPaneZoomHotkey = paneZoomKeyStr ? matchesKeyBinding(e, paneZoomKeyStr, isMac) : false;
-    const hostTreeBinding = keyBindings.find((binding) => binding.action === 'toggleHostTree');
-    const hostTreeKeyStr = hostTreeBinding ? (isMac ? hostTreeBinding.mac : hostTreeBinding.pc) : null;
-    const isHostTreeHotkey = hostTreeKeyStr ? matchesKeyBinding(e, hostTreeKeyStr, isMac) : false;
+    const isQuickSwitchHotkey = matchesActionHotkey('quickSwitch');
+    const isPaneZoomHotkey = matchesActionHotkey('togglePaneZoom');
+    const isHostTreeHotkey = matchesActionHotkey('toggleHostTree');
 
     if (
       (isFormElement || isMonacoElement)
