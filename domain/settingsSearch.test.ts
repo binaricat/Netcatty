@@ -247,6 +247,7 @@ test("later-added settings retain their tab and sub-tab destinations", () => {
     ["terminal-local-shell-side-panel-auto-open", "terminal", undefined, "settings.terminal.localShellSidePanel.autoOpen"],
     ["terminal-system-manager-process-refresh-interval", "terminal", undefined, "settings.terminal.systemManager.processRefreshInterval"],
     ["ai-chat-history-message-cap", "ai", "tools", "ai.chatHistory.messageCap"],
+    ["ai-chat-history-storage-usage", "ai", "tools", "ai.chatHistory.storageUsage"],
     ["ai-chat-history-auto-llm-title", "ai", "tools", "ai.chatHistory.autoLlmTitle"],
     ["ai-chat-history-title-model", "ai", "tools", "ai.chatHistory.titleModel"],
     ["ai-web-search-max-results", "ai", "search", "ai.webSearch.maxResults"],

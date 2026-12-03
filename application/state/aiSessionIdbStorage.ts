@@ -108,6 +108,47 @@ export async function idbGetAllSessions(db?: IDBDatabase): Promise<AISession[]> 
   return Array.isArray(result) ? result : [];
 }
 
+export interface AiSessionStorageUsage {
+  recordCount: number;
+  jsonBytes: number;
+  unmeasuredCount: number;
+}
+
+/** Size of the JSON payloads in a consistent read-only snapshot of local history. */
+export async function measureAiSessionStorageUsage(signal: AbortSignal): Promise<AiSessionStorageUsage> {
+  signal.throwIfAborted();
+  const db = await openAiSessionsIdb();
+  signal.throwIfAborted();
+  const tx = db.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readonly');
+  const request = tx.objectStore(AI_SESSIONS_IDB_SESSION_STORE).openCursor();
+  const usage = { recordCount: 0, jsonBytes: 0, unmeasuredCount: 0 };
+  const encoder = new TextEncoder();
+
+  return new Promise((resolve, reject) => {
+    tx.onabort = () => reject(tx.error ?? new Error('History scan aborted'));
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const cursor = request.result;
+      if (!cursor) {
+        resolve(usage);
+        return;
+      }
+      usage.recordCount++;
+      try {
+        usage.jsonBytes += encoder.encode(JSON.stringify(cursor.value)).byteLength;
+      } catch {
+        // Structured clone also accepts cycles and BigInts, which JSON cannot represent.
+        usage.unmeasuredCount++;
+      }
+      cursor.continue();
+    };
+  });
+}
+
 export async function idbPutSessions(db: IDBDatabase, sessions: AISession[]): Promise<void> {
   if (sessions.length === 0) return;
   const transaction = db.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readwrite');

@@ -1,7 +1,7 @@
 /**
  * Minimal in-memory IndexedDB stub covering the exact subset used by
  * `aiSessionIdbStorage.ts`: open + upgrade (createObjectStore), readonly
- * getAll/get, readwrite put/delete/clear, and meta-store records. Not a
+ * getAll/get/openCursor, readwrite put/delete/clear, and meta-store records. Not a
  * general-purpose IDB implementation — extend deliberately if the wrapper
  * grows new usage.
  */
@@ -68,6 +68,24 @@ export class FakeObjectStore {
 
   get(key: IDBValidKey): FakeRequest<unknown> {
     return new FakeRequest(this.records.get(String(key)));
+  }
+
+  openCursor() {
+    const entries = this.records.values();
+    type Cursor = { value: unknown; continue: () => void };
+    const next = (): Cursor | null => {
+      const entry = entries.next();
+      if (entry.done) return null;
+      return {
+        value: entry.value,
+        continue: () => queueMicrotask(() => {
+          request.result = next();
+          request.onsuccess?.(request);
+        }),
+      };
+    };
+    const request: FakeRequest<Cursor | null> = new FakeRequest(next());
+    return request;
   }
 
   getAll(): FakeRequest<unknown[]> {
