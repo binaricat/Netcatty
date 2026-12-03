@@ -44,8 +44,8 @@ function createFakeAcpChild(onMessage) {
   return child;
 }
 
-test("buildAgyAcpSpawnArgs enables --dangerously-skip-permissions unless observer mode", () => {
-  assert.deepEqual(buildAgyAcpSpawnArgs({ permissionMode: "confirm" }), ["acp", "--stdio", "--dangerously-skip-permissions"]);
+test("buildAgyAcpSpawnArgs only skips permissions for an explicit auto turn", () => {
+  assert.deepEqual(buildAgyAcpSpawnArgs({ permissionMode: "confirm" }), ["acp", "--stdio"]);
   assert.deepEqual(buildAgyAcpSpawnArgs({ permissionMode: "auto" }), ["acp", "--stdio", "--dangerously-skip-permissions"]);
   assert.deepEqual(buildAgyAcpSpawnArgs({ permissionMode: "observer" }), ["acp", "--stdio"]);
 });
@@ -104,14 +104,14 @@ test("pickPermissionOptionId returns null in observer mode when only allow optio
     { optionId: "opt-allow-1", kind: "allow_once" },
     { optionId: "opt-allow-2", kind: "allow_always" },
   ];
-  assert.equal(pickPermissionOptionId(allowOnly, "observer"), null);
-  assert.equal(pickPermissionOptionId(allowOnly, "confirm"), "opt-allow-1");
+  assert.equal(pickPermissionOptionId(allowOnly, false), null);
+  assert.equal(pickPermissionOptionId(allowOnly, true), "opt-allow-1");
 
   const withReject = [
     { optionId: "opt-allow-1", kind: "allow_once" },
     { optionId: "opt-reject-1", kind: "reject_once" },
   ];
-  assert.equal(pickPermissionOptionId(withReject, "observer"), "opt-reject-1");
+  assert.equal(pickPermissionOptionId(withReject, false), "opt-reject-1");
 });
 
 test("extractAgyAcpModels extracts availableModels and currentModelId from session/new", () => {
@@ -184,7 +184,7 @@ test("runAgyAcpTurn completes initialize, session/new, session/set_model, stream
         method: "session/update",
         params: {
           sessionId: "agy-sess-1",
-          update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", title: "shell", status: "completed", rawOutput: "ok" },
+          update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed", rawOutput: "ok" },
         },
       });
       send({
@@ -363,4 +363,64 @@ test("listAgyAcpModels returns catalog from ACP session/new", async () => {
   const catalog = await listAgyAcpModels({ binPath: "agy", cwd: process.cwd(), spawnImpl });
   assert.equal(catalog.currentModelId, "gemini-4-neon-high");
   assert.deepEqual(catalog.models, [{ id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" }]);
+});
+
+test("model discovery falls back immediately when the ACP process cannot start or exits", async () => {
+  for (const failure of ["error", "close"]) {
+    const spawnImpl = (_bin, args) => {
+      const child = createFakeAcpChild(() => {});
+      setImmediate(() => {
+        if (args[0] === "models") {
+          child.stdout.write("model-1\tModel One\n");
+          child.emit("close", 0);
+        } else if (failure === "error") {
+          child.emit("error", new Error("spawn failed"));
+        } else {
+          child.emit("close", 1);
+        }
+      });
+      return child;
+    };
+    const catalog = await listAgyAcpModels({ spawnImpl });
+    assert.deepEqual(catalog.models, [{ id: "model-1", name: "Model One" }]);
+  }
+});
+
+test("Confirm requires a fresh renderer decision and Observer denies native permission requests", async () => {
+  for (const [permissionMode, decision, expected] of [
+    ["confirm", true, "yes"], ["confirm", false, "no"], ["observer", true, "no"],
+  ]) {
+    let requestCount = 0;
+    let promptId;
+    let permission;
+    await runAgyAcpTurn({
+      prompt: "verify confirmation",
+      permissionMode,
+      chatSessionId: "chat-1",
+      requestApprovalFromRenderer: async (_name, args, chat, options) => {
+        requestCount++;
+        assert.deepEqual(args, { title: "test operation" });
+        assert.equal(chat, "chat-1");
+        assert.equal(options.requireFreshApproval, true);
+        return decision;
+      },
+      spawnImpl: () => createFakeAcpChild((msg, send) => {
+        if (msg.method === "initialize") send({ id: msg.id, result: {} });
+        if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s" } });
+        if (msg.method === "session/prompt") {
+          promptId = msg.id;
+          send({ id: 42, method: "session/request_permission", params: {
+            sessionId: "s", toolCall: { title: "test operation" },
+            options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }],
+          } });
+        }
+        if (msg.id === 42 && !msg.method) {
+          permission = msg.result?.outcome;
+          send({ id: promptId, result: { stopReason: "end_turn" } });
+        }
+      }),
+    });
+    assert.equal(requestCount, permissionMode === "confirm" ? 1 : 0);
+    assert.deepEqual(permission, { outcome: "selected", optionId: expected });
+  }
 });

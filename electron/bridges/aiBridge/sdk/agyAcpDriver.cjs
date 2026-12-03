@@ -44,7 +44,7 @@ function resolveAgyAcpCwd(cwd) {
 function buildAgyAcpSpawnArgs({ permissionMode } = {}) {
   const args = ["acp", "--stdio"];
   const mode = String(permissionMode || "confirm").toLowerCase();
-  if (mode !== "observer") {
+  if (mode === "auto") {
     args.push("--dangerously-skip-permissions");
   }
   return args;
@@ -242,20 +242,15 @@ function buildAgyPromptBlocks(prompt, attachments) {
   return blocks;
 }
 
-function pickPermissionOptionId(options, permissionMode) {
-  if (!Array.isArray(options) || options.length === 0) return null;
-  const allow = String(permissionMode || "confirm").toLowerCase() !== "observer";
-  const preferredKinds = allow
-    ? ["allow_once", "allow_always"]
-    : ["reject_once", "reject_always"];
-  for (const kind of preferredKinds) {
-    const match = options.find((opt) => opt?.kind === kind && opt?.optionId);
-    if (match) return match.optionId;
+function pickPermissionOptionId(options, approved) {
+  if (!Array.isArray(options)) return null;
+  // Renderer approval authorizes this request only.
+  const kinds = approved ? ["allow_once"] : ["reject_once", "reject_always"];
+  for (const kind of kinds) {
+    const option = options.find((entry) => entry?.kind === kind && entry.optionId);
+    if (option) return option.optionId;
   }
-  // In observer mode, never fall back to an allow option; returning null
-  // instructs the permission handler to reply with { outcome: "cancelled" }.
-  if (!allow) return null;
-  return options[0]?.optionId || null;
+  return null;
 }
 
 function extractTextFromContent(content) {
@@ -348,6 +343,7 @@ function createAcpRpcClient(child, { onNotification, onRequest } = {}) {
     }
   };
 
+  child.stdin?.on("error", rejectAll);
   const lineBuffer = createLineBuffer(handleLine);
   child.stdout?.on("data", (chunk) => lineBuffer.push(chunk));
   child.stdout?.on("end", () => lineBuffer.flush());
@@ -398,7 +394,10 @@ async function runAgyAcpTurn({
   model,
   env,
   binPath,
-  permissionMode,
+  permissionMode = "confirm",
+  chatSessionId,
+  requestApprovalFromRenderer,
+  clearPendingApprovals,
   resumeSessionId,
   injectedMcpServers,
   emitter,
@@ -417,12 +416,13 @@ async function runAgyAcpTurn({
   let acceptUpdates = false;
   let activeSessionId = null;
   const reasoningState = { reasoningOpen: false };
-  const startedTools = new Set();
+  const startedTools = new Map();
+  let pendingApprovals = 0;
 
   const emitCloseReasoning = () => closeReasoning(reasoningState, emitter);
 
   const handleSessionUpdate = (params) => {
-    if (!acceptUpdates || !params || typeof params !== "object") return;
+    if (!acceptUpdates || params?.sessionId !== activeSessionId) return;
     const update = params.update;
     if (!update || typeof update !== "object") return;
     const kind = update.sessionUpdate;
@@ -450,7 +450,7 @@ async function runAgyAcpTurn({
       const toolCallId = String(update.toolCallId || update.id || "");
       const toolName = String(update.title || update.name || update.kind || "tool");
       if (toolCallId && !startedTools.has(toolCallId)) {
-        startedTools.add(toolCallId);
+        startedTools.set(toolCallId, toolName);
         emitter?.toolCall?.(toolName, update.rawInput ?? {}, toolCallId);
       }
       return;
@@ -458,11 +458,11 @@ async function runAgyAcpTurn({
 
     if (kind === "tool_call_update") {
       const toolCallId = String(update.toolCallId || update.id || "");
-      const toolName = String(update.title || update.name || "tool");
+      const toolName = startedTools.get(toolCallId) || update.title || update.name;
       const status = String(update.status || "").toLowerCase();
       if (toolCallId && !startedTools.has(toolCallId) && (update.title || update.name)) {
         emitCloseReasoning();
-        startedTools.add(toolCallId);
+        startedTools.set(toolCallId, toolName);
         emitter?.toolCall?.(toolName, update.rawInput ?? {}, toolCallId);
       }
       if (toolCallId && (status === "completed" || status === "failed" || status === "cancelled")) {
@@ -478,9 +478,25 @@ async function runAgyAcpTurn({
         handleSessionUpdate(params);
       }
     },
-    onRequest(method, params) {
+    async onRequest(method, params) {
       if (method === "session/request_permission") {
-        const optionId = pickPermissionOptionId(params?.options, permissionMode);
+        if (!acceptUpdates || params?.sessionId !== activeSessionId || signal?.aborted) {
+          return { outcome: { outcome: "cancelled" } };
+        }
+        let approved = permissionMode === "auto";
+        if (permissionMode === "confirm" && chatSessionId && requestApprovalFromRenderer
+          && pickPermissionOptionId(params.options, true)) {
+          pendingApprovals += 1;
+          try {
+            approved = await requestApprovalFromRenderer(
+              "Antigravity CLI permission", params.toolCall || {}, chatSessionId, { requireFreshApproval: true },
+            );
+          } finally {
+            pendingApprovals -= 1;
+          }
+        }
+        assertSessionValid?.(activeSessionId);
+        const optionId = pickPermissionOptionId(params.options, approved === true && acceptUpdates && !signal?.aborted);
         if (optionId) {
           return { outcome: { outcome: "selected", optionId } };
         }
@@ -612,6 +628,8 @@ async function runAgyAcpTurn({
     turnSucceeded = true;
     return { sessionId: activeSessionId };
   } finally {
+    acceptUpdates = false;
+    if (pendingApprovals && chatSessionId) clearPendingApprovals?.(chatSessionId);
     try {
       child.stdin?.end();
     } catch {
@@ -702,6 +720,7 @@ async function listAgyCliModels({ binPath, env, cwd, signal, spawnImpl = spawn }
  * List available models via ACP `initialize` + `session/new`, falling back to `agy models`.
  */
 async function listAgyAcpModels({ binPath, env, cwd, signal, spawnImpl = spawn } = {}) {
+  if (signal?.aborted) return { models: [] };
   const resolvedCwd = resolveAgyAcpCwd(cwd);
   let child;
   try {
@@ -711,6 +730,8 @@ async function listAgyAcpModels({ binPath, env, cwd, signal, spawnImpl = spawn }
   }
 
   const rpc = createAcpRpcClient(child);
+  child.once("error", rpc.rejectAll);
+  child.once("close", () => rpc.rejectAll(new Error("Antigravity ACP model probe exited")));
   let settled = false;
   const abortGuard = attachAbortGraceKill(child, {
     signal,
@@ -748,6 +769,7 @@ async function listAgyAcpModels({ binPath, env, cwd, signal, spawnImpl = spawn }
     }
   }
 
+  if (signal?.aborted) return { models: [] };
   return listAgyCliModels({ binPath, env, cwd: resolvedCwd, signal, spawnImpl });
 }
 

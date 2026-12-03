@@ -397,30 +397,21 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
     };
   }, []);
 
+  const setManagedAgentPathInfo = useCallback((key: ManagedAgentKey, result: AgentPathInfo | null) => {
+    const setters = {
+      agy: setAgyPathInfo, claude: setClaudePathInfo, codebuddy: setCodebuddyPathInfo,
+      codex: setCodexPathInfo, copilot: setCopilotPathInfo, cursor: setCursorPathInfo,
+      grok: setGrokPathInfo, mimo: setMimoPathInfo, opencode: setOpencodePathInfo,
+    };
+    setters[key](result);
+  }, []);
+
   const applyResolvedAgentPath = useCallback((
     agentKey: ManagedAgentKey,
     result: AgentPathInfo | null,
     commandSource: "manual" | "auto" = "auto",
   ) => {
-    const setInfo = agentKey === "codex"
-      ? setCodexPathInfo
-      : agentKey === "claude"
-        ? setClaudePathInfo
-        : agentKey === "copilot"
-          ? setCopilotPathInfo
-          : agentKey === "agy"
-            ? setAgyPathInfo
-            : agentKey === "cursor"
-              ? setCursorPathInfo
-              : agentKey === "codebuddy"
-                ? setCodebuddyPathInfo
-                : agentKey === "opencode"
-                  ? setOpencodePathInfo
-                  : agentKey === "grok"
-                    ? setGrokPathInfo
-                    : setMimoPathInfo;
-
-    setInfo(result);
+    setManagedAgentPathInfo(agentKey, result);
     const savedPaths = initialManagedPathsRef.current;
     if (savedPaths && (commandSource === "auto" || (result?.available && result.path))) {
       savedPaths[agentKey] = commandSource === "manual" ? result?.path ?? "" : "";
@@ -438,7 +429,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
     if (nextDefaultId !== null) {
       setDefaultAgentId(nextDefaultId);
     }
-  }, [setDefaultAgentId, setExternalAgents]);
+  }, [setDefaultAgentId, setExternalAgents, setManagedAgentPathInfo]);
 
   const resolveAgentPath = useCallback(async (
     agentKey: ManagedAgentKey,
@@ -498,22 +489,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
         && !result?.available
         && !options.recheckSavedPath
       ) {
-        const setInfo = agentKey === "codex"
-          ? setCodexPathInfo
-          : agentKey === "claude"
-            ? setClaudePathInfo
-            : agentKey === "copilot"
-              ? setCopilotPathInfo
-              : agentKey === "cursor"
-                ? setCursorPathInfo
-                : agentKey === "codebuddy"
-                  ? setCodebuddyPathInfo
-                  : agentKey === "opencode"
-                    ? setOpencodePathInfo
-                    : agentKey === "grok"
-                      ? setGrokPathInfo
-                      : setMimoPathInfo;
-        setInfo(result);
+        setManagedAgentPathInfo(agentKey, result);
         return result;
       }
       applyResolvedAgentPath(agentKey, result, options?.commandSource ?? "auto");
@@ -527,7 +503,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
         setResolving(false);
       }
     }
-  }, [applyResolvedAgentPath, cursorApiKeyEncrypted]);
+  }, [applyResolvedAgentPath, cursorApiKeyEncrypted, setManagedAgentPathInfo]);
 
   useEffect(() => {
     if (activeSubTab !== "agents") return;

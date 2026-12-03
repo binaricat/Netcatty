@@ -24,7 +24,7 @@ test("getDriver throws on unknown backend", () => {
 });
 
 test("SDK drivers expose listModels; codex returns [] (no catalog)", async () => {
-  for (const key of ["claude", "codebuddy", "codex", "copilot", "cursor", "grok", "mimo", "opencode"]) {
+  for (const key of ["agy", "claude", "codebuddy", "codex", "copilot", "cursor", "grok", "mimo", "opencode"]) {
     assert.equal(typeof getDriver(key).listModels, "function", `${key} must expose listModels`);
   }
   assert.deepEqual(await getDriver("codex").listModels({}), []);
@@ -141,4 +141,25 @@ test("registry forwards the same live session guard to every prompt driver", asy
   t.mock.method(codebuddySessionManager, "runTurn", async (context) => { received = context; return {}; });
   await getDriver("codebuddy").runTurn({ prompt: "hello", emitter: {}, env: {}, assertSessionValid });
   assert.equal(received.assertSessionValid, assertSessionValid, "CodeBuddy V2");
+});
+
+test("Antigravity receives the protected resume history and the native approval bridge", async () => {
+  const agy = require("./agyAcpDriver.cjs");
+  const original = agy.runAgyAcpTurn;
+  let options;
+  agy.runAgyAcpTurn = async (context) => { options = context; };
+  try {
+    const approve = async () => false;
+    const clear = () => {};
+    await getDriver("agy").runTurn({
+      historySeed: "prior protected messages", chatSessionId: "chat",
+      requestApprovalFromRenderer: approve, clearPendingApprovals: clear,
+    });
+    assert.equal(options.historySeed, "prior protected messages");
+    assert.equal(options.chatSessionId, "chat");
+    assert.equal(options.requestApprovalFromRenderer, approve);
+    assert.equal(options.clearPendingApprovals, clear);
+  } finally {
+    agy.runAgyAcpTurn = original;
+  }
 });
