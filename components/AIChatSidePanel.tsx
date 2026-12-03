@@ -2459,13 +2459,16 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     let noModel = 0;
     let failed = 0;
     let lastError = '';
+    const expectedTitles = new Map(sessionsRef.current.map(session => [session.id, session.title]));
     const concurrency = 2;
     let cursor = 0;
     const workers = Array.from({ length: Math.min(concurrency, sessionIds.length) }, async () => {
       while (cursor < sessionIds.length) {
         const currentId = sessionIds[cursor];
         cursor += 1;
-        const result = await regenerateSessionTitle(currentId);
+        const expectedTitle = expectedTitles.get(currentId);
+        if (expectedTitle === undefined) continue;
+        const result = await regenerateSessionTitle(currentId, expectedTitle);
         if (!result) continue;
         if (result.status === 'updated') updated += 1;
         else if (result.status === 'unchanged') unchanged += 1;

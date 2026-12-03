@@ -1,4 +1,5 @@
 import type { AISession } from '../../infrastructure/ai/types';
+import { getSessionLastMessageAt } from './globalSessionManagerRows';
 import { getSessionScopeMatchRank } from './sessionScopeMatch';
 
 type HistoryCacheKey = string;
@@ -78,7 +79,7 @@ export function getScopedHistorySessions(
       ),
     }))
     .filter(({ matchRank }) => matchRank > 0)
-    .sort((a, b) => b.matchRank - a.matchRank || b.session.updatedAt - a.session.updatedAt)
+    .sort((a, b) => b.matchRank - a.matchRank || getSessionLastMessageAt(b.session) - getSessionLastMessageAt(a.session))
     .map(({ session }) => session);
 
   scopeCache.set(cacheKey, result);

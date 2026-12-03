@@ -1093,7 +1093,7 @@ export function useAIState(options?: UseAIStateOptions) {
    * (session-history management: no placeholder gate). The old title is the
    * expected value, so a user rename during generation still wins.
    */
-  const regenerateSessionTitle = useCallback(async (sessionId: string): Promise<RegenerateSessionTitleResult> => {
+  const regenerateSessionTitle = useCallback(async (sessionId: string, expectedTitle?: string): Promise<RegenerateSessionTitleResult> => {
     if (!sessionId || titleAbortControllersRef.current.has(sessionId)) {
       return { status: 'busy' };
     }
@@ -1101,6 +1101,9 @@ export function useAIState(options?: UseAIStateOptions) {
     const session = snapshot.find((s) => s.id === sessionId);
     if (!session || session.messages.length === 0) {
       return { status: 'empty' };
+    }
+    if (expectedTitle !== undefined && session.title !== expectedTitle) {
+      return { status: 'unchanged', title: session.title };
     }
     const resolvedTitleConfig = resolveEffectiveTitleModelConfig({
       titleModel: titleModelRef.current,
