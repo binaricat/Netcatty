@@ -122,6 +122,65 @@ test("public IPv4 and IPv6 are hidden, including bracketed addresses and IPv4-ma
   assert.equal(session.redact("invalid 999.999.999.999 and 1.2.3.4.5"), "invalid 999.999.999.999 and 1.2.3.4.5");
 });
 
+test("tcpdump dotted ip.port and ss colon ip:port forms mask addresses while preserving ports and negatives", () => {
+  const session = enabledSession();
+  const cases = [
+    ["203.0.113.10.58326", /^\[NC_[a-f0-9]{12}_IP_\d+\]\.58326$/],
+    ["2001:db8::1.443", /^\[NC_[a-f0-9]{12}_IP_\d+\]\.443$/],
+    ["2001:db8::2.443:", /^\[NC_[a-f0-9]{12}_IP_\d+\]\.443:$/],
+    ["::ffff:203.0.113.10.443", /^\[NC_[a-f0-9]{12}_IP_\d+\]\.443$/],
+    [
+      "IP 203.0.113.10.58326 > 198.51.100.20.443: Flags [S]",
+      /^IP \[NC_[a-f0-9]{12}_IP_\d+\]\.58326 > \[NC_[a-f0-9]{12}_IP_\d+\]\.443: Flags \[S\]$/,
+    ],
+    [
+      "IP 203.0.113.10.7 > 198.51.100.20.9: Flags [S]",
+      /^IP \[NC_[a-f0-9]{12}_IP_\d+\]\.7 > \[NC_[a-f0-9]{12}_IP_\d+\]\.9: Flags \[S\]$/,
+    ],
+    [
+      "IP6 2001:db8::1.54321 > 2001:db8::2.443: Flags [S]",
+      /^IP6 \[NC_[a-f0-9]{12}_IP_\d+\]\.54321 > \[NC_[a-f0-9]{12}_IP_\d+\]\.443: Flags \[S\]$/,
+    ],
+    ["203.0.113.10:8443", /^\[NC_[a-f0-9]{12}_IP_\d+\]:8443$/],
+    ["[2001:db8::5]:8443", /^\[\[NC_[a-f0-9]{12}_IP_\d+\]\]:8443$/],
+    [
+      "LISTEN 0 128 203.0.113.10:443 0.0.0.0:*",
+      /^LISTEN 0 128 \[NC_[a-f0-9]{12}_IP_\d+\]:443 0\.0\.0\.0:\*$/,
+    ],
+    ["203.0.113.0/24", /^\[NC_[a-f0-9]{12}_IP_\d+\]\/24$/],
+  ];
+  for (const [input, expected] of cases) {
+    const masked = session.redact(input);
+    assert.match(masked, expected, input);
+    assert.equal(session.restore(masked), input, input);
+  }
+  for (const unchanged of [
+    "Linux 6.12.111+deb13-amd64",
+    "10.0.0.0/8",
+    "203.0.113.10.example.com",
+    "203.0.113.10.443.example.com",
+    "203.0.113.10.65536",
+    "203.0.113.10.0080",
+    "2001:db8::1.65536",
+    "2001:db8::1.443.5",
+    "2001:db8::1.443.test",
+    "2001:db8::1.443x",
+    "1.2.3.4.5",
+    "1.2.3.4.5.6",
+    "1.2.3.4.5.6.7",
+    "1.2.3.4.5.6.7.8",
+    "999.999.999.999.443",
+    "IP 10.0.0.1.58326 > 192.168.1.2.443: Flags [S]",
+  ]) {
+    assert.equal(session.redact(unchanged), unchanged, unchanged);
+  }
+  const all = enabledSession({ redactPrivateIps: true });
+  const privLine = "IP 10.0.0.1.58326 > 192.168.1.2.443: Flags [S]";
+  const maskedPriv = all.redact(privLine);
+  assert.match(maskedPriv, /^IP \[NC_[a-f0-9]{12}_IP_\d+\]\.58326 > \[NC_[a-f0-9]{12}_IP_\d+\]\.443: Flags \[S\]$/);
+  assert.equal(all.restore(maskedPriv), privLine);
+});
+
 test("private, loopback, link-local, CGNAT, and mapped private addresses are preserved by default", () => {
   const session = enabledSession();
   for (const address of [
