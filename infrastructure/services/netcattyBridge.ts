@@ -32,6 +32,7 @@ export interface RemoteDesktopStartOptions {
     password?: string;
     command?: string;
   };
+  vpnConfig?: import("../../domain/vpn").ResolvedVpnRuntimeConfig;
   jumpHosts?: Array<Record<string, unknown>>;
   tunnelViaHostSsh?: boolean;
   tunnelTargetHost?: string;
@@ -288,6 +289,7 @@ export interface RemoteDesktopOpenSystemClientOptions {
   audioEnabled?: boolean;
   clipboardSync?: boolean;
   proxy?: RemoteDesktopStartOptions["proxy"];
+  vpnConfig?: RemoteDesktopStartOptions["vpnConfig"];
   jumpHosts?: Array<Record<string, unknown>>;
   tunnelViaHostSsh?: boolean;
   tunnelTargetHost?: string;
@@ -483,6 +485,37 @@ export interface ExternalEditorBridgeApi {
   openRemote(payload: ExternalEditorOpenRemotePayload): Promise<ExternalEditorOpenRemoteResult>;
 }
 
+export interface VpnImportOvpnResult {
+  canceled: boolean;
+  fileName?: string;
+  label?: string;
+  ovpnContent?: string;
+  inlinedFiles?: Array<{ directive: string; filePath: string }>;
+  missingFiles?: Array<{ directive: string; filePath: string }>;
+  error?: string;
+}
+
+export interface VpnTestConnectionResult {
+  ok: boolean;
+  latencyMs?: number;
+  assignedIp?: string;
+  remoteEndpoint?: string;
+  cipher?: string;
+  error?: string;
+}
+
+export interface VpnBridgeApi {
+  importOvpnFile(payload?: { filePath?: string }): Promise<VpnImportOvpnResult>;
+  connect(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig): Promise<import("../../domain/models").VpnTunnelStatus>;
+  disconnect(profileId: string): Promise<import("../../domain/models").VpnTunnelStatus | null>;
+  disconnectAll(): Promise<boolean>;
+  listStatuses(): Promise<import("../../domain/models").VpnTunnelStatus[]>;
+  testConnection(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig): Promise<VpnTestConnectionResult>;
+  subscribe(): Promise<import("../../domain/models").VpnTunnelStatus[]>;
+  unsubscribe(): Promise<boolean>;
+  onStatus(cb: (status: import("../../domain/models").VpnTunnelStatus) => void): () => void;
+}
+
 declare global {
   interface NetcattyBridge {
     startRemoteDesktopSession?: RemoteDesktopBridgeApi["start"];
@@ -506,6 +539,7 @@ declare global {
     remoteDesktop?: RemoteDesktopBridgeApi;
     remoteDesktopRecordings?: RemoteDesktopRecordingsBridgeApi;
     externalEditor?: ExternalEditorBridgeApi;
+    vpn?: VpnBridgeApi;
   }
 }
 

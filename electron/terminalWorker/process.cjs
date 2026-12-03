@@ -232,6 +232,11 @@ function registerRemoteDesktopWorkerBridge(ipcMain) {
   remoteDesktopBridge.registerHandlers(ipcMain);
 }
 
+function registerVpnWorkerBridge(ipcMain) {
+  const vpnBridge = require("../bridges/vpnBridge/index.cjs");
+  vpnBridge.registerWorkerHandlers(ipcMain);
+}
+
 function main() {
   const parentPort = process.parentPort;
   if (!parentPort) {
@@ -353,6 +358,7 @@ function main() {
       sshChannelBridge.registerHandlers(ipcMain);
       registerPortForwardingWorkerBridge(ipcMain);
       registerRemoteDesktopWorkerBridge(ipcMain);
+      registerVpnWorkerBridge(ipcMain);
       transferBridge.registerHandlers(ipcMain);
       fileWatcherBridge.registerHandlers(ipcMain);
       compressUploadBridge.registerHandlers(ipcMain);

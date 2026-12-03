@@ -691,19 +691,24 @@ async function connectThroughChain(event, options, jumpHosts, targetHost, target
       applyAuthToConnOpts(connOpts, authConfig);
       const hopAuthPhase = authConfig.authPhase || createAuthPhase();
 
-      // If first hop and proxy is configured, connect through proxy
+      // If first hop and proxy/VPN is configured, connect through proxy and/or VPN
       const hasUsableJumpProxy = hasUsableProxy(jump.proxy);
       const effectiveHopProxy = isFirst ? ((hasUsableJumpProxy ? jump.proxy : null) || options.proxy) : null;
-      if (effectiveHopProxy) {
-        currentSocket = await createProxySocket(effectiveHopProxy, jump.hostname, jump.port || 22, {
+      const effectiveHopVpn = isFirst ? (jump.vpnConfig || options.vpnConfig || null) : null;
+      if (effectiveHopProxy || effectiveHopVpn) {
+        const dialOpts = {
           timeoutMs: hopConnectionTimeouts.tcpConnectTimeoutMs,
+          vpnConfig: effectiveHopVpn,
           onSocket: (socket) => {
             if (options?._tunnelRef) {
               options._tunnelRef.pendingConn = socket;
               options._tunnelRef.chainConnections = connections;
             }
           },
-        });
+        };
+        currentSocket = effectiveHopProxy
+          ? await createProxySocket(effectiveHopProxy, jump.hostname, jump.port || 22, dialOpts)
+          : await getProxyUtils().createVpnSocket(effectiveHopVpn, jump.hostname, jump.port || 22, dialOpts);
         if (options?._tunnelRef) {
           options._tunnelRef.pendingConn = null;
           options._tunnelRef.chainConnections = connections;

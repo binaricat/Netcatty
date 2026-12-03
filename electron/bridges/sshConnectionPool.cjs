@@ -338,6 +338,12 @@ function fingerprintProxy(proxy) {
   return secureDigest(proxy);
 }
 
+function fingerprintVpn(vpn) {
+  if (!vpn || typeof vpn !== "object") return "-";
+  const { fingerprintVpnConfig } = require("./vpnBridge/vpnTunnelPool.cjs");
+  return fingerprintVpnConfig(vpn);
+}
+
 function fingerprintJumpHosts(jumpHosts) {
   if (!Array.isArray(jumpHosts) || jumpHosts.length === 0) return "-";
   return secureDigest(jumpHosts.map((hop) => {
@@ -346,6 +352,7 @@ function fingerprintJumpHosts(jumpHosts) {
       ...hop,
       identityFileContentFingerprint: fingerprintIdentityFiles(hop.identityFilePaths),
       proxyFingerprint: fingerprintProxy(hop.proxy || hop.proxyConfig || null),
+      vpnFingerprint: fingerprintVpn(hop.vpnConfig || hop.vpn || null),
     };
   }));
 }
@@ -545,6 +552,7 @@ function buildConnectionReuseEndpoint(options = {}, overrides = {}) {
     sftpSudo: overrides.sftpSudo ?? Boolean(options.sftpSudo || options.sudo),
     jumpHosts: Array.isArray(options.jumpHosts) ? options.jumpHosts : [],
     proxy: options.proxy || null,
+    vpnConfig: options.vpnConfig || options.vpn || null,
     authType: options.authType || options.authMethod || "",
     authPolicyVersion: options.authPolicyVersion,
     keyId: options.keyId || options.identityId || "",
@@ -603,6 +611,9 @@ function normalizeEndpoint(endpoint) {
     proxyFingerprint: endpoint.proxyFingerprint
       ? String(endpoint.proxyFingerprint)
       : fingerprintProxy(endpoint.proxy),
+    vpnFingerprint: endpoint.vpnFingerprint
+      ? String(endpoint.vpnFingerprint)
+      : fingerprintVpn(endpoint.vpnConfig || endpoint.vpn),
     authFingerprint: fingerprintAuth(endpoint),
     // Stored for asymmetric reuse checks (not part of the endpoint key).
     // A transport opened with ForwardAgent can serve SFTP/PF; a transport
@@ -623,6 +634,7 @@ function buildEndpointKey(endpoint) {
   const sudo = ep.sftpSudo ? "sudo" : "nosudo";
   const jump = ep.jumpFingerprint || "-";
   const proxy = ep.proxyFingerprint || "-";
+  const vpn = ep.vpnFingerprint || "-";
   const auth = ep.authFingerprint || "-";
   const profile = ep.hostId || "-";
   return [
@@ -634,6 +646,7 @@ function buildEndpointKey(endpoint) {
     sudo,
     jump,
     proxy,
+    vpn,
     auth,
     `keepalive:${ep.keepaliveIntervalMs}:${ep.keepaliveCountMax}`,
   ].join("|");

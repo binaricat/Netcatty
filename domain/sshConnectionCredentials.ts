@@ -8,7 +8,9 @@ import type {
   ProxyConfig,
   SSHKey,
   TerminalSettings,
+  VpnProfile,
 } from "./models";
+import { resolveHostVpnRuntimeConfig, type ResolvedVpnRuntimeConfig } from "./vpn";
 import { isEncryptedCredentialPlaceholder, sanitizeCredentialValue } from "./credentials";
 import { resolveHostKeepalive } from "./host";
 import {
@@ -49,6 +51,7 @@ export interface SshJumpHostCredentials {
   keySource?: SSHKey["source"];
   label?: string;
   proxy?: ProxyConfig;
+  vpnConfig?: ResolvedVpnRuntimeConfig;
   identityFilePaths?: string[];
   useSshAgent?: boolean;
   agentPublicKeys?: string[];
@@ -82,6 +85,7 @@ export interface SshConnectionCredentials {
   keyId?: string;
   keySource?: SSHKey["source"];
   proxy?: ProxyConfig;
+  vpnConfig?: ResolvedVpnRuntimeConfig;
   jumpHosts?: SshJumpHostCredentials[];
   identityFilePaths?: string[];
   useSshAgent?: boolean;
@@ -106,6 +110,7 @@ export interface BuildSshConnectionCredentialsParams {
   hosts: Host[];
   keys: SSHKey[];
   identities: Identity[];
+  vpnProfiles?: readonly VpnProfile[];
   knownHosts?: KnownHost[];
   terminalSettings?: Pick<TerminalSettings, "verifyHostKeys" | "keepaliveInterval" | "keepaliveCountMax">;
   /**
@@ -128,6 +133,7 @@ export const buildSshConnectionCredentials = ({
   hosts,
   keys,
   identities,
+  vpnProfiles,
   knownHosts,
   terminalSettings,
   jumpHostsOverride,
@@ -152,6 +158,7 @@ export const buildSshConnectionCredentials = ({
   const proxyConfig = host.proxyConfig
     ? resolveProxyConfigAuth(host.proxyConfig, identities)
     : undefined;
+  const vpnConfig = resolveHostVpnRuntimeConfig(host, vpnProfiles);
 
   let chainHosts: Host[] | null = null;
   if (jumpHostsOverride && jumpHostsOverride.length > 0) {
@@ -245,6 +252,7 @@ export const buildSshConnectionCredentials = ({
         proxy: hasUsableProxyConfig(jumpHost.proxyConfig)
           ? resolveProxyConfigAuth(jumpHost.proxyConfig, identities)
           : undefined,
+        vpnConfig: resolveHostVpnRuntimeConfig(jumpHost, vpnProfiles),
         identityFilePaths: jumpKeyAuth.identityFilePaths,
         ...jumpAgentAuth,
         keepaliveInterval: hopKeepalive.interval,
@@ -309,6 +317,7 @@ export const buildSshConnectionCredentials = ({
     keyId: resolved.keyId,
     keySource: key?.source,
     proxy: proxyConfig,
+    ...(vpnConfig ? { vpnConfig } : {}),
     jumpHosts: jumpHosts && jumpHosts.length > 0 ? jumpHosts : undefined,
     identityFilePaths: keyAuth.identityFilePaths,
     ...targetAgentAuth,

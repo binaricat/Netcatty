@@ -399,14 +399,20 @@ function createOpenConnectionApi(ctx) {
           applyAuthToConnOpts(connOpts, authConfig);
           const hopAuthPhase = authConfig.authPhase || { hadPartialSuccess: false };
     
-          // If first hop and proxy is configured, connect through proxy
+          // If first hop and proxy/VPN is configured, connect through proxy and/or VPN
           const hasUsableJumpProxy = hasUsableProxy(jump.proxy);
           const effectiveHopProxy = isFirst ? ((hasUsableJumpProxy ? jump.proxy : null) || options.proxy) : null;
-          if (effectiveHopProxy) {
-            currentSocket = await createProxySocket(effectiveHopProxy, jump.hostname, jump.port || 22, {
+          const effectiveHopVpn = isFirst ? (jump.vpnConfig || options.vpnConfig || null) : null;
+          if (effectiveHopProxy || effectiveHopVpn) {
+            const dialOpts = {
               timeoutMs: hopConnectionTimeouts.tcpConnectTimeoutMs,
+              vpnConfig: effectiveHopVpn,
               onSocket: (socket) => { currentSocket = socket; if (signal?.aborted) cleanupSocket(socket); },
-            });
+            };
+            const { createVpnSocket } = require("../proxyUtils.cjs");
+            currentSocket = effectiveHopProxy
+              ? await createProxySocket(effectiveHopProxy, jump.hostname, jump.port || 22, dialOpts)
+              : await createVpnSocket(effectiveHopVpn, jump.hostname, jump.port || 22, dialOpts);
             connOpts.sock = currentSocket;
             delete connOpts.host;
             delete connOpts.port;
@@ -1213,20 +1219,33 @@ function createOpenConnectionApi(ctx) {
         );
         connectionSocket = chainResult.socket;
         chainConnections = chainResult.connections;
-      } else if (hasProxy) {
-        console.log(`[SFTP] Opening connection through proxy to ${options.hostname}:${options.port || 22}`);
-        connectionSocket = await createProxySocket(
-          options.proxy,
-          options.hostname,
-          options.port || 22,
-          {
-            timeoutMs: targetConnectionTimeouts.tcpConnectTimeoutMs,
-            onSocket: (socket) => {
-              connectionSocket = socket;
-              if (signal?.aborted) cleanupPendingConnection();
-            },
+      } else if (hasProxy || options.vpnConfig) {
+        const dialOpts = {
+          timeoutMs: targetConnectionTimeouts.tcpConnectTimeoutMs,
+          vpnConfig: options.vpnConfig,
+          onSocket: (socket) => {
+            connectionSocket = socket;
+            if (signal?.aborted) cleanupPendingConnection();
           },
-        );
+        };
+        if (hasProxy) {
+          console.log(`[SFTP] Opening connection through proxy to ${options.hostname}:${options.port || 22}`);
+          connectionSocket = await createProxySocket(
+            options.proxy,
+            options.hostname,
+            options.port || 22,
+            dialOpts,
+          );
+        } else {
+          console.log(`[SFTP] Opening connection through VPN to ${options.hostname}:${options.port || 22}`);
+          const { createVpnSocket } = require("../proxyUtils.cjs");
+          connectionSocket = await createVpnSocket(
+            options.vpnConfig,
+            options.hostname,
+            options.port || 22,
+            dialOpts,
+          );
+        }
       }
       checkCancelled();
       const keepalivePolicy = resolveConnectionKeepalivePolicy(options);

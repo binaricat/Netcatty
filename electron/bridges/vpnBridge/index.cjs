@@ -1,0 +1,228 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const {
+  extractOvpnExternalFileRefs,
+  inlineOvpnExternalFiles,
+} = require("../../../domain/ovpnParser.shared.cjs");
+const { defaultVpnTunnelPool } = require("./vpnTunnelPool.cjs");
+
+const MAX_OVPN_FILE_BYTES = 1024 * 1024; // 1 MiB safety limit for config & cert/key files
+
+function safeSend(sender, channel, payload) {
+  try {
+    if (sender && !sender.isDestroyed?.()) {
+      sender.send(channel, payload);
+      return true;
+    }
+  } catch {
+    // Ignore destroyed window race
+  }
+  return false;
+}
+
+/**
+ * Read an `.ovpn` file from disk and automatically inline any referenced sibling
+ * files (`ca`, `cert`, `key`, `tls-auth`, `tls-crypt`, `extra-certs`) relative to
+ * the `.ovpn` directory.
+ * @param {string} ovpnFilePath
+ */
+function readAndInlineOvpnFile(ovpnFilePath) {
+  const stat = fs.statSync(ovpnFilePath);
+  if (stat.size > MAX_OVPN_FILE_BYTES) {
+    throw new Error("Selected .ovpn file exceeds the 1 MB size limit.");
+  }
+  const rawText = fs.readFileSync(ovpnFilePath, "utf8");
+  const baseDir = path.dirname(ovpnFilePath);
+  const refs = extractOvpnExternalFileRefs(rawText);
+
+  const fileContents = {};
+  const inlinedFiles = [];
+  const missingFiles = [];
+
+  for (const ref of refs) {
+    const resolvedPath = path.isAbsolute(ref.filePath)
+      ? ref.filePath
+      : path.resolve(baseDir, ref.filePath);
+    try {
+      const refStat = fs.statSync(resolvedPath);
+      if (refStat.isFile() && refStat.size <= MAX_OVPN_FILE_BYTES) {
+        fileContents[ref.directive] = fs.readFileSync(resolvedPath, "utf8");
+        inlinedFiles.push({ directive: ref.directive, filePath: ref.filePath });
+      } else {
+        missingFiles.push({ directive: ref.directive, filePath: ref.filePath });
+      }
+    } catch {
+      missingFiles.push({ directive: ref.directive, filePath: ref.filePath });
+    }
+  }
+
+  const ovpnContent = inlineOvpnExternalFiles(rawText, fileContents);
+  const fileName = path.basename(ovpnFilePath);
+  const label = fileName.replace(/\.(ovpn|conf)$/i, "") || "OpenVPN";
+
+  return {
+    canceled: false,
+    fileName,
+    label,
+    ovpnContent,
+    inlinedFiles,
+    missingFiles,
+  };
+}
+
+function registerWorkerHandlers(ipcMain, pool = defaultVpnTunnelPool) {
+  const subscribedSenders = new Map(); // sender.id -> sender
+
+  const onStatus = (status) => {
+    for (const [id, sender] of subscribedSenders.entries()) {
+      if (!safeSend(sender, "netcatty:vpn:status", status)) {
+        subscribedSenders.delete(id);
+      }
+    }
+  };
+  pool.on("status", onStatus);
+
+  ipcMain.handle("netcatty:vpn:subscribe", (event) => {
+    const sender = event?.sender;
+    if (sender && typeof sender.id === "number") {
+      subscribedSenders.set(sender.id, sender);
+    }
+    return pool.listStatuses();
+  });
+
+  ipcMain.handle("netcatty:vpn:unsubscribe", (event) => {
+    const sender = event?.sender;
+    if (sender && typeof sender.id === "number") {
+      subscribedSenders.delete(sender.id);
+    }
+    return true;
+  });
+
+  ipcMain.handle("netcatty:vpn:connect", async (_event, payload) => {
+    return pool.connectProfile(payload?.vpnConfig || payload);
+  });
+
+  ipcMain.handle("netcatty:vpn:disconnect", async (_event, payload) => {
+    const profileId = typeof payload === "string" ? payload : payload?.profileId;
+    if (!profileId) return null;
+    return pool.disconnectProfile(profileId);
+  });
+
+  ipcMain.handle("netcatty:vpn:disconnectAll", async () => {
+    pool.disconnectAll();
+    return true;
+  });
+
+  ipcMain.handle("netcatty:vpn:listStatuses", async () => {
+    return pool.listStatuses();
+  });
+
+  ipcMain.handle("netcatty:vpn:testConnection", async (_event, payload) => {
+    return pool.testConnection(payload?.vpnConfig || payload);
+  });
+}
+
+function registerHandlers(ipcMain, options = {}) {
+  const { terminalWorkerManager, dialog, BrowserWindow } = options;
+
+  // Main-process file dialog for importing .ovpn + bundling referenced sibling files
+  if (dialog) {
+    ipcMain.handle("netcatty:vpn:importOvpnFile", async (event, payload) => {
+      try {
+        if (payload?.filePath && typeof payload.filePath === "string") {
+          return readAndInlineOvpnFile(payload.filePath);
+        }
+        const win = BrowserWindow?.fromWebContents?.(event.sender) || BrowserWindow?.getFocusedWindow?.() || undefined;
+        const result = await dialog.showOpenDialog(win, {
+          title: "Import OpenVPN Configuration",
+          properties: ["openFile"],
+          filters: [
+            { name: "OpenVPN Configurations", extensions: ["ovpn", "conf"] },
+            { name: "All Files", extensions: ["*"] },
+          ],
+        });
+        if (result.canceled || !result.filePaths?.[0]) {
+          return { canceled: true };
+        }
+        return readAndInlineOvpnFile(result.filePaths[0]);
+      } catch (err) {
+        return {
+          canceled: false,
+          error: err?.message || String(err),
+        };
+      }
+    });
+  }
+
+  if (terminalWorkerManager) {
+    const subscribedSenders = new Map(); // sender.id -> sender
+
+    const forwardToWorker = (channel, opts = {}) => {
+      ipcMain.handle(channel, async (event, payload) => {
+        if (opts.idleResult && !terminalWorkerManager.isRunning?.()) {
+          return opts.idleResult();
+        }
+        return terminalWorkerManager.request(channel, payload, {
+          webContentsId: event?.sender?.id,
+        });
+      });
+    };
+
+    ipcMain.handle("netcatty:vpn:subscribe", async (event) => {
+      const sender = event?.sender;
+      if (sender && typeof sender.id === "number") {
+        subscribedSenders.set(sender.id, sender);
+        sender.once?.("destroyed", () => {
+          subscribedSenders.delete(sender.id);
+        });
+      }
+      if (!terminalWorkerManager.isRunning?.()) {
+        return [];
+      }
+      return terminalWorkerManager.request("netcatty:vpn:subscribe", undefined, {
+        webContentsId: sender?.id,
+      });
+    });
+
+    ipcMain.handle("netcatty:vpn:unsubscribe", async (event) => {
+      const sender = event?.sender;
+      if (sender && typeof sender.id === "number") {
+        subscribedSenders.delete(sender.id);
+      }
+      if (!terminalWorkerManager.isRunning?.()) {
+        return true;
+      }
+      return terminalWorkerManager.request("netcatty:vpn:unsubscribe", undefined, {
+        webContentsId: sender?.id,
+      });
+    });
+
+    forwardToWorker("netcatty:vpn:connect");
+    forwardToWorker("netcatty:vpn:disconnect", { idleResult: () => null });
+    forwardToWorker("netcatty:vpn:disconnectAll", { idleResult: () => true });
+    forwardToWorker("netcatty:vpn:listStatuses", { idleResult: () => [] });
+    forwardToWorker("netcatty:vpn:testConnection");
+
+    terminalWorkerManager.onWorkerStarted?.(() => {
+      for (const sender of subscribedSenders.values()) {
+        if (sender?.isDestroyed?.()) continue;
+        void terminalWorkerManager
+          .request("netcatty:vpn:subscribe", undefined, { webContentsId: sender.id })
+          .catch(() => {});
+      }
+    });
+
+    return;
+  }
+
+  registerWorkerHandlers(ipcMain);
+}
+
+module.exports = {
+  registerHandlers,
+  registerWorkerHandlers,
+  readAndInlineOvpnFile,
+  defaultVpnTunnelPool,
+};

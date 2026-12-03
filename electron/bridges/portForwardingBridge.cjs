@@ -1197,6 +1197,7 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
     knownHosts,
     verifyHostKeys,
     proxy,
+    vpnConfig,
     jumpHosts = [],
     identityFilePaths,
     useSshAgent,
@@ -1608,6 +1609,7 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
           addKeysToAgent,
           useKeychain,
           proxy,
+          vpnConfig,
           knownHosts,
           verifyHostKeys,
           jumpHosts,
@@ -1642,13 +1644,17 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
       connectOpts.sock = connectionSocket;
       delete connectOpts.host;
       delete connectOpts.port;
-    } else if (hasProxy) {
-      connectionSocket = await createProxySocket(proxy, hostname, port, {
+    } else if (hasProxy || vpnConfig) {
+      const dialOpts = {
         timeoutMs: connectionTimeouts.tcpConnectTimeoutMs,
+        vpnConfig,
         onSocket: (socket) => {
           tunnelState.pendingConn = socket;
         },
-      });
+      };
+      connectionSocket = hasProxy
+        ? await createProxySocket(proxy, hostname, port, dialOpts)
+        : await getProxyUtils().createVpnSocket(vpnConfig, hostname, port, dialOpts);
       if (isTunnelCancelled(tunnelState)) {
         try { releasePreparedFidoAgent?.(); } catch { /* ignore */ }
         try { connectionSocket?.end?.(); } catch { /* ignore */ }

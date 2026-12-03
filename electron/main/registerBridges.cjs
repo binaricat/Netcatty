@@ -688,6 +688,23 @@ function createBridgeRegistrar(context) {
     });
     transferBridge.registerHandlers(ipcMain, { terminalWorkerManager });
     portForwardingBridge.registerHandlers(ipcMain, { terminalWorkerManager });
+    const vpnBridge = require("../bridges/vpnBridge/index.cjs");
+    vpnBridge.registerHandlers(ipcMain, {
+      terminalWorkerManager,
+      dialog: electronModule.dialog,
+      BrowserWindow,
+    });
+    require("../plugins/shutdownCoordinator.cjs").registerPluginShutdown(async () => {
+      try {
+        if (terminalWorkerManager) {
+          await terminalWorkerManager.request("netcatty:vpn:disconnectAll", {}, {});
+        } else {
+          vpnBridge.defaultVpnTunnelPool.disconnectAll();
+        }
+      } catch (error) {
+        console.warn("[VpnBridge] Shutdown cleanup failed:", error?.message || error);
+      }
+    });
     const sshChannelBridge = require("../bridges/sshChannelBridge.cjs");
     sshChannelBridge.init({ sessions, sftpClients, userDataDir });
     sshChannelBridge.registerHandlers(ipcMain, { terminalWorkerManager });

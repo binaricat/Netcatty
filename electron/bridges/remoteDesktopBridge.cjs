@@ -14,7 +14,7 @@ const {
   probeTcpConnectRtt,
 } = require("./rdpCleanPathProxy.cjs");
 const { registerRdpdrHandlers } = require("./remoteDesktopRdpdrBridge.cjs");
-const { createProxySocket } = require("./proxyUtils.cjs");
+const { createProxySocket, createVpnSocket } = require("./proxyUtils.cjs");
 const { safeSend } = require("./ipcUtils.cjs");
 const { openBoundedForwardOutCallback } = require("./boundedSshChannelOpen.cjs");
 const { probeRemoteDesktop } = require("./remoteDesktopProbe.cjs");
@@ -660,6 +660,7 @@ async function defaultDialRemoteDesktop(event, config, sessionId) {
         knownHosts: config.knownHosts,
         verifyHostKeys: config.verifyHostKeys,
         proxy: config.proxy,
+        vpnConfig: config.vpnConfig,
         sessionId,
         _keyboardInteractiveScope: "external",
       },
@@ -678,9 +679,11 @@ async function defaultDialRemoteDesktop(event, config, sessionId) {
     };
   }
 
-  // (b) Proxy (SOCKS5 / HTTP CONNECT / ProxyCommand)
-  if (config.proxy && config.proxy.type) {
-    const sock = await createProxySocket(config.proxy, targetHost, targetPort, { timeoutMs });
+  // (b) Proxy and/or VPN (SOCKS5 / HTTP CONNECT / ProxyCommand / OpenVPN)
+  if ((config.proxy && config.proxy.type) || config.vpnConfig) {
+    const sock = (config.proxy && config.proxy.type)
+      ? await createProxySocket(config.proxy, targetHost, targetPort, { timeoutMs, vpnConfig: config.vpnConfig })
+      : await createVpnSocket(config.vpnConfig, targetHost, targetPort, { timeoutMs });
     return {
       stream: sock,
       serverAddr: `${targetHost}:${targetPort}`,
@@ -701,6 +704,7 @@ function isDirectRemoteDesktopConfig(config) {
   if (config.tunnelViaHostSsh === true && config.sshTunnelConfig) return false;
   if (Array.isArray(config.jumpHosts) && config.jumpHosts.length > 0) return false;
   if (config.proxy && config.proxy.type) return false;
+  if (config.vpnConfig) return false;
   return true;
 }
 

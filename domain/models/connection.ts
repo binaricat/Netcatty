@@ -25,6 +25,57 @@ export interface ProxyProfile {
   order?: number;
 }
 
+// Userspace VPN configuration (OpenVPN first; extensible for future protocols)
+export type VpnProtocol = 'openvpn';
+export type OpenVpnTransport = 'tcp' | 'udp';
+
+export interface OpenVpnRemote {
+  host: string;
+  port: number;
+  proto?: OpenVpnTransport;
+}
+
+export interface OpenVpnConfig {
+  /** Normalized self-contained `.ovpn` config with external files inlined (encrypted at rest). */
+  ovpnContent: string;
+  /** Optional username for `auth-user-pass` authentication. */
+  username?: string;
+  /** Optional password for `auth-user-pass` authentication (encrypted at rest). */
+  password?: string;
+  /** Optional passphrase for encrypted client private key PEM (encrypted at rest). */
+  privateKeyPassphrase?: string;
+  /** Optional custom DNS server overrides for resolving private hostnames through the tunnel. */
+  dnsServers?: string[];
+  /** Idle disconnect timeout in seconds after the last session closes (default: 300). */
+  idleTimeoutSec?: number;
+}
+
+export interface VpnProfile {
+  id: string;
+  label: string;
+  protocol: VpnProtocol;
+  openvpn?: OpenVpnConfig;
+  createdAt: number;
+  updatedAt?: number;
+  order?: number;
+}
+
+export type VpnTunnelState = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface VpnTunnelStatus {
+  profileId: string;
+  state: VpnTunnelState;
+  assignedIp?: string;
+  remoteEndpoint?: string;
+  cipher?: string;
+  activeSessions: number;
+  pinned?: boolean;
+  bytesIn: number;
+  bytesOut: number;
+  connectedAt?: number;
+  error?: string;
+}
+
 // Host chain configuration for jump host / bastion connections
 export interface HostChainConfig {
   hostIds: string[]; // Array of host IDs in order (first = closest to client)
@@ -311,6 +362,12 @@ export interface Host {
    * "Direct" choice (`hostChain`).
    */
   directProxy?: boolean;
+  vpnProfileId?: string; // Reference to reusable userspace VPN profile
+  /**
+   * Explicit direct connection (no VPN) for this host. Overrides group VPN
+   * defaults. Absent means inherit from group.
+   */
+  directVpn?: boolean;
   hostChain?: HostChainConfig; // New structured host chain configuration
   envVars?: string; // Deprecated: use environmentVariables instead
   environmentVariables?: EnvVar[]; // Structured environment variables
@@ -537,6 +594,12 @@ export interface GroupConfig {
    * parent group proxies and the global default proxy. Absent means inherit.
    */
   directProxy?: boolean;
+  vpnProfileId?: string;
+  /**
+   * Explicit no-VPN default for hosts in this group. Overrides parent group
+   * VPN profiles. Absent means inherit from parent group.
+   */
+  directVpn?: boolean;
   hostChain?: HostChainConfig;
   startupCommand?: string;
   startupCommandRunMode?: MultiLineRunMode;

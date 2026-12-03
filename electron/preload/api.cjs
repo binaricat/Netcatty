@@ -2591,6 +2591,21 @@ function createPreloadApi(ctx) {
     removeBridgeConfig: () => ipcRenderer.invoke("netcatty:external-editor:remove-bridge-config"),
     openRemote: (payload) => ipcRenderer.invoke("netcatty:external-editor:open-remote", payload),
   },
+  vpn: {
+    importOvpnFile: (payload) => ipcRenderer.invoke("netcatty:vpn:importOvpnFile", payload),
+    connect: (vpnConfig) => ipcRenderer.invoke("netcatty:vpn:connect", { vpnConfig }),
+    disconnect: (profileId) => ipcRenderer.invoke("netcatty:vpn:disconnect", { profileId }),
+    disconnectAll: () => ipcRenderer.invoke("netcatty:vpn:disconnectAll"),
+    listStatuses: () => ipcRenderer.invoke("netcatty:vpn:listStatuses"),
+    testConnection: (vpnConfig) => ipcRenderer.invoke("netcatty:vpn:testConnection", { vpnConfig }),
+    subscribe: () => ipcRenderer.invoke("netcatty:vpn:subscribe"),
+    unsubscribe: () => ipcRenderer.invoke("netcatty:vpn:unsubscribe"),
+    onStatus: (cb) => {
+      const handler = (_event, status) => cb(status);
+      ipcRenderer.on("netcatty:vpn:status", handler);
+      return () => ipcRenderer.removeListener("netcatty:vpn:status", handler);
+    },
+  },
     };
   }
 }

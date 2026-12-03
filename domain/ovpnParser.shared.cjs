@@ -1,0 +1,615 @@
+"use strict";
+
+const INLINE_BLOCK_TAGS = new Set([
+  "ca",
+  "cert",
+  "key",
+  "tls-auth",
+  "tls-crypt",
+  "tls-crypt-v2",
+  "extra-certs",
+  "secret",
+  "pkcs12",
+]);
+
+const EXTERNAL_FILE_DIRECTIVES = new Set([
+  "ca",
+  "cert",
+  "key",
+  "tls-auth",
+  "tls-crypt",
+  "tls-crypt-v2",
+  "extra-certs",
+]);
+
+const SECRET_INLINE_TAGS = new Set([
+  "key",
+  "tls-auth",
+  "tls-crypt",
+  "tls-crypt-v2",
+  "secret",
+  "pkcs12",
+]);
+
+/**
+ * Tokenize a single OpenVPN directive line supporting single/double quotes and
+ * backslash escapes, and stripping trailing `#` / `;` comments outside quotes.
+ * @param {string} rawLine
+ * @returns {string[]}
+ */
+function tokenizeOvpnLine(rawLine) {
+  const tokens = [];
+  let current = "";
+  let inSingle = false;
+  let inDouble = false;
+  let hasToken = false;
+
+  for (let i = 0; i < rawLine.length; i += 1) {
+    const ch = rawLine[i];
+
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (inDouble) {
+      if (ch === "\\" && i + 1 < rawLine.length) {
+        current += rawLine[i + 1];
+        i += 1;
+      } else if (ch === '"') {
+        inDouble = false;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (ch === "#" || ch === ";") {
+      break;
+    }
+
+    if (ch === " " || ch === "\t" || ch === "\r") {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingle = true;
+      hasToken = true;
+      continue;
+    }
+
+    if (ch === '"') {
+      inDouble = true;
+      hasToken = true;
+      continue;
+    }
+
+    if (ch === "\\" && i + 1 < rawLine.length) {
+      current += rawLine[i + 1];
+      i += 1;
+      hasToken = true;
+      continue;
+    }
+
+    current += ch;
+    hasToken = true;
+  }
+
+  if (hasToken) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+/**
+ * Normalize an OpenVPN proto string to 'tcp' | 'udp' | null.
+ * @param {string | undefined} rawProto
+ * @returns {'tcp' | 'udp' | null}
+ */
+function normalizeOvpnProto(rawProto) {
+  if (!rawProto) return null;
+  const lower = String(rawProto).trim().toLowerCase();
+  if (
+    lower === "tcp" ||
+    lower === "tcp-client" ||
+    lower === "tcp4" ||
+    lower === "tcp4-client" ||
+    lower === "tcp6" ||
+    lower === "tcp6-client"
+  ) {
+    return "tcp";
+  }
+  if (lower === "udp" || lower === "udp4" || lower === "udp6") {
+    return "udp";
+  }
+  return null;
+}
+
+/**
+ * Parse an `.ovpn` configuration text into structured fields.
+ * Never touches the filesystem; pure function usable in renderer and worker.
+ * @param {string} rawText
+ */
+function parseOvpnConfig(rawText) {
+  const text = String(rawText || "");
+  const lines = text.split(/\r?\n/);
+
+  const remotes = [];
+  const routes = [];
+  const dnsServers = [];
+  const warnings = [];
+  const errors = [];
+  const externalFiles = [];
+
+  let defaultProto = "udp";
+  let defaultPort = 1194;
+  let devType = "tun";
+  let keyDirection = null; // 0 | 1 | null
+  let cipher = null;
+  let dataCiphers = [];
+  let auth = "SHA1";
+  let authUserPass = false;
+  let remoteCertTls = null;
+  let verifyX509Name = null;
+  let renegSec = 3600;
+  let ping = 0;
+  let pingRestart = 0;
+  let routeNoPull = false;
+  let compress = null;
+  let tlsMinVersion = null;
+  let mtu = 1500;
+  let tunMtu = 1500;
+  let pull = true;
+
+  let ca = null;
+  let cert = null;
+  let key = null;
+  let tlsAuth = null;
+  let tlsCrypt = null;
+  let tlsCryptV2 = null;
+  let extraCerts = null;
+
+  let activeBlockTag = null;
+  let activeBlockLines = [];
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    const rawLine = lines[lineIdx];
+    const trimmed = rawLine.trim();
+
+    if (activeBlockTag) {
+      if (trimmed.toLowerCase() === `</${activeBlockTag}>`) {
+        const blockBody = activeBlockLines.join("\n").trim();
+        if (activeBlockTag === "ca") ca = blockBody;
+        else if (activeBlockTag === "cert") cert = blockBody;
+        else if (activeBlockTag === "key") key = blockBody;
+        else if (activeBlockTag === "tls-auth") tlsAuth = blockBody;
+        else if (activeBlockTag === "tls-crypt") tlsCrypt = blockBody;
+        else if (activeBlockTag === "tls-crypt-v2") tlsCryptV2 = blockBody;
+        else if (activeBlockTag === "extra-certs") extraCerts = blockBody;
+        else if (activeBlockTag === "secret") {
+          warnings.push("Static pre-shared secret mode (<secret>) is not supported; TLS client mode is required.");
+        } else if (activeBlockTag === "pkcs12") {
+          warnings.push("PKCS#12 (<pkcs12>) bundles are not directly supported; export PEM <ca>/<cert>/<key> blocks instead.");
+        }
+        activeBlockTag = null;
+        activeBlockLines = [];
+      } else {
+        activeBlockLines.push(rawLine);
+      }
+      continue;
+    }
+
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+      continue;
+    }
+
+    const openTagMatch = trimmed.match(/^<([a-z0-9-]+)>$/i);
+    if (openTagMatch) {
+      const tag = openTagMatch[1].toLowerCase();
+      if (INLINE_BLOCK_TAGS.has(tag)) {
+        activeBlockTag = tag;
+        activeBlockLines = [];
+        continue;
+      }
+    }
+
+    const tokens = tokenizeOvpnLine(rawLine);
+    if (tokens.length === 0) continue;
+
+    const directive = tokens[0].toLowerCase();
+    const args = tokens.slice(1);
+
+    switch (directive) {
+      case "proto": {
+        const p = normalizeOvpnProto(args[0]);
+        if (p) defaultProto = p;
+        else if (args[0]) warnings.push(`Unsupported proto directive: ${args[0]}`);
+        break;
+      }
+      case "port":
+      case "rport": {
+        const p = Number.parseInt(args[0], 10);
+        if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+          defaultPort = p;
+        }
+        break;
+      }
+      case "remote": {
+        const host = args[0]?.trim();
+        if (!host) break;
+        const portArg = args[1] ? Number.parseInt(args[1], 10) : NaN;
+        const port = Number.isInteger(portArg) && portArg >= 1 && portArg <= 65535
+          ? portArg
+          : null;
+        const proto = normalizeOvpnProto(args[2]);
+        remotes.push({ host, port, proto });
+        break;
+      }
+      case "dev": {
+        const devVal = (args[0] || "").toLowerCase();
+        if (devVal.startsWith("tap")) {
+          devType = "tap";
+          errors.push("Layer-2 TAP mode (dev tap) is not supported; use Layer-3 TUN (dev tun).");
+        } else {
+          devType = "tun";
+        }
+        break;
+      }
+      case "dev-type": {
+        const devVal = (args[0] || "").toLowerCase();
+        if (devVal === "tap") {
+          devType = "tap";
+          errors.push("Layer-2 TAP mode (dev-type tap) is not supported; use Layer-3 TUN (dev tun).");
+        } else if (devVal === "tun") {
+          devType = "tun";
+        }
+        break;
+      }
+      case "key-direction": {
+        if (args[0] === "0") keyDirection = 0;
+        else if (args[0] === "1") keyDirection = 1;
+        else if (args[0] === "bidirectional") keyDirection = null;
+        break;
+      }
+      case "cipher": {
+        if (args[0]) cipher = args[0].toUpperCase();
+        break;
+      }
+      case "data-ciphers":
+      case "ncp-ciphers": {
+        if (args[0]) {
+          dataCiphers = args[0]
+            .split(":")
+            .map((c) => c.trim().toUpperCase())
+            .filter(Boolean);
+        }
+        break;
+      }
+      case "auth": {
+        if (args[0]) auth = args[0].toUpperCase();
+        break;
+      }
+      case "auth-user-pass": {
+        authUserPass = true;
+        break;
+      }
+      case "remote-cert-tls": {
+        if (args[0]) remoteCertTls = args[0].toLowerCase();
+        break;
+      }
+      case "verify-x509-name": {
+        if (args[0]) {
+          verifyX509Name = {
+            name: args[0],
+            type: (args[1] || "subject").toLowerCase(),
+          };
+        }
+        break;
+      }
+      case "reneg-sec": {
+        const n = Number.parseInt(args[0], 10);
+        if (Number.isInteger(n) && n >= 0) renegSec = n;
+        break;
+      }
+      case "ping": {
+        const n = Number.parseInt(args[0], 10);
+        if (Number.isInteger(n) && n >= 0) ping = n;
+        break;
+      }
+      case "ping-restart": {
+        const n = Number.parseInt(args[0], 10);
+        if (Number.isInteger(n) && n >= 0) pingRestart = n;
+        break;
+      }
+      case "keepalive": {
+        const interval = Number.parseInt(args[0], 10);
+        const timeout = Number.parseInt(args[1], 10);
+        if (Number.isInteger(interval) && interval > 0) ping = interval;
+        if (Number.isInteger(timeout) && timeout > 0) pingRestart = timeout;
+        break;
+      }
+      case "route-nopull": {
+        routeNoPull = true;
+        break;
+      }
+      case "nopull": {
+        pull = false;
+        break;
+      }
+      case "pull":
+      case "client": {
+        pull = true;
+        break;
+      }
+      case "route": {
+        if (args[0]) {
+          routes.push({
+            network: args[0],
+            netmask: args[1] || "255.255.255.255",
+            gateway: args[2] || null,
+          });
+        }
+        break;
+      }
+      case "dhcp-option": {
+        if ((args[0] || "").toUpperCase() === "DNS" && args[1]) {
+          dnsServers.push(args[1]);
+        }
+        break;
+      }
+      case "compress": {
+        const mode = (args[0] || "stub-v2").toLowerCase();
+        compress = mode;
+        if (mode !== "stub" && mode !== "stub-v2" && mode !== "migrate") {
+          warnings.push(`OpenVPN compression "${mode}" is not supported; disable compression or use stub-v2.`);
+        }
+        break;
+      }
+      case "comp-lzo": {
+        const mode = (args[0] || "adaptive").toLowerCase();
+        if (mode === "no") {
+          compress = "stub";
+        } else {
+          compress = "lzo";
+          warnings.push("LZO compression (comp-lzo) is not supported; only uncompressed or comp-lzo no / stub-v2 tunnels work.");
+        }
+        break;
+      }
+      case "tls-version-min": {
+        if (args[0]) tlsMinVersion = args[0];
+        break;
+      }
+      case "tun-mtu": {
+        const n = Number.parseInt(args[0], 10);
+        if (Number.isInteger(n) && n >= 576 && n <= 9000) tunMtu = n;
+        break;
+      }
+      case "link-mtu": {
+        const n = Number.parseInt(args[0], 10);
+        if (Number.isInteger(n) && n >= 576 && n <= 9000) mtu = n;
+        break;
+      }
+      default: {
+        if (EXTERNAL_FILE_DIRECTIVES.has(directive) && args[0] && args[0] !== "[inline]") {
+          const ref = {
+            directive,
+            filePath: args[0],
+            lineIndex: lineIdx,
+          };
+          if (directive === "tls-auth" && (args[1] === "0" || args[1] === "1")) {
+            ref.direction = Number.parseInt(args[1], 10);
+            keyDirection = ref.direction;
+          }
+          externalFiles.push(ref);
+        }
+        break;
+      }
+    }
+  }
+
+  if (activeBlockTag) {
+    errors.push(`Unclosed inline <${activeBlockTag}> block.`);
+  }
+
+  // Apply defaults to remotes whose port or proto was omitted
+  const resolvedRemotes = remotes.map((r) => ({
+    host: r.host,
+    port: r.port ?? defaultPort,
+    proto: r.proto ?? defaultProto,
+  }));
+
+  if (resolvedRemotes.length === 0) {
+    errors.push("No remote server (remote <host> [port]) found in .ovpn configuration.");
+  }
+
+  if (!ca && !externalFiles.some((f) => f.directive === "ca")) {
+    errors.push("Missing CA certificate (<ca> block or ca directive).");
+  }
+
+  if (tlsCryptV2) {
+    errors.push("tls-crypt-v2 is not yet supported; use tls-crypt or tls-auth.");
+  }
+
+  return {
+    remotes: resolvedRemotes,
+    proto: resolvedRemotes[0]?.proto || defaultProto,
+    devType,
+    ca,
+    cert,
+    key,
+    tlsAuth,
+    tlsCrypt,
+    tlsCryptV2,
+    extraCerts,
+    keyDirection,
+    cipher,
+    dataCiphers,
+    auth,
+    authUserPass,
+    remoteCertTls,
+    verifyX509Name,
+    renegSec,
+    ping,
+    pingRestart,
+    pull,
+    routeNoPull,
+    routes,
+    dnsServers,
+    compress,
+    tlsMinVersion,
+    mtu,
+    tunMtu,
+    externalFiles,
+    warnings,
+    errors,
+  };
+}
+
+/**
+ * Extract all external file directives (`ca`, `cert`, `key`, `tls-auth`, `tls-crypt`, `extra-certs`)
+ * that are not already inlined.
+ * @param {string} rawText
+ * @returns {Array<{ directive: string, filePath: string, direction?: number }>}
+ */
+function extractOvpnExternalFileRefs(rawText) {
+  const parsed = parseOvpnConfig(rawText);
+  return parsed.externalFiles.map(({ directive, filePath, direction }) =>
+    direction !== undefined ? { directive, filePath, direction } : { directive, filePath }
+  );
+}
+
+/**
+ * Replace external file directives in an `.ovpn` config with inline XML blocks
+ * (`<ca>`, `<cert>`, `<key>`, `<tls-auth>`, `<tls-crypt>`, `<extra-certs>`).
+ * Keys in `fileContentsByDirective` are directive names (e.g., `"ca"`, `"tls-auth"`).
+ *
+ * @param {string} rawText
+ * @param {Record<string, string>} fileContentsByDirective
+ * @returns {string}
+ */
+function inlineOvpnExternalFiles(rawText, fileContentsByDirective) {
+  if (!fileContentsByDirective || Object.keys(fileContentsByDirective).length === 0) {
+    return String(rawText || "");
+  }
+
+  const lines = String(rawText || "").split(/\r?\n/);
+  const outputLines = [];
+  const blocksToAppend = [];
+  let hasKeyDirectionDirective = false;
+  let pendingKeyDirection = null;
+  let insideInlineBlock = null;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (insideInlineBlock) {
+      outputLines.push(rawLine);
+      if (trimmed.toLowerCase() === `</${insideInlineBlock}>`) {
+        insideInlineBlock = null;
+      }
+      continue;
+    }
+
+    const openTagMatch = trimmed.match(/^<([a-z0-9-]+)>$/i);
+    if (openTagMatch && INLINE_BLOCK_TAGS.has(openTagMatch[1].toLowerCase())) {
+      insideInlineBlock = openTagMatch[1].toLowerCase();
+      outputLines.push(rawLine);
+      continue;
+    }
+
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+      outputLines.push(rawLine);
+      continue;
+    }
+
+    const tokens = tokenizeOvpnLine(rawLine);
+    const directive = tokens[0]?.toLowerCase();
+
+    if (directive === "key-direction") {
+      hasKeyDirectionDirective = true;
+      outputLines.push(rawLine);
+      continue;
+    }
+
+    if (
+      directive &&
+      EXTERNAL_FILE_DIRECTIVES.has(directive) &&
+      tokens[1] &&
+      tokens[1] !== "[inline]" &&
+      typeof fileContentsByDirective[directive] === "string" &&
+      fileContentsByDirective[directive].trim().length > 0
+    ) {
+      if (directive === "tls-auth" && (tokens[2] === "0" || tokens[2] === "1")) {
+        pendingKeyDirection = tokens[2];
+      }
+      blocksToAppend.push({
+        tag: directive,
+        content: fileContentsByDirective[directive].trim(),
+      });
+      continue;
+    }
+
+    outputLines.push(rawLine);
+  }
+
+  if (pendingKeyDirection !== null && !hasKeyDirectionDirective) {
+    outputLines.push(`key-direction ${pendingKeyDirection}`);
+  }
+
+  for (const block of blocksToAppend) {
+    outputLines.push("");
+    outputLines.push(`<${block.tag}>`);
+    outputLines.push(block.content);
+    outputLines.push(`</${block.tag}>`);
+  }
+
+  return outputLines.join("\n").trimEnd() + "\n";
+}
+
+/**
+ * Redact private key and static key blocks from `.ovpn` text for safe display/logging.
+ * @param {string} rawText
+ * @returns {string}
+ */
+function redactOvpnSecrets(rawText) {
+  const lines = String(rawText || "").split(/\r?\n/);
+  const out = [];
+  let redactingTag = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (redactingTag) {
+      if (trimmed.toLowerCase() === `</${redactingTag}>`) {
+        out.push("[REDACTED]");
+        out.push(line);
+        redactingTag = null;
+      }
+      continue;
+    }
+    const openMatch = trimmed.match(/^<([a-z0-9-]+)>$/i);
+    if (openMatch && SECRET_INLINE_TAGS.has(openMatch[1].toLowerCase())) {
+      redactingTag = openMatch[1].toLowerCase();
+      out.push(line);
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+module.exports = {
+  tokenizeOvpnLine,
+  normalizeOvpnProto,
+  parseOvpnConfig,
+  extractOvpnExternalFileRefs,
+  inlineOvpnExternalFiles,
+  redactOvpnSecrets,
+};

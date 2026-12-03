@@ -15,6 +15,7 @@ import {
   Plus,
   Router,
   Scaling,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -28,6 +29,9 @@ import {
 } from "lucide-react";
 import React, { useState } from "react";
 import { customThemeStore } from "../application/state/customThemeStore";
+import { useVaultSnapshot } from "../application/state/vaultSnapshotStore";
+import { resolveEffectiveVpnProfileId } from "../domain/vpn";
+import { VpnSelector } from "./host-details/VpnPanel";
 import {
   DEFAULT_VNC_CONFIG,
   normalizeRdpConfig,
@@ -981,6 +985,9 @@ export const GroupSshSettingsSection: React.FC<GroupSshSettingsSectionProps> = (
         )}
       </HostDetailsSection>
 
+      {/* VPN Configuration — shared across all protocols, matching HostDetailsAdvancedSections */}
+      <GroupVpnSection form={form} setForm={setForm} t={t} />
+
       {/* Environment Variables — SSH only, matching HostDetailsAdvancedSections */}
       {isSshView && (
         <HostDetailsSection
@@ -1070,5 +1077,49 @@ export const GroupSshSettingsSection: React.FC<GroupSshSettingsSectionProps> = (
         </HostDetailsSection>
       )}
     </>
+  );
+};
+
+const GroupVpnSection: React.FC<{
+  form: Partial<GroupConfig>;
+  setForm: React.Dispatch<React.SetStateAction<Partial<GroupConfig>>>;
+  t: (key: string, params?: Record<string, string | number>) => string;
+}> = ({ form, setForm, t }) => {
+  const { vpnProfiles, groupConfigs } = useVaultSnapshot();
+  const groupPath = form.path || "";
+  const parentParts = groupPath.split("/").filter(Boolean).slice(0, -1);
+  const parentPath = parentParts.join("/");
+  const inheritedVpnResolution = parentPath
+    ? resolveEffectiveVpnProfileId({ group: parentPath }, [...groupConfigs])
+    : { source: "none" as const };
+  const inheritedVpnProfile = inheritedVpnResolution.vpnProfileId
+    ? vpnProfiles.find((p) => p.id === inheritedVpnResolution.vpnProfileId)
+    : undefined;
+
+  return (
+    <HostDetailsSection
+      icon={<Shield size={14} className="text-muted-foreground" />}
+      title={t("hostDetails.vpn.title")}
+      className="overflow-hidden"
+    >
+      <VpnSelector
+        vpnProfiles={vpnProfiles}
+        selectedVpnProfileId={form.vpnProfileId}
+        directVpn={Boolean(form.directVpn)}
+        inheritedVpnProfile={inheritedVpnProfile}
+        inheritedFromGroup={inheritedVpnResolution.sourceGroup}
+        allowInherit={Boolean(parentPath)}
+        onChange={({ vpnProfileId, directVpn }) => {
+          setForm((prev) => {
+            const next = { ...prev };
+            if (vpnProfileId) next.vpnProfileId = vpnProfileId;
+            else delete next.vpnProfileId;
+            if (directVpn) next.directVpn = true;
+            else delete next.directVpn;
+            return next;
+          });
+        }}
+      />
+    </HostDetailsSection>
   );
 };

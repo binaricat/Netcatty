@@ -38,6 +38,8 @@ import {
   sanitizeCredentialValue,
 } from "../../../domain/credentials";
 import { resolveBridgeSshAgentAuth, resolveHostAuth } from "../../../domain/sshAuth";
+import { resolveHostVpnRuntimeConfig } from "../../../domain/vpn";
+import { getVaultSnapshot } from "../../../application/state/vaultSnapshotStore";
 import { connectionTotpFields } from "../../../domain/totpConfig";
 import { requiresFidoSshAgentAuth } from "../../../domain/fidoSsh";
 import {
@@ -587,6 +589,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
         proxy: hasUsableProxyConfig(jumpHost.proxyConfig)
           ? resolveProxyConfigAuth(jumpHost.proxyConfig, ctx.identities)
           : undefined,
+        vpnConfig: resolveHostVpnRuntimeConfig(jumpHost, getVaultSnapshot().vpnProfiles),
         identityFilePaths: jumpIdentityFilePaths,
         ...jumpAgentAuth,
         keepaliveInterval: hopKeepalive.interval,
@@ -832,6 +835,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
           sftpFileProtocol: ctx.host.sftpFileProtocol || "auto",
           env: termEnv,
           proxy: proxyConfig,
+          vpnConfig: resolveHostVpnRuntimeConfig(ctx.host, getVaultSnapshot().vpnProfiles),
           jumpHosts: jumpHosts.length > 0 ? jumpHosts : undefined,
           keepaliveInterval: keepalive.interval,
           keepaliveCountMax: keepalive.countMax,

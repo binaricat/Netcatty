@@ -1,0 +1,414 @@
+"use strict";
+
+const crypto = require("node:crypto");
+const { EventEmitter } = require("node:events");
+const { OpenVpnClient } = require("./ovpnClient.cjs");
+
+const DEFAULT_IDLE_TIMEOUT_SEC = 300;
+
+/**
+ * Compute a stable non-secret SHA-256 fingerprint of a resolved VPN runtime config.
+ * Used both for tunnel recycling on profile edits and for SSH pool transport isolation.
+ * @param {object | null | undefined} vpnConfig
+ * @returns {string}
+ */
+function fingerprintVpnConfig(vpnConfig) {
+  if (!vpnConfig || typeof vpnConfig !== "object") return "-";
+  const profileId = String(vpnConfig.profileId || "");
+  const protocol = String(vpnConfig.protocol || "");
+  const ovpnContent = String(vpnConfig.ovpnContent || "");
+  if (!profileId && !ovpnContent) return "-";
+  const h = crypto.createHash("sha256");
+  h.update(
+    JSON.stringify({
+      profileId,
+      protocol,
+      ovpnContent,
+      username: vpnConfig.username || "",
+      password: vpnConfig.password || "",
+      privateKeyPassphrase: vpnConfig.privateKeyPassphrase || "",
+      dnsServers: Array.isArray(vpnConfig.dnsServers) ? vpnConfig.dnsServers : [],
+    }),
+  );
+  return h.digest("hex");
+}
+
+/**
+ * Ref-counted userspace VPN tunnel pool.
+ * Lazily opens one tunnel per VPN profile, shares it across SSH/SFTP/PF/RDP/VNC
+ * sessions, parks it for `idleTimeoutSec` after the last session closes, and tears
+ * down cleanly on explicit disconnect or app quit.
+ */
+class VpnTunnelPool extends EventEmitter {
+  /**
+   * @param {{ clientFactory?: (config: object) => OpenVpnClient }} [options]
+   */
+  constructor(options = {}) {
+    super();
+    this.clientFactory = options.clientFactory || ((cfg) => new OpenVpnClient(cfg));
+    this.entries = new Map(); // profileId -> TunnelEntry
+  }
+
+  _buildStatus(profileId, entry) {
+    if (!entry) {
+      return {
+        profileId,
+        state: "disconnected",
+        activeSessions: 0,
+        pinned: false,
+        bytesIn: 0,
+        bytesOut: 0,
+      };
+    }
+    const snap = entry.client ? entry.client.getSnapshot() : {
+      state: entry.state || "disconnected",
+      bytesIn: 0,
+      bytesOut: 0,
+      ...(entry.lastError ? { error: entry.lastError } : {}),
+    };
+    return {
+      profileId,
+      state: snap.state,
+      ...(snap.assignedIp ? { assignedIp: snap.assignedIp } : {}),
+      ...(snap.remoteEndpoint ? { remoteEndpoint: snap.remoteEndpoint } : {}),
+      ...(snap.cipher ? { cipher: snap.cipher } : {}),
+      activeSessions: entry.activeSessions,
+      pinned: entry.pinned,
+      bytesIn: snap.bytesIn || 0,
+      bytesOut: snap.bytesOut || 0,
+      ...(snap.connectedAt ? { connectedAt: snap.connectedAt } : {}),
+      ...(snap.error ? { error: snap.error } : {}),
+    };
+  }
+
+  _emitStatus(profileId, entry) {
+    this.emit("status", this._buildStatus(profileId, entry));
+  }
+
+  _clearIdleTimer(entry) {
+    if (entry?.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+  }
+
+  _scheduleIdleDisconnect(profileId, entry) {
+    this._clearIdleTimer(entry);
+    if (entry.activeSessions > 0 || entry.pinned) return;
+    const ttlSec =
+      typeof entry.idleTimeoutSec === "number" && Number.isFinite(entry.idleTimeoutSec) && entry.idleTimeoutSec >= 0
+        ? entry.idleTimeoutSec
+        : DEFAULT_IDLE_TIMEOUT_SEC;
+
+    if (ttlSec === 0) {
+      this._teardownEntry(profileId, entry, false);
+      return;
+    }
+
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = null;
+      if (this.entries.get(profileId) !== entry) return;
+      if (entry.activeSessions > 0 || entry.pinned) return;
+      this._teardownEntry(profileId, entry, false);
+    }, ttlSec * 1000);
+    entry.idleTimer.unref?.();
+  }
+
+  _teardownEntry(profileId, entry, keepErrorState) {
+    this._clearIdleTimer(entry);
+    if (this.entries.get(profileId) === entry) {
+      if (!keepErrorState) {
+        this.entries.delete(profileId);
+      }
+    }
+    const client = entry.client;
+    entry.client = null;
+    entry.pendingConnect = null;
+    if (client) {
+      client.removeAllListeners();
+      try {
+        client.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    if (!keepErrorState) {
+      this._emitStatus(profileId, null);
+    }
+  }
+
+  _validateConfig(vpnConfig) {
+    if (!vpnConfig || typeof vpnConfig !== "object") {
+      throw new Error("VPN configuration is missing");
+    }
+    if (vpnConfig.protocol && vpnConfig.protocol !== "openvpn") {
+      throw new Error(`Unsupported VPN protocol: ${vpnConfig.protocol}`);
+    }
+    if (!vpnConfig.profileId) {
+      throw new Error("VPN profileId is required");
+    }
+    if (!vpnConfig.ovpnContent || typeof vpnConfig.ovpnContent !== "string") {
+      throw new Error("OpenVPN configuration content is empty");
+    }
+  }
+
+  /**
+   * Ensure a connected tunnel exists for `vpnConfig`, reusing any matching live
+   * tunnel or joining an in-flight connect.
+   * @param {object} vpnConfig
+   * @param {{ pin?: boolean }} [opts]
+   */
+  async _ensureConnectedEntry(vpnConfig, opts = {}) {
+    this._validateConfig(vpnConfig);
+    const profileId = vpnConfig.profileId;
+    const fingerprint = fingerprintVpnConfig(vpnConfig);
+    const idleTimeoutSec =
+      typeof vpnConfig.idleTimeoutSec === "number" && Number.isFinite(vpnConfig.idleTimeoutSec)
+        ? vpnConfig.idleTimeoutSec
+        : DEFAULT_IDLE_TIMEOUT_SEC;
+
+    let entry = this.entries.get(profileId);
+
+    // If profile config changed, tear down stale idle tunnel (or replace errored entry)
+    if (entry && entry.fingerprint !== fingerprint) {
+      if (entry.activeSessions === 0) {
+        this._teardownEntry(profileId, entry, false);
+        entry = null;
+      }
+    }
+
+    // Replace dead/errored entry
+    if (entry && (!entry.client || entry.client.closed || entry.client.state === "error" || entry.client.state === "disconnected")) {
+      if (!entry.pendingConnect) {
+        this._teardownEntry(profileId, entry, false);
+        entry = null;
+      }
+    }
+
+    if (!entry) {
+      const client = this.clientFactory(vpnConfig);
+      entry = {
+        profileId,
+        fingerprint,
+        idleTimeoutSec,
+        client,
+        activeSessions: 0,
+        pinned: Boolean(opts.pin),
+        idleTimer: null,
+        pendingConnect: null,
+        state: "connecting",
+        lastError: null,
+      };
+      this.entries.set(profileId, entry);
+
+      client.on("status", () => {
+        if (this.entries.get(profileId) !== entry) return;
+        this._emitStatus(profileId, entry);
+      });
+
+      client.on("error", (err) => {
+        if (this.entries.get(profileId) !== entry) return;
+        entry.lastError = err?.message || "VPN connection error";
+        entry.state = "error";
+        entry.pinned = false;
+        this._clearIdleTimer(entry);
+        this._emitStatus(profileId, entry);
+      });
+
+      client.on("close", () => {
+        if (this.entries.get(profileId) !== entry) return;
+        this._clearIdleTimer(entry);
+        if (entry.state !== "error") {
+          this.entries.delete(profileId);
+          this._emitStatus(profileId, null);
+        }
+      });
+
+      entry.pendingConnect = client
+        .connect()
+        .then(() => {
+          entry.pendingConnect = null;
+          entry.state = "connected";
+          entry.lastError = null;
+          this._emitStatus(profileId, entry);
+          return entry;
+        })
+        .catch((err) => {
+          entry.pendingConnect = null;
+          entry.state = "error";
+          entry.lastError = err?.message || "Failed to connect to OpenVPN";
+          entry.pinned = false;
+          this._emitStatus(profileId, entry);
+          throw err;
+        });
+    } else {
+      entry.idleTimeoutSec = idleTimeoutSec;
+      this._clearIdleTimer(entry);
+      if (opts.pin) {
+        entry.pinned = true;
+      }
+    }
+
+    if (entry.pendingConnect) {
+      await entry.pendingConnect;
+    }
+
+    if (!entry.client || entry.client.closed || entry.client.state !== "connected") {
+      throw new Error(entry.lastError || "OpenVPN tunnel is not connected");
+    }
+
+    return entry;
+  }
+
+  /**
+   * Acquire a ref-counted lease on a VPN tunnel. Call `lease.release()` when done.
+   * @param {object} vpnConfig
+   */
+  async acquire(vpnConfig) {
+    const entry = await this._ensureConnectedEntry(vpnConfig, { pin: false });
+    entry.activeSessions += 1;
+    this._clearIdleTimer(entry);
+    this._emitStatus(entry.profileId, entry);
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      entry.activeSessions = Math.max(0, entry.activeSessions - 1);
+      if (this.entries.get(entry.profileId) === entry) {
+        this._emitStatus(entry.profileId, entry);
+        this._scheduleIdleDisconnect(entry.profileId, entry);
+      }
+    };
+
+    return {
+      profileId: entry.profileId,
+      fingerprint: entry.fingerprint,
+      client: entry.client,
+      dialTcp: (host, port, opts) => entry.client.dialTcp(host, port, opts),
+      release,
+    };
+  }
+
+  /**
+   * Dial a TCP socket through the pooled VPN tunnel, automatically holding a
+   * lease for the socket's lifetime and releasing it on close/error.
+   * @param {object} vpnConfig
+   * @param {string} targetHost
+   * @param {number} targetPort
+   * @param {{ timeoutMs?: number }} [options]
+   */
+  async dialTcp(vpnConfig, targetHost, targetPort, options = {}) {
+    const lease = await this.acquire(vpnConfig);
+    try {
+      const socket = await lease.dialTcp(targetHost, targetPort, options);
+      let cleaned = false;
+      const onDone = () => {
+        if (cleaned) return;
+        cleaned = true;
+        lease.release();
+      };
+      socket.once("close", onDone);
+      socket.once("end", () => {
+        // Release once fully closed or if destroy isn't called after end
+      });
+      socket.once("error", onDone);
+      return socket;
+    } catch (err) {
+      lease.release();
+      throw err;
+    }
+  }
+
+  /**
+   * Manually connect and pin a VPN profile (e.g., from Vault -> VPNs UI).
+   * @param {object} vpnConfig
+   */
+  async connectProfile(vpnConfig) {
+    const entry = await this._ensureConnectedEntry(vpnConfig, { pin: true });
+    this._emitStatus(entry.profileId, entry);
+    return this._buildStatus(entry.profileId, entry);
+  }
+
+  /**
+   * Manually disconnect a VPN profile, tearing down its tunnel immediately.
+   * @param {string} profileId
+   */
+  disconnectProfile(profileId) {
+    const entry = this.entries.get(profileId);
+    if (!entry) {
+      const status = this._buildStatus(profileId, null);
+      this.emit("status", status);
+      return status;
+    }
+    entry.pinned = false;
+    entry.activeSessions = 0;
+    this._teardownEntry(profileId, entry, false);
+    return this._buildStatus(profileId, null);
+  }
+
+  /**
+   * Test connecting a VPN config without keeping it pinned (disconnects right after handshake).
+   * @param {object} vpnConfig
+   */
+  async testConnection(vpnConfig) {
+    this._validateConfig(vpnConfig);
+    const client = this.clientFactory({
+      ...vpnConfig,
+      connectTimeoutMs: vpnConfig.connectTimeoutMs || 15000,
+    });
+    const startedAt = Date.now();
+    try {
+      const snapshot = await client.connect();
+      return {
+        ok: true,
+        latencyMs: Date.now() - startedAt,
+        assignedIp: snapshot.assignedIp,
+        remoteEndpoint: snapshot.remoteEndpoint,
+        cipher: snapshot.cipher,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        error: err?.message || String(err),
+      };
+    } finally {
+      try {
+        client.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  /**
+   * Return live status snapshots for all active/known VPN tunnels.
+   */
+  listStatuses() {
+    const out = [];
+    for (const [profileId, entry] of this.entries.entries()) {
+      out.push(this._buildStatus(profileId, entry));
+    }
+    return out;
+  }
+
+  /**
+   * Disconnect all active VPN tunnels (called on app quit).
+   */
+  disconnectAll() {
+    for (const [profileId, entry] of Array.from(this.entries.entries())) {
+      entry.pinned = false;
+      entry.activeSessions = 0;
+      this._teardownEntry(profileId, entry, false);
+    }
+  }
+}
+
+const defaultVpnTunnelPool = new VpnTunnelPool();
+
+module.exports = {
+  VpnTunnelPool,
+  defaultVpnTunnelPool,
+  fingerprintVpnConfig,
+};
