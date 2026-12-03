@@ -19,6 +19,7 @@ const getOpencode = () => require("./opencodeDriver.cjs");
 const getGrok = () => require("./grokDriver.cjs");
 const getGrokAcp = () => require("./grokAcpDriver.cjs");
 const getMimo = () => require("./mimoDriver.cjs");
+const getAgyAcp = () => require("./agyAcpDriver.cjs");
 const getCodebuddySessionManager = () => require("./codebuddySessionManager.cjs").codebuddySessionManager;
 
 function hasCodebuddyQueryOnlyOptions(options) {
@@ -441,6 +442,32 @@ const DRIVER_REGISTRY = {
         currentModelId: grok.resolveGrokCatalogCurrentModelId(models, currentModelId),
         models,
       };
+    },
+  },
+  agy: {
+    async runTurn(ctx) {
+      return getAgyAcp().runAgyAcpTurn({
+        prompt: ctx.prompt,
+        attachments: ctx.attachments,
+        cwd: ctx.cwd,
+        model: ctx.model,
+        env: ctx.env,
+        binPath: ctx.binPath,
+        permissionMode: ctx.permissionMode,
+        resumeSessionId: ctx.resumeSessionId,
+        injectedMcpServers: ctx.injectedMcpServers,
+        emitter: ctx.emitter,
+        signal: ctx.signal,
+        assertSessionValid: ctx.assertSessionValid,
+      });
+    },
+    async listModels(ctx) {
+      return getAgyAcp().listAgyAcpModels({
+        binPath: ctx.binPath,
+        env: ctx.env,
+        cwd: ctx.cwd,
+        signal: ctx.abortController?.signal || ctx.signal,
+      });
     },
   },
   // MiMo Code is an OpenCode fork, so this mirrors the opencode entry above.

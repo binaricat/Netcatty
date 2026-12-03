@@ -251,10 +251,11 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
     codex: string;
     claude: string;
     copilot: string;
+    agy: string;
     cursor: string;
-    codebuddy: string;
     opencode: string;
     grok: string;
+    codebuddy: string;
     mimo: string;
   } | null>(null);
   if (!initialManagedPathsRef.current) {
@@ -304,6 +305,12 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
   );
   const [copilotCustomPath, setCopilotCustomPath] = useState(() => initialManagedPathsRef.current?.copilot ?? "");
   const [isResolvingCopilot, setIsResolvingCopilot] = useState(false);
+
+  const [agyPathInfo, setAgyPathInfo] = useState<AgentPathInfo | null>(
+    () => getSavedManagedAgentPathInfo(externalAgents, "agy"),
+  );
+  const [agyCustomPath, setAgyCustomPath] = useState(() => initialManagedPathsRef.current?.agy ?? "");
+  const [isResolvingAgy, setIsResolvingAgy] = useState(false);
 
   const [cursorPathInfo, setCursorPathInfo] = useState<AgentPathInfo | null>(
     () => getSavedManagedAgentPathInfo(externalAgents, "cursor"),
@@ -384,7 +391,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
     return () => {
       mountedRef.current = false;
       codexRequestIdRef.current += 1;
-      for (const key of ["codex", "claude", "copilot", "cursor", "codebuddy", "opencode", "grok", "mimo"] as ManagedAgentKey[]) {
+      for (const key of ["codex", "claude", "copilot", "agy", "cursor", "opencode", "grok", "codebuddy", "mimo"] as ManagedAgentKey[]) {
         agentPathRequestIds[key] = (agentPathRequestIds[key] ?? 0) + 1;
       }
     };
@@ -401,15 +408,17 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
         ? setClaudePathInfo
         : agentKey === "copilot"
           ? setCopilotPathInfo
-          : agentKey === "cursor"
-            ? setCursorPathInfo
-            : agentKey === "codebuddy"
-              ? setCodebuddyPathInfo
-              : agentKey === "opencode"
-                ? setOpencodePathInfo
-                : agentKey === "grok"
-                  ? setGrokPathInfo
-                  : setMimoPathInfo;
+          : agentKey === "agy"
+            ? setAgyPathInfo
+            : agentKey === "cursor"
+              ? setCursorPathInfo
+              : agentKey === "codebuddy"
+                ? setCodebuddyPathInfo
+                : agentKey === "opencode"
+                  ? setOpencodePathInfo
+                  : agentKey === "grok"
+                    ? setGrokPathInfo
+                    : setMimoPathInfo;
 
     setInfo(result);
     const savedPaths = initialManagedPathsRef.current;
@@ -450,15 +459,17 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
         ? setIsResolvingClaude
         : agentKey === "copilot"
           ? setIsResolvingCopilot
-          : agentKey === "cursor"
-            ? setIsResolvingCursor
-            : agentKey === "codebuddy"
-              ? setIsResolvingCodebuddy
-              : agentKey === "opencode"
-                ? setIsResolvingOpencode
-                : agentKey === "grok"
-                  ? setIsResolvingGrok
-                  : setIsResolvingMimo;
+          : agentKey === "agy"
+            ? setIsResolvingAgy
+            : agentKey === "cursor"
+              ? setIsResolvingCursor
+              : agentKey === "codebuddy"
+                ? setIsResolvingCodebuddy
+                : agentKey === "opencode"
+                  ? setIsResolvingOpencode
+                  : agentKey === "grok"
+                    ? setIsResolvingGrok
+                    : setIsResolvingMimo;
 
     setResolving(true);
     const requestId = (agentPathRequestIdRef.current[agentKey] ?? 0) + 1;
@@ -531,16 +542,17 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
       { key: "codex", delayMs: 160, path: initialPaths?.codex ?? "" },
       { key: "claude", delayMs: 440, path: initialPaths?.claude ?? "" },
       { key: "copilot", delayMs: 720, path: initialPaths?.copilot ?? "" },
+      { key: "agy", delayMs: 960, path: initialPaths?.agy ?? "" },
       {
         key: "cursor",
-        delayMs: 1000,
+        delayMs: 1200,
         path: initialPaths?.cursor ?? "",
         options: { apiKeyPresent: Boolean(cursorApiKeyEncrypted) },
       },
-      { key: "codebuddy", delayMs: 1280, path: initialPaths?.codebuddy ?? "" },
-      { key: "opencode", delayMs: 1560, path: initialPaths?.opencode ?? "" },
-      { key: "grok", delayMs: 1840, path: initialPaths?.grok ?? "" },
-      { key: "mimo", delayMs: 2120, path: initialPaths?.mimo ?? "" },
+      { key: "opencode", delayMs: 1440, path: initialPaths?.opencode ?? "" },
+      { key: "grok", delayMs: 1680, path: initialPaths?.grok ?? "" },
+      { key: "codebuddy", delayMs: 1920, path: initialPaths?.codebuddy ?? "" },
+      { key: "mimo", delayMs: 2160, path: initialPaths?.mimo ?? "" },
     ];
     const cancelTasks = tasks
       .filter((task) => !autoResolvedAgentStateRef.current[task.key])
@@ -809,15 +821,17 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
         ? claudeCustomPath
         : agentKey === "copilot"
           ? copilotCustomPath
-          : agentKey === "codebuddy"
-            ? codebuddyCustomPath
-            : agentKey === "opencode"
-              ? opencodeCustomPath
-              : agentKey === "grok"
-                ? grokCustomPath
-                : agentKey === "mimo"
-                  ? mimoCustomPath
-                  : "";
+          : agentKey === "agy"
+            ? agyCustomPath
+            : agentKey === "codebuddy"
+              ? codebuddyCustomPath
+              : agentKey === "opencode"
+                ? opencodeCustomPath
+                : agentKey === "grok"
+                  ? grokCustomPath
+                  : agentKey === "mimo"
+                    ? mimoCustomPath
+                    : "";
     const result = await resolveAgentPath(agentKey, customPath, {
       refreshShellEnv: true,
       commandSource: customPath.trim() ? "manual" : "auto",
@@ -829,7 +843,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
         codexPath: result?.path || customPath.trim() || undefined,
       });
     }
-  }, [claudeCustomPath, codexCustomPath, copilotCustomPath, codebuddyCustomPath, opencodeCustomPath, grokCustomPath, mimoCustomPath, resolveAgentPath, refreshCodexIntegration]);
+  }, [claudeCustomPath, codexCustomPath, copilotCustomPath, agyCustomPath, codebuddyCustomPath, opencodeCustomPath, grokCustomPath, mimoCustomPath, resolveAgentPath, refreshCodexIntegration]);
 
   const handleResetCustomPath = useCallback(async (agentKey: ManagedAgentKey) => {
     if (agentKey === "codex") {
@@ -838,6 +852,8 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
       setClaudeCustomPath("");
     } else if (agentKey === "copilot") {
       setCopilotCustomPath("");
+    } else if (agentKey === "agy") {
+      setAgyCustomPath("");
     } else if (agentKey === "codebuddy") {
       setCodebuddyCustomPath("");
     } else if (agentKey === "opencode") {
@@ -1207,6 +1223,22 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
           </SettingsSection>
 
           <SettingsSection
+            anchorId="ai-agy"
+            title={t('ai.agy.title')}
+            leading={<AgentIconBadge agent={{ id: "agy", icon: "google", name: "Antigravity CLI" }} variant="plain" className="h-5 w-5 text-muted-foreground/90" />}
+          >
+            <CopilotCliCard
+              pathInfo={agyPathInfo}
+              isResolvingPath={isResolvingAgy}
+              customPath={agyCustomPath}
+              onCustomPathChange={setAgyCustomPath}
+              onRecheckPath={() => void handleCheckCustomPath("agy")}
+              onResetPath={() => void handleResetCustomPath("agy")}
+              i18nPrefix="ai.agy"
+            />
+          </SettingsSection>
+
+          <SettingsSection
             anchorId="ai-cursor"
             title={t('ai.cursor.title')}
             leading={<AgentIconBadge agent={{ id: "cursor", icon: "cursor", name: "Cursor" }} variant="plain" className="h-5 w-5 text-muted-foreground/90" />}
@@ -1219,27 +1251,6 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
               onAuthModeChange={handleCursorAuthModeChange}
               onSaveApiKey={handleSaveCursorApiKey}
               onRecheckPath={() => void handleCheckCustomPath("cursor")}
-            />
-          </SettingsSection>
-
-          <SettingsSection
-            anchorId="ai-codebuddy"
-            title={t('ai.codebuddy.title')}
-            leading={<AgentIconBadge agent={{ id: "codebuddy", icon: "codebuddy", name: "CodeBuddy Code" }} variant="plain" className="h-5 w-5 text-muted-foreground/90" />}
-          >
-            <CodebuddyCard
-              pathInfo={codebuddyPathInfo}
-              isResolvingPath={isResolvingCodebuddy}
-              customPath={codebuddyCustomPath}
-              onCustomPathChange={setCodebuddyCustomPath}
-              onRecheckPath={() => void handleCheckCustomPath("codebuddy")}
-              onResetPath={() => void handleResetCustomPath("codebuddy")}
-              internetEnv={codebuddyInternetEnv}
-              onInternetEnvChange={(v) => updateCodebuddyEnv(v, codebuddyEnvText)}
-              envText={codebuddyEnvText}
-              onEnvTextChange={(v) => updateCodebuddyEnv(codebuddyInternetEnv, v)}
-              advancedOptions={codebuddyAdvancedOptions}
-              onAdvancedOptionsChange={updateCodebuddyAdvancedOptions}
             />
           </SettingsSection>
 
@@ -1276,6 +1287,27 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
                   : "acp"
               }
               onGrokRuntimeChange={handleGrokRuntimeChange}
+            />
+          </SettingsSection>
+
+          <SettingsSection
+            anchorId="ai-codebuddy"
+            title={t('ai.codebuddy.title')}
+            leading={<AgentIconBadge agent={{ id: "codebuddy", icon: "codebuddy", name: "CodeBuddy Code" }} variant="plain" className="h-5 w-5 text-muted-foreground/90" />}
+          >
+            <CodebuddyCard
+              pathInfo={codebuddyPathInfo}
+              isResolvingPath={isResolvingCodebuddy}
+              customPath={codebuddyCustomPath}
+              onCustomPathChange={setCodebuddyCustomPath}
+              onRecheckPath={() => void handleCheckCustomPath("codebuddy")}
+              onResetPath={() => void handleResetCustomPath("codebuddy")}
+              internetEnv={codebuddyInternetEnv}
+              onInternetEnvChange={(v) => updateCodebuddyEnv(v, codebuddyEnvText)}
+              envText={codebuddyEnvText}
+              onEnvTextChange={(v) => updateCodebuddyEnv(codebuddyInternetEnv, v)}
+              advancedOptions={codebuddyAdvancedOptions}
+              onAdvancedOptionsChange={updateCodebuddyAdvancedOptions}
             />
           </SettingsSection>
 

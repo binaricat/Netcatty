@@ -679,6 +679,7 @@ function shouldReplaySdkHistory({
   if (
     backendKey === "codebuddy"
     || backendKey === "grok"
+    || backendKey === "agy"
     || codexRuntime === "app-server"
   ) {
     return !resumeSessionId;

@@ -256,10 +256,11 @@ export function getInitialManagedAgentPaths(agents: ExternalAgentConfig[]) {
     codex: getAutoManagedAgentStoredPath(agents, "codex") ?? "",
     claude: getAutoManagedAgentStoredPath(agents, "claude") ?? "",
     copilot: getAutoManagedAgentStoredPath(agents, "copilot") ?? "",
+    agy: getAutoManagedAgentStoredPath(agents, "agy") ?? "",
     cursor: getAutoManagedAgentStoredPath(agents, "cursor") ?? "",
-    codebuddy: getAutoManagedAgentStoredPath(agents, "codebuddy") ?? "",
     opencode: getAutoManagedAgentStoredPath(agents, "opencode") ?? "",
     grok: getAutoManagedAgentStoredPath(agents, "grok") ?? "",
+    codebuddy: getAutoManagedAgentStoredPath(agents, "codebuddy") ?? "",
     mimo: getAutoManagedAgentStoredPath(agents, "mimo") ?? "",
   };
 }
