@@ -299,6 +299,9 @@ export const ruAiMessages: Messages = {
   'ai.grok.check': 'Проверить',
   'ai.grok.resetPath': 'Сбросить',
   'ai.grok.runtime.acp.title': 'Использовать Grok ACP (agent stdio)',
+  'ai.grok.userQuestion.title': 'Grok ждёт вашего ответа',
+  'ai.grok.userQuestion.description': 'Ответы не предоставляют разрешений. Не указывайте пароли и токены.',
+  'ai.grok.userQuestion.submit': 'Отправить ответы',
   'ai.grok.runtime.acp.default': 'По умолчанию',
   'ai.grok.runtime.acp.description':
     'Подключение к Grok через Agent Client Protocol (grok agent stdio). Netcatty MCP внедряется в session/new. Выключите, чтобы использовать исходный headless streaming-json CLI.',

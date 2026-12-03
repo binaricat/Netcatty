@@ -331,6 +331,9 @@ export const enAiMessages: Messages = {
   'ai.grok.check': 'Check',
   'ai.grok.resetPath': 'Reset',
   'ai.grok.runtime.acp.title': 'Use Grok ACP (agent stdio)',
+  'ai.grok.userQuestion.title': 'Grok needs your input',
+  'ai.grok.userQuestion.description': 'Answers do not grant permissions. Do not include passwords or tokens.',
+  'ai.grok.userQuestion.submit': 'Send answers',
   'ai.grok.runtime.acp.default': 'Default',
   'ai.grok.runtime.acp.description':
     'Talk to Grok over Agent Client Protocol (grok agent stdio). Injects Netcatty MCP on session/new. Turn off to use the original headless streaming-json CLI path.',

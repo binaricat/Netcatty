@@ -378,6 +378,7 @@ const DRIVER_REGISTRY = {
         toolIntegrationMode: ctx.toolIntegrationMode,
         resumeSessionId: ctx.resumeSessionId,
         historySeed: ctx.historySeed,
+        requestUserForm: ctx.requestUserForm,
         injectedMcpServers: ctx.injectedMcpServers,
         chatSessionId: ctx.chatSessionId,
         requestApprovalFromRenderer: ctx.delegatedAgent ? undefined : ctx.requestApprovalFromRenderer,

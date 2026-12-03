@@ -916,6 +916,7 @@ async function runGrokAcpTurn({
   spawnImpl,
   abortGraceMs = GROK_ACP_ABORT_GRACE_MS,
   forceKillImpl,
+  requestUserForm,
   // inject for tests: skip real spawn
   rpcClientFactory,
   assertSessionValid,
@@ -1056,6 +1057,10 @@ async function runGrokAcpTurn({
     });
   }
 
+  const questionLifetime = new AbortController();
+  const questionSignal = signal ? AbortSignal.any([signal, questionLifetime.signal]) : questionLifetime.signal;
+  const questionRequests = new Set();
+
   const writeLine = (line) => {
     const stdin = child?.stdin;
     if (!stdin || stdin.destroyed || stdin.writable === false) return;
@@ -1080,6 +1085,21 @@ async function runGrokAcpTurn({
     write: writeLine,
     onMessage: (message, pending) => {
       if (signal?.aborted) return;
+      if (message?.method === "_x.ai/ask_user_question") {
+        const { id, params } = message;
+        if (id == null || questionRequests.has(id)) return;
+        questionRequests.add(id);
+        const canRoute = state.acceptUpdates && state.sessionId
+          && params?.sessionId === state.sessionId && typeof params.toolCallId === "string";
+        const ask = canRoute && requestUserForm
+          ? (form, validateContent) => requestUserForm(form, questionSignal, validateContent) : undefined;
+        void require("./grokQuestion.cjs").replyToGrokQuestion(params, ask)
+          .catch(() => ({ outcome: "cancelled" }))
+          .then(result => {
+            if (!questionSignal.aborted && !state.failed && !state.turnCompleted) state.writeResponse(id, result);
+          });
+        return;
+      }
       handleGrokAcpMessage(message, {
         emitter,
         state,
@@ -1240,6 +1260,7 @@ async function runGrokAcpTurn({
     if (!settled && child.exitCode == null && !child.killed) {
       signalProcessTree(child, "SIGTERM", forceKillImpl);
     }
+    questionLifetime.abort();
     await closePromise;
     abortGuard?.dispose();
   }
