@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { getTempFilePath } from '../electron/bridges/tempDirBridge.cjs';
+import { gitSwitchCommand } from './terminalGitHead';
+
+test('the branch command stays inside the selected worktree with another repository in the shell environment', {
+  skip: process.platform !== 'darwin' && process.platform !== 'linux',
+}, t => {
+  const fixture = realpathSync(mkdtempSync(getTempFilePath('git-switch-')));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const selected = path.join(fixture, "selected repo's worktree");
+  const other = path.join(fixture, 'other');
+  const branch = "topic/it's-ready";
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+
+  for (const repo of [selected, other]) {
+    mkdirSync(repo);
+    git(repo, 'init', '--quiet', '--initial-branch=main');
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false',
+      'commit', '--quiet', '--allow-empty', '-m', 'seed');
+    git(repo, 'branch', branch);
+  }
+  const linked = path.join(fixture, 'linked worktree');
+  git(selected, 'worktree', 'add', '--quiet', '--detach', linked);
+  const command = gitSwitchCommand(linked, branch);
+  assert.ok(command);
+  execFileSync('/bin/sh', ['-c', command], {
+    cwd: linked, env: { ...process.env, GIT_DIR: path.join(other, '.git'), GIT_WORK_TREE: other },
+  });
+  assert.equal(git(linked, 'branch', '--show-current'), branch);
+  assert.equal(git(selected, 'branch', '--show-current'), 'main');
+  assert.equal(git(other, 'branch', '--show-current'), 'main');
+});

@@ -5,6 +5,8 @@ import { terminalCwdStore } from './terminalCwdStore';
 import type { TerminalDirectoryIO } from '../../infrastructure/services/terminalDirectory';
 import { directoryChangeCommand, COMPLETE_DIRECTORY_CAPABILITIES } from '../../domain/directoryPicker';
 
+import { gitSwitchCommand } from '../../domain/terminalGitHead';
+
 function setup(overrides: Partial<TerminalDirectoryIO> = {}) {
   let cwd = '/old'; let ready = true; let current = true;
   const writes: string[] = [];
@@ -269,3 +271,40 @@ for (const cancellation of ['abort', 'dispose'] as const) {
     await assert.rejects(controller.change('/next', abort.signal, () => {}), { code: 'unavailable' });
   });
 }
+
+test('local command submission rechecks cwd and prompt readiness before writing', async t => {
+  const sessionId = 'local-command';
+  const writes: string[] = [];
+  let ready = true;
+  let finishCwd!: (cwd: string) => void;
+  const controller = createTerminalDirectoryController({
+    sessionId, localPosixSessionId: 'local-pty', isCurrent: () => true, isReady: () => ready,
+    io: { cwd: () => new Promise(resolve => { finishCwd = resolve; }), list: async () => ({ entries: [], home: null }),
+      realpath: async value => value, write: data => { writes.push(data); } },
+    publish() {},
+  });
+  terminalCwdStore.setCwd(sessionId, '/repo', 'osc7');
+  t.after(() => { controller.dispose(); terminalCwdStore.setCwd(sessionId, null); });
+  const command = gitSwitchCommand("/repo", "topic/it's-$special");
+  assert.ok(command);
+  const send = (signal = new AbortController().signal) => controller.sendLocalCommand(command, '/repo', signal);
+
+  const moved = send();
+  finishCwd('/other');
+  await assert.rejects(moved, { code: 'unavailable' });
+  const busy = send();
+  ready = false;
+  finishCwd('/repo');
+  await assert.rejects(busy, { code: 'busy' });
+  ready = true;
+  const request = new AbortController();
+  const cancelled = send(request.signal);
+  request.abort();
+  finishCwd('/repo');
+  await assert.rejects(cancelled, { code: 'unavailable' });
+  assert.deepEqual(writes, []);
+  const sent = send();
+  finishCwd('/repo');
+  await sent;
+  assert.deepEqual(writes, [command + '\r']);
+});

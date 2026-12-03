@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { detectPrompt, getAlignedPrompt, isProgramInputPromptText } from "./autocomplete/promptDetector.ts";
+import { detectPrompt, noteMacShellPromptEdit, getAlignedPrompt, isProgramInputPromptText } from "./autocomplete/promptDetector.ts";
 import { resolveAutocompleteQueryInput } from "./autocomplete/terminalAutocompletePrompt.ts";
 import { getSnippetSuggestions } from "./autocomplete/snippetCompleter.ts";
 import { stringCellWidth } from "./autocomplete/terminalStringCellWidth.ts";
@@ -58,6 +58,58 @@ function createWrappedFakeTerm(rows: string[], cursorY: number, cursorX: number,
     },
   };
 }
+
+test('recognizes the macOS Bash and sh login prompt without swallowing typed input', () => {
+  for (const [prompt, cwd] of [
+    ['MacBook-Pro:~ tester$ ', '/Users/tester'], ['MacBook-Pro:work tree tester$ ', '/src/work tree'],
+    ['MacBook-Pro:logical alias tester$ ', '/Users/tester/physical repo'],
+    ['MacBook-Pro:/ root# ', '/'], ['MacBook-Pro:C# repo tester$ ', '/src/C# repo'],
+    ['MacBook-Pro:$ prices root# ', '/src/$ prices'],
+  ]) {
+    for (const input of ['', 'echo hi > output', 'echo value # comment', 'echo tester$ more', 'echo root# more']) {
+      const text = prompt + input;
+      const detected = detectPrompt(createPaddedFakeTerm(text, stringCellWidth(text)) as never, cwd);
+      assert.equal(detected.promptText, prompt);
+      assert.equal(detected.userInput, input);
+      assert.equal(isIdleShellReadyForCommandInjection({
+        hasLiveTerminal: true,
+        alternateScreenActive: false,
+        isAtPrompt: detected.isAtPrompt,
+        userInputLength: detected.userInput.length,
+      }), input === '');
+    }
+  }
+});
+
+test('a host prompt preserves recalled input even when the command ends with a prompt marker', () => {
+  for (const prompt of ['host:~/repo$ ', 'host:repo$ ', 'host: ']) {
+    const input = 'echo value$';
+    const text = prompt + input;
+    const term = createPaddedFakeTerm(text, stringCellWidth(text)) as never;
+    for (const cwd of [undefined, '/src/repo']) {
+      const detected = detectPrompt(term, cwd);
+      assert.equal(detected.promptText, prompt);
+      assert.equal(detected.userInput, input);
+    }
+  }
+});
+
+test('macOS history recall cannot extend the prompt beyond its pre-edit cursor', () => {
+  for (const recalled of ['echo value$', 'echo value$ ', 'repo tester$ ']) {
+    const prompt = 'host:';
+    const screen = createPaddedFakeTerm(prompt, prompt.length);
+    noteMacShellPromptEdit(screen as never, '\x1b[A');
+    const edited = prompt + recalled;
+    screen.buffer.active = createPaddedFakeTerm(edited, edited.length).buffer.active;
+    const detected = detectPrompt(screen as never, '/src/repo');
+    assert.equal(detected.isAtPrompt && !detected.userInput.length, false);
+    // A new command line can have a different prompt after changing directory.
+    noteMacShellPromptEdit(screen as never, '\r');
+    const next = 'MacBook-Pro:logical alias tester$ ';
+    screen.buffer.active = createPaddedFakeTerm(next, next.length).buffer.active;
+    assert.equal(detectPrompt(screen as never, '/src/repo').promptText, next);
+  }
+});
 
 test('long native Windows paths remain empty shell prompts for directory navigation', () => {
   const prompts = [

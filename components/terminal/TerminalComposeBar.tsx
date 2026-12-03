@@ -825,7 +825,7 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
               theme={theme}
               onReturnFocus={handleReturnFocus}
             />
-            <ComposeGitBranchChip key={`git-${sessionId}`} sessionId={sessionId} theme={theme} />
+            <ComposeGitBranchChip key={`git-${sessionId}`} sessionId={sessionId} theme={theme} onReturnFocus={handleReturnFocus} />
             {pinnedSnippets.length > 0 && (
               <span
                 aria-hidden="true"

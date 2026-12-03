@@ -1,5 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { TerminalGitHead } from '../../domain/terminalGitHead';
+import { DirectoryPickerError } from '../../domain/directoryPicker';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { gitSwitchCommand, type TerminalGitHead } from '../../domain/terminalGitHead';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 import { getTerminalDirectory, subscribeTerminalDirectories, subscribeTerminalDirectoryRefresh } from './terminalDirectoryRegistry';
 import type { TerminalDirectoryController } from './terminalDirectoryController';
@@ -8,7 +9,7 @@ const noCwd = () => null;
 const noSubscription = () => () => {};
 const REFRESH_DELAY_MS = 150;
 
-export function useComposeGitBranch(sessionId: string): TerminalGitHead | null {
+export function useComposeGitBranch(sessionId: string) {
   const controller = useSyncExternalStore(subscribeTerminalDirectories, () => getTerminalDirectory(sessionId), () => null);
   const backendId = controller?.localPosixSessionId;
   const cwd = useSyncExternalStore(
@@ -17,6 +18,11 @@ export function useComposeGitBranch(sessionId: string): TerminalGitHead | null {
     noCwd,
   );
   const [result, setResult] = useState<{ controller: TerminalDirectoryController; cwd: string; head: TerminalGitHead | null } | null>(null);
+
+  const scope = useMemo(() => controller && backendId && cwd ? { controller, backendId, cwd, sessionId } : null,
+    [backendId, controller, cwd, sessionId]);
+  const isCurrent = () => scope !== null && getTerminalDirectory(sessionId) === scope.controller
+    && scope.controller.getConfirmedCwd() === scope.cwd;
 
   useEffect(() => {
     const bridge = netcattyBridge.get();
@@ -63,5 +69,30 @@ export function useComposeGitBranch(sessionId: string): TerminalGitHead | null {
     };
   }, [backendId, controller, cwd, sessionId]);
 
-  return result?.controller === controller && result.cwd === cwd ? result.head : null;
+  const head = result?.controller === controller && result.cwd === cwd ? result.head : null;
+  const bridge = netcattyBridge.get();
+  return {
+    head,
+    scope,
+    canSwitch: Boolean(bridge?.listLocalSessionGitBranches),
+    async list(worktreeRoot: string) {
+      try {
+        if (scope && isCurrent()) {
+          const next = await bridge?.listLocalSessionGitBranches?.(scope.backendId, scope.cwd, worktreeRoot);
+          if (isCurrent() && next) return next;
+        }
+      } catch { /* The menu displays the unavailable state. */ }
+      return { kind: 'unavailable' } as const;
+    },
+    async switchBranch(worktreeRoot: string, name: string, signal: AbortSignal): Promise<'sent' | 'busy' | 'unavailable'> {
+      const command = gitSwitchCommand(worktreeRoot, name);
+      if (!command || !scope || !isCurrent()) return 'unavailable';
+      try {
+        await scope.controller.sendLocalCommand(command, scope.cwd, signal);
+        return 'sent';
+      } catch (error) {
+        return error instanceof DirectoryPickerError && error.code === 'busy' ? 'busy' : 'unavailable';
+      }
+    },
+  };
 }

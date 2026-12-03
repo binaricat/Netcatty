@@ -1,8 +1,8 @@
-# Directory Picker：跨平台设计
+# Directory Picker 跨平台设计
 
 目录导航需要组合三项能力：读取活动 shell 的位置、访问对应文件系统、在原交互 shell 中执行切换。实现按路径空间和 shell 适配组织，菜单消费统一的目录控制器。
 
-## 已实现的适配
+## 环境适配
 
 | 环境 | cwd 来源 | 目录读取 | 切换与确认 |
 | --- | --- | --- | --- |
@@ -11,8 +11,12 @@
 | Windows PowerShell 5.1／7 | 原 runspace 的 FileSystem ProviderPath | Windows 本地 FS | Set-Location -LiteralPath，等待新位置报告 |
 | Windows CMD | 会话 PROMPT 的 `$P` | Windows 本地 FS | `cd /d`，等待原 CMD 报告目标位置 |
 | Git for Windows Bash | 原 Bash 的 MSYS `/proc/<pid>/cwd` | MSYS 映射的 Windows 盘符路径 | Bash 内建 `cd`，重新读取原进程 cwd |
+| WSL Bash | 同一发行版和用户下的原 Bash 进程 cwd | WSL POSIX 路径与挂载盘 | Bash 内建 `cd`，重新读取原 Bash cwd |
+| Cygwin Bash | 同一 Cygwin 安装中的原 Bash 进程 cwd | Cygwin POSIX 路径 | Bash 内建 `cd`，重新读取原 Bash cwd |
 
 ## 路径与能力模型
+
+菜单将父目录固定在顶部，按自然顺序展示当前层目录，大列表采用虚拟化。路径未知、目录权限和 PowerShell provider 状态在菜单内呈现。
 
 `domain/directoryPath.ts` 负责 POSIX／Win32 的绝对路径、父级、拼接、比较和 home 显示。Win32 分别处理盘符根与 UNC share 根，保留大小写语义；链接与物理路径通过 realpath 确认。设备命名空间、盘符相对路径及 Win32 尾点／尾空格通过路径资格检查处理。
 
@@ -69,20 +73,13 @@ PSDrive 根的 ProviderPath 可能带尾部反斜杠，因此路径比较按根�
 
 ## WSL 会话集成
 
-通过 `WSLENV` 为所选发行版的交互会话传递标记。辅助进程在同一发行版和用户下读取 `/proc`，绑定原 Bash 的进程和终端，按 POSIX 路径处理 Linux 目录与挂载盘。检测到同终端的子进程时暂缓导航，原 Bash 恢复后重新读取位置。目录切换使用 Bash 内建 `cd`，以会话 cwd 确认结果。终端换窗口时保留原 shell 类型，目录请求跟随当前显示窗口。枚举目录时，按条目处理读取异常，保留可读的子目录。
+通过 `WSLENV` 为所选发行版的交互会话传递标记。辅助进程通过同一发行版和用户下的 `/usr/bin/python3` 读取 `/proc`，绑定原 Bash 的进程和终端，按 POSIX 路径处理 Linux 目录与挂载盘。检测到同终端的子进程时暂缓导航，原 Bash 恢复后重新读取位置。目录切换使用 Bash 内建 `cd`，以会话 cwd 确认结果。终端换窗口时保留原 shell 类型，目录请求跟随当前显示窗口。枚举目录时，按条目处理读取异常，保留可读的子目录。
 
 ## Cygwin 会话集成
 
 通过 PTY 的 Windows PID 在同一 Cygwin 安装中定位原 Bash。辅助程序读取 `/proc/<pid>/cwd`，按 Cygwin 路径枚举目录并解析符号链接；切换后以原 Bash 的实际 cwd 确认。会话存在子进程时暂缓操作。WSL 和 Cygwin 共用目录请求与窗口归属检查，分别保留各自的路径解析。
 
-## 后续设计方向
-
-- POSIX hook：分别处理 bash 的 PROMPT_COMMAND、zsh 的启动链和 fish 事件，补齐事件上报。
-- CMD：补充扩展关闭、提示符被启动脚本覆盖、变量展开字符和 UNC 映射场景。
-- WSL 扩展与 Cygwin：分别覆盖 WSL 2 和其他发行版，以及 Cygwin 自定义挂载前缀和共享路径。
-- 扩展远程环境：逐项明确活动 shell 与 SFTP／provider 的文件系统对应关系。
-
-阶段交付与推进顺序统一维护在 [开发计划](directory-picker-follow-up.md)。
+支持范围与剩余工作见 [Directory Picker](README.md)。
 
 ## 技术依据
 

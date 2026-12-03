@@ -27,8 +27,8 @@ test('Git chip follows confirmed cwd and ignores an old worktree result', async 
   const unregister = registerTerminalDirectory(id, controller);
   const stopObserving = observeTerminalDirectory(id);
   let root!: ReactTestRenderer;
-  let head: ReturnType<typeof useComposeGitBranch>;
-  function Harness() { head = useComposeGitBranch(id); return null; }
+  let head: ReturnType<typeof useComposeGitBranch>['head'];
+  function Harness() { head = useComposeGitBranch(id).head; return null; }
   const waitForCalls = async (count: number) => {
     for (let i = 0; calls.length < count && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(calls.length, count);
