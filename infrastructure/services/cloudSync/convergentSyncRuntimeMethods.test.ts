@@ -21,6 +21,7 @@ import {
 } from '../../../domain/convergentSync/index.ts';
 import { EncryptionService } from '../EncryptionService.ts';
 import type { CloudAdapter } from '../adapters/index.ts';
+import { STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS } from '../../config/storageKeys.ts';
 import {
   downgradeConvergentSyncImpl,
   previewConvergentRecoveryImpl,
@@ -336,6 +337,50 @@ test('convergent verification rejects an upload whose chat history was dropped',
     assert.equal(results.get('github')?.success, false);
     assert.match(results.get('github')?.error ?? '', /expected chat history/);
   } finally { encryption.restore(); }
+});
+
+test('a stalled shard write cannot publish a late manifest or block a healthy provider', { timeout: 5000 }, async () => {
+  const encryption = installEncryptionDouble();
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let releaseShard!: () => void;
+  const blockedShard = new Promise<void>((resolve) => { releaseShard = resolve; });
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+      getItem: (key: string) => key === STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS
+        ? JSON.stringify({ enabled: true, mode: 'sharded' }) : null,
+    } });
+    const base = payload('base');
+    const local = { ...base, aiSessions: [chatSession(['local'])] };
+    const state = createConvergentSyncStateFromPayload(base, 'seed', NOW);
+    const original = encryption.register(withConvergentSyncEnvelope(state, { syncedAt: NOW }));
+    const github = adapter(original);
+    const s3 = adapter(original);
+    let shardStarted = false;
+    Object.assign(s3, {
+      supportsShardedObjects: true,
+      readShardObject: async () => null,
+      deleteShardObject: async () => {},
+      writeShardObject: async () => { shardStarted = true; await blockedShard; },
+    });
+    const subject = manager(state, { github, s3 });
+    const results = await syncConvergentProvidersUnlockedImpl.call(subject, local, {
+      now: () => NOW + 10, jitter: async () => {}, providerTimeoutMs: 100,
+      applyPayload: applyAndCommit,
+    });
+    assert.equal(shardStarted, true);
+    assert.equal(results.get('github')?.success, true);
+    assert.match(results.get('s3')?.error ?? '', /timed out/);
+    assert.equal(s3.remote, original);
+    releaseShard();
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    assert.equal(s3.uploads, 0);
+    assert.equal(s3.remote, original);
+  } finally {
+    releaseShard();
+    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+    encryption.restore();
+  }
 });
 
 test('convergent downgrade retains cloud chats for an opted-out local device', async () => {

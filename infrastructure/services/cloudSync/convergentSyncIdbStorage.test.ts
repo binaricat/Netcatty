@@ -156,7 +156,7 @@ test('convergent replica and baselines offload to IndexedDB and reclaim legacy l
   }
 });
 
-test('loading a legacy localStorage baseline transparently migrates it to IndexedDB and deletes the old key', async () => {
+test('loading a legacy baseline keeps the recoverable local copy until an explicit save', async () => {
   const fake = installFakeIndexedDb();
   resetConvergentSyncIdbForTests();
   try {
@@ -175,10 +175,15 @@ test('loading a legacy localStorage baseline transparently migrates it to Indexe
       state,
     };
 
-    storage.set(baselineKey, await encryptLegacyUncompressedBase64(baseline, key));
+    const original = await encryptLegacyUncompressedBase64(baseline, key);
+    storage.set(baselineKey, original);
 
     const loaded = await loadConvergentProviderBaselineImpl.call(subject, 'github');
     assert.equal(loaded?.remoteVersion, 99);
+    assert.equal(storage.get(baselineKey), original);
+    assert.equal(await idbGetSyncRecord(baselineKey), null);
+
+    await saveConvergentProviderBaselineImpl.call(subject, baseline);
     assert.equal(storage.has(baselineKey), false);
     assert.ok((await idbGetSyncRecord(baselineKey)) instanceof Uint8Array);
   } finally {

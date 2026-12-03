@@ -307,14 +307,8 @@ async function downloadProviderState(
     signal: manager.activeSyncAbortSignal,
   });
   assertSyncSecurityGeneration(manager, syncSecurityGeneration);
-  runtime.latestRemote = file;
-  if (!file) {
-    runtime.latestRemotePayload = undefined;
-    runtime.latestRemoteShardManifest = null;
-    return null;
-  }
+  if (!file) return null;
   const decoded = await decodeRemote(manager, runtime.provider, file, syncSecurityGeneration);
-  runtime.latestRemoteShardManifest = decoded.payload.aiSessionShards ?? null;
   if (decoded.payload.aiSessionShards) {
     const hydrated = await hydrateShardedAiSessionsFromRemote(
       runtime.adapter,
@@ -328,8 +322,14 @@ async function downloadProviderState(
     assertSyncSecurityGeneration(manager, syncSecurityGeneration);
     decoded.payload = hydrated;
   }
-  runtime.latestRemotePayload = decoded.payload;
   return decoded;
+}
+
+// Only the caller that accepted the result (before its deadline) may publish it.
+function acceptProviderDownload(runtime: ProviderRuntime, decoded: DecodedRemote | null): void {
+  runtime.latestRemote = decoded?.file ?? null;
+  runtime.latestRemotePayload = decoded?.payload;
+  runtime.latestRemoteShardManifest = decoded?.payload.aiSessionShards ?? null;
 }
 
 async function saveVerifiedBaseline(
@@ -411,6 +411,7 @@ async function runInitialDownloads(
           providerTimeoutMs,
           `${provider} initial download`,
         );
+        acceptProviderDownload(runtime, decoded);
         if (decoded) {
           runtime.verifiedState = decoded.state;
           runtime.verifiedPayload = decoded.payload;
@@ -685,6 +686,7 @@ export async function syncConvergentProvidersUnlockedImpl(
           providerTimeoutMs,
           `${runtime.provider} download`,
         );
+        acceptProviderDownload(runtime, decoded);
         runtime.error = undefined;
         return decoded;
       } catch (error) {
@@ -824,28 +826,39 @@ export async function syncConvergentProvidersUnlockedImpl(
         }
         const remoteVersion = runtime.latestRemote?.meta.version ?? this.state.localVersion;
         const preferredShardMode = readAiSessionSyncStorageMode();
-        const prepared = await prepareShardedOutgoingPayload(
-          runtime.adapter,
-          outgoingPayload!,
-          runtime.latestRemoteShardManifest,
-          preferredShardMode,
-          { signal: this.activeSyncAbortSignal, now: now() },
-        );
-        assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        const file = await EncryptionService.encryptPayload(
-          prepared.payloadForVault,
-          this.masterPassword,
-          this.state.deviceId,
-          this.state.deviceName,
-          appVersion,
-          remoteVersion,
-        );
-        assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        const rawUpload = Promise.resolve().then(() =>
-          runtime.adapter.upload(file, {
-            signal: this.activeSyncAbortSignal,
-          }),
-        );
+        const prepareAbort = new AbortController();
+        const parentSignal: AbortSignal | undefined = this.activeSyncAbortSignal;
+        const signal = parentSignal
+          ? AbortSignal.any([parentSignal, prepareAbort.signal])
+          : prepareAbort.signal;
+        let publicationStarted = false;
+        const rawUpload = Promise.resolve().then(async () => {
+          signal.throwIfAborted();
+          const prepared = await prepareShardedOutgoingPayload(
+            runtime.adapter,
+            outgoingPayload!,
+            runtime.latestRemoteShardManifest,
+            preferredShardMode,
+            { signal, now: now() },
+          );
+          signal.throwIfAborted();
+          assertSyncSecurityGeneration(this, syncSecurityGeneration);
+          const file = await EncryptionService.encryptPayload(
+            prepared.payloadForVault,
+            this.masterPassword,
+            this.state.deviceId,
+            this.state.deviceName,
+            appVersion,
+            remoteVersion,
+          );
+          // A shard adapter can ignore abort. Do not publish a manifest when a
+          // timed-out preparation (or encryption) eventually resolves.
+          signal.throwIfAborted();
+          assertSyncSecurityGeneration(this, syncSecurityGeneration);
+          publicationStarted = true;
+          const resourceId = await runtime.adapter.upload(file, { signal: parentSignal });
+          return { resourceId, file, staleKeysToGc: prepared.staleKeysToGc };
+        });
         const trackedUpload = rawUpload.finally(() => {
           if (inFlightUploadByProvider.get(runtime.provider) === trackedUpload) {
             inFlightUploadByProvider.delete(runtime.provider);
@@ -854,14 +867,18 @@ export async function syncConvergentProvidersUnlockedImpl(
         inFlightUploadByProvider.set(runtime.provider, trackedUpload);
         // Prevent unhandled rejection if the caller times out before the bridge settles.
         void trackedUpload.catch(() => {});
-        runtime.resourceId = await withProviderTimeout(
-          rawUpload,
-          providerTimeoutMs,
-          `${runtime.provider} upload`,
-        );
+        const { resourceId, file, staleKeysToGc } = await withProviderTimeout(
+          rawUpload, providerTimeoutMs, `${runtime.provider} upload`,
+        ).catch((error) => {
+          // An already issued write may still reach the server: keep it tracked
+          // until the transport settles instead of racing it with a retry.
+          if (!publicationStarted) prepareAbort.abort(error);
+          throw error;
+        });
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
+        runtime.resourceId = resourceId;
         runtime.latestRemote = file;
-        runtime.pendingStaleShardKeys = prepared.staleKeysToGc;
+        runtime.pendingStaleShardKeys = staleKeysToGc;
         // Sidecar-only (or any) upload invalidates preflight verification so the
         // post-write payload is re-downloaded and baselines stay current.
         preflightVerified.delete(runtime.provider);
@@ -896,6 +913,7 @@ export async function syncConvergentProvidersUnlockedImpl(
         if (!chatPayloadsEqual(decoded.payload, aiSessions)) {
           throw new Error('Remote verification did not retain the expected chat history');
         }
+        acceptProviderDownload(runtime, decoded);
         markProviderVerified(runtime, decoded);
         // Phase 3: Only sweep superseded shard objects AFTER remote verification
         // confirms the new manifest and shards are durably readable.
