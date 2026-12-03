@@ -42,6 +42,8 @@ import {
   encryptLocalStorageValue,
 } from './encryptedLocalStorage';
 import {
+  commitSyncBaseline,
+  type SyncBlobReplacement,
   deleteSyncBlobsFromIdb,
   idbGetSyncBlob,
   idbPutSyncBlob,
@@ -140,23 +142,19 @@ function persistedProviderIdentity(provider: CloudProvider, connection: Provider
   });
 }
 
-async function loadRawSyncBase(this: any, provider?: CloudProvider): Promise<SyncPayload | null> {
-  const key = this.state.unlockedKey?.derivedKey;
-  if (!key) return null;
-  const storageKey = this.syncBaseKey(provider);
-  let encoded: unknown = null;
-  if (isSyncBlobIdbAvailable()) {
-    try {
-      encoded = await idbGetSyncBlob(storageKey);
-    } catch {
-      encoded = null;
-    }
+async function readSyncBlobForSave(manager: any, storageKey: string) {
+  // An unreadable database is not an empty database. A write based on a
+  // localStorage fallback could replace histories that exist only in IDB.
+  let idb: string | null;
+  try {
+    idb = await idbGetSyncBlob(storageKey);
+  } catch (error) {
+    throw new Error(`Unable to persist local sync baseline in IndexedDB: ${error instanceof Error ? error.message : error}`, { cause: error });
   }
-  if (!encoded && typeof this.loadFromStorage === 'function') {
-    encoded = this.loadFromStorage(storageKey);
-  }
-  if (!encoded || typeof encoded !== 'string') return null;
-  return decryptLocalStorageValue<SyncPayload>(encoded, key);
+  const legacy: unknown = manager.loadFromStorage?.(storageKey) ?? null;
+  const encoded = idb ?? legacy;
+  if (encoded !== null && typeof encoded !== 'string') throw new Error(`Invalid encrypted sync record: ${storageKey}`);
+  return { storageKey, idb, legacy, encoded: typeof encoded === 'string' ? encoded : null };
 }
 
 async function loadEncryptedSyncBlobWithMigration<T>(
@@ -193,43 +191,35 @@ async function loadEncryptedSyncBlobWithMigration<T>(
   if (isValid && !isValid(decrypted)) return null;
 
   if (idbReadable) {
+    const sourceIsCurrent = () => manager.loadFromStorage(storageKey) === legacyEncoded;
+    let inserted: boolean;
     try {
-      await idbPutSyncBlobIfAbsent(storageKey, legacyEncoded);
-      try {
-        manager.removeFromStorage?.(storageKey);
-      } catch (removeError) {
-        console.warn(
-          `[CloudSyncManager] Failed to remove migrated legacy sync key ${storageKey}`,
-          removeError,
-        );
-      }
+      inserted = await idbPutSyncBlobIfAbsent(storageKey, legacyEncoded, sourceIsCurrent);
     } catch (migrateError) {
       console.warn(
         `[CloudSyncManager] Failed to migrate ${storageKey} to IndexedDB; keeping legacy localStorage copy`,
         migrateError,
       );
+      return decrypted;
+    }
+    if (!inserted) {
+      // Another window saved, cleared, or replaced the source during decryption.
+      // Use its current value without attempting another migration on this read.
+      const winner = (await idbGetSyncBlob(storageKey)) ?? manager.loadFromStorage(storageKey);
+      if (typeof winner !== 'string') return null;
+      const value = await decryptLocalStorageValue<T>(winner, key);
+      return isValid && !isValid(value) ? null : value;
+    }
+    try {
+      if (sourceIsCurrent()) manager.removeFromStorage?.(storageKey);
+    } catch (removeError) {
+      console.warn(
+        `[CloudSyncManager] Failed to remove migrated legacy sync key ${storageKey}`,
+        removeError,
+      );
     }
   }
   return decrypted;
-}
-
-async function rememberCurrentSyncBaseSnapshot(this: any,
-  provider?: CloudProvider,
-  assertCanPersist?: () => void,
-): Promise<void> {
-  if (typeof this.syncSnapshotsKey !== 'function') return;
-  const previous = await loadRawSyncBase.call(this, provider);
-  if (!previous) return;
-  const snapshots = await loadSyncSnapshotsImpl.call(this, provider);
-  const entry: SyncSnapshotEntry = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-    timestamp: Date.now(),
-    ...(provider ? { provider } : {}),
-    payload: previous,
-  };
-  await saveSyncSnapshotsImpl.call(this,
-    [entry, ...snapshots].slice(0, SYNC_SNAPSHOT_LIMIT), provider, assertCanPersist,
-  );
 }
 
 /** Accept an already-current provider file without minting a new revision. */
@@ -1268,30 +1258,53 @@ export async function saveSyncBaseImpl(this: any,
     if (!key) {
       throw new Error('Sync base encryption key is unavailable');
     }
-    try {
-      try {
-        await rememberCurrentSyncBaseSnapshot.call(this, provider, assertCanPersist);
-      } catch (snapshotError) {
-        console.warn('[CloudSyncManager] Failed to save previous sync snapshot', snapshotError);
-      }
-      const encrypted = await encryptLocalStorageValue(payload, key);
-      assertCanPersist?.();
-      const storageKey = this.syncBaseKey(provider);
-      await idbPutSyncBlob(storageKey, encrypted, {
-        assertCanWrite: assertCanPersist,
-        errorLabel: 'sync baseline',
+    const base = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+    const sources = [base];
+    const replacements: SyncBlobReplacement[] = [{
+      key: base.storageKey,
+      expected: base.idb,
+      value: await encryptLocalStorageValue(payload, key),
+    }];
+    if (base.encoded !== null && typeof this.syncSnapshotsKey === 'function') {
+      const history = await readSyncBlobForSave(this, this.syncSnapshotsKey(provider));
+      const previous = await decryptLocalStorageValue<SyncPayload>(base.encoded, key);
+      const snapshots = history.encoded === null
+        ? []
+        : await decryptLocalStorageValue<SyncSnapshotEntry[]>(history.encoded, key);
+      if (!Array.isArray(snapshots)) throw new Error('Invalid sync snapshot history');
+      const entry: SyncSnapshotEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        timestamp: Date.now(),
+        ...(provider ? { provider } : {}),
+        payload: previous,
+      };
+      sources.push(history);
+      replacements.push({
+        key: history.storageKey,
+        expected: history.idb,
+        value: await encryptLocalStorageValue([entry, ...snapshots].slice(0, SYNC_SNAPSHOT_LIMIT), key),
       });
-      try {
-        this.removeFromStorage?.(storageKey);
-      } catch (removeError) {
-        console.warn(
-          `[CloudSyncManager] Failed to remove legacy sync base key ${storageKey}`,
-          removeError,
-        );
+    }
+
+    await commitSyncBaseline(replacements, () => {
+      assertCanPersist?.();
+      if (this.state.unlockedKey?.derivedKey !== key) throw new Error('Sync base encryption key changed during save');
+      for (const source of sources) {
+        if ((this.loadFromStorage?.(source.storageKey) ?? null) !== source.legacy) {
+          throw new Error('Legacy sync data changed during save. Retry sync.');
+        }
       }
-    } catch (error) {
-      console.warn('[CloudSyncManager] Failed to save sync base', error);
-      throw error;
+    });
+    for (const source of sources) {
+      // Only reclaim the exact legacy copy incorporated into this commit.
+      if (source.legacy === null || source.legacy !== source.encoded) continue;
+      try {
+        if (this.loadFromStorage?.(source.storageKey) === source.legacy) {
+          this.removeFromStorage?.(source.storageKey);
+        }
+      } catch (error) {
+        console.warn(`[CloudSyncManager] Failed to remove legacy sync key ${source.storageKey}`, error);
+      }
     }
   }
 

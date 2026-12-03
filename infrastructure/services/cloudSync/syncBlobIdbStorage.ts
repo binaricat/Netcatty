@@ -131,7 +131,9 @@ export function idbGetSyncBlob(key: string): Promise<string | null> {
       const record = await requestToPromise(
         store.get(key) as IDBRequest<SyncBlobRecord | undefined>,
       );
-      return typeof record?.value === 'string' ? record.value : null;
+      if (record === undefined) return null;
+      if (typeof record?.value !== 'string') throw new Error(`Invalid encrypted sync blob: ${key}`);
+      return record.value;
     } catch (error) {
       forgetSyncBlobIdb();
       throw error;
@@ -171,12 +173,69 @@ export function idbPutSyncBlob(
   });
 }
 
+export interface SyncBlobReplacement {
+  key: string;
+  expected: string | null;
+  value: string;
+}
+
+/** Compare ciphertext and publish the new baseline and its archive in one transaction. */
+export function commitSyncBaseline(
+  replacements: readonly SyncBlobReplacement[],
+  assertCanWrite: () => void,
+): Promise<void> {
+  return enqueueIdbOp(async () => {
+    const db = await openSyncBlobIdb();
+    const tx = db.transaction(SYNC_BLOB_IDB_STORE_NAME, 'readwrite');
+    const done = transactionDone(tx);
+    const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
+    let remaining = replacements.length;
+    let failure: Error | undefined;
+    for (const replacement of replacements) {
+      const read = store.get(replacement.key) as IDBRequest<SyncBlobRecord | undefined>;
+      read.onsuccess = () => {
+        if (failure) return;
+        const current = read.result === undefined ? null : read.result.value;
+        if (current !== replacement.expected) {
+          failure = new Error('Sync baseline or snapshot history changed during save. Retry sync.');
+          return; // Nothing has been written.
+        }
+        if (--remaining > 0) return;
+        try {
+          assertCanWrite();
+        } catch (error) {
+          failure = error instanceof Error ? error : new Error(String(error));
+          return;
+        }
+        try {
+          for (const { key, value } of replacements) {
+            store.put({ key, value } satisfies SyncBlobRecord);
+          }
+        } catch (error) {
+          failure = error instanceof Error ? error : new Error(String(error));
+          tx.abort();
+        }
+      };
+    }
+    try {
+      await done;
+    } catch (error) {
+      throw failure ?? formatPersistError('sync baseline', error);
+    }
+    if (failure) throw failure;
+  });
+}
+
 /**
  * Insert a migrated legacy blob only if IndexedDB does not already hold a
  * record for `key`. Prevents a legacy fallback read from overwriting a newer
  * concurrent save.
  */
-export function idbPutSyncBlobIfAbsent(key: string, value: string): Promise<boolean> {
+export function idbPutSyncBlobIfAbsent(
+  key: string,
+  value: string,
+  sourceIsCurrent: () => boolean = () => true,
+): Promise<boolean> {
   return enqueueIdbOp(async () => {
     const db = await openSyncBlobIdb();
     try {
@@ -185,7 +244,7 @@ export function idbPutSyncBlobIfAbsent(key: string, value: string): Promise<bool
       const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
       const request = store.get(key) as IDBRequest<SyncBlobRecord | undefined>;
       request.onsuccess = () => {
-        if (request.result === undefined) {
+        if (request.result === undefined && sourceIsCurrent()) {
           inserted = true;
           store.put({ key, value } satisfies SyncBlobRecord);
         }
