@@ -116,6 +116,26 @@ test("ssh_config import maps ForwardX11 no to disabled host X11 forwarding", () 
   assert.equal(result.hosts[0].x11Forwarding, false);
 });
 
+test("ssh_config import merges an alias declared in several Host blocks", () => {
+  const result = importVaultHostsFromText("ssh_config", [
+    "Host hd-edu-web1",
+    "  HostName 10.147.28.11",
+    "  User root",
+    "",
+    "Host hd-edu-web1",
+    "  IdentityFile ~/.ssh/id_rsa",
+    "  IdentitiesOnly yes",
+  ].join("\n"));
+
+  assert.equal(result.hosts.length, 1);
+  const [host] = result.hosts;
+  assert.equal(host.label, "hd-edu-web1");
+  assert.equal(host.hostname, "10.147.28.11");
+  assert.equal(host.username, "root");
+  assert.deepEqual(host.identityFilePaths, ["~/.ssh/id_rsa"]);
+  assert.equal(host.identitiesOnly, true);
+});
+
 test("ssh_config import enables agent login for the macOS Keychain pattern", () => {
   const result = importVaultHostsFromText("ssh_config", [
     "Host aws-sg",
