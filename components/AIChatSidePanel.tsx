@@ -840,7 +840,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     setComposerValueRevision((rev) => rev + 1);
   }, []);
 
+  const draftGenerationRef = useRef(0);
   const clearScopeDraft = useCallback((options?: { keepPendingText?: boolean }) => {
+    draftGenerationRef.current += 1;
     if (!options?.keepPendingText) discardPendingComposerText();
     clearDraftForScope(scopeKey);
   }, [clearDraftForScope, discardPendingComposerText, scopeKey]);
@@ -2128,6 +2130,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
     if (!validateNoteMentions(draft.attachments)) return;
     const submittedText = draft.text;
+    const draftGeneration = draftGenerationRef.current;
     const trimmed = submittedText.trim();
     const attachments = draft.attachments.map((file) => ({
       base64Data: file.base64Data,
@@ -2162,6 +2165,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         attachedImages: modelAttachments,
       });
       if (result.status === 'accepted') {
+        if (draftGenerationRef.current !== draftGeneration || activeSessionRef.current?.id !== sessionId) return;
         const pending = pendingComposerTextRef.current;
         const keepPendingText = pending != null && pending !== submittedText;
         clearScopeDraft({ keepPendingText });
