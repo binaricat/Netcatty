@@ -92,6 +92,18 @@ function hostname(value) {
     ));
 }
 
+function dottedPortLength(value, dotIndex, { requireSingleDigitDelimiter = false } = {}) {
+  if (value[dotIndex] !== ".") return 0;
+  const match = /^\.(0|[1-9]\d{0,4})(?![A-Za-z0-9_.])/.exec(value.slice(dotIndex, dotIndex + 7));
+  if (!match || Number(match[1]) > 65535) return 0;
+  // Require a tcpdump-like delimiter after single-digit ports on IPv4 so 5-part IDs (e.g. 1.2.3.4.5) stay intact.
+  if (requireSingleDigitDelimiter && match[1].length === 1
+    && !/[\s>:]/.test(value[dotIndex + match[0].length] || "")) {
+    return 0;
+  }
+  return match[0].length;
+}
+
 function addSubnet(block, cidr) {
   const { address, prefix, family } = parseCidr(cidr);
   block.addSubnet(address, prefix, family);
@@ -249,8 +261,9 @@ function createRedactionSession(input, { passthroughUnknownTokens = false } = {}
     for (const match of value.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g)) {
       const start = match.index;
       const end = start + match[0].length;
-      if (!/[A-Za-z0-9_.]/.test(value[start - 1] || "")
-        && !/[A-Za-z0-9_.]/.test(value[end] || "") && shouldMaskIp(match[0])) {
+      const validTrailing = !/[A-Za-z0-9_.]/.test(value[end] || "")
+        || dottedPortLength(value, end, { requireSingleDigitDelimiter: true }) > 0;
+      if (!/[A-Za-z0-9_.]/.test(value[start - 1] || "") && validTrailing && shouldMaskIp(match[0])) {
         add(start, end, "IP");
       }
     }
@@ -259,6 +272,13 @@ function createRedactionSession(input, { passthroughUnknownTokens = false } = {}
       if (!address.includes(":")) continue;
       // Full stops/colons can be sentence punctuation following an address.
       while (address && !isIP(address) && /[.:]$/.test(address)) address = address.slice(0, -1);
+      if (isIP(address) !== 6) {
+        const dot = address.lastIndexOf(".");
+        if (dot > 0 && dot + dottedPortLength(value, match.index + dot) === address.length) {
+          const candidate = address.slice(0, dot);
+          if (isIP(candidate) === 6) address = candidate;
+        }
+      }
       if (isIP(address) === 6 && shouldMaskIp(address)) {
         add(match.index, match.index + address.length, "IP");
       }
