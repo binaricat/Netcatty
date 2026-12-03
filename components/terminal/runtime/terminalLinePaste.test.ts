@@ -30,7 +30,7 @@ const helpers = await Promise.all([
   "./terminalBackspaceInput.ts", "./terminalPerCharacterInput.ts",
   "./terminalSudoAutofill.ts", "./terminalCommandExecution.ts",
   "./terminalPacedBroadcast.ts", "./terminalInterruptInputState.ts", "./serialLocalEcho.ts", "../autocomplete/terminalStringCellWidth.ts",
-  "./shiftEnterText.ts", "./serialLineInput.ts", "./telnetLocalEcho.ts",
+  "./shiftEnterText.ts", "./serialLineInput.ts", "./telnetLocalEcho.ts", "../autocomplete/promptDetector.ts",
 ].map(path => import(new URL(path, import.meta.url).href)));
 
 for (const [protocol, lineMode, sensitive] of [
@@ -127,7 +127,8 @@ for (const [protocol, lineMode, sensitive] of [
         ? { isWrapped: false, translateToString: () => liveLine } : undefined } },
     };
     const env = {
-    usePerCharacterInput: true,
+      usePerCharacterInput: true,
+      isMacPlatform: () => true,
       ...Object.assign({}, ...helpers), ...userPaste, ctx, term, crypto, isPluginHostProtocol: () => false, logger: { warn() {} },
       netcattyBridge: { get: () => ({ onTerminalPasteWrite: (listener: typeof receiptListener) => { receiptListener = listener; return () => { receiptListener = undefined; }; } }) },
       suppressNextTerminalDataBroadcast: false, handlingKittyBroadcast: false,
@@ -343,6 +344,7 @@ test("bypassed sensitive line paste keeps the paced fan-out with sourceSensitive
   };
   const env = {
     usePerCharacterInput: true,
+    isMacPlatform: () => true,
     ...Object.assign({}, ...helpers), ...userPaste, ctx, term, crypto, isPluginHostProtocol: () => false, logger: { warn() {} },
     netcattyBridge: { get: () => ({ onTerminalPasteWrite: (listener: typeof receiptListener) => { receiptListener = listener; return () => { receiptListener = undefined; }; } }) },
     suppressNextTerminalDataBroadcast: false, handlingKittyBroadcast: false,
