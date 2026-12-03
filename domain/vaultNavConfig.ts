@@ -30,10 +30,21 @@ export interface VaultNavConfig {
 export interface ReconcileVaultNavOptions {
   /**
    * When true (default), plugin-vault:* IDs not present in `activePluginIds`
-   * are pruned from `order` and `hidden`. Pass false while plugin contributions
-   * are still loading on cold start so saved plugin preferences survive boot.
+   * are pruned from `order` and `hidden` unless owned by a plugin in
+   * `installedPluginIds`. Pass false while plugin contributions are still
+   * loading on cold start so saved plugin preferences survive boot.
    */
   pruneMissingPlugins?: boolean;
+  /**
+   * Installed plugin package IDs (including disabled/updating plugins).
+   * Saved `plugin-vault:<viewId>` entries owned by an installed plugin stay
+   * reserved in `order` and `hidden` while temporarily absent from `activePluginIds`.
+   */
+  installedPluginIds?: readonly string[];
+  /**
+   * Optional nav-key to owning plugin package ID map cached from active pages.
+   */
+  pluginOwnerByNavId?: ReadonlyMap<PluginVaultNavId, string> | Readonly<Record<string, string>>;
 }
 
 export const PLUGIN_VAULT_NAV_PREFIX = 'plugin-vault:' as const;
@@ -84,6 +95,38 @@ function dedupePluginIds(activePluginIds: readonly PluginVaultNavId[] = []): Plu
     result.push(id);
   }
   return result;
+}
+
+function collectInstalledPluginSet(installedPluginIds?: readonly string[]): Set<string> {
+  const result = new Set<string>();
+  if (!installedPluginIds) return result;
+  for (const id of installedPluginIds) {
+    if (typeof id === 'string' && id.length > 0) {
+      result.add(id);
+    }
+  }
+  return result;
+}
+
+function isOwnedByInstalledPlugin(
+  navId: PluginVaultNavId,
+  installedPluginSet: ReadonlySet<string>,
+  pluginOwnerByNavId?: ReadonlyMap<PluginVaultNavId, string> | Readonly<Record<string, string>>,
+): boolean {
+  if (installedPluginSet.size === 0) return false;
+  const knownOwner = pluginOwnerByNavId instanceof Map
+    ? pluginOwnerByNavId.get(navId)
+    : pluginOwnerByNavId?.[navId];
+  if (typeof knownOwner === 'string' && knownOwner.length > 0) {
+    return installedPluginSet.has(knownOwner);
+  }
+  const viewId = navId.slice(PLUGIN_VAULT_NAV_PREFIX.length);
+  for (const pluginId of installedPluginSet) {
+    if (viewId.startsWith(`${pluginId}.`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function createDefaultVaultNavConfig(
@@ -140,6 +183,7 @@ export function normalizeVaultNavConfig(
   const pruneMissingPlugins = options.pruneMissingPlugins ?? true;
   const plugins = dedupePluginIds(activePluginIds);
   const activePluginSet = new Set<string>(plugins);
+  const installedPluginSet = collectInstalledPluginSet(options.installedPluginIds);
 
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return createDefaultVaultNavConfig(plugins);
@@ -154,7 +198,12 @@ export function normalizeVaultNavConfig(
 
   for (const candidate of rawOrder) {
     if (!isValidVaultNavItemId(candidate) || seenOrder.has(candidate)) continue;
-    if (isPluginVaultNavId(candidate) && pruneMissingPlugins && !activePluginSet.has(candidate)) {
+    if (
+      isPluginVaultNavId(candidate)
+      && pruneMissingPlugins
+      && !activePluginSet.has(candidate)
+      && !isOwnedByInstalledPlugin(candidate, installedPluginSet, options.pluginOwnerByNavId)
+    ) {
       continue;
     }
     seenOrder.add(candidate);

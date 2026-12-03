@@ -6,6 +6,7 @@ import {
   getManageableVaultNavIds,
   getVisibleVaultNavIds,
   isCustomVaultNavConfig,
+  isPluginVaultNavId,
   moveVaultNavItem,
   normalizeVaultNavConfig,
   reconcileVaultNavConfig,
@@ -14,6 +15,7 @@ import {
   setVaultNavItemVisibility,
   toggleVaultNavItemVisibility,
   type PluginVaultNavId,
+  type ReconcileVaultNavOptions,
   type VaultNavConfig,
   type VaultNavDropPosition,
   type VaultNavItemId,
@@ -30,6 +32,17 @@ export interface UseVaultNavConfigOptions {
   pluginsLoading?: boolean;
   /** Pass true once plugin contributions are available from the plugin runtime. */
   pluginsAvailable?: boolean;
+  /**
+   * Installed plugin package IDs (including disabled/updating plugins).
+   * When omitted, saved plugin-vault:* entries are preserved rather than pruned
+   * solely because they are absent from `activePluginIds`.
+   */
+  installedPluginIds?: readonly string[];
+  /**
+   * Optional nav-key to owning plugin package ID map for currently active pages.
+   * Cached across renders so a vanished page can still be attributed to its plugin.
+   */
+  pluginOwnerByNavId?: Readonly<Record<string, string>>;
 }
 
 export interface UseVaultNavConfigResult {
@@ -57,11 +70,11 @@ export interface UseVaultNavConfigResult {
 
 function readStoredVaultNavConfig(
   activePluginIds: readonly PluginVaultNavId[],
-  pruneMissingPlugins: boolean,
+  options: ReconcileVaultNavOptions,
 ): VaultNavConfig {
   try {
     const raw = localStorageAdapter.read(STORAGE_KEY_VAULT_NAV_CONFIG);
-    return normalizeVaultNavConfig(raw, activePluginIds, { pruneMissingPlugins });
+    return normalizeVaultNavConfig(raw, activePluginIds, options);
   } catch {
     return resetVaultNavConfig(activePluginIds);
   }
@@ -79,16 +92,36 @@ export function useVaultNavConfig({
   activePluginIds,
   pluginsLoading = false,
   pluginsAvailable = false,
+  installedPluginIds,
+  pluginOwnerByNavId,
 }: UseVaultNavConfigOptions): UseVaultNavConfigResult {
   const pluginKey = activePluginIds.join('\0');
   const stablePluginIds = useMemo<PluginVaultNavId[]>(
     () => (pluginKey ? (pluginKey.split('\0') as PluginVaultNavId[]) : []),
     [pluginKey],
   );
-  const pruneMissingPlugins = !pluginsLoading && pluginsAvailable;
+  const installedKey = installedPluginIds ? installedPluginIds.join('\0') : null;
+  const stableInstalledPluginIds = useMemo<readonly string[] | undefined>(
+    () => (installedKey === null ? undefined : installedKey ? installedKey.split('\0') : []),
+    [installedKey],
+  );
+  const pluginOwnerCacheRef = useRef<Map<PluginVaultNavId, string>>(new Map());
+  if (pluginOwnerByNavId) {
+    for (const [navId, ownerId] of Object.entries(pluginOwnerByNavId)) {
+      if (isPluginVaultNavId(navId) && ownerId) {
+        pluginOwnerCacheRef.current.set(navId, ownerId);
+      }
+    }
+  }
+  const pruneMissingPlugins =
+    !pluginsLoading && pluginsAvailable && stableInstalledPluginIds !== undefined;
 
   const [config, setConfig] = useState<VaultNavConfig>(() =>
-    readStoredVaultNavConfig(stablePluginIds, pruneMissingPlugins),
+    readStoredVaultNavConfig(stablePluginIds, {
+      pruneMissingPlugins,
+      installedPluginIds: stableInstalledPluginIds,
+      pluginOwnerByNavId: pluginOwnerCacheRef.current,
+    }),
   );
   const configRef = useRef<VaultNavConfig>(config);
   configRef.current = config;
@@ -100,6 +133,8 @@ export function useVaultNavConfig({
     const current = configRef.current;
     const reconciled = reconcileVaultNavConfig(current, stablePluginIds, {
       pruneMissingPlugins,
+      installedPluginIds: stableInstalledPluginIds,
+      pluginOwnerByNavId: pluginOwnerCacheRef.current,
     });
     if (!areVaultNavConfigsEqual(current, reconciled)) {
       configRef.current = reconciled;
@@ -120,7 +155,7 @@ export function useVaultNavConfig({
         // Ignore storage read errors.
       }
     }
-  }, [pruneMissingPlugins, stablePluginIds]);
+  }, [pruneMissingPlugins, stableInstalledPluginIds, stablePluginIds]);
 
   // Cross-window and adapter sync.
   useEffect(() => {
@@ -134,7 +169,11 @@ export function useVaultNavConfig({
       ) {
         return;
       }
-      const next = readStoredVaultNavConfig(stablePluginIds, pruneMissingPlugins);
+      const next = readStoredVaultNavConfig(stablePluginIds, {
+        pruneMissingPlugins,
+        installedPluginIds: stableInstalledPluginIds,
+        pluginOwnerByNavId: pluginOwnerCacheRef.current,
+      });
       if (!areVaultNavConfigsEqual(configRef.current, next)) {
         configRef.current = next;
         setConfig(next);
@@ -146,7 +185,7 @@ export function useVaultNavConfig({
       window.removeEventListener('storage', sync);
       window.removeEventListener(LOCAL_STORAGE_ADAPTER_CHANGED_EVENT, sync);
     };
-  }, [pruneMissingPlugins, stablePluginIds]);
+  }, [pruneMissingPlugins, stableInstalledPluginIds, stablePluginIds]);
 
   const commit = useCallback((next: VaultNavConfig): VaultNavConfig => {
     if (areVaultNavConfigsEqual(configRef.current, next)) {
