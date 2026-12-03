@@ -191,20 +191,31 @@ async function loadEncryptedSyncBlobWithMigration<T>(
   if (isValid && !isValid(decrypted)) return null;
 
   if (idbReadable) {
+    const sourceIsCurrent = () => manager.loadFromStorage(storageKey) === legacyEncoded;
+    let inserted: boolean;
     try {
-      await idbPutSyncBlobIfAbsent(storageKey, legacyEncoded);
-      try {
-        manager.removeFromStorage?.(storageKey);
-      } catch (removeError) {
-        console.warn(
-          `[CloudSyncManager] Failed to remove migrated legacy sync key ${storageKey}`,
-          removeError,
-        );
-      }
+      inserted = await idbPutSyncBlobIfAbsent(storageKey, legacyEncoded, sourceIsCurrent);
     } catch (migrateError) {
       console.warn(
         `[CloudSyncManager] Failed to migrate ${storageKey} to IndexedDB; keeping legacy localStorage copy`,
         migrateError,
+      );
+      return decrypted;
+    }
+    if (!inserted) {
+      // Another window saved, cleared, or replaced the source during decryption.
+      // Use its current value without attempting another migration on this read.
+      const winner = (await idbGetSyncBlob(storageKey)) ?? manager.loadFromStorage(storageKey);
+      if (typeof winner !== 'string') return null;
+      const value = await decryptLocalStorageValue<T>(winner, key);
+      return isValid && !isValid(value) ? null : value;
+    }
+    try {
+      if (sourceIsCurrent()) manager.removeFromStorage?.(storageKey);
+    } catch (removeError) {
+      console.warn(
+        `[CloudSyncManager] Failed to remove migrated legacy sync key ${storageKey}`,
+        removeError,
       );
     }
   }

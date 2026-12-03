@@ -231,7 +231,11 @@ export function commitSyncBaseline(
  * record for `key`. Prevents a legacy fallback read from overwriting a newer
  * concurrent save.
  */
-export function idbPutSyncBlobIfAbsent(key: string, value: string): Promise<boolean> {
+export function idbPutSyncBlobIfAbsent(
+  key: string,
+  value: string,
+  sourceIsCurrent: () => boolean = () => true,
+): Promise<boolean> {
   return enqueueIdbOp(async () => {
     const db = await openSyncBlobIdb();
     try {
@@ -240,7 +244,7 @@ export function idbPutSyncBlobIfAbsent(key: string, value: string): Promise<bool
       const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
       const request = store.get(key) as IDBRequest<SyncBlobRecord | undefined>;
       request.onsuccess = () => {
-        if (request.result === undefined) {
+        if (request.result === undefined && sourceIsCurrent()) {
           inserted = true;
           store.put({ key, value } satisfies SyncBlobRecord);
         }

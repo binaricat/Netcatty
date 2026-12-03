@@ -287,6 +287,61 @@ test('save removes pre-existing legacy localStorage keys after successful Indexe
   }
 });
 
+test('a read racing a new IndexedDB baseline returns the winner and preserves the legacy copy', async () => {
+  resetSyncBlobIdbForTests();
+  const fake = installFakeIndexedDb();
+  try {
+    const key = await generateTestKey();
+    const { manager, legacyStorage } = createHarness(key);
+    const baseKey = manager.syncBaseKey('google');
+    const old = await encryptLocalStorageValue(makePayload('old'), key);
+    const winner = makePayload('winner');
+    const winnerCiphertext = await encryptLocalStorageValue(winner, key);
+    legacyStorage.set(baseKey, old);
+    const load = manager.loadFromStorage;
+    manager.loadFromStorage = k => {
+      manager.loadFromStorage = load;
+      void idbPutSyncBlob(k, winnerCiphertext);
+      return load(k);
+    };
+    assert.deepEqual(await loadSyncBaseImpl.call(manager, 'google'), winner);
+    assert.equal(legacyStorage.get(baseKey), old);
+    assert.equal(await idbGetSyncBlob(baseKey), winnerCiphertext);
+  } finally {
+    fake.restore();
+    resetSyncBlobIdbForTests();
+  }
+});
+
+test('replacing or clearing a legacy record during a migration cannot resurrect the old record', async () => {
+  resetSyncBlobIdbForTests();
+  const fake = installFakeIndexedDb();
+  try {
+    const key = await generateTestKey();
+    const { manager, legacyStorage } = createHarness(key);
+    const historyKey = manager.syncSnapshotsKey('google');
+    const old = await encryptLocalStorageValue([makeSnapshot('old')], key);
+    const updated = [makeSnapshot('updated')];
+    for (const replacement of [await encryptLocalStorageValue(updated, key), null]) {
+      legacyStorage.set(historyKey, old);
+      const load = manager.loadFromStorage;
+      manager.loadFromStorage = k => {
+        manager.loadFromStorage = load;
+        const value = load(k);
+        if (replacement === null) legacyStorage.delete(k);
+        else legacyStorage.set(k, replacement);
+        return value;
+      };
+      assert.deepEqual(await loadSyncSnapshotsImpl.call(manager, 'google'), replacement === null ? [] : updated);
+      assert.equal(await idbGetSyncBlob(historyKey), null);
+      assert.equal(legacyStorage.get(historyKey) ?? null, replacement);
+    }
+  } finally {
+    fake.restore();
+    resetSyncBlobIdbForTests();
+  }
+});
+
 test('a baseline save preserves unreadable recovery history and retries from the intact baseline', async () => {
   resetSyncBlobIdbForTests();
   const fake = installFakeIndexedDb();
