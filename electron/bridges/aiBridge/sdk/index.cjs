@@ -379,6 +379,8 @@ const DRIVER_REGISTRY = {
         resumeSessionId: ctx.resumeSessionId,
         historySeed: ctx.historySeed,
         injectedMcpServers: ctx.injectedMcpServers,
+        chatSessionId: ctx.chatSessionId,
+        requestApprovalFromRenderer: ctx.delegatedAgent ? undefined : ctx.requestApprovalFromRenderer,
         emitter: ctx.emitter,
         signal: ctx.signal || ctx.abortController?.signal,
       });

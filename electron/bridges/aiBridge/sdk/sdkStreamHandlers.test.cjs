@@ -167,6 +167,22 @@ function createPrivacyStreamHarness(privacy = createTestPrivacy(), runTurn) {
   return { ...registered, stream, turns, messages, privacy };
 }
 
+test("SDK privacy restores the Grok plan for review without changing the decision", async () => {
+  const recorded = [];
+  const h = createPrivacyStreamHarness(createTestPrivacy(), async (turn) => {
+    const plan = h.privacy.redact("chat-1", "Inspect secret-host");
+    assert.notEqual(plan, "Inspect secret-host");
+    const approved = await turn.requestApprovalFromRenderer("Grok plan review",
+      { plan }, "chat-1", { interactionKind: "plan-review", requireFreshApproval: true });
+    assert.equal(approved, true);
+    return { sessionId: "native-1" };
+  });
+  h.ctx.mcpServerBridge.requestApprovalFromRenderer = (...args) => { recorded.push(args); return true; };
+  assert.equal((await h.stream({ sdkBackend: "grok" })).ok, true);
+  assert.deepEqual(recorded, [["Grok plan review", { plan: "Inspect secret-host" }, "chat-1",
+    { interactionKind: "plan-review", requireFreshApproval: true }]]);
+});
+
 test("SDK privacy protects assembled prompt/history/system content across drivers without touching runtime routing", async () => {
   for (const backend of ["claude", "codex", "copilot", "cursor", "codebuddy", "opencode", "grok", "mimo"]) {
     const h = createPrivacyStreamHarness();

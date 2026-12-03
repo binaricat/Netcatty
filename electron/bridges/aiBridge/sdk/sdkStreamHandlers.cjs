@@ -1156,7 +1156,13 @@ function registerSdkStreamHandlers(ctx) {
             // Approval channel for codebuddy canUseTool permission handler:
             // when the CLI hits a security restriction, route the decision
             // through the renderer approval UI instead of throwing an error.
-            requestApprovalFromRenderer: mcpServerBridge.requestApprovalFromRenderer,
+            requestApprovalFromRenderer: (toolName, args, approvalChatId, approvalContext) => {
+              if (privacyEnabled && approvalContext?.interactionKind === "plan-review") {
+                // Display only; the Grok response still carries just the decision.
+                args = { ...args, plan: privacyService.restore(chatSessionId, args.plan) };
+              }
+              return mcpServerBridge.requestApprovalFromRenderer?.(toolName, args, approvalChatId, approvalContext);
+            },
             clearPendingApprovals: mcpServerBridge.clearPendingApprovals,
             // SDK 0.3.258 advanced options
             effort: effort || undefined,
