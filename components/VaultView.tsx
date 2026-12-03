@@ -391,10 +391,16 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
     () => pluginVault.pages.map((page) => page.key),
     [pluginVault.pages],
   );
+  const pluginOwnerByNavId = useMemo(
+    () => Object.fromEntries(pluginVault.pages.map((page) => [page.key, page.pluginId])),
+    [pluginVault.pages],
+  );
   const vaultNavConfig = useVaultNavConfig({
     activePluginIds: activePluginNavIds,
     pluginsLoading: pluginVault.contributions.loading,
     pluginsAvailable: pluginVault.contributions.available,
+    installedPluginIds: pluginVault.installedPluginIds,
+    pluginOwnerByNavId,
   });
   const previousHiddenNavRef = useRef<ReadonlySet<VaultNavItemId>>(vaultNavConfig.hiddenSet);
   useEffect(() => {

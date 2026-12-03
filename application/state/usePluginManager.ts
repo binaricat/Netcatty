@@ -68,9 +68,15 @@ export function usePluginManager() {
       if (!bridge.uninstallPlugin) throw new Error('Plugin management unavailable');
       const source = clearSource ? await bridge.getPluginSourceBinding?.(id) : null;
       await bridge.uninstallPlugin(id);
-      if (clearSource && source) {
-        if (!bridge.resetPluginSource) throw new Error('Private source reset unavailable');
-        await bridge.resetPluginSource(id, source.id);
+      try {
+        if (clearSource && source) {
+          if (!bridge.resetPluginSource) throw new Error('Private source reset unavailable');
+          await bridge.resetPluginSource(id, source.id);
+        }
+      } finally {
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new Event('netcatty:plugin-packages-changed'));
+        }
       }
     }, true),
   };
