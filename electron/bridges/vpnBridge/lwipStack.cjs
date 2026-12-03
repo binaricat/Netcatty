@@ -333,7 +333,7 @@ class LwipTunStack {
     const tcp = inspectIpv4TcpPacket(pkt);
     if (!tcp) return;
     // Inbound RST -> lwIP silently drops embryonic PCBs without invoking closed_tcp_connection,
-    // so detect RST here and fail pending connects promptly with ECONNREFUSED.
+    // and may also drop established PCBs on RST. Handle both promptly.
     if ((tcp.flags & 0x04) !== 0) {
       const key = `${tcp.srcIp}:${tcp.srcPort}`;
       const list = this.pendingByDest.get(key);
@@ -348,6 +348,23 @@ class LwipTunStack {
           const err = new Error(`connect ECONNREFUSED ${tcp.srcIp}:${tcp.srcPort}`);
           err.code = "ECONNREFUSED";
           entry.reject(err);
+          return;
+        }
+      }
+      for (const state of this.tcpSockets.values()) {
+        if (
+          state.dstIp === tcp.srcIp &&
+          state.dstPort === tcp.srcPort &&
+          (state.localPort === tcp.dstPort || !state.localPort)
+        ) {
+          state.remoteClosed = true;
+          const resetErr = new Error(`read ECONNRESET ${tcp.srcIp}:${tcp.srcPort}`);
+          resetErr.code = "ECONNRESET";
+          if (state.duplex && !state.duplex.destroyed) {
+            // If we already initiated graceful shutdown (local FIN), destroy cleanly without error
+            state.duplex.destroy(state.localFinSent ? undefined : resetErr);
+          }
+          break;
         }
       }
     }
@@ -417,6 +434,8 @@ class LwipTunStack {
       sending: false,
       remoteClosed: false,
       localClosed: false,
+      localFinSent: false,
+      finWaitTimer: null,
       timeoutId: null,
       timeoutMs: 0,
     };
@@ -477,7 +496,15 @@ class LwipTunStack {
         }
       }
       if (state.remoteClosed && state.recvQueue.length === 0) {
-        state.duplex.push(null);
+        if (!state.readableEnded) {
+          state.readableEnded = true;
+          state.duplex.push(null);
+        }
+        // Mirror net.Socket (allowHalfOpen: false): if local side already ended
+        // or isn't keeping half-open alive, ensure the Duplex finishes & emits 'close'.
+        if (state.localFinSent && !state.duplex.destroyed) {
+          state.duplex.destroy();
+        }
       }
     };
 
@@ -498,6 +525,8 @@ class LwipTunStack {
     };
 
     const duplex = new Duplex({
+      allowHalfOpen: false,
+      autoDestroy: true,
       highWaterMark: 64 * 1024,
       read() {
         state.paused = false;
@@ -518,6 +547,7 @@ class LwipTunStack {
         flushWrites();
       },
       final: (callback) => {
+        state.localFinSent = true;
         if (!this.closed && !state.localClosed) {
           try {
             const rc = this.exports.shutdown_tcp_connection_write(handle);
@@ -528,6 +558,19 @@ class LwipTunStack {
           } catch {
             // Ignore
           }
+          if (state.remoteClosed) {
+            queueMicrotask(() => {
+              if (!duplex.destroyed) duplex.destroy();
+            });
+          } else if (!state.finWaitTimer) {
+            // Safety net: if peer doesn't send FIN within 2s after local end(),
+            // tear down cleanly so VPN tunnel leases never leak.
+            state.finWaitTimer = setTimeout(() => {
+              state.finWaitTimer = null;
+              if (!duplex.destroyed) duplex.destroy();
+            }, 2000);
+            state.finWaitTimer.unref?.();
+          }
         }
         callback();
       },
@@ -537,6 +580,10 @@ class LwipTunStack {
           if (state.timeoutId) {
             clearTimeout(state.timeoutId);
             state.timeoutId = null;
+          }
+          if (state.finWaitTimer) {
+            clearTimeout(state.finWaitTimer);
+            state.finWaitTimer = null;
           }
           this.tcpSockets.delete(handle);
           while (state.writeQueue.length > 0) {
@@ -609,6 +656,13 @@ class LwipTunStack {
     while (state.writeQueue.length > 0) {
       const item = state.writeQueue.shift();
       item.callback(new Error("VPN TCP connection closed by remote peer"));
+    }
+    if (state.duplex && !state.duplex.destroyed && state.recvQueue.length === 0) {
+      if (!state.duplex.writableEnded) {
+        state.duplex.end();
+      } else if (state.localFinSent) {
+        state.duplex.destroy();
+      }
     }
   }
 
@@ -806,6 +860,10 @@ class LwipTunStack {
       if (state.timeoutId) {
         clearTimeout(state.timeoutId);
         state.timeoutId = null;
+      }
+      if (state.finWaitTimer) {
+        clearTimeout(state.finWaitTimer);
+        state.finWaitTimer = null;
       }
       state.duplex?.destroy(closeErr);
     }

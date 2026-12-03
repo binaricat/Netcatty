@@ -1087,14 +1087,18 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     await new Promise((r) => ovpnServer.listen(0, "127.0.0.1", r));
     const ovpnPort = ovpnServer.address().port;
 
-    const client = new OpenVpnClient({
+    const pool = new VpnTunnelPool();
+    const vpnConfig = {
+      profileId: "ssh-lease-test",
+      protocol: "openvpn",
       ovpnContent: buildClientOvpn({ pki, port: ovpnPort, proto: "tcp", controlMode: "tls-auth" }),
-      connectTimeoutMs: 5000,
-    });
+      idleTimeoutSec: 30,
+    };
 
     try {
-      await client.connect();
-      const vpnSock = await client.dialTcp("10.56.1.81", 22, { timeoutMs: 5000 });
+      const vpnSock = await pool.dialTcp(vpnConfig, "10.56.1.81", 22, { timeoutMs: 5000 });
+      assert.equal(pool.listStatuses()[0].activeSessions, 1);
+
       const ssh = new Client();
       const execOut = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("SSH ready timeout")), 8000);
@@ -1110,12 +1114,23 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
         ssh.connect({ sock: vpnSock, username: "alice", password: "vpn-pass" });
       });
       assert.equal(execOut, "ok:echo hi");
+
+      // Graceful ssh.end() must close the Duplex and release the VPN pool lease cleanly
       ssh.end();
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && (pool.listStatuses()[0]?.activeSessions ?? 0) > 0) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.equal(
+        pool.listStatuses()[0]?.activeSessions ?? 0,
+        0,
+        "activeSessions must drop to 0 promptly after ssh.end()",
+      );
     } finally {
       closed = true;
       clearInterval(tmr);
       for (const st of tcpBridge.values()) st.sock.destroy();
-      client.disconnect();
+      pool.disconnectAll();
       exp.remove_tun_interface(tun);
       await new Promise((r) => ovpnServer.close(() => r()));
       await new Promise((r) => sshServer.close(() => r()));

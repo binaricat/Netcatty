@@ -92,6 +92,33 @@ class VpnTunnelPool extends EventEmitter {
     }
   }
 
+  _clearStatsTimer(entry) {
+    if (entry?.statsTimer) {
+      clearInterval(entry.statsTimer);
+      entry.statsTimer = null;
+    }
+  }
+
+  _startStatsTimer(profileId, entry) {
+    this._clearStatsTimer(entry);
+    entry.lastEmittedBytesIn = entry.client?.bytesIn || 0;
+    entry.lastEmittedBytesOut = entry.client?.bytesOut || 0;
+    entry.statsTimer = setInterval(() => {
+      if (this.entries.get(profileId) !== entry || !entry.client || entry.client.closed) {
+        this._clearStatsTimer(entry);
+        return;
+      }
+      const bIn = entry.client.bytesIn || 0;
+      const bOut = entry.client.bytesOut || 0;
+      if (bIn !== entry.lastEmittedBytesIn || bOut !== entry.lastEmittedBytesOut) {
+        entry.lastEmittedBytesIn = bIn;
+        entry.lastEmittedBytesOut = bOut;
+        this._emitStatus(profileId, entry);
+      }
+    }, 2000);
+    entry.statsTimer.unref?.();
+  }
+
   _scheduleIdleDisconnect(profileId, entry) {
     this._clearIdleTimer(entry);
     if (entry.activeSessions > 0 || entry.pinned) return;
@@ -116,6 +143,7 @@ class VpnTunnelPool extends EventEmitter {
 
   _teardownEntry(profileId, entry, keepErrorState) {
     this._clearIdleTimer(entry);
+    this._clearStatsTimer(entry);
     if (this.entries.get(profileId) === entry) {
       if (!keepErrorState) {
         this.entries.delete(profileId);
@@ -212,12 +240,14 @@ class VpnTunnelPool extends EventEmitter {
         entry.state = "error";
         entry.pinned = false;
         this._clearIdleTimer(entry);
+        this._clearStatsTimer(entry);
         this._emitStatus(profileId, entry);
       });
 
       client.on("close", () => {
         if (this.entries.get(profileId) !== entry) return;
         this._clearIdleTimer(entry);
+        this._clearStatsTimer(entry);
         if (entry.state !== "error") {
           this.entries.delete(profileId);
           this._emitStatus(profileId, null);
@@ -230,6 +260,7 @@ class VpnTunnelPool extends EventEmitter {
           entry.pendingConnect = null;
           entry.state = "connected";
           entry.lastError = null;
+          this._startStatsTimer(profileId, entry);
           this._emitStatus(profileId, entry);
           return entry;
         })
