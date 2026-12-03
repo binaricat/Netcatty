@@ -188,6 +188,12 @@ test("runAgyAcpTurn completes initialize, session/new, session/set_model, stream
         },
       });
       send({
+        jsonrpc: "2.0", method: "session/update",
+        params: { sessionId: "agy-sess-1", update: {
+          sessionUpdate: "tool_call_update", toolCallId: "tc-fail", title: "read", status: "failed", rawOutput: "Permission denied",
+        } },
+      });
+      send({
         jsonrpc: "2.0",
         id: msg.id,
         result: { stopReason: "end_turn" },
@@ -221,6 +227,8 @@ test("runAgyAcpTurn completes initialize, session/new, session/set_model, stream
     ["text", "Hello from AGY"],
     ["toolCall", "shell", { cmd: "ls" }, "tc-1"],
     ["toolResult", "tc-1", "ok", "shell"],
+    ["toolCall", "read", {}, "tc-fail"],
+    ["toolResult", "tc-fail", JSON.stringify({ ok: false, error: "Permission denied" }), "read"],
     ["done"],
   ]);
 });
@@ -372,6 +380,7 @@ test("model discovery falls back immediately when the ACP process cannot start o
       setImmediate(() => {
         if (args[0] === "models") {
           child.stdout.write("model-1\tModel One\n");
+          child.exitCode = 0;
           child.emit("close", 0);
         } else if (failure === "error") {
           child.emit("error", new Error("spawn failed"));
@@ -423,4 +432,28 @@ test("Confirm requires a fresh renderer decision and Observer denies native perm
     assert.equal(requestCount, permissionMode === "confirm" ? 1 : 0);
     assert.deepEqual(permission, { outcome: "selected", optionId: expected });
   }
+});
+
+test("model discovery waits for a stubborn probe to terminate", async () => {
+  const signals = [];
+  const spawnImpl = (_bin, _args, options) => {
+    assert.equal(options.detached, process.platform !== "win32");
+    const child = createFakeAcpChild((msg, send) => {
+      if (msg.method === "initialize") send({ id: msg.id, result: {} });
+      if (msg.method === "session/new") send({ id: msg.id, result: {
+        sessionId: "probe", models: { availableModels: [{ modelId: "test" }] },
+      } });
+    });
+    child.kill = (signal) => {
+      signals.push(signal);
+      if (signal === "SIGKILL") {
+        child.signalCode = signal;
+        setImmediate(() => child.emit("close", null));
+      }
+    };
+    return child;
+  };
+  const { models } = await listAgyAcpModels({ spawnImpl });
+  assert.equal(models[0].id, "test");
+  assert.ok(signals.includes("SIGKILL"));
 });

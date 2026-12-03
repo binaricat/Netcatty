@@ -16,7 +16,6 @@
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const {
-  attachAbortGraceKill,
   closeReasoning,
   createBoundedTextCollector,
   resultToText: sharedResultToText,
@@ -208,9 +207,47 @@ function spawnAgyProcess(binPath, args, { cwd, env, spawnImpl = spawn } = {}) {
     cwd,
     env: env || process.env,
     stdio: ["pipe", "pipe", "pipe"],
+    detached: process.platform !== "win32",
     windowsHide: true,
     shell: needsShell,
   });
+}
+
+// Own the ACP process and its native children until teardown completes. A
+// POSIX group may outlive its leader if a tool ignores the first signal.
+function trackAgyProcess(child) {
+  let exited = false;
+  const exit = new Promise((resolve) => {
+    const finish = () => { exited = true; resolve(); };
+    child.once("error", finish);
+    child.once("close", finish);
+  });
+  const waitForExit = async (timeoutMs) => {
+    let timer;
+    try {
+      await Promise.race([exit, new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const groupAlive = () => {
+    if (process.platform === "win32" || !child.pid) return false;
+    try { process.kill(-child.pid, 0); return true; } catch { return false; }
+  };
+  return {
+    exit,
+    async stop(graceMs = 500) {
+      child.stdin?.end();
+      if (!exited) {
+        signalProcessTree(child, process.platform === "win32" ? "SIGKILL" : "SIGTERM");
+        await waitForExit(graceMs);
+      }
+      if (!exited || groupAlive()) {
+        signalProcessTree(child, "SIGKILL");
+        if (!exited) await waitForExit(500);
+      }
+    },
+  };
 }
 
 function buildAgyPromptBlocks(prompt, attachments) {
@@ -410,6 +447,7 @@ async function runAgyAcpTurn({
   const args = buildAgyAcpSpawnArgs({ permissionMode });
   const child = spawnAgyProcess(binPath, args, { cwd: resolvedCwd, env, spawnImpl });
 
+  const processGuard = trackAgyProcess(child);
   const stderrCollector = createBoundedTextCollector(MAX_AGY_ACP_STDERR_CHARS);
   child.stderr?.on("data", (chunk) => stderrCollector.push(chunk));
 
@@ -466,8 +504,10 @@ async function runAgyAcpTurn({
         emitter?.toolCall?.(toolName, update.rawInput ?? {}, toolCallId);
       }
       if (toolCallId && (status === "completed" || status === "failed" || status === "cancelled")) {
-        const resultText = sharedResultToText(update.rawOutput ?? update.content ?? "");
-        emitter?.toolResult?.(toolCallId, resultText, toolName);
+        const resultText = sharedResultToText(update.rawOutput ?? update.content ?? update.error ?? "");
+        const output = status === "completed" ? resultText
+          : JSON.stringify({ ok: false, error: resultText || `Tool call ${status}` });
+        emitter?.toolResult?.(toolCallId, output, toolName);
       }
     }
   };
@@ -506,35 +546,17 @@ async function runAgyAcpTurn({
     },
   });
 
-  let childExited = false;
-  const abortGuard = attachAbortGraceKill(child, {
-    signal,
-    abortGraceMs,
-    isSettled: () => childExited,
-    onBeforeSignal() {
-      if (activeSessionId) {
-        rpc.notify("session/cancel", { sessionId: activeSessionId });
-      }
-      rpc.rejectAll(new Error("Turn aborted"));
-    },
+  child.once("error", rpc.rejectAll);
+  child.once("close", (code) => {
+    const detail = stderrCollector.text().trim().slice(-500);
+    rpc.rejectAll(new Error(`Antigravity ACP exited with code ${code}${detail ? `: ${detail}` : ""}`));
   });
-
-  const exitPromise = new Promise((resolve) => {
-    child.once("error", (err) => {
-      childExited = true;
-      abortGuard.clearTimer();
-      rpc.rejectAll(err);
-      resolve({ code: null, error: err });
-    });
-    child.once("close", (code) => {
-      childExited = true;
-      abortGuard.clearTimer();
-      const stderrText = stderrCollector.text().trim();
-      const suffix = stderrText ? `: ${stderrText.slice(-500)}` : "";
-      rpc.rejectAll(new Error(`Antigravity ACP exited with code ${code}${suffix}`));
-      resolve({ code, error: null });
-    });
-  });
+  const onAbort = () => {
+    if (activeSessionId) rpc.notify("session/cancel", { sessionId: activeSessionId });
+    rpc.rejectAll(new Error("Turn aborted"));
+  };
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
 
   let turnSucceeded = false;
 
@@ -630,33 +652,8 @@ async function runAgyAcpTurn({
   } finally {
     acceptUpdates = false;
     if (pendingApprovals && chatSessionId) clearPendingApprovals?.(chatSessionId);
-    try {
-      child.stdin?.end();
-    } catch {
-      // ignore
-    }
-    if (signal?.aborted) {
-      // Keep abortGuard's SIGKILL escalation active until the child actually exits.
-      await Promise.race([
-        exitPromise,
-        new Promise((resolve) => setTimeout(resolve, abortGraceMs + 500)),
-      ]);
-      if (!childExited && child.exitCode === null && child.signalCode === null) {
-        signalProcessTree(child, "SIGKILL");
-      }
-    } else {
-      if (!childExited && child.exitCode === null && child.signalCode === null) {
-        signalProcessTree(child, "SIGTERM");
-      }
-      await Promise.race([
-        exitPromise,
-        new Promise((resolve) => setTimeout(resolve, 500)),
-      ]);
-      if (!childExited && child.exitCode === null && child.signalCode === null) {
-        signalProcessTree(child, "SIGKILL");
-      }
-    }
-    abortGuard.dispose();
+    signal?.removeEventListener("abort", onAbort);
+    await processGuard.stop(signal?.aborted ? abortGraceMs : 500);
     if (turnSucceeded && !signal?.aborted) {
       emitter?.emitDone?.();
     }
@@ -667,53 +664,35 @@ async function runAgyAcpTurn({
  * List available models via `agy models` CLI output (fallback when ACP probe fails).
  */
 async function listAgyCliModels({ binPath, env, cwd, signal, spawnImpl = spawn } = {}) {
+  if (signal?.aborted) return { models: [] };
   const resolvedCwd = resolveAgyAcpCwd(cwd);
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (models) => {
-      if (settled) return;
-      settled = true;
-      resolve({ models, currentModelId: models[0]?.id });
-    };
+  let child;
+  try {
+    child = spawnAgyProcess(binPath, ["models"], { cwd: resolvedCwd, env, spawnImpl });
+  } catch {
+    return { models: [] };
+  }
 
-    let child;
-    try {
-      child = spawnAgyProcess(binPath, ["models"], { cwd: resolvedCwd, env, spawnImpl });
-    } catch {
-      finish([]);
-      return;
-    }
-
-    const stdout = createBoundedTextCollector(256 * 1024);
-    child.stdout?.on("data", (chunk) => stdout.push(chunk));
-
-    const timer = setTimeout(() => {
-      signalProcessTree(child, "SIGTERM");
-      finish(parseAgyModelsCliOutput(stdout.text()));
-    }, AGY_ACP_MODEL_LIST_TIMEOUT_MS);
-
-    const onAbort = () => {
-      clearTimeout(timer);
-      signalProcessTree(child, "SIGTERM");
-      finish([]);
-    };
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    signal?.addEventListener("abort", onAbort, { once: true });
-
-    child.once("error", () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      finish([]);
+  const processGuard = trackAgyProcess(child);
+  const stdout = createBoundedTextCollector(256 * 1024);
+  child.stdout?.on("data", (chunk) => stdout.push(chunk));
+  child.stderr?.resume();
+  const deadline = AbortSignal.timeout(AGY_ACP_MODEL_LIST_TIMEOUT_MS);
+  const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let onAbort;
+  try {
+    const aborted = new Promise((resolve) => {
+      onAbort = resolve;
+      if (stop.aborted) resolve();
+      else stop.addEventListener("abort", resolve, { once: true });
     });
-    child.once("close", () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      finish(parseAgyModelsCliOutput(stdout.text()));
-    });
-  });
+    await Promise.race([processGuard.exit, aborted]);
+    const models = stop.aborted || child.exitCode !== 0 ? [] : parseAgyModelsCliOutput(stdout.text());
+    return { models, currentModelId: models[0]?.id };
+  } finally {
+    stop.removeEventListener("abort", onAbort);
+    await processGuard.stop();
+  }
 }
 
 /**
@@ -729,16 +708,15 @@ async function listAgyAcpModels({ binPath, env, cwd, signal, spawnImpl = spawn }
     return listAgyCliModels({ binPath, env, cwd: resolvedCwd, signal, spawnImpl });
   }
 
+  const processGuard = trackAgyProcess(child);
+  // The probe only uses stdout for RPC. Drain stderr even when startup is noisy.
+  child.stderr?.resume();
   const rpc = createAcpRpcClient(child);
   child.once("error", rpc.rejectAll);
   child.once("close", () => rpc.rejectAll(new Error("Antigravity ACP model probe exited")));
-  let settled = false;
-  const abortGuard = attachAbortGraceKill(child, {
-    signal,
-    abortGraceMs: 500,
-    isSettled: () => settled,
-    onBeforeSignal: () => rpc.rejectAll(new Error("Model list aborted")),
-  });
+  const onAbort = () => rpc.rejectAll(new Error("Model list aborted"));
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
     await rpc.request("initialize", {
@@ -757,16 +735,8 @@ async function listAgyAcpModels({ binPath, env, cwd, signal, spawnImpl = spawn }
   } catch {
     // Fall back to `agy models` CLI.
   } finally {
-    settled = true;
-    abortGuard.dispose();
-    try {
-      child.stdin?.end();
-    } catch {
-      // ignore
-    }
-    if (child.exitCode === null && child.signalCode === null) {
-      signalProcessTree(child, "SIGTERM");
-    }
+    signal?.removeEventListener("abort", onAbort);
+    await processGuard.stop();
   }
 
   if (signal?.aborted) return { models: [] };
