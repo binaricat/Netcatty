@@ -14,7 +14,7 @@ import { useWindowControls } from "../application/state/useWindowControls";
 import { useUpdateCheck } from "../application/state/useUpdateCheck";
 import { I18nProvider, useI18n } from "../application/i18n/I18nProvider";
 import { sanitizePortForwardingRulesForSync } from "../application/syncPayload";
-import type { AppLockGateRenderContext } from "./AppLockGate";
+import { ReportRendererReady, type AppLockGateRenderContext } from "./AppLockGate";
 import { toast } from "./ui/toast";
 import { SettingsTabContent } from "./settings/settings-ui";
 import { SettingsFocusProvider, useSettingsFocus } from "./settings/SettingsFocusContext";
@@ -341,7 +341,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
     const pluginThemeTokens = useMemo(() => selectPluginThemeTokens(committedAppThemeStyle as Record<string, unknown>), [committedAppThemeStyle]);
     const { t } = useI18n();
     const { request, clearFocus, openSearch } = useSettingsFocus();
-    const { notifyRendererReady, closeSettingsWindow, onWindowCommandCloseRequested } = useWindowControls();
+    const { closeSettingsWindow, onWindowCommandCloseRequested } = useWindowControls();
     const { updateState, checkNow, installUpdate, openReleasePage, startDownload, isUpdateDemoMode } = useUpdateCheck({
         autoUpdateEnabled: settings.autoUpdateEnabled,
         // Install blocked by unsaved editors in the main window — surface a toast
@@ -358,10 +358,6 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
         return settings.hotkeyScheme === "mac" ? binding.mac : binding.pc;
     }, [settings.hotkeyScheme, settings.keyBindings]);
     const nativeCommandWClosesSettings = isPrimaryModifierWBinding(closeTabKeyStr, matchesKeyBinding, true);
-
-    useEffect(() => {
-        notifyRendererReady();
-    }, [notifyRendererReady]);
 
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
@@ -757,6 +753,7 @@ export default function SettingsPage({
         <I18nProvider locale={settings.uiLanguage}>
             <SettingsFocusProvider>
                 <SettingsPageContent settings={settings} appLock={appLock} />
+                <ReportRendererReady />
             </SettingsFocusProvider>
         </I18nProvider>
     );

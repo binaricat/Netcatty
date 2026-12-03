@@ -986,6 +986,9 @@ export const ruCoreMessages: Messages = {
     'Выберите, брать ли подсказки истории автодополнения только с текущего хоста или со всех хостов.',
   'settings.terminal.autocomplete.historyScope.host': 'Текущий хост',
   'settings.terminal.autocomplete.historyScope.global': 'Все хосты',
+  'settings.terminal.autocomplete.showSnippets': 'Показывать сниппеты',
+  'settings.terminal.autocomplete.showSnippets.desc':
+    'Включать подходящие сниппеты в список автодополнения. Отключите, если сниппеты вытесняют подсказки команд и истории.',
 
   // Settings > Terminal > Password prompt assist (sudo/su)
   'settings.terminal.section.passwordPromptAssist': 'Подсказки пароля',

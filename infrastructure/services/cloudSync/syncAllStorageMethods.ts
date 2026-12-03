@@ -41,6 +41,13 @@ import {
   decryptLocalStorageValue,
   encryptLocalStorageValue,
 } from './encryptedLocalStorage';
+import {
+  deleteSyncBlobsFromIdb,
+  idbGetSyncBlob,
+  idbPutSyncBlob,
+  idbPutSyncBlobIfAbsent,
+  isSyncBlobIdbAvailable,
+} from './syncBlobIdbStorage';
 
 function getSyncSecurityGeneration(manager: any): number | undefined {
   return typeof manager.getSyncSecurityGeneration === 'function'
@@ -135,10 +142,75 @@ function persistedProviderIdentity(provider: CloudProvider, connection: Provider
 
 async function loadRawSyncBase(this: any, provider?: CloudProvider): Promise<SyncPayload | null> {
   const key = this.state.unlockedKey?.derivedKey;
-  if (!key || typeof this.loadFromStorage !== 'function') return null;
-  const encoded = this.loadFromStorage(this.syncBaseKey(provider));
+  if (!key) return null;
+  const storageKey = this.syncBaseKey(provider);
+  let encoded: unknown = null;
+  if (isSyncBlobIdbAvailable()) {
+    try {
+      encoded = await idbGetSyncBlob(storageKey);
+    } catch {
+      encoded = null;
+    }
+  }
+  if (!encoded && typeof this.loadFromStorage === 'function') {
+    encoded = this.loadFromStorage(storageKey);
+  }
   if (!encoded || typeof encoded !== 'string') return null;
   return decryptLocalStorageValue<SyncPayload>(encoded, key);
+}
+
+async function loadEncryptedSyncBlobWithMigration<T>(
+  manager: any,
+  storageKey: string,
+  key: CryptoKey,
+  isValid?: (value: T) => boolean,
+): Promise<T | null> {
+  let idbEncoded: string | null = null;
+  let idbReadable = false;
+  if (isSyncBlobIdbAvailable()) {
+    try {
+      idbEncoded = await idbGetSyncBlob(storageKey);
+      idbReadable = true;
+    } catch (error) {
+      console.warn(
+        `[CloudSyncManager] Failed to read ${storageKey} from IndexedDB; falling back to legacy localStorage`,
+        error,
+      );
+    }
+  }
+  if (idbEncoded !== null) {
+    const value = await decryptLocalStorageValue<T>(idbEncoded, key);
+    if (isValid && !isValid(value)) return null;
+    return value;
+  }
+
+  const legacyEncoded = typeof manager.loadFromStorage === 'function'
+    ? (manager.loadFromStorage(storageKey) as unknown)
+    : null;
+  if (!legacyEncoded || typeof legacyEncoded !== 'string') return null;
+
+  const decrypted = await decryptLocalStorageValue<T>(legacyEncoded, key);
+  if (isValid && !isValid(decrypted)) return null;
+
+  if (idbReadable) {
+    try {
+      await idbPutSyncBlobIfAbsent(storageKey, legacyEncoded);
+      try {
+        manager.removeFromStorage?.(storageKey);
+      } catch (removeError) {
+        console.warn(
+          `[CloudSyncManager] Failed to remove migrated legacy sync key ${storageKey}`,
+          removeError,
+        );
+      }
+    } catch (migrateError) {
+      console.warn(
+        `[CloudSyncManager] Failed to migrate ${storageKey} to IndexedDB; keeping legacy localStorage copy`,
+        migrateError,
+      );
+    }
+  }
+  return decrypted;
 }
 
 async function rememberCurrentSyncBaseSnapshot(this: any,
@@ -1205,8 +1277,18 @@ export async function saveSyncBaseImpl(this: any,
       }
       const encrypted = await encryptLocalStorageValue(payload, key);
       assertCanPersist?.();
-      if (this.saveToStorage(this.syncBaseKey(provider), encrypted) === false) {
-        throw new Error('Unable to persist sync base');
+      const storageKey = this.syncBaseKey(provider);
+      await idbPutSyncBlob(storageKey, encrypted, {
+        assertCanWrite: assertCanPersist,
+        errorLabel: 'sync baseline',
+      });
+      try {
+        this.removeFromStorage?.(storageKey);
+      } catch (removeError) {
+        console.warn(
+          `[CloudSyncManager] Failed to remove legacy sync base key ${storageKey}`,
+          removeError,
+        );
       }
     } catch (error) {
       console.warn('[CloudSyncManager] Failed to save sync base', error);
@@ -1218,9 +1300,11 @@ export async function loadSyncBaseImpl(this: any,provider?: CloudProvider): Prom
     const key = this.state.unlockedKey?.derivedKey;
     if (!key) return null;
     try {
-      const encoded = this.loadFromStorage(this.syncBaseKey(provider)) as unknown;
-      if (!encoded || typeof encoded !== 'string') return null;
-      return decryptLocalStorageValue<SyncPayload>(encoded, key);
+      return await loadEncryptedSyncBlobWithMigration<SyncPayload>(
+        this,
+        this.syncBaseKey(provider),
+        key,
+      );
     } catch {
       return null;
     }
@@ -1235,10 +1319,13 @@ export async function loadSyncSnapshotsImpl(this: any,provider?: CloudProvider):
     const key = this.state.unlockedKey?.derivedKey;
     if (!key) return [];
     try {
-      const encoded = this.loadFromStorage(this.syncSnapshotsKey(provider)) as unknown;
-      if (!encoded || typeof encoded !== 'string') return [];
-      const snapshots = await decryptLocalStorageValue<SyncSnapshotEntry[]>(encoded, key);
-      return Array.isArray(snapshots) ? snapshots : [];
+      const snapshots = await loadEncryptedSyncBlobWithMigration<SyncSnapshotEntry[]>(
+        this,
+        this.syncSnapshotsKey(provider),
+        key,
+        (value) => Array.isArray(value),
+      );
+      return snapshots ?? [];
     } catch {
       return [];
     }
@@ -1255,15 +1342,40 @@ export async function saveSyncSnapshotsImpl(this: any,
     }
     const encrypted = await encryptLocalStorageValue(snapshots.slice(0, SYNC_SNAPSHOT_LIMIT), key);
     assertCanPersist?.();
-    if (this.saveToStorage(this.syncSnapshotsKey(provider), encrypted) === false) {
-      throw new Error('Unable to persist sync snapshots');
+    const storageKey = this.syncSnapshotsKey(provider);
+    await idbPutSyncBlob(storageKey, encrypted, {
+      assertCanWrite: assertCanPersist,
+      errorLabel: 'sync snapshots',
+    });
+    try {
+      this.removeFromStorage?.(storageKey);
+    } catch (removeError) {
+      console.warn(
+        `[CloudSyncManager] Failed to remove legacy sync snapshots key ${storageKey}`,
+        removeError,
+      );
     }
   }
 
-export function clearSyncBaseImpl(this: any): void {
+export function clearSyncBaseImpl(this: any): Promise<void> {
+    const idbKeys = new Set<string>([
+      SYNC_STORAGE_KEYS.SYNC_BASE_PAYLOAD,
+      SYNC_SNAPSHOTS_STORAGE_KEY,
+    ]);
     this.removeFromStorage(SYNC_STORAGE_KEYS.SYNC_BASE_PAYLOAD);
+    if (typeof this.syncBaseKey === 'function') {
+      const defaultBaseKey = this.syncBaseKey();
+      if (defaultBaseKey) {
+        idbKeys.add(defaultBaseKey);
+        if (defaultBaseKey !== SYNC_STORAGE_KEYS.SYNC_BASE_PAYLOAD) {
+          this.removeFromStorage(defaultBaseKey);
+        }
+      }
+    }
     if (typeof this.syncSnapshotsKey === 'function') {
-      this.removeFromStorage(this.syncSnapshotsKey());
+      const defaultSnapshotsKey = this.syncSnapshotsKey();
+      idbKeys.add(defaultSnapshotsKey);
+      this.removeFromStorage(defaultSnapshotsKey);
     }
     const providers = new Set<CloudProvider>([
       'github', 'google', 'onedrive', 'webdav', 's3',
@@ -1277,13 +1389,18 @@ export function clearSyncBaseImpl(this: any): void {
       }
     }
     for (const p of providers) {
-      this.removeFromStorage(this.syncBaseKey(p));
+      const baseKey = this.syncBaseKey(p);
+      idbKeys.add(baseKey);
+      this.removeFromStorage(baseKey);
       this.removeFromStorage(this.convergentProviderBaselineKey(p));
       if (typeof this.syncSnapshotsKey === 'function') {
-        this.removeFromStorage(this.syncSnapshotsKey(p));
+        const snapshotsKey = this.syncSnapshotsKey(p);
+        idbKeys.add(snapshotsKey);
+        this.removeFromStorage(snapshotsKey);
       }
     }
     this.clearSyncAnchor();
+    return deleteSyncBlobsFromIdb([...idbKeys]);
   }
 
 export function addSyncHistoryEntryImpl(this: any,entry: Omit<SyncHistoryEntry, 'id'>): void {
@@ -1304,7 +1421,7 @@ export function resetLocalVersionImpl(this: any): void {
     this.state.syncHistory = [];
     this.saveSyncConfig();
     this.saveToStorage(SYNC_HISTORY_STORAGE_KEY, []);
-    this.clearSyncBase();
+    void this.clearSyncBase();
     this.clearSyncAnchor();
     this.notifyStateChange();
   }

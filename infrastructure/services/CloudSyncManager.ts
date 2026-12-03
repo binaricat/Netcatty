@@ -1045,7 +1045,7 @@ export class CloudSyncManager {
     return reencryptSyncStorageImpl.call(this, oldKey, newKey, newConfig);
   }
 
-  private clearSyncBase(): void {
+  private clearSyncBase(): Promise<void> {
     return clearSyncBaseImpl.call(this);
   }
 

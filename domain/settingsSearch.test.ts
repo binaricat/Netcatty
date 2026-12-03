@@ -359,3 +359,22 @@ test("settings search finds the SFTP tree view folder double-click option from t
     }
   }
 });
+
+test("settings search finds the autocomplete show code snippets toggle across locales", () => {
+  const tZhReal = (key: string) => zhCN[key] ?? key;
+  const tTwReal = (key: string) => zhTW[key] ?? key;
+  const tEnReal = (key: string) => en[key] ?? key;
+  for (const [t, queries] of [
+    [tZhReal, ["显示代码片段", "代码片段", "补全"]],
+    [tTwReal, ["顯示程式碼片段", "程式碼片段"]],
+    [tEnReal, ["show code snippets", "snippet", "snippets"]],
+  ] as const) {
+    for (const query of queries) {
+      const hit = filterSettingsSearchCatalog(query, t).find(
+        (hit) => hit.entry.id === "terminal-autocomplete-show-snippets",
+      );
+      assert.ok(hit, `${query} should find terminal-autocomplete-show-snippets`);
+      assert.equal(hit.entry.tab, "terminal");
+    }
+  }
+});

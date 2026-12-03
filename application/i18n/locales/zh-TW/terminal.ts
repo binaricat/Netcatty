@@ -574,6 +574,9 @@ export const zhTWTerminalMessages: Messages = {
     '選擇自動補全的歷史建議來自目前主機，還是所有主機上執行過的指令。',
   'settings.terminal.autocomplete.historyScope.host': '目前主機',
   'settings.terminal.autocomplete.historyScope.global': '全部主機',
+  'settings.terminal.autocomplete.showSnippets': '顯示程式碼片段',
+  'settings.terminal.autocomplete.showSnippets.desc':
+    '在補全列表中顯示符合的程式碼片段。若片段較多、排在列表前面，可關閉此項。',
   'settings.terminal.section.passwordPromptAssist': '密碼提示輔助',
   'settings.terminal.passwordPromptAssist.mode': '輔助模式',
   'settings.terminal.passwordPromptAssist.mode.desc':

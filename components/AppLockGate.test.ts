@@ -5,6 +5,7 @@ import {
   shouldDeferExternalActionWhileAppLocked,
   shouldNotifyAppLockGateRendererReady,
   shouldRenderAppLockGateChildren,
+  shouldReportAppLockGateRendererReady,
 } from "./AppLockGate.tsx";
 
 test("shouldRenderAppLockGateChildren withholds startup-locked route children until unlock", () => {
@@ -137,6 +138,44 @@ test("shouldNotifyAppLockGateRendererReady waits until locked children can mount
       renderChildren: true,
     }),
     false,
+  );
+});
+
+test("shouldReportAppLockGateRendererReady requires gate permission and mounted content", () => {
+  // Gate allowing children (e.g. Suspense fallback) is not sufficient.
+  assert.equal(
+    shouldReportAppLockGateRendererReady({
+      notifyRendererReady: true,
+      renderChildren: true,
+      contentMounted: false,
+    }),
+    false,
+  );
+  // Locked first paint must not notify even if contentMounted were true.
+  assert.equal(
+    shouldReportAppLockGateRendererReady({
+      notifyRendererReady: true,
+      renderChildren: false,
+      contentMounted: true,
+    }),
+    false,
+  );
+  // Routes that opt out (terminal-popup / editor-window) must not notify.
+  assert.equal(
+    shouldReportAppLockGateRendererReady({
+      notifyRendererReady: false,
+      renderChildren: true,
+      contentMounted: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldReportAppLockGateRendererReady({
+      notifyRendererReady: true,
+      renderChildren: true,
+      contentMounted: true,
+    }),
+    true,
   );
 });
 

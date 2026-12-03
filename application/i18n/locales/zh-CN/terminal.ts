@@ -574,6 +574,9 @@ export const zhCNTerminalMessages: Messages = {
     '选择自动补全的历史建议来自当前主机，还是所有主机上执行过的命令。',
   'settings.terminal.autocomplete.historyScope.host': '当前主机',
   'settings.terminal.autocomplete.historyScope.global': '全部主机',
+  'settings.terminal.autocomplete.showSnippets': '显示代码片段',
+  'settings.terminal.autocomplete.showSnippets.desc':
+    '在补全列表中显示匹配的代码片段。若片段较多、排在列表前面，可关闭此项。',
   'settings.terminal.section.passwordPromptAssist': '密码提示辅助',
   'settings.terminal.passwordPromptAssist.mode': '辅助模式',
   'settings.terminal.passwordPromptAssist.mode.desc':

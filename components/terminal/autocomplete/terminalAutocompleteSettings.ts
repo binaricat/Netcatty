@@ -10,6 +10,7 @@ type TerminalAutocompleteSettingFields = {
   autocompleteMinChars?: number;
   autocompleteMaxSuggestions?: number;
   autocompleteHistoryScope?: AutocompleteHistoryScope;
+  autocompleteShowSnippets?: boolean;
   shiftEnterNewlineEnabled?: boolean;
 };
 
@@ -36,6 +37,7 @@ export function resolveTerminalAutocompleteSettings(input: {
       minChars: terminalSettings?.autocompleteMinChars ?? 1,
       maxSuggestions: terminalSettings?.autocompleteMaxSuggestions ?? 50,
       historyScope: terminalSettings?.autocompleteHistoryScope ?? "host",
+      showSnippets: terminalSettings?.autocompleteShowSnippets !== false,
       shiftEnterNewlineEnabled: terminalSettings?.shiftEnterNewlineEnabled ?? true,
     };
   }
@@ -58,6 +60,7 @@ export function resolveTerminalAutocompleteSettings(input: {
     minChars: terminalSettings.autocompleteMinChars ?? 1,
     maxSuggestions: terminalSettings.autocompleteMaxSuggestions ?? 50,
     historyScope: terminalSettings.autocompleteHistoryScope ?? "host",
+    showSnippets: terminalSettings.autocompleteShowSnippets !== false,
     shiftEnterNewlineEnabled: terminalSettings.shiftEnterNewlineEnabled ?? true,
   };
 }

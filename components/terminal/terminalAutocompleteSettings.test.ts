@@ -28,6 +28,7 @@ test("keeps autocomplete enabled for shell-like terminal protocols", () => {
       minChars: 2,
       maxSuggestions: 6,
       historyScope: "global",
+      showSnippets: true,
       shiftEnterNewlineEnabled: false,
     },
   );
@@ -57,6 +58,7 @@ test("keeps network-device autocomplete popup but disables live preview (#1193)"
       minChars: 1,
       maxSuggestions: 8,
       historyScope: "host",
+      showSnippets: true,
       shiftEnterNewlineEnabled: true,
     },
   );
@@ -109,6 +111,7 @@ test("keeps serial autocomplete available but disables input-line preview and re
       minChars: 1,
       maxSuggestions: 8,
       historyScope: "host",
+      showSnippets: true,
       livePreview: false,
       allowLineReplacement: false,
       shiftEnterNewlineEnabled: true,
@@ -153,4 +156,34 @@ test('unknown systems do not rewrite the command line while retaining suggestion
     assert.equal(settings?.livePreview, false);
     assert.equal(settings?.allowLineReplacement, false);
   }
+});
+
+test("defaults showSnippets to true and preserves explicit false across protocols", () => {
+  assert.equal(
+    resolveTerminalAutocompleteSettings({
+      protocol: "ssh",
+      terminalSettings: { autocompleteEnabled: true },
+    })?.showSnippets,
+    true,
+  );
+  assert.equal(
+    resolveTerminalAutocompleteSettings({
+      protocol: "ssh",
+      terminalSettings: { autocompleteShowSnippets: false },
+    })?.showSnippets,
+    false,
+  );
+  assert.equal(
+    resolveTerminalAutocompleteSettings({
+      protocol: "serial",
+      terminalSettings: { autocompleteShowSnippets: false },
+    })?.showSnippets,
+    false,
+  );
+  assert.equal(
+    resolveTerminalAutocompleteSettings({
+      protocol: "serial",
+    })?.showSnippets,
+    true,
+  );
 });

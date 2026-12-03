@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 import { I18nProvider } from '../application/i18n/I18nProvider';
 import { useAppLockBridge } from '../application/state/useAppLockBridge';
@@ -67,6 +67,33 @@ export function shouldNotifyAppLockGateRendererReady(input: {
   return input.notifyRendererReady && input.renderChildren;
 }
 
+/**
+ * Lazy route chunks suspend after AppLockGate allows children to render.
+ * Only emit rendererReady once the gate permits it and the lazy route's real
+ * content has mounted (so AppSideEffects / IPC listeners are registered).
+ */
+export function shouldReportAppLockGateRendererReady(input: {
+  notifyRendererReady: boolean;
+  renderChildren: boolean;
+  contentMounted: boolean;
+}): boolean {
+  return shouldNotifyAppLockGateRendererReady(input) && input.contentMounted;
+}
+
+const RendererReadyContext = createContext<(() => void) | null>(null);
+
+export function useReportRendererReady(): void {
+  const reportRendererReady = useContext(RendererReadyContext);
+  useEffect(() => {
+    reportRendererReady?.();
+  }, [reportRendererReady]);
+}
+
+export const ReportRendererReady: React.FC = () => {
+  useReportRendererReady();
+  return null;
+};
+
 /** Queue external actions (e.g. ssh:// deep links) while the app lock is held. */
 export function shouldDeferExternalActionWhileAppLocked(input: {
   locked: boolean;
@@ -88,6 +115,8 @@ export function createAppLockGate(deps: AppLockGateDeps): React.FC<AppLockGatePr
       onAppLockReopen,
     } = deps.useAppLockBridge();
     const hasRenderedChildrenRef = useRef(false);
+    const contentMountedRef = useRef(false);
+    const hasNotifiedRendererReadyRef = useRef(false);
     const [reopenSignal, setReopenSignal] = useState(0);
     const renderChildren = shouldRenderAppLockGateChildren({
       initialized: appLock.initialized,
@@ -99,10 +128,31 @@ export function createAppLockGate(deps: AppLockGateDeps): React.FC<AppLockGatePr
     if (renderChildren) {
       hasRenderedChildrenRef.current = true;
     }
-    const shouldNotifyRendererReady = shouldNotifyAppLockGateRendererReady({
-      notifyRendererReady,
-      renderChildren,
-    });
+
+    const emitRendererReadyIfAllowed = useCallback(() => {
+      if (hasNotifiedRendererReadyRef.current) return;
+      if (
+        !shouldReportAppLockGateRendererReady({
+          notifyRendererReady,
+          renderChildren,
+          contentMounted: contentMountedRef.current,
+        })
+      ) {
+        return;
+      }
+      hasNotifiedRendererReadyRef.current = true;
+      try {
+        performance.mark('netcatty:renderer:ready');
+        notifyAppLockRendererReady();
+      } catch {
+        // ignore
+      }
+    }, [notifyAppLockRendererReady, notifyRendererReady, renderChildren]);
+
+    const reportRendererReady = useCallback(() => {
+      contentMountedRef.current = true;
+      emitRendererReadyIfAllowed();
+    }, [emitRendererReadyIfAllowed]);
 
     useEffect(() => {
       try {
@@ -111,14 +161,14 @@ export function createAppLockGate(deps: AppLockGateDeps): React.FC<AppLockGatePr
           splash.classList.add('fade-out');
           setTimeout(() => splash.remove(), 200);
         }
-        if (shouldNotifyRendererReady) {
-          performance.mark('netcatty:renderer:ready');
-          notifyAppLockRendererReady();
-        }
       } catch {
         // ignore
       }
-    }, [notifyAppLockRendererReady, shouldNotifyRendererReady]);
+    }, []);
+
+    useEffect(() => {
+      emitRendererReadyIfAllowed();
+    }, [emitRendererReadyIfAllowed]);
 
     useEffect(() => {
       const unsubscribe = onAppLockReopen(() => {
@@ -149,18 +199,20 @@ export function createAppLockGate(deps: AppLockGateDeps): React.FC<AppLockGatePr
       <I18nProvider locale={settings.uiLanguage}>
         <ToastProvider>
           <TooltipProvider delayDuration={300}>
-            {renderChildren ? (
-              <div
-                // React 19 supports the HTML inert attribute; when true, the
-                // subtree is non-interactive and removed from sequential focus.
-                inert={lockedBackground ? true : undefined}
-                aria-hidden={lockedBackground || undefined}
-                className={lockedBackground ? 'h-full pointer-events-none' : 'h-full'}
-                data-app-lock-background={lockedBackground ? 'locked' : 'unlocked'}
-              >
-                {children({ settings, appLock })}
-              </div>
-            ) : null}
+            <RendererReadyContext.Provider value={reportRendererReady}>
+              {renderChildren ? (
+                <div
+                  // React 19 supports the HTML inert attribute; when true, the
+                  // subtree is non-interactive and removed from sequential focus.
+                  inert={lockedBackground ? true : undefined}
+                  aria-hidden={lockedBackground || undefined}
+                  className={lockedBackground ? 'h-full pointer-events-none' : 'h-full'}
+                  data-app-lock-background={lockedBackground ? 'locked' : 'unlocked'}
+                >
+                  {children({ settings, appLock })}
+                </div>
+              ) : null}
+            </RendererReadyContext.Provider>
             <AppLockOverlay
               locked={appLock.locked}
               reason={appLock.lockReason}

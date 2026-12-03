@@ -766,12 +766,13 @@ export const useSessionState = ({
     const preferredTabId = activeTabStore.getPreviousActiveTabId();
     const tabOrderSnapshot = tabOrderRef.current;
     const sessionsSnapshot = sessionsRef.current;
+    // Queue removal outside the workspace updater so React retains it when
+    // lower-priority session updates are rebased after this close.
+    setSessions(prevSessions => prevSessions.filter(s => s.workspaceId !== workspaceId));
     setTabOrder(prevTabOrder => prevTabOrder.filter(id => id !== workspaceId));
     setWorkspaces(prevWorkspaces => {
       const remainingWorkspaces = prevWorkspaces.filter(w => w.id !== workspaceId);
       const remainingSessions = sessionsSnapshot.filter(s => s.workspaceId !== workspaceId);
-
-      setSessions(prevSessions => prevSessions.filter(s => s.workspaceId !== workspaceId));
 
       const nextActiveTabId = resolveActiveTabAfterCloseWorkspace({
         currentActiveTabId: activeTabStore.getActiveTabId(),
