@@ -6,6 +6,7 @@ import {
 } from "../../../domain/externalEditor";
 import type { SensitiveInputActiveRef } from "../autocomplete/terminalAutocompletePrompt";
 import { clearTerminalBroadcastUserInput, captureTerminalBroadcastInput, isTerminalBroadcastInputCurrent, markTerminalBroadcastUserInput, type TerminalPacedBroadcast } from "./terminalPacedBroadcast";
+import { noteMacShellPromptEdit } from "../autocomplete/promptDetector";
 import { stringCellWidth } from "../autocomplete/terminalStringCellWidth";
 import type { TerminalBroadcastInputOptions } from "../terminalHelpers";
 import { FitAddon } from "@xterm/addon-fit";
@@ -1540,6 +1541,9 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (!options?.lineDelayMs && logicalData !== null
       && !isPrintableInput(logicalData) && !isTerminalReportSequence(logicalData)) {
       commandBufferRevision += 1;
+    }
+    if (logicalData && ctx.host.protocol === "local" && isMacPlatform() && !isTerminalReportSequence(logicalData)) {
+      noteMacShellPromptEdit(term, logicalData);
     }
     if (!options?.lineDelayMs && logicalData !== null && !isTerminalReportSequence(logicalData)) {
       markTerminalBroadcastUserInput(ctx.sessionId);

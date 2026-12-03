@@ -582,6 +582,19 @@ function alignThemedDecorationWithPartialEcho(
   return null;
 }
 
+// History recall can replace the shell buffer without updating the typed-command
+// buffer. Record where editing began before the shell echoes the first key.
+const macPromptLengthsBeforeEdit = new WeakMap<XTerm, number>();
+
+export function noteMacShellPromptEdit(term: XTerm, data: string): void {
+  if (data === "\r" || data === "\n" || data === "\x03") {
+    macPromptLengthsBeforeEdit.delete(term);
+  } else if (!macPromptLengthsBeforeEdit.has(term)) {
+    const prefix = getWrappedCursorPrefix(term) ?? getCursorLinePrefix(term);
+    macPromptLengthsBeforeEdit.set(term, prefix?.length ?? 0);
+  }
+}
+
 /**
  * Detect whether the terminal cursor is at a shell prompt and extract the current user input.
  */
@@ -628,7 +641,7 @@ export function detectPrompt(term: XTerm, macShellCwd?: string | null): PromptDe
   const promptScanText = afterCursor.trim().length > 0
     ? lineText
     : cursorLinePrefix;
-  const promptEnd = findPromptBoundary(promptScanText, macShellCwd);
+  const promptEnd = findPromptBoundary(promptScanText, macShellCwd, macPromptLengthsBeforeEdit.get(term));
   // Colon read-prompts (`Email: `) stay out of shell prompt detection. Autocomplete
   // opts in later via alignTypedInputFromCursorPrefix.
   if (promptEnd >= 0 && !isProgramInputPromptText(lineText.substring(0, promptEnd))) {
@@ -660,7 +673,7 @@ export function detectPrompt(term: XTerm, macShellCwd?: string | null): PromptDe
     if (promptLine) {
       const promptLineText = promptLine.translateToString(false);
       if (isSensitiveTerminalChallenge(promptLineText) || isNonPromptLine(promptLineText)) return NO_PROMPT;
-      const pEnd = findPromptBoundary(promptLineText, macShellCwd);
+      const pEnd = findPromptBoundary(promptLineText, macShellCwd, macPromptLengthsBeforeEdit.get(term));
       if (pEnd >= 0 && !isProgramInputPromptText(promptLineText.substring(0, pEnd))) {
         const promptText = promptLineText.substring(0, pEnd);
         // Concatenate all rows from promptRow to cursorY to get full input
@@ -863,7 +876,7 @@ function isSpacedPromptSegment(lineText: string, boundary: number): boolean {
  * Avoids false positives: $VAR, $(...), ${...} are not prompt endings.
  * Returns the character index where user input begins, or -1 if no prompt detected.
  */
-function findPromptBoundary(lineText: string, macShellCwd?: string | null): number {
+function findPromptBoundary(lineText: string, macShellCwd?: string | null, beforeEdit = Infinity): number {
   const windowsBoundary = findWindowsPathPromptBoundary(lineText);
   if (windowsBoundary >= 0) return windowsBoundary;
   // macOS /etc/bashrc prints hostname:basename username$. Match the verified
@@ -876,12 +889,12 @@ function findPromptBoundary(lineText: string, macShellCwd?: string | null): numb
       const basename = macShellCwd.split('/').at(-1) || '/';
       // Bash can show a logical symlink name while the local process reports a
       // physical cwd. A plain alias cannot contain an earlier prompt marker.
-      const alias = /^[\p{L}\p{N}._~ -]+?(?= [\w.-]+[$#](?: |$))/u.exec(rest)?.[0];
+      const alias = /^[\p{L}\p{N}._~ -]+?(?= [\w.-]+[$#] )/u.exec(rest)?.[0];
       const directory = rest.startsWith(basename + ' ') ? basename : alias;
       if (directory && rest.startsWith(directory + ' ')) {
         const offset = hostPrefix.length + directory.length + 1;
-        const userSuffix = /^[\w.-]+[$#](?: |$)/.exec(lineText.slice(offset));
-        if (userSuffix) return offset + userSuffix[0].length;
+        const userSuffix = /^[\w.-]+[$#] /.exec(lineText.slice(offset));
+        if (userSuffix && offset + userSuffix[0].length <= beforeEdit) return offset + userSuffix[0].length;
       }
     }
   }
