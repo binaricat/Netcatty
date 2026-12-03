@@ -348,7 +348,9 @@ export default function SettingsShortcutsTab(props: {
                                 aria-label={t("settings.shortcuts.addExtra")}
                                 title={t("settings.shortcuts.addExtra")}
                               >
-                                <Plus size={12} />
+                                {recordingExtra?.bindingId === binding.id && recordingExtra.index === -1
+                                  ? <span role="status" className="px-1 text-xs font-mono text-primary">{t("settings.shortcuts.recording")}</span>
+                                  : <Plus size={12} />}
                               </button>
                             )}
                             <button
