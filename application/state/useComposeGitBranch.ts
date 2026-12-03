@@ -84,8 +84,8 @@ export function useComposeGitBranch(sessionId: string) {
       } catch { /* The menu displays the unavailable state. */ }
       return { kind: 'unavailable' } as const;
     },
-    async switchBranch(name: string, signal: AbortSignal): Promise<'sent' | 'busy' | 'unavailable'> {
-      const command = gitSwitchCommand(name);
+    async switchBranch(worktreeRoot: string, name: string, signal: AbortSignal): Promise<'sent' | 'busy' | 'unavailable'> {
+      const command = gitSwitchCommand(worktreeRoot, name);
       if (!command || !scope || !isCurrent()) return 'unavailable';
       try {
         await scope.controller.sendLocalCommand(command, scope.cwd, signal);

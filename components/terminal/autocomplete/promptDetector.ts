@@ -873,8 +873,11 @@ function findPromptBoundary(lineText: string, macShellCwd?: string | null): numb
     if (hostPrefix) {
       const rest = lineText.slice(hostPrefix.length);
       const basename = macShellCwd.split('/').at(-1) || '/';
-      const directory = rest.startsWith(basename + ' ') ? basename : '~';
-      if (rest.startsWith(directory + ' ')) {
+      // Bash can show a logical symlink name while the local process reports a
+      // physical cwd. A plain alias cannot contain an earlier prompt marker.
+      const alias = /^[\p{L}\p{N}._~ -]+?(?= [\w.-]+[$#](?: |$))/u.exec(rest)?.[0];
+      const directory = rest.startsWith(basename + ' ') ? basename : alias;
+      if (directory && rest.startsWith(directory + ' ')) {
         const offset = hostPrefix.length + directory.length + 1;
         const userSuffix = /^[\w.-]+[$#](?: |$)/.exec(lineText.slice(offset));
         if (userSuffix) return offset + userSuffix[0].length;

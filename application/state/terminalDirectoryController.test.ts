@@ -285,7 +285,7 @@ test('local command submission rechecks cwd and prompt readiness before writing'
   });
   terminalCwdStore.setCwd(sessionId, '/repo', 'osc7');
   t.after(() => { controller.dispose(); terminalCwdStore.setCwd(sessionId, null); });
-  const command = gitSwitchCommand("topic/it's-$special");
+  const command = gitSwitchCommand("/repo", "topic/it's-$special");
   assert.ok(command);
   const send = (signal = new AbortController().signal) => controller.sendLocalCommand(command, '/repo', signal);
 
@@ -306,5 +306,5 @@ test('local command submission rechecks cwd and prompt readiness before writing'
   const sent = send();
   finishCwd('/repo');
   await sent;
-  assert.deepEqual(writes, ["git switch --no-guess -- 'topic/it'\\''s-$special'\r"]);
+  assert.deepEqual(writes, [command + '\r']);
 });

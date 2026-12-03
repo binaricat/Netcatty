@@ -62,6 +62,7 @@ function createWrappedFakeTerm(rows: string[], cursorY: number, cursorX: number,
 test('recognizes the macOS Bash and sh login prompt without swallowing typed input', () => {
   for (const [prompt, cwd] of [
     ['MacBook-Pro:~ tester$ ', '/Users/tester'], ['MacBook-Pro:work tree tester$ ', '/src/work tree'],
+    ['MacBook-Pro:logical alias tester$ ', '/Users/tester/physical repo'],
     ['MacBook-Pro:/ root# ', '/'], ['MacBook-Pro:C# repo tester$ ', '/src/C# repo'],
     ['MacBook-Pro:$ prices root# ', '/src/$ prices'],
   ]) {

@@ -3,14 +3,12 @@ import { Check, ChevronDown, GitBranch, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { useComposeGitBranch } from '../../application/state/useComposeGitBranch';
-import type { TerminalGitHead } from '../../domain/terminalGitHead';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import type { ComposeBarTheme } from './TerminalComposeBar';
 
 type Menu = {
   scope: ReturnType<typeof useComposeGitBranch>['scope'];
   root: string;
-  head: TerminalGitHead | null;
   branches: readonly string[];
   status: 'loading' | 'ready' | 'sending' | 'busy' | 'unavailable';
 };
@@ -65,7 +63,7 @@ export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus }: {
     return <div data-compose-git-branch role="group" aria-label={label} title={label} className={chipClass} style={chipStyle}>{chipContent}</div>;
   }
 
-  const currentBranch = current?.head?.kind === 'branch' ? current.head.name : null;
+  const currentBranch = head.kind === 'branch' ? head.name : null;
   const canSelect = current?.status === 'ready' || current?.status === 'busy';
 
   function closeMenu() {
@@ -79,23 +77,22 @@ export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus }: {
     composing.current = false;
     setQuery('');
     setActive(null);
-    const pending: Menu = { scope: model.scope, root: head.worktreeRoot, head: null, branches: [], status: 'loading' };
+    const pending: Menu = { scope: model.scope, root: head.worktreeRoot, branches: [], status: 'loading' };
     setMenu(pending);
     const result = await model.list(head.worktreeRoot);
     setMenu(value => value !== pending ? value : result.kind === 'branches'
-      ? { ...pending, status: 'ready', head: result.head, branches: result.branches }
+      ? { ...pending, status: 'ready', branches: result.branches }
       : { ...pending, status: result.kind });
   }
 
   async function choose(name: string) {
-    if (!current?.head || !canSelect || submission.current) return;
-    if (name === currentBranch) { closeMenu(); return; }
+    if (!current || !canSelect || submission.current) return;
     const request = new AbortController();
     submission.current = request;
     const pending: Menu = { ...current, status: 'sending' };
     setMenu(pending);
     try {
-      const result = await model.switchBranch(name, request.signal);
+      const result = await model.switchBranch(current.root, name, request.signal);
       if (!request.signal.aborted) {
         setMenu(value => value !== pending ? value : result === 'sent' ? null : { ...pending, status: result });
       }
