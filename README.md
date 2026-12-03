@@ -67,6 +67,8 @@
 - 🔥 **Intelligent context awareness** — understands your server environment and provides tailored responses
 - 🚀 **One-click complex operations** — set up clusters, deploy services, and more with simple instructions
 
+To search the web with DeepSeek, open **Settings → AI → Web Search**, enable web search, select **DeepSeek**, and enter your DeepSeek API key. You can use it with your current chat model. [DeepSeek Search API and pricing](https://api-docs.deepseek.com/guides/search/)
+
 ### 🎬 AI in Action
 
 #### 🔥 Single Host — Intelligent Server Diagnostics
