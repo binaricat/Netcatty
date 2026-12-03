@@ -236,6 +236,24 @@ test('an explicit backup replacement does not re-import turns from the older gen
   assert.deepEqual(mergeAiSessionLists([restored], [continued])[0].messages, continued.messages);
 });
 
+test('a synced backup replacement keeps local attachment bodies only for turns that survived the reset', () => {
+  const attachment = { base64Data: 'SU1BR0U=', mediaType: 'image/png', filename: 'kept.png' };
+  const kept = { ...msg('before-backup', 1), attachments: [attachment] };
+  const discarded = { ...msg('after-backup', 2), attachments: [attachment] };
+  const local = session('chat', 800, [kept, discarded]);
+  const [remote] = stripAiSessionPayloadForSync([{
+    ...session('chat', 100, [kept]), historyReset: { at: 900, id: 'restore' },
+  }]);
+  assert.equal(remote.messages[0].attachments?.[0].base64Data, '');
+
+  for (const [a, b] of [[local, remote], [remote, local]]) {
+    const merged = mergeSyncPayloads(payload(), payload({ aiSessions: [a] }), payload({ aiSessions: [b] })).payload.aiSessions![0];
+    assert.deepEqual(merged.historyReset, remote.historyReset);
+    assert.deepEqual(merged.messages.map((message) => message.id), ['before-backup']);
+    assert.deepEqual(merged.messages[0].attachments, [attachment]);
+  }
+});
+
 test("ai sessions: a new turn survives deletion on the other device", () => {
   const initial = session("s1", 100, [msg("m1", 1)]);
   const edited = session("s1", 200, [msg("m1", 1), msg("m2", 2)]);
