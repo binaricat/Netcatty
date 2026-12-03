@@ -305,8 +305,8 @@ export const zhCNAiMessages: Messages = {
   'ai.opencode.v2.mcpSkipped': 'OpenCode 2 无法接入 MCP 工具，对话会继续，但没有该工具。',
 
   // AI MiMo Code（小米 MiMo Code CLI，OpenCode 分支）
-  'ai.agy.title': 'Antigravity CLI',
-  'ai.agy.description': 'Google Antigravity 编程 Agent CLI，通过官方 Agent Client Protocol（agy acp --stdio）接入。在终端完成 agy 登录后，检测到即可作为外部编程 Agent 使用。',
+  'ai.agy.title': 'Antigravity CLI（Beta）',
+  'ai.agy.description': 'Beta 测试中：通过官方 Agent Client Protocol（agy acp --stdio）接入 Google Antigravity CLI。当前支持程度有限且未经充分测试，使用请自担风险。请在终端完成 agy 登录后再作为外部编程 Agent 使用。',
   'ai.agy.detecting': '检测中...',
   'ai.agy.detected': '已检测到',
   'ai.agy.notFound': '未找到',

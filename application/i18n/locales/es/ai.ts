@@ -305,8 +305,8 @@ export const esAiMessages: Messages = {
   'ai.opencode.v2.mcpSkipped': 'OpenCode 2 no pudo adjuntar una herramienta MCP. El chat continuará sin ella.',
 
   // AI MiMo Code (CLI de Xiaomi MiMo Code — fork de OpenCode)
-  'ai.agy.title': 'Antigravity CLI',
-  'ai.agy.description': 'CLI del agente de codificación Antigravity de Google conectado mediante el Agent Client Protocol oficial (agy acp --stdio). Inicia sesión con agy en tu terminal y selecciónalo como agente externo.',
+  'ai.agy.title': 'Antigravity CLI (Beta)',
+  'ai.agy.description': 'Beta experimental: CLI del agente de codificación Antigravity de Google conectado mediante el Agent Client Protocol oficial (agy acp --stdio). El soporte aún es limitado y no ha sido probado a fondo; úsalo bajo tu propia responsabilidad. Inicia sesión con agy en tu terminal y selecciónalo como agente externo.',
   'ai.agy.detecting': 'Detectando...',
   'ai.agy.detected': 'Detectado',
   'ai.agy.notFound': 'No encontrado',

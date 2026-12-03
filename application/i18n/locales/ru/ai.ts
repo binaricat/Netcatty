@@ -323,8 +323,8 @@ export const ruAiMessages: Messages = {
   'ai.opencode.v2.mcpSkipped': 'OpenCode 2 не смог подключить инструмент MCP. Чат продолжится без него.',
 
   // MiMo Code
-  'ai.agy.title': 'Antigravity CLI',
-  'ai.agy.description': 'CLI агента программирования Google Antigravity, подключаемый через официальный протокол ACP (agy acp --stdio). Выполните вход через agy в терминале, затем выберите его как внешнего агента.',
+  'ai.agy.title': 'Antigravity CLI (Beta)',
+  'ai.agy.description': 'Экспериментальная бета-версия: CLI агента Google Antigravity через официальный протокол ACP (agy acp --stdio). Поддержка пока ограничена и не прошла полноценного тестирования — используйте на свой страх и риск. Выполните вход через agy в терминале и выберите его как внешнего агента.',
   'ai.agy.detecting': 'Поиск…',
   'ai.agy.detected': 'Найден',
   'ai.agy.notFound': 'Не найден',
