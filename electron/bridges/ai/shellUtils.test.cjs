@@ -1970,3 +1970,157 @@ test("macOS root pattern rejects cmd drive-letter prompts with pending input (#4
   assert.equal(isDefaultPosixPromptLine("Password:"), false);
   assert.equal(extractTrailingIdlePrompt("welcome\r\nPassword:"), "");
 });
+
+test("extractTrailingIdlePrompt recognizes Kali Linux default two-line prompts", () => {
+  const rootPrompt = "┌──(root㉿kali)-[~]\r\n└─# ";
+  assert.equal(
+    extractTrailingIdlePrompt(`Last login: Tue Dec 1\r\n${rootPrompt}`),
+    "┌──(root㉿kali)-[~]\n\n└─# ",
+  );
+
+  const userPrompt = "┌──(kali㉿kali)-[~/projects]\r\n└─$ ";
+  assert.equal(
+    extractTrailingIdlePrompt(`ready\r\n${userPrompt}`),
+    "┌──(kali㉿kali)-[~/projects]\n\n└─$ ",
+  );
+
+  const venvPrompt = "┌──(venv)─(root@kali)-[/etc/ssh]\r\n└─# ";
+  assert.equal(
+    extractTrailingIdlePrompt(`ok\r\n${venvPrompt}`),
+    "┌──(venv)─(root@kali)-[/etc/ssh]\n\n└─# ",
+  );
+
+  // Pending input on the second line or bare marker without Kali host line must stay rejected.
+  assert.equal(extractTrailingIdlePrompt("┌──(root㉿kali)-[~]\r\n└─# nmap -V"), "");
+  assert.equal(extractTrailingIdlePrompt("some random output\r\n└─# "), "");
+  assert.equal(extractTrailingIdlePrompt("└─$ "), "");
+});
+
+test("extractTrailingIdlePrompt accepts Kali chroot/venv prefixes from bash and zsh", () => {
+  const prompts = [
+    "┌──(venv)(kali㉿kali)-[~]\r\n└─$ ",
+    "┌──(chroot)──(kali㉿kali)-[~]\r\n└─$ ",
+    "┌──(chroot)─(venv)─(kali㉿kali)-[~]\r\n└─$ ",
+  ];
+  for (const prompt of prompts) {
+    assert.equal(
+      extractTrailingIdlePrompt(`ok\r\n${prompt}`),
+      `${prompt.replace("\r\n", "\n\n")}`,
+    );
+  }
+
+  assert.equal(extractTrailingIdlePrompt("┌──(venv) (kali㉿kali)-[~]\r\n└─$ "), "");
+  assert.equal(extractTrailingIdlePrompt("┌──(kali kali)-[~]\r\n└─$ "), "");
+});
+
+test("extractTrailingIdlePrompt accepts Kali zsh RPROMPT exit-code and job indicators", () => {
+  const failed = "┌──(kali㉿kali)-[~]\r\n└─$ \x1b[60C 1 \x1b[1m⨯\x1b[0m\x1b[64D";
+  assert.equal(
+    extractTrailingIdlePrompt(`false\r\n${failed}`),
+    "┌──(kali㉿kali)-[~]\n\n└─$  1 ⨯",
+  );
+
+  const failedWithJobs = "┌──(root㉿kali)-[/tmp]\r\n└─#                      130 ⨯ 1 ⚙";
+  assert.equal(
+    extractTrailingIdlePrompt(`^C\r\n${failedWithJobs}`),
+    "┌──(root㉿kali)-[/tmp]\n\n└─#                      130 ⨯ 1 ⚙",
+  );
+
+  // zsh may return the cursor with CR after painting RPROMPT.
+  const crReturn = "┌──(kali㉿kali)-[~]\r\n└─$     1 ⨯\r\x1b[4C";
+  assert.equal(
+    extractTrailingIdlePrompt(crReturn),
+    "┌──(kali㉿kali)-[~]\n\n└─$     1 ⨯\n",
+  );
+
+  assert.equal(extractTrailingIdlePrompt("┌──(kali㉿kali)-[~]\r\n└─$ ls     1 ⨯"), "");
+  assert.equal(extractTrailingIdlePrompt("┌──(kali㉿kali)-[~]\r\n└─$     oops ⨯"), "");
+  assert.equal(extractTrailingIdlePrompt("random output\r\n└─$     1 ⨯"), "");
+});
+
+test("stripAnsi removes short ESC sequences but keeps incomplete CSI/OSC introducers", () => {
+  assert.equal(stripAnsi("a\x1b=b\x1b>c"), "abc");
+  assert.equal(stripAnsi("\x1b7saved\x1b8"), "saved");
+  assert.equal(stripAnsi("\x1b(Btext\x1b)0"), "text");
+  assert.equal(stripAnsi("line\x1bMup"), "lineup");
+  assert.equal(stripAnsi("tail\x1b["), "tail\x1b[");
+  assert.equal(stripAnsi("tail\x1b]0;title"), "tail\x1b]0;title");
+});
+
+test("stripAnsi removes DCS/SOS/PM/APC strings whole so payloads never look like prompts", () => {
+  assert.equal(stripAnsi("out\x1bPuser@host:~$ \x1b\\"), "out");
+  assert.equal(stripAnsi("a\x1bXsos\x1b\\b\x1b^pm\x1b\\c\x1b_apc\x1b\\d"), "abcd");
+  // BEL does not end a DCS: the payload after it must not leak as a prompt.
+  assert.equal(stripAnsi("x\x1bPdata\x07user@host:~$ \x1b\\"), "x");
+  assert.equal(extractTrailingIdlePrompt("vim\r\n\x1bPdata\x07user@host:~$ \x1b\\"), "");
+  assert.equal(stripAnsi("tail\x1bPunterminated"), "tail\x1bPunterminated");
+  assert.equal(extractTrailingIdlePrompt("vim\r\n\x1bPuser@host:~$ \x1b\\"), "");
+});
+
+test("stripAnsi stays linear on many unterminated control-string introducers", () => {
+  const input = "\x1bP".repeat(200000);
+  const started = Date.now();
+  stripAnsi(input);
+  assert.ok(Date.now() - started < 1000, "stripAnsi should not be quadratic");
+});
+
+// Bytes captured from Kali 2026.2 zsh over SSH (xterm-256color, 120 cols).
+const KALI_ZSH_PROMPT_BYTES =
+  "\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m" + " ".repeat(119) + "\r \r"
+  + "\x1b]0;root@kali: ~\x07\r\n\r\x1b[0m\x1b[27m\x1b[24m\x1b[J"
+  + "\x1b[34m┌──(\x1b[1m\x1b[34m\x1b[31mroot㉿kali\x1b[0m\x1b[31m\x1b[34m)-[\x1b[1m\x1b[34m\x1b[39m~\x1b[0m\x1b[34m]\r\n"
+  + "└─\x1b[1m\x1b[34m\x1b[31m#\x1b[0m\x1b[31m\x1b[39m \x1b[K";
+const KALI_ZLE_KEYPAD_ON = "\x1b[?1h\x1b=\x1b[?2004h";
+
+test("real Kali zsh prompt bytes are idle, including zle keypad-mode escapes", () => {
+  const session = {};
+  trackSessionIdlePrompt(session, `false\r\n\x1b[?1l\x1b>\x1b[?2004l\r\r\n${KALI_ZSH_PROMPT_BYTES}${KALI_ZLE_KEYPAD_ON}`);
+  assert.equal(stripAnsi(getFreshIdlePrompt(session)).split("\n").pop(), "└─# ");
+
+  const failed = `${KALI_ZSH_PROMPT_BYTES}\x1b[111C 1 \x1b[31m\x1b[1m\x1b[31m⨯\x1b[0m\x1b[31m\x1b[39m\x1b[115D${KALI_ZLE_KEYPAD_ON}`;
+  const failedSession = {};
+  trackSessionIdlePrompt(failedSession, failed);
+  assert.equal(stripAnsi(getFreshIdlePrompt(failedSession)).split("\n").pop(), "└─#  1 ⨯");
+
+  const pending = `${KALI_ZSH_PROMPT_BYTES}${KALI_ZLE_KEYPAD_ON}l\bls\b\b\x1b[36ml\x1b[36ms\x1b[39m`;
+  assert.equal(extractTrailingIdlePrompt(pending), "");
+});
+
+test("real Kali bash prompt bytes with a readline redraw are idle", () => {
+  const bytes = "\x1b[?2004h\x1b]0;root@kali: ~\x07\x1b[;94m┌──(\x1b[1;31mroot㉿kali\x1b[;94m)-[\x1b[0;1m~\x1b[;94m]\r\r\n"
+    + "\x1b[;94m└─\x1b[1;31m#\x1b[0m \r\x1b[;94m└─\x1b[1;31m#\x1b[0m ";
+  const session = {};
+  trackSessionIdlePrompt(session, `false\r\n\x1b[?2004l\r\r\n${bytes}`);
+  assert.equal(stripAnsi(getFreshIdlePrompt(session)).split("\n").pop(), "└─# ");
+});
+
+test("trackSessionIdlePrompt keeps Kali prompts ready after a failed command", () => {
+  const session = {};
+  const prompt = "┌──(kali㉿kali)-[~]\r\n└─$ \x1b[60C 1 ⨯\x1b[64D";
+  trackSessionIdlePrompt(session, `\r\nfalse\r\n${prompt}`);
+  assert.equal(getFreshIdlePrompt(session), "┌──(kali㉿kali)-[~]\n\n└─$  1 ⨯");
+});
+
+test("trackSessionIdlePrompt and getFreshIdlePrompt accept Kali Linux two-line prompts", () => {
+  const session = {};
+  const prompt = "┌──(root㉿kali)-[~]\r\n└─# ";
+  trackSessionIdlePrompt(session, `Last login: Tue Dec 1\r\n${prompt}`);
+  assert.equal(getFreshIdlePrompt(session), "┌──(root㉿kali)-[~]\n\n└─# ");
+
+  trackSessionIdlePrompt(session, "\r\nnmap -V\r\nNmap version 7.99\r\n");
+  assert.equal(getFreshIdlePrompt(session), "");
+});
+
+test("Kali visible readiness recovers after bash and zsh erase the last character", () => {
+  for (const erase of ["\b\x1b[K", "\b \b"]) {
+    const session = {};
+    const hostLine = "┌──(kali㉿kali)-[~]";
+    trackSessionIdlePrompt(session, hostLine + "\r\n└─$ ");
+    trackSessionIdlePrompt(session, "a");
+    assert.equal(getVisibleIdlePrompt(session), "");
+    trackSessionIdlePrompt(session, erase);
+    assert.equal(getVisibleIdlePrompt(session), hostLine + "\n└─$ ");
+  }
+  assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "text\r\n└─$ a\b\x1b[K" }), "");
+  assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "busy\r\n\x1bPuser@host:~$ \x1b\\" }), "");
+});
