@@ -63,6 +63,7 @@ import {
 } from "../../../domain/aiSessionMessageCap";
 import { WebSearchSettings } from "./ai/WebSearchSettings";
 import { QuickMessagesSettings } from "./ai/QuickMessagesSettings";
+import { ChatHistoryStorageUsage } from "./ai/ChatHistoryStorageUsage";
 import { TitleModelPicker } from "./ai/TitleModelPicker";
 import type { AIQuickMessage } from "../../../infrastructure/ai/quickMessages";
 import { encryptField } from "../../../infrastructure/persistence/secureFieldAdapter";
@@ -1383,6 +1384,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
                   <span className="text-xs text-muted-foreground">{t('ai.chatHistory.messageCap.unit')}</span>
                 </div>
               </SettingRow>
+              <ChatHistoryStorageUsage />
               <SettingRow
                 anchorId="ai-chat-history-auto-llm-title"
                 label={t('ai.chatHistory.autoLlmTitle')}
