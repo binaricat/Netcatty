@@ -14,6 +14,7 @@ import {
 } from './encryptedLocalStorage.ts';
 import { EncryptionService } from '../EncryptionService.ts';
 import { changeMasterKeyImpl } from './stateAndSecurityMethods.ts';
+import { saveSyncSnapshotsImpl, syncSnapshotsKeyImpl } from './syncAllStorageMethods.ts';
 
 const NOW = 1_700_000_000_000;
 
@@ -266,6 +267,8 @@ test('real verified unlock keys decrypt existing records and survive master-key 
   storage.set(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, oldConfig);
   const originalCiphertext = await encryptLocalStorageValue(record, oldUnlocked.derivedKey);
   storage.set(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA, originalCiphertext);
+  let queuedWrite: Promise<unknown> | undefined;
+  let queuedPeerWrite: Promise<unknown> | undefined;
   const subject = {
     ...manager(storage, oldUnlocked.derivedKey),
     state: {
@@ -276,11 +279,23 @@ test('real verified unlock keys decrypt existing records and survive master-key 
     bumpSyncSecurityGeneration: () => undefined,
     emit: () => undefined,
     async reencryptSyncStorage(oldKey: CryptoKey, newKey: CryptoKey, nextConfig: MasterKeyConfig) {
+      const peer = { ...this, state: { ...this.state }, syncSnapshotsKey: syncSnapshotsKeyImpl };
       assert.deepEqual(await decryptLocalStorageValue(originalCiphertext, oldKey), record);
       await reencryptSyncStorageImpl.call(this, oldKey, newKey, nextConfig);
+      // Inject an already-running old-key sync write after the persistent
+      // config changed but before the rotating manager installs the new key.
+      queuedWrite = saveConvergentReplicaImpl.call(this, {
+        schemaVersion: 2,
+        state: createConvergentSyncStateFromPayload(payload(), 'in-flight', NOW),
+        updatedAt: NOW,
+      }).then(() => null, (error: unknown) => error);
+      queuedPeerWrite = saveSyncSnapshotsImpl.call(peer, [], 'google').then(() => null, (error: unknown) => error);
+      await new Promise<void>((resolve) => setImmediate(resolve));
     },
   };
   assert.equal(await changeMasterKeyImpl.call(subject, 'old-integration-fixture', 'new-integration-fixture'), true);
+  assert.match(String(await queuedWrite), /key changed.*sync record/i);
+  assert.match(String(await queuedPeerWrite), /key changed.*sync record/i);
   const rotatedCiphertext = storage.get(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA) as string;
   assert.notEqual(rotatedCiphertext, originalCiphertext);
   assert.deepEqual(await decryptLocalStorageValue(rotatedCiphertext, subject.state.unlockedKey.derivedKey), record);

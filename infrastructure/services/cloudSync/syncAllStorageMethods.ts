@@ -48,6 +48,7 @@ import {
   idbPutSyncBlobIfAbsent,
   isSyncBlobIdbAvailable,
 } from './syncBlobIdbStorage';
+import { assertSyncStorageKeyCurrent, syncStorageKeyIsCurrent, withSyncStorageCommitLock } from './syncStorageCommitLock';
 
 function getSyncSecurityGeneration(manager: any): number | undefined {
   return typeof manager.getSyncSecurityGeneration === 'function'
@@ -165,6 +166,7 @@ async function loadEncryptedSyncBlobWithMigration<T>(
   key: CryptoKey,
   isValid?: (value: T) => boolean,
 ): Promise<T | null> {
+  const isKeyCurrent = syncStorageKeyIsCurrent(manager, key);
   let idbEncoded: string | null = null;
   let idbReadable = false;
   if (isSyncBlobIdbAvailable()) {
@@ -180,7 +182,7 @@ async function loadEncryptedSyncBlobWithMigration<T>(
   }
   if (idbEncoded !== null) {
     const value = await decryptLocalStorageValue<T>(idbEncoded, key);
-    if (isValid && !isValid(value)) return null;
+    if (!isKeyCurrent() || (isValid && !isValid(value))) return null;
     return value;
   }
 
@@ -188,13 +190,25 @@ async function loadEncryptedSyncBlobWithMigration<T>(
     ? (manager.loadFromStorage(storageKey) as unknown)
     : null;
   if (!legacyEncoded || typeof legacyEncoded !== 'string') return null;
+  const isSourceCurrent = () => isKeyCurrent()
+    && manager.loadFromStorage(storageKey) === legacyEncoded;
 
   const decrypted = await decryptLocalStorageValue<T>(legacyEncoded, key);
   if (isValid && !isValid(decrypted)) return null;
+  if (!isSourceCurrent()) return null;
 
-  if (idbReadable) {
+  if (!idbReadable) return decrypted;
+  return withSyncStorageCommitLock(async () => {
+    if (!isSourceCurrent()) return null;
     try {
-      await idbPutSyncBlobIfAbsent(storageKey, legacyEncoded);
+      const inserted = await idbPutSyncBlobIfAbsent(storageKey, legacyEncoded, isSourceCurrent);
+      if (!isSourceCurrent()) return null;
+      if (!inserted) {
+        const current = await idbGetSyncBlob(storageKey);
+        if (current === null || !isSourceCurrent()) return null;
+        const value = await decryptLocalStorageValue<T>(current, key);
+        return isSourceCurrent() && (!isValid || isValid(value)) ? value : null;
+      }
       try {
         manager.removeFromStorage?.(storageKey);
       } catch (removeError) {
@@ -204,13 +218,14 @@ async function loadEncryptedSyncBlobWithMigration<T>(
         );
       }
     } catch (migrateError) {
+      if (!isSourceCurrent()) return null;
       console.warn(
         `[CloudSyncManager] Failed to migrate ${storageKey} to IndexedDB; keeping legacy localStorage copy`,
         migrateError,
       );
     }
-  }
-  return decrypted;
+    return decrypted;
+  });
 }
 
 async function rememberCurrentSyncBaseSnapshot(this: any,
@@ -1269,6 +1284,7 @@ export async function saveSyncBaseImpl(this: any,
     if (!key) {
       throw new Error('Sync base encryption key is unavailable');
     }
+    const isKeyCurrent = syncStorageKeyIsCurrent(this, key);
     try {
       try {
         await rememberCurrentSyncBaseSnapshot.call(this, provider, assertCanPersist);
@@ -1276,20 +1292,8 @@ export async function saveSyncBaseImpl(this: any,
         console.warn('[CloudSyncManager] Failed to save previous sync snapshot', snapshotError);
       }
       const encrypted = await encryptLocalStorageValue(payload, key);
-      assertCanPersist?.();
       const storageKey = this.syncBaseKey(provider);
-      await idbPutSyncBlob(storageKey, encrypted, {
-        assertCanWrite: assertCanPersist,
-        errorLabel: 'sync baseline',
-      });
-      try {
-        this.removeFromStorage?.(storageKey);
-      } catch (removeError) {
-        console.warn(
-          `[CloudSyncManager] Failed to remove legacy sync base key ${storageKey}`,
-          removeError,
-        );
-      }
+      await persistSyncBlob(this, storageKey, encrypted, 'sync baseline', isKeyCurrent, assertCanPersist);
     } catch (error) {
       console.warn('[CloudSyncManager] Failed to save sync base', error);
       throw error;
@@ -1340,22 +1344,35 @@ export async function saveSyncSnapshotsImpl(this: any,
     if (!key) {
       throw new Error('Sync snapshot encryption key is unavailable');
     }
+    const isKeyCurrent = syncStorageKeyIsCurrent(this, key);
     const encrypted = await encryptLocalStorageValue(snapshots.slice(0, SYNC_SNAPSHOT_LIMIT), key);
-    assertCanPersist?.();
     const storageKey = this.syncSnapshotsKey(provider);
-    await idbPutSyncBlob(storageKey, encrypted, {
-      assertCanWrite: assertCanPersist,
-      errorLabel: 'sync snapshots',
-    });
-    try {
-      this.removeFromStorage?.(storageKey);
-    } catch (removeError) {
-      console.warn(
-        `[CloudSyncManager] Failed to remove legacy sync snapshots key ${storageKey}`,
-        removeError,
-      );
-    }
+    await persistSyncBlob(this, storageKey, encrypted, 'sync snapshots', isKeyCurrent, assertCanPersist);
   }
+
+function persistSyncBlob(
+  manager: any,
+  storageKey: string,
+  encrypted: string,
+  errorLabel: string,
+  isKeyCurrent: () => boolean,
+  assertCanPersist?: () => void,
+): Promise<void> {
+  function assertCanWrite() {
+    assertSyncStorageKeyCurrent(isKeyCurrent);
+    assertCanPersist?.();
+  }
+  return withSyncStorageCommitLock(async () => {
+    assertCanWrite();
+    await idbPutSyncBlob(storageKey, encrypted, { assertCanWrite, errorLabel });
+    try {
+      assertCanWrite();
+      manager.removeFromStorage?.(storageKey);
+    } catch (removeError) {
+      console.warn(`[CloudSyncManager] Failed to remove legacy ${errorLabel} key ${storageKey}`, removeError);
+    }
+  });
+}
 
 export function clearSyncBaseImpl(this: any): Promise<void> {
     const idbKeys = new Set<string>([

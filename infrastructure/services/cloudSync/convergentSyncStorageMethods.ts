@@ -30,6 +30,7 @@ import {
   idbPutSyncBlob,
   isSyncBlobIdbAvailable,
 } from './syncBlobIdbStorage';
+import { assertSyncStorageKeyCurrent, syncStorageKeyIsCurrent, withSyncStorageCommitLock } from './syncStorageCommitLock';
 
 /** Built-ins plus any dynamic plugin providers currently in manager state. */
 function listedProviders(manager: any): CloudProvider[] {
@@ -68,6 +69,20 @@ function encryptedRecordsEqual(
 }
 
 async function writeLargeSyncRecord(
+  manager: any,
+  key: string,
+  value: unknown,
+  encryptionKey: CryptoKey,
+  errorMessage: string,
+): Promise<void> {
+  const isCurrent = syncStorageKeyIsCurrent(manager, encryptionKey);
+  await withSyncStorageCommitLock(async () => {
+    assertSyncStorageKeyCurrent(isCurrent);
+    await writeLargeSyncRecordUnlocked(manager, key, value, encryptionKey, errorMessage);
+  });
+}
+
+async function writeLargeSyncRecordUnlocked(
   manager: any,
   key: string,
   value: unknown,

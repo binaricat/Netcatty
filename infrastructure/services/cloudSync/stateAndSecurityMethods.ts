@@ -42,6 +42,7 @@ import type { CloudAdapter } from '../adapters';
 import type { SyncManagerState } from '../CloudSyncManager';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { deleteSyncBlobsFromIdb } from './syncBlobIdbStorage';
+import { assertSyncStorageKeyCurrent, syncStorageKeyIsCurrent, withSyncStorageCommitLock } from './syncStorageCommitLock';
 
 const SYNC_HISTORY_STORAGE_KEY = 'netcatty_sync_history_v1';
 
@@ -1036,6 +1037,7 @@ export async function changeMasterKeyImpl(this: any,oldPassword: string, newPass
       throw new Error('No master key configured');
     }
 
+    const isCurrent = syncStorageKeyIsCurrent(this);
     const newConfig = await EncryptionService.changeMasterPassword(
       oldPassword,
       newPassword,
@@ -1061,18 +1063,15 @@ export async function changeMasterKeyImpl(this: any,oldPassword: string, newPass
     // Local provider baselines, snapshots and the canonical CRDT replica use
     // the master-derived key. Re-encrypt them before publishing the new master
     // config so a failed rotation cannot strand records under mismatched keys.
-    await this.reencryptSyncStorage(
-      oldUnlockedKey.derivedKey,
-      newUnlockedKey.derivedKey,
-      newConfig,
-    );
-
-    this.bumpSyncSecurityGeneration?.();
-    this.state.masterKeyConfig = newConfig;
-    this.state.securityState = 'UNLOCKED';
-    this.masterPassword = newPassword;
-
-    this.state.unlockedKey = newUnlockedKey;
+    await withSyncStorageCommitLock(async () => {
+      assertSyncStorageKeyCurrent(isCurrent);
+      await this.reencryptSyncStorage(oldUnlockedKey.derivedKey, newUnlockedKey.derivedKey, newConfig);
+      this.bumpSyncSecurityGeneration?.();
+      this.state.masterKeyConfig = newConfig;
+      this.state.securityState = 'UNLOCKED';
+      this.masterPassword = newPassword;
+      this.state.unlockedKey = newUnlockedKey;
+    });
 
     // Notify UI and restart auto-sync (actual re-upload requires a payload from app state)
     this.emit({ type: 'SECURITY_STATE_CHANGED', state: 'UNLOCKED' });

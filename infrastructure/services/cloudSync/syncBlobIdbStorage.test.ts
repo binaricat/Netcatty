@@ -521,3 +521,36 @@ test('reencryptSyncStorage rotates both IDB databases and rolls both back on fai
     fakeIdb.restore();
   }
 });
+
+test('clearing a provider while reading its legacy baseline prevents the read from restoring it', async () => {
+  resetSyncBlobIdbForTests();
+  resetConvergentSyncIdbForTests();
+  const fakeIdb = installFakeIndexedDb();
+  try {
+    const key = await generateTestKey();
+    const { manager, legacyStorage } = createHarness(key);
+    const baseKey = manager.syncBaseKey('google');
+    legacyStorage.set(baseKey, await encryptLocalStorageValue(makePayload('old-account'), key));
+    const load = manager.loadFromStorage.bind(manager);
+    let clearing: Promise<void> | undefined;
+    manager.loadFromStorage = (storageKey: string) => {
+      const encoded = load(storageKey);
+      if (storageKey === baseKey && encoded !== null && !clearing) {
+        // Pause the migration at its first async step, after it captured the
+        // legacy copy but before it can try to insert it into IndexedDB.
+        clearing = clearProviderMergeStateImpl.call(manager, 'google');
+      }
+      return encoded;
+    };
+
+    const loaded = await loadSyncBaseImpl.call(manager, 'google');
+    await clearing;
+    assert.equal(await idbGetSyncBlob(baseKey), null);
+    assert.equal(loaded, null);
+    assert.equal(legacyStorage.has(baseKey), false);
+  } finally {
+    resetConvergentSyncIdbForTests();
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  }
+});

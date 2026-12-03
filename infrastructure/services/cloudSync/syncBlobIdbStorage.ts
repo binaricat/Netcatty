@@ -176,7 +176,7 @@ export function idbPutSyncBlob(
  * record for `key`. Prevents a legacy fallback read from overwriting a newer
  * concurrent save.
  */
-export function idbPutSyncBlobIfAbsent(key: string, value: string): Promise<boolean> {
+export function idbPutSyncBlobIfAbsent(key: string, value: string, isSourceCurrent?: () => boolean): Promise<boolean> {
   return enqueueIdbOp(async () => {
     const db = await openSyncBlobIdb();
     try {
@@ -185,9 +185,13 @@ export function idbPutSyncBlobIfAbsent(key: string, value: string): Promise<bool
       const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
       const request = store.get(key) as IDBRequest<SyncBlobRecord | undefined>;
       request.onsuccess = () => {
-        if (request.result === undefined) {
-          inserted = true;
-          store.put({ key, value } satisfies SyncBlobRecord);
+        try {
+          if (request.result === undefined && (isSourceCurrent?.() ?? true)) {
+            inserted = true;
+            store.put({ key, value } satisfies SyncBlobRecord);
+          }
+        } catch {
+          tx.abort();
         }
       };
       await transactionDone(tx);
