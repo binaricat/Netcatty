@@ -267,6 +267,11 @@ class PluginContributionService {
     this.#emitChange("plugin-disabled", pluginId);
   }
 
+  onPluginUninstalled(pluginId) {
+    this.#clearRuntimeOwnedState(pluginId);
+    this.#emitChange("plugin-uninstalled", pluginId);
+  }
+
   onRuntimeStateChanged(event) {
     if (!["stopped", "error", "quarantined"].includes(event?.status) || typeof event.pluginId !== "string") return;
     this.#clearRuntimeOwnedState(event.pluginId);

@@ -530,6 +530,55 @@ test('usePluginVaultPages + useVaultNavConfig preserve custom order across simul
     assert.equal(nav.visibleIds[1], OFFICIAL_DB_PLUGIN);
     assert.equal(nav.config.order[1], OFFICIAL_DB_PLUGIN);
 
+    // Hide Database, then simulate uninstall where plugin-disabled arrives before package removal
+    // followed by post-uninstall contributions-changed once listPlugins no longer contains it.
+    await act(async () => {
+      nav.setVisible(OFFICIAL_DB_PLUGIN, false);
+      await settle();
+    });
+    assert.equal(nav.isHidden(OFFICIAL_DB_PLUGIN), true);
+
+    snapshot = { locale: 'en', plugins: [monitorEntry] };
+    installed = [
+      { id: DB_PLUGIN_ID, enabled: false, activeVersion: '0.3.6' },
+      { id: MONITOR_PLUGIN_ID, enabled: true, activeVersion: '1.0.0' },
+    ];
+    await act(async () => {
+      for (const listener of listeners) listener();
+      await settle();
+    });
+    assert.equal(nav.config.order[1], OFFICIAL_DB_PLUGIN);
+    assert.equal(nav.config.hidden.includes(OFFICIAL_DB_PLUGIN), true);
+
+    // Post-uninstall refresh (from onPluginUninstalled) sees DB removed and prunes slot + hidden flag.
+    installed = [
+      { id: MONITOR_PLUGIN_ID, enabled: true, activeVersion: '1.0.0' },
+    ];
+    await act(async () => {
+      for (const listener of listeners) listener();
+      await settle();
+    });
+    assert.equal(nav.config.order.includes(OFFICIAL_DB_PLUGIN), false);
+    assert.equal(nav.config.hidden.includes(OFFICIAL_DB_PLUGIN), false);
+    const persistedAfterUninstall = JSON.parse(
+      dom.window.localStorage.getItem(STORAGE_KEY_VAULT_NAV_CONFIG) ?? '{}',
+    );
+    assert.equal(persistedAfterUninstall.order.includes(OFFICIAL_DB_PLUGIN), false);
+    assert.equal(persistedAfterUninstall.hidden.includes(OFFICIAL_DB_PLUGIN), false);
+
+    // Reinstalling in the same session restores the page visible by default at the end.
+    snapshot = { locale: 'en', plugins: [dbEntry('0.3.6'), monitorEntry] };
+    installed = [
+      { id: DB_PLUGIN_ID, enabled: true, activeVersion: '0.3.6' },
+      { id: MONITOR_PLUGIN_ID, enabled: true, activeVersion: '1.0.0' },
+    ];
+    await act(async () => {
+      for (const listener of listeners) listener();
+      await settle();
+    });
+    assert.equal(nav.visibleIds.includes(OFFICIAL_DB_PLUGIN), true);
+    assert.equal(nav.isHidden(OFFICIAL_DB_PLUGIN), false);
+
     await act(async () => {
       root.unmount();
     });

@@ -797,3 +797,30 @@ test("views.postMessage allows view payloads above MAX_SETTING_BYTES up to MAX_V
     /Plugin view message must be a bounded JSON value/,
   );
 });
+
+test("onPluginUninstalled clears runtime-owned Context Keys and emits plugin-uninstalled", async (context) => {
+  const pluginManifest = manifest();
+  const { service } = setup(context, pluginManifest);
+  const registry = new PluginHostRpcRegistry();
+  service.registerRpcCapabilities(registry);
+  const routes = registry.createRoutes({
+    pluginId: pluginManifest.id,
+    pluginVersion: pluginManifest.version,
+    runtimeId: "runtime-uninstall",
+    runtimeKind: "browser",
+    manifest: pluginManifest,
+  });
+  await routes.requestHandlers["contextKeys.set"]({
+    key: `${pluginManifest.id}.ready`,
+    value: true,
+  }, { signal: new AbortController().signal });
+  assert.equal(service.snapshot().plugins[0].commands[0].enabled, true);
+
+  const changes = [];
+  service.onDidChange((event) => changes.push(event));
+  service.onPluginUninstalled(pluginManifest.id);
+
+  assert.equal(changes.at(-1)?.reason, "plugin-uninstalled");
+  assert.equal(changes.at(-1)?.pluginId, pluginManifest.id);
+  assert.equal(service.snapshot().plugins[0].commands[0].enabled, false);
+});
