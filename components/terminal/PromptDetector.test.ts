@@ -60,13 +60,14 @@ function createWrappedFakeTerm(rows: string[], cursorY: number, cursorX: number,
 }
 
 test('recognizes the macOS Bash and sh login prompt without swallowing typed input', () => {
-  for (const prompt of [
-    'MacBook-Pro:~ tester$ ', 'MacBook-Pro:work tree tester$ ', 'MacBook-Pro:/ root# ',
-    'MacBook-Pro:C# repo tester$ ', 'MacBook-Pro:$ prices root# ',
+  for (const [prompt, cwd] of [
+    ['MacBook-Pro:~ tester$ ', '/Users/tester'], ['MacBook-Pro:work tree tester$ ', '/src/work tree'],
+    ['MacBook-Pro:/ root# ', '/'], ['MacBook-Pro:C# repo tester$ ', '/src/C# repo'],
+    ['MacBook-Pro:$ prices root# ', '/src/$ prices'],
   ]) {
     for (const input of ['', 'echo hi > output', 'echo value # comment', 'echo tester$ more', 'echo root# more']) {
       const text = prompt + input;
-      const detected = detectPrompt(createPaddedFakeTerm(text, stringCellWidth(text)) as never);
+      const detected = detectPrompt(createPaddedFakeTerm(text, stringCellWidth(text)) as never, cwd);
       assert.equal(detected.promptText, prompt);
       assert.equal(detected.userInput, input);
       assert.equal(isIdleShellReadyForCommandInjection({
@@ -75,6 +76,19 @@ test('recognizes the macOS Bash and sh login prompt without swallowing typed inp
         isAtPrompt: detected.isAtPrompt,
         userInputLength: detected.userInput.length,
       }), input === '');
+    }
+  }
+});
+
+test('a host:path prompt preserves recalled input even when the command ends with a prompt marker', () => {
+  for (const prompt of ['host:~/repo$ ', 'host:repo$ ']) {
+    const input = 'echo value$';
+    const text = prompt + input;
+    const term = createPaddedFakeTerm(text, stringCellWidth(text)) as never;
+    for (const cwd of [undefined, '/src/repo']) {
+      const detected = detectPrompt(term, cwd);
+      assert.equal(detected.promptText, prompt);
+      assert.equal(detected.userInput, input);
     }
   }
 });
