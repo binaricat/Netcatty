@@ -1921,4 +1921,111 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     assert.equal(parsedV6.remotes[0].proto, "udp");
     assert.equal(parsedV6.remotes[0].family, 6);
   });
+
+  it("drains buffered unread TCP response bytes before destroying duplex after half-close + FIN", async () => {
+    const sentPackets = [];
+    const stack = new LwipTunStack({
+      ip: "10.8.0.2",
+      onPacket: (pkt) => sentPackets.push(Buffer.from(pkt)),
+    });
+
+    const dialPromise = stack.connectTcp("10.8.0.1", 8080, { timeoutMs: 2000 });
+    const synPkt = sentPackets[0];
+    const ihl = (synPkt[0] & 0x0f) * 4;
+    const srcPort = synPkt.readUInt16BE(ihl);
+    const clientIsn = synPkt.readUInt32BE(ihl + 4);
+    const serverIsn = 0x33445566;
+
+    const sum16 = (buf) => {
+      let s = 0;
+      for (let i = 0; i + 1 < buf.length; i += 2) s += buf.readUInt16BE(i);
+      if (buf.length & 1) s += buf[buf.length - 1] << 8;
+      while (s >>> 16) s = (s & 0xffff) + (s >>> 16);
+      return (~s) & 0xffff;
+    };
+    const buildServerSeg = (seq, ack, flags, payload = Buffer.alloc(0)) => {
+      const ipHdr = Buffer.alloc(20);
+      ipHdr[0] = 0x45;
+      ipHdr.writeUInt16BE(40 + payload.length, 2);
+      ipHdr[8] = 64;
+      ipHdr[9] = 6;
+      Buffer.from([10, 8, 0, 1]).copy(ipHdr, 12);
+      Buffer.from([10, 8, 0, 2]).copy(ipHdr, 16);
+      const tcpHdr = Buffer.alloc(20);
+      tcpHdr.writeUInt16BE(8080, 0);
+      tcpHdr.writeUInt16BE(srcPort, 2);
+      tcpHdr.writeUInt32BE(seq >>> 0, 4);
+      tcpHdr.writeUInt32BE(ack >>> 0, 8);
+      tcpHdr[12] = 0x50;
+      tcpHdr[13] = flags;
+      tcpHdr.writeUInt16BE(65535, 14);
+      ipHdr.writeUInt16BE(sum16(ipHdr), 10);
+      const tcpLen = 20 + payload.length;
+      const pseudo = Buffer.concat([
+        ipHdr.subarray(12, 20),
+        Buffer.from([0, 6, (tcpLen >> 8) & 0xff, tcpLen & 0xff]),
+        tcpHdr,
+        payload,
+      ]);
+      tcpHdr.writeUInt16BE(sum16(pseudo), 16);
+      return Buffer.concat([ipHdr, tcpHdr, payload]);
+    };
+
+    stack.injectPacket(buildServerSeg(serverIsn, clientIsn + 1, 0x12)); // SYN-ACK
+    const sock = await dialPromise;
+
+    // Pause readable side, half-close writable side (client sends FIN)
+    sock.pause();
+    sock.end();
+    await new Promise((r) => setImmediate(r));
+
+    // Peer sends final 14-byte payload + FIN while reader is still paused
+    const response = Buffer.from("FINAL-RESPONSE");
+    stack.injectPacket(buildServerSeg(serverIsn + 1, clientIsn + 2, 0x19, response)); // PSH|ACK|FIN
+
+    assert.equal(sock.destroyed, false, "duplex must not be destroyed while unread response bytes remain buffered");
+
+    const received = await new Promise((resolve) => {
+      const chunks = [];
+      sock.on("data", (c) => chunks.push(c));
+      sock.on("end", () => resolve(Buffer.concat(chunks)));
+      sock.resume();
+    });
+    assert.equal(received.toString("utf8"), "FINAL-RESPONSE");
+    stack.close();
+  });
+
+  it("retries remaining DNS addresses for UDP remotes when the first address fails", async () => {
+    const server = await startMockOpenVpnServer({
+      pki,
+      proto: "udp",
+      controlMode: "tls-auth",
+      auth: "SHA1",
+      cipher: "AES-256-GCM",
+      peerId: 80,
+      assignedIp: "10.8.0.10",
+      targetIp: "10.56.1.81",
+      targetPort: 2222,
+    });
+
+    const client = new OpenVpnClient({
+      ovpnContent: buildClientOvpn({ pki, port: server.port, proto: "udp", controlMode: "tls-auth" })
+        .replace("remote 127.0.0.1", "remote dualstack.example.invalid"),
+      connectTimeoutMs: 5000,
+    });
+    // Stub multi-record resolution returning unreachable IPv6 first, then reachable IPv4 server
+    client._resolveRemoteCandidates = async (remote) => [
+      { ...remote, resolvedHost: "::1", resolvedFamily: 6 },
+      { ...remote, resolvedHost: "127.0.0.1", resolvedFamily: 4 },
+    ];
+
+    try {
+      const snap = await client.connect();
+      assert.equal(snap.state, "connected");
+      assert.equal(snap.assignedIp, "10.8.0.10");
+    } finally {
+      client.disconnect();
+      await server.close();
+    }
+  });
 });

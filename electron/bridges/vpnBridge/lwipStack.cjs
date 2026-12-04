@@ -728,7 +728,20 @@ class LwipTunStack {
       if (conn.state === "FIN_WAIT_1" && conn.finSeq !== null && seqGte(ack, seqAdd(conn.finSeq, 1))) {
         conn.state = "FIN_WAIT_2";
       } else if (conn.state === "LAST_ACK" && conn.finSeq !== null && seqGte(ack, seqAdd(conn.finSeq, 1))) {
-        this._abortConn(conn, undefined);
+        const duplex = conn.duplex;
+        if (conn.recvQueue.length === 0) {
+          this._cleanupConn(conn);
+          if (duplex && !duplex.destroyed && duplex.readableEnded) {
+            duplex.destroy();
+          }
+        } else {
+          // Keep recvQueue intact until paused consumer drains it; stop TCP timers/socket entry.
+          conn.state = "TIME_WAIT";
+          this.tcpConns.delete(conn.key);
+          this._clearDelayedAck(conn);
+          this._clearRtoTimer(conn);
+          this._clearPersistTimer(conn);
+        }
         return;
       }
 
@@ -845,6 +858,10 @@ class LwipTunStack {
     if (conn.remoteFinSeq !== null && !conn.remoteClosed && conn.rcvNxt === conn.remoteFinSeq) {
       conn.rcvNxt = seqAdd(conn.rcvNxt, 1); // FIN consumes 1 seq
       conn.remoteClosed = true;
+      if (conn.finWaitTimer) {
+        clearTimeout(conn.finWaitTimer);
+        conn.finWaitTimer = null;
+      }
       needImmediateAck = true;
       if (conn.state === "ESTABLISHED") {
         conn.state = "CLOSE_WAIT";
@@ -868,11 +885,11 @@ class LwipTunStack {
       if (conn.duplex && !conn.duplex.destroyed && conn.recvQueue.length === 0) {
         if (!conn.duplex.writableEnded && conn.writeQueue.length === 0) {
           conn.duplex.end();
-        } else if (conn.localFinSent && conn.retransQueue.length === 0) {
+        } else if (conn.localFinSent && conn.retransQueue.length === 0 && conn.duplex.readableEnded) {
           conn.duplex.destroy();
         }
       }
-      if (conn.state === "TIME_WAIT") {
+      if (conn.state === "TIME_WAIT" && conn.recvQueue.length === 0) {
         this._cleanupConn(conn);
       }
     }
@@ -1017,7 +1034,9 @@ class LwipTunStack {
           conn.readableEnded = true;
           conn.duplex.push(null);
         }
-        if (conn.localFinSent && !conn.duplex.destroyed) {
+        // Only destroy after the consumer has actually drained the readable buffer
+        // (readableEnded === true), so paused readers never lose buffered final data.
+        if (conn.localFinSent && conn.duplex.readableEnded && !conn.duplex.destroyed) {
           conn.duplex.destroy();
         }
       }
@@ -1066,15 +1085,20 @@ class LwipTunStack {
         if (!conn.closed && !this.closed) {
           conn.localFinPending = true;
           flushWrites();
-          if (conn.remoteClosed && conn.retransQueue.length === 0 && conn.writeQueue.length === 0) {
+          if (
+            conn.remoteClosed &&
+            conn.retransQueue.length === 0 &&
+            conn.writeQueue.length === 0 &&
+            duplex.readableEnded
+          ) {
             queueMicrotask(() => {
               if (!duplex.destroyed) duplex.destroy();
             });
-          } else if (!conn.finWaitTimer) {
+          } else if (!conn.remoteClosed && !conn.finWaitTimer) {
             // Safety net: tear down cleanly if peer doesn't FIN within 2s after local end()
             conn.finWaitTimer = setTimeout(() => {
               conn.finWaitTimer = null;
-              if (!duplex.destroyed) duplex.destroy();
+              if (!duplex.destroyed && !conn.remoteClosed) duplex.destroy();
             }, 2000);
             conn.finWaitTimer.unref?.();
           }
@@ -1101,6 +1125,14 @@ class LwipTunStack {
         }
         callback(err);
       },
+    });
+
+    duplex.once("end", () => {
+      if (conn.localFinSent && !duplex.destroyed) {
+        queueMicrotask(() => {
+          if (!duplex.destroyed) duplex.destroy();
+        });
+      }
     });
 
     // Socket-compatible shims expected by ssh2, sftp, rfb2, HTTP/SOCKS proxy helpers

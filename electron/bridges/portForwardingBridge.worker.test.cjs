@@ -443,4 +443,55 @@ test("createWorkerPortForwardingAdapter routes Host Browser tunnels into the ter
   unsubscribe();
 });
 
+test("direct main-process startPortForward rejects VPN-backed hosts while worker mode is active", async () => {
+  const { startPortForward } = require("./portForwardingBridge.cjs");
+  const ipcMain = createIpcMain();
+  const terminalWorkerManager = {
+    request() {
+      return Promise.resolve({ success: true });
+    },
+    onWorkerExit() {
+      return { dispose() {} };
+    },
+    onWorkerRendererEvent() {
+      return { dispose() {} };
+    },
+  };
+  registerHandlers(ipcMain, { terminalWorkerManager });
+  const sender = createSender(101);
+  try {
+    const directVpn = await startPortForward({ sender }, {
+      tunnelId: "plugin-vpn-direct",
+      type: "local",
+      hostname: "10.8.0.10",
+      port: 22,
+      username: "ops",
+      vpnConfig: { profileId: "vpn-1", ovpnContent: "remote example.invalid 1194\n" },
+    });
+    assert.equal(directVpn.success, false);
+    assert.match(directVpn.error, /worker VPN pool/i);
+
+    const jumpVpn = await startPortForward({ sender }, {
+      tunnelId: "plugin-vpn-jump",
+      type: "local",
+      hostname: "10.8.0.11",
+      port: 22,
+      username: "ops",
+      jumpHosts: [
+        {
+          hostname: "10.8.0.1",
+          port: 22,
+          username: "bastion",
+          vpnConfig: { profileId: "vpn-1", ovpnContent: "remote example.invalid 1194\n" },
+        },
+      ],
+    });
+    assert.equal(jumpVpn.success, false);
+    assert.match(jumpVpn.error, /worker VPN pool/i);
+  } finally {
+    // Restore non-worker mode so module-level state does not leak to other tests
+    registerHandlers(createIpcMain());
+  }
+});
+
 

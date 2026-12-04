@@ -80,12 +80,28 @@ class OpenVpnClient extends EventEmitter {
       if (this.closed) {
         throw new Error("OpenVPN connection cancelled");
       }
+      let candidates;
       try {
-        await this._connectToRemote(remote);
-        return this.getSnapshot();
+        candidates = await this._resolveRemoteCandidates(remote);
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
-        this._cleanupTransportOnly();
+        continue;
+      }
+      const perAttemptTimeoutMs =
+        candidates.length > 1
+          ? Math.min(this.connectTimeoutMs, Math.max(2500, Math.floor(this.connectTimeoutMs / candidates.length)))
+          : this.connectTimeoutMs;
+      for (const candidate of candidates) {
+        if (this.closed) {
+          throw new Error("OpenVPN connection cancelled");
+        }
+        try {
+          await this._connectToRemote(candidate, perAttemptTimeoutMs);
+          return this.getSnapshot();
+        } catch (err) {
+          lastErr = err instanceof Error ? err : new Error(String(err));
+          this._cleanupTransportOnly();
+        }
       }
     }
 
@@ -95,7 +111,43 @@ class OpenVpnClient extends EventEmitter {
     throw lastErr || new Error("Failed to connect to OpenVPN server");
   }
 
-  _connectToRemote(remote) {
+  async _resolveRemoteCandidates(remote) {
+    const rawHost = String(remote.host || "").replace(/^\[|\]$/g, "");
+    const endpointStr = `${remote.proto.toUpperCase()} ${remote.host}:${remote.port}`;
+    const literalFamily = net.isIP(rawHost);
+    if (literalFamily === 4 || literalFamily === 6) {
+      if (remote.family && remote.family !== literalFamily) {
+        throw new Error(`OpenVPN remote ${endpointStr} is IPv${literalFamily} but profile requires IPv${remote.family}`);
+      }
+      return [{ ...remote, resolvedHost: rawHost, resolvedFamily: literalFamily }];
+    }
+    if (remote.proto === "tcp") {
+      // Node's net.connect handles dual-stack DNS resolution (and explicit family constraint).
+      return [{ ...remote, resolvedHost: rawHost, resolvedFamily: remote.family || null }];
+    }
+    const lookupOpts = {
+      all: true,
+      ...(remote.family === 4 || remote.family === 6 ? { family: remote.family } : {}),
+    };
+    const records = await dns.promises.lookup(rawHost, lookupOpts);
+    const seen = new Set();
+    const out = [];
+    for (const rec of Array.isArray(records) ? records : []) {
+      if (!rec?.address || seen.has(rec.address)) continue;
+      seen.add(rec.address);
+      out.push({
+        ...remote,
+        resolvedHost: rec.address,
+        resolvedFamily: rec.family === 6 ? 6 : 4,
+      });
+    }
+    if (out.length === 0) {
+      throw new Error(`OpenVPN DNS lookup failed (${endpointStr}): no address`);
+    }
+    return out;
+  }
+
+  _connectToRemote(remote, attemptTimeoutMs = this.connectTimeoutMs) {
     const endpointStr = `${remote.proto.toUpperCase()} ${remote.host}:${remote.port}`;
     this.remoteEndpoint = endpointStr;
 
@@ -121,7 +173,7 @@ class OpenVpnClient extends EventEmitter {
 
       const timer = setTimeout(() => {
         fail(new Error(`OpenVPN handshake timed out (${endpointStr})`));
-      }, this.connectTimeoutMs);
+      }, attemptTimeoutMs);
       timer.unref?.();
 
       const startControlChannel = () => {
@@ -192,11 +244,12 @@ class OpenVpnClient extends EventEmitter {
       };
 
       if (remote.proto === "tcp") {
-        const rawHost = String(remote.host || "").replace(/^\[|\]$/g, "");
+        const rawHost = remote.resolvedHost || String(remote.host || "").replace(/^\[|\]$/g, "");
+        const family = remote.resolvedFamily || remote.family || null;
         const sock = net.connect({
           host: rawHost,
           port: remote.port,
-          ...(remote.family === 4 || remote.family === 6 ? { family: remote.family } : {}),
+          ...(family === 4 || family === 6 ? { family } : { autoSelectFamily: true }),
         });
         sock.setNoDelay(true);
         sock.setKeepAlive(true, 15000);
@@ -221,48 +274,27 @@ class OpenVpnClient extends EventEmitter {
           else if (!this.closed) this._handleRuntimeDisconnect(new Error("OpenVPN server closed connection"));
         });
       } else {
-        // UDP transport: resolve address family first so IPv6 / udp6 endpoints use udp6
-        const rawHost = String(remote.host || "").replace(/^\[|\]$/g, "");
-        const openUdpSocket = (resolvedHost, family) => {
+        // UDP transport: candidate address and family were resolved in _resolveRemoteCandidates
+        const resolvedHost = remote.resolvedHost || String(remote.host || "").replace(/^\[|\]$/g, "");
+        const family = remote.resolvedFamily || (net.isIP(resolvedHost) === 6 ? 6 : 4);
+        const socketType = family === 6 ? "udp6" : "udp4";
+        const udp = dgram.createSocket(socketType);
+        this.udpSocket = udp;
+        this.udpRemote = { host: resolvedHost, port: remote.port };
+
+        udp.on("message", (msg) => {
+          this._onRawWirePacket(msg);
+        });
+
+        udp.on("error", (err) => {
+          if (!settled) fail(new Error(`OpenVPN UDP error (${endpointStr}): ${err.message}`));
+          else this._handleRuntimeDisconnect(err);
+        });
+
+        udp.bind(0, () => {
           if (settled || this.closed) return;
-          const socketType = family === 6 ? "udp6" : "udp4";
-          const udp = dgram.createSocket(socketType);
-          this.udpSocket = udp;
-          this.udpRemote = { host: resolvedHost, port: remote.port };
-
-          udp.on("message", (msg) => {
-            this._onRawWirePacket(msg);
-          });
-
-          udp.on("error", (err) => {
-            if (!settled) fail(new Error(`OpenVPN UDP error (${endpointStr}): ${err.message}`));
-            else this._handleRuntimeDisconnect(err);
-          });
-
-          udp.bind(0, () => {
-            if (settled || this.closed) return;
-            startControlChannel();
-          });
-        };
-
-        const literalFamily = net.isIP(rawHost);
-        if (literalFamily === 4 || literalFamily === 6) {
-          if (remote.family && remote.family !== literalFamily) {
-            fail(new Error(`OpenVPN remote ${endpointStr} is IPv${literalFamily} but profile requires IPv${remote.family}`));
-            return;
-          }
-          openUdpSocket(rawHost, literalFamily);
-        } else {
-          const lookupOpts = remote.family === 4 || remote.family === 6 ? { family: remote.family } : {};
-          dns.lookup(rawHost, lookupOpts, (err, address, family) => {
-            if (settled || this.closed) return;
-            if (err || !address) {
-              fail(new Error(`OpenVPN DNS lookup failed (${endpointStr}): ${err?.message || "no address"}`));
-              return;
-            }
-            openUdpSocket(address, family === 6 ? 6 : 4);
-          });
-        }
+          startControlChannel();
+        });
       }
     });
   }

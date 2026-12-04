@@ -44,6 +44,10 @@ function getProxyUtils() {
   if (!_proxyUtilsMod) _proxyUtilsMod = require("./proxyUtils.cjs");
   return _proxyUtilsMod;
 }
+// True in the main process when the terminal worker owns the VPN tunnel pool.
+// Main-process-only callers (such as plugin host byte-stream/exec transports)
+// must never open a duplicate main-process VPN pool while worker mode is active.
+let workerOwnedVpnPoolActive = false;
 let _sshAuthHelperMod = null;
 function getSshAuthHelper() {
   if (!_sshAuthHelperMod) _sshAuthHelperMod = require("./sshAuthHelper.cjs");
@@ -1264,6 +1268,16 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
   const sender = event.sender;
   const hasJumpHosts = jumpHosts.length > 0;
   const hasProxy = !!proxy;
+  const hasAnyVpn =
+    Boolean(vpnConfig) ||
+    (Array.isArray(jumpHosts) && jumpHosts.some((hop) => Boolean(hop?.vpnConfig)));
+  if (workerOwnedVpnPoolActive && hasAnyVpn) {
+    return {
+      tunnelId,
+      success: false,
+      error: "VPN-backed hosts are not supported from main-process plugin transports while the worker VPN pool is active.",
+    };
+  }
   let chainConnections = [];
   let connectionSocket = null;
   const passphraseAbortController = new AbortController();
@@ -2034,6 +2048,7 @@ async function stopPortForwardByRuleId(_event, { ruleId }) {
  */
 function registerHandlers(ipcMain, options = {}) {
   const terminalWorkerManager = options.terminalWorkerManager || null;
+  workerOwnedVpnPoolActive = Boolean(terminalWorkerManager);
   if (terminalWorkerManager) {
     const subscriptionsBySender = new Map();
     const trackedTunnelIds = new Set();
