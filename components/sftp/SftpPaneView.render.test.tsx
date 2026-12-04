@@ -555,12 +555,14 @@ test("SFTP list and tree menus show file shortcuts and keep basic navigation whe
     const keyBindings = DEFAULT_KEY_BINDINGS.map((binding) =>
       binding.action === "sftpOpen" ? { ...binding, pc: "Ctrl + O" } : binding,
     );
-    for (const [mode, type, name, canOpen] of [
-      ["list", "file", "readme.txt", false],
-      ["list", "directory", "docs", true],
-      ["tree", "file", "readme.txt", true],
+    for (const [mode, type, name, canOpen, selected] of [
+      ["list", "file", "readme.txt", false, true],
+      ["list", "directory", "docs", true, true],
+      ["list", "directory", "other", false, false],
+      ["tree", "file", "readme.txt", true, true],
+      ["tree", "file", "other.txt", false, false],
     ] as const) {
-      const pane = createTrackedPane(mode + name, new Map(), { selectedFile: name });
+      const pane = createTrackedPane(mode + name, new Map(), { selectedFile: selected ? name : "another.txt" });
       pane.files = [{ ...pane.files[0], type, name }];
       await act(async () => {
         publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "pc", keyBindings });
@@ -578,6 +580,9 @@ test("SFTP list and tree menus show file shortcuts and keep basic navigation whe
       });
       const row = env.window.document.querySelector(`[data-entry-name="${name}"]`);
       assert.ok(row, mode);
+      if (mode === "tree" && selected) {
+        await act(async () => (row as HTMLElement).click());
+      }
       await act(async () => {
         row.dispatchEvent(new env.window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
       });
@@ -588,7 +593,8 @@ test("SFTP list and tree menus show file shortcuts and keep basic navigation whe
         return item.querySelector("span.ml-auto")?.textContent;
       };
       assert.equal(hint("Open"), canOpen ? "Ctrl+O" : undefined, pane.id);
-      assert.equal(hint("Rename"), "F2", mode);
+      assert.equal(hint("Rename"), selected ? "F2" : undefined, mode);
+      assert.equal(hint("Delete"), selected ? "Delete" : undefined, mode);
       assert.equal(hint("Refresh"), "F5", mode);
       assert.equal(hint("Copy file path"), undefined, mode);
       await act(async () => publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "disabled" }));

@@ -60,6 +60,8 @@ test('WorkspaceTopTab context menu invokes onRequestAddToWorkspace for the works
 
   const { getTerminalSettingsSnapshot, publishTerminalSettingsSnapshot } = await import('../../application/state/terminalSettingsStore.ts');
   const { DEFAULT_KEY_BINDINGS } = await import('../../domain/models/keyBindings.ts');
+  const { activeTabStore } = await import('../../application/state/activeTabStore.ts');
+  const previousActiveTab = activeTabStore.getActiveTabId();
   const previousSettings = getTerminalSettingsSnapshot();
 
   const rootNode = window.document.getElementById('root');
@@ -134,6 +136,11 @@ test('WorkspaceTopTab context menu invokes onRequestAddToWorkspace for the works
     const addMenuItem = Array.from(window.document.querySelectorAll('[role="menuitem"]'))
       .find((item): item is HTMLElement => (item as Element).textContent?.includes('Add Session to Workspace') ?? false);
     assert.ok(addMenuItem, 'Add Session to Workspace menu item should render');
+    assert.equal(addMenuItem.querySelector('span'), null, 'inactive workspace');
+    await act(async () => {
+      activeTabStore.setActiveTabId(workspace.id);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
     assert.equal(addMenuItem.querySelector('span')?.textContent, '⌘N');
     await act(async () => publishTerminalSettingsSnapshot({
       ...previousSettings, hotkeyScheme: 'pc', keyBindings: DEFAULT_KEY_BINDINGS,
@@ -175,6 +182,7 @@ test('WorkspaceTopTab context menu invokes onRequestAddToWorkspace for the works
       root.unmount();
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
+    activeTabStore.setActiveTabId(previousActiveTab);
     publishTerminalSettingsSnapshot(previousSettings);
     dom.window.close();
     for (const [key, descriptor] of previousGlobals) {

@@ -629,7 +629,7 @@ export const PluginViewTopTab: React.FC<PluginViewTopTabProps> = memo(({
       <ContextMenuContent>
         <ContextMenuItem onClick={() => onClose(tab.id)}>
           {t('common.close')}
-          <BoundMenuShortcut action="closeTab" />
+          {isActive && <BoundMenuShortcut action="closeTab" />}
         </ContextMenuItem>
         {renderBulkCloseItems(tab.id)}
       </ContextMenuContent>
@@ -804,7 +804,7 @@ export const EditorTopTab: React.FC<EditorTopTabProps> = memo(({
       <ContextMenuItem onClick={() => onRequestCloseEditorTab(editorTab.id)}>
         <X size={14} className="mr-2" />
         {t('sftp.editor.close')}
-        {!isDetached && <BoundMenuShortcut action="closeTab" />}
+        {isActive && !isDetached && <BoundMenuShortcut action="closeTab" />}
       </ContextMenuItem>
     </ContextMenuContent>
     </ContextMenu>
@@ -999,7 +999,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
     <ContextMenu>
       {tabTrigger}
       <SessionTabContextMenuContent
-        closeShortcutAction="closeTab"
+        closeShortcutAction={isActive ? 'closeTab' : undefined}
         sessionId={session.id}
         onCloseSession={onCloseSession}
         onCopySession={onCopySession}
@@ -1212,7 +1212,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         {onRequestAddToWorkspace && (
           <ContextMenuItem onClick={() => onRequestAddToWorkspace(workspace.id)}>
             {t('tabs.addSessionToWorkspace')}
-            <BoundMenuShortcut action="addSessionToWorkspace" />
+            {isActive && <BoundMenuShortcut action="addSessionToWorkspace" />}
           </ContextMenuItem>
         )}
         {onDetachSessionFromWorkspace && detachSessions.map((session) => (
@@ -1230,7 +1230,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         )}
         <ContextMenuItem className="text-destructive" onClick={() => onCloseWorkspace(workspace.id)}>
           {t('common.close')}
-          <BoundMenuShortcut action="closeTab" />
+          {isActive && <BoundMenuShortcut action="closeTab" />}
         </ContextMenuItem>
         {renderBulkCloseItems(workspace.id)}
       </ContextMenuContent>

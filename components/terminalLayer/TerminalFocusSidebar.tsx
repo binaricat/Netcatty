@@ -220,7 +220,7 @@ const WorkspaceFocusSessionRow = memo<WorkspaceFocusSessionRowProps>(({
         </div>
       </ContextMenuTrigger>
       <SessionTabContextMenuContent
-        closeShortcutAction={hasSiblingPane ? 'closeSession' : undefined}
+        closeShortcutAction={isSelected && hasSiblingPane ? 'closeSession' : undefined}
         sessionId={session.id}
         onCloseSession={onCloseSession}
         onCopySession={onCopySession}
