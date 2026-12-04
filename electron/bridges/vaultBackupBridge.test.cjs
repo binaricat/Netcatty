@@ -3,9 +3,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
 
 const {
   BACKUP_DIR_NAME,
+  MAX_DECOMPRESSED_PAYLOAD_BYTES,
   MAX_PAYLOAD_BYTES,
   VaultBackupEncryptionUnavailableError,
   VaultBackupTooLargeError,
@@ -469,6 +471,36 @@ test("readBackup still restores legacy safeStorage-v1 records", async () => {
 
     const restored = await service.readBackup({ id: backup.id });
     assert.equal(restored.payload.__legacy, true);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("readBackup bounds gzip decompression of a backup bomb", async () => {
+  const rootDir = createTempRoot();
+  const service = createService(rootDir);
+
+  try {
+    const { backup } = await service.createBackup({
+      payload: samplePayload(),
+      reason: "before_restore",
+    });
+    const backupDir = path.join(rootDir, BACKUP_DIR_NAME);
+    const filePath = path.join(
+      backupDir,
+      fs.readdirSync(backupDir).find((name) => name.endsWith(".json")),
+    );
+    const record = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    // A tiny ciphertext that would expand past the raw cap on restore.
+    const bomb = zlib.gzipSync(Buffer.alloc(MAX_DECOMPRESSED_PAYLOAD_BYTES + 1));
+    record.payloadEncoding = "safeStorage-gzip-v1";
+    record.payloadData = Buffer.from(`enc:${bomb.toString("base64")}`).toString("base64");
+    fs.writeFileSync(filePath, JSON.stringify(record));
+
+    await assert.rejects(
+      () => service.readBackup({ id: backup.id }),
+      (error) => error.code === "ERR_BUFFER_TOO_LARGE",
+    );
   } finally {
     fs.rmSync(rootDir, { recursive: true, force: true });
   }

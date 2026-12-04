@@ -22,6 +22,11 @@ const DEFAULT_MAX_COUNT = 20;
 // exceeding this is either a runaway test harness or a misbehaving/
 // compromised renderer; refusing here prevents disk-fill DoS.
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
+// Raw UTF-8 JSON upper bound. The compressed cap above bounds disk usage;
+// this separate, larger cap bounds what gzip may expand to during create or
+// restore so a highly compressible payload cannot freeze or OOM the main
+// process. It is intentionally several times the largest realistic vault.
+const MAX_DECOMPRESSED_PAYLOAD_BYTES = 128 * 1024 * 1024;
 const ALLOWED_REASONS = new Set(["app_version_change", "before_restore"]);
 // Version strings are persisted and surfaced in the Settings UI, so they
 // must not carry control chars that would break logs, parsing, or
@@ -155,11 +160,33 @@ function sanitizeOptionalSyncDataVersion(value) {
 
 // Serialize and gzip the payload once. The compressed bytes are both what
 // the size cap measures and what gets encrypted, so backups of a vault with
-// large AI chat history stay small on disk. Throws on unserializable input
-// (callers treat that as an oversized payload).
-function compressPayloadForBackup(payload) {
+// large AI chat history stay small on disk. Serialization and compression run
+// off the gzip worker, so a large history cannot block main-process IPC while
+// it compresses. Throws on unserializable input (callers treat that as an
+// oversized payload).
+function gzipAsync(buffer) {
+  return new Promise((resolve, reject) => {
+    zlib.gzip(buffer, (error, result) => (error ? reject(error) : resolve(result)));
+  });
+}
+
+function gunzipAsync(buffer) {
+  return new Promise((resolve, reject) => {
+    zlib.gunzip(
+      buffer,
+      { maxOutputLength: MAX_DECOMPRESSED_PAYLOAD_BYTES },
+      (error, result) => (error ? reject(error) : resolve(result)),
+    );
+  });
+}
+
+async function compressPayloadForBackup(payload) {
   const raw = JSON.stringify(payload);
-  return zlib.gzipSync(Buffer.from(raw, "utf8"));
+  const rawBytes = Buffer.byteLength(raw, "utf8");
+  if (rawBytes > MAX_DECOMPRESSED_PAYLOAD_BYTES) {
+    throw new VaultBackupTooLargeError(rawBytes);
+  }
+  return gzipAsync(Buffer.from(raw, "utf8"));
 }
 
 // Error thrown when the platform has no secure storage available. Backups
@@ -214,11 +241,11 @@ function decryptRecord(record, safeStorage) {
   }
 }
 
-function decodePayload(record, safeStorage) {
+async function decodePayload(record, safeStorage) {
   if (record.payloadEncoding === "safeStorage-gzip-v1") {
     const decrypted = decryptRecord(record, safeStorage);
     const compressed = Buffer.from(decrypted, "base64");
-    return JSON.parse(zlib.gunzipSync(compressed).toString("utf8"));
+    return JSON.parse((await gunzipAsync(compressed)).toString("utf8"));
   }
 
   if (record.payloadEncoding === "safeStorage-v1") {
@@ -380,7 +407,7 @@ function createVaultBackupService({ app, safeStorage, shell }) {
 
       return {
         backup: toBackupSummary(match.record),
-        payload: decodePayload(match.record, safeStorage),
+        payload: await decodePayload(match.record, safeStorage),
       };
     },
 
@@ -454,8 +481,9 @@ function createVaultBackupService({ app, safeStorage, shell }) {
     // first because gzip output is what gets encrypted and stored.
     let compressedPayload;
     try {
-      compressedPayload = compressPayloadForBackup(payload);
-    } catch {
+      compressedPayload = await compressPayloadForBackup(payload);
+    } catch (error) {
+      if (error instanceof VaultBackupTooLargeError) throw error;
       throw new VaultBackupTooLargeError(Infinity);
     }
     if (compressedPayload.length > MAX_PAYLOAD_BYTES) {
@@ -659,6 +687,7 @@ module.exports = {
   BACKUP_FILE_EXT,
   BACKUP_FILE_PREFIX,
   MAX_PAYLOAD_BYTES,
+  MAX_DECOMPRESSED_PAYLOAD_BYTES,
   VaultBackupEncryptionUnavailableError,
   VaultBackupTooLargeError,
   buildPreview,
