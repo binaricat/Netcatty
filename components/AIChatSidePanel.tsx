@@ -1739,7 +1739,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
   const handleSend = useCallback(async (
     textOverride?: string,
-    options?: { includeDraftAttachments?: boolean },
+    options?: { includeDraftAttachments?: boolean; chooseGrokMode?: boolean },
   ) => {
     const draft = currentDraftRef.current;
     const currentPanelView = panelViewRef.current;
@@ -1964,6 +1964,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             scopeType,
             scopeTargetId,
             existingSessionId: existingExternalSessionId,
+            chooseGrokMode: options?.chooseGrokMode,
             updateExternalSessionId: updateSessionExternalSessionId,
             historyMessages: buildExternalAgentHistoryMessagesForBridge(currentSession?.messages ?? [], existingExternalSessionId),
             terminalSessions,
@@ -2188,6 +2189,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   useEffect(() => {
     return registerGrantPersister((rule) => { addGrant(rule); });
   }, [addGrant]);
+
+  const handleSendWithGrokMode = useCallback((text: string) => {
+    void handleSend(text, { includeDraftAttachments: true, chooseGrokMode: true });
+  }, [handleSend]);
 
   const handleSendQuickPrompt = useCallback((promptText: string) => {
     void handleSend(promptText, { includeDraftAttachments: true });
@@ -2654,6 +2659,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         setInputValue={setInputValue}
         handleSend={handleSend}
         handleSendQuickPrompt={handleSendQuickPrompt}
+        onSendWithGrokMode={getExternalAgentSdkBackend(currentAgentConfig ?? undefined) === 'grok' && currentAgentConfig?.grokRuntime !== 'streaming-json' ? handleSendWithGrokMode : undefined}
         handleCompact={handleCompact}
         onRenameSession={handleRenameSession}
         onRenameActiveChat={handleRenameSlashCommand}
