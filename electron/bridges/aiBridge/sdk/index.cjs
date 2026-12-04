@@ -349,6 +349,7 @@ const DRIVER_REGISTRY = {
         || "acp",
       ).toLowerCase();
       if (runtime === "streaming-json" || runtime === "cli" || runtime === "headless") {
+        if (ctx.chooseGrokMode) throw new Error("Grok session modes require the ACP runtime.");
         // Headless cannot know if -r restored history before the prompt is sent.
         // Prefer native -r without seed (common success path). Stale-id fallback
         // is handled on ACP (default runtime) via historySeed + session/new.
@@ -368,6 +369,7 @@ const DRIVER_REGISTRY = {
         });
       }
       return getGrokAcp().runGrokAcpTurn({
+        chooseGrokMode: ctx.chooseGrokMode,
         prompt: ctx.prompt,
         assertSessionValid: ctx.assertSessionValid,
         systemPrompt: ctx.systemPrompt,

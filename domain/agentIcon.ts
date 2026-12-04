@@ -11,6 +11,7 @@ export type AgentIconKey =
   | 'codex'
   | 'claude'
   | 'anthropic'
+  | 'agy'
   | 'gemini'
   | 'google'
   | 'ollama'
@@ -66,6 +67,11 @@ export const AGENT_ICON_VISUALS: Record<AgentIconKey, AgentIconVisual> = {
   anthropic: {
     src: '/ai/providers/anthropic.svg',
     badgeClassName: 'border-orange-500/22 bg-orange-500/12',
+    imageClassName: 'object-contain dark:brightness-0 dark:invert',
+  },
+  agy: {
+    src: '/ai/agents/agy.svg',
+    badgeClassName: 'border-sky-500/22 bg-sky-500/12',
     imageClassName: 'object-contain dark:brightness-0 dark:invert',
   },
   gemini: {

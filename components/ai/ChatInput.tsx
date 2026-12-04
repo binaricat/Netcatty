@@ -263,6 +263,7 @@ interface ChatInputProps {
   hosts?: Array<{ sessionId: string; hostname: string; label: string; connected: boolean; protocol?: string }>;
   /** Explicit signal that the active tab/scope is a VNC or RDP remote desktop. */
   isRemoteDesktopContext?: boolean;
+  onSendWithGrokMode?: (text: string) => void;
   /** Optional handler invoked when a remote desktop quick prompt chip is clicked. */
   onSendQuickPrompt?: (promptText: string) => void;
   /** Force-show remote desktop quick prompt chips (auto-shown when a remote screen image is attached). */
@@ -342,6 +343,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   hosts = [],
   isRemoteDesktopContext = false,
   onSendQuickPrompt,
+  onSendWithGrokMode,
   showRemoteScreenQuickPrompts,
   notes = [],
   onMentionNote,
@@ -1689,6 +1691,22 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     <span className="flex-1 text-foreground/85">{t('ai.chat.menuMentionHost')}</span>
                     {hosts.length > 0 && <ChevronRight size={10} className="text-muted-foreground/50" />}
                   </button>
+                  {onSendWithGrokMode && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={composerDisabled || isStreaming || (!hasTextStore.get() && !hasTerminalSelectionAttachment && !hasImageAttachment)}
+                      onClick={() => {
+                        const text = readComposerText();
+                        closeAllMenus();
+                        onSendWithGrokMode(text);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[12px] hover:bg-muted/30 cursor-pointer whitespace-nowrap disabled:opacity-40"
+                    >
+                      <MessageSquare size={13} className="text-muted-foreground/60" />
+                      {t('ai.grok.chooseModeAndSend')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
@@ -2026,6 +2044,7 @@ function chatInputPropsAreEqual(prev: ChatInputProps, next: ChatInputProps): boo
     && prev.onRemoveFile === next.onRemoveFile
     && prev.hosts === next.hosts
     && prev.isRemoteDesktopContext === next.isRemoteDesktopContext
+    && prev.onSendWithGrokMode === next.onSendWithGrokMode
     && prev.onSendQuickPrompt === next.onSendQuickPrompt
     && prev.showRemoteScreenQuickPrompts === next.showRemoteScreenQuickPrompts
     && prev.notes === next.notes

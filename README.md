@@ -166,6 +166,7 @@ If you regularly work with a fleet of servers, Netcatty is built for speed and f
 - **Fast search** — locate hosts and groups quickly
 
 ### 🖥️ Terminal Workspaces
+- Right-click a standalone terminal tab and choose **Convert to Workspace** to keep your running shell as the first pane.
 - **Split panes** — horizontal and vertical splits for multi-tasking
 - **Session management** — run multiple connections side-by-side
 - **Save current screen** — right-click a terminal to save the visible final text, without replaying keystrokes or overwritten output; scroll first to save an earlier screen.

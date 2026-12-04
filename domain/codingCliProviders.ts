@@ -4,6 +4,7 @@ export type CodingCliProviderId =
   | 'claude'
   | 'codex'
   | 'opencode'
+  | 'agy'
   | 'gemini'
   | 'kimi'
   | 'droid'
@@ -50,6 +51,13 @@ export const CODING_CLI_PROVIDERS: readonly CodingCliProvider[] = [
     command: 'opencode',
     titleHints: ['opencode'],
     iconKey: 'opencode',
+  },
+  {
+    id: 'agy',
+    label: 'Antigravity CLI',
+    command: 'agy',
+    titleHints: ['antigravity'],
+    iconKey: 'agy',
   },
   {
     id: 'gemini',

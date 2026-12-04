@@ -90,6 +90,7 @@ test('session actions register and unregister', () => {
     clearSessionFontSizeOverride: noop,
     createWorkspaceWithHosts: noop,
     createWorkspaceFromSessions: noop,
+    convertSessionToWorkspace: noop,
     addSessionToWorkspace: noop,
     appendHostToWorkspace: noop,
     appendHostToWorkspaceConfirmed: noop,

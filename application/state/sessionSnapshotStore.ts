@@ -57,6 +57,7 @@ export type SessionSnapshotActions = Pick<
   | 'clearSessionFontSizeOverride'
   | 'createWorkspaceWithHosts'
   | 'createWorkspaceFromSessions'
+  | 'convertSessionToWorkspace'
   | 'addSessionToWorkspace'
   | 'moveWorkspacePane'
   | 'appendHostToWorkspace'
