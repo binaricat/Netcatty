@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "iostat",
+  description: "Monitor the usage of system I/O devices and the CPU",
+  options: [
+    { name: "-c", description: "Display CPU statistics. Cannot be used together with -d." },
+    { name: "-d", description: "Display I/O statistics for devices and partitions. Cannot be used with -c. (This is the default option.)" },
+    { name: "-h", description: "Make the device usage report easier for humans to read. --human implicitly enables this option." },
+    { name: "-k", description: "Display statistics in kbytes/second instead of blocks/second." },
+    { name: "-m", description: "Display statistics in mbytes/second instead of blocks/second." },
+    { name: "-t", description: "Print the time of each report displayed." },
+    { name: "-V", description: "Display the version number and exit." },
+    { name: "-x", description: "Display extended statistics. Cannot be used with the -p option." },
+    { name: "-y", description: "Omit the first report since system boot when multiple records are displayed for the given interval." },
+    { name: "-z", description: "Tell iostat to omit devices that had no activity during the sample period." },
+    { name: "-j", description: "Display persistent device names. Options such as ID and LABEL specify the persistent name type.", args: { name: "ID|LABEL|PATH|UUID" } },
+    { name: "--human", description: "Print sizes in human-readable form (e.g. 1.0k, 1.2M); these units replace other default units such as kilobytes or sectors." },
+    { name: "-o", description: "Display statistics in JSON (Javascript Object Notation) format. Field order is undefined and new fields may be added later.", args: { name: "JSON" } },
+    { name: "-H", description: "Must be used with -g; display only the group's global statistics, not statistics of individual devices in the group." },
+    { name: "-p", description: "Show block devices and all their partitions; give a device name, or ALL for all. With -j, use its persistent name type.", args: { name: "设备名|ALL" } },
+    { name: "-N", description: "Display the registered device mapper names for device-mapper devices" },
+    { name: "-s", description: "Display the statistics report in a short (narrow) format" },
+    { name: "-g", description: "Display statistics for the devices in the given group; ALL means all device groups", args: { name: "组名" } },
+  ],
+};

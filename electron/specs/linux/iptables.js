@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "iptables",
+  description: "A commonly used firewall tool on Linux",
+  options: [
+    { name: ["-t","--table"], description: "Operate on the specified table; it must be one of raw, nat, filter, mangle. Default is filter.", args: { name: "table" } },
+    { name: "-p", description: "Specify the packet protocol type to match.", args: { name: "protocol" } },
+    { name: ["-s","--source"], description: "Match the given address or network as the source, e.g. 192.168.1.0/255.255.255.0; prefix `!` to negate.", args: { name: "address[/mask]" } },
+    { name: ["-d","--destination"], description: "Match the given address or network as the destination; the format is the same as `-s`.", args: { name: "address[/mask]" } },
+    { name: ["-i","--in-interface"], description: "Specify the incoming network interface; only applies to the INPUT, FORWARD and PREROUTING chains. `!` negates.", args: { name: "interface" } },
+    { name: ["-o","--out-interface"], description: "Specify the outgoing network interface; only applies to the OUTPUT, FORWARD and POSTROUTING chains.", args: { name: "interface" } },
+    { name: ["-L","--list"], description: "List all rules on the chain; without a chain, list the rules of all chains in the table.", args: { name: "chain" } },
+    { name: ["-A","--append"], description: "Append the rule to the end of the specified chain, so it is executed last.", args: { name: "chain" } },
+    { name: ["-I","--insert"], description: "Insert one or more rules at the given position in the chain; rule number 1 (the default) inserts at the head.", args: { name: "chain" } },
+    { name: ["-D","--delete"], description: "Delete one or more specified rules from the chain.", args: { name: "chain" } },
+    { name: "-R", description: "Replace/modify the rule at the given number.", args: { name: "num" } },
+    { name: ["-P","--policy"], description: "Set the policy target for the chain; only built-in chains can have a policy.", args: { name: "chain" } },
+    { name: ["-F","--flush"], description: "Flush all rules on the chain; without a chain, flush all chains in the table.", args: { name: "chain" } },
+    { name: ["-N","--new-chain"], description: "Create a new chain with the specified name.", args: { name: "chain" } },
+    { name: ["-X","--delete-chain"], description: "Delete the specified chain, which must be unreferenced and empty; without a chain, delete all non-built-in chains.", args: { name: "chain" } },
+    { name: ["-E","--rename-chain"], description: "Rename the specified chain to the new name without affecting its contents.", args: { name: "old-chain" } },
+    { name: ["-Z","--zero"], description: "Zero the counters of the chain, or of all chains in the table.", args: { name: "chain" } },
+    { name: ["-j","--jump"], description: "Specify the action when the rule matches; target can be a built-in target (e.g. ACCEPT) or a user-defined chain.", args: { name: "target" } },
+    { name: "-h", description: "Display help information." },
+  ],
+};

@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "blkid",
+  description: "Show the filesystem type, LABEL, UUID and other information of block devices.",
+  options: [
+    { name: "-c", description: "Specify the cache file (default: /etc/blkid.tab, /dev/null = none)", args: { name: "file" } },
+    { name: "-d", description: "Do not encode non-printing characters" },
+    { name: "-h", description: "Show help information" },
+    { name: "-g", description: "Garbage collect the blkid cache" },
+    { name: "-o", description: "Specify the output format", args: { name: "format" } },
+    { name: "-k", description: "List all known filesystems/RAIDs and exit" },
+    { name: "-s", description: "Show the specified information; all information is shown by default", args: { name: "tag" } },
+    { name: "-t", description: "Find the device with a specific token (a NAME=value pair)", args: { name: "token" } },
+    { name: "-l", description: "Look up only the first device with the token specified by `-t`" },
+    { name: "-L", description: "Convert LABEL to a device name", args: { name: "label" } },
+    { name: "-U", description: "Convert UUID to a device name", args: { name: "uuid" } },
+    { name: "-v", description: "Show version information" },
+    { name: "-w", description: "Write the cache to a different file (/dev/null = no write)", args: { name: "file" } },
+    { name: "-p", description: "Low-level superblock probing (bypass the cache)" },
+    { name: "-i", description: "Gather information about I/O limits" },
+    { name: "-S", description: "Overwrite the device size", args: { name: "size" } },
+    { name: "-O", description: "Probe at the given offset", args: { name: "offset" } },
+    { name: "-u", description: "Filter by usage (e.g. `-u filesystem,raid`)", args: { name: "list" } },
+    { name: "-n", description: "Filter by filesystem type (e.g. `-n vfat,ext3`)", args: { name: "list" } },
+  ],
+};

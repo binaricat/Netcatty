@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "locate",
+  description: "A file search tool that is easier to use than find",
+  options: [
+    { name: ["-b","--basename"], description: "Match only the basename of the path" },
+    { name: ["-c","--count"], description: "Output only the number of matches" },
+    { name: ["-d","--database"], description: "Use the database specified by DBPATH instead of the default /var/lib/mlocate/mlocate.db", args: { name: "DBPATH" } },
+    { name: ["-e","--existing"], description: "Print only entries for files that currently exist" },
+    { name: "-1", description: "Enable secure mode so users do not see files they lack permission for; slower because locate must fetch permissions from the real filesystem" },
+    { name: ["-0","--null"], description: "Separate output entries with NUL characters" },
+    { name: ["-S","--statistics"], description: "Do not search entries; print statistics about each database" },
+    { name: ["-q","--quiet"], description: "Quiet mode; do not show any error messages" },
+    { name: ["-P","--nofollow","-H"], description: "Do not follow trailing symbolic links when checking that files exist" },
+    { name: ["-l","--limit","-n"], description: "Limit the output (or count) to LIMIT entries", args: { name: "LIMIT" } },
+    { name: ["-m","--mmap"], description: "Ignored, kept for backward compatibility" },
+    { name: ["-r","--regexp"], description: "Use basic regular expressions", args: { name: "REGEXP" } },
+    { name: "--regex", description: "Use extended regular expressions" },
+    { name: ["-s","--stdio"], description: "Ignored, kept for backward compatibility" },
+    { name: "-o", description: "Specify the name of the database to use" },
+    { name: ["-h","--help"], description: "Show help" },
+    { name: ["-i","--ignore-case"], description: "Ignore case" },
+    { name: ["-V","--version"], description: "Show version information" },
+  ],
+};

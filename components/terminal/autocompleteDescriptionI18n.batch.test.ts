@@ -110,7 +110,7 @@ test("batch zh-TW spot checks cover corrected semantics", () => {
   );
   assert.equal(
     traditional["Turn on value of next option"],
-    "啟用指定的 NeXT 相容選項（Apple 擴充功能）",
+    "啟用下一個選項的取值",
   );
 });
 
@@ -124,7 +124,7 @@ test("zip, unzip, and make options localize without changing insertion text", as
       option: "-0",
       zhCn: "解压由 Windows 创建、包含非 ASCII（中文）文件名的 zip 文件",
     },
-    { input: "make -", option: "-N", zhCn: "启用指定的 NeXT 兼容选项（Apple 扩展）" },
+    { input: "make -", option: "-N", zhCn: "启用下一个选项的取值" },
     { input: "make --", option: "--warn-undefined-variables", zhCn: "引用未定义变量时发出警告" },
   ];
 
@@ -149,7 +149,7 @@ test("batch command descriptions localize and English remains the fallback", asy
   const [en] = await localizeSpecSuggestionDescriptions([{ description: nano }], "en");
 
   assert.equal(zhCn.description, "Nano 的 ANOther 编辑器，一个增强的免费 Pico 克隆");
-  assert.equal(zhTw.description, "Nano 的 ANOther 編輯器，一個增強的免費 Pico 克隆");
+  assert.equal(zhTw.description, "Nano 的 ANOther 編輯器，一個增強的免費 Pico 複製");
   assert.equal(en.description, nano);
   assert.equal(specs.nano.description, nano);
 });

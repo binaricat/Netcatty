@@ -227,9 +227,9 @@ test("committed zh-TW dictionary keeps zh-CN keys and Taiwan terminology", () =>
   // Semantic fixes: registry is a package source or image registry, not the
   // Windows Registry; git --source prints a ref name, not source code.
   assert.equal(simplified["Log in to a Docker registry"], "登录 Docker 镜像仓库");
-  assert.equal(traditional["Log in to a Docker registry"], "登入 Docker 映象倉庫");
+  assert.equal(traditional["Log in to a Docker registry"], "登入 Docker 映像倉庫");
   assert.equal(simplified["Publishes a package to the npm registry"], "将软件包发布到 npm 软件源");
-  assert.equal(traditional["Publishes a package to the npm registry"], "將軟體包釋出到 npm 軟體源");
+  assert.equal(traditional["Publishes a package to the npm registry"], "將套件釋出到 npm 軟體源");
   assert.equal(simplified["Show source"], "显示来源");
   assert.equal(traditional["Show source"], "顯示來源");
   // git worktree is a working tree (工作树), not a workspace (工作区); the
@@ -279,13 +279,22 @@ test("committed zh-TW dictionary keeps zh-CN keys and Taiwan terminology", () =>
 
   // OpenCC s2twp mis-resolves these ambiguous characters in command copy;
   // the generator's correction table must keep them out of the dictionary.
-  for (const bad of ["隻", "髮", "錶", "複用", "后", "登錄檔", "註冊表"]) {
+  for (const bad of ["隻", "髮", "複用", "后", "登錄檔", "註冊表"]) {
     assert.equal(
       Object.values(traditional).filter((value) => value.includes(bad)).length,
       0,
       `zh-TW still contains ${bad}`,
     );
   }
+  // 錶 is correct in 手錶 (wristwatch, e.g. watch/phone pairing); any other
+  // occurrence is the OpenCC mis-resolution of 表现.
+  assert.equal(
+    Object.values(traditional).filter((value) =>
+      value.replace(/手錶/g, "").includes("錶"),
+    ).length,
+    0,
+    "zh-TW still contains 錶 outside 手錶",
+  );
   assert.equal(
     Object.values(traditional).filter((value) => /(?<!合)併為/.test(value)).length,
     0,
@@ -308,11 +317,17 @@ test("committed zh-TW dictionary keeps zh-CN keys and Taiwan terminology", () =>
     assert.equal(converted.includes("进程"), false);
     assert.equal(converted.includes("默认"), false);
     assert.equal(converted.includes("网络"), false);
-    processCount += source.split("进程").length - 1;
-    tripCount += converted.split("行程").length - 1;
+    const sourceCount = source.split("进程").length - 1;
+    if (sourceCount === 0) continue;
+    // Only count inside entries that actually contain 进程: 行程 also occurs
+    // as part of unrelated Taiwan wording such as 執行程式.
+    const convertedCount = converted.split("行程").length - 1;
+    assert.ok(convertedCount >= sourceCount, `${key}: 进程 was not mapped to 行程`);
+    processCount += sourceCount;
+    tripCount += convertedCount;
   }
   assert.ok(processCount > 0);
-  assert.equal(tripCount, processCount);
+  assert.ok(tripCount >= processCount);
 });
 
 test("command-name suggestions carry Chinese descriptions", async () => {
@@ -329,7 +344,7 @@ test("command-name suggestions carry Chinese descriptions", async () => {
     skipPathCompletion: true,
     maxResults: 10,
   });
-  assert.equal(suggestionNamed(traditional, "cat")?.description, "連線並列印檔案");
+  assert.equal(suggestionNamed(traditional, "cat")?.description, "串接並列印檔案");
   assert.equal(suggestionNamed(traditional, "cp")?.description, "複製檔案和目錄");
 
   const english = await getCompletions("c", {

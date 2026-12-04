@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "reposync",
+  description: "Synchronize yum repositories to a local directory",
+  options: [
+    { name: ["-h","--help"], description: "Display help information" },
+    { name: ["-c","--config"], description: "Specify the configuration file (default is /etc/yum.conf)", args: { name: "CONFIG" } },
+    { name: ["-a","--arch"], description: "Specify the architecture", args: { name: "ARCH" } },
+    { name: "--source", description: "Also download source (src) and rpm files" },
+    { name: ["-r","--repoid"], description: "Specify the repo id to query; can be given multiple times (default is all enabled)", args: { name: "REPOID" } },
+    { name: ["-e","--cachedir"], description: "Directory for storing metadata", args: { name: "CACHEDIR" } },
+    { name: ["-t","--tempcache"], description: "Use a temporary directory to store and access the yum cache" },
+    { name: ["-d","--delete"], description: "Delete local packages that no longer exist in the repository" },
+    { name: "-p", description: "Specify the download path; the default is the current directory", args: { name: "DESTDIR" } },
+    { name: "--norepopath", description: "Do not add the repository name to the download path; only usable when syncing a single repository (the default is to add it)" },
+    { name: ["-g","--gpgcheck"], description: "Delete packages that fail GPG signature checking after download; exit status is \"1\" if at least one package is deleted" },
+    { name: ["-u","--urls"], description: "Only list the URLs of the content to download; do not download" },
+    { name: ["-l","--plugins"], description: "Enable yum plugin support" },
+    { name: ["-m","--downloadcomps"], description: "Also download comps.xml" },
+    { name: "--download-metadata", description: "Download all non-default metadata" },
+    { name: ["-n","--newest-only"], description: "Download only the newest packages for each repo" },
+    { name: ["-q","--quiet"], description: "Output as little information as possible" },
+    { name: "--allow-path-traversal", description: "Allow syncing packages outside the repo directory; absolute or \"..\" metadata paths are normally skipped for security, so enabling is risky" },
+  ],
+};

@@ -4,7 +4,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const fs = require("node:fs");
 
-const dnfSpecPath = path.join(__dirname, "..", "specs", "dnf.js");
+const dnfSpecPath = path.join(__dirname, "..", "specs", "linux", "dnf.js");
 
 function resolveNames(name) {
   return Array.isArray(name) ? name : [name];
@@ -19,7 +19,7 @@ function collectSubcommandNames(spec) {
 }
 
 test("local dnf fig spec covers common Rocky/RHEL package-manager commands", async () => {
-  assert.equal(fs.existsSync(dnfSpecPath), true, "electron/specs/dnf.js should exist");
+  assert.equal(fs.existsSync(dnfSpecPath), true, "electron/specs/linux/dnf.js should exist");
 
   const mod = await import(pathToFileURL(dnfSpecPath).href);
   const spec = mod.default?.default ?? mod.default;

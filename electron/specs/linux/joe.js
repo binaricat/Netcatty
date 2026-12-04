@@ -1,0 +1,28 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "joe",
+  description: "A powerful plain text editor",
+  options: [
+    { name: "-force", description: "Force a newline at the end of the last line" },
+    { name: "-lines", description: "Set the number of lines", args: { name: "行数" } },
+    { name: "-lightoff", description: "The selected block reverts to its original state after a block command is executed" },
+    { name: "-autoindent", description: "Enable automatic indentation" },
+    { name: "-backpath", description: "Specify the directory for backup files", args: { name: "目录" } },
+    { name: "-beep", description: "Beep on errors while editing" },
+    { name: "-columns", description: "Set the number of columns", args: { name: "栏位" } },
+    { name: "-csmode", description: "Enable continuous search mode" },
+    { name: "-dopadding", description: "Keep a buffer between the program and the tty" },
+    { name: "-exask", description: "When \"Ctrl+k+x\" is executed in the program, confirm first whether to save the file" },
+    { name: "-help", description: "Show help when the program starts" },
+    { name: "-keepup", description: "Keep a status line at the top of the screen after entering the program" },
+    { name: "-marking", description: "The highlighted block follows the cursor while selecting a block" },
+    { name: "-mid", description: "Automatically scroll so the cursor returns to the center when it moves off screen" },
+    { name: "-nobackups", description: "Do not create backup files" },
+    { name: "-nonotice", description: "Do not display version information when the program runs" },
+    { name: "-nosta", description: "Do not display the status line when the program runs" },
+    { name: "-noxon", description: "Try to disable the \"Ctrl+s\" and \"Ctrl+q\" key functions" },
+    { name: "-orphan", description: "When more than one file is open, other files go into separate buffers instead of opening extra edit windows" },
+    { name: "-pg", description: "Number of lines from the previous page to keep when paging with \"PageUp\" or \"PageDown\"", args: { name: "行数" } },
+    { name: "-skiptop", description: "Do not use the specified number of lines at the top of the screen", args: { name: "行数" } },
+  ],
+};

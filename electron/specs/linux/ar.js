@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "ar",
+  description: "Create or modify archive files, or extract files from archives",
+  options: [
+    { name: "-d", description: "Delete files from the archive" },
+    { name: "-m", description: "Move files in the archive" },
+    { name: "-p", description: "Print files found in the archive" },
+    { name: "-q", description: "Quickly append files to the archive" },
+    { name: "-r", description: "Replace existing files in the archive or add new files" },
+    { name: "-s", description: "Work as ranlib" },
+    { name: "-t", description: "Display the contents of the archive" },
+    { name: "-x", description: "Extract files from the archive" },
+    { name: "--target", description: "Specify the target object format as BFDNAME", args: { name: "BFDNAME" } },
+    { name: "--output", description: "Specify the output directory for extraction operations", args: { name: "DIRNAME" } },
+    { name: ["-l","--record-libdeps"], description: "Specify the dependencies of this library", args: { name: "text" } },
+    { name: "--thin", description: "Create a thin archive" },
+    { name: "--plugin", description: "Load the specified plugin program", args: { name: "p" } },
+    { name: "-c", description: "Do not warn if the library had to be created" },
+    { name: "-v", description: "Produce more verbose output" },
+    { name: "-V", description: "Display the version number" },
+    { name: "-o", description: "Preserve the original dates" },
+    { name: "-u", description: "Replace only files newer than the current archive contents" },
+    { name: "-S", description: "Do not create a symbol table" },
+  ],
+};

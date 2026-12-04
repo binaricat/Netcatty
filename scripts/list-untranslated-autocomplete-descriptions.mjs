@@ -127,6 +127,8 @@ function collectDescriptions(node, out, seen) {
 }
 
 function resolveSpecFile(commandName) {
+  const linuxFile = path.join(rootDir, "electron/specs/linux", `${commandName}.js`);
+  if (fs.existsSync(linuxFile)) return linuxFile;
   const localFile = path.join(rootDir, "electron/specs", `${commandName}.js`);
   if (fs.existsSync(localFile)) return localFile;
   const figFile = path.join(

@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "set",
+  description: "Display or set shell characteristics and shell variables",
+  options: [
+    { name: "-a", description: "Mark modified variables for export to the environment" },
+    { name: "-b", description: "Report the status of terminated background jobs immediately" },
+    { name: "-C", description: "Prevent redirected output from overwriting existing files" },
+    { name: "-d", description: "The shell normally hashes used commands to speed up execution; -d disables this" },
+    { name: "-e", description: "Exit the shell immediately if a command returns a non-zero status" },
+    { name: "-f", description: "Disable wildcard expansion" },
+    { name: "-h", description: "Automatically record the location of functions" },
+    { name: "-H", description: "Execute commands recorded in history using ! plus <command number>", args: { name: "Shell" } },
+    { name: "-k", description: "Place all given arguments in the environment of the command" },
+    { name: "-l", description: "Record the variable names of for loops" },
+    { name: "-m", description: "Use monitor mode" },
+    { name: "-n", description: "Read commands but do not execute them" },
+    { name: "-p", description: "Enable priority mode" },
+    { name: "-P", description: "Execute commands using the actual file or directory in place of the symbolic link" },
+    { name: "-t", description: "Exit the shell after executing the following command" },
+    { name: "-u", description: "Display an error when an undefined variable is used" },
+    { name: "-v", description: "Display input values as read by the shell" },
+    { name: "-x", description: "Display each command and its arguments before execution" },
+  ],
+};

@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "sar",
+  description: "A system runtime status statistics tool",
+  options: [
+    { name: "-A", description: "Display all report information" },
+    { name: "-b", description: "Display I/O rates" },
+    { name: "-B", description: "Display paging status" },
+    { name: "-c", description: "Display process creation activity" },
+    { name: "-d", description: "Display the status of each block device" },
+    { name: "-e", description: "Set the end time of the displayed report", args: { name: "时间" } },
+    { name: "-f", description: "Extract the report from the specified file", args: { name: "文件" } },
+    { name: "-i", description: "Set the interval in seconds for refreshing status information", args: { name: "秒数" } },
+    { name: "-n", description: "Report network statistics", args: { name: "关键字" } },
+    { name: "-P", description: "Report the status of each CPU" },
+    { name: "-R", description: "Display memory status" },
+    { name: "-u", description: "Display CPU utilization" },
+    { name: "-v", description: "Display the status of inodes, files, and other kernel tables" },
+    { name: "-w", description: "Display swap partition status" },
+    { name: "-x", description: "Display the status of the given process" },
+    { name: "-r", description: "Display output in pages of at most 100 lines each" },
+    { name: "-o", description: "Output option for columns to display, e.g. `-o mrk,prt,cvg` shows CPU usage, process IDs, disk usage, and network traffic", args: { name: "列" } },
+    { name: "-t", description: "Timestamp option that adds timestamps to the output" },
+    { name: "-s", description: "Statistics option specifying the types to display, e.g. `-s us,ms` shows average CPU usage for us and ms", args: { name: "类型" } },
+  ],
+};

@@ -116,12 +116,16 @@ test("shared terminal cwd probe targets the shell pid assigned to that tab", asy
   assert.equal(session.shellPid, "4242");
 });
 
-test("lsof cwd output decodes UTF-8 bytes and escaped control characters", () => {
+test("lsof cwd output decodes UTF-8 bytes and rejects control bytes", () => {
   assert.equal(
     decodeLsofFileName("/tmp/\\xe4\\xb8\\xad\\xe6\\x96\\x87"),
     "/tmp/中文",
   );
-  assert.equal(decodeLsofFileName("/tmp/line1\\nline2\\\\tail"), "/tmp/line1\nline2\\tail");
+  assert.equal(decodeLsofFileName("/tmp/literal\\\\tail"), "/tmp/literal\\tail");
+  assert.equal(decodeLsofFileName("/tmp/line1\\nline2"), null);
+  assert.equal(decodeLsofFileName("/tmp/tab\\there"), null);
+  assert.equal(decodeLsofFileName("/tmp/back\\bspace"), null);
+  assert.equal(decodeLsofFileName("/tmp/\\x7f"), null);
   assert.equal(decodeLsofFileName("/tmp/bad\\xQZ"), null);
   assert.equal(decodeLsofFileName("/tmp/control-^G-name"), null);
 });

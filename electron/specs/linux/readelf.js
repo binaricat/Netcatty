@@ -1,0 +1,28 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "readelf",
+  description: "Display information about files in ELF format",
+  options: [
+    { name: ["-a","--all"], description: "Display all information, equivalent to -h -l -S -s -r -d -V -A -I" },
+    { name: ["-h","--file-header"], description: "Display the file header information at the beginning of the ELF file" },
+    { name: ["-l","--program-headers","--segments"], description: "Display program header (segment header) information, if any" },
+    { name: ["-S","--section-headers","--sections"], description: "Display section header information, if any" },
+    { name: ["-g","--section-groups"], description: "Display section group information, if any" },
+    { name: ["-t","--section-details"], description: "Display detailed section information (that of -S)" },
+    { name: ["-s","--syms","--symbols"], description: "Display the entries in the symbol table section, if any" },
+    { name: ["-e","--headers"], description: "Display all header information, equivalent to -h -l -S" },
+    { name: ["-n","--notes"], description: "Display the information in the note section (kernel notes)" },
+    { name: ["-r","--relocs"], description: "Display the information in the relocation sections" },
+    { name: ["-u","--unwind"], description: "Display unwind section information; currently only IA64 ELF unwind sections are supported" },
+    { name: ["-d","--dynamic"], description: "Display the information in the dynamic section" },
+    { name: ["-V","--version-info"], description: "Display the information in the version sections" },
+    { name: ["-A","--arch-specific"], description: "Display CPU architecture-specific information" },
+    { name: ["-D","--use-dynamic"], description: "Use the symbol table in the dynamic section to display symbols instead of the symbol section" },
+    { name: ["-x","--hex-dump"], description: "Display the specified section's contents in hexadecimal; number is the section index, name is the section name", args: { name: "number-or-name" } },
+    { name: ["-w","--debug-dump"], description: "Display specified debug section contents; types: line, info, abbrev, pubnames, aranges, macro, frames, frames-interp, str, loc, Ranges" },
+    { name: ["-I","--histogram"], description: "When displaying symbols, show a histogram of bucket list lengths" },
+    { name: ["-v","--version"], description: "Display readelf version information" },
+    { name: ["-H","--help"], description: "Display the command-line options supported by readelf" },
+    { name: ["-W","--wide"], description: "Use wide line output" },
+  ],
+};

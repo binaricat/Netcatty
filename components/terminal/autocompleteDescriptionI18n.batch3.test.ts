@@ -125,7 +125,7 @@ test("batch 3 spot checks correct verified semantics and upstream wording", () =
   );
   assert.equal(
     traditional["Use delim as the field delimiter character instead of the tab character"],
-    "使用 delim 作為欄位分隔符，而不是製表符",
+    "使用 delim 作為欄位分隔符，而不是定位字元",
   );
 });
 

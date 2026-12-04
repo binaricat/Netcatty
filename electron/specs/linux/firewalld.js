@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "firewalld",
+  description: "Dynamic firewall manager",
+  options: [
+    { name: "--version", description: "Display the firewalld version" },
+    { name: "--help", description: "Display help information" },
+    { name: "--reload", description: "Reload rules, reapplying them after disconnecting all connections" },
+    { name: "--complete-reload", description: "Reload rules and immediately disconnect all connections" },
+    { name: "--runtime-to-permanent", description: "Save the current runtime configuration as permanent configuration" },
+    { name: "--get-default-zone", description: "Show the default zone" },
+    { name: "--set-default-zone", description: "Set the default zone", args: { name: "ZONE" } },
+    { name: "--get-zones", description: "Show all available zones" },
+    { name: "--get-active-zones", description: "Show all active zones" },
+    { name: "--zone", description: "Specify the zone to operate on", args: { name: "ZONE" } },
+    { name: "--add-service", description: "Add a service", args: { name: "SERVICE" } },
+    { name: "--remove-service", description: "Remove a service", args: { name: "SERVICE" } },
+    { name: "--add-port", description: "Add a port", args: { name: "PORT" } },
+    { name: "--remove-port", description: "Remove a port", args: { name: "PORT" } },
+    { name: "--list-services", description: "List services" },
+    { name: "--list-ports", description: "List ports" },
+    { name: "--list-all", description: "List all information" },
+    { name: "--list-all-zones", description: "List information for all zones" },
+  ],
+};

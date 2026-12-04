@@ -864,6 +864,14 @@ test("shouldAttemptRestoreCwd skips missing and windows-like cwd values", () => 
   assert.equal(shouldAttemptRestoreCwd({ enabled: true, session: { ...base, lastCwd: "~alice/project" }, isNetworkDevice: false }), false);
 });
 
+test("restore cwd rejects readline control bytes", () => {
+  const base = { ...session("s1"), status: "disconnected" as const, restoreState: "restored-disconnected" as const };
+  for (const lastCwd of ["/srv/app\b\bcd /tmp", "/srv/app\tx", "/srv/app\x7fx"]) {
+    assert.equal(shouldAttemptRestoreCwd({ enabled: true, session: { ...base, lastCwd }, isNetworkDevice: false }), false);
+    assert.equal(resolveRestoreCwdIntent({ enabled: true, session: { ...base, lastCwd }, isNetworkDevice: false }), null);
+  }
+});
+
 test("quoteRestoreCwdForShell treats cwd as shell data", () => {
   assert.equal(quoteRestoreCwdForShell("/srv/app"), "'/srv/app'");
   assert.equal(quoteRestoreCwdForShell("/srv/app dir"), "'/srv/app dir'");

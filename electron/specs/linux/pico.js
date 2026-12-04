@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "pico",
+  description: "A powerful full-screen text editor",
+  options: [
+    { name: "-b", description: "Enable the replace function" },
+    { name: "-d", description: "Enable the delete function" },
+    { name: "-e", description: "Use the complete file name" },
+    { name: "-f", description: "Support the F1, F2... function keys on the keyboard" },
+    { name: "-g", description: "Show the cursor" },
+    { name: "-h", description: "Online help" },
+    { name: "-j", description: "Enable the toggle function" },
+    { name: "-k", description: "By default, pico deletes the entire contents of the column at the cursor when the cut command is used" },
+    { name: "-m", description: "Enable mouse support; you can click the command list with the mouse" },
+    { name: "-n", description: "Set how often to check for new mail", args: { name: "间隔秒数" } },
+    { name: "-o", description: "Set the working directory", args: { name: "工作目录" } },
+    { name: "-q", description: "Ignore the preset values" },
+    { name: "-r", description: "Set the page width for editing files", args: { name: "编辑页宽" } },
+    { name: "-s", description: "Specify an alternate spell checker", args: { name: "拼字检查器" } },
+    { name: "-t", description: "Start in tool mode" },
+    { name: "-v", description: "Start in view mode; the user can only view, not edit, the file contents" },
+    { name: "-w", description: "Turn off automatic line wrapping so you can edit very long lines" },
+    { name: "-x", description: "Turn off the command list at the bottom of the screen" },
+    { name: "-z", description: "Allow pico to be interrupted with Ctrl+z and kept as a background job" },
+  ],
+};

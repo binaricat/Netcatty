@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "sosreport",
+  description: "Collect system configuration and diagnostic information",
+  options: [
+    { name: ["-l","--list-plugins"], description: "List all available plugins" },
+    { name: ["-n","--skip-plugins"], description: "Skip the specified plugins (separate multiple plugins with commas)" },
+    { name: ["-e","--enable-plugins"], description: "Enable the specified plugins (separate multiple plugins with commas)" },
+    { name: ["-o","--only-plugins"], description: "Run only the specified plugins (separate multiple plugins with commas)" },
+    { name: ["-a","--alloptions"], description: "Enable all plugin options" },
+    { name: ["-v","--verbose"], description: "Verbose output mode" },
+    { name: ["-q","--quiet"], description: "Quiet mode with reduced output" },
+    { name: "--batch", description: "Batch mode without prompting for user input" },
+    { name: "--build", description: "Collect system build information" },
+    { name: "--case-id", description: "Specify the case ID", args: { name: "CASE_ID" } },
+    { name: "--config-file", description: "Specify the path of the configuration file", args: { name: "CONFIG" } },
+    { name: "--debug", description: "Debug mode" },
+    { name: "--experimental", description: "Enable experimental plugins" },
+    { name: "--log-size", description: "Limit the log file size (MB)", args: { name: "SIZE" } },
+    { name: "--plugin-timeout", description: "Plugin timeout in seconds", args: { name: "TIMEOUT" } },
+    { name: "--since", description: "Collect logs starting from the specified date", args: { name: "DATE" } },
+    { name: "--tmp-dir", description: "Specify the temporary directory", args: { name: "DIR" } },
+    { name: "--verify", description: "Verify the integrity of the archive" },
+    { name: ["-z","--compression-type"], description: "Specify the compression type (gzip, bzip2, xz)" },
+  ],
+};

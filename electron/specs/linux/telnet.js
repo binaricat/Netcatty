@@ -1,0 +1,25 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "telnet",
+  description: "Log in to and manage remote hosts (test whether an IP port is reachable)",
+  options: [
+    { name: "-8", description: "Allow 8-bit character data, including input and output." },
+    { name: "-a", description: "Attempt to log in to the remote system automatically." },
+    { name: "-b", description: "Use an alias to specify the remote host name.", args: { name: "主机别名" } },
+    { name: "-c", description: "Do not read the .telnetrc file in the user's home directory." },
+    { name: "-d", description: "Enable debugging mode." },
+    { name: "-e", description: "Set the escape character.", args: { name: "脱离字符" } },
+    { name: "-E", description: "Filter out the escape character." },
+    { name: "-f", description: "This option has the same effect as specifying \"-F\"." },
+    { name: "-F", description: "With Kerberos V5 authentication, upload the local host's authentication data to the remote host." },
+    { name: "-k", description: "With Kerberos authentication, make the remote host use the specified realm name instead of its domain name.", args: { name: "域名" } },
+    { name: "-K", description: "Do not automatically log in to the remote host." },
+    { name: "-l", description: "Specify the user name for logging in to the remote host.", args: { name: "用户名称" } },
+    { name: "-L", description: "Allow 8-bit character output." },
+    { name: "-n", description: "Specify the file that records related information.", args: { name: "记录文件" } },
+    { name: "-r", description: "Use a user interface similar to the rlogin command." },
+    { name: "-S", description: "Set the IP TOS information required for the telnet connection.", args: { name: "服务类型" } },
+    { name: "-x", description: "Use data encryption if the host supports it." },
+    { name: "-X", description: "Disable the specified authentication type.", args: { name: "认证形态" } },
+  ],
+};

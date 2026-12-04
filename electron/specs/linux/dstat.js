@@ -1,0 +1,26 @@
+// Generated from linux-command reference docs; Linux-only.
+export default {
+  name: "dstat",
+  description: "A general-purpose system resource statistics tool",
+  options: [
+    { name: "-c", description: "Show CPU usage: system, user, idle, wait, interrupts, softirqs, etc." },
+    { name: "-C", description: "With multiple CPUs, display each CPU's status separately as needed, e.g. `-C 0,1` shows cpu0 and cpu1", args: { name: "cpus" } },
+    { name: "-d", description: "Show disk read/write data sizes" },
+    { name: "-D", description: "Include hda and total", args: { name: "hda,total" } },
+    { name: "-n", description: "Show network status" },
+    { name: "-N", description: "With multiple network cards, specify the network cards to display", args: { name: "eth1,total" } },
+    { name: "-l", description: "Show system load" },
+    { name: "-m", description: "Show memory usage" },
+    { name: "-g", description: "Show paging usage" },
+    { name: "-p", description: "Show process status" },
+    { name: "-s", description: "Show swap space usage" },
+    { name: "-S", description: "Similar to -D/-N" },
+    { name: "-r", description: "Show I/O requests" },
+    { name: "-y", description: "Show system status" },
+    { name: "--ipc", description: "Show IPC message queues, signals, and related information" },
+    { name: "--socket", description: "Show TCP and UDP port status" },
+    { name: "-a", description: "This is the default option, equivalent to -cdngy" },
+    { name: "-v", description: "Equivalent to -pmgdsc -D total" },
+    { name: "--output", description: "Redirect status information in CSV format to the specified file for later viewing, e.g. `dstat --output /root/dstat.csv`", args: { name: "文件" } },
+  ],
+};
