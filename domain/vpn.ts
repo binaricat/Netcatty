@@ -1,21 +1,29 @@
 import {
+  composeOvpnContent,
   extractOvpnExternalFileRefs,
   inlineOvpnExternalFiles,
   parseOvpnConfig,
   redactOvpnSecrets,
+  splitOvpnContent,
+  stripOvpnExternalDirective,
   type OvpnExternalFileRef,
+  type OvpnSplitParts,
+  type OvpnTlsKeyMode,
   type ParsedOvpnConfig,
 } from "@/domain/ovpnParser.shared.cjs";
 import { isEncryptedCredentialPlaceholder, sanitizeCredentialValue } from "./credentials";
 import type { GroupConfig, Host, OpenVpnConfig, VpnProfile } from "./models";
 
 export {
+  composeOvpnContent,
   extractOvpnExternalFileRefs,
   inlineOvpnExternalFiles,
   parseOvpnConfig,
   redactOvpnSecrets,
+  splitOvpnContent,
+  stripOvpnExternalDirective,
 };
-export type { OvpnExternalFileRef, ParsedOvpnConfig };
+export type { OvpnExternalFileRef, OvpnSplitParts, OvpnTlsKeyMode, ParsedOvpnConfig };
 
 export const DEFAULT_VPN_IDLE_TIMEOUT_SEC = 300;
 

@@ -1,7 +1,13 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  FileCode2,
+  FileKey2,
   FileUp,
+  FolderOpen,
+  Layers,
   Loader2,
   Pencil,
   PlugZap,
@@ -10,16 +16,22 @@ import {
   Shield,
   ShieldCheck,
   Trash2,
+  X,
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
 import { useVpnTunnels } from "../application/state/useVpnTunnels";
 import {
+  composeOvpnContent,
   DEFAULT_VPN_IDLE_TIMEOUT_SEC,
   formatVpnProfileEndpoint,
   getVpnProfileAuthBadges,
   removeVpnProfileReferences,
+  splitOvpnContent,
+  stripOvpnExternalDirective,
   validateOpenVpnConfig,
+  type OvpnSplitParts,
+  type OvpnTlsKeyMode,
 } from "../domain/vpn";
 import { sortByVaultOrder } from "../domain/vaultOrder";
 import { cn } from "../lib/utils";
@@ -41,6 +53,13 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./ui/select";
 import { Textarea } from "./ui/textarea";
 import { toast } from "./ui/toast";
 import { VaultEntityIcon } from "./vault/VaultEntityIcon";
@@ -132,6 +151,148 @@ const StatusPill: React.FC<{ status?: VpnTunnelStatus }> = ({ status }) => {
   );
 };
 
+type CertSlotKey = "ca" | "cert" | "key" | "tlsKey" | "extraCerts";
+
+const EMPTY_SPLIT_PARTS: OvpnSplitParts = {
+  configBody: "",
+  ca: "",
+  cert: "",
+  key: "",
+  tlsKeyMode: "none",
+  tlsKey: "",
+  keyDirection: null,
+  extraCerts: "",
+};
+
+interface CertKeySlotProps {
+  label: string;
+  tagHint: string;
+  value: string;
+  required?: boolean;
+  missingFilePath?: string;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onChange: (value: string) => void;
+  onLoadFile: () => void;
+  onClear: () => void;
+  placeholder: string;
+  extraControls?: React.ReactNode;
+  disabled?: boolean;
+}
+
+const CertKeySlot: React.FC<CertKeySlotProps> = ({
+  label,
+  tagHint,
+  value,
+  required = false,
+  missingFilePath,
+  expanded,
+  onToggleExpand,
+  onChange,
+  onLoadFile,
+  onClear,
+  placeholder,
+  extraControls,
+  disabled = false,
+}) => {
+  const { t } = useI18n();
+  const hasValue = value.trim().length > 0;
+  const canClear = hasValue || Boolean(missingFilePath);
+
+  return (
+    <div className="px-3 py-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <FileKey2 size={13} className="shrink-0 text-muted-foreground" />
+          <span className="text-xs font-medium truncate">{label}</span>
+          <span className="text-[10px] font-mono text-muted-foreground/80 hidden sm:inline">
+            {tagHint}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {!disabled && (
+            <>
+              {hasValue ? (
+                <Badge
+                  variant="outline"
+                  className="h-5 px-1.5 text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                >
+                  {t("vpn.editor.statusLoaded")}
+                </Badge>
+              ) : missingFilePath ? (
+                <Badge
+                  variant="outline"
+                  className="h-5 px-1.5 text-[10px] max-w-[140px] truncate border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                  title={missingFilePath}
+                >
+                  {t("vpn.editor.statusMissingFile", { file: missingFilePath })}
+                </Badge>
+              ) : required ? (
+                <Badge
+                  variant="outline"
+                  className="h-5 px-1.5 text-[10px] border-destructive/40 bg-destructive/10 text-destructive"
+                >
+                  {t("vpn.editor.statusRequired")}
+                </Badge>
+              ) : (
+                <Badge variant="secondary" className="h-5 px-1.5 text-[10px] text-muted-foreground">
+                  {t("common.optional")}
+                </Badge>
+              )}
+
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                title={t("vpn.editor.loadFile")}
+                onClick={onLoadFile}
+              >
+                <FolderOpen size={13} />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                title={t("common.edit")}
+                onClick={onToggleExpand}
+              >
+                {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </Button>
+              {canClear && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                  title={t("vpn.editor.clearField")}
+                  onClick={onClear}
+                >
+                  <X size={13} />
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {extraControls}
+
+      {!disabled && expanded && (
+        <Textarea
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          className="font-mono text-[11px] leading-relaxed min-h-[112px] bg-background"
+          spellCheck={false}
+        />
+      )}
+    </div>
+  );
+};
+
 export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
   vpnProfiles,
   hosts,
@@ -147,11 +308,15 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
     disconnectVpn,
     testVpnConnection,
     importOvpnFile,
+    pickVpnKeyFile,
   } = useVpnTunnels();
 
   const [search, setSearch] = useState("");
   const [editingProfile, setEditingProfile] = useState<VpnProfile | null>(null);
   const [isNewProfile, setIsNewProfile] = useState(false);
+  const [editorMode, setEditorMode] = useState<"split" | "raw">("split");
+  const [splitParts, setSplitParts] = useState<OvpnSplitParts>(EMPTY_SPLIT_PARTS);
+  const [expandedSlots, setExpandedSlots] = useState<Partial<Record<CertSlotKey, boolean>>>({});
   const [deleteTarget, setDeleteTarget] = useState<VpnProfile | null>(null);
   const [busyProfileId, setBusyProfileId] = useState<string | null>(null);
   const [testingEditor, setTestingEditor] = useState(false);
@@ -182,8 +347,128 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
     });
   }, [orderedProfiles, search]);
 
+  const applySplitParts = (nextParts: OvpnSplitParts) => {
+    setSplitParts(nextParts);
+    const composed = composeOvpnContent(nextParts);
+    setEditingProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            openvpn: {
+              ...prev.openvpn,
+              ovpnContent: composed,
+            },
+          }
+        : prev,
+    );
+  };
+
+  const handleSwitchEditorMode = (nextMode: "split" | "raw") => {
+    if (nextMode === editorMode) return;
+    if (nextMode === "split") {
+      setSplitParts(splitOvpnContent(editingProfile?.openvpn?.ovpnContent || ""));
+    }
+    setEditorMode(nextMode);
+  };
+
+  const toggleSlotExpanded = (slot: CertSlotKey) => {
+    setExpandedSlots((prev) => ({ ...prev, [slot]: !prev[slot] }));
+  };
+
+  const handleConfigBodyChange = (nextBody: string) => {
+    // If a user pastes a unified `.ovpn` containing inline cert/key blocks into
+    // Config Directives, automatically extract them into the cert/key slots.
+    if (/<\/(ca|cert|key|tls-auth|tls-crypt|extra-certs)>/i.test(nextBody)) {
+      const pasted = splitOvpnContent(nextBody);
+      applySplitParts({
+        configBody: pasted.configBody,
+        ca: pasted.ca || splitParts.ca,
+        cert: pasted.cert || splitParts.cert,
+        key: pasted.key || splitParts.key,
+        extraCerts: pasted.extraCerts || splitParts.extraCerts,
+        tlsKeyMode: pasted.tlsKey
+          ? pasted.tlsKeyMode
+          : pasted.tlsKeyMode !== "none" && !splitParts.tlsKey
+            ? pasted.tlsKeyMode
+            : splitParts.tlsKeyMode,
+        tlsKey: pasted.tlsKey || splitParts.tlsKey,
+        keyDirection:
+          pasted.keyDirection !== null ? pasted.keyDirection : splitParts.keyDirection,
+      });
+      return;
+    }
+    applySplitParts({ ...splitParts, configBody: nextBody });
+  };
+
+  const handleLoadSlotFile = async (slot: CertSlotKey, pickerTitle: string) => {
+    const res = await pickVpnKeyFile(pickerTitle);
+    if (res.canceled) return;
+    if (res.error || res.content === undefined) {
+      toast.error(res.error || t("vpn.importFailed"));
+      return;
+    }
+    const content = res.content.trim();
+    if (slot === "tlsKey") {
+      applySplitParts({
+        ...splitParts,
+        tlsKeyMode: splitParts.tlsKeyMode === "none" ? "tls-auth" : splitParts.tlsKeyMode,
+        tlsKey: content,
+      });
+    } else {
+      applySplitParts({
+        ...splitParts,
+        [slot]: content,
+      });
+    }
+    toast.success(t("vpn.editor.loadedFileToast", { file: res.fileName || pickerTitle }));
+  };
+
+  const handleClearSlot = (slot: CertSlotKey) => {
+    if (slot === "tlsKey") {
+      applySplitParts({
+        ...splitParts,
+        configBody: stripOvpnExternalDirective(splitParts.configBody, [
+          "tls-auth",
+          "tls-crypt",
+          "key-direction",
+        ]),
+        tlsKey: "",
+      });
+      return;
+    }
+    const directive = slot === "extraCerts" ? "extra-certs" : slot;
+    applySplitParts({
+      ...splitParts,
+      configBody: stripOvpnExternalDirective(splitParts.configBody, directive),
+      [slot]: "",
+    });
+  };
+
+  const handleTlsKeyModeChange = (nextMode: OvpnTlsKeyMode) => {
+    if (nextMode === "none") {
+      applySplitParts({
+        ...splitParts,
+        configBody: stripOvpnExternalDirective(splitParts.configBody, [
+          "tls-auth",
+          "tls-crypt",
+          "key-direction",
+        ]),
+        tlsKeyMode: "none",
+      });
+      return;
+    }
+    if (splitParts.tlsKeyMode === "none" && !splitParts.tlsKey.trim()) {
+      setExpandedSlots((prev) => ({ ...prev, tlsKey: true }));
+    }
+    applySplitParts({
+      ...splitParts,
+      tlsKeyMode: nextMode,
+    });
+  };
+
   const openNewEditor = (prefill?: Partial<VpnProfile>) => {
     const base = createDraftVpnProfile();
+    const initialOvpn = prefill?.openvpn?.ovpnContent || base.openvpn?.ovpnContent || "";
     setEditingProfile({
       ...base,
       ...prefill,
@@ -192,15 +477,19 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
         ...(prefill?.openvpn || {}),
       },
     });
+    setSplitParts(splitOvpnContent(initialOvpn));
+    setEditorMode("split");
+    setExpandedSlots({});
     setIsNewProfile(true);
     setTestResult(null);
   };
 
   const openEditEditor = (profile: VpnProfile) => {
+    const ovpnContent = profile.openvpn?.ovpnContent || "";
     setEditingProfile({
       ...profile,
       openvpn: {
-        ovpnContent: profile.openvpn?.ovpnContent || "",
+        ovpnContent,
         username: profile.openvpn?.username,
         password: profile.openvpn?.password,
         privateKeyPassphrase: profile.openvpn?.privateKeyPassphrase,
@@ -209,6 +498,9 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
           profile.openvpn?.idleTimeoutSec ?? DEFAULT_VPN_IDLE_TIMEOUT_SEC,
       },
     });
+    setSplitParts(splitOvpnContent(ovpnContent));
+    setEditorMode("split");
+    setExpandedSlots({});
     setIsNewProfile(false);
     setTestResult(null);
     setImportNotes(null);
@@ -235,6 +527,8 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
           ovpnContent: res.ovpnContent,
         },
       });
+      setSplitParts(splitOvpnContent(res.ovpnContent));
+      setExpandedSlots({});
     } else {
       openNewEditor({
         label: res.label || "OpenVPN",
@@ -258,6 +552,16 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
     if (!editingProfile?.openvpn) return null;
     return validateOpenVpnConfig(editingProfile.openvpn);
   }, [editingProfile]);
+
+  const missingFileByDirective = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const ref of editorValidation?.parsed.externalFiles || []) {
+      if (!map[ref.directive]) {
+        map[ref.directive] = ref.filePath;
+      }
+    }
+    return map;
+  }, [editorValidation]);
 
   const handleSaveProfile = () => {
     if (!editingProfile) return;
@@ -550,6 +854,8 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
           setImportNotes(null);
         }}
         title={isNewProfile ? t("vpn.editor.createTitle") : t("vpn.editor.editTitle")}
+        width="w-[460px]"
+        resizable
       >
         {editingProfile && (
           <>
@@ -565,34 +871,239 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
                 />
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium">{t("vpn.editor.ovpnConfig")}</label>
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center rounded-md border border-border/70 bg-secondary/40 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchEditorMode("split")}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                        editorMode === "split"
+                          ? "bg-background text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <Layers size={12} />
+                      {t("vpn.editor.modeSplit")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchEditorMode("raw")}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                        editorMode === "raw"
+                          ? "bg-background text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <FileCode2 size={12} />
+                      {t("vpn.editor.modeRaw")}
+                    </button>
+                  </div>
+
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="h-7 text-xs"
+                    className="h-7 text-xs shrink-0"
                     onClick={() => void handleImportOvpn(true)}
                   >
                     <FileUp size={12} className="mr-1.5" />
                     {t("vpn.importOvpn")}
                   </Button>
                 </div>
-                <Textarea
-                  value={editingProfile.openvpn?.ovpnContent || ""}
-                  onChange={(e) =>
-                    setEditingProfile({
-                      ...editingProfile,
-                      openvpn: {
-                        ...editingProfile.openvpn,
-                        ovpnContent: e.target.value,
-                      },
-                    })
-                  }
-                  placeholder={t("vpn.editor.ovpnPlaceholder")}
-                  className="font-mono text-xs min-h-[180px]"
-                />
+
+                {editorMode === "split" ? (
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium">
+                        {t("vpn.editor.configDirectives")}
+                      </label>
+                      <Textarea
+                        value={splitParts.configBody}
+                        onChange={(e) => handleConfigBodyChange(e.target.value)}
+                        placeholder={t("vpn.editor.configDirectivesPlaceholder")}
+                        className="font-mono text-xs leading-relaxed min-h-[148px]"
+                        spellCheck={false}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium">
+                        {t("vpn.editor.certsAndKeys")}
+                      </label>
+                      <div className="rounded-lg border border-border/70 divide-y divide-border/60 bg-secondary/20">
+                        <CertKeySlot
+                          label={t("vpn.editor.caCert")}
+                          tagHint="<ca>"
+                          value={splitParts.ca}
+                          required
+                          missingFilePath={missingFileByDirective["ca"]}
+                          expanded={Boolean(expandedSlots.ca)}
+                          onToggleExpand={() => toggleSlotExpanded("ca")}
+                          onChange={(ca) => applySplitParts({ ...splitParts, ca })}
+                          onLoadFile={() => void handleLoadSlotFile("ca", t("vpn.editor.caCert"))}
+                          onClear={() => handleClearSlot("ca")}
+                          placeholder={"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"}
+                        />
+
+                        <CertKeySlot
+                          label={t("vpn.editor.clientCert")}
+                          tagHint="<cert>"
+                          value={splitParts.cert}
+                          missingFilePath={missingFileByDirective["cert"]}
+                          expanded={Boolean(expandedSlots.cert)}
+                          onToggleExpand={() => toggleSlotExpanded("cert")}
+                          onChange={(cert) => applySplitParts({ ...splitParts, cert })}
+                          onLoadFile={() =>
+                            void handleLoadSlotFile("cert", t("vpn.editor.clientCert"))
+                          }
+                          onClear={() => handleClearSlot("cert")}
+                          placeholder={"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"}
+                        />
+
+                        <CertKeySlot
+                          label={t("vpn.editor.clientKey")}
+                          tagHint="<key>"
+                          value={splitParts.key}
+                          missingFilePath={missingFileByDirective["key"]}
+                          expanded={Boolean(expandedSlots.key)}
+                          onToggleExpand={() => toggleSlotExpanded("key")}
+                          onChange={(key) => applySplitParts({ ...splitParts, key })}
+                          onLoadFile={() =>
+                            void handleLoadSlotFile("key", t("vpn.editor.clientKey"))
+                          }
+                          onClear={() => handleClearSlot("key")}
+                          placeholder={"-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"}
+                        />
+
+                        <CertKeySlot
+                          label={t("vpn.editor.tlsKey")}
+                          tagHint={
+                            splitParts.tlsKeyMode === "none"
+                              ? "tls-auth / tls-crypt"
+                              : `<${splitParts.tlsKeyMode}>`
+                          }
+                          value={splitParts.tlsKey}
+                          missingFilePath={
+                            missingFileByDirective["tls-auth"] ||
+                            missingFileByDirective["tls-crypt"]
+                          }
+                          disabled={splitParts.tlsKeyMode === "none"}
+                          expanded={Boolean(expandedSlots.tlsKey)}
+                          onToggleExpand={() => toggleSlotExpanded("tlsKey")}
+                          onChange={(tlsKey) => applySplitParts({ ...splitParts, tlsKey })}
+                          onLoadFile={() =>
+                            void handleLoadSlotFile("tlsKey", t("vpn.editor.tlsKey"))
+                          }
+                          onClear={() => handleClearSlot("tlsKey")}
+                          placeholder={
+                            "-----BEGIN OpenVPN Static key V1-----\n...\n-----END OpenVPN Static key V1-----"
+                          }
+                          extraControls={
+                            <div className="flex items-center gap-2 pt-0.5">
+                              <Select
+                                value={splitParts.tlsKeyMode}
+                                onValueChange={(v) =>
+                                  handleTlsKeyModeChange(v as OvpnTlsKeyMode)
+                                }
+                              >
+                                <SelectTrigger className="h-7 text-xs flex-1">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="none">
+                                    {t("vpn.editor.tlsKeyModeNone")}
+                                  </SelectItem>
+                                  <SelectItem value="tls-auth">tls-auth</SelectItem>
+                                  <SelectItem value="tls-crypt">tls-crypt</SelectItem>
+                                </SelectContent>
+                              </Select>
+
+                              {splitParts.tlsKeyMode === "tls-auth" && (
+                                <Select
+                                  value={
+                                    splitParts.keyDirection === 0
+                                      ? "0"
+                                      : splitParts.keyDirection === 1
+                                        ? "1"
+                                        : "bidirectional"
+                                  }
+                                  onValueChange={(v) =>
+                                    applySplitParts({
+                                      ...splitParts,
+                                      keyDirection: v === "0" ? 0 : v === "1" ? 1 : null,
+                                    })
+                                  }
+                                >
+                                  <SelectTrigger className="h-7 text-xs w-[148px]">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="1">
+                                      {t("vpn.editor.keyDirection")}: 1
+                                    </SelectItem>
+                                    <SelectItem value="0">
+                                      {t("vpn.editor.keyDirection")}: 0
+                                    </SelectItem>
+                                    <SelectItem value="bidirectional">
+                                      {t("vpn.editor.keyDirectionBidirectional")}
+                                    </SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              )}
+                            </div>
+                          }
+                        />
+
+                        {(splitParts.extraCerts.trim().length > 0 ||
+                          Boolean(missingFileByDirective["extra-certs"])) && (
+                          <CertKeySlot
+                            label={t("vpn.editor.extraCerts")}
+                            tagHint="<extra-certs>"
+                            value={splitParts.extraCerts}
+                            missingFilePath={missingFileByDirective["extra-certs"]}
+                            expanded={Boolean(expandedSlots.extraCerts)}
+                            onToggleExpand={() => toggleSlotExpanded("extraCerts")}
+                            onChange={(extraCerts) =>
+                              applySplitParts({ ...splitParts, extraCerts })
+                            }
+                            onLoadFile={() =>
+                              void handleLoadSlotFile(
+                                "extraCerts",
+                                t("vpn.editor.extraCerts"),
+                              )
+                            }
+                            onClear={() => handleClearSlot("extraCerts")}
+                            placeholder={"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium">
+                      {t("vpn.editor.ovpnConfig")}
+                    </label>
+                    <Textarea
+                      value={editingProfile.openvpn?.ovpnContent || ""}
+                      onChange={(e) =>
+                        setEditingProfile({
+                          ...editingProfile,
+                          openvpn: {
+                            ...editingProfile.openvpn,
+                            ovpnContent: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder={t("vpn.editor.ovpnPlaceholder")}
+                      className="font-mono text-xs leading-relaxed min-h-[260px]"
+                      spellCheck={false}
+                    />
+                  </div>
+                )}
 
                 {importNotes && importNotes.inlined.length > 0 && (
                   <div className="rounded-md bg-emerald-500/10 border border-emerald-500/30 p-2 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
@@ -635,9 +1146,9 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium">
+              <div className="grid grid-cols-2 gap-3 items-end">
+                <div className="space-y-1.5 min-w-0">
+                  <label className="block text-xs font-medium truncate">
                     {t("vpn.editor.username")}
                     {!editorValidation?.parsed.authUserPass && (
                       <span className="text-muted-foreground font-normal ml-1">
@@ -659,8 +1170,8 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
                     autoComplete="off"
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium">
+                <div className="space-y-1.5 min-w-0">
+                  <label className="block text-xs font-medium truncate">
                     {t("vpn.editor.password")}
                     {!editorValidation?.parsed.authUserPass && (
                       <span className="text-muted-foreground font-normal ml-1">
@@ -685,9 +1196,12 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium">
+              <div className="grid grid-cols-2 gap-3 items-end">
+                <div className="space-y-1.5 min-w-0">
+                  <label
+                    className="block text-xs font-medium truncate"
+                    title={`${t("vpn.editor.keyPassphrase")} (${t("common.optional")})`}
+                  >
                     {t("vpn.editor.keyPassphrase")}{" "}
                     <span className="text-muted-foreground font-normal">
                       ({t("common.optional")})
@@ -708,8 +1222,10 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
                     autoComplete="new-password"
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium">{t("vpn.editor.idleTimeout")}</label>
+                <div className="space-y-1.5 min-w-0">
+                  <label className="block text-xs font-medium truncate">
+                    {t("vpn.editor.idleTimeout")}
+                  </label>
                   <Input
                     type="number"
                     min={0}

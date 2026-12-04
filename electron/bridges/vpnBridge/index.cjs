@@ -154,6 +154,49 @@ function registerHandlers(ipcMain, options = {}) {
         };
       }
     });
+
+    ipcMain.handle("netcatty:vpn:pickKeyFile", async (event, payload) => {
+      try {
+        const win =
+          BrowserWindow?.fromWebContents?.(event.sender) ||
+          BrowserWindow?.getFocusedWindow?.() ||
+          undefined;
+        const title =
+          typeof payload?.title === "string" && payload.title.trim()
+            ? payload.title.trim()
+            : "Select Certificate or Key File";
+        const result = await dialog.showOpenDialog(win, {
+          title,
+          properties: ["openFile"],
+          filters: [
+            { name: "Certificates & Keys", extensions: ["crt", "cer", "pem", "key", "txt"] },
+            { name: "All Files", extensions: ["*"] },
+          ],
+        });
+        if (result.canceled || !result.filePaths?.[0]) {
+          return { canceled: true };
+        }
+        const selectedPath = result.filePaths[0];
+        const stat = fs.statSync(selectedPath);
+        if (!stat.isFile()) {
+          return { canceled: false, error: "Selected path is not a file." };
+        }
+        if (stat.size > MAX_OVPN_FILE_BYTES) {
+          return { canceled: false, error: "Selected file exceeds the 1 MB size limit." };
+        }
+        const content = fs.readFileSync(selectedPath, "utf8");
+        return {
+          canceled: false,
+          fileName: path.basename(selectedPath),
+          content,
+        };
+      } catch (err) {
+        return {
+          canceled: false,
+          error: err?.message || String(err),
+        };
+      }
+    });
   }
 
   if (terminalWorkerManager) {

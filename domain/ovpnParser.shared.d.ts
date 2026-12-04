@@ -52,6 +52,19 @@ declare module "./ovpnParser.shared.cjs" {
     errors: string[];
   }
 
+  export type OvpnTlsKeyMode = "none" | "tls-auth" | "tls-crypt";
+
+  export interface OvpnSplitParts {
+    configBody: string;
+    ca: string;
+    cert: string;
+    key: string;
+    tlsKeyMode: OvpnTlsKeyMode;
+    tlsKey: string;
+    keyDirection: 0 | 1 | null;
+    extraCerts: string;
+  }
+
   export function tokenizeOvpnLine(rawLine: string): string[];
   export function normalizeOvpnProto(rawProto: string | undefined): "tcp" | "udp" | null;
   export function parseOvpnConfig(rawText: string): ParsedOvpnConfig;
@@ -61,6 +74,12 @@ declare module "./ovpnParser.shared.cjs" {
     fileContentsByDirective: Record<string, string>,
   ): string;
   export function redactOvpnSecrets(rawText: string): string;
+  export function splitOvpnContent(rawText: string): OvpnSplitParts;
+  export function composeOvpnContent(parts: Partial<OvpnSplitParts>): string;
+  export function stripOvpnExternalDirective(
+    rawText: string,
+    directives: string | string[],
+  ): string;
 }
 
 declare module "@/domain/ovpnParser.shared.cjs" {
@@ -117,6 +136,19 @@ declare module "@/domain/ovpnParser.shared.cjs" {
     errors: string[];
   }
 
+  export type OvpnTlsKeyMode = "none" | "tls-auth" | "tls-crypt";
+
+  export interface OvpnSplitParts {
+    configBody: string;
+    ca: string;
+    cert: string;
+    key: string;
+    tlsKeyMode: OvpnTlsKeyMode;
+    tlsKey: string;
+    keyDirection: 0 | 1 | null;
+    extraCerts: string;
+  }
+
   export function tokenizeOvpnLine(rawLine: string): string[];
   export function normalizeOvpnProto(rawProto: string | undefined): "tcp" | "udp" | null;
   export function parseOvpnConfig(rawText: string): ParsedOvpnConfig;
@@ -126,4 +158,10 @@ declare module "@/domain/ovpnParser.shared.cjs" {
     fileContentsByDirective: Record<string, string>,
   ): string;
   export function redactOvpnSecrets(rawText: string): string;
+  export function splitOvpnContent(rawText: string): OvpnSplitParts;
+  export function composeOvpnContent(parts: Partial<OvpnSplitParts>): string;
+  export function stripOvpnExternalDirective(
+    rawText: string,
+    directives: string | string[],
+  ): string;
 }

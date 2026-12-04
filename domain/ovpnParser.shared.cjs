@@ -31,6 +31,15 @@ const SECRET_INLINE_TAGS = new Set([
   "pkcs12",
 ]);
 
+const SPLITTABLE_BLOCK_TAGS = new Set([
+  "ca",
+  "cert",
+  "key",
+  "tls-auth",
+  "tls-crypt",
+  "extra-certs",
+]);
+
 /**
  * Tokenize a single OpenVPN directive line supporting single/double quotes and
  * backslash escapes, and stripping trailing `#` / `;` comments outside quotes.
@@ -605,6 +614,295 @@ function redactOvpnSecrets(rawText) {
   return out.join("\n");
 }
 
+/**
+ * Split an `.ovpn` configuration into clean config directives plus separate
+ * certificate/key fields so editors can display and modify them independently.
+ * Unclosed blocks and unsupported block types (`<secret>`, `<pkcs12>`,
+ * `<tls-crypt-v2>`) are preserved in `configBody` so validation still reports them.
+ *
+ * @param {string} rawText
+ */
+function splitOvpnContent(rawText) {
+  const lines = String(rawText || "").split(/\r?\n/);
+  const bodyLines = [];
+  const blocks = Object.create(null);
+
+  let activeTag = null;
+  let activeContentLines = [];
+  let activeRawLines = [];
+  let explicitKeyDirection;
+  let externalTlsMode = null;
+  let externalKeyDirection;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (activeTag) {
+      activeRawLines.push(rawLine);
+      if (trimmed.toLowerCase() === `</${activeTag}>`) {
+        blocks[activeTag] = activeContentLines.join("\n").trim();
+        activeTag = null;
+        activeContentLines = [];
+        activeRawLines = [];
+      } else {
+        activeContentLines.push(rawLine);
+      }
+      continue;
+    }
+
+    const openMatch = trimmed.match(/^<([a-z0-9-]+)>$/i);
+    if (openMatch && SPLITTABLE_BLOCK_TAGS.has(openMatch[1].toLowerCase())) {
+      activeTag = openMatch[1].toLowerCase();
+      activeContentLines = [];
+      activeRawLines = [rawLine];
+      continue;
+    }
+
+    if (trimmed && !trimmed.startsWith("#") && !trimmed.startsWith(";")) {
+      const tokens = tokenizeOvpnLine(rawLine);
+      const directive = tokens[0]?.toLowerCase();
+
+      if (directive === "key-direction") {
+        if (tokens[1] === "0") explicitKeyDirection = 0;
+        else if (tokens[1] === "1") explicitKeyDirection = 1;
+        else if (tokens[1]?.toLowerCase() === "bidirectional") explicitKeyDirection = null;
+        continue;
+      }
+
+      if (directive === "tls-auth" && tokens[1] && tokens[1] !== "[inline]") {
+        if (!externalTlsMode) externalTlsMode = "tls-auth";
+        if (tokens[2] === "0") externalKeyDirection = 0;
+        else if (tokens[2] === "1") externalKeyDirection = 1;
+      } else if (directive === "tls-crypt" && tokens[1] && tokens[1] !== "[inline]") {
+        externalTlsMode = "tls-crypt";
+      }
+    }
+
+    bodyLines.push(rawLine);
+  }
+
+  // Preserve any unclosed block verbatim so validation reports the syntax error.
+  if (activeTag && activeRawLines.length > 0) {
+    bodyLines.push(...activeRawLines);
+  }
+
+  // Collapse consecutive blank lines left behind by removed inline blocks.
+  const compactBodyLines = [];
+  let prevBlank = false;
+  for (const line of bodyLines) {
+    const isBlank = line.trim().length === 0;
+    if (isBlank) {
+      if (!prevBlank && compactBodyLines.length > 0) {
+        compactBodyLines.push("");
+      }
+      prevBlank = true;
+    } else {
+      compactBodyLines.push(line);
+      prevBlank = false;
+    }
+  }
+  while (compactBodyLines.length > 0 && compactBodyLines[compactBodyLines.length - 1] === "") {
+    compactBodyLines.pop();
+  }
+
+  let tlsKeyMode = "none";
+  let tlsKey = "";
+  if (blocks["tls-crypt"]) {
+    tlsKeyMode = "tls-crypt";
+    tlsKey = blocks["tls-crypt"];
+  } else if (blocks["tls-auth"]) {
+    tlsKeyMode = "tls-auth";
+    tlsKey = blocks["tls-auth"];
+  } else if (externalTlsMode) {
+    tlsKeyMode = externalTlsMode;
+    tlsKey = "";
+  }
+
+  const keyDirection =
+    explicitKeyDirection !== undefined
+      ? explicitKeyDirection
+      : externalKeyDirection !== undefined
+        ? externalKeyDirection
+        : null;
+
+  return {
+    configBody: compactBodyLines.join("\n"),
+    ca: blocks["ca"] || "",
+    cert: blocks["cert"] || "",
+    key: blocks["key"] || "",
+    tlsKeyMode,
+    tlsKey,
+    keyDirection,
+    extraCerts: blocks["extra-certs"] || "",
+  };
+}
+
+/**
+ * Strip matching external-file or standalone directives (outside inline blocks)
+ * from an `.ovpn` config snippet.
+ *
+ * @param {string} rawText
+ * @param {string | string[]} directives
+ * @returns {string}
+ */
+function stripOvpnExternalDirective(rawText, directives) {
+  const targetSet = new Set(
+    (Array.isArray(directives) ? directives : [directives])
+      .filter(Boolean)
+      .map((d) => String(d).toLowerCase()),
+  );
+  if (targetSet.size === 0) return String(rawText || "");
+
+  const lines = String(rawText || "").split(/\r?\n/);
+  const out = [];
+  let insideInlineTag = null;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (insideInlineTag) {
+      out.push(rawLine);
+      if (trimmed.toLowerCase() === `</${insideInlineTag}>`) {
+        insideInlineTag = null;
+      }
+      continue;
+    }
+
+    const openMatch = trimmed.match(/^<([a-z0-9-]+)>$/i);
+    if (openMatch && INLINE_BLOCK_TAGS.has(openMatch[1].toLowerCase())) {
+      insideInlineTag = openMatch[1].toLowerCase();
+      out.push(rawLine);
+      continue;
+    }
+
+    if (trimmed && !trimmed.startsWith("#") && !trimmed.startsWith(";")) {
+      const tokens = tokenizeOvpnLine(rawLine);
+      const directive = tokens[0]?.toLowerCase();
+      if (directive && targetSet.has(directive)) {
+        continue;
+      }
+    }
+
+    out.push(rawLine);
+  }
+
+  return out.join("\n");
+}
+
+/**
+ * Recombine split OpenVPN config directives and certificate/key fields back into
+ * a canonical self-contained `.ovpn` configuration string.
+ *
+ * @param {{
+ *   configBody?: string,
+ *   ca?: string,
+ *   cert?: string,
+ *   key?: string,
+ *   tlsKeyMode?: "none" | "tls-auth" | "tls-crypt",
+ *   tlsKey?: string,
+ *   keyDirection?: 0 | 1 | null,
+ *   extraCerts?: string,
+ * }} parts
+ * @returns {string}
+ */
+function composeOvpnContent(parts) {
+  const caText = String(parts?.ca || "").trim();
+  const certText = String(parts?.cert || "").trim();
+  const keyText = String(parts?.key || "").trim();
+  const extraCertsText = String(parts?.extraCerts || "").trim();
+  const tlsKeyMode =
+    parts?.tlsKeyMode === "tls-auth" || parts?.tlsKeyMode === "tls-crypt"
+      ? parts.tlsKeyMode
+      : "none";
+  const tlsKeyText = tlsKeyMode === "none" ? "" : String(parts?.tlsKey || "").trim();
+  const keyDirection =
+    parts?.keyDirection === 0 || parts?.keyDirection === 1 ? parts.keyDirection : null;
+
+  const directivesToReplace = new Set();
+  if (caText) directivesToReplace.add("ca");
+  if (certText) directivesToReplace.add("cert");
+  if (keyText) directivesToReplace.add("key");
+  if (extraCertsText) directivesToReplace.add("extra-certs");
+  if (tlsKeyText) {
+    directivesToReplace.add("tls-auth");
+    directivesToReplace.add("tls-crypt");
+    directivesToReplace.add("key-direction");
+  }
+
+  const lines = String(parts?.configBody || "").split(/\r?\n/);
+  const cleanedLines = [];
+  let skipTag = null;
+  let pendingBlockLines = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (skipTag) {
+      pendingBlockLines.push(rawLine);
+      if (trimmed.toLowerCase() === `</${skipTag}>`) {
+        skipTag = null;
+        pendingBlockLines = [];
+      }
+      continue;
+    }
+
+    const openMatch = trimmed.match(/^<([a-z0-9-]+)>$/i);
+    if (openMatch) {
+      const tag = openMatch[1].toLowerCase();
+      if (SPLITTABLE_BLOCK_TAGS.has(tag)) {
+        skipTag = tag;
+        pendingBlockLines = [rawLine];
+        continue;
+      }
+    }
+
+    if (trimmed && !trimmed.startsWith("#") && !trimmed.startsWith(";")) {
+      const tokens = tokenizeOvpnLine(rawLine);
+      const directive = tokens[0]?.toLowerCase();
+      if (directive && directivesToReplace.has(directive)) {
+        continue;
+      }
+    }
+
+    cleanedLines.push(rawLine);
+  }
+
+  // Keep unclosed inline blocks intact so validation surfaces the error.
+  if (skipTag && pendingBlockLines.length > 0) {
+    cleanedLines.push(...pendingBlockLines);
+  }
+
+  while (cleanedLines.length > 0 && cleanedLines[cleanedLines.length - 1].trim() === "") {
+    cleanedLines.pop();
+  }
+
+  if (tlsKeyMode === "tls-auth" && tlsKeyText && (keyDirection === 0 || keyDirection === 1)) {
+    cleanedLines.push(`key-direction ${keyDirection}`);
+  }
+
+  const blocks = [];
+  if (caText) blocks.push({ tag: "ca", content: caText });
+  if (certText) blocks.push({ tag: "cert", content: certText });
+  if (keyText) blocks.push({ tag: "key", content: keyText });
+  if (tlsKeyMode === "tls-auth" && tlsKeyText) {
+    blocks.push({ tag: "tls-auth", content: tlsKeyText });
+  } else if (tlsKeyMode === "tls-crypt" && tlsKeyText) {
+    blocks.push({ tag: "tls-crypt", content: tlsKeyText });
+  }
+  if (extraCertsText) blocks.push({ tag: "extra-certs", content: extraCertsText });
+
+  for (const block of blocks) {
+    if (cleanedLines.length > 0) {
+      cleanedLines.push("");
+    }
+    cleanedLines.push(`<${block.tag}>`);
+    cleanedLines.push(block.content);
+    cleanedLines.push(`</${block.tag}>`);
+  }
+
+  if (cleanedLines.length === 0) return "";
+  return cleanedLines.join("\n").trimEnd() + "\n";
+}
+
 module.exports = {
   tokenizeOvpnLine,
   normalizeOvpnProto,
@@ -612,4 +910,7 @@ module.exports = {
   extractOvpnExternalFileRefs,
   inlineOvpnExternalFiles,
   redactOvpnSecrets,
+  splitOvpnContent,
+  composeOvpnContent,
+  stripOvpnExternalDirective,
 };

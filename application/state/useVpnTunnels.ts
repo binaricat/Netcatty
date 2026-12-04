@@ -4,6 +4,7 @@ import { resolveVpnRuntimeConfig } from "../../domain/vpn";
 import {
   netcattyBridge,
   type VpnImportOvpnResult,
+  type VpnPickKeyFileResult,
   type VpnTestConnectionResult,
 } from "../../infrastructure/services/netcattyBridge";
 
@@ -142,11 +143,23 @@ export function useVpnTunnels() {
     [],
   );
 
+  const pickVpnKeyFile = useCallback(
+    async (title?: string): Promise<VpnPickKeyFileResult> => {
+      const vpn = netcattyBridge.get()?.vpn;
+      if (!vpn?.pickKeyFile) {
+        return { canceled: true, error: "VPN bridge is not available in this environment." };
+      }
+      return vpn.pickKeyFile(title ? { title } : undefined);
+    },
+    [],
+  );
+
   return {
     statusesByProfileId,
     connectVpn,
     disconnectVpn,
     testVpnConnection,
     importOvpnFile,
+    pickVpnKeyFile,
   };
 }

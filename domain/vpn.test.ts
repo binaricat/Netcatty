@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { applyGroupDefaults, resolveGroupDefaults } from "./groupConfig";
 import type { GroupConfig, Host, VpnProfile } from "./models";
 import {
+  composeOvpnContent,
   extractOvpnExternalFileRefs,
   formatVpnProfileEndpoint,
   getVpnProfileAuthBadges,
@@ -12,6 +13,8 @@ import {
   removeVpnProfileReferences,
   resolveEffectiveVpnProfileId,
   resolveVpnRuntimeConfig,
+  splitOvpnContent,
+  stripOvpnExternalDirective,
   validateOpenVpnConfig,
 } from "./vpn";
 
@@ -217,5 +220,87 @@ describe("domain/vpn", () => {
     assert.equal(cleaned.hosts[1].vpnProfileId, undefined);
     assert.equal(cleaned.groupConfigs[0].vpnProfileId, undefined);
     assert.equal(cleaned.groupConfigs[1].vpnProfileId, "vpn-prod");
+  });
+
+  it("splits unified .ovpn configs cleanly and round-trips through composeOvpnContent", () => {
+    const parts = splitOvpnContent(SAMPLE_INLINE_OVPN);
+    assert.ok(!parts.configBody.includes("<ca>"));
+    assert.ok(!parts.configBody.includes("<cert>"));
+    assert.ok(!parts.configBody.includes("<key>"));
+    assert.ok(!parts.configBody.includes("<tls-auth>"));
+    assert.ok(!parts.configBody.includes("key-direction"));
+    assert.ok(parts.configBody.includes("remote vpn1.example.com 1194"));
+    assert.ok(parts.ca.includes("MOCKCA"));
+    assert.ok(parts.cert.includes("MOCKCERT"));
+    assert.ok(parts.key.includes("MOCKKEYSECRET"));
+    assert.equal(parts.tlsKeyMode, "tls-auth");
+    assert.ok(parts.tlsKey.includes("MOCKTASECRET"));
+    assert.equal(parts.keyDirection, 1);
+
+    const recomposed = composeOvpnContent(parts);
+    const originalParsed = parseOvpnConfig(SAMPLE_INLINE_OVPN);
+    const recomposedParsed = parseOvpnConfig(recomposed);
+    assert.deepEqual(recomposedParsed, originalParsed);
+  });
+
+  it("lets users supply split cert/key files on top of an external-file .ovpn config", () => {
+    const parts = splitOvpnContent(SAMPLE_EXTERNAL_OVPN);
+    assert.equal(parts.ca, "");
+    assert.equal(parts.cert, "");
+    assert.equal(parts.key, "");
+    assert.equal(parts.tlsKeyMode, "tls-auth");
+    assert.equal(parts.tlsKey, "");
+    assert.equal(parts.keyDirection, 1);
+
+    const composed = composeOvpnContent({
+      ...parts,
+      ca: "-----BEGIN CERTIFICATE-----\nNEWCA\n-----END CERTIFICATE-----",
+      cert: "-----BEGIN CERTIFICATE-----\nNEWCERT\n-----END CERTIFICATE-----",
+      key: "-----BEGIN PRIVATE KEY-----\nNEWKEY\n-----END PRIVATE KEY-----",
+      tlsKey: "-----BEGIN OpenVPN Static key V1-----\nNEWTA\n-----END OpenVPN Static key V1-----",
+    });
+
+    const parsed = parseOvpnConfig(composed);
+    assert.equal(parsed.errors.length, 0);
+    assert.equal(parsed.externalFiles.length, 0);
+    assert.equal(parsed.keyDirection, 1);
+    assert.ok(parsed.ca?.includes("NEWCA"));
+    assert.ok(parsed.cert?.includes("NEWCERT"));
+    assert.ok(parsed.key?.includes("NEWKEY"));
+    assert.ok(parsed.tlsAuth?.includes("NEWTA"));
+  });
+
+  it("switches tls-auth to tls-crypt and strips key-direction cleanly", () => {
+    const parts = splitOvpnContent(SAMPLE_INLINE_OVPN);
+    const asTlsCrypt = composeOvpnContent({
+      ...parts,
+      tlsKeyMode: "tls-crypt",
+    });
+    const parsedCrypt = parseOvpnConfig(asTlsCrypt);
+    assert.equal(parsedCrypt.errors.length, 0);
+    assert.equal(parsedCrypt.tlsAuth, null);
+    assert.ok(parsedCrypt.tlsCrypt?.includes("MOCKTASECRET"));
+    assert.equal(parsedCrypt.keyDirection, null);
+
+    const withoutTlsKey = composeOvpnContent({
+      ...parts,
+      tlsKeyMode: "none",
+      tlsKey: "",
+    });
+    const parsedNone = parseOvpnConfig(withoutTlsKey);
+    assert.equal(parsedNone.errors.length, 0);
+    assert.equal(parsedNone.tlsAuth, null);
+    assert.equal(parsedNone.tlsCrypt, null);
+  });
+
+  it("strips external file directives without touching comments or inline blocks", () => {
+    const stripped = stripOvpnExternalDirective(
+      `# ca ca.crt\nca ca.crt\nremote vpn.example.com 1194\ntls-auth ta.key 1\n`,
+      ["ca", "tls-auth"],
+    );
+    assert.ok(stripped.includes("# ca ca.crt"));
+    assert.ok(!stripped.includes("\nca ca.crt"));
+    assert.ok(!stripped.includes("tls-auth ta.key 1"));
+    assert.ok(stripped.includes("remote vpn.example.com 1194"));
   });
 });

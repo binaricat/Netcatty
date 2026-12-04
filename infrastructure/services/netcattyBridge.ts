@@ -495,6 +495,13 @@ export interface VpnImportOvpnResult {
   error?: string;
 }
 
+export interface VpnPickKeyFileResult {
+  canceled: boolean;
+  fileName?: string;
+  content?: string;
+  error?: string;
+}
+
 export interface VpnTestConnectionResult {
   ok: boolean;
   latencyMs?: number;
@@ -506,6 +513,7 @@ export interface VpnTestConnectionResult {
 
 export interface VpnBridgeApi {
   importOvpnFile(payload?: { filePath?: string }): Promise<VpnImportOvpnResult>;
+  pickKeyFile(payload?: { title?: string }): Promise<VpnPickKeyFileResult>;
   connect(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig): Promise<import("../../domain/models").VpnTunnelStatus>;
   disconnect(profileId: string): Promise<import("../../domain/models").VpnTunnelStatus | null>;
   disconnectAll(): Promise<boolean>;
