@@ -381,7 +381,7 @@ type RenderBulkCloseItems = (anchorId: string) => React.ReactNode;
 /** 1-9 badge aligned with Cmd/Ctrl+[1...9] tab switching. */
 export const TabShortcutNumberBadge: React.FC<{ number: number }> = memo(({ number }) => (
   <span
-    className="inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+    className="absolute inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
     style={{
       color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))',
       backgroundColor: 'color-mix(in srgb, var(--top-tabs-fg, hsl(var(--foreground))) 12%, transparent)',
@@ -402,8 +402,15 @@ export const TabIconSlot: React.FC<{ shortcutNumber?: number; children: React.Re
   children,
 }) => {
   const held = useShortcutModifierHeldValue();
-  if (shortcutNumber != null && held) return <TabShortcutNumberBadge number={shortcutNumber} />;
-  return <>{children}</>;
+  if (shortcutNumber == null) return <>{children}</>;
+
+  return (
+    <div className="relative inline-flex shrink-0 items-center justify-center">
+      {/* The original icon sets the slot size even while the badge covers it. */}
+      <div className={cn('flex', held && 'invisible')}>{children}</div>
+      {held && <TabShortcutNumberBadge number={shortcutNumber} />}
+    </div>
+  );
 };
 
 const TOP_TAB_COMFORT_EDGE_RATIO = 0.22;
