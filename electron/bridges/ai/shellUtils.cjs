@@ -533,6 +533,29 @@ function getFreshIdlePrompt(session) {
   return normalizedTail.endsWith(normalizedCached) ? cached : "";
 }
 
+// A one-line Powerlevel10k prompt with user@host and a directory on the left.
+const POWERLINE_HOST_DIR = /^ *[\w.-]+@[\w.-]+ +\uE0B0 +[~/][^\uE0B0-\uE0B7\r\n]* +\uE0B0 $/u;
+const POWERLINE_STATUS_CLOCK = /^(?:\uE0B2 *)?(?:[✔✓]|[1-9]\d{0,2} ↵) +(?:[\uE0B2\uE0B3] *)?(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d *$/u;
+
+// zle clears from the input cursor, moves right, paints RPROMPT and moves
+// back before enabling bracketed paste. Plain output or a clock-like buffer
+// to the right of an editing cursor does not establish that boundary.
+function getZlePowerlineIdlePrompt(tail, view) {
+  if (!tail.endsWith("\x1b[?2004h")) return "";
+  const unstyled = tail.replace(/\u001B\[[0-9;:]*m/g, "");
+  const paint = /\u001B\[K\u001B\[([1-9]\d*)C([^\u001B\r\n]{1,80})\u001B\[([1-9]\d*)D\u001B\[\?2004h$/.exec(unstyled);
+  if (!paint) return "";
+  const [, advance, status, retreat] = paint;
+  // All allowed status characters occupy a single terminal cell.
+  if (!POWERLINE_STATUS_CLOCK.test(status) || Number(retreat) !== Number(advance) + status.length) return "";
+
+  const { renderCursorBoundScreenText } = require("../terminalLogSanitizer.cjs");
+  const beforeRightPrompt = unstyled.slice(0, paint.index) + "\x1b[K";
+  const screen = renderCursorBoundScreenText(beforeRightPrompt, view);
+  const left = screen?.rawText.split("\n").pop() || "";
+  return POWERLINE_HOST_DIR.test(left) ? left : "";
+}
+
 // Readiness companion to getFreshIdlePrompt. PSReadLine echoes keys (including
 // the pending-input clear prefix) and then erases them with cursor-column +
 // ED/EL without appending a fresh copy of the prompt. stripAnsi removes the
@@ -569,7 +592,8 @@ function getVisibleIdlePrompt(session) {
     && !isDefaultPosixPromptLine(rightTrimmed)
     && !isDefaultCmdPromptLine(rightTrimmed)
   ) {
-    return "";
+    if (session.busy || session.waitingForInput) return "";
+    return getZlePowerlineIdlePrompt(visibleTail, view);
   }
   // Keep one trailing space when the visible prompt has one. Erase-to-end
   // padding must not become part of the expected prompt.
