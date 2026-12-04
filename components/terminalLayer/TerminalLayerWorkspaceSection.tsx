@@ -404,7 +404,7 @@ function TerminalLayerWorkspaceSectionInner({ ctx }: { ctx: WorkspaceContext }) 
       ) && (
         <TerminalComposeBar
           sessionId={focusedSessionId}
-          contextChipsEnabled={terminalSettings?.contextChipsEnabled !== false}
+          contextChipsEnabled={isTerminalLayerVisible && terminalSettings?.contextChipsEnabled !== false}
           onSend={handleComposeSend}
           onSnippetClick={(snippet) => void handleSnippetFromPanel(snippet)}
           snippets={snippets}
