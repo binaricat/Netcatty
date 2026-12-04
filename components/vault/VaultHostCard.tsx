@@ -38,6 +38,7 @@ export interface VaultHostCardPrimitives {
 }
 
 export interface VaultHostContextMenuProps {
+  enterConnects?: boolean;
   host: Host;
   section: VaultHostCardSection;
   primitives: Pick<
@@ -66,6 +67,7 @@ export interface VaultHostContextMenuProps {
 
 export const VaultHostContextMenu: React.FC<VaultHostContextMenuProps> = ({
   host,
+  enterConnects,
   section,
   primitives,
   t,
@@ -96,7 +98,7 @@ export const VaultHostContextMenu: React.FC<VaultHostContextMenuProps> = ({
 
   return (
     <ContextMenuContent>
-      <ContextMenuItem onClick={() => onConnect(host)}>
+      <ContextMenuItem shortcut={enterConnects ? "Enter" : undefined} onClick={() => onConnect(host)}>
         <Plug className="mr-2 h-4 w-4" /> {t("vault.hosts.connect")}
       </ContextMenuItem>
       <OpenDualPaneSftpMenuItem host={host} />
@@ -135,6 +137,7 @@ export const VaultHostContextMenu: React.FC<VaultHostContextMenuProps> = ({
 };
 
 export interface VaultHostCardProps {
+  enterConnects?: boolean;
   host: Host;
   section: VaultHostCardSection;
   gridItemKey: string;
@@ -167,6 +170,7 @@ export interface VaultHostCardProps {
 
 export const VaultHostCard: React.FC<VaultHostCardProps> = ({
   host,
+  enterConnects,
   section,
   gridItemKey,
   viewMode,
@@ -300,6 +304,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
         </div>
       </ContextMenuTrigger>
       <VaultHostContextMenu
+        enterConnects={enterConnects}
         host={host}
         section={section}
         primitives={primitives}

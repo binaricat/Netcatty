@@ -2,12 +2,14 @@ import React from 'react';
 
 import type { useI18n } from '../../application/i18n/I18nProvider';
 import type { Host, TerminalSession } from '../../types';
+import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import { ContextMenuContent, ContextMenuItem } from '../ui/context-menu';
 
 type TranslateFn = ReturnType<typeof useI18n>['t'];
 
 interface SessionTabContextMenuContentProps {
   sessionId: string;
+  closeShortcutAction?: 'closeTab' | 'closeSession';
   onCloseSession: (sessionId: string) => void;
   onCopySession?: (sessionId: string) => void;
   /** Duplicate the session with a brand-new connection (fresh auth, e.g. a new bastion login). */
@@ -30,6 +32,7 @@ interface SessionTabContextMenuContentProps {
 
 export function SessionTabContextMenuContent({
   sessionId,
+  closeShortcutAction,
   onCloseSession,
   onCopySession,
   onDuplicateSession,
@@ -97,6 +100,7 @@ export function SessionTabContextMenuContent({
       </ContextMenuItem>
       <ContextMenuItem className="text-destructive" onClick={() => onCloseSession(sessionId)}>
         {t('common.close')}
+        {closeShortcutAction && <BoundMenuShortcut action={closeShortcutAction} />}
       </ContextMenuItem>
       {renderBulkCloseItems?.(sessionId)}
     </ContextMenuContent>

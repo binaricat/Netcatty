@@ -63,6 +63,7 @@ type WorkspaceFocusSessionRowProps = {
   session: TerminalSession;
   host: Host | undefined;
   isSelected: boolean;
+  hasSiblingPane: boolean;
   isRenaming: boolean;
   renameValue: string;
   onStartRename: (sessionId: string) => void;
@@ -90,6 +91,7 @@ const WorkspaceFocusSessionRow = memo<WorkspaceFocusSessionRowProps>(({
   session,
   host,
   isSelected,
+  hasSiblingPane,
   isRenaming,
   renameValue,
   onStartRename,
@@ -218,6 +220,7 @@ const WorkspaceFocusSessionRow = memo<WorkspaceFocusSessionRowProps>(({
         </div>
       </ContextMenuTrigger>
       <SessionTabContextMenuContent
+        closeShortcutAction={isSelected && hasSiblingPane ? 'closeSession' : undefined}
         sessionId={session.id}
         onCloseSession={onCloseSession}
         onCopySession={onCopySession}
@@ -235,6 +238,7 @@ const WorkspaceFocusSessionRow = memo<WorkspaceFocusSessionRowProps>(({
 }, (prev, next) => (
   prev.session === next.session
   && prev.host === next.host
+  && prev.hasSiblingPane === next.hasSiblingPane
   && prev.isSelected === next.isSelected
   && prev.isRenaming === next.isRenaming
   && prev.renameValue === next.renameValue
@@ -650,6 +654,7 @@ const TerminalFocusSidebarInner: React.FC<TerminalFocusSidebarProps> = ({
               key={session.id}
               session={session}
               host={sessionHostsMap.get(session.id)}
+              hasSiblingPane={workspaceSessions.length > 1}
               isSelected={session.id === focusedSessionId}
               isRenaming={sidebarRenameSessionId === session.id}
               renameValue={sidebarRenameValue}
