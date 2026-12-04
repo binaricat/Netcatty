@@ -189,6 +189,11 @@ const MACOS_ROOT_PROMPT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:~|\/|[^\s:#$>
 const POWERLEVEL10K_PROMPT_PATTERN =
   /^(?:[^\s@]+@[^\s:]+\s+)?[^\s❯][^❯\r\n]*\s+❯$/;
 
+// Starship's SSH username, hostname and directory modules above its character.
+// Match the two adjacent rendered rows so a lone arrow cannot establish readiness.
+const STARSHIP_SSH_PROMPT_PATTERN =
+  /(?:^|\n)([\w.-]+ in 🌐 [\w.-]+ in (?:~(?:\/[^\r\n]*)?|\/[^\r\n]*)\n❯ )$/u;
+
 const POWERLINE_PROMPT_PATTERN =
   /^\s*(?:[\uE0B0-\uE0B7]\s*)*(?:[^\s@\uE0B0-\uE0B7]+@[^\s:\uE0B0-\uE0B7]+|(?:[\uE000-\uE0AF\uE0B8-\uF8FF]{1,4}\s*)?[A-Za-z0-9_.-]+\s*(?:[\uE0B0-\uE0B7]\s*)+[~/]|[~/])[^\r\n]*[\uE0B0-\uE0B7]$/;
 
@@ -580,6 +585,11 @@ function getVisibleIdlePrompt(session) {
     // A complete B gives the custom prompt boundary; its unchanged cursor line
     // and lack of continuation are checked above before bypassing shape checks.
     return /\s$/.test(cursorLine) ? `${rightTrimmed} ` : rightTrimmed;
+  }
+  if (rightTrimmed === "❯") {
+    if (session.busy || session.waitingForInput) return "";
+    const screen = renderCursorBoundScreenText(visibleTail, view);
+    return screen?.trimmedAboveText.match(STARSHIP_SSH_PROMPT_PATTERN)?.[1] || "";
   }
   if (KALI_PROMPT_MARKER_LINE_PATTERN.test(rightTrimmed)) {
     // After readline or zle erases input, verify the host and marker on the
