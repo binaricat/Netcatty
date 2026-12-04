@@ -1,13 +1,14 @@
 # Git Branch
 
-## 已完成
+## 已实现
 
-- **已合入**。本地 macOS／Linux 的直接 shell 显示当前分支，detached HEAD 显示短哈希，初始分支显示分支名。
-- **本轮待提交**。菜单支持搜索本地分支和键盘选择。选择后向当前终端发送 `git switch`，关闭菜单并保留草稿。终端显示命令和 Git 原生结果，chip 随活动重读实际 HEAD。目录控制器在发送前确认当前会话、目录和空提示符。
+- 本地 macOS／Linux 的直接 shell 显示当前分支，detached HEAD 显示短哈希，初始分支显示分支名。
+- 菜单支持搜索本地分支和键盘选择。切换命令绑定菜单所在的工作树，终端显示 Git 原生结果，chip 根据实际 HEAD 刷新。
+- 其他本地分支的删除按钮填入 `git branch -d -- '分支名'` 并将焦点交给输入区。回车把当前草稿原样送往原会话，Git 使用该终端的工作目录和环境处理删除。发送或取消后恢复原草稿。
 
 ## 待完成
 
-- Windows 和 SSH 分别确认 Git 的可执行文件、工作树路径和会话身份。GNU Screen 依赖目录层先绑定活动窗口与内层 shell。
-- 远程分支与新建分支分别调研命令范围和菜单交互。
+- Windows 按 PowerShell／CMD、Git Bash、WSL Bash、Cygwin Bash 分别适配 Git 与工作树路径。Unix SSH 在原会话中获取 Git 状态和分支。GNU Screen 依赖目录层先绑定活动窗口与内层 shell。
+- 新建分支先确定起点和创建后是否切换，再设计命令草稿。远程分支先明确跟踪分支的展示和检出规则。
 
-[PR 开发顺序](../pr-roadmap.md)
+[Chip 兼容矩阵](../README.md#已实现的-chip) · [PR 开发顺序](../pr-roadmap.md)
