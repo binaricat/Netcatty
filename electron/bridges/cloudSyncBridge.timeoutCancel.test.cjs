@@ -26,7 +26,7 @@ const sampleSyncedFile = {
   payload: "encrypted-payload-data",
 };
 
-function startInstrumentedWebdavServer({ hangOnMethod = null, swapTmpOnMove = null } = {}) {
+function startInstrumentedWebdavServer({ hangOnMethod = null, swapTmpOnMove = null, denyTmp = false } = {}) {
   const files = new Map();
   const methodCounts = { GET: 0, PUT: 0, MOVE: 0, PROPFIND: 0, DELETE: 0 };
   let totalGetBytes = 0;
@@ -72,6 +72,12 @@ function startInstrumentedWebdavServer({ hangOnMethod = null, swapTmpOnMove = nu
 
     if (hangOnMethod && method === hangOnMethod) {
       // Intentionally never respond to simulate a stalled network/proxy.
+      return;
+    }
+
+    if (denyTmp && path.endsWith(".tmp")) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden");
       return;
     }
 
@@ -169,7 +175,7 @@ function startInstrumentedWebdavServer({ hangOnMethod = null, swapTmpOnMove = nu
   });
 }
 
-test("WebDAV atomic PUT + MOVE verifies via PROPFIND stat + 512B Range probe without full-file GET readback", async () => {
+test("WebDAV atomic PUT + MOVE verifies via PROPFIND stat + head/tail 512B Range probes without full-file GET readback", async () => {
   const srv = await startInstrumentedWebdavServer();
   const largeFile = {
     ...sampleSyncedFile,
@@ -188,8 +194,55 @@ test("WebDAV atomic PUT + MOVE verifies via PROPFIND stat + 512B Range probe wit
     assert.equal(srv.methodCounts.PUT, 1);
     assert.equal(srv.methodCounts.MOVE, 1);
     assert.ok(
-      srv.getTotalGetBytes() <= 512,
-      `expected Range probe <= 512 bytes, got ${srv.getTotalGetBytes()} bytes`
+      srv.getTotalGetBytes() <= 1024,
+      `expected head+tail Range probes <= 1024 bytes, got ${srv.getTotalGetBytes()} bytes`
+    );
+  } finally {
+    await srv.close();
+  }
+});
+
+test("WebDAV atomic MOVE detects tail corruption even when size and head 512B match", async () => {
+  const largeFile = {
+    ...sampleSyncedFile,
+    payload: "x".repeat(64 * 1024),
+  };
+  const srv = await startInstrumentedWebdavServer({
+    swapTmpOnMove: (buf) => {
+      const corrupted = Buffer.from(buf);
+      corrupted[corrupted.length - 2] = 0x21; // corrupt closing quote
+      return corrupted;
+    },
+  });
+  const config = {
+    endpoint: srv.endpoint,
+    authType: "basic",
+    username: "u",
+    password: "p",
+  };
+  try {
+    await handleWebdavUpload(config, largeFile);
+    assert.equal(srv.files.get("/netcatty-vault.json").toString("utf8"), JSON.stringify(largeFile));
+    assert.ok(srv.methodCounts.PUT >= 2, "expected fallback PUT after tail corruption detected");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("WebDAV 403 on .tmp path falls back to padded in-place PUT instead of being misclassified as abort", async () => {
+  const srv = await startInstrumentedWebdavServer({ denyTmp: true });
+  const config = {
+    endpoint: srv.endpoint,
+    authType: "basic",
+    username: "u",
+    password: "p",
+  };
+  try {
+    const res = await handleWebdavUpload(config, sampleSyncedFile);
+    assert.equal(res.resourceId, "/netcatty-vault.json");
+    assert.equal(
+      srv.files.get("/netcatty-vault.json").toString("utf8"),
+      JSON.stringify(sampleSyncedFile)
     );
   } finally {
     await srv.close();

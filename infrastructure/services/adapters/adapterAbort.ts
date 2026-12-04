@@ -148,6 +148,66 @@ export async function raceWithTimeoutAndSignal<T>(
 }
 
 /**
+ * Execute `fetch` AND consume its response body inside the same timeout and
+ * AbortSignal scope. Keeps both timeout and caller-abort active if the server
+ * returns headers quickly but stalls while streaming the response body.
+ */
+export async function runFetchWithTimeoutAndSignal<T>(
+  url: string,
+  init: RequestInit,
+  opts: {
+    signal?: AbortSignal;
+    timeoutMs: number;
+    provider: string;
+    operation: string;
+  },
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
+  const { signal, timeoutMs, provider, operation } = opts;
+  if (signal?.aborted) {
+    throw createSyncCancelledError();
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  let cancelled = false;
+
+  const onCallerAbort = () => {
+    cancelled = true;
+    controller.abort(createSyncCancelledError());
+  };
+
+  if (signal) {
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    if (!controller.signal.aborted) {
+      timedOut = true;
+      controller.abort(createSyncTimeoutError(provider, operation, timeoutMs));
+    }
+  }, timeoutMs);
+
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    return await consume(response);
+  } catch (error) {
+    if (cancelled || signal?.aborted) {
+      throw createSyncCancelledError();
+    }
+    if (timedOut) {
+      throw createSyncTimeoutError(provider, operation, timeoutMs);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onCallerAbort);
+    }
+  }
+}
+
+/**
  * Wrapper around `fetch` that enforces both a hard timeout and caller
  * AbortSignal cancellation.
  */

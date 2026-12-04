@@ -1029,17 +1029,21 @@ export class CloudSyncManager {
       aiSessions?: SyncPayload['aiSessions'];
     },
   ): Promise<{ payload: SyncPayload; results: Map<CloudProvider, SyncResult> }> {
-    return resolveConvergentConflictAndSyncImpl.call(
-      this,
-      addressKey,
-      candidateDot,
-      applyPayload,
-      options,
+    return this.runWithManagedSyncAbort(undefined, () =>
+      resolveConvergentConflictAndSyncImpl.call(
+        this,
+        addressKey,
+        candidateDot,
+        applyPayload,
+        options,
+      ),
     );
   }
 
   async previewConvergentRecovery(): Promise<SyncPayload | null> {
-    return previewConvergentRecoveryImpl.call(this);
+    return this.runWithManagedSyncAbort(undefined, () =>
+      previewConvergentRecoveryImpl.call(this),
+    );
   }
 
   async downgradeConvergentSync(
@@ -1050,7 +1054,9 @@ export class CloudSyncManager {
       commitReplica: () => Promise<void>,
     ) => Promise<void>,
   ): Promise<Map<CloudProvider, SyncResult>> {
-    return downgradeConvergentSyncImpl.call(this, confirmed, buildLocalPayload, applyPayload);
+    return this.runWithManagedSyncAbort(undefined, () =>
+      downgradeConvergentSyncImpl.call(this, confirmed, buildLocalPayload, applyPayload),
+    );
   }
 
   async withConvergentSyncLock<T>(task: () => Promise<T>): Promise<T> {

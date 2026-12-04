@@ -36,12 +36,15 @@ const createSyncTimeoutError = (prefix, operation, timeoutMs) => {
 };
 
 const isAbortLikeError = (error) => {
-  if (!error) return false;
-  if (error.code === "SYNC_CANCELLED" || error.code === "ABORT_ERR" || error.name === "AbortError") {
-    return true;
-  }
-  const msg = error instanceof Error ? error.message : String(error);
-  return /abort|cancel/i.test(msg);
+  if (!error || typeof error !== "object") return false;
+  // Check structured abort/timeout markers only — never substring-match "abort"
+  // on ordinary error messages (e.g. "WebDAV replace aborted: ...").
+  return (
+    error.code === "SYNC_CANCELLED" ||
+    error.code === "SYNC_TIMEOUT" ||
+    error.code === "ABORT_ERR" ||
+    error.name === "AbortError"
+  );
 };
 
 const createRequestAbortContext = ({ requestId, timeoutMs, externalSignal } = {}) => {
@@ -261,25 +264,42 @@ const putWebdavFileReplacing = async (client, path, bodyBuffer, { signal } = {})
         const info = extractWebdavStatInfo(movedStat);
         if (info && info.size === tmpPayload.length) {
           // Verify that the moved file actually contains THIS upload (guards
-          // against two devices concurrently writing equal-sized vaults to the
-          // shared `.tmp` path) using a lightweight 512-byte Range probe of the
-          // JSON header (which includes unique deviceId, updatedAt, IV, and salt).
-          const probeLen = Math.min(512, bodyBuffer.length);
-          const expectedPrefix = bodyBuffer.subarray(0, probeLen).toString("utf8");
-          const rangeRes = await client.getFileContents(path, {
+          // against concurrent equal-sized `.tmp` overwrites AND tail truncation
+          // / corruption) using lightweight 512-byte head + tail Range probes.
+          const headLen = Math.min(512, bodyBuffer.length);
+          const expectedHead = bodyBuffer.subarray(0, headLen).toString("utf8");
+          const headRes = await client.getFileContents(path, {
             format: "text",
             details: true,
-            headers: { Range: `bytes=0-${probeLen - 1}` },
+            headers: { Range: `bytes=0-${headLen - 1}` },
             ...reqOpts,
           });
-          const rangeText = String(rangeRes?.data ?? "");
-          const rangeEtag = rangeRes?.headers?.etag || info.etag;
-          if (rangeRes?.status === 206) {
-            if (rangeText === expectedPrefix) {
-              return rangeEtag;
+          const headText = String(headRes?.data ?? "");
+          const rangeEtag = headRes?.headers?.etag || info.etag;
+          if (headRes?.status === 206) {
+            if (headText === expectedHead) {
+              if (tmpPayload.length <= headLen) {
+                return rangeEtag;
+              }
+              const tailStart = Math.max(headLen, tmpPayload.length - 512);
+              const expectedTail = tmpPayload.subarray(tailStart).toString("utf8");
+              const tailRes = await client.getFileContents(path, {
+                format: "text",
+                details: true,
+                headers: { Range: `bytes=${tailStart}-${tmpPayload.length - 1}` },
+                ...reqOpts,
+              });
+              const tailText = String(tailRes?.data ?? "");
+              if (tailRes?.status === 206 && tailText === expectedTail) {
+                return tailRes?.headers?.etag || rangeEtag;
+              }
+              if (tailRes?.status !== 206 && remoteMatchesUploadedBody(tailText, bodyBuffer)) {
+                return tailRes?.headers?.etag || rangeEtag;
+              }
             }
-            // Equal-sized concurrent overwrite detected; fall through to padded PUT.
-          } else if (remoteMatchesUploadedBody(rangeText, bodyBuffer)) {
+            // Head or tail mismatch (concurrent equal-sized overwrite or tail corruption);
+            // fall through to padded in-place PUT.
+          } else if (remoteMatchesUploadedBody(headText, bodyBuffer)) {
             // Server ignored Range and returned 200 OK with the full body.
             return rangeEtag;
           }

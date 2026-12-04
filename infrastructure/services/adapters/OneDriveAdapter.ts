@@ -26,9 +26,9 @@ import {
   type AdapterRequestOptions,
   SYNC_METADATA_TIMEOUT_MS,
   SYNC_TRANSFER_TIMEOUT_MS,
-  fetchWithTimeoutAndSignal,
   isSyncCancelledError,
   runBridgeCallWithSignal,
+  runFetchWithTimeoutAndSignal,
 } from './adapterAbort';
 import {
   OAuthPKCEAdapterBase,
@@ -352,7 +352,7 @@ export const findSyncFile = async (
       return result.fileId || null;
     }
     try {
-      const response = await fetchWithTimeoutAndSignal(
+      return await runFetchWithTimeoutAndSignal(
         `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}`,
         {
           headers: {
@@ -360,18 +360,17 @@ export const findSyncFile = async (
           },
         },
         { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'initialize' },
+        async (response) => {
+          if (response.status === 404) {
+            return null;
+          }
+          if (!response.ok) {
+            throw new Error('Failed to find sync file');
+          }
+          const item: DriveItem = await response.json();
+          return item.id;
+        },
       );
-
-      if (response.status === 404) {
-        return null;
-      }
-
-      if (!response.ok) {
-        throw new Error('Failed to find sync file');
-      }
-
-      const item: DriveItem = await response.json();
-      return item.id;
     } catch (err) {
       if (isSyncCancelledError(err) || (err as { code?: string })?.code === 'SYNC_TIMEOUT') {
         throw err;
@@ -411,7 +410,7 @@ export const uploadSyncFile = async (
   }
   const content = JSON.stringify(syncedFile, null, 2);
 
-  const response = await fetchWithTimeoutAndSignal(
+  return runFetchWithTimeoutAndSignal(
     `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}:/content`,
     {
       method: 'PUT',
@@ -422,14 +421,14 @@ export const uploadSyncFile = async (
       body: content,
     },
     { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'upload' },
+    async (response) => {
+      if (!response.ok) {
+        throw new Error('Failed to upload sync file');
+      }
+      const item: DriveItem = await response.json();
+      return item.id;
+    },
   );
-
-  if (!response.ok) {
-    throw new Error('Failed to upload sync file');
-  }
-
-  const item: DriveItem = await response.json();
-  return item.id;
 };
 
 /**
@@ -462,7 +461,7 @@ export const downloadSyncFile = async (
         ? `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}/content`
         : `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}:/content`;
 
-      const response = await fetchWithTimeoutAndSignal(
+      return await runFetchWithTimeoutAndSignal(
         url,
         {
           headers: {
@@ -470,17 +469,16 @@ export const downloadSyncFile = async (
           },
         },
         { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'download' },
+        async (response) => {
+          if (response.status === 404) {
+            return null;
+          }
+          if (!response.ok) {
+            throw new Error('Failed to download sync file');
+          }
+          return (await response.json()) as SyncedFile;
+        },
       );
-
-      if (response.status === 404) {
-        return null;
-      }
-
-      if (!response.ok) {
-        throw new Error('Failed to download sync file');
-      }
-
-      return response.json();
     } catch (err) {
       if (isSyncCancelledError(err) || (err as { code?: string })?.code === 'SYNC_TIMEOUT') {
         throw err;
@@ -509,7 +507,7 @@ export const deleteSyncFile = async (
     );
     return;
   }
-  const response = await fetchWithTimeoutAndSignal(
+  await runFetchWithTimeoutAndSignal(
     `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}`,
     {
       method: 'DELETE',
@@ -518,11 +516,12 @@ export const deleteSyncFile = async (
       },
     },
     { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'delete' },
+    async (response) => {
+      if (!response.ok && response.status !== 404) {
+        throw new Error('Failed to delete sync file');
+      }
+    },
   );
-
-  if (!response.ok && response.status !== 404) {
-    throw new Error('Failed to delete sync file');
-  }
 };
 
 // ============================================================================

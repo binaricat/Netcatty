@@ -24,9 +24,9 @@ import {
   type AdapterRequestOptions,
   SYNC_METADATA_TIMEOUT_MS,
   SYNC_TRANSFER_TIMEOUT_MS,
-  fetchWithTimeoutAndSignal,
   isSyncCancelledError,
   runBridgeCallWithSignal,
+  runFetchWithTimeoutAndSignal,
 } from './adapterAbort';
 import {
   OAuthPKCEAdapterBase,
@@ -224,9 +224,8 @@ export const findSyncFile = async (
   const url = `${SYNC_CONSTANTS.GOOGLE_DRIVE_API}/files?${params.toString()}`;
   console.log('[GoogleDrive] Searching for sync file:', url);
 
-  let response: Response;
   try {
-    response = await fetchWithTimeoutAndSignal(
+    return await runFetchWithTimeoutAndSignal(
       url,
       {
         headers: {
@@ -234,30 +233,33 @@ export const findSyncFile = async (
         },
       },
       { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'initialize' },
+      async (response) => {
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          console.error('[GoogleDrive] API error:', response.status, errorData);
+          if (response.status === 403) {
+            throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
+          }
+          if (response.status === 401) {
+            throw new Error('Token expired or invalid. Please reconnect.');
+          }
+          throw new Error(`Drive API error: ${errorData.error?.message || response.status}`);
+        }
+        const data = await response.json();
+        console.log('[GoogleDrive] Found files:', data.files?.length || 0);
+        return data.files?.[0]?.id || null;
+      },
     );
   } catch (fetchError) {
-    if (isSyncCancelledError(fetchError)) throw fetchError;
+    if (isSyncCancelledError(fetchError) || (fetchError as { code?: string })?.code === 'SYNC_TIMEOUT') {
+      throw fetchError;
+    }
+    if (fetchError instanceof Error && (/Google Drive|Token expired|Drive API error/i.test(fetchError.message))) {
+      throw fetchError;
+    }
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
   }
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    console.error('[GoogleDrive] API error:', response.status, errorData);
-    
-    if (response.status === 403) {
-      throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
-    }
-    if (response.status === 401) {
-      throw new Error('Token expired or invalid. Please reconnect.');
-    }
-    
-    throw new Error(`Drive API error: ${errorData.error?.message || response.status}`);
-  }
-
-  const data = await response.json();
-  console.log('[GoogleDrive] Found files:', data.files?.length || 0);
-  return data.files?.[0]?.id || null;
 };
 
 /**
@@ -300,9 +302,8 @@ export const createSyncFile = async (
     new Blob([JSON.stringify(syncedFile, null, 2)], { type: 'application/json' })
   );
 
-  let response: Response;
   try {
-    response = await fetchWithTimeoutAndSignal(
+    return await runFetchWithTimeoutAndSignal(
       `${SYNC_CONSTANTS.GOOGLE_DRIVE_API.replace('/v3', '/upload/v3')}/files?uploadType=multipart`,
       {
         method: 'POST',
@@ -312,26 +313,31 @@ export const createSyncFile = async (
         body: form,
       },
       { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'upload' },
+      async (response) => {
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          if (response.status === 403) {
+            throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
+          }
+          if (response.status === 401) {
+            throw new Error('Token expired or invalid. Please reconnect.');
+          }
+          throw new Error(`Failed to create file: ${errorData.error?.message || response.status}`);
+        }
+        const data = await response.json();
+        return data.id as string;
+      },
     );
   } catch (fetchError) {
-    if (isSyncCancelledError(fetchError)) throw fetchError;
+    if (isSyncCancelledError(fetchError) || (fetchError as { code?: string })?.code === 'SYNC_TIMEOUT') {
+      throw fetchError;
+    }
+    if (fetchError instanceof Error && (/Google Drive|Token expired|Failed to create/i.test(fetchError.message))) {
+      throw fetchError;
+    }
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
   }
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    if (response.status === 403) {
-      throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
-    }
-    if (response.status === 401) {
-      throw new Error('Token expired or invalid. Please reconnect.');
-    }
-    throw new Error(`Failed to create file: ${errorData.error?.message || response.status}`);
-  }
-
-  const data = await response.json();
-  return data.id;
 };
 
 /**
@@ -354,9 +360,8 @@ export const updateSyncFile = async (
     return;
   }
 
-  let response: Response;
   try {
-    response = await fetchWithTimeoutAndSignal(
+    await runFetchWithTimeoutAndSignal(
       `${SYNC_CONSTANTS.GOOGLE_DRIVE_API.replace('/v3', '/upload/v3')}/files/${fileId}?uploadType=media`,
       {
         method: 'PATCH',
@@ -367,22 +372,28 @@ export const updateSyncFile = async (
         body: JSON.stringify(syncedFile, null, 2),
       },
       { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'upload' },
+      async (response) => {
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          if (response.status === 403) {
+            throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
+          }
+          if (response.status === 401) {
+            throw new Error('Token expired or invalid. Please reconnect.');
+          }
+          throw new Error(`Failed to update file: ${errorData.error?.message || response.status}`);
+        }
+      },
     );
   } catch (fetchError) {
-    if (isSyncCancelledError(fetchError)) throw fetchError;
+    if (isSyncCancelledError(fetchError) || (fetchError as { code?: string })?.code === 'SYNC_TIMEOUT') {
+      throw fetchError;
+    }
+    if (fetchError instanceof Error && (/Google Drive|Token expired|Failed to update/i.test(fetchError.message))) {
+      throw fetchError;
+    }
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
-  }
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    if (response.status === 403) {
-      throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
-    }
-    if (response.status === 401) {
-      throw new Error('Token expired or invalid. Please reconnect.');
-    }
-    throw new Error(`Failed to update file: ${errorData.error?.message || response.status}`);
   }
 };
 
@@ -405,9 +416,8 @@ export const downloadSyncFile = async (
     return (syncedFile as SyncedFile | null) || null;
   }
 
-  let response: Response;
   try {
-    response = await fetchWithTimeoutAndSignal(
+    return await runFetchWithTimeoutAndSignal(
       `${SYNC_CONSTANTS.GOOGLE_DRIVE_API}/files/${fileId}?alt=media`,
       {
         headers: {
@@ -415,28 +425,33 @@ export const downloadSyncFile = async (
         },
       },
       { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'download' },
+      async (response) => {
+        if (!response.ok) {
+          if (response.status === 404) {
+            return null;
+          }
+          const errorData = await response.json().catch(() => ({}));
+          if (response.status === 403) {
+            throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
+          }
+          if (response.status === 401) {
+            throw new Error('Token expired or invalid. Please reconnect.');
+          }
+          throw new Error(`Failed to download file: ${errorData.error?.message || response.status}`);
+        }
+        return (await response.json()) as SyncedFile;
+      },
     );
   } catch (fetchError) {
-    if (isSyncCancelledError(fetchError)) throw fetchError;
+    if (isSyncCancelledError(fetchError) || (fetchError as { code?: string })?.code === 'SYNC_TIMEOUT') {
+      throw fetchError;
+    }
+    if (fetchError instanceof Error && (/Google Drive|Token expired|Failed to download/i.test(fetchError.message))) {
+      throw fetchError;
+    }
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
   }
-
-  if (!response.ok) {
-    if (response.status === 404) {
-      return null;
-    }
-    const errorData = await response.json().catch(() => ({}));
-    if (response.status === 403) {
-      throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
-    }
-    if (response.status === 401) {
-      throw new Error('Token expired or invalid. Please reconnect.');
-    }
-    throw new Error(`Failed to download file: ${errorData.error?.message || response.status}`);
-  }
-
-  return response.json();
 };
 
 /**
@@ -458,9 +473,8 @@ export const deleteSyncFile = async (
     return;
   }
 
-  let response: Response;
   try {
-    response = await fetchWithTimeoutAndSignal(
+    await runFetchWithTimeoutAndSignal(
       `${SYNC_CONSTANTS.GOOGLE_DRIVE_API}/files/${fileId}`,
       {
         method: 'DELETE',
@@ -469,22 +483,28 @@ export const deleteSyncFile = async (
         },
       },
       { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'delete' },
+      async (response) => {
+        if (!response.ok && response.status !== 404) {
+          const errorData = await response.json().catch(() => ({}));
+          if (response.status === 403) {
+            throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
+          }
+          if (response.status === 401) {
+            throw new Error('Token expired or invalid. Please reconnect.');
+          }
+          throw new Error(`Failed to delete file: ${errorData.error?.message || response.status}`);
+        }
+      },
     );
   } catch (fetchError) {
-    if (isSyncCancelledError(fetchError)) throw fetchError;
+    if (isSyncCancelledError(fetchError) || (fetchError as { code?: string })?.code === 'SYNC_TIMEOUT') {
+      throw fetchError;
+    }
+    if (fetchError instanceof Error && (/Google Drive|Token expired|Failed to delete/i.test(fetchError.message))) {
+      throw fetchError;
+    }
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
-  }
-
-  if (!response.ok && response.status !== 404) {
-    const errorData = await response.json().catch(() => ({}));
-    if (response.status === 403) {
-      throw new Error('Google Drive API not enabled. Please enable it in Google Cloud Console.');
-    }
-    if (response.status === 401) {
-      throw new Error('Token expired or invalid. Please reconnect.');
-    }
-    throw new Error(`Failed to delete file: ${errorData.error?.message || response.status}`);
   }
 };
 
