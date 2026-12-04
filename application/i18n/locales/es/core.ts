@@ -1235,6 +1235,7 @@ Resalta el panel dividido enfocado:
   'vpn.editor.loadedFileToast': 'Archivo cargado: {file}',
   'vpn.editor.bundledFilesList': 'Archivos incluidos: {files}',
   'vpn.editor.parsedSummary': 'Servidores detectados',
+  'vpn.editor.tcpTip': 'Consejo: Este perfil usa OpenVPN sobre TCP. Si tu servidor también admite UDP (proto udp), cambiar a UDP evita la sobrecarga de TCP sobre TCP y suele mejorar la latencia y la velocidad.',
   'vpn.editor.username': 'Usuario',
   'vpn.editor.password': 'Contraseña',
   'vpn.editor.keyPassphrase': 'Frase de clave privada',

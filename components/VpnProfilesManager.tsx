@@ -7,6 +7,7 @@ import {
   FileKey2,
   FileUp,
   FolderOpen,
+  Info,
   Layers,
   Loader2,
   Pencil,
@@ -1144,6 +1145,15 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
                     </div>
                   </div>
                 )}
+
+                {editorValidation?.valid &&
+                  editorValidation.parsed.remotes.length > 0 &&
+                  editorValidation.parsed.remotes.every((r) => r.proto === "tcp") && (
+                    <div className="rounded-md bg-sky-500/10 border border-sky-500/25 p-2 text-xs text-sky-700 dark:text-sky-300 flex items-start gap-2">
+                      <Info size={14} className="shrink-0 mt-0.5" />
+                      <span>{t("vpn.editor.tcpTip")}</span>
+                    </div>
+                  )}
               </div>
 
               <div className="grid grid-cols-2 gap-3 items-end">

@@ -788,6 +788,7 @@ Vaults 分頁維持扁平，不使用這塊背景。
   'vpn.editor.loadedFileToast': '已載入 {file}',
   'vpn.editor.bundledFilesList': '已打包外部檔案：{files}',
   'vpn.editor.parsedSummary': '偵測到的伺服器',
+  'vpn.editor.tcpTip': '提示：此設定使用基於 TCP 的 OpenVPN。如果伺服器也支援 UDP（proto udp），改用 UDP 可避免 TCP-over-TCP 開銷，通常能降低延遲並提升傳輸速度。',
   'vpn.editor.username': '使用者名稱',
   'vpn.editor.password': '密碼',
   'vpn.editor.keyPassphrase': '私鑰密碼片語',

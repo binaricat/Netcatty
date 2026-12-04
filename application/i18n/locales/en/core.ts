@@ -1235,6 +1235,7 @@ Highlight the focused split pane:
   'vpn.editor.loadedFileToast': 'Loaded {file}',
   'vpn.editor.bundledFilesList': 'Bundled external files: {files}',
   'vpn.editor.parsedSummary': 'Detected Endpoints',
+  'vpn.editor.tcpTip': 'Tip: This profile uses OpenVPN over TCP. If your server also supports UDP (proto udp), switching to UDP avoids TCP-over-TCP overhead and usually improves latency and throughput.',
   'vpn.editor.username': 'Username',
   'vpn.editor.password': 'Password',
   'vpn.editor.keyPassphrase': 'Private Key Passphrase',

@@ -1219,6 +1219,7 @@ export const ruCoreMessages: Messages = {
   'vpn.editor.loadedFileToast': 'Загружен файл {file}',
   'vpn.editor.bundledFilesList': 'Встроенные файлы: {files}',
   'vpn.editor.parsedSummary': 'Найденные серверы',
+  'vpn.editor.tcpTip': 'Совет: этот профиль использует OpenVPN поверх TCP. Если ваш сервер также поддерживает UDP (proto udp), переход на UDP устраняет накладные расходы TCP-поверх-TCP и обычно снижает задержку и повышает скорость.',
   'vpn.editor.username': 'Имя пользователя',
   'vpn.editor.password': 'Пароль',
   'vpn.editor.keyPassphrase': 'Парольная фраза ключа',
