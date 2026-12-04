@@ -5285,6 +5285,23 @@ test("backend-assigned session ID is closed if its renderer disappeared before t
 });
 
 
+test("worker launch preserves the names of inherited empty environment values", t => {
+  const key = "NETCATTY_TEST_EMPTY_ENV_VALUE";
+  const previous = process.env[key];
+  process.env[key] = "";
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  let env;
+  const manager = createTerminalWorkerManager({
+    utilityProcess: { fork(_script, _args, options) { env = options.env; return new FakeChild(); } },
+    workerScriptPath: "/worker.cjs",
+  });
+  manager.ensureStarted();
+  assert.ok(JSON.parse(env.NETCATTY_WORKER_EMPTY_ENV_KEYS).includes(key));
+});
+
 test("custom temp directory is seeded and delivered to the worker", () => {
   const child = new FakeChild();
   let env;

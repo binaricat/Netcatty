@@ -1,6 +1,6 @@
 import { DirectoryPickerError } from '../../domain/directoryPicker';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { gitSwitchCommand, type TerminalGitHead } from '../../domain/terminalGitHead';
+import { gitDeleteBranchCommand, gitSwitchCommand, scopeGitBranchDraft, type TerminalGitHead } from '../../domain/terminalGitHead';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 import { getTerminalDirectory, subscribeTerminalDirectories, subscribeTerminalDirectoryRefresh } from './terminalDirectoryRegistry';
 import type { TerminalDirectoryController } from './terminalDirectoryController';
@@ -8,6 +8,13 @@ import type { TerminalDirectoryController } from './terminalDirectoryController'
 const noCwd = () => null;
 const noSubscription = () => () => {};
 const REFRESH_DELAY_MS = 150;
+
+type BranchCommandResult = 'sent' | 'busy' | 'unavailable';
+
+export type GitBranchCommandDraft = {
+  text: string;
+  send: (text: string, signal: AbortSignal) => Promise<BranchCommandResult>;
+};
 
 export function useComposeGitBranch(sessionId: string) {
   const controller = useSyncExternalStore(subscribeTerminalDirectories, () => getTerminalDirectory(sessionId), () => null);
@@ -71,6 +78,16 @@ export function useComposeGitBranch(sessionId: string) {
 
   const head = result?.controller === controller && result.cwd === cwd ? result.head : null;
   const bridge = netcattyBridge.get();
+  async function sendCommand(command: string | null, signal: AbortSignal): Promise<BranchCommandResult> {
+    if (!command || !scope || !isCurrent()) return 'unavailable';
+    try {
+      await scope.controller.sendLocalCommand(command, scope.cwd, signal);
+      return 'sent';
+    } catch (error) {
+      return error instanceof DirectoryPickerError && error.code === 'busy' ? 'busy' : 'unavailable';
+    }
+  }
+
   return {
     head,
     scope,
@@ -84,15 +101,17 @@ export function useComposeGitBranch(sessionId: string) {
       } catch { /* The menu displays the unavailable state. */ }
       return { kind: 'unavailable' } as const;
     },
-    async switchBranch(worktreeRoot: string, name: string, signal: AbortSignal): Promise<'sent' | 'busy' | 'unavailable'> {
-      const command = gitSwitchCommand(worktreeRoot, name);
-      if (!command || !scope || !isCurrent()) return 'unavailable';
-      try {
-        await scope.controller.sendLocalCommand(command, scope.cwd, signal);
-        return 'sent';
-      } catch (error) {
-        return error instanceof DirectoryPickerError && error.code === 'busy' ? 'busy' : 'unavailable';
-      }
+    switchBranch(worktreeRoot: string, name: string, signal: AbortSignal) {
+      return sendCommand(gitSwitchCommand(worktreeRoot, name), signal);
+    },
+    deleteBranchDraft(menuHead: TerminalGitHead, name: string): GitBranchCommandDraft | null {
+      const { worktreeRoot } = menuHead;
+      if (head?.worktreeRoot !== worktreeRoot || (menuHead.kind === 'branch' && menuHead.name === name) || !isCurrent()) return null;
+      const text = gitDeleteBranchCommand(name);
+      return text ? {
+        text,
+        send: (draft, signal) => sendCommand(scopeGitBranchDraft(worktreeRoot, draft), signal),
+      } : null;
     },
   };
 }
