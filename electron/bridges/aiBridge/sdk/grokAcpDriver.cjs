@@ -40,9 +40,13 @@ const {
   spawnGrokProcess,
 } = require("./grokDriver.cjs");
 
+const { chooseGrokSessionMode } = require("./grokSessionMode.cjs");
+
 const GROK_ACP_ABORT_GRACE_MS = 1_500;
 const MAX_GROK_ACP_LINE_BYTES = 10 * 1024 * 1024;
 const MAX_GROK_ACP_STDERR_CHARS = 64 * 1024;
+const GROK_MCP_AUTH_HINT =
+  "A remote MCP server requested authorization. Check the MCP servers configured for this Grok session. If the prompt stalls, stop the turn, authenticate or disable the server in Grok, then retry.";
 const ACP_PROTOCOL_VERSION = 1;
 // The outer SDK model-list request has a 10s deadline. Leave enough time for
 // the legacy `grok models` fallback when ACP initialize hangs.
@@ -57,6 +61,13 @@ const GROK_REASONING_EFFORTS = new Set([
   "xhigh",
   "max",
 ]);
+
+function formatGrokAcpError(message, sawMcpAuthChallenge = false) {
+  // RPC errors can repeat the challenge, including signed metadata URLs.
+  if (/\bBearer[ \t]+resource_metadata[ \t]*=/i.test(String(message))) return GROK_MCP_AUTH_HINT;
+  const detail = formatGrokErrorForUser(message);
+  return sawMcpAuthChallenge ? `${detail}. ${GROK_MCP_AUTH_HINT}` : detail;
+}
 
 /**
  * Resolve absolute cwd for ACP session lifecycle (protocol requires absolute path).
@@ -545,7 +556,7 @@ async function establishGrokAcpSession(rpc, {
         );
         const sessionId = created?.sessionId || created?.session_id;
         if (!sessionId) throw new Error("Grok ACP session/new did not return a sessionId");
-        return { sessionId, method: "new" };
+        return { sessionId, method: "new", modes: created?.modes };
       }
       if (method === "resume") {
         const result = await rpc.request(
@@ -558,7 +569,7 @@ async function establishGrokAcpSession(rpc, {
           { timeoutMs: 30_000 },
         );
         const sessionId = result?.sessionId || result?.session_id || resumeSessionId;
-        return { sessionId, method: "resume" };
+        return { sessionId, method: "resume", modes: result?.modes };
       }
       if (method === "load") {
         const result = await rpc.request(
@@ -571,7 +582,7 @@ async function establishGrokAcpSession(rpc, {
           { timeoutMs: 30_000 },
         );
         const sessionId = result?.sessionId || result?.session_id || resumeSessionId;
-        return { sessionId, method: "load" };
+        return { sessionId, method: "load", modes: result?.modes };
       }
     } catch (err) {
       lastError = err;
@@ -698,7 +709,7 @@ function translateGrokAcpUpdate(update, emitter, state = {}) {
     case "error": {
       closeReasoning(state, emitter);
       state.failed = true;
-      emitter.emitError(formatGrokErrorForUser(update.message || update.error || "Grok ACP turn failed"));
+      emitter.emitError(formatGrokAcpError(update.message || update.error || "Grok ACP turn failed"));
       return true;
     }
 
@@ -751,6 +762,13 @@ function handleGrokAcpMessage(message, { emitter, state, pending, onPromptComple
   }
 
   if (method === "session/update" || method === "x.ai/session/update") {
+    const modeUpdate = params.update;
+    if (modeUpdate?.sessionUpdate === "current_mode_update" && params.sessionId
+      && params.sessionId === state.sessionId && typeof modeUpdate.currentModeId === "string") {
+      state.observedMode = { sessionId: params.sessionId, id: modeUpdate.currentModeId };
+      if (state.acceptUpdates) emitter.status?.(`Grok mode: ${modeUpdate.currentModeId}`);
+      return;
+    }
     // session/load may re-broadcast historical agent_message_chunk events for
     // client UI rebuild. Those must not be written into the *current* Netcatty
     // assistant bubble — only accept updates after session/prompt is in flight.
@@ -917,6 +935,7 @@ async function runGrokAcpTurn({
   abortGraceMs = GROK_ACP_ABORT_GRACE_MS,
   forceKillImpl,
   requestUserForm,
+  chooseGrokMode,
   // inject for tests: skip real spawn
   rpcClientFactory,
   assertSessionValid,
@@ -967,6 +986,23 @@ async function runGrokAcpTurn({
     writeResponse: null,
   };
 
+  async function preparePrompt(client, established) {
+    state.sessionId = established.sessionId;
+    emitter.sessionId?.(established.sessionId);
+    if (chooseGrokMode === true) {
+      await chooseGrokSessionMode(client, established, {
+        observedMode: state.observedMode?.sessionId === established.sessionId ? state.observedMode.id : undefined,
+        permissionMode,
+        requestUserForm,
+        signal: planReviewSignal,
+        assertSessionValid,
+      });
+    }
+    return resolveGrokTurnPrompt({
+      turnPrompt: prompt, historySeed, resumeSessionId, establishMethod: established.method,
+    });
+  }
+
   // Test inject path: pure RPC loop without process
   if (typeof rpcClientFactory === "function") {
     const client = rpcClientFactory({ state, emitter });
@@ -983,14 +1019,7 @@ async function runGrokAcpTurn({
         assertSessionValid,
         agentCapabilities: parseGrokAcpAgentCapabilities(initResult),
       });
-      state.sessionId = established.sessionId;
-      emitter.sessionId?.(established.sessionId);
-      const effectivePrompt = resolveGrokTurnPrompt({
-        turnPrompt: prompt,
-        historySeed,
-        resumeSessionId,
-        establishMethod: established.method,
-      });
+      const effectivePrompt = await preparePrompt(client, established);
       // Only accept updates for this turn's prompt (not session/load replay).
       state.acceptUpdates = true;
       assertSessionValid?.();
@@ -1006,7 +1035,7 @@ async function runGrokAcpTurn({
     } catch (err) {
       if (!state.failed && !signal?.aborted) {
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+        emitter.emitError(formatGrokAcpError(err?.message || String(err)));
       }
     }
     planReviewLifetime.abort();
@@ -1023,11 +1052,13 @@ async function runGrokAcpTurn({
       detached: process.platform !== "win32",
     });
   } catch (err) {
-    emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+    emitter.emitError(formatGrokAcpError(err?.message || String(err)));
     return { sessionId: state.sessionId, runtime: "acp" };
   }
 
   const stderrCollector = createBoundedTextCollector(MAX_GROK_ACP_STDERR_CHARS);
+  let sawMcpAuthChallenge = false;
+  let previousStderrTail = "";
   let settled = false;
   let abortGuard = null;
   /** @type {ReturnType<typeof createJsonRpcClient>|null} */
@@ -1044,7 +1075,7 @@ async function runGrokAcpTurn({
     if (settled || state.failed || signal?.aborted || state.turnCompleted) return;
     if (isBenignStdinError(err)) return;
     state.failed = true;
-    emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+    emitter.emitError(formatGrokAcpError(err?.message || String(err)));
     try { rpc?.rejectAll?.(err || new Error("Grok ACP stdin error")); } catch { /* ignore */ }
   };
   if (typeof child.stdin?.on === "function") {
@@ -1128,7 +1159,7 @@ async function runGrokAcpTurn({
     } catch (err) {
       if (!state.failed) {
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+        emitter.emitError(formatGrokAcpError(err?.message || String(err)));
       }
     }
   }, MAX_GROK_ACP_LINE_BYTES);
@@ -1140,7 +1171,7 @@ async function runGrokAcpTurn({
     } catch (err) {
       if (!state.failed) {
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+        emitter.emitError(formatGrokAcpError(err?.message || String(err)));
       }
       signalProcessTree(child, "SIGKILL", forceKillImpl);
     }
@@ -1148,12 +1179,24 @@ async function runGrokAcpTurn({
   child.stderr?.on("data", (chunk) => {
     if (signal?.aborted) return;
     stderrCollector.push(chunk);
+    if (sawMcpAuthChallenge || state.failed || state.turnCompleted) return;
+    // Grok's worker can log an OAuth challenge while the ACP child stays alive.
+    // Keep enough overlap to recognize the diagnostic across pipe writes.
+    const recent = previousStderrTail + chunk.toString();
+    if (/\bAuthRequired\b[\s\S]{0,384}?\bBearer[ \t]+resource_metadata[ \t]*=/i.test(recent)) {
+      sawMcpAuthChallenge = true;
+      previousStderrTail = "";
+      emitter.warning?.("grok-mcp-authorization", GROK_MCP_AUTH_HINT);
+    } else {
+      previousStderrTail = recent.slice(-512);
+    }
   });
 
   const closePromise = new Promise((resolve) => {
     const finish = () => {
       if (settled) return;
       settled = true;
+      planReviewLifetime.abort();
       abortGuard?.clearTimer();
       if (!signal?.aborted) {
         try { lineBuffer.flush(); } catch { /* ignore */ }
@@ -1163,7 +1206,7 @@ async function runGrokAcpTurn({
     child.on("error", (err) => {
       if (!state.failed && !signal?.aborted) {
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+        emitter.emitError(formatGrokAcpError(err?.message || String(err)));
       }
       rpc.rejectAll(err || new Error("Grok ACP process error"));
       finish();
@@ -1178,7 +1221,9 @@ async function runGrokAcpTurn({
           ? `exited with code ${code}`
           : (exitSignal ? `terminated by signal ${exitSignal}` : "exited before the turn completed");
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(stderr || `Grok ACP ${detail}`));
+        emitter.emitError(sawMcpAuthChallenge
+          ? `Grok ACP ${detail}. ${GROK_MCP_AUTH_HINT}`
+          : formatGrokAcpError(stderr || `Grok ACP ${detail}`));
       }
       // Unblock any in-flight RPC (initialize/prompt) so await rejects into catch.
       rpc.rejectAll(new Error("Grok ACP process closed"));
@@ -1223,14 +1268,7 @@ async function runGrokAcpTurn({
       assertSessionValid,
       agentCapabilities: parseGrokAcpAgentCapabilities(initResult),
     });
-    state.sessionId = established.sessionId;
-    emitter.sessionId?.(established.sessionId);
-    const effectivePrompt = resolveGrokTurnPrompt({
-      turnPrompt: prompt,
-      historySeed,
-      resumeSessionId,
-      establishMethod: established.method,
-    });
+    const effectivePrompt = await preparePrompt(rpc, established);
 
     // Accept streamed updates only for this turn's prompt (not session/load replay).
     state.acceptUpdates = true;
@@ -1249,9 +1287,9 @@ async function runGrokAcpTurn({
       state.failed = true;
       const message = err?.message || String(err);
       const stderr = stderrCollector.text().trim();
-      emitter.emitError(formatGrokErrorForUser(
-        stderr && !message.includes(stderr) ? `${message} (${stderr})` : message,
-      ));
+      const detail = !sawMcpAuthChallenge && stderr && !message.includes(stderr)
+        ? `${message} (${stderr})` : message;
+      emitter.emitError(formatGrokAcpError(detail, sawMcpAuthChallenge));
     }
   } finally {
     planReviewLifetime.abort();
@@ -1276,7 +1314,7 @@ async function runGrokAcpTurn({
     emitter.emitDone();
   } else {
     state.failed = true;
-    emitter.emitError(formatGrokErrorForUser("Grok ACP ended before the turn completed"));
+    emitter.emitError(formatGrokAcpError("Grok ACP ended before the turn completed"));
   }
 
   return { sessionId: state.sessionId, runtime: "acp" };

@@ -825,6 +825,7 @@ interface SessionTopTabProps {
   onCopySession: (sessionId: string) => void;
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string) => void;
   onMoveSessionToNewWindow?: (sessionId: string) => void;
   onEditHost?: (host: Host) => void;
   renderBulkCloseItems: RenderBulkCloseItems;
@@ -854,6 +855,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
   onDuplicateSession,
   onCopySessionToNewWindow,
   onMoveSessionToNewWindow,
+  onConvertSessionToWorkspace,
   onEditHost,
   renderBulkCloseItems,
   dynamicTabTitleMode,
@@ -997,6 +999,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
         onCopySession={onCopySession}
         onDuplicateSession={onDuplicateSession}
         onCopySessionToNewWindow={onCopySessionToNewWindow}
+        onConvertSessionToWorkspace={onConvertSessionToWorkspace}
         onMoveSessionToNewWindow={
           (isPluginHostProtocol(session.protocol) || session.protocol?.startsWith('plugin:'))
             ? undefined

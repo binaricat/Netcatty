@@ -191,6 +191,7 @@ interface TopTabsProps {
   onCopySession: (sessionId: string) => void;
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string) => void;
   onMoveSessionToNewWindow?: (sessionId: string) => void;
   onEditHost?: (host: Host) => void;
   onRenameWorkspace: (workspaceId: string) => void;
@@ -249,6 +250,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   onDuplicateSession,
   onCopySessionToNewWindow,
   onMoveSessionToNewWindow,
+  onConvertSessionToWorkspace,
   onEditHost,
   onRenameWorkspace,
   onCopyWorkspace,
@@ -992,6 +994,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
             onDuplicateSession={onDuplicateSession}
             onCopySessionToNewWindow={onCopySessionToNewWindow}
             onMoveSessionToNewWindow={onMoveSessionToNewWindow}
+            onConvertSessionToWorkspace={onConvertSessionToWorkspace}
             onEditHost={onEditHost}
             renderBulkCloseItems={renderBulkCloseItems}
             dynamicTabTitleMode={dynamicTabTitleMode}
@@ -1391,6 +1394,7 @@ export const topTabsAreEqual = (prev: TopTabsProps, next: TopTabsProps): boolean
     prev.onCopySession === next.onCopySession &&
     prev.onDuplicateSession === next.onDuplicateSession &&
     prev.onCopySessionToNewWindow === next.onCopySessionToNewWindow &&
+    prev.onConvertSessionToWorkspace === next.onConvertSessionToWorkspace &&
     prev.onMoveSessionToNewWindow === next.onMoveSessionToNewWindow &&
     prev.onEditHost === next.onEditHost &&
     prev.onAppendHostToWorkspace === next.onAppendHostToWorkspace &&

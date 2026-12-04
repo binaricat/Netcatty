@@ -715,6 +715,7 @@ export const esTerminalMessages: Messages = {
   'tabs.duplicateSession': 'Duplicar sesión',
   'tabs.copyTabToNewWindow': 'Copiar pestaña a una nueva ventana',
   'tabs.copyTabToNewWindowFailed': 'No se pudo abrir la pestaña en una nueva ventana',
+  'tabs.convertToWorkspace': 'Convertir en espacio de trabajo',
   'tabs.moveTabToNewWindow': 'Mover pestaña a una nueva ventana',
   'tabs.moveTabToNewWindowFailed': 'No se pudo mover la pestaña a una nueva ventana',
   'tabs.closeOthers': 'Cerrar las demás',

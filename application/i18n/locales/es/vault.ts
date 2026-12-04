@@ -878,7 +878,7 @@ export const esVaultMessages: Messages = {
   'hostDetails.systemSshAgent.socket': 'Socket del agente',
   'hostDetails.systemSshAgent.socket.desc': 'Déjalo vacío para usar SSH_AUTH_SOCK',
   'hostDetails.systemSshAgent.identitiesOnly': 'Usar solo las claves configuradas',
-  'hostDetails.systemSshAgent.identitiesOnly.desc': 'No intentar con claves no relacionadas actualmente cargadas en el agente',
+  'hostDetails.systemSshAgent.identitiesOnly.desc': 'Usa las claves del agente que coincidan con las claves públicas configuradas para este host. Para usar el agente sin una clave pública local, elige la autenticación automática y desactiva esta opción.',
   'hostDetails.systemSshAgent.notRunning': 'El agente SSH del sistema no está disponible',
   'hostDetails.systemSshAgent.notRunningHint': 'Inicia o desbloquea tu agente SSH, o proporciona la ruta de su socket arriba.',
   'hostDetails.keys.search': 'Buscar claves...',
