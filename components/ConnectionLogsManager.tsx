@@ -383,8 +383,8 @@ const ConnectionLogsManager: React.FC<ConnectionLogsManagerProps> = ({
                                 className={cn(
                                     "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
                                     active
-                                        ? "bg-primary/12 text-primary border border-primary/25"
-                                        : "text-muted-foreground hover:text-foreground hover:bg-secondary/60 border border-transparent",
+                                        ? "bg-primary/12 text-primary"
+                                        : "text-muted-foreground hover:text-foreground hover:bg-secondary/60",
                                 )}
                             >
                                 {item.icon}

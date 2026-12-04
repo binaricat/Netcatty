@@ -26,6 +26,7 @@ test("nested VaultPageHeader action groups wrap so controls stay visible at narr
 
   const knownHostsHeader = knownHostsSource.match(/<VaultPageHeader>[\s\S]*?<\/VaultPageHeader>/)?.[0] ?? "";
   assert.ok(knownHostsHeader, "expected VaultPageHeader in KnownHostsManager.tsx");
+  assert.match(knownHostsHeader, /role="tablist"/);
   assert.match(
     knownHostsHeader,
     /<div className="[^"]*flex-wrap[^"]*">\s*<Button[\s\S]*?knownHosts\.action\.scanSystem/,
