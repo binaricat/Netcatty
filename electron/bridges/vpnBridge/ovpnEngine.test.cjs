@@ -21,7 +21,7 @@ const {
   DataChannelCipher,
 } = require("./ovpnCrypto.cjs");
 const { readOvpnString, writeOvpnString } = require("./ovpnControlChannel.cjs");
-const { resolveTcpipWasmPath } = require("./lwipStack.cjs");
+const { resolveTcpipWasmPath, LwipTunStack } = require("./lwipStack.cjs");
 const { OpenVpnClient } = require("./ovpnClient.cjs");
 const { VpnTunnelPool, fingerprintVpnConfig } = require("./vpnTunnelPool.cjs");
 
@@ -1134,6 +1134,181 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       exp.remove_tun_interface(tun);
       await new Promise((r) => ovpnServer.close(() => r()));
       await new Promise((r) => sshServer.close(() => r()));
+    }
+  });
+
+  it("sustains high-throughput RFC 7323 window-scaled downloads & upload retransmission at 90ms RTT", async () => {
+    const DOWNLOAD_SIZE = 4 * 1024 * 1024;
+    const UPLOAD_SIZE = 256 * 1024;
+    const downloadPayload = crypto.randomBytes(DOWNLOAD_SIZE);
+    const uploadPayload = crypto.randomBytes(UPLOAD_SIZE);
+    const srcIp = Buffer.from([10, 56, 1, 81]);
+    const dstIp = Buffer.from([10, 56, 0, 121]);
+
+    const csum16 = (buf, off, len, init = 0) => {
+      let s = init;
+      for (let i = off; i < off + len - 1; i += 2) s += (buf[i] << 8) | buf[i + 1];
+      if (len % 2) s += buf[off + len - 1] << 8;
+      while (s > 0xffff) s = (s & 0xffff) + (s >>> 16);
+      return (~s) & 0xffff;
+    };
+    const psum = (a, b, proto, len) => {
+      let s = ((a[0] << 8) | a[1]) + ((a[2] << 8) | a[3]) + ((b[0] << 8) | b[1]) + ((b[2] << 8) | b[3]) + proto + len;
+      while (s > 0xffff) s = (s & 0xffff) + (s >>> 16);
+      return s;
+    };
+    const buildSrvPkt = (dstPort, seq, ack, flags, win, opts, payload) => {
+      const optLen = opts ? opts.length : 0;
+      const tcpLen = 20 + optLen + (payload ? payload.length : 0);
+      const pkt = Buffer.alloc(20 + tcpLen);
+      pkt[0] = 0x45;
+      pkt.writeUInt16BE(20 + tcpLen, 2);
+      pkt.writeUInt16BE(0x4000, 6);
+      pkt[8] = 64;
+      pkt[9] = 6;
+      srcIp.copy(pkt, 12);
+      dstIp.copy(pkt, 16);
+      pkt.writeUInt16BE(csum16(pkt, 0, 20), 10);
+      pkt.writeUInt16BE(22, 20);
+      pkt.writeUInt16BE(dstPort, 22);
+      pkt.writeUInt32BE(seq >>> 0, 24);
+      pkt.writeUInt32BE(ack >>> 0, 28);
+      pkt[32] = ((20 + optLen) / 4) << 4;
+      pkt[33] = flags;
+      pkt.writeUInt16BE(win, 34);
+      if (opts) opts.copy(pkt, 40);
+      if (payload) payload.copy(pkt, 40 + optLen);
+      pkt.writeUInt16BE(csum16(pkt, 20, tcpLen, psum(srcIp, dstIp, 6, tcpLen)), 36);
+      return pkt;
+    };
+
+    let srvSeq = 2000000;
+    let srvAcked = 2000001;
+    let clientPort = 0;
+    let clientExpectedSeq = 0;
+    let clientWnd = 65535;
+    let clientWscale = 0;
+    let sentOffset = 0;
+    let finSent = false;
+    let reorderedDownOnce = false;
+    let droppedUpOnce = false;
+    const uploadedChunks = [];
+    const uploadOoo = new Map();
+
+    const stack = new LwipTunStack({
+      ip: "10.56.0.121",
+      onPacket: (pkt) => {
+        const ihl = (pkt[0] & 0x0f) * 4;
+        const sport = pkt.readUInt16BE(ihl);
+        const seq = pkt.readUInt32BE(ihl + 4);
+        const ack = pkt.readUInt32BE(ihl + 8);
+        const flags = pkt[ihl + 13];
+        const win = pkt.readUInt16BE(ihl + 14);
+        const doff = ((pkt[ihl + 12] >> 4) & 0x0f) * 4;
+        const totalLen = pkt.readUInt16BE(2);
+        const data = ihl + doff < totalLen ? Buffer.from(pkt.subarray(ihl + doff, totalLen)) : Buffer.alloc(0);
+
+        setTimeout(() => {
+          if (flags & 0x02) {
+            for (let i = ihl + 20; i < ihl + doff;) {
+              const k = pkt[i];
+              if (k === 0) break;
+              if (k === 1) { i += 1; continue; }
+              const l = pkt[i + 1];
+              if (k === 3 && l === 3) clientWscale = pkt[i + 2];
+              i += l;
+            }
+            clientPort = sport;
+            clientExpectedSeq = (seq + 1) >>> 0;
+            const opts = Buffer.from([2, 4, 0x05, 0x50, 1, 3, 3, 7]);
+            const synAck = buildSrvPkt(clientPort, srvSeq, clientExpectedSeq, 0x12, 65535, opts, null);
+            srvSeq = (srvSeq + 1) >>> 0;
+            setTimeout(() => stack.injectPacket(synAck), 45);
+            return;
+          }
+
+          if (data.length > 0) {
+            // Intentionally drop one client upload segment to exercise Fast Retransmit
+            if (!droppedUpOnce && uploadedChunks.length >= 2) {
+              droppedUpOnce = true;
+              return;
+            }
+            if (seq === clientExpectedSeq) {
+              uploadedChunks.push(data);
+              clientExpectedSeq = (clientExpectedSeq + data.length) >>> 0;
+              while (uploadOoo.has(clientExpectedSeq)) {
+                const next = uploadOoo.get(clientExpectedSeq);
+                uploadOoo.delete(clientExpectedSeq);
+                uploadedChunks.push(next);
+                clientExpectedSeq = (clientExpectedSeq + next.length) >>> 0;
+              }
+            } else if (((seq - clientExpectedSeq) | 0) > 0) {
+              uploadOoo.set(seq, data);
+            }
+            // ACK client upload (duplicate ACK on gap triggers Fast Retransmit)
+            const upAck = buildSrvPkt(clientPort, srvSeq, clientExpectedSeq, 0x10, 65535, null, null);
+            setTimeout(() => stack.injectPacket(upAck), 45);
+          }
+
+          if (flags & 0x10) {
+            clientWnd = win << clientWscale;
+            if (((ack - srvAcked) | 0) > 0) srvAcked = ack;
+            while (!finSent) {
+              const inFlight = (srvSeq - srvAcked) | 0;
+              const avail = clientWnd - inFlight;
+              if (avail < 1360 && sentOffset < DOWNLOAD_SIZE) break;
+              if (sentOffset >= DOWNLOAD_SIZE) {
+                finSent = true;
+                const finPkt = buildSrvPkt(clientPort, srvSeq, clientExpectedSeq, 0x11, 65535, null, null);
+                srvSeq = (srvSeq + 1) >>> 0;
+                setTimeout(() => stack.injectPacket(finPkt), 45);
+                break;
+              }
+              const n = Math.min(1360, avail, DOWNLOAD_SIZE - sentOffset);
+              const chunk = downloadPayload.subarray(sentOffset, sentOffset + n);
+              const dataPkt = buildSrvPkt(clientPort, srvSeq, clientExpectedSeq, 0x18, 65535, null, chunk);
+              srvSeq = (srvSeq + n) >>> 0;
+              sentOffset += n;
+              const delay = !reorderedDownOnce && sentOffset > 100000 ? ((reorderedDownOnce = true), 65) : 45;
+              setTimeout(() => stack.injectPacket(dataPkt), delay);
+            }
+          }
+        }, 45);
+      },
+    });
+
+    try {
+      const t0 = Date.now();
+      const sock = await stack.connectTcp("10.56.1.81", 22, { timeoutMs: 5000 });
+      assert.equal(clientWscale, 6, "client must negotiate RFC 7323 window scaling");
+
+      const downChunks = [];
+      const downloadDone = new Promise((resolve, reject) => {
+        sock.on("data", (d) => downChunks.push(d));
+        sock.on("end", resolve);
+        sock.on("error", reject);
+      });
+
+      // Simultaneously upload 256 KB with a dropped packet while downloading 4 MB at 90ms RTT
+      await new Promise((resolve, reject) => {
+        sock.write(uploadPayload, (err) => (err ? reject(err) : resolve()));
+      });
+      await downloadDone;
+      const elapsedMs = Date.now() - t0;
+
+      // Wait briefly for the final upload retransmission to land on server
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline && uploadedChunks.reduce((s, b) => s + b.length, 0) < UPLOAD_SIZE) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      assert.equal(droppedUpOnce, true, "test must have dropped one upload segment");
+      assert.equal(reorderedDownOnce, true, "test must have reordered one download segment");
+      assert.ok(Buffer.concat(downChunks).equals(downloadPayload), "4 MB download must be bit-exact");
+      assert.ok(Buffer.concat(uploadedChunks).equals(uploadPayload), "256 KB upload must recover from drop bit-exactly");
+      assert.ok(elapsedMs < 3000, `4 MB download at 90ms RTT must finish fast (took ${elapsedMs}ms)`);
+    } finally {
+      stack.close();
     }
   });
 });
