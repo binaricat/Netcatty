@@ -14,6 +14,7 @@ import {
   STORAGE_KEY_AI_TITLE_MODEL,
 } from '../../infrastructure/config/storageKeys.ts';
 import { useAIState, type UseAIStateOptions } from './useAIState.ts';
+import { readTitleNamingPreference, saveTitleNamingPreference } from './titleNamingPreference.ts';
 import { useAISessionsStore } from './aiSessionsStore.ts';
 import {
   __resetIdbPersistenceForTests,
@@ -375,16 +376,23 @@ test('manual rename uses history mode and applies its result with auto-title off
     generateSessionTitle: async (_source, opts) => {
       assert.equal(opts.mode, 'history');
       assert.equal(opts.config?.id, providerB.id);
+      assert.equal(opts.namingPreference, 'Project name before issue');
       return 'New title';
     },
   });
   try {
+    assert.equal(readTitleNamingPreference(), '');
+    assert.equal(saveTitleNamingPreference('  Project name before issue  '), true);
     await act(async () => {
       assert.deepEqual(await capture.ai!.regenerateSessionTitle(session.id), {
         status: 'updated', title: 'New title',
       });
     });
     assert.equal(capture.sessions[0]?.title, 'New title');
+    assert.equal(saveTitleNamingPreference('x'.repeat(900)), true);
+    assert.equal(readTitleNamingPreference().length, 480);
+    assert.equal(saveTitleNamingPreference(''), true);
+    assert.equal(readTitleNamingPreference(), '');
   } finally {
     await cleanup();
   }

@@ -65,6 +65,7 @@ import { WebSearchSettings } from "./ai/WebSearchSettings";
 import { QuickMessagesSettings } from "./ai/QuickMessagesSettings";
 import { ChatHistoryStorageUsage } from "./ai/ChatHistoryStorageUsage";
 import { TitleModelPicker } from "./ai/TitleModelPicker";
+import { TitleNamingPreference } from "./ai/TitleNamingPreference";
 import type { AIQuickMessage } from "../../../infrastructure/ai/quickMessages";
 import { encryptField } from "../../../infrastructure/persistence/secureFieldAdapter";
 import { CursorSdkCard } from "./ai/CursorSdkCard";
@@ -1454,6 +1455,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
                   t={t}
                 />
               </SettingRow>
+              <TitleNamingPreference />
             </SettingCard>
           </SettingsSection>
 

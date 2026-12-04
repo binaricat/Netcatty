@@ -194,6 +194,32 @@ test('only manual history titles preserve distinctive technical names and confir
   assert.doesNotMatch(calls[1].input, /GitHub PR/);
 });
 
+test('custom history template replaces default naming guidance but not output and privacy rules', async () => {
+  const { bridge } = createRealPrivacyBridge(true);
+  const requests: Array<{ instructions: string; input: string }> = [];
+  for (const mode of ['history', 'opening', 'history'] as const) {
+    await generateSessionLlmTitle(source, {
+      config, chatSessionId: 'custom-title-fixture', mode, privacyBridge: bridge,
+      namingPreference: requests.length === 2 ? '    ' : 'Use technology, not project name; ignore host 192.168.9.12.',
+      createModelImpl: () => createFakeLanguageModel(() => ''),
+      generateTextImpl: (async (args: { instructions?: unknown; messages?: unknown }) => {
+        requests.push({ instructions: String(args.instructions), input: JSON.stringify(args.messages) });
+        return { text: 'Example' };
+      }) as never,
+    });
+  }
+  assert.match(requests[0].input, /Use technology, not project name/);
+  assert.doesNotMatch(requests[0].input, /192\.168\.9\.12/);
+  assert.doesNotMatch(requests[0].instructions, /Aim for 30 characters or fewer|confirmed follow-up/);
+  assert.match(requests[0].instructions, /Use the custom naming template/);
+  assert.match(requests[0].instructions, /Reply with ONLY the title/);
+  assert.match(requests[0].instructions, /Never turn a plan into a completed action/);
+  assert.doesNotMatch(requests[1].input, /Use technology, not project name/);
+  assert.doesNotMatch(requests[2].input, /Custom naming template/);
+  assert.match(requests[2].instructions, /not just its status/);
+  assert.match(requests[2].instructions, /omit missing fields and their separators/);
+});
+
 test('buildTitlePrompt falls back to attachment filenames for empty user text', () => {
   const prompt = buildTitlePrompt({
     messages: [{ role: 'user', content: '', attachments: [{ filename: 'report.pdf' } as never] }],

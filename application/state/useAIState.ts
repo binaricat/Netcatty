@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
+import { readTitleNamingPreference } from './titleNamingPreference';
 import {
   STORAGE_KEY_AI_HOST_PERMISSIONS,
   STORAGE_KEY_AI_SESSIONS,
@@ -1116,6 +1117,7 @@ export function useAIState(options?: UseAIStateOptions) {
     if (!resolvedTitleConfig) {
       return { status: 'no-model' };
     }
+    const namingPreference = readTitleNamingPreference();
     const controller = new AbortController();
     titleAbortControllersRef.current.set(sessionId, controller);
     let capturedError: unknown = null;
@@ -1136,6 +1138,7 @@ export function useAIState(options?: UseAIStateOptions) {
           signal: controller.signal,
           fallbackOnFailure: false,
           mode: 'history',
+          namingPreference,
           language: readConfiguredUiLanguage(),
           onError: (err) => { capturedError = err; },
         },
