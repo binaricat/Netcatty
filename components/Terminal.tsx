@@ -4492,6 +4492,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     resolvedLoginUsername: dragDropSftpHost === host ? resolvedLoginUsername : dragDropSftpHost.username,
     resolvedSudoPassword: dragDropSudoPassword,
     isLocalConnection,
+    shellType,
     isNetworkDevice,
     onOpenSftp,
     resolveSftpInitialPath,
