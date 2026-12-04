@@ -952,6 +952,13 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
               ...(normalizedProxyConfig !== undefined && { proxyConfig: normalizedProxyConfig }),
             }
       )),
+      ...(anyProtocolEnabled && (
+        form.directVpn === true
+          ? { directVpn: true }
+          : {
+              ...(form.vpnProfileId !== undefined && { vpnProfileId: form.vpnProfileId }),
+            }
+      )),
       ...(anyRoutingProtocolEnabled && {
         ...(form.hostChain !== undefined && { hostChain: form.hostChain }),
       }),
@@ -1170,6 +1177,7 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
         {/* Protocol-specific & network sections — matches HostDetailsAdvancedSections + RemoteDesktopOptionsSection */}
         <GroupSshSettingsSection
           t={t}
+          parentGroup={parentGroup}
           activeProtocolTab={activeProtocolTab}
           isCurrentTabEnabled={isCurrentTabEnabled}
           form={form}

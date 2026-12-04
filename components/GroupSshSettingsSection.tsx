@@ -85,6 +85,7 @@ const ToggleRow: React.FC<{
 
 export interface GroupSshSettingsSectionProps {
   t: Translate;
+  parentGroup?: string;
   activeProtocolTab: GroupEditableProtocol;
   isCurrentTabEnabled: boolean;
   form: Partial<GroupConfig>;
@@ -119,6 +120,7 @@ export interface GroupSshSettingsSectionProps {
 
 export const GroupSshSettingsSection: React.FC<GroupSshSettingsSectionProps> = ({
   t,
+  parentGroup,
   activeProtocolTab,
   isCurrentTabEnabled,
   form,
@@ -986,7 +988,7 @@ export const GroupSshSettingsSection: React.FC<GroupSshSettingsSectionProps> = (
       </HostDetailsSection>
 
       {/* VPN Configuration — shared across all protocols, matching HostDetailsAdvancedSections */}
-      <GroupVpnSection form={form} setForm={setForm} t={t} />
+      <GroupVpnSection form={form} setForm={setForm} parentGroup={parentGroup} t={t} />
 
       {/* Environment Variables — SSH only, matching HostDetailsAdvancedSections */}
       {isSshView && (
@@ -1083,12 +1085,13 @@ export const GroupSshSettingsSection: React.FC<GroupSshSettingsSectionProps> = (
 const GroupVpnSection: React.FC<{
   form: Partial<GroupConfig>;
   setForm: React.Dispatch<React.SetStateAction<Partial<GroupConfig>>>;
+  parentGroup?: string;
   t: (key: string, params?: Record<string, string | number>) => string;
-}> = ({ form, setForm, t }) => {
+}> = ({ form, setForm, parentGroup, t }) => {
   const { vpnProfiles, groupConfigs } = useVaultSnapshot();
   const groupPath = form.path || "";
-  const parentParts = groupPath.split("/").filter(Boolean).slice(0, -1);
-  const parentPath = parentParts.join("/");
+  const derivedParentPath = groupPath.split("/").filter(Boolean).slice(0, -1).join("/");
+  const parentPath = parentGroup !== undefined ? parentGroup : derivedParentPath;
   const inheritedVpnResolution = parentPath
     ? resolveEffectiveVpnProfileId({ group: parentPath }, [...groupConfigs])
     : { source: "none" as const };
