@@ -2592,7 +2592,7 @@ function createPreloadApi(ctx) {
     openRemote: (payload) => ipcRenderer.invoke("netcatty:external-editor:open-remote", payload),
   },
   vpn: {
-    importOvpnFile: (payload) => ipcRenderer.invoke("netcatty:vpn:importOvpnFile", payload),
+    importOvpnFile: () => ipcRenderer.invoke("netcatty:vpn:importOvpnFile"),
     pickKeyFile: (payload) => ipcRenderer.invoke("netcatty:vpn:pickKeyFile", payload),
     connect: (vpnConfig) => ipcRenderer.invoke("netcatty:vpn:connect", { vpnConfig }),
     disconnect: (profileId) => ipcRenderer.invoke("netcatty:vpn:disconnect", { profileId }),

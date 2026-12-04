@@ -514,7 +514,7 @@ export interface VpnTestConnectionResult {
 }
 
 export interface VpnBridgeApi {
-  importOvpnFile(payload?: { filePath?: string }): Promise<VpnImportOvpnResult>;
+  importOvpnFile(): Promise<VpnImportOvpnResult>;
   pickKeyFile(payload?: { title?: string }): Promise<VpnPickKeyFileResult>;
   connect(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig): Promise<import("../../domain/models").VpnTunnelStatus>;
   disconnect(profileId: string): Promise<import("../../domain/models").VpnTunnelStatus | null>;

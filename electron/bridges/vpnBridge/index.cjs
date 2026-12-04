@@ -22,19 +22,28 @@ function safeSend(sender, channel, payload) {
   return false;
 }
 
+function isPathInsideDir(parentDir, candidatePath) {
+  const rel = path.relative(parentDir, candidatePath);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
 /**
  * Read an `.ovpn` file from disk and automatically inline any referenced sibling
- * files (`ca`, `cert`, `key`, `tls-auth`, `tls-crypt`, `extra-certs`) relative to
- * the `.ovpn` directory.
+ * files (`ca`, `cert`, `key`, `tls-auth`, `tls-crypt`, `extra-certs`) located
+ * inside the `.ovpn` directory. External or traversal paths are reported in
+ * `missingFiles` so the user can pick them explicitly via the file dialog.
  * @param {string} ovpnFilePath
  */
 function readAndInlineOvpnFile(ovpnFilePath) {
   const stat = fs.statSync(ovpnFilePath);
+  if (!stat.isFile()) {
+    throw new Error("Selected .ovpn path is not a file.");
+  }
   if (stat.size > MAX_OVPN_FILE_BYTES) {
     throw new Error("Selected .ovpn file exceeds the 1 MB size limit.");
   }
   const rawText = fs.readFileSync(ovpnFilePath, "utf8");
-  const baseDir = path.dirname(ovpnFilePath);
+  const baseDir = fs.realpathSync(path.dirname(ovpnFilePath));
   const refs = extractOvpnExternalFileRefs(rawText);
 
   const fileContents = {};
@@ -42,13 +51,20 @@ function readAndInlineOvpnFile(ovpnFilePath) {
   const missingFiles = [];
 
   for (const ref of refs) {
-    const resolvedPath = path.isAbsolute(ref.filePath)
-      ? ref.filePath
-      : path.resolve(baseDir, ref.filePath);
+    if (path.isAbsolute(ref.filePath)) {
+      missingFiles.push({ directive: ref.directive, filePath: ref.filePath });
+      continue;
+    }
+    const resolvedPath = path.resolve(baseDir, ref.filePath);
     try {
-      const refStat = fs.statSync(resolvedPath);
+      const realRefPath = fs.realpathSync(resolvedPath);
+      if (!isPathInsideDir(baseDir, realRefPath)) {
+        missingFiles.push({ directive: ref.directive, filePath: ref.filePath });
+        continue;
+      }
+      const refStat = fs.statSync(realRefPath);
       if (refStat.isFile() && refStat.size <= MAX_OVPN_FILE_BYTES) {
-        fileContents[ref.directive] = fs.readFileSync(resolvedPath, "utf8");
+        fileContents[ref.directive] = fs.readFileSync(realRefPath, "utf8");
         inlinedFiles.push({ directive: ref.directive, filePath: ref.filePath });
       } else {
         missingFiles.push({ directive: ref.directive, filePath: ref.filePath });
@@ -137,11 +153,8 @@ function registerHandlers(ipcMain, options = {}) {
 
   // Main-process file dialog for importing .ovpn + bundling referenced sibling files
   if (dialog) {
-    ipcMain.handle("netcatty:vpn:importOvpnFile", async (event, payload) => {
+    ipcMain.handle("netcatty:vpn:importOvpnFile", async (event) => {
       try {
-        if (payload?.filePath && typeof payload.filePath === "string") {
-          return readAndInlineOvpnFile(payload.filePath);
-        }
         const win = BrowserWindow?.fromWebContents?.(event.sender) || BrowserWindow?.getFocusedWindow?.() || undefined;
         const result = await dialog.showOpenDialog(win, {
           title: "Import OpenVPN Configuration",
@@ -224,10 +237,18 @@ function registerHandlers(ipcMain, options = {}) {
     ipcMain.handle("netcatty:vpn:subscribe", async (event) => {
       const sender = event?.sender;
       if (sender && typeof sender.id === "number") {
+        const alreadySubscribed = subscribedSenders.has(sender.id);
         subscribedSenders.set(sender.id, sender);
-        sender.once?.("destroyed", () => {
-          subscribedSenders.delete(sender.id);
-        });
+        if (!alreadySubscribed) {
+          sender.once?.("destroyed", () => {
+            subscribedSenders.delete(sender.id);
+            if (terminalWorkerManager.isRunning?.()) {
+              void terminalWorkerManager
+                .request("netcatty:vpn:unsubscribe", undefined, { webContentsId: sender.id })
+                .catch(() => {});
+            }
+          });
+        }
       }
       if (!terminalWorkerManager.isRunning?.()) {
         return [];

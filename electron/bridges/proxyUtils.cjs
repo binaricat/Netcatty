@@ -411,6 +411,10 @@ function createProxySocket(proxy, targetHost, targetPort, options = {}) {
         };
 
         const trackSocket = (s) => {
+            if (settled) {
+                try { s?.destroy?.(); } catch { /* ignore */ }
+                return;
+            }
             socket = s;
             try { onSocket?.(s); } catch { /* ignore */ }
         };

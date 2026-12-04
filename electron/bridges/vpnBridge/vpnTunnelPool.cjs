@@ -259,6 +259,14 @@ class VpnTunnelPool extends EventEmitter {
         .connect()
         .then(() => {
           entry.pendingConnect = null;
+          if (this.entries.get(profileId) !== entry) {
+            try {
+              client.disconnect();
+            } catch {
+              // Ignore
+            }
+            return entry;
+          }
           entry.state = "connected";
           entry.lastError = null;
           this._startStatsTimer(profileId, entry);
@@ -267,6 +275,9 @@ class VpnTunnelPool extends EventEmitter {
         })
         .catch((err) => {
           entry.pendingConnect = null;
+          if (this.entries.get(profileId) !== entry) {
+            throw err;
+          }
           entry.state = "error";
           entry.lastError = err?.message || "Failed to connect to OpenVPN";
           entry.pinned = false;
@@ -341,9 +352,6 @@ class VpnTunnelPool extends EventEmitter {
         lease.release();
       };
       socket.once("close", onDone);
-      socket.once("end", () => {
-        // Release once fully closed or if destroy isn't called after end
-      });
       socket.once("error", onDone);
       return socket;
     } catch (err) {
@@ -421,6 +429,9 @@ class VpnTunnelPool extends EventEmitter {
       typeof vpnConfig.testId === "string" && vpnConfig.testId.trim()
         ? vpnConfig.testId.trim()
         : crypto.randomUUID();
+    if (this.activeTests.has(testId)) {
+      this.cancelTestConnection(testId);
+    }
     const client = this.clientFactory({
       ...vpnConfig,
       connectTimeoutMs: vpnConfig.connectTimeoutMs || 15000,
@@ -458,7 +469,9 @@ class VpnTunnelPool extends EventEmitter {
         error: err?.message || String(err),
       };
     } finally {
-      this.activeTests.delete(testId);
+      if (this.activeTests.get(testId) === entry) {
+        this.activeTests.delete(testId);
+      }
       try {
         client.disconnect();
       } catch {

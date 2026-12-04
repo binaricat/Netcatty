@@ -152,12 +152,12 @@ export function useVpnTunnels() {
   }, []);
 
   const importOvpnFile = useCallback(
-    async (filePath?: string): Promise<VpnImportOvpnResult> => {
+    async (): Promise<VpnImportOvpnResult> => {
       const vpn = netcattyBridge.get()?.vpn;
       if (!vpn) {
         return { canceled: true, error: "VPN bridge is not available in this environment." };
       }
-      return vpn.importOvpnFile(filePath ? { filePath } : undefined);
+      return vpn.importOvpnFile();
     },
     [],
   );

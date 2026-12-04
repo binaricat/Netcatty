@@ -1402,4 +1402,76 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       await new Promise((r) => blackhole.close(() => r()));
     }
   });
+
+  it("readAndInlineOvpnFile confines auto-inlining to the .ovpn directory and blocks traversal", () => {
+    const { readAndInlineOvpnFile } = require("./index.cjs");
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-ovpn-sec-"));
+    const subDir = path.join(rootDir, "profile");
+    fs.mkdirSync(subDir, { recursive: true });
+    try {
+      const secretPath = path.join(rootDir, "outside-secret.txt");
+      fs.writeFileSync(secretPath, "TOP-SECRET-OUTSIDE", "utf8");
+      fs.writeFileSync(path.join(subDir, "ca.crt"), "-----BEGIN CERTIFICATE-----\nLOCALCA\n-----END CERTIFICATE-----\n", "utf8");
+      const ovpnPath = path.join(subDir, "corp.ovpn");
+      fs.writeFileSync(
+        ovpnPath,
+        [
+          "client",
+          "dev tun",
+          "remote vpn.example.com 1194",
+          "ca ca.crt",
+          "cert ../outside-secret.txt",
+          `key ${secretPath}`,
+        ].join("\n"),
+        "utf8",
+      );
+
+      const res = readAndInlineOvpnFile(ovpnPath);
+      assert.equal(res.inlinedFiles.length, 1);
+      assert.equal(res.inlinedFiles[0].directive, "ca");
+      assert.equal(res.missingFiles.length, 2);
+      assert.ok(res.ovpnContent.includes("LOCALCA"), "sibling CA should be inlined");
+      assert.ok(!res.ovpnContent.includes("TOP-SECRET-OUTSIDE"), "files outside .ovpn directory must never be auto-inlined");
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("disconnectProfile during in-flight connect suppresses stale connected/error status", async () => {
+    const { EventEmitter } = require("node:events");
+    let rejectConnect;
+    const pool = new VpnTunnelPool({
+      clientFactory: () => {
+        const fake = new EventEmitter();
+        fake.state = "connecting";
+        fake.closed = false;
+        fake.connect = () =>
+          new Promise((_resolve, reject) => {
+            rejectConnect = reject;
+          });
+        fake.getSnapshot = () => ({ state: fake.state, bytesIn: 0, bytesOut: 0 });
+        fake.disconnect = () => {
+          fake.closed = true;
+          fake.state = "disconnected";
+          rejectConnect?.(new Error("aborted"));
+        };
+        return fake;
+      },
+    });
+
+    const statuses = [];
+    pool.on("status", (s) => statuses.push(s.state));
+
+    const cfg = {
+      profileId: "race-1",
+      protocol: "openvpn",
+      ovpnContent: "client\ndev tun\nremote vpn.example.com 1194\n<ca>\nCA\n</ca>\n",
+    };
+
+    const connectPromise = pool.connectProfile(cfg).catch(() => "rejected");
+    pool.disconnectProfile("race-1");
+    await connectPromise;
+    assert.equal(statuses[statuses.length - 1], "disconnected");
+    assert.ok(!statuses.includes("error"), "must not emit stale error status after explicit disconnect");
+  });
 });
