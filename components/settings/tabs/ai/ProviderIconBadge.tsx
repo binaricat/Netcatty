@@ -79,7 +79,10 @@ export const ProviderIconBadge: React.FC<Props> = (props) => {
             alt=""
             aria-hidden="true"
             draggable={false}
-            className={cn("object-contain brightness-0 invert", IMG_DIMENSIONS[size])}
+            className={cn(
+              "object-contain",
+              builtin.fullColor ? "w-full h-full" : cn("brightness-0 invert", IMG_DIMENSIONS[size]),
+            )}
           />
         </div>
       );

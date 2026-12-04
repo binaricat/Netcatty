@@ -1,7 +1,7 @@
 import { decryptProviderHeaders, encryptProviderHeaders, parseProviderHeaderRows, type HeaderRow } from '../../../../infrastructure/ai/providerHeaderCredentials';
 import { ProviderHeadersEditor } from './ProviderHeadersEditor';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Pencil, Upload, RotateCcw, X, RefreshCw } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ExternalLink, Eye, EyeOff, Gift, Pencil, Upload, RotateCcw, X, RefreshCw } from "lucide-react";
 import type { ProviderConfig, ProviderAdvancedParams, OpenAIApiFormat, ProviderStyle } from "../../../../infrastructure/ai/types";
 import { PROVIDER_PRESETS, resolveOpenAIApi, resolveProviderStyle } from "../../../../infrastructure/ai/types";
 import { normalizeOllamaSdkBaseURL } from "../../../../infrastructure/ai/ollamaCompatBaseUrl";
@@ -22,7 +22,7 @@ import { Button } from "../../../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../ui/tooltip";
 import { cn } from "../../../../lib/utils";
 import type { BuiltinProviderIcon } from "./types";
-import { BUILTIN_PROVIDER_ICONS, getFetchBridge } from "./types";
+import { BUILTIN_PROVIDER_ICONS, getBridge, getFetchBridge } from "./types";
 import type { ProviderFormState } from "./types";
 import { ModelSelector } from "./ModelSelector";
 import { mergeModelContextWindow } from "./modelMetadata";
@@ -631,6 +631,34 @@ export const ProviderConfigForm: React.FC<{
               {t('ai.providers.opencodeGo.getKey')}
             </a>
           </p>
+        )}
+        {provider.providerId === "hualong" && preset?.sponsorUrl && (
+          <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <Gift size={14} className="mt-0.5 shrink-0 text-emerald-500" />
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {t('ai.providers.sponsor.hualong.description')}
+                </p>
+              </div>
+              <a
+                href={preset.sponsorUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  const bridge = getBridge();
+                  if (bridge?.openExternal && preset.sponsorUrl?.startsWith("https://")) {
+                    e.preventDefault();
+                    void bridge.openExternal(preset.sponsorUrl);
+                  }
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/30 bg-background px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
+              >
+                <span>{t('ai.providers.sponsor.hualong.cta')}</span>
+                <ExternalLink size={11} />
+              </a>
+            </div>
+          </div>
         )}
       </div>
 
