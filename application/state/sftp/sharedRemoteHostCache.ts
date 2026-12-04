@@ -38,9 +38,13 @@ const pruneSharedRemoteHostCache = (now: number): void => {
   }
 };
 
+export const sftpHostVpnKey = (
+  host: { vpnProfileId?: string; directVpn?: boolean } | null | undefined,
+): string => (host && !host.directVpn && host.vpnProfileId ? host.vpnProfileId : "");
+
 /**
  * Build a cache key that includes connection details so that the same host ID
- * with different session-time overrides (port, protocol) uses separate entries.
+ * with different session-time overrides (port, protocol, VPN) uses separate entries.
  */
 export const buildCacheKey = (
   hostId: string,
@@ -50,9 +54,11 @@ export const buildCacheKey = (
   sftpSudo?: boolean,
   username?: string,
   sftpFileProtocol?: string,
+  vpnProfileId?: string,
 ): string => {
   const fileProto = sftpFileProtocol && sftpFileProtocol !== "auto" ? sftpFileProtocol : "";
-  return `${hostId}:${hostname ?? ''}:${port ?? ''}:${protocol ?? ''}:${sftpSudo ? 'sudo' : ''}:${username ?? ''}:${fileProto}`;
+  const base = `${hostId}:${hostname ?? ''}:${port ?? ''}:${protocol ?? ''}:${sftpSudo ? 'sudo' : ''}:${username ?? ''}:${fileProto}`;
+  return vpnProfileId ? `${base}:vpn=${vpnProfileId}` : base;
 };
 
 export const getSharedRemoteHostCache = (

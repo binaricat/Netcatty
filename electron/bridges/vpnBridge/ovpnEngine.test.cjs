@@ -1769,4 +1769,52 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     assert.equal(ch.unacked.has(0), true, "stale-epoch packet must not clear current-epoch unacked entry");
     assert.equal(delivered, false, "stale-epoch packet must not deliver payload into active TLS epoch");
   });
+
+  it("rejects new leases with modified VPN config while an active session holds the old tunnel", async () => {
+    const { EventEmitter } = require("node:events");
+    let created = 0;
+    const pool = new VpnTunnelPool({
+      clientFactory: () => {
+        created += 1;
+        const fake = new EventEmitter();
+        fake.state = "connected";
+        fake.closed = false;
+        fake.connect = async () => ({ state: "connected", assignedIp: "10.8.0.2" });
+        fake.getSnapshot = () => ({ state: fake.state, assignedIp: "10.8.0.2", bytesIn: 0, bytesOut: 0 });
+        fake.disconnect = () => {
+          fake.closed = true;
+          fake.state = "disconnected";
+        };
+        return fake;
+      },
+    });
+
+    const cfgA = {
+      profileId: "stale-lease-1",
+      protocol: "openvpn",
+      ovpnContent: "client\ndev tun\nremote vpn-a.example 1194\n<ca>\nCA\n</ca>\n",
+    };
+    const cfgB = {
+      profileId: "stale-lease-1",
+      protocol: "openvpn",
+      ovpnContent: "client\ndev tun\nremote vpn-b.example 1194\n<ca>\nCA\n</ca>\n",
+    };
+
+    try {
+      const leaseA = await pool.acquire(cfgA);
+      assert.equal(created, 1);
+
+      // While leaseA is active, a new acquire with modified config must fail closed
+      await assert.rejects(() => pool.acquire(cfgB), /active tunnel.*earlier settings|Disconnect/i);
+      assert.equal(created, 1);
+
+      // Once leaseA is released (idle), acquiring cfgB tears down the stale idle tunnel and connects cfgB
+      leaseA.release();
+      const leaseB = await pool.acquire(cfgB);
+      assert.equal(created, 2);
+      leaseB.release();
+    } finally {
+      pool.disconnectAll();
+    }
+  });
 });

@@ -201,11 +201,15 @@ class VpnTunnelPool extends EventEmitter {
 
     let entry = this.entries.get(profileId);
 
-    // If profile config changed, tear down stale idle tunnel (or replace errored entry)
+    // If profile config changed, tear down stale idle tunnel (or reject new leases while active)
     if (entry && entry.fingerprint !== fingerprint) {
-      if (entry.activeSessions === 0) {
+      if (entry.activeSessions === 0 && !entry.pendingConnect) {
         this._teardownEntry(profileId, entry, false);
         entry = null;
+      } else {
+        throw new Error(
+          "This VPN profile has an active tunnel using earlier settings. Disconnect the VPN profile before connecting with updated settings.",
+        );
       }
     }
 

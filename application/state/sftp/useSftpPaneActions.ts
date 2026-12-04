@@ -18,7 +18,7 @@ import {
   resolveSftpWindowsPathOptions,
   shouldClearSftpFilterForPathChange,
 } from "./utils";
-import { buildCacheKey, setSharedRemoteHostCache } from "./sharedRemoteHostCache";
+import { buildCacheKey, setSharedRemoteHostCache, sftpHostVpnKey } from "./sharedRemoteHostCache";
 import {
   getDirectoryCacheEntry,
   setDirectoryCacheEntry,
@@ -142,12 +142,12 @@ export const useSftpPaneActions = ({
     // Fallback: lastConnectedHostRef (per-side, may be stale for multi-tab)
     const connHost = lastConnectedHostRef.current[side];
     if (connHost && connHost !== "local" && connHost.id === hostId) {
-      return buildCacheKey(connHost.id, connHost.hostname, connHost.port, connHost.protocol, connHost.sftpSudo, connHost.username, connHost.sftpFileProtocol);
+      return buildCacheKey(connHost.id, connHost.hostname, connHost.port, connHost.protocol, connHost.sftpSudo, connHost.username, connHost.sftpFileProtocol, sftpHostVpnKey(connHost));
     }
     // Fall back to vault host
     const host = hostsRef.current.find(h => h.id === hostId);
     if (host) {
-      return buildCacheKey(host.id, host.hostname, host.port, host.protocol, host.sftpSudo, host.username, host.sftpFileProtocol);
+      return buildCacheKey(host.id, host.hostname, host.port, host.protocol, host.sftpSudo, host.username, host.sftpFileProtocol, sftpHostVpnKey(host));
     }
     return hostId;
   }, [connectionCacheKeyMapRef, lastConnectedHostRef]);
