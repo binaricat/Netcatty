@@ -18,7 +18,7 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from '../ai-elements/conversation';
-import { LazyMessageResponse } from '../ai-elements/LazyMessageResponse';
+import { ChatFileReply } from './ChatFileReply';
 import { Message, MessageContent } from '../ai-elements/messageShell';
 import { warmAiMarkdownRenderer } from './aiMarkdownWarmup';
 import { ToolCall } from '../ai-elements/tool-call';
@@ -833,9 +833,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
                       : (
                           <React.Profiler {...getAIPanelProfilerProps('AIChatPanel.Markdown')}>
                             <div data-ai-content="markdown">
-                              <LazyMessageResponse isAnimating={!!isThisStreaming}>
-                                {message.content}
-                              </LazyMessageResponse>
+                              <ChatFileReply content={message.content} isAnimating={!!isThisStreaming} />
                             </div>
                           </React.Profiler>
                         )
