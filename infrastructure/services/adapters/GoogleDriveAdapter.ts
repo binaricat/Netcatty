@@ -26,7 +26,7 @@ import {
   SYNC_TRANSFER_TIMEOUT_MS,
   fetchWithTimeoutAndSignal,
   isSyncCancelledError,
-  raceWithTimeoutAndSignal,
+  runBridgeCallWithSignal,
 } from './adapterAbort';
 import {
   OAuthPKCEAdapterBase,
@@ -203,12 +203,14 @@ export const findSyncFile = async (
   const bridge = netcattyBridge.get();
   const findViaMain = bridge?.googleDriveFindSyncFile;
   if (findViaMain) {
-    const { fileId } = await raceWithTimeoutAndSignal(
-      findViaMain({
-        accessToken,
-        fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-      }),
-      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'initialize' },
+    const { fileId } = await runBridgeCallWithSignal(
+      { ...options, timeoutMs },
+      (bridgeOpts) =>
+        findViaMain({
+          accessToken,
+          fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+          ...bridgeOpts,
+        }),
     );
     return fileId || null;
   }
@@ -270,13 +272,15 @@ export const createSyncFile = async (
   const bridge = netcattyBridge.get();
   const createViaMain = bridge?.googleDriveCreateSyncFile;
   if (createViaMain) {
-    const { fileId } = await raceWithTimeoutAndSignal(
-      createViaMain({
-        accessToken,
-        fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-        syncedFile,
-      }),
-      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'upload' },
+    const { fileId } = await runBridgeCallWithSignal(
+      { ...options, timeoutMs },
+      (bridgeOpts) =>
+        createViaMain({
+          accessToken,
+          fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+          syncedFile,
+          ...bridgeOpts,
+        }),
     );
     return fileId;
   }
@@ -343,9 +347,9 @@ export const updateSyncFile = async (
   const bridge = netcattyBridge.get();
   const updateViaMain = bridge?.googleDriveUpdateSyncFile;
   if (updateViaMain) {
-    await raceWithTimeoutAndSignal(
-      updateViaMain({ accessToken, fileId, syncedFile }),
-      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'upload' },
+    await runBridgeCallWithSignal(
+      { ...options, timeoutMs },
+      (bridgeOpts) => updateViaMain({ accessToken, fileId, syncedFile, ...bridgeOpts }),
     );
     return;
   }
@@ -394,9 +398,9 @@ export const downloadSyncFile = async (
   const bridge = netcattyBridge.get();
   const downloadViaMain = bridge?.googleDriveDownloadSyncFile;
   if (downloadViaMain) {
-    const { syncedFile } = await raceWithTimeoutAndSignal(
-      downloadViaMain({ accessToken, fileId }),
-      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'download' },
+    const { syncedFile } = await runBridgeCallWithSignal(
+      { ...options, timeoutMs },
+      (bridgeOpts) => downloadViaMain({ accessToken, fileId, ...bridgeOpts }),
     );
     return (syncedFile as SyncedFile | null) || null;
   }
@@ -447,9 +451,9 @@ export const deleteSyncFile = async (
   const bridge = netcattyBridge.get();
   const deleteViaMain = bridge?.googleDriveDeleteSyncFile;
   if (deleteViaMain) {
-    await raceWithTimeoutAndSignal(
-      deleteViaMain({ accessToken, fileId }),
-      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'delete' },
+    await runBridgeCallWithSignal(
+      { ...options, timeoutMs },
+      (bridgeOpts) => deleteViaMain({ accessToken, fileId, ...bridgeOpts }),
     );
     return;
   }

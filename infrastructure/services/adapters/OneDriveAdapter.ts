@@ -28,7 +28,7 @@ import {
   SYNC_TRANSFER_TIMEOUT_MS,
   fetchWithTimeoutAndSignal,
   isSyncCancelledError,
-  raceWithTimeoutAndSignal,
+  runBridgeCallWithSignal,
 } from './adapterAbort';
 import {
   OAuthPKCEAdapterBase,
@@ -340,12 +340,14 @@ export const findSyncFile = async (
   const fetchOnce = async (): Promise<string | null> => {
     const bridge = netcattyBridge.get();
     if (bridge?.onedriveFindSyncFile) {
-      const result = await raceWithTimeoutAndSignal(
-        bridge.onedriveFindSyncFile({
-          accessToken,
-          fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-        }),
-        { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'initialize' },
+      const result = await runBridgeCallWithSignal(
+        { ...options, timeoutMs },
+        (bridgeOpts) =>
+          bridge.onedriveFindSyncFile!({
+            accessToken,
+            fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+            ...bridgeOpts,
+          }),
       );
       return result.fileId || null;
     }
@@ -392,13 +394,15 @@ export const uploadSyncFile = async (
   const timeoutMs = options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   if (bridge?.onedriveUploadSyncFile) {
-    const result = await raceWithTimeoutAndSignal(
-      bridge.onedriveUploadSyncFile({
-        accessToken,
-        fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-        syncedFile,
-      }),
-      { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'upload' },
+    const result = await runBridgeCallWithSignal(
+      { ...options, timeoutMs },
+      (bridgeOpts) =>
+        bridge.onedriveUploadSyncFile!({
+          accessToken,
+          fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+          syncedFile,
+          ...bridgeOpts,
+        }),
     );
     if (!result.fileId) {
       throw new Error('Failed to upload sync file');
@@ -440,13 +444,15 @@ export const downloadSyncFile = async (
   const fetchOnce = async (): Promise<SyncedFile | null> => {
     const bridge = netcattyBridge.get();
     if (bridge?.onedriveDownloadSyncFile) {
-      const result = await raceWithTimeoutAndSignal(
-        bridge.onedriveDownloadSyncFile({
-          accessToken,
-          fileId,
-          fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-        }),
-        { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'download' },
+      const result = await runBridgeCallWithSignal(
+        { ...options, timeoutMs },
+        (bridgeOpts) =>
+          bridge.onedriveDownloadSyncFile!({
+            accessToken,
+            fileId,
+            fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+            ...bridgeOpts,
+          }),
       );
       return (result.syncedFile as SyncedFile | null) || null;
     }
@@ -497,9 +503,9 @@ export const deleteSyncFile = async (
   const timeoutMs = options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   if (bridge?.onedriveDeleteSyncFile) {
-    await raceWithTimeoutAndSignal(
-      bridge.onedriveDeleteSyncFile({ accessToken, fileId }),
-      { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'delete' },
+    await runBridgeCallWithSignal(
+      { ...options, timeoutMs },
+      (bridgeOpts) => bridge.onedriveDeleteSyncFile!({ accessToken, fileId, ...bridgeOpts }),
     );
     return;
   }

@@ -368,7 +368,7 @@ declare global {
       error_description?: string;
     }>;
     githubCancelDeviceFlowPoll?(pollId: string): Promise<void>;
-    githubDownloadGistRawContent?(options: { accessToken: string; rawUrl: string }): Promise<string>;
+    githubDownloadGistRawContent?(options: { accessToken: string; rawUrl: string; requestId?: string; timeoutMs?: number }): Promise<string>;
 
     // Google OAuth (cloud sync) - proxied via main process to avoid CORS
     googleExchangeCodeForTokens?(options: {
@@ -403,11 +403,11 @@ declare global {
     }>;
 
     // Google Drive API (cloud sync) - proxied via main process to avoid CORS/COEP issues
-    googleDriveFindSyncFile?(options: { accessToken: string; fileName?: string }): Promise<{ fileId: string | null }>;
-    googleDriveCreateSyncFile?(options: { accessToken: string; fileName?: string; syncedFile: unknown }): Promise<{ fileId: string }>;
-    googleDriveUpdateSyncFile?(options: { accessToken: string; fileId: string; syncedFile: unknown }): Promise<{ ok: true }>;
-    googleDriveDownloadSyncFile?(options: { accessToken: string; fileId: string }): Promise<{ syncedFile: unknown | null }>;
-    googleDriveDeleteSyncFile?(options: { accessToken: string; fileId: string }): Promise<{ ok: true }>;
+    googleDriveFindSyncFile?(options: { accessToken: string; fileName?: string; requestId?: string; timeoutMs?: number }): Promise<{ fileId: string | null }>;
+    googleDriveCreateSyncFile?(options: { accessToken: string; fileName?: string; syncedFile: unknown; requestId?: string; timeoutMs?: number }): Promise<{ fileId: string }>;
+    googleDriveUpdateSyncFile?(options: { accessToken: string; fileId: string; syncedFile: unknown; requestId?: string; timeoutMs?: number }): Promise<{ ok: true }>;
+    googleDriveDownloadSyncFile?(options: { accessToken: string; fileId: string; requestId?: string; timeoutMs?: number }): Promise<{ syncedFile: unknown | null }>;
+    googleDriveDeleteSyncFile?(options: { accessToken: string; fileId: string; requestId?: string; timeoutMs?: number }): Promise<{ ok: true }>;
 
     // OneDrive OAuth + Graph (cloud sync) - proxied via main process to avoid CORS
     onedriveExchangeCodeForTokens?(options: {
@@ -440,10 +440,10 @@ declare global {
       name: string;
       avatarDataUrl?: string;
     }>;
-    onedriveFindSyncFile?(options: { accessToken: string; fileName?: string }): Promise<{ fileId: string | null }>;
-    onedriveUploadSyncFile?(options: { accessToken: string; fileName?: string; syncedFile: unknown }): Promise<{ fileId: string | null }>;
-    onedriveDownloadSyncFile?(options: { accessToken: string; fileId?: string; fileName?: string }): Promise<{ syncedFile: unknown | null }>;
-    onedriveDeleteSyncFile?(options: { accessToken: string; fileId: string }): Promise<{ ok: true }>;
+    onedriveFindSyncFile?(options: { accessToken: string; fileName?: string; requestId?: string; timeoutMs?: number }): Promise<{ fileId: string | null }>;
+    onedriveUploadSyncFile?(options: { accessToken: string; fileName?: string; syncedFile: unknown; requestId?: string; timeoutMs?: number }): Promise<{ fileId: string | null }>;
+    onedriveDownloadSyncFile?(options: { accessToken: string; fileId?: string; fileName?: string; requestId?: string; timeoutMs?: number }): Promise<{ syncedFile: unknown | null }>;
+    onedriveDeleteSyncFile?(options: { accessToken: string; fileId: string; requestId?: string; timeoutMs?: number }): Promise<{ ok: true }>;
   }
 }
 

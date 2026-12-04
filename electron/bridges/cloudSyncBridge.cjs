@@ -260,10 +260,37 @@ const putWebdavFileReplacing = async (client, path, bodyBuffer, { signal } = {})
         const movedStat = await client.stat(path, reqOpts);
         const info = extractWebdavStatInfo(movedStat);
         if (info && info.size === tmpPayload.length) {
-          return info.etag;
+          // Verify that the moved file actually contains THIS upload (guards
+          // against two devices concurrently writing equal-sized vaults to the
+          // shared `.tmp` path) using a lightweight 512-byte Range probe of the
+          // JSON header (which includes unique deviceId, updatedAt, IV, and salt).
+          const probeLen = Math.min(512, bodyBuffer.length);
+          const expectedPrefix = bodyBuffer.subarray(0, probeLen).toString("utf8");
+          const rangeRes = await client.getFileContents(path, {
+            format: "text",
+            details: true,
+            headers: { Range: `bytes=0-${probeLen - 1}` },
+            ...reqOpts,
+          });
+          const rangeText = String(rangeRes?.data ?? "");
+          const rangeEtag = rangeRes?.headers?.etag || info.etag;
+          if (rangeRes?.status === 206) {
+            if (rangeText === expectedPrefix) {
+              return rangeEtag;
+            }
+            // Equal-sized concurrent overwrite detected; fall through to padded PUT.
+          } else if (remoteMatchesUploadedBody(rangeText, bodyBuffer)) {
+            // Server ignored Range and returned 200 OK with the full body.
+            return rangeEtag;
+          }
+          // Skip a second full-body GET below; we already inspected the destination.
+          throw new Error("WebDAV atomic MOVE verification mismatch");
         }
       } catch (err) {
         if (signal?.aborted || isAbortLikeError(err)) throw err;
+        if (err instanceof Error && err.message === "WebDAV atomic MOVE verification mismatch") {
+          throw err;
+        }
         // Fall through to full readback verification below.
       }
     }
@@ -844,6 +871,12 @@ const registerHandlers = (ipcMain, electronModule) => {
 
 module.exports = {
   registerHandlers,
+  // Shared abort/timeout helpers for main-process OAuth sync bridges
+  DEFAULT_METADATA_TIMEOUT_MS,
+  DEFAULT_TRANSFER_TIMEOUT_MS,
+  createSyncCancelledError,
+  createSyncTimeoutError,
+  createRequestAbortContext,
   // Exposed for tests
   handleWebdavInitialize,
   handleWebdavUpload,

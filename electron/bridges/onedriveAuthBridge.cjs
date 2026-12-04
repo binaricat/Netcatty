@@ -9,6 +9,13 @@ const ONEDRIVE_TOKEN_URL = "https://login.microsoftonline.com/consumers/oauth2/v
 const ONEDRIVE_GRAPH_API = "https://graph.microsoft.com/v1.0";
 const APP_FOLDER_PATH = "/drive/special/approot";
 const DEFAULT_SYNC_FILE_NAME = "netcatty-vault.json";
+const {
+  DEFAULT_METADATA_TIMEOUT_MS,
+  DEFAULT_TRANSFER_TIMEOUT_MS,
+  createRequestAbortContext,
+  createSyncCancelledError,
+  createSyncTimeoutError,
+} = require("./cloudSyncBridge.cjs");
 const DEFAULT_SCOPE =
   "https://graph.microsoft.com/Files.ReadWrite.AppFolder https://graph.microsoft.com/User.Read offline_access";
 
@@ -171,21 +178,32 @@ function registerHandlers(ipcMain, electronModule) {
     const fileName = isNonEmptyString(payload?.fileName) ? payload.fileName : DEFAULT_SYNC_FILE_NAME;
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
 
-    const url = `${ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${encodeURIComponent(fileName)}`;
-    const res = await fetchImpl(url, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    try {
+      const url = `${ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${encodeURIComponent(fileName)}`;
+      const res = await fetchImpl(url, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: abortCtx.signal,
+      });
 
-    if (res.status === 404) {
-      return { fileId: null };
-    }
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`OneDrive find sync file failed: ${res.status} - ${text.slice(0, 200)}`);
-    }
+      if (res.status === 404) {
+        return { fileId: null };
+      }
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`OneDrive find sync file failed: ${res.status} - ${text.slice(0, 200)}`);
+      }
 
-    const item = await res.json();
-    return { fileId: item?.id || null };
+      const item = await res.json();
+      return { fileId: item?.id || null };
+    } catch (err) {
+      if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+      if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("OneDrive", "initialize", timeoutMs);
+      throw err;
+    } finally {
+      abortCtx.cleanup();
+    }
   });
 
   ipcMain.handle("netcatty:onedrive:drive:uploadSyncFile", async (_event, payload) => {
@@ -195,23 +213,34 @@ function registerHandlers(ipcMain, electronModule) {
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
     if (!syncedFile) throw new Error("Missing syncedFile");
 
-    const url = `${ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${encodeURIComponent(fileName)}:/content`;
-    const res = await fetchImpl(url, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(syncedFile, null, 2),
-    });
+    const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    try {
+      const url = `${ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${encodeURIComponent(fileName)}:/content`;
+      const res = await fetchImpl(url, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(syncedFile, null, 2),
+        signal: abortCtx.signal,
+      });
 
-    const text = await res.text();
-    if (!res.ok) {
-      throw new Error(`OneDrive upload failed: ${res.status} - ${text.slice(0, 200)}`);
+      const text = await res.text();
+      if (!res.ok) {
+        throw new Error(`OneDrive upload failed: ${res.status} - ${text.slice(0, 200)}`);
+      }
+
+      const item = safeJsonParse(text) || {};
+      return { fileId: item.id || null };
+    } catch (err) {
+      if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+      if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("OneDrive", "upload", timeoutMs);
+      throw err;
+    } finally {
+      abortCtx.cleanup();
     }
-
-    const item = safeJsonParse(text) || {};
-    return { fileId: item.id || null };
   });
 
   ipcMain.handle("netcatty:onedrive:drive:downloadSyncFile", async (_event, payload) => {
@@ -220,47 +249,58 @@ function registerHandlers(ipcMain, electronModule) {
     const fileName = isNonEmptyString(payload?.fileName) ? payload.fileName : DEFAULT_SYNC_FILE_NAME;
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
 
-    const itemUrl = fileId
-      ? `${ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}`
-      : `${ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${encodeURIComponent(fileName)}`;
+    const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    try {
+      const itemUrl = fileId
+        ? `${ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}`
+        : `${ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${encodeURIComponent(fileName)}`;
 
-    const itemRes = await fetchImpl(itemUrl, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+      const itemRes = await fetchImpl(itemUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: abortCtx.signal,
+      });
 
-    if (itemRes.status === 404) {
-      return { syncedFile: null };
+      if (itemRes.status === 404) {
+        return { syncedFile: null };
+      }
+
+      const itemText = await itemRes.text();
+      if (!itemRes.ok) {
+        throw new Error(`OneDrive download item failed: ${itemRes.status} - ${itemText.slice(0, 200)}`);
+      }
+
+      const item = safeJsonParse(itemText);
+      if (!item) {
+        throw new Error(`OneDrive download item invalid JSON: ${itemText.slice(0, 200)}`);
+      }
+
+      const downloadUrl = item["@microsoft.graph.downloadUrl"];
+      if (!isNonEmptyString(downloadUrl)) {
+        throw new Error("OneDrive download item missing @microsoft.graph.downloadUrl");
+      }
+
+      const downloadRes = await fetchImpl(downloadUrl, { signal: abortCtx.signal });
+      const downloadText = await downloadRes.text();
+      if (!downloadRes.ok) {
+        throw new Error(
+          `OneDrive download content failed: ${downloadRes.status} - ${downloadText.slice(0, 200)}`
+        );
+      }
+
+      const data = safeJsonParse(downloadText);
+      if (!data) {
+        throw new Error(`OneDrive download invalid JSON: ${downloadText.slice(0, 200)}`);
+      }
+
+      return { syncedFile: data };
+    } catch (err) {
+      if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+      if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("OneDrive", "download", timeoutMs);
+      throw err;
+    } finally {
+      abortCtx.cleanup();
     }
-
-    const itemText = await itemRes.text();
-    if (!itemRes.ok) {
-      throw new Error(`OneDrive download item failed: ${itemRes.status} - ${itemText.slice(0, 200)}`);
-    }
-
-    const item = safeJsonParse(itemText);
-    if (!item) {
-      throw new Error(`OneDrive download item invalid JSON: ${itemText.slice(0, 200)}`);
-    }
-
-    const downloadUrl = item["@microsoft.graph.downloadUrl"];
-    if (!isNonEmptyString(downloadUrl)) {
-      throw new Error("OneDrive download item missing @microsoft.graph.downloadUrl");
-    }
-
-    const downloadRes = await fetchImpl(downloadUrl);
-    const downloadText = await downloadRes.text();
-    if (!downloadRes.ok) {
-      throw new Error(
-        `OneDrive download content failed: ${downloadRes.status} - ${downloadText.slice(0, 200)}`
-      );
-    }
-
-    const data = safeJsonParse(downloadText);
-    if (!data) {
-      throw new Error(`OneDrive download invalid JSON: ${downloadText.slice(0, 200)}`);
-    }
-
-    return { syncedFile: data };
   });
 
   ipcMain.handle("netcatty:onedrive:drive:deleteSyncFile", async (_event, payload) => {
@@ -269,18 +309,29 @@ function registerHandlers(ipcMain, electronModule) {
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
     if (!isNonEmptyString(fileId)) throw new Error("Missing fileId");
 
-    const url = `${ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}`;
-    const res = await fetchImpl(url, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    try {
+      const url = `${ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}`;
+      const res = await fetchImpl(url, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: abortCtx.signal,
+      });
 
-    if (!res.ok && res.status !== 404) {
-      const text = await res.text();
-      throw new Error(`OneDrive delete failed: ${res.status} - ${text.slice(0, 200)}`);
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text();
+        throw new Error(`OneDrive delete failed: ${res.status} - ${text.slice(0, 200)}`);
+      }
+
+      return { ok: true };
+    } catch (err) {
+      if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+      if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("OneDrive", "delete", timeoutMs);
+      throw err;
+    } finally {
+      abortCtx.cleanup();
     }
-
-    return { ok: true };
   });
 }
 

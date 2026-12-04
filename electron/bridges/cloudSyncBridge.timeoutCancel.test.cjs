@@ -26,9 +26,10 @@ const sampleSyncedFile = {
   payload: "encrypted-payload-data",
 };
 
-function startInstrumentedWebdavServer({ hangOnMethod = null } = {}) {
+function startInstrumentedWebdavServer({ hangOnMethod = null, swapTmpOnMove = null } = {}) {
   const files = new Map();
   const methodCounts = { GET: 0, PUT: 0, MOVE: 0, PROPFIND: 0, DELETE: 0 };
+  let totalGetBytes = 0;
   const openSockets = new Set();
 
   const normalizePath = (reqUrl) => {
@@ -97,7 +98,11 @@ function startInstrumentedWebdavServer({ hangOnMethod = null } = {}) {
     if (method === "MOVE") {
       const destUrl = new URL(req.headers.destination);
       const destPath = normalizePath(destUrl.pathname);
-      files.set(destPath, Buffer.from(files.get(path)));
+      let sourceBuf = Buffer.from(files.get(path));
+      if (typeof swapTmpOnMove === "function") {
+        sourceBuf = swapTmpOnMove(sourceBuf);
+      }
+      files.set(destPath, sourceBuf);
       files.delete(path);
       res.writeHead(201);
       res.end("Created");
@@ -111,6 +116,23 @@ function startInstrumentedWebdavServer({ hangOnMethod = null } = {}) {
         return;
       }
       const body = files.get(path);
+      const rangeHeader = req.headers.range;
+      if (typeof rangeHeader === "string" && /^bytes=(\d+)-(\d+)$/i.test(rangeHeader)) {
+        const [, startStr, endStr] = /^bytes=(\d+)-(\d+)$/i.exec(rangeHeader);
+        const start = Number(startStr);
+        const end = Math.min(Number(endStr), body.length - 1);
+        const slice = body.subarray(start, end + 1);
+        totalGetBytes += slice.length;
+        res.writeHead(206, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(slice.length),
+          "Content-Range": `bytes ${start}-${end}/${body.length}`,
+          ETag: `"etag-${body.length}"`,
+        });
+        res.end(slice);
+        return;
+      }
+      totalGetBytes += body.length;
       res.writeHead(200, {
         "Content-Type": "application/octet-stream",
         "Content-Length": String(body.length),
@@ -136,6 +158,7 @@ function startInstrumentedWebdavServer({ hangOnMethod = null } = {}) {
         endpoint: `http://127.0.0.1:${port}`,
         files,
         methodCounts,
+        getTotalGetBytes: () => totalGetBytes,
         close: () =>
           new Promise((done) => {
             for (const s of openSockets) s.destroy();
@@ -146,8 +169,12 @@ function startInstrumentedWebdavServer({ hangOnMethod = null } = {}) {
   });
 }
 
-test("WebDAV atomic PUT + MOVE verifies via PROPFIND stat without redundant full-file GET readback", async () => {
+test("WebDAV atomic PUT + MOVE verifies via PROPFIND stat + 512B Range probe without full-file GET readback", async () => {
   const srv = await startInstrumentedWebdavServer();
+  const largeFile = {
+    ...sampleSyncedFile,
+    payload: "x".repeat(64 * 1024),
+  };
   const config = {
     endpoint: srv.endpoint,
     authType: "basic",
@@ -155,15 +182,98 @@ test("WebDAV atomic PUT + MOVE verifies via PROPFIND stat without redundant full
     password: "p",
   };
   try {
-    const res = await handleWebdavUpload(config, sampleSyncedFile);
+    const res = await handleWebdavUpload(config, largeFile);
     assert.equal(res.resourceId, "/netcatty-vault.json");
-    assert.ok(res.etag, "expected etag from PROPFIND stat");
-    assert.equal(srv.methodCounts.GET, 0, "atomic PUT + MOVE must not issue a full-file GET readback");
+    assert.ok(res.etag, "expected etag from PROPFIND/Range verification");
     assert.equal(srv.methodCounts.PUT, 1);
     assert.equal(srv.methodCounts.MOVE, 1);
+    assert.ok(
+      srv.getTotalGetBytes() <= 512,
+      `expected Range probe <= 512 bytes, got ${srv.getTotalGetBytes()} bytes`
+    );
   } finally {
     await srv.close();
   }
+});
+
+test("WebDAV atomic MOVE detects concurrent equal-sized .tmp overwrite instead of reporting false success", async () => {
+  let swapped = false;
+  const otherFile = {
+    ...sampleSyncedFile,
+    meta: { ...sampleSyncedFile.meta, deviceId: "dev-2" },
+    payload: "y".repeat(64 * 1024),
+  };
+  const myFile = {
+    ...sampleSyncedFile,
+    meta: { ...sampleSyncedFile.meta, deviceId: "dev-1" },
+    payload: "x".repeat(64 * 1024),
+  };
+  const srv = await startInstrumentedWebdavServer({
+    swapTmpOnMove: () => {
+      swapped = true;
+      return Buffer.from(JSON.stringify(otherFile), "utf8");
+    },
+  });
+  const config = {
+    endpoint: srv.endpoint,
+    authType: "basic",
+    username: "u",
+    password: "p",
+  };
+  try {
+    await handleWebdavUpload(config, myFile);
+    assert.equal(swapped, true);
+    // Range probe caught the equal-sized overwrite and fell back to padded PUT,
+    // which overwrote destination with myFile.
+    assert.equal(srv.files.get("/netcatty-vault.json").toString("utf8"), JSON.stringify(myFile));
+    assert.ok(srv.methodCounts.PUT >= 2, "expected fallback PUT after concurrent .tmp overwrite");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("OneDrive main-process upload IPC aborts underlying fetch when cancelCloudSyncRequest(requestId) is called", async () => {
+  const { registerHandlers: registerOneDrive } = require("./onedriveAuthBridge.cjs");
+  const handlers = new Map();
+  const ipcMain = { handle: (ch, fn) => handlers.set(ch, fn) };
+  let fetchAborted = false;
+
+  registerOneDrive(ipcMain, {
+    net: {
+      fetch: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            fetchAborted = true;
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        }),
+    },
+  });
+
+  const uploadHandler = handlers.get("netcatty:onedrive:drive:uploadSyncFile");
+  const requestId = "onedrive-cancel-1";
+  const uploadPromise = uploadHandler(null, {
+    accessToken: "tok",
+    syncedFile: sampleSyncedFile,
+    requestId,
+    timeoutMs: 30_000,
+  });
+
+  setTimeout(() => {
+    const out = cancelCloudSyncRequest(requestId);
+    assert.equal(out.cancelled, 1);
+  }, 30);
+
+  await assert.rejects(
+    () => uploadPromise,
+    (err) => {
+      assert.equal(err.code, "SYNC_CANCELLED");
+      return true;
+    }
+  );
+  assert.equal(fetchAborted, true, "expected main-process OneDrive fetch signal to abort");
 });
 
 test("WebDAV download times out with SYNC_TIMEOUT instead of hanging forever", async () => {

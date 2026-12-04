@@ -240,6 +240,21 @@ export async function uploadToProviderImpl(this: any,
       this.emit({ type: 'SYNC_COMPLETED', provider, result });
       return result;
     } catch (error) {
+      if (isSyncCancelledError(error) || this.activeSyncAbortSignal?.aborted) {
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        this.notifyStateChange();
+        return {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        };
+      }
+
       // Conditional write rejected: surface as conflict so the user can pick
       // local vs remote instead of a generic sync failure.
       if (isConditionalWriteConflictError(error)) {
