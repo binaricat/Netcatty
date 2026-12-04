@@ -1795,6 +1795,8 @@ function createPreloadApi(ctx) {
     }),
 
   // Save dialog for file downloads
+  aiChatSaveTextFile: ({ name, content } = {}) =>
+    ipcRenderer.invoke("netcatty:ai:save-chat-text-file", { name, content }),
   showSaveDialog: (defaultPath, filters, directoryOptions) =>
     ipcRenderer.invoke("netcatty:showSaveDialog", { defaultPath, filters, directoryOptions }),
   selectDirectory: (title, defaultPath, directoryOptions) =>
