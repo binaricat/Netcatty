@@ -34,10 +34,11 @@ const SYNC_REMOTE_ANCHOR_STORAGE_KEY = 'netcatty_sync_remote_anchor_v1';
 
 export function clearProviderMergeStateImpl(this: any, provider: CloudProvider): Promise<void> {
   const baseKey = this.syncBaseKey(provider);
+  const baselineKey = this.convergentProviderBaselineKey(provider);
   this.removeFromStorage(baseKey);
-  this.removeFromStorage(this.convergentProviderBaselineKey(provider));
+  this.removeFromStorage(baselineKey);
   this.clearSyncAnchor(provider);
-  return deleteSyncBlobsFromIdb([baseKey]);
+  return deleteSyncBlobsFromIdb([baseKey, baselineKey]);
 }
 
 export async function startProviderAuthImpl(this: any,
