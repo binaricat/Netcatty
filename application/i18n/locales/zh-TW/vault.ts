@@ -309,7 +309,7 @@ export const zhTWVaultMessages: Messages = {
   'hostDetails.systemSshAgent.socket': '代理位址',
   'hostDetails.systemSshAgent.socket.desc': '留空時使用 SSH_AUTH_SOCK',
   'hostDetails.systemSshAgent.identitiesOnly': '僅使用已設定的金鑰',
-  'hostDetails.systemSshAgent.identitiesOnly.desc': '不嘗試代理中其他無關金鑰',
+  'hostDetails.systemSshAgent.identitiesOnly.desc': '僅嘗試與此主機已設定公鑰相符的代理程式金鑰。若要使用代理程式中的金鑰且本機沒有公鑰，請將驗證方式設為「自動選擇」並關閉此選項。',
   'hostDetails.systemSshAgent.notRunning': '系統 SSH 金鑰服務無法使用',
   'hostDetails.systemSshAgent.notRunningHint': '請啟動或解鎖金鑰服務，或在上方填寫其位址。',
   'hostDetails.keys.search': '搜尋金鑰…',
