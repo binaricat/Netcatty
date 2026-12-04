@@ -1,6 +1,6 @@
 import { DirectoryPickerError } from '../../domain/directoryPicker';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { gitDeleteBranchCommand, gitSwitchCommand, type TerminalGitHead } from '../../domain/terminalGitHead';
+import { gitDeleteBranchCommand, gitSwitchCommand, scopeGitBranchDraft, type TerminalGitHead } from '../../domain/terminalGitHead';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 import { getTerminalDirectory, subscribeTerminalDirectories, subscribeTerminalDirectoryRefresh } from './terminalDirectoryRegistry';
 import type { TerminalDirectoryController } from './terminalDirectoryController';
@@ -107,7 +107,10 @@ export function useComposeGitBranch(sessionId: string) {
     deleteBranchDraft(worktreeRoot: string, name: string): GitBranchCommandDraft | null {
       if (head?.worktreeRoot !== worktreeRoot || (head.kind === 'branch' && head.name === name) || !isCurrent()) return null;
       const text = gitDeleteBranchCommand(name);
-      return text ? { text, send: sendCommand } : null;
+      return text ? {
+        text,
+        send: (draft, signal) => sendCommand(scopeGitBranchDraft(worktreeRoot, draft), signal),
+      } : null;
     },
   };
 }

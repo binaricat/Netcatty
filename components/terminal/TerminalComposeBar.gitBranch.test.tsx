@@ -21,6 +21,7 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
     attachEvent: { value() {} }, detachEvent: { value() {} },
   });
   const { createRoot } = await import('react-dom/client');
+  const { scopeGitBranchDraft } = await import('../../domain/terminalGitHead');
   const { I18nProvider } = await import('../../application/i18n/I18nProvider');
   const { TooltipProvider } = await import('../ui/tooltip');
   const { TerminalComposeBar } = await import('./TerminalComposeBar');
@@ -100,7 +101,7 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   const edited = draft.replace('-d', '-D');
   textarea.value = edited;
   await press('Enter');
-  assert.deepEqual(ptyWrites, [edited + '\r']);
+  assert.deepEqual(ptyWrites, [scopeGitBranchDraft('/repo', edited) + '\r']);
   assert.deepEqual(sent, []);
   assert.equal(textarea.value, 'keep this draft');
   await press('Enter', true);
