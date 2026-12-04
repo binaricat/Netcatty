@@ -346,7 +346,7 @@ export function useAIState(options?: UseAIStateOptions) {
   // Ref that always holds the latest sessions for use inside debounced callbacks
   const sessionsRef = useRef(sessions);
   useEffect(() => {
-    sessionsRef.current = sessions;
+    sessionsRef.current = latestAISessionsSnapshot ?? sessions;
   }, [sessions]);
   // Per-scope active session: keyed by `${scopeType}:${scopeTargetId}`
   const [activeSessionIdMap, setActiveSessionIdMapRaw] = useState<Record<string, string | null>>(() =>
@@ -468,7 +468,7 @@ export function useAIState(options?: UseAIStateOptions) {
   }, [sessions]);
 
   useEffect(() => {
-    setLatestAISessionsSnapshot(sessions);
+    if (latestAISessionsSnapshot === null) setLatestAISessionsSnapshot(sessions);
   }, [sessions]);
 
   useEffect(() => {
@@ -726,6 +726,19 @@ export function useAIState(options?: UseAIStateOptions) {
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
+  // Commit against the shared session snapshot at the time of the mutation.
+  // Only the render is batched. A title result or another message arriving
+  // in the same batch must see every earlier mutation, including other chats.
+  const mutateSessions = useCallback((update: (current: AISession[]) => AISession[]) => {
+    if (!mountedRef.current) return;
+    const current = latestAISessionsSnapshot ?? sessionsRef.current;
+    const next = update(current);
+    if (next === current) return;
+    setLatestAISessionsSnapshot(next);
+    sessionsRef.current = next;
+    setSessionsRaw(next);
+  }, []);
+
   const debouncedPersistSessions = useCallback(() => {
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
     persistTimerRef.current = setTimeout(() => {
@@ -795,17 +808,16 @@ export function useAIState(options?: UseAIStateOptions) {
     if (plan.contextCompaction) {
       fork.contextCompaction = plan.contextCompaction;
     }
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       // Keep the source alongside its branch within the existing history limit.
       const next = [fork, { ...source, updatedAt: now }, ...prev.filter(session => session.id !== source.id)];
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
     const scopeKey = `${fork.scope.type}:${fork.scope.targetId ?? ''}`;
     setActiveSessionId(scopeKey, fork.id);
     return fork;
-  }, [persistSessions, setActiveSessionId]);
+  }, [mutateSessions, persistSessions, setActiveSessionId]);
 
   const createSession = useCallback((
     scope: AISessionScope,
@@ -826,16 +838,15 @@ export function useAIState(options?: UseAIStateOptions) {
       updatedAt: now,
     };
     pendingCreatedSessionIdsRef.current.add(session.id);
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = [session, ...prev];
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
     const scopeKey = `${scope.type}:${scope.targetId ?? ''}`;
     setActiveSessionId(scopeKey, session.id);
     return session;
-  }, [defaultAgentId, persistSessions, setActiveSessionId]);
+  }, [mutateSessions, defaultAgentId, persistSessions, setActiveSessionId]);
 
   // Non-destructive "undo last turn": branch the session at the boundary
   // before the latest user message and keep the original in history intact.
@@ -859,17 +870,16 @@ export function useAIState(options?: UseAIStateOptions) {
     if (viewingScope) {
       branched.scope = { ...branched.scope, ...viewingScope };
     }
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       // Keep both recently used chats within the existing history limit.
       const next = [branched, { ...source, updatedAt: branched.updatedAt }, ...prev.filter(session => session.id !== source.id)];
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
     const scopeKey = `${branched.scope.type}:${branched.scope.targetId ?? ''}`;
     setActiveSessionId(scopeKey, branched.id);
     return { sessionId: branched.id, restored: result.restored };
-  }, [persistSessions, setActiveSessionId]);
+  }, [mutateSessions, persistSessions, setActiveSessionId]);
 
   const deleteSession = useCallback((sessionId: string, scopeKey?: string) => {
     pendingCreatedSessionIdsRef.current.delete(sessionId);
@@ -883,9 +893,8 @@ export function useAIState(options?: UseAIStateOptions) {
       clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
     }
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.filter(s => s.id !== sessionId);
-      setLatestAISessionsSnapshot(next);
       persistSessions(next, [sessionId]);
       return next;
     });
@@ -914,7 +923,7 @@ export function useAIState(options?: UseAIStateOptions) {
         return next;
       });
     }
-  }, [persistSessions]);
+  }, [mutateSessions, persistSessions]);
 
   const deleteSessionsByTarget = useCallback((scopeType: 'terminal' | 'workspace', targetId: string) => {
     const removedSessionIds = sessionsRef.current
@@ -933,11 +942,10 @@ export function useAIState(options?: UseAIStateOptions) {
       clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
     }
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.filter(s => {
         return !(s.scope.type === scopeType && s.scope.targetId === targetId);
       });
-      setLatestAISessionsSnapshot(next);
       persistSessions(next, removedSessionIds);
       return next;
     });
@@ -952,7 +960,7 @@ export function useAIState(options?: UseAIStateOptions) {
       }
       return prev;
     });
-  }, [persistSessions]);
+  }, [mutateSessions, persistSessions]);
 
   const updateSessionTitle = useCallback((sessionId: string, title: string) => {
     // Manual rename supersedes any in-flight automatic title generation.
@@ -961,13 +969,12 @@ export function useAIState(options?: UseAIStateOptions) {
       titleAbortControllersRef.current.delete(sessionId);
       pendingTitleController.abort();
     }
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => s.id === sessionId ? { ...s, title, updatedAt: Date.now() } : s);
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
-  }, [persistSessions]);
+  }, [mutateSessions, persistSessions]);
 
   /**
    * Auto-title a session if it still carries the placeholder title. Writes a
@@ -992,10 +999,9 @@ export function useAIState(options?: UseAIStateOptions) {
     const fallback = buildFallbackTitle(text);
 
     // Phase 1: Atomically apply the deterministic fallback while still untitled.
-    setSessionsRaw((prev) => {
+    mutateSessions((prev) => {
       const result = applySessionTitleIfCurrent(prev, sessionId, fallback);
       if (!result.updated) return prev;
-      setLatestAISessionsSnapshot(result.sessions);
       persistSessions(result.sessions);
       return result.sessions;
     });
@@ -1061,10 +1067,9 @@ export function useAIState(options?: UseAIStateOptions) {
       // Phase 2: Atomically promote the LLM title only if the session still
       // exists and still holds the exact fallback title applied in Phase 1.
       if (mountedRef.current) {
-        setSessionsRaw((prev) => {
+        mutateSessions((prev) => {
           const result = applySessionTitleIfCurrent(prev, sessionId, generated, fallback);
           if (!result.updated) return prev;
-          setLatestAISessionsSnapshot(result.sessions);
           persistSessions(result.sessions);
           return result.sessions;
         });
@@ -1087,7 +1092,7 @@ export function useAIState(options?: UseAIStateOptions) {
         titleAbortControllersRef.current.delete(sessionId);
       }
     }
-  }, [persistSessions]);
+  }, [mutateSessions, persistSessions]);
 
   /**
    * Explicitly regenerate an existing chat's title with the configured LLM
@@ -1193,7 +1198,7 @@ export function useAIState(options?: UseAIStateOptions) {
       latestAIActiveSessionMapSnapshot
         ?? localStorageAdapter.read<Record<string, string | null>>(STORAGE_KEY_AI_ACTIVE_SESSION_MAP)
         ?? {};
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => {
         if (s.id !== sessionId) return s;
         const { scopeDangling: _cleared, ...rest } = s;
@@ -1218,7 +1223,6 @@ export function useAIState(options?: UseAIStateOptions) {
           updatedAt: Date.now(),
         } as AISession;
       });
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
@@ -1255,7 +1259,7 @@ export function useAIState(options?: UseAIStateOptions) {
         sessionId,
       ),
     );
-  }, [persistSessions, setPanelViewByScope]);
+  }, [mutateSessions, persistSessions, setPanelViewByScope]);
 
   // Manual durability escape hatch (issue #4015 follow-up): export the
   // current store to a user-chosen JSON file, or import one back in.
@@ -1311,17 +1315,16 @@ export function useAIState(options?: UseAIStateOptions) {
   }, []);
 
   const updateSessionExternalSessionId = useCallback((sessionId: string, externalSessionId: string | undefined) => {
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => (
         s.id === sessionId
           ? { ...s, externalSessionId, updatedAt: Date.now() }
           : s
       ));
-      setLatestAISessionsSnapshot(next);
       debouncedPersistSessions();
       return next;
     });
-  }, [debouncedPersistSessions]);
+  }, [mutateSessions, debouncedPersistSessions]);
 
   // Local-only retention. Synced history must match the full-history storage
   // policy. The in-memory bound follows the user-configurable per-session cap
@@ -1333,7 +1336,7 @@ export function useAIState(options?: UseAIStateOptions) {
   const addMessageToSession = useCallback((sessionId: string, message: ChatMessage) => {
     const syncEnabled = localStorageAdapter.read<{ enabled?: boolean }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.enabled === true;
     const inMemoryCap = Math.max(readAiSessionMessageCap(), MIN_IN_MEMORY_MESSAGES_PER_SESSION);
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => {
         if (s.id !== sessionId) return s;
         let msgs = [...s.messages, message];
@@ -1347,28 +1350,26 @@ export function useAIState(options?: UseAIStateOptions) {
         }
         return { ...s, messages: msgs, updatedAt: Date.now() };
       });
-      setLatestAISessionsSnapshot(next);
       debouncedPersistSessions();
       return next;
     });
-  }, [debouncedPersistSessions]);
+  }, [mutateSessions, debouncedPersistSessions]);
 
   const updateLastMessage = useCallback((sessionId: string, updater: (msg: ChatMessage) => ChatMessage) => {
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => {
         if (s.id !== sessionId || s.messages.length === 0) return s;
         const msgs = [...s.messages];
         msgs[msgs.length - 1] = updater(msgs[msgs.length - 1]);
         return { ...s, messages: msgs, updatedAt: Date.now() };
       });
-      setLatestAISessionsSnapshot(next);
       debouncedPersistSessions();
       return next;
     });
-  }, [debouncedPersistSessions]);
+  }, [mutateSessions, debouncedPersistSessions]);
 
   const updateMessageById = useCallback((sessionId: string, messageId: string, updater: (msg: ChatMessage) => ChatMessage) => {
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => {
         if (s.id !== sessionId) return s;
         const idx = s.messages.findIndex(m => m.id === messageId);
@@ -1377,25 +1378,23 @@ export function useAIState(options?: UseAIStateOptions) {
         msgs[idx] = updater(msgs[idx]);
         return { ...s, messages: msgs, updatedAt: Date.now() };
       });
-      setLatestAISessionsSnapshot(next);
       debouncedPersistSessions();
       return next;
     });
-  }, [debouncedPersistSessions]);
+  }, [mutateSessions, debouncedPersistSessions]);
 
   const persistContextCompaction = useCallback((
     sessionId: string,
     contextCompaction: AISessionContextCompaction,
   ) => {
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => s.id === sessionId
         ? { ...s, contextCompaction, updatedAt: Date.now() }
         : s);
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
-  }, [persistSessions]);
+  }, [mutateSessions, persistSessions]);
 
   const ensureDraftForScope = useCallback((scopeKey: string, agentId: string): void => {
     const prev = latestAIDraftsByScopeSnapshot;

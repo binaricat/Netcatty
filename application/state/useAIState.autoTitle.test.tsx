@@ -419,3 +419,31 @@ test('manual regeneration does not claim success after a concurrent title change
     await cleanup();
   }
 });
+
+test('manual regeneration preserves batched streaming edits in this and other chats', async () => {
+  const session = untitledSession('title-target');
+  const other = untitledSession('other-chat');
+  const pending = deferred<string>();
+  const { capture, cleanup } = await setupHook({
+    sessions: [session, other], providers: [providerA], activeProviderId: providerA.id,
+    generateSessionTitle: async () => pending.promise,
+  });
+  try {
+    const result = capture.ai!.regenerateSessionTitle(session.id);
+    await act(async () => {
+      capture.ai!.addMessageToSession(session.id, {
+        id: 'stream', role: 'assistant', content: 'partial', timestamp: 2,
+      });
+      capture.ai!.updateMessageById(session.id, 'stream', message => ({ ...message, content: 'complete' }));
+      capture.ai!.addMessageToSession(other.id, {
+        id: 'other-stream', role: 'assistant', content: 'other reply', timestamp: 3,
+      });
+      pending.resolve('Generated title');
+      assert.deepEqual(await result, { status: 'updated', title: 'Generated title' });
+    });
+    assert.equal(capture.sessions.find(s => s.id === session.id)?.messages.at(-1)?.content, 'complete');
+    assert.equal(capture.sessions.find(s => s.id === other.id)?.messages.at(-1)?.content, 'other reply');
+  } finally {
+    await cleanup();
+  }
+});

@@ -1,6 +1,6 @@
 import React, { useId, useState } from 'react';
 import { useI18n } from '../../../../application/i18n/I18nProvider';
-import { readTitleNamingPreference, saveTitleNamingPreference } from '../../../../application/state/titleNamingPreference';
+import { useTitleNamingPreference } from '../../../../application/state/titleNamingPreference';
 import {
   DEFAULT_HISTORY_TITLE_NAMING_PROMPT,
   normalizeTitleNamingPreference,
@@ -12,18 +12,18 @@ import { Textarea } from '../../../ui/textarea';
 export function TitleNamingPreference() {
   const { t } = useI18n();
   const id = useId();
-  const [saved, setSaved] = useState(readTitleNamingPreference);
+  const { saved, save, reset } = useTitleNamingPreference();
   const [draft, setDraft] = useState(saved || DEFAULT_HISTORY_TITLE_NAMING_PROMPT);
   const [status, setStatus] = useState<'saved' | 'resetDone' | 'failed'>();
   const normalized = draft === DEFAULT_HISTORY_TITLE_NAMING_PROMPT ? '' : normalizeTitleNamingPreference(draft);
 
-  function save(value: string, nextStatus: 'saved' | 'resetDone') {
-    if (!saveTitleNamingPreference(value)) {
+  function apply(nextStatus: 'saved' | 'resetDone') {
+    const restoring = nextStatus === 'resetDone';
+    if (!(restoring ? reset() : save(normalized))) {
       setStatus('failed');
       return;
     }
-    setSaved(value);
-    setDraft(value || DEFAULT_HISTORY_TITLE_NAMING_PROMPT);
+    setDraft((restoring ? '' : normalized) || DEFAULT_HISTORY_TITLE_NAMING_PROMPT);
     setStatus(nextStatus);
   }
 
@@ -44,10 +44,10 @@ export function TitleNamingPreference() {
         className="min-h-16 max-w-2xl resize-y focus-visible:ring-2 focus-visible:ring-ring"
       />
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" onClick={() => save(normalized, 'saved')} disabled={normalized === saved}>
+        <Button type="button" size="sm" onClick={() => apply('saved')} disabled={normalized === saved}>
           {t('ai.chatHistory.namingPreference.save')}
         </Button>
-        <Button type="button" size="sm" variant="outline" onClick={() => save('', 'resetDone')} disabled={!saved && draft === DEFAULT_HISTORY_TITLE_NAMING_PROMPT}>
+        <Button type="button" size="sm" variant="outline" onClick={() => apply('resetDone')} disabled={!saved && draft === DEFAULT_HISTORY_TITLE_NAMING_PROMPT}>
           {t('ai.chatHistory.namingPreference.reset')}
         </Button>
         {status && (
