@@ -1,8 +1,10 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const net = require("node:net");
 const { EventEmitter } = require("node:events");
 const { OpenVpnClient } = require("./ovpnClient.cjs");
+const { createRoutedSocket } = require("../proxyUtils.cjs");
 
 const DEFAULT_IDLE_TIMEOUT_SEC = 300;
 
@@ -48,6 +50,7 @@ class VpnTunnelPool extends EventEmitter {
     this.clientFactory = options.clientFactory || ((cfg) => new OpenVpnClient(cfg));
     this.entries = new Map(); // profileId -> TunnelEntry
     this.activeTests = new Map(); // testId -> OpenVpnClient
+    this.activeRelays = new Map(); // relayId -> { server, sockets }
   }
 
   _buildStatus(profileId, entry) {
@@ -524,10 +527,146 @@ class VpnTunnelPool extends EventEmitter {
   }
 
   /**
+   * Start a local loopback TCP relay (`127.0.0.1:0`) that forwards connections
+   * through a pooled VPN tunnel (and optional proxy). Used by external OS
+   * RDP/VNC clients that cannot dial the in-app userspace VPN directly.
+   * @param {{ relayId?: string, vpnConfig: object, remoteHost: string, remotePort: number, proxy?: object }} options
+   */
+  async startTcpRelay(options = {}) {
+    const { vpnConfig, remoteHost, remotePort, proxy } = options;
+    this._validateConfig(vpnConfig);
+    if (!remoteHost || !Number.isFinite(Number(remotePort)) || Number(remotePort) <= 0) {
+      throw new Error("Valid remoteHost and remotePort are required for VPN relay");
+    }
+    const relayId =
+      typeof options.relayId === "string" && options.relayId.trim()
+        ? options.relayId.trim()
+        : `vpn-relay-${crypto.randomUUID()}`;
+    if (this.activeRelays.has(relayId)) {
+      this.stopTcpRelay(relayId);
+    }
+
+    // Fail closed before spawning external clients if the VPN cannot connect.
+    const lease = await this.acquire(vpnConfig);
+    const sockets = new Set();
+    const server = net.createServer((localSocket) => {
+      sockets.add(localSocket);
+      localSocket.pause();
+      let remoteSocket = null;
+      const cleanup = () => {
+        sockets.delete(localSocket);
+        if (remoteSocket) sockets.delete(remoteSocket);
+        try {
+          if (!localSocket.destroyed) localSocket.destroy();
+        } catch {
+          // Ignore
+        }
+        try {
+          if (remoteSocket && !remoteSocket.destroyed) remoteSocket.destroy();
+        } catch {
+          // Ignore
+        }
+      };
+      localSocket.once("error", cleanup);
+      localSocket.once("close", cleanup);
+
+      const dialPromise = proxy
+        ? createRoutedSocket({
+            vpnConfig,
+            proxyConfig: proxy,
+            targetHost: remoteHost,
+            targetPort: Number(remotePort),
+            timeoutMs: 20000,
+          })
+        : this.dialTcp(vpnConfig, remoteHost, Number(remotePort), { timeoutMs: 20000 });
+
+      Promise.resolve(dialPromise)
+        .then((sock) => {
+          if (localSocket.destroyed) {
+            try {
+              sock.destroy();
+            } catch {
+              // Ignore
+            }
+            return;
+          }
+          remoteSocket = sock;
+          sockets.add(remoteSocket);
+          remoteSocket.once("error", cleanup);
+          remoteSocket.once("close", cleanup);
+          localSocket.pipe(remoteSocket);
+          remoteSocket.pipe(localSocket);
+          localSocket.resume();
+        })
+        .catch(() => {
+          cleanup();
+        });
+    });
+
+    try {
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.removeListener("error", reject);
+          resolve();
+        });
+      });
+    } catch (err) {
+      lease.release();
+      try {
+        server.close();
+      } catch {
+        // Ignore
+      }
+      throw err;
+    }
+
+    const addr = server.address();
+    const localPort = typeof addr === "object" && addr ? addr.port : 0;
+    this.activeRelays.set(relayId, { server, sockets, lease });
+    server.once("close", () => {
+      const current = this.activeRelays.get(relayId);
+      if (current?.server === server) {
+        this.activeRelays.delete(relayId);
+      }
+      lease.release();
+    });
+    return { success: true, relayId, localPort };
+  }
+
+  /**
+   * Stop an active loopback VPN TCP relay.
+   * @param {string} relayId
+   */
+  stopTcpRelay(relayId) {
+    const relay = this.activeRelays.get(relayId);
+    if (!relay) return { ok: false };
+    this.activeRelays.delete(relayId);
+    for (const sock of Array.from(relay.sockets)) {
+      try {
+        sock.destroy();
+      } catch {
+        // Ignore
+      }
+    }
+    relay.sockets.clear();
+    try {
+      relay.server.close();
+    } catch {
+      // Ignore
+    }
+    relay.lease?.release?.();
+    return { ok: true };
+  }
+
+  /**
    * Disconnect all active VPN tunnels (called on app quit).
    */
   disconnectAll() {
     this.cancelTestConnection();
+    for (const relayId of Array.from(this.activeRelays.keys())) {
+      this.stopTcpRelay(relayId);
+    }
     for (const [profileId, entry] of Array.from(this.entries.entries())) {
       entry.pinned = false;
       entry.activeSessions = 0;

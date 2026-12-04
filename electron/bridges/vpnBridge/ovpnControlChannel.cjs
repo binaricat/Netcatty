@@ -456,13 +456,61 @@ class OvpnControlChannel extends EventEmitter {
     }
     if (this.config.verifyX509Name) {
       const { name, type } = this.config.verifyX509Name;
-      const cn = cert?.subject?.CN || "";
-      if (type === "name" && cn !== name) {
-        return new Error(`Server certificate CN "${cn}" does not match verify-x509-name "${name}"`);
+      const cn = typeof cert?.subject?.CN === "string" ? cert.subject.CN : "";
+      if (type === "name") {
+        if (cn !== name) {
+          return new Error(`Server certificate CN "${cn}" does not match verify-x509-name "${name}"`);
+        }
+        return undefined;
       }
-      if (type === "name-prefix" && !cn.startsWith(name)) {
-        return new Error(`Server certificate CN "${cn}" does not start with "${name}"`);
+      if (type === "name-prefix") {
+        if (!cn.startsWith(name)) {
+          return new Error(`Server certificate CN "${cn}" does not start with "${name}"`);
+        }
+        return undefined;
       }
+      if (type === "subject" || type === "subject-prefix") {
+        let rdns = [];
+        if (cert?.raw && typeof crypto.X509Certificate === "function") {
+          try {
+            const x509 = new crypto.X509Certificate(cert.raw);
+            rdns = String(x509.subject || "")
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean);
+          } catch {
+            rdns = [];
+          }
+        }
+        if (rdns.length === 0 && cert?.subject && typeof cert.subject === "object") {
+          for (const [k, v] of Object.entries(cert.subject)) {
+            if (Array.isArray(v)) {
+              for (const item of v) rdns.push(`${k}=${item}`);
+            } else if (v !== undefined && v !== null) {
+              rdns.push(`${k}=${v}`);
+            }
+          }
+        }
+        const commaSubject = rdns.join(", ");
+        const slashSubject = rdns.length > 0 ? `/${rdns.join("/")}` : "";
+        const expected = String(name || "").trim();
+        const isSlash = expected.startsWith("/");
+        const actualNormalized = isSlash ? slashSubject : commaSubject;
+        const expectedNormalized = isSlash
+          ? expected
+          : expected.split(/\s*,\s*/).filter(Boolean).join(", ");
+        const matched =
+          type === "subject"
+            ? actualNormalized.length > 0 && actualNormalized === expectedNormalized
+            : actualNormalized.length > 0 && actualNormalized.startsWith(expectedNormalized);
+        if (!matched) {
+          return new Error(
+            `Server certificate subject "${actualNormalized}" does not match verify-x509-name "${expected}" (${type})`,
+          );
+        }
+        return undefined;
+      }
+      return new Error(`Unsupported verify-x509-name mode: "${type}"`);
     }
     return undefined;
   }

@@ -355,9 +355,19 @@ export const buildHostConnectionTestPlan = (
   const proxyConfig = hasUsableProxyConfig(effectiveHost.proxyConfig)
     ? resolveProxyConfigAuth(effectiveHost.proxyConfig, identities)
     : undefined;
-  const jumpHosts = chainHosts.length > 0
-    ? chainHosts.map((chainHost) => buildTestJumpHost(chainHost, keys, identities, settings, vpnProfiles))
-    : undefined;
+  let vpnConfig: ResolvedVpnRuntimeConfig | undefined;
+  let jumpHosts: NetcattyJumpHost[] | undefined;
+  try {
+    vpnConfig = resolveHostVpnRuntimeConfig(effectiveHost, vpnProfiles);
+    jumpHosts = chainHosts.length > 0
+      ? chainHosts.map((chainHost) => buildTestJumpHost(chainHost, keys, identities, settings, vpnProfiles))
+      : undefined;
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 
   const targetProtocol = protocolOverride
     ?? (isRemoteDesktopProtocol(effectiveHost.protocol) ? effectiveHost.protocol : "ssh");
@@ -412,7 +422,7 @@ export const buildHostConnectionTestPlan = (
         algorithmOverrides: effectiveHost.algorithms,
         verifyHostKeys: settings.verifyHostKeys,
         proxy: proxyConfig,
-        vpnConfig: resolveHostVpnRuntimeConfig(effectiveHost, vpnProfiles),
+        vpnConfig,
         jumpHosts,
         knownHosts,
         sshTcpConnectTimeoutMs: TEST_TCP_CONNECT_TIMEOUT_MS,
@@ -440,7 +450,7 @@ export const buildHostConnectionTestPlan = (
       connectTimeoutMs: TEST_TCP_CONNECT_TIMEOUT_MS,
       handshakeTimeoutMs: TEST_REMOTE_DESKTOP_HANDSHAKE_TIMEOUT_MS,
       proxy: proxyConfig,
-      vpnConfig: resolveHostVpnRuntimeConfig(effectiveHost, vpnProfiles),
+      vpnConfig,
       jumpHosts: spec.tunnelViaHostSsh ? undefined : jumpHosts,
       tunnelViaHostSsh: spec.tunnelViaHostSsh,
       tunnelTargetHost: spec.tunnelTargetHost,
@@ -520,7 +530,7 @@ export const buildHostConnectionTestPlan = (
     algorithmOverrides: effectiveHost.algorithms,
     charset: effectiveHost.charset,
     proxy: proxyConfig,
-    vpnConfig: resolveHostVpnRuntimeConfig(effectiveHost, vpnProfiles),
+    vpnConfig,
     jumpHosts,
     keepaliveInterval: keepalive.interval,
     keepaliveCountMax: keepalive.countMax,

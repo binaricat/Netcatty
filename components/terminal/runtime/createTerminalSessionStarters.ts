@@ -1052,6 +1052,14 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
       return;
     }
 
+    if (!ctx.host.directVpn && ctx.host.vpnProfileId) {
+      failSessionStart(
+        term,
+        "Telnet does not support VPN connections. Use SSH for this host or set this host's VPN to Direct.",
+      );
+      return;
+    }
+
     let disposeAutoLoginComplete: (() => void) | undefined;
     let disposeAutoLoginCancelled: (() => void) | undefined;
     let cancelPendingStartupCommand: (() => void) | undefined;

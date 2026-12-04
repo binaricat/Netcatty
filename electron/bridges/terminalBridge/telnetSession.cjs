@@ -30,6 +30,9 @@ function createTelnetSessionApi(ctx) {
     };
 
     async function startTelnetSession(event, options) {
+      if (options?.vpnConfig) {
+        throw new Error("Telnet does not support VPN connections. Use SSH or disable VPN for this host.");
+      }
       const sessionId = options.sessionId || randomUUID();
       const generation = (telnetStartCounters.get(sessionId) || 0) + 1;
       telnetStartCounters.set(sessionId, generation);

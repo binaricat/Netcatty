@@ -1474,4 +1474,151 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     assert.equal(statuses[statuses.length - 1], "disconnected");
     assert.ok(!statuses.includes("error"), "must not emit stale error status after explicit disconnect");
   });
+
+  it("enforces verify-x509-name subject mode (comma and slash DN) and rejects mismatched or unknown modes", () => {
+    const { OvpnControlChannel } = require("./ovpnControlChannel.cjs");
+    const cert = {
+      subject: { C: "US", O: "ExampleCorp", CN: "vpn.example.com" },
+    };
+
+    const mk = (verifyX509Name) =>
+      new OvpnControlChannel({
+        parsedConfig: { verifyX509Name, remoteCertTls: null },
+        proto: "udp",
+        sendRawPacket: () => {},
+      });
+
+    // Matching subject in comma format and OpenSSL slash format
+    assert.equal(
+      mk({ name: "C=US, O=ExampleCorp, CN=vpn.example.com", type: "subject" })._verifyServerCert("", cert),
+      undefined,
+    );
+    assert.equal(
+      mk({ name: "/C=US/O=ExampleCorp/CN=vpn.example.com", type: "subject" })._verifyServerCert("", cert),
+      undefined,
+    );
+    // Mismatched subject fails closed
+    assert.ok(
+      mk({ name: "C=US, O=OtherCorp, CN=vpn.example.com", type: "subject" })._verifyServerCert("", cert) instanceof Error,
+    );
+    // Unknown verify-x509-name mode fails closed
+    assert.ok(
+      mk({ name: "vpn.example.com", type: "bogus-mode" })._verifyServerCert("", cert) instanceof Error,
+    );
+  });
+
+  it("re-acknowledges retransmitted TCP SYN-ACK received while already ESTABLISHED", async () => {
+    const sentPackets = [];
+    const stack = new LwipTunStack({
+      ip: "10.8.0.2",
+      onPacket: (pkt) => sentPackets.push(Buffer.from(pkt)),
+    });
+
+    const dialPromise = stack.connectTcp("10.8.0.1", 5900, { timeoutMs: 2000 });
+    assert.equal(sentPackets.length, 1, "SYN should be emitted");
+
+    // Extract client srcPort & ISN from outgoing IPv4+TCP SYN
+    const synPkt = sentPackets[0];
+    const ihl = (synPkt[0] & 0x0f) * 4;
+    const srcPort = synPkt.readUInt16BE(ihl);
+    const clientIsn = synPkt.readUInt32BE(ihl + 4);
+    const serverIsn = 0x11223344;
+
+    // Craft a server SYN-ACK IPv4+TCP packet (10.8.0.1:5900 -> 10.8.0.2:srcPort)
+    const buildSynAck = () => {
+      const ipHdr = Buffer.alloc(20);
+      ipHdr[0] = 0x45;
+      ipHdr.writeUInt16BE(40, 2);
+      ipHdr[8] = 64;
+      ipHdr[9] = 6; // TCP
+      Buffer.from([10, 8, 0, 1]).copy(ipHdr, 12);
+      Buffer.from([10, 8, 0, 2]).copy(ipHdr, 16);
+      const tcpHdr = Buffer.alloc(20);
+      tcpHdr.writeUInt16BE(5900, 0);
+      tcpHdr.writeUInt16BE(srcPort, 2);
+      tcpHdr.writeUInt32BE(serverIsn, 4);
+      tcpHdr.writeUInt32BE((clientIsn + 1) >>> 0, 8);
+      tcpHdr[12] = 0x50;
+      tcpHdr[13] = 0x12; // SYN | ACK
+      tcpHdr.writeUInt16BE(65535, 14);
+      // Compute IPv4 and TCP checksums
+      const sum16 = (buf) => {
+        let s = 0;
+        for (let i = 0; i + 1 < buf.length; i += 2) s += buf.readUInt16BE(i);
+        if (buf.length & 1) s += buf[buf.length - 1] << 8;
+        while (s >>> 16) s = (s & 0xffff) + (s >>> 16);
+        return (~s) & 0xffff;
+      };
+      ipHdr.writeUInt16BE(sum16(ipHdr), 10);
+      const pseudo = Buffer.concat([ipHdr.subarray(12, 20), Buffer.from([0, 6, 0, 20]), tcpHdr]);
+      tcpHdr.writeUInt16BE(sum16(pseudo), 16);
+      return Buffer.concat([ipHdr, tcpHdr]);
+    };
+
+    const synAck = buildSynAck();
+    stack.injectPacket(synAck);
+    const sock = await dialPromise;
+    assert.equal(sentPackets.length, 2, "initial handshake ACK should be emitted");
+
+    // Inject retransmitted SYN-ACK as if the first ACK was dropped over UDP
+    stack.injectPacket(synAck);
+    assert.equal(sentPackets.length, 3, "retransmitted SYN-ACK in ESTABLISHED must trigger an immediate ACK");
+    const reAck = sentPackets[2];
+    const reIhl = (reAck[0] & 0x0f) * 4;
+    assert.equal(reAck[reIhl + 13] & 0x12, 0x10, "re-emitted packet must be a pure ACK");
+    assert.equal(reAck.readUInt32BE(reIhl + 8), (serverIsn + 1) >>> 0);
+
+    sock.destroy();
+    stack.close();
+  });
+
+  it("startTcpRelay forwards local loopback connections over OpenVPN and tears down cleanly", async () => {
+    const server = await startMockOpenVpnServer({
+      pki,
+      proto: "tcp",
+      controlMode: "tls-auth",
+      auth: "SHA1",
+      cipher: "AES-256-GCM",
+      peerId: 79,
+      assignedIp: "10.8.0.9",
+      targetIp: "10.56.1.81",
+      targetPort: 3389,
+    });
+    const pool = new VpnTunnelPool();
+    const vpnConfig = {
+      profileId: "relay-test-1",
+      protocol: "openvpn",
+      ovpnContent: buildClientOvpn({ pki, port: server.port, proto: "tcp", controlMode: "tls-auth" }),
+    };
+
+    try {
+      const relay = await pool.startTcpRelay({
+        relayId: "rd-vpn-test",
+        vpnConfig,
+        remoteHost: "10.56.1.81",
+        remotePort: 3389,
+      });
+      assert.equal(relay.success, true);
+      assert.ok(relay.localPort > 0);
+
+      // Connect a standard local TCP client to the loopback relay and verify echo over the VPN
+      const reply = await new Promise((resolve, reject) => {
+        const sock = net.connect(relay.localPort, "127.0.0.1", () => {
+          sock.write("hello-via-vpn-relay");
+        });
+        sock.once("data", (chunk) => {
+          sock.destroy();
+          resolve(chunk.toString("utf8"));
+        });
+        sock.once("error", reject);
+      });
+      assert.equal(reply, "hello-via-vpn-relay");
+
+      const stopped = pool.stopTcpRelay("rd-vpn-test");
+      assert.equal(stopped.ok, true);
+    } finally {
+      pool.disconnectAll();
+      await server.close();
+    }
+  });
 });

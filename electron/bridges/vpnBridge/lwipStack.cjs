@@ -658,6 +658,18 @@ class LwipTunStack {
 
     if (!isAck) return;
 
+    // Retransmitted SYN-ACK after our handshake ACK was dropped (e.g. over UDP VPN):
+    // immediately re-acknowledge so server-first protocols do not stall.
+    if (isSyn && conn.state === "ESTABLISHED") {
+      this._sendTcpSegment(conn, {
+        seq: conn.sndNxt,
+        ack: conn.rcvNxt,
+        flags: TCP_ACK,
+        window: this._encodeRecvWindow(conn),
+      });
+      return;
+    }
+
     conn.resetIdleTimer?.();
 
     const scaledWin = conn.wscaleEnabled ? rawWin << conn.peerWscale : rawWin;

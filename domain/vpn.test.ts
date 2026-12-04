@@ -12,6 +12,7 @@ import {
   redactOvpnSecrets,
   removeVpnProfileReferences,
   resolveEffectiveVpnProfileId,
+  resolveHostVpnRuntimeConfig,
   resolveVpnRuntimeConfig,
   splitOvpnContent,
   stripOvpnExternalDirective,
@@ -302,5 +303,23 @@ describe("domain/vpn", () => {
     assert.ok(!stripped.includes("\nca ca.crt"));
     assert.ok(!stripped.includes("tls-auth ta.key 1"));
     assert.ok(stripped.includes("remote vpn.example.com 1194"));
+  });
+
+  it("fails closed when a host has vpnProfileId but vpnProfiles catalog is omitted", () => {
+    assert.throws(
+      () =>
+        resolveHostVpnRuntimeConfig(
+          { label: "prod-db", hostname: "10.0.0.5", vpnProfileId: "vpn-1" },
+          undefined,
+        ),
+      /missing/i,
+    );
+    assert.equal(
+      resolveHostVpnRuntimeConfig(
+        { label: "prod-db", hostname: "10.0.0.5", vpnProfileId: "vpn-1", directVpn: true },
+        undefined,
+      ),
+      undefined,
+    );
   });
 });

@@ -2043,6 +2043,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
   const activeClipboardWriteStreams = new Map();
   const trackedClipboardSenders = new WeakSet();
   const ephemeralSystemTunnels = new Set();
+  const ephemeralVpnRelays = new Set();
   const createdWindowsCredentials = new Set();
   const pendingCredentialCleanups = new Set();
 
@@ -2272,6 +2273,41 @@ function registerMainOsHandlers(ipcMain, options = {}) {
       ephemeralSystemTunnels.add(tunnelId);
       targetHost = "127.0.0.1";
       targetPort = pfResult.localPort;
+    } else if (payload.vpnConfig) {
+      const relayId = `rd-vpn-${crypto.randomUUID()}`;
+      const relayPayload = {
+        relayId,
+        vpnConfig: payload.vpnConfig,
+        remoteHost: targetHost,
+        remotePort: targetPort,
+        ...(payload.proxy ? { proxy: payload.proxy } : {}),
+      };
+      let relayResult;
+      try {
+        if (terminalWorkerManager) {
+          relayResult = await terminalWorkerManager.request("netcatty:vpn:startRelay", relayPayload, {
+            webContentsId: event?.sender?.id,
+          });
+        } else {
+          const { defaultVpnTunnelPool } = require("./vpnBridge/vpnTunnelPool.cjs");
+          relayResult = await defaultVpnTunnelPool.startTcpRelay(relayPayload);
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error: err?.message || "Failed to start VPN relay for system client",
+        };
+      }
+      if (!relayResult?.success || !Number.isFinite(relayResult.localPort)) {
+        return {
+          ok: false,
+          error: relayResult?.error || "Failed to start VPN relay for system client",
+        };
+      }
+      ephemeralTunnelId = relayId;
+      ephemeralVpnRelays.add(relayId);
+      targetHost = "127.0.0.1";
+      targetPort = relayResult.localPort;
     }
 
     if (protocol === "rdp") {
@@ -2394,7 +2430,20 @@ function registerMainOsHandlers(ipcMain, options = {}) {
 
   ipcMain.handle("netcatty:remote-desktop:stop-system-tunnel", async (event, payload = {}) => {
     const tunnelId = typeof payload === "string" ? payload : payload?.tunnelId;
-    if (!tunnelId || !ephemeralSystemTunnels.has(tunnelId)) {
+    if (!tunnelId) {
+      return { ok: false };
+    }
+    if (ephemeralVpnRelays.has(tunnelId)) {
+      ephemeralVpnRelays.delete(tunnelId);
+      if (terminalWorkerManager) {
+        return terminalWorkerManager.request("netcatty:vpn:stopRelay", { relayId: tunnelId }, {
+          webContentsId: event?.sender?.id,
+        });
+      }
+      const { defaultVpnTunnelPool } = require("./vpnBridge/vpnTunnelPool.cjs");
+      return defaultVpnTunnelPool.stopTcpRelay(tunnelId);
+    }
+    if (!ephemeralSystemTunnels.has(tunnelId)) {
       return { ok: false };
     }
     ephemeralSystemTunnels.delete(tunnelId);
@@ -2418,6 +2467,17 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     }
     activeClipboardWriteStreams.clear();
     ephemeralSystemTunnels.clear();
+    for (const relayId of [...ephemeralVpnRelays]) {
+      ephemeralVpnRelays.delete(relayId);
+      try {
+        if (terminalWorkerManager?.isRunning?.()) {
+          await terminalWorkerManager.request("netcatty:vpn:stopRelay", { relayId }, {});
+        } else if (!terminalWorkerManager) {
+          const { defaultVpnTunnelPool } = require("./vpnBridge/vpnTunnelPool.cjs");
+          defaultVpnTunnelPool.stopTcpRelay(relayId);
+        }
+      } catch { /* ignore */ }
+    }
     if (pendingCredentialCleanups.size > 0) {
       await Promise.allSettled([...pendingCredentialCleanups]);
     }

@@ -146,6 +146,15 @@ function registerWorkerHandlers(ipcMain, pool = defaultVpnTunnelPool) {
     const testId = typeof payload === "string" ? payload : payload?.testId;
     return pool.cancelTestConnection(testId);
   });
+
+  ipcMain.handle("netcatty:vpn:startRelay", async (_event, payload) => {
+    return pool.startTcpRelay(payload || {});
+  });
+
+  ipcMain.handle("netcatty:vpn:stopRelay", async (_event, payload) => {
+    const relayId = typeof payload === "string" ? payload : payload?.relayId;
+    return pool.stopTcpRelay(relayId);
+  });
 }
 
 function registerHandlers(ipcMain, options = {}) {
@@ -277,6 +286,8 @@ function registerHandlers(ipcMain, options = {}) {
     forwardToWorker("netcatty:vpn:listStatuses", { idleResult: () => [] });
     forwardToWorker("netcatty:vpn:testConnection");
     forwardToWorker("netcatty:vpn:cancelTest", { idleResult: () => false });
+    forwardToWorker("netcatty:vpn:startRelay");
+    forwardToWorker("netcatty:vpn:stopRelay", { idleResult: () => ({ ok: true }) });
 
     terminalWorkerManager.onWorkerStarted?.(() => {
       for (const sender of subscribedSenders.values()) {

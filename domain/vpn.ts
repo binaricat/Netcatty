@@ -156,8 +156,7 @@ export function resolveHostVpnRuntimeConfig(
   vpnProfiles: readonly VpnProfile[] | undefined,
 ): ResolvedVpnRuntimeConfig | undefined {
   if (host.directVpn || !host.vpnProfileId) return undefined;
-  if (!vpnProfiles) return undefined;
-  const profile = vpnProfiles.find((p) => p.id === host.vpnProfileId);
+  const profile = vpnProfiles?.find((p) => p.id === host.vpnProfileId);
   if (!profile) {
     throw new Error(
       `VPN profile for "${host.label || host.hostname}" is missing. Open host or group settings and select a valid VPN profile.`,
