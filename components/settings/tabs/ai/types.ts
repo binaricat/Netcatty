@@ -283,6 +283,7 @@ export function normalizeCodexBridgeError(error: unknown): string {
 export type SettingsIconId = AIProviderId | "claude" | "copilot" | "codebuddy" | "opencode";
 
 export const SETTINGS_ICON_PATHS: Record<SettingsIconId, string> = {
+  hualong: "/ai/providers/hualong-ai.png",
   openai: "/ai/providers/openai.svg",
   anthropic: "/ai/providers/anthropic.svg",
   claude: "/ai/agents/claude.svg",
@@ -303,6 +304,7 @@ export const SETTINGS_ICON_PATHS: Record<SettingsIconId, string> = {
 };
 
 export const SETTINGS_ICON_COLORS: Record<SettingsIconId, string> = {
+  hualong: "border border-border/60 bg-white p-0.5",
   openai: "bg-emerald-600",
   anthropic: "bg-orange-600",
   claude: "bg-orange-600",
@@ -326,7 +328,7 @@ export const SETTINGS_ICON_COLORS: Record<SettingsIconId, string> = {
  * Built-in icons that already carry their own full-color brand background.
  * They render without the monochrome invert filter and fill the badge.
  */
-export const FULL_COLOR_PROVIDER_ICONS: ReadonlySet<SettingsIconId> = new Set(["opencode-go"]);
+export const FULL_COLOR_PROVIDER_ICONS: ReadonlySet<SettingsIconId> = new Set(["hualong", "opencode-go"]);
 
 // ---------------------------------------------------------------------------
 // Extra brand icons (lobe-icons subset, MIT) for ProviderConfig.iconId
@@ -340,13 +342,16 @@ export interface BuiltinProviderIcon {
   label: string;
   /** Suggested display name when picking this preset (auto-fills ProviderConfig.name). */
   name: string;
-  /** Absolute URL of the SVG asset. */
+  /** Absolute URL of the SVG/PNG asset. */
   path: string;
-  /** Background tint applied behind the monochrome glyph. */
+  /** Background tint applied behind the glyph. */
   bgColor: string;
+  /** True when the asset already carries full-color branding and should not be monochrome-inverted. */
+  fullColor?: boolean;
 }
 
 export const BUILTIN_PROVIDER_ICONS: BuiltinProviderIcon[] = [
+  { id: "hualong", label: "HuaLongAI", name: "HuaLongAI", path: "/ai/providers/hualong-ai.png", bgColor: "border border-border/60 bg-white p-0.5", fullColor: true },
   { id: "anthropic", label: "Anthropic", name: "Anthropic", path: "/ai/providers/anthropic.svg", bgColor: "bg-orange-600" },
   { id: "openai", label: "OpenAI", name: "OpenAI", path: "/ai/providers/openai.svg", bgColor: "bg-emerald-600" },
   { id: "google", label: "Google", name: "Google", path: "/ai/providers/google.svg", bgColor: "bg-blue-600" },
