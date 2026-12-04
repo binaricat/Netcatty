@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   findActiveSystemShortcutConflict,
+  getMenuShortcut,
   listActiveSystemBindings,
 } from './activeKeyBindings.ts';
 import { DEFAULT_KEY_BINDINGS, type KeyBinding } from './models/keyBindings.ts';
@@ -65,4 +66,24 @@ test('a Disabled individual binding is not a conflict', () => {
 
   assert.equal(findActiveSystemShortcutConflict('Ctrl + 1', 'pc', bindings), null);
   assert.equal(findActiveSystemShortcutConflict('Ctrl + B', 'pc', bindings)?.id, 'broadcast');
+});
+
+test('menu hints follow the selected scheme and use compact platform chords', () => {
+  assert.equal(getMenuShortcut('closeSession', 'mac', DEFAULT_KEY_BINDINGS), '⇧⌘W');
+  assert.equal(getMenuShortcut('closeSession', 'pc', DEFAULT_KEY_BINDINGS), 'Ctrl+Shift+W');
+  assert.equal(getMenuShortcut('sftpRename', 'mac', DEFAULT_KEY_BINDINGS), 'F2');
+  assert.equal(getMenuShortcut('sftpRefresh', 'pc', DEFAULT_KEY_BINDINGS), 'F5');
+  assert.equal(getMenuShortcut('sftpRefresh', 'disabled', DEFAULT_KEY_BINDINGS), undefined);
+  assert.equal(getMenuShortcut('openHosts', 'mac', DEFAULT_KEY_BINDINGS), undefined);
+  assert.equal(getMenuShortcut('closeTab', 'pc', []), undefined);
+});
+
+test('menu hints use an enabled secondary binding when the primary is unset', () => {
+  const primary = DEFAULT_KEY_BINDINGS.find((binding) => binding.action === 'closeTab')!;
+  const bindings = [
+    { ...primary, mac: 'Disabled', pc: '' },
+    { ...primary, id: 'extra-close-tab', extraOf: primary.id, mac: '⌘ + ⌥ + Z', pc: 'Ctrl + F4' },
+  ];
+  assert.equal(getMenuShortcut('closeTab', 'mac', bindings), '⌥⌘Z');
+  assert.equal(getMenuShortcut('closeTab', 'pc', bindings), 'Ctrl+F4');
 });

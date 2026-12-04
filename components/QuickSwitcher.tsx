@@ -712,7 +712,7 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
                   <ContextMenu>
                     <ContextMenuTrigger asChild>{hostRow}</ContextMenuTrigger>
                     <ContextMenuContent>
-                      <ContextMenuItem onClick={() => onSelect(host)}>
+                      <ContextMenuItem shortcut="Enter" onClick={() => onSelect(host)}>
                         {t('vault.hosts.connect')}
                       </ContextMenuItem>
                       <ContextMenuItem onClick={() => onEditHost(host)}>

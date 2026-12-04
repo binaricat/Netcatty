@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppWindow, Archive, ArrowDown, ArrowRight, ArrowUp, ChevronDown, ClipboardCopy, Code2, Copy, CopyPlus, Download, Edit2, ExternalLink, FilePlus, Folder, FolderPlus, Loader2, Pencil, RefreshCw, Shield, Terminal, TerminalSquare, Trash2, Unplug, Upload } from "lucide-react";
 import { Button } from "../ui/button";
+import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -352,10 +353,12 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
                   {t("sftp.context.open")}
                 </>
               )}
+              <BoundMenuShortcut action="sftpOpen" whenDisabled="Enter" />
             </ContextMenuItem>
             {isNavigableDirectory(entry) && (
               <ContextMenuItem onClick={() => onNavigateTo(joinPath(pane.connection.currentPath, entry.name))}>
                 <ArrowRight size={14} className="mr-2" /> {t("sftp.context.navigateTo")}
+                <BoundMenuShortcut action="sftpNavigateTo" />
               </ContextMenuItem>
             )}
             {!isLocal && onOpenInExternalEditor && (
@@ -488,6 +491,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
             })()}
             <ContextMenuItem onClick={() => openRenameDialog(joinPath(pane.connection?.currentPath ?? "", entry.name))}>
               <Pencil size={14} className="mr-2" /> {t("common.rename")}
+              <BoundMenuShortcut action="sftpRename" />
             </ContextMenuItem>
             {onEditPermissions && pane.connection && !pane.connection.isLocal && (
               <ContextMenuItem onClick={() => onEditPermissions(entry)}>
@@ -506,13 +510,16 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
               }}
             >
               <Trash2 size={14} className="mr-2" /> {t("action.delete")}
+              <BoundMenuShortcut action="sftpDelete" />
             </ContextMenuItem>
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onRefresh}>
               <RefreshCw size={14} className="mr-2" /> {t("common.refresh")}
+              <BoundMenuShortcut action="sftpRefresh" />
             </ContextMenuItem>
             <ContextMenuItem onClick={() => setShowNewFolderDialog(true)}>
               <FolderPlus size={14} className="mr-2" /> {t("sftp.newFolder")}
+              <BoundMenuShortcut action="sftpNewFolder" />
             </ContextMenuItem>
             <ContextMenuItem onClick={() => setShowNewFileDialog(true)}>
               <FilePlus size={14} className="mr-2" /> {t("sftp.newFile")}
@@ -818,9 +825,11 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
       <ContextMenuContent>
         <ContextMenuItem onClick={onRefresh}>
           <RefreshCw size={14} className="mr-2" />{t("sftp.context.refresh")}
+          <BoundMenuShortcut action="sftpRefresh" />
         </ContextMenuItem>
         <ContextMenuItem onClick={() => setShowNewFolderDialog(true)}>
           <FolderPlus size={14} className="mr-2" />{t("sftp.newFolder")}
+          <BoundMenuShortcut action="sftpNewFolder" />
         </ContextMenuItem>
         <ContextMenuItem onClick={() => {
           const defaultName = getNextUntitledName(pane.files.map(f => f.name));

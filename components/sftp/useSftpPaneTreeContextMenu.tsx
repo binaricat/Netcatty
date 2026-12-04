@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { AppWindow, Archive, ArrowRight, ArrowUp, ClipboardCopy, Code2, Copy, CopyPlus, Download, Edit2, ExternalLink, FilePlus, Folder, FolderInput, FolderPlus, Pencil, RefreshCw, Shield, Terminal, TerminalSquare, Trash2, Upload } from 'lucide-react';
+import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import { ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '../ui/context-menu';
 import { getParentPath } from '../../application/state/sftp/utils';
 import { isKnownBinaryFile } from '../../lib/sftpFileUtils';
@@ -53,6 +54,8 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
     // real entry, so duplicating it would target an ancestor (e.g. "/") and
     // could recurse into its own output.
     const isParentEntry = isSftpTreeParentEntry(entry);
+
+    const createDirectory = isDir ? entryPath : getParentPath(entryPath);
 
     const handleOpen = () => {
       if (isDir) void toggleExpand(entry, entryPath);
@@ -108,10 +111,12 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
           {isDir
             ? <><Folder size={14} className="mr-2" />{tRef.current('sftp.context.open')}</>
             : <><ExternalLink size={14} className="mr-2" />{tRef.current('sftp.context.open')}</>}
+          <BoundMenuShortcut action="sftpOpen" whenDisabled="Enter" />
         </ContextMenuItem>
         {isDir && (
           <ContextMenuItem onClick={() => onNavigateToRef.current(entryPath)}>
             <ArrowRight size={14} className="mr-2" />{tRef.current('sftp.context.navigateTo')}
+            <BoundMenuShortcut action="sftpNavigateTo" />
           </ContextMenuItem>
         )}
         {!isLocal && !isParentEntry && onOpenInExternalEditorRef?.current && (
@@ -200,6 +205,7 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
         </ContextMenuItem>
         <ContextMenuItem onClick={() => openRenameDialogRef.current(entryPath)}>
           <Pencil size={14} className="mr-2" />{tRef.current('common.rename')}
+          <BoundMenuShortcut action="sftpRename" />
         </ContextMenuItem>
         {onEditPermissionsRef.current && !isLocal && (
           <ContextMenuItem onClick={() => onEditPermissionsRef.current?.(entry, entryPath)}>
@@ -211,15 +217,18 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
           onClick={handleDelete}
         >
           <Trash2 size={14} className="mr-2" />{tRef.current('action.delete')}
+          <BoundMenuShortcut action="sftpDelete" />
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onClick={stableOnRefresh}>
           <RefreshCw size={14} className="mr-2" />{tRef.current('common.refresh')}
+          <BoundMenuShortcut action="sftpRefresh" />
         </ContextMenuItem>
-        <ContextMenuItem onClick={() => openNewFolderDialogRef.current(isDir ? entryPath : getParentPath(entryPath))}>
+        <ContextMenuItem onClick={() => openNewFolderDialogRef.current(createDirectory)}>
           <FolderPlus size={14} className="mr-2" />{tRef.current('sftp.newFolder')}
+          {createDirectory === pane.connection?.currentPath && <BoundMenuShortcut action="sftpNewFolder" />}
         </ContextMenuItem>
-        <ContextMenuItem onClick={() => openNewFileDialogRef.current(isDir ? entryPath : getParentPath(entryPath))}>
+        <ContextMenuItem onClick={() => openNewFileDialogRef.current(createDirectory)}>
           <FilePlus size={14} className="mr-2" />{tRef.current('sftp.newFile')}
         </ContextMenuItem>
         {uploadEnabled && (
@@ -244,6 +253,7 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
     );
   }, [
     contextTarget,
+    pane.connection?.currentPath,
     pane.connection?.isLocal,
     pane.connection?.id,
     toggleExpand,

@@ -43,6 +43,7 @@ function installSftpDom() {
   installGlobal("Element", win.Element);
   installGlobal("SVGElement", win.SVGElement);
   installGlobal("Node", win.Node);
+  installGlobal("DOMRect", win.DOMRect);
   installGlobal("NodeFilter", win.NodeFilter);
   installGlobal("MutationObserver", win.MutationObserver);
   installGlobal("CustomEvent", win.CustomEvent);
@@ -532,6 +533,62 @@ test("SftpPaneView preserves null activeTabId fallbacks and SftpSidePanel 0-arg 
     activeTabStore.setActiveTabId("left", prevLeftTab);
     activeTabStore.setActiveTabId("right", prevRightTab);
     sftpFocusStore.setFocusedSide(prevFocusedSide);
+    env.cleanup();
+  }
+});
+
+test("SFTP list and tree menus show file shortcuts and keep basic navigation when hotkeys are disabled", async () => {
+  const env = installSftpDom();
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { I18nProvider } = await import("../../application/i18n/I18nProvider.tsx");
+  const { TooltipProvider } = await import("../ui/tooltip.tsx");
+  const { SftpContextProvider } = await import("./SftpContext.tsx");
+  const { SftpPaneView } = await import("./SftpPaneView.tsx");
+  const { getTerminalSettingsSnapshot, publishTerminalSettingsSnapshot } = await import("../../application/state/terminalSettingsStore.ts");
+  const { DEFAULT_KEY_BINDINGS } = await import("../../domain/models/keyBindings.ts");
+  const previous = getTerminalSettingsSnapshot();
+  const callbacks = createNoopCallbacks();
+  const root = createRoot(env.window.document.getElementById("root")!);
+
+  try {
+    for (const mode of ["list", "tree"] as const) {
+      const pane = createTrackedPane(mode, new Map(), { selectedFile: "readme.txt" });
+      await act(async () => {
+        publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "pc", keyBindings: DEFAULT_KEY_BINDINGS });
+        root.render(
+          <I18nProvider locale="en">
+            <TooltipProvider>
+              <SftpContextProvider hosts={[]} updateHosts={() => {}} draggedFiles={null}
+                dragCallbacks={{ onDragStart() {}, onDragEnd() {} }} leftCallbacks={callbacks} rightCallbacks={callbacks}>
+                <SftpPaneView key={mode} pane={pane} side="left" dialogActionScopeId="menu-test"
+                  forceActive isPaneFocused sftpDefaultViewMode={mode} showHeader={false} showEmptyHeader={false} />
+              </SftpContextProvider>
+            </TooltipProvider>
+          </I18nProvider>,
+        );
+      });
+      const row = env.window.document.querySelector('[data-entry-name="readme.txt"]');
+      assert.ok(row, mode);
+      await act(async () => {
+        row.dispatchEvent(new env.window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+      });
+      const items = Array.from(env.window.document.querySelectorAll('[role="menuitem"]'));
+      const hint = (label: string) => {
+        const item = items.find((entry) => entry.textContent?.trimStart().startsWith(label));
+        assert.ok(item, label);
+        return item.querySelector("span.ml-auto")?.textContent;
+      };
+      assert.equal(hint("Rename"), "F2", mode);
+      assert.equal(hint("Refresh"), "F5", mode);
+      assert.equal(hint("Copy file path"), undefined, mode);
+      await act(async () => publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "disabled" }));
+      assert.equal(hint("Open"), "Enter", mode);
+      assert.equal(hint("Rename"), undefined, mode);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    publishTerminalSettingsSnapshot(previous);
     env.cleanup();
   }
 });

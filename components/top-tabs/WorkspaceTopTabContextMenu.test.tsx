@@ -58,6 +58,10 @@ test('WorkspaceTopTab context menu invokes onRequestAddToWorkspace for the works
   const { WorkspaceTopTab } = await import('./TopTabItems.tsx');
   const { topTabsAreEqual } = await import('../TopTabs.tsx');
 
+  const { getTerminalSettingsSnapshot, publishTerminalSettingsSnapshot } = await import('../../application/state/terminalSettingsStore.ts');
+  const { DEFAULT_KEY_BINDINGS } = await import('../../domain/models/keyBindings.ts');
+  const previousSettings = getTerminalSettingsSnapshot();
+
   const rootNode = window.document.getElementById('root');
   assert.ok(rootNode);
   const root = createRoot(rootNode);
@@ -125,10 +129,18 @@ test('WorkspaceTopTab context menu invokes onRequestAddToWorkspace for the works
       );
     });
 
+    publishTerminalSettingsSnapshot({ ...previousSettings, hotkeyScheme: 'mac', keyBindings: DEFAULT_KEY_BINDINGS });
     await openTabMenu();
     const addMenuItem = Array.from(window.document.querySelectorAll('[role="menuitem"]'))
       .find((item): item is HTMLElement => (item as Element).textContent?.includes('Add Session to Workspace') ?? false);
     assert.ok(addMenuItem, 'Add Session to Workspace menu item should render');
+    assert.equal(addMenuItem.querySelector('span')?.textContent, '⌘N');
+    await act(async () => publishTerminalSettingsSnapshot({
+      ...previousSettings, hotkeyScheme: 'pc', keyBindings: DEFAULT_KEY_BINDINGS,
+    }));
+    assert.equal(addMenuItem.querySelector('span')?.textContent, 'Ctrl+N');
+    await act(async () => publishTerminalSettingsSnapshot({ ...previousSettings, hotkeyScheme: 'disabled' }));
+    assert.equal(addMenuItem.querySelector('span'), null);
 
     await act(async () => {
       addMenuItem.click();
@@ -163,6 +175,7 @@ test('WorkspaceTopTab context menu invokes onRequestAddToWorkspace for the works
       root.unmount();
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
+    publishTerminalSettingsSnapshot(previousSettings);
     dom.window.close();
     for (const [key, descriptor] of previousGlobals) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
