@@ -96,6 +96,12 @@ const OUTPUT_SIGNATURES: readonly OutputSignature[] = [
     test: (text) => /GitHub Copilot/i.test(text),
   },
   {
+    id: 'agy',
+    // The default TUI has no OSC title. Match the welcome or versioned header
+    // at the start of a terminal line so installer prose and echo commands stay shell output.
+    test: (text) => /^[ \t│]*(?:Welcome to the Antigravity CLI\b|Antigravity CLI[ \t]+v?\d+\.\d+\.\d+(?=[ \t]*(?:$|[│|·])))/im.test(text),
+  },
+  {
     id: 'gemini',
     test: (text) => /Gemini CLI/i.test(text),
   },

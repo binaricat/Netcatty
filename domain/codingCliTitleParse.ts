@@ -9,6 +9,10 @@ const BRAILLE_SPINNER_RE = /^[\s⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✳✴✶✻✽❋
 const ACTION_REQUIRED_PREFIX_RE = /^\[\s*[!.]\s*\]\s*(?:Action Required\s*)?/iu;
 const LEADING_SEPARATOR_RE = /^[\s·•….]+/u;
 
+// Google ships a title script with these exact emoji/state pairs. Match the
+// status before inspecting the workspace name, which could itself be "codex".
+const AGY_SCRIPT_STATE_RE = /^(?:🚀 initializing|😴 idle|🤔 thinking|🏃 working|🛠️? tool_use)\s*\|/u;
+
 const CLAUDE_MARKERS = ['claude code', 'claude', 'anthropic'] as const;
 const CODEX_STATUS_WORDS = ['working', 'thinking', 'ready', 'waiting'] as const;
 const BUSY_STATUS_WORDS = ['working', 'thinking', 'running', 'compacting', 'generating'] as const;
@@ -45,6 +49,7 @@ export function inferCodingCliProviderFromTitleSignals(title: string): CodingCli
   const raw = title.trim();
   if (!raw) return undefined;
 
+  if (AGY_SCRIPT_STATE_RE.test(raw)) return 'agy';
   if (titleIncludesPhrase(raw, 'claude code') || raw.includes('✳') || titleIncludesPhrase(raw, 'claude')) {
     return 'claude';
   }
@@ -52,6 +57,7 @@ export function inferCodingCliProviderFromTitleSignals(title: string): CodingCli
   if (titleIncludesPhrase(raw, 'codex') || titleIncludesPhrase(raw, 'chatgpt')) return 'codex';
   if (titleIncludesPhrase(raw, 'github copilot') || titleIncludesPhrase(raw, 'copilot')) return 'copilot';
   if (titleIncludesPhrase(raw, 'codebuddy')) return 'codebuddy';
+  if (titleIncludesPhrase(raw, 'antigravity') || titleIncludesPhrase(raw, 'agy')) return 'agy';
   if (titleIncludesPhrase(raw, 'gemini')) return 'gemini';
   if (titleIncludesPhrase(raw, 'moonshot') || titleIncludesPhrase(raw, 'kimi')) return 'kimi';
   if (titleIncludesPhrase(raw, 'factory droid') || titleIncludesPhrase(raw, 'factory ai')) return 'droid';
@@ -79,8 +85,16 @@ export function resolveCodingCliActivityPhase(
 
   const normalized = normalizeCodingCliTitle(raw).toLowerCase();
 
+  if (providerId === 'agy' && AGY_SCRIPT_STATE_RE.test(normalized)) {
+    return normalized.startsWith('😴 idle') ? 'idle' : 'busy';
+  }
+
   if (WAITING_STATUS_WORDS.some((word) => titleIncludesPhrase(normalized, word))) {
     return 'waiting';
+  }
+
+  if (providerId === 'agy' && ['tool_use', 'initializing'].some(word => titleIncludesPhrase(normalized, word))) {
+    return 'busy';
   }
 
   if (titleHasBrailleSpinner(raw) || raw.includes('✳')) {

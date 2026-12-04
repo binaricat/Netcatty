@@ -78,3 +78,17 @@ test('titleHasBrailleSpinner recognizes Codex frames', () => {
   assert.equal(titleHasBrailleSpinner('⠇ my-app'), true);
   assert.equal(titleHasBrailleSpinner('my-app'), false);
 });
+
+test('Antigravity branded titles and the official title script report agent activity', () => {
+  assert.equal(inferCodingCliProviderFromTitleSignals('Antigravity CLI · Project'), 'agy');
+  assert.equal(inferCodingCliProviderFromTitleSignals('agy · Project'), 'agy');
+  assert.equal(inferCodingCliProviderFromTitleSignals('🛠️ tool_use | codex'), 'agy');
+  assert.equal(inferCodingCliProviderFromTitleSignals('strategy'), undefined);
+  assert.equal(shouldClearCodingCliProviderForTitle('🛠️ tool_use | project', 'agy'), false);
+  assert.equal(shouldClearCodingCliProviderForTitle('server:~/project', 'agy'), true);
+  assert.equal(resolveCodingCliActivityPhase('🚀 initializing | project', 'agy'), 'busy');
+  assert.equal(resolveCodingCliActivityPhase('🛠️ tool_use | waiting', 'agy'), 'busy');
+  assert.equal(resolveCodingCliActivityPhase('😴 idle | working', 'agy'), 'idle');
+  assert.equal(resolveCodingCliActivityPhase('agy · waiting for approval', 'agy'), 'waiting');
+  assert.equal(resolveCodingCliActivityPhase('tool_use', 'codex'), 'idle');
+});

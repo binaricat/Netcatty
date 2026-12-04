@@ -88,3 +88,10 @@ test('resolveSessionCodingCliProvider keeps sticky provider when title is only a
     'codex',
   );
 });
+
+test('Antigravity launch commands use the Antigravity icon in terminal tabs', () => {
+  for (const command of ['agy', 'agy --continue', '/usr/local/bin/agy', 'C:\\Tools\\agy.exe']) {
+    assert.equal(matchCodingCliProviderFromCommand(command)?.iconKey, 'agy');
+  }
+  assert.equal(matchCodingCliProviderFromCommand('legacy'), undefined);
+});
