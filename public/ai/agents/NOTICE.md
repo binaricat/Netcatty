@@ -24,3 +24,10 @@
 
 - `opencode.svg` — copied from the official OpenCode brand asset
   `packages/console/app/src/asset/brand/opencode-logo-light-square.svg`.
+
+## From [qoder.com](https://qoder.com)
+
+- `qoder.svg` — derived from the public site favicon (`/favIcon.svg`), with the
+  light background removed and paths rounded for size. The mark remains the
+  property of Qoder and is used here only to identify Qoder CLI sessions in
+  the UI.
