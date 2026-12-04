@@ -1,0 +1,180 @@
+"use strict";
+
+require("./cliDiscoveryTestIsolation.cjs").isolateCliDiscoveryFile();
+
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const test = require("node:test");
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+function loadFreshBridge() {
+  const bridgePath = require.resolve("./mcpServerBridge.cjs");
+  delete require.cache[bridgePath];
+  return require("./mcpServerBridge.cjs");
+}
+
+/**
+ * Real bridge with one worker-hosted SSH session and a fake renderer that
+ * records key sends and answers screen reads.
+ */
+function createBridge({ mode = "auto", enabled = true, chat = "chat-1" } = {}) {
+  const sends = [];
+  const bridge = loadFreshBridge();
+  bridge.init({
+    sessions: new Map(),
+    electronModule: null,
+    terminalWorkerManager: {
+      send() {},
+      request(channel) {
+        if (channel === "netcatty:ai:shellReadiness") return Promise.resolve({ ok: true, found: true, transferActive: false });
+        return Promise.reject(new Error(`unexpected worker request: ${channel}`));
+      },
+    },
+  });
+  bridge.setVaultAgentInvoker(async (op, params) => {
+    if (op === "terminal.sendKeys") {
+      sends.push(params);
+      return { ok: true, sent: params.actions.length, echo: "\"y\" Enter" };
+    }
+    if (op === "terminal.readContext") return { ok: true, content: "Continue? [Y/n] y\n$ ", alternateScreen: false };
+    return { ok: false, error: `unexpected renderer op: ${op}` };
+  });
+  bridge.setPermissionMode(mode);
+  bridge.setSendKeysEnabled(enabled);
+  bridge.updateSessionMetadata([
+    { sessionId: "ssh-1", hostname: "host1.example", label: "web1", protocol: "ssh", connected: true },
+  ], chat);
+  return { bridge, sends, chat };
+}
+
+function captureApprovals(bridge) {
+  const requests = [];
+  bridge.setMainWindowGetter(() => ({
+    isDestroyed: () => false,
+    webContents: {
+      id: 1,
+      isDestroyed: () => false,
+      send(channel, payload) {
+        if (channel === "netcatty:ai:mcp:approval-request") requests.push(payload);
+      },
+    },
+  }));
+  return requests;
+}
+
+const keys = (chatSessionId) => ({
+  sessionId: "ssh-1",
+  actions: [{ type: "type", text: "y" }, { type: "key", key: "Enter" }],
+  chatSessionId,
+});
+
+test("auto mode sends the keys through the owning renderer and returns the screen", async () => {
+  const { bridge, sends, chat } = createBridge();
+  const result = await bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat));
+  assert.equal(result.ok, true);
+  assert.equal(result.echo, "\"y\" Enter");
+  assert.match(result.screen.content, /\[Y\/n\] y/);
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0].actions, keys(chat).actions);
+});
+
+test("with the Safety setting off nothing is sent and no approval is requested", async () => {
+  const { bridge, sends, chat } = createBridge({ mode: "confirm", enabled: false });
+  const approvals = captureApprovals(bridge);
+  const result = await bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "SEND_KEYS_DISABLED");
+  assert.equal(approvals.length, 0);
+  assert.equal(sends.length, 0);
+});
+
+test("observer mode refuses even with a remembered grant", async () => {
+  const { bridge, sends, chat } = createBridge({ mode: "observer" });
+  bridge.setPermissionGrants([{ id: "g1", capabilityId: "terminal.sendKeys", sessionPattern: "*", createdAt: Date.now() }]);
+  const result = await bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat));
+  assert.equal(result.ok, false);
+  assert.match(result.error, /observer/);
+  assert.equal(sends.length, 0);
+});
+
+test("confirm mode asks with a fresh-only card and sends only after approval", async () => {
+  const { bridge, sends, chat } = createBridge({ mode: "confirm" });
+  const approvals = captureApprovals(bridge);
+  const pending = bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat));
+  await tick();
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].toolName, "netcatty/sendKeys");
+  assert.equal(approvals[0].requireFresh, true, "the card must not offer always/host/session grants");
+  assert.equal(approvals[0].allowSession, false);
+  assert.equal(sends.length, 0, "nothing is sent before approval");
+  bridge.resolveApprovalFromRenderer(approvals[0].approvalId, true);
+  assert.equal((await pending).ok, true);
+  assert.equal(sends.length, 1);
+});
+
+test("a denied approval sends nothing", async () => {
+  const { bridge, sends, chat } = createBridge({ mode: "confirm" });
+  const approvals = captureApprovals(bridge);
+  const pending = bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat));
+  await tick();
+  bridge.resolveApprovalFromRenderer(approvals[0].approvalId, false);
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.match(result.error, /denied/i);
+  assert.equal(sends.length, 0);
+});
+
+test("remembered grants (tool-wide or host-wide) never skip the approval", async () => {
+  const { bridge, sends, chat } = createBridge({ mode: "confirm" });
+  const approvals = captureApprovals(bridge);
+  bridge.setPermissionGrants([
+    { id: "g1", capabilityId: "terminal.sendKeys", sessionPattern: "*", createdAt: Date.now() },
+    { id: "g2", capabilityId: "*", sessionPattern: "*", createdAt: Date.now() },
+  ]);
+  const pending = bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat));
+  await tick();
+  assert.equal(approvals.length, 1, "approval is still required");
+  assert.equal(sends.length, 0);
+  bridge.resolveApprovalFromRenderer(approvals[0].approvalId, true);
+  assert.equal((await pending).ok, true);
+});
+
+test("an external client's 'allow for this session' never covers terminal_send_keys", async () => {
+  const chat = require("../cli/externalMcpDiscoveryPath.cjs").EXTERNAL_MCP_CHAT_SESSION_ID;
+  const { bridge, sends } = createBridge({ mode: "confirm", chat });
+  const socket = new EventEmitter();
+  socket.destroyed = false;
+  bridge.setExternalMcpHooks({ isEnabled: () => true, recordActivity() {} });
+  bridge.attachExternalMcpClient(socket);
+  const approvals = captureApprovals(bridge);
+
+  // An ordinary write from this client is offered, and given, session approval.
+  bridge.setVaultAgentInvoker(async (op, params) => {
+    if (op === "terminal.sendKeys") { sends.push(params); return { ok: true, sent: 1, echo: "q" }; }
+    if (op === "terminal.readContext") return { ok: true, content: "$ " };
+    return { ok: true };
+  });
+  const first = bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat), { externalSocket: socket });
+  await tick();
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].allowSession, false, "no session option is offered for keystrokes");
+  // Even a session-scoped answer is treated as one-off.
+  bridge.resolveApprovalFromRenderer(approvals[0].approvalId, true, "session");
+  assert.equal((await first).ok, true);
+
+  const second = bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat), { externalSocket: socket });
+  await tick();
+  assert.equal(approvals.length, 2, "the next call asks again");
+  bridge.resolveApprovalFromRenderer(approvals[1].approvalId, false);
+  assert.equal((await second).ok, false);
+  assert.equal(sends.length, 1);
+});
+
+test("the catalog marks terminal_send_keys fresh-only and MCP-only", () => {
+  const capability = require("../capabilities/registry.cjs").getCapabilityByRpcMethod("netcatty/sendKeys", "builtin");
+  assert.equal(capability.id, "terminal.sendKeys");
+  assert.equal(capability.policy.requiresFreshApproval, true);
+  assert.equal(capability.surfaces.cli, undefined, "no CLI surface");
+  assert.equal(capability.surfaces.public, undefined, "no public surface");
+});

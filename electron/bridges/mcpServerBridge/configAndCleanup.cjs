@@ -53,6 +53,10 @@ function createConfigAndCleanupApi(ctx) {
     
       // Pass permission mode so MCP server can enforce it locally (defense-in-depth)
       env.push({ name: "NETCATTY_MCP_PERMISSION_MODE", value: permissionMode });
+      // Spawn-time snapshot for tool listing; dispatch re-checks the live value.
+      if (sendKeysEnabled) {
+        env.push({ name: "NETCATTY_MCP_SEND_KEYS", value: "1" });
+      }
     
       return {
         name: "netcatty-remote-hosts",

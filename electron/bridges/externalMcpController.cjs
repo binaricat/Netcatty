@@ -181,6 +181,7 @@ function createExternalMcpController(options = {}) {
         isEnabled: () => isEnabled(),
         recordActivity,
         getPermissionMode: () => getBridge()?.getPermissionMode?.() || "confirm",
+        getSendKeysEnabled: () => getBridge()?.getSendKeysEnabled?.() === true,
         getRedactionConfig: () => redaction,
         attachExternalClient: (client) => {
           const bridge = getBridge();
@@ -340,6 +341,7 @@ function createExternalMcpController(options = {}) {
       token: lastKnownToken,
       pid: process.pid,
       permissionMode: bridge.getPermissionMode?.() || "confirm",
+      sendKeysEnabled: bridge.getSendKeysEnabled?.() === true,
       chatSessionId: deps.chatSessionId,
       redaction,
     });
@@ -683,6 +685,19 @@ function createExternalMcpController(options = {}) {
     }
   }
 
+  // stdio clients poll discovery for sendKeysEnabled; HTTP sessions live in
+  // this process, so refresh their tool lists directly.
+  function onSendKeysEnabledChanged() {
+    if (isEnabled() && state === "running") {
+      writeDiscoveryFromBridge();
+    }
+    try {
+      httpRuntime?.refreshOptionalTools?.();
+    } catch {
+      // Tool-list refresh is best-effort; the bridge enforces the setting.
+    }
+  }
+
   function init(initOptions = {}) {
     if (initOptions.mcpServerBridge) {
       deps.mcpServerBridge = initOptions.mcpServerBridge;
@@ -827,6 +842,7 @@ function createExternalMcpController(options = {}) {
     recordActivity,
     onBridgeHostReady,
     onPermissionModeChanged,
+    onSendKeysEnabledChanged,
     registerHandlers,
     getCodexStatus,
     addToCodex,

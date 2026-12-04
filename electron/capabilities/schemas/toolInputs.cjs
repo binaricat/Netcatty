@@ -32,6 +32,17 @@ const TOOL_INPUT_FIELDS = Object.freeze({
   "terminal.stop": {
     jobId: { type: "string", description: "The background job ID returned by terminal_start." },
   },
+  "terminal.sendKeys": {
+    sessionId: { type: "string", optional: true, description: "Optional if the scope has one terminal." },
+    actions: {
+      type: "jsonArray",
+      description: "Run in order: {type:\"type\",text}, {type:\"key\",key:\"Enter\"|\"Down\"|\"Ctrl+C\"…,repeat?}, {type:\"wait\",ms}. Max 32.",
+    },
+    waitFor: { type: "stringList", optional: true, description: "Return when any of these strings is on the cursor line or newly on screen." },
+    quietMs: { type: "number", optional: true, description: "Or return when the screen is unchanged this long." },
+    timeoutMs: { type: "number", optional: true, description: "Max wait for waitFor/quietMs (default 10000, max 30000)." },
+    keyDelayMs: { type: "number", optional: true, description: "Pause between actions (serial default 20)." },
+  },
   "terminal.startBulk": {
     command: { type: "string", description: "The long-running command to start on every target session." },
     sessionIds: {
@@ -480,6 +491,8 @@ const MODEL_DESCRIPTION_HINTS = Object.freeze({
     "Use this instead of the local shell for long-running commands on a Netcatty terminal or remote host. Call get_environment first to resolve the sessionId. Prefer for builds, scans, log-following, or anything likely to exceed about 2 minutes. Shell state such as cd or export does not persist between calls — combine cd with the command.",
   "terminal.poll":
     "Wait at least about 30 seconds between polls unless output justifies checking sooner.",
+  "terminal.sendKeys":
+    "For programs waiting for input: Y/n prompts, menus/TUIs, pagers, Ctrl+C. Read the screen first. No readiness or blocklist check. Fails while terminal_execute runs on the session.",
   "terminal.startBulk":
     "Call get_environment first and pass 2-20 unique sessionIds as a JSON array. All ids are checked before anything starts: if any id is out of scope, disconnected, busy or blocked by the safety policy, no job starts on any host. Each confirm-mode call needs a fresh user approval listing every host. Returns a bulkId and one jobId per host; poll and stop them with terminal_poll_bulk and terminal_stop_bulk. Jobs keep running if the agent run is stopped. For one session use terminal_start; for short commands use terminal_execute_bulk.",
   "terminal.pollBulk":

@@ -117,6 +117,9 @@ import { TerminalToolbar } from "./terminal/TerminalToolbar";
 import { ScriptRecordingIndicator } from "./terminal/ScriptRecordingIndicator";
 import { ScriptSaveRecordingDialog } from "./scripts/ScriptSaveRecordingDialog";
 import { registerScreenSnapshotProvider } from "@/infrastructure/scripts/screenSnapshotRegistry.ts";
+import { registerTerminalKeySender } from "@/infrastructure/ai/terminalKeySenderRegistry.ts";
+import { parseTerminalActions } from "@/domain/terminalKeyCodec.ts";
+import { mapTerminalBackspaceInput } from "./terminal/runtime/terminalBackspaceInput";
 import {
   SCRIPT_RECORDING_LIMIT_EVENT,
   useScriptRecorder,
@@ -3290,6 +3293,80 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       };
     }, readTerminalContext);
   }, [readTerminalContext, sessionId]);
+
+  // MCP terminal_send_keys: encode with this terminal's live modes so arrows
+  // match what a real keypress sends (application cursor mode in TUIs), and
+  // deliver Ctrl+C through the same interrupt path as the keyboard.
+  useEffect(() => {
+    return registerTerminalKeySender(sessionId, async (request) => {
+      if (request.sessionId !== sessionId) {
+        return { ok: false, error: `Key sender is registered for "${sessionId}", not "${request.sessionId}".` };
+      }
+      if (statusRef.current !== "connected") {
+        return { ok: false, code: "SESSION_DISCONNECTED", error: `Terminal session "${sessionId}" is not connected.` };
+      }
+      const id = sessionRef.current ?? sessionId;
+      const term = termRef.current;
+      const parsed = parseTerminalActions(request.actions, {
+        applicationCursorKeys: term?.modes?.applicationCursorKeysMode === true,
+        keyDelayMs: Number(request.keyDelayMs) || 0,
+      });
+      if (parsed.ok === false) return { ok: false, code: "INVALID_ACTIONS", error: parsed.error };
+      const { keyDelayMs } = parsed;
+
+      // A real keypress in this terminal hands control back to the user.
+      // onKey fires only for keyboard input, not terminal-generated reports.
+      let preempted = false;
+      const keyListener = term?.onKey(() => { preempted = true; });
+      const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+      const isPlugin = isPluginHostProtocol(host.protocol);
+      let sent = 0;
+      try {
+        for (const step of parsed.steps) {
+          if (step.kind === "wait") {
+            await pause(step.ms);
+          } else {
+            if (sent > 0 && keyDelayMs > 0) await pause(keyDelayMs);
+            if (preempted) {
+              return { ok: false, code: "USER_PREEMPTED", sent, error: `Stopped after ${sent} key(s): the user typed in the terminal. Check with the user before continuing.` };
+            }
+            if (statusRef.current !== "connected") {
+              return { ok: false, code: "SESSION_DISCONNECTED", sent, error: `Terminal disconnected after ${sent} key(s).` };
+            }
+            if (step.kind === "interrupt") {
+              if (isPlugin && terminalBackend.signalPluginConnection) {
+                terminalBackend.interruptSession?.(id, undefined, { cancelPendingWritesOnly: true });
+                void terminalBackend.signalPluginConnection(id, "interrupt").catch(() => {
+                  if (terminalBackend.interruptSession) terminalBackend.interruptSession(id);
+                  else terminalBackend.writeToSession(id, "\x03");
+                });
+              } else if (terminalBackend.interruptSession) {
+                terminalBackend.interruptSession(id);
+              } else {
+                terminalBackend.writeToSession(id, "\x03");
+              }
+            } else {
+              const data = step.backspace
+                ? mapTerminalBackspaceInput(step.data, host.backspaceBehavior)
+                : step.data;
+              // Deliberately not `automated`: these keys stand in for the user's
+              // keyboard, so they must disarm the post-Ctrl+C output gate, cancel
+              // pending snippet writes, and take over telnet/serial auto-login
+              // exactly like real typing. At a password prompt they are marked
+              // sensitive so session logs and input interceptors skip them.
+              terminalBackend.writeToSession(id, data, {
+                sensitive: passwordPromptActiveRef.current === true,
+              });
+            }
+            sent += 1;
+          }
+        }
+      } finally {
+        keyListener?.dispose();
+      }
+      return { ok: true, sent, echo: parsed.echo };
+    });
+  }, [host.backspaceBehavior, host.protocol, passwordPromptActiveRef, sessionId, terminalBackend]);
 
   useEffect(() => {
     const startHandler = (event: Event) => {

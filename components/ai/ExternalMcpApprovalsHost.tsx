@@ -165,13 +165,13 @@ export const ExternalMcpApprovalsHost: React.FC = () => {
                   approvalStatus="pending"
                   approvalId={id}
                   onApproveOnce={() => handleApproveOnce(id)}
-                  onAlwaysAllow={req.target && !req.target.hostId ? undefined : () => handleAlwaysAllow(id, req)}
+                  onAlwaysAllow={req.requireFresh || (req.target && !req.target.hostId) ? undefined : () => handleAlwaysAllow(id, req)}
                   onReject={() => handleReject(id)}
                   alwaysAllowLabel={req.target?.hostId ? t('ai.externalMcp.allowCommandOnHost') : undefined}
                   alwaysAllowTitle={req.target?.hostId ? t('ai.externalMcp.allowCommandOnHostHint') : undefined}
                 />
               </Suspense>
-              {(req.allowSession || req.target?.hostId) && (
+              {!req.requireFresh && (req.allowSession || req.target?.hostId) && (
                 <div className="space-y-1.5">
                   <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground/60">
                     {t('ai.externalMcp.allowAll')}

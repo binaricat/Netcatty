@@ -9,6 +9,7 @@ function buildExternalDiscoveryPayload({
   token,
   pid,
   permissionMode,
+  sendKeysEnabled,
   chatSessionId,
   redaction,
 }) {
@@ -19,6 +20,7 @@ function buildExternalDiscoveryPayload({
     token,
     pid,
     permissionMode: permissionMode || "confirm",
+    sendKeysEnabled: sendKeysEnabled === true,
     chatSessionId: chatSessionId || "__external_mcp__",
     ...(redaction ? { redaction } : {}),
     updatedAt: new Date().toISOString(),

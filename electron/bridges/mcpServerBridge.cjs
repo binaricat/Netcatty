@@ -195,6 +195,10 @@ let maxIterations = 200;
 // Permission mode: 'observer' | 'confirm' | 'auto' (synced from user settings)
 let permissionMode = "confirm";
 
+// Settings → AI → Safety → "Allow AI to send keystrokes" (off until the
+// renderer syncs it). Gates terminal_send_keys on every MCP surface.
+let sendKeysEnabled = false;
+
 // Cached permission grants synced from renderer (confirm-mode memory table)
 let permissionGrantsSnapshot = [];
 
@@ -340,6 +344,9 @@ function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalCont
       chatSessionId: chatSessionId || undefined,
       target: approvalContext.target || undefined,
       ...(interactionKind === "plan-review" ? { interactionKind } : {}),
+      // Fresh-only approvals: the card must not offer always/host/session grants,
+      // which this approval can never satisfy.
+      ...(approvalContext.requireFreshApproval === true ? { requireFresh: true } : {}),
       allowSession: approvalContext.requireFreshApproval !== true
         && chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
         && externalMcpSockets.has(approvalContext.externalSocket),
@@ -786,6 +793,23 @@ function setPermissionMode(mode) {
       // External MCP permission sync is best-effort.
     }
   }
+}
+
+function setSendKeysEnabled(enabled) {
+  const next = enabled === true;
+  if (next === sendKeysEnabled) return;
+  sendKeysEnabled = next;
+  try {
+    if (typeof externalMcpActivityHook?.onSendKeysEnabledChanged === "function") {
+      externalMcpActivityHook.onSendKeysEnabledChanged();
+    }
+  } catch {
+    // External MCP tool-list sync is best-effort; dispatch enforces the value.
+  }
+}
+
+function getSendKeysEnabled() {
+  return sendKeysEnabled;
 }
 
 function setExternalMcpHooks(hooks = null) {
@@ -1754,6 +1778,7 @@ async function queryWorkerShellReadiness(sessionId, status) {
       bufferedBytes: Number.isFinite(result.bufferedBytes) ? Math.max(0, result.bufferedBytes) : 0,
       unackedBytes: Number.isFinite(result.unackedBytes) ? Math.max(0, result.unackedBytes) : 0,
       outputPaused: result.outputPaused === true,
+      transferActive: result.transferActive === true,
     };
   } catch {
     return null;
@@ -2168,6 +2193,8 @@ function buildMcpToolHints() {
       start: "terminal.start",
       poll: "terminal.poll",
       stop: "terminal.stop",
+      // Only advertised while the Safety setting enables the tool.
+      ...(sendKeysEnabled ? { sendKeys: "terminal.sendKeys" } : {}),
     }),
     attachments: pickToolHints(toolMap, {
       list: "attachment.list",
@@ -2186,7 +2213,10 @@ function buildMcpToolHints() {
 function buildTerminalToolGuidance(toolHints) {
   const terminal = toolHints?.terminal || {};
   if (terminal.execute && terminal.start && terminal.poll && terminal.stop) {
-    return `For terminal commands, use \`${terminal.execute}\` for short commands and \`${terminal.start}\`, \`${terminal.poll}\`, and \`${terminal.stop}\` for long-running commands. `;
+    const sendKeys = terminal.sendKeys
+      ? `If a program is waiting for keyboard input (a Y/n prompt, a menu or TUI, a pager), answer it with \`${terminal.sendKeys}\`. `
+      : "";
+    return `For terminal commands, use \`${terminal.execute}\` for short commands and \`${terminal.start}\`, \`${terminal.poll}\`, and \`${terminal.stop}\` for long-running commands. ${sendKeys}`;
   }
   if (Object.keys(terminal).length > 0) {
     return "For terminal commands, use the terminal tools listed in tools.terminal. ";
@@ -2634,6 +2664,17 @@ async function cancelWorkerBackgroundJobsForTerminalSession(sessionId) {
   for (const [jobId, job] of matchingJobs) deleteWorkerRoute(jobId, job, "terminal-session-cancel");
 }
 
+/** The renderer that owns a terminal session (a popup window or the main window). */
+function resolveTerminalOwnerWebContents(sessionId) {
+  const ownerId = terminalWorkerManager?.getSessionOwnerWebContentsId?.(sessionId)
+    ?? sessions?.get(sessionId)?.webContentsId;
+  const owner = ownerId == null ? undefined : electronModule?.webContents?.fromId?.(ownerId);
+  if (ownerId != null && (!owner || owner.isDestroyed?.())) {
+    return { ok: false, error: "Terminal window is unavailable." };
+  }
+  return { ok: true, webContents: owner };
+}
+
 // Read via the existing renderer bridge and the sidebar's bounded reader.
 async function handleReadContext(params = {}, options = {}) {
   const scopedIds = resolveScopedSessionIds(params.chatSessionId, params.scopedSessionIds);
@@ -2652,12 +2693,8 @@ async function handleReadContext(params = {}, options = {}) {
     };
   }
   if (!invokeVaultAgentFn) return { ok: false, error: "Terminal context reader is unavailable." };
-  const ownerId = terminalWorkerManager?.getSessionOwnerWebContentsId?.(sessionId)
-    ?? sessions?.get(sessionId)?.webContentsId;
-  const owner = ownerId == null ? undefined : electronModule?.webContents?.fromId?.(ownerId);
-  if (ownerId != null && (!owner || owner.isDestroyed?.())) {
-    return { ok: false, error: "Terminal window is unavailable." };
-  }
+  const owner = resolveTerminalOwnerWebContents(sessionId);
+  if (!owner.ok) return { ok: false, error: owner.error };
   const includeReadinessContext = options?.includeReadinessContext === true;
   const result = await invokeVaultAgentFn("terminal.readContext", {
     sessionId,
@@ -2665,7 +2702,7 @@ async function handleReadContext(params = {}, options = {}) {
     startLine: params.startLine,
     maxLines: params.maxLines,
     ...(includeReadinessContext ? { includeReadinessContext: true } : {}),
-  }, { webContents: owner });
+  }, { webContents: owner.webContents });
   // Scope can change while the renderer drains pending terminal output.
   const currentScopeError = validateSessionScope(sessionId, params.chatSessionId, params.scopedSessionIds);
   return currentScopeError ? { ok: false, error: currentScopeError } : result;
@@ -2729,6 +2766,41 @@ async function handleReadRemoteScreen(params = {}) {
   return currentScopeError ? { ok: false, error: currentScopeError } : result;
 }
 
+// ── Handler: terminal_send_keys ──
+
+async function isSessionTransferActive(sessionId) {
+  const local = sessions?.get?.(sessionId);
+  if (local) return Boolean(local.ymodemActive || local.zmodemSentry?.isActive?.());
+  // Worker-hosted sessions: the read-only readiness probe reports transfers.
+  return (await queryWorkerShellReadiness(sessionId, "connected"))?.transferActive === true;
+}
+
+let _sendKeysHandler = null;
+function getSendKeysHandler() {
+  if (!_sendKeysHandler) {
+    const { createSendKeysHandler } = require("./mcpServerBridge/sendKeys.cjs");
+    _sendKeysHandler = createSendKeysHandler({
+      isEnabled: () => sendKeysEnabled,
+      resolveScopedSessionIds,
+      validateSessionScope,
+      getSessionProtocol,
+      isSessionClosing: (sessionId) => closingTerminalSessions.has(sessionId),
+      getActiveExecution: (sessionId) => activeSessionExecutions.get(sessionId),
+      isTransferActive: isSessionTransferActive,
+      resolveOwner: resolveTerminalOwnerWebContents,
+      invokeRenderer: (op, rendererParams, options) => {
+        if (!invokeVaultAgentFn) {
+          return Promise.resolve({ ok: false, error: "Terminal key sender is unavailable." });
+        }
+        return invokeVaultAgentFn(op, rendererParams, options);
+      },
+      readContext: (readParams, readOptions) => handleReadContext(readParams, readOptions),
+      isCancelled: (chatSessionId) => Boolean(chatSessionId) && isChatSessionCancelled(chatSessionId),
+    });
+  }
+  return _sendKeysHandler;
+}
+
 let builtinRpcHandlerRegistry = null;
 
 function getBuiltinRpcHandlerRegistry() {
@@ -2741,6 +2813,7 @@ function getBuiltinRpcHandlerRegistry() {
       "harness.terminal.read_context": handleReadContext,
       "harness.remote_desktop.read_screen": handleReadRemoteScreen,
       "terminal.execute": handleExec,
+      "terminal.sendKeys": (params) => getSendKeysHandler()(params),
       // terminal_execute_bulk is intercepted in dispatchCore (preflight, one
       // fresh approval, fan-out). Reaching the registry means that path was
       // bypassed, so refuse instead of running unapproved.
@@ -2825,6 +2898,16 @@ async function dispatchCore(method, params, approvalContext = {}) {
     return getExecBulkHandler().run(params, approvalContext, permission);
   }
 
+  if (capability?.id === "terminal.sendKeys") {
+    // Plugin-delegated agents never get keystroke injection. Check the Safety
+    // setting before approval so a disabled tool never prompts the user.
+    if (delegated) return { ok: false, error: "terminal_send_keys is not available to this client." };
+    if (!sendKeysEnabled) {
+      const { SEND_KEYS_DISABLED_MESSAGE } = require("./mcpServerBridge/sendKeys.cjs");
+      return { ok: false, code: "SEND_KEYS_DISABLED", error: SEND_KEYS_DISABLED_MESSAGE };
+    }
+  }
+
   if (capability?.id === "terminal.startBulk" || capability?.id === "terminal.pollBulk" || capability?.id === "terminal.stopBulk") {
     // Plugin-delegated agents never get fan-out execution.
     if (delegated) return { ok: false, error: `${capability.surfaces?.builtin?.mcpTool || method} is not available to this client.` };
@@ -2868,6 +2951,7 @@ async function dispatchCore(method, params, approvalContext = {}) {
     && (
       capability?.id === "terminal.execute"
       || capability?.id === "terminal.start"
+      || capability?.id === "terminal.sendKeys"
       || capability?.id?.startsWith("sftp.")
     )
   );
@@ -2880,12 +2964,16 @@ async function dispatchCore(method, params, approvalContext = {}) {
     // netcatty/jobStop bypasses approval — it's a stop/cancel action that
     // must remain available even if the renderer is unavailable; otherwise
     // a runaway terminal_start job could not be interrupted at all.
+    // Fresh-only capabilities (terminal_send_keys) are never covered by an
+    // earlier "allow for this session" approval.
+    const requireFreshApproval = capability?.policy?.requiresFreshApproval === true;
     if (permission.requiresApproval
-      && !sessionApprovedExternalSockets.has(approvalContext.externalSocket)) {
+      && (requireFreshApproval || !sessionApprovedExternalSockets.has(approvalContext.externalSocket))) {
       const { chatSessionId, ...toolArgs } = params || {};
       const approved = await requestApprovalFromRenderer(method, toolArgs, chatSessionId, {
         ...approvalContext,
         target: approvalTarget,
+        ...(requireFreshApproval ? { requireFreshApproval: true } : {}),
       });
       if (!approved) {
         return { ok: false, error: getCapabilitiesPolicy().USER_DENIED_MESSAGE };
@@ -3284,6 +3372,7 @@ function getConfigAndCleanupApi() {
     _configAndCleanupApi = createConfigAndCleanupApi({
       get authToken() { return authToken; },
       get permissionMode() { return permissionMode; },
+      get sendKeysEnabled() { return sendKeysEnabled; },
       process, existsSync, path, __dirname, toUnpackedAsarPath, DEBUG_MCP,
       getScopedSessionIds, scopedMetadata, scopedAttachments, cancelledChatSessions, cancelBackgroundJobsForSession,
       cancelWorkerBackgroundJobsForSession,
@@ -3341,6 +3430,8 @@ module.exports = {
   setMaxIterations,
   getMaxIterations,
   setPermissionMode,
+  setSendKeysEnabled,
+  getSendKeysEnabled,
   getPermissionMode,
   setPermissionGrants,
   getPermissionGrants,
