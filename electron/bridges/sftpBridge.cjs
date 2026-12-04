@@ -8,8 +8,12 @@ const path = require("node:path");
 const net = require("node:net");
 const { createHash, randomUUID } = require("node:crypto");
 const { pipeline } = require("node:stream/promises");
-const { TextDecoder } = require("node:util");
 const { StringDecoder } = require("node:string_decoder");
+const {
+  isValidUtf8,
+  hasThreeOrFourByteUtf8,
+  detectEncodingFromList,
+} = require("./sftpBridge/filenameEncoding.cjs");
 const { executeBoundedSshCommand } = require("./boundedSshExec.cjs");
 const { remoteSoftwareRequiresSingleChannel } = require("../../domain/singleChannelSshBanner.shared.cjs");
 const { openBoundedSftpChannel } = require("./boundedSftpOpen.cjs");
@@ -108,7 +112,6 @@ const jumpConnectionsMap = new Map(); // connId -> { connections: SSHClient[], s
 
 // Track requested/resolved filename encoding per SFTP session
 const sftpEncodingState = new Map(); // stateKey -> { requested: 'auto'|'utf-8'|'gb18030', resolved: 'utf-8'|'gb18030' }
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 const cloneEncodingState = (value) => (
   value && typeof value === "object"
@@ -145,32 +148,6 @@ const normalizeEncoding = (encoding) => {
   const normalized = String(encoding).toLowerCase();
   if (normalized === "utf8") return "utf-8";
   return normalized;
-};
-
-const isValidUtf8 = (buffer) => {
-  try {
-    utf8Decoder.decode(buffer);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const detectEncodingFromList = (items) => {
-  // Return null if we can't definitively detect encoding (empty list or all valid UTF-8)
-  // This allows the caller to preserve the previous encoding instead of defaulting to UTF-8
-  if (!items || items.length === 0) {
-    return null;
-  }
-  for (const item of items) {
-    const raw = item?.filenameRaw || (item?.filename ? Buffer.from(item.filename, "utf8") : null);
-    if (raw && !isValidUtf8(raw)) {
-      return "gb18030";
-    }
-  }
-  // All filenames are valid UTF-8, but we can't prove they're not GB18030-encoded ASCII
-  // Return null to preserve previous encoding rather than forcing UTF-8
-  return null;
 };
 
 const resolveEncodingForRequest = (sftpId, requestedEncoding) => {
@@ -2922,6 +2899,9 @@ module.exports = {
   extractSftpArchive,
   createSftpArchive,
   getSftpHomeDir,
+  isValidUtf8,
+  hasThreeOrFourByteUtf8,
+  detectEncodingFromList,
   resolveEncodingForRequest,
   _tryFastShellDirectoryDeleteForTests: tryFastShellDirectoryDelete,
   _execRemoteShellCommandForTests: execRemoteShellCommand,
