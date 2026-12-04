@@ -346,6 +346,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
               {isNavigableDirectory(entry) ? (
                 <>
                   <Folder size={14} className="mr-2" /> {t("sftp.context.open")}
+                  <BoundMenuShortcut action="sftpOpen" whenDisabled="Enter" />
                 </>
               ) : (
                 <>
@@ -353,7 +354,6 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
                   {t("sftp.context.open")}
                 </>
               )}
-              <BoundMenuShortcut action="sftpOpen" whenDisabled="Enter" />
             </ContextMenuItem>
             {isNavigableDirectory(entry) && (
               <ContextMenuItem onClick={() => onNavigateTo(joinPath(pane.connection.currentPath, entry.name))}>

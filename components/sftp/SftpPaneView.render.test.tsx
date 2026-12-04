@@ -552,23 +552,31 @@ test("SFTP list and tree menus show file shortcuts and keep basic navigation whe
   const root = createRoot(env.window.document.getElementById("root")!);
 
   try {
-    for (const mode of ["list", "tree"] as const) {
-      const pane = createTrackedPane(mode, new Map(), { selectedFile: "readme.txt" });
+    const keyBindings = DEFAULT_KEY_BINDINGS.map((binding) =>
+      binding.action === "sftpOpen" ? { ...binding, pc: "Ctrl + O" } : binding,
+    );
+    for (const [mode, type, name, canOpen] of [
+      ["list", "file", "readme.txt", false],
+      ["list", "directory", "docs", true],
+      ["tree", "file", "readme.txt", true],
+    ] as const) {
+      const pane = createTrackedPane(mode + name, new Map(), { selectedFile: name });
+      pane.files = [{ ...pane.files[0], type, name }];
       await act(async () => {
-        publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "pc", keyBindings: DEFAULT_KEY_BINDINGS });
+        publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "pc", keyBindings });
         root.render(
           <I18nProvider locale="en">
             <TooltipProvider>
               <SftpContextProvider hosts={[]} updateHosts={() => {}} draggedFiles={null}
                 dragCallbacks={{ onDragStart() {}, onDragEnd() {} }} leftCallbacks={callbacks} rightCallbacks={callbacks}>
-                <SftpPaneView key={mode} pane={pane} side="left" dialogActionScopeId="menu-test"
+                <SftpPaneView key={pane.id} pane={pane} side="left" dialogActionScopeId="menu-test"
                   forceActive isPaneFocused sftpDefaultViewMode={mode} showHeader={false} showEmptyHeader={false} />
               </SftpContextProvider>
             </TooltipProvider>
           </I18nProvider>,
         );
       });
-      const row = env.window.document.querySelector('[data-entry-name="readme.txt"]');
+      const row = env.window.document.querySelector(`[data-entry-name="${name}"]`);
       assert.ok(row, mode);
       await act(async () => {
         row.dispatchEvent(new env.window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
@@ -579,15 +587,18 @@ test("SFTP list and tree menus show file shortcuts and keep basic navigation whe
         assert.ok(item, label);
         return item.querySelector("span.ml-auto")?.textContent;
       };
+      assert.equal(hint("Open"), canOpen ? "Ctrl+O" : undefined, pane.id);
       assert.equal(hint("Rename"), "F2", mode);
       assert.equal(hint("Refresh"), "F5", mode);
       assert.equal(hint("Copy file path"), undefined, mode);
       await act(async () => publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "disabled" }));
-      assert.equal(hint("Open"), "Enter", mode);
+      assert.equal(hint("Open"), canOpen ? "Enter" : undefined, pane.id);
       assert.equal(hint("Rename"), undefined, mode);
     }
   } finally {
     await act(async () => root.unmount());
+    // Radix restores menu focus on the next tick using the installed DOM globals.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     publishTerminalSettingsSnapshot(previous);
     env.cleanup();
   }
