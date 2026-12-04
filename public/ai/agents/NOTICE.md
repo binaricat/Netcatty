@@ -9,6 +9,7 @@
 
 ## From [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) (MIT)
 
+- `agy.svg` — [Antigravity product mark](https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/antigravity.svg).
 - `codex.svg` — OpenAI Codex product mark. See `../providers/NOTICE.md` for the
   MIT license text.
 

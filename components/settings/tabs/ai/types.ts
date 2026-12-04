@@ -245,7 +245,7 @@ export const AGENT_DEFAULTS: Record<string, Omit<ExternalAgentConfig, "id" | "co
   agy: {
     name: "Antigravity CLI",
     args: [],
-    icon: "google",
+    icon: "agy",
     sdkBackend: "agy",
   },
   mimo: {
