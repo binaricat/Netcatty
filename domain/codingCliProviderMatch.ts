@@ -1,7 +1,6 @@
 import { CODING_CLI_PROVIDERS, getCodingCliProvider, type CodingCliProvider } from './codingCliProviders';
 import {
   inferCodingCliProviderFromTitleSignals,
-  isShellPathTitle,
   titleIncludesPhrase,
 } from './codingCliTitleParse';
 import type { Host, TerminalSession } from '../types';
@@ -45,7 +44,7 @@ export function matchCodingCliProviderFromTitle(title: string): CodingCliProvide
   }
 
   const normalized = title.toLowerCase();
-  if (!normalized.trim() || isShellPathTitle(normalized)) return undefined;
+  if (!normalized.trim()) return undefined;
 
   const ranked = [...CODING_CLI_PROVIDERS].sort((left, right) => {
     const leftHints = [
@@ -66,6 +65,8 @@ export function matchCodingCliProviderFromTitle(title: string): CodingCliProvide
   });
 
   for (const provider of ranked) {
+    // Antigravity titles are identified above by their brand prefix or official script.
+    if (provider.id === 'agy') continue;
     const hints = [
       ...(provider.titleHints ?? []),
       provider.label,

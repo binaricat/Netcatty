@@ -50,7 +50,7 @@ export function inferCodingCliProviderFromTitleSignals(title: string): CodingCli
   if (!raw) return undefined;
 
   if (AGY_SCRIPT_STATE_RE.test(raw)) return 'agy';
-  if (!isShellPathTitle(raw) && (titleIncludesPhrase(raw, 'antigravity') || titleIncludesPhrase(raw, 'agy'))) {
+  if (!isShellPathTitle(raw) && /^(?:antigravity(?: cli)?|agy)(?:$|\s*[·|:]\s|\s+[-–—]\s)/iu.test(raw)) {
     return 'agy';
   }
   if (titleIncludesPhrase(raw, 'claude code') || raw.includes('✳') || titleIncludesPhrase(raw, 'claude')) {
@@ -117,7 +117,7 @@ export function resolveCodingCliActivityPhase(
 const SHELL_TITLE_RE = /^(?:bash|zsh|fish|pwsh|powershell|sh|nu|xonsh|cmd)(?:\s|$|[(@])/i;
 const SHELL_PATH_TITLE_RE = /^(?:(?:[^@\s:]+@)?[^:\s]+:[ \t]*)?(?:~(?:\/|$)|\/|[A-Za-z]:[\\/])/;
 
-export function isShellPathTitle(title: string): boolean {
+function isShellPathTitle(title: string): boolean {
   return SHELL_PATH_TITLE_RE.test(title.trim());
 }
 

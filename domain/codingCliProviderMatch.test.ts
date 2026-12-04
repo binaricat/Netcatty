@@ -95,4 +95,8 @@ test('Antigravity launch commands use the Antigravity icon in terminal tabs', ()
   }
   assert.equal(matchCodingCliProviderFromCommand('legacy'), undefined);
   assert.equal(matchCodingCliProviderFromTitle('user@host: /tmp/agy-project'), undefined);
+  assert.equal(matchCodingCliProviderFromTitle('✳ Claude Code · fix agy detection')?.id, 'claude');
+  assert.equal(matchCodingCliProviderFromTitle('⠋ codex · antigravity')?.id, 'codex');
+  assert.equal(matchCodingCliProviderFromTitle('Grok Build · fix agy detection')?.id, 'grok');
+  assert.equal(matchCodingCliProviderFromTitle('fix agy detection'), undefined);
 });
