@@ -380,10 +380,42 @@ class VpnTunnelPool extends EventEmitter {
 
   /**
    * Test connecting a VPN config without keeping it pinned (disconnects right after handshake).
+   * If this profile already has a live tunnel, never open a duplicate connection
+   * with the same client certificate (non-duplicate-cn servers would kick the active tunnel).
    * @param {object} vpnConfig
    */
   async testConnection(vpnConfig) {
     this._validateConfig(vpnConfig);
+    const existing = this.entries.get(vpnConfig.profileId);
+    if (existing) {
+      if (existing.pendingConnect) {
+        return {
+          ok: false,
+          latencyMs: 0,
+          error: "This VPN profile is currently connecting. Wait for it to finish or disconnect before testing.",
+        };
+      }
+      if (existing.client && !existing.client.closed && existing.client.state === "connected") {
+        const fingerprint = fingerprintVpnConfig(vpnConfig);
+        if (existing.fingerprint === fingerprint) {
+          const snap = existing.client.getSnapshot();
+          return {
+            ok: true,
+            latencyMs: 0,
+            assignedIp: snap.assignedIp,
+            remoteEndpoint: snap.remoteEndpoint,
+            cipher: snap.cipher,
+            alreadyConnected: true,
+          };
+        }
+        return {
+          ok: false,
+          latencyMs: 0,
+          error: "Disconnect this VPN profile before testing modified settings so your active tunnel is not interrupted.",
+        };
+      }
+    }
+
     const client = this.clientFactory({
       ...vpnConfig,
       connectTimeoutMs: vpnConfig.connectTimeoutMs || 15000,

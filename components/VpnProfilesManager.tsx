@@ -651,11 +651,16 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
       if (res.ok) {
         setTestResult({
           ok: true,
-          message: t("vpn.testSuccess", {
-            ip: res.assignedIp || "OK",
-            cipher: res.cipher || "OpenVPN",
-            ms: res.latencyMs ?? 0,
-          }),
+          message: res.alreadyConnected
+            ? t("vpn.testAlreadyConnected", {
+                ip: res.assignedIp || "OK",
+                cipher: res.cipher || "OpenVPN",
+              })
+            : t("vpn.testSuccess", {
+                ip: res.assignedIp || "OK",
+                cipher: res.cipher || "OpenVPN",
+                ms: res.latencyMs ?? 0,
+              }),
         });
       } else {
         setTestResult({

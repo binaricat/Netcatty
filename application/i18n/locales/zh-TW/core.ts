@@ -758,6 +758,7 @@ Vaults 分頁維持扁平，不使用這塊背景。
   'vpn.importMissingFiles': '已匯入 .ovpn，但找不到 {count} 個參照檔案',
   'vpn.importFailed': '匯入 .ovpn 檔案失敗',
   'vpn.testSuccess': '交握成功 ({ip} · {cipher} · {ms} ms)',
+  'vpn.testAlreadyConnected': '已連線 ({ip} · {cipher})',
   'vpn.testFailed': 'VPN 連線測試失敗',
   'vpn.validation.labelRequired': '請輸入 VPN 設定名稱',
   'vpn.validation.invalidConfig': 'OpenVPN 設定不完整或無效',

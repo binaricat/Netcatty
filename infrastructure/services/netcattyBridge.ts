@@ -508,6 +508,7 @@ export interface VpnTestConnectionResult {
   assignedIp?: string;
   remoteEndpoint?: string;
   cipher?: string;
+  alreadyConnected?: boolean;
   error?: string;
 }
 

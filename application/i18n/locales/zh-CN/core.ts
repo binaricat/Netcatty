@@ -758,6 +758,7 @@ Vaults 标签保持扁平，不使用这块背景。
   'vpn.importMissingFiles': '已导入 .ovpn，但有 {count} 个引用文件未找到',
   'vpn.importFailed': '导入 .ovpn 文件失败',
   'vpn.testSuccess': '握手成功 ({ip} · {cipher} · {ms} ms)',
+  'vpn.testAlreadyConnected': '已连接 ({ip} · {cipher})',
   'vpn.testFailed': 'VPN 连接测试失败',
   'vpn.validation.labelRequired': '请输入 VPN 配置名称',
   'vpn.validation.invalidConfig': 'OpenVPN 配置不完整或无效',

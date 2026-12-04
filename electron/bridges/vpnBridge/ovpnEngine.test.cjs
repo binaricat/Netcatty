@@ -1311,4 +1311,63 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       stack.close();
     }
   });
+
+  it("testConnection never opens a duplicate tunnel while the same profile is already connected", async () => {
+    let createdCount = 0;
+    const pool = new VpnTunnelPool({
+      clientFactory: () => {
+        createdCount += 1;
+        const { EventEmitter } = require("node:events");
+        const fake = new EventEmitter();
+        fake.state = "disconnected";
+        fake.closed = false;
+        fake.connect = async () => {
+          fake.state = "connected";
+          return fake.getSnapshot();
+        };
+        fake.getSnapshot = () => ({
+          state: fake.state,
+          assignedIp: "10.56.0.121",
+          remoteEndpoint: "TCP vpn.example.com:1194",
+          cipher: "AES-256-GCM",
+          bytesIn: 0,
+          bytesOut: 0,
+        });
+        fake.disconnect = () => {
+          fake.closed = true;
+          fake.state = "disconnected";
+        };
+        return fake;
+      },
+    });
+
+    const baseCfg = {
+      profileId: "work-1",
+      protocol: "openvpn",
+      ovpnContent: "client\ndev tun\nproto tcp\nremote vpn.example.com 1194\n<ca>\nCA\n</ca>\n",
+    };
+
+    try {
+      await pool.connectProfile(baseCfg);
+      assert.equal(createdCount, 1);
+
+      // Identical config while connected: returns alreadyConnected without creating a 2nd client
+      const sameRes = await pool.testConnection(baseCfg);
+      assert.equal(sameRes.ok, true);
+      assert.equal(sameRes.alreadyConnected, true);
+      assert.equal(sameRes.assignedIp, "10.56.0.121");
+      assert.equal(createdCount, 1, "must not open a duplicate OpenVPN client");
+
+      // Modified config while connected: rejects cleanly without kicking the live tunnel
+      const modifiedRes = await pool.testConnection({
+        ...baseCfg,
+        ovpnContent: baseCfg.ovpnContent.replace("proto tcp", "proto udp"),
+      });
+      assert.equal(modifiedRes.ok, false);
+      assert.match(modifiedRes.error, /Disconnect/i);
+      assert.equal(createdCount, 1, "must not open a duplicate client for modified config while active");
+    } finally {
+      pool.disconnectAll();
+    }
+  });
 });

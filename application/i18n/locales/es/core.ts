@@ -1205,6 +1205,7 @@ Resalta el panel dividido enfocado:
   'vpn.importMissingFiles': 'Se importó .ovpn, pero faltan {count} archivo(s) referenciado(s)',
   'vpn.importFailed': 'Error al importar el archivo .ovpn',
   'vpn.testSuccess': 'Conexión exitosa ({ip} · {cipher} · {ms} ms)',
+  'vpn.testAlreadyConnected': 'Ya conectado ({ip} · {cipher})',
   'vpn.testFailed': 'Error en la prueba de conexión VPN',
   'vpn.validation.labelRequired': 'Introduce un nombre para este perfil VPN',
   'vpn.validation.invalidConfig': 'La configuración OpenVPN es incompleta o no válida',

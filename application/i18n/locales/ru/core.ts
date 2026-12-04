@@ -1189,6 +1189,7 @@ export const ruCoreMessages: Messages = {
   'vpn.importMissingFiles': 'Импортирован .ovpn, но не найдено файлов: {count}',
   'vpn.importFailed': 'Не удалось импортировать файл .ovpn',
   'vpn.testSuccess': 'Подключение успешно ({ip} · {cipher} · {ms} мс)',
+  'vpn.testAlreadyConnected': 'Уже подключено ({ip} · {cipher})',
   'vpn.testFailed': 'Проверка подключения VPN не удалась',
   'vpn.validation.labelRequired': 'Введите название профиля VPN',
   'vpn.validation.invalidConfig': 'Конфигурация OpenVPN неполна или некорректна',

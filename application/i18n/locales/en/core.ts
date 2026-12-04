@@ -1205,6 +1205,7 @@ Highlight the focused split pane:
   'vpn.importMissingFiles': 'Imported .ovpn, but {count} referenced file(s) could not be found',
   'vpn.importFailed': 'Failed to import .ovpn file',
   'vpn.testSuccess': 'Handshake succeeded ({ip} · {cipher} · {ms} ms)',
+  'vpn.testAlreadyConnected': 'Already connected ({ip} · {cipher})',
   'vpn.testFailed': 'VPN connection test failed',
   'vpn.validation.labelRequired': 'Please enter a name for this VPN profile',
   'vpn.validation.invalidConfig': 'OpenVPN configuration is incomplete or invalid',
