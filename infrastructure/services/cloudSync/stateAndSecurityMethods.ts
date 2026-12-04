@@ -42,6 +42,7 @@ import type { CloudAdapter } from '../adapters';
 import type { SyncManagerState } from '../CloudSyncManager';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { deleteSyncBlobsFromIdb } from './syncBlobIdbStorage';
+import { convergentProviderBaselineIdentityKey } from './convergentSyncStorageMethods';
 
 const SYNC_HISTORY_STORAGE_KEY = 'netcatty_sync_history_v1';
 
@@ -746,9 +747,10 @@ export function handleStorageEventImpl(this: any, event: StorageEvent): void {
           try {
             const baseKey = this.syncBaseKey(provider);
             const baselineKey = this.convergentProviderBaselineKey(provider);
+            const baselineIdentityKey = convergentProviderBaselineIdentityKey(provider);
             this.removeFromStorage(baseKey);
             this.removeFromStorage(baselineKey);
-            void deleteSyncBlobsFromIdb([baseKey, baselineKey]);
+            void deleteSyncBlobsFromIdb([baseKey, baselineKey, baselineIdentityKey]);
             this.clearSyncAnchor(provider);
           } catch {
             // Best-effort; adapter eviction above already forces reconnect.
