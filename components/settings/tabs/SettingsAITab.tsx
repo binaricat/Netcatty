@@ -1438,24 +1438,22 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
                   ariaLabel={t('ai.chatHistory.autoLlmTitle')}
                 />
               </SettingRow>
-              {autoLlmTitle && (
-                <SettingRow
-                  anchorId="ai-chat-history-title-model"
-                  label={t('ai.chatHistory.titleModel')}
-                  description={t('ai.chatHistory.titleModel.description')}
-                >
-                  <TitleModelPicker
-                    providers={providers}
-                    activeProviderId={activeProviderId}
-                    activeModelId={activeModelId}
-                    agentProviderMap={agentProviderMap}
-                    agentModelMap={agentModelMap}
-                    value={titleModel}
-                    onChange={setTitleModel}
-                    t={t}
-                  />
-                </SettingRow>
-              )}
+              <SettingRow
+                anchorId="ai-chat-history-title-model"
+                label={t('ai.chatHistory.titleModel')}
+                description={t('ai.chatHistory.titleModel.description')}
+              >
+                <TitleModelPicker
+                  providers={providers}
+                  activeProviderId={activeProviderId}
+                  activeModelId={activeModelId}
+                  agentProviderMap={agentProviderMap}
+                  agentModelMap={agentModelMap}
+                  value={titleModel}
+                  onChange={setTitleModel}
+                  t={t}
+                />
+              </SettingRow>
             </SettingCard>
           </SettingsSection>
 

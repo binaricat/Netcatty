@@ -363,3 +363,51 @@ test('a queued regeneration preserves a title renamed before its request starts'
     await cleanup();
   }
 });
+
+test('manual rename uses history mode and applies its result with auto-title off', async () => {
+  const session = { ...untitledSession(), title: 'Old title', agentId: 'opencode' as const };
+  const { capture, cleanup } = await setupHook({
+    sessions: [session],
+    providers: [providerA, providerB],
+    activeProviderId: providerA.id,
+    autoLlmTitle: false,
+    titleModel: { providerId: providerB.id, modelId: 'gpt-4o-mini' },
+    generateSessionTitle: async (_source, opts) => {
+      assert.equal(opts.mode, 'history');
+      assert.equal(opts.config?.id, providerB.id);
+      return 'New title';
+    },
+  });
+  try {
+    await act(async () => {
+      assert.deepEqual(await capture.ai!.regenerateSessionTitle(session.id), {
+        status: 'updated', title: 'New title',
+      });
+    });
+    assert.equal(capture.sessions[0]?.title, 'New title');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('manual regeneration does not claim success after a concurrent title change', async () => {
+  const session = { ...untitledSession(), title: 'Old title' };
+  const pending = deferred<string>();
+  const { capture, cleanup } = await setupHook({
+    sessions: [session], providers: [providerA], activeProviderId: providerA.id,
+    generateSessionTitle: async () => pending.promise,
+  });
+  try {
+    let result!: ReturnType<NonNullable<Capture['ai']>['regenerateSessionTitle']>;
+    await act(async () => {
+      result = capture.ai!.regenerateSessionTitle(session.id);
+    });
+    setLatestAISessionsSnapshot([{ ...session, title: 'Changed elsewhere' }]);
+    await act(async () => {
+      pending.resolve('AI title');
+      assert.deepEqual(await result, { status: 'unchanged', title: 'Changed elsewhere' });
+    });
+  } finally {
+    await cleanup();
+  }
+});

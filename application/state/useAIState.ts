@@ -1135,6 +1135,7 @@ export function useAIState(options?: UseAIStateOptions) {
           chatSessionId: sessionId,
           signal: controller.signal,
           fallbackOnFailure: false,
+          mode: 'history',
           language: readConfiguredUiLanguage(),
           onError: (err) => { capturedError = err; },
         },
@@ -1148,23 +1149,18 @@ export function useAIState(options?: UseAIStateOptions) {
           : (capturedError ? String(capturedError) : 'Model returned an empty title');
         return { status: 'error', error: message };
       }
-      if (generated === session.title) {
-        return { status: 'unchanged', title: generated };
+      const current = latestAISessionsSnapshot ?? (mountedRef.current ? sessionsRef.current : getPersistedAiSessionsSnapshot());
+      const currentSession = current.find((item) => item.id === sessionId);
+      if (!currentSession) return { status: 'empty' };
+      const result = applySessionTitleIfCurrent(current, sessionId, generated, session.title);
+      if (!result.updated) return { status: 'unchanged', title: currentSession.title };
+      setLatestAISessionsSnapshot(result.sessions);
+      persistSessions(result.sessions);
+      if (mountedRef.current) {
+        sessionsRef.current = result.sessions;
+        setSessionsRaw(result.sessions);
       }
-      const previousTitle = session.title;
-      const commit = (sessions: AISession[]) => {
-        const result = applySessionTitleIfCurrent(sessions, sessionId, generated, previousTitle);
-        if (!result.updated) return sessions;
-        setLatestAISessionsSnapshot(result.sessions);
-        persistSessions(result.sessions);
-        return result.sessions;
-      };
-      if (mountedRef.current) setSessionsRaw(commit);
-      else {
-        const result = commit(latestAISessionsSnapshot ?? getPersistedAiSessionsSnapshot());
-        emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
-        void result;
-      }
+      emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
       return { status: 'updated', title: generated };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

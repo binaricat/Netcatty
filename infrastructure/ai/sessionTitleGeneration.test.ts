@@ -113,6 +113,55 @@ test('buildTitlePrompt uses only user messages and bounds length', () => {
   assert.ok(bounded.length <= 603);
 });
 
+test('history rename sends redacted recent discussion, not just the opening', async () => {
+  const { bridge } = createRealPrivacyBridge(true);
+  const history: SessionTitleSource = { messages: [
+    { role: 'user', content: 'Investigate a terminal issue' },
+    { role: 'user', content: 'obsolete opening detail' },
+    { role: 'user', content: 'first follow-up' },
+    { role: 'user', content: 'second follow-up' },
+    { role: 'user', content: 'The real issue is a sync queue hang' },
+    { role: 'tool', content: 'raw tool output, do not send' },
+    { role: 'assistant', content: `Lengthy opening ${'detail '.repeat(200)} Confirmed IndexedDB stalls on 192.168.9.12` },
+  ] };
+  let request = '';
+  const title = await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'historical-fixture', mode: 'history', privacyBridge: bridge,
+    createModelImpl: () => createFakeLanguageModel((options) => {
+      request = JSON.stringify(options.prompt);
+      return 'IndexedDB 同步阻塞';
+    }),
+  });
+  assert.equal(title, 'IndexedDB 同步阻塞');
+  assert.match(request, /Investigate a terminal issue/);
+  assert.match(request, /sync queue hang/);
+  assert.match(request, /Confirmed IndexedDB stalls/);
+  assert.doesNotMatch(request, /192\.168\.9\.12|raw tool output|Lengthy opening/);
+  assert.doesNotMatch(buildTitlePrompt(history), /sync queue hang|IndexedDB/);
+});
+
+test('history rename samples both middle sections of a long conversation', async () => {
+  const history: SessionTitleSource = { messages: Array.from({ length: 16 }, (_, index) => ({
+    role: index % 2 ? 'assistant' as const : 'user' as const,
+    content: `Stage ${index}: ${'diagnostic '.repeat(100)} Stage ${index} conclusion`,
+  })) };
+  let request = '';
+  const title = await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'long-history-fixture', mode: 'history',
+    createModelImpl: () => createFakeLanguageModel((options) => {
+      request = JSON.stringify(options.prompt);
+      return 'Diagnostic outcome';
+    }),
+  });
+  assert.equal(title, 'Diagnostic outcome');
+  assert.match(request, /Stage 0: /);
+  assert.match(request, /Stage 5 conclusion/);
+  assert.match(request, /Stage 10: /);
+  assert.match(request, /Stage 15 conclusion/);
+  assert.doesNotMatch(request, /Stage 3 conclusion|Stage 8: /);
+  assert.ok(request.length < 6000);
+});
+
 test('buildTitlePrompt falls back to attachment filenames for empty user text', () => {
   const prompt = buildTitlePrompt({
     messages: [{ role: 'user', content: '', attachments: [{ filename: 'report.pdf' } as never] }],
