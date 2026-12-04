@@ -120,7 +120,15 @@ function registerWorkerHandlers(ipcMain, pool = defaultVpnTunnelPool) {
   });
 
   ipcMain.handle("netcatty:vpn:testConnection", async (_event, payload) => {
-    return pool.testConnection(payload?.vpnConfig || payload);
+    const vpnConfig = payload?.vpnConfig || payload;
+    return pool.testConnection(
+      payload?.testId ? { ...vpnConfig, testId: payload.testId } : vpnConfig,
+    );
+  });
+
+  ipcMain.handle("netcatty:vpn:cancelTest", async (_event, payload) => {
+    const testId = typeof payload === "string" ? payload : payload?.testId;
+    return pool.cancelTestConnection(testId);
   });
 }
 
@@ -247,6 +255,7 @@ function registerHandlers(ipcMain, options = {}) {
     forwardToWorker("netcatty:vpn:disconnectAll", { idleResult: () => true });
     forwardToWorker("netcatty:vpn:listStatuses", { idleResult: () => [] });
     forwardToWorker("netcatty:vpn:testConnection");
+    forwardToWorker("netcatty:vpn:cancelTest", { idleResult: () => false });
 
     terminalWorkerManager.onWorkerStarted?.(() => {
       for (const sender of subscribedSenders.values()) {

@@ -19,7 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
 import { useVpnTunnels } from "../application/state/useVpnTunnels";
 import {
@@ -308,6 +308,7 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
     connectVpn,
     disconnectVpn,
     testVpnConnection,
+    cancelVpnTestConnection,
     importOvpnFile,
     pickVpnKeyFile,
   } = useVpnTunnels();
@@ -321,6 +322,7 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<VpnProfile | null>(null);
   const [busyProfileId, setBusyProfileId] = useState<string | null>(null);
   const [testingEditor, setTestingEditor] = useState(false);
+  const activeTestIdRef = useRef<string | null>(null);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     message: string;
@@ -329,6 +331,42 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
     inlined: string[];
     missing: string[];
   } | null>(null);
+
+  const cancelActiveEditorTest = useCallback(() => {
+    const activeId = activeTestIdRef.current;
+    if (!activeId) return;
+    activeTestIdRef.current = null;
+    setTestingEditor(false);
+    void cancelVpnTestConnection(activeId);
+  }, [cancelVpnTestConnection]);
+
+  // Cancel any in-flight test connection and clear stale results whenever
+  // the edited OpenVPN config changes or the editor drawer closes.
+  const editorTestSignature = editingProfile
+    ? JSON.stringify([
+        editingProfile.id,
+        editingProfile.openvpn?.ovpnContent || "",
+        editingProfile.openvpn?.username || "",
+        editingProfile.openvpn?.password || "",
+        editingProfile.openvpn?.privateKeyPassphrase || "",
+      ])
+    : null;
+
+  useEffect(() => {
+    cancelActiveEditorTest();
+    setTestResult(null);
+  }, [editorTestSignature, cancelActiveEditorTest]);
+
+  useEffect(
+    () => () => {
+      const activeId = activeTestIdRef.current;
+      if (activeId) {
+        activeTestIdRef.current = null;
+        void cancelVpnTestConnection(activeId);
+      }
+    },
+    [cancelVpnTestConnection],
+  );
 
   const orderedProfiles = useMemo(
     () => sortByVaultOrder(vpnProfiles),
@@ -644,10 +682,14 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
 
   const handleTestEditor = async () => {
     if (!editingProfile) return;
+    cancelActiveEditorTest();
+    const testId = crypto.randomUUID();
+    activeTestIdRef.current = testId;
     setTestingEditor(true);
     setTestResult(null);
     try {
-      const res = await testVpnConnection(editingProfile);
+      const res = await testVpnConnection(editingProfile, testId);
+      if (activeTestIdRef.current !== testId || res.canceled) return;
       if (res.ok) {
         setTestResult({
           ok: true,
@@ -669,7 +711,10 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
         });
       }
     } finally {
-      setTestingEditor(false);
+      if (activeTestIdRef.current === testId) {
+        activeTestIdRef.current = null;
+        setTestingEditor(false);
+      }
     }
   };
 

@@ -1370,4 +1370,36 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       pool.disconnectAll();
     }
   });
+
+  it("cancelTestConnection aborts a stuck in-flight UDP handshake immediately", async () => {
+    const pool = new VpnTunnelPool();
+    // Point UDP at a local blackhole port that never responds
+    const blackhole = dgram.createSocket("udp4");
+    await new Promise((r) => blackhole.bind(0, "127.0.0.1", r));
+    const port = blackhole.address().port;
+
+    const cfg = {
+      profileId: "cancel-test-1",
+      testId: "test-abort-1",
+      protocol: "openvpn",
+      ovpnContent: buildClientOvpn({ pki, port, proto: "udp", controlMode: "tls-auth" }),
+      connectTimeoutMs: 15000,
+    };
+
+    try {
+      const t0 = Date.now();
+      const pending = pool.testConnection(cfg);
+      await new Promise((r) => setTimeout(r, 80));
+      const didCancel = pool.cancelTestConnection("test-abort-1");
+      assert.equal(didCancel, true);
+      const res = await pending;
+      const elapsedMs = Date.now() - t0;
+      assert.equal(res.ok, false);
+      assert.equal(res.canceled, true);
+      assert.ok(elapsedMs < 2000, `cancelled test must return immediately (took ${elapsedMs}ms)`);
+    } finally {
+      pool.disconnectAll();
+      await new Promise((r) => blackhole.close(() => r()));
+    }
+  });
 });

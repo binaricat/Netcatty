@@ -504,6 +504,7 @@ export interface VpnPickKeyFileResult {
 
 export interface VpnTestConnectionResult {
   ok: boolean;
+  canceled?: boolean;
   latencyMs?: number;
   assignedIp?: string;
   remoteEndpoint?: string;
@@ -519,7 +520,8 @@ export interface VpnBridgeApi {
   disconnect(profileId: string): Promise<import("../../domain/models").VpnTunnelStatus | null>;
   disconnectAll(): Promise<boolean>;
   listStatuses(): Promise<import("../../domain/models").VpnTunnelStatus[]>;
-  testConnection(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig): Promise<VpnTestConnectionResult>;
+  testConnection(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig, testId?: string): Promise<VpnTestConnectionResult>;
+  cancelTestConnection(testId?: string): Promise<boolean>;
   subscribe(): Promise<import("../../domain/models").VpnTunnelStatus[]>;
   unsubscribe(): Promise<boolean>;
   onStatus(cb: (status: import("../../domain/models").VpnTunnelStatus) => void): () => void;

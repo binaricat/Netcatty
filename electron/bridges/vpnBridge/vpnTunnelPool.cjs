@@ -47,6 +47,7 @@ class VpnTunnelPool extends EventEmitter {
     super();
     this.clientFactory = options.clientFactory || ((cfg) => new OpenVpnClient(cfg));
     this.entries = new Map(); // profileId -> TunnelEntry
+    this.activeTests = new Map(); // testId -> OpenVpnClient
   }
 
   _buildStatus(profileId, entry) {
@@ -416,13 +417,26 @@ class VpnTunnelPool extends EventEmitter {
       }
     }
 
+    const testId =
+      typeof vpnConfig.testId === "string" && vpnConfig.testId.trim()
+        ? vpnConfig.testId.trim()
+        : crypto.randomUUID();
     const client = this.clientFactory({
       ...vpnConfig,
       connectTimeoutMs: vpnConfig.connectTimeoutMs || 15000,
     });
+    const entry = { client, canceled: false };
+    this.activeTests.set(testId, entry);
     const startedAt = Date.now();
     try {
       const snapshot = await client.connect();
+      if (entry.canceled) {
+        return {
+          ok: false,
+          canceled: true,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
       return {
         ok: true,
         latencyMs: Date.now() - startedAt,
@@ -431,18 +445,58 @@ class VpnTunnelPool extends EventEmitter {
         cipher: snapshot.cipher,
       };
     } catch (err) {
+      if (entry.canceled) {
+        return {
+          ok: false,
+          canceled: true,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
       return {
         ok: false,
         latencyMs: Date.now() - startedAt,
         error: err?.message || String(err),
       };
     } finally {
+      this.activeTests.delete(testId);
       try {
         client.disconnect();
       } catch {
         // Ignore
       }
     }
+  }
+
+  /**
+   * Cancel an in-flight `testConnection` attempt (or all in-flight tests if omitted).
+   * @param {string} [testId]
+   * @returns {boolean}
+   */
+  cancelTestConnection(testId) {
+    if (testId) {
+      const entry = this.activeTests.get(testId);
+      if (!entry) return false;
+      entry.canceled = true;
+      this.activeTests.delete(testId);
+      try {
+        entry.client.disconnect();
+      } catch {
+        // Ignore
+      }
+      return true;
+    }
+    let canceledAny = false;
+    for (const [id, entry] of Array.from(this.activeTests.entries())) {
+      entry.canceled = true;
+      this.activeTests.delete(id);
+      canceledAny = true;
+      try {
+        entry.client.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    return canceledAny;
   }
 
   /**
@@ -460,6 +514,7 @@ class VpnTunnelPool extends EventEmitter {
    * Disconnect all active VPN tunnels (called on app quit).
    */
   disconnectAll() {
+    this.cancelTestConnection();
     for (const [profileId, entry] of Array.from(this.entries.entries())) {
       entry.pinned = false;
       entry.activeSessions = 0;

@@ -2598,7 +2598,10 @@ function createPreloadApi(ctx) {
     disconnect: (profileId) => ipcRenderer.invoke("netcatty:vpn:disconnect", { profileId }),
     disconnectAll: () => ipcRenderer.invoke("netcatty:vpn:disconnectAll"),
     listStatuses: () => ipcRenderer.invoke("netcatty:vpn:listStatuses"),
-    testConnection: (vpnConfig) => ipcRenderer.invoke("netcatty:vpn:testConnection", { vpnConfig }),
+    testConnection: (vpnConfig, testId) =>
+      ipcRenderer.invoke("netcatty:vpn:testConnection", testId ? { vpnConfig, testId } : { vpnConfig }),
+    cancelTestConnection: (testId) =>
+      ipcRenderer.invoke("netcatty:vpn:cancelTest", testId ? { testId } : {}),
     subscribe: () => ipcRenderer.invoke("netcatty:vpn:subscribe"),
     unsubscribe: () => ipcRenderer.invoke("netcatty:vpn:unsubscribe"),
     onStatus: (cb) => {

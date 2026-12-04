@@ -55,6 +55,7 @@ class OpenVpnClient extends EventEmitter {
     this.stack = null;
     this.pingTimer = null;
     this.watchdogTimer = null;
+    this._abortPendingConnect = null;
     this.closed = false;
   }
 
@@ -102,14 +103,19 @@ class OpenVpnClient extends EventEmitter {
       const fail = (err) => {
         if (settled) return;
         settled = true;
+        this._abortPendingConnect = null;
         clearTimeout(timer);
         reject(err instanceof Error ? err : new Error(String(err)));
       };
       const succeed = () => {
         if (settled) return;
         settled = true;
+        this._abortPendingConnect = null;
         clearTimeout(timer);
         resolve();
+      };
+      this._abortPendingConnect = () => {
+        fail(new Error("OpenVPN connection cancelled"));
       };
 
       const timer = setTimeout(() => {
@@ -410,6 +416,8 @@ class OpenVpnClient extends EventEmitter {
 
   _cleanupAll() {
     this.closed = true;
+    const abortPending = this._abortPendingConnect;
+    this._abortPendingConnect = null;
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
@@ -423,6 +431,7 @@ class OpenVpnClient extends EventEmitter {
       this.stack = null;
     }
     this._cleanupTransportOnly();
+    abortPending?.();
   }
 
   disconnect() {

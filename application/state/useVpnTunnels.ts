@@ -127,7 +127,7 @@ export function useVpnTunnels() {
   }, []);
 
   const testVpnConnection = useCallback(
-    async (profile: VpnProfile): Promise<VpnTestConnectionResult> => {
+    async (profile: VpnProfile, testId?: string): Promise<VpnTestConnectionResult> => {
       const vpn = netcattyBridge.get()?.vpn;
       if (!vpn) {
         return { ok: false, error: "VPN bridge is not available in this environment." };
@@ -136,10 +136,20 @@ export function useVpnTunnels() {
       if (!runtime) {
         return { ok: false, error: "VPN profile configuration is incomplete or encrypted." };
       }
-      return vpn.testConnection(runtime);
+      return vpn.testConnection(runtime, testId);
     },
     [],
   );
+
+  const cancelVpnTestConnection = useCallback(async (testId?: string): Promise<boolean> => {
+    const vpn = netcattyBridge.get()?.vpn;
+    if (!vpn?.cancelTestConnection) return false;
+    try {
+      return await vpn.cancelTestConnection(testId);
+    } catch {
+      return false;
+    }
+  }, []);
 
   const importOvpnFile = useCallback(
     async (filePath?: string): Promise<VpnImportOvpnResult> => {
@@ -168,6 +178,7 @@ export function useVpnTunnels() {
     connectVpn,
     disconnectVpn,
     testVpnConnection,
+    cancelVpnTestConnection,
     importOvpnFile,
     pickVpnKeyFile,
   };
