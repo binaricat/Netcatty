@@ -4,9 +4,11 @@ import { useI18n } from '../../application/i18n/I18nProvider';
 
 const marker = 'netcatty-file-link:';
 
-type FileLocation = { kind: 'local' | 'remote' | 'sandbox'; path: string };
+type FileLocation =
+  | { kind: 'local' | 'sandbox'; path: string }
+  | { kind: 'remote'; host: string; path: string };
 
-function classifyFileLocation(value: string): FileLocation | null {
+export function classifyFileLocation(value: string): FileLocation | null {
   if (!value || value.length > 2048 || /\p{Cc}/u.test(value)) return null;
   if (/^[a-z]:[/\\]/i.test(value)) return { kind: 'local', path: value };
   try {
@@ -20,7 +22,7 @@ function classifyFileLocation(value: string): FileLocation | null {
       case 'sandbox:':
         return url.host ? null : { kind: 'sandbox', path: `sandbox:${decoded}` };
       case 'sftp:': case 'ssh:':
-        return url.hostname ? { kind: 'remote', path: `${url.host}:${decoded}` } : null;
+        return url.hostname ? { kind: 'remote', host: url.host, path: decoded } : null;
       default:
         return null;
     }
@@ -77,6 +79,7 @@ export function ChatFileLinkSpan({ title, children, ...rest }: ComponentPropsWit
       {' ('}{t(`ai.chat.fileLink.${file?.kind ?? 'blocked'}`)}{')'}
       {file && (
         <>
+          {file.kind === 'remote' && <> {' '}<code className="break-all">{file.host}</code></>}
           {' '}
           <button type="button" className="rounded-sm px-0.5 font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
             onClick={() => { void (async () => {

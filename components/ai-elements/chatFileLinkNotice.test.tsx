@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { MessageResponse } from './messageResponse';
+import { classifyFileLocation } from './chatFileLinkNotice';
+import { normalizeSftpNavigationPath } from '../../application/state/sftp/utils';
 
 const render = (source: string) => renderToStaticMarkup(<MessageResponse mode="static">{source}</MessageResponse>);
 
@@ -25,4 +27,12 @@ test('code stays untouched and remote link credentials are not exposed by a noti
   const markup = render('`[Example](sandbox:/example.md)` / [Report](sftp://user:secret@build.example/tmp/r.md)');
   assert.match(markup, /\[Example\]\(sandbox:\/example\.md\)/);
   assert.doesNotMatch(markup, /data-chat-file-link="remote"|secret/);
+});
+
+test('remote notices show host and port separately and copy a path usable in SFTP', () => {
+  const target = 'sftp://build.example:2222/tmp/reports%20archive/';
+  const file = classifyFileLocation(target);
+  assert.deepEqual(file, { kind: 'remote', host: 'build.example:2222', path: '/tmp/reports archive/' });
+  assert.equal(normalizeSftpNavigationPath(file!.path), '/tmp/reports archive/');
+  assert.match(render(`[Report](${target})`), /build\.example:2222/);
 });
