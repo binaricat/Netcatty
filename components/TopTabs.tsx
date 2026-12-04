@@ -1250,17 +1250,11 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
           )}
 
           <div className="relative min-w-0 flex-1 flex app-drag" style={dragRegionStyle}>
-            {/* Left fade mask */}
-            {canScrollLeft && (
-              <div
-                className="absolute left-0 top-0 bottom-0 w-8 pointer-events-none z-10"
-                style={{ background: 'linear-gradient(to right, var(--top-tabs-bg, hsl(var(--secondary))), transparent)' }}
-              />
-            )}
-
             {/* Scrollable container */}
             <div
               ref={tabsContainerRef}
+              data-fade-left={canScrollLeft || undefined}
+              data-fade-right={canScrollRight || undefined}
               className="top-tab-scroll-viewport min-w-0 flex items-end gap-0 overflow-x-auto scrollbar-none app-no-drag max-w-full"
               style={{ scrollbarWidth: 'none', msOverflowStyle: 'none', ...noDragRegionStyle }}
               onClick={handleScrollableTabClick}
@@ -1295,14 +1289,6 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
             {/* Keep unused space and the drag handle outside the scroll viewport's exclusion. */}
             <div className="flex-1 app-drag" style={dragRegionStyle} />
             <div className="min-w-[20px] h-7 app-drag flex-shrink-0 self-end" style={dragRegionStyle} />
-
-            {/* Right fade mask */}
-            {canScrollRight && (
-              <div
-                className="absolute right-0 top-0 bottom-0 w-8 pointer-events-none z-10"
-                style={{ background: 'linear-gradient(to left, var(--top-tabs-bg, hsl(var(--secondary))), transparent)' }}
-              />
-            )}
           </div>
 
         </div>

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Plus } from 'lucide-react';
+import { Check, MoreHorizontal, Plus } from 'lucide-react';
 import React, { useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { activeTabStore, useActiveTabId } from '../../application/state/activeTabStore';
@@ -12,7 +12,7 @@ export interface OverflowTab {
   activate?: () => void;
 }
 
-const itemClass = 'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent';
+const itemClass = 'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-foreground/10 focus-visible:bg-foreground/10';
 
 function TabChoices({ getTabs, onClose }: { getTabs: () => OverflowTab[]; onClose: () => void }) {
   const activeId = useActiveTabId();
@@ -48,14 +48,15 @@ export function TopTabOverflowMenu({ getTabs, onOpenQuickSwitcher }: {
         <Button
           variant="ghost"
           size="icon"
-          className="h-7 w-7 flex-shrink-0 app-no-drag self-end rounded-none"
+          className="h-7 w-7 flex-shrink-0 app-no-drag self-end top-tab-utility-btn"
           style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
           aria-haspopup="menu"
+          data-state={open ? 'open' : 'closed'}
           aria-expanded={open}
           aria-label={t('topTabs.moreTabs')}
           title={t('topTabs.moreTabs')}
         >
-          <ChevronDown size={14} />
+          <MoreHorizontal size={14} />
         </Button>
       </DropdownTrigger>
       <DropdownContent align="end" keyboardNavigation className="app-no-drag w-64 max-h-[65vh] overflow-y-auto">
