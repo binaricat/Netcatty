@@ -1026,7 +1026,7 @@ index 0000000..86dd731
 +
 +module.exports = { chacha20, nativeChacha20 };
 diff --git a/node_modules/ssh2/lib/protocol/kex.js b/node_modules/ssh2/lib/protocol/kex.js
-index 811e631..422a198 100644
+index 811e631b8..a1ce49013 100644
 --- a/node_modules/ssh2/lib/protocol/kex.js
 +++ b/node_modules/ssh2/lib/protocol/kex.js
 @@ -30,7 +30,10 @@ const {
@@ -1110,7 +1110,34 @@ index 811e631..422a198 100644
  const GEX_MIN_BITS = 2048; // RFC 8270
  const GEX_MAX_BITS = 8192; // RFC 8270
  
-@@ -635,7 +700,7 @@ const createKeyExchange = (() => {
+@@ -263,9 +328,25 @@ function handleKexInit(self, payload) {
+   if (i === clientList.length) {
+     // No suitable match found!
+     debug && debug('Handshake: no matching key exchange algorithm');
++    let message = 'Handshake failed: no matching key exchange algorithm';
++    if (!self._server) {
++      // These two OpenSSH extension markers are not key exchange methods.
++      const methods = serverList.filter((name) => name !== 'ext-info-s'
++                                        && name !== 'kex-strict-s-v00@openssh.com');
++      if (methods.length && methods.every((name) => (
++        name === 'mlkem768x25519-sha256'
++        || name === 'sntrup761x25519-sha512'
++        || name === 'sntrup761x25519-sha512@openssh.com'
++      ))) {
++        message += '. This server offers only post-quantum key exchange methods'
++          + ' that Netcatty cannot negotiate. In a local terminal, use a'
++          + ' system OpenSSH client whose `ssh -Q kex` output includes any of'
++          + ' the offered methods (' + [...new Set(methods)].join(', ') + ').';
++      }
++    }
+     return doFatalError(
+       self,
+-      'Handshake failed: no matching key exchange algorithm',
++      message,
+       'handshake',
+       DISCONNECT_REASON.KEY_EXCHANGE_FAILED
+     );
+@@ -635,7 +716,7 @@ const createKeyExchange = (() => {
            );
          }
  
@@ -1119,7 +1146,7 @@ index 811e631..422a198 100644
            return doFatalError(
              this._protocol,
              `Wrong signature type: ${sigType}, `
-@@ -659,7 +724,10 @@ const createKeyExchange = (() => {
+@@ -659,7 +740,10 @@ const createKeyExchange = (() => {
            );
          }
  
@@ -1131,7 +1158,7 @@ index 811e631..422a198 100644
            return doFatalError(
              this._protocol,
              'Malformed signature',
-@@ -685,12 +753,10 @@ const createKeyExchange = (() => {
+@@ -685,12 +769,10 @@ const createKeyExchange = (() => {
            }
          }
  
@@ -1148,7 +1175,7 @@ index 811e631..422a198 100644
  
          this._protocol._debug
            && this._protocol._debug('Verifying signature ...');
-@@ -717,12 +783,7 @@ const createKeyExchange = (() => {
+@@ -717,12 +799,7 @@ const createKeyExchange = (() => {
        } else {
          // Server
  
@@ -1162,7 +1189,7 @@ index 811e631..422a198 100644
  
          this._protocol._debug && this._protocol._debug(
            'Generating signature ...'
-@@ -739,7 +800,12 @@ const createKeyExchange = (() => {
+@@ -739,7 +816,12 @@ const createKeyExchange = (() => {
            );
          }
  
@@ -1176,7 +1203,7 @@ index 811e631..422a198 100644
          if (signature === false) {
            return doFatalError(
              this._protocol,
-@@ -759,7 +825,6 @@ const createKeyExchange = (() => {
+@@ -759,7 +841,6 @@ const createKeyExchange = (() => {
            string    <method-specific data>
            string    signature of H
          */
@@ -1184,7 +1211,7 @@ index 811e631..422a198 100644
          const sigTypeLen = Buffer.byteLength(sigType);
          const sigLen = 4 + sigTypeLen + 4 + signature.length;
          let p = this._protocol._packetRW.write.allocStartKEX;
-@@ -1167,22 +1232,16 @@ const createKeyExchange = (() => {
+@@ -1167,22 +1248,16 @@ const createKeyExchange = (() => {
                  DISCONNECT_REASON.KEY_EXCHANGE_FAILED
                );
              }
@@ -1217,7 +1244,7 @@ index 811e631..422a198 100644
              }
  
              this._hostKey = hostPubKey;
-@@ -1377,8 +1436,13 @@ const createKeyExchange = (() => {
+@@ -1377,8 +1452,13 @@ const createKeyExchange = (() => {
        this._generator = null;
        this._minBits = GEX_MIN_BITS;
        this._prefBits = dhEstimate(this.negotiated);
@@ -1232,7 +1259,7 @@ index 811e631..422a198 100644
        this._maxBits = GEX_MAX_BITS;
      }
      start() {
-@@ -1868,6 +1932,8 @@ function trySendNEWKEYS(kex) {
+@@ -1868,6 +1948,8 @@ function trySendNEWKEYS(kex) {
  
  module.exports = {
    KexInit,
