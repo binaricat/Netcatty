@@ -9,8 +9,9 @@
  * same vocabulary (case-insensitive, with aliases such as Esc/Escape, Up/ArrowUp).
  *
  * Bytes follow xterm defaults so the program sees what a real keypress sends,
- * including application cursor mode (DECCKM) for unmodified arrows/Home/End,
- * and CSI modifier parameters for Shift/Alt/Ctrl + navigation keys.
+ * including CSI modifier parameters for Shift/Alt/Ctrl + navigation keys.
+ * Unmodified arrows/Home/End carry both cursor-mode forms; the sender picks one
+ * when the key is sent, since a program can switch modes mid-call (DECCKM).
  *
  * Zero I/O, zero React/DOM imports.
  */
@@ -28,15 +29,17 @@ const TERMINAL_ACTIONS_MAX_DURATION_MS = 15_000;
 const ECHO_TEXT_MAX_CHARS = 32;
 
 export type TerminalKeyStep =
-  /** Bytes to write. `backspace` marks DEL so the host's backspace mapping applies. */
-  | { kind: 'data'; data: string; backspace?: boolean }
+  /**
+   * Bytes to write, as the keyboard sends them (the host's backspace mapping
+   * applies on write). `applicationData` replaces them while the program has
+   * application cursor keys on (xterm `term.modes.applicationCursorKeysMode`).
+   */
+  | { kind: 'data'; data: string; applicationData?: string }
   /** Ctrl+C: delivered through the terminal's interrupt path like a real Ctrl+C. */
   | { kind: 'interrupt' }
   | { kind: 'wait'; ms: number };
 
 export interface TerminalKeyEncodeOptions {
-  /** xterm `term.modes.applicationCursorKeysMode`. */
-  applicationCursorKeys?: boolean;
   /** Pause between sent steps; counted against the duration cap. */
   keyDelayMs?: number;
 }
@@ -100,7 +103,7 @@ function modifierParam(chord: ParsedKeyChord): number {
   return value;
 }
 
-function encodeChord(rawKey: string, chord: ParsedKeyChord, options: TerminalKeyEncodeOptions): Encoded {
+function encodeChord(rawKey: string, chord: ParsedKeyChord): Encoded {
   const { mainKey } = chord;
   const ctrl = chord.modifiers.includes('ctrl');
   const shift = chord.modifiers.includes('shift');
@@ -112,7 +115,7 @@ function encodeChord(rawKey: string, chord: ParsedKeyChord, options: TerminalKey
   const cursorFinal = CURSOR_FINAL[mainKey];
   if (cursorFinal) {
     if (modified) return data(`\x1b[1;${modifierParam(chord)}${cursorFinal}`);
-    return data(options.applicationCursorKeys ? `\x1bO${cursorFinal}` : `\x1b[${cursorFinal}`);
+    return { ok: true, step: { kind: 'data', data: `\x1b[${cursorFinal}`, applicationData: `\x1bO${cursorFinal}` } };
   }
   const tildeCode = TILDE_CODE[mainKey];
   if (tildeCode !== undefined) {
@@ -129,10 +132,7 @@ function encodeChord(rawKey: string, chord: ParsedKeyChord, options: TerminalKey
     case 'Escape':
       return data(`${altPrefix}\x1b`);
     case 'Backspace':
-      if (ctrl) return data(`${altPrefix}\x08`);
-      return alt
-        ? data('\x1b\x7f')
-        : { ok: true, step: { kind: 'data', data: '\x7f', backspace: true } };
+      return data(ctrl ? `${altPrefix}\x08` : `${altPrefix}\x7f`);
     case 'Space':
       return data(ctrl ? `${altPrefix}\x00` : `${altPrefix} `);
     default:
@@ -161,13 +161,13 @@ function encodeChord(rawKey: string, chord: ParsedKeyChord, options: TerminalKey
 }
 
 /** Encode one key spec, e.g. "Enter", "Ctrl+C", "Shift+Tab", "Down". */
-export function encodeTerminalKey(rawKey: string, options: TerminalKeyEncodeOptions = {}): Encoded {
+export function encodeTerminalKey(rawKey: string): Encoded {
   const chord = parseKeyChord(rawKey);
   if (!chord) return { ok: false, error: `unrecognized key "${rawKey}".` };
   if (['Ctrl', 'Alt', 'Shift', 'Meta'].includes(chord.mainKey)) {
     return { ok: false, error: `key "${rawKey}" is only a modifier; combine it, e.g. "Ctrl+C".` };
   }
-  return encodeChord(rawKey, chord, options);
+  return encodeChord(rawKey, chord);
 }
 
 function echoText(text: string): string {
@@ -237,7 +237,7 @@ export function parseTerminalActions(
         if (typeof repeatRaw !== 'number' || !Number.isInteger(repeatRaw) || repeatRaw < 1 || repeatRaw > TERMINAL_ACTIONS_MAX_REPEAT) {
           return { ok: false, error: `${label}: repeat must be an integer from 1 to ${TERMINAL_ACTIONS_MAX_REPEAT}.` };
         }
-        const encoded = encodeTerminalKey(action.key, options);
+        const encoded = encodeTerminalKey(action.key);
         if (encoded.ok === false) return { ok: false, error: `${label}: ${encoded.error}` };
         for (let i = 0; i < repeatRaw; i += 1) steps.push(encoded.step);
         echo.push(repeatRaw > 1 ? `${action.key}×${repeatRaw}` : action.key);

@@ -33,7 +33,7 @@ const TOOL_INPUT_FIELDS = Object.freeze({
     jobId: { type: "string", description: "The background job ID returned by terminal_start." },
   },
   "terminal.sendKeys": {
-    sessionId: { type: "string", optional: true, description: "Optional if the scope has one terminal." },
+    sessionId: { type: "string", description: "The terminal session ID to send keys to." },
     actions: {
       type: "jsonArray",
       description: "Run in order: {type:\"type\",text}, {type:\"key\",key:\"Enter\"|\"Down\"|\"Ctrl+C\"…,repeat?}, {type:\"wait\",ms}. Max 32.",

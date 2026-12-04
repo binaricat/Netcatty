@@ -24,11 +24,13 @@ function bytes(actions: Action[], options: TerminalKeyEncodeOptions = {}): strin
   });
 }
 
-function key(name: string, options: TerminalKeyEncodeOptions = {}): string {
-  const result = encodeTerminalKey(name, options);
+/** Bytes for one key; `app`: the program has application cursor keys on. */
+function key(name: string, { app = false } = {}): string {
+  const result = encodeTerminalKey(name);
   assert.equal(result.ok, true, result.ok ? '' : (result as { error: string }).error);
   const step = (result as { step: TerminalKeyStep }).step;
-  return step.kind === 'data' ? step.data : '<interrupt>';
+  if (step.kind !== 'data') return '<interrupt>';
+  return app && step.applicationData ? step.applicationData : step.data;
 }
 
 function errorOf(actions: unknown): string {
@@ -53,8 +55,8 @@ test('key names use the remote_desktop_act parser: any case, common aliases', ()
   for (const name of ['PageDown', 'PgDn']) assert.equal(key(name), '\x1b[6~');
 });
 
-test('arrow keys follow application cursor mode only when unmodified', () => {
-  const app = { applicationCursorKeys: true };
+test('arrow keys carry the application cursor form, used only when unmodified', () => {
+  const app = { app: true };
   assert.deepEqual(['Up', 'Down', 'Right', 'Left', 'Home', 'End'].map((name) => key(name)), ['\x1b[A', '\x1b[B', '\x1b[C', '\x1b[D', '\x1b[H', '\x1b[F']);
   assert.deepEqual(['Up', 'Down', 'Right', 'Left', 'Home', 'End'].map((name) => key(name, app)), ['\x1bOA', '\x1bOB', '\x1bOC', '\x1bOD', '\x1bOH', '\x1bOF']);
   assert.equal(key('Ctrl+Up', app), '\x1b[1;5A');
@@ -88,8 +90,8 @@ test('Alt prefixes ESC; Shift uppercases letters; a bare character keeps its cas
   assert.equal(key('2'), '2');
 });
 
-test('Backspace is flagged so the host backspace mapping can apply', () => {
-  assert.deepEqual(encodeTerminalKey('Backspace'), { ok: true, step: { kind: 'data', data: '\x7f', backspace: true } });
+test('Backspace sends DEL like the keyboard (the host mapping applies on write)', () => {
+  assert.deepEqual(encodeTerminalKey('Backspace'), { ok: true, step: { kind: 'data', data: '\x7f' } });
 });
 
 test('keys with no terminal meaning are rejected', () => {

@@ -97,32 +97,48 @@ function countOccurrences(text, pattern) {
   return count;
 }
 
+/** Lines ending at the cursor; snapshot readers (no cursor) give the screen. */
+function cursorTail(screen) {
+  if (typeof screen?.readinessContext === "string") return screen.readinessContext;
+  const content = typeof screen?.content === "string" ? screen.content : "";
+  return content.replace(/(\n[ \t]*)+$/, "");
+}
+
 /**
- * The first waitFor pattern the screen now shows. A program waiting for input
- * has the cursor on its prompt, so a pattern on the cursor line matches. So
- * does one that appears more often than on the screen before the keys were
- * sent plus in the text typed (its echo): output that already scrolled past
- * the cursor (a command that finished at once), while the prompt that was just
- * answered, still visible above, never re-matches. Full-screen programs
+ * The cursor has not left the line it was on before the keys: the lines above
+ * are unchanged and the line only gained text (the echo of what was typed).
+ */
+function onSameCursorLine(tail, beforeTail) {
+  if (typeof beforeTail !== "string") return false;
+  const now = tail.split("\n");
+  const before = beforeTail.split("\n");
+  const line = now.pop();
+  const beforeLine = before.pop();
+  return now.join("\n") === before.join("\n") && line.startsWith(beforeLine.trimEnd());
+}
+
+/**
+ * The first waitFor pattern the screen now shows, compared with `before`, the
+ * screen read just before the keys were sent. A program waiting for input has
+ * the cursor on its prompt, so a pattern on the cursor line matches once the
+ * cursor has moved on from the line it was on: the prompt that was just
+ * answered never matches, even before its echo arrives. A pattern also matches
+ * when it appears more often than before plus in the typed text (its echo):
+ * output that already scrolled past the cursor. Full-screen programs
  * (alternate screen) have no prompt line: match the whole screen once it
  * differs from the one before the keys.
  */
-function matchWaitFor(screen, patterns, beforeContent, typedTexts = []) {
+function matchWaitFor(screen, patterns, before, typedTexts = []) {
   if (!screen || screen.ok === false) return undefined;
   const content = typeof screen.content === "string" ? screen.content : "";
+  const beforeContent = typeof before?.content === "string" ? before.content : "";
   if (screen.alternateScreen === true) {
     return content !== beforeContent ? patterns.find((pattern) => content.includes(pattern)) : undefined;
   }
-  let cursorLine;
-  if (typeof screen.readinessContext === "string") {
-    // The reader returns up to 8 logical lines ending at the cursor.
-    const lines = screen.readinessContext.split("\n");
-    cursorLine = lines[lines.length - 1];
-  } else {
-    // Snapshot readers (hibernated terminals) have no cursor information.
-    const lines = content.split("\n").filter((line) => line.trim());
-    cursorLine = lines.length ? lines[lines.length - 1] : "";
-  }
+  const tail = cursorTail(screen);
+  const cursorLine = onSameCursorLine(tail, before ? cursorTail(before) : undefined)
+    ? ""
+    : tail.slice(tail.lastIndexOf("\n") + 1);
   return patterns.find((pattern) => cursorLine.includes(pattern)
     || countOccurrences(content, pattern) > typedTexts.reduce(
       (sum, text) => sum + countOccurrences(text, pattern),
@@ -133,11 +149,14 @@ function matchWaitFor(screen, patterns, beforeContent, typedTexts = []) {
 /**
  * @param {object} deps
  * @param {() => boolean} deps.isEnabled
- * @param {(chatSessionId?: string, scopedSessionIds?: string[]) => string[] | null} deps.resolveScopedSessionIds
  * @param {(sessionId: string, chatSessionId?: string, scopedSessionIds?: string[]) => string | null} deps.validateSessionScope
  * @param {(sessionId: string, chatSessionId?: string) => string} deps.getSessionProtocol
  * @param {(sessionId: string) => boolean} deps.isSessionClosing
  * @param {(sessionId: string) => ({ kind?: string } | null | undefined)} deps.getActiveExecution
+ * @param {(sessionId: string) => boolean} deps.isCommandPending A command (single
+ *   or bulk) holds the session while it awaits approval or starts.
+ * @param {Set<string>} deps.activeSends Sessions with a send in progress; shared
+ *   with command reservations so no command starts mid-send.
  * @param {(sessionId: string) => Promise<boolean>} deps.isTransferActive
  * @param {(sessionId: string) => ({ ok: true, webContents?: unknown } | { ok: false, error: string })} deps.resolveOwner
  * @param {(op: string, params: object, options: object) => Promise<any>} deps.invokeRenderer
@@ -151,7 +170,7 @@ function createSendKeysHandler(deps) {
   const now = deps.now || (() => Date.now());
   const isCancelled = deps.isCancelled || (() => false);
   // One send per session at a time: parallel tool calls must not interleave keys.
-  const activeSessions = new Set();
+  const activeSessions = deps.activeSends;
 
   async function readScreen(sessionId, params) {
     try {
@@ -175,7 +194,7 @@ function createSendKeysHandler(deps) {
       await sleep(SEND_KEYS_POLL_MS);
       screen = await readScreen(sessionId, params);
       if (screen?.ok !== false) {
-        const matched = matchWaitFor(screen, wait.patterns, wait.beforeContent, wait.typedTexts);
+        const matched = matchWaitFor(screen, wait.patterns, wait.before, wait.typedTexts);
         if (matched !== undefined) return { screen, status: "matched", matched };
         const content = typeof screen.content === "string" ? screen.content : "";
         if (content !== lastContent) {
@@ -203,7 +222,7 @@ function createSendKeysHandler(deps) {
 
     // The pre-send screen lets a match ignore text that was already showing.
     const before = wait.active ? await readScreen(sessionId, params) : null;
-    wait.beforeContent = typeof before?.content === "string" ? before.content : "";
+    wait.before = before?.ok === false ? null : before;
 
     const written = await deps.invokeRenderer("terminal.sendKeys", {
       sessionId,
@@ -252,13 +271,10 @@ function createSendKeysHandler(deps) {
       return { ok: false, code: "SEND_KEYS_DISABLED", error: SEND_KEYS_DISABLED_MESSAGE };
     }
 
-    const scopedIds = deps.resolveScopedSessionIds(params.chatSessionId, params.scopedSessionIds);
-    const sessionId = typeof params.sessionId === "string" && params.sessionId.trim()
-      ? params.sessionId.trim()
-      : Array.isArray(scopedIds) && scopedIds.length === 1 ? scopedIds[0] : null;
-    if (!sessionId) {
-      return { ok: false, error: "sessionId is required when the scope does not contain exactly one terminal." };
-    }
+    // Required (never inferred from the scope) so the approval card names the
+    // terminal that receives the keys.
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId.trim() : "";
+    if (!sessionId) return { ok: false, error: "sessionId is required." };
     const scopeError = deps.validateSessionScope(sessionId, params.chatSessionId, params.scopedSessionIds);
     if (scopeError) return { ok: false, error: scopeError };
 
@@ -286,7 +302,7 @@ function createSendKeysHandler(deps) {
       patterns: parsedWaitFor.patterns,
       quietMs,
       timeoutMs: clampInt(params.timeoutMs, SEND_KEYS_POLL_MS, SEND_KEYS_MAX_TIMEOUT_MS, SEND_KEYS_DEFAULT_TIMEOUT_MS),
-      beforeContent: "",
+      before: null,
       typedTexts: parsedActions.actions
         .filter((action) => action?.type === "type" && typeof action.text === "string")
         .map((action) => action.text),
@@ -301,6 +317,15 @@ function createSendKeysHandler(deps) {
         ok: false,
         code: "SESSION_BUSY",
         error: "A terminal_execute command is running on this session. Wait for it to finish, or run interactive commands with terminal_start and answer them with terminal_send_keys.",
+      };
+    }
+    // A command awaiting approval or starting would begin mid-send once it is
+    // allowed; let it start first (keys may then answer a terminal_start job).
+    if (deps.isCommandPending(sessionId)) {
+      return {
+        ok: false,
+        code: "SESSION_BUSY",
+        error: "A command on this session is awaiting approval or starting. Wait for it, then send keys.",
       };
     }
     if (activeSessions.has(sessionId)) {

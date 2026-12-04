@@ -48,9 +48,9 @@ offered for it and never satisfy it.
 
 | Field | Type | Notes |
 |---|---|---|
-| `sessionId` | string | Optional when the scope contains one terminal. |
+| `sessionId` | string | Required. Never inferred from the scope, so the approval card always names the terminal. |
 | `actions` | object[] | 1–32 actions, run strictly in order. A JSON array string is also accepted. |
-| `waitFor` | string[] | Return when any string is on the cursor line or newly on screen (whole changed screen in a full-screen program). Plain text, case-sensitive, never regex. |
+| `waitFor` | string[] | Return when any string is on a new cursor line or newly on screen (whole changed screen in a full-screen program). Plain text, case-sensitive, never regex. |
 | `quietMs` | number | Or return when the screen has not changed for this long (min 200). |
 | `timeoutMs` | number | Maximum wait for `waitFor`/`quietMs`. Default 10000, max 30000. |
 | `keyDelayMs` | number | Pause between actions. Default 0 (20 on serial sessions), max 500. |
@@ -72,11 +72,16 @@ All actions are validated before the first key is sent, so a bad action never le
 half-typed answer; errors name the action (`Action #2: ...`). Waits plus `keyDelayMs`
 pacing are capped at 15 s per call.
 
-Keys are encoded by the renderer that owns the terminal, so arrows follow the
-program's application-cursor mode (htop, whiptail, vim), Backspace follows the host's
-backspace setting, and Ctrl+C uses the same interrupt path as the keyboard. Keys are
-sent as user input: they disarm the post-Ctrl+C output gate, take over telnet/serial
-auto-login, and are marked sensitive at a password prompt so session logs skip them.
+Keys are delivered by the renderer that owns the terminal. Arrows follow the
+program's application-cursor mode at the moment each key is sent (htop, whiptail,
+vim; a program started earlier in the same call counts), Backspace follows the host's
+backspace setting, and Ctrl+C has the keyboard interrupt's effects (stale output is
+dropped, the pending line is cleared). Keys are sent as user input: they disarm the
+post-Ctrl+C output gate, take over telnet/serial auto-login, and are marked sensitive
+at a password prompt so session logs skip them. They get the keyboard's transport
+handling (serial line mode buffers until Enter, serial/telnet local echo) but none of
+its user-only effects: no broadcast to other terminals, no command history, no sudo
+autofill.
 
 ### Waiting for the result
 
@@ -85,11 +90,13 @@ Without `waitFor` or `quietMs` the screen is read 400 ms after the last action.
 With them, the screen is polled every 250 ms until one condition holds:
 
 - **`waitFor` matched**: a program waiting for input has the cursor on its prompt, so
-  a string on the cursor line matches. So does a string that appears more times on
-  the screen than before the keys were sent (plus in the typed text, whose echo is
-  not new output), which catches output that already scrolled past the cursor. The prompt that was just answered, still visible above,
-  never re-matches. In a full-screen program (alternate screen) the whole screen is
-  checked, but only once it differs from the screen before the keys.
+  a string on the cursor line matches once the cursor has left the line it was on
+  before the keys. The prompt that was just answered never matches, even on a slow
+  link where its echo arrives late. A string also matches when it appears more times
+  on the screen than before the keys were sent (plus in the typed text, whose echo is
+  not new output), which catches output that already scrolled past the cursor. In a
+  full-screen program (alternate screen) the whole screen is checked, but only once
+  it differs from the screen before the keys.
 - **screen quiet** for `quietMs`, which catches any prompt or the end of a job when
   the next prompt's text is unknown.
 - **timeout** (`timeoutMs`), or the chat was stopped. Neither is an error: the keys
@@ -102,12 +109,20 @@ while:
 
 - a `terminal_execute` runs on the session (its output parsing would be corrupted;
   keys may be sent to `terminal_start` jobs);
+- a command (single or bulk) on the session is awaiting approval or still starting
+  (it would begin mid-send once allowed; send keys after it has started);
 - a ZMODEM/YMODEM transfer runs on the session (terminal input is blocked);
 - another `terminal_send_keys` call runs on the same session (parallel calls must
   not interleave keys).
 
-While actions are being sent, a real keypress by the user in that terminal stops the
-remaining actions and returns `USER_PREEMPTED` with the number of keys already sent.
+The other way round, while a send runs no command can start on that session:
+`terminal_execute`, `terminal_start`, the bulk tools and Catty's commands are refused
+until it ends.
+
+While actions are being sent, a real keypress (including Ctrl+C and app shortcuts) or a
+paste by the user in that terminal stops the remaining actions and returns
+`USER_PREEMPTED` with the number of keys already sent. Pressing only a modifier
+(Shift, Ctrl, Alt, Meta) does not.
 
 ## Output
 

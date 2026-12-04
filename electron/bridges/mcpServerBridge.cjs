@@ -210,6 +210,9 @@ const backgroundJobs = new Map(); // jobId -> job metadata
 const workerBackgroundJobs = new Map(); // jobId -> { chatSessionId, sessionId, completedAt }
 const pendingWorkerJobStarts = new Map(); // sessionId -> Set<{ chatSessionId, cancelled }>
 const activeSessionExecutions = new Map(); // sessionId -> { kind, startedAt, token }
+// Sessions with a terminal_send_keys call in progress: no command may start
+// there until it ends (keys would be typed into the command's marked stream).
+const activeSendKeysSessions = new Set();
 const activeSessionSftpOps = new Map(); // opId -> { chatSessionId, sessionId, cancel }
 const closingTerminalSessions = new Map(); // sessionId -> overlapping close request count
 const pendingSessionWriteApprovals = new Map(); // sessionId -> method
@@ -489,7 +492,7 @@ const { createBackgroundJobApi } = require("./mcpServerBridge/backgroundJobs.cjs
 const backgroundJobApi = createBackgroundJobApi({
   get activeSftpOpSeq() { return activeSftpOpSeq; },
   set activeSftpOpSeq(value) { activeSftpOpSeq = value; },
-  backgroundJobs, activeSessionSftpOps, activeSessionExecutions, closingTerminalSessions, crypto,
+  backgroundJobs, activeSessionSftpOps, activeSessionExecutions, activeSendKeysSessions, closingTerminalSessions, crypto,
   BACKGROUND_JOB_RETENTION_MS, DEFAULT_BACKGROUND_JOB_POLL_INTERVAL_MS, MAX_BACKGROUND_JOB_OUTPUT_CHARS,
   SESSION_CLOSE_CLEANUP_TIMEOUT_MS,
   debugLog, sftpBridge,
@@ -728,6 +731,7 @@ function shutdownHost({ preserveScopedMetadata = false } = {}) {
   backgroundJobs.clear();
   pendingWorkerJobStarts.clear();
   activeSessionExecutions.clear();
+  activeSendKeysSessions.clear();
   sessionIdleManager.clearAll();
 }
 
@@ -2781,11 +2785,12 @@ function getSendKeysHandler() {
     const { createSendKeysHandler } = require("./mcpServerBridge/sendKeys.cjs");
     _sendKeysHandler = createSendKeysHandler({
       isEnabled: () => sendKeysEnabled,
-      resolveScopedSessionIds,
       validateSessionScope,
       getSessionProtocol,
       isSessionClosing: (sessionId) => closingTerminalSessions.has(sessionId),
       getActiveExecution: (sessionId) => activeSessionExecutions.get(sessionId),
+      activeSends: activeSendKeysSessions,
+      isCommandPending: (sessionId) => pendingSessionWriteApprovals.has(sessionId),
       isTransferActive: isSessionTransferActive,
       resolveOwner: resolveTerminalOwnerWebContents,
       invokeRenderer: (op, rendererParams, options) => {

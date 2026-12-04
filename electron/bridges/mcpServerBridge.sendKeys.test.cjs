@@ -171,6 +171,49 @@ test("an external client's 'allow for this session' never covers terminal_send_k
   assert.equal(sends.length, 1);
 });
 
+test("no command can start on the session while a send is in progress", async () => {
+  const { bridge, chat } = createBridge();
+  let finishSend;
+  bridge.setVaultAgentInvoker(async (op) => {
+    if (op === "terminal.sendKeys") {
+      await new Promise((resolve) => { finishSend = resolve; });
+      return { ok: true, sent: 1, echo: "q" };
+    }
+    if (op === "terminal.readContext") return { ok: true, content: "$ " };
+    return { ok: false, error: `unexpected renderer op: ${op}` };
+  });
+  const sending = bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat));
+  while (!finishSend) await tick();
+
+  assert.match(bridge.getSessionBusyError("ssh-1")?.error ?? "", /terminal_send_keys call in progress/);
+  const exec = await bridge.dispatchBuiltinRpc("netcatty/exec", { sessionId: "ssh-1", command: "uptime", chatSessionId: chat });
+  assert.equal(exec.ok, false);
+  assert.match(exec.error, /terminal_send_keys call in progress/);
+
+  finishSend();
+  assert.equal((await sending).ok, true);
+  assert.equal(bridge.getSessionBusyError("ssh-1"), null, "the session is free again");
+});
+
+test("no keys are sent while a terminal_start waits for approval on the session", async () => {
+  const { bridge, sends, chat } = createBridge({ mode: "confirm" });
+  const approvals = captureApprovals(bridge);
+  const start = bridge.dispatchBuiltinRpc("netcatty/jobStart", { sessionId: "ssh-1", command: "apt upgrade", chatSessionId: chat });
+  await tick();
+  assert.equal(approvals.length, 1, "terminal_start is waiting for approval");
+
+  const send = bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat));
+  await tick();
+  bridge.resolveApprovalFromRenderer(approvals[1].approvalId, true);
+  const result = await send;
+  assert.equal(result.code, "SESSION_BUSY");
+  assert.match(result.error, /awaiting approval or starting/);
+  assert.equal(sends.length, 0);
+
+  bridge.resolveApprovalFromRenderer(approvals[0].approvalId, false);
+  await start;
+});
+
 test("the catalog marks terminal_send_keys fresh-only and MCP-only", () => {
   const capability = require("../capabilities/registry.cjs").getCapabilityByRpcMethod("netcatty/sendKeys", "builtin");
   assert.equal(capability.id, "terminal.sendKeys");
