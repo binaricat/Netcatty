@@ -114,8 +114,8 @@ export const CODING_CLI_PROVIDERS: readonly CodingCliProvider[] = [
     id: 'qoder',
     label: 'Qoder CLI',
     command: 'qoder',
-    // Qoder CN ships the same interface under a region-specific launcher.
-    aliases: ['qodercn', 'qoderclicn'],
+    // The npm package exposes qodercli directly and regional builds use CN aliases.
+    aliases: ['qodercli', 'qodercn', 'qoderclicn'],
     titleHints: ['qoder cli', 'qoder'],
     iconKey: 'qoder',
   },
