@@ -6,7 +6,7 @@
 
 | 顺序 | PR | 交付范围 |
 | --- | --- | --- |
-| 1 | [Git Changes 只读摘要](chips/git-changes.md) | 复用本地 Git 工作树识别，交付改动文件数、增删行和刷新规则。 |
+| 1 | [Git Changes 只读摘要](chips/git-changes.md) | 已实现 macOS 和 Linux 本地直接 shell 的改动文件数、增删行和刷新。 |
 | 2 | [Pull Request 查询](chips/pull-request.md) | 根据仓库、remote 和分支查找关联的开放 GitHub PR，显示编号并提供打开入口。 |
 | 3 | [Node Version 只读展示](chips/node-version.md) | 读取当前交互 shell 实际使用的 Node 版本，处理 cwd 和 PATH 变化。 |
 

@@ -34,6 +34,7 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   Object.defineProperty(win, 'netcatty', { value: {
     readLocalSessionGitHead: async () => head,
     listLocalSessionGitBranches: async () => ({ kind: 'branches', head: menuHead, branches: ['main', 'topic'] }),
+    readLocalSessionGitChanges: async () => ({ kind: 'summary', files: 3, additions: 24, deletions: 7 }),
   } });
   let ready = true;
   let liveCwd = '/repo';
@@ -63,6 +64,12 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   </TooltipProvider></I18nProvider>;
   await act(async () => root.render(render(id)));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+  const changes = () => win.document.querySelector('[data-compose-git-changes]');
+  for (let i = 0; !changes()?.textContent?.includes('3 files') && i < 100; i++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+  assert.equal(changes()?.textContent, '3 files \u00b7 +24 \u22127');
+  assert.equal(changes()?.getAttribute('role'), 'group');
   const textarea = win.document.querySelector('textarea')!;
   textarea.value = 'keep this draft';
   textarea.setSelectionRange(5, 9);
@@ -128,6 +135,7 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   assert.equal(ptyWrites.length, 1);
   assert.match(textarea.value, /branch -d/);
   await act(async () => root.render(render('different-session')));
+  assert.equal(changes(), null);
   assert.equal(textarea.value, 'keep this draft');
   assert.deepEqual(sent, []);
 });
