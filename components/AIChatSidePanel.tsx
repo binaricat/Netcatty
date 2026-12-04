@@ -2459,6 +2459,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       toast.info(t('ai.chat.managerRegenerateTitleUnchanged'));
     } else if (result.status === 'no-model') {
       toast.warning(t('ai.chat.managerRegenerateTitleNoModel'));
+    } else if (result.status === 'empty') {
+      toast.info(t('ai.chat.managerRegenerateTitleEmpty'));
+    } else if (result.status === 'busy') {
+      toast.info(t('ai.chat.managerRegenerateTitleBusy'));
     } else if (result.status === 'error') {
       toast.error(t('ai.chat.managerRegenerateTitleFailed').replace('{error}', result.error));
     }

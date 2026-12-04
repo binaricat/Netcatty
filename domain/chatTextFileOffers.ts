@@ -6,7 +6,10 @@ const maxOffers = 4;
 const maxEncodedOffer = 6 * 256 * 1024 + 1024;
 const fence = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n?$/;
 
-export function splitChatTextFileOffers(source: string): { markdown: string; files: ChatTextFile[] } {
+export function splitChatTextFileOffers(
+  source: string,
+  options?: { omitFileBlocks?: boolean },
+): { markdown: string; files: ChatTextFile[] } {
   if (!source.includes(offerLabel)) return { markdown: source, files: [] };
   const lines = source.split(/(?<=\n)/);
   const files: ChatTextFile[] = [];
@@ -23,6 +26,11 @@ export function splitChatTextFileOffers(source: string): { markdown: string; fil
       }
       open = { start: index, marker: match[1], offer: match[2].trim() === offerLabel };
     } else if (match && match[1][0] === open.marker[0] && match[1].length >= open.marker.length && !match[2].trim()) {
+      if (open.offer && options?.omitFileBlocks) {
+        output.push('\n');
+        open = undefined;
+        continue;
+      }
       const block = lines.slice(open.start + 1, index);
       // A JSON object is the single wire shape. Reject incomplete or malformed
       // offers by leaving the original Markdown visible instead of hiding it.
@@ -35,6 +43,6 @@ export function splitChatTextFileOffers(source: string): { markdown: string; fil
       open = undefined;
     }
   }
-  if (open) output.push(lines.slice(open.start).join(''));
+  if (open && !(open.offer && options?.omitFileBlocks)) output.push(lines.slice(open.start).join(''));
   return { markdown: output.join(''), files };
 }
