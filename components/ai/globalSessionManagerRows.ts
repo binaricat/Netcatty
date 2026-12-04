@@ -187,8 +187,9 @@ export function buildGlobalManagerRows(input: BuildGlobalManagerRowsInput): Glob
           isDangling = false;
         } else {
           // Workspace is gone/dangling: prefer the name captured at bind time,
-          // then fall back to the historical host labels.
+          // then fall back to persisted scopeLabel or historical host labels.
           scopeLabel = session.workspaceNameSnapshot
+            || session.scopeLabel
             || resolveHistoricalHostLabel(session.scope.hostIds, hostNamesById);
           isDangling = true;
         }
@@ -198,7 +199,7 @@ export function buildGlobalManagerRows(input: BuildGlobalManagerRowsInput): Glob
           scopeLabel = terminal.label || terminal.hostname || t('ai.chat.chatsScopeTerminal');
           isDangling = false;
         } else {
-          scopeLabel = resolveHistoricalHostLabel(session.scope.hostIds, hostNamesById);
+          scopeLabel = session.scopeLabel || resolveHistoricalHostLabel(session.scope.hostIds, hostNamesById);
           isDangling = true;
         }
       } else {
@@ -234,7 +235,7 @@ export function buildGlobalManagerRows(input: BuildGlobalManagerRowsInput): Glob
     })
     // Newest conversation first; renaming updates `updatedAt` for sync but must
     // not reorder rows or turn old chats into "just now".
-    .sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+    .sort((a, b) => b.lastMessageAt - a.lastMessageAt || a.session.id.localeCompare(b.session.id));
 }
 
 export interface GlobalManagerFilter {
