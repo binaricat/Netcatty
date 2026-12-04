@@ -733,6 +733,21 @@ html[data-theme-transition] *::after {
   app-region: none;
 }
 
+/* Fade the clipped tabs into the title bar at the viewport edge, before the drag handle. */
+.top-tab-scroll-viewport[data-fade-left] {
+  --tab-fade-left: min(2.25rem, 25%);
+}
+
+.top-tab-scroll-viewport[data-fade-right] {
+  --tab-fade-right: min(2.25rem, 25%);
+}
+
+.top-tab-scroll-viewport:is([data-fade-left], [data-fade-right]) {
+  mask-image: linear-gradient(to right,
+    transparent, black var(--tab-fade-left, 0px),
+    black calc(100% - var(--tab-fade-right, 0px)), transparent);
+}
+
 /* Removing the Windows titlebar drag space moves tabs and caption controls up to the physical top edge. */
 html.platform-win32 [data-top-tabs-root][data-remove-top-tabs-drag-area="true"] [data-section="top-tabs-toolbar-row"] {
   height: 1.75rem;
