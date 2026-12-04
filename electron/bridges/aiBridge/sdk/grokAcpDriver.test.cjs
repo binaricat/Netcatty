@@ -1146,6 +1146,61 @@ test("runGrokAcpTurn reports missing CLI clearly", async () => {
   assert.match(String(emitter.calls[0]?.[1] || ""), /not found/i);
 });
 
+for (const outcome of ["recovers", "times out", "child exits"]) {
+  test(`Grok MCP challenge warns once and the turn ${outcome}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const emitter = makeEmitter();
+    emitter.warning = (id, message) => emitter.calls.push(["warning", id, message]);
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = new EventEmitter();
+    child.stdin.end = () => {};
+    child.kill = () => { queueMicrotask(() => child.emit("close", 0)); };
+    let promptId;
+    child.stdin.write = line => {
+      const { id, method } = JSON.parse(line);
+      if (method === "session/prompt") {
+        promptId = id;
+        return true;
+      }
+      const result = method === "initialize"
+        ? { protocolVersion: 1, authMethods: [] } : { sessionId: "auth-session" };
+      queueMicrotask(() => child.stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n"));
+      return true;
+    };
+    const turn = runGrokAcpTurn({
+      prompt: "hello", binPath: "grok", emitter, spawnImpl: () => child,
+      forceKillImpl: () => child.kill(),
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(promptId);
+    child.stderr.emit("data", Buffer.from("ordinary worker timeout; OAuth disabled\n"));
+    if (outcome === "recovers") child.stderr.emit("data", Buffer.alloc(66_000, 120));
+    assert.equal(emitter.calls.filter(c => c[0] === "warning").length, 0);
+    const challenge = 'Transport channel closed, when AuthRequired\nBearer resource_metadata="https://example.test/private?token=fixture-secret"\n';
+    child.stderr.emit("data", Buffer.from(challenge.slice(0, 43)));
+    child.stderr.emit("data", Buffer.from(challenge.slice(43) + challenge));
+    assert.equal(emitter.calls.filter(c => c[0] === "warning").length, 1);
+    assert.match(emitter.calls.find(c => c[0] === "warning")[2], /authenticate or disable/);
+    if (outcome === "recovers") {
+      child.stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } }) + "\n");
+    } else if (outcome === "times out") {
+      t.mock.timers.tick(30 * 60_000);
+    } else {
+      child.exitCode = 1;
+      child.emit("close", 1);
+    }
+    await turn;
+    const errors = emitter.calls.filter(c => c[0] === "error");
+    assert.equal(errors.length, outcome === "recovers" ? 0 : 1);
+    assert.equal(emitter.calls.some(c => c[0] === "done"), outcome === "recovers");
+    if (outcome === "times out") assert.match(errors[0][1], /timed out: session\/prompt/);
+    if (outcome === "child exits") assert.match(errors[0][1], /exited with code 1/);
+    assert.doesNotMatch(JSON.stringify(emitter.calls), /fixture-secret|resource_metadata|example\.test/);
+  });
+}
+
 test("runGrokAcpTurn ignores benign stdin EPIPE after turn completes", async () => {
   // Matches processErrorGuards: EPIPE must not crash main or fail a completed turn.
   const { EventEmitter } = require("node:events");

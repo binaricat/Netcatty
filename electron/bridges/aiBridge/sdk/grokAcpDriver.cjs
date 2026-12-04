@@ -43,6 +43,8 @@ const {
 const GROK_ACP_ABORT_GRACE_MS = 1_500;
 const MAX_GROK_ACP_LINE_BYTES = 10 * 1024 * 1024;
 const MAX_GROK_ACP_STDERR_CHARS = 64 * 1024;
+const GROK_MCP_AUTH_HINT =
+  "A remote MCP server requested authorization. Check the MCP servers configured for this Grok session. If the prompt stalls, stop the turn, authenticate or disable the server in Grok, then retry.";
 const ACP_PROTOCOL_VERSION = 1;
 // The outer SDK model-list request has a 10s deadline. Leave enough time for
 // the legacy `grok models` fallback when ACP initialize hangs.
@@ -1028,6 +1030,8 @@ async function runGrokAcpTurn({
   }
 
   const stderrCollector = createBoundedTextCollector(MAX_GROK_ACP_STDERR_CHARS);
+  let sawMcpAuthChallenge = false;
+  let previousStderrTail = "";
   let settled = false;
   let abortGuard = null;
   /** @type {ReturnType<typeof createJsonRpcClient>|null} */
@@ -1148,6 +1152,17 @@ async function runGrokAcpTurn({
   child.stderr?.on("data", (chunk) => {
     if (signal?.aborted) return;
     stderrCollector.push(chunk);
+    if (sawMcpAuthChallenge || state.failed || state.turnCompleted) return;
+    // Grok's worker can log an OAuth challenge while the ACP child stays alive.
+    // Keep enough overlap to recognize the diagnostic across pipe writes.
+    const recent = previousStderrTail + chunk.toString();
+    if (/\bAuthRequired\b[\s\S]{0,384}?\bBearer[ \t]+resource_metadata[ \t]*=/i.test(recent)) {
+      sawMcpAuthChallenge = true;
+      previousStderrTail = "";
+      emitter.warning?.("grok-mcp-authorization", GROK_MCP_AUTH_HINT);
+    } else {
+      previousStderrTail = recent.slice(-512);
+    }
   });
 
   const closePromise = new Promise((resolve) => {
@@ -1178,7 +1193,9 @@ async function runGrokAcpTurn({
           ? `exited with code ${code}`
           : (exitSignal ? `terminated by signal ${exitSignal}` : "exited before the turn completed");
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(stderr || `Grok ACP ${detail}`));
+        emitter.emitError(sawMcpAuthChallenge
+          ? `Grok ACP ${detail}. ${GROK_MCP_AUTH_HINT}`
+          : formatGrokErrorForUser(stderr || `Grok ACP ${detail}`));
       }
       // Unblock any in-flight RPC (initialize/prompt) so await rejects into catch.
       rpc.rejectAll(new Error("Grok ACP process closed"));
@@ -1249,9 +1266,14 @@ async function runGrokAcpTurn({
       state.failed = true;
       const message = err?.message || String(err);
       const stderr = stderrCollector.text().trim();
-      emitter.emitError(formatGrokErrorForUser(
-        stderr && !message.includes(stderr) ? `${message} (${stderr})` : message,
-      ));
+      // Challenge headers may contain credentials or signed URLs in stderr.
+      if (sawMcpAuthChallenge) {
+        emitter.emitError(`${formatGrokErrorForUser(message)}. ${GROK_MCP_AUTH_HINT}`);
+      } else {
+        emitter.emitError(formatGrokErrorForUser(
+          stderr && !message.includes(stderr) ? `${message} (${stderr})` : message,
+        ));
+      }
     }
   } finally {
     planReviewLifetime.abort();
