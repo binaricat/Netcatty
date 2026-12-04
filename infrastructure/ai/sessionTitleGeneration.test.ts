@@ -149,7 +149,7 @@ test('history rename samples both middle sections of a long conversation', async
   const title = await generateSessionLlmTitle(history, {
     config, chatSessionId: 'long-history-fixture', mode: 'history',
     createModelImpl: () => createFakeLanguageModel((options) => {
-      request = JSON.stringify(options.prompt);
+      request = JSON.stringify(options.prompt.filter((message) => message.role === 'user'));
       return 'Diagnostic outcome';
     }),
   });
@@ -160,6 +160,38 @@ test('history rename samples both middle sections of a long conversation', async
   assert.match(request, /Stage 15 conclusion/);
   assert.doesNotMatch(request, /Stage 3 conclusion|Stage 8: /);
   assert.ok(request.length < 6000);
+});
+
+test('only manual history titles preserve distinctive technical names and confirmed follow-ups', async () => {
+  const source: SessionTitleSource = { messages: [
+    { role: 'user', content: 'Investigate why Netcatty sync is stuck.' },
+    { role: 'assistant', content: 'Fixed the IndexedDB sync hang and opened a GitHub PR.' },
+  ] };
+  const calls: Array<{ instructions: string; input: string }> = [];
+  for (const mode of ['history', 'opening'] as const) {
+    const result = await generateSessionLlmTitle(source, {
+      config, chatSessionId: 'history-naming-rules', mode, language: 'zh-CN',
+      createModelImpl: () => createFakeLanguageModel(() => ''),
+      generateTextImpl: (async (options: { instructions?: unknown; messages?: unknown }) => {
+        calls.push({ instructions: String(options.instructions), input: JSON.stringify(options.messages) });
+        return { text: 'Netcatty：修复IndexedDB同步卡死并提PR' };
+      }) as never,
+    });
+    assert.equal(result, 'Netcatty：修复IndexedDB同步卡死并提PR');
+    assert.ok(Array.from(result).length <= 30);
+  }
+  assert.match(calls[0].instructions, /repository, product, or technology names/);
+  assert.match(calls[0].instructions, /Aim for 30 characters or fewer/);
+  assert.match(calls[0].instructions, /only if it distinguishes the problem/);
+  assert.match(calls[0].instructions, /IP addresses, or raw hostnames/);
+  assert.match(calls[0].instructions, /original spelling/);
+  assert.match(calls[0].instructions, /confirmed follow-up/);
+  assert.match(calls[0].instructions, /Never turn a plan into a completed action/);
+  assert.match(calls[0].instructions, /Simplified Chinese/);
+  assert.match(calls[0].input, /IndexedDB.*GitHub PR/);
+  assert.doesNotMatch(calls[1].instructions, /confirmed follow-up/);
+  assert.doesNotMatch(calls[1].instructions, /Aim for 30 characters or fewer/);
+  assert.doesNotMatch(calls[1].input, /GitHub PR/);
 });
 
 test('buildTitlePrompt falls back to attachment filenames for empty user text', () => {
