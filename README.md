@@ -67,6 +67,8 @@
 - 🔥 **Intelligent context awareness** — understands your server environment and provides tailored responses
 - 🚀 **One-click complex operations** — set up clusters, deploy services, and more with simple instructions
 
+To search the web with DeepSeek, open **Settings → AI → Web Search**, enable web search, select **DeepSeek**, and enter your DeepSeek API key. You can use it with your current chat model. [DeepSeek Search API and pricing](https://api-docs.deepseek.com/guides/search/)
+
 ### 🎬 AI in Action
 
 #### 🔥 Single Host — Intelligent Server Diagnostics
@@ -164,6 +166,7 @@ If you regularly work with a fleet of servers, Netcatty is built for speed and f
 - **Fast search** — locate hosts and groups quickly
 
 ### 🖥️ Terminal Workspaces
+- Right-click a standalone terminal tab and choose **Convert to Workspace** to keep your running shell as the first pane.
 - **Split panes** — horizontal and vertical splits for multi-tasking
 - **Session management** — run multiple connections side-by-side
 - **Save current screen** — right-click a terminal to save the visible final text, without replaying keystrokes or overwritten output; scroll first to save an earlier screen.

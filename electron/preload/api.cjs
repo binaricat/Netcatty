@@ -39,6 +39,16 @@ function createPreloadApi(ctx) {
     }
     for (const listener of hostBrowserPanelListeners) listener(request);
   });
+  let coldStartIntentsSettled = false;
+  const coldStartIntentsSettledListeners = new Set();
+  // Main App mounts lazily; latch the cold-start settled signal so late
+  // subscribers still receive it once without racing live delivery.
+  ctx.ipcRenderer?.on?.("netcatty:startup:coldStartIntentsSettled", () => {
+    coldStartIntentsSettled = true;
+    for (const listener of [...coldStartIntentsSettledListeners]) {
+      listener();
+    }
+  });
   // Lightweight test contexts may omit this map; default so closeSession never throws.
   if (!ctx.moshSessionReadyListeners) {
     ctx.moshSessionReadyListeners = new Map();
@@ -523,6 +533,8 @@ function createPreloadApi(ctx) {
     ipcRenderer.invoke('netcatty:local:sessionDirectory', { sessionId, operation, path }),
   readLocalSessionGitHead: (sessionId, cwd) =>
     ipcRenderer.invoke("netcatty:local:gitHead", { sessionId, cwd }),
+  listLocalSessionGitBranches: (sessionId, cwd, worktreeRoot) =>
+    ipcRenderer.invoke("netcatty:local:gitBranch", { sessionId, cwd, worktreeRoot }),
   getSessionRemoteInfo: async (sessionId) => {
     return ipcRenderer.invoke("netcatty:ssh:remoteInfo", { sessionId });
   },
@@ -1586,9 +1598,28 @@ function createPreloadApi(ctx) {
     return () => ipcRenderer.removeListener("netcatty:openTerminalPath", handler);
   },
   onColdStartIntentsSettled: (callback) => {
-    const handler = () => callback();
-    ipcRenderer.on("netcatty:startup:coldStartIntentsSettled", handler);
-    return () => ipcRenderer.removeListener("netcatty:startup:coldStartIntentsSettled", handler);
+    if (typeof callback !== "function") return () => {};
+    let active = true;
+    let delivered = false;
+    const deliver = () => {
+      if (!active || delivered) return;
+      delivered = true;
+      coldStartIntentsSettledListeners.delete(deliver);
+      try {
+        callback();
+      } catch (err) {
+        console.error("Cold-start intents settled callback failed", err);
+      }
+    };
+    if (coldStartIntentsSettled) {
+      queueMicrotask(deliver);
+    } else {
+      coldStartIntentsSettledListeners.add(deliver);
+    }
+    return () => {
+      active = false;
+      coldStartIntentsSettledListeners.delete(deliver);
+    };
   },
   setSshDeepLinkEnabled: (enabled) =>
     ipcRenderer.invoke("netcatty:deepLink:ssh:setEnabled", { enabled }),
@@ -1764,6 +1795,8 @@ function createPreloadApi(ctx) {
     }),
 
   // Save dialog for file downloads
+  aiChatSaveTextFile: ({ name, content } = {}) =>
+    ipcRenderer.invoke("netcatty:ai:save-chat-text-file", { name, content }),
   showSaveDialog: (defaultPath, filters, directoryOptions) =>
     ipcRenderer.invoke("netcatty:showSaveDialog", { defaultPath, filters, directoryOptions }),
   selectDirectory: (title, defaultPath, directoryOptions) =>
@@ -2261,7 +2294,7 @@ function createPreloadApi(ctx) {
     return ipcRenderer.invoke("netcatty:ai:vault-agent:response", { requestId, result });
   },
   // SDK external agent streaming
-  aiSdkAgentStream: async (requestId, chatSessionId, sdkBackend, prompt, cwd, providerId, model, existingSessionId, historyMessages, images, toolIntegrationMode, defaultTargetSession, userSkillsContext, agentEnv, agentCommand, codexRuntime, permissionMode, codebuddyOptions) => {
+  aiSdkAgentStream: async (requestId, chatSessionId, sdkBackend, prompt, cwd, providerId, model, existingSessionId, historyMessages, images, toolIntegrationMode, defaultTargetSession, userSkillsContext, agentEnv, agentCommand, codexRuntime, permissionMode, codebuddyOptions, chooseGrokMode, allowNativeUserQuestions) => {
     const advanced = codebuddyOptions && typeof codebuddyOptions === "object"
       ? {
           effort: codebuddyOptions.effort,
@@ -2291,6 +2324,8 @@ function createPreloadApi(ctx) {
       agentCommand,
       codexRuntime,
       permissionMode,
+      ...(chooseGrokMode === true ? { chooseGrokMode: true } : {}),
+      ...(allowNativeUserQuestions === true ? { allowNativeUserQuestions: true } : {}),
       ...advanced,
     });
   },

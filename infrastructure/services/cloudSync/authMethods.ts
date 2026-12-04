@@ -28,13 +28,16 @@ import {
   registerPluginProviderIdImpl,
   unregisterPluginProviderIdImpl,
 } from './stateAndSecurityMethods';
+import { deleteSyncBlobsFromIdb } from './syncBlobIdbStorage';
 
 const SYNC_REMOTE_ANCHOR_STORAGE_KEY = 'netcatty_sync_remote_anchor_v1';
 
-export function clearProviderMergeStateImpl(this: any, provider: CloudProvider): void {
-  this.removeFromStorage(this.syncBaseKey(provider));
+export function clearProviderMergeStateImpl(this: any, provider: CloudProvider): Promise<void> {
+  const baseKey = this.syncBaseKey(provider);
+  this.removeFromStorage(baseKey);
   this.removeFromStorage(this.convergentProviderBaselineKey(provider));
   this.clearSyncAnchor(provider);
+  return deleteSyncBlobsFromIdb([baseKey]);
 }
 
 export async function startProviderAuthImpl(this: any,
@@ -157,7 +160,7 @@ export async function completeGitHubAuthImpl(this: any,
       const previousId = this.loadProviderAccountId('github') ?? previousAccount?.id ?? null;
       const sameAccount = newId !== null && previousId !== null && newId === previousId;
       if (!sameAccount) {
-        clearProviderMergeStateImpl.call(this, 'github');
+        await clearProviderMergeStateImpl.call(this, 'github');
       }
       if (newId) {
         this.saveProviderAccountId('github', newId);
@@ -255,7 +258,7 @@ export async function completePKCEAuthImpl(this: any,
       const previousId = this.loadProviderAccountId(provider) ?? previousAccount?.id ?? null;
       const sameAccount = newId !== null && previousId !== null && newId === previousId;
       if (!sameAccount) {
-        clearProviderMergeStateImpl.call(this, provider);
+        await clearProviderMergeStateImpl.call(this, provider);
       }
       if (newId) {
         this.saveProviderAccountId(provider, newId);
@@ -303,7 +306,7 @@ export async function connectConfigProviderImpl(this: any,
 
       await this.saveProviderConnection(provider, this.state.providers[provider]);
       // Clear all trusted merge state when changing endpoint or bucket.
-      clearProviderMergeStateImpl.call(this, provider);
+      await clearProviderMergeStateImpl.call(this, provider);
       this.emit({
         type: 'AUTH_COMPLETED',
         provider,
@@ -436,7 +439,7 @@ export async function connectPluginProviderImpl(
       || previousConfigFp !== nextConfigFp
       || previousCredentialFp !== nextCredentialFp
     ) {
-      clearProviderMergeStateImpl.call(this, providerId);
+      await clearProviderMergeStateImpl.call(this, providerId);
     }
     this.emit({
       type: 'AUTH_COMPLETED',
@@ -537,7 +540,7 @@ export async function disconnectProviderImpl(this: any,provider: CloudProvider):
     unregisterPluginProviderIdImpl.call(this, provider);
     // Clear all trusted merge state so a later account/resource cannot reuse
     // an unrelated snapshot or convergent baseline.
-    clearProviderMergeStateImpl.call(this, provider);
+    await clearProviderMergeStateImpl.call(this, provider);
     this.removeFromStorage(this.providerAccountIdKey(provider));
     const adapter = this.adapters.get(provider);
     if (adapter) {

@@ -1001,6 +1001,9 @@ Resalta el panel dividido enfocado:
     'Elige si las sugerencias de autocompletado del historial provienen solo del host actual o de los comandos registrados en todos los hosts.',
   'settings.terminal.autocomplete.historyScope.host': 'Host actual',
   'settings.terminal.autocomplete.historyScope.global': 'Todos los hosts',
+  'settings.terminal.autocomplete.showSnippets': 'Mostrar fragmentos de código',
+  'settings.terminal.autocomplete.showSnippets.desc':
+    'Incluye fragmentos de código coincidentes en la lista de autocompletado. Desactiva esta opción si los fragmentos desplazan las sugerencias de comandos e historial.',
 
   // Settings > Terminal > Password prompt assist (sudo/su)
   'settings.terminal.section.passwordPromptAssist': 'Asistencia para solicitud de contraseña',
@@ -1029,6 +1032,9 @@ Resalta el panel dividido enfocado:
   'settings.shortcuts.recording': 'Presiona teclas...',
   'settings.shortcuts.none': 'Ninguno',
   'settings.shortcuts.setDisabled': 'Configurar como desactivado',
+  'settings.shortcuts.addExtra': 'Añadir atajo',
+  'settings.shortcuts.additional': 'Atajo adicional',
+  'settings.shortcuts.removeExtra': 'Eliminar atajo',
   'settings.shortcuts.category.tabs': 'Pestañas',
   'settings.shortcuts.category.terminal': 'Terminal',
   'settings.shortcuts.category.navigation': 'Navegación',

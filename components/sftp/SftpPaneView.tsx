@@ -664,6 +664,7 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
           data-section="terminal-sftp-tree"
         >
           <SftpPaneTreeView
+            isPaneFocused={effectiveIsPaneFocused}
             pane={pane}
             side={side}
             onPrepareSelection={callbacks.onPrepareSelection}

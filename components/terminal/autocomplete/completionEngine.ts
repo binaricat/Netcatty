@@ -210,6 +210,8 @@ export async function getCompletions(
     cwdSource?: AutocompleteCwdSource;
     /** Custom snippets to surface at the command position */
     snippets?: Snippet[];
+    /** Whether to include matching snippets in completions (default: true). */
+    showSnippets?: boolean;
     /** Which history pool to query (default: current host only). */
     historyScope?: AutocompleteHistoryScope;
     /**
@@ -376,7 +378,7 @@ export async function getCompletions(
   // Push without the early seen-text skip: snippets score above history, so if
   // a snippet's label collides with an existing history entry's text, the
   // score-sort + final dedup below keeps the snippet (the higher-scored one).
-  if (options.snippets && options.snippets.length > 0) {
+  if (options.showSnippets !== false && options.snippets && options.snippets.length > 0) {
     const atCommandPosition = ctx.wordIndex === 0;
     const argumentNeedle = normalizeHistoryPathPrefix(ctx.currentWord);
     const snippetArgumentMatch = !atCommandPosition

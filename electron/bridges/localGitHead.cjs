@@ -1,16 +1,16 @@
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { isPosixDirectoryPath } = require('./sessionPosixDirectoryReader.cjs');
 const { getShellEnv } = require('./ai/shellUtils.cjs');
 
 const run = promisify(execFile);
 const unavailable = Object.freeze({ kind: 'unavailable' });
 const outsideWorktree = Object.freeze({ kind: 'outside-worktree' });
 
-async function readLocalGitHead(cwd, pathOverride) {
-  if (typeof cwd !== 'string' || cwd.length > 8192 || !path.posix.isAbsolute(cwd)
-    || Array.from(cwd).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return unavailable;
+const branchPrefix = 'refs/heads/';
 
+async function createGitRunner(pathOverride) {
   // Git should resolve the worktree from cwd, even if Netcatty was launched
   // from a shell that exported repository-specific overrides.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
@@ -20,20 +20,22 @@ async function readLocalGitHead(cwd, pathOverride) {
   env.GIT_NO_LAZY_FETCH = '1';
   const shellPath = pathOverride ?? (await getShellEnv()).PATH;
   const searchPath = (shellPath ?? '').split(path.delimiter).filter(entry => path.posix.isAbsolute(entry)).join(path.delimiter);
-  if (!searchPath && pathOverride !== undefined) return unavailable;
+  if (!searchPath && pathOverride !== undefined) return null;
   env.PATH = searchPath || '/usr/bin:/bin';
-  const git = async (directory, args) => {
-    const { stdout } = await run('git', args, { cwd: directory, env, timeout: 2000, maxBuffer: 16384 });
+  return async (directory, args, options) => {
+    const { stdout } = await run('git', args, { cwd: directory, env, timeout: 2000, maxBuffer: 16384, ...options });
     return stdout.replace(/\n$/, '');
   };
+}
 
+async function readHead(git, cwd) {
   try {
     const worktreeRoot = await git(cwd, ['rev-parse', '--show-toplevel']);
     if (!path.posix.isAbsolute(worktreeRoot)) return unavailable;
     try {
       const ref = await git(worktreeRoot, ['symbolic-ref', '--quiet', 'HEAD']);
-      if (!ref.startsWith('refs/heads/')) return unavailable;
-      return { kind: 'branch', worktreeRoot, name: ref.slice('refs/heads/'.length) };
+      if (!ref.startsWith(branchPrefix)) return unavailable;
+      return { kind: 'branch', worktreeRoot, name: ref.slice(branchPrefix.length) };
     } catch (error) {
       if (error.code !== 1) return unavailable;
       const hash = await git(worktreeRoot, ['rev-parse', '--short', 'HEAD']);
@@ -45,4 +47,26 @@ async function readLocalGitHead(cwd, pathOverride) {
   }
 }
 
-module.exports = { readLocalGitHead };
+async function readLocalGitHead(cwd, pathOverride) {
+  if (!isPosixDirectoryPath(cwd)) return unavailable;
+  const git = await createGitRunner(pathOverride);
+  return git ? readHead(git, cwd) : unavailable;
+}
+
+async function localGitBranches(cwd, pathOverride, expectedRoot) {
+  if (!isPosixDirectoryPath(cwd) || !isPosixDirectoryPath(expectedRoot)) return unavailable;
+  const git = await createGitRunner(pathOverride);
+  if (!git) return unavailable;
+  const head = await readHead(git, cwd);
+  if (head.worktreeRoot !== expectedRoot) return unavailable;
+  try {
+    const refs = await git(expectedRoot, ['for-each-ref', '--sort=refname', '--format=%(refname:lstrip=2)', branchPrefix], {
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return { kind: 'branches', head, branches: refs ? refs.split('\n') : [] };
+  } catch {
+    return unavailable;
+  }
+}
+
+module.exports = { readLocalGitHead, localGitBranches };

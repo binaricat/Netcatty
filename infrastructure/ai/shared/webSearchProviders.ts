@@ -131,6 +131,37 @@ async function searchBocha(
 }
 
 // ---------------------------------------------------------------------------
+// DeepSeek
+// ---------------------------------------------------------------------------
+
+async function searchDeepSeek(
+  bridge: NetcattyBridge,
+  config: WebSearchConfig,
+  query: string,
+  maxResults: number,
+): Promise<WebSearchResult[]> {
+  const searchQuery = query.trim();
+  if (!searchQuery || Array.from(searchQuery).length > 128) {
+    throw new Error('DeepSeek search queries must contain 1 to 128 Unicode characters.');
+  }
+
+  const host = resolveApiHost(config).replace(/\/+$/, '');
+  const base = host.endsWith('/v1') ? host : `${host}/v1`;
+  const data = await fetchJson(bridge, `${base}/tools/search`, 'POST', {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${config.apiKey}`,
+  }, JSON.stringify({ query: searchQuery, count: Math.trunc(maxResults) })) as {
+    results: Array<{ title: string; url: string; summary: string; snippet: string }>;
+  };
+
+  return data.results.map(r => ({
+    title: r.title,
+    url: r.url,
+    content: r.summary || r.snippet,
+  }));
+}
+
+// ---------------------------------------------------------------------------
 // Zhipu
 // ---------------------------------------------------------------------------
 
@@ -188,6 +219,7 @@ const PROVIDER_SEARCH_FNS: Record<string, typeof searchTavily> = {
   tavily: searchTavily,
   exa: searchExa,
   bocha: searchBocha,
+  deepseek: searchDeepSeek,
   zhipu: searchZhipu,
   searxng: searchSearxng,
 };

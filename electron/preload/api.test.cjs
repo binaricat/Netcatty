@@ -16,6 +16,25 @@ function createMockIpc(overrides = {}) {
   return { ipcRenderer, invoked, sent };
 }
 
+test("native questions and Grok mode selection use distinct stream options", async () => {
+  const { ipcRenderer, invoked } = createMockIpc();
+  const api = createPreloadApi({ ipcRenderer, webUtils: {} });
+  const stream = (backend, chooseMode, allowQuestions) => api.aiSdkAgentStream(
+    "req", "chat", backend, "prompt", undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, "observer", undefined,
+    chooseMode, allowQuestions,
+  );
+  await stream("grok", true, false);
+  await stream("opencode", undefined, true);
+  await stream("codebuddy");
+  const options = invoked.map(([channel, payload]) => {
+    assert.equal(channel, "netcatty:ai:sdk-agent:stream");
+    assert.equal(payload.permissionMode, "observer");
+    return [payload.chooseGrokMode, payload.allowNativeUserQuestions];
+  });
+  assert.deepEqual(options, [[true, undefined], [undefined, true], [undefined, undefined]]);
+});
+
 test("backup write and export forward the serialized JSON payload unchanged", async () => {
   const { ipcRenderer, invoked } = createMockIpc();
   const api = createPreloadApi({ ipcRenderer, webUtils: {} });
@@ -214,4 +233,63 @@ test("system theme subscription ignores malformed payloads", () => {
   }
   unsubscribe();
   assert.deepEqual(calls, []);
+});
+
+test("coldStartIntentsSettled replays once when IPC fired before subscribe", async () => {
+  const { ipcRenderer } = createMockIpc();
+  const api = createPreloadApi({ ipcRenderer, webUtils: {} });
+  ipcRenderer.emit("netcatty:startup:coldStartIntentsSettled", {});
+
+  let calls = 0;
+  const off = api.onColdStartIntentsSettled(() => { calls += 1; });
+  // Duplicate live IPC racing the queued replay must not invoke the callback twice.
+  ipcRenderer.emit("netcatty:startup:coldStartIntentsSettled", {});
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(calls, 1);
+  off();
+});
+
+test("coldStartIntentsSettled invokes subscriber once when IPC fires after subscribe", async () => {
+  const { ipcRenderer } = createMockIpc();
+  const api = createPreloadApi({ ipcRenderer, webUtils: {} });
+
+  let calls = 0;
+  const off = api.onColdStartIntentsSettled(() => { calls += 1; });
+  assert.equal(calls, 0);
+
+  ipcRenderer.emit("netcatty:startup:coldStartIntentsSettled", {});
+  ipcRenderer.emit("netcatty:startup:coldStartIntentsSettled", {});
+  await Promise.resolve();
+
+  assert.equal(calls, 1);
+  off();
+});
+
+test("coldStartIntentsSettled unsubscribe prevents live delivery and cancels pending replay", async () => {
+  const { ipcRenderer } = createMockIpc();
+  const api = createPreloadApi({ ipcRenderer, webUtils: {} });
+
+  let liveCalls = 0;
+  const offLive = api.onColdStartIntentsSettled(() => { liveCalls += 1; });
+  offLive();
+
+  ipcRenderer.emit("netcatty:startup:coldStartIntentsSettled", {});
+  await Promise.resolve();
+  assert.equal(liveCalls, 0);
+
+  let replayCalls = 0;
+  const offReplay = api.onColdStartIntentsSettled(() => { replayCalls += 1; });
+  offReplay();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(replayCalls, 0);
+
+  // Cancelling one subscriber must not clear the latch for a subsequent subscriber.
+  let laterCalls = 0;
+  const offLater = api.onColdStartIntentsSettled(() => { laterCalls += 1; });
+  await Promise.resolve();
+  assert.equal(laterCalls, 1);
+  offLater();
 });

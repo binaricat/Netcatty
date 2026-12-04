@@ -91,6 +91,7 @@ export interface ExternalTurnContext {
   defaultTargetSession?: DefaultTargetSessionHint;
   providers: ProviderConfig[];
   selectedAgentModel?: string;
+  chooseGrokMode?: boolean;
   toolIntegrationMode: AIToolIntegrationMode;
   selectedUserSkillSlugs?: string[];
   permissionMode: AIPermissionMode;

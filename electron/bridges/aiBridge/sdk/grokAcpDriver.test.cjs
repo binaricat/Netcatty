@@ -1146,6 +1146,63 @@ test("runGrokAcpTurn reports missing CLI clearly", async () => {
   assert.match(String(emitter.calls[0]?.[1] || ""), /not found/i);
 });
 
+for (const outcome of ["recovers", "times out", "child exits", "RPC repeats challenge"]) {
+  test(`Grok MCP challenge warns once and the turn ${outcome}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const emitter = makeEmitter();
+    emitter.warning = (id, message) => emitter.calls.push(["warning", id, message]);
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = new EventEmitter();
+    child.stdin.end = () => {};
+    child.kill = () => { queueMicrotask(() => child.emit("close", 0)); };
+    let promptId;
+    child.stdin.write = line => {
+      const { id, method } = JSON.parse(line);
+      if (method === "session/prompt") {
+        promptId = id;
+        return true;
+      }
+      const result = method === "initialize"
+        ? { protocolVersion: 1, authMethods: [] } : { sessionId: "auth-session" };
+      queueMicrotask(() => child.stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n"));
+      return true;
+    };
+    const turn = runGrokAcpTurn({
+      prompt: "hello", binPath: "grok", emitter, spawnImpl: () => child,
+      forceKillImpl: () => child.kill(),
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(promptId);
+    child.stderr.emit("data", Buffer.from("ordinary worker timeout; OAuth disabled\n"));
+    if (outcome === "recovers") child.stderr.emit("data", Buffer.alloc(66_000, 120));
+    assert.equal(emitter.calls.filter(c => c[0] === "warning").length, 0);
+    const challenge = 'Transport channel closed, when AuthRequired\nBearer resource_metadata="https://example.test/private?token=fixture-secret"\n';
+    child.stderr.emit("data", Buffer.from(challenge.slice(0, 43)));
+    child.stderr.emit("data", Buffer.from(challenge.slice(43) + challenge));
+    assert.equal(emitter.calls.filter(c => c[0] === "warning").length, 1);
+    assert.match(emitter.calls.find(c => c[0] === "warning")[2], /authenticate or disable/);
+    if (outcome === "recovers") {
+      child.stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } }) + "\n");
+    } else if (outcome === "RPC repeats challenge") {
+      child.stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id: promptId, error: { code: -32000, message: challenge } }) + "\n");
+    } else if (outcome === "times out") {
+      t.mock.timers.tick(30 * 60_000);
+    } else {
+      child.exitCode = 1;
+      child.emit("close", 1);
+    }
+    await turn;
+    const errors = emitter.calls.filter(c => c[0] === "error");
+    assert.equal(errors.length, outcome === "recovers" ? 0 : 1);
+    assert.equal(emitter.calls.some(c => c[0] === "done"), outcome === "recovers");
+    if (outcome === "times out") assert.match(errors[0][1], /timed out: session\/prompt/);
+    if (outcome === "child exits") assert.match(errors[0][1], /exited with code 1/);
+    assert.doesNotMatch(JSON.stringify(emitter.calls), /fixture-secret|resource_metadata|example\.test/);
+  });
+}
+
 test("runGrokAcpTurn ignores benign stdin EPIPE after turn completes", async () => {
   // Matches processErrorGuards: EPIPE must not crash main or fail a completed turn.
   const { EventEmitter } = require("node:events");
@@ -1716,6 +1773,85 @@ test("handleGrokAcpMessage permission reply uses real optionId from params.optio
   assert.equal(written[0][1].outcome.optionId, "allow-once");
 });
 
+test("Grok plan review requires an explicit decision even with auto tool approval", async () => {
+  const written = [];
+  const reviews = [];
+  let decide;
+  const state = {
+    sessionId: "grok-session",
+    acceptUpdates: true,
+    autoAllowPermissions: true,
+    planReviewRequests: new Set(),
+    requestPlanReview: (plan) => {
+      reviews.push(plan);
+      return new Promise(resolve => { decide = resolve; });
+    },
+    writeResponse: (id, result) => written.push([id, result]),
+  };
+  const message = { id: 7, method: "_x.ai/exit_plan_mode", params: {
+    sessionId: "grok-session", toolCallId: "tool-1", planContent: "# A plan",
+  } };
+  const context = { emitter: makeEmitter(), state, pending: new Map() };
+  const decision = handleGrokAcpMessage(message, context);
+  handleGrokAcpMessage(message, context);
+  assert.deepEqual(reviews, ["# A plan"]);
+  assert.deepEqual(written, []);
+  decide(true);
+  await decision;
+  assert.deepEqual(written, [[7, { outcome: "approved" }]]);
+});
+
+test("Grok plan review fails closed on rejection, missing UI or session mismatch", async () => {
+  for (const [sessionId, requestPlanReview] of [
+    ["grok-session", () => false],
+    ["grok-session", undefined],
+    ["another-session", () => { assert.fail("must not show another session's plan"); }],
+    ["grok-session", () => Promise.reject(new Error("approval unavailable"))],
+  ]) {
+    const written = [];
+    const state = {
+      sessionId: "grok-session", acceptUpdates: true, planReviewRequests: new Set(),
+      requestPlanReview, writeResponse: (id, result) => written.push([id, result]),
+    };
+    await handleGrokAcpMessage({ id: 7, method: "_x.ai/exit_plan_mode", params: {
+      sessionId, toolCallId: "tool-1", planContent: "plan",
+    } }, { emitter: makeEmitter(), state, pending: new Map() });
+    assert.deepEqual(written, [[7, { outcome: "cancelled" }]]);
+  }
+});
+
+test("Grok plan review does not respond after its turn is aborted", async () => {
+  const controller = new AbortController();
+  const written = [];
+  let decide;
+  const state = {
+    sessionId: "grok-session", acceptUpdates: true, planReviewRequests: new Set(),
+    planReviewSignal: controller.signal,
+    requestPlanReview: () => new Promise(resolve => { decide = resolve; }),
+    writeResponse: (id, result) => written.push([id, result]),
+  };
+  const decision = handleGrokAcpMessage({ id: 8, method: "_x.ai/exit_plan_mode", params: {
+    sessionId: "grok-session", toolCallId: "tool-1", planContent: "plan",
+  } }, { emitter: makeEmitter(), state, pending: new Map() });
+  controller.abort();
+  decide(true);
+  await decision;
+  assert.deepEqual(written, []);
+});
+
+test("Grok reverse requests without a supported interaction fail without auto-approval", () => {
+  const unsupported = [];
+  const state = {
+    autoAllowPermissions: true,
+    writeResponse: () => assert.fail("no success response for an unsupported request"),
+    writeUnsupportedMethod: (id) => unsupported.push(id),
+  };
+  const context = { emitter: makeEmitter(), state, pending: new Map() };
+  handleGrokAcpMessage({ method: "_x.ai/ask_user_question", id: 0 }, context);
+  handleGrokAcpMessage({ method: "_x.ai/session_notification" }, context);
+  assert.deepEqual(unsupported, [0]);
+});
+
 test("shouldReportGrokProcessExitFailure treats any incomplete close as failure", () => {
   // Node close(null, "SIGTERM") when killed — must fail unfinished turns.
   assert.equal(
@@ -1794,7 +1930,7 @@ test("runGrokAcpTurn fails on session/prompt JSON-RPC error (no silent done)", a
     };
     stdin.end = () => {};
     child.stdin = stdin;
-    child.pid = 8;
+    // This EventEmitter has no OS process group. Teardown uses its kill stub.
     child.killed = false;
     child.exitCode = null;
     child.kill = () => { child.killed = true; };

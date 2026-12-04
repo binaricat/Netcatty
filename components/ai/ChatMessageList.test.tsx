@@ -7,7 +7,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import { I18nProvider } from "../../application/i18n/I18nProvider.tsx";
 import type { ChatMessage } from "../../infrastructure/ai/types.ts";
-import type { ApprovalRequest } from "../../infrastructure/ai/shared/approvalGate.ts";
+import { setupMcpApprovalBridge, type ApprovalRequest } from "../../infrastructure/ai/shared/approvalGate.ts";
 import ChatMessageList, {
   buildCodexApprovalRenderPlan,
   pruneResolvedApprovals,
@@ -627,6 +627,59 @@ test("Codex approval render plan preserves every approval for the same item", ()
     plan.standalone.map(({ approvalId }) => approvalId),
     ["approval-3"],
   );
+});
+
+test("plan review shows the complete plan only in its chat and approves once", async t => {
+  const previousWindow = globalThis.window;
+  const actGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previousActEnvironment = actGlobal.IS_REACT_ACT_ENVIRONMENT;
+  type WireReview = { approvalId: string; chatSessionId: string; toolName: string;
+    args: { plan: string }; interactionKind: 'plan-review'; allowSession: false };
+  let receive!: (review: WireReview) => void;
+  let clear!: (event: { approvalIds: string[] }) => void;
+  const responses: unknown[][] = [];
+  globalThis.window = {
+    setTimeout, clearTimeout,
+    netcatty: {
+      onMcpApprovalRequest: (cb: typeof receive) => { receive = cb; return () => {}; },
+      onMcpApprovalCleared: (cb: typeof clear) => { clear = cb; return () => {}; },
+      respondMcpApproval: async (...args: unknown[]) => {
+        responses.push(args); return { ok: true, accepted: true };
+      },
+    },
+  } as unknown as Window & typeof globalThis;
+  actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+  const unsubscribe = setupMcpApprovalBridge();
+  t.after(() => {
+    clear({ approvalIds: ['mcp_approval_review_1', 'mcp_approval_review_2'] });
+    unsubscribe();
+    globalThis.window = previousWindow;
+    actGlobal.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
+  });
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(
+      <I18nProvider locale="en"><TooltipProvider>
+        <ChatMessageList messages={[makeMessage(1)]} activeSessionId="chat-1" isStreaming />
+      </TooltipProvider></I18nProvider>,
+    );
+    for (const index of [1, 2]) receive({
+      approvalId: `mcp_approval_review_${index}`, chatSessionId: `chat-${index}`,
+      toolName: 'Grok plan review', args: { plan: `# Proposed steps ${index}\nNo changes yet` },
+      interactionKind: 'plan-review', allowSession: false,
+    });
+  });
+  const [card, ...otherCards] = renderer.root.findAllByType('section')
+    .filter(node => node.props['aria-label'] === 'Review implementation plan');
+  assert.ok(card);
+  assert.equal(otherCards.length, 0);
+  assert.match(JSON.stringify(card.findByProps({ tabIndex: 0 }).children), /Proposed steps 1/);
+  const buttons = card.findAllByType('button');
+  assert.deepEqual(buttons.map(button => button.children.join('')), ['Keep planning', 'Approve and implement']);
+  assert.deepEqual(responses, []);
+  await act(async () => { buttons[1].props.onClick(); });
+  assert.deepEqual(responses, [['mcp_approval_review_1', true, 'once']]);
+  await act(async () => { renderer.unmount(); });
 });
 
 test('fork is offered only for safe completed replies and hidden while streaming', () => {

@@ -57,6 +57,40 @@ async function mountSessionState(t: test.TestContext) {
   return () => latestState;
 }
 
+test('converting a standalone tab keeps the live session, tab position and focus', async (t) => {
+  const getState = await mountSessionState(t);
+  let first = '';
+  let target = '';
+  let last = '';
+  await act(async () => {
+    first = getState().createLocalTerminal();
+    target = getState().createLocalTerminal({ shellName: 'Build shell' });
+    last = getState().createLocalTerminal();
+  });
+  await act(async () => { getState().updateSessionStatus(target, 'connected'); });
+  const before = getState().sessions;
+  await act(async () => {
+    getState().convertSessionToWorkspace(target);
+    getState().convertSessionToWorkspace(target);
+  });
+  assert.equal(getState().workspaces.length, 1);
+  const [workspace] = getState().workspaces;
+  assert.equal(workspace.root.type, 'pane');
+  assert.equal(workspace.root.sessionId, target);
+  assert.equal(workspace.focusedSessionId, target);
+  assert.deepEqual(getState().sessions, before.map(session =>
+    session.id === target ? { ...session, workspaceId: workspace.id } : session));
+  assert.deepEqual(getState().orderedTabs, [first, workspace.id, last]);
+  assert.equal(activeTabStore.getActiveTabId(), workspace.id);
+
+  // A reordered editor tab must keep its place alongside terminal tabs.
+  const editor = 'editor:test';
+  await act(async () => { getState().reorderTabs(editor, last, 'before', [editor]); });
+  await act(async () => { getState().convertSessionToWorkspace(last); });
+  const secondWorkspace = getState().workspaces[1];
+  assert.deepEqual(getState().getOrderedWorkTabs([editor]), [first, workspace.id, editor, secondWorkspace.id]);
+});
+
 test('useSessionState issue #4249 scenario 1: repeated close focuses C -> B -> A -> vault', async (t) => {
   const getState = await mountSessionState(t);
 

@@ -766,12 +766,13 @@ export const useSessionState = ({
     const preferredTabId = activeTabStore.getPreviousActiveTabId();
     const tabOrderSnapshot = tabOrderRef.current;
     const sessionsSnapshot = sessionsRef.current;
+    // Queue removal outside the workspace updater so React retains it when
+    // lower-priority session updates are rebased after this close.
+    setSessions(prevSessions => prevSessions.filter(s => s.workspaceId !== workspaceId));
     setTabOrder(prevTabOrder => prevTabOrder.filter(id => id !== workspaceId));
     setWorkspaces(prevWorkspaces => {
       const remainingWorkspaces = prevWorkspaces.filter(w => w.id !== workspaceId);
       const remainingSessions = sessionsSnapshot.filter(s => s.workspaceId !== workspaceId);
-
-      setSessions(prevSessions => prevSessions.filter(s => s.workspaceId !== workspaceId));
 
       const nextActiveTabId = resolveActiveTabAfterCloseWorkspace({
         currentActiveTabId: activeTabStore.getActiveTabId(),
@@ -1502,6 +1503,30 @@ export const useSessionState = ({
     });
   }, [setActiveTabId]);
 
+  const convertSessionToWorkspace = useCallback((sessionId: string) => {
+    const standaloneIds = orphanSessionsRef.current.map(session => session.id);
+    const workspace = createWorkspaceFromSessionIds([sessionId], {
+      title: DEFAULT_WORKSPACE_TITLE,
+      autoTitle: true,
+      viewMode: 'focus',
+    });
+
+    setSessions(prev => {
+      const source = prev.find(session => session.id === sessionId);
+      if (!source || source.workspaceId || source.hiddenFromTabs) return prev;
+
+      setWorkspaces(current => addWorkspaceIfMissing(current, workspace));
+      setTabOrder(current => {
+        if (current.includes(workspace.id)) return current;
+        // Unreordered terminal tabs may only have an implicit position.
+        const order = current.includes(sessionId) ? current : [...new Set([...current, ...standaloneIds])];
+        return order.map(id => id === sessionId ? workspace.id : id);
+      });
+      setActiveTabId(workspace.id);
+      return prev.map(session => session === source ? { ...session, workspaceId: workspace.id } : session);
+    });
+  }, [setActiveTabId]);
+
   // Copy a session - creates a new session with the same host connection
   const copySession = useCallback((sessionId: string, options?: {
     localShellType?: TerminalSession['shellType'];
@@ -1793,6 +1818,7 @@ export const useSessionState = ({
     createWorkspaceWithHosts,
     createWorkspaceFromTargets,
     createWorkspaceFromSessions,
+    convertSessionToWorkspace,
     addSessionToWorkspace,
     moveWorkspacePane,
     removeSessionFromWorkspace,

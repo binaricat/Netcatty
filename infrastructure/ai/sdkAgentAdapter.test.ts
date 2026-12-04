@@ -135,6 +135,7 @@ test('runSdkAgentTurn forwards configured SDK agent environment', async () => {
     {
       ...sdkConfig,
       env: { CLAUDE_CODE_EXECUTABLE: '/opt/homebrew/bin/claude' },
+      allowNativeUserQuestions: true,
     },
     'hello',
     createCallbacks([]),
@@ -144,6 +145,8 @@ test('runSdkAgentTurn forwards configured SDK agent environment', async () => {
     CLAUDE_CODE_EXECUTABLE: '/opt/homebrew/bin/claude',
   });
   assert.equal(streamArgs[2], 'codex');
+  assert.equal(streamArgs[18], undefined, 'native questions do not request a Grok mode change');
+  assert.equal(streamArgs[19], true);
 });
 
 test('runSdkAgentTurn forwards the configured agent command path', async () => {

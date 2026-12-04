@@ -309,7 +309,7 @@ export const zhCNVaultMessages: Messages = {
   'hostDetails.systemSshAgent.socket': '代理地址',
   'hostDetails.systemSshAgent.socket.desc': '留空时使用 SSH_AUTH_SOCK',
   'hostDetails.systemSshAgent.identitiesOnly': '仅使用已配置的密钥',
-  'hostDetails.systemSshAgent.identitiesOnly.desc': '不尝试代理中其他无关密钥',
+  'hostDetails.systemSshAgent.identitiesOnly.desc': '只尝试与此主机已配置公钥匹配的代理密钥。如需使用代理中的密钥且本地没有公钥，请将认证方式设为“自动选择”，并关闭此选项。',
   'hostDetails.systemSshAgent.notRunning': '系统 SSH 密钥服务不可用',
   'hostDetails.systemSshAgent.notRunningHint': '请启动或解锁密钥服务，或者在上方填写它的地址。',
   'hostDetails.keys.search': '搜索密钥…',

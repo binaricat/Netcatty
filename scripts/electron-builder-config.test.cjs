@@ -434,6 +434,48 @@ test("windows installer offers finish-page desktop shortcut toggle without recre
   assert.match(installerScript, /CreateDesktopShortcut/);
   assert.match(installerScript, /CaptureDesktopShortcutState/);
   assert.match(installerScript, /Delete "\$oldDesktopLink"/);
+
+  // #4672: ensureDesktopShortcut must overwrite an existing .lnk against the
+  // newly installed exe instead of skipping when $newDesktopLink already exists.
+  const ensureMacroMatch = installerScript.match(
+    /!macro ensureDesktopShortcut\b([\s\S]*?)!macroend/,
+  );
+  assert.ok(ensureMacroMatch, "expected !macro ensureDesktopShortcut in installer.nsh");
+  const ensureMacro = ensureMacroMatch[1];
+  assert.match(ensureMacro, /Rename "\$oldDesktopLink" "\$newDesktopLink"/);
+  assert.match(
+    ensureMacro,
+    /CreateShortCut "\$newDesktopLink" "\$appExe" "" "\$appExe" 0 "" "" "\$\{APP_DESCRIPTION\}"/,
+  );
+  assert.doesNotMatch(
+    ensureMacro,
+    /\$\{elseIfNot\}\s+\$\{FileExists\}\s+"\$newDesktopLink"/,
+    "ensureDesktopShortcut must not skip rewriting an existing desktop shortcut",
+  );
+  assert.doesNotMatch(
+    ensureMacro,
+    /\$\{ifNot\}\s+\$\{FileExists\}\s+"\$newDesktopLink"/,
+    "ensureDesktopShortcut must not guard CreateShortCut on missing $newDesktopLink",
+  );
+  assert.match(ensureMacro, /WinShell::SetLnkAUMI "\$newDesktopLink" "\$\{APP_ID\}"/);
+  assert.match(ensureMacro, /Shell32::SHChangeNotify/);
+
+  // ensureDesktopShortcut must only be invoked from the existing caller gates
+  // (FinishPageLeave checkbox/reboot checks and silent customInstall pref gate).
+  const ensureCallCount = (installerScript.match(/!insertmacro ensureDesktopShortcut\b/g) || [])
+    .length;
+  assert.equal(
+    ensureCallCount,
+    3,
+    "ensureDesktopShortcut must only run from FinishPageLeave and gated silent customInstall",
+  );
+  const customInstallMatch = installerScript.match(/!macro customInstall\b([\s\S]*?)!macroend/);
+  assert.ok(customInstallMatch, "expected !macro customInstall in installer.nsh");
+  assert.match(
+    customInstallMatch[1],
+    /\$\{if\}\s+\$\{Silent\}\s*\r?\n\s*\$\{andIf\}\s+\$CreateDesktopShortcutPref == "true"\s*\r?\n\s*\$\{andIfNot\}\s+\$\{isNoDesktopShortcut\}\s*\r?\n\s*!insertmacro ensureDesktopShortcut\b/,
+    "silent customInstall must only invoke ensureDesktopShortcut when pref is true and desktop shortcuts are allowed",
+  );
 });
 
 

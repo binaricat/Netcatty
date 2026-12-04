@@ -41,6 +41,7 @@ import {
 import type { CloudAdapter } from '../adapters';
 import type { SyncManagerState } from '../CloudSyncManager';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
+import { deleteSyncBlobsFromIdb } from './syncBlobIdbStorage';
 
 const SYNC_HISTORY_STORAGE_KEY = 'netcatty_sync_history_v1';
 
@@ -743,7 +744,9 @@ export function handleStorageEventImpl(this: any, event: StorageEvent): void {
         // config/resource changes do on the connect path (authMethods).
         if (credentialChanged) {
           try {
-            this.removeFromStorage(this.syncBaseKey(provider));
+            const baseKey = this.syncBaseKey(provider);
+            this.removeFromStorage(baseKey);
+            void deleteSyncBlobsFromIdb([baseKey]);
             this.removeFromStorage(this.convergentProviderBaselineKey(provider));
             this.clearSyncAnchor(provider);
           } catch {

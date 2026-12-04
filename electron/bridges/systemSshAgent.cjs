@@ -562,7 +562,8 @@ async function prepareSystemSshAgent(options, injected = {}) {
     const error = new Error(
       unavailablePublicKeyPaths.length > 0
         ? `IdentitiesOnly requires a readable public key selector. Missing or invalid: ${unavailablePublicKeyPaths.join(", ")}`
-        : "IdentitiesOnly requires at least one IdentityFile with a readable public .pub key.",
+        : "IdentitiesOnly requires a matching public key for this host. Choose a saved key or configure an IdentityFile with a readable .pub file. "
+          + "For agent-only login, choose Automatic authentication and turn off Only Use Configured Keys.",
     );
     error.code = "ERR_SSH_AGENT_IDENTITY_SELECTOR_UNAVAILABLE";
     throw error;

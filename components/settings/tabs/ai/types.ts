@@ -242,6 +242,12 @@ export const AGENT_DEFAULTS: Record<string, Omit<ExternalAgentConfig, "id" | "co
     icon: "grok",
     sdkBackend: "grok",
   },
+  agy: {
+    name: "Antigravity CLI",
+    args: [],
+    icon: "agy",
+    sdkBackend: "agy",
+  },
   mimo: {
     name: "MiMo Code",
     args: [],

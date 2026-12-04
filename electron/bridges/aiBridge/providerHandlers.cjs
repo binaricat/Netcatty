@@ -199,6 +199,7 @@ function registerProviderHandlers(ctx) {
     "api.tavily.com",
     "api.exa.ai",
     "api.bochaai.com",
+    "api.deepseek.com",
     "open.bigmodel.cn",
   ]);
   // Dynamically populated from configured provider baseURLs

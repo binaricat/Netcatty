@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  addCustomKeyBindingExtra,
   areCustomKeyBindingsEqual,
   nextCustomKeyBindingsSyncVersion,
   parseCustomKeyBindingsStorageRecord,
+  removeCustomKeyBindingExtra,
   resetCustomKeyBinding,
   resolveKeyBindings,
   serializeCustomKeyBindingsStorageRecord,
   shouldApplyIncomingCustomKeyBindingsRecord,
   updateCustomKeyBinding,
+  updateCustomKeyBindingExtra,
 } from './customKeyBindings.ts';
 import { DEFAULT_KEY_BINDINGS, keyStringToKeyboardEvent } from './models/keyBindings.ts';
 import { checkAppShortcut } from '../application/state/useGlobalHotkeys.ts';
@@ -257,4 +260,75 @@ test('resetting the last side removes the binding entry entirely', () => {
   }, 'open', 'mac');
 
   assert.deepEqual(next, {});
+});
+
+
+test('secondary chord resolves to the same action as its base binding', () => {
+  const bindings = resolveKeyBindings(DEFAULT_KEY_BINDINGS, {
+    'open-local': { extra: [{ pc: 'Ctrl + Shift + E' }] },
+  });
+
+  assert.equal(shortcut('Ctrl + Shift + E', bindings), 'openLocal');
+  assert.equal(shortcut('\u2318 + L', bindings, true), 'openLocal');
+  const extra = bindings.find(binding => binding.extraOf === 'open-local');
+  assert.equal(extra?.id, 'open-local::extra-0');
+  assert.equal(extra?.mac, 'Disabled');
+});
+
+test('a secondary chord evicts the default that already occupies it', () => {
+  const bindings = resolveKeyBindings(DEFAULT_KEY_BINDINGS, {
+    'open-local': { extra: [{ pc: 'Ctrl + Shift + T' }] },
+  });
+
+  assert.equal(bindings.find(binding => binding.id === 'reopen-closed-tab')?.pc, 'Disabled');
+  assert.equal(shortcut('Ctrl + Shift + T', bindings), 'openLocal');
+  assert.equal(shortcut('\u2318 + Shift + T', bindings, true), 'reopenClosedTab');
+});
+
+test('adding, re-recording, and removing a secondary chord', () => {
+  let custom = addCustomKeyBindingExtra({}, 'open-local', 'mac', '\u2318 + Shift + E');
+  assert.deepEqual(custom, { 'open-local': { extra: [{ mac: '\u2318 + Shift + E' }] } });
+
+  custom = addCustomKeyBindingExtra(custom, 'open-local', 'pc', 'Ctrl + Shift + E');
+  assert.deepEqual(custom['open-local'].extra, [
+    { mac: '\u2318 + Shift + E' },
+    { pc: 'Ctrl + Shift + E' },
+  ]);
+
+  custom = updateCustomKeyBindingExtra(custom, 'open-local', 1, 'pc', 'Ctrl + Shift + R');
+  assert.deepEqual(custom['open-local'].extra?.[1], { pc: 'Ctrl + Shift + R' });
+
+  custom = removeCustomKeyBindingExtra(custom, 'open-local', 0);
+  assert.deepEqual(custom['open-local'].extra, [{ pc: 'Ctrl + Shift + R' }]);
+});
+
+test('resetting one scheme keeps the secondary chords', () => {
+  const custom = addCustomKeyBindingExtra(
+    { 'open-local': { mac: '\u2318 + Shift + E' } },
+    'open-local',
+    'pc',
+    'Ctrl + Shift + E',
+  );
+  const reset = resetCustomKeyBinding(custom, 'open-local', 'mac');
+
+  assert.deepEqual(reset['open-local'], { extra: [{ pc: 'Ctrl + Shift + E' }] });
+});
+
+test('removing the last secondary chord leaves the base override intact', () => {
+  const custom = addCustomKeyBindingExtra(
+    { 'open-local': { pc: 'Ctrl + L' } },
+    'open-local',
+    'mac',
+    '\u2318 + Shift + E',
+  );
+  const reset = removeCustomKeyBindingExtra(custom, 'open-local', 0);
+
+  assert.deepEqual(reset['open-local'], { pc: 'Ctrl + L', extra: undefined });
+});
+
+test('removing the only secondary chord drops the now-empty override', () => {
+  const custom = addCustomKeyBindingExtra({}, 'open-local', 'pc', 'Ctrl + Shift + E');
+  const reset = removeCustomKeyBindingExtra(custom, 'open-local', 0);
+
+  assert.deepEqual(reset, {});
 });

@@ -23,6 +23,10 @@ import {
 
 const DB_PLUGIN: PluginVaultNavId = 'plugin-vault:com.binaricat.netcatty-database.main';
 const MONITOR_PLUGIN: PluginVaultNavId = 'plugin-vault:com.binaricat.netcatty-monitor.main';
+const OFFICIAL_DB_PLUGIN: PluginVaultNavId = 'plugin-vault:com.binaricat.netcatty-database.workbench';
+const OFFICIAL_MONITOR_PLUGIN: PluginVaultNavId = 'plugin-vault:com.binaricat.netcatty-monitor.workbench';
+const OFFICIAL_DB_PLUGIN_ID = 'com.binaricat.netcatty-database';
+const OFFICIAL_MONITOR_PLUGIN_ID = 'com.binaricat.netcatty-monitor';
 
 test('createDefaultVaultNavConfig includes all built-in items without built-in monitor and appends deduplicated plugins', () => {
   const config = createDefaultVaultNavConfig([DB_PLUGIN, MONITOR_PLUGIN, DB_PLUGIN]);
@@ -190,4 +194,55 @@ test('isCustomVaultNavConfig, resetVaultNavConfig, areVaultNavConfigsEqual, and 
   // If user reordered keys first, fallback picks the first visible section.
   const keysFirst = reorderVaultNavItems(hiddenNotes, 'keys', 'hosts', 'before');
   assert.equal(resolveFallbackVaultSection('notes', getVisibleVaultNavIds(keysFirst, [DB_PLUGIN])), 'keys');
+});
+
+test('reconcileVaultNavConfig retains saved plugin slot while plugin remains installed during update gap and prunes on uninstall', () => {
+  const initial = createDefaultVaultNavConfig([OFFICIAL_DB_PLUGIN, OFFICIAL_MONITOR_PLUGIN]);
+  const customized = setVaultNavItemVisibility(
+    reorderVaultNavItems(initial, OFFICIAL_DB_PLUGIN, 'hosts', 'after'),
+    'logs',
+    false,
+    [OFFICIAL_DB_PLUGIN, OFFICIAL_MONITOR_PLUGIN],
+  );
+  assert.equal(customized.order[1], OFFICIAL_DB_PLUGIN);
+
+  // Mid-update gap: Database is absent from active contributions but still installed.
+  const duringUpdate = reconcileVaultNavConfig(customized, [OFFICIAL_MONITOR_PLUGIN], {
+    pruneMissingPlugins: true,
+    installedPluginIds: [OFFICIAL_DB_PLUGIN_ID, OFFICIAL_MONITOR_PLUGIN_ID],
+    pluginOwnerByNavId: new Map([[OFFICIAL_DB_PLUGIN, OFFICIAL_DB_PLUGIN_ID]]),
+  });
+  assert.equal(duringUpdate.order[1], OFFICIAL_DB_PLUGIN);
+  assert.equal(getVisibleVaultNavIds(duringUpdate, [OFFICIAL_MONITOR_PLUGIN]).includes(OFFICIAL_DB_PLUGIN), false);
+  assert.deepEqual(duringUpdate.hidden, ['logs']);
+
+  // Also works without an explicit owner map via package-id prefix matching.
+  const duringUpdatePrefixMatch = reconcileVaultNavConfig(customized, [OFFICIAL_MONITOR_PLUGIN], {
+    pruneMissingPlugins: true,
+    installedPluginIds: [OFFICIAL_DB_PLUGIN_ID, OFFICIAL_MONITOR_PLUGIN_ID],
+  });
+  assert.equal(duringUpdatePrefixMatch.order[1], OFFICIAL_DB_PLUGIN);
+
+  // After update finishes and Database returns, it stays in its custom slot (not after logs).
+  const afterUpdate = reconcileVaultNavConfig(
+    duringUpdate,
+    [OFFICIAL_DB_PLUGIN, OFFICIAL_MONITOR_PLUGIN],
+    {
+      pruneMissingPlugins: true,
+      installedPluginIds: [OFFICIAL_DB_PLUGIN_ID, OFFICIAL_MONITOR_PLUGIN_ID],
+    },
+  );
+  assert.equal(afterUpdate.order[1], OFFICIAL_DB_PLUGIN);
+  assert.equal(
+    getVisibleVaultNavIds(afterUpdate, [OFFICIAL_DB_PLUGIN, OFFICIAL_MONITOR_PLUGIN])[1],
+    OFFICIAL_DB_PLUGIN,
+  );
+
+  // True uninstall removes the plugin from installedPluginIds and prunes its nav slot.
+  const afterUninstall = reconcileVaultNavConfig(afterUpdate, [OFFICIAL_MONITOR_PLUGIN], {
+    pruneMissingPlugins: true,
+    installedPluginIds: [OFFICIAL_MONITOR_PLUGIN_ID],
+  });
+  assert.equal(afterUninstall.order.includes(OFFICIAL_DB_PLUGIN), false);
+  assert.deepEqual(afterUninstall.hidden, ['logs']);
 });

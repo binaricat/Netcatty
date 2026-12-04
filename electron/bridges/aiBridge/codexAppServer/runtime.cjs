@@ -73,7 +73,7 @@ function resolveCodexPermissionConfig(permissionMode) {
   };
 }
 
-function buildThreadConfig(injectedMcpServers) {
+function buildThreadConfig(injectedMcpServers, allowNativeUserQuestions) {
   return {
     // Netcatty already applies its Observer/Confirm/Auto policy inside the MCP
     // bridge. Tell Codex not to add a second MCP approval prompt: App Server
@@ -84,6 +84,8 @@ function buildThreadConfig(injectedMcpServers) {
       defaultToolsApprovalMode: "approve",
     }),
     model_reasoning_summary: "concise",
+    ...(typeof allowNativeUserQuestions === "boolean"
+      ? { "features.default_mode_request_user_input": allowNativeUserQuestions } : {}),
   };
 }
 
@@ -252,6 +254,7 @@ class CodexAppServerRuntime {
     cwd,
     model,
     permissionMode,
+    allowNativeUserQuestions,
     env,
     binPath,
     injectedMcpServers,
@@ -279,7 +282,7 @@ class CodexAppServerRuntime {
       approvalPolicy: permission.approvalPolicy,
       approvalsReviewer: permission.approvalsReviewer,
       sandbox: permission.sandbox,
-      config: buildThreadConfig(injectedMcpServers),
+      config: buildThreadConfig(injectedMcpServers, allowNativeUserQuestions),
     };
 
     assertSessionValid?.();

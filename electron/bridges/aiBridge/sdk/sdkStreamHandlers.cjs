@@ -3,6 +3,7 @@
 const { getDriver, listBackends } = require("./index.cjs");
 const { buildSdkAgentEnv } = require("./env.cjs");
 const { createStreamEmitter } = require("./emit.cjs");
+const { createAgentFormBroker } = require("./agentFormBroker.cjs");
 const { getToolCliStateDir } = require("../../../cli/discoveryPath.cjs");
 const tempDirBridge = require("../../tempDirBridge.cjs");
 const { realpathSync } = require("node:fs");
@@ -679,6 +680,7 @@ function shouldReplaySdkHistory({
   if (
     backendKey === "codebuddy"
     || backendKey === "grok"
+    || backendKey === "agy"
     || codexRuntime === "app-server"
   ) {
     return !resumeSessionId;
@@ -750,6 +752,7 @@ function registerSdkStreamHandlers(ctx) {
   with (ctx) {
     // chatSessionId -> { sessionId } for resume; controller per requestId.
     const sdkActiveStreams = new Map(); // requestId -> AbortController
+    const agentForms = createAgentFormBroker();
     const sdkRequestSessions = new Map(); // requestId -> chatSessionId
     const sdkRequestRuntimes = new Map(); // requestId -> { backendKey, codexRuntime }
     const sdkSessionIds = new Map(); // chatSessionId -> last sessionId
@@ -811,7 +814,7 @@ function registerSdkStreamHandlers(ctx) {
           requestId, chatSessionId, sdkBackend, prompt, cwd,
           model, existingSessionId, toolIntegrationMode,
           defaultTargetSession, userSkillsContext, agentEnv: requestedAgentEnv, agentCommand,
-          codexRuntime: requestedCodexRuntime, permissionMode,
+          codexRuntime: requestedCodexRuntime, permissionMode, allowNativeUserQuestions,
           // SDK 0.3.258 advanced options (passed from renderer via sdkAgentAdapter)
           effort, maxTurns, maxBudgetUsd, fallbackModel,
           sandbox, agents, outputFormat, enableFileCheckpointing,
@@ -1024,9 +1027,9 @@ function registerSdkStreamHandlers(ctx) {
             toolIntegrationMode: effectiveMode,
             onStagedAttachment: (attachment) => stagedAttachments.push(attachment),
           });
-          // Grok may fall back to session/new when resume/load fails; keep a
-          // history seed so that path is not history-less (Codex review #2666).
-          const historySeed = backendKey === "grok" && resumeSessionId && !replayHistory
+          // Grok and Antigravity ACP may fall back to session/new when resume/load
+          // fails; keep a history seed so that path is not history-less (#2666).
+          const historySeed = (backendKey === "grok" || backendKey === "agy") && resumeSessionId && !replayHistory
             ? formatSdkHistoryReplaySection(payload?.historyMessages)
             : "";
           mcpServerBridge.updateAttachmentMetadata?.(stagedAttachments, chatSessionId);
@@ -1132,12 +1135,14 @@ function registerSdkStreamHandlers(ctx) {
             cwd: delegatedCwd || cwd || process.cwd(),
             model: model || undefined,
             permissionMode: permissionMode || "confirm",
+            allowNativeUserQuestions: !delegatedAgent && allowNativeUserQuestions === true,
             env,
             binPath,
             cursorAuthMode: backendKey === "cursor" ? cursorAuthMode : undefined,
             cursorCliBinPath: backendKey === "cursor" ? cursorCliBinPath : undefined,
             grokRuntime: backendKey === "grok" ? grokRuntime : undefined,
-            historySeed: backendKey === "grok" ? protectedHistorySeed : undefined,
+            chooseGrokMode: backendKey === "grok" && payload.chooseGrokMode === true,
+            historySeed: backendKey === "grok" || backendKey === "agy" ? protectedHistorySeed : undefined,
             getTempDir: () => tempDirBridge.getTempDir(),
             injectedMcpServers,
             claudeSettings,
@@ -1147,6 +1152,9 @@ function registerSdkStreamHandlers(ctx) {
               : undefined,
             skillsPathAllowlist,
             emitter: driverEmitter,
+            requestUserForm: delegatedAgent ? undefined : (form, signal, validateContent) => agentForms.request(form, {
+              chatSessionId, signal, sender: event.sender, emitter: driverEmitter, validateContent,
+            }),
             signal: abortController.signal,
             abortController,
             resumeSessionId,
@@ -1156,7 +1164,13 @@ function registerSdkStreamHandlers(ctx) {
             // Approval channel for codebuddy canUseTool permission handler:
             // when the CLI hits a security restriction, route the decision
             // through the renderer approval UI instead of throwing an error.
-            requestApprovalFromRenderer: mcpServerBridge.requestApprovalFromRenderer,
+            requestApprovalFromRenderer: (toolName, args, approvalChatId, approvalContext) => {
+              if (privacyEnabled && approvalContext?.interactionKind === "plan-review") {
+                // Display only; the Grok response still carries just the decision.
+                args = { ...args, plan: privacyService.restore(chatSessionId, args.plan) };
+              }
+              return mcpServerBridge.requestApprovalFromRenderer?.(toolName, args, approvalChatId, approvalContext);
+            },
             clearPendingApprovals: mcpServerBridge.clearPendingApprovals,
             // SDK 0.3.258 advanced options
             effort: effort || undefined,
@@ -1952,8 +1966,15 @@ function registerSdkStreamHandlers(ctx) {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
       const { elicitationId, action, content } = payload || {};
       if (!elicitationId) return { ok: false, error: "Missing elicitationId" };
+      const form = agentForms.get(elicitationId);
+      if (form && form.sender.id !== event.sender?.id) {
+        return { ok: false, error: "Elicitation does not belong to this renderer" };
+      }
+      if (form && action === "accept" && form.validateContent && !form.validateContent(content)) {
+        return { ok: false, error: "Please check the answers and try again." };
+      }
       const sessionManager = getCodebuddySessionManagerIfLoaded();
-      const pending = sessionManager?.elicitationPending?.get(elicitationId);
+      const pending = form || sessionManager?.elicitationPending?.get(elicitationId);
       if (!pending) return { ok: false, error: "Elicitation not found or already resolved" };
       let protectedContent = content;
       if (content !== undefined && content !== null) {
@@ -1964,7 +1985,8 @@ function registerSdkStreamHandlers(ctx) {
           return { ok: false, error: error.message };
         }
       }
-      const resolved = sessionManager.resolveElicitation(elicitationId, {
+      const resolved = form ? agentForms.respond(elicitationId, event.sender, action, protectedContent)
+        : sessionManager.resolveElicitation(elicitationId, {
         action: action || "cancel",
         content: protectedContent || undefined,
       });

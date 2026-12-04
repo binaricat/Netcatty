@@ -1001,6 +1001,9 @@ Highlight the focused split pane:
     'Choose whether autocomplete history suggestions come from the current host only, or from commands recorded on all hosts.',
   'settings.terminal.autocomplete.historyScope.host': 'Current host',
   'settings.terminal.autocomplete.historyScope.global': 'All hosts',
+  'settings.terminal.autocomplete.showSnippets': 'Show code snippets',
+  'settings.terminal.autocomplete.showSnippets.desc':
+    'Include matching code snippets in the autocomplete list. Turn this off if snippets crowd out command and history suggestions.',
 
   // Settings > Terminal > Password prompt assist (sudo/su)
   'settings.terminal.section.passwordPromptAssist': 'Password prompt assist',
@@ -1029,6 +1032,9 @@ Highlight the focused split pane:
   'settings.shortcuts.recording': 'Press keys...',
   'settings.shortcuts.none': 'None',
   'settings.shortcuts.setDisabled': 'Set to disabled',
+  'settings.shortcuts.addExtra': 'Add shortcut',
+  'settings.shortcuts.additional': 'Additional shortcut',
+  'settings.shortcuts.removeExtra': 'Remove shortcut',
   'settings.shortcuts.category.tabs': 'Tabs',
   'settings.shortcuts.category.terminal': 'Terminal',
   'settings.shortcuts.category.navigation': 'Navigation',

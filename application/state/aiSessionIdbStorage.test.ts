@@ -15,6 +15,7 @@ import {
   idbPutSessions,
   isIndexedDbAvailable,
   loadOrMigrateAiSessions,
+  measureAiSessionStorageUsage,
   mirrorActiveSessionMapToIdb,
   openAiSessionsIdb,
   readActiveSessionMapFromIdb,
@@ -51,6 +52,27 @@ test('module wrapper roundtrips sessions through the object stores', async () =>
     assert.deepEqual((await idbGetAllSessions(db)).map((s) => s.id), ['chat-b']);
     await idbClearSessions(db);
     assert.deepEqual(await idbGetAllSessions(db), []);
+  } finally {
+    idb.restore();
+    resetAiSessionsIdbForTests();
+  }
+});
+
+test('usage reads UTF-8 JSON sizes without changing unreadable or healthy records', async () => {
+  const idb = installFakeIndexedDb();
+  try {
+    const signal = new AbortController().signal;
+    assert.deepEqual(await measureAiSessionStorageUsage(signal), { recordCount: 0, jsonBytes: 0, unmeasuredCount: 0 });
+    const db = await openAiSessionsIdb();
+    const session = { ...makeSession('old-chat', 1), title: '旧聊天 🐈' };
+    const bad = { ...makeSession('cycle', 2), data: {} };
+    bad.data = bad;
+    await idbPutSessions(db, [session, bad]);
+    assert.deepEqual(await measureAiSessionStorageUsage(signal), {
+      recordCount: 2, jsonBytes: Buffer.byteLength(JSON.stringify(session)), unmeasuredCount: 1,
+    });
+    assert.deepEqual(idb.db.opCounts.get('sessions'), { put: 2, delete: 0 });
+    await assert.rejects(measureAiSessionStorageUsage(AbortSignal.abort()), { name: 'AbortError' });
   } finally {
     idb.restore();
     resetAiSessionsIdbForTests();

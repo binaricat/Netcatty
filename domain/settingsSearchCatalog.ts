@@ -932,6 +932,14 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     sectionKey: "settings.terminal.section.autocomplete",
   },
   {
+    id: "terminal-autocomplete-show-snippets",
+    tab: "terminal",
+    labelKey: "settings.terminal.autocomplete.showSnippets",
+    descriptionKey: "settings.terminal.autocomplete.showSnippets.desc",
+    sectionKey: "settings.terminal.section.autocomplete",
+    keywords: ["snippet", "snippets", "code snippets", "代码片段", "程式碼片段", "补全", "補全"],
+  },
+  {
     id: "terminal-password-prompt-assist",
     tab: "terminal",
     labelKey: "settings.terminal.passwordPromptAssist.mode",
@@ -1237,6 +1245,14 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     sectionKey: "ai.chatHistory.title",
   },
   {
+    id: "ai-chat-history-storage-usage",
+    tab: "ai",
+    aiSubTab: "tools",
+    labelKey: "ai.chatHistory.storageUsage",
+    descriptionKey: "ai.chatHistory.storageUsage.description",
+    sectionKey: "ai.chatHistory.title",
+  },
+  {
     id: "ai-chat-history-auto-llm-title",
     tab: "ai",
     aiSubTab: "tools",
@@ -1291,7 +1307,7 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     labelKey: "ai.webSearch.enable",
     descriptionKey: "ai.webSearch.enable.description",
     sectionKey: "ai.webSearch.title",
-    keywords: ["tavily", "brave", "web search"],
+    keywords: ["tavily", "brave", "deepseek", "web search"],
   },
   {
     id: "ai-web-search-provider",

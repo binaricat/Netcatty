@@ -18,6 +18,12 @@ test('matchCodingCliProviderFromCommand resolves known CLIs', () => {
   assert.equal(matchCodingCliProviderFromCommand('factory')?.id, 'droid');
   assert.equal(matchCodingCliProviderFromCommand('grok')?.id, 'grok');
   assert.equal(matchCodingCliProviderFromCommand('C:\\\\Tools\\\\grok.exe')?.id, 'grok');
+  assert.equal(matchCodingCliProviderFromCommand('qoder')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('/usr/local/bin/qoder --acp')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('/usr/local/bin/qodercli --resume previous')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('qodercli.cmd')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('qodercn')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('qoderclicn')?.id, 'qoder');
 });
 
 test('matchCodingCliProviderFromTitle detects Claude Code and Codex titles', () => {
@@ -36,6 +42,10 @@ test('matchCodingCliProviderFromTitle detects Claude Code and Codex titles', () 
   assert.equal(
     matchCodingCliProviderFromTitle('Factory Droid · auth flow')?.id,
     'droid',
+  );
+  assert.equal(
+    matchCodingCliProviderFromTitle('Qoder CLI · netcatty')?.id,
+    'qoder',
   );
   assert.equal(
     matchCodingCliProviderFromTitle('android@pixel:~'),
@@ -87,4 +97,16 @@ test('resolveSessionCodingCliProvider keeps sticky provider when title is only a
     })?.id,
     'codex',
   );
+});
+
+test('Antigravity launch commands use the Antigravity icon in terminal tabs', () => {
+  for (const command of ['agy', 'agy --continue', '/usr/local/bin/agy', 'C:\\Tools\\agy.exe']) {
+    assert.equal(matchCodingCliProviderFromCommand(command)?.iconKey, 'agy');
+  }
+  assert.equal(matchCodingCliProviderFromCommand('legacy'), undefined);
+  assert.equal(matchCodingCliProviderFromTitle('user@host: /tmp/agy-project'), undefined);
+  assert.equal(matchCodingCliProviderFromTitle('✳ Claude Code · fix agy detection')?.id, 'claude');
+  assert.equal(matchCodingCliProviderFromTitle('⠋ codex · antigravity')?.id, 'codex');
+  assert.equal(matchCodingCliProviderFromTitle('Grok Build · fix agy detection')?.id, 'grok');
+  assert.equal(matchCodingCliProviderFromTitle('fix agy detection'), undefined);
 });

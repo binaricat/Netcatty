@@ -882,7 +882,7 @@ export const enVaultMessages: Messages = {
   'hostDetails.systemSshAgent.socket': 'Agent Socket',
   'hostDetails.systemSshAgent.socket.desc': 'Leave empty to use SSH_AUTH_SOCK',
   'hostDetails.systemSshAgent.identitiesOnly': 'Only Use Configured Keys',
-  'hostDetails.systemSshAgent.identitiesOnly.desc': 'Do not try unrelated keys currently loaded in the agent',
+  'hostDetails.systemSshAgent.identitiesOnly.desc': 'Match agent keys to public keys configured for this host. To use agent keys without a local public key, choose Automatic authentication and leave this off.',
   'hostDetails.systemSshAgent.notRunning': 'System SSH agent is unavailable',
   'hostDetails.systemSshAgent.notRunningHint': 'Start or unlock your SSH agent, or provide its socket path above.',
   'hostDetails.keys.search': 'Search keys...',

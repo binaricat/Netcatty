@@ -11,6 +11,7 @@ export type AgentIconKey =
   | 'codex'
   | 'claude'
   | 'anthropic'
+  | 'agy'
   | 'gemini'
   | 'google'
   | 'ollama'
@@ -23,6 +24,7 @@ export type AgentIconKey =
   | 'codebuddy'
   | 'grok'
   | 'mimo'
+  | 'qoder'
   | 'terminal'
   | 'plus';
 
@@ -66,6 +68,11 @@ export const AGENT_ICON_VISUALS: Record<AgentIconKey, AgentIconVisual> = {
   anthropic: {
     src: '/ai/providers/anthropic.svg',
     badgeClassName: 'border-orange-500/22 bg-orange-500/12',
+    imageClassName: 'object-contain dark:brightness-0 dark:invert',
+  },
+  agy: {
+    src: '/ai/agents/agy.svg',
+    badgeClassName: 'border-sky-500/22 bg-sky-500/12',
     imageClassName: 'object-contain dark:brightness-0 dark:invert',
   },
   gemini: {
@@ -121,6 +128,11 @@ export const AGENT_ICON_VISUALS: Record<AgentIconKey, AgentIconVisual> = {
   grok: {
     src: '/ai/providers/grok.svg',
     badgeClassName: 'border-zinc-500/22 bg-zinc-500/12',
+    imageClassName: 'object-contain dark:brightness-0 dark:invert opacity-90',
+  },
+  qoder: {
+    src: '/ai/agents/qoder.svg',
+    badgeClassName: 'border-violet-500/22 bg-violet-500/12',
     imageClassName: 'object-contain dark:brightness-0 dark:invert opacity-90',
   },
   mimo: {

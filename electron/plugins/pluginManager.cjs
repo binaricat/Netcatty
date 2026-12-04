@@ -8,6 +8,7 @@ class PluginManager {
     this.contributionService = options.contributionService ?? {
       initialize: () => this.runtimeSupervisor.startEnabled(),
       onPluginDisabled() {},
+      onPluginUninstalled() {},
       onPluginEnabled: (pluginId) => this.runtimeSupervisor.start(pluginId),
     };
     this.beforeClose = options.beforeClose ?? null;
@@ -209,7 +210,11 @@ class PluginManager {
         this.contributionService.onPluginDisabled(pluginId);
       }
       await this.runtimeSupervisor.stop(pluginId);
-      return this.packageStore.uninstall(pluginId);
+      const removed = await this.packageStore.uninstall(pluginId);
+      if (removed) {
+        this.contributionService.onPluginUninstalled?.(pluginId);
+      }
+      return removed;
     });
   }
 

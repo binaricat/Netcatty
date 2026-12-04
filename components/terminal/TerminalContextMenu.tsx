@@ -29,12 +29,23 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from '../ui/context-menu';
+import { useSessionSnapshotField } from '../../application/state/sessionSnapshotStore';
+import { collectSessionIds } from '../../domain/workspace';
+import { getMenuShortcut } from '../../domain/activeKeyBindings';
 import { installRightClickLongPress } from './runtime/rightClickLongPress';
 import { isMiddleClickContextMenuEvent, isMouseTrackingActive } from './runtime/middleClickBehavior';
 import { isHistoryPreviewContextMenuTarget } from './runtime/terminalHistoryScrollOverride';
 import { collectOwnedPluginMenus, comparePluginMenus, usePluginContributions } from '../../application/state/usePluginContributions';
 import { buildTerminalPluginContributionContext } from '../../application/state/pluginContributionContexts';
 import { PluginContributionIcon } from '../plugins/PluginContributionIcon';
+
+function PaneCloseShortcut({ workspaceId, shortcut }: { workspaceId?: string; shortcut?: string }) {
+  const workspaces = useSessionSnapshotField('workspaces');
+  const workspace = workspaces.find((item) => item.id === workspaceId);
+  // Closing the final pane via the keyboard also closes its workspace.
+  if (!workspace || collectSessionIds(workspace.root).length < 2) return null;
+  return <ContextMenuShortcut>{shortcut}</ContextMenuShortcut>;
+}
 
 export interface TerminalContextMenuProps {
   children: React.ReactNode;
@@ -283,7 +294,6 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
   const pluginMenus = collectOwnedPluginMenus(pluginContributions.snapshot.plugins)
     .filter((menu) => menu.location === 'terminal/context' && menu.visible)
     .sort(comparePluginMenus);
-  const isMac = hotkeyScheme === 'mac';
   // Tracks the .workspace-pane whose context menu is currently open so we can
   // keep its `:focus-within`-driven opacity stable while focus is in the
   // menu portal (otherwise the pane dims for the menu's lifetime).
@@ -299,23 +309,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
     }
   }, []);
 
-  // Helper to get shortcut from keyBindings and format for display
-  const getShortcut = (bindingId: string): string => {
-    const binding = keyBindings?.find(b => b.id === bindingId);
-    if (!binding) return '';
-    const key = isMac ? binding.mac : binding.pc;
-    if (!key || key === 'Disabled') return '';
-    // Replace " + " with space for cleaner display (e.g., "⌘ + Shift + D" → "⌘ Shift D")
-    return key.replace(/\s*\+\s*/g, ' ').trim();
-  };
-
-  const copyShortcut = getShortcut('copy');
-  const pasteShortcut = getShortcut('paste');
-  const pasteSelectionShortcut = getShortcut('paste-selection');
-  const selectAllShortcut = getShortcut('select-all');
-  const splitHShortcut = getShortcut('split-horizontal');
-  const splitVShortcut = getShortcut('split-vertical');
-  const clearShortcut = getShortcut('clear-buffer');
+  const shortcut = (action: string) => getMenuShortcut(action, hotkeyScheme, keyBindings ?? []);
 
   const terminalMouseTrackingMode = getMouseTrackingMode?.();
 
@@ -407,15 +401,13 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         forceMenuInAlternateScreen: showContextMenuOverFullscreenApps,
       }) && (
         <ContextMenuContent className="w-max">
-          <ContextMenuItem onClick={onCopy} disabled={!hasSelection}>
+          <ContextMenuItem shortcut={shortcut('copy')} onClick={onCopy} disabled={!hasSelection}>
             <Copy size={14} className="mr-2" />
             {t('terminal.menu.copy')}
-            <ContextMenuShortcut>{copyShortcut}</ContextMenuShortcut>
           </ContextMenuItem>
-          <ContextMenuItem onClick={onPaste}>
+          <ContextMenuItem shortcut={shortcut('paste')} onClick={onPaste}>
             <ClipboardPaste size={14} className="mr-2" />
             {t('terminal.menu.paste')}
-            <ContextMenuShortcut>{pasteShortcut}</ContextMenuShortcut>
           </ContextMenuItem>
           {shouldShowUploadClipboardImageContextMenuAction(onUploadClipboardImage) && (
             <ContextMenuItem onClick={onUploadClipboardImage}>
@@ -430,16 +422,14 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
             </ContextMenuItem>
           )}
           {onPasteSelection && (
-            <ContextMenuItem onClick={onPasteSelection} disabled={!hasSelection}>
+            <ContextMenuItem shortcut={shortcut('pasteSelection')} onClick={onPasteSelection} disabled={!hasSelection}>
               <ClipboardPaste size={14} className="mr-2" />
               {t('terminal.menu.pasteSelection')}
-              <ContextMenuShortcut>{pasteSelectionShortcut}</ContextMenuShortcut>
             </ContextMenuItem>
           )}
-          <ContextMenuItem onClick={onSelectAll}>
+          <ContextMenuItem shortcut={shortcut('selectAll')} onClick={onSelectAll}>
             <TerminalIcon size={14} className="mr-2" />
             {t('terminal.menu.selectAll')}
-            <ContextMenuShortcut>{selectAllShortcut}</ContextMenuShortcut>
           </ContextMenuItem>
           {onOpenSftp && (
             <>
@@ -488,15 +478,13 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
 
           <ContextMenuSeparator />
 
-          <ContextMenuItem onClick={onSplitHorizontal}>
+          <ContextMenuItem shortcut={shortcut('splitHorizontal')} onClick={onSplitHorizontal}>
             <SplitSquareVertical size={14} className="mr-2" />
             {t('terminal.menu.splitHorizontal')}
-            <ContextMenuShortcut>{splitHShortcut}</ContextMenuShortcut>
           </ContextMenuItem>
-          <ContextMenuItem onClick={onSplitVertical}>
+          <ContextMenuItem shortcut={shortcut('splitVertical')} onClick={onSplitVertical}>
             <SplitSquareHorizontal size={14} className="mr-2" />
             {t('terminal.menu.splitVertical')}
-            <ContextMenuShortcut>{splitVShortcut}</ContextMenuShortcut>
           </ContextMenuItem>
 
           <ContextMenuSeparator />
@@ -507,10 +495,9 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
               {t('terminal.menu.saveScreen')}
             </ContextMenuItem>
           )}
-          <ContextMenuItem onClick={onClear}>
+          <ContextMenuItem shortcut={shortcut('clearBuffer')} onClick={onClear}>
             <Trash2 size={14} className="mr-2" />
             {t('terminal.menu.clearBuffer')}
-            <ContextMenuShortcut>{clearShortcut}</ContextMenuShortcut>
           </ContextMenuItem>
 
           {onRename && (
@@ -562,6 +549,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
               >
                 <Trash2 size={14} className="mr-2" />
                 {t('terminal.menu.closeTerminal')}
+                <PaneCloseShortcut workspaceId={workspaceId} shortcut={shortcut('closeSession')} />
               </ContextMenuItem>
             </>
           )}

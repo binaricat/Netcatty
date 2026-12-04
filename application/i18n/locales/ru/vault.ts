@@ -924,7 +924,7 @@ export const ruVaultMessages: Messages = {
   'hostDetails.systemSshAgent.socket': 'Сокет агента',
   'hostDetails.systemSshAgent.socket.desc': 'Оставьте пустым, чтобы использовать SSH_AUTH_SOCK',
   'hostDetails.systemSshAgent.identitiesOnly': 'Только настроенные ключи',
-  'hostDetails.systemSshAgent.identitiesOnly.desc': 'Не пробовать другие ключи, загруженные в агент',
+  'hostDetails.systemSshAgent.identitiesOnly.desc': 'Использовать ключи агента, соответствующие открытым ключам этого хоста. Чтобы использовать агент без локального открытого ключа, выберите автоматическую аутентификацию и отключите эту настройку.',
   'hostDetails.systemSshAgent.notRunning': 'Системный SSH-агент недоступен',
   'hostDetails.systemSshAgent.notRunningHint': 'Запустите или разблокируйте SSH-агент либо укажите путь к его сокету выше.',
   'hostDetails.keys.search': 'Поиск ключей...',
