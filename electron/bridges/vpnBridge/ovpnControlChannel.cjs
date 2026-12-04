@@ -336,6 +336,17 @@ class OvpnControlChannel extends EventEmitter {
     const keyId = headerAndSid[0] & 0x07;
     const remoteSid = headerAndSid.subarray(1, 9);
 
+    const isNewEpochSoftReset =
+      opcode === OPCODES.P_CONTROL_SOFT_RESET_V1 &&
+      this.keyExchangeState === "established" &&
+      keyId !== this.currentKeyId;
+
+    // Drop delayed/retransmitted control or ACK packets from a previous TLS key epoch
+    // so they cannot acknowledge current-epoch messages or corrupt the active TLS stream.
+    if (keyId !== this.currentKeyId && !isNewEpochSoftReset) {
+      return;
+    }
+
     if (body.length < 1) return;
     let offset = 0;
     const ackCount = body[offset++];
@@ -351,7 +362,7 @@ class OvpnControlChannel extends EventEmitter {
       if (offset + 8 > body.length) return;
       const ackRemoteSid = body.subarray(offset, offset + 8);
       offset += 8;
-      if (ackRemoteSid.equals(this.clientSid)) {
+      if (keyId === this.currentKeyId && ackRemoteSid.equals(this.clientSid)) {
         for (const ackPid of ackIds) {
           this.unacked.delete(ackPid);
         }
@@ -388,7 +399,7 @@ class OvpnControlChannel extends EventEmitter {
     // Server-initiated soft reset (rekey)
     if (opcode === OPCODES.P_CONTROL_SOFT_RESET_V1) {
       if (this.serverSid && !remoteSid.equals(this.serverSid)) return;
-      if (this.keyExchangeState === "established") {
+      if (isNewEpochSoftReset) {
         this._teardownTlsEpoch();
         this.currentKeyId = keyId;
         this.txPacketId = 0;

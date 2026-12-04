@@ -282,7 +282,7 @@ export const stripSyncPayloadEncryptedCredentials = (
     keys,
     identities: identities ?? payload.identities,
     proxyProfiles: proxyProfiles ?? payload.proxyProfiles,
-    vpnProfiles: vpnProfiles ?? payload.vpnProfiles,
+    ...(vpnProfiles !== undefined ? { vpnProfiles } : {}),
     groupConfigs: groupConfigs ?? payload.groupConfigs,
   };
 };
@@ -525,7 +525,7 @@ export const healPoisonedSecretsForMerge = (
     keys,
     identities: identities ?? poisoned.identities,
     proxyProfiles: proxyProfiles ?? poisoned.proxyProfiles,
-    vpnProfiles: vpnProfiles ?? poisoned.vpnProfiles,
+    ...(vpnProfiles !== undefined ? { vpnProfiles } : {}),
     groupConfigs: groupConfigs ?? poisoned.groupConfigs,
   };
 };

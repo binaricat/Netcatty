@@ -677,6 +677,7 @@ function sameEndpoint(a, b) {
     && left.sftpSudo === right.sftpSudo
     && left.jumpFingerprint === right.jumpFingerprint
     && left.proxyFingerprint === right.proxyFingerprint
+    && left.vpnFingerprint === right.vpnFingerprint
     && left.authFingerprint === right.authFingerprint
     && left.keepaliveIntervalMs === right.keepaliveIntervalMs
     && left.keepaliveCountMax === right.keepaliveCountMax;
@@ -696,6 +697,7 @@ function sameTransportEndpoint(a, b) {
     && left.protocol === right.protocol
     && left.jumpFingerprint === right.jumpFingerprint
     && left.proxyFingerprint === right.proxyFingerprint
+    && left.vpnFingerprint === right.vpnFingerprint
     && left.authFingerprint === right.authFingerprint
     && left.keepaliveIntervalMs === right.keepaliveIntervalMs
     && left.keepaliveCountMax === right.keepaliveCountMax;

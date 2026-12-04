@@ -1705,4 +1705,68 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     sock.destroy();
     stack.close();
   });
+
+  it("isolates SSH reuse predicates by vpnFingerprint and drops stale-epoch control packets", () => {
+    const sshPool = require("../sshConnectionPool.cjs");
+    const { OvpnControlChannel } = require("./ovpnControlChannel.cjs");
+    const { OPCODES } = require("./ovpnCrypto.cjs");
+
+    const baseEp = sshPool.buildConnectionReuseEndpoint({
+      hostId: "host-1",
+      hostname: "10.56.1.81",
+      port: 22,
+      username: "alice",
+    });
+    const vpnAEp = sshPool.buildConnectionReuseEndpoint({
+      hostId: "host-1",
+      hostname: "10.56.1.81",
+      port: 22,
+      username: "alice",
+      vpnConfig: { profileId: "vpn-a", protocol: "openvpn", ovpnContent: "client\nremote a.example 1194\n" },
+    });
+    const vpnBEp = sshPool.buildConnectionReuseEndpoint({
+      hostId: "host-1",
+      hostname: "10.56.1.81",
+      port: 22,
+      username: "alice",
+      vpnConfig: { profileId: "vpn-b", protocol: "openvpn", ovpnContent: "client\nremote b.example 1194\n" },
+    });
+
+    assert.equal(sshPool.sameEndpoint(baseEp, vpnAEp), false);
+    assert.equal(sshPool.endpointAllowsReuse(baseEp, vpnAEp, "channel"), false);
+    assert.equal(sshPool.sameEndpoint(vpnAEp, vpnBEp), false);
+    assert.equal(sshPool.endpointAllowsReuse(vpnAEp, vpnBEp, "channel"), false);
+    assert.equal(sshPool.sameEndpoint(vpnAEp, vpnAEp), true);
+    assert.equal(sshPool.endpointAllowsReuse(vpnAEp, vpnAEp, "channel"), true);
+
+    // Stale-epoch control/ACK packet (keyId=0 while currentKeyId=1) must be ignored
+    const ch = new OvpnControlChannel({
+      parsedConfig: { remoteCertTls: null, verifyX509Name: null },
+      proto: "udp",
+      sendRawPacket: () => {},
+    });
+    ch.currentKeyId = 1;
+    ch.keyExchangeState = "tls_handshake";
+    ch.serverSid = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+    ch.expectedRxPacketId = 0;
+    ch.unacked.set(0, { opcode: OPCODES.P_CONTROL_V1, payload: Buffer.from("cur"), retries: 0, nextRetryAt: 0 });
+    let delivered = false;
+    ch._pushControlPayloadToTls = () => {
+      delivered = true;
+    };
+
+    // Craft a stale keyId=0 P_CONTROL_V1 packet carrying ACK for pid 0 and payload "stale"
+    const stalePkt = Buffer.concat([
+      Buffer.from([(OPCODES.P_CONTROL_V1 << 3) | 0]), // opcode + stale keyId=0
+      ch.serverSid,
+      Buffer.from([1]), // ackCount = 1
+      Buffer.from([0, 0, 0, 0]), // ackPid = 0
+      ch.clientSid,
+      Buffer.from([0, 0, 0, 0]), // msgPid = 0
+      Buffer.from("stale-tls"),
+    ]);
+    ch.handlePacket(stalePkt);
+    assert.equal(ch.unacked.has(0), true, "stale-epoch packet must not clear current-epoch unacked entry");
+    assert.equal(delivered, false, "stale-epoch packet must not deliver payload into active TLS epoch");
+  });
 });

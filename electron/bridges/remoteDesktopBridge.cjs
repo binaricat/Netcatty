@@ -537,6 +537,7 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
       keyId: sshCfg.keyId,
       identityId: sshCfg.identityId,
       proxy: sshCfg.proxy || config.proxy,
+      vpnConfig: sshCfg.vpnConfig || config.vpnConfig,
       jumpHosts: sshCfg.jumpHosts || config.jumpHosts,
       agentForwarding: false,
       protocol: "ssh",
@@ -606,6 +607,7 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
     algorithmOverrides: sshCfg.algorithmOverrides,
     verifyHostKeys: sshCfg.verifyHostKeys,
     proxy: sshCfg.proxy || config.proxy,
+    vpnConfig: sshCfg.vpnConfig || config.vpnConfig,
   };
   const baseJumps = Array.isArray(sshCfg.jumpHosts)
     ? sshCfg.jumpHosts
@@ -621,6 +623,7 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
       knownHosts: config.knownHosts || sshCfg.knownHosts,
       verifyHostKeys: config.verifyHostKeys ?? sshCfg.verifyHostKeys,
       proxy: sshCfg.proxy || config.proxy,
+      vpnConfig: sshCfg.vpnConfig || config.vpnConfig,
       sessionId,
       _keyboardInteractiveScope: "external",
     },
