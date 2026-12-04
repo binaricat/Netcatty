@@ -144,6 +144,19 @@ function normalizeOvpnProto(rawProto) {
 }
 
 /**
+ * Extract an explicit IPv4/IPv6 address-family constraint from an OpenVPN proto string.
+ * @param {string | undefined} rawProto
+ * @returns {4 | 6 | null}
+ */
+function normalizeOvpnFamily(rawProto) {
+  if (!rawProto) return null;
+  const lower = String(rawProto).trim().toLowerCase();
+  if (lower === "tcp4" || lower === "tcp4-client" || lower === "udp4") return 4;
+  if (lower === "tcp6" || lower === "tcp6-client" || lower === "udp6") return 6;
+  return null;
+}
+
+/**
  * Parse an `.ovpn` configuration text into structured fields.
  * Never touches the filesystem; pure function usable in renderer and worker.
  * @param {string} rawText
@@ -160,6 +173,7 @@ function parseOvpnConfig(rawText) {
   const externalFiles = [];
 
   let defaultProto = "udp";
+  let defaultFamily = null;
   let defaultPort = 1194;
   let devType = "tun";
   let keyDirection = null; // 0 | 1 | null
@@ -240,8 +254,10 @@ function parseOvpnConfig(rawText) {
     switch (directive) {
       case "proto": {
         const p = normalizeOvpnProto(args[0]);
-        if (p) defaultProto = p;
-        else if (args[0]) warnings.push(`Unsupported proto directive: ${args[0]}`);
+        if (p) {
+          defaultProto = p;
+          defaultFamily = normalizeOvpnFamily(args[0]);
+        } else if (args[0]) warnings.push(`Unsupported proto directive: ${args[0]}`);
         break;
       }
       case "port":
@@ -260,7 +276,8 @@ function parseOvpnConfig(rawText) {
           ? portArg
           : null;
         const proto = normalizeOvpnProto(args[2]);
-        remotes.push({ host, port, proto });
+        const family = normalizeOvpnFamily(args[2]);
+        remotes.push({ host, port, proto, family });
         break;
       }
       case "dev": {
@@ -430,11 +447,15 @@ function parseOvpnConfig(rawText) {
   }
 
   // Apply defaults to remotes whose port or proto was omitted
-  const resolvedRemotes = remotes.map((r) => ({
-    host: r.host,
-    port: r.port ?? defaultPort,
-    proto: r.proto ?? defaultProto,
-  }));
+  const resolvedRemotes = remotes.map((r) => {
+    const family = r.family ?? defaultFamily;
+    return {
+      host: r.host,
+      port: r.port ?? defaultPort,
+      proto: r.proto ?? defaultProto,
+      ...(family ? { family } : {}),
+    };
+  });
 
   if (resolvedRemotes.length === 0) {
     errors.push("No remote server (remote <host> [port]) found in .ovpn configuration.");

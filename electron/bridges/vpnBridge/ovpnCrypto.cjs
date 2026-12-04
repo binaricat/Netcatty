@@ -496,8 +496,12 @@ class DataChannelCipher {
    * @returns {Buffer}
    */
   encrypt(plaintextPayload) {
+    if (this.txPacketId >= 0xffffffff) {
+      const err = new Error("OpenVPN data-channel packet ID space exhausted; rekey required");
+      err.code = "OVPN_PACKET_ID_EXHAUSTED";
+      throw err;
+    }
     this.txPacketId = (this.txPacketId + 1) >>> 0;
-    if (this.txPacketId === 0) this.txPacketId = 1;
 
     const header = this._buildHeader();
     const payload = this._applyCompressionFraming(plaintextPayload);

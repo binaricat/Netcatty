@@ -1817,4 +1817,108 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       pool.disconnectAll();
     }
   });
+
+  it("refuses to wrap data-channel packet IDs, reuses pushed auth-token, coordinates active tests with acquire, and supports IPv6 UDP", async () => {
+    const { DataChannelCipher } = require("./ovpnCrypto.cjs");
+    const { OvpnControlChannel, parsePushReplyDirectives, readOvpnString } = require("./ovpnControlChannel.cjs");
+    const { parseOvpnConfig } = require("../../../domain/ovpnParser.shared.cjs");
+
+    // 1. Data-channel packet ID exhaustion fails closed instead of wrapping to 1
+    const dc = new DataChannelCipher({
+      cipherName: "AES-256-GCM",
+      authName: "SHA1",
+      keyId: 0,
+      peerId: 1,
+      keys: {
+        encrypt: { cipherKey: Buffer.alloc(32, 1), hmacKey: Buffer.alloc(32, 2) },
+        decrypt: { cipherKey: Buffer.alloc(32, 3), hmacKey: Buffer.alloc(32, 4) },
+      },
+    });
+    dc.txPacketId = 0xfffffffe;
+    dc.encrypt(Buffer.from("last-valid-packet"));
+    assert.equal(dc.txPacketId, 0xffffffff);
+    assert.throws(
+      () => dc.encrypt(Buffer.from("would-wrap")),
+      (err) => err && err.code === "OVPN_PACKET_ID_EXHAUSTED",
+    );
+
+    // 2. Pushed auth-token replaces initial OTP password during renegotiation
+    const pr = { dnsServers: [], routes: [] };
+    parsePushReplyDirectives(
+      ["ifconfig 10.8.0.5 255.255.255.0", "auth-token sess-tok-123", `auth-token-user ${Buffer.from("tokuser").toString("base64")}`],
+      pr,
+    );
+    assert.equal(pr.authToken, "sess-tok-123");
+    assert.equal(pr.authTokenUser, "tokuser");
+
+    const ch = new OvpnControlChannel({
+      parsedConfig: { cipher: "AES-256-GCM", auth: "SHA1", pull: true, devType: "tun", mtu: 1500, tunMtu: 1500 },
+      proto: "udp",
+      username: "alice",
+      password: "one-time-otp",
+      sendRawPacket: () => {},
+    });
+    ch.authToken = pr.authToken;
+    ch.authTokenUser = pr.authTokenUser;
+    let writtenHello = null;
+    ch.tlsSocket = { write: (buf) => { writtenHello = buf; } };
+    ch._sendKeyMethod2ClientHello();
+    assert.ok(writtenHello);
+    const optParsed = readOvpnString(writtenHello, 5 + 48 + 32 + 32);
+    const userParsed = readOvpnString(writtenHello, optParsed.nextOffset);
+    const passParsed = readOvpnString(writtenHello, userParsed.nextOffset);
+    assert.equal(userParsed.value, "tokuser");
+    assert.equal(passParsed.value, "sess-tok-123");
+
+    // 3. Production acquire cancels an in-flight testConnection for the same profileId
+    const { EventEmitter } = require("node:events");
+    let testCanceled = false;
+    let rejectTest;
+    let callIdx = 0;
+    const pool = new VpnTunnelPool({
+      clientFactory: () => {
+        callIdx += 1;
+        const fake = new EventEmitter();
+        fake.state = "connecting";
+        fake.closed = false;
+        if (callIdx === 1) {
+          fake.connect = () => new Promise((_res, rej) => { rejectTest = rej; });
+          fake.disconnect = () => {
+            testCanceled = true;
+            fake.closed = true;
+            fake.state = "disconnected";
+            rejectTest?.(new Error("canceled"));
+          };
+        } else {
+          fake.connect = async () => {
+            fake.state = "connected";
+            return { state: "connected", assignedIp: "10.8.0.2" };
+          };
+          fake.disconnect = () => {
+            fake.closed = true;
+            fake.state = "disconnected";
+          };
+        }
+        fake.getSnapshot = () => ({ state: fake.state, assignedIp: "10.8.0.2", bytesIn: 0, bytesOut: 0 });
+        return fake;
+      },
+    });
+    const cfg = {
+      profileId: "coord-1",
+      protocol: "openvpn",
+      ovpnContent: "client\ndev tun\nremote vpn.example 1194\n<ca>\nCA\n</ca>\n",
+    };
+    const testPromise = pool.testConnection({ ...cfg, testId: "t-coord" });
+    const lease = await pool.acquire(cfg);
+    const testRes = await testPromise;
+    assert.equal(testCanceled, true, "acquiring a profile must cancel an in-flight test for the same profile");
+    assert.equal(testRes.canceled, true);
+    lease.release();
+    pool.disconnectAll();
+
+    // 4. Parser retains IPv6 family for proto udp6 / tcp6
+    const parsedV6 = parseOvpnConfig("client\ndev tun\nproto udp6\nremote ::1 1194\n<ca>\nCA\n</ca>\n");
+    assert.equal(parsedV6.remotes[0].proto, "udp");
+    assert.equal(parsedV6.remotes[0].family, 6);
+  });
 });

@@ -222,6 +222,9 @@ class VpnTunnelPool extends EventEmitter {
     }
 
     if (!entry) {
+      // Cancel any in-flight Test Connection for the same profile before dialing
+      // a production tunnel so the test cannot evict it on non-duplicate-cn servers.
+      this._cancelTestsForProfile(profileId);
       const client = this.clientFactory(vpnConfig);
       entry = {
         profileId,
@@ -439,11 +442,12 @@ class VpnTunnelPool extends EventEmitter {
     if (this.activeTests.has(testId)) {
       this.cancelTestConnection(testId);
     }
+    this._cancelTestsForProfile(vpnConfig.profileId);
     const client = this.clientFactory({
       ...vpnConfig,
       connectTimeoutMs: vpnConfig.connectTimeoutMs || 15000,
     });
-    const entry = { client, canceled: false };
+    const entry = { client, profileId: vpnConfig.profileId, canceled: false };
     this.activeTests.set(testId, entry);
     const startedAt = Date.now();
     try {
@@ -485,6 +489,23 @@ class VpnTunnelPool extends EventEmitter {
         // Ignore
       }
     }
+  }
+
+  _cancelTestsForProfile(profileId) {
+    if (!profileId) return false;
+    let canceledAny = false;
+    for (const [id, entry] of Array.from(this.activeTests.entries())) {
+      if (entry.profileId !== profileId) continue;
+      entry.canceled = true;
+      this.activeTests.delete(id);
+      canceledAny = true;
+      try {
+        entry.client.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    return canceledAny;
   }
 
   /**

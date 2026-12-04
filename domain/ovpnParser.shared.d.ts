@@ -3,6 +3,7 @@ declare module "./ovpnParser.shared.cjs" {
     host: string;
     port: number;
     proto: "tcp" | "udp";
+    family?: 4 | 6;
   }
 
   export interface OvpnRouteEntry {
@@ -87,6 +88,7 @@ declare module "@/domain/ovpnParser.shared.cjs" {
     host: string;
     port: number;
     proto: "tcp" | "udp";
+    family?: 4 | 6;
   }
 
   export interface OvpnRouteEntry {

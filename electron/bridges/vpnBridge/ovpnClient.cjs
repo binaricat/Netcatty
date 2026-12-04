@@ -2,6 +2,7 @@
 
 const net = require("node:net");
 const dgram = require("node:dgram");
+const dns = require("node:dns");
 const { EventEmitter } = require("node:events");
 const { parseOvpnConfig } = require("../../../domain/ovpnParser.shared.cjs");
 const { OPCODES, OVPN_PING_PAYLOAD, isOvpnPingPacket } = require("./ovpnCrypto.cjs");
@@ -191,7 +192,12 @@ class OpenVpnClient extends EventEmitter {
       };
 
       if (remote.proto === "tcp") {
-        const sock = net.connect({ host: remote.host, port: remote.port });
+        const rawHost = String(remote.host || "").replace(/^\[|\]$/g, "");
+        const sock = net.connect({
+          host: rawHost,
+          port: remote.port,
+          ...(remote.family === 4 || remote.family === 6 ? { family: remote.family } : {}),
+        });
         sock.setNoDelay(true);
         sock.setKeepAlive(true, 15000);
         this.tcpSocket = sock;
@@ -215,23 +221,48 @@ class OpenVpnClient extends EventEmitter {
           else if (!this.closed) this._handleRuntimeDisconnect(new Error("OpenVPN server closed connection"));
         });
       } else {
-        // UDP transport
-        const udp = dgram.createSocket("udp4");
-        this.udpSocket = udp;
-        this.udpRemote = { host: remote.host, port: remote.port };
+        // UDP transport: resolve address family first so IPv6 / udp6 endpoints use udp6
+        const rawHost = String(remote.host || "").replace(/^\[|\]$/g, "");
+        const openUdpSocket = (resolvedHost, family) => {
+          if (settled || this.closed) return;
+          const socketType = family === 6 ? "udp6" : "udp4";
+          const udp = dgram.createSocket(socketType);
+          this.udpSocket = udp;
+          this.udpRemote = { host: resolvedHost, port: remote.port };
 
-        udp.on("message", (msg) => {
-          this._onRawWirePacket(msg);
-        });
+          udp.on("message", (msg) => {
+            this._onRawWirePacket(msg);
+          });
 
-        udp.on("error", (err) => {
-          if (!settled) fail(new Error(`OpenVPN UDP error (${endpointStr}): ${err.message}`));
-          else this._handleRuntimeDisconnect(err);
-        });
+          udp.on("error", (err) => {
+            if (!settled) fail(new Error(`OpenVPN UDP error (${endpointStr}): ${err.message}`));
+            else this._handleRuntimeDisconnect(err);
+          });
 
-        udp.bind(0, () => {
-          startControlChannel();
-        });
+          udp.bind(0, () => {
+            if (settled || this.closed) return;
+            startControlChannel();
+          });
+        };
+
+        const literalFamily = net.isIP(rawHost);
+        if (literalFamily === 4 || literalFamily === 6) {
+          if (remote.family && remote.family !== literalFamily) {
+            fail(new Error(`OpenVPN remote ${endpointStr} is IPv${literalFamily} but profile requires IPv${remote.family}`));
+            return;
+          }
+          openUdpSocket(rawHost, literalFamily);
+        } else {
+          const lookupOpts = remote.family === 4 || remote.family === 6 ? { family: remote.family } : {};
+          dns.lookup(rawHost, lookupOpts, (err, address, family) => {
+            if (settled || this.closed) return;
+            if (err || !address) {
+              fail(new Error(`OpenVPN DNS lookup failed (${endpointStr}): ${err?.message || "no address"}`));
+              return;
+            }
+            openUdpSocket(address, family === 6 ? 6 : 4);
+          });
+        }
       }
     });
   }
@@ -246,7 +277,11 @@ class OpenVpnClient extends EventEmitter {
       pkt.copy(frame, 2);
       this.tcpSocket.write(frame);
     } else if (this.udpSocket && this.udpRemote) {
-      this.udpSocket.send(pkt, this.udpRemote.port, this.udpRemote.host, () => {});
+      this.udpSocket.send(pkt, this.udpRemote.port, this.udpRemote.host, (err) => {
+        if (err && !this.closed && err.code === "EINVAL") {
+          this._handleRuntimeDisconnect(err);
+        }
+      });
     }
   }
 
@@ -312,7 +347,10 @@ class OpenVpnClient extends EventEmitter {
     try {
       const wirePkt = cipher.encrypt(payload);
       this._sendRawWirePacket(wirePkt);
-    } catch {
+    } catch (err) {
+      if (err?.code === "OVPN_PACKET_ID_EXHAUSTED") {
+        this._handleRuntimeDisconnect(err);
+      }
       // Ignore transient encryption errors during teardown
     }
   }

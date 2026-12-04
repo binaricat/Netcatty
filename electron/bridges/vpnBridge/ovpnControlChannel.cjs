@@ -111,6 +111,14 @@ function parsePushReplyDirectives(directives, target) {
       target.compress = (tokens[1] || "stub-v2").toLowerCase();
     } else if (cmd === "comp-lzo") {
       target.compress = tokens[1]?.toLowerCase() === "no" ? "stub" : "lzo";
+    } else if (cmd === "auth-token" && tokens[1]) {
+      target.authToken = trimmed.slice(tokens[0].length).trim();
+    } else if (cmd === "auth-token-user" && tokens[1]) {
+      try {
+        target.authTokenUser = Buffer.from(tokens[1].trim(), "base64").toString("utf8");
+      } catch {
+        // Ignore malformed auth-token-user
+      }
     } else if (cmd === "push-continuation") {
       target.pushContinuation = Number.parseInt(tokens[1] || "1", 10);
     }
@@ -143,6 +151,8 @@ class OvpnControlChannel extends EventEmitter {
     this.proto = proto;
     this.username = username || "";
     this.password = password || "";
+    this.authToken = null;
+    this.authTokenUser = null;
     this.privateKeyPassphrase = privateKeyPassphrase || undefined;
     this.sendRawPacket = sendRawPacket;
 
@@ -632,8 +642,8 @@ class OvpnControlChannel extends EventEmitter {
     };
 
     const optionsBuf = writeOvpnString(this._buildClientOptionsString());
-    const userBuf = writeOvpnString(this.username);
-    const passBuf = writeOvpnString(this.password);
+    const userBuf = writeOvpnString(this.authTokenUser ?? this.username);
+    const passBuf = writeOvpnString(this.authToken ?? this.password);
     const peerInfoBuf = writeOvpnString(this._buildPeerInfo());
 
     const msg = Buffer.concat([
@@ -792,6 +802,8 @@ class OvpnControlChannel extends EventEmitter {
         if (pr.peerId !== null) this.negotiatedPeerId = pr.peerId;
         if (pr.keyDerivation === "tls-ekm") this.negotiatedKeyDerivation = "tls-ekm";
         if (pr.compress) this.negotiatedCompress = pr.compress;
+        if (pr.authToken) this.authToken = pr.authToken;
+        if (pr.authTokenUser) this.authTokenUser = pr.authTokenUser;
         if (pr.dnsServers.length > 0) {
           this.pushedDns = [...new Set([...pr.dnsServers, ...this.pushedDns])];
         }
