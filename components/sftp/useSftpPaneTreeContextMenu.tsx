@@ -223,7 +223,6 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
         <ContextMenuSeparator />
         <ContextMenuItem onClick={stableOnRefresh}>
           <RefreshCw size={14} className="mr-2" />{tRef.current('common.refresh')}
-          {isPaneFocused && <BoundMenuShortcut action="sftpRefresh" />}
         </ContextMenuItem>
         <ContextMenuItem onClick={() => openNewFolderDialogRef.current(createDirectory)}>
           <FolderPlus size={14} className="mr-2" />{tRef.current('sftp.newFolder')}

@@ -595,7 +595,7 @@ test("SFTP list and tree menus show file shortcuts and keep basic navigation whe
       assert.equal(hint("Open"), canOpen ? "Ctrl+O" : undefined, pane.id);
       assert.equal(hint("Rename"), selected ? "F2" : undefined, mode);
       assert.equal(hint("Delete"), selected ? "Delete" : undefined, mode);
-      assert.equal(hint("Refresh"), "F5", mode);
+      assert.equal(hint("Refresh"), mode === "list" ? "F5" : undefined, mode);
       assert.equal(hint("Copy file path"), undefined, mode);
       await act(async () => publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "disabled" }));
       assert.equal(hint("Open"), canOpen ? "Enter" : undefined, pane.id);
