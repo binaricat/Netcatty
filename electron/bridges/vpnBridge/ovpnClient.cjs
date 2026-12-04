@@ -202,6 +202,7 @@ class OpenVpnClient extends EventEmitter {
           try {
             this.stack = new LwipTunStack({
               ip: this.assignedIp,
+              mtu: info.tunMtu,
               onPacket: (ipPkt) => this._sendDataPacket(ipPkt),
             });
           } catch (err) {

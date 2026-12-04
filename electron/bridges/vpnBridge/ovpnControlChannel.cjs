@@ -99,6 +99,9 @@ function parsePushReplyDirectives(directives, target) {
       });
     } else if (cmd === "route-gateway" && tokens[1]) {
       target.routeGateway = tokens[1];
+    } else if (cmd === "tun-mtu" && tokens[1]) {
+      const mtu = Number(tokens[1]);
+      if (Number.isInteger(mtu) && mtu >= 576 && mtu <= 9000) target.tunMtu = mtu;
     } else if (cmd === "ping" && tokens[1]) {
       const n = Number.parseInt(tokens[1], 10);
       if (Number.isInteger(n) && n >= 0) target.ping = n;
@@ -129,7 +132,7 @@ function parsePushReplyDirectives(directives, target) {
  * Reliable OpenVPN control channel + TLS key-exchange + PUSH negotiation + key rotation.
  *
  * Emits:
- * - 'ready' ({ assignedIp, cipher, peerId, dnsServers, routes, ping, pingRestart, keyId, dataCipher })
+ * - 'ready' ({ assignedIp, tunMtu, cipher, peerId, dnsServers, routes, ping, pingRestart, keyId, dataCipher })
  * - 'rekey' ({ keyId, dataCipher })
  * - 'error' (Error)
  * - 'close' ()
@@ -871,8 +874,10 @@ class OvpnControlChannel extends EventEmitter {
 
     if (!this.initialReady) {
       this.initialReady = true;
+      const configuredMtu = this.config.tunMtu || 1500;
       this.emit("ready", {
         assignedIp: this.assignedIp || "10.8.0.2",
+        tunMtu: Math.min(configuredMtu, this.pushReplyState?.tunMtu ?? configuredMtu),
         cipher: this.negotiatedCipher,
         peerId: this.negotiatedPeerId,
         dnsServers: [...this.pushedDns],

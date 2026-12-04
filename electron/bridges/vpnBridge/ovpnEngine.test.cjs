@@ -329,6 +329,7 @@ async function startMockOpenVpnServer(options) {
     targetPort = 2222,
     dnsIp = null,
     dnsRecords = {},
+    pushedTunMtu = null,
     expectedUser = null,
     expectedPass = null,
   } = options;
@@ -466,6 +467,7 @@ async function startMockOpenVpnServer(options) {
             if (peerId !== null) directives.push(`peer-id ${peerId}`);
             if (useEkm) directives.push("key-derivation tls-ekm");
             if (dnsIp) directives.push(`dhcp-option DNS ${dnsIp}`);
+            if (pushedTunMtu !== null) directives.push(`tun-mtu ${pushedTunMtu}`);
 
             const keys = useEkm
               ? deriveEkmKeys(tlsServer, true)
@@ -634,7 +636,7 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     pki?.cleanup();
   });
 
-  it("connects via TCP + tls-auth + AES-256-GCM (P_DATA_V2), streams TCP echo through lwIP WASM, and reports ECONNREFUSED on closed port", async () => {
+  it("connects via TCP + tls-auth + AES-256-GCM (P_DATA_V2), streams TCP echo through lwIP WASM, and reports ECONNREFUSED on closed port", async (t) => {
     const server = await startMockOpenVpnServer({
       pki,
       proto: "tcp",
@@ -648,7 +650,7 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     });
 
     const client = new OpenVpnClient({
-      ovpnContent: buildClientOvpn({ pki, port: server.port, proto: "tcp", controlMode: "tls-auth" }),
+      ovpnContent: `${buildClientOvpn({ pki, port: server.port, proto: "tcp", controlMode: "tls-auth" })}\ntun-mtu 1200\n`,
       connectTimeoutMs: 5000,
     });
 
@@ -657,6 +659,7 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       assert.equal(snap.state, "connected");
       assert.equal(snap.assignedIp, "10.8.0.6");
       assert.equal(snap.cipher, "AES-256-GCM");
+      const onPacket = t.mock.method(client.stack, "onPacket");
 
       // Stream 256 KB through the encrypted OpenVPN tunnel & lwIP TCP stack
       const sock = await client.dialTcp("10.56.1.81", 2222, { timeoutMs: 5000 });
@@ -675,6 +678,10 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       });
 
       assert.ok(Buffer.concat(chunks).equals(payload), "Echoed TCP payload must match byte-for-byte");
+      const packets = onPacket.mock.calls.map(({ arguments: [packet] }) => packet);
+      const syn = packets.find((packet) => (packet[33] & 0x02) !== 0);
+      assert.equal(syn.readUInt16BE(42), 1160);
+      assert.equal(Math.max(...packets.map((packet) => packet.length)), 1200);
       sock.destroy();
 
       // Verify RST on closed port rejects cleanly with ECONNREFUSED
@@ -688,7 +695,7 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     }
   });
 
-  it("connects via UDP + tls-crypt + CHACHA20-POLY1305 + tls-ekm + auth-user-pass + VPN DNS resolution", async () => {
+  it("connects via UDP + tls-crypt + CHACHA20-POLY1305 + tls-ekm + auth-user-pass + VPN DNS resolution", async (t) => {
     const server = await startMockOpenVpnServer({
       pki,
       proto: "udp",
@@ -701,6 +708,7 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       targetPort: 5432,
       dnsIp: "10.9.0.50",
       dnsRecords: { "db.internal.corp": "10.9.0.50" },
+      pushedTunMtu: 1100,
       expectedUser: "alice",
       expectedPass: "s3cr3t!",
     });
@@ -724,6 +732,7 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       assert.equal(snap.state, "connected");
       assert.equal(snap.assignedIp, "10.9.0.12");
       assert.equal(snap.cipher, "CHACHA20-POLY1305");
+      const onPacket = t.mock.method(client.stack, "onPacket");
 
       // Dial using an internal hostname resolved ONLY by the pushed VPN DNS server
       const sock = await client.dialTcp("db.internal.corp", 5432, { timeoutMs: 5000 });
@@ -734,6 +743,9 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
         sock.write(msg);
       });
       assert.ok(reply.equals(msg));
+      const syn = onPacket.mock.calls.map(({ arguments: [packet] }) => packet)
+        .find((packet) => packet[9] === 6 && (packet[33] & 0x02) !== 0);
+      assert.equal(syn.readUInt16BE(42), 1060);
       sock.destroy();
     } finally {
       client.disconnect();
@@ -1991,6 +2003,35 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       assert.deepEqual(Buffer.concat(chunks), response);
     });
   }
+
+  it("validates TCP reset sequences against the receive window", (t) => {
+    const stack = new LwipTunStack({ ip: "10.8.0.2", onPacket() {} });
+    const challenge = t.mock.method(stack, "_sendPureAck", () => {});
+    const abort = t.mock.method(stack, "_abortConn", () => {});
+    const conn = {
+      state: "ESTABLISHED",
+      rcvNxt: 0xfffffff0,
+      wscaleEnabled: false,
+      recvQueueBytes: 65503,
+      oooQueueBytes: 0,
+    };
+
+    stack._handleTcpReset(conn, conn.rcvNxt - 1);
+    stack._handleTcpReset(conn, (conn.rcvNxt + 32) >>> 0);
+    assert.equal(challenge.mock.callCount(), 0);
+    assert.equal(abort.mock.callCount(), 0);
+
+    stack._handleTcpReset(conn, (conn.rcvNxt + 31) >>> 0);
+    assert.equal(challenge.mock.callCount(), 1);
+    assert.equal(abort.mock.callCount(), 0);
+
+    stack._handleTcpReset(conn, conn.rcvNxt);
+    assert.equal(abort.mock.callCount(), 1);
+    assert.equal(abort.mock.calls[0].arguments[1].code, "ECONNRESET");
+
+    stack._handleTcpReset({ ...conn, state: "TIME_WAIT" }, conn.rcvNxt);
+    assert.equal(abort.mock.callCount(), 1);
+  });
 
   it("retransmits the request and local FIN after the peer half-closes", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });

@@ -105,7 +105,10 @@ function registerWorkerHandlers(ipcMain, pool = defaultVpnTunnelPool) {
     if (sender && typeof sender.id === "number") {
       subscribedSenders.set(sender.id, sender);
     }
-    return pool.listStatuses();
+    const snapshot = pool.listStatuses();
+    // Send the snapshot on the same ordered channel as subsequent pool updates.
+    safeSend(sender, "netcatty:vpn:status", snapshot);
+    return snapshot;
   });
 
   ipcMain.handle("netcatty:vpn:unsubscribe", (event) => {
@@ -260,6 +263,7 @@ function registerHandlers(ipcMain, options = {}) {
         }
       }
       if (!terminalWorkerManager.isRunning?.()) {
+        safeSend(sender, "netcatty:vpn:status", []);
         return [];
       }
       return terminalWorkerManager.request("netcatty:vpn:subscribe", undefined, {
@@ -288,6 +292,12 @@ function registerHandlers(ipcMain, options = {}) {
     forwardToWorker("netcatty:vpn:cancelTest", { idleResult: () => false });
     forwardToWorker("netcatty:vpn:startRelay");
     forwardToWorker("netcatty:vpn:stopRelay", { idleResult: () => ({ ok: true }) });
+
+    terminalWorkerManager.onWorkerExit?.(() => {
+      for (const [id, sender] of subscribedSenders) {
+        if (!safeSend(sender, "netcatty:vpn:status", [])) subscribedSenders.delete(id);
+      }
+    });
 
     terminalWorkerManager.onWorkerStarted?.(() => {
       for (const sender of subscribedSenders.values()) {

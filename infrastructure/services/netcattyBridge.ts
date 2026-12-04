@@ -1,3 +1,5 @@
+import type { VpnTunnelStatus } from "../../domain/models";
+
 export type RemoteDesktopProtocol = "vnc" | "rdp";
 
 export type RemoteDesktopCertDecisionValue = "accept-once" | "accept-always" | "reject";
@@ -516,15 +518,15 @@ export interface VpnTestConnectionResult {
 export interface VpnBridgeApi {
   importOvpnFile(): Promise<VpnImportOvpnResult>;
   pickKeyFile(payload?: { title?: string }): Promise<VpnPickKeyFileResult>;
-  connect(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig): Promise<import("../../domain/models").VpnTunnelStatus>;
-  disconnect(profileId: string): Promise<import("../../domain/models").VpnTunnelStatus | null>;
+  connect(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig): Promise<VpnTunnelStatus>;
+  disconnect(profileId: string): Promise<VpnTunnelStatus | null>;
   disconnectAll(): Promise<boolean>;
-  listStatuses(): Promise<import("../../domain/models").VpnTunnelStatus[]>;
+  listStatuses(): Promise<VpnTunnelStatus[]>;
   testConnection(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig, testId?: string): Promise<VpnTestConnectionResult>;
   cancelTestConnection(testId?: string): Promise<boolean>;
-  subscribe(): Promise<import("../../domain/models").VpnTunnelStatus[]>;
+  subscribe(): Promise<VpnTunnelStatus[]>;
   unsubscribe(): Promise<boolean>;
-  onStatus(cb: (status: import("../../domain/models").VpnTunnelStatus) => void): () => void;
+  onStatus(cb: (update: VpnTunnelStatus | VpnTunnelStatus[]) => void): () => void;
 }
 
 declare global {

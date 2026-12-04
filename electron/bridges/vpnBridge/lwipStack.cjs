@@ -16,7 +16,8 @@ const TCP_PSH = 0x08;
 const TCP_ACK = 0x10;
 
 // Conservative MSS that fits cleanly inside OpenVPN TUN (1500 MTU) without fragmentation
-const LOCAL_MSS = 1360;
+const DEFAULT_LOCAL_MSS = 1360;
+const IPV4_TCP_HEADER_BYTES = 40;
 const LOCAL_WSCALE = 6; // 64x scaling -> up to 4 MiB window
 // 512 KiB receive window balances high throughput (~5+ MB/s at 90ms RTT) against
 // TCP-over-TCP bufferbloat when OpenVPN runs over TCP.
@@ -257,11 +258,15 @@ function decodeDnsAResponse(buf, expectedTxId) {
  */
 class LwipTunStack {
   /**
-   * @param {{ ip: string, onPacket: (pkt: Buffer) => void }} options
+   * @param {{ ip: string, mtu?: number, onPacket: (pkt: Buffer) => void }} options
    */
-  constructor({ ip, onPacket }) {
+  constructor({ ip, mtu = 1500, onPacket }) {
+    if (!Number.isInteger(mtu) || mtu < 576 || mtu > 65535) {
+      throw new RangeError("Invalid OpenVPN IPv4 tunnel MTU");
+    }
     this.ip = ip;
     this.ipBuf = parseIpv4Bytes(ip);
+    this.localMss = Math.min(DEFAULT_LOCAL_MSS, mtu - IPV4_TCP_HEADER_BYTES);
     this.onPacket = onPacket;
     this.closed = false;
     this.nextIpId = crypto.randomBytes(2).readUInt16BE(0);
@@ -575,7 +580,7 @@ class LwipTunStack {
   _sendSyn(conn) {
     // Options: MSS (4B) + NOP (1B) + WSCALE (3B) = 8B
     const synOptions = Buffer.from([
-      2, 4, (LOCAL_MSS >> 8) & 0xff, LOCAL_MSS & 0xff,
+      2, 4, (this.localMss >> 8) & 0xff, this.localMss & 0xff,
       1,
       3, 3, LOCAL_WSCALE,
     ]);
@@ -588,6 +593,20 @@ class LwipTunStack {
     });
   }
 
+  _handleTcpReset(conn, seq) {
+    // Both sides have already closed. Keep any unread response available.
+    if (conn.state === "TIME_WAIT") return;
+    const offset = seqDiff(seq, conn.rcvNxt);
+    if (offset === 0) {
+      const error = new Error(`read ECONNRESET ${conn.dstIp}:${conn.dstPort}`);
+      error.code = "ECONNRESET";
+      this._abortConn(conn, conn.localFinSent ? undefined : error);
+    } else if (offset > 0 && offset < this._computeAvailRecvWindow(conn)) {
+      // RFC 9293 challenge ACK for an in-window but non-exact reset.
+      this._sendPureAck(conn);
+    }
+  }
+
   _handleTcpPacket(conn, { seq, ack, flags, rawWin, options, payload }) {
     if (conn.closed || conn.state === "CLOSED") return;
 
@@ -598,7 +617,7 @@ class LwipTunStack {
 
     if (conn.state === "SYN_SENT") {
       if (isRst) {
-        if (!isAck || ack === conn.sndNxt) {
+        if (isAck && ack === conn.sndNxt) {
           const err = new Error(`connect ECONNREFUSED ${conn.dstIp}:${conn.dstPort}`);
           err.code = "ECONNREFUSED";
           this._rejectPending(conn, err);
@@ -607,7 +626,7 @@ class LwipTunStack {
       }
       if (isSyn && isAck && ack === conn.sndNxt) {
         if (options.mss && options.mss >= 536) {
-          conn.peerMss = Math.min(LOCAL_MSS, options.mss);
+          conn.peerMss = Math.min(this.localMss, options.mss);
         }
         if (options.wscale !== null) {
           conn.wscaleEnabled = true;
@@ -650,9 +669,7 @@ class LwipTunStack {
 
     // Established / closing states
     if (isRst) {
-      const resetErr = new Error(`read ECONNRESET ${conn.dstIp}:${conn.dstPort}`);
-      resetErr.code = "ECONNRESET";
-      this._abortConn(conn, conn.localFinSent ? undefined : resetErr);
+      this._handleTcpReset(conn, seq);
       return;
     }
 
@@ -1232,11 +1249,11 @@ class LwipTunStack {
         sndNxt: seqAdd(iss, 1),
         rcvNxt: 0,
         sndWnd: 65535,
-        peerMss: LOCAL_MSS,
+        peerMss: this.localMss,
         wscaleEnabled: false,
         localWscale: 0,
         peerWscale: 0,
-        cwnd: 16 * LOCAL_MSS,
+        cwnd: 16 * this.localMss,
         ssthresh: RCV_BUF_WSCALE,
         srtt: null,
         rttvar: 0,

@@ -49,19 +49,13 @@ function ensureSubscribed() {
   if (activeSubscribers !== 1) return;
   const vpn = netcattyBridge.get()?.vpn;
   if (!vpn) return;
-  ipcUnsubscribe = vpn.onStatus((status) => {
-    applyStatusUpdate(status);
+  ipcUnsubscribe = vpn.onStatus((update) => {
+    if (Array.isArray(update)) replaceStatuses(update);
+    else applyStatusUpdate(update);
   });
-  void vpn
-    .subscribe()
-    .then((initial) => {
-      if (Array.isArray(initial)) {
-        replaceStatuses(initial);
-      }
-    })
-    .catch(() => {
-      // Ignore bridge unavailable in web/test mode
-    });
+  void vpn.subscribe().catch(() => {
+    // Ignore bridge unavailable in web/test mode
+  });
 }
 
 function releaseSubscription() {
@@ -111,9 +105,7 @@ export function useVpnTunnels() {
       throw new Error("VPN profile configuration is incomplete or encrypted.");
     }
     try {
-      const status = await vpn.connect(runtime);
-      if (status) applyStatusUpdate(status);
-      return status;
+      return await vpn.connect(runtime);
     } catch (err) {
       throw new Error(cleanIpcErrorMessage(err));
     }
@@ -122,8 +114,7 @@ export function useVpnTunnels() {
   const disconnectVpn = useCallback(async (profileId: string): Promise<void> => {
     const vpn = netcattyBridge.get()?.vpn;
     if (!vpn) return;
-    const status = await vpn.disconnect(profileId);
-    if (status) applyStatusUpdate(status);
+    await vpn.disconnect(profileId);
   }, []);
 
   const testVpnConnection = useCallback(
