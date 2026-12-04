@@ -43,6 +43,35 @@ function requireLocalEncryptionKey(manager: any): CryptoKey {
 }
 
 /**
+ * A provider baseline is only trusted for the connection that produced it.
+ * Released clients cannot clear IndexedDB, so a bucket/account change made by
+ * an older client would otherwise leave the previous target's baseline trusted
+ * after re-upgrade. New baselines stamp a hash of the current connection and
+ * reads drop a baseline whose stamp no longer matches.
+ */
+export function convergentProviderBaselineIdentityKey(provider: CloudProvider): string {
+  return `${SYNC_STORAGE_KEYS.CONVERGENT_PROVIDER_BASELINE}_${provider}:identity`;
+}
+
+function currentProviderIdentity(manager: any, provider: CloudProvider): string | null {
+  const connection = manager?.state?.providers?.[provider];
+  if (!connection) return null;
+  return JSON.stringify({
+    account: connection.account,
+    config: connection.config,
+    credential: connection.credential,
+    resourceId: connection.resourceId,
+  });
+}
+
+async function providerIdentityHash(manager: any, provider: CloudProvider): Promise<string | null> {
+  const identity = currentProviderIdentity(manager, provider);
+  if (identity === null) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
  * Convergent state outgrows the Chromium DOM Storage quota once AI chat
  * history is synced, so the encrypted replica and provider baselines live in
  * IndexedDB when it is available (#4661). A downgraded client may still write
@@ -76,9 +105,34 @@ interface ConvergentRecordMergeOptions<T> {
   /** True when the localStorage copy is strictly newer than the IndexedDB copy. */
   isLegacyNewer: (candidate: T, current: T) => boolean;
   invalidLegacyMessage: string;
+  /**
+   * Keep a mirrored localStorage copy. Older clients can only read
+   * localStorage, so the small convergent replica must stay readable there
+   * across a rollback. Large provider baselines are not mirrored.
+   */
+  keepLegacyCopy: boolean;
+  /** Rejects an IndexedDB copy that is no longer trusted for this connection. */
+  validateIdbValue?: (value: T) => Promise<boolean>;
+  /** Writes any sidecar state needed before a legacy value becomes authoritative. */
+  beforePersistLegacy?: () => Promise<void>;
 }
 
 const MAX_MERGE_ATTEMPTS = 3;
+
+function writeLegacyCopy(manager: any, storageKey: string, encoded: string): void {
+  try {
+    if ((manager.loadFromStorage(storageKey) as unknown) !== encoded) {
+      manager.saveToStorage(storageKey, encoded);
+    }
+  } catch (writeError) {
+    // Mirrors are best-effort: IndexedDB remains authoritative when the
+    // localStorage quota is exhausted.
+    console.warn(
+      `[CloudSyncManager] Failed to mirror convergent sync record ${storageKey} to localStorage`,
+      writeError,
+    );
+  }
+}
 
 function removeLegacyIfUnchanged(
   manager: any,
@@ -131,9 +185,26 @@ async function readConvergentRecordWithMerge<T>(
     const idbValue = idbEncoded !== null ? await decode(idbEncoded, encryptionKey) : null;
     if (idbValue === null && legacy === null) return null;
 
+    if (idbValue !== null && options.validateIdbValue) {
+      let trusted = false;
+      try {
+        trusted = await options.validateIdbValue(idbValue);
+      } catch (validationError) {
+        console.warn(
+          `[CloudSyncManager] Failed to validate convergent sync record ${storageKey}; refusing to trust it`,
+          validationError,
+        );
+      }
+      if (!trusted) {
+        if (legacy !== null) removeLegacyIfUnchanged(manager, storageKey, legacy.encoded);
+        return null;
+      }
+    }
+
     if (idbValue === null) {
       if (idbReadable && legacy !== null) {
         try {
+          await options.beforePersistLegacy?.();
           const migrated = await idbPutSyncBlobIfAbsent(
             storageKey,
             legacy.encoded,
@@ -143,7 +214,11 @@ async function readConvergentRecordWithMerge<T>(
             // A concurrent IndexedDB write appeared after our read; compare again.
             continue;
           }
-          removeLegacyIfUnchanged(manager, storageKey, legacy.encoded);
+          if (options.keepLegacyCopy) {
+            writeLegacyCopy(manager, storageKey, legacy.encoded);
+          } else {
+            removeLegacyIfUnchanged(manager, storageKey, legacy.encoded);
+          }
         } catch (migrateError) {
           // Keep using the readable local copy; the next read retries the
           // migration instead of failing the whole load on a transient write.
@@ -156,12 +231,19 @@ async function readConvergentRecordWithMerge<T>(
       return legacy?.value ?? null;
     }
 
-    if (legacy === null) return idbValue;
+    if (legacy === null) {
+      if (options.keepLegacyCopy) writeLegacyCopy(manager, storageKey, idbEncoded as string);
+      return idbValue;
+    }
 
     if (!isLegacyNewer(legacy.value, idbValue)) {
       // The IndexedDB copy is current; the localStorage copy is a stale
-      // fallback from an older client.
-      removeLegacyIfUnchanged(manager, storageKey, legacy.encoded);
+      // fallback from an older client (or its mirror needs refreshing).
+      if (options.keepLegacyCopy) {
+        writeLegacyCopy(manager, storageKey, idbEncoded as string);
+      } else {
+        removeLegacyIfUnchanged(manager, storageKey, legacy.encoded);
+      }
       return idbValue;
     }
 
@@ -174,6 +256,7 @@ async function readConvergentRecordWithMerge<T>(
     try {
       // Compare-and-swap so a concurrent writer cannot be overwritten, then
       // reclaim the legacy key only when it is still the value we migrated.
+      await options.beforePersistLegacy?.();
       await commitSyncBaseline(
         [{ key: storageKey, expected: idbEncoded, value: legacy.encoded }],
         () => undefined,
@@ -182,7 +265,11 @@ async function readConvergentRecordWithMerge<T>(
       // IndexedDB changed between our read and commit; merge the new winner.
       continue;
     }
-    removeLegacyIfUnchanged(manager, storageKey, legacy.encoded);
+    if (options.keepLegacyCopy) {
+      writeLegacyCopy(manager, storageKey, legacy.encoded);
+    } else {
+      removeLegacyIfUnchanged(manager, storageKey, legacy.encoded);
+    }
     return legacy.value;
   }
 
@@ -218,6 +305,27 @@ async function decodeConvergentReplica(
   };
 }
 
+async function mirrorReplicaIfNotNewer(
+  manager: any,
+  storageKey: string,
+  encrypted: string,
+  updatedAt: number,
+  key: CryptoKey,
+): Promise<void> {
+  const legacyRaw = manager.loadFromStorage(storageKey) as unknown;
+  if (typeof legacyRaw === 'string') {
+    try {
+      const legacy = await decodeConvergentReplica(legacyRaw, key);
+      // Preserve a newer write made by a downgraded client.
+      if (legacy.updatedAt > updatedAt) return;
+    } catch {
+      // Never overwrite a local copy we cannot evaluate.
+      return;
+    }
+  }
+  writeLegacyCopy(manager, storageKey, encrypted);
+}
+
 export async function saveConvergentReplicaImpl(
   this: any,
   record: ConvergentReplicaRecordV2,
@@ -229,15 +337,19 @@ export async function saveConvergentReplicaImpl(
     state: canonicalizeConvergentSyncState(record.state),
     updatedAt: record.updatedAt,
   };
-  await saveEncryptedConvergentRecord(
-    this,
-    SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
-    await encryptLocalStorageValue(normalized, requireLocalEncryptionKey(this)),
-    {
-      idbLabel: 'convergent sync replica',
-      localErrorMessage: 'Unable to persist convergent sync replica',
-    },
-  );
+  const storageKey = SYNC_STORAGE_KEYS.CONVERGENT_REPLICA;
+  const encryptionKey = requireLocalEncryptionKey(this);
+  const encrypted = await encryptLocalStorageValue(normalized, encryptionKey);
+  if (isSyncBlobIdbAvailable()) {
+    await idbPutSyncBlob(storageKey, encrypted, { errorLabel: 'convergent sync replica' });
+    // Older clients can only read localStorage, so keep the small replica
+    // mirrored there unless they wrote something newer.
+    await mirrorReplicaIfNotNewer(this, storageKey, encrypted, normalized.updatedAt, encryptionKey);
+    return;
+  }
+  if (this.saveToStorage(storageKey, encrypted) === false) {
+    throw new Error('Unable to persist convergent sync replica');
+  }
 }
 
 export async function loadConvergentReplicaImpl(this: any): Promise<ConvergentReplicaRecordV2 | null> {
@@ -246,6 +358,7 @@ export async function loadConvergentReplicaImpl(this: any): Promise<ConvergentRe
     decode: decodeConvergentReplica,
     isLegacyNewer: (candidate, current) => candidate.updatedAt > current.updatedAt,
     invalidLegacyMessage: 'Convergent replica record is invalid',
+    keepLegacyCopy: true,
   });
 }
 
@@ -277,6 +390,19 @@ export async function saveConvergentProviderBaselineImpl(
     materializedPayload: stripConvergentSyncEnvelope(baseline.materializedPayload),
     state: canonicalizeConvergentSyncState(baseline.state),
   };
+  if (isSyncBlobIdbAvailable()) {
+    const identity = await providerIdentityHash(this, baseline.provider);
+    if (identity) {
+      // Stamp the connection before the baseline so a later bucket/account
+      // change can invalidate this trust anchor even if the released client
+      // changed it and could only clear localStorage.
+      await idbPutSyncBlob(
+        convergentProviderBaselineIdentityKey(baseline.provider),
+        identity,
+        { errorLabel: `convergent baseline identity for ${baseline.provider}` },
+      );
+    }
+  }
   await saveEncryptedConvergentRecord(
     this,
     this.convergentProviderBaselineKey(baseline.provider),
@@ -292,8 +418,10 @@ export async function loadConvergentProviderBaselineImpl(
   this: any,
   provider: CloudProvider,
 ): Promise<ConvergentProviderBaselineV2 | null> {
+  const identityKey = convergentProviderBaselineIdentityKey(provider);
+  const storageKey = this.convergentProviderBaselineKey(provider);
   return readConvergentRecordWithMerge<ConvergentProviderBaselineV2>(this, {
-    storageKey: this.convergentProviderBaselineKey(provider),
+    storageKey,
     decode: decodeConvergentBaseline(provider),
     isLegacyNewer: (candidate, current) => (
       candidate.remoteUpdatedAt !== current.remoteUpdatedAt
@@ -301,19 +429,67 @@ export async function loadConvergentProviderBaselineImpl(
         : candidate.remoteVersion > current.remoteVersion
     ),
     invalidLegacyMessage: `Convergent baseline for ${provider} is invalid`,
+    keepLegacyCopy: false,
+    validateIdbValue: async () => {
+      const currentIdentity = await providerIdentityHash(this, provider);
+      if (currentIdentity === null) return true;
+      let storedIdentity: string | null = null;
+      try {
+        storedIdentity = await idbGetSyncBlob(identityKey);
+      } catch (error) {
+        console.warn(
+          `[CloudSyncManager] Failed to read convergent baseline identity for ${provider}`,
+          error,
+        );
+        return false;
+      }
+      if (storedIdentity === currentIdentity) return true;
+      // The connection changed while a released client could only reach
+      // localStorage. Drop the previous target's baseline instead of reusing
+      // its data with the new bucket/account.
+      try {
+        await idbDeleteSyncBlobs([storageKey, identityKey]);
+      } catch (deleteError) {
+        console.warn(
+          `[CloudSyncManager] Failed to drop stale convergent baseline for ${provider}`,
+          deleteError,
+        );
+      }
+      return false;
+    },
+    beforePersistLegacy: async () => {
+      const identity = await providerIdentityHash(this, provider);
+      if (identity) {
+        await idbPutSyncBlob(identityKey, identity, {
+          errorLabel: `convergent baseline identity for ${provider}`,
+        });
+      }
+    },
   });
 }
 
-function convergentStorageKeys(manager: any): string[] {
-  const keys = new Set<string>([SYNC_STORAGE_KEYS.CONVERGENT_REPLICA]);
+function convergentProviders(manager: any): CloudProvider[] {
   const providers = new Set<CloudProvider>(listedProviders(manager));
   if (typeof manager?.listRegisteredPluginProviderIds === 'function') {
     for (const id of manager.listRegisteredPluginProviderIds()) {
       providers.add(id as CloudProvider);
     }
   }
-  for (const provider of providers) {
+  return [...providers];
+}
+
+function convergentStorageKeys(manager: any): string[] {
+  const keys = new Set<string>([SYNC_STORAGE_KEYS.CONVERGENT_REPLICA]);
+  for (const provider of convergentProviders(manager)) {
     keys.add(manager.convergentProviderBaselineKey(provider));
+  }
+  return [...keys];
+}
+
+function convergentIdbStorageKeys(manager: any): string[] {
+  const keys = new Set<string>(convergentStorageKeys(manager));
+  for (const provider of convergentProviders(manager)) {
+    keys.add(convergentProviderBaselineIdentityKey(provider));
   }
   return [...keys];
 }
@@ -323,14 +499,14 @@ export async function clearConvergentSyncStorageImpl(
   confirmed: boolean,
 ): Promise<void> {
   if (!confirmed) throw new Error('Explicit confirmation is required to remove convergent sync state');
-  const keys = convergentStorageKeys(this);
-  for (const key of keys) {
+  const localKeys = convergentStorageKeys(this);
+  for (const key of localKeys) {
     this.removeFromStorage(key);
   }
   // A confirmed downgrade must not report success while trusted v2 state can
   // still be read back, so surface IndexedDB deletion failures to the caller.
   if (isSyncBlobIdbAvailable()) {
-    await idbDeleteSyncBlobs(keys);
+    await idbDeleteSyncBlobs(convergentIdbStorageKeys(this));
   }
 }
 

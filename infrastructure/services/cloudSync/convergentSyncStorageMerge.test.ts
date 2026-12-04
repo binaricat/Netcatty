@@ -5,6 +5,7 @@ import { createConvergentSyncStateFromPayload } from '../../../domain/convergent
 import { SYNC_STORAGE_KEYS, type MasterKeyConfig, type SyncPayload } from '../../../domain/sync.ts';
 import {
   clearConvergentSyncStorageImpl,
+  convergentProviderBaselineIdentityKey,
   loadConvergentProviderBaselineImpl,
   loadConvergentReplicaImpl,
   reencryptSyncStorageImpl,
@@ -75,6 +76,7 @@ function baselineRecord(
   state: ReturnType<typeof createConvergentSyncStateFromPayload>,
   remoteUpdatedAt = NOW,
   remoteVersion = 7,
+  materializedPayload: SyncPayload = payload(),
 ) {
   return {
     schemaVersion: 2 as const,
@@ -82,9 +84,16 @@ function baselineRecord(
     remoteVersion,
     remoteUpdatedAt,
     remoteDeviceId: 'device-b',
-    materializedPayload: payload(),
+    materializedPayload,
     state,
   };
+}
+
+function withProvider(
+  subject: ReturnType<typeof manager>,
+  config: Record<string, unknown>,
+): void {
+  (subject.state as { providers?: Record<string, unknown> }).providers = { s3: { config } };
 }
 
 test('convergent replica and provider baselines persist in IndexedDB', async () => {
@@ -98,7 +107,7 @@ test('convergent replica and provider baselines persist in IndexedDB', async () 
     await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state, updatedAt: NOW });
     await saveConvergentProviderBaselineImpl.call(subject, baselineRecord(state));
 
-    assert.equal(storage.has(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), false);
+    assert.equal(typeof storage.get(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), 'string');
     assert.equal(storage.has(baselineKey), false);
     assert.equal(typeof await idbGetSyncBlob(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), 'string');
     assert.equal(typeof await idbGetSyncBlob(baselineKey), 'string');
@@ -126,7 +135,7 @@ test('legacy localStorage records migrate to IndexedDB on first read', async () 
     assert.deepEqual((await loadConvergentReplicaImpl.call(subject))?.state, state);
     assert.equal((await loadConvergentProviderBaselineImpl.call(subject, 's3'))?.remoteVersion, 7);
 
-    assert.equal(storage.has(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), false);
+    assert.equal(typeof storage.get(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), 'string');
     assert.equal(storage.has(baselineKey), false);
     assert.equal(typeof await idbGetSyncBlob(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), 'string');
     assert.equal(typeof await idbGetSyncBlob(baselineKey), 'string');
@@ -153,7 +162,13 @@ test('a newer downgraded-client replica beats the stale IndexedDB copy', async (
     );
 
     assert.equal((await loadConvergentReplicaImpl.call(subject))?.updatedAt, NOW + 5_000);
-    assert.equal(storage.has(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), false);
+    // The replica stays readable from localStorage for a later rollback.
+    const mirrored = storage.get(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA) as string;
+    assert.equal(typeof mirrored, 'string');
+    assert.equal(
+      (await decryptLocalStorageValue<{ updatedAt: number }>(mirrored, encryptionKey)).updatedAt,
+      NOW + 5_000,
+    );
     const migrated = await idbGetSyncBlob(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA);
     assert.equal(
       (await decryptLocalStorageValue<{ updatedAt: number }>(migrated as string, encryptionKey)).updatedAt,
@@ -162,7 +177,7 @@ test('a newer downgraded-client replica beats the stale IndexedDB copy', async (
   });
 });
 
-test('a stale downgraded-client replica is reclaimed when IndexedDB is newer', async () => {
+test('a stale downgraded-client replica mirror is refreshed when IndexedDB is newer', async () => {
   await withFakeIndexedDb(async () => {
     const storage = new Map<string, unknown>();
     const encryptionKey = await key();
@@ -176,7 +191,12 @@ test('a stale downgraded-client replica is reclaimed when IndexedDB is newer', a
     );
 
     assert.equal((await loadConvergentReplicaImpl.call(subject))?.updatedAt, NOW + 5_000);
-    assert.equal(storage.has(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA), false);
+    const mirrored = storage.get(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA) as string;
+    assert.equal(typeof mirrored, 'string');
+    assert.equal(
+      (await decryptLocalStorageValue<{ updatedAt: number }>(mirrored, encryptionKey)).updatedAt,
+      NOW + 5_000,
+    );
   });
 });
 
@@ -276,5 +296,119 @@ test('master key rotation re-encrypts both IndexedDB and legacy copies', async (
     // The newer legacy write survives rotation and still wins on load.
     subject.state.unlockedKey.derivedKey = newKey;
     assert.equal((await loadConvergentReplicaImpl.call(subject))?.updatedAt, NOW + 5_000);
+  });
+});
+
+test('the released client can still read the replica after an upgrade', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    storage.set(
+      SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
+      await encryptLocalStorageValue({ schemaVersion: 2, state, updatedAt: NOW }, encryptionKey),
+    );
+
+    await loadConvergentReplicaImpl.call(subject);
+
+    // v1.2.1 only reads localStorage; its reader must keep working.
+    const releasedReaderCopy = storage.get(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA) as string;
+    assert.equal(typeof releasedReaderCopy, 'string');
+    assert.equal(
+      (await decryptLocalStorageValue<{ updatedAt: number }>(releasedReaderCopy, encryptionKey)).updatedAt,
+      NOW,
+    );
+  });
+});
+
+test('a provider baseline is trusted while its connection identity matches', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    withProvider(subject, { bucket: 'A' });
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+
+    await saveConvergentProviderBaselineImpl.call(subject, baselineRecord(state));
+    assert.equal(
+      typeof await idbGetSyncBlob(convergentProviderBaselineIdentityKey('s3')),
+      'string',
+    );
+
+    const loaded = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+    assert.equal(loaded?.provider, 's3');
+    assert.equal(loaded?.remoteVersion, 7);
+  });
+});
+
+test('a baseline is dropped when a released client changes the bucket', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    withProvider(subject, { bucket: 'A' });
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+    const identityKey = convergentProviderBaselineIdentityKey('s3');
+
+    await saveConvergentProviderBaselineImpl.call(subject, baselineRecord(state));
+    assert.equal(typeof await idbGetSyncBlob(baselineKey), 'string');
+    assert.equal(typeof await idbGetSyncBlob(identityKey), 'string');
+
+    // Simulate v1.2.1 disconnect/connect to bucket B. It can only touch
+    // localStorage, so the IndexedDB baseline and stamp remain.
+    withProvider(subject, { bucket: 'B' });
+
+    assert.equal(await loadConvergentProviderBaselineImpl.call(subject, 's3'), null);
+    assert.equal(await idbGetSyncBlob(baselineKey), null);
+    assert.equal(await idbGetSyncBlob(identityKey), null);
+  });
+});
+
+test('bucket invalidation also drops a chat history larger than the localStorage quota', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    withProvider(subject, { bucket: 'A' });
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+    const bigPayload: SyncPayload = {
+      ...payload(),
+      settings: { customCSS: 'x'.repeat(6_000_000) },
+    };
+
+    await saveConvergentProviderBaselineImpl.call(
+      subject,
+      baselineRecord(state, NOW, 7, bigPayload),
+    );
+    // The large baseline lives only in IndexedDB.
+    assert.equal(storage.has(baselineKey), false);
+    assert.equal(typeof await idbGetSyncBlob(baselineKey), 'string');
+
+    withProvider(subject, { bucket: 'B' });
+    assert.equal(await loadConvergentProviderBaselineImpl.call(subject, 's3'), null);
+    assert.equal(await idbGetSyncBlob(baselineKey), null);
+  });
+});
+
+test('migrating a legacy baseline stamps the current connection identity', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    withProvider(subject, { bucket: 'A' });
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+    const identityKey = convergentProviderBaselineIdentityKey('s3');
+    storage.set(baselineKey, await encryptLocalStorageValue(baselineRecord(state), encryptionKey));
+
+    assert.equal((await loadConvergentProviderBaselineImpl.call(subject, 's3'))?.remoteVersion, 7);
+    assert.equal(typeof await idbGetSyncBlob(baselineKey), 'string');
+    assert.equal(typeof await idbGetSyncBlob(identityKey), 'string');
+
+    withProvider(subject, { bucket: 'B' });
+    assert.equal(await loadConvergentProviderBaselineImpl.call(subject, 's3'), null);
   });
 });

@@ -29,16 +29,18 @@ import {
   unregisterPluginProviderIdImpl,
 } from './stateAndSecurityMethods';
 import { deleteSyncBlobsFromIdb } from './syncBlobIdbStorage';
+import { convergentProviderBaselineIdentityKey } from './convergentSyncStorageMethods';
 
 const SYNC_REMOTE_ANCHOR_STORAGE_KEY = 'netcatty_sync_remote_anchor_v1';
 
 export function clearProviderMergeStateImpl(this: any, provider: CloudProvider): Promise<void> {
   const baseKey = this.syncBaseKey(provider);
   const baselineKey = this.convergentProviderBaselineKey(provider);
+  const baselineIdentityKey = convergentProviderBaselineIdentityKey(provider);
   this.removeFromStorage(baseKey);
   this.removeFromStorage(baselineKey);
   this.clearSyncAnchor(provider);
-  return deleteSyncBlobsFromIdb([baseKey, baselineKey]);
+  return deleteSyncBlobsFromIdb([baseKey, baselineKey, baselineIdentityKey]);
 }
 
 export async function startProviderAuthImpl(this: any,
