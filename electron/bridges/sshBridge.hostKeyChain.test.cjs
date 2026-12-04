@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const { EventEmitter } = require("node:events");
 const Module = require("node:module");
+const { PassThrough } = require("node:stream");
 
 function makeRawPublicKey(keyType, body = "trusted jump host key") {
   const type = Buffer.from(keyType);
@@ -67,8 +68,7 @@ function loadBridgeWithMockedSsh2(t) {
       if (MockSSHClient.stalledForwardTargets.has(_dstHost)) {
         return;
       }
-      const stream = new EventEmitter();
-      stream.destroy = () => {};
+      const stream = new PassThrough({ allowHalfOpen: true });
       setImmediate(() => cb(null, stream));
     }
 
@@ -362,4 +362,22 @@ test("jump-host chain connections stop when hop host keys are rejected", async (
     sender.sent.filter((message) => message.channel === "netcatty:host-key:verify").length,
     1,
   );
+});
+
+test("a jump tunnel used as an SSH transport closes its writable half when the target sends EOF", async (t) => {
+  const { bridge } = loadBridgeWithMockedSsh2(t);
+  const { socket } = await bridge.connectThroughChain(
+    { sender: makeSender() },
+    { verifyHostKeys: false, _defaultKeys: [] },
+    [{ hostname: "jump.example.com", username: "alice", password: "test", useSshAgent: false }],
+    "target.example.com",
+    22,
+    "rebooted-target",
+  );
+
+  assert.equal(socket.writableEnded, false);
+  socket.resume();
+  socket.push(null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(socket.writableEnded, true);
 });
