@@ -203,3 +203,64 @@ test("healPoisonedSecretsForMerge preserves explicit preferred credential deleti
   assert.equal(healed.hosts[0]?.password, undefined);
   assert.equal(healed.hosts[0]?.label, "renamed-on-poisoned-device");
 });
+
+test("VPN profile encrypted placeholders are detected, stripped, and healed across sync", () => {
+  const poisoned = samplePayload({
+    vpnProfiles: [{
+      id: "vpn-1",
+      label: "Corp VPN",
+      protocol: "openvpn",
+      openvpn: {
+        ovpnContent: ENC,
+        password: ENC,
+        privateKeyPassphrase: ENC,
+      },
+      createdAt: 1,
+      updatedAt: 2,
+    }],
+  });
+
+  const paths = findSyncPayloadEncryptedCredentialPaths(poisoned);
+  assert.ok(paths.includes("vpnProfiles[0].openvpn.ovpnContent"));
+  assert.ok(paths.includes("vpnProfiles[0].openvpn.password"));
+  assert.ok(paths.includes("vpnProfiles[0].openvpn.privateKeyPassphrase"));
+
+  const stripped = stripSyncPayloadEncryptedCredentials(poisoned);
+  assert.equal(stripped.vpnProfiles?.[0]?.openvpn?.ovpnContent, "");
+  assert.equal(stripped.vpnProfiles?.[0]?.openvpn?.password, undefined);
+  assert.equal(stripped.vpnProfiles?.[0]?.openvpn?.privateKeyPassphrase, undefined);
+
+  const preferred = samplePayload({
+    vpnProfiles: [{
+      id: "vpn-1",
+      label: "Corp VPN",
+      protocol: "openvpn",
+      openvpn: {
+        ovpnContent: "client\nremote vpn.example.com 1194\n",
+        password: "vpn-password",
+        privateKeyPassphrase: ENC,
+      },
+      createdAt: 1,
+      updatedAt: 2,
+    }],
+  });
+  const fallback = samplePayload({
+    vpnProfiles: [{
+      id: "vpn-1",
+      label: "Corp VPN",
+      protocol: "openvpn",
+      openvpn: {
+        ovpnContent: "fallback-ovpn",
+        password: "fallback-password",
+        privateKeyPassphrase: "fallback-passphrase",
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    }],
+  });
+
+  const healed = healPoisonedSecretsForMerge(poisoned, preferred, fallback);
+  assert.equal(healed.vpnProfiles?.[0]?.openvpn?.ovpnContent, "client\nremote vpn.example.com 1194\n");
+  assert.equal(healed.vpnProfiles?.[0]?.openvpn?.password, "vpn-password");
+  assert.equal(healed.vpnProfiles?.[0]?.openvpn?.privateKeyPassphrase, "fallback-passphrase");
+});

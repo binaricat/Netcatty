@@ -1621,4 +1621,88 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
       await server.close();
     }
   });
+
+  it("requires serverAuth EKU even when ext_key_usage is absent and rejects ProxyCommand+VPN", async () => {
+    const { OvpnControlChannel } = require("./ovpnControlChannel.cjs");
+    const { createRoutedSocket } = require("../proxyUtils.cjs");
+
+    const ch = new OvpnControlChannel({
+      parsedConfig: { remoteCertTls: "server", verifyX509Name: null },
+      proto: "udp",
+      sendRawPacket: () => {},
+    });
+
+    assert.ok(ch._verifyServerCert("", { subject: { CN: "vpn" } }) instanceof Error, "absent EKU must fail remote-cert-tls server");
+    assert.ok(ch._verifyServerCert("", { subject: { CN: "vpn" }, ext_key_usage: [] }) instanceof Error, "empty EKU must fail");
+    assert.equal(ch._verifyServerCert("", { subject: { CN: "vpn" }, ext_key_usage: ["1.3.6.1.5.5.7.3.1"] }), undefined);
+
+    await assert.rejects(
+      () =>
+        createRoutedSocket({
+          vpnConfig: { profileId: "v1", protocol: "openvpn", ovpnContent: "client\nremote 127.0.0.1 1194\n" },
+          proxyConfig: { type: "command", command: "nc %h %p" },
+          targetHost: "10.0.0.1",
+          targetPort: 22,
+        }),
+      /ProxyCommand cannot be combined with a Netcatty VPN/i,
+    );
+  });
+
+  it("acknowledges payload-free TCP keepalive probes (seq = rcvNxt - 1)", async () => {
+    const sentPackets = [];
+    const stack = new LwipTunStack({
+      ip: "10.8.0.2",
+      onPacket: (pkt) => sentPackets.push(Buffer.from(pkt)),
+    });
+
+    const dialPromise = stack.connectTcp("10.8.0.1", 5900, { timeoutMs: 2000 });
+    const synPkt = sentPackets[0];
+    const ihl = (synPkt[0] & 0x0f) * 4;
+    const srcPort = synPkt.readUInt16BE(ihl);
+    const clientIsn = synPkt.readUInt32BE(ihl + 4);
+    const serverIsn = 0x22334455;
+
+    const sum16 = (buf) => {
+      let s = 0;
+      for (let i = 0; i + 1 < buf.length; i += 2) s += buf.readUInt16BE(i);
+      if (buf.length & 1) s += buf[buf.length - 1] << 8;
+      while (s >>> 16) s = (s & 0xffff) + (s >>> 16);
+      return (~s) & 0xffff;
+    };
+    const buildServerSeg = (seq, ack, flags) => {
+      const ipHdr = Buffer.alloc(20);
+      ipHdr[0] = 0x45;
+      ipHdr.writeUInt16BE(40, 2);
+      ipHdr[8] = 64;
+      ipHdr[9] = 6;
+      Buffer.from([10, 8, 0, 1]).copy(ipHdr, 12);
+      Buffer.from([10, 8, 0, 2]).copy(ipHdr, 16);
+      const tcpHdr = Buffer.alloc(20);
+      tcpHdr.writeUInt16BE(5900, 0);
+      tcpHdr.writeUInt16BE(srcPort, 2);
+      tcpHdr.writeUInt32BE(seq >>> 0, 4);
+      tcpHdr.writeUInt32BE(ack >>> 0, 8);
+      tcpHdr[12] = 0x50;
+      tcpHdr[13] = flags;
+      tcpHdr.writeUInt16BE(65535, 14);
+      ipHdr.writeUInt16BE(sum16(ipHdr), 10);
+      const pseudo = Buffer.concat([ipHdr.subarray(12, 20), Buffer.from([0, 6, 0, 20]), tcpHdr]);
+      tcpHdr.writeUInt16BE(sum16(pseudo), 16);
+      return Buffer.concat([ipHdr, tcpHdr]);
+    };
+
+    stack.injectPacket(buildServerSeg(serverIsn, clientIsn + 1, 0x12)); // SYN-ACK
+    const sock = await dialPromise;
+    assert.equal(sentPackets.length, 2);
+
+    // Inject zero-payload TCP keepalive probe: seq = rcvNxt - 1 = serverIsn, flags = ACK
+    stack.injectPacket(buildServerSeg(serverIsn, clientIsn + 1, 0x10));
+    assert.equal(sentPackets.length, 3, "payload-free TCP keepalive probe must be ACKed immediately");
+    const kaAck = sentPackets[2];
+    const kaIhl = (kaAck[0] & 0x0f) * 4;
+    assert.equal(kaAck.readUInt32BE(kaIhl + 8), (serverIsn + 1) >>> 0);
+
+    sock.destroy();
+    stack.close();
+  });
 });

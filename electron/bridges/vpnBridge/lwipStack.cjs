@@ -831,6 +831,9 @@ class LwipTunStack {
         }
         needImmediateAck = true;
       }
+    } else if (!isFin && seqLt(seq, conn.rcvNxt)) {
+      // Payload-free TCP keepalive probe (e.g. seq === rcvNxt - 1) -> ACK immediately
+      needImmediateAck = true;
     }
 
     // Record FIN sequence if present

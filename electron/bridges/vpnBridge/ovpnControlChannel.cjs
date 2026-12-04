@@ -447,8 +447,9 @@ class OvpnControlChannel extends EventEmitter {
   _verifyServerCert(_host, cert) {
     if (this.config.remoteCertTls === "server") {
       const eku = cert?.ext_key_usage;
-      // OpenVPN checks Extended Key Usage for serverAuth OID (1.3.6.1.5.5.7.3.1) when present
-      if (Array.isArray(eku) && eku.length > 0 && !eku.includes("1.3.6.1.5.5.7.3.1")) {
+      // OpenVPN requires Extended Key Usage to include serverAuth OID (1.3.6.1.5.5.7.3.1);
+      // absent EKU must not pass remote-cert-tls server.
+      if (!Array.isArray(eku) || !eku.includes("1.3.6.1.5.5.7.3.1")) {
         return new Error(
           "Server certificate failed remote-cert-tls server check (missing TLS Web Server Authentication EKU)",
         );
@@ -532,10 +533,15 @@ class OvpnControlChannel extends EventEmitter {
       },
     });
 
+    const clientCertChain =
+      this.config.cert && this.config.extraCerts
+        ? `${this.config.cert.trimEnd()}\n${this.config.extraCerts.trimStart()}`
+        : this.config.cert || undefined;
+
     const tlsOpts = {
       socket: this.tlsTransport,
       ca: this.config.ca || undefined,
-      cert: this.config.cert || undefined,
+      cert: clientCertChain,
       key: this.config.key || undefined,
       passphrase: this.privateKeyPassphrase,
       rejectUnauthorized: true,

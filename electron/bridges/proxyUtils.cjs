@@ -264,6 +264,11 @@ function createRoutedSocket({ vpnConfig, proxyConfig, targetHost, targetPort, ti
 function createProxySocket(proxy, targetHost, targetPort, options = {}) {
     const { onSocket, vpnConfig } = options;
     if (proxy.type === 'command') {
+        if (vpnConfig) {
+            return Promise.reject(
+                new Error('ProxyCommand cannot be combined with a Netcatty VPN profile because external proxy commands bypass the in-app VPN tunnel.'),
+            );
+        }
         return createProxyCommandSocket(proxy, targetHost, targetPort, options);
     }
     return new Promise((resolve, reject) => {

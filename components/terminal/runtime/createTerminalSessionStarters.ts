@@ -1250,6 +1250,17 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
         return;
       }
 
+      const hasConfiguredVpn =
+        (!ctx.host.directVpn && Boolean(ctx.host.vpnProfileId)) ||
+        ctx.resolvedChainHosts.some((jumpHost) => !jumpHost.directVpn && Boolean(jumpHost.vpnProfileId));
+      if (hasConfiguredVpn) {
+        failSessionStart(
+          term,
+          "Mosh does not support VPN connections. Use SSH for this host or set this host's VPN to Direct.",
+        );
+        return;
+      }
+
       const hydratedAuth = await hydrateAndResolveConnectAuth(isCurrentAttempt, {
         clearKeyForPasswordAuth: true,
       });
@@ -1426,6 +1437,17 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
             "terminal.et.proxyUnsupported",
             "EternalTerminal does not currently support Netcatty proxy settings. Use SSH or remove the proxy for this host.",
           ),
+        );
+        return;
+      }
+
+      const hasConfiguredVpn =
+        (!ctx.host.directVpn && Boolean(ctx.host.vpnProfileId)) ||
+        ctx.resolvedChainHosts.some((jumpHost) => !jumpHost.directVpn && Boolean(jumpHost.vpnProfileId));
+      if (hasConfiguredVpn) {
+        failSessionStart(
+          term,
+          "EternalTerminal does not currently support Netcatty VPN profiles. Use SSH for this host or set this host's VPN to Direct.",
         );
         return;
       }
