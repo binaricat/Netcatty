@@ -214,6 +214,58 @@ test("no keys are sent while a terminal_start waits for approval on the session"
   await start;
 });
 
+test("plugin-delegated agents are refused even when their delegation lists the tool", async () => {
+  const { randomUUID } = require("node:crypto");
+  const chat = `plugin-agent:${randomUUID()}`;
+  const turnTag = randomUUID();
+  const { bridge, sends } = createBridge({ chat });
+  const registration = bridge.registerPluginAgentDelegation(chat, {
+    senderId: 7, turnTag, tools: ["terminal_send_keys"], assertCurrent() {},
+    dispatch: (_method, _params, execute) => execute(),
+  });
+  try {
+    const result = await bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat), { trustedAgentSenderId: 7, trustedAgentTurnTag: turnTag });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /not available to this client/);
+    assert.equal(sends.length, 0);
+  } finally {
+    registration.dispose();
+  }
+});
+
+test("a client already given 'allow for this session' by an ordinary approval is still asked", async () => {
+  const chat = require("../cli/externalMcpDiscoveryPath.cjs").EXTERNAL_MCP_CHAT_SESSION_ID;
+  const { bridge, sends } = createBridge({ mode: "confirm", chat });
+  const socket = new EventEmitter();
+  socket.destroyed = false;
+  bridge.setExternalMcpHooks({ isEnabled: () => true, recordActivity() {} });
+  bridge.attachExternalMcpClient(socket);
+  const approvals = captureApprovals(bridge);
+
+  // An ordinary write offers session approval; the user grants it.
+  const exec = bridge.dispatchBuiltinRpc("netcatty/exec", { sessionId: "ssh-1", command: "uptime", chatSessionId: chat }, { externalSocket: socket });
+  await tick();
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].allowSession, true);
+  bridge.resolveApprovalFromRenderer(approvals[0].approvalId, true, "session");
+  await exec;
+
+  const send = bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat), { externalSocket: socket });
+  await tick();
+  assert.equal(approvals.length, 2, "send-keys still asks");
+  assert.equal(sends.length, 0);
+  bridge.resolveApprovalFromRenderer(approvals[1].approvalId, false);
+  assert.equal((await send).ok, false);
+});
+
+test("managed chats get the send-keys flag only while the setting is on", () => {
+  const { bridge } = createBridge({ enabled: true });
+  const flag = () => bridge.buildMcpServerConfig(4010, [], "chat-1").env.find((entry) => entry.name === "NETCATTY_MCP_SEND_KEYS")?.value;
+  assert.equal(flag(), "1");
+  bridge.setSendKeysEnabled(false);
+  assert.equal(flag(), undefined);
+});
+
 test("the catalog marks terminal_send_keys fresh-only and MCP-only", () => {
   const capability = require("../capabilities/registry.cjs").getCapabilityByRpcMethod("netcatty/sendKeys", "builtin");
   assert.equal(capability.id, "terminal.sendKeys");

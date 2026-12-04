@@ -145,6 +145,31 @@ describe("externalMcpController", () => {
     assert.deepEqual(bridge.getScopedSessionIds(EXTERNAL_MCP_CHAT_SESSION_ID), ["sess-1", "sess-2"]);
   });
 
+  it("rewrites discovery with the live send-keys setting so stdio clients follow a toggle", async () => {
+    let sendKeysEnabled = false;
+    const bridge = { ...createFakeBridge(), getSendKeysEnabled: () => sendKeysEnabled };
+    const { controller } = createController({ mcpServerBridge: bridge });
+    await controller.setEnabled(true);
+    assert.equal(written.at(-1).options.sendKeysEnabled, false);
+    sendKeysEnabled = true;
+    controller.onSendKeysEnabledChanged();
+    assert.equal(written.at(-1).options.sendKeysEnabled, true);
+    sendKeysEnabled = false;
+    controller.onSendKeysEnabledChanged();
+    assert.equal(written.at(-1).options.sendKeysEnabled, false);
+  });
+
+  it("the discovery file stores sendKeysEnabled only when it is exactly true", () => {
+    const { writeExternalDiscovery } = require("../cli/externalMcpDiscovery.cjs");
+    const read = () => JSON.parse(fs.readFileSync(discoveryPath, "utf8")).sendKeysEnabled;
+    writeExternalDiscovery(discoveryPath, { port: 1, token: "t", sendKeysEnabled: true });
+    assert.equal(read(), true);
+    for (const value of [false, undefined, "true", 1]) {
+      writeExternalDiscovery(discoveryPath, { port: 1, token: "t", sendKeysEnabled: value });
+      assert.equal(read(), false, `sendKeysEnabled: ${JSON.stringify(value)}`);
+    }
+  });
+
   it("removes discovery and clears scope on disable", async () => {
     const { controller, bridge } = createController();
     await controller.setEnabled(true);

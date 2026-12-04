@@ -118,7 +118,7 @@ import { ScriptRecordingIndicator } from "./terminal/ScriptRecordingIndicator";
 import { ScriptSaveRecordingDialog } from "./scripts/ScriptSaveRecordingDialog";
 import { registerScreenSnapshotProvider } from "@/infrastructure/scripts/screenSnapshotRegistry.ts";
 import { registerTerminalKeySender } from "@/infrastructure/ai/terminalKeySenderRegistry.ts";
-import { parseTerminalActions } from "@/domain/terminalKeyCodec.ts";
+import { isUserTakeoverKey, runTerminalKeySend } from "./terminal/runtime/terminalKeySend";
 import {
   SCRIPT_RECORDING_LIMIT_EVENT,
   useScriptRecorder,
@@ -311,8 +311,6 @@ import {
 import { terminalPropsAreEqual } from "./terminal/terminalMemo";
 
 const HIBERNATE_RETRY_AFTER_DRAIN_MS = 250;
-// terminal_send_keys: pressing only these does not count as the user taking over.
-const SEND_KEYS_MODIFIER_ONLY_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]);
 const EMPTY_CHAIN_HOSTS: Host[] = [];
 const TerminalComponent: React.FC<TerminalProps> = ({
   host,
@@ -3304,62 +3302,34 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       if (request.sessionId !== sessionId) {
         return { ok: false, error: `Key sender is registered for "${sessionId}", not "${request.sessionId}".` };
       }
-      if (statusRef.current !== "connected") {
-        return { ok: false, code: "SESSION_DISCONNECTED", error: `Terminal session "${sessionId}" is not connected.` };
-      }
-      const parsed = parseTerminalActions(request.actions, { keyDelayMs: Number(request.keyDelayMs) || 0 });
-      if (parsed.ok === false) return { ok: false, code: "INVALID_ACTIONS", error: parsed.error };
-      const { keyDelayMs } = parsed;
-
       // A real keypress or paste in this terminal hands control back to the
       // user. Listen on the DOM: app shortcuts such as Ctrl+C are handled before
-      // xterm and never reach term.onKey. Modifier-only presses do not count.
+      // xterm and never reach term.onKey.
       let preempted = false;
       const element = termRef.current?.element;
       const onUserKey = (event: KeyboardEvent) => {
-        if (!SEND_KEYS_MODIFIER_ONLY_KEYS.has(event.key)) preempted = true;
+        if (isUserTakeoverKey(event.key)) preempted = true;
       };
       const onUserPaste = () => { preempted = true; };
       element?.addEventListener("keydown", onUserKey, true);
       element?.addEventListener("paste", onUserPaste, true);
-      const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
-      let sent = 0;
       try {
-        for (const step of parsed.steps) {
-          if (step.kind === "wait") {
-            await pause(step.ms);
-            continue;
-          }
-          if (sent > 0 && keyDelayMs > 0) await pause(keyDelayMs);
-          if (preempted) {
-            return { ok: false, code: "USER_PREEMPTED", sent, error: `Stopped after ${sent} key(s): the user typed in the terminal. Check with the user before continuing.` };
-          }
-          if (statusRef.current !== "connected") {
-            return { ok: false, code: "SESSION_DISCONNECTED", sent, error: `Terminal disconnected after ${sent} key(s).` };
-          }
-          // Deliberately not `automated`: these keys stand in for the user's
-          // keyboard, so they disarm the post-Ctrl+C output gate, cancel pending
-          // snippet writes, and take over telnet/serial auto-login like typing.
-          // The cursor-key form is chosen now: the program may have switched
-          // modes since the call began (e.g. `htop` started by an earlier key).
-          const runtime = xtermRuntimeRef.current;
-          const written = step.kind === "interrupt"
-            ? runtime?.writeKeyInterrupt()
-            : runtime?.writeKeyInput(
-              step.applicationData && termRef.current?.modes.applicationCursorKeysMode
-                ? step.applicationData
-                : step.data,
-            );
-          if (!written) {
-            return { ok: false, code: "TERMINAL_UNAVAILABLE", sent, error: `Terminal stopped accepting input after ${sent} key(s).` };
-          }
-          sent += 1;
-        }
+        // Deliberately not `automated`: these keys stand in for the user's
+        // keyboard, so they disarm the post-Ctrl+C output gate, cancel pending
+        // snippet writes, and take over telnet/serial auto-login like typing.
+        return await runTerminalKeySend(request, {
+          sessionId,
+          isConnected: () => statusRef.current === "connected",
+          isPreempted: () => preempted,
+          applicationCursorKeys: () => termRef.current?.modes.applicationCursorKeysMode === true,
+          writeKey: (data) => xtermRuntimeRef.current?.writeKeyInput(data) === true,
+          writeInterrupt: () => xtermRuntimeRef.current?.writeKeyInterrupt() === true,
+          pause: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+        });
       } finally {
         element?.removeEventListener("keydown", onUserKey, true);
         element?.removeEventListener("paste", onUserPaste, true);
       }
-      return { ok: true, sent, echo: parsed.echo };
     });
   }, [sessionId]);
 
