@@ -54,6 +54,25 @@
 
 ---
 
+<a name="sponsors"></a>
+# ❤️ スポンサー
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">
+        <img src="docs/assets/sponsors/hualong-card.png" alt="HuaLongAI" width="175" />
+      </a>
+    </td>
+    <td>
+      本プロジェクトをご支援いただいている <strong>HuaLongAI（華龍算力）</strong> に感謝いたします！<br />
+      HuaLongAI は Codex、DeepSeek、Claude シリーズモデルを中心に提供する安定かつ高効率な API リレーサービスです。100% 公式ソース直結・高可用性（平均 SLA 99.2% 以上）で、トークン単位の明細を 1 件ずつ検証できる透明な課金体系と法人契約・請求書発行に対応しています。<a href="https://netcatty.hualong-ai.com/" target="_blank">こちらから登録すると $2 の専用無料クレジットをプレゼント</a>
+    </td>
+  </tr>
+</table>
+
+---
+
 <a name="catty-agent"></a>
 # 🔥 Catty Agent — あなたの IT 運用 AI パートナー
 
@@ -108,6 +127,7 @@ Catty Agent にサーバーの健全性チェックを依頼すると、適切�
 
 # 目次 <!-- omit in toc -->
 
+- [❤️ スポンサー](#sponsors)
 - [🔥 Catty Agent — AI パートナー](#catty-agent)
 - [🧩 プラグインシステム](#plugin-system)
 - [Netcatty とは](#netcatty-とは)
