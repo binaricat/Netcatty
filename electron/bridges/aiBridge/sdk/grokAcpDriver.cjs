@@ -60,6 +60,13 @@ const GROK_REASONING_EFFORTS = new Set([
   "max",
 ]);
 
+function formatGrokAcpError(message, sawMcpAuthChallenge = false) {
+  // RPC errors can repeat the challenge, including signed metadata URLs.
+  if (/\bBearer[ \t]+resource_metadata[ \t]*=/i.test(String(message))) return GROK_MCP_AUTH_HINT;
+  const detail = formatGrokErrorForUser(message);
+  return sawMcpAuthChallenge ? `${detail}. ${GROK_MCP_AUTH_HINT}` : detail;
+}
+
 /**
  * Resolve absolute cwd for ACP session lifecycle (protocol requires absolute path).
  */
@@ -700,7 +707,7 @@ function translateGrokAcpUpdate(update, emitter, state = {}) {
     case "error": {
       closeReasoning(state, emitter);
       state.failed = true;
-      emitter.emitError(formatGrokErrorForUser(update.message || update.error || "Grok ACP turn failed"));
+      emitter.emitError(formatGrokAcpError(update.message || update.error || "Grok ACP turn failed"));
       return true;
     }
 
@@ -1008,7 +1015,7 @@ async function runGrokAcpTurn({
     } catch (err) {
       if (!state.failed && !signal?.aborted) {
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+        emitter.emitError(formatGrokAcpError(err?.message || String(err)));
       }
     }
     planReviewLifetime.abort();
@@ -1025,7 +1032,7 @@ async function runGrokAcpTurn({
       detached: process.platform !== "win32",
     });
   } catch (err) {
-    emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+    emitter.emitError(formatGrokAcpError(err?.message || String(err)));
     return { sessionId: state.sessionId, runtime: "acp" };
   }
 
@@ -1048,7 +1055,7 @@ async function runGrokAcpTurn({
     if (settled || state.failed || signal?.aborted || state.turnCompleted) return;
     if (isBenignStdinError(err)) return;
     state.failed = true;
-    emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+    emitter.emitError(formatGrokAcpError(err?.message || String(err)));
     try { rpc?.rejectAll?.(err || new Error("Grok ACP stdin error")); } catch { /* ignore */ }
   };
   if (typeof child.stdin?.on === "function") {
@@ -1132,7 +1139,7 @@ async function runGrokAcpTurn({
     } catch (err) {
       if (!state.failed) {
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+        emitter.emitError(formatGrokAcpError(err?.message || String(err)));
       }
     }
   }, MAX_GROK_ACP_LINE_BYTES);
@@ -1144,7 +1151,7 @@ async function runGrokAcpTurn({
     } catch (err) {
       if (!state.failed) {
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+        emitter.emitError(formatGrokAcpError(err?.message || String(err)));
       }
       signalProcessTree(child, "SIGKILL", forceKillImpl);
     }
@@ -1178,7 +1185,7 @@ async function runGrokAcpTurn({
     child.on("error", (err) => {
       if (!state.failed && !signal?.aborted) {
         state.failed = true;
-        emitter.emitError(formatGrokErrorForUser(err?.message || String(err)));
+        emitter.emitError(formatGrokAcpError(err?.message || String(err)));
       }
       rpc.rejectAll(err || new Error("Grok ACP process error"));
       finish();
@@ -1195,7 +1202,7 @@ async function runGrokAcpTurn({
         state.failed = true;
         emitter.emitError(sawMcpAuthChallenge
           ? `Grok ACP ${detail}. ${GROK_MCP_AUTH_HINT}`
-          : formatGrokErrorForUser(stderr || `Grok ACP ${detail}`));
+          : formatGrokAcpError(stderr || `Grok ACP ${detail}`));
       }
       // Unblock any in-flight RPC (initialize/prompt) so await rejects into catch.
       rpc.rejectAll(new Error("Grok ACP process closed"));
@@ -1266,14 +1273,9 @@ async function runGrokAcpTurn({
       state.failed = true;
       const message = err?.message || String(err);
       const stderr = stderrCollector.text().trim();
-      // Challenge headers may contain credentials or signed URLs in stderr.
-      if (sawMcpAuthChallenge) {
-        emitter.emitError(`${formatGrokErrorForUser(message)}. ${GROK_MCP_AUTH_HINT}`);
-      } else {
-        emitter.emitError(formatGrokErrorForUser(
-          stderr && !message.includes(stderr) ? `${message} (${stderr})` : message,
-        ));
-      }
+      const detail = !sawMcpAuthChallenge && stderr && !message.includes(stderr)
+        ? `${message} (${stderr})` : message;
+      emitter.emitError(formatGrokAcpError(detail, sawMcpAuthChallenge));
     }
   } finally {
     planReviewLifetime.abort();
@@ -1298,7 +1300,7 @@ async function runGrokAcpTurn({
     emitter.emitDone();
   } else {
     state.failed = true;
-    emitter.emitError(formatGrokErrorForUser("Grok ACP ended before the turn completed"));
+    emitter.emitError(formatGrokAcpError("Grok ACP ended before the turn completed"));
   }
 
   return { sessionId: state.sessionId, runtime: "acp" };

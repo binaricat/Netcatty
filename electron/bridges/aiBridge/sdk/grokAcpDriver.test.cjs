@@ -1146,7 +1146,7 @@ test("runGrokAcpTurn reports missing CLI clearly", async () => {
   assert.match(String(emitter.calls[0]?.[1] || ""), /not found/i);
 });
 
-for (const outcome of ["recovers", "times out", "child exits"]) {
+for (const outcome of ["recovers", "times out", "child exits", "RPC repeats challenge"]) {
   test(`Grok MCP challenge warns once and the turn ${outcome}`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const emitter = makeEmitter();
@@ -1185,6 +1185,8 @@ for (const outcome of ["recovers", "times out", "child exits"]) {
     assert.match(emitter.calls.find(c => c[0] === "warning")[2], /authenticate or disable/);
     if (outcome === "recovers") {
       child.stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } }) + "\n");
+    } else if (outcome === "RPC repeats challenge") {
+      child.stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id: promptId, error: { code: -32000, message: challenge } }) + "\n");
     } else if (outcome === "times out") {
       t.mock.timers.tick(30 * 60_000);
     } else {
