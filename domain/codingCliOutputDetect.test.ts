@@ -181,9 +181,17 @@ test('Antigravity startup banners survive chunk boundaries and exclude ordinary 
   const scanner = createCodingCliOutputScanner();
   assert.equal(scanner.feed('shell$ agy\r\n \x1b[1mWelcome to the Anti'), undefined);
   assert.equal(scanner.feed('gravity CLI. You are currently not signed in.\x1b[0m'), 'agy');
-  assert.equal(inferCodingCliProviderFromOutput('│ Antigravity CLI 1.5.23'), 'agy');
+  assert.equal(inferCodingCliProviderFromOutput('│ Antigravity CLI 1.5.23 │'), 'agy');
   assert.equal(inferCodingCliProviderFromOutput('$ echo "Welcome to the Antigravity CLI"'), undefined);
   assert.equal(inferCodingCliProviderFromOutput('Installing Antigravity CLI 1.5.23'), undefined);
   assert.equal(inferCodingCliProviderFromOutput('Antigravity CLI 1.5.23 installed successfully'), undefined);
   assert.equal(inferCodingCliProviderFromOutput('Antigravity CLI installation complete'), undefined);
+});
+
+test('Antigravity version headers wait for a terminator when the version ends a chunk', () => {
+  const scanner = createCodingCliOutputScanner();
+  assert.equal(scanner.feed('Antigravity CLI 1.5.23'), undefined);
+  assert.equal(scanner.feed(' installed successfully\r\n'), undefined);
+  assert.equal(scanner.feed('Antigravity CLI 1.5.23'), undefined);
+  assert.equal(scanner.feed('\r\n'), 'agy');
 });

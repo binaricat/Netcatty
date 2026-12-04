@@ -99,7 +99,7 @@ const OUTPUT_SIGNATURES: readonly OutputSignature[] = [
     id: 'agy',
     // The default TUI has no OSC title. Match the welcome or versioned header
     // at the start of a terminal line so installer prose and echo commands stay shell output.
-    test: (text) => /^[ \t│]*(?:Welcome to the Antigravity CLI\b|Antigravity CLI[ \t]+v?\d+\.\d+\.\d+(?=[ \t]*(?:$|[│|·])))/im.test(text),
+    test: (text) => /^[ \t│]*(?:Welcome to the Antigravity CLI\b|Antigravity CLI[ \t]+v?\d+\.\d+\.\d+(?=[ \t]*[\r\n│|·]))/im.test(text),
   },
   {
     id: 'gemini',
