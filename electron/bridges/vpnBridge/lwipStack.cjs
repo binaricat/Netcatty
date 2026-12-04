@@ -589,7 +589,7 @@ class LwipTunStack {
   }
 
   _handleTcpPacket(conn, { seq, ack, flags, rawWin, options, payload }) {
-    if (conn.closed) return;
+    if (conn.closed || conn.state === "CLOSED") return;
 
     const isSyn = (flags & TCP_SYN) !== 0;
     const isAck = (flags & TCP_ACK) !== 0;
@@ -725,24 +725,16 @@ class LwipTunStack {
       }
 
       // Advance closing states once our FIN is ACKed
-      if (conn.state === "FIN_WAIT_1" && conn.finSeq !== null && seqGte(ack, seqAdd(conn.finSeq, 1))) {
-        conn.state = "FIN_WAIT_2";
-      } else if (conn.state === "LAST_ACK" && conn.finSeq !== null && seqGte(ack, seqAdd(conn.finSeq, 1))) {
-        const duplex = conn.duplex;
-        if (conn.recvQueue.length === 0) {
-          this._cleanupConn(conn);
-          if (duplex && !duplex.destroyed && duplex.readableEnded) {
-            duplex.destroy();
-          }
-        } else {
-          // Keep recvQueue intact until paused consumer drains it; stop TCP timers/socket entry.
+      if (conn.finSeq !== null && seqGte(ack, seqAdd(conn.finSeq, 1))) {
+        if (conn.state === "FIN_WAIT_1") {
+          conn.state = "FIN_WAIT_2";
+        } else if (conn.state === "CLOSING") {
           conn.state = "TIME_WAIT";
-          this.tcpConns.delete(conn.key);
-          this._clearDelayedAck(conn);
-          this._clearRtoTimer(conn);
-          this._clearPersistTimer(conn);
+        } else if (conn.state === "LAST_ACK") {
+          conn.state = "CLOSED";
+          this._closeFinishedDuplex(conn);
+          return;
         }
-        return;
       }
 
       // Wake any blocked writers & send queued data
@@ -779,7 +771,7 @@ class LwipTunStack {
     let needImmediateAck = false;
     let deliveredNewData = false;
 
-    if (payload.length > 0) {
+    if (payload.length > 0 && !conn.remoteClosed) {
       const segEnd = seqAdd(seq, payload.length);
       if (seqLte(segEnd, conn.rcvNxt)) {
         // Pure duplicate/old segment (or keepalive probe) -> ACK immediately
@@ -851,7 +843,8 @@ class LwipTunStack {
 
     // Record FIN sequence if present
     if (isFin) {
-      conn.remoteFinSeq = seqAdd(seq, payload.length);
+      if (conn.remoteClosed) needImmediateAck = true;
+      else conn.remoteFinSeq = seqAdd(seq, payload.length);
     }
 
     // Check if we've reached the remote FIN in sequence order
@@ -861,7 +854,9 @@ class LwipTunStack {
       needImmediateAck = true;
       if (conn.state === "ESTABLISHED") {
         conn.state = "CLOSE_WAIT";
-      } else if (conn.state === "FIN_WAIT_1" || conn.state === "FIN_WAIT_2") {
+      } else if (conn.state === "FIN_WAIT_1") {
+        conn.state = "CLOSING";
+      } else if (conn.state === "FIN_WAIT_2") {
         conn.state = "TIME_WAIT";
       }
     }
@@ -878,16 +873,21 @@ class LwipTunStack {
     }
 
     if (conn.remoteClosed) {
-      if (conn.duplex && !conn.duplex.destroyed && conn.recvQueue.length === 0) {
-        if (!conn.duplex.writableEnded && conn.writeQueue.length === 0) {
-          conn.duplex.end();
-        } else if (conn.localFinSent && conn.retransQueue.length === 0 && conn.duplex.readableEnded) {
-          conn.duplex.destroy();
-        }
+      const duplex = conn.duplex;
+      if (duplex && !duplex.destroyed && !duplex.writableEnded &&
+          conn.recvQueue.length === 0 && conn.writeQueue.length === 0) {
+        duplex.end();
       }
-      if (conn.state === "TIME_WAIT" && conn.recvQueue.length === 0) {
-        this._cleanupConn(conn);
-      }
+      this._closeFinishedDuplex(conn);
+    }
+  }
+
+  _closeFinishedDuplex(conn) {
+    // Both FINs must be acknowledged and the application must have consumed EOF.
+    const duplex = conn.duplex;
+    if ((conn.state === "TIME_WAIT" || conn.state === "CLOSED") &&
+        duplex?.readableEnded && duplex.writableFinished && !duplex.destroyed) {
+      duplex.destroy();
     }
   }
 
@@ -999,6 +999,21 @@ class LwipTunStack {
       }
     };
 
+    const updateReceiveWindow = () => {
+      if (conn.closed || this.closed || conn.remoteClosed) return;
+      const avail = this._computeAvailRecvWindow(conn);
+      const advertised = conn.lastAdvertisedAvail;
+      const maxBuf = conn.wscaleEnabled ? RCV_BUF_WSCALE : RCV_BUF_UNSCALED;
+      const threshold = Math.min(maxBuf >>> 2, 32768);
+      if (
+        avail - advertised >= threshold ||
+        (advertised < conn.peerMss && avail >= conn.peerMss) ||
+        ((advertised >>> conn.localWscale) === 0 && (avail >>> conn.localWscale) > 0)
+      ) {
+        this._sendPureAck(conn);
+      }
+    };
+
     const flushReads = () => {
       if (!conn.duplex || conn.paused) return;
       while (conn.recvQueue.length > 0) {
@@ -1011,30 +1026,11 @@ class LwipTunStack {
         }
       }
 
-      // If draining (either recvQueue or duplex internal buffer) freed significant
-      // receive window space or lifted a zero-window, send a window update ACK.
-      if (!conn.closed && !this.closed) {
-        const avail = this._computeAvailRecvWindow(conn);
-        const maxBuf = conn.wscaleEnabled ? RCV_BUF_WSCALE : RCV_BUF_UNSCALED;
-        const threshold = Math.min(maxBuf >>> 2, 32768);
-        if (
-          avail - conn.lastAdvertisedAvail >= threshold ||
-          (conn.lastAdvertisedAvail < conn.peerMss && avail >= conn.peerMss)
-        ) {
-          this._sendPureAck(conn);
-        }
-      }
+      updateReceiveWindow();
 
-      if (conn.remoteClosed && conn.recvQueue.length === 0) {
-        if (!conn.readableEnded) {
-          conn.readableEnded = true;
-          conn.duplex.push(null);
-        }
-        // Only destroy after the consumer has actually drained the readable buffer
-        // (readableEnded === true), so paused readers never lose buffered final data.
-        if (conn.localFinSent && conn.duplex.readableEnded && !conn.duplex.destroyed) {
-          conn.duplex.destroy();
-        }
+      if (conn.remoteClosed && conn.recvQueue.length === 0 && !conn.readableEnded) {
+        conn.readableEnded = true;
+        conn.duplex.push(null);
       }
     };
 
@@ -1057,7 +1053,8 @@ class LwipTunStack {
 
     const duplex = new Duplex({
       allowHalfOpen: false,
-      autoDestroy: true,
+      // Node can emit both end and finish while our FIN is still in flight.
+      autoDestroy: false,
       highWaterMark: 256 * 1024,
       read() {
         conn.paused = false;
@@ -1081,16 +1078,6 @@ class LwipTunStack {
         if (!conn.closed && !this.closed) {
           conn.localFinPending = true;
           flushWrites();
-          if (
-            conn.remoteClosed &&
-            conn.retransQueue.length === 0 &&
-            conn.writeQueue.length === 0 &&
-            duplex.readableEnded
-          ) {
-            queueMicrotask(() => {
-              if (!duplex.destroyed) duplex.destroy();
-            });
-          }
         }
         callback();
       },
@@ -1099,7 +1086,6 @@ class LwipTunStack {
           const shouldSendRst =
             !this.closed &&
             conn.state !== "SYN_SENT" &&
-            conn.state !== "TIME_WAIT" &&
             !conn.localFinSent &&
             !conn.remoteClosed;
           if (shouldSendRst) {
@@ -1116,13 +1102,24 @@ class LwipTunStack {
       },
     });
 
-    duplex.once("end", () => {
-      if (conn.localFinSent && !duplex.destroyed) {
+    const closeIfFinished = () => this._closeFinishedDuplex(conn);
+    duplex.once("end", closeIfFinished);
+    duplex.once("finish", closeIfFinished);
+
+    // Node can consume buffered data without requesting another _read().
+    const read = duplex.read;
+    let updateScheduled = false;
+    duplex.read = function readWithWindowUpdate(size) {
+      const chunk = read.call(this, size);
+      if (chunk !== null && !updateScheduled) {
+        updateScheduled = true;
         queueMicrotask(() => {
-          if (!duplex.destroyed) duplex.destroy();
+          updateScheduled = false;
+          updateReceiveWindow();
         });
       }
-    });
+      return chunk;
+    };
 
     // Socket-compatible shims expected by ssh2, sftp, rfb2, HTTP/SOCKS proxy helpers
     duplex.remoteAddress = conn.dstIp;

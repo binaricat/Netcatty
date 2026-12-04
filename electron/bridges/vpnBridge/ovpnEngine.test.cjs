@@ -10,6 +10,7 @@ const dns = require("node:dns");
 const dgram = require("node:dgram");
 const tls = require("node:tls");
 const crypto = require("node:crypto");
+const { once } = require("node:events");
 const { Duplex } = require("node:stream");
 const { execFileSync } = require("node:child_process");
 
@@ -25,6 +26,42 @@ const { readOvpnString, writeOvpnString } = require("./ovpnControlChannel.cjs");
 const { resolveTcpipWasmPath, LwipTunStack } = require("./lwipStack.cjs");
 const { OpenVpnClient } = require("./ovpnClient.cjs");
 const { VpnTunnelPool, fingerprintVpnConfig } = require("./vpnTunnelPool.cjs");
+
+async function openUnscaledTcpSocket(t) {
+  const packets = [];
+  const stack = new LwipTunStack({ ip: "10.8.0.2", onPacket: (packet) => packets.push(packet) });
+  const connecting = stack.connectTcp("10.8.0.1", 8080, { timeoutMs: 2000 });
+  const tcpOffset = (packets[0][0] & 0x0f) * 4;
+  const clientPort = packets[0].readUInt16BE(tcpOffset);
+  const clientSeq = (packets[0].readUInt32BE(tcpOffset + 4) + 1) >>> 0;
+  const peerSeq = 0x33445567;
+
+  const receive = ({ seq = peerSeq, ack = clientSeq, flags = 0x10, payload = Buffer.alloc(0) } = {}) => {
+    const packet = Buffer.alloc(40 + payload.length);
+    packet[0] = 0x45;
+    packet.writeUInt16BE(packet.length, 2);
+    packet[8] = 64;
+    packet[9] = 6;
+    Buffer.from([10, 8, 0, 1, 10, 8, 0, 2]).copy(packet, 12);
+    packet.writeUInt16BE(8080, 20);
+    packet.writeUInt16BE(clientPort, 22);
+    packet.writeUInt32BE(seq >>> 0, 24);
+    packet.writeUInt32BE(ack >>> 0, 28);
+    packet[32] = 0x50;
+    packet[33] = flags;
+    packet.writeUInt16BE(65535, 34);
+    payload.copy(packet, 40);
+    stack.injectPacket(packet);
+  };
+
+  receive({ seq: peerSeq - 1, flags: 0x12 });
+  const socket = await connecting;
+  t.after(() => {
+    socket.destroy();
+    stack.close();
+  });
+  return { socket, packets, receive, clientSeq, peerSeq, tcpOffset };
+}
 
 function generateTestPki() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-ovpn-test-"));
@@ -1928,77 +1965,94 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     assert.equal(parsedV6.remotes[0].family, 6);
   });
 
-  it("drains buffered unread TCP response bytes before destroying duplex after half-close + FIN", async () => {
-    const sentPackets = [];
-    const stack = new LwipTunStack({
-      ip: "10.8.0.2",
-      onPacket: (pkt) => sentPackets.push(Buffer.from(pkt)),
-    });
+  for (const firstToClose of ["client", "peer"]) {
+    it(`drains buffered TCP response bytes when the ${firstToClose} closes first`, async (t) => {
+      const { socket, receive, clientSeq, peerSeq } = await openUnscaledTcpSocket(t);
+      socket.pause();
+      const response = Buffer.from("FINAL-RESPONSE");
+      const finished = once(socket, "finish");
 
-    const dialPromise = stack.connectTcp("10.8.0.1", 8080, { timeoutMs: 2000 });
-    const synPkt = sentPackets[0];
-    const ihl = (synPkt[0] & 0x0f) * 4;
-    const srcPort = synPkt.readUInt16BE(ihl);
-    const clientIsn = synPkt.readUInt32BE(ihl + 4);
-    const serverIsn = 0x33445566;
+      if (firstToClose === "client") {
+        socket.end();
+        await finished;
+        receive({ ack: clientSeq + 1, flags: 0x19, payload: response });
+      } else {
+        receive({ flags: 0x19, payload: response });
+        await finished;
+        receive({ seq: peerSeq + response.length + 1, ack: clientSeq + 1 });
+      }
 
-    const sum16 = (buf) => {
-      let s = 0;
-      for (let i = 0; i + 1 < buf.length; i += 2) s += buf.readUInt16BE(i);
-      if (buf.length & 1) s += buf[buf.length - 1] << 8;
-      while (s >>> 16) s = (s & 0xffff) + (s >>> 16);
-      return (~s) & 0xffff;
-    };
-    const buildServerSeg = (seq, ack, flags, payload = Buffer.alloc(0)) => {
-      const ipHdr = Buffer.alloc(20);
-      ipHdr[0] = 0x45;
-      ipHdr.writeUInt16BE(40 + payload.length, 2);
-      ipHdr[8] = 64;
-      ipHdr[9] = 6;
-      Buffer.from([10, 8, 0, 1]).copy(ipHdr, 12);
-      Buffer.from([10, 8, 0, 2]).copy(ipHdr, 16);
-      const tcpHdr = Buffer.alloc(20);
-      tcpHdr.writeUInt16BE(8080, 0);
-      tcpHdr.writeUInt16BE(srcPort, 2);
-      tcpHdr.writeUInt32BE(seq >>> 0, 4);
-      tcpHdr.writeUInt32BE(ack >>> 0, 8);
-      tcpHdr[12] = 0x50;
-      tcpHdr[13] = flags;
-      tcpHdr.writeUInt16BE(65535, 14);
-      ipHdr.writeUInt16BE(sum16(ipHdr), 10);
-      const tcpLen = 20 + payload.length;
-      const pseudo = Buffer.concat([
-        ipHdr.subarray(12, 20),
-        Buffer.from([0, 6, (tcpLen >> 8) & 0xff, tcpLen & 0xff]),
-        tcpHdr,
-        payload,
-      ]);
-      tcpHdr.writeUInt16BE(sum16(pseudo), 16);
-      return Buffer.concat([ipHdr, tcpHdr, payload]);
-    };
-
-    stack.injectPacket(buildServerSeg(serverIsn, clientIsn + 1, 0x12)); // SYN-ACK
-    const sock = await dialPromise;
-
-    // Pause readable side, half-close writable side (client sends FIN)
-    sock.pause();
-    sock.end();
-    await new Promise((r) => setImmediate(r));
-
-    // Peer sends final 14-byte payload + FIN while reader is still paused
-    const response = Buffer.from("FINAL-RESPONSE");
-    stack.injectPacket(buildServerSeg(serverIsn + 1, clientIsn + 2, 0x19, response)); // PSH|ACK|FIN
-
-    assert.equal(sock.destroyed, false, "duplex must not be destroyed while unread response bytes remain buffered");
-
-    const received = await new Promise((resolve) => {
+      assert.equal(socket.destroyed, false, "the buffered response has not been consumed");
       const chunks = [];
-      sock.on("data", (c) => chunks.push(c));
-      sock.on("end", () => resolve(Buffer.concat(chunks)));
-      sock.resume();
+      const closed = once(socket, "close");
+      socket.on("data", (chunk) => chunks.push(chunk));
+      socket.resume();
+      await closed;
+      assert.deepEqual(Buffer.concat(chunks), response);
     });
-    assert.equal(received.toString("utf8"), "FINAL-RESPONSE");
-    stack.close();
+  }
+
+  it("retransmits the request and local FIN after the peer half-closes", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { socket, packets, receive, clientSeq, peerSeq, tcpOffset } = await openUnscaledTcpSocket(t);
+    const request = Buffer.from("request requiring retransmission");
+    const finished = once(socket, "finish");
+    socket.end(request);
+    await finished;
+
+    const ended = once(socket, "end");
+    socket.resume();
+    receive({ flags: 0x11 }); // The peer FIN does not acknowledge the request or our FIN.
+    await ended;
+
+    assert.equal(socket.destroyed, false);
+    let packetCount = packets.length;
+    t.mock.timers.tick(1000);
+    assert.ok(packets.slice(packetCount).some((packet) => (
+      packet.readUInt32BE(tcpOffset + 4) === clientSeq
+      && packet.subarray(tcpOffset + 20).equals(request)
+    )), "the request must remain eligible for retransmission after readable end");
+
+    const clientFin = (clientSeq + request.length) >>> 0;
+    receive({ seq: peerSeq + 1, ack: clientFin });
+    assert.equal(socket.destroyed, false);
+    packetCount = packets.length;
+    t.mock.timers.tick(1000);
+    assert.ok(packets.slice(packetCount).some((packet) => (
+      packet.readUInt32BE(tcpOffset + 4) === clientFin
+      && packet[tcpOffset + 13] === 0x11
+    )), "the local FIN must remain eligible for retransmission until acknowledged");
+
+    const closed = once(socket, "close");
+    receive({ seq: peerSeq + 1, ack: clientFin + 1 });
+    await closed;
+    packetCount = packets.length;
+    t.mock.timers.tick(1000);
+    assert.equal(packets.length, packetCount);
+  });
+
+  it("reopens a full unscaled receive window when a paused reader resumes", async (t) => {
+    const { socket, packets, receive, peerSeq, tcpOffset } = await openUnscaledTcpSocket(t);
+    socket.pause();
+    const window = 65535;
+    for (let offset = 0; offset < window; offset += 1024) {
+      receive({ seq: peerSeq + offset, payload: Buffer.alloc(Math.min(1024, window - offset)) });
+    }
+    assert.equal(socket.readableLength, window);
+    assert.equal(packets.at(-1).readUInt16BE(tcpOffset + 14), 0);
+
+    const packetCount = packets.length;
+    let bytesRead = 0;
+    socket.on("data", (chunk) => { bytesRead += chunk.length; });
+    socket.resume();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(bytesRead, window);
+    assert.equal(socket.readableLength, 0);
+    assert.ok(packets.slice(packetCount).some((packet) => (
+      packet[tcpOffset + 13] === 0x10
+      && packet.readUInt32BE(tcpOffset + 8) === peerSeq + window
+      && packet.readUInt16BE(tcpOffset + 14) > 0
+    )), "consuming buffered bytes must send a window update without a peer probe");
   });
 
   it("keeps hostname queries in the tunnel when VPN DNS is configured", async (t) => {
@@ -2019,73 +2073,20 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     assert.equal(await stack.resolveHost(hostname), "192.0.2.1");
   });
 
-  it("keeps a half-closed TCP duplex alive for responses that arrive after two seconds", async () => {
-    const sentPackets = [];
-    const stack = new LwipTunStack({
-      ip: "10.8.0.2",
-      onPacket: (pkt) => sentPackets.push(Buffer.from(pkt)),
-    });
-
-    const dialPromise = stack.connectTcp("10.8.0.1", 8080, { timeoutMs: 2000 });
-    const synPkt = sentPackets[0];
-    const ihl = (synPkt[0] & 0x0f) * 4;
-    const srcPort = synPkt.readUInt16BE(ihl);
-    const clientIsn = synPkt.readUInt32BE(ihl + 4);
-    const serverIsn = 0x55667788;
-
-    const sum16 = (buf) => {
-      let s = 0;
-      for (let i = 0; i + 1 < buf.length; i += 2) s += buf.readUInt16BE(i);
-      if (buf.length & 1) s += buf[buf.length - 1] << 8;
-      while (s >>> 16) s = (s & 0xffff) + (s >>> 16);
-      return (~s) & 0xffff;
-    };
-    const buildServerSeg = (seq, ack, flags, payload = Buffer.alloc(0)) => {
-      const ipHdr = Buffer.alloc(20);
-      ipHdr[0] = 0x45;
-      ipHdr.writeUInt16BE(40 + payload.length, 2);
-      ipHdr[8] = 64;
-      ipHdr[9] = 6;
-      Buffer.from([10, 8, 0, 1]).copy(ipHdr, 12);
-      Buffer.from([10, 8, 0, 2]).copy(ipHdr, 16);
-      const tcpHdr = Buffer.alloc(20);
-      tcpHdr.writeUInt16BE(8080, 0);
-      tcpHdr.writeUInt16BE(srcPort, 2);
-      tcpHdr.writeUInt32BE(seq >>> 0, 4);
-      tcpHdr.writeUInt32BE(ack >>> 0, 8);
-      tcpHdr[12] = 0x50;
-      tcpHdr[13] = flags;
-      tcpHdr.writeUInt16BE(65535, 14);
-      ipHdr.writeUInt16BE(sum16(ipHdr), 10);
-      const tcpLen = 20 + payload.length;
-      const pseudo = Buffer.concat([
-        ipHdr.subarray(12, 20),
-        Buffer.from([0, 6, (tcpLen >> 8) & 0xff, tcpLen & 0xff]),
-        tcpHdr,
-        payload,
-      ]);
-      tcpHdr.writeUInt16BE(sum16(pseudo), 16);
-      return Buffer.concat([ipHdr, tcpHdr, payload]);
-    };
-
-    stack.injectPacket(buildServerSeg(serverIsn, clientIsn + 1, 0x12)); // SYN-ACK
-    const sock = await dialPromise;
-
+  it("keeps a half-closed TCP duplex alive for responses that arrive after two seconds", async (t) => {
+    const { socket, receive, clientSeq } = await openUnscaledTcpSocket(t);
     const chunks = [];
-    sock.on("data", (chunk) => chunks.push(chunk));
-    const ended = new Promise((resolve) => sock.on("end", resolve));
+    socket.on("data", (chunk) => chunks.push(chunk));
+    const closed = once(socket, "close");
 
-    // Client half-closes; the peer must be allowed to take longer than the old
-    // fixed 2s deadline before sending its final response and FIN.
-    sock.end();
-    await new Promise((r) => setTimeout(r, 2200));
-    assert.equal(sock.destroyed, false, "half-close must not impose a fixed 2s response deadline");
+    socket.end();
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    assert.equal(socket.destroyed, false, "half-close must not impose a fixed 2s response deadline");
 
     const response = Buffer.from("LATE-RESPONSE");
-    stack.injectPacket(buildServerSeg(serverIsn + 1, clientIsn + 2, 0x19, response)); // PSH|ACK|FIN
-    await ended;
-    assert.equal(Buffer.concat(chunks).toString("utf8"), "LATE-RESPONSE");
-    stack.close();
+    receive({ ack: clientSeq + 1, flags: 0x19, payload: response });
+    await closed;
+    assert.deepEqual(Buffer.concat(chunks), response);
   });
 
   it("retries remaining DNS addresses for UDP remotes when the first address fails", async () => {
