@@ -345,6 +345,10 @@ export const enAiMessages: Messages = {
   'ai.grok.userQuestion.title': 'Grok needs your input',
   'ai.grok.userQuestion.description': 'Answers do not grant permissions. Do not include passwords or tokens.',
   'ai.grok.userQuestion.submit': 'Send answers',
+  'ai.opencode.userQuestion.title': 'OpenCode needs your input',
+  'ai.agentQuestions.title': 'Allow agent questions',
+  'ai.agentQuestions.description': 'Let this agent ask for details during a turn. Answers do not grant tool permissions.',
+  'ai.agentQuestions.codexDescription': 'Let Codex App Server ask for details in default mode. Answers do not grant tool permissions.',
   'ai.grok.runtime.acp.default': 'Default',
   'ai.grok.runtime.acp.description':
     'Talk to Grok over Agent Client Protocol (grok agent stdio). Injects Netcatty MCP on session/new. Turn off to use the original headless streaming-json CLI path.',

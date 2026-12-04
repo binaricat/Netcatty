@@ -2,6 +2,29 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createAgentFormBroker } = require("./agentFormBroker.cjs");
 const { replyToGrokQuestion } = require("./grokQuestion.cjs");
+const { buildCodebuddyCanUseTool, buildCodebuddyQueryOptions } = require("./codebuddyDriver.cjs");
+
+test("CodeBuddy opt-in offers a native question without auto-approval or tool grants", async () => {
+  const input = { questions: [{ question: "Which color?", options: [{ label: "Blue" }, { label: "Green" }] }] };
+  const auto = buildCodebuddyCanUseTool({ permissionMode: "auto" });
+  assert.equal((await auto("AskUserQuestion", input)).behavior, "deny");
+  const observer = buildCodebuddyCanUseTool({
+    permissionMode: "observer",
+    requestUserForm: async (form, _signal, validate) => {
+      assert.equal(form.source, "codebuddy-native");
+      assert.equal(validate({ q0: "1" }), true);
+      return { q0: "1" };
+    },
+  });
+  assert.deepEqual(await observer("AskUserQuestion", input), {
+    behavior: "allow", updatedInput: { ...input, answers: { "Which color?": "Green" } },
+  });
+  assert.equal((await observer("Write", {})).behavior, "deny");
+  const optIn = buildCodebuddyQueryOptions({ toolIntegrationMode: "mcp", allowNativeUserQuestions: true });
+  assert.deepEqual(optIn.tools, ["AskUserQuestion"]);
+  assert.equal(optIn.strictMcpConfig, true);
+  assert.ok(!optIn.disallowedTools.includes("AskUserQuestion"));
+});
 
 test("Grok questions display single and multiple choices and return native labels", async () => {
   let form;

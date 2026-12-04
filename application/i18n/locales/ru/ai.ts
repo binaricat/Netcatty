@@ -303,6 +303,10 @@ export const ruAiMessages: Messages = {
   'ai.grok.userQuestion.title': 'Grok ждёт вашего ответа',
   'ai.grok.userQuestion.description': 'Ответы не предоставляют разрешений. Не указывайте пароли и токены.',
   'ai.grok.userQuestion.submit': 'Отправить ответы',
+  'ai.opencode.userQuestion.title': 'OpenCode ждёт вашего ответа',
+  'ai.agentQuestions.title': 'Разрешить агенту задавать вопросы',
+  'ai.agentQuestions.description': 'Агент сможет запрашивать уточнения во время диалога. Ответы не дают разрешений на использование инструментов.',
+  'ai.agentQuestions.codexDescription': 'Codex App Server сможет запрашивать уточнения в режиме по умолчанию. Ответы не дают разрешений на использование инструментов.',
   'ai.grok.runtime.acp.default': 'По умолчанию',
   'ai.grok.runtime.acp.description':
     'Подключение к Grok через Agent Client Protocol (grok agent stdio). Netcatty MCP внедряется в session/new. Выключите, чтобы использовать исходный headless streaming-json CLI.',

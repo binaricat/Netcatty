@@ -1036,7 +1036,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
           ))}
         {(Array.from(pendingCodebuddyElicitations.values()) as CodebuddyElicitation[])
           .filter((elicitation) => elicitation.chatSessionId === activeSessionId
-            || (!activeSessionId && elicitation.request.source !== 'grok'))
+            || (!activeSessionId && !elicitation.request.source))
           .map((elicitation) => (
             <CodebuddyElicitationCard
               key={`${elicitation.elicitationId}:${elicitation.requestInstanceId ?? 0}`}

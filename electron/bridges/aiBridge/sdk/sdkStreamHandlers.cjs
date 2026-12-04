@@ -814,7 +814,7 @@ function registerSdkStreamHandlers(ctx) {
           requestId, chatSessionId, sdkBackend, prompt, cwd,
           model, existingSessionId, toolIntegrationMode,
           defaultTargetSession, userSkillsContext, agentEnv: requestedAgentEnv, agentCommand,
-          codexRuntime: requestedCodexRuntime, permissionMode,
+          codexRuntime: requestedCodexRuntime, permissionMode, allowNativeUserQuestions,
           // SDK 0.3.258 advanced options (passed from renderer via sdkAgentAdapter)
           effort, maxTurns, maxBudgetUsd, fallbackModel,
           sandbox, agents, outputFormat, enableFileCheckpointing,
@@ -1135,6 +1135,7 @@ function registerSdkStreamHandlers(ctx) {
             cwd: delegatedCwd || cwd || process.cwd(),
             model: model || undefined,
             permissionMode: permissionMode || "confirm",
+            allowNativeUserQuestions: !delegatedAgent && allowNativeUserQuestions === true,
             env,
             binPath,
             cursorAuthMode: backendKey === "cursor" ? cursorAuthMode : undefined,

@@ -329,6 +329,8 @@ export interface ExternalAgentConfig {
   cursorAuthMode?: CursorAuthMode;
   /** Experimental Codex transport. Missing values keep the existing SDK behavior. */
   codexRuntime?: CodexRuntime;
+  /** Opt in to optional structured questions for supported native runtimes. */
+  allowNativeUserQuestions?: boolean;
   /**
    * Grok Build transport. Missing values default to ACP (`grok agent stdio`).
    * `streaming-json` is the original headless `grok -p --output-format streaming-json` path.

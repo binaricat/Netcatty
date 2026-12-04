@@ -16,6 +16,25 @@ function createMockIpc(overrides = {}) {
   return { ipcRenderer, invoked, sent };
 }
 
+test("native questions and Grok mode selection use distinct stream options", async () => {
+  const { ipcRenderer, invoked } = createMockIpc();
+  const api = createPreloadApi({ ipcRenderer, webUtils: {} });
+  const stream = (backend, chooseMode, allowQuestions) => api.aiSdkAgentStream(
+    "req", "chat", backend, "prompt", undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, "observer", undefined,
+    chooseMode, allowQuestions,
+  );
+  await stream("grok", true, false);
+  await stream("opencode", undefined, true);
+  await stream("codebuddy");
+  const options = invoked.map(([channel, payload]) => {
+    assert.equal(channel, "netcatty:ai:sdk-agent:stream");
+    assert.equal(payload.permissionMode, "observer");
+    return [payload.chooseGrokMode, payload.allowNativeUserQuestions];
+  });
+  assert.deepEqual(options, [[true, undefined], [undefined, true], [undefined, undefined]]);
+});
+
 test("backup write and export forward the serialized JSON payload unchanged", async () => {
   const { ipcRenderer, invoked } = createMockIpc();
   const api = createPreloadApi({ ipcRenderer, webUtils: {} });
