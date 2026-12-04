@@ -189,6 +189,11 @@ const MACOS_ROOT_PROMPT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:~|\/|[^\s:#$>
 const POWERLEVEL10K_PROMPT_PATTERN =
   /^(?:[^\s@]+@[^\s:]+\s+)?[^\s❯][^❯\r\n]*\s+❯$/;
 
+// Starship's SSH username, hostname and directory modules above its character.
+// Match the two adjacent rendered rows so a lone arrow cannot establish readiness.
+const STARSHIP_SSH_PROMPT_PATTERN =
+  /(?:^|\n)([\w.-]+ in 🌐 [\w.-]+ in (?:~(?:\/[^\r\n]*)?|\/[^\r\n]*)\n❯ )$/u;
+
 const POWERLINE_PROMPT_PATTERN =
   /^\s*(?:[\uE0B0-\uE0B7]\s*)*(?:[^\s@\uE0B0-\uE0B7]+@[^\s:\uE0B0-\uE0B7]+|(?:[\uE000-\uE0AF\uE0B8-\uF8FF]{1,4}\s*)?[A-Za-z0-9_.-]+\s*(?:[\uE0B0-\uE0B7]\s*)+[~/]|[~/])[^\r\n]*[\uE0B0-\uE0B7]$/;
 
@@ -533,6 +538,29 @@ function getFreshIdlePrompt(session) {
   return normalizedTail.endsWith(normalizedCached) ? cached : "";
 }
 
+// A one-line Powerlevel10k prompt with user@host and a directory on the left.
+const POWERLINE_HOST_DIR = /^ *[\w.-]+@[\w.-]+ +\uE0B0 +[~/][^\uE0B0-\uE0B7\r\n]* +\uE0B0 $/u;
+const POWERLINE_STATUS_CLOCK = /^(?:\uE0B2 *)?(?:[✔✓]|[1-9]\d{0,2} ↵) +(?:[\uE0B2\uE0B3] *)?(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d *$/u;
+
+// zle clears from the input cursor, moves right, paints RPROMPT and moves
+// back before enabling bracketed paste. Plain output or a clock-like buffer
+// to the right of an editing cursor does not establish that boundary.
+function getZlePowerlineIdlePrompt(tail, view) {
+  if (!tail.endsWith("\x1b[?2004h")) return "";
+  const unstyled = tail.replace(/\u001B\[[0-9;:]*m/g, "");
+  const paint = /\u001B\[K\u001B\[([1-9]\d*)C([^\u001B\r\n]{1,80})\u001B\[([1-9]\d*)D\u001B\[\?2004h$/.exec(unstyled);
+  if (!paint) return "";
+  const [, advance, status, retreat] = paint;
+  // All allowed status characters occupy a single terminal cell.
+  if (!POWERLINE_STATUS_CLOCK.test(status) || Number(retreat) !== Number(advance) + status.length) return "";
+
+  const { renderCursorBoundScreenText } = require("../terminalLogSanitizer.cjs");
+  const beforeRightPrompt = unstyled.slice(0, paint.index) + "\x1b[K";
+  const screen = renderCursorBoundScreenText(beforeRightPrompt, view);
+  const left = screen?.rawText.split("\n").pop() || "";
+  return POWERLINE_HOST_DIR.test(left) ? left : "";
+}
+
 // Readiness companion to getFreshIdlePrompt. PSReadLine echoes keys (including
 // the pending-input clear prefix) and then erases them with cursor-column +
 // ED/EL without appending a fresh copy of the prompt. stripAnsi removes the
@@ -558,6 +586,11 @@ function getVisibleIdlePrompt(session) {
     // and lack of continuation are checked above before bypassing shape checks.
     return /\s$/.test(cursorLine) ? `${rightTrimmed} ` : rightTrimmed;
   }
+  if (rightTrimmed === "❯") {
+    if (session.busy || session.waitingForInput) return "";
+    const screen = renderCursorBoundScreenText(visibleTail, view);
+    return screen?.trimmedAboveText.match(STARSHIP_SSH_PROMPT_PATTERN)?.[1] || "";
+  }
   if (KALI_PROMPT_MARKER_LINE_PATTERN.test(rightTrimmed)) {
     // After readline or zle erases input, verify the host and marker on the
     // current screen together. The bare marker alone cannot establish readiness.
@@ -569,7 +602,8 @@ function getVisibleIdlePrompt(session) {
     && !isDefaultPosixPromptLine(rightTrimmed)
     && !isDefaultCmdPromptLine(rightTrimmed)
   ) {
-    return "";
+    if (session.busy || session.waitingForInput) return "";
+    return getZlePowerlineIdlePrompt(visibleTail, view);
   }
   // Keep one trailing space when the visible prompt has one. Erase-to-end
   // padding must not become part of the expected prompt.

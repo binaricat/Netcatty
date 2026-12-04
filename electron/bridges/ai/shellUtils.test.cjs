@@ -1536,6 +1536,47 @@ test("visible idle prompt survives a PSReadLine erase that leaves the raw tail d
   assert.equal(getVisibleIdlePrompt(crHomed), prompt);
 });
 
+test("zle's Powerline right prompt returns to the empty input cursor", () => {
+  const left = " root@box  ~/项目  ";
+  for (const status of [" ✔  11:47:04 ", " 1 ↵  11:47:04 "]) {
+    const session = {};
+    const retreat = 40 + status.length;
+    trackSessionIdlePrompt(session, left + "\x1b[K\x1b[40C\x1b[32m" + status);
+    assert.equal(getVisibleIdlePrompt(session), "");
+    trackSessionIdlePrompt(session, "\x1b[0m" + "\x1b[" + retreat + "D\x1b[?2004h");
+    assert.equal(getVisibleIdlePrompt(session), left);
+    trackSessionIdlePrompt(session, "some input\x1b[10D");
+    assert.equal(getVisibleIdlePrompt(session), "");
+  }
+});
+
+test("printed clocks, partial right prompts, active programs and pending input remain unready", () => {
+  const left = " root@box  ~  ";
+  const status = " ✔  11:47:04 ";
+  const paint = "\x1b[K\x1b[40C" + status + "\x1b[" + (40 + status.length) + "D\x1b[?2004h";
+  for (const output of [
+    left + " ".repeat(40) + status,
+    left + paint.replace("40C", "39C"),
+    left + paint.replace("11:47:04", "Password"),
+    left + paint.replace("\x1b[?2004h", ""),
+    "root# " + paint,
+    left + "echo editing " + paint,
+    left + paint + "\r\nPassword: ",
+    "\x1b[?1049h" + left + paint,
+    "\x1b]133;C\x07" + left + paint,
+    left + "\r\nApplication menu\x1b[1A\x1b[" + (left.length + 1) + "G" + paint,
+  ]) {
+    const session = {};
+    trackSessionIdlePrompt(session, output);
+    assert.equal(getVisibleIdlePrompt(session), "", JSON.stringify(output));
+    assert.equal(getFreshIdlePrompt(session), "", JSON.stringify(output));
+  }
+  for (const session of [{ busy: true }, { waitingForInput: true }]) {
+    trackSessionIdlePrompt(session, left + paint);
+    assert.equal(getVisibleIdlePrompt(session), "");
+  }
+});
+
 test("visible idle prompt stays empty for pending input, a following line, and an unrecognized prompt", () => {
   const pending = {};
   trackSessionIdlePrompt(pending, "PS C:\\Users\\alice> Write-Output ok");

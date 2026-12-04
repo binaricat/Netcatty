@@ -10,4 +10,5 @@ Compose Bar 位于终端下方。顶栏先显示当前会话的 Context Chips，
 - 文件系统、Git 和 shell 集成由 `infrastructure/services/` 与 Electron bridge 提供。`components/terminal/` 负责布局、菜单、焦点和主题。
 - 目录和 Git Branch 共用已确认的工作目录。操作绑定当前终端，发送前确认会话、目录和空提示符，保留撰写栏草稿。
 - 命令类 chip 在原终端执行操作，终端显示命令和原生输出。chip 根据实际状态刷新。菜单提示用于数据读取和发送前的状态。
+- 删除分支等需要用户确认的操作先在输入区生成独立草稿。发送沿用会话和提示符检查，完成或取消后恢复原草稿。
 - Git Changes 计划复用工作树身份，详情接入现有终端侧栏。Pull Request 单独处理远程身份和查询状态。Node Version 从当前交互 shell 获取运行时信息。
