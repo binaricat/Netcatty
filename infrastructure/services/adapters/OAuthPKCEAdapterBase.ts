@@ -9,6 +9,7 @@ import type {
   ProviderAccount,
 } from '../../../domain/sync';
 import { arrayBufferToBase64, generateRandomBytes } from '../EncryptionService';
+import type { AdapterRequestOptions } from './adapterAbort';
 
 /**
  * Base64 URL encoding (no padding, URL-safe chars)
@@ -78,7 +79,10 @@ export abstract class OAuthPKCEAdapterBase {
     redirectUri: string
   ): Promise<OAuthTokens>;
 
-  protected abstract refreshProviderToken(refreshToken: string): Promise<OAuthTokens>;
+  protected abstract refreshProviderToken(
+    refreshToken: string,
+    options?: AdapterRequestOptions,
+  ): Promise<OAuthTokens>;
 
   protected abstract fetchProviderUserInfo(accessToken: string): Promise<ProviderAccount>;
 
@@ -106,10 +110,13 @@ export abstract class OAuthPKCEAdapterBase {
     this.onTokensRefreshed = callback;
   }
 
-  protected async refreshTokens(refreshToken: string): Promise<OAuthTokens> {
+  protected async refreshTokens(
+    refreshToken: string,
+    options?: AdapterRequestOptions,
+  ): Promise<OAuthTokens> {
     let refreshed: OAuthTokens;
     try {
-      refreshed = await this.refreshProviderToken(refreshToken);
+      refreshed = await this.refreshProviderToken(refreshToken, options);
     } catch (error) {
       throw this.normalizeRefreshError(error);
     }
@@ -196,14 +203,14 @@ export abstract class OAuthPKCEAdapterBase {
   /**
    * Ensure token is fresh
    */
-  protected async ensureValidToken(): Promise<string> {
+  protected async ensureValidToken(options?: AdapterRequestOptions): Promise<string> {
     if (!this.tokens) {
       throw new Error('Not authenticated');
     }
 
     if (this.tokens.expiresAt && Date.now() > this.tokens.expiresAt - 60000) {
       if (this.tokens.refreshToken) {
-        this.tokens = await this.refreshTokens(this.tokens.refreshToken);
+        this.tokens = await this.refreshTokens(this.tokens.refreshToken, options);
       } else {
         throw this.createExpiredTokenError('ensureValidToken');
       }

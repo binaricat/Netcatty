@@ -104,26 +104,37 @@ function registerHandlers(ipcMain, electronModule) {
       scope,
     });
 
-    const data = await postOAuthForm(fetchImpl, ONEDRIVE_TOKEN_URL, body, {
-      label: "OneDrive token refresh",
-      serviceLabel: "Microsoft services",
-      formatHttpError: (status, text) => {
-        const parsed = safeJsonParse(text) || { error: text };
-        const reauthRequired = REFRESH_REAUTH_ERROR_CODES.has(parsed.error);
-        const description = parsed.error_description || parsed.error || status;
-        return reauthRequired
-          ? `${ONEDRIVE_REAUTH_REQUIRED_MARKER}: OneDrive session expired, please reconnect. (${description})`
-          : `OneDrive token refresh failed: ${description}`;
-      },
-    });
+    const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    try {
+      const data = await postOAuthForm(fetchImpl, ONEDRIVE_TOKEN_URL, body, {
+        label: "OneDrive token refresh",
+        serviceLabel: "Microsoft services",
+        signal: abortCtx.signal,
+        formatHttpError: (status, text) => {
+          const parsed = safeJsonParse(text) || { error: text };
+          const reauthRequired = REFRESH_REAUTH_ERROR_CODES.has(parsed.error);
+          const description = parsed.error_description || parsed.error || status;
+          return reauthRequired
+            ? `${ONEDRIVE_REAUTH_REQUIRED_MARKER}: OneDrive session expired, please reconnect. (${description})`
+            : `OneDrive token refresh failed: ${description}`;
+        },
+      });
 
-    return {
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token || refreshToken,
-      expiresAt: Date.now() + (data.expires_in || 0) * 1000,
-      tokenType: data.token_type,
-      scope: data.scope,
-    };
+      return {
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token || refreshToken,
+        expiresAt: Date.now() + (data.expires_in || 0) * 1000,
+        tokenType: data.token_type,
+        scope: data.scope,
+      };
+    } catch (err) {
+      if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+      if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("OneDrive", "token refresh", timeoutMs);
+      throw err;
+    } finally {
+      abortCtx.cleanup();
+    }
   });
 
   ipcMain.handle("netcatty:onedrive:oauth:userinfo", async (_event, payload) => {

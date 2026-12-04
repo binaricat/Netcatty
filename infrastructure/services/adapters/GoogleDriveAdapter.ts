@@ -111,7 +111,10 @@ export const exchangeCodeForTokens = async (
 /**
  * Refresh access token
  */
-export const refreshAccessToken = async (refreshToken: string): Promise<OAuthTokens> => {
+export const refreshAccessToken = async (
+  refreshToken: string,
+  options?: AdapterRequestOptions,
+): Promise<OAuthTokens> => {
   const bridge = netcattyBridge.get();
   const refreshViaMain = bridge?.googleRefreshAccessToken;
   if (!refreshViaMain) {
@@ -120,11 +123,16 @@ export const refreshAccessToken = async (refreshToken: string): Promise<OAuthTok
     );
   }
 
-  return await refreshViaMain({
-    clientId: SYNC_CONSTANTS.GOOGLE_CLIENT_ID,
-    clientSecret: SYNC_CONSTANTS.GOOGLE_CLIENT_SECRET,
-    refreshToken,
-  });
+  return await runBridgeCallWithSignal(
+    { ...options, timeoutMs: options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS },
+    (bridgeOpts) =>
+      refreshViaMain({
+        clientId: SYNC_CONSTANTS.GOOGLE_CLIENT_ID,
+        clientSecret: SYNC_CONSTANTS.GOOGLE_CLIENT_SECRET,
+        refreshToken,
+        ...bridgeOpts,
+      }),
+  );
 };
 
 // ============================================================================
@@ -525,8 +533,11 @@ export class GoogleDriveAdapter extends OAuthPKCEAdapterBase {
     return exchangeCodeForTokens(code, codeVerifier, redirectUri);
   }
 
-  protected refreshProviderToken(refreshToken: string): Promise<OAuthTokens> {
-    return refreshAccessToken(refreshToken);
+  protected refreshProviderToken(
+    refreshToken: string,
+    options?: AdapterRequestOptions,
+  ): Promise<OAuthTokens> {
+    return refreshAccessToken(refreshToken, options);
   }
 
   protected fetchProviderUserInfo(accessToken: string): Promise<ProviderAccount> {
@@ -554,7 +565,7 @@ export class GoogleDriveAdapter extends OAuthPKCEAdapterBase {
    * Initialize or find sync file
    */
   async initializeSync(options?: AdapterRequestOptions): Promise<string | null> {
-    const accessToken = await this.ensureValidToken();
+    const accessToken = await this.ensureValidToken(options);
     this.fileId = await findSyncFile(accessToken, options);
     return this.fileId;
   }
@@ -563,7 +574,7 @@ export class GoogleDriveAdapter extends OAuthPKCEAdapterBase {
    * Upload sync file
    */
   async upload(syncedFile: SyncedFile, options?: AdapterRequestOptions): Promise<string> {
-    const accessToken = await this.ensureValidToken();
+    const accessToken = await this.ensureValidToken(options);
 
     if (this.fileId) {
       await updateSyncFile(accessToken, this.fileId, syncedFile, options);
@@ -578,7 +589,7 @@ export class GoogleDriveAdapter extends OAuthPKCEAdapterBase {
    * Download sync file
    */
   async download(options?: AdapterRequestOptions): Promise<SyncedFile | null> {
-    const accessToken = await this.ensureValidToken();
+    const accessToken = await this.ensureValidToken(options);
 
     if (!this.fileId) {
       this.fileId = await findSyncFile(accessToken, options);
@@ -599,7 +610,7 @@ export class GoogleDriveAdapter extends OAuthPKCEAdapterBase {
       return;
     }
 
-    const accessToken = await this.ensureValidToken();
+    const accessToken = await this.ensureValidToken(options);
     await deleteSyncFile(accessToken, this.fileId, options);
     this.fileId = null;
   }

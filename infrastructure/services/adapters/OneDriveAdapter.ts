@@ -26,7 +26,6 @@ import {
   type AdapterRequestOptions,
   SYNC_METADATA_TIMEOUT_MS,
   SYNC_TRANSFER_TIMEOUT_MS,
-  isSyncCancelledError,
   runBridgeCallWithSignal,
   runFetchWithTimeoutAndSignal,
 } from './adapterAbort';
@@ -184,41 +183,53 @@ export const exchangeCodeForTokens = async (
 /**
  * Refresh access token
  */
-export const refreshAccessToken = async (refreshToken: string): Promise<OAuthTokens> => {
+export const refreshAccessToken = async (
+  refreshToken: string,
+  options?: AdapterRequestOptions,
+): Promise<OAuthTokens> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   if (bridge?.onedriveRefreshAccessToken) {
-    return bridge.onedriveRefreshAccessToken({
-      clientId: SYNC_CONSTANTS.ONEDRIVE_CLIENT_ID,
-      refreshToken,
-      scope: ONEDRIVE_SCOPE,
-    });
+    return runBridgeCallWithSignal(
+      { ...options, timeoutMs },
+      (bridgeOpts) =>
+        bridge.onedriveRefreshAccessToken!({
+          clientId: SYNC_CONSTANTS.ONEDRIVE_CLIENT_ID,
+          refreshToken,
+          scope: ONEDRIVE_SCOPE,
+          ...bridgeOpts,
+        }),
+    );
   }
-  const response = await fetch(SYNC_CONSTANTS.ONEDRIVE_TOKEN_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
+  return runFetchWithTimeoutAndSignal(
+    SYNC_CONSTANTS.ONEDRIVE_TOKEN_URL,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        client_id: SYNC_CONSTANTS.ONEDRIVE_CLIENT_ID,
+        refresh_token: refreshToken,
+        grant_type: 'refresh_token',
+        scope: ONEDRIVE_SCOPE,
+      }),
     },
-    body: new URLSearchParams({
-      client_id: SYNC_CONSTANTS.ONEDRIVE_CLIENT_ID,
-      refresh_token: refreshToken,
-      grant_type: 'refresh_token',
-      scope: ONEDRIVE_SCOPE,
-    }),
-  });
-
-  if (!response.ok) {
-    throw new Error('Failed to refresh token');
-  }
-
-  const data = await response.json();
-
-  return {
-    accessToken: data.access_token,
-    refreshToken: data.refresh_token || refreshToken,
-    expiresAt: Date.now() + data.expires_in * 1000,
-    tokenType: data.token_type,
-    scope: data.scope,
-  };
+    { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'token refresh' },
+    async (response) => {
+      if (!response.ok) {
+        throw new Error('Failed to refresh token');
+      }
+      const data = await response.json();
+      return {
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token || refreshToken,
+        expiresAt: Date.now() + data.expires_in * 1000,
+        tokenType: data.token_type,
+        scope: data.scope,
+      };
+    },
+  );
 };
 
 // ============================================================================
@@ -351,32 +362,25 @@ export const findSyncFile = async (
       );
       return result.fileId || null;
     }
-    try {
-      return await runFetchWithTimeoutAndSignal(
-        `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}`,
-        {
-          headers: {
-            'Authorization': `Bearer ${accessToken}`,
-          },
+    return await runFetchWithTimeoutAndSignal(
+      `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}`,
+      {
+        headers: {
+          'Authorization': `Bearer ${accessToken}`,
         },
-        { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'initialize' },
-        async (response) => {
-          if (response.status === 404) {
-            return null;
-          }
-          if (!response.ok) {
-            throw new Error('Failed to find sync file');
-          }
-          const item: DriveItem = await response.json();
-          return item.id;
-        },
-      );
-    } catch (err) {
-      if (isSyncCancelledError(err) || (err as { code?: string })?.code === 'SYNC_TIMEOUT') {
-        throw err;
-      }
-      return null;
-    }
+      },
+      { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'initialize' },
+      async (response) => {
+        if (response.status === 404) {
+          return null;
+        }
+        if (!response.ok) {
+          throw new Error('Failed to find sync file');
+        }
+        const item: DriveItem = await response.json();
+        return item.id;
+      },
+    );
   };
 
   return retryOnNotFound(fetchOnce);
@@ -455,36 +459,31 @@ export const downloadSyncFile = async (
       );
       return (result.syncedFile as SyncedFile | null) || null;
     }
-    try {
-      // Can use either file ID or path
-      const url = fileId
-        ? `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}/content`
-        : `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}:/content`;
+    // Can use either file ID or path. Do not swallow network, HTTP, or
+    // JSON-parse failures into `null` — sync interprets `null` as an absent
+    // remote file rather than a failed read.
+    const url = fileId
+      ? `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}/content`
+      : `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}:/content`;
 
-      return await runFetchWithTimeoutAndSignal(
-        url,
-        {
-          headers: {
-            'Authorization': `Bearer ${accessToken}`,
-          },
+    return await runFetchWithTimeoutAndSignal(
+      url,
+      {
+        headers: {
+          'Authorization': `Bearer ${accessToken}`,
         },
-        { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'download' },
-        async (response) => {
-          if (response.status === 404) {
-            return null;
-          }
-          if (!response.ok) {
-            throw new Error('Failed to download sync file');
-          }
-          return (await response.json()) as SyncedFile;
-        },
-      );
-    } catch (err) {
-      if (isSyncCancelledError(err) || (err as { code?: string })?.code === 'SYNC_TIMEOUT') {
-        throw err;
-      }
-      return null;
-    }
+      },
+      { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'download' },
+      async (response) => {
+        if (response.status === 404) {
+          return null;
+        }
+        if (!response.ok) {
+          throw new Error('Failed to download sync file');
+        }
+        return (await response.json()) as SyncedFile;
+      },
+    );
   };
 
   return retryOnNotFound(fetchOnce);
@@ -541,8 +540,11 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
     return exchangeCodeForTokens(code, codeVerifier, redirectUri);
   }
 
-  protected refreshProviderToken(refreshToken: string): Promise<OAuthTokens> {
-    return refreshAccessToken(refreshToken);
+  protected refreshProviderToken(
+    refreshToken: string,
+    options?: AdapterRequestOptions,
+  ): Promise<OAuthTokens> {
+    return refreshAccessToken(refreshToken, options);
   }
 
   protected fetchProviderUserInfo(accessToken: string): Promise<ProviderAccount> {
@@ -571,15 +573,16 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
   }
 
   private async runWithAuthRetry<T>(
-    operation: (accessToken: string) => Promise<T>
+    operation: (accessToken: string) => Promise<T>,
+    options?: AdapterRequestOptions,
   ): Promise<T> {
-    const accessToken = await this.ensureValidToken();
+    const accessToken = await this.ensureValidToken(options);
 
     try {
       return await operation(accessToken);
     } catch (error) {
       if (isUnauthorizedError(error) && this.tokens?.refreshToken) {
-        const refreshed = await this.refreshTokens(this.tokens.refreshToken);
+        const refreshed = await this.refreshTokens(this.tokens.refreshToken, options);
         return await operation(refreshed.accessToken);
       }
       throw error;
@@ -593,7 +596,7 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
     return this.runWithAuthRetry(async (accessToken) => {
       this.fileId = await findSyncFile(accessToken, options);
       return this.fileId;
-    });
+    }, options);
   }
 
   /**
@@ -603,7 +606,7 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
     return this.runWithAuthRetry(async (accessToken) => {
       this.fileId = await uploadSyncFile(accessToken, syncedFile, options);
       return this.fileId;
-    });
+    }, options);
   }
 
   /**
@@ -615,7 +618,7 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
         this.fileId = await findSyncFile(accessToken, options);
       }
       return downloadSyncFile(accessToken, this.fileId || undefined, options);
-    });
+    }, options);
   }
 
   /**
@@ -629,7 +632,7 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
     await this.runWithAuthRetry(async (accessToken) => {
       await deleteSyncFile(accessToken, this.fileId as string, options);
       this.fileId = null;
-    });
+    }, options);
   }
 }
 

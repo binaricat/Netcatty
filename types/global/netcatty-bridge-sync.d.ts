@@ -388,6 +388,8 @@ declare global {
       clientId: string;
       clientSecret?: string;
       refreshToken: string;
+      requestId?: string;
+      timeoutMs?: number;
     }): Promise<{
       accessToken: string;
       refreshToken: string;
@@ -427,6 +429,8 @@ declare global {
       clientId: string;
       refreshToken: string;
       scope?: string;
+      requestId?: string;
+      timeoutMs?: number;
     }): Promise<{
       accessToken: string;
       refreshToken: string;

@@ -97,18 +97,29 @@ function registerHandlers(ipcMain, electronModule) {
       body.set("client_secret", clientSecret);
     }
 
-    const data = await postOAuthForm(fetchImpl, GOOGLE_TOKEN_URL, body, {
-      label: "Google token refresh",
-      serviceLabel: "Google services",
-    });
+    const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    try {
+      const data = await postOAuthForm(fetchImpl, GOOGLE_TOKEN_URL, body, {
+        label: "Google token refresh",
+        serviceLabel: "Google services",
+        signal: abortCtx.signal,
+      });
 
-    return {
-      accessToken: data.access_token,
-      refreshToken,
-      expiresAt: Date.now() + (data.expires_in || 0) * 1000,
-      tokenType: data.token_type,
-      scope: data.scope,
-    };
+      return {
+        accessToken: data.access_token,
+        refreshToken,
+        expiresAt: Date.now() + (data.expires_in || 0) * 1000,
+        tokenType: data.token_type,
+        scope: data.scope,
+      };
+    } catch (err) {
+      if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+      if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("Google Drive", "token refresh", timeoutMs);
+      throw err;
+    } finally {
+      abortCtx.cleanup();
+    }
   });
 
   ipcMain.handle("netcatty:google:oauth:userinfo", async (_event, payload) => {

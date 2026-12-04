@@ -1102,11 +1102,34 @@ export async function resolveConvergentConflictAndSyncImpl(
     if (!committed) {
       throw new Error('Convergent conflict apply completed without committing its replica');
     }
-    const results = await syncConvergentProvidersUnlockedImpl.call(
-      this,
-      prepared.payload,
-      { applyPayload },
-    );
+    let results: Map<CloudProvider, SyncResult>;
+    try {
+      results = await syncConvergentProvidersUnlockedImpl.call(
+        this,
+        prepared.payload,
+        { applyPayload },
+      );
+    } catch (error) {
+      if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+        const cancelledResults = new Map<CloudProvider, SyncResult>();
+        for (const provider of connectedProviders(this)) {
+          cancelledResults.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+        }
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+        this.notifyStateChange();
+        return { payload: prepared.payload, results: cancelledResults };
+      }
+      throw error;
+    }
     const finalReplica = await this.loadConvergentReplica();
     if (!finalReplica) {
       throw new Error('Convergent sync replica disappeared after conflict propagation');
@@ -1133,6 +1156,7 @@ export async function downgradeConvergentSyncImpl(
 ): Promise<Map<CloudProvider, SyncResult>> {
   if (!confirmed) throw new Error('Explicit confirmation is required to downgrade convergent sync');
   return withConvergentSyncWebLock(async () => {
+    try {
     const syncSecurityGeneration = getSyncSecurityGeneration(this);
     assertSyncSecurityGeneration(this, syncSecurityGeneration);
     const providers = connectedProviders(this);
@@ -1354,5 +1378,26 @@ export async function downgradeConvergentSyncImpl(
     this.state.lastError = failed?.error ?? null;
     this.notifyStateChange();
     return results;
+    } catch (error) {
+      if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+        const cancelledResults = new Map<CloudProvider, SyncResult>();
+        for (const provider of connectedProviders(this)) {
+          cancelledResults.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+        }
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+        this.notifyStateChange();
+        return cancelledResults;
+      }
+      throw error;
+    }
   });
 }
