@@ -730,6 +730,55 @@ test("OpenCode replies or rejects native questions only for its own turn", async
   assert.equal(shown, 2);
 });
 
+for (const ending of ["session.error", "session.idle", "EOF"]) {
+  test(`OpenCode cancels unanswered questions on ${ending} without waiting for the form`, { timeout: 2000 }, async () => {
+    const shown = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    const question = id => ({ type: "question.asked", properties: {
+      id, sessionID: "s1", questions: [{ question: "Which color?", options: [{ label: "Blue" }] }],
+    } });
+    const stream = (async function* () {
+      yield question("first");
+      await shown.promise;
+      yield question("queued");
+      if (ending !== "EOF") yield { type: ending, properties: { sessionID: "s1", error: "turn failed" } };
+    })();
+    let formSignal;
+    let forms = 0;
+    const responses = [];
+    const { emitter } = collector();
+    try {
+      await runOpenCodeTurn({
+        prompt: "ask", emitter, abortController: new AbortController(),
+        requestUserForm: (_form, signal) => {
+          forms++;
+          formSignal = signal;
+          shown.resolve();
+          return answer.promise;
+        },
+        openCodeFactory: async () => ({
+          client: {
+            global: { event: async () => ({ stream }) },
+            session: { create: async () => ({ data: { id: "s1" } }), promptAsync: async () => ({}) },
+            question: {
+              list: async () => ({ data: [] }),
+              reply: async () => { responses.push("reply"); return { data: true }; },
+              reject: async () => { responses.push("reject"); return { data: true }; },
+            },
+          },
+          server: { close() {} },
+        }),
+      });
+      assert.equal(formSignal.aborted, true);
+    } finally {
+      answer.resolve({ q0: "0" });
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(forms, 1);
+    assert.deepEqual(responses, []);
+  });
+}
+
 test("a failed OpenCode prompt cancels a pending question without sending stale answers", async () => {
   let show;
   const shown = new Promise(resolve => { show = resolve; });

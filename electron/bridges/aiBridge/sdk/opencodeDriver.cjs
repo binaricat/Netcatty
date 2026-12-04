@@ -575,6 +575,7 @@ async function runOpenCodeV1Turn({
       ? await openQuestionApi(opencode, cwd, AbortSignal.any([questionSignal, AbortSignal.timeout(8_000)]))
       : null;
     const seenQuestions = new Set();
+    let questionQueue = Promise.resolve();
     const abortOpenCode = async () => {
       if (abortSent) return;
       abortSent = true;
@@ -634,16 +635,18 @@ async function runOpenCodeV1Turn({
             && eventSessionId === sessionId && typeof request?.id === "string") {
             if (!seenQuestions.has(request.id)) {
               seenQuestions.add(request.id);
-              try {
-                await answerOpenCodeQuestion(questionApi, request, requestUserForm, cwd, questionSignal);
-              } catch (error) {
+              // Present one form at a time while continuing to consume session events.
+              questionQueue = questionQueue.then(async () => {
                 if (!questionSignal.aborted) {
-                  failed = true;
-                  emitter.emitError(extractOpenCodeErrorMessage(error) || "OpenCode could not send the question response.");
-                  await abortOpenCode();
+                  await answerOpenCodeQuestion(questionApi, request, requestUserForm, cwd, questionSignal);
                 }
-                break;
-              }
+              }).catch(async error => {
+                if (questionSignal.aborted) return;
+                failed = true;
+                emitter.emitError(extractOpenCodeErrorMessage(error) || "OpenCode could not send the question response.");
+                stopEventLoopWait.stop();
+                await abortOpenCode();
+              });
             }
             continue;
           }
@@ -663,6 +666,7 @@ async function runOpenCodeV1Turn({
           if (result.idle) break;
         }
       } finally {
+        questionLifetime.abort();
         abortWait.dispose();
         if (abortController?.signal?.aborted || stopEventLoopWait.stopped) {
           try { void iterator.return?.(); } catch {}
