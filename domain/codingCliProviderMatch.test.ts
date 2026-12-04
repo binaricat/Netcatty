@@ -94,4 +94,5 @@ test('Antigravity launch commands use the Antigravity icon in terminal tabs', ()
     assert.equal(matchCodingCliProviderFromCommand(command)?.iconKey, 'agy');
   }
   assert.equal(matchCodingCliProviderFromCommand('legacy'), undefined);
+  assert.equal(matchCodingCliProviderFromTitle('user@host: /tmp/agy-project'), undefined);
 });

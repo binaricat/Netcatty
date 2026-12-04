@@ -50,6 +50,9 @@ export function inferCodingCliProviderFromTitleSignals(title: string): CodingCli
   if (!raw) return undefined;
 
   if (AGY_SCRIPT_STATE_RE.test(raw)) return 'agy';
+  if (!isShellPathTitle(raw) && (titleIncludesPhrase(raw, 'antigravity') || titleIncludesPhrase(raw, 'agy'))) {
+    return 'agy';
+  }
   if (titleIncludesPhrase(raw, 'claude code') || raw.includes('✳') || titleIncludesPhrase(raw, 'claude')) {
     return 'claude';
   }
@@ -57,7 +60,6 @@ export function inferCodingCliProviderFromTitleSignals(title: string): CodingCli
   if (titleIncludesPhrase(raw, 'codex') || titleIncludesPhrase(raw, 'chatgpt')) return 'codex';
   if (titleIncludesPhrase(raw, 'github copilot') || titleIncludesPhrase(raw, 'copilot')) return 'copilot';
   if (titleIncludesPhrase(raw, 'codebuddy')) return 'codebuddy';
-  if (titleIncludesPhrase(raw, 'antigravity') || titleIncludesPhrase(raw, 'agy')) return 'agy';
   if (titleIncludesPhrase(raw, 'gemini')) return 'gemini';
   if (titleIncludesPhrase(raw, 'moonshot') || titleIncludesPhrase(raw, 'kimi')) return 'kimi';
   if (titleIncludesPhrase(raw, 'factory droid') || titleIncludesPhrase(raw, 'factory ai')) return 'droid';
@@ -113,7 +115,11 @@ export function resolveCodingCliActivityPhase(
 }
 
 const SHELL_TITLE_RE = /^(?:bash|zsh|fish|pwsh|powershell|sh|nu|xonsh|cmd)(?:\s|$|[(@])/i;
-const SHELL_PATH_TITLE_RE = /^(?:(?:[^@\s:]+@)?[^:\s]+:)?(?:~(?:\/|$)|\/|[A-Za-z]:[\\/])/;
+const SHELL_PATH_TITLE_RE = /^(?:(?:[^@\s:]+@)?[^:\s]+:[ \t]*)?(?:~(?:\/|$)|\/|[A-Za-z]:[\\/])/;
+
+export function isShellPathTitle(title: string): boolean {
+  return SHELL_PATH_TITLE_RE.test(title.trim());
+}
 
 /** Whether a shell-reported title no longer reflects an active coding CLI session. */
 export function shouldClearCodingCliProviderForTitle(
@@ -127,7 +133,7 @@ export function shouldClearCodingCliProviderForTitle(
   if (inferredId === providerId) return false;
   if (inferredId) return true;
   if (SHELL_TITLE_RE.test(trimmed)) return true;
-  if (SHELL_PATH_TITLE_RE.test(trimmed)) return true;
+  if (isShellPathTitle(trimmed)) return true;
 
   // Ambiguous titles (e.g. Codex project names) may still be an active agent session.
   return false;

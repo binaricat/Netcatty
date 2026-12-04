@@ -85,7 +85,7 @@ test('Antigravity branded titles and the official title script report agent acti
   assert.equal(inferCodingCliProviderFromTitleSignals('🛠️ tool_use | codex'), 'agy');
   assert.equal(inferCodingCliProviderFromTitleSignals('strategy'), undefined);
   assert.equal(shouldClearCodingCliProviderForTitle('🛠️ tool_use | project', 'agy'), false);
-  assert.equal(shouldClearCodingCliProviderForTitle('server:~/project', 'agy'), true);
+  assert.equal(shouldClearCodingCliProviderForTitle('user@host: /tmp/agy-project', 'agy'), true);
   assert.equal(resolveCodingCliActivityPhase('🚀 initializing | project', 'agy'), 'busy');
   assert.equal(resolveCodingCliActivityPhase('🛠️ tool_use | waiting', 'agy'), 'busy');
   assert.equal(resolveCodingCliActivityPhase('😴 idle | working', 'agy'), 'idle');
