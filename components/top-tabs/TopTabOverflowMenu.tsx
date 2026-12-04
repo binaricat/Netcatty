@@ -1,4 +1,4 @@
-import { Check, MoreHorizontal, Plus } from 'lucide-react';
+import { Check, MoreVertical, Plus } from 'lucide-react';
 import React, { useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { activeTabStore, useActiveTabId } from '../../application/state/activeTabStore';
@@ -48,7 +48,7 @@ export function TopTabOverflowMenu({ getTabs, onOpenQuickSwitcher }: {
         <Button
           variant="ghost"
           size="icon"
-          className="h-7 w-7 flex-shrink-0 app-no-drag self-end top-tab-utility-btn"
+          className="h-7 w-5 flex-shrink-0 app-no-drag self-end top-tab-utility-btn"
           style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
           aria-haspopup="menu"
           data-state={open ? 'open' : 'closed'}
@@ -56,7 +56,7 @@ export function TopTabOverflowMenu({ getTabs, onOpenQuickSwitcher }: {
           aria-label={t('topTabs.moreTabs')}
           title={t('topTabs.moreTabs')}
         >
-          <MoreHorizontal size={14} />
+          <MoreVertical size={14} />
         </Button>
       </DropdownTrigger>
       <DropdownContent align="end" keyboardNavigation className="app-no-drag w-64 max-h-[65vh] overflow-y-auto">
