@@ -40,6 +40,8 @@ const {
   spawnGrokProcess,
 } = require("./grokDriver.cjs");
 
+const { chooseGrokSessionMode } = require("./grokSessionMode.cjs");
+
 const GROK_ACP_ABORT_GRACE_MS = 1_500;
 const MAX_GROK_ACP_LINE_BYTES = 10 * 1024 * 1024;
 const MAX_GROK_ACP_STDERR_CHARS = 64 * 1024;
@@ -554,7 +556,7 @@ async function establishGrokAcpSession(rpc, {
         );
         const sessionId = created?.sessionId || created?.session_id;
         if (!sessionId) throw new Error("Grok ACP session/new did not return a sessionId");
-        return { sessionId, method: "new" };
+        return { sessionId, method: "new", modes: created?.modes };
       }
       if (method === "resume") {
         const result = await rpc.request(
@@ -567,7 +569,7 @@ async function establishGrokAcpSession(rpc, {
           { timeoutMs: 30_000 },
         );
         const sessionId = result?.sessionId || result?.session_id || resumeSessionId;
-        return { sessionId, method: "resume" };
+        return { sessionId, method: "resume", modes: result?.modes };
       }
       if (method === "load") {
         const result = await rpc.request(
@@ -580,7 +582,7 @@ async function establishGrokAcpSession(rpc, {
           { timeoutMs: 30_000 },
         );
         const sessionId = result?.sessionId || result?.session_id || resumeSessionId;
-        return { sessionId, method: "load" };
+        return { sessionId, method: "load", modes: result?.modes };
       }
     } catch (err) {
       lastError = err;
@@ -760,6 +762,13 @@ function handleGrokAcpMessage(message, { emitter, state, pending, onPromptComple
   }
 
   if (method === "session/update" || method === "x.ai/session/update") {
+    const modeUpdate = params.update;
+    if (modeUpdate?.sessionUpdate === "current_mode_update" && params.sessionId
+      && params.sessionId === state.sessionId && typeof modeUpdate.currentModeId === "string") {
+      state.observedMode = { sessionId: params.sessionId, id: modeUpdate.currentModeId };
+      if (state.acceptUpdates) emitter.status?.(`Grok mode: ${modeUpdate.currentModeId}`);
+      return;
+    }
     // session/load may re-broadcast historical agent_message_chunk events for
     // client UI rebuild. Those must not be written into the *current* Netcatty
     // assistant bubble — only accept updates after session/prompt is in flight.
@@ -926,6 +935,7 @@ async function runGrokAcpTurn({
   abortGraceMs = GROK_ACP_ABORT_GRACE_MS,
   forceKillImpl,
   requestUserForm,
+  chooseGrokMode,
   // inject for tests: skip real spawn
   rpcClientFactory,
   assertSessionValid,
@@ -976,6 +986,23 @@ async function runGrokAcpTurn({
     writeResponse: null,
   };
 
+  async function preparePrompt(client, established) {
+    state.sessionId = established.sessionId;
+    emitter.sessionId?.(established.sessionId);
+    if (chooseGrokMode === true) {
+      await chooseGrokSessionMode(client, established, {
+        observedMode: state.observedMode?.sessionId === established.sessionId ? state.observedMode.id : undefined,
+        permissionMode,
+        requestUserForm,
+        signal: planReviewSignal,
+        assertSessionValid,
+      });
+    }
+    return resolveGrokTurnPrompt({
+      turnPrompt: prompt, historySeed, resumeSessionId, establishMethod: established.method,
+    });
+  }
+
   // Test inject path: pure RPC loop without process
   if (typeof rpcClientFactory === "function") {
     const client = rpcClientFactory({ state, emitter });
@@ -992,14 +1019,7 @@ async function runGrokAcpTurn({
         assertSessionValid,
         agentCapabilities: parseGrokAcpAgentCapabilities(initResult),
       });
-      state.sessionId = established.sessionId;
-      emitter.sessionId?.(established.sessionId);
-      const effectivePrompt = resolveGrokTurnPrompt({
-        turnPrompt: prompt,
-        historySeed,
-        resumeSessionId,
-        establishMethod: established.method,
-      });
+      const effectivePrompt = await preparePrompt(client, established);
       // Only accept updates for this turn's prompt (not session/load replay).
       state.acceptUpdates = true;
       assertSessionValid?.();
@@ -1176,6 +1196,7 @@ async function runGrokAcpTurn({
     const finish = () => {
       if (settled) return;
       settled = true;
+      planReviewLifetime.abort();
       abortGuard?.clearTimer();
       if (!signal?.aborted) {
         try { lineBuffer.flush(); } catch { /* ignore */ }
@@ -1247,14 +1268,7 @@ async function runGrokAcpTurn({
       assertSessionValid,
       agentCapabilities: parseGrokAcpAgentCapabilities(initResult),
     });
-    state.sessionId = established.sessionId;
-    emitter.sessionId?.(established.sessionId);
-    const effectivePrompt = resolveGrokTurnPrompt({
-      turnPrompt: prompt,
-      historySeed,
-      resumeSessionId,
-      establishMethod: established.method,
-    });
+    const effectivePrompt = await preparePrompt(rpc, established);
 
     // Accept streamed updates only for this turn's prompt (not session/load replay).
     state.acceptUpdates = true;
