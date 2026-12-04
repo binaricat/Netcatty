@@ -1217,7 +1217,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
           <SettingsSection
             anchorId="ai-agy"
             title={t('ai.agy.title')}
-            leading={<AgentIconBadge agent={{ id: "agy", icon: "google", name: "Antigravity CLI" }} variant="plain" className="h-5 w-5 text-muted-foreground/90" />}
+            leading={<AgentIconBadge agent={{ id: "agy", icon: "agy", name: "Antigravity CLI" }} variant="plain" className="h-5 w-5 text-muted-foreground/90" />}
           >
             <CopilotCliCard
               pathInfo={agyPathInfo}
