@@ -737,7 +737,10 @@ export const VpnProfilesManager: React.FC<VpnProfilesManagerProps> = ({
               const isBusy = busyProfileId === profile.id || isConnecting;
               const usageCount = getVpnUsageCount(profile.id, hosts, groupConfigs);
               const authBadges = getVpnProfileAuthBadges(profile);
-              const endpoint = formatVpnProfileEndpoint(profile);
+              const endpoint =
+                isConnected && status?.remoteEndpoint
+                  ? status.remoteEndpoint
+                  : formatVpnProfileEndpoint(profile);
 
               return (
                 <Card

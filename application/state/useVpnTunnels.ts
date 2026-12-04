@@ -84,6 +84,11 @@ function getStoreSnapshot(): Readonly<Record<string, VpnTunnelStatus>> {
   return statusMapSnapshot;
 }
 
+function cleanIpcErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim() || raw;
+}
+
 export function useVpnTunnels() {
   const statusesByProfileId = useSyncExternalStore(
     subscribeStore,
@@ -105,9 +110,13 @@ export function useVpnTunnels() {
     if (!runtime) {
       throw new Error("VPN profile configuration is incomplete or encrypted.");
     }
-    const status = await vpn.connect(runtime);
-    if (status) applyStatusUpdate(status);
-    return status;
+    try {
+      const status = await vpn.connect(runtime);
+      if (status) applyStatusUpdate(status);
+      return status;
+    } catch (err) {
+      throw new Error(cleanIpcErrorMessage(err));
+    }
   }, []);
 
   const disconnectVpn = useCallback(async (profileId: string): Promise<void> => {
