@@ -18,9 +18,11 @@ const TCP_ACK = 0x10;
 // Conservative MSS that fits cleanly inside OpenVPN TUN (1500 MTU) without fragmentation
 const LOCAL_MSS = 1360;
 const LOCAL_WSCALE = 6; // 64x scaling -> up to 4 MiB window
-const RCV_BUF_WSCALE = 2 * 1024 * 1024; // 2 MiB receive window when peer supports RFC 7323
+// 512 KiB receive window balances high throughput (~5+ MB/s at 90ms RTT) against
+// TCP-over-TCP bufferbloat when OpenVPN runs over TCP.
+const RCV_BUF_WSCALE = 512 * 1024;
 const RCV_BUF_UNSCALED = 65535;
-const SND_BUF_HIGH_WATER = 2 * 1024 * 1024;
+const SND_BUF_HIGH_WATER = 512 * 1024;
 const MAX_OOO_SEGMENTS = 2048;
 const DELAYED_ACK_MS = 15;
 const INITIAL_RTO_MS = 1000;
@@ -971,11 +973,9 @@ class LwipTunStack {
 
     const flushReads = () => {
       if (!conn.duplex || conn.paused) return;
-      let pushedBytes = 0;
       while (conn.recvQueue.length > 0) {
         const chunk = conn.recvQueue.shift();
         conn.recvQueueBytes = Math.max(0, conn.recvQueueBytes - chunk.length);
-        pushedBytes += chunk.length;
         const keepReading = conn.duplex.push(chunk);
         if (!keepReading) {
           conn.paused = true;
@@ -983,9 +983,9 @@ class LwipTunStack {
         }
       }
 
-      // If draining freed significant receive window space (or lifted zero-window),
-      // proactively send a window update ACK so the remote peer never stalls.
-      if (pushedBytes > 0 && !conn.closed && !this.closed) {
+      // If draining (either recvQueue or duplex internal buffer) freed significant
+      // receive window space or lifted a zero-window, send a window update ACK.
+      if (!conn.closed && !this.closed) {
         const avail = this._computeAvailRecvWindow(conn);
         const maxBuf = conn.wscaleEnabled ? RCV_BUF_WSCALE : RCV_BUF_UNSCALED;
         const threshold = Math.min(maxBuf >>> 2, 32768);
