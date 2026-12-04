@@ -1,6 +1,13 @@
 import type { Messages } from '../types';
 
 export const enAiMessages: Messages = {
+  'ai.chat.fileLink.local': 'Use the local file manager',
+  'ai.chat.fileLink.sandbox': 'Ask the agent to share the sandbox file or paste its contents',
+  'ai.chat.fileLink.remote': 'Use SFTP on the source host',
+  'ai.chat.fileLink.blocked': 'Link type not supported; ask for a file path or the contents',
+  'ai.chat.fileLink.copy': 'Copy path',
+  'ai.chat.fileLink.copied': 'Path copied',
+  'ai.chat.fileLink.failed': 'Could not copy; select the path:',
   'ai.grok.chooseModeAndSend': 'Choose Grok mode and send…',
   'ai.chat.iterationLimitReached': 'Tool-loop limit ({limit} iterations) reached. You can continue in this chat. Running terminal jobs are not stopped.',
   'ai.chat.continue': 'Continue',

@@ -1,6 +1,13 @@
 import type { Messages } from '../types';
 
 export const ruAiMessages: Messages = {
+  'ai.chat.fileLink.local': 'Откройте файловый менеджер на этом устройстве',
+  'ai.chat.fileLink.sandbox': 'Попросите агента передать файл из песочницы или вставить его содержимое',
+  'ai.chat.fileLink.remote': 'Скачайте файл по SFTP с исходного узла',
+  'ai.chat.fileLink.blocked': 'Тип ссылки не поддерживается; запросите путь или содержимое файла',
+  'ai.chat.fileLink.copy': 'Копировать путь',
+  'ai.chat.fileLink.copied': 'Путь скопирован',
+  'ai.chat.fileLink.failed': 'Не удалось скопировать. Выделите путь:',
   'ai.grok.chooseModeAndSend': 'Выбрать режим Grok и отправить…',
   'ai.chat.iterationLimitReached': 'Достигнут лимит цикла инструментов ({limit} итераций). Можно продолжить в этом чате. Запущенные задачи терминала не останавливаются.',
   'ai.chat.continue': 'Продолжить',

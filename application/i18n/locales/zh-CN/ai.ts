@@ -1,6 +1,13 @@
 import type { Messages } from '../types';
 
 export const zhCNAiMessages: Messages = {
+  'ai.chat.fileLink.local': '请在本机文件管理器中打开',
+  'ai.chat.fileLink.sandbox': '请让 Agent 交付沙箱文件或贴出正文',
+  'ai.chat.fileLink.remote': '请在来源主机的 SFTP 面板下载',
+  'ai.chat.fileLink.blocked': '不支持此链接类型，请索取文件路径或正文',
+  'ai.chat.fileLink.copy': '复制路径',
+  'ai.chat.fileLink.copied': '已复制路径',
+  'ai.chat.fileLink.failed': '无法复制，请选中路径：',
   'ai.grok.chooseModeAndSend': '选择 Grok 模式并发送…',
   'ai.chat.iterationLimitReached': '已达到工具循环上限（{limit} 次迭代）。你可以在此对话中继续，正在运行的终端任务不会停止。',
   'ai.chat.continue': '继续',

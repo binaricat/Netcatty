@@ -1,6 +1,13 @@
 import type { Messages } from '../types';
 
 export const esAiMessages: Messages = {
+  'ai.chat.fileLink.local': 'Abre el gestor de archivos local',
+  'ai.chat.fileLink.sandbox': 'Pide al agente que comparta el archivo aislado o pegue su contenido',
+  'ai.chat.fileLink.remote': 'Descárgalo mediante SFTP en el equipo de origen',
+  'ai.chat.fileLink.blocked': 'Tipo de enlace no admitido; pide la ruta o el contenido',
+  'ai.chat.fileLink.copy': 'Copiar ruta',
+  'ai.chat.fileLink.copied': 'Ruta copiada',
+  'ai.chat.fileLink.failed': 'No se pudo copiar; selecciona la ruta:',
   'ai.grok.chooseModeAndSend': 'Elegir el modo de Grok y enviar…',
   'ai.chat.iterationLimitReached': 'Se alcanzó el límite del bucle de herramientas ({limit} iteraciones). Puedes continuar en este chat. Las tareas de terminal en ejecución no se detienen.',
   'ai.chat.continue': 'Continuar',

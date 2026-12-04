@@ -134,6 +134,7 @@ function getSkillsCliInvocation() {
 
 function buildExternalAgentSystemContext({ mode, chatSessionId, defaultTargetSession, userSkillsContext }) {
   const userSkillsPreamble = userSkillsContext ? `${userSkillsContext}\n\n` : "";
+  const fileDeliveryGuidance = `For output files, summarize the result in chat and verify the file if your tools permit it. Give its source (local machine, named SSH host, or agent sandbox) and absolute path as plain text, not a file: or sandbox: link. If you cannot share a readable file, paste the relevant content in numbered parts. Never upload or start a web server merely to deliver a file without the user's request. `;
   if (mode === "skills") {
     const { commandPrefix: cliCommandPrefix, launcherPath, usesLauncher } = getSkillsCliInvocation();
     const skillHint = existsSync(NETCATTY_TOOL_SKILL_PATH)
@@ -173,6 +174,7 @@ function buildExternalAgentSystemContext({ mode, chatSessionId, defaultTargetSes
     return (
       `${userSkillsPreamble}` +
       `[Context: You are inside Netcatty, a multi-session terminal manager. ` +
+      `${fileDeliveryGuidance}` +
       `${skillHint}` +
       `${cliHint}` +
       `${scopeHint}` +
@@ -205,6 +207,7 @@ function buildExternalAgentSystemContext({ mode, chatSessionId, defaultTargetSes
   return appendVaultAgentGuidance(
     `${userSkillsPreamble}` +
     `[Context: You are inside Netcatty, a multi-session terminal manager. ` +
+    `${fileDeliveryGuidance}` +
     `Use the "netcatty-remote-hosts" MCP tools to operate only on the terminal sessions exposed by Netcatty. ` +
     `For local files explicitly attached by the user, use the list_attachments and read_attachment tools. Do not use local shell or local filesystem tools for unrelated local-machine work. ` +
     `Those sessions may be remote hosts, a local terminal, or Mosh-backed shells. ` +

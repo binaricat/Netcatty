@@ -6,6 +6,7 @@ import { Streamdown } from 'streamdown';
 import { isAiComposerTyping, scheduleWhenAiComposerIdle } from '../ai/aiMarkdownWarmup';
 import { cn } from '../../lib/utils';
 import { hasMarkdownCodeFence } from './hasMarkdownCodeFence';
+import { ChatFileLinkSpan, chatFileRemarkPlugins } from './chatFileLinkNotice';
 import {
   getCachedStreamdownCodePlugin,
   warmAiCodeHighlighter,
@@ -29,6 +30,8 @@ const STREAMDOWN_CLASS = [
 ].join(' ');
 
 export type MessageResponseProps = ComponentProps<typeof Streamdown>;
+
+const CHAT_MARKDOWN_COMPONENTS = { span: ChatFileLinkSpan };
 
 function MessageResponseView({ className, children, ...props }: MessageResponseProps) {
   const [codePlugin, setCodePlugin] = useState(getCachedStreamdownCodePlugin);
@@ -67,6 +70,8 @@ function MessageResponseView({ className, children, ...props }: MessageResponseP
     <Streamdown
       className={cn(STREAMDOWN_CLASS, className)}
       plugins={plugins}
+      components={CHAT_MARKDOWN_COMPONENTS}
+      remarkPlugins={chatFileRemarkPlugins}
       {...props}
     >
       {children}
