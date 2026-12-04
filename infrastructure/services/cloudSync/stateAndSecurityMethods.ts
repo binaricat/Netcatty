@@ -745,9 +745,10 @@ export function handleStorageEventImpl(this: any, event: StorageEvent): void {
         if (credentialChanged) {
           try {
             const baseKey = this.syncBaseKey(provider);
+            const baselineKey = this.convergentProviderBaselineKey(provider);
             this.removeFromStorage(baseKey);
-            void deleteSyncBlobsFromIdb([baseKey]);
-            this.removeFromStorage(this.convergentProviderBaselineKey(provider));
+            this.removeFromStorage(baselineKey);
+            void deleteSyncBlobsFromIdb([baseKey, baselineKey]);
             this.clearSyncAnchor(provider);
           } catch {
             // Best-effort; adapter eviction above already forces reconnect.

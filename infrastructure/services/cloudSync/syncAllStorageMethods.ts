@@ -1404,7 +1404,9 @@ export function clearSyncBaseImpl(this: any): Promise<void> {
       const baseKey = this.syncBaseKey(p);
       idbKeys.add(baseKey);
       this.removeFromStorage(baseKey);
-      this.removeFromStorage(this.convergentProviderBaselineKey(p));
+      const baselineKey = this.convergentProviderBaselineKey(p);
+      idbKeys.add(baselineKey);
+      this.removeFromStorage(baselineKey);
       if (typeof this.syncSnapshotsKey === 'function') {
         const snapshotsKey = this.syncSnapshotsKey(p);
         idbKeys.add(snapshotsKey);
