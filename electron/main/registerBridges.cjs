@@ -770,10 +770,14 @@ function createBridgeRegistrar(context) {
     });
     if (electronModule.WebContentsView && electronModule.session?.fromPartition) {
       const { createHostBrowserManager } = require("../hostBrowser/hostBrowserManager.cjs");
+      const hostBrowserPortForwardingBridge =
+        terminalWorkerManager && typeof portForwardingBridge.createWorkerPortForwardingAdapter === "function"
+          ? portForwardingBridge.createWorkerPortForwardingAdapter(terminalWorkerManager)
+          : portForwardingBridge;
       const hostBrowserManager = createHostBrowserManager({
         electron: electronModule,
         app,
-        portForwardingBridge,
+        portForwardingBridge: hostBrowserPortForwardingBridge,
       });
       ipcMain.handle("netcatty:host-browser:request-panel", (event, request) => {
         const senderWindow = BrowserWindow.fromWebContents(event.sender);

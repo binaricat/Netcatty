@@ -2272,8 +2272,84 @@ function registerHandlers(ipcMain, options = {}) {
   ipcMain.handle("netcatty:portforward:unsubscribeSender", unsubscribePortForwardSender);
 }
 
+function createWorkerPortForwardingAdapter(terminalWorkerManager) {
+  const listeners = new Set();
+  const activeTunnelIds = new Set();
+
+  const emitStatus = (event) => {
+    for (const listener of [...listeners]) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.warn("[PortForward] Worker tunnel status listener failed:", err);
+      }
+    }
+  };
+
+  terminalWorkerManager.onWorkerRendererEvent?.((message) => {
+    if (message?.channel !== "netcatty:portforward:status") return;
+    const payload = message.payload;
+    if (!payload?.tunnelId || !activeTunnelIds.has(payload.tunnelId)) return;
+    if (payload.status === "inactive" || payload.status === "error") {
+      activeTunnelIds.delete(payload.tunnelId);
+    }
+    emitStatus({
+      tunnelId: payload.tunnelId,
+      status: payload.status,
+      error: payload.error || null,
+    });
+  });
+
+  terminalWorkerManager.onWorkerExit?.((error) => {
+    const message = error?.message || "Terminal worker exited";
+    const staleIds = [...activeTunnelIds];
+    activeTunnelIds.clear();
+    for (const tunnelId of staleIds) {
+      emitStatus({ tunnelId, status: "error", error: message });
+    }
+  });
+
+  return {
+    async startPortForward(event, payload) {
+      const tunnelId = payload?.tunnelId;
+      if (tunnelId) activeTunnelIds.add(tunnelId);
+      try {
+        const result = await terminalWorkerManager.request(
+          "netcatty:portforward:start",
+          payload,
+          { webContentsId: event?.sender?.id },
+        );
+        if (!result?.success && tunnelId) {
+          activeTunnelIds.delete(tunnelId);
+        }
+        return result;
+      } catch (err) {
+        if (tunnelId) activeTunnelIds.delete(tunnelId);
+        throw err;
+      }
+    },
+    async stopPortForward(event, payload) {
+      const tunnelId = payload?.tunnelId;
+      if (tunnelId) activeTunnelIds.delete(tunnelId);
+      if (typeof terminalWorkerManager.isRunning === "function" && !terminalWorkerManager.isRunning()) {
+        return { tunnelId, success: false, error: "Tunnel not found" };
+      }
+      return terminalWorkerManager.request(
+        "netcatty:portforward:stop",
+        payload,
+        { webContentsId: event?.sender?.id },
+      );
+    },
+    onTunnelStatus(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
 module.exports = {
   onTunnelStatus,
+  createWorkerPortForwardingAdapter,
   registerHandlers,
   startPortForward,
   stopPortForward,

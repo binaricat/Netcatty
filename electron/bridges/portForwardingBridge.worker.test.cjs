@@ -367,3 +367,80 @@ test("idle port-forward subscriptions do not cold-start the worker and replay on
   assert.equal(requests[0].options.webContentsId, 77);
 });
 
+test("createWorkerPortForwardingAdapter routes Host Browser tunnels into the terminal worker and relays status", async () => {
+  const { createWorkerPortForwardingAdapter } = require("./portForwardingBridge.cjs");
+  const requests = [];
+  let running = true;
+  let onRendererEvent = null;
+  let onWorkerExit = null;
+  const terminalWorkerManager = {
+    isRunning: () => running,
+    request(channel, payload, options) {
+      requests.push({ channel, payload, options });
+      if (channel === "netcatty:portforward:start") {
+        return Promise.resolve({ success: true, tunnelId: payload.tunnelId, localPort: 43210 });
+      }
+      return Promise.resolve({ success: true, tunnelId: payload.tunnelId });
+    },
+    onWorkerRendererEvent(listener) {
+      onRendererEvent = listener;
+      return { dispose() {} };
+    },
+    onWorkerExit(listener) {
+      onWorkerExit = listener;
+      return { dispose() {} };
+    },
+  };
+
+  const adapter = createWorkerPortForwardingAdapter(terminalWorkerManager);
+  const statuses = [];
+  const unsubscribe = adapter.onTunnelStatus((ev) => statuses.push(ev));
+
+  const sender = createSender(99);
+  const res = await adapter.startPortForward({ sender }, {
+    tunnelId: "host-browser-1",
+    type: "dynamic",
+    vpnConfig: { profileId: "vpn-1" },
+  });
+  assert.equal(res.success, true);
+  assert.equal(res.localPort, 43210);
+  assert.equal(requests[0].channel, "netcatty:portforward:start");
+  assert.equal(requests[0].options.webContentsId, 99);
+  assert.equal(requests[0].payload.vpnConfig.profileId, "vpn-1");
+
+  // Unrelated tunnel events are ignored
+  onRendererEvent({
+    channel: "netcatty:portforward:status",
+    payload: { tunnelId: "other-tunnel", status: "error", error: "ignored" },
+  });
+  assert.equal(statuses.length, 0);
+
+  // Matching host-browser tunnel status is relayed
+  onRendererEvent({
+    channel: "netcatty:portforward:status",
+    payload: { tunnelId: "host-browser-1", status: "error", error: "VPN tunnel closed" },
+  });
+  assert.deepEqual(statuses, [
+    { tunnelId: "host-browser-1", status: "error", error: "VPN tunnel closed" },
+  ]);
+
+  // Worker exit notifies remaining active tunnels
+  await adapter.startPortForward({ sender }, { tunnelId: "host-browser-2", type: "dynamic" });
+  onWorkerExit(new Error("worker crashed"));
+  assert.deepEqual(statuses[1], {
+    tunnelId: "host-browser-2",
+    status: "error",
+    error: "worker crashed",
+  });
+
+  // Stopping while worker is down does not wake the worker
+  running = false;
+  const beforeStop = requests.length;
+  const stopRes = await adapter.stopPortForward(null, { tunnelId: "host-browser-2" });
+  assert.equal(stopRes.success, false);
+  assert.equal(requests.length, beforeStop);
+
+  unsubscribe();
+});
+
+
