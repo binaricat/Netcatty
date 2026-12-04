@@ -14,7 +14,7 @@ const {
   probeTcpConnectRtt,
 } = require("./rdpCleanPathProxy.cjs");
 const { registerRdpdrHandlers } = require("./remoteDesktopRdpdrBridge.cjs");
-const { createProxySocket, createVpnSocket } = require("./proxyUtils.cjs");
+const { createProxySocket, createVpnSocket, validateJumpChainVpnConfig } = require("./proxyUtils.cjs");
 const { safeSend } = require("./ipcUtils.cjs");
 const { openBoundedForwardOutCallback } = require("./boundedSshChannelOpen.cjs");
 const { probeRemoteDesktop } = require("./remoteDesktopProbe.cjs");
@@ -581,6 +581,11 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
 
   // 2. Dial the companion SSH host (plus any of its own jump hosts) via sshBridge.connectThroughChain.
   const { connectThroughChain } = require("./sshBridge.cjs");
+  const baseJumps = Array.isArray(sshCfg.jumpHosts)
+    ? sshCfg.jumpHosts
+    : Array.isArray(config.jumpHosts)
+      ? config.jumpHosts
+      : [];
   const companionHop = {
     hostname: sshCfg.hostname || config.hostname,
     port: sshCfg.port || 22,
@@ -607,13 +612,11 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
     algorithmOverrides: sshCfg.algorithmOverrides,
     verifyHostKeys: sshCfg.verifyHostKeys,
     proxy: sshCfg.proxy || config.proxy,
-    vpnConfig: sshCfg.vpnConfig || config.vpnConfig,
+    // Only hop 0 enters a local VPN; when baseJumps is non-empty, options.vpnConfig
+    // handles target-level fallback/conflict checks without tagging companionHop as a
+    // separate non-first VPN hop.
+    vpnConfig: baseJumps.length === 0 ? (sshCfg.vpnConfig || config.vpnConfig) : undefined,
   };
-  const baseJumps = Array.isArray(sshCfg.jumpHosts)
-    ? sshCfg.jumpHosts
-    : Array.isArray(config.jumpHosts)
-      ? config.jumpHosts
-      : [];
   const fullChain = [...baseJumps, companionHop];
   const chainResult = await connectThroughChain(
     event,
@@ -2227,6 +2230,8 @@ function registerMainOsHandlers(ipcMain, options = {}) {
           verifyHostKeys: payload.verifyHostKeys ?? sshCfg.verifyHostKeys,
         };
       } else {
+        // Reject incompatible non-first jump-hop VPN assignments before splitting.
+        validateJumpChainVpnConfig(jumpHosts, payload.vpnConfig || null);
         // Use the last jump host as the SSH forwarder to the final VNC/RDP target.
         const lastJump = jumpHosts[jumpHosts.length - 1];
         const priorJumps = jumpHosts.slice(0, -1);
@@ -2253,7 +2258,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
           addKeysToAgent: lastJump.addKeysToAgent,
           useKeychain: lastJump.useKeychain,
           proxy: lastJump.proxy || payload.proxy,
-          vpnConfig: lastJump.vpnConfig || payload.vpnConfig,
+          vpnConfig: priorJumps.length === 0 ? (lastJump.vpnConfig || payload.vpnConfig) : payload.vpnConfig,
           jumpHosts: priorJumps,
           knownHosts: payload.knownHosts,
           verifyHostKeys: payload.verifyHostKeys,

@@ -198,6 +198,7 @@ function createOpenConnectionApi(ctx) {
     
       try {
         checkCancelled();
+        require("../proxyUtils.cjs").validateJumpChainVpnConfig(jumpHosts, options?.vpnConfig || null);
         const defaultAgentSocket = await getAvailableAgentSocket();
         // Connect through each jump host
         for (let i = 0; i < jumpHosts.length; i++) {

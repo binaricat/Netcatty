@@ -203,6 +203,7 @@ function parseOvpnConfig(rawText) {
 
   let activeBlockTag = null;
   let activeBlockLines = [];
+  let activeConnection = null;
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
     const rawLine = lines[lineIdx];
@@ -238,11 +239,37 @@ function parseOvpnConfig(rawText) {
     const openTagMatch = trimmed.match(/^<([a-z0-9-]+)>$/i);
     if (openTagMatch) {
       const tag = openTagMatch[1].toLowerCase();
+      if (tag === "connection") {
+        if (activeConnection) {
+          errors.push("Nested <connection> blocks are not allowed.");
+        } else {
+          activeConnection = { proto: null, family: null, port: null, remotes: [] };
+        }
+        continue;
+      }
       if (INLINE_BLOCK_TAGS.has(tag)) {
         activeBlockTag = tag;
         activeBlockLines = [];
         continue;
       }
+    }
+
+    const closeTagMatch = trimmed.match(/^<\/([a-z0-9-]+)>$/i);
+    if (closeTagMatch && closeTagMatch[1].toLowerCase() === "connection") {
+      if (!activeConnection) {
+        errors.push("Unexpected </connection> closing tag.");
+      } else {
+        for (const r of activeConnection.remotes) {
+          remotes.push({
+            host: r.host,
+            port: r.port ?? activeConnection.port ?? null,
+            proto: r.proto ?? activeConnection.proto ?? null,
+            family: r.proto ? r.family : (activeConnection.proto ? activeConnection.family : null),
+          });
+        }
+        activeConnection = null;
+      }
+      continue;
     }
 
     const tokens = tokenizeOvpnLine(rawLine);
@@ -255,8 +282,14 @@ function parseOvpnConfig(rawText) {
       case "proto": {
         const p = normalizeOvpnProto(args[0]);
         if (p) {
-          defaultProto = p;
-          defaultFamily = normalizeOvpnFamily(args[0]);
+          const fam = normalizeOvpnFamily(args[0]);
+          if (activeConnection) {
+            activeConnection.proto = p;
+            activeConnection.family = fam;
+          } else {
+            defaultProto = p;
+            defaultFamily = fam;
+          }
         } else if (args[0]) warnings.push(`Unsupported proto directive: ${args[0]}`);
         break;
       }
@@ -264,7 +297,11 @@ function parseOvpnConfig(rawText) {
       case "rport": {
         const p = Number.parseInt(args[0], 10);
         if (Number.isInteger(p) && p >= 1 && p <= 65535) {
-          defaultPort = p;
+          if (activeConnection) {
+            activeConnection.port = p;
+          } else {
+            defaultPort = p;
+          }
         }
         break;
       }
@@ -277,7 +314,12 @@ function parseOvpnConfig(rawText) {
           : null;
         const proto = normalizeOvpnProto(args[2]);
         const family = normalizeOvpnFamily(args[2]);
-        remotes.push({ host, port, proto, family });
+        const entry = { host, port, proto, family };
+        if (activeConnection) {
+          activeConnection.remotes.push(entry);
+        } else {
+          remotes.push(entry);
+        }
         break;
       }
       case "dev": {
@@ -446,9 +488,17 @@ function parseOvpnConfig(rawText) {
     errors.push(`Unclosed inline <${activeBlockTag}> block.`);
   }
 
-  // Apply defaults to remotes whose port or proto was omitted
+  if (activeConnection) {
+    errors.push("Unclosed <connection> block.");
+  }
+
+  // Apply defaults to remotes whose port or proto was omitted. A proto declared
+  // by the remote itself or by its <connection> block owns the address family
+  // too, so the global family must not leak into those blocks (a file-level
+  // `proto tcp6` would otherwise force an unconstrained block-level `proto udp`
+  // onto IPv6).
   const resolvedRemotes = remotes.map((r) => {
-    const family = r.family ?? defaultFamily;
+    const family = r.proto ? r.family : defaultFamily;
     return {
       host: r.host,
       port: r.port ?? defaultPort,

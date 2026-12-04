@@ -858,10 +858,6 @@ class LwipTunStack {
     if (conn.remoteFinSeq !== null && !conn.remoteClosed && conn.rcvNxt === conn.remoteFinSeq) {
       conn.rcvNxt = seqAdd(conn.rcvNxt, 1); // FIN consumes 1 seq
       conn.remoteClosed = true;
-      if (conn.finWaitTimer) {
-        clearTimeout(conn.finWaitTimer);
-        conn.finWaitTimer = null;
-      }
       needImmediateAck = true;
       if (conn.state === "ESTABLISHED") {
         conn.state = "CLOSE_WAIT";
@@ -1094,13 +1090,6 @@ class LwipTunStack {
             queueMicrotask(() => {
               if (!duplex.destroyed) duplex.destroy();
             });
-          } else if (!conn.remoteClosed && !conn.finWaitTimer) {
-            // Safety net: tear down cleanly if peer doesn't FIN within 2s after local end()
-            conn.finWaitTimer = setTimeout(() => {
-              conn.finWaitTimer = null;
-              if (!duplex.destroyed && !conn.remoteClosed) duplex.destroy();
-            }, 2000);
-            conn.finWaitTimer.unref?.();
           }
         }
         callback();
@@ -1188,10 +1177,6 @@ class LwipTunStack {
     if (conn.timeoutId) {
       clearTimeout(conn.timeoutId);
       conn.timeoutId = null;
-    }
-    if (conn.finWaitTimer) {
-      clearTimeout(conn.finWaitTimer);
-      conn.finWaitTimer = null;
     }
     while (conn.writeQueue.length > 0) {
       const item = conn.writeQueue.shift();
@@ -1288,7 +1273,6 @@ class LwipTunStack {
         connectTimer: null,
         timeoutId: null,
         timeoutMs: 0,
-        finWaitTimer: null,
         connectResolve: resolve,
         connectReject: reject,
         flushWrites: null,

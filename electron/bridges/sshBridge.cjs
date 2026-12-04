@@ -427,6 +427,7 @@ async function connectThroughChain(event, options, jumpHosts, targetHost, target
   };
 
   try {
+    getProxyUtils().validateJumpChainVpnConfig(jumpHosts, options?.vpnConfig || null);
     const totalHops = jumpHosts.length;
 
     // Connect through each jump host

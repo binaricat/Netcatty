@@ -452,10 +452,43 @@ function createProxySocket(proxy, targetHost, targetPort, options = {}) {
     });
 }
 
+/**
+ * Validate per-hop VPN assignments for an SSH jump chain.
+ * Only the first jump hop is dialed from the local network; subsequent jump hops
+ * are tunneled over the previous hop's SSH forwardOut stream and cannot enter a
+ * separate local VPN tunnel. Fail closed rather than silently ignoring them.
+ *
+ * @param {Array<Object>} jumpHosts
+ * @param {Object|null} [targetVpnConfig]
+ */
+function validateJumpChainVpnConfig(jumpHosts, targetVpnConfig = null) {
+    if (!Array.isArray(jumpHosts) || jumpHosts.length === 0) return;
+    for (let i = 1; i < jumpHosts.length; i += 1) {
+        const hop = jumpHosts[i];
+        if (hop?.vpnConfig) {
+            const label = hop.label || hop.hostname || `hop ${i + 1}`;
+            throw new Error(
+                `VPN assignment on jump host ${i + 1} (${label}) is not supported because subsequent jump hops are tunneled over the previous SSH hop. Assign the VPN to the first jump host instead.`,
+            );
+        }
+    }
+    const firstVpn = jumpHosts[0]?.vpnConfig;
+    if (firstVpn && targetVpnConfig) {
+        const firstId = firstVpn.profileId || firstVpn.ovpnContent;
+        const targetId = targetVpnConfig.profileId || targetVpnConfig.ovpnContent;
+        if (firstId && targetId && firstId !== targetId) {
+            throw new Error(
+                "Target host VPN conflicts with the first jump host VPN. Only the first jump host can enter a local VPN tunnel.",
+            );
+        }
+    }
+}
+
 module.exports = {
     createProxySocket,
     createVpnSocket,
     createRoutedSocket,
     runWhenProxyConnectionReady,
     substituteProxyCommand,
+    validateJumpChainVpnConfig,
 };

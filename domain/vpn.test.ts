@@ -131,6 +131,54 @@ describe("domain/vpn", () => {
     assert.equal(parsed.pingRestart, 60);
   });
 
+  it("scopes proto, port, and address family to each <connection> block", () => {
+    const parsed = parseOvpnConfig(`
+      client
+      dev tun
+      proto tcp6
+      <connection>
+      proto udp
+      remote udp.example.com
+      </connection>
+      <connection>
+      port 443
+      proto tcp-client
+      remote tcp.example.com
+      remote tcp4.example.com 444 tcp4
+      </connection>
+      remote global.example.com
+      <ca>
+      CA
+      </ca>
+    `);
+
+    assert.equal(parsed.errors.length, 0);
+    assert.deepEqual(parsed.remotes, [
+      { host: "udp.example.com", port: 1194, proto: "udp" },
+      { host: "tcp.example.com", port: 443, proto: "tcp" },
+      { host: "tcp4.example.com", port: 444, proto: "tcp", family: 4 },
+      { host: "global.example.com", port: 1194, proto: "tcp", family: 6 },
+    ]);
+  });
+
+  it("reports unclosed <connection> blocks instead of dropping their remotes", () => {
+    const parsed = parseOvpnConfig(`
+      client
+      dev tun
+      <connection>
+      proto udp
+      remote udp.example.com
+      <ca>
+      CA
+      </ca>
+    `);
+
+    assert.ok(
+      parsed.errors.some((error) => /Unclosed <connection> block/.test(error)),
+      `expected an unclosed <connection> error, got ${JSON.stringify(parsed.errors)}`,
+    );
+  });
+
   it("rejects dev tap and warns on unsupported LZO compression", () => {
     const parsed = parseOvpnConfig(`
       client
