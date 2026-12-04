@@ -525,6 +525,13 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
   const targetHost = config.tunnelTargetHost || "127.0.0.1";
   const targetPort = Number(config.port);
   const timeoutMs = Number(config.connectTimeoutMs) || DEFAULT_CONNECT_TIMEOUT_MS;
+  const baseJumps = Array.isArray(sshCfg.jumpHosts)
+    ? sshCfg.jumpHosts
+    : Array.isArray(config.jumpHosts)
+      ? config.jumpHosts
+      : [];
+  const vpnConfig = sshCfg.vpnConfig || config.vpnConfig;
+  validateJumpChainVpnConfig(baseJumps, vpnConfig);
 
   // 1. Try reusing an active pooled SSH transport for this host (shared with terminal/SFTP/PF).
   try {
@@ -537,8 +544,8 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
       keyId: sshCfg.keyId,
       identityId: sshCfg.identityId,
       proxy: sshCfg.proxy || config.proxy,
-      vpnConfig: sshCfg.vpnConfig || config.vpnConfig,
-      jumpHosts: sshCfg.jumpHosts || config.jumpHosts,
+      vpnConfig,
+      jumpHosts: baseJumps,
       agentForwarding: false,
       protocol: "ssh",
       sftpSudo: false,
@@ -581,11 +588,6 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
 
   // 2. Dial the companion SSH host (plus any of its own jump hosts) via sshBridge.connectThroughChain.
   const { connectThroughChain } = require("./sshBridge.cjs");
-  const baseJumps = Array.isArray(sshCfg.jumpHosts)
-    ? sshCfg.jumpHosts
-    : Array.isArray(config.jumpHosts)
-      ? config.jumpHosts
-      : [];
   const companionHop = {
     hostname: sshCfg.hostname || config.hostname,
     port: sshCfg.port || 22,
@@ -612,10 +614,6 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
     algorithmOverrides: sshCfg.algorithmOverrides,
     verifyHostKeys: sshCfg.verifyHostKeys,
     proxy: sshCfg.proxy || config.proxy,
-    // Only hop 0 enters a local VPN; when baseJumps is non-empty, options.vpnConfig
-    // handles target-level fallback/conflict checks without tagging companionHop as a
-    // separate non-first VPN hop.
-    vpnConfig: baseJumps.length === 0 ? (sshCfg.vpnConfig || config.vpnConfig) : undefined,
   };
   const fullChain = [...baseJumps, companionHop];
   const chainResult = await connectThroughChain(
@@ -626,7 +624,7 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
       knownHosts: config.knownHosts || sshCfg.knownHosts,
       verifyHostKeys: config.verifyHostKeys ?? sshCfg.verifyHostKeys,
       proxy: sshCfg.proxy || config.proxy,
-      vpnConfig: sshCfg.vpnConfig || config.vpnConfig,
+      vpnConfig,
       sessionId,
       _keyboardInteractiveScope: "external",
     },
@@ -2231,7 +2229,11 @@ function registerMainOsHandlers(ipcMain, options = {}) {
         };
       } else {
         // Reject incompatible non-first jump-hop VPN assignments before splitting.
-        validateJumpChainVpnConfig(jumpHosts, payload.vpnConfig || null);
+        try {
+          validateJumpChainVpnConfig(jumpHosts, payload.vpnConfig);
+        } catch (error) {
+          return { ok: false, error: error.message };
+        }
         // Use the last jump host as the SSH forwarder to the final VNC/RDP target.
         const lastJump = jumpHosts[jumpHosts.length - 1];
         const priorJumps = jumpHosts.slice(0, -1);

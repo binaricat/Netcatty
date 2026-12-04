@@ -176,6 +176,7 @@ export function useMonitorRuntime() {
                     tunnelTargetHost: spec.tunnelTargetHost,
                     proxy: spec.tunnelViaHostSsh ? undefined : plan.options.proxy,
                     vpnConfig: spec.tunnelViaHostSsh ? undefined : plan.options.vpnConfig,
+                    jumpHosts: spec.tunnelViaHostSsh ? undefined : plan.options.jumpHosts,
                     bannerCheck: true,
                     timeoutMs: 5000,
                   });

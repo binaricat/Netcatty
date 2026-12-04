@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const net = require("node:net");
+const dns = require("node:dns");
 const dgram = require("node:dgram");
 const tls = require("node:tls");
 const crypto = require("node:crypto");
@@ -1998,6 +1999,24 @@ describe("OpenVPN userspace engine (end-to-end)", () => {
     });
     assert.equal(received.toString("utf8"), "FINAL-RESPONSE");
     stack.close();
+  });
+
+  it("keeps hostname queries in the tunnel when VPN DNS is configured", async (t) => {
+    const stack = new LwipTunStack({ ip: "10.8.0.2", onPacket() {} });
+    t.after(() => stack.close());
+    const systemLookup = t.mock.method(dns.promises, "lookup", async () => ({ address: "192.0.2.1" }));
+    const vpnLookup = t.mock.method(stack, "_queryDnsA", async (_host, serverIp) => {
+      if (serverIp === "10.8.0.4") return "10.8.0.10";
+      throw new Error("fixture VPN lookup failed");
+    });
+
+    const hostname = "private.example";
+    assert.equal(await stack.resolveHost(hostname, ["10.8.0.3", "10.8.0.4"]), "10.8.0.10");
+    assert.equal(vpnLookup.mock.callCount(), 2);
+    await assert.rejects(stack.resolveHost(hostname, ["10.8.0.3"]), /VPN DNS could not resolve/);
+    await assert.rejects(stack.resolveHost(hostname, ["2001:db8::53"]), /requires an IPv4 resolver/);
+    assert.equal(systemLookup.mock.callCount(), 0);
+    assert.equal(await stack.resolveHost(hostname), "192.0.2.1");
   });
 
   it("keeps a half-closed TCP duplex alive for responses that arrive after two seconds", async () => {

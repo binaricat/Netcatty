@@ -113,7 +113,11 @@ function getStartSessionMod() {
 }
 const cancelTestConnection = (...args) => getStartSessionMod().cancelTestConnection(...args);
 const resolveSshConnectionTimeouts = (...args) => getStartSessionMod().resolveSshConnectionTimeouts(...args);
-const { ensureMacLocalNetworkAccess, attachMacLocalNetworkProbeResult } = require("./macLocalNetworkAccess.cjs");
+const {
+  ensureMacLocalNetworkAccess,
+  attachMacLocalNetworkProbeResult,
+  resolveFirstTcpEndpoint,
+} = require("./macLocalNetworkAccess.cjs");
 
 function quoteShellArg(value) {
   return "'" + String(value).replace(/'/g, "'\\''") + "'";
@@ -1540,10 +1544,8 @@ function registerHandlers(ipcMain, options = {}) {
             const uniqueTargets = new Map();
             const collectTarget = (target) => {
               if (!target || typeof target !== "object") return;
-              const firstHop = target.proxy?.host || target.proxy?.hostname
-                || target.jumpHosts?.[0]?.hostname
-                || target.hostname || target.host || "";
-              const key = String(firstHop).trim().toLowerCase();
+              const { hostname, skipProbe } = resolveFirstTcpEndpoint(target);
+              const key = skipProbe ? "" : hostname.toLowerCase();
               if (key && !uniqueTargets.has(key)) {
                 uniqueTargets.set(key, target);
               }
@@ -1553,6 +1555,9 @@ function registerHandlers(ipcMain, options = {}) {
               for (const host of panel.hosts) {
                 if (host?.options) collectTarget(host.options);
                 if (host?.probe) collectTarget(host.probe);
+                for (const probe of Array.isArray(host?.companionProbes) ? host.companionProbes : []) {
+                  if (probe?.tunnelViaHostSsh === false) collectTarget(probe);
+                }
               }
             }
             if (uniqueTargets.size > 0) {
@@ -1654,8 +1659,41 @@ function registerHandlers(ipcMain, options = {}) {
     hostKeyVerifier.registerHandler(ipcMain);
   }
   ipcMain.handle("netcatty:key:generate", generateKeyPair);
-  ipcMain.handle("netcatty:test-connection", testConnection);
-  ipcMain.handle("netcatty:test-connection:cancel", (_event, sessionId) => cancelTestConnection(sessionId));
+  // VPN-backed tests must use the pool that owns the live terminal tunnels.
+  const workerTests = new Map();
+  ipcMain.handle("netcatty:test-connection", async (event, payload) => {
+    const usesVpn = payload?.vpnConfig || (Array.isArray(payload?.jumpHosts)
+      && payload.jumpHosts.some((hop) => hop?.vpnConfig));
+    if (!terminalWorkerManager || !usesVpn) return testConnection(event, payload);
+
+    const sessionId = payload.sessionId || randomUUID();
+    const webContentsId = event.sender.id;
+    if (workerTests.has(sessionId)) return { success: false, error: "Test connection is already running" };
+    const test = { webContentsId, dispatched: false, cancelled: false };
+    workerTests.set(sessionId, test);
+    try {
+      const probeResult = await ensureMacLanAccess(payload);
+      if (test.cancelled || event.sender.isDestroyed?.()) return { success: false };
+      test.dispatched = true;
+      return await terminalWorkerManager.request("netcatty:test-connection", {
+        ...attachMacLocalNetworkProbeResult(payload, probeResult),
+        _macLocalNetworkMainProbed: true,
+        sessionId,
+      }, { webContentsId });
+    } finally {
+      workerTests.delete(sessionId);
+    }
+  });
+  ipcMain.handle("netcatty:test-connection:cancel", (event, sessionId) => {
+    const test = workerTests.get(sessionId);
+    if (!test) return cancelTestConnection(sessionId);
+    if (test.webContentsId !== event.sender.id) return { success: false };
+    test.cancelled = true;
+    if (!test.dispatched) return { success: true };
+    return terminalWorkerManager.request("netcatty:test-connection:cancel", sessionId, {
+      webContentsId: test.webContentsId,
+    });
+  });
   ipcMain.handle("netcatty:sshDebugLog:info", getSshDebugLogInfo);
   ipcMain.handle("netcatty:sshDebugLog:openDir", openSshDebugLogDir);
   ipcMain.handle("netcatty:ssh:check-agent", async (_event, options = {}) => {

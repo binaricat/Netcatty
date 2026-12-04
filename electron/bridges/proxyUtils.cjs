@@ -474,9 +474,8 @@ function validateJumpChainVpnConfig(jumpHosts, targetVpnConfig = null) {
     }
     const firstVpn = jumpHosts[0]?.vpnConfig;
     if (firstVpn && targetVpnConfig) {
-        const firstId = firstVpn.profileId || firstVpn.ovpnContent;
-        const targetId = targetVpnConfig.profileId || targetVpnConfig.ovpnContent;
-        if (firstId && targetId && firstId !== targetId) {
+        const { fingerprintVpnConfig } = require("./vpnBridge/vpnTunnelPool.cjs");
+        if (fingerprintVpnConfig(firstVpn) !== fingerprintVpnConfig(targetVpnConfig)) {
             throw new Error(
                 "Target host VPN conflicts with the first jump host VPN. Only the first jump host can enter a local VPN tunnel.",
             );

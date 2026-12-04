@@ -136,6 +136,7 @@ describe("domain/vpn", () => {
       client
       dev tun
       proto tcp6
+      rport 1195
       <connection>
       proto udp
       remote udp.example.com
@@ -144,9 +145,16 @@ describe("domain/vpn", () => {
       port 443
       proto tcp-client
       remote tcp.example.com
+      </connection>
+      proto udp6
+      rport 1196
+      <connection>
       remote tcp4.example.com 444 tcp4
       </connection>
-      remote global.example.com
+      <connection>
+      nobind
+      remote udp6.example.com
+      </connection>
       <ca>
       CA
       </ca>
@@ -154,11 +162,36 @@ describe("domain/vpn", () => {
 
     assert.equal(parsed.errors.length, 0);
     assert.deepEqual(parsed.remotes, [
-      { host: "udp.example.com", port: 1194, proto: "udp" },
+      { host: "udp.example.com", port: 1195, proto: "udp" },
       { host: "tcp.example.com", port: 443, proto: "tcp" },
       { host: "tcp4.example.com", port: 444, proto: "tcp", family: 4 },
-      { host: "global.example.com", port: 1194, proto: "tcp", family: 6 },
+      { host: "udp6.example.com", port: 1196, proto: "udp", family: 6 },
     ]);
+  });
+
+  it("keeps unsupported scoped options in place through the split editor", () => {
+    const raw = `${SAMPLE_INLINE_OVPN}
+      <connection>
+      remote other.example.com 443 tcp-client
+      --http-proxy proxy.example.com 8080
+      key-direction 0
+      <tls-auth>
+      SCOPEDKEY
+      </tls-auth>
+      </connection>
+    `;
+
+    const parts = splitOvpnContent(raw);
+    assert.ok(parts.configBody.includes("SCOPEDKEY"));
+    assert.equal(parts.keyDirection, 1);
+    assert.ok(parts.tlsKey.includes("MOCKTASECRET"));
+
+    const parsed = parseOvpnConfig(composeOvpnContent(parts));
+    assert.equal(parsed.keyDirection, 1);
+    assert.equal(parsed.errors.length, 3);
+    assert.match(parsed.errors[0], /http-proxy.*<connection>/);
+    assert.match(parsed.errors[1], /key-direction.*<connection>/);
+    assert.match(parsed.errors[2], /<tls-auth>.*<connection>/);
   });
 
   it("reports unclosed <connection> blocks instead of dropping their remotes", () => {

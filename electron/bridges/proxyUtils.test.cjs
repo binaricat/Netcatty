@@ -304,6 +304,13 @@ test("validateJumpChainVpnConfig rejects a target VPN conflicting with the first
     ),
     /conflicts with the first jump host VPN/,
   );
+  assert.throws(
+    () => validateJumpChainVpnConfig(
+      [{ vpnConfig: { profileId: "vpn-a", ovpnContent: "remote old.example.com" } }],
+      { profileId: "vpn-a", ovpnContent: "remote current.example.com" },
+    ),
+    /conflicts with the first jump host VPN/,
+  );
 });
 
 test("validateJumpChainVpnConfig allows a first-hop VPN and a matching target VPN", () => {

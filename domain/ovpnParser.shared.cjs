@@ -212,7 +212,8 @@ function parseOvpnConfig(rawText) {
     if (activeBlockTag) {
       if (trimmed.toLowerCase() === `</${activeBlockTag}>`) {
         const blockBody = activeBlockLines.join("\n").trim();
-        if (activeBlockTag === "ca") ca = blockBody;
+        if (activeConnection) errors.push(`Inline <${activeBlockTag}> is not supported inside <connection> blocks.`);
+        else if (activeBlockTag === "ca") ca = blockBody;
         else if (activeBlockTag === "cert") cert = blockBody;
         else if (activeBlockTag === "key") key = blockBody;
         else if (activeBlockTag === "tls-auth") tlsAuth = blockBody;
@@ -243,7 +244,7 @@ function parseOvpnConfig(rawText) {
         if (activeConnection) {
           errors.push("Nested <connection> blocks are not allowed.");
         } else {
-          activeConnection = { proto: null, family: null, port: null, remotes: [] };
+          activeConnection = { proto: defaultProto, family: defaultFamily, port: defaultPort, remote: null };
         }
         continue;
       }
@@ -259,13 +260,16 @@ function parseOvpnConfig(rawText) {
       if (!activeConnection) {
         errors.push("Unexpected </connection> closing tag.");
       } else {
-        for (const r of activeConnection.remotes) {
+        const { remote, port, proto, family } = activeConnection;
+        if (remote) {
           remotes.push({
-            host: r.host,
-            port: r.port ?? activeConnection.port ?? null,
-            proto: r.proto ?? activeConnection.proto ?? null,
-            family: r.proto ? r.family : (activeConnection.proto ? activeConnection.family : null),
+            host: remote.host,
+            port: remote.port ?? port,
+            proto: remote.proto ?? proto,
+            family: remote.proto ? remote.family : family,
           });
+        } else {
+          errors.push("Each <connection> block must contain one remote directive.");
         }
         activeConnection = null;
       }
@@ -275,8 +279,13 @@ function parseOvpnConfig(rawText) {
     const tokens = tokenizeOvpnLine(rawLine);
     if (tokens.length === 0) continue;
 
-    const directive = tokens[0].toLowerCase();
+    const directive = tokens[0].toLowerCase().replace(/^--/, "");
     const args = tokens.slice(1);
+
+    if (activeConnection && !["proto", "remote", "port", "rport", "nobind"].includes(directive)) {
+      errors.push(`Directive ${directive} is not supported inside <connection> blocks.`);
+      continue;
+    }
 
     switch (directive) {
       case "proto": {
@@ -290,36 +299,49 @@ function parseOvpnConfig(rawText) {
             defaultProto = p;
             defaultFamily = fam;
           }
+        } else if (activeConnection) {
+          errors.push("Unsupported protocol in <connection> block.");
         } else if (args[0]) warnings.push(`Unsupported proto directive: ${args[0]}`);
         break;
       }
       case "port":
       case "rport": {
         const p = Number.parseInt(args[0], 10);
-        if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+        if (/^\d+$/.test(args[0] || "") && p >= 1 && p <= 65535) {
           if (activeConnection) {
             activeConnection.port = p;
           } else {
             defaultPort = p;
           }
-        }
+        } else if (activeConnection) errors.push(`Invalid ${directive} in <connection> block.`);
         break;
       }
       case "remote": {
         const host = args[0]?.trim();
         if (!host) break;
         const portArg = args[1] ? Number.parseInt(args[1], 10) : NaN;
-        const port = Number.isInteger(portArg) && portArg >= 1 && portArg <= 65535
+        const port = /^\d+$/.test(args[1] || "") && portArg >= 1 && portArg <= 65535
           ? portArg
           : null;
         const proto = normalizeOvpnProto(args[2]);
         const family = normalizeOvpnFamily(args[2]);
         const entry = { host, port, proto, family };
         if (activeConnection) {
-          activeConnection.remotes.push(entry);
+          if (activeConnection.remote) {
+            errors.push("Each <connection> block must contain one remote directive.");
+          } else if ((args[1] && port === null) || (args[2] && proto === null)) {
+            errors.push("Invalid remote port or protocol in <connection> block.");
+          } else {
+            activeConnection.remote = entry;
+          }
         } else {
           remotes.push(entry);
         }
+        break;
+      }
+      case "http-proxy":
+      case "socks-proxy": {
+        errors.push(`The userspace OpenVPN client does not support ${directive}.`);
         break;
       }
       case "dev": {
@@ -711,7 +733,8 @@ function splitOvpnContent(rawText) {
     if (activeTag) {
       activeRawLines.push(rawLine);
       if (trimmed.toLowerCase() === `</${activeTag}>`) {
-        blocks[activeTag] = activeContentLines.join("\n").trim();
+        if (activeTag === "connection") bodyLines.push(...activeRawLines);
+        else blocks[activeTag] = activeContentLines.join("\n").trim();
         activeTag = null;
         activeContentLines = [];
         activeRawLines = [];
@@ -722,8 +745,9 @@ function splitOvpnContent(rawText) {
     }
 
     const openMatch = trimmed.match(/^<([a-z0-9-]+)>$/i);
-    if (openMatch && SPLITTABLE_BLOCK_TAGS.has(openMatch[1].toLowerCase())) {
-      activeTag = openMatch[1].toLowerCase();
+    const tag = openMatch?.[1].toLowerCase();
+    if (tag === "connection" || SPLITTABLE_BLOCK_TAGS.has(tag)) {
+      activeTag = tag;
       activeContentLines = [];
       activeRawLines = [rawLine];
       continue;
@@ -910,6 +934,7 @@ function composeOvpnContent(parts) {
     if (skipTag) {
       pendingBlockLines.push(rawLine);
       if (trimmed.toLowerCase() === `</${skipTag}>`) {
+        if (skipTag === "connection") cleanedLines.push(...pendingBlockLines);
         skipTag = null;
         pendingBlockLines = [];
       }
@@ -919,7 +944,7 @@ function composeOvpnContent(parts) {
     const openMatch = trimmed.match(/^<([a-z0-9-]+)>$/i);
     if (openMatch) {
       const tag = openMatch[1].toLowerCase();
-      if (SPLITTABLE_BLOCK_TAGS.has(tag)) {
+      if (tag === "connection" || SPLITTABLE_BLOCK_TAGS.has(tag)) {
         skipTag = tag;
         pendingBlockLines = [rawLine];
         continue;

@@ -1296,7 +1296,7 @@ class LwipTunStack {
 
   /**
    * Resolve a hostname to an IPv4 address using VPN DNS servers (via UDP),
-   * falling back to host DNS if no VPN DNS servers are configured or resolution fails.
+   * using host DNS only when the profile provides no VPN DNS servers.
    * @param {string} hostname
    * @param {string[]} dnsServers
    * @param {{ timeoutMs?: number }} [options]
@@ -1307,7 +1307,8 @@ class LwipTunStack {
     if (!trimmed) throw new Error("Target hostname is required");
     if (net.isIPv4(trimmed)) return trimmed;
 
-    const validDns = (Array.isArray(dnsServers) ? dnsServers : []).filter((ip) => net.isIPv4(ip));
+    const configuredDns = Array.isArray(dnsServers) ? dnsServers : [];
+    const validDns = [...new Set(configuredDns.filter((ip) => net.isIPv4(ip)))];
     const timeoutMs =
       Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
         ? Math.min(Number(options.timeoutMs), 5000)
@@ -1318,11 +1319,15 @@ class LwipTunStack {
         const ip = await this._queryDnsA(trimmed, serverIp, timeoutMs);
         if (ip) return ip;
       } catch {
-        // Try next DNS server or host fallback
+        // Try the next VPN DNS server.
       }
     }
 
-    // Fallback to OS DNS lookup for IPv4
+    if (configuredDns.length > 0) {
+      if (validDns.length === 0) throw new Error("OpenVPN DNS requires an IPv4 resolver address");
+      throw new Error(`VPN DNS could not resolve ${trimmed}`);
+    }
+
     const lookupRes = await dns.promises.lookup(trimmed, { family: 4 });
     return lookupRes.address;
   }
