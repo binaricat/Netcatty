@@ -1,8 +1,8 @@
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
-import { Check, ChevronDown, GitBranch, LoaderCircle } from 'lucide-react';
+import { Check, ChevronDown, GitBranch, LoaderCircle, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
-import { useComposeGitBranch } from '../../application/state/useComposeGitBranch';
+import { useComposeGitBranch, type GitBranchCommandDraft } from '../../application/state/useComposeGitBranch';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import type { ComposeBarTheme } from './TerminalComposeBar';
 
@@ -17,8 +17,10 @@ const chipClass = 'flex h-6 min-w-0 max-w-[min(180px,35%)] shrink items-center g
 const branchRowHeight = 32;
 const branchViewportHeight = branchRowHeight * 7;
 
-export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus }: {
+export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus, onDraftCommand, draftPending }: {
   sessionId: string; theme: ComposeBarTheme; onReturnFocus: () => void;
+  onDraftCommand: (draft: GitBranchCommandDraft) => boolean;
+  draftPending: boolean;
 }) {
   const { t } = useI18n();
   const model = useComposeGitBranch(sessionId);
@@ -69,6 +71,12 @@ export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus }: {
   function closeMenu() {
     submission.current?.abort();
     setMenu(null);
+  }
+
+  function draftDeletion(name: string) {
+    if (!current || !canSelect || submission.current || draftPending) return;
+    const draft = model.deleteBranchDraft(current.root, name);
+    if (draft && onDraftCommand(draft)) closeMenu();
   }
 
   async function openMenu() {
@@ -140,27 +148,45 @@ export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus }: {
             if (viewport.current) viewport.current.scrollTop = 0;
           }}
             role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
-            aria-activedescendant={filtered[selected] ? `${listId}-${selected}` : undefined}
+            aria-haspopup="grid" aria-activedescendant={filtered[selected] ? `${listId}-${selected}` : undefined}
             aria-label={t('terminal.gitBranch.search')} placeholder={t('terminal.gitBranch.search')}
             className="w-full bg-transparent text-xs outline-none placeholder:opacity-60"
             onCompositionStart={() => { composing.current = true; }}
             onCompositionEnd={() => { composing.current = false; }} />
         </div>
-        <div ref={viewport} id={listId} role="listbox" aria-label={t('terminal.gitBranch.branches')}
+        <div ref={viewport} id={listId} role="grid" aria-label={t('terminal.gitBranch.branches')}
+          aria-rowcount={filtered.length} aria-colcount={2}
           className="overflow-y-auto overscroll-contain" style={{ maxHeight: branchViewportHeight }}
           aria-busy={current?.status === 'loading' || current?.status === 'sending'}>
           <div role="presentation" style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
             {virtualizer.getVirtualItems().map(({ index, start, size }) => {
               const name = filtered[index];
               return (
-                <div key={name} id={`${listId}-${index}`} role="option" aria-selected={name === currentBranch}
-                  aria-posinset={index + 1} aria-setsize={filtered.length} aria-disabled={!canSelect} title={name}
-                  className="absolute inset-x-0 flex items-center gap-2 px-3 py-1 font-mono text-xs"
-                  style={{ top: start, height: size, backgroundColor: index === selected ? theme.chipHoverBg : undefined, cursor: canSelect ? 'pointer' : undefined }}
-                  onPointerMove={() => setActive(index)} onMouseDown={event => event.preventDefault()}
-                  onClick={() => { void choose(name); }}>
-                  <span className="w-3 shrink-0" aria-hidden="true">{name === currentBranch && <Check size={12} />}</span>
-                  <span className="min-w-0 truncate" dir="auto">{name}</span>
+                <div key={name} role="row" aria-rowindex={index + 1}
+                  className="absolute inset-x-0 flex items-center pr-2 font-mono text-xs"
+                  style={{ top: start, height: size, backgroundColor: index === selected ? theme.chipHoverBg : undefined }}>
+                  <div id={`${listId}-${index}`} role="gridcell" aria-selected={name === currentBranch}
+                    aria-disabled={!canSelect} title={name}
+                    className="flex h-full min-w-0 flex-1 items-center gap-2 px-3"
+                    style={{ cursor: canSelect ? 'pointer' : undefined }}
+                    onPointerMove={() => {
+                      if (search.current === document.activeElement) setActive(index);
+                    }} onMouseDown={event => event.preventDefault()}
+                    onClick={() => { void choose(name); }}>
+                    <span className="w-3 shrink-0" aria-hidden="true">{name === currentBranch && <Check size={12} />}</span>
+                    <span className="min-w-0 truncate" dir="auto">{name}</span>
+                  </div>
+                  <div role="gridcell" className="w-6 shrink-0">
+                    {name !== currentBranch && (
+                      <button type="button" disabled={!canSelect || draftPending} tabIndex={index === selected ? 0 : -1}
+                        className="flex size-6 items-center justify-center rounded opacity-70 hover:opacity-100 focus-visible:outline focus-visible:outline-1 disabled:opacity-30"
+                        aria-label={t('terminal.gitBranch.draftDelete', { value: name })}
+                        title={t('terminal.gitBranch.draftDelete', { value: name })}
+                        onFocus={() => setActive(index)} onClick={() => draftDeletion(name)}>
+                        <Trash2 size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

@@ -6,7 +6,8 @@ import { ComposeDirectoryPicker } from './ComposeDirectoryPicker';
  * user-resizable height, and terminal-matched chrome.
  */
 import { GripHorizontal, Pin, Plus, Radio, Search, X } from 'lucide-react';
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { GitBranchCommandDraft } from '../../application/state/useComposeGitBranch';
 import { terminalReconnectRegistry } from '../../application/state/terminalReconnectRegistry';
 import { useComposeBarHistory } from '../../application/state/useComposeBarHistory';
 import { canNavigateComposeBarHistory } from '../../domain/composeBarHistory';
@@ -393,10 +394,50 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
   const { t } = useI18n();
   const { readClipboardText, writeClipboardText } = useClipboardBackend();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const branchDraft = useRef<{
+    draft: GitBranchCommandDraft;
+    previous: string;
+    selectionStart: number;
+    selectionEnd: number;
+    request?: AbortController;
+  } | null>(null);
+  const branchDraftEnter = useRef(false);
+  const [branchDraftStatus, setBranchDraftStatus] = useState<'ready' | 'sending' | 'busy' | 'unavailable' | 'singleLine' | null>(null);
   const restoreDraft = useCallback((draft: string) => {
     if (textareaRef.current) textareaRef.current.value = draft;
   }, []);
   const { prepareRecord, navigate, reset } = useComposeBarHistory(sessionId, restoreDraft);
+  const restoreBranchDraft = useCallback(() => {
+    const staged = branchDraft.current;
+    if (!staged) return;
+    staged.request?.abort();
+    branchDraft.current = null;
+    const el = textareaRef.current;
+    if (el) {
+      el.value = staged.previous;
+      el.setSelectionRange(staged.selectionStart, staged.selectionEnd);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    setBranchDraftStatus(null);
+    return restoreBranchDraft;
+  }, [sessionId, restoreBranchDraft]);
+
+  useLayoutEffect(() => {
+    if (branchDraftStatus === 'ready') textareaRef.current?.focus({ preventScroll: true });
+  }, [branchDraftStatus]);
+
+  const stageBranchCommand = useCallback((draft: GitBranchCommandDraft) => {
+    const el = textareaRef.current;
+    if (!el || branchDraft.current) return false;
+    branchDraft.current = { draft, previous: el.value, selectionStart: el.selectionStart, selectionEnd: el.selectionEnd };
+    reset();
+    el.value = draft.text;
+    el.setSelectionRange(el.value.length, el.value.length);
+    setBranchDraftStatus('ready');
+    return true;
+  }, [reset]);
   const isComposingRef = useRef(false);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const [barHeight, setBarHeight, persistBarHeight] = useComposeBarHeight();
@@ -486,12 +527,14 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
     }
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
+    const draft = branchDraft.current;
+    const canEdit = () => textareaRef.current === textarea && branchDraft.current === draft && !textarea.readOnly;
     try {
       if (action === 'paste') {
         let text: string | undefined;
         try { text = await readClipboardText(); } catch { /* Use browser clipboard. */ }
         if (typeof text !== 'string') text = await navigator.clipboard.readText();
-        if (!text) return;
+        if (!text || !canEdit()) return;
         textarea.setSelectionRange(start, end);
         if (!document.execCommand('insertText', false, text)) {
           textarea.setRangeText(text, start, end, 'end');
@@ -507,7 +550,7 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
       if (!wroteToBridge) {
         await navigator.clipboard.writeText(selectedText);
       }
-      if (action === 'cut') {
+      if (action === 'cut' && canEdit()) {
         textarea.setSelectionRange(start, end);
         if (!document.execCommand('delete')) {
           textarea.setRangeText('', start, end, 'end');
@@ -684,9 +727,32 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
     el.focus();
   }, [onSend, prepareRecord, reset]);
 
+  const sendBranchDraft = useCallback(async (text: string) => {
+    const staged = branchDraft.current;
+    if (!staged || staged.request || !text.trim()) return;
+    // The session command path writes directly to the prompt. Keep edited
+    // drafts to one line of text before adding its final Enter.
+    if (Array.from(text).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
+      setBranchDraftStatus('singleLine');
+      return;
+    }
+    const request = new AbortController();
+    staged.request = request;
+    setBranchDraftStatus('sending');
+    const result = await staged.draft.send(text, request.signal);
+    if (branchDraft.current !== staged || request.signal.aborted) return;
+    staged.request = undefined;
+    if (result === 'sent') {
+      restoreBranchDraft();
+      setBranchDraftStatus(null);
+    } else {
+      setBranchDraftStatus(result);
+    }
+  }, [restoreBranchDraft]);
+
   const insertCommand = useCallback((command: string) => {
     const el = textareaRef.current;
-    if (!el) return;
+    if (!el || branchDraft.current) return;
     reset();
     const prefix = el.value && !el.value.endsWith('\n') ? '\n' : '';
     el.value = el.value ? `${el.value}${prefix}${command}` : command;
@@ -711,6 +777,25 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.repeat && (branchDraft.current || branchDraftEnter.current)) {
+        // A held Enter can outlast the draft and reach the restored text.
+        e.preventDefault();
+        return;
+      }
+      branchDraftEnter.current = Boolean(branchDraft.current);
+    }
+    if (branchDraft.current) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        void sendBranchDraft(e.currentTarget.value);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        restoreBranchDraft();
+        setBranchDraftStatus(null);
+      }
+      return;
+    }
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
         !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       const el = e.currentTarget;
@@ -743,7 +828,7 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
       e.preventDefault();
       onClose();
     }
-  }, [handleSend, navigate, onClose, sessionId]);
+  }, [handleSend, navigate, onClose, restoreBranchDraft, sendBranchDraft, sessionId]);
 
   const handleReturnFocus = useCallback(() => {
     textareaRef.current?.focus({ preventScroll: true });
@@ -825,7 +910,8 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
               theme={theme}
               onReturnFocus={handleReturnFocus}
             />
-            <ComposeGitBranchChip key={`git-${sessionId}`} sessionId={sessionId} theme={theme} onReturnFocus={handleReturnFocus} />
+            <ComposeGitBranchChip key={`git-${sessionId}`} sessionId={sessionId} theme={theme}
+              onReturnFocus={handleReturnFocus} onDraftCommand={stageBranchCommand} draftPending={branchDraftStatus !== null} />
             {pinnedSnippets.length > 0 && (
               <span
                 aria-hidden="true"
@@ -919,6 +1005,7 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
             )}
             style={{ color: theme.resolvedFg }}
             placeholder={t('terminal.composeBar.placeholder')}
+            readOnly={branchDraftStatus === 'sending'}
             onKeyDown={handleKeyDown}
             onInput={reset}
             onCompositionStart={() => { isComposingRef.current = true; }}
@@ -950,6 +1037,14 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
             <TooltipContent>{t('terminal.composeBar.close')}</TooltipContent>
           </Tooltip>
         </div>
+        {branchDraftStatus && branchDraftStatus !== 'sending' && (
+          <p role="status" className="shrink-0 px-2 text-[11px]" style={{ color: theme.mutedFg }}>
+            {t(branchDraftStatus === 'busy' ? 'terminal.directory.busy'
+              : branchDraftStatus === 'unavailable' ? 'terminal.gitBranch.draftUnavailable'
+              : branchDraftStatus === 'singleLine' ? 'terminal.gitBranch.draftSingleLine'
+              : 'terminal.gitBranch.draftHint')}
+          </p>
+        )}
       </div>
 
       {broadcastMenuAnchor && (
