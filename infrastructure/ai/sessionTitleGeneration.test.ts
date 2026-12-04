@@ -162,6 +162,32 @@ test('history rename samples both middle sections of a long conversation', async
   assert.ok(request.length < 6000);
 });
 
+test('history title prompts omit complete and unfinished chat file deliveries', async () => {
+  const history: SessionTitleSource = { messages: [
+    { role: 'user', content: 'Explain the deployment issue' },
+    { role: 'assistant', content: [
+      'The fix was to refresh the deployment manifest.',
+      '~~~netcatty-file',
+      '{"name":"report.txt","content":"PRIVATE_REPORT_BODY"}',
+      '~~~',
+      'The deployment was verified.',
+      '~~~netcatty-file',
+      'UNFINISHED_FILE_BODY',
+    ].join('\n') },
+  ] };
+  let request = '';
+  await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'delivered-file-title', mode: 'history',
+    createModelImpl: () => createFakeLanguageModel((options) => {
+      request = JSON.stringify(options.prompt);
+      return 'Deployment manifest refresh';
+    }),
+  });
+  assert.match(request, /refresh the deployment manifest/);
+  assert.match(request, /deployment was verified/);
+  assert.doesNotMatch(request, /PRIVATE_REPORT_BODY|UNFINISHED_FILE_BODY|report\.txt/);
+});
+
 test('only manual history titles preserve distinctive technical names and confirmed follow-ups', async () => {
   const source: SessionTitleSource = { messages: [
     { role: 'user', content: 'Investigate why Netcatty sync is stuck.' },

@@ -9,6 +9,7 @@
  * on the critical path of a turn.
  */
 import { generateText } from 'ai';
+import { splitChatTextFileOffers } from '../../domain/chatTextFileOffers';
 import {
   buildFallbackTitle,
   DEFAULT_HISTORY_TITLE_NAMING_PROMPT,
@@ -247,10 +248,13 @@ function selectTitleMessages(source: SessionTitleSource, mode: 'opening' | 'hist
   if (mode === 'opening') {
     return source.messages.filter((message) => message?.role === 'user').slice(0, 2);
   }
-  const visible = source.messages.filter((message) =>
-    (message?.role === 'user' || message?.role === 'assistant')
-      && typeof message.content === 'string' && message.content.trim(),
-  );
+  const visible = source.messages
+    .filter((message) => (message?.role === 'user' || message?.role === 'assistant') && typeof message.content === 'string')
+    .map((message) => ({
+      role: message.role,
+      content: splitChatTextFileOffers(message.content, { omitFileBlocks: true }).markdown,
+    }))
+    .filter((message) => message.content.trim());
   if (visible.length <= HISTORY_MESSAGE_LIMIT) return visible;
 
   // Cover the opening and two points in the middle without sacrificing the
