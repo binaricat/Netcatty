@@ -30,9 +30,10 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   const { terminalCwdStore } = await import('../../application/state/terminalCwdStore');
   const id = 'git-delete-draft';
   const head = { kind: 'branch', name: 'main', worktreeRoot: '/repo' } as const;
+  let menuHead: { kind: 'branch'; name: string; worktreeRoot: string } = head;
   Object.defineProperty(win, 'netcatty', { value: {
     readLocalSessionGitHead: async () => head,
-    listLocalSessionGitBranches: async () => ({ kind: 'branches', head, branches: ['main', 'topic'] }),
+    listLocalSessionGitBranches: async () => ({ kind: 'branches', head: menuHead, branches: ['main', 'topic'] }),
   } });
   let ready = true;
   let liveCwd = '/repo';
@@ -65,18 +66,19 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   const textarea = win.document.querySelector('textarea')!;
   textarea.value = 'keep this draft';
   textarea.setSelectionRange(5, 9);
-  const stage = async () => {
+  const stage = async (branch = 'topic', checkedOut = 'main') => {
     const chip = win.document.querySelector<HTMLButtonElement>('button[data-compose-git-branch]');
     assert.ok(chip);
     await act(async () => chip.click());
-    const action = win.document.querySelector<HTMLButtonElement>('[aria-label="Draft deletion of topic"]');
+    const action = win.document.querySelector<HTMLButtonElement>(`[aria-label="Draft deletion of ${branch}"]`);
     assert.ok(action);
-    assert.equal(win.document.querySelector('[aria-label="Draft deletion of main"]'), null);
+    assert.equal(win.document.querySelector(`[aria-label="Draft deletion of ${checkedOut}"]`), null);
+    assert.equal(win.document.querySelector(`[role="gridcell"][title="${checkedOut}"]`)?.getAttribute('aria-selected'), 'true');
     await act(async () => {
       action.focus();
       action.click();
     });
-    assert.equal(textarea.value, "git branch -d -- 'topic'");
+    assert.equal(textarea.value, `git branch -d -- '${branch}'`);
     assert.equal(win.document.activeElement === textarea, true, 'focus goes to the draft as soon as the menu closes');
   };
   const press = (key: string, repeat = false) => act(async () => {
@@ -118,7 +120,9 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   assert.equal(ptyWrites.length, 1);
   assert.equal(textarea.value, 'keep this draft');
 
-  await stage();
+  // A separate process changed HEAD while the terminal was idle.
+  menuHead = { ...head, name: 'topic' };
+  await stage('main', 'topic');
   liveCwd = '/other';
   await press('Enter');
   assert.equal(ptyWrites.length, 1);

@@ -3,6 +3,7 @@ import { Check, ChevronDown, GitBranch, LoaderCircle, Trash2 } from 'lucide-reac
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { useComposeGitBranch, type GitBranchCommandDraft } from '../../application/state/useComposeGitBranch';
+import type { TerminalGitHead } from '../../domain/terminalGitHead';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import type { ComposeBarTheme } from './TerminalComposeBar';
 
@@ -10,6 +11,7 @@ type Menu = {
   scope: ReturnType<typeof useComposeGitBranch>['scope'];
   root: string;
   branches: readonly string[];
+  head?: TerminalGitHead;
   status: 'loading' | 'ready' | 'sending' | 'busy' | 'unavailable';
 };
 
@@ -65,7 +67,7 @@ export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus, onDraftC
     return <div data-compose-git-branch role="group" aria-label={label} title={label} className={chipClass} style={chipStyle}>{chipContent}</div>;
   }
 
-  const currentBranch = head.kind === 'branch' ? head.name : null;
+  const currentBranch = current?.head?.kind === 'branch' ? current.head.name : null;
   const canSelect = current?.status === 'ready' || current?.status === 'busy';
 
   function closeMenu() {
@@ -74,8 +76,8 @@ export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus, onDraftC
   }
 
   function draftDeletion(name: string) {
-    if (!current || !canSelect || submission.current || draftPending) return;
-    const draft = model.deleteBranchDraft(current.root, name);
+    if (!current?.head || !canSelect || submission.current || draftPending) return;
+    const draft = model.deleteBranchDraft(current.head, name);
     if (draft && onDraftCommand(draft)) closeMenu();
   }
 
@@ -89,7 +91,7 @@ export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus, onDraftC
     setMenu(pending);
     const result = await model.list(head.worktreeRoot);
     setMenu(value => value !== pending ? value : result.kind === 'branches'
-      ? { ...pending, status: 'ready', branches: result.branches }
+      ? { ...pending, status: 'ready', head: result.head, branches: result.branches }
       : { ...pending, status: result.kind });
   }
 

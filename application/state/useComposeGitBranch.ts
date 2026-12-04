@@ -104,8 +104,9 @@ export function useComposeGitBranch(sessionId: string) {
     switchBranch(worktreeRoot: string, name: string, signal: AbortSignal) {
       return sendCommand(gitSwitchCommand(worktreeRoot, name), signal);
     },
-    deleteBranchDraft(worktreeRoot: string, name: string): GitBranchCommandDraft | null {
-      if (head?.worktreeRoot !== worktreeRoot || (head.kind === 'branch' && head.name === name) || !isCurrent()) return null;
+    deleteBranchDraft(menuHead: TerminalGitHead, name: string): GitBranchCommandDraft | null {
+      const { worktreeRoot } = menuHead;
+      if (head?.worktreeRoot !== worktreeRoot || (menuHead.kind === 'branch' && menuHead.name === name) || !isCurrent()) return null;
       const text = gitDeleteBranchCommand(name);
       return text ? {
         text,
