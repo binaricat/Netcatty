@@ -711,6 +711,8 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
 
             if (result.success) {
                 toast.success(t('cloudSync.sync.success', { provider }));
+            } else if (result.cancelled) {
+                toast.info(t('sync.cancelledToast'), t('sync.cloudSync'));
             } else if (result.conflictDetected) {
                 // Conflict modal will show automatically
             } else {

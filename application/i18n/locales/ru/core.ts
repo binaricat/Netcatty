@@ -1097,6 +1097,8 @@ export const ruCoreMessages: Messages = {
   'sync.failed': 'Синхронизация не удалась',
   'sync.connected': 'Подключено',
   'sync.syncNow': 'Синхронизировать сейчас',
+  'sync.stopSync': 'Остановить синхронизацию',
+  'sync.cancelledToast': 'Синхронизация остановлена',
   'sync.recentActivity': 'Недавняя активность',
   'sync.history.uploaded': 'Загружено',
   'sync.history.downloaded': 'Скачано',

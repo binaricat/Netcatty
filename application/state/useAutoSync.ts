@@ -507,6 +507,10 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         }
       }
 
+      if (resultList.some((result) => result.cancelled)) {
+        return false;
+      }
+
       for (const result of resultList) {
         if (!result.success) {
           if (result.conflictDetected) {

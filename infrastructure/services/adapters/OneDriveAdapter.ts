@@ -23,6 +23,14 @@ import {
 } from '../../../domain/sync';
 import { netcattyBridge } from '../netcattyBridge';
 import {
+  type AdapterRequestOptions,
+  SYNC_METADATA_TIMEOUT_MS,
+  SYNC_TRANSFER_TIMEOUT_MS,
+  fetchWithTimeoutAndSignal,
+  isSyncCancelledError,
+  raceWithTimeoutAndSignal,
+} from './adapterAbort';
+import {
   OAuthPKCEAdapterBase,
   generatePKCEChallenge,
 } from './OAuthPKCEAdapterBase';
@@ -324,24 +332,32 @@ async function retryOnNotFound<T>(
 /**
  * Ensure app folder exists and find sync file
  */
-export const findSyncFile = async (accessToken: string): Promise<string | null> => {
+export const findSyncFile = async (
+  accessToken: string,
+  options?: AdapterRequestOptions
+): Promise<string | null> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS;
   const fetchOnce = async (): Promise<string | null> => {
     const bridge = netcattyBridge.get();
     if (bridge?.onedriveFindSyncFile) {
-      const result = await bridge.onedriveFindSyncFile({
-        accessToken,
-        fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-      });
+      const result = await raceWithTimeoutAndSignal(
+        bridge.onedriveFindSyncFile({
+          accessToken,
+          fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+        }),
+        { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'initialize' },
+      );
       return result.fileId || null;
     }
     try {
-      const response = await fetch(
+      const response = await fetchWithTimeoutAndSignal(
         `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}`,
         {
           headers: {
             'Authorization': `Bearer ${accessToken}`,
           },
-        }
+        },
+        { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'initialize' },
       );
 
       if (response.status === 404) {
@@ -354,7 +370,10 @@ export const findSyncFile = async (accessToken: string): Promise<string | null> 
 
       const item: DriveItem = await response.json();
       return item.id;
-    } catch {
+    } catch (err) {
+      if (isSyncCancelledError(err) || (err as { code?: string })?.code === 'SYNC_TIMEOUT') {
+        throw err;
+      }
       return null;
     }
   };
@@ -367,15 +386,20 @@ export const findSyncFile = async (accessToken: string): Promise<string | null> 
  */
 export const uploadSyncFile = async (
   accessToken: string,
-  syncedFile: SyncedFile
+  syncedFile: SyncedFile,
+  options?: AdapterRequestOptions
 ): Promise<string> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   if (bridge?.onedriveUploadSyncFile) {
-    const result = await bridge.onedriveUploadSyncFile({
-      accessToken,
-      fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-      syncedFile,
-    });
+    const result = await raceWithTimeoutAndSignal(
+      bridge.onedriveUploadSyncFile({
+        accessToken,
+        fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+        syncedFile,
+      }),
+      { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'upload' },
+    );
     if (!result.fileId) {
       throw new Error('Failed to upload sync file');
     }
@@ -383,7 +407,7 @@ export const uploadSyncFile = async (
   }
   const content = JSON.stringify(syncedFile, null, 2);
 
-  const response = await fetch(
+  const response = await fetchWithTimeoutAndSignal(
     `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}:/content`,
     {
       method: 'PUT',
@@ -392,7 +416,8 @@ export const uploadSyncFile = async (
         'Content-Type': 'application/json',
       },
       body: content,
-    }
+    },
+    { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'upload' },
   );
 
   if (!response.ok) {
@@ -408,16 +433,21 @@ export const uploadSyncFile = async (
  */
 export const downloadSyncFile = async (
   accessToken: string,
-  fileId?: string
+  fileId?: string,
+  options?: AdapterRequestOptions
 ): Promise<SyncedFile | null> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS;
   const fetchOnce = async (): Promise<SyncedFile | null> => {
     const bridge = netcattyBridge.get();
     if (bridge?.onedriveDownloadSyncFile) {
-      const result = await bridge.onedriveDownloadSyncFile({
-        accessToken,
-        fileId,
-        fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-      });
+      const result = await raceWithTimeoutAndSignal(
+        bridge.onedriveDownloadSyncFile({
+          accessToken,
+          fileId,
+          fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+        }),
+        { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'download' },
+      );
       return (result.syncedFile as SyncedFile | null) || null;
     }
     try {
@@ -426,11 +456,15 @@ export const downloadSyncFile = async (
         ? `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}/content`
         : `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${SYNC_CONSTANTS.SYNC_FILE_NAME}:/content`;
 
-      const response = await fetch(url, {
-        headers: {
-          'Authorization': `Bearer ${accessToken}`,
+      const response = await fetchWithTimeoutAndSignal(
+        url,
+        {
+          headers: {
+            'Authorization': `Bearer ${accessToken}`,
+          },
         },
-      });
+        { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'download' },
+      );
 
       if (response.status === 404) {
         return null;
@@ -441,7 +475,10 @@ export const downloadSyncFile = async (
       }
 
       return response.json();
-    } catch {
+    } catch (err) {
+      if (isSyncCancelledError(err) || (err as { code?: string })?.code === 'SYNC_TIMEOUT') {
+        throw err;
+      }
       return null;
     }
   };
@@ -454,21 +491,27 @@ export const downloadSyncFile = async (
  */
 export const deleteSyncFile = async (
   accessToken: string,
-  fileId: string
+  fileId: string,
+  options?: AdapterRequestOptions
 ): Promise<void> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   if (bridge?.onedriveDeleteSyncFile) {
-    await bridge.onedriveDeleteSyncFile({ accessToken, fileId });
+    await raceWithTimeoutAndSignal(
+      bridge.onedriveDeleteSyncFile({ accessToken, fileId }),
+      { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'delete' },
+    );
     return;
   }
-  const response = await fetch(
+  const response = await fetchWithTimeoutAndSignal(
     `${SYNC_CONSTANTS.ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}`,
     {
       method: 'DELETE',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
       },
-    }
+    },
+    { signal: options?.signal, timeoutMs, provider: 'OneDrive', operation: 'delete' },
   );
 
   if (!response.ok && response.status !== 404) {
@@ -541,9 +584,9 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
   /**
    * Initialize or find sync file
    */
-  async initializeSync(): Promise<string | null> {
+  async initializeSync(options?: AdapterRequestOptions): Promise<string | null> {
     return this.runWithAuthRetry(async (accessToken) => {
-      this.fileId = await findSyncFile(accessToken);
+      this.fileId = await findSyncFile(accessToken, options);
       return this.fileId;
     });
   }
@@ -551,9 +594,9 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
   /**
    * Upload sync file
    */
-  async upload(syncedFile: SyncedFile): Promise<string> {
+  async upload(syncedFile: SyncedFile, options?: AdapterRequestOptions): Promise<string> {
     return this.runWithAuthRetry(async (accessToken) => {
-      this.fileId = await uploadSyncFile(accessToken, syncedFile);
+      this.fileId = await uploadSyncFile(accessToken, syncedFile, options);
       return this.fileId;
     });
   }
@@ -561,25 +604,25 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
   /**
    * Download sync file
    */
-  async download(): Promise<SyncedFile | null> {
+  async download(options?: AdapterRequestOptions): Promise<SyncedFile | null> {
     return this.runWithAuthRetry(async (accessToken) => {
       if (!this.fileId) {
-        this.fileId = await findSyncFile(accessToken);
+        this.fileId = await findSyncFile(accessToken, options);
       }
-      return downloadSyncFile(accessToken, this.fileId || undefined);
+      return downloadSyncFile(accessToken, this.fileId || undefined, options);
     });
   }
 
   /**
    * Delete sync data
    */
-  async deleteSync(): Promise<void> {
+  async deleteSync(options?: AdapterRequestOptions): Promise<void> {
     if (!this.tokens || !this.fileId) {
       return;
     }
 
     await this.runWithAuthRetry(async (accessToken) => {
-      await deleteSyncFile(accessToken, this.fileId as string);
+      await deleteSyncFile(accessToken, this.fileId as string, options);
       this.fileId = null;
     });
   }

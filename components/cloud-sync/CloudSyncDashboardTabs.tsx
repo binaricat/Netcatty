@@ -310,6 +310,7 @@ export const CloudSyncDashboardTabs: React.FC<CloudSyncDashboardTabsProps> = ({
                         onConnect={handleConnectGitHub}
                         onDisconnect={() => sync.disconnectProvider('github')}
                         onSync={() => handleSync('github')}
+                        onCancelSync={sync.cancelSync}
                         extraActions={
                             isProviderReadyForSync(sync.providers.github) ? (
                                 <Button size="sm" variant="ghost" onClick={handleOpenHistory} className="gap-1">
@@ -338,6 +339,7 @@ export const CloudSyncDashboardTabs: React.FC<CloudSyncDashboardTabsProps> = ({
                         onCancelConnect={sync.cancelOAuthConnect}
                         onDisconnect={() => sync.disconnectProvider('google')}
                         onSync={() => handleSync('google')}
+                        onCancelSync={sync.cancelSync}
                     />
 
                     <ProviderCard
@@ -362,6 +364,7 @@ export const CloudSyncDashboardTabs: React.FC<CloudSyncDashboardTabsProps> = ({
                         onCancelConnect={sync.cancelOAuthConnect}
                         onDisconnect={() => sync.disconnectProvider('onedrive')}
                         onSync={() => handleSync('onedrive')}
+                        onCancelSync={sync.cancelSync}
                     />
 
                     <ProviderCard
@@ -379,6 +382,7 @@ export const CloudSyncDashboardTabs: React.FC<CloudSyncDashboardTabsProps> = ({
                         onConnect={openWebdavDialog}
                         onDisconnect={() => sync.disconnectProvider('webdav')}
                         onSync={() => handleSync('webdav')}
+                        onCancelSync={sync.cancelSync}
                     />
 
                     <ProviderCard
@@ -396,6 +400,7 @@ export const CloudSyncDashboardTabs: React.FC<CloudSyncDashboardTabsProps> = ({
                         onConnect={openS3Dialog}
                         onDisconnect={() => sync.disconnectProvider('s3')}
                         onSync={() => handleSync('s3')}
+                        onCancelSync={sync.cancelSync}
                     />
 
                     {[...pluginProviderIds].sort().map((providerId) => {
@@ -447,6 +452,7 @@ export const CloudSyncDashboardTabs: React.FC<CloudSyncDashboardTabsProps> = ({
                                 }}
                                 onDisconnect={() => sync.disconnectProvider(providerId as CloudProvider)}
                                 onSync={() => handleSync(providerId as CloudProvider)}
+                                onCancelSync={sync.cancelSync}
                             />
                         );
                     })}

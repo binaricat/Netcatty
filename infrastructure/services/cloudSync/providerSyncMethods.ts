@@ -9,6 +9,7 @@ import { summarizeSyncChanges, withSyncReliabilityMeta } from '../../../domain/s
 import { detectSuspiciousShrink, type ShrinkFinding } from '../../../domain/syncGuards';
 import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction } from '../../../domain/syncStrategy';
 import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
+import { isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
 import type { CloudAdapter } from '../adapters';
@@ -657,6 +658,21 @@ export async function syncToProviderImpl(this: any,
       );
 
     } catch (error) {
+      if (isSyncCancelledError(error) || this.activeSyncAbortSignal?.aborted) {
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        this.notifyStateChange();
+        return {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        };
+      }
+
       this.state.syncState = 'ERROR';
       this.state.lastError = String(error);
       // A dead OneDrive refresh token clears its own credentials and sets a

@@ -1489,23 +1489,25 @@ function createPreloadApi(ctx) {
     ipcRenderer.invoke("netcatty:cloudSync:session:clearPassword"),
 
   // Cloud sync network operations (proxied via main process)
-  cloudSyncWebdavInitialize: (config) =>
-    ipcRenderer.invoke("netcatty:cloudSync:webdav:initialize", { config }),
-  cloudSyncWebdavUpload: (config, syncedFile) =>
-    ipcRenderer.invoke("netcatty:cloudSync:webdav:upload", { config, syncedFile }),
-  cloudSyncWebdavDownload: (config, etag) =>
-    ipcRenderer.invoke("netcatty:cloudSync:webdav:download", { config, etag }),
-  cloudSyncWebdavDelete: (config) =>
-    ipcRenderer.invoke("netcatty:cloudSync:webdav:delete", { config }),
+  cloudSyncCancel: (requestId) =>
+    ipcRenderer.invoke("netcatty:cloudSync:cancel", { requestId }),
+  cloudSyncWebdavInitialize: (config, options) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:initialize", { config, ...options }),
+  cloudSyncWebdavUpload: (config, syncedFile, options) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:upload", { config, syncedFile, ...options }),
+  cloudSyncWebdavDownload: (config, etag, options) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:download", { config, etag, ...options }),
+  cloudSyncWebdavDelete: (config, options) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:delete", { config, ...options }),
 
-  cloudSyncS3Initialize: (config) =>
-    ipcRenderer.invoke("netcatty:cloudSync:s3:initialize", { config }),
-  cloudSyncS3Upload: (config, syncedFile) =>
-    ipcRenderer.invoke("netcatty:cloudSync:s3:upload", { config, syncedFile }),
-  cloudSyncS3Download: (config) =>
-    ipcRenderer.invoke("netcatty:cloudSync:s3:download", { config }),
-  cloudSyncS3Delete: (config) =>
-    ipcRenderer.invoke("netcatty:cloudSync:s3:delete", { config }),
+  cloudSyncS3Initialize: (config, options) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:initialize", { config, ...options }),
+  cloudSyncS3Upload: (config, syncedFile, options) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:upload", { config, syncedFile, ...options }),
+  cloudSyncS3Download: (config, options) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:download", { config, ...options }),
+  cloudSyncS3Delete: (config, options) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:delete", { config, ...options }),
   
   // Open URL in default browser
   openExternal: (url) => ipcRenderer.invoke("netcatty:openExternal", url),

@@ -21,6 +21,14 @@ import {
 } from '../../../domain/sync';
 import { netcattyBridge } from '../netcattyBridge';
 import {
+  type AdapterRequestOptions,
+  SYNC_METADATA_TIMEOUT_MS,
+  SYNC_TRANSFER_TIMEOUT_MS,
+  fetchWithTimeoutAndSignal,
+  isSyncCancelledError,
+  raceWithTimeoutAndSignal,
+} from './adapterAbort';
+import {
   OAuthPKCEAdapterBase,
   generatePKCEChallenge,
 } from './OAuthPKCEAdapterBase';
@@ -187,14 +195,21 @@ export const validateToken = async (accessToken: string): Promise<boolean> => {
 /**
  * Find sync file in appDataFolder
  */
-export const findSyncFile = async (accessToken: string): Promise<string | null> => {
+export const findSyncFile = async (
+  accessToken: string,
+  options?: AdapterRequestOptions
+): Promise<string | null> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   const findViaMain = bridge?.googleDriveFindSyncFile;
   if (findViaMain) {
-    const { fileId } = await findViaMain({
-      accessToken,
-      fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-    });
+    const { fileId } = await raceWithTimeoutAndSignal(
+      findViaMain({
+        accessToken,
+        fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+      }),
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'initialize' },
+    );
     return fileId || null;
   }
 
@@ -209,12 +224,17 @@ export const findSyncFile = async (accessToken: string): Promise<string | null> 
 
   let response: Response;
   try {
-    response = await fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
+    response = await fetchWithTimeoutAndSignal(
+      url,
+      {
+        headers: {
+          'Authorization': `Bearer ${accessToken}`,
+        },
       },
-    });
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'initialize' },
+    );
   } catch (fetchError) {
+    if (isSyncCancelledError(fetchError)) throw fetchError;
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
   }
@@ -243,16 +263,21 @@ export const findSyncFile = async (accessToken: string): Promise<string | null> 
  */
 export const createSyncFile = async (
   accessToken: string,
-  syncedFile: SyncedFile
+  syncedFile: SyncedFile,
+  options?: AdapterRequestOptions
 ): Promise<string> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   const createViaMain = bridge?.googleDriveCreateSyncFile;
   if (createViaMain) {
-    const { fileId } = await createViaMain({
-      accessToken,
-      fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
-      syncedFile,
-    });
+    const { fileId } = await raceWithTimeoutAndSignal(
+      createViaMain({
+        accessToken,
+        fileName: SYNC_CONSTANTS.SYNC_FILE_NAME,
+        syncedFile,
+      }),
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'upload' },
+    );
     return fileId;
   }
 
@@ -273,7 +298,7 @@ export const createSyncFile = async (
 
   let response: Response;
   try {
-    response = await fetch(
+    response = await fetchWithTimeoutAndSignal(
       `${SYNC_CONSTANTS.GOOGLE_DRIVE_API.replace('/v3', '/upload/v3')}/files?uploadType=multipart`,
       {
         method: 'POST',
@@ -281,9 +306,11 @@ export const createSyncFile = async (
           'Authorization': `Bearer ${accessToken}`,
         },
         body: form,
-      }
+      },
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'upload' },
     );
   } catch (fetchError) {
+    if (isSyncCancelledError(fetchError)) throw fetchError;
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
   }
@@ -309,18 +336,23 @@ export const createSyncFile = async (
 export const updateSyncFile = async (
   accessToken: string,
   fileId: string,
-  syncedFile: SyncedFile
+  syncedFile: SyncedFile,
+  options?: AdapterRequestOptions
 ): Promise<void> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   const updateViaMain = bridge?.googleDriveUpdateSyncFile;
   if (updateViaMain) {
-    await updateViaMain({ accessToken, fileId, syncedFile });
+    await raceWithTimeoutAndSignal(
+      updateViaMain({ accessToken, fileId, syncedFile }),
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'upload' },
+    );
     return;
   }
 
   let response: Response;
   try {
-    response = await fetch(
+    response = await fetchWithTimeoutAndSignal(
       `${SYNC_CONSTANTS.GOOGLE_DRIVE_API.replace('/v3', '/upload/v3')}/files/${fileId}?uploadType=media`,
       {
         method: 'PATCH',
@@ -329,9 +361,11 @@ export const updateSyncFile = async (
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(syncedFile, null, 2),
-      }
+      },
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'upload' },
     );
   } catch (fetchError) {
+    if (isSyncCancelledError(fetchError)) throw fetchError;
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
   }
@@ -353,26 +387,33 @@ export const updateSyncFile = async (
  */
 export const downloadSyncFile = async (
   accessToken: string,
-  fileId: string
+  fileId: string,
+  options?: AdapterRequestOptions
 ): Promise<SyncedFile | null> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   const downloadViaMain = bridge?.googleDriveDownloadSyncFile;
   if (downloadViaMain) {
-    const { syncedFile } = await downloadViaMain({ accessToken, fileId });
+    const { syncedFile } = await raceWithTimeoutAndSignal(
+      downloadViaMain({ accessToken, fileId }),
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'download' },
+    );
     return (syncedFile as SyncedFile | null) || null;
   }
 
   let response: Response;
   try {
-    response = await fetch(
+    response = await fetchWithTimeoutAndSignal(
       `${SYNC_CONSTANTS.GOOGLE_DRIVE_API}/files/${fileId}?alt=media`,
       {
         headers: {
           'Authorization': `Bearer ${accessToken}`,
         },
-      }
+      },
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'download' },
     );
   } catch (fetchError) {
+    if (isSyncCancelledError(fetchError)) throw fetchError;
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
   }
@@ -399,24 +440,34 @@ export const downloadSyncFile = async (
  */
 export const deleteSyncFile = async (
   accessToken: string,
-  fileId: string
+  fileId: string,
+  options?: AdapterRequestOptions
 ): Promise<void> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   const deleteViaMain = bridge?.googleDriveDeleteSyncFile;
   if (deleteViaMain) {
-    await deleteViaMain({ accessToken, fileId });
+    await raceWithTimeoutAndSignal(
+      deleteViaMain({ accessToken, fileId }),
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'delete' },
+    );
     return;
   }
 
   let response: Response;
   try {
-    response = await fetch(`${SYNC_CONSTANTS.GOOGLE_DRIVE_API}/files/${fileId}`, {
-      method: 'DELETE',
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
+    response = await fetchWithTimeoutAndSignal(
+      `${SYNC_CONSTANTS.GOOGLE_DRIVE_API}/files/${fileId}`,
+      {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${accessToken}`,
+        },
       },
-    });
+      { signal: options?.signal, timeoutMs, provider: 'Google Drive', operation: 'delete' },
+    );
   } catch (fetchError) {
+    if (isSyncCancelledError(fetchError)) throw fetchError;
     console.error('[GoogleDrive] Network error:', fetchError);
     throw new Error(`Network error: ${fetchError instanceof Error ? fetchError.message : 'Failed to fetch'}`);
   }
@@ -478,23 +529,23 @@ export class GoogleDriveAdapter extends OAuthPKCEAdapterBase {
   /**
    * Initialize or find sync file
    */
-  async initializeSync(): Promise<string | null> {
+  async initializeSync(options?: AdapterRequestOptions): Promise<string | null> {
     const accessToken = await this.ensureValidToken();
-    this.fileId = await findSyncFile(accessToken);
+    this.fileId = await findSyncFile(accessToken, options);
     return this.fileId;
   }
 
   /**
    * Upload sync file
    */
-  async upload(syncedFile: SyncedFile): Promise<string> {
+  async upload(syncedFile: SyncedFile, options?: AdapterRequestOptions): Promise<string> {
     const accessToken = await this.ensureValidToken();
 
     if (this.fileId) {
-      await updateSyncFile(accessToken, this.fileId, syncedFile);
+      await updateSyncFile(accessToken, this.fileId, syncedFile, options);
       return this.fileId;
     } else {
-      this.fileId = await createSyncFile(accessToken, syncedFile);
+      this.fileId = await createSyncFile(accessToken, syncedFile, options);
       return this.fileId;
     }
   }
@@ -502,30 +553,30 @@ export class GoogleDriveAdapter extends OAuthPKCEAdapterBase {
   /**
    * Download sync file
    */
-  async download(): Promise<SyncedFile | null> {
+  async download(options?: AdapterRequestOptions): Promise<SyncedFile | null> {
     const accessToken = await this.ensureValidToken();
 
     if (!this.fileId) {
-      this.fileId = await findSyncFile(accessToken);
+      this.fileId = await findSyncFile(accessToken, options);
     }
 
     if (!this.fileId) {
       return null;
     }
 
-    return downloadSyncFile(accessToken, this.fileId);
+    return downloadSyncFile(accessToken, this.fileId, options);
   }
 
   /**
    * Delete sync data
    */
-  async deleteSync(): Promise<void> {
+  async deleteSync(options?: AdapterRequestOptions): Promise<void> {
     if (!this.tokens || !this.fileId) {
       return;
     }
 
     const accessToken = await this.ensureValidToken();
-    await deleteSyncFile(accessToken, this.fileId);
+    await deleteSyncFile(accessToken, this.fileId, options);
     this.fileId = null;
   }
 }

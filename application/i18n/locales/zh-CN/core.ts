@@ -666,6 +666,8 @@ Vaults 标签保持扁平，不使用这块背景。
   'sync.failed': '同步失败',
   'sync.connected': '已连接',
   'sync.syncNow': '立即同步',
+  'sync.stopSync': '停止同步',
+  'sync.cancelledToast': '已停止同步',
   'sync.recentActivity': '最近活动',
   'sync.history.uploaded': '已 Upload',
   'sync.history.downloaded': '已 Download',

@@ -163,25 +163,47 @@ declare global {
     cloudSyncClearSessionPassword?(): Promise<boolean>;
 
     // Cloud sync network operations (proxied via main process)
-    cloudSyncWebdavInitialize?(config: WebDAVConfig): Promise<{ resourceId: string | null }>;
+    cloudSyncCancel?(requestId?: string): Promise<{ cancelled: number }>;
+    cloudSyncWebdavInitialize?(
+      config: WebDAVConfig,
+      options?: { requestId?: string; timeoutMs?: number }
+    ): Promise<{ resourceId: string | null }>;
     cloudSyncWebdavUpload?(
       config: WebDAVConfig,
-      syncedFile: SyncedFile
+      syncedFile: SyncedFile,
+      options?: { requestId?: string; timeoutMs?: number }
     ): Promise<{ resourceId: string; etag?: string }>;
-    cloudSyncWebdavDownload?(config: WebDAVConfig, etag?: string): Promise<{
+    cloudSyncWebdavDownload?(
+      config: WebDAVConfig,
+      etag?: string,
+      options?: { requestId?: string; timeoutMs?: number }
+    ): Promise<{
       syncedFile: SyncedFile | null;
       etag?: string;
       notModified?: boolean;
     }>;
-    cloudSyncWebdavDelete?(config: WebDAVConfig): Promise<{ ok: true }>;
+    cloudSyncWebdavDelete?(
+      config: WebDAVConfig,
+      options?: { requestId?: string; timeoutMs?: number }
+    ): Promise<{ ok: true }>;
 
-    cloudSyncS3Initialize?(config: S3Config): Promise<{ resourceId: string | null }>;
+    cloudSyncS3Initialize?(
+      config: S3Config,
+      options?: { requestId?: string; timeoutMs?: number }
+    ): Promise<{ resourceId: string | null }>;
     cloudSyncS3Upload?(
       config: S3Config,
-      syncedFile: SyncedFile
+      syncedFile: SyncedFile,
+      options?: { requestId?: string; timeoutMs?: number }
     ): Promise<{ resourceId: string }>;
-    cloudSyncS3Download?(config: S3Config): Promise<{ syncedFile: SyncedFile | null }>;
-    cloudSyncS3Delete?(config: S3Config): Promise<{ ok: true }>;
+    cloudSyncS3Download?(
+      config: S3Config,
+      options?: { requestId?: string; timeoutMs?: number }
+    ): Promise<{ syncedFile: SyncedFile | null }>;
+    cloudSyncS3Delete?(
+      config: S3Config,
+      options?: { requestId?: string; timeoutMs?: number }
+    ): Promise<{ ok: true }>;
 
     // Port Forwarding
     startPortForward?(options: PortForwardOptions): Promise<PortForwardResult>;
