@@ -1,6 +1,7 @@
-import { Folder, FolderLock, Lock, Menu, MoreHorizontal, Plus, Settings, Sparkles } from 'lucide-react';
+import { Folder, FolderLock, Lock, Menu, Plus, Settings, Sparkles } from 'lucide-react';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { activeTabStore, fromEditorTabId, isEditorTabId, toEditorTabId } from '../application/state/activeTabStore';
+import { applySessionPresentation } from '../application/state/sessionPresentationStore';
 import { topTabsSessionsEqual } from '../domain/topTabsSessionsEqual';
 import { isHostTreeWorkTabSurface } from '../application/app/workTabSurface';
 import { buildTabShortcutNumberById } from '../application/app/tabShortcutTargets';
@@ -35,6 +36,8 @@ import { GlobalSftpTransferCenter } from './GlobalSftpTransferCenter';
 import { TopTabsQuickControls } from './TopTabsQuickControls';
 import {
   ActiveTabAutoScroller,
+  formatSessionTopTabLabel,
+  resolveWorkspaceTopTabLabel,
   EditorTopTab,
   LogViewTopTab,
   PluginViewTopTab,
@@ -53,6 +56,7 @@ import {
   scheduleAfterInstantThemeSwitch,
   scheduleChromeLayoutAnimation,
 } from '../application/state/useActiveChromeTheme';
+import { TopTabOverflowMenu, type OverflowTab } from './top-tabs/TopTabOverflowMenu';
 import { useTopTabLifecycleAnimations } from './top-tabs/useTopTabLifecycleAnimations';
 
 // Helper styles for Electron drag regions (use type assertion to include non-standard WebkitAppRegion)
@@ -856,6 +860,42 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
     }).filter(Boolean);
   }, [orderedTabs, editorTabMap, pluginViewTabMap, orphanSessionMap, workspaceMap, logViewMap, workspacePaneCounts]);
 
+  const getOverflowTabs = (): OverflowTab[] => {
+    const tabs: OverflowTab[] = [{ id: 'vault', label: 'Vaults' }];
+    if (showSftpTab) tabs.push({ id: 'sftp', label: 'SFTP' });
+    for (const item of orderedTabItems) {
+      if (!item) continue;
+      const { id } = item;
+      switch (item.type) {
+        case 'session':
+          tabs.push({ id, label: formatSessionTopTabLabel(applySessionPresentation(item.session), dynamicTabTitleMode) });
+          break;
+        case 'workspace':
+          tabs.push({ id, label: resolveWorkspaceTopTabLabel(item.workspace, workspaceTabSessions.get(id)?.sessions ?? [], dynamicTabTitleMode) });
+          break;
+        case 'editor': {
+          const editor = item.editorTab;
+          tabs.push({
+            id,
+            label: (editorTabFileNameCounts.get(editor.fileName) ?? 0) > 1 ? editor.remotePath : editor.fileName,
+            activate: editor.placement === 'window' ? () => onFocusEditorWindowTab?.(editor.id) : undefined,
+          });
+          break;
+        }
+        case 'pluginView':
+          tabs.push({ id, label: item.pluginViewTab.title });
+          break;
+        case 'logView': {
+          const { protocol, hostname } = item.logView.log;
+          const host = protocol === 'local' || hostname === 'localhost' ? t('tabs.logLocal') : hostname;
+          tabs.push({ id, label: `${t('tabs.logPrefix')} ${host}` });
+          break;
+        }
+      }
+    }
+    return tabs;
+  };
+
   // Bulk-close menu items shared by session and workspace context menus.
   // Anchor is the tab the user right-clicked on (matches VSCode/JetBrains UX).
   const renderBulkCloseItems = useCallback((anchorId: string) => {
@@ -1270,20 +1310,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
         {/* More tabs button - only when overflowing */}
         {hasOverflow && (
           <div className="contents" data-section="top-tabs-toolbar-actions">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7 flex-shrink-0 app-no-drag self-end rounded-none"
-                  style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
-                  onClick={onOpenQuickSwitcher}
-                >
-                  <MoreHorizontal size={14} />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t('topTabs.moreTabs')}</TooltipContent>
-            </Tooltip>
+            <TopTabOverflowMenu getTabs={getOverflowTabs} onOpenQuickSwitcher={onOpenQuickSwitcher} />
           </div>
         )}
 
