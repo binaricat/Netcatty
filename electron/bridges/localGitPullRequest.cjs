@@ -6,13 +6,33 @@ const unavailable = Object.freeze({ kind: 'unavailable' });
 const unsupported = Object.freeze({ kind: 'unsupported' });
 const branchPrefix = 'refs/heads/';
 
-async function readGitConfig(git, root, key) {
+async function readGitConfig(git, root, key, all = false) {
   try {
-    return await git(root, ['config', '--get', key]);
+    return await git(root, all ? ['config', '--null', '--get-all', key] : ['config', '--get', key]);
   } catch (error) {
     if (error.code !== 1) throw error;
     return undefined;
   }
+}
+
+async function resolveBranchPushRef(git, root, branchRef, refspecs) {
+  for (const refspec of refspecs) {
+    // Git's push atoms can omit symbolic or abbreviated sources. Ignore
+    // deletions and patterns here; Git expands matching patterns in the atom.
+    const [source, destination] = refspec.replace(/^\+/, '').split(':', 2);
+    if (!source || source.includes('*')) continue;
+    let resolved;
+    try {
+      resolved = await git(root, ['rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', source]);
+    } catch (error) {
+      if (error.code === 1) continue;
+      throw error;
+    }
+    // A different branch, tag, or revision at the same commit does not
+    // identify this branch as the source of the push.
+    if (resolved === branchRef) return destination ?? branchRef;
+  }
+  return '';
 }
 
 async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, expectedBranch) {
@@ -34,7 +54,11 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
     const remote = pushRemote || trackingRemote || (remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : '');
     if (!remotes.includes(remote)) return unsupported; // Includes the local-tracking remote '.'.
 
+    const configuredPush = pushRef ? undefined : await readGitConfig(git, expectedRoot, `remote.${remote}.push`, true);
     let remotePushRef = pushRef;
+    if (configuredPush !== undefined) {
+      remotePushRef = await resolveBranchPushRef(git, expectedRoot, branchRef, configuredPush.split('\0'));
+    }
     if (remotePushRef && !remotePushRef.startsWith('refs/')) {
       // The push atom is for a local branch, so infer its destination namespace
       // from the source when the remote's refs are not available locally.
@@ -54,8 +78,7 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
       if (pushDefault === 'upstream' && remote === trackingRemote && trackingRef
         && pushTrackingRef && pushTrackingRef === upstreamTrackingRef) {
         remotePushRef = trackingRef;
-      } else if ((pushDefault === 'current' || (pushDefault === 'matching' && pushTrackingRef))
-        && await readGitConfig(git, expectedRoot, `remote.${remote}.push`) === undefined) {
+      } else if (configuredPush === undefined && (pushDefault === 'current' || (pushDefault === 'matching' && pushTrackingRef))) {
         if (pushDefault === 'current' || await git(expectedRoot, ['for-each-ref', '--count=1',
           '--format=%(refname)', '--', pushTrackingRef]) === pushTrackingRef) {
           remotePushRef = branchRef;

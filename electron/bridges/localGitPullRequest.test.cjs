@@ -123,3 +123,29 @@ test('PR lookup expands an unqualified push destination from a branch source', {
   git('config', 'remote.origin.push', 'refs/heads/topic:refs/tags/review/topic');
   assert.deepEqual(await read(), { kind: 'unsupported' });
 });
+
+test('PR lookup resolves configured push sources by branch identity', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('branch', 'other'); // Same commit as topic, but a different source ref.
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+  git('config', 'remote.origin.push', 'refs/heads/other:refs/heads/review/other');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+
+  git('config', '--add', 'remote.origin.push', 'HEAD:refs/heads/review/topic');
+  assert.deepEqual(await read(), github('fork/project', 'review/topic'));
+
+  git('config', '--unset-all', 'remote.origin.push');
+  git('config', 'remote.origin.push', '+@:review/topic');
+  assert.deepEqual(await read(), github('fork/project', 'review/topic'));
+  git('config', '--add', 'remote.origin.push', 'refs/heads/topic:refs/heads/explicit');
+  assert.deepEqual(await read(), github('fork/project', 'explicit'), 'prefer the destination reported by Git');
+
+  git('config', '--unset-all', 'remote.origin.push');
+  git('config', 'remote.origin.push', 'HEAD');
+  assert.deepEqual(await read(), github('fork/project', 'topic'));
+
+  git('symbolic-ref', 'refs/heads/alias', 'refs/heads/topic');
+  git('config', 'remote.origin.push', 'refs/heads/alias:refs/heads/review/alias');
+  assert.deepEqual(await read(), github('fork/project', 'review/alias'));
+});
