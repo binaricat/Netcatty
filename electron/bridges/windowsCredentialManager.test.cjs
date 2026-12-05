@@ -238,7 +238,7 @@ describe("createWindowsCredentialManager", () => {
 describe("windowsCredentialManager.ps1 Win32 CredMan regression checks", () => {
   const ps1Source = fs.readFileSync(path.join(__dirname, "windowsCredentialManager.ps1"), "utf8");
 
-  it("exports CRED_TYPE_DOMAIN_PASSWORD and writes CRED_TYPE_DOMAIN_PASSWORD with NUL-terminated UTF-16LE blob", () => {
+  it("exports CRED_TYPE_DOMAIN_PASSWORD and writes CRED_TYPE_DOMAIN_PASSWORD as UTF-16LE without a trailing NUL", () => {
     assert.equal(CRED_TYPE_GENERIC, 1);
     assert.equal(CRED_TYPE_DOMAIN_PASSWORD, 2);
     assert.equal(CRED_PERSIST_SESSION, 1);
@@ -250,8 +250,9 @@ describe("windowsCredentialManager.ps1 Win32 CredMan regression checks", () => {
     assert.match(writeBody, /cred\.Type\s*=\s*CRED_TYPE_DOMAIN_PASSWORD;/);
     assert.doesNotMatch(writeBody, /cred\.Type\s*=\s*CRED_TYPE_GENERIC;/);
     assert.match(writeBody, /cred\.Persist\s*=\s*CRED_PERSIST_SESSION;/);
-    assert.match(writeBody, /Encoding\.Unicode\.GetByteCount\(/);
-    assert.match(writeBody, /new byte\[charByteCount \+ 2\]/);
+    assert.match(writeBody, /Encoding\.Unicode\.GetBytes\(rawPassword\)/);
+    assert.doesNotMatch(writeBody, /charByteCount \+ 2/);
+    assert.doesNotMatch(writeBody, /lstrlen\(password\) \+ 1/);
     assert.match(writeBody, /finally[\s\S]*Marshal\.FreeCoTaskMem\(blobPtr\)[\s\S]*Array\.Clear\(secretBytes/);
   });
 

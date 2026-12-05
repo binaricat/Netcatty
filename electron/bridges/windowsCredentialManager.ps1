@@ -118,13 +118,8 @@ public static class NetcattyWinCred
     public static int Write(string target, string username, string password)
     {
         string rawPassword = password ?? string.Empty;
-        int charByteCount = Encoding.Unicode.GetByteCount(rawPassword);
-        // Store CRED_TYPE_DOMAIN_PASSWORD as UTF-16LE with terminating NUL: (lstrlen(password) + 1) * sizeof(WCHAR).
-        byte[] secretBytes = new byte[charByteCount + 2];
-        if (rawPassword.Length > 0)
-        {
-            Encoding.Unicode.GetBytes(rawPassword, 0, rawPassword.Length, secretBytes, 0);
-        }
+        // CREDENTIALW: DOMAIN_PASSWORD blobs are plaintext UTF-16LE without a trailing NUL.
+        byte[] secretBytes = Encoding.Unicode.GetBytes(rawPassword);
         IntPtr blobPtr = IntPtr.Zero;
         try
         {
