@@ -8,7 +8,7 @@ const { readLocalGitPullRequestContext } = require('./localGitPullRequest.cjs');
 
 const supported = process.platform === 'linux' || process.platform === 'darwin';
 
-test('PR lookup resolves tracking and push branches from the actual local worktree', { skip: !supported }, async t => {
+function createWorktree(t) {
   const root = fs.realpathSync(fs.mkdtempSync(getTempFilePath('git-pr-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const child = path.join(root, 'subdir');
@@ -16,10 +16,16 @@ test('PR lookup resolves tracking and push branches from the actual local worktr
   const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     '-c', 'commit.gpgSign=false', ...args], { encoding: 'utf8' }).trim();
   const read = (branch = 'topic', expectedRoot = root) => readLocalGitPullRequestContext(child, process.env.PATH, expectedRoot, branch);
-  const github = (repository, branch) => ({ kind: 'github', repository, branch });
   git('init', '--quiet', '-b', 'topic');
   git('config', 'push.default', 'simple');
   git('remote', 'add', 'origin', 'https://github.com/base/project.git');
+  return { root, child, git, read };
+}
+
+const github = (repository, branch) => ({ kind: 'github', repository, branch });
+
+test('PR lookup resolves tracking and push branches from the actual local worktree', { skip: !supported }, async t => {
+  const { root, child, git, read } = createWorktree(t);
   assert.deepEqual(await read(), { kind: 'unsupported' }, 'unborn branch');
   git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
   const head = git('rev-parse', 'HEAD');
@@ -55,4 +61,39 @@ test('PR lookup resolves tracking and push branches from the actual local worktr
   assert.deepEqual(await read(), { kind: 'unsupported' });
   git('switch', '--quiet', '--detach');
   assert.deepEqual(await read(), { kind: 'unavailable' });
+});
+
+test('PR lookup uses a known same-name remote branch for matching pushes', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/custom/*');
+  git('config', 'branch.topic.remote', 'origin');
+  git('config', 'branch.topic.merge', 'refs/heads/public-topic');
+  git('config', 'push.default', 'matching');
+  git('update-ref', 'refs/remotes/custom/public-topic', 'HEAD');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'), 'no known same-name remote branch');
+
+  git('update-ref', 'refs/remotes/custom/topic', 'HEAD');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', 'remote.origin.push', 'refs/heads/topic:refs/heads/review/topic');
+  assert.deepEqual(await read(), github('base/project', 'review/topic'));
+  git('config', 'remote.origin.push', 'refs/heads/other:refs/heads/other');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+});
+
+test('PR lookup uses the inferred push remote URL without an upstream', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+  assert.deepEqual(await read(), github('base/project', 'topic'), 'simple without an upstream');
+
+  git('config', 'push.default', 'current');
+  assert.deepEqual(await read(), github('fork/project', 'topic'));
+  git('config', 'remote.origin.push', 'refs/heads/topic:refs/heads/review/topic');
+  assert.deepEqual(await read(), github('fork/project', 'review/topic'));
+  git('config', 'remote.origin.push', 'refs/heads/other:refs/heads/other');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', '--unset', 'remote.origin.push');
+  git('remote', 'rename', 'origin', 'sole');
+  assert.deepEqual(await read(), github('fork/project', 'topic'), 'sole non-origin remote');
 });

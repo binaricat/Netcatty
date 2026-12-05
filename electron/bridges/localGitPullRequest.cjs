@@ -25,30 +25,37 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
 
     const branchRef = branchPrefix + head.name;
     const refs = await git(expectedRoot, ['for-each-ref',
-      '--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)%00%(push:remoteref)',
+      '--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)%00%(push:remoteref)%00%(push)',
       '--', branchRef]);
     const row = refs.split('\n').find(line => line.startsWith(branchRef + '\0'));
     if (!row) return unsupported; // Unborn HEAD.
-    const [, trackingRemote, trackingRef, pushRemote, pushRef] = row.split('\0');
+    const [, trackingRemote, trackingRef, pushRemote, pushRef, pushTrackingRef] = row.split('\0');
     const remotes = (await git(expectedRoot, ['remote'])).split('\n').filter(Boolean);
     const remote = pushRemote || trackingRemote || (remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : '');
     if (!remotes.includes(remote)) return unsupported; // Includes the local-tracking remote '.'.
 
+    let remotePushRef = pushRef;
+    const needsPushRef = pushRemote ? trackingRef && trackingRef !== branchRef : pushTrackingRef;
+    if (!remotePushRef && needsPushRef) {
+      // The push sub-atoms can be empty for Git's inferred targets. The plain
+      // push atom gives the local tracking ref, even when it does not exist yet.
+      const pushDefault = await readGitConfig(git, expectedRoot, 'push.default');
+      if ((pushDefault === 'current' || (pushDefault === 'matching' && pushTrackingRef))
+        && await readGitConfig(git, expectedRoot, `remote.${remote}.push`) === undefined) {
+        if (pushDefault === 'current' || await git(expectedRoot, ['for-each-ref', '--count=1',
+          '--format=%(refname)', '--', pushTrackingRef]) === pushTrackingRef) {
+          remotePushRef = branchRef;
+        }
+      }
+    }
+
     const fetchUrl = await git(expectedRoot, ['remote', 'get-url', '--', remote]);
     const fetchRepository = githubRemoteRepository(fetchUrl);
-    const pushRepository = pushRemote
+    const pushRepository = pushRemote || remotePushRef
       ? githubRemoteRepository(await git(expectedRoot, ['remote', 'get-url', '--push', '--', remote]))
       : null;
-    let usePush = Boolean(pushRemote && (pushRef || pushRemote !== trackingRemote || pushRepository !== fetchRepository));
-    // Git can omit %(push:remoteref) when push.default supplies the refspec.
-    // An explicit remote push refspec overrides that policy, even when it does
-    // not include this branch.
-    if (!usePush && pushRemote && trackingRef && trackingRef !== branchRef
-      && await readGitConfig(git, expectedRoot, 'push.default') === 'current'
-      && await readGitConfig(git, expectedRoot, `remote.${pushRemote}.push`) === undefined) {
-      usePush = true;
-    }
-    const remoteRef = (usePush ? pushRef : trackingRef) || branchRef;
+    const usePush = remotePushRef || (pushRemote && (pushRemote !== trackingRemote || pushRepository !== fetchRepository));
+    const remoteRef = (usePush ? remotePushRef : trackingRef) || branchRef;
     if (!remoteRef.startsWith(branchPrefix)) return unsupported;
     const branch = remoteRef.slice(branchPrefix.length);
     if (!branch || Buffer.byteLength(branch) > 1024) return unsupported;
