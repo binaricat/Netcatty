@@ -15,25 +15,41 @@ async function readGitConfig(git, root, key, flags = ['--get']) {
   }
 }
 
+async function readGitBoolean(git, root, key) {
+  return await readGitConfig(git, root, key, ['--type=bool', '--get']) === 'true';
+}
+
+async function isBranchPushSource(git, root, branchRef, source) {
+  const lookupRef = name => git(root, ['rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', name]);
+  try {
+    const symbolic = await lookupRef(source);
+    if (symbolic) return symbolic === branchRef;
+
+    // Revision expressions return an object rather than a symbolic name. Resolve
+    // the starting ref separately to preserve branch identity.
+    const base = /^@\{\d+\}/.test(source) ? 'HEAD' : source.match(/^(.+?)(?:[~^]|@\{)/)?.[1];
+    if (!base || await lookupRef(base) !== branchRef) return false;
+    await git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${source}^{commit}`]);
+    return true;
+  } catch (error) {
+    if (error.code !== 1) throw error;
+    return false;
+  }
+}
+
 async function resolveBranchPushRef(git, root, branchRef, refspecs) {
   for (const refspec of refspecs) {
     // Git's push atoms can omit symbolic, abbreviated, or source-only rules.
-    const [source, destination] = refspec.replace(/^\+/, '').split(':', 2);
+    const rule = refspec.replace(/^\+/, '');
+    const separator = rule.lastIndexOf(':');
+    const source = separator < 0 ? rule : rule.slice(0, separator);
+    const destination = separator < 0 ? undefined : rule.slice(separator + 1);
     if (!source) continue;
     if (source.includes('*')) {
       if (destination === undefined && matchRefspecSource(source, branchRef) !== undefined) return branchRef;
       continue;
     }
-    let resolved;
-    try {
-      resolved = await git(root, ['rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', source]);
-    } catch (error) {
-      if (error.code === 1) continue;
-      throw error;
-    }
-    // A different branch, tag, or revision at the same commit does not
-    // identify this branch as the source of the push.
-    if (resolved === branchRef) return destination ?? branchRef;
+    if (await isBranchPushSource(git, root, branchRef, source)) return destination ?? branchRef;
   }
   return '';
 }
@@ -119,6 +135,9 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
         throw error;
       }
     }
+    if (!remotePushRef && configuredPush === undefined && await readGitBoolean(git, expectedRoot, `remote.${remote}.mirror`)) {
+      remotePushRef = branchRef;
+    }
     if (!remotePushRef && configuredPush === undefined) {
       // The push sub-atoms can be empty for Git's inferred targets. The plain
       // push atom gives the local tracking ref, even when it does not exist yet.
@@ -132,7 +151,7 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
       } else if (pushDefault === 'matching' && pushTrackingRef && await hasLocalRef(git, expectedRoot, pushTrackingRef)) {
         remotePushRef = branchRef;
       } else if (!pushRemote && !trackingRef && (pushDefault === 'simple' || pushesUpstream)
-        && await readGitConfig(git, expectedRoot, 'push.autoSetupRemote', ['--type=bool', '--get']) === 'true') {
+        && await readGitBoolean(git, expectedRoot, 'push.autoSetupRemote')) {
         // An inferred remote can receive a new branch even with no upstream
         // or push atom when Git is configured to set up that upstream.
         remotePushRef = branchRef;

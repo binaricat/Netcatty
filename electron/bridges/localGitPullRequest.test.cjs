@@ -183,6 +183,37 @@ test('PR lookup expands a wildcard push source with no destination', { skip: !su
   assert.deepEqual(await read(), github('base/project', 'public-topic'));
 });
 
+test('PR lookup favors the mirror destination over the default push mode', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('update-ref', 'refs/remotes/origin/public-topic', 'HEAD');
+  git('branch', '--set-upstream-to=origin/public-topic');
+  git('config', 'push.default', 'upstream');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+
+  git('config', 'remote.origin.mirror', 'on');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', 'remote.origin.push', 'refs/heads/topic:refs/heads/mirror-topic');
+  assert.deepEqual(await read(), github('base/project', 'mirror-topic'), 'mirror remotes may define explicit refspecs');
+});
+
+test('PR lookup resolves push revisions rooted in the current branch', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'base');
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('branch', 'other');
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+
+  for (const expression of ['HEAD^0', 'HEAD~1', 'topic^{commit}', 'HEAD@{0}', '@{0}']) {
+    git('config', 'remote.origin.push', `${expression}:refs/heads/review/topic`);
+    assert.deepEqual(await read(), github('fork/project', 'review/topic'), expression);
+  }
+  for (const expression of ['other^0', 'HEAD~2', 'HEAD^{tree}', git('rev-parse', 'HEAD')]) {
+    git('config', 'remote.origin.push', `${expression}:refs/heads/review/topic`);
+    assert.deepEqual(await read(), github('base/project', 'topic'), expression);
+  }
+});
+
 test('PR lookup resolves configured push sources by branch identity', { skip: !supported }, async t => {
   const { git, read } = createWorktree(t);
   git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
