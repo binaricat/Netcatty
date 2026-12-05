@@ -143,6 +143,7 @@ declare global {
     onVaultAgentRequest?(cb: (payload: { requestId: string; op: string; params: Record<string, unknown> }) => void): () => void;
     respondVaultAgent?(requestId: string, result: Record<string, unknown>): Promise<{ ok: boolean; error?: string }>;
     aiMcpSetToolIntegrationMode?(mode: 'mcp' | 'skills'): Promise<{ ok: boolean; error?: string }>;
+    aiMcpSetSendKeysEnabled?(enabled: boolean): Promise<{ ok: boolean; error?: string }>;
     aiUserSkillsGetStatus?(): Promise<{
       ok: boolean;
       directoryPath?: string;

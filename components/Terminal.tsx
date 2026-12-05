@@ -117,6 +117,8 @@ import { TerminalToolbar } from "./terminal/TerminalToolbar";
 import { ScriptRecordingIndicator } from "./terminal/ScriptRecordingIndicator";
 import { ScriptSaveRecordingDialog } from "./scripts/ScriptSaveRecordingDialog";
 import { registerScreenSnapshotProvider } from "@/infrastructure/scripts/screenSnapshotRegistry.ts";
+import { registerTerminalKeySender } from "@/infrastructure/ai/terminalKeySenderRegistry.ts";
+import { isUserTakeoverKey, runTerminalKeySend } from "./terminal/runtime/terminalKeySend";
 import {
   SCRIPT_RECORDING_LIMIT_EVENT,
   useScriptRecorder,
@@ -3290,6 +3292,46 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       };
     }, readTerminalContext);
   }, [readTerminalContext, sessionId]);
+
+  // MCP terminal_send_keys: keys go through the terminal runtime, so they get the
+  // keyboard's handling (cursor-key mode, serial line mode, local echo,
+  // password-prompt sensitivity, the Ctrl+C interrupt path) without its
+  // user-only effects such as broadcast to other terminals.
+  useEffect(() => {
+    return registerTerminalKeySender(sessionId, async (request) => {
+      if (request.sessionId !== sessionId) {
+        return { ok: false, error: `Key sender is registered for "${sessionId}", not "${request.sessionId}".` };
+      }
+      // A real keypress or paste in this terminal hands control back to the
+      // user. Listen on the DOM: app shortcuts such as Ctrl+C are handled before
+      // xterm and never reach term.onKey.
+      let preempted = false;
+      const element = termRef.current?.element;
+      const onUserKey = (event: KeyboardEvent) => {
+        if (isUserTakeoverKey(event.key)) preempted = true;
+      };
+      const onUserPaste = () => { preempted = true; };
+      element?.addEventListener("keydown", onUserKey, true);
+      element?.addEventListener("paste", onUserPaste, true);
+      try {
+        // Deliberately not `automated`: these keys stand in for the user's
+        // keyboard, so they disarm the post-Ctrl+C output gate, cancel pending
+        // snippet writes, and take over telnet/serial auto-login like typing.
+        return await runTerminalKeySend(request, {
+          sessionId,
+          isConnected: () => statusRef.current === "connected",
+          isPreempted: () => preempted,
+          applicationCursorKeys: () => termRef.current?.modes.applicationCursorKeysMode === true,
+          writeKey: (data) => xtermRuntimeRef.current?.writeKeyInput(data) === true,
+          writeInterrupt: () => xtermRuntimeRef.current?.writeKeyInterrupt() === true,
+          pause: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+        });
+      } finally {
+        element?.removeEventListener("keydown", onUserKey, true);
+        element?.removeEventListener("paste", onUserPaste, true);
+      }
+    });
+  }, [sessionId]);
 
   useEffect(() => {
     const startHandler = (event: Event) => {

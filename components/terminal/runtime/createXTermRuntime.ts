@@ -161,6 +161,7 @@ import {
 } from "./terminalPerCharacterInput";
 import { sanitizeTerminalInput } from "./terminalInputSanitize";
 import { formatTelnetLocalEcho } from "./telnetLocalEcho";
+import { writeTerminalKeyInput } from "./terminalKeyInput";
 import {
   isTerminalFontSizeAction,
   nextTerminalFontSizeForAction,
@@ -353,6 +354,14 @@ export type XTermRuntime = {
   dispose: () => void;
   /** Track the pending final line of a serial snippet left for editing. */
   recordSerialSnippetInput: (data: string) => void;
+  /**
+   * MCP terminal_send_keys: write one keystroke with the keyboard's transport
+   * handling (serial line mode, local echo, backspace mapping, password-prompt
+   * sensitivity). False when the terminal has no session.
+   */
+  writeKeyInput: (data: string) => boolean;
+  /** MCP terminal_send_keys: Ctrl+C with the keyboard interrupt's side effects. */
+  writeKeyInterrupt: () => boolean;
   invalidatePendingPasteDraft: () => void;
   /** Current working directory detected via OSC 7 */
   currentCwd: string | undefined;
@@ -1474,6 +1483,63 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   const recordSerialSnippetInput = (data: string) => {
     const text = recordSerialTextInput(data);
     if (ctx.serialLocalEcho) writeLocalTerminalData(formatSerialLocalEcho(text));
+  };
+
+  const writeKeyInput = (data: string) => {
+    const id = ctx.sessionRef.current;
+    if (!id) return false;
+    writeTerminalKeyInput(data, {
+      protocol: ctx.host.protocol,
+      backspaceBehavior: ctx.host.backspaceBehavior,
+      serialLineMode: ctx.serialLineMode,
+      serialLocalEcho: ctx.serialLocalEcho,
+      serialLineBuffer: ctx.serialLineBufferRef,
+      telnetLocalEcho: ctx.telnetLocalEchoRef?.current === true,
+      passwordPrompt: ctx.passwordPromptActiveRef,
+      term,
+      writeToSession: (nextData, sensitive) => ctx.terminalBackend.writeToSession(id, nextData, { sensitive }),
+      writeToTerminal: writeLocalTerminalData,
+      notifyUserInput: () => ctx.terminalBackend.notifyUserInput?.(id),
+    });
+    return true;
+  };
+
+  // Mirrors the keydown interrupt (Ctrl+C) path, minus what only applies to the
+  // user's own keyboard: script recording, interrupt tracing, broadcast.
+  const writeKeyInterrupt = () => {
+    const id = ctx.sessionRef.current;
+    if (!id || ctx.statusRef.current !== "connected") return false;
+    ctx.sudoAutofillRef?.current?.abort();
+    prioritizeTerminalInput(
+      term,
+      id,
+      getFlowControllerForTerm(term),
+      ctx.terminalBackend,
+      {
+        reason: "interrupt",
+        drainStaleOutput: shouldArmTerminalInterruptDisplayGateForProtocol(ctx.host.protocol),
+      },
+    );
+    clearTerminalInputStateForInterrupt({
+      commandBufferRef: ctx.commandBufferRef,
+      serialLineBufferRef: ctx.serialLineBufferRef,
+      onAutocompleteInput: ctx.onAutocompleteInput,
+    });
+    lastInputWasPrintable = true;
+    invalidatePendingPasteDraft();
+    if (ctx.passwordPromptActiveRef) ctx.passwordPromptActiveRef.current = false;
+    if (isPluginHostProtocol(ctx.host.protocol) && ctx.terminalBackend.signalPluginConnection) {
+      ctx.terminalBackend.interruptSession?.(id, undefined, { cancelPendingWritesOnly: true });
+      void ctx.terminalBackend.signalPluginConnection(id, "interrupt").catch(() => {
+        if (ctx.terminalBackend.interruptSession) ctx.terminalBackend.interruptSession(id);
+        else ctx.terminalBackend.writeToSession(id, "\x03");
+      });
+    } else if (ctx.terminalBackend.interruptSession) {
+      ctx.terminalBackend.interruptSession(id);
+    } else {
+      ctx.terminalBackend.writeToSession(id, "\x03");
+    }
+    return true;
   };
 
   const handleTerminalInputData = (
@@ -3749,6 +3815,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     getKittyKeyboardProtocolEnabled: () => kittyKeyboardProtocolEnabled,
     setKittyKeyboardProtocolEnabled,
     recordSerialSnippetInput,
+    writeKeyInput,
+    writeKeyInterrupt,
     invalidatePendingPasteDraft,
     dispose: () => {
       runtimeDisposed = true;

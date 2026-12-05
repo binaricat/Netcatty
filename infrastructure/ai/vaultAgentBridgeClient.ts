@@ -1,4 +1,5 @@
 import { readScreenContext } from "../scripts/screenSnapshotRegistry";
+import { sendTerminalKeys } from "./terminalKeySenderRegistry";
 import {
   captureRemoteDesktopFrame,
   getCapturedRemoteDesktopFrame,
@@ -1700,6 +1701,8 @@ export function shouldBypassVaultAgentSerialization(
     op === 'session.reconnect'
     || op === 'session.inspectRecovery'
     || op === 'remoteDesktop.readScreen'
+    // Keystrokes answer a waiting program; never queue them behind vault work.
+    || op === 'terminal.sendKeys'
   ) return true;
   if (op !== 'scripts.run' && op !== 'snippets.run') return false;
   return parseOptionalBoolean(params.wait) ?? false;
@@ -1741,6 +1744,16 @@ async function handleTerminalContextRead(params: Record<string, unknown>): Promi
     startLine: typeof params.startLine === 'number' ? params.startLine : undefined,
     maxLines: typeof params.maxLines === 'number' ? params.maxLines : undefined,
     ...(params.includeReadinessContext === true ? { includeReadinessContext: true } : {}),
+  }) };
+}
+
+async function handleTerminalSendKeys(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
+  if (!sessionId) return { ok: false, error: 'sessionId is required.' };
+  return { ...await sendTerminalKeys({
+    sessionId,
+    actions: params.actions,
+    keyDelayMs: typeof params.keyDelayMs === 'number' ? params.keyDelayMs : undefined,
   }) };
 }
 
@@ -1796,6 +1809,8 @@ export async function dispatchVaultAgentBridgeRequest(
     try {
       const result = op === 'terminal.readContext'
         ? await handleTerminalContextRead(safeParams)
+        : op === 'terminal.sendKeys'
+          ? await handleTerminalSendKeys(safeParams)
         : op === 'remoteDesktop.readScreen'
           ? await handleRemoteDesktopScreenRead(safeParams)
           : activeHandler ? await activeHandler(op, safeParams)

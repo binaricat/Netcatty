@@ -2251,6 +2251,9 @@ function createPreloadApi(ctx) {
   aiMcpSetPermissionMode: async (mode) => {
     return ipcRenderer.invoke("netcatty:ai:mcp:set-permission-mode", { mode });
   },
+  aiMcpSetSendKeysEnabled: async (enabled) => {
+    return ipcRenderer.invoke("netcatty:ai:mcp:set-send-keys-enabled", { enabled: enabled === true });
+  },
   aiMcpSetToolIntegrationMode: async (mode) => {
     return ipcRenderer.invoke("netcatty:ai:mcp:set-tool-integration-mode", { mode });
   },

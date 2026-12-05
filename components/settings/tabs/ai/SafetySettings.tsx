@@ -14,7 +14,7 @@ import {
 } from "../../../../domain/aiToolOutputLimit";
 import { useI18n } from "../../../../application/i18n/I18nProvider";
 import { Button } from "../../../ui/button";
-import { Select, SettingCard, SettingRow, SettingsAnchor, SettingsSection } from "../../settings-ui";
+import { Select, SettingCard, SettingRow, SettingsAnchor, SettingsSection, Toggle } from "../../settings-ui";
 
 export const SafetySettings: React.FC<{
   globalPermissionMode: AIPermissionMode;
@@ -29,6 +29,8 @@ export const SafetySettings: React.FC<{
   setMaxIterations: (value: number) => void;
   toolOutputMaxChars: number;
   setToolOutputMaxChars: (value: number) => void;
+  allowSendKeys?: boolean;
+  setAllowSendKeys?: (value: boolean) => void;
 }> = ({
   globalPermissionMode,
   setGlobalPermissionMode,
@@ -42,6 +44,8 @@ export const SafetySettings: React.FC<{
   setMaxIterations,
   toolOutputMaxChars,
   setToolOutputMaxChars,
+  allowSendKeys = false,
+  setAllowSendKeys,
 }) => {
   const { t } = useI18n();
   const [regexErrors, setRegexErrors] = useState<Record<number, string>>({});
@@ -221,6 +225,27 @@ export const SafetySettings: React.FC<{
           </div>
         </SettingRow>
         </SettingCard>
+
+        {setAllowSendKeys && (
+          <SettingCard divided>
+            <SettingRow
+              anchorId="ai-safety-allow-send-keys"
+              label={t('ai.safety.allowSendKeys')}
+              description={t('ai.safety.allowSendKeys.description')}
+            >
+              <Toggle
+                checked={allowSendKeys}
+                onChange={setAllowSendKeys}
+                ariaLabel={t('ai.safety.allowSendKeys')}
+              />
+            </SettingRow>
+            {allowSendKeys && (
+              <p className="px-4 py-3 text-xs text-destructive">
+                {t('ai.safety.allowSendKeys.warning')}
+              </p>
+            )}
+          </SettingCard>
+        )}
 
       {/* Command Blocklist */}
       <SettingsAnchor anchorId="ai-safety-blocklist">
