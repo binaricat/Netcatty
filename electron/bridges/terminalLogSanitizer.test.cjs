@@ -452,3 +452,69 @@ test("preserveClearedScreens commits pending ED2 history before subsequent displ
   const combined = `${drained.join("\r\n")}\r\n${tail}`;
   assert.equal(terminalDataToPlainText(combined), "old\n\none\n\ntwo\n\nthree\n\nfour");
 });
+
+test("successive home + ED0 honors preserveClearedScreens without changing default TUI dedup", () => {
+  const input = "\x1b[2Jone\n\x1b[H\x1b[Jtwo\n\x1b[H\x1b[Jthree\n";
+
+  // Default renderer keeps TUI-style home+ED0 deduplication.
+  assert.equal(terminalDataToPlainText(input), "one\n\nthree");
+  const defaultRenderer = createTerminalTextRenderer();
+  defaultRenderer.feed(input);
+  assert.equal(defaultRenderer.finish(), "one\n\nthree");
+
+  // preserveClearedScreens commits intermediate home+ED0 screens like ED2.
+  const preservingRenderer = createTerminalTextRenderer({ preserveClearedScreens: true });
+  preservingRenderer.feed(input);
+  assert.equal(preservingRenderer.finish(), "one\n\ntwo\n\nthree");
+
+  const replayRenderer = createTerminalTextRenderer({ preserveClearedScreens: true });
+  replayRenderer.feed(input);
+  const drained = replayRenderer.drainReplayAnsi().map((segment) => segment.text);
+  const tail = replayRenderer.finishReplayAnsi();
+  const combined = `${drained.join("\r\n")}\r\n${tail}`;
+  assert.equal(terminalDataToPlainText(combined), "one\n\ntwo\n\nthree");
+});
+
+test("maxBufferedCells bounds newline-free live virtual screen during feed and keeps cursor consistent", () => {
+  const cap = 1000;
+  const renderer = createTerminalTextRenderer({
+    preserveClearedScreens: true,
+    maxBufferedCells: cap,
+  });
+
+  renderer.feed(`\x1b[2J${"a".repeat(cap * 25)}END\b!`);
+  const rawCellCount = renderer.lines.reduce((sum, line) => sum + line.length, 0);
+  assert.equal(renderer.getBufferedCellCount(), rawCellCount);
+  assert.equal(rawCellCount <= cap, true);
+  assert.equal(renderer.col <= cap, true);
+
+  // Subsequent writes, drain, and finish remain consistent and never throw.
+  renderer.feed("\r\nnext");
+  assert.equal(renderer.getBufferedCellCount() <= cap, true);
+  assert.doesNotThrow(() => renderer.drainReplayAnsi({ maxBufferedCells: cap }));
+  assert.equal(renderer.getBufferedCellCount() <= cap, true);
+  const finished = renderer.finishReplayAnsi();
+  assert.equal(finished.includes("EN!\r\nnext"), true);
+  assert.equal(renderer.getBufferedCellCount(), 0);
+});
+
+test("maxBufferedCells handles wide-char boundaries, huge column jumps, and drainReplayAnsi caps", () => {
+  const cap = 32;
+  const wideRenderer = createTerminalTextRenderer({ maxBufferedCells: cap });
+  wideRenderer.feed(`\x1b[2J${"\u754c".repeat(100)}Z`);
+  assert.equal(wideRenderer.getBufferedCellCount() <= cap, true);
+  assert.equal(wideRenderer.lines[wideRenderer.row][0]?.continuation, undefined);
+  assert.equal(wideRenderer.finish().endsWith("\u754cZ"), true);
+
+  const jumpRenderer = createTerminalTextRenderer({ maxBufferedCells: cap });
+  jumpRenderer.feed("\x1b[2J\x1b[2000000Gx");
+  assert.equal(jumpRenderer.getBufferedCellCount() <= cap, true);
+  assert.equal(jumpRenderer.finish().endsWith("x"), true);
+
+  const drainBounded = createTerminalTextRenderer({ preserveClearedScreens: true });
+  drainBounded.feed(`\x1b[2J${"b".repeat(500)}TAIL`);
+  assert.equal(drainBounded.getBufferedCellCount(), 504);
+  drainBounded.drainReplayAnsi({ maxBufferedCells: 64 });
+  assert.equal(drainBounded.getBufferedCellCount() <= 64, true);
+  assert.equal(drainBounded.finishReplayAnsi().endsWith("TAIL"), true);
+});

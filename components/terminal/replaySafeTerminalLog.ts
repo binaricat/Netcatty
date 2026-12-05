@@ -16,12 +16,15 @@ const ST = "\x9c";
 const CSI = "\x9b";
 const MAX_PENDING_ESCAPE_CHARS = 4096;
 const MAX_BUFFERED_SCREEN_LINES = 1000;
+const MAX_BUFFERED_SCREEN_CELLS = 100_000;
 
 type ControlStringMode = "osc" | "string";
 
 export type ReplaySafeTerminalLogSanitizerOptions = {
   /** Seed when attaching mid-TUI so live redraws stay omitted until leave. */
   alternateScreenActive?: boolean;
+  /** Upper bound on cells buffered by the post-clear virtual screen. */
+  maxBufferedCells?: number;
 };
 
 export interface ReplaySafeTerminalLogSanitizer {
@@ -198,9 +201,16 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
   private screen: ReturnType<typeof createTerminalTextRenderer> | null = null;
   private pendingScreenSeparator = false;
   private preScreenSgr = createReplaySgrTracker();
+  private readonly maxBufferedCells: number;
 
   constructor(options: ReplaySafeTerminalLogSanitizerOptions = {}) {
     this.alternateScreenActive = options.alternateScreenActive === true;
+    this.maxBufferedCells =
+      typeof options.maxBufferedCells === "number"
+      && Number.isFinite(options.maxBufferedCells)
+      && options.maxBufferedCells > 0
+        ? Math.floor(options.maxBufferedCells)
+        : MAX_BUFFERED_SCREEN_CELLS;
   }
 
   append(input: string): string {
@@ -226,6 +236,7 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
       if (!this.screen) return;
       const segments = this.screen.drainReplayAnsi({
         maxBufferedLines: MAX_BUFFERED_SCREEN_LINES,
+        maxBufferedCells: this.maxBufferedCells,
       });
       for (const segment of segments) {
         emitScreenText(segment.text, segment.screenBoundary);
@@ -293,7 +304,10 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
         }
         this.pendingScreenSeparator = true;
       }
-      this.screen = createTerminalTextRenderer({ preserveClearedScreens: true });
+      this.screen = createTerminalTextRenderer({
+        preserveClearedScreens: true,
+        maxBufferedCells: this.maxBufferedCells,
+      });
       if (initialSgr) {
         this.screen.feed(initialSgr);
       }

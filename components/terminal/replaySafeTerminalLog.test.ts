@@ -433,3 +433,30 @@ test("pre-clear SGR state is synchronized across virtual-screen handoff", () => 
     '<span style="color: var(--ansi-1, #cd3131)">stay</span>\n\nnew',
   );
 });
+
+test("successive home + ED0 clears preserve every screen in replay-safe logs", () => {
+  const input = "\x1b[2Jone\n\x1b[H\x1b[Jtwo\n\x1b[H\x1b[Jthree\n";
+  const log = createReplaySafeTerminalLog(input);
+
+  assert.equal(log, "one\r\n\r\ntwo\r\n\r\nthree\r\n");
+  assert.equal(terminalDataToPlainText(log), "one\n\ntwo\n\nthree");
+  // Default plain-text renderer still deduplicates TUI-style home + ED0.
+  assert.equal(terminalDataToPlainText(input), "one\n\nthree");
+});
+
+test("post-clear newline-free flood is bounded by live virtual screen cell cap", () => {
+  const sanitizer = createReplaySafeTerminalLogSanitizer();
+  const drained = sanitizer.append(`\x1b[2J${"a".repeat(250_000)}TAIL`);
+  const tail = sanitizer.finish();
+
+  assert.equal(drained, "");
+  assert.equal(tail.length <= 100_000, true);
+  assert.equal(tail.endsWith("TAIL"), true);
+
+  const customSanitizer = createReplaySafeTerminalLogSanitizer({ maxBufferedCells: 200 });
+  const customOut = customSanitizer.append(`\x1b[2J${"x".repeat(5_000)}END\b!\r\nline2\r\n`)
+    + customSanitizer.finish();
+  const customPlain = terminalDataToPlainText(customOut);
+  assert.equal(customPlain.length <= 210, true);
+  assert.equal(customPlain.endsWith("EN!\nline2"), true);
+});

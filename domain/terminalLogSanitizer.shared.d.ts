@@ -6,6 +6,7 @@ interface ReplayAnsiSegment {
 interface SharedTerminalTextRendererOptions {
   alternateScreenActive?: boolean;
   preserveClearedScreens?: boolean;
+  maxBufferedCells?: number;
 }
 
 interface ReplaySgrTracker {
@@ -18,7 +19,11 @@ interface ReplaySgrTracker {
 interface SharedTerminalTextRenderer {
   feed(input: string, timestamp?: number): void;
   finish(): string;
-  drainReplayAnsi(options?: { maxBufferedLines?: number }): ReplayAnsiSegment[];
+  getBufferedCellCount(): number;
+  drainReplayAnsi(options?: {
+    maxBufferedLines?: number;
+    maxBufferedCells?: number;
+  }): ReplayAnsiSegment[];
   finishReplayAnsi(): string;
   toString(options?: {
     includePendingClearedScreen?: boolean;

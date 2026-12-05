@@ -63,6 +63,7 @@ function ansiColorVar(index) {
 class TerminalTextRenderer {
   constructor(options = {}) {
     this.lines = [[]];
+    this.bufferedCells = 0;
     this.row = 0;
     this.col = 0;
     this.screenBaseRow = 0;
@@ -76,6 +77,11 @@ class TerminalTextRenderer {
     // Seed when a session log starts while vim/less is already on the alternate buffer.
     this.alternateScreenActive = options.alternateScreenActive === true;
     this.preserveClearedScreens = options.preserveClearedScreens === true;
+    this.maxBufferedCells = normalizeMaxBufferedCells(options.maxBufferedCells);
+  }
+
+  getBufferedCellCount() {
+    return this.bufferedCells + (this.pendingClearedScreen ? this.pendingClearedScreen.cellCount : 0);
   }
 
   feed(input, timestamp) {
@@ -92,11 +98,12 @@ class TerminalTextRenderer {
     return this.toString();
   }
 
-  drainReplayAnsi({ maxBufferedLines = 1000 } = {}) {
+  drainReplayAnsi({ maxBufferedLines = 1000, maxBufferedCells = this.maxBufferedCells } = {}) {
     const segments = [];
     const drainCommitted = () => {
       if (this.screenBaseRow <= 0) return;
       const committed = this.lines.splice(0, this.screenBaseRow);
+      this.bufferedCells -= countLineCells(committed);
       const count = committed.length;
       this.row = Math.max(0, this.row - count);
       this.screenBaseRow = 0;
@@ -128,18 +135,42 @@ class TerminalTextRenderer {
         this.lines.length > keepAfter &&
         getTrimmedLineLength(this.lines[this.lines.length - 1]) === 0
       ) {
-        this.lines.pop();
+        const popped = this.lines.pop();
+        this.bufferedCells -= popped.length;
       }
       if (this.lines.length > maxBufferedLines) {
         const drainCount = Math.min(this.lines.length - maxBufferedLines, this.row);
         if (drainCount > 0) {
           const overflow = this.lines.splice(0, drainCount);
+          this.bufferedCells -= countLineCells(overflow);
           this.row -= drainCount;
           segments.push({
             text: `${overflow.map(renderLineAnsi).join("\r\n")}\r\n`,
             screenBoundary: false,
           });
         }
+      }
+    }
+
+    const cellLimit = normalizeMaxBufferedCells(maxBufferedCells);
+    if (Number.isFinite(cellLimit) && this.getBufferedCellCount() > cellLimit) {
+      let overflowCount = 0;
+      let remainingCells = this.getBufferedCellCount();
+      while (overflowCount < this.row && remainingCells > cellLimit) {
+        remainingCells -= this.lines[overflowCount].length;
+        overflowCount += 1;
+      }
+      if (overflowCount > 0) {
+        const overflow = this.lines.splice(0, overflowCount);
+        this.bufferedCells -= countLineCells(overflow);
+        this.row -= overflowCount;
+        segments.push({
+          text: `${overflow.map(renderLineAnsi).join("\r\n")}\r\n`,
+          screenBoundary: false,
+        });
+      }
+      if (this.getBufferedCellCount() > cellLimit) {
+        this.#enforceCellLimit(cellLimit, cellLimit);
       }
     }
 
@@ -164,6 +195,7 @@ class TerminalTextRenderer {
     }
 
     this.lines = [[]];
+    this.bufferedCells = 0;
     this.row = 0;
     this.col = 0;
     this.screenBaseRow = 0;
@@ -330,11 +362,13 @@ class TerminalTextRenderer {
     // Drop trailing blank rows so "before\\n" + RIS does not leave an empty
     // separator before the new screen, then base cursor-home on a fresh row.
     while (this.lines.length > 0 && getTrimmedLineLength(this.lines[this.lines.length - 1]) === 0) {
-      this.lines.pop();
+      const popped = this.lines.pop();
+      this.bufferedCells -= popped.length;
     }
 
     if (this.lines.length === 0) {
       this.lines = [[]];
+      this.bufferedCells = 0;
       this.row = 0;
       this.col = 0;
       this.screenBaseRow = 0;
@@ -451,6 +485,28 @@ class TerminalTextRenderer {
     this.#ensureLine();
     const line = this.lines[this.row];
     if (this.timestamp !== undefined) line.timestamp = this.timestamp;
+    if (
+      Number.isFinite(this.maxBufferedCells) &&
+      this.col > line.length &&
+      this.col >= this.maxBufferedCells
+    ) {
+      const maxStartCol = Math.max(
+        0,
+        this.maxBufferedCells - Math.max(1, Math.floor(this.maxBufferedCells / 4)),
+      );
+      const shift = this.col - maxStartCol;
+      let dropFromLine = Math.min(line.length, shift);
+      if (dropFromLine < line.length && line[dropFromLine]?.continuation) {
+        dropFromLine += 1;
+      }
+      if (dropFromLine > 0) {
+        line.splice(0, dropFromLine);
+        this.bufferedCells -= dropFromLine;
+      }
+      this.col = Math.max(0, this.col - Math.max(shift, dropFromLine));
+      this.cursorMovedHomeByCsi = false;
+    }
+    const prevLength = line.length;
     while (line.length < this.col) line.push(createCell(" ", createDefaultStyle()));
     for (const ch of text) {
       const codePoint = ch.codePointAt(0);
@@ -479,8 +535,12 @@ class TerminalTextRenderer {
       if (width === 2) line[this.col + 1] = createCell("", this.style, { continuation: true });
       this.col += width;
     }
+    this.bufferedCells += line.length - prevLength;
     this.cursorMovedHomeByCsi = false;
     this.justStartedLogScreen = false;
+    if (this.getBufferedCellCount() > this.maxBufferedCells) {
+      this.#enforceCellLimit(this.maxBufferedCells);
+    }
   }
 
   #clearWideCellAt(line, column) {
@@ -525,11 +585,14 @@ class TerminalTextRenderer {
       return;
     }
     if (mode === 2) {
+      this.bufferedCells -= this.lines[this.row].length;
       this.lines[this.row] = [];
       return;
     }
     if (line[this.col]?.continuation) this.#clearWideCellAt(line, this.col);
-    line.length = Math.min(line.length, this.col);
+    const nextLen = Math.min(line.length, this.col);
+    this.bufferedCells -= line.length - nextLen;
+    line.length = nextLen;
   }
 
   #eraseDisplay(mode) {
@@ -552,6 +615,7 @@ class TerminalTextRenderer {
     }
     if (mode === 1) {
       for (let i = this.screenBaseRow; i < this.row; i += 1) {
+        this.bufferedCells -= this.lines[i].length;
         this.lines[i] = [];
       }
       this.#eraseLine(1);
@@ -560,13 +624,21 @@ class TerminalTextRenderer {
     if (
       this.row === this.screenBaseRow &&
       this.col === 0 &&
-      this.cursorMovedHomeByCsi &&
-      !this.hasPreservedScreenHistory
+      this.cursorMovedHomeByCsi
     ) {
-      this.#startNewLogScreen();
-      return;
+      if (!this.hasPreservedScreenHistory) {
+        this.#startNewLogScreen();
+        return;
+      }
+      if (this.preserveClearedScreens) {
+        this.#clearCurrentLogScreen({ keepPending: true });
+        return;
+      }
     }
     this.#eraseLine(0);
+    for (let i = this.row + 1; i < this.lines.length; i += 1) {
+      this.bufferedCells -= this.lines[i].length;
+    }
     this.lines.length = this.row + 1;
   }
 
@@ -581,14 +653,17 @@ class TerminalTextRenderer {
     }
     const targetRow = this.row;
     if (keepPending && this.#currentLogScreenHasContent()) {
+      const cloned = cloneLines(this.lines.slice(this.screenBaseRow));
       this.pendingClearedScreen = {
-        lines: cloneLines(this.lines.slice(this.screenBaseRow)),
+        lines: cloned,
         baseRow: this.screenBaseRow,
+        cellCount: countLineCells(cloned),
       };
     } else if (!keepPending) {
       this.pendingClearedScreen = null;
     }
     for (let i = this.screenBaseRow; i < this.lines.length; i += 1) {
+      this.bufferedCells -= this.lines[i].length;
       this.lines[i] = [];
     }
     this.row = Math.max(this.screenBaseRow, targetRow);
@@ -604,6 +679,7 @@ class TerminalTextRenderer {
     const col = this.col;
     const { lines, screenBaseRow } = this.#buildLinesWithPendingClearedScreen(pending);
     this.lines = lines;
+    this.bufferedCells = countLineCells(this.lines);
     this.screenBaseRow = screenBaseRow;
     this.row = this.screenBaseRow + relativeRow;
     this.col = col;
@@ -612,6 +688,9 @@ class TerminalTextRenderer {
     this.justStartedLogScreen = true;
     this.hasPreservedScreenHistory = true;
     this.pendingClearedScreen = null;
+    if (this.getBufferedCellCount() > this.maxBufferedCells) {
+      this.#enforceCellLimit(this.maxBufferedCells);
+    }
   }
 
   #linesWithPendingClearedScreen() {
@@ -638,6 +717,7 @@ class TerminalTextRenderer {
       this.row = this.lines.length - 1;
     } else {
       this.lines = [[]];
+      this.bufferedCells = 0;
       this.row = 0;
     }
     this.screenBaseRow = this.row;
@@ -653,6 +733,94 @@ class TerminalTextRenderer {
       if (getTrimmedLineLength(this.lines[i]) > 0) return true;
     }
     return false;
+  }
+
+  #enforceCellLimit(limit, target = Math.max(0, limit - Math.floor(limit / 4))) {
+    if (!Number.isFinite(limit)) return;
+    if (this.getBufferedCellCount() <= limit) return;
+    const goal = Math.min(limit, Math.max(0, target));
+
+    const dropOldestRows = (maxRows) => {
+      if (maxRows <= 0 || this.getBufferedCellCount() <= goal) return;
+      let dropRows = 0;
+      let droppedCells = 0;
+      while (
+        dropRows < maxRows &&
+        this.getBufferedCellCount() - droppedCells > goal
+      ) {
+        droppedCells += this.lines[dropRows].length;
+        dropRows += 1;
+      }
+      if (dropRows > 0) {
+        this.lines.splice(0, dropRows);
+        this.bufferedCells -= droppedCells;
+        this.row -= dropRows;
+        this.screenBaseRow = Math.max(0, this.screenBaseRow - dropRows);
+        if (this.pendingClearedScreen) {
+          this.pendingClearedScreen.baseRow = Math.max(
+            0,
+            this.pendingClearedScreen.baseRow - dropRows,
+          );
+        }
+      }
+    };
+
+    dropOldestRows(
+      this.pendingClearedScreen ? Math.min(this.screenBaseRow, this.row) : this.row,
+    );
+
+    if (this.pendingClearedScreen && this.getBufferedCellCount() > goal) {
+      const pending = this.pendingClearedScreen;
+      let dropRows = 0;
+      let droppedCells = 0;
+      while (
+        dropRows < pending.lines.length &&
+        this.getBufferedCellCount() - droppedCells > goal
+      ) {
+        droppedCells += pending.lines[dropRows].length;
+        dropRows += 1;
+      }
+      if (dropRows >= pending.lines.length) {
+        this.pendingClearedScreen = null;
+      } else if (dropRows > 0) {
+        pending.lines.splice(0, dropRows);
+        pending.cellCount -= droppedCells;
+      }
+    }
+
+    dropOldestRows(this.row);
+
+    if (this.getBufferedCellCount() > goal) {
+      const line = this.lines[this.row];
+      if (line && line.length > 0) {
+        let dropCells = Math.min(line.length, this.getBufferedCellCount() - goal);
+        if (dropCells < line.length && line[dropCells]?.continuation) {
+          dropCells += 1;
+        }
+        if (dropCells > 0) {
+          line.splice(0, dropCells);
+          this.bufferedCells -= dropCells;
+          this.col = Math.max(0, this.col - dropCells);
+          this.cursorMovedHomeByCsi = false;
+        }
+      }
+    }
+
+    while (this.lines.length > this.row + 1 && this.getBufferedCellCount() > goal) {
+      const last = this.lines[this.lines.length - 1];
+      if (this.getBufferedCellCount() - last.length >= goal || last.length === 0) {
+        this.lines.pop();
+        this.bufferedCells -= last.length;
+      } else {
+        const excess = this.getBufferedCellCount() - goal;
+        let newLen = Math.max(0, last.length - excess);
+        if (newLen > 0 && last[newLen]?.continuation) {
+          newLen -= 1;
+        }
+        this.bufferedCells -= last.length - newLen;
+        last.length = newLen;
+      }
+    }
   }
 
   #ensureLine() {
@@ -1009,6 +1177,21 @@ function createCell(ch, style, options = {}) {
 
 function cellText(cell) {
   return cell?.continuation ? "" : cell?.ch || " ";
+}
+
+function normalizeMaxBufferedCells(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return Infinity;
+  }
+  return Math.floor(value);
+}
+
+function countLineCells(lines) {
+  let total = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    total += lines[i].length;
+  }
+  return total;
 }
 
 function cloneLines(lines) {
