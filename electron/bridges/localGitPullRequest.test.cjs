@@ -183,6 +183,36 @@ test('PR lookup expands a wildcard push source with no destination', { skip: !su
   assert.deepEqual(await read(), github('base/project', 'public-topic'));
 });
 
+test('PR lookup applies negative push refspecs to the selected destination', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('update-ref', 'refs/remotes/origin/public-topic', 'HEAD');
+  git('branch', '--set-upstream-to=origin/public-topic');
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+
+  function setPush(...refspecs) {
+    git('config', '--replace-all', 'remote.origin.push', refspecs[0]);
+    for (const refspec of refspecs.slice(1)) git('config', '--add', 'remote.origin.push', refspec);
+  }
+
+  setPush('refs/heads/*', '^refs/heads/topic');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+  setPush('^refs/heads/top*', 'refs/heads/*');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+  setPush('refs/heads/*:refs/heads/review/*', '^refs/heads/topic');
+  assert.deepEqual(await read(), github('fork/project', 'review/topic'), 'Git excludes destinations, not sources');
+  setPush('refs/heads/*:refs/heads/review/*', '^refs/heads/review/*');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'), 'Git atoms can still report an excluded destination');
+  setPush('HEAD:refs/heads/review/topic', '^refs/heads/review/*', 'HEAD:refs/heads/allowed/topic');
+  assert.deepEqual(await read(), github('fork/project', 'allowed/topic'));
+
+  git('remote', 'add', 'fork', 'git@github.com:Fork/Project.git');
+  git('config', 'branch.topic.pushRemote', 'fork');
+  git('config', '--add', 'remote.fork.push', 'refs/heads/*');
+  git('config', '--add', 'remote.fork.push', '^refs/heads/topic');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'), 'fallback uses the tracked remote');
+});
+
 test('PR lookup favors the mirror destination over the default push mode', { skip: !supported }, async t => {
   const { git, read } = createWorktree(t);
   git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
