@@ -31,10 +31,13 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   const id = 'git-delete-draft';
   const head = { kind: 'branch', name: 'main', worktreeRoot: '/repo' } as const;
   let menuHead: { kind: 'branch'; name: string; worktreeRoot: string } = head;
+  const opened: string[] = [];
   Object.defineProperty(win, 'netcatty', { value: {
     readLocalSessionGitHead: async () => head,
     listLocalSessionGitBranches: async () => ({ kind: 'branches', head: menuHead, branches: ['main', 'topic'] }),
     readLocalSessionGitChanges: async () => ({ kind: 'summary', files: 3, additions: 24, deletions: 7 }),
+    readLocalSessionGitPullRequest: async () => ({ kind: 'pull-request', number: 42, draft: true, url: 'https://github.com/owner/repo/pull/42' }),
+    openExternal: async (url: string) => { opened.push(url); },
   } });
   let ready = true;
   let liveCwd = '/repo';
@@ -65,7 +68,7 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   await act(async () => root.render(render(id)));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
   const changes = () => win.document.querySelector('[data-compose-git-changes]');
-  for (let i = 0; !changes()?.textContent?.includes('3 files') && i < 100; i++) {
+  for (let i = 0; (!changes()?.textContent?.includes('3 files') || !win.document.querySelector('button[data-compose-pull-request]')) && i < 100; i++) {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   }
   assert.equal(changes()?.textContent, '3 files \u00b7 +24 \u22127');
@@ -73,6 +76,11 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   const textarea = win.document.querySelector('textarea')!;
   textarea.value = 'keep this draft';
   textarea.setSelectionRange(5, 9);
+  const pullRequest = () => win.document.querySelector<HTMLButtonElement>('button[data-compose-pull-request]');
+  assert.equal(pullRequest()?.textContent, '#42 Draft');
+  await act(async () => pullRequest()?.click());
+  assert.deepEqual(opened, ['https://github.com/owner/repo/pull/42']);
+  assert.equal(textarea.value, 'keep this draft');
   const stage = async (branch = 'topic', checkedOut = 'main') => {
     const chip = win.document.querySelector<HTMLButtonElement>('button[data-compose-git-branch]');
     assert.ok(chip);
@@ -136,6 +144,7 @@ test('Git deletion drafts wait for Enter and send only to the original terminal'
   assert.match(textarea.value, /branch -d/);
   await act(async () => root.render(render('different-session')));
   assert.equal(changes(), null);
+  assert.equal(pullRequest(), null);
   assert.equal(textarea.value, 'keep this draft');
   assert.deepEqual(sent, []);
 });

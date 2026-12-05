@@ -790,6 +790,7 @@ test("merged electron-builder config never falls back to **/* and excludes repo 
     "dist/index.html",
     "electron/main.cjs",
     "domain/totp.shared.cjs",
+    "domain/terminalPullRequest.cjs",
     "domain/pluginRuntimePolicy.cjs",
     "infrastructure/config/terminalFlowConstants.cjs",
     "lib/localShell.cjs",
