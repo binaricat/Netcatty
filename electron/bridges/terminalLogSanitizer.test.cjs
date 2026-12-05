@@ -518,3 +518,98 @@ test("maxBufferedCells handles wide-char boundaries, huge column jumps, and drai
   assert.equal(drainBounded.getBufferedCellCount() <= 64, true);
   assert.equal(drainBounded.finishReplayAnsi().endsWith("TAIL"), true);
 });
+
+test("clamps pathological CUP/CUD/VPA row jumps and empty-row floods before allocation when bounded", () => {
+  const capCells = 100_000;
+  const capLines = 1000;
+  const payloads = [
+    "\x1b[2J\x1b[100000000;1Hhi",
+    "\x1bc\x1b[100000000;1Hhi",
+    "\x1b[2J\x1b[100000000Bhi",
+    "\x1b[2J\x1b[100000000Ehi",
+    "\x1b[2J\x1b[100000000dhi",
+    "\x1b[2J\x1b[100000000ehi",
+    `\x1b[2J${"\n".repeat(5_000)}hi`,
+  ];
+
+  for (const payload of payloads) {
+    const start = Date.now();
+    const renderer = createTerminalTextRenderer({
+      preserveClearedScreens: true,
+      maxBufferedCells: capCells,
+    });
+    assert.doesNotThrow(() => renderer.feed(payload));
+    const elapsedMs = Date.now() - start;
+    assert.equal(elapsedMs < 2000, true);
+    assert.equal(renderer.lines.length <= capLines, true);
+    assert.equal(renderer.getBufferedLineCount() <= capLines, true);
+    assert.equal(renderer.getBufferedCellCount() <= capCells, true);
+    const out = renderer.drainReplayAnsi().map((s) => s.text).join("") + renderer.finishReplayAnsi();
+    assert.equal(out.endsWith("hi"), true);
+  }
+});
+
+test("spills completed lines during feed instead of discarding them under maxBufferedCells", () => {
+  const capCells = 100_000;
+  const lineCount = 900;
+  const padding = "x".repeat(140);
+  const makeLine = (i) => `line-${String(i).padStart(4, "0")}-${padding}`;
+
+  // Incremental feed + drainReplayAnsi (one line per feed, matching Codex repro).
+  const incremental = createTerminalTextRenderer({
+    preserveClearedScreens: true,
+    maxBufferedLines: 1000,
+    maxBufferedCells: capCells,
+  });
+  incremental.feed("\x1b[2J");
+  let incrementalAnsi = "";
+  let drainedDuringFeed = false;
+  for (let i = 0; i < lineCount; i += 1) {
+    incremental.feed(`${makeLine(i)}\r\n`);
+    assert.equal(incremental.getBufferedCellCount() <= capCells, true);
+    const segments = incremental.drainReplayAnsi({
+      maxBufferedLines: 1000,
+      maxBufferedCells: capCells,
+    });
+    if (segments.length > 0) {
+      drainedDuringFeed = true;
+      incrementalAnsi += segments.map((s) => s.text).join("");
+    }
+    assert.equal(incremental.getBufferedCellCount() <= capCells, true);
+    assert.equal(incremental.lines.length <= 1000, true);
+  }
+  incrementalAnsi += incremental.finishReplayAnsi();
+  assert.equal(drainedDuringFeed, true);
+  const incrementalLines = terminalDataToPlainText(incrementalAnsi).split("\n");
+  assert.equal(incrementalLines.length, lineCount);
+  assert.equal(incrementalLines[0], makeLine(0));
+  assert.equal(incrementalLines[336], makeLine(336));
+  assert.equal(incrementalLines[337], makeLine(337));
+  assert.equal(incrementalLines[lineCount - 1], makeLine(lineCount - 1));
+
+  // Single large feed() must spill during ingest and preserve all lines on finish() / finishReplayAnsi().
+  const bulkInput = `\x1b[2J${Array.from({ length: lineCount }, (_, i) => `${makeLine(i)}\r\n`).join("")}`;
+
+  const finishPlainRenderer = createTerminalTextRenderer({
+    preserveClearedScreens: true,
+    maxBufferedCells: capCells,
+  });
+  finishPlainRenderer.feed(bulkInput);
+  assert.equal(finishPlainRenderer.getBufferedCellCount() <= capCells, true);
+  assert.equal(finishPlainRenderer.lines.length <= 1000, true);
+  const plainLines = finishPlainRenderer.finish().split("\n");
+  assert.equal(plainLines.length, lineCount);
+  assert.equal(plainLines[0], makeLine(0));
+  assert.equal(plainLines[lineCount - 1], makeLine(lineCount - 1));
+
+  const finishAnsiRenderer = createTerminalTextRenderer({
+    preserveClearedScreens: true,
+    maxBufferedCells: capCells,
+  });
+  finishAnsiRenderer.feed(bulkInput);
+  assert.equal(finishAnsiRenderer.getBufferedCellCount() <= capCells, true);
+  const ansiLines = terminalDataToPlainText(finishAnsiRenderer.finishReplayAnsi()).split("\n");
+  assert.equal(ansiLines.length, lineCount);
+  assert.equal(ansiLines[0], makeLine(0));
+  assert.equal(ansiLines[lineCount - 1], makeLine(lineCount - 1));
+});

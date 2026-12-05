@@ -6,6 +6,7 @@ interface ReplayAnsiSegment {
 interface SharedTerminalTextRendererOptions {
   alternateScreenActive?: boolean;
   preserveClearedScreens?: boolean;
+  maxBufferedLines?: number;
   maxBufferedCells?: number;
 }
 
@@ -20,6 +21,7 @@ interface SharedTerminalTextRenderer {
   feed(input: string, timestamp?: number): void;
   finish(): string;
   getBufferedCellCount(): number;
+  getBufferedLineCount(): number;
   drainReplayAnsi(options?: {
     maxBufferedLines?: number;
     maxBufferedCells?: number;

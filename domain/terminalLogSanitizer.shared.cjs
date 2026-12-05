@@ -17,6 +17,7 @@ const ZERO_WIDTH_FORMAT_RE = /(?=\p{Cf})\p{Default_Ignorable_Code_Point}/u;
 const CSI_FINAL_RE = /[@-~]/;
 const ANSI_VAR_INDEX_RE = /^var\(--ansi-(\d+),/;
 const HEX_COLOR_RE = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i;
+const DEFAULT_MAX_BUFFERED_LINES = 1000;
 
 function inWidthRanges(codePoint, ranges) {
   if (codePoint < ranges[0] || codePoint > ranges.at(-1)) return false;
@@ -74,14 +75,26 @@ class TerminalTextRenderer {
     this.justStartedLogScreen = false;
     this.hasPreservedScreenHistory = false;
     this.pendingClearedScreen = null;
+    this.spilledSegments = [];
+    this.currentScreenHasSpilledContent = false;
     // Seed when a session log starts while vim/less is already on the alternate buffer.
     this.alternateScreenActive = options.alternateScreenActive === true;
     this.preserveClearedScreens = options.preserveClearedScreens === true;
-    this.maxBufferedCells = normalizeMaxBufferedCells(options.maxBufferedCells);
+    this.maxBufferedCells = normalizePositiveLimit(options.maxBufferedCells);
+    this.maxBufferedLines =
+      options.maxBufferedLines !== undefined
+        ? normalizePositiveLimit(options.maxBufferedLines)
+        : Number.isFinite(this.maxBufferedCells)
+          ? DEFAULT_MAX_BUFFERED_LINES
+          : Infinity;
   }
 
   getBufferedCellCount() {
     return this.bufferedCells + (this.pendingClearedScreen ? this.pendingClearedScreen.cellCount : 0);
+  }
+
+  getBufferedLineCount() {
+    return this.lines.length + (this.pendingClearedScreen ? this.pendingClearedScreen.lines.length : 0);
   }
 
   feed(input, timestamp) {
@@ -98,39 +111,43 @@ class TerminalTextRenderer {
     return this.toString();
   }
 
-  drainReplayAnsi({ maxBufferedLines = 1000, maxBufferedCells = this.maxBufferedCells } = {}) {
+  drainReplayAnsi({
+    maxBufferedLines = Number.isFinite(this.maxBufferedLines)
+      ? this.maxBufferedLines
+      : DEFAULT_MAX_BUFFERED_LINES,
+    maxBufferedCells = this.maxBufferedCells,
+  } = {}) {
     const segments = [];
-    const drainCommitted = () => {
-      if (this.screenBaseRow <= 0) return;
-      const committed = this.lines.splice(0, this.screenBaseRow);
-      this.bufferedCells -= countLineCells(committed);
-      const count = committed.length;
-      this.row = Math.max(0, this.row - count);
-      this.screenBaseRow = 0;
-      if (this.pendingClearedScreen) {
-        this.pendingClearedScreen.baseRow = Math.max(
-          0,
-          this.pendingClearedScreen.baseRow - count,
-        );
-      }
-      const trimmed = trimTrailingBlankLines(committed);
-      if (trimmed.length > 0) {
+    const flushSpilled = () => {
+      if (this.spilledSegments.length === 0) return;
+      for (const seg of this.spilledSegments) {
         segments.push({
-          text: `${trimmed.map(renderLineAnsi).join("\r\n")}\r\n`,
-          screenBoundary: true,
+          text: seg.text,
+          screenBoundary: seg.screenBoundary,
         });
       }
+      this.spilledSegments = [];
     };
 
-    drainCommitted();
+    flushSpilled();
+
+    if (this.screenBaseRow > 0) {
+      this.#spillCommittedScreens();
+      flushSpilled();
+    }
 
     if (this.pendingClearedScreen) {
       this.#commitPendingClearedScreen();
-      drainCommitted();
+      flushSpilled();
+      if (this.screenBaseRow > 0) {
+        this.#spillCommittedScreens();
+        flushSpilled();
+      }
     }
 
-    if (this.lines.length > maxBufferedLines) {
-      const keepAfter = Math.max(this.row + 1, maxBufferedLines);
+    const lineLimit = normalizePositiveLimit(maxBufferedLines);
+    if (Number.isFinite(lineLimit) && this.lines.length > lineLimit) {
+      const keepAfter = Math.max(this.row + 1, lineLimit);
       while (
         this.lines.length > keepAfter &&
         getTrimmedLineLength(this.lines[this.lines.length - 1]) === 0
@@ -138,21 +155,16 @@ class TerminalTextRenderer {
         const popped = this.lines.pop();
         this.bufferedCells -= popped.length;
       }
-      if (this.lines.length > maxBufferedLines) {
-        const drainCount = Math.min(this.lines.length - maxBufferedLines, this.row);
+      if (this.lines.length > lineLimit) {
+        const drainCount = Math.min(this.lines.length - lineLimit, this.row);
         if (drainCount > 0) {
-          const overflow = this.lines.splice(0, drainCount);
-          this.bufferedCells -= countLineCells(overflow);
-          this.row -= drainCount;
-          segments.push({
-            text: `${overflow.map(renderLineAnsi).join("\r\n")}\r\n`,
-            screenBoundary: false,
-          });
+          this.#spillCompletedRows(drainCount);
+          flushSpilled();
         }
       }
     }
 
-    const cellLimit = normalizeMaxBufferedCells(maxBufferedCells);
+    const cellLimit = normalizePositiveLimit(maxBufferedCells);
     if (Number.isFinite(cellLimit) && this.getBufferedCellCount() > cellLimit) {
       let overflowCount = 0;
       let remainingCells = this.getBufferedCellCount();
@@ -161,16 +173,12 @@ class TerminalTextRenderer {
         overflowCount += 1;
       }
       if (overflowCount > 0) {
-        const overflow = this.lines.splice(0, overflowCount);
-        this.bufferedCells -= countLineCells(overflow);
-        this.row -= overflowCount;
-        segments.push({
-          text: `${overflow.map(renderLineAnsi).join("\r\n")}\r\n`,
-          screenBoundary: false,
-        });
+        this.#spillCompletedRows(overflowCount);
+        flushSpilled();
       }
       if (this.getBufferedCellCount() > cellLimit) {
         this.#enforceCellLimit(cellLimit, cellLimit);
+        flushSpilled();
       }
     }
 
@@ -182,16 +190,41 @@ class TerminalTextRenderer {
     this.escapeBuffer = "";
     this.#commitPendingClearedScreen();
 
+    const spilled = this.spilledSegments;
+    this.spilledSegments = [];
+
+    let out = "";
+    let hasOutput = false;
+    let pendingBoundary = false;
+
+    const appendSegment = (text, screenBoundary) => {
+      if (!text) {
+        if (screenBoundary && hasOutput) {
+          pendingBoundary = true;
+        }
+        return;
+      }
+      if (pendingBoundary) {
+        out += "\r\n";
+      }
+      out += text;
+      hasOutput = true;
+      pendingBoundary = screenBoundary;
+    };
+
+    for (const seg of spilled) {
+      appendSegment(seg.text, seg.screenBoundary);
+    }
+
     let lastNonEmpty = this.lines.length - 1;
     while (lastNonEmpty >= 0 && getTrimmedLineLength(this.lines[lastNonEmpty]) === 0) {
       lastNonEmpty -= 1;
     }
 
-    let text = "";
     if (lastNonEmpty >= 0) {
       const visible = this.lines.slice(0, lastNonEmpty + 1).map(renderLineAnsi);
       const hasTrailingNewline = this.row > lastNonEmpty;
-      text = `${visible.join("\r\n")}${hasTrailingNewline ? "\r\n" : ""}`;
+      appendSegment(`${visible.join("\r\n")}${hasTrailingNewline ? "\r\n" : ""}`, false);
     }
 
     this.lines = [[]];
@@ -203,7 +236,8 @@ class TerminalTextRenderer {
     this.justStartedLogScreen = false;
     this.hasPreservedScreenHistory = false;
     this.pendingClearedScreen = null;
-    return text;
+    this.currentScreenHasSpilledContent = false;
+    return out;
   }
 
   getCursorLine() {
@@ -212,10 +246,37 @@ class TerminalTextRenderer {
 
   toString({ includePendingClearedScreen = false, formatLine = (line) => line } = {}) {
     const lines = includePendingClearedScreen ? this.#linesWithPendingClearedScreen() : this.lines;
-    return lines
-      .map((line) => formatLine(line.map(cellText).join("").replace(/[ \t]+$/g, ""), line.timestamp))
+    const liveText = lines
+      .map((line) => formatLine(renderLinePlain(line), line.timestamp))
       .join("\n")
       .replace(/\n+$/g, "");
+    if (this.spilledSegments.length === 0) {
+      return liveText;
+    }
+    let out = "";
+    let hasPart = false;
+    let pendingBoundary = false;
+    for (const seg of this.spilledSegments) {
+      if (!seg.text) {
+        if (seg.screenBoundary && hasPart) {
+          pendingBoundary = true;
+        }
+        continue;
+      }
+      if (hasPart) {
+        out += pendingBoundary ? "\n\n" : "\n";
+      }
+      out += seg.plain;
+      hasPart = true;
+      pendingBoundary = seg.screenBoundary;
+    }
+    if (!hasPart) {
+      return liveText;
+    }
+    if (liveText.length > 0) {
+      out += (pendingBoundary ? "\n\n" : "\n") + liveText;
+    }
+    return out.replace(/\n+$/g, "");
   }
 
   toHtmlContent({ includePendingClearedScreen = false, formatLine = (line) => line } = {}) {
@@ -269,16 +330,14 @@ class TerminalTextRenderer {
         break;
       case "\x84":
         if (this.alternateScreenActive) break;
-        this.row += 1;
         this.cursorMovedHomeByCsi = false;
-        this.#ensureLine();
+        this.#advanceRow(1);
         break;
       case "\x85":
         if (this.alternateScreenActive) break;
-        this.row += 1;
         this.col = 0;
         this.cursorMovedHomeByCsi = false;
-        this.#ensureLine();
+        this.#advanceRow(1);
         break;
       case "\x8d":
         if (this.alternateScreenActive) break;
@@ -297,10 +356,9 @@ class TerminalTextRenderer {
         break;
       case "\n":
         if (this.alternateScreenActive) break;
-        this.row += 1;
         this.col = 0;
         this.cursorMovedHomeByCsi = false;
-        this.#ensureLine();
+        this.#advanceRow(1);
         break;
       case "\t":
         if (this.alternateScreenActive) break;
@@ -331,14 +389,12 @@ class TerminalTextRenderer {
       this.#applyRisReset();
     } else if (!this.alternateScreenActive) {
       if (ch === "D") {
-        this.row += 1;
         this.cursorMovedHomeByCsi = false;
-        this.#ensureLine();
+        this.#advanceRow(1);
       } else if (ch === "E") {
-        this.row += 1;
         this.col = 0;
         this.cursorMovedHomeByCsi = false;
-        this.#ensureLine();
+        this.#advanceRow(1);
       } else if (ch === "M") {
         this.row = Math.max(this.screenBaseRow, this.row - 1);
         this.cursorMovedHomeByCsi = false;
@@ -367,12 +423,15 @@ class TerminalTextRenderer {
     }
 
     if (this.lines.length === 0) {
+      if (this.currentScreenHasSpilledContent) {
+        this.#markSpilledScreenBoundary();
+      }
       this.lines = [[]];
       this.bufferedCells = 0;
       this.row = 0;
       this.col = 0;
       this.screenBaseRow = 0;
-      this.hasPreservedScreenHistory = false;
+      this.hasPreservedScreenHistory = this.currentScreenHasSpilledContent;
     } else {
       this.lines.push([]);
       this.screenBaseRow = this.lines.length - 1;
@@ -383,6 +442,10 @@ class TerminalTextRenderer {
 
     this.cursorMovedHomeByCsi = false;
     this.justStartedLogScreen = true;
+    this.currentScreenHasSpilledContent = false;
+    if (this.lines.length > this.maxBufferedLines) {
+      this.#enforceLineLimit(this.maxBufferedLines);
+    }
   }
 
   #applyCsi(sequence) {
@@ -420,10 +483,9 @@ class TerminalTextRenderer {
       case "B":
       case "e":
       case "E":
-        this.row += n;
         if (final === "E") this.col = 0;
         this.cursorMovedHomeByCsi = false;
-        this.#ensureLine();
+        this.#moveToRow(this.row + n);
         break;
       case "C":
       case "a":
@@ -446,17 +508,17 @@ class TerminalTextRenderer {
         this.cursorMovedHomeByCsi = false;
         break;
       case "d":
-        this.row = this.screenBaseRow + Math.max(0, n - 1);
         this.cursorMovedHomeByCsi = false;
-        this.#ensureLine();
+        this.#moveToRow(this.screenBaseRow + Math.max(0, n - 1), { relativeToScreen: true });
         break;
       case "H":
-      case "f":
-        this.row = this.screenBaseRow + Math.max(0, (values[0] || 1) - 1);
+      case "f": {
+        const rowOffset = Math.max(0, (values[0] || 1) - 1);
         this.col = Math.max(0, (values[1] || 1) - 1);
-        this.cursorMovedHomeByCsi = this.row === this.screenBaseRow && this.col === 0;
-        this.#ensureLine();
+        this.#moveToRow(this.screenBaseRow + rowOffset, { relativeToScreen: true });
+        this.cursorMovedHomeByCsi = rowOffset === 0 && this.col === 0;
         break;
+      }
       case "J":
         this.#eraseDisplay(values[0] || 0);
         break;
@@ -659,17 +721,25 @@ class TerminalTextRenderer {
         baseRow: this.screenBaseRow,
         cellCount: countLineCells(cloned),
       };
+    } else if (keepPending && this.currentScreenHasSpilledContent) {
+      this.#markSpilledScreenBoundary();
     } else if (!keepPending) {
       this.pendingClearedScreen = null;
     }
+    const nextRow = Math.max(this.screenBaseRow, targetRow);
     for (let i = this.screenBaseRow; i < this.lines.length; i += 1) {
       this.bufferedCells -= this.lines[i].length;
       this.lines[i] = [];
     }
-    this.row = Math.max(this.screenBaseRow, targetRow);
+    this.lines.length = Math.min(this.lines.length, nextRow + 1);
+    this.row = nextRow;
     this.#ensureLine();
     this.cursorMovedHomeByCsi = false;
     this.justStartedLogScreen = true;
+    this.currentScreenHasSpilledContent = false;
+    if (this.getBufferedLineCount() > this.maxBufferedLines) {
+      this.#enforceLineLimit(this.maxBufferedLines);
+    }
   }
 
   #commitPendingClearedScreen() {
@@ -688,6 +758,9 @@ class TerminalTextRenderer {
     this.justStartedLogScreen = true;
     this.hasPreservedScreenHistory = true;
     this.pendingClearedScreen = null;
+    if (this.lines.length > this.maxBufferedLines) {
+      this.#enforceLineLimit(this.maxBufferedLines);
+    }
     if (this.getBufferedCellCount() > this.maxBufferedCells) {
       this.#enforceCellLimit(this.maxBufferedCells);
     }
@@ -711,11 +784,15 @@ class TerminalTextRenderer {
 
   #startNewLogScreen() {
     if (this.justStartedLogScreen) return;
-    const hasContent = this.lines.some((line) => getTrimmedLineLength(line) > 0);
-    if (hasContent) {
+    const hasLiveContent = this.lines.some((line) => getTrimmedLineLength(line) > 0);
+    const hasContent = hasLiveContent || this.currentScreenHasSpilledContent;
+    if (hasLiveContent) {
       this.lines.push([]);
       this.row = this.lines.length - 1;
     } else {
+      if (this.currentScreenHasSpilledContent) {
+        this.#markSpilledScreenBoundary();
+      }
       this.lines = [[]];
       this.bufferedCells = 0;
       this.row = 0;
@@ -726,6 +803,10 @@ class TerminalTextRenderer {
     this.justStartedLogScreen = true;
     this.hasPreservedScreenHistory = hasContent;
     this.pendingClearedScreen = null;
+    this.currentScreenHasSpilledContent = false;
+    if (this.lines.length > this.maxBufferedLines) {
+      this.#enforceLineLimit(this.maxBufferedLines);
+    }
   }
 
   #currentLogScreenHasContent() {
@@ -735,60 +816,172 @@ class TerminalTextRenderer {
     return false;
   }
 
+  #pushSpilledLines(lines, screenBoundary) {
+    if (lines.length === 0) return;
+    const text = `${lines.map(renderLineAnsi).join("\r\n")}\r\n`;
+    const plain = lines.map(renderLinePlain).join("\n");
+    this.spilledSegments.push({ text, plain, screenBoundary });
+  }
+
+  #markSpilledScreenBoundary() {
+    const last = this.spilledSegments.at(-1);
+    if (last) {
+      last.screenBoundary = true;
+    } else {
+      this.spilledSegments.push({ text: "", plain: "", screenBoundary: true });
+    }
+  }
+
+  #spillCommittedScreens() {
+    if (this.screenBaseRow <= 0) return false;
+    const committed = this.lines.splice(0, this.screenBaseRow);
+    const removedCount = committed.length;
+    this.bufferedCells -= countLineCells(committed);
+    this.row = Math.max(0, this.row - removedCount);
+    this.screenBaseRow = 0;
+    if (this.pendingClearedScreen) {
+      this.pendingClearedScreen.baseRow = Math.max(
+        0,
+        this.pendingClearedScreen.baseRow - removedCount,
+      );
+    }
+    const trimmed = trimTrailingBlankLines(committed);
+    if (trimmed.length > 0) {
+      this.#pushSpilledLines(trimmed, true);
+    }
+    return true;
+  }
+
+  #spillPendingClearedScreen() {
+    const pending = this.pendingClearedScreen;
+    if (!pending) return false;
+    this.pendingClearedScreen = null;
+    const trimmed = trimTrailingBlankLines(pending.lines);
+    if (trimmed.length > 0) {
+      this.#pushSpilledLines(trimmed, true);
+    }
+    return true;
+  }
+
+  #spillCompletedRows(count) {
+    const spillCount = Math.min(count, this.row);
+    if (spillCount <= 0) return 0;
+    const overflow = this.lines.splice(0, spillCount);
+    this.bufferedCells -= countLineCells(overflow);
+    this.row -= spillCount;
+    this.screenBaseRow = Math.max(0, this.screenBaseRow - spillCount);
+    if (this.pendingClearedScreen) {
+      this.pendingClearedScreen.baseRow = Math.max(
+        0,
+        this.pendingClearedScreen.baseRow - spillCount,
+      );
+    }
+    this.#pushSpilledLines(overflow, false);
+    if (overflow.some((line) => getTrimmedLineLength(line) > 0)) {
+      this.currentScreenHasSpilledContent = true;
+    }
+    return spillCount;
+  }
+
+  #moveToRow(targetRow, { relativeToScreen = false } = {}) {
+    let nextRow = Math.max(this.screenBaseRow, targetRow);
+    if (Number.isFinite(this.maxBufferedLines)) {
+      const maxRow = Math.max(0, this.maxBufferedLines - 1);
+      if (nextRow > maxRow && this.screenBaseRow > 0) {
+        const offset = relativeToScreen
+          ? Math.max(0, targetRow - this.screenBaseRow)
+          : Math.max(0, nextRow - this.screenBaseRow);
+        this.#spillCommittedScreens();
+        nextRow = this.screenBaseRow + offset;
+      }
+      if (nextRow > maxRow) {
+        nextRow = maxRow;
+      }
+    }
+    this.row = nextRow;
+    this.#ensureLine();
+  }
+
+  #advanceRow(delta = 1) {
+    const step = Math.max(0, delta);
+    if (step === 0) {
+      this.#ensureLine();
+      return;
+    }
+    if (step > 1 && Number.isFinite(this.maxBufferedLines)) {
+      this.#moveToRow(this.row + step);
+      return;
+    }
+    this.row += step;
+    this.#ensureLine();
+    if (Number.isFinite(this.maxBufferedLines) && this.lines.length > this.maxBufferedLines) {
+      this.#enforceLineLimit(this.maxBufferedLines);
+    }
+  }
+
+  #enforceLineLimit(limit, target = Math.max(1, limit - Math.floor(limit / 4))) {
+    if (!Number.isFinite(limit)) return;
+    if (this.getBufferedLineCount() <= limit) return;
+    const goal = Math.min(limit, Math.max(1, target));
+
+    if (this.screenBaseRow > 0) {
+      this.#spillCommittedScreens();
+    }
+
+    if (
+      this.preserveClearedScreens &&
+      this.pendingClearedScreen &&
+      this.getBufferedLineCount() > goal
+    ) {
+      this.#spillPendingClearedScreen();
+    }
+
+    if (this.lines.length > goal) {
+      const keepAfter = Math.max(this.row + 1, goal);
+      while (
+        this.lines.length > keepAfter &&
+        getTrimmedLineLength(this.lines[this.lines.length - 1]) === 0
+      ) {
+        const popped = this.lines.pop();
+        this.bufferedCells -= popped.length;
+      }
+    }
+
+    if (this.lines.length > goal && this.row > 0) {
+      if (this.pendingClearedScreen) {
+        this.#spillPendingClearedScreen();
+      }
+      this.#spillCompletedRows(this.lines.length - goal);
+    }
+  }
+
   #enforceCellLimit(limit, target = Math.max(0, limit - Math.floor(limit / 4))) {
     if (!Number.isFinite(limit)) return;
     if (this.getBufferedCellCount() <= limit) return;
     const goal = Math.min(limit, Math.max(0, target));
 
-    const dropOldestRows = (maxRows) => {
-      if (maxRows <= 0 || this.getBufferedCellCount() <= goal) return;
-      let dropRows = 0;
-      let droppedCells = 0;
-      while (
-        dropRows < maxRows &&
-        this.getBufferedCellCount() - droppedCells > goal
-      ) {
-        droppedCells += this.lines[dropRows].length;
-        dropRows += 1;
-      }
-      if (dropRows > 0) {
-        this.lines.splice(0, dropRows);
-        this.bufferedCells -= droppedCells;
-        this.row -= dropRows;
-        this.screenBaseRow = Math.max(0, this.screenBaseRow - dropRows);
-        if (this.pendingClearedScreen) {
-          this.pendingClearedScreen.baseRow = Math.max(
-            0,
-            this.pendingClearedScreen.baseRow - dropRows,
-          );
-        }
-      }
-    };
-
-    dropOldestRows(
-      this.pendingClearedScreen ? Math.min(this.screenBaseRow, this.row) : this.row,
-    );
-
-    if (this.pendingClearedScreen && this.getBufferedCellCount() > goal) {
-      const pending = this.pendingClearedScreen;
-      let dropRows = 0;
-      let droppedCells = 0;
-      while (
-        dropRows < pending.lines.length &&
-        this.getBufferedCellCount() - droppedCells > goal
-      ) {
-        droppedCells += pending.lines[dropRows].length;
-        dropRows += 1;
-      }
-      if (dropRows >= pending.lines.length) {
-        this.pendingClearedScreen = null;
-      } else if (dropRows > 0) {
-        pending.lines.splice(0, dropRows);
-        pending.cellCount -= droppedCells;
-      }
+    if (this.screenBaseRow > 0 && this.getBufferedCellCount() > goal) {
+      this.#spillCommittedScreens();
     }
 
-    dropOldestRows(this.row);
+    if (this.pendingClearedScreen && this.getBufferedCellCount() > goal) {
+      this.#spillPendingClearedScreen();
+    }
+
+    if (this.row > 0 && this.getBufferedCellCount() > goal) {
+      let spillRows = 0;
+      let spilledCells = 0;
+      while (
+        spillRows < this.row &&
+        this.getBufferedCellCount() - spilledCells > goal
+      ) {
+        spilledCells += this.lines[spillRows].length;
+        spillRows += 1;
+      }
+      if (spillRows > 0) {
+        this.#spillCompletedRows(spillRows);
+      }
+    }
 
     if (this.getBufferedCellCount() > goal) {
       const line = this.lines[this.row];
@@ -824,6 +1017,12 @@ class TerminalTextRenderer {
   }
 
   #ensureLine() {
+    if (Number.isFinite(this.maxBufferedLines)) {
+      const maxRow = Math.max(0, this.maxBufferedLines - 1);
+      if (this.row > this.maxBufferedLines && this.lines.length <= this.row) {
+        this.row = maxRow;
+      }
+    }
     while (this.lines.length <= this.row) this.lines.push([]);
   }
 
@@ -1179,7 +1378,11 @@ function cellText(cell) {
   return cell?.continuation ? "" : cell?.ch || " ";
 }
 
-function normalizeMaxBufferedCells(value) {
+function renderLinePlain(line) {
+  return line.map(cellText).join("").replace(/[ \t]+$/g, "");
+}
+
+function normalizePositiveLimit(value) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     return Infinity;
   }

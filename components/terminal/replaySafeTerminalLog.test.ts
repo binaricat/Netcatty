@@ -460,3 +460,59 @@ test("post-clear newline-free flood is bounded by live virtual screen cell cap",
   assert.equal(customPlain.length <= 210, true);
   assert.equal(customPlain.endsWith("EN!\nline2"), true);
 });
+
+test("post-clear and post-RIS pathological CUP/CUD row targets are clamped without blowing up", () => {
+  const cases = [
+    "before\r\n\x1b[2J\x1b[100000000;1Hshort\r\n",
+    "before\r\n\x1bc\x1b[100000000;1Hshort\r\n",
+    "before\r\n\x1b[2J\x1b[100000000Bshort\r\n",
+    "before\r\n\x1b[2J\x1b[100000000dshort\r\n",
+  ];
+
+  for (const input of cases) {
+    const start = Date.now();
+    const sanitizer = createReplaySafeTerminalLogSanitizer();
+    const log = sanitizer.append(input) + sanitizer.finish();
+    const elapsedMs = Date.now() - start;
+
+    assert.equal(elapsedMs < 2000, true);
+    const plain = terminalDataToPlainText(log);
+    const lines = plain.split("\n");
+    assert.equal(lines[0], "before");
+    assert.equal(lines[lines.length - 1], "short");
+    assert.equal(lines.length <= 1005, true);
+  }
+});
+
+test("post-clear 900 x ~150-char transcript drains overflow instead of dropping early lines", () => {
+  const lineCount = 900;
+  const padding = "x".repeat(140);
+  const makeLine = (i: number) => `line-${String(i).padStart(4, "0")}-${padding}`;
+
+  // One line per append (matches Codex repro where cell cap previously dropped lines 0..336).
+  const sanitizer = createReplaySafeTerminalLogSanitizer();
+  let streamed = sanitizer.append("\x1b[2J");
+  let drainedDuringAppend = false;
+  for (let i = 0; i < lineCount; i += 1) {
+    const chunk = sanitizer.append(`${makeLine(i)}\r\n`);
+    if (chunk) drainedDuringAppend = true;
+    streamed += chunk;
+  }
+  streamed += sanitizer.finish();
+
+  assert.equal(drainedDuringAppend, true);
+  const lines = terminalDataToPlainText(streamed).split("\n");
+  assert.equal(lines.length, lineCount);
+  assert.equal(lines[0], makeLine(0));
+  assert.equal(lines[336], makeLine(336));
+  assert.equal(lines[337], makeLine(337));
+  assert.equal(lines[lineCount - 1], makeLine(lineCount - 1));
+
+  // Single-append bulk transcript also preserves every line from line 0 in order.
+  const bulkInput = `\x1b[2J${Array.from({ length: lineCount }, (_, i) => `${makeLine(i)}\r\n`).join("")}`;
+  const bulkLog = createReplaySafeTerminalLog(bulkInput);
+  const bulkLines = terminalDataToPlainText(bulkLog).split("\n");
+  assert.equal(bulkLines.length, lineCount);
+  assert.equal(bulkLines[0], makeLine(0));
+  assert.equal(bulkLines[lineCount - 1], makeLine(lineCount - 1));
+});

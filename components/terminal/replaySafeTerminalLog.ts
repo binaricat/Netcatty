@@ -226,7 +226,12 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
     };
 
     const emitScreenText = (text: string, screenBoundary: boolean) => {
-      if (!text) return;
+      if (!text) {
+        if (screenBoundary && this.hasVisibleOutput) {
+          this.pendingScreenSeparator = true;
+        }
+        return;
+      }
       const prefix = this.pendingScreenSeparator ? "\r\n" : "";
       this.pendingScreenSeparator = screenBoundary;
       appendOutput(prefix + text, true);
@@ -306,6 +311,7 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
       }
       this.screen = createTerminalTextRenderer({
         preserveClearedScreens: true,
+        maxBufferedLines: MAX_BUFFERED_SCREEN_LINES,
         maxBufferedCells: this.maxBufferedCells,
       });
       if (initialSgr) {
