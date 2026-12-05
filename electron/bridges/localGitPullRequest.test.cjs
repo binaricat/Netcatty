@@ -97,3 +97,29 @@ test('PR lookup uses the inferred push remote URL without an upstream', { skip: 
   git('remote', 'rename', 'origin', 'sole');
   assert.deepEqual(await read(), github('fork/project', 'topic'), 'sole non-origin remote');
 });
+
+test('PR lookup preserves the upstream branch when the push URL differs', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/custom/*');
+  git('config', 'branch.topic.remote', 'origin');
+  git('config', 'branch.topic.merge', 'refs/heads/public-topic');
+  git('update-ref', 'refs/remotes/custom/public-topic', 'HEAD');
+  git('config', 'push.default', 'upstream');
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+
+  assert.deepEqual(await read(), github('fork/project', 'public-topic'));
+  git('config', 'push.default', 'current');
+  assert.deepEqual(await read(), github('fork/project', 'topic'));
+});
+
+test('PR lookup expands an unqualified push destination from a branch source', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+  git('config', 'remote.origin.push', 'refs/heads/topic:review/topic');
+  assert.deepEqual(await read(), github('fork/project', 'review/topic'));
+
+  git('config', 'remote.origin.push', 'refs/heads/topic:refs/tags/review/topic');
+  assert.deepEqual(await read(), { kind: 'unsupported' });
+});
