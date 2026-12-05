@@ -106,6 +106,7 @@ module.exports = {
         'domain/terminalPromptSecurity.shared.cjs',
         'domain/terminalInterruptParsing.shared.cjs',
         'domain/terminalGitChanges.cjs',
+        'domain/terminalPullRequest.cjs',
         'domain/programmaticCommandLog.shared.cjs',
         'domain/sdkSessionIdentity.shared.cjs',
         'domain/pluginRuntimePolicy.cjs',
