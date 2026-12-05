@@ -246,6 +246,26 @@ test("runtime delegates injected MCP approvals to Netcatty's policy gate", async
   await run;
 });
 
+test("Codex App Server config opts into default mode questions without changing observer policy", async () => {
+  let connection;
+  const runtime = new CodexAppServerRuntime({
+    connectionFactory: options => (connection = new FakeConnection(options)),
+  });
+  const turn = runtime.runTurn({
+    requestId: "request-questions", chatSessionId: "questions", prompt: "ask",
+    permissionMode: "observer", allowNativeUserQuestions: true, env: {}, binPath: "/bin/codex",
+    injectedMcpServers: [], emitter: createEmitter(),
+  });
+  await waitFor(() => connection?.requests.some(request => request.method === "turn/start"));
+  const thread = connection.requests.find(request => request.method === "thread/start").params;
+  assert.equal(thread.config["features.default_mode_request_user_input"], true);
+  assert.equal(thread.sandbox, "read-only");
+  assert.equal(thread.approvalPolicy, "never");
+  connection.notify({ method: "turn/completed",
+    params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed", error: null } } });
+  await turn;
+});
+
 test("runtime routes native approvals and request_user_input responses", async () => {
   let connection;
   let interaction;

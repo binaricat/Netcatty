@@ -835,6 +835,7 @@ function createBridgeRegistrar(context) {
     const aiSessionsBackupBridge = require("../bridges/aiSessionsBackupBridge.cjs");
     aiSessionsBackupBridge.init({ electronModule });
     aiSessionsBackupBridge.registerHandlers(ipcMain);
+    require('../bridges/chatTextFileBridge.cjs').registerChatTextFileHandlers(ipcMain, electronModule);
     vaultBackupBridge.registerHandlers(ipcMain, electronModule);
     appLockController?.registerHandlers?.(ipcMain);
   

@@ -1,7 +1,7 @@
 export type CodebuddyElicitationAction = 'accept' | 'decline' | 'cancel';
 
 export interface CodebuddyElicitationRequest {
-  source?: 'grok';
+  source?: 'grok' | 'codebuddy-native' | 'opencode-native';
   sessionId?: string;
   toolCallId?: string;
   mode?: string;

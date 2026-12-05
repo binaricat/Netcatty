@@ -105,7 +105,10 @@ module.exports = {
         // fail-closed prompt classifier at runtime.
         'domain/terminalPromptSecurity.shared.cjs',
         'domain/terminalInterruptParsing.shared.cjs',
+        'domain/terminalGitChanges.cjs',
         'domain/programmaticCommandLog.shared.cjs',
+        'domain/terminalLogSanitizer.shared.cjs',
+        'domain/terminalWidthData.shared.cjs',
         'domain/sdkSessionIdentity.shared.cjs',
         'domain/pluginRuntimePolicy.cjs',
         'domain/pluginGitHubRepository.cjs',
@@ -118,6 +121,7 @@ module.exports = {
         'domain/systemManager/containerRuntime.shared.cjs',
         'domain/singleChannelSshBanner.shared.cjs',
         'domain/sshServerVendor.mjs',
+        'domain/chatTextFile.shared.mjs',
         // sshAuthHelper.cjs requires this at load. TypeScript under domain/
         // is excluded below, so the shared TOTP runtime must be listed.
         'domain/totp.shared.cjs',

@@ -6,6 +6,7 @@ import type { ProviderContinuation } from './providerContinuation';
 export type { AgentActivity, AgentUsage } from '../../domain/agentActivity';
 
 export type AIProviderId =
+  | 'hualong'
   | 'openai'
   | 'anthropic'
   | 'google'
@@ -329,6 +330,8 @@ export interface ExternalAgentConfig {
   cursorAuthMode?: CursorAuthMode;
   /** Experimental Codex transport. Missing values keep the existing SDK behavior. */
   codexRuntime?: CodexRuntime;
+  /** Opt in to optional structured questions for supported native runtimes. */
+  allowNativeUserQuestions?: boolean;
   /**
    * Grok Build transport. Missing values default to ACP (`grok agent stdio`).
    * `streaming-json` is the original headless `grok -p --output-format streaming-json` path.
@@ -482,6 +485,8 @@ export interface ProviderPreset {
   defaultBaseURL: string;
   modelsEndpoint?: string;
   defaultModels?: readonly string[];
+  /** Official sponsor / partner signup URL shown in the provider picker and config form. */
+  sponsorUrl?: string;
   /**
    * The service fixes the wire protocol instead of exposing it as a user
    * choice. Hide those controls and ignore stored overrides so a stale config
@@ -502,6 +507,13 @@ export type FixedModelProtocol = 'chat' | 'responses' | 'messages' | 'google';
 
 // Provider presets for quick setup
 export const PROVIDER_PRESETS: Record<AIProviderId, ProviderPreset> = {
+  hualong: {
+    name: 'HuaLongAI',
+    defaultBaseURL: 'https://api.hualong.online/v1',
+    modelsEndpoint: '/models',
+    defaultModels: ['deepseek-v4.1-flash'],
+    sponsorUrl: 'https://netcatty.hualong-ai.com/',
+  },
   openai: { name: 'OpenAI', defaultBaseURL: 'https://api.openai.com/v1', modelsEndpoint: '/models' },
   anthropic: { name: 'Anthropic', defaultBaseURL: 'https://api.anthropic.com', modelsEndpoint: '/v1/models' },
   google: { name: 'Google AI', defaultBaseURL: 'https://generativelanguage.googleapis.com/v1beta' },

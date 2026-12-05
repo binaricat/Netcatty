@@ -139,6 +139,8 @@ export const PREBUNDLED_LOCAL_CJS_ENTRIES = [
   '@/domain/terminalPromptSecurity.shared.cjs',
   '@/domain/terminalInterruptParsing.shared.cjs',
   '@/domain/programmaticCommandLog.shared.cjs',
+  '@/domain/terminalLogSanitizer.shared.cjs',
+  '@/domain/terminalWidthData.shared.cjs',
   '@/domain/sdkSessionIdentity.shared.cjs',
   '@/domain/totpPrompt.shared.cjs',
   '@/lib/localShell.cjs',
@@ -201,7 +203,7 @@ export default defineConfig(() => {
           include: [
             /node_modules/,
             /lib\/localShell\.cjs$/,
-            /domain\/(?:ovpnParser|sshPublicKey|singleChannelSshBanner|terminalPromptSecurity|totpPrompt)\.shared\.cjs$/,
+            /domain\/(?:ovpnParser|sshPublicKey|singleChannelSshBanner|terminalPromptSecurity|totpPrompt|terminalLogSanitizer|terminalWidthData)\.shared\.cjs$/,
             /domain\/systemManager\/containerRuntime\.shared\.cjs$/,
             /domain\/plugin(?:RuntimePolicy|PermissionDescriptions|ThemePack|RemoteTreePolicy|ViewStylePolicy|GitHubRepository)\.cjs$/,
           ],

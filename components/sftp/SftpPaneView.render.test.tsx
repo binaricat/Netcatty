@@ -43,6 +43,7 @@ function installSftpDom() {
   installGlobal("Element", win.Element);
   installGlobal("SVGElement", win.SVGElement);
   installGlobal("Node", win.Node);
+  installGlobal("DOMRect", win.DOMRect);
   installGlobal("NodeFilter", win.NodeFilter);
   installGlobal("MutationObserver", win.MutationObserver);
   installGlobal("CustomEvent", win.CustomEvent);
@@ -532,6 +533,79 @@ test("SftpPaneView preserves null activeTabId fallbacks and SftpSidePanel 0-arg 
     activeTabStore.setActiveTabId("left", prevLeftTab);
     activeTabStore.setActiveTabId("right", prevRightTab);
     sftpFocusStore.setFocusedSide(prevFocusedSide);
+    env.cleanup();
+  }
+});
+
+test("SFTP list and tree menus show file shortcuts and keep basic navigation when hotkeys are disabled", async () => {
+  const env = installSftpDom();
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { I18nProvider } = await import("../../application/i18n/I18nProvider.tsx");
+  const { TooltipProvider } = await import("../ui/tooltip.tsx");
+  const { SftpContextProvider } = await import("./SftpContext.tsx");
+  const { SftpPaneView } = await import("./SftpPaneView.tsx");
+  const { getTerminalSettingsSnapshot, publishTerminalSettingsSnapshot } = await import("../../application/state/terminalSettingsStore.ts");
+  const { DEFAULT_KEY_BINDINGS } = await import("../../domain/models/keyBindings.ts");
+  const previous = getTerminalSettingsSnapshot();
+  const callbacks = createNoopCallbacks();
+  const root = createRoot(env.window.document.getElementById("root")!);
+
+  try {
+    const keyBindings = DEFAULT_KEY_BINDINGS.map((binding) =>
+      binding.action === "sftpOpen" ? { ...binding, pc: "Ctrl + O" } : binding,
+    );
+    for (const [mode, type, name, canOpen, selected] of [
+      ["list", "file", "readme.txt", false, true],
+      ["list", "directory", "docs", true, true],
+      ["list", "directory", "other", false, false],
+      ["tree", "file", "readme.txt", true, true],
+      ["tree", "file", "other.txt", false, false],
+    ] as const) {
+      const pane = createTrackedPane(mode + name, new Map(), { selectedFile: selected ? name : "another.txt" });
+      pane.files = [{ ...pane.files[0], type, name }];
+      await act(async () => {
+        publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "pc", keyBindings });
+        root.render(
+          <I18nProvider locale="en">
+            <TooltipProvider>
+              <SftpContextProvider hosts={[]} updateHosts={() => {}} draggedFiles={null}
+                dragCallbacks={{ onDragStart() {}, onDragEnd() {} }} leftCallbacks={callbacks} rightCallbacks={callbacks}>
+                <SftpPaneView key={pane.id} pane={pane} side="left" dialogActionScopeId="menu-test"
+                  forceActive isPaneFocused sftpDefaultViewMode={mode} showHeader={false} showEmptyHeader={false} />
+              </SftpContextProvider>
+            </TooltipProvider>
+          </I18nProvider>,
+        );
+      });
+      const row = env.window.document.querySelector(`[data-entry-name="${name}"]`);
+      assert.ok(row, mode);
+      if (mode === "tree" && selected) {
+        await act(async () => (row as HTMLElement).click());
+      }
+      await act(async () => {
+        row.dispatchEvent(new env.window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+      });
+      const items = Array.from(env.window.document.querySelectorAll('[role="menuitem"]'));
+      const hint = (label: string) => {
+        const item = items.find((entry) => entry.textContent?.trimStart().startsWith(label));
+        assert.ok(item, label);
+        return item.querySelector("span.ml-auto")?.textContent;
+      };
+      assert.equal(hint("Open"), canOpen ? "Ctrl+O" : undefined, pane.id);
+      assert.equal(hint("Rename"), selected ? "F2" : undefined, mode);
+      assert.equal(hint("Delete"), selected ? "Delete" : undefined, mode);
+      assert.equal(hint("Refresh"), mode === "list" ? "F5" : undefined, mode);
+      assert.equal(hint("Copy file path"), undefined, mode);
+      await act(async () => publishTerminalSettingsSnapshot({ ...previous, hotkeyScheme: "disabled" }));
+      assert.equal(hint("Open"), canOpen ? "Enter" : undefined, pane.id);
+      assert.equal(hint("Rename"), undefined, mode);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    // Radix restores menu focus on the next tick using the installed DOM globals.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    publishTerminalSettingsSnapshot(previous);
     env.cleanup();
   }
 });

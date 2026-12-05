@@ -40,6 +40,21 @@ test('buildManagedAgentState removes stale managed agents when path detection fa
   assert.equal(state.defaultAgentId, 'catty');
 });
 
+test('a temporary unavailable probe preserves the per-agent question preference', () => {
+  for (const key of ['codex', 'codebuddy', 'opencode'] as const) {
+    const id = `discovered_${key}`;
+    const state = buildManagedAgentState([{
+      id, name: key, command: key, enabled: true, sdkBackend: key, allowNativeUserQuestions: true,
+    }], id, key, null);
+    assert.equal(state.agents[0]?.available, false);
+    assert.equal(state.agents[0]?.allowNativeUserQuestions, true);
+    const recovered = buildManagedAgentState(state.agents, id, key, {
+      available: true, path: key, version: '1.0',
+    });
+    assert.equal(recovered.agents[0]?.allowNativeUserQuestions, true);
+  }
+});
+
 test('buildManagedAgentState keeps unrelated defaults when removing stale managed agents', () => {
   const agents: ExternalAgentConfig[] = [
     {

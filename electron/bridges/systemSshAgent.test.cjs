@@ -217,6 +217,20 @@ test("prepareSystemSshAgent does not bypass AddKeysToAgent confirmation policies
   assert.deepEqual(sshAddCalls, []);
 });
 
+test("agent-only login without a selector explains how to use the agent and keeps strict selection closed", async () => {
+  const key = makePublicKey();
+  const deps = { createAgent: () => fakeAgent([key]), platform: "darwin" };
+  const options = { socketPath: "/tmp/agent.sock", identitiesOnly: true };
+
+  await assert.rejects(prepareSystemSshAgent(options, deps), (error) => {
+    assert.equal(error.code, "ERR_SSH_AGENT_IDENTITY_SELECTOR_UNAVAILABLE");
+    assert.match(error.message, /Only Use Configured Keys/);
+    return true;
+  });
+  const agent = await prepareSystemSshAgent({ ...options, identitiesOnly: false }, deps);
+  assert.deepEqual((await getIdentities(agent)).map((id) => id.getPublicSSH()), [utils.parseKey(key).getPublicSSH()]);
+});
+
 test("prepareSystemSshAgent reports a clear error when strict selection has no readable public key", async () => {
   await assert.rejects(
     prepareSystemSshAgent({

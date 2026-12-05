@@ -1,6 +1,7 @@
-import { Folder, FolderLock, Lock, Menu, MoreHorizontal, Plus, Settings, Sparkles } from 'lucide-react';
+import { Folder, FolderLock, Lock, Menu, Plus, Settings, Sparkles } from 'lucide-react';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { activeTabStore, fromEditorTabId, isEditorTabId, toEditorTabId } from '../application/state/activeTabStore';
+import { applySessionPresentation } from '../application/state/sessionPresentationStore';
 import { topTabsSessionsEqual } from '../domain/topTabsSessionsEqual';
 import { isHostTreeWorkTabSurface } from '../application/app/workTabSurface';
 import { buildTabShortcutNumberById } from '../application/app/tabShortcutTargets';
@@ -35,6 +36,8 @@ import { GlobalSftpTransferCenter } from './GlobalSftpTransferCenter';
 import { TopTabsQuickControls } from './TopTabsQuickControls';
 import {
   ActiveTabAutoScroller,
+  formatSessionTopTabLabel,
+  resolveWorkspaceTopTabLabel,
   EditorTopTab,
   LogViewTopTab,
   PluginViewTopTab,
@@ -53,6 +56,7 @@ import {
   scheduleAfterInstantThemeSwitch,
   scheduleChromeLayoutAnimation,
 } from '../application/state/useActiveChromeTheme';
+import { TopTabOverflowMenu, type OverflowTab } from './top-tabs/TopTabOverflowMenu';
 import { useTopTabLifecycleAnimations } from './top-tabs/useTopTabLifecycleAnimations';
 
 // Helper styles for Electron drag regions (use type assertion to include non-standard WebkitAppRegion)
@@ -191,6 +195,7 @@ interface TopTabsProps {
   onCopySession: (sessionId: string) => void;
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string) => void;
   onMoveSessionToNewWindow?: (sessionId: string) => void;
   onEditHost?: (host: Host) => void;
   onRenameWorkspace: (workspaceId: string) => void;
@@ -249,6 +254,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   onDuplicateSession,
   onCopySessionToNewWindow,
   onMoveSessionToNewWindow,
+  onConvertSessionToWorkspace,
   onEditHost,
   onRenameWorkspace,
   onCopyWorkspace,
@@ -856,6 +862,42 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
     }).filter(Boolean);
   }, [orderedTabs, editorTabMap, pluginViewTabMap, orphanSessionMap, workspaceMap, logViewMap, workspacePaneCounts]);
 
+  const getOverflowTabs = (): OverflowTab[] => {
+    const tabs: OverflowTab[] = [{ id: 'vault', label: 'Vaults' }];
+    if (showSftpTab) tabs.push({ id: 'sftp', label: 'SFTP' });
+    for (const item of orderedTabItems) {
+      if (!item) continue;
+      const { id } = item;
+      switch (item.type) {
+        case 'session':
+          tabs.push({ id, label: formatSessionTopTabLabel(applySessionPresentation(item.session), dynamicTabTitleMode) });
+          break;
+        case 'workspace':
+          tabs.push({ id, label: resolveWorkspaceTopTabLabel(item.workspace, workspaceTabSessions.get(id)?.sessions ?? [], dynamicTabTitleMode) });
+          break;
+        case 'editor': {
+          const editor = item.editorTab;
+          tabs.push({
+            id,
+            label: (editorTabFileNameCounts.get(editor.fileName) ?? 0) > 1 ? editor.remotePath : editor.fileName,
+            activate: editor.placement === 'window' ? () => onFocusEditorWindowTab?.(editor.id) : undefined,
+          });
+          break;
+        }
+        case 'pluginView':
+          tabs.push({ id, label: item.pluginViewTab.title });
+          break;
+        case 'logView': {
+          const { protocol, hostname } = item.logView.log;
+          const host = protocol === 'local' || hostname === 'localhost' ? t('tabs.logLocal') : hostname;
+          tabs.push({ id, label: `${t('tabs.logPrefix')} ${host}` });
+          break;
+        }
+      }
+    }
+    return tabs;
+  };
+
   // Bulk-close menu items shared by session and workspace context menus.
   // Anchor is the tab the user right-clicked on (matches VSCode/JetBrains UX).
   const renderBulkCloseItems = useCallback((anchorId: string) => {
@@ -992,6 +1034,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
             onDuplicateSession={onDuplicateSession}
             onCopySessionToNewWindow={onCopySessionToNewWindow}
             onMoveSessionToNewWindow={onMoveSessionToNewWindow}
+            onConvertSessionToWorkspace={onConvertSessionToWorkspace}
             onEditHost={onEditHost}
             renderBulkCloseItems={renderBulkCloseItems}
             dynamicTabTitleMode={dynamicTabTitleMode}
@@ -1210,17 +1253,11 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
           )}
 
           <div className="relative min-w-0 flex-1 flex app-drag" style={dragRegionStyle}>
-            {/* Left fade mask */}
-            {canScrollLeft && (
-              <div
-                className="absolute left-0 top-0 bottom-0 w-8 pointer-events-none z-10"
-                style={{ background: 'linear-gradient(to right, var(--top-tabs-bg, hsl(var(--secondary))), transparent)' }}
-              />
-            )}
-
             {/* Scrollable container */}
             <div
               ref={tabsContainerRef}
+              data-fade-left={canScrollLeft || undefined}
+              data-fade-right={canScrollRight || undefined}
               className="top-tab-scroll-viewport min-w-0 flex items-end gap-0 overflow-x-auto scrollbar-none app-no-drag max-w-full"
               style={{ scrollbarWidth: 'none', msOverflowStyle: 'none', ...noDragRegionStyle }}
               onClick={handleScrollableTabClick}
@@ -1255,14 +1292,6 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
             {/* Keep unused space and the drag handle outside the scroll viewport's exclusion. */}
             <div className="flex-1 app-drag" style={dragRegionStyle} />
             <div className="min-w-[20px] h-7 app-drag flex-shrink-0 self-end" style={dragRegionStyle} />
-
-            {/* Right fade mask */}
-            {canScrollRight && (
-              <div
-                className="absolute right-0 top-0 bottom-0 w-8 pointer-events-none z-10"
-                style={{ background: 'linear-gradient(to left, var(--top-tabs-bg, hsl(var(--secondary))), transparent)' }}
-              />
-            )}
           </div>
 
         </div>
@@ -1270,20 +1299,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
         {/* More tabs button - only when overflowing */}
         {hasOverflow && (
           <div className="contents" data-section="top-tabs-toolbar-actions">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7 flex-shrink-0 app-no-drag self-end rounded-none"
-                  style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
-                  onClick={onOpenQuickSwitcher}
-                >
-                  <MoreHorizontal size={14} />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t('topTabs.moreTabs')}</TooltipContent>
-            </Tooltip>
+            <TopTabOverflowMenu getTabs={getOverflowTabs} onOpenQuickSwitcher={onOpenQuickSwitcher} />
           </div>
         )}
 
@@ -1391,6 +1407,7 @@ export const topTabsAreEqual = (prev: TopTabsProps, next: TopTabsProps): boolean
     prev.onCopySession === next.onCopySession &&
     prev.onDuplicateSession === next.onDuplicateSession &&
     prev.onCopySessionToNewWindow === next.onCopySessionToNewWindow &&
+    prev.onConvertSessionToWorkspace === next.onConvertSessionToWorkspace &&
     prev.onMoveSessionToNewWindow === next.onMoveSessionToNewWindow &&
     prev.onEditHost === next.onEditHost &&
     prev.onAppendHostToWorkspace === next.onAppendHostToWorkspace &&

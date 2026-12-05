@@ -624,13 +624,55 @@ const KnownHostsManager: React.FC<KnownHostsManagerProps> = ({
   return (
     <div className="h-full flex flex-col">
       <VaultPageHeader>
-        <div className="flex-1 min-w-0 flex items-center gap-2">
+        <div className="flex-1 min-w-0 flex flex-wrap items-center gap-2">
           <VaultHeaderSearch
             placeholder={t("knownHosts.search.placeholder")}
-            className="flex-1 max-w-xs"
+            className="flex-1 min-w-[160px] max-w-xs"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+          <div
+            role="tablist"
+            aria-label={t("vault.nav.knownHosts")}
+            className="inline-flex h-10 shrink-0 items-center rounded-md bg-secondary/70 p-1 gap-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "ssh"}
+              data-known-hosts-tab="ssh"
+              onClick={() => setActiveTab("ssh")}
+              className={cn(
+                "inline-flex h-full items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer",
+                activeTab === "ssh"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span>{t("knownHosts.tabs.ssh")}</span>
+              <span className="rounded-full bg-secondary px-1.5 py-0 text-[10px] tabular-nums text-muted-foreground">
+                {filteredHosts.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "certs"}
+              data-known-hosts-tab="certs"
+              onClick={() => setActiveTab("certs")}
+              className={cn(
+                "inline-flex h-full items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer",
+                activeTab === "certs"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span>{t("knownHosts.tabs.remoteDesktopCerts")}</span>
+              <span className="rounded-full bg-secondary px-1.5 py-0 text-[10px] tabular-nums text-muted-foreground">
+                {remoteCerts.length}
+              </span>
+            </button>
+          </div>
         </div>
         <div className="flex items-center gap-1">
           {/* View Mode Toggle */}
@@ -719,52 +761,6 @@ const KnownHostsManager: React.FC<KnownHostsManagerProps> = ({
           </div>
         )}
       </VaultPageHeader>
-
-      {/* Segmented Tab Strip: SSH Host Keys | Remote Desktop Certificates */}
-      <div className="px-4 py-2 border-b border-border/50 bg-background/60 shrink-0">
-        <div
-          role="tablist"
-          aria-label={t("vault.nav.knownHosts")}
-          className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 gap-0.5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "ssh"}
-            data-known-hosts-tab="ssh"
-            onClick={() => setActiveTab("ssh")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all",
-              activeTab === "ssh"
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <span>{t("knownHosts.tabs.ssh")}</span>
-            <span className="rounded-full bg-secondary px-1.5 py-0 text-[10px] tabular-nums text-muted-foreground">
-              {filteredHosts.length}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "certs"}
-            data-known-hosts-tab="certs"
-            onClick={() => setActiveTab("certs")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all",
-              activeTab === "certs"
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <span>{t("knownHosts.tabs.remoteDesktopCerts")}</span>
-            <span className="rounded-full bg-secondary px-1.5 py-0 text-[10px] tabular-nums text-muted-foreground">
-              {remoteCerts.length}
-            </span>
-          </button>
-        </div>
-      </div>
 
       {/* Content */}
       <ScrollArea className="flex-1">

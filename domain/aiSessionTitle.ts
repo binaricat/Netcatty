@@ -2,6 +2,18 @@ import type { AISession, ProviderConfig } from '../infrastructure/ai/types';
 
 export const SESSION_TITLE_PLACEHOLDER = 'New Chat';
 export const SESSION_TITLE_MAX_CHARS = 50;
+export const TITLE_NAMING_PREFERENCE_MAX_LENGTH = 480;
+export const DEFAULT_HISTORY_TITLE_NAMING_PROMPT = [
+  'Aim for 30 characters or fewer. Name the problem or task, not just its status.',
+  'Keep explicit repository, product, or technology names in their original spelling.',
+  'Use Project@Environment: task only if it distinguishes the problem; omit missing fields and their separators.',
+  'Include the fix or a confirmed follow-up if it adds useful detail, such as an opened PR.',
+].join('\n');
+
+export function normalizeTitleNamingPreference(value: string | null | undefined): string {
+  const bounded = (value ?? '').slice(0, TITLE_NAMING_PREFERENCE_MAX_LENGTH);
+  return bounded.replace(/[\uD800-\uDBFF]$/, '').trim();
+}
 
 /** Provider + model chosen for one-shot session-title generation. */
 export interface TitleModelConfig {

@@ -3,6 +3,12 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const emptyEnvKeys = process.env.NETCATTY_WORKER_EMPTY_ENV_KEYS;
+if (emptyEnvKeys) {
+  for (const key of JSON.parse(emptyEnvKeys)) process.env[key] ??= "";
+  delete process.env.NETCATTY_WORKER_EMPTY_ENV_KEYS;
+}
+
 const { createTerminalWorkerRuntime } = require("./runtime.cjs");
 const tempDirBridge = require("../bridges/tempDirBridge.cjs");
 const { handleZmodemDragDropUpload } = require("../bridges/zmodemDragDropHandler.cjs");

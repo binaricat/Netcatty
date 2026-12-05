@@ -54,6 +54,25 @@
 
 ---
 
+<a name="sponsors"></a>
+# ❤️ 贊助商
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">
+        <img src="docs/assets/sponsors/hualong-card.png" alt="華龍算力" width="175" />
+      </a>
+    </td>
+    <td>
+      感謝 <strong>華龍算力（HuaLongAI）</strong> 贊助本專案！<br />
+      HuaLongAI（華龍算力）是一家穩定、高效的 API 中繼服務商，主打 Codex、DeepSeek 與 Claude 系列模型，100% 官方源直供、不摻假、高可用，平均 SLA 高於 99.2%；計費透明，Token 級帳單可逐筆核驗，支援企業合約與發票，<a href="https://netcatty.hualong-ai.com/" target="_blank">點擊此處註冊贈送 2$ 專屬使用額度</a>
+    </td>
+  </tr>
+</table>
+
+---
+
 <a name="catty-agent"></a>
 # 🔥 Catty Agent —— 你的 IT 維運 AI 夥伴
 
@@ -108,6 +127,7 @@
 
 # 目錄 <!-- omit in toc -->
 
+- [❤️ 贊助商](#sponsors)
 - [🔥 Catty Agent —— AI 夥伴](#catty-agent)
 - [🧩 外掛系統](#plugin-system)
 - [Netcatty 是什麼](#netcatty-是什麼)

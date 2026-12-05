@@ -55,6 +55,26 @@
 
 ---
 
+<a name="sponsors"></a>
+# ❤️ Sponsors
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">
+        <img src="docs/assets/sponsors/hualong-card.png" alt="HuaLongAI" width="175" />
+      </a>
+    </td>
+    <td>
+      Thanks to <strong>HuaLongAI</strong> for sponsoring this project!<br />
+      HuaLongAI is a stable, efficient API relay service focused on Codex, DeepSeek, and Claude models: 100% direct from official sources, never diluted, highly available, with average SLA above 99.2%. Billing is transparent, with token-level bills you can verify line by line, and enterprise contracts and invoices are supported.
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">Sign up here for an exclusive $2 free credit</a>
+    </td>
+  </tr>
+</table>
+
+---
+
 <a name="catty-agent"></a>
 # 🔥 Catty Agent — Your IT Ops AI Partner
 
@@ -112,6 +132,7 @@ Watch Catty Agent orchestrate a Docker Swarm cluster across two servers in one c
 
 # Contents <!-- omit in toc -->
 
+- [❤️ Sponsors](#sponsors)
 - [🔥 Catty Agent — AI Partner](#catty-agent)
 - [🧩 Plugin System](#plugin-system)
 - [What is Netcatty](#what-is-netcatty)
@@ -166,6 +187,7 @@ If you regularly work with a fleet of servers, Netcatty is built for speed and f
 - **Fast search** — locate hosts and groups quickly
 
 ### 🖥️ Terminal Workspaces
+- Right-click a standalone terminal tab and choose **Convert to Workspace** to keep your running shell as the first pane.
 - **Split panes** — horizontal and vertical splits for multi-tasking
 - **Session management** — run multiple connections side-by-side
 - **Save current screen** — right-click a terminal to save the visible final text, without replaying keystrokes or overwritten output; scroll first to save an earlier screen.
