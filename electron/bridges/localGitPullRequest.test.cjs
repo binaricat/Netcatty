@@ -107,6 +107,8 @@ test('PR lookup uses the inferred push remote URL without an upstream', { skip: 
 
   git('config', 'push.default', 'current');
   assert.deepEqual(await read(), github('fork/project', 'topic'));
+  git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+  assert.deepEqual(await read(), github('fork/project', 'topic'), 'current mode needs no fetch mapping for the branch');
   git('config', 'remote.origin.push', 'refs/heads/topic:refs/heads/review/topic');
   assert.deepEqual(await read(), github('fork/project', 'review/topic'));
   git('config', 'remote.origin.push', 'refs/heads/other:refs/heads/other');
@@ -114,6 +116,31 @@ test('PR lookup uses the inferred push remote URL without an upstream', { skip: 
   git('config', '--unset', 'remote.origin.push');
   git('remote', 'rename', 'origin', 'sole');
   assert.deepEqual(await read(), github('fork/project', 'topic'), 'sole non-origin remote');
+});
+
+test('PR lookup honors push auto-setup without an upstream', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+  git('config', 'push.autoSetupRemote', 'yes');
+  assert.deepEqual(await read(), github('fork/project', 'topic'), 'explicit simple mode');
+  git('config', '--unset', 'push.default');
+  assert.deepEqual(await read(), github('fork/project', 'topic'), 'implicit simple mode');
+
+  for (const mode of ['upstream', 'tracking', 'current']) {
+    git('config', 'push.default', mode);
+    assert.deepEqual(await read(), github('fork/project', 'topic'), mode);
+  }
+  git('config', 'push.default', 'nothing');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', 'push.default', 'matching');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', 'push.default', 'simple');
+  git('config', 'remote.origin.push', 'refs/heads/other:refs/heads/other');
+  assert.deepEqual(await read(), github('base/project', 'topic'), 'explicit push refspecs take precedence');
+  git('config', '--unset', 'remote.origin.push');
+  git('config', 'push.autoSetupRemote', 'false');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
 });
 
 test('PR lookup preserves the upstream branch when the push URL differs', { skip: !supported }, async t => {
