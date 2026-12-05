@@ -45,6 +45,8 @@ test("build.files includes shared interrupt parsing, command log, SDK session id
     "domain/terminalInterruptParsing.shared.cjs",
     "domain/terminalGitChanges.cjs",
     "domain/programmaticCommandLog.shared.cjs",
+    "domain/terminalLogSanitizer.shared.cjs",
+    "domain/terminalWidthData.shared.cjs",
     "domain/sdkSessionIdentity.shared.cjs",
   ]) {
     assert.ok(

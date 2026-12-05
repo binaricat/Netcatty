@@ -107,6 +107,8 @@ module.exports = {
         'domain/terminalInterruptParsing.shared.cjs',
         'domain/terminalGitChanges.cjs',
         'domain/programmaticCommandLog.shared.cjs',
+        'domain/terminalLogSanitizer.shared.cjs',
+        'domain/terminalWidthData.shared.cjs',
         'domain/sdkSessionIdentity.shared.cjs',
         'domain/pluginRuntimePolicy.cjs',
         'domain/pluginGitHubRepository.cjs',

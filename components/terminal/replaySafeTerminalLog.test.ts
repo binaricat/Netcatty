@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { terminalDataToPlainText } from "@/domain/terminalLogSanitizer.shared.cjs";
 import {
   createReplaySafeTerminalLog,
   createReplaySafeTerminalLogSanitizer,
@@ -18,7 +19,7 @@ test("plain text output is preserved in large chunks", () => {
 test("common shell clear sequence is safe to replay", () => {
   const log = createReplaySafeTerminalLog("login banner\n$ clear\n\x1b[H\x1b[2J\x1b[3Jafter clear\n");
 
-  assert.equal(log, "login banner\n$ clear\n\r\nafter clear\n");
+  assert.equal(log, "login banner\n$ clear\n\r\nafter clear\r\n");
   assert.equal(log.includes("\x1b[2J"), false);
   assert.equal(log.includes("\x1b[3J"), false);
 });
@@ -26,21 +27,21 @@ test("common shell clear sequence is safe to replay", () => {
 test("display clear followed by cursor home keeps prior replay history", () => {
   assert.equal(
     createReplaySafeTerminalLog("old1\nold2\n\x1b[2J\x1b[Hnew\n"),
-    "old1\nold2\n\r\nnew\n",
+    "old1\nold2\n\r\nnew\r\n",
   );
 });
 
 test("home erase-to-end clear keeps prior replay history", () => {
   assert.equal(
     createReplaySafeTerminalLog("before zellij\n$ zellij\n\x1b[H\x1b[Jzellij pane\n"),
-    "before zellij\n$ zellij\n\r\nzellij pane\n",
+    "before zellij\n$ zellij\n\r\nzellij pane\r\n",
   );
 });
 
 test("repeated home erase-to-end clears create fresh replay sections", () => {
   const log = createReplaySafeTerminalLog("history\n\x1b[2Jframe1\x1b[H\x1b[Jframe2\n");
 
-  assert.equal(log, "history\n\r\nframe1\r\n\r\nframe2\n");
+  assert.equal(log, "history\n\r\nframe1\r\n\r\nframe2\r\n");
   assert.equal(log.includes("\x1b[H"), false);
   assert.equal(log.includes("\x1b[J"), false);
 });
@@ -48,22 +49,26 @@ test("repeated home erase-to-end clears create fresh replay sections", () => {
 test("repeated cursor home before clear does not overwrite replay history", () => {
   const log = createReplaySafeTerminalLog("old1\nold2\n\x1b[H\x1b[H\x1b[2Jafter\n");
 
-  assert.equal(log, "old1\nold2\n\r\nafter\n");
+  assert.equal(log, "old1\nold2\n\r\nafter\r\n");
   assert.equal(log.includes("\x1b[H"), false);
 });
 
 test("mode controls after clear do not allow later home to overwrite history", () => {
   const log = createReplaySafeTerminalLog("history\n\x1b[H\x1b[2J\x1b[?25l\x1b[Hnew\n");
 
-  assert.equal(log, "history\n\r\n\x1b[?25lnew\n");
+  assert.equal(log, "history\n\r\nnew\r\n");
+  assert.equal(log.includes("\x1b[H"), false);
 });
 
-test("cursor positioning after clear does not overwrite replay history", () => {
+test("cursor positioning after clear is applied visually without overwriting replay history", () => {
   const log = createReplaySafeTerminalLog(
     "old1\nold2\n\x1b[2J\x1b[10;5Hpanel\x1b[999Aup\x1b[5Fprev\x1b[12drow\x1b[20Gcol\n",
   );
 
-  assert.equal(log, "old1\nold2\n\r\npanelupprevrowcol\n");
+  assert.equal(
+    log,
+    "old1\nold2\n\r\nprev     up\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n    panel\r\n\r\n    row            col\r\n",
+  );
   assert.equal(log.includes("\x1b[10;5H"), false);
   assert.equal(log.includes("\x1b[999A"), false);
   assert.equal(log.includes("\x1b[5F"), false);
@@ -71,17 +76,17 @@ test("cursor positioning after clear does not overwrite replay history", () => {
   assert.equal(log.includes("\x1b[20G"), false);
 });
 
-test("cursor home after protected clear is dropped when no erase follows", () => {
+test("cursor home after protected clear stays within new screen when no erase follows", () => {
   const log = createReplaySafeTerminalLog("old\n\x1b[2Jframe\x1b[H\x1b[?25ltext\n");
 
-  assert.equal(log, "old\n\r\nframe\x1b[?25ltext\n");
+  assert.equal(log, "old\n\r\ntexte\r\n");
   assert.equal(log.includes("\x1b[H"), false);
 });
 
 test("single-character cursor controls after clear do not overwrite replay history", () => {
   const log = createReplaySafeTerminalLog("old\n\x1b[2J\x1bMri\x8dc1ri\x1bDind\x84c1ind\x1bEnel\x85c1nel\n");
 
-  assert.equal(log, "old\n\r\nric1riindc1indnelc1nel\n");
+  assert.equal(log, "old\n\r\nric1ri\r\n      ind\r\n         c1ind\r\nnel\r\nc1nel\r\n");
   assert.equal(log.includes("\x1bM"), false);
   assert.equal(log.includes("\x8d"), false);
   assert.equal(log.includes("\x1bD"), false);
@@ -93,7 +98,7 @@ test("single-character cursor controls after clear do not overwrite replay histo
 test("queued cursor and erase controls before clear are not preserved", () => {
   const log = createReplaySafeTerminalLog("old\n\x1b[H\x1b[2;1H\x1b[K\x1b[s\x1b[u\x1b[?25l\x1b[2Jnew\n");
 
-  assert.equal(log, "old\n\r\n\x1b[?25lnew\n");
+  assert.equal(log, "old\n\r\nnew\r\n");
   assert.equal(log.includes("\x1b[2;1H"), false);
   assert.equal(log.includes("\x1b[K"), false);
   assert.equal(log.includes("\x1b[s"), false);
@@ -112,23 +117,25 @@ test("pending cursor-home controls are preserved when no clear follows", () => {
   assert.equal(log, "abc\x1b[H\x1b[s\x1b[2;1HXYZ");
 });
 
-test("mode controls between home and erase are kept without preserving clear controls", () => {
+test("mode controls between home and erase do not preserve clear controls", () => {
   const log = createReplaySafeTerminalLog("history\n\x1b[H\x1b[?25l\x1b[Jnew\n");
 
-  assert.equal(log, "history\n\r\n\x1b[?25lnew\n");
+  assert.equal(log, "history\n\r\nnew\r\n");
+  assert.equal(log.includes("\x1b[H"), false);
+  assert.equal(log.includes("\x1b[J"), false);
 });
 
-test("erase-display backward controls are dropped from replay data", () => {
+test("erase-display backward controls are applied within the new screen without wiping history", () => {
   const log = createReplaySafeTerminalLog("old\n\x1b[2Jnew\x1b[1Jafter\n");
 
-  assert.equal(log, "old\n\r\nnew\r\n\r\nafter\n");
+  assert.equal(log, "old\n\r\n   after\r\n");
   assert.equal(log.includes("\x1b[1J"), false);
 });
 
 test("scrollback-only clears protect replay history", () => {
   const log = createReplaySafeTerminalLog("history\n\x1b[3J\x1b[Hoverwrite\n");
 
-  assert.equal(log, "history\n\r\noverwrite\n");
+  assert.equal(log, "history\n\r\noverwrite\r\n");
   assert.equal(log.includes("\x1b[3J"), false);
   assert.equal(log.includes("\x1b[H"), false);
 });
@@ -181,7 +188,7 @@ test("pending cursor-home lookahead controls are bounded before clear", () => {
   const controls = "\x1b[31m".repeat(900);
   const log = createReplaySafeTerminalLog(`old\n\x1b[H${controls}\x1b[2Jnew\n`);
 
-  assert.equal(log, "old\n\r\nnew\n");
+  assert.equal(log, "old\n\r\nnew\r\n");
   assert.equal(log.includes("\x1b[31m"), false);
 });
 
@@ -258,7 +265,7 @@ test("dec cursor save mode is not treated as alternate screen", () => {
 test("cursor save and restore controls are stripped around protected clears", () => {
   const log = createReplaySafeTerminalLog("old\n\x1b[s\x1b7\x1b[2J\x1b[uafter\x1b8done\n");
 
-  assert.equal(log, "old\n\x1b[s\x1b7\r\n\r\nafterdone\n");
+  assert.equal(log, "old\n\x1b[s\x1b7\r\n\r\nafterdone\r\n");
   assert.equal(log.includes("\x1b[s"), true);
   assert.equal(log.includes("\x1b[u"), false);
   assert.equal(log.includes("\x1b7"), true);
@@ -268,14 +275,14 @@ test("cursor save and restore controls are stripped around protected clears", ()
 test("terminal reset controls are dropped from replay data", () => {
   const log = createReplaySafeTerminalLog("before\x1bcafter\n");
 
-  assert.equal(log, "before\r\n\r\nafter\n");
+  assert.equal(log, "before\r\n\r\nafter\r\n");
   assert.equal(log.includes("\x1bc"), false);
 });
 
 test("RIS during alternate screen restores logging of later shell output", () => {
   const log = createReplaySafeTerminalLog("before\n\x1b[?1049hTUI\x1bcshell-after\n");
 
-  assert.equal(log, "before\n\r\nshell-after\n");
+  assert.equal(log, "before\n\r\nshell-after\r\n");
   assert.equal(log.includes("TUI"), false);
   assert.equal(log.includes("\x1bc"), false);
 });
@@ -287,7 +294,7 @@ test("split RIS during alternate screen restores logging of later shell output",
     + sanitizer.append("cshell-after\n")
     + sanitizer.finish();
 
-  assert.equal(log, "before\n\r\nshell-after\n");
+  assert.equal(log, "before\n\r\nshell-after\r\n");
   assert.equal(log.includes("TUI"), false);
   assert.equal(log.includes("\x1bc"), false);
 });
@@ -299,7 +306,7 @@ test("split terminal reset controls are dropped from replay data", () => {
     + sanitizer.append("cafter\n")
     + sanitizer.finish();
 
-  assert.equal(log, "before\r\n\r\nafter\n");
+  assert.equal(log, "before\r\n\r\nafter\r\n");
   assert.equal(log.includes("\x1bc"), false);
 });
 
@@ -307,4 +314,80 @@ test("non-clear cursor and color controls are preserved", () => {
   const input = "\x1b[H\x1b[31mred\x1b[0m\n";
 
   assert.equal(createReplaySafeTerminalLog(input), input);
+});
+
+test("Windows ConPTY ED + CUP redraws preserve visual layout and clear history", () => {
+  const prompt = "administrator@WIN-HOST C:\\Users\\Administrator>";
+  const conptyStream = [
+    // Initial ConPTY clear + viewport blank padding + CUP home banner paint
+    "\x1b[?25l\x1b[2J\x1b[m\x1b[H",
+    "\r\n".repeat(40),
+    "\x1b[1;1HMicrosoft Windows [Version 10.0.26100.32230]\r\n",
+    "(c) Microsoft Corporation. All rights reserved.",
+    `\x1b[4;1H${prompt}`,
+    // Redraw from CUP home + viewport padding + CUP back to prompt to type ipconfig
+    "\x1b[1;1HMicrosoft Windows [Version 10.0.26100.32230]\r\n",
+    "(c) Microsoft Corporation. All rights reserved.\r\n\r\n",
+    prompt,
+    "\r\n".repeat(35),
+    `\x1b[4;${prompt.length + 1}Hipconfig\r\n`,
+    "\x1b[6;1HWindows IP Configuration\r\n",
+    "\x1b[8;1H   Default Gateway . . . . . . . . . : 192.168.242.2",
+    // ConPTY positions next prompt via CUP instead of CRLF
+    `\x1b[10;1H${prompt}dir\r\n`,
+    "\x1b[12;1H Volume in drive C has no label.\r\n",
+    // Later `cls` clears viewport; earlier history must remain preserved
+    "\x1b[2J\x1b[H",
+    `\x1b[1;1H${prompt}whoami\r\n`,
+    "win-host\\administrator\r\n",
+  ].join("");
+
+  const log = createReplaySafeTerminalLog(conptyStream);
+  const plain = terminalDataToPlainText(log);
+  const lines = plain.split("\n");
+
+  // No leading blank lines from dropped CUP after ED
+  assert.equal(lines[0], "Microsoft Windows [Version 10.0.26100.32230]");
+  // Banner is not duplicated by the CUP-home redraw
+  assert.equal(
+    lines.filter((line) => line.includes("Microsoft Windows [Version 10.0.26100.32230]")).length,
+    1,
+  );
+  // First command sits on the prompt line, not separated by 35 blank lines
+  assert.equal(lines.includes(`${prompt}ipconfig`), true);
+  // Next prompt is on its own line, never glued to the previous output
+  assert.equal(lines.includes("   Default Gateway . . . . . . . . . : 192.168.242.2"), true);
+  assert.equal(lines.includes(`${prompt}dir`), true);
+  assert.equal(plain.includes(`192.168.242.2${prompt}`), false);
+  // Earlier history survives later cls/ED2
+  assert.equal(lines.includes(" Volume in drive C has no label."), true);
+  assert.equal(lines.includes(`${prompt}whoami`), true);
+  assert.equal(lines.includes("win-host\\administrator"), true);
+  // No raw cursor positioning or display erase sequences remain for LogView
+  assert.equal(log.includes("\x1b[2J"), false);
+  assert.equal(log.includes("\x1b[1;1H"), false);
+  assert.equal(log.includes("\x1b[10;1H"), false);
+});
+
+test("post-clear virtual screen preserves SGR colors for LogView and bounds buffered lines", () => {
+  const colored = createReplaySafeTerminalLog(
+    "\x1b[2J\x1b[H\x1b[32mPS>\x1b[0m \x1b[93mdir\x1b[0m\r\n\x1b[38;2;10;20;30mrgb\x1b[0m\r\n",
+  );
+  assert.equal(colored, "\x1b[32mPS>\x1b[0m \x1b[93mdir\x1b[0m\r\n\x1b[38;2;10;20;30mrgb\x1b[0m\r\n");
+
+  const sanitizer = createReplaySafeTerminalLogSanitizer();
+  let streamed = sanitizer.append("before\r\n\x1b[2J\x1b[H");
+  let drainedDuringAppend = false;
+  for (let i = 0; i < 1200; i += 1) {
+    const chunk = sanitizer.append(`line-${i}\r\n`);
+    if (chunk) drainedDuringAppend = true;
+    streamed += chunk;
+  }
+  streamed += sanitizer.finish();
+
+  assert.equal(drainedDuringAppend, true);
+  const plain = terminalDataToPlainText(streamed);
+  assert.equal(plain.startsWith("before\n\nline-0\n"), true);
+  assert.equal(plain.endsWith("line-1198\nline-1199"), true);
+  assert.equal(plain.includes("line-999\nline-1000\nline-1001"), true);
 });

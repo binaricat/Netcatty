@@ -1,3 +1,5 @@
+import { createTerminalTextRenderer } from "@/domain/terminalLogSanitizer.shared.cjs";
+
 type CsiSequence = {
   raw: string;
   end: number;
@@ -10,6 +12,7 @@ const BEL = "\x07";
 const ST = "\x9c";
 const CSI = "\x9b";
 const MAX_PENDING_ESCAPE_CHARS = 4096;
+const MAX_BUFFERED_SCREEN_LINES = 1000;
 
 type ControlStringMode = "osc" | "string";
 
@@ -24,6 +27,11 @@ export interface ReplaySafeTerminalLogSanitizer {
 }
 
 const isCsiFinal = (ch: string): boolean => ch >= "@" && ch <= "~";
+
+const isEscIntermediateByte = (ch: string): boolean => {
+  const code = ch.charCodeAt(0);
+  return code >= 0x20 && code <= 0x2f;
+};
 
 const readCsiSequence = (input: string, index: number): CsiSequence | null => {
   const isEscCsi = input[index] === ESC && input[index + 1] === "[";
@@ -149,9 +157,6 @@ const getAlternateScreenMode = (sequence: CsiSequence): "enter" | "exit" | null 
 const isC1SingleCharCursorControl = (ch: string): boolean =>
   ch === "\x84" || ch === "\x85" || ch === "\x8d";
 
-const isEscSingleCharCursorControl = (ch: string): boolean =>
-  ch === "D" || ch === "E" || ch === "M";
-
 // ESC or any C1 control (0x80-0x9f): every branch of the sanitizer's parser
 // that can rewrite output starts at one of these characters.
 // eslint-disable-next-line no-control-regex
@@ -178,11 +183,14 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
   private controlStringMode: ControlStringMode | null = null;
   private controlStringEscPending = false;
   private discardingCsi = false;
-  private inClearCluster = false;
-  private protectingClearedHistory = false;
   private alternateScreenActive: boolean;
-  private hasOutput = false;
+  private hasVisibleOutput = false;
   private lastOutputChar = "";
+  // Once a clear/RIS protects earlier history, render subsequent output on the
+  // shared virtual screen so cursor moves (e.g. Windows ConPTY CUP redraws)
+  // become visual lines instead of overwriting history or gluing text together.
+  private screen: ReturnType<typeof createTerminalTextRenderer> | null = null;
+  private pendingScreenSeparator = false;
 
   constructor(options: ReplaySafeTerminalLogSanitizerOptions = {}) {
     this.alternateScreenActive = options.alternateScreenActive === true;
@@ -193,11 +201,28 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
     const data = this.pendingInput + input;
     this.pendingInput = "";
 
-    const appendOutput = (next: string) => {
+    const appendOutput = (next: string, visible: boolean) => {
       if (!next) return;
       output += next;
-      this.hasOutput = true;
+      if (visible) this.hasVisibleOutput = true;
       this.lastOutputChar = next[next.length - 1];
+    };
+
+    const emitScreenText = (text: string, screenBoundary: boolean) => {
+      if (!text) return;
+      const prefix = this.pendingScreenSeparator ? "\r\n" : "";
+      this.pendingScreenSeparator = screenBoundary;
+      appendOutput(prefix + text, true);
+    };
+
+    const drainScreen = () => {
+      if (!this.screen) return;
+      const segments = this.screen.drainReplayAnsi({
+        maxBufferedLines: MAX_BUFFERED_SCREEN_LINES,
+      });
+      for (const segment of segments) {
+        emitScreenText(segment.text, segment.screenBoundary);
+      }
     };
 
     if (
@@ -207,39 +232,43 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
       && !this.controlStringMode
       && !hasReplayControlCandidate(data)
     ) {
-      appendOutput(data);
-      if (data) {
-        this.inClearCluster = false;
+      if (this.screen) {
+        if (data) {
+          this.screen.feed(data);
+          drainScreen();
+        }
+        return output;
       }
+      appendOutput(data, true);
       return output;
     }
 
     const flushPendingCursorHome = () => {
       if (!this.pendingCursorHome) return;
-      if (this.protectingClearedHistory) {
-        appendOutput(this.replaySafePendingAfterCursorHome);
-      } else {
-        appendOutput(this.pendingCursorHome);
-        appendOutput(this.pendingAfterCursorHome);
-      }
+      appendOutput(this.pendingCursorHome, false);
+      appendOutput(this.pendingAfterCursorHome, false);
       this.pendingCursorHome = "";
       this.pendingAfterCursorHome = "";
       this.replaySafePendingAfterCursorHome = "";
       this.pendingAfterCursorHomeOverflowed = false;
     };
 
-    const emitClearSeparator = (preservePendingControls: boolean) => {
+    const enterProtectedScreen = (preservePendingControls: boolean) => {
       const preservedControls = preservePendingControls ? this.replaySafePendingAfterCursorHome : "";
       this.pendingCursorHome = "";
       this.pendingAfterCursorHome = "";
       this.replaySafePendingAfterCursorHome = "";
       this.pendingAfterCursorHomeOverflowed = false;
-      if (!this.inClearCluster && this.hasOutput) {
-        appendOutput(/[\r\n]$/.test(this.lastOutputChar) ? "\r\n" : "\r\n\r\n");
+      if (this.hasVisibleOutput) {
+        if (!/[\r\n]$/.test(this.lastOutputChar)) {
+          appendOutput("\r\n", false);
+        }
+        this.pendingScreenSeparator = true;
       }
-      appendOutput(preservedControls);
-      this.inClearCluster = true;
-      this.protectingClearedHistory = true;
+      this.screen = createTerminalTextRenderer();
+      if (preservedControls) {
+        this.screen.feed(preservedControls);
+      }
     };
 
     for (let i = 0; i < data.length;) {
@@ -287,34 +316,31 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
           continue;
         }
 
-        if (isCursorHomeSequence(sequence)) {
-          if (!this.inClearCluster) {
-            if (!this.pendingCursorHome) {
-              flushPendingCursorHome();
-            }
-            this.pendingCursorHome = sequence.raw;
-          }
+        if (this.screen) {
+          this.screen.feed(sequence.raw);
+          drainScreen();
           i = sequence.end;
           continue;
         }
 
-        if (this.protectingClearedHistory && isUnsafeCursorReplaySequence(sequence)) {
+        if (isCursorHomeSequence(sequence)) {
+          if (!this.pendingCursorHome) {
+            flushPendingCursorHome();
+          }
+          this.pendingCursorHome = sequence.raw;
           i = sequence.end;
           continue;
         }
 
         const eraseMode = getEraseDisplayMode(sequence);
         if (eraseMode !== null) {
-          if (eraseMode === 3) {
-            emitClearSeparator(false);
-          } else if (eraseMode === 1) {
-            emitClearSeparator(false);
+          if (eraseMode === 3 || eraseMode === 1) {
+            enterProtectedScreen(false);
           } else if (eraseMode === 2 || (eraseMode === 0 && this.pendingCursorHome)) {
-            emitClearSeparator(true);
+            enterProtectedScreen(true);
           } else {
             flushPendingCursorHome();
-            appendOutput(sequence.raw);
-            this.inClearCluster = false;
+            appendOutput(sequence.raw, false);
           }
           i = sequence.end;
           continue;
@@ -326,16 +352,9 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
           continue;
         }
 
-        const preserveClearCluster = this.inClearCluster;
         flushPendingCursorHome();
-        appendOutput(sequence.raw);
-        this.inClearCluster = preserveClearCluster;
+        appendOutput(sequence.raw, false);
         i = sequence.end;
-        continue;
-      }
-
-      if (this.protectingClearedHistory && isC1SingleCharCursorControl(data[i])) {
-        i += 1;
         continue;
       }
 
@@ -349,12 +368,60 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
         // shell output is not dropped from the connection log.
         if (data[i] === ESC && data[i + 1] === "c") {
           this.alternateScreenActive = false;
-          emitClearSeparator(false);
+          if (this.screen) {
+            this.screen.feed("\x1bc");
+            drainScreen();
+          } else {
+            enterProtectedScreen(false);
+          }
           i += 2;
           continue;
         }
         const nextControl = nextReplayControlCandidate(data, i + 1);
         i = nextControl === -1 ? data.length : nextControl;
+        continue;
+      }
+
+      if (this.screen) {
+        if (isC1SingleCharCursorControl(data[i])) {
+          this.screen.feed(data[i]);
+          drainScreen();
+          i += 1;
+          continue;
+        }
+
+        if (data[i] === ESC) {
+          if (i + 1 >= data.length) {
+            this.setPendingEscapeInput(data.slice(i));
+            break;
+          }
+          if (isEscIntermediateByte(data[i + 1])) {
+            let j = i + 1;
+            while (j < data.length && isEscIntermediateByte(data[j])) {
+              j += 1;
+            }
+            if (j >= data.length) {
+              if (j - i > MAX_PENDING_ESCAPE_CHARS) {
+                i = j;
+                continue;
+              }
+              this.setPendingEscapeInput(data.slice(i));
+              break;
+            }
+            i = j + 1;
+            continue;
+          }
+          this.screen.feed(data.slice(i, i + 2));
+          drainScreen();
+          i += 2;
+          continue;
+        }
+
+        const nextControl = nextReplayControlCandidate(data, i + 1);
+        const end = nextControl === -1 ? data.length : nextControl;
+        this.screen.feed(data.slice(i, end));
+        drainScreen();
+        i = end;
         continue;
       }
 
@@ -366,17 +433,7 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
 
         if (data[i + 1] === "c") {
           this.alternateScreenActive = false;
-          emitClearSeparator(false);
-          i += 2;
-          continue;
-        }
-
-        if (this.protectingClearedHistory && (data[i + 1] === "7" || data[i + 1] === "8")) {
-          i += 2;
-          continue;
-        }
-
-        if (this.protectingClearedHistory && isEscSingleCharCursorControl(data[i + 1])) {
+          enterProtectedScreen(false);
           i += 2;
           continue;
         }
@@ -387,8 +444,7 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
       flushPendingCursorHome();
       const nextControl = nextReplayControlCandidate(data, i + 1);
       const end = nextControl === -1 ? data.length : nextControl;
-      appendOutput(data.slice(i, end));
-      this.inClearCluster = false;
+      appendOutput(data.slice(i, end), true);
       i = end;
     }
 
@@ -402,9 +458,20 @@ class ReplaySafeTerminalLogSanitizerImpl implements ReplaySafeTerminalLogSanitiz
     this.discardingCsi = false;
 
     let output = "";
+    if (this.screen) {
+      const text = this.screen.finishReplayAnsi();
+      if (text) {
+        const prefix = this.pendingScreenSeparator ? "\r\n" : "";
+        this.pendingScreenSeparator = false;
+        output = prefix + text;
+        this.hasVisibleOutput = true;
+        this.lastOutputChar = output[output.length - 1];
+      }
+      return output;
+    }
+
     if (this.pendingCursorHome) {
       output = this.pendingCursorHome + this.pendingAfterCursorHome;
-      this.hasOutput = true;
       this.lastOutputChar = output[output.length - 1];
       this.pendingCursorHome = "";
       this.pendingAfterCursorHome = "";
