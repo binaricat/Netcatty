@@ -169,6 +169,20 @@ test('PR lookup expands an unqualified push destination from a branch source', {
   assert.deepEqual(await read(), { kind: 'unsupported' });
 });
 
+test('PR lookup expands a wildcard push source with no destination', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('update-ref', 'refs/remotes/origin/public-topic', 'HEAD');
+  git('branch', '--set-upstream-to=origin/public-topic');
+
+  git('config', 'remote.origin.push', 'refs/heads/*');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', 'remote.origin.push', '+refs/heads/*ic');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', 'remote.origin.push', 'refs/heads/review/*');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+});
+
 test('PR lookup resolves configured push sources by branch identity', { skip: !supported }, async t => {
   const { git, read } = createWorktree(t);
   git('commit', '--quiet', '--allow-empty', '-m', 'fixture');

@@ -17,10 +17,13 @@ async function readGitConfig(git, root, key, flags = ['--get']) {
 
 async function resolveBranchPushRef(git, root, branchRef, refspecs) {
   for (const refspec of refspecs) {
-    // Git's push atoms can omit symbolic or abbreviated sources. Ignore
-    // deletions and wildcard rules here; Git expands wildcards in the atom.
+    // Git's push atoms can omit symbolic, abbreviated, or source-only rules.
     const [source, destination] = refspec.replace(/^\+/, '').split(':', 2);
-    if (!source || source.includes('*')) continue;
+    if (!source) continue;
+    if (source.includes('*')) {
+      if (destination === undefined && matchRefspecSource(source, branchRef) !== undefined) return branchRef;
+      continue;
+    }
     let resolved;
     try {
       resolved = await git(root, ['rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', source]);
