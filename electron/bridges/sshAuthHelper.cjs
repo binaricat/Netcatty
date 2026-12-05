@@ -1089,11 +1089,9 @@ async function materializeSkPrivateKeyFile(privateKey, injected = {}) {
   const dir = await fsMod.promises.mkdtemp(pathMod.join(baseDir, "netcatty-sk-key-"));
   try {
     const keyPath = pathMod.join(dir, "id_sk");
-    // await fsMod.promises.writeFile(keyPath, privateKey, { mode: 0o600 });
     const normalizedKey = privateKey
       .replace(/\r\n/g, "\n")
       .trimEnd() + "\n";
-
     await fsMod.promises.writeFile(keyPath, normalizedKey, {
       mode: 0o600,
     });
