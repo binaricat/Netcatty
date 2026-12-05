@@ -2039,7 +2039,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
   const activeClipboardWriteStreams = new Map();
   const trackedClipboardSenders = new WeakSet();
   const ephemeralSystemTunnels = new Set();
-  const createdWindowsCredentials = new Set();
+  const createdWindowsCredentials = new Map();
   const pendingCredentialCleanups = new Set();
 
   const deleteCreatedCredential = (target) => {
@@ -2049,8 +2049,12 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     if (!windowsCredentialManager || typeof windowsCredentialManager.delete !== "function") {
       return Promise.resolve();
     }
+    const entry = createdWindowsCredentials.get(target);
+    const deleteCall = entry && entry.domainOnly === true
+      ? () => windowsCredentialManager.delete(target, { domainOnly: true })
+      : () => windowsCredentialManager.delete(target);
     const cleanupPromise = Promise.resolve()
-      .then(() => windowsCredentialManager.delete(target))
+      .then(deleteCall)
       .then((result) => {
         // Drop tracking only after a successful delete or confirmed absence.
         if (result && result.ok === true) {
@@ -2308,9 +2312,17 @@ function registerMainOsHandlers(ipcMain, options = {}) {
         && typeof windowsCredentialManager.delete === "function"
       ) {
         let shouldWrite = false;
+        let preserveGenericOnDelete = false;
         try {
           const readResult = await windowsCredentialManager.read(credTarget);
-          shouldWrite = Boolean(readResult && readResult.ok === true && readResult.exists === false);
+          if (readResult && readResult.ok === true) {
+            if (typeof readResult.existsDomain === "boolean") {
+              shouldWrite = readResult.existsDomain === false;
+              preserveGenericOnDelete = readResult.existsGeneric === true;
+            } else {
+              shouldWrite = readResult.exists === false;
+            }
+          }
         } catch {
           shouldWrite = false;
         }
@@ -2331,7 +2343,10 @@ function registerMainOsHandlers(ipcMain, options = {}) {
             });
             if (writeResult && writeResult.ok === true) {
               createdCredTarget = credTarget;
-              createdWindowsCredentials.add(credTarget);
+              const existingEntry = createdWindowsCredentials.get(credTarget);
+              createdWindowsCredentials.set(credTarget, {
+                domainOnly: Boolean(preserveGenericOnDelete || existingEntry?.domainOnly),
+              });
             }
           } catch {
             // Fall back to prompt-for-credentials behavior.
@@ -2415,7 +2430,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     if (pendingCredentialCleanups.size > 0) {
       await Promise.allSettled([...pendingCredentialCleanups]);
     }
-    for (const target of [...createdWindowsCredentials]) {
+    for (const target of [...createdWindowsCredentials.keys()]) {
       void deleteCreatedCredential(target);
     }
     if (pendingCredentialCleanups.size > 0) {

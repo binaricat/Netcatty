@@ -95,19 +95,36 @@ public static class NetcattyWinCred
         }
     }
 
+    public static int ReadDomain(string target)
+    {
+        return ReadOneType(target, CRED_TYPE_DOMAIN_PASSWORD);
+    }
+
+    public static int ReadGeneric(string target)
+    {
+        return ReadOneType(target, CRED_TYPE_GENERIC);
+    }
+
     public static int Exists(string target)
     {
-        int genericResult = ReadOneType(target, CRED_TYPE_GENERIC);
-        if (genericResult != 0)
+        int domainResult = ReadOneType(target, CRED_TYPE_DOMAIN_PASSWORD);
+        if (domainResult != 0)
         {
-            return genericResult;
+            return domainResult;
         }
-        return ReadOneType(target, CRED_TYPE_DOMAIN_PASSWORD);
+        return ReadOneType(target, CRED_TYPE_GENERIC);
     }
 
     public static int Write(string target, string username, string password)
     {
-        byte[] secretBytes = Encoding.Unicode.GetBytes(password ?? string.Empty);
+        string rawPassword = password ?? string.Empty;
+        int charByteCount = Encoding.Unicode.GetByteCount(rawPassword);
+        // Store CRED_TYPE_DOMAIN_PASSWORD as UTF-16LE with terminating NUL: (lstrlen(password) + 1) * sizeof(WCHAR).
+        byte[] secretBytes = new byte[charByteCount + 2];
+        if (rawPassword.Length > 0)
+        {
+            Encoding.Unicode.GetBytes(rawPassword, 0, rawPassword.Length, secretBytes, 0);
+        }
         IntPtr blobPtr = IntPtr.Zero;
         try
         {
@@ -119,7 +136,7 @@ public static class NetcattyWinCred
 
             CREDENTIAL cred = new CREDENTIAL();
             cred.Flags = 0;
-            cred.Type = CRED_TYPE_GENERIC;
+            cred.Type = CRED_TYPE_DOMAIN_PASSWORD;
             cred.TargetName = target;
             cred.Comment = null;
             cred.CredentialBlobSize = (uint)secretBytes.Length;
@@ -152,9 +169,9 @@ public static class NetcattyWinCred
         }
     }
 
-    public static int Delete(string target)
+    private static int DeleteOneType(string target, uint type)
     {
-        if (CredDelete(target, CRED_TYPE_GENERIC, 0))
+        if (CredDelete(target, type, 0))
         {
             return 1;
         }
@@ -164,6 +181,26 @@ public static class NetcattyWinCred
             return 0;
         }
         return err > 0 ? -err : -1;
+    }
+
+    public static int Delete(string target)
+    {
+        return Delete(target, true);
+    }
+
+    public static int Delete(string target, bool includeGeneric)
+    {
+        int domainResult = DeleteOneType(target, CRED_TYPE_DOMAIN_PASSWORD);
+        int genericResult = includeGeneric ? DeleteOneType(target, CRED_TYPE_GENERIC) : 0;
+        if (domainResult < 0)
+        {
+            return domainResult;
+        }
+        if (genericResult < 0)
+        {
+            return genericResult;
+        }
+        return (domainResult == 1 || genericResult == 1) ? 1 : 0;
     }
 }
 '@
@@ -179,15 +216,25 @@ try {
 
 try {
     if ($op -eq 'read') {
-        $rc = [NetcattyWinCred]::Exists($target)
-        if ($rc -eq 1) {
-            [Console]::Out.WriteLine('{"ok":true,"exists":true}')
-        } elseif ($rc -eq 0) {
-            [Console]::Out.WriteLine('{"ok":true,"exists":false}')
-        } else {
-            $code = -$rc
-            [Console]::Out.WriteLine(('{"ok":false,"exists":false,"errorCode":' + $code + '}'))
+        $domainRc = [NetcattyWinCred]::ReadDomain($target)
+        if ($domainRc -lt 0) {
+            $code = -$domainRc
+            [Console]::Out.WriteLine(('{"ok":false,"exists":false,"existsDomain":false,"existsGeneric":false,"errorCode":' + $code + '}'))
+            exit 0
         }
+        $genericRc = [NetcattyWinCred]::ReadGeneric($target)
+        if ($genericRc -lt 0) {
+            $code = -$genericRc
+            [Console]::Out.WriteLine(('{"ok":false,"exists":false,"existsDomain":false,"existsGeneric":false,"errorCode":' + $code + '}'))
+            exit 0
+        }
+        $existsDomain = ($domainRc -eq 1)
+        $existsGeneric = ($genericRc -eq 1)
+        $exists = ($existsDomain -or $existsGeneric)
+        $existsJson = if ($exists) { 'true' } else { 'false' }
+        $domainJson = if ($existsDomain) { 'true' } else { 'false' }
+        $genericJson = if ($existsGeneric) { 'true' } else { 'false' }
+        [Console]::Out.WriteLine(('{"ok":true,"exists":' + $existsJson + ',"existsDomain":' + $domainJson + ',"existsGeneric":' + $genericJson + '}'))
         exit 0
     }
 
@@ -208,7 +255,8 @@ try {
     }
 
     if ($op -eq 'delete') {
-        $rc = [NetcattyWinCred]::Delete($target)
+        $domainOnly = ($null -ne $req.domainOnly -and [bool]$req.domainOnly)
+        $rc = if ($domainOnly) { [NetcattyWinCred]::Delete($target, $false) } else { [NetcattyWinCred]::Delete($target) }
         if ($rc -eq 1) {
             [Console]::Out.WriteLine('{"ok":true,"deleted":true}')
         } elseif ($rc -eq 0) {

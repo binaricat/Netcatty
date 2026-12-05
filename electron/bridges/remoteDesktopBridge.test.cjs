@@ -388,7 +388,7 @@ describe("remoteDesktopBridge Windows mstsc Credential Manager lifecycle", () =>
     const defaultCredManager = {
       read: async (target) => {
         credCalls.read.push(target);
-        return { ok: true, exists: false };
+        return { ok: true, exists: false, existsDomain: false, existsGeneric: false };
       },
       write: async (entry) => {
         credCalls.write.push(entry);
@@ -519,13 +519,13 @@ describe("remoteDesktopBridge Windows mstsc Credential Manager lifecycle", () =>
     assert.deepEqual(h.credCalls.delete, ["TERMSRV/127.0.0.1:54321"]);
   });
 
-  it("does not overwrite or delete an existing TERMSRV credential and keeps prompt i:1", async () => {
+  it("does not overwrite or delete an existing DOMAIN TERMSRV credential and keeps prompt i:1", async () => {
     const credCalls = { read: [], write: [], delete: [] };
     const h = setupSystemClientHarness({
       windowsCredentialManager: {
         read: async (target) => {
           credCalls.read.push(target);
-          return { ok: true, exists: true };
+          return { ok: true, exists: true, existsDomain: true, existsGeneric: false };
         },
         write: async (entry) => {
           credCalls.write.push(entry);
@@ -557,6 +557,58 @@ describe("remoteDesktopBridge Windows mstsc Credential Manager lifecycle", () =>
 
     await h.cleanupMainOsResources();
     assert.deepEqual(credCalls.delete, []);
+  });
+
+  it("writes DOMAIN TERMSRV credential when only a pre-existing GENERIC entry exists and preserves the GENERIC entry on delete", async () => {
+    const secret = "Vaulted!GenericLeftoverPass";
+    const credCalls = { read: [], write: [], delete: [] };
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: {
+        read: async (target) => {
+          credCalls.read.push(target);
+          return { ok: true, exists: true, existsDomain: false, existsGeneric: true };
+        },
+        write: async (entry) => {
+          credCalls.write.push(entry);
+          return { ok: true };
+        },
+        delete: async (target, opts) => {
+          credCalls.delete.push({ target, opts });
+          return { ok: true, deleted: true };
+        },
+      },
+    });
+
+    const result = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.5",
+      port: 3389,
+      username: "alice",
+      domain: "CORP",
+      password: secret,
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(credCalls.read, ["TERMSRV/10.0.0.5"]);
+    assert.deepEqual(credCalls.write, [{
+      target: "TERMSRV/10.0.0.5",
+      username: "CORP\\alice",
+      password: secret,
+    }]);
+    assert.deepEqual(credCalls.delete, []);
+    assert.equal(h.openPathCalls.length, 0);
+    assert.equal(h.spawnCalls.length, 1);
+    assert.deepEqual(h.spawnCalls[0].args, [result.filePath]);
+    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:0\r?$/m);
+    assert.equal(h.writtenFiles[0].content.includes(secret), false);
+
+    // On mstsc exit, delete only the DOMAIN entry we created; do not delete the pre-existing GENERIC entry.
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(credCalls.delete, [{ target: "TERMSRV/10.0.0.5", opts: { domainOnly: true } }]);
+
+    await h.cleanupMainOsResources();
+    assert.deepEqual(credCalls.delete, [{ target: "TERMSRV/10.0.0.5", opts: { domainOnly: true } }]);
   });
 
   it("cleanupMainOsResources deletes credentials we created even if mstsc has not exited, without killing mstsc", async () => {

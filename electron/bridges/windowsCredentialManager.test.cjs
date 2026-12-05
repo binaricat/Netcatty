@@ -2,10 +2,15 @@
 
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 
 const {
+  CRED_TYPE_GENERIC,
+  CRED_TYPE_DOMAIN_PASSWORD,
+  CRED_PERSIST_SESSION,
   buildTermsRVTarget,
   formatWindowsCredentialUsername,
   resolveHelperScriptPath,
@@ -199,5 +204,70 @@ describe("createWindowsCredentialManager", () => {
     const timeoutRes = await manager4.read("TERMSRV/10.0.0.5");
     assert.equal(timeoutRes.ok, false);
     assert.equal(timeoutRes.error, "timeout");
+  });
+
+  it("supports domainOnly option on delete without changing default delete payload", async () => {
+    const delDefault = createFakePowerShellSpawner({ stdoutJson: { ok: true, deleted: true } });
+    const manager1 = createWindowsCredentialManager({
+      platform: "win32",
+      spawnImpl: delDefault.spawnImpl,
+    });
+    assert.deepEqual(await manager1.delete("TERMSRV/10.0.0.5"), { ok: true, deleted: true });
+    assert.deepEqual(JSON.parse(delDefault.calls[0].stdinText), {
+      op: "delete",
+      target: "TERMSRV/10.0.0.5",
+    });
+
+    const delDomainOnly = createFakePowerShellSpawner({ stdoutJson: { ok: true, deleted: true } });
+    const manager2 = createWindowsCredentialManager({
+      platform: "win32",
+      spawnImpl: delDomainOnly.spawnImpl,
+    });
+    assert.deepEqual(
+      await manager2.delete("TERMSRV/10.0.0.5", { domainOnly: true }),
+      { ok: true, deleted: true },
+    );
+    assert.deepEqual(JSON.parse(delDomainOnly.calls[0].stdinText), {
+      op: "delete",
+      target: "TERMSRV/10.0.0.5",
+      domainOnly: true,
+    });
+  });
+});
+
+describe("windowsCredentialManager.ps1 Win32 CredMan regression checks", () => {
+  const ps1Source = fs.readFileSync(path.join(__dirname, "windowsCredentialManager.ps1"), "utf8");
+
+  it("exports CRED_TYPE_DOMAIN_PASSWORD and writes CRED_TYPE_DOMAIN_PASSWORD with NUL-terminated UTF-16LE blob", () => {
+    assert.equal(CRED_TYPE_GENERIC, 1);
+    assert.equal(CRED_TYPE_DOMAIN_PASSWORD, 2);
+    assert.equal(CRED_PERSIST_SESSION, 1);
+
+    const writeMatch = ps1Source.match(/public static int Write\(string target, string username, string password\)[\s\S]*?(?=\n    private static int DeleteOneType|\n    public static int Delete)/);
+    assert.ok(writeMatch, "Expected Write() method in windowsCredentialManager.ps1");
+    const writeBody = writeMatch[0];
+
+    assert.match(writeBody, /cred\.Type\s*=\s*CRED_TYPE_DOMAIN_PASSWORD;/);
+    assert.doesNotMatch(writeBody, /cred\.Type\s*=\s*CRED_TYPE_GENERIC;/);
+    assert.match(writeBody, /cred\.Persist\s*=\s*CRED_PERSIST_SESSION;/);
+    assert.match(writeBody, /Encoding\.Unicode\.GetByteCount\(/);
+    assert.match(writeBody, /new byte\[charByteCount \+ 2\]/);
+    assert.match(writeBody, /finally[\s\S]*Marshal\.FreeCoTaskMem\(blobPtr\)[\s\S]*Array\.Clear\(secretBytes/);
+  });
+
+  it("deletes both CRED_TYPE_DOMAIN_PASSWORD and CRED_TYPE_GENERIC and reads both types separately", () => {
+    const deleteMatch = ps1Source.match(/private static int DeleteOneType[\s\S]*?\n\}/);
+    assert.ok(deleteMatch, "Expected Delete methods in windowsCredentialManager.ps1");
+    const deleteBody = deleteMatch[0];
+
+    assert.match(deleteBody, /CredDelete\(target,\s*type,\s*0\)/);
+    assert.match(deleteBody, /DeleteOneType\(target,\s*CRED_TYPE_DOMAIN_PASSWORD\)/);
+    assert.match(deleteBody, /DeleteOneType\(target,\s*CRED_TYPE_GENERIC\)/);
+    assert.match(deleteBody, /ERROR_NOT_FOUND/);
+
+    assert.match(ps1Source, /ReadOneType\(target,\s*CRED_TYPE_DOMAIN_PASSWORD\)/);
+    assert.match(ps1Source, /ReadOneType\(target,\s*CRED_TYPE_GENERIC\)/);
+    assert.match(ps1Source, /"existsDomain":/);
+    assert.match(ps1Source, /"existsGeneric":/);
   });
 });
