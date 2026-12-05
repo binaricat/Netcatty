@@ -81,6 +81,24 @@ test('PR lookup uses a known same-name remote branch for matching pushes', { ski
   assert.deepEqual(await read(), github('base/project', 'public-topic'));
 });
 
+test('PR lookup honors configured matching refspecs with a locally known destination', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/custom/*');
+  git('config', 'branch.topic.remote', 'origin');
+  git('config', 'branch.topic.merge', 'refs/heads/public-topic');
+  git('update-ref', 'refs/remotes/custom/public-topic', 'HEAD');
+  git('config', 'remote.origin.push', ':');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+
+  git('update-ref', 'refs/remotes/custom/topic', 'HEAD');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', 'remote.origin.push', '+:');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', '--add', 'remote.origin.fetch', '^refs/heads/top*');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+});
+
 test('PR lookup uses the inferred push remote URL without an upstream', { skip: !supported }, async t => {
   const { git, read } = createWorktree(t);
   git('commit', '--quiet', '--allow-empty', '-m', 'fixture');

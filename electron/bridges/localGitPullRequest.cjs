@@ -18,7 +18,7 @@ async function readGitConfig(git, root, key, all = false) {
 async function resolveBranchPushRef(git, root, branchRef, refspecs) {
   for (const refspec of refspecs) {
     // Git's push atoms can omit symbolic or abbreviated sources. Ignore
-    // deletions and patterns here; Git expands matching patterns in the atom.
+    // deletions and wildcard rules here; Git expands wildcards in the atom.
     const [source, destination] = refspec.replace(/^\+/, '').split(':', 2);
     if (!source || source.includes('*')) continue;
     let resolved;
@@ -33,6 +33,46 @@ async function resolveBranchPushRef(git, root, branchRef, refspecs) {
     if (resolved === branchRef) return destination ?? branchRef;
   }
   return '';
+}
+
+function matchRefspecSource(source, ref) {
+  const star = source.indexOf('*');
+  if (star === -1) return source === ref ? '' : undefined;
+  const prefix = source.slice(0, star);
+  const suffix = source.slice(star + 1);
+  if (ref.length < prefix.length + suffix.length || !ref.startsWith(prefix) || !ref.endsWith(suffix)) {
+    return undefined;
+  }
+  return ref.slice(prefix.length, ref.length - suffix.length);
+}
+
+async function hasLocalRef(git, root, ref) {
+  try {
+    await git(root, ['show-ref', '--verify', '--quiet', '--', ref]);
+    return true;
+  } catch (error) {
+    if (error.code !== 1) throw error;
+    return false;
+  }
+}
+
+async function hasFetchedBranch(git, root, remote, branchRef) {
+  // Matching needs a same-name branch on the remote. Use its locally fetched
+  // ref as evidence, including repositories with a custom fetch namespace.
+  const fetch = await readGitConfig(git, root, `remote.${remote}.fetch`, true);
+  const refspecs = fetch?.split('\0') ?? [];
+  if (refspecs.some(spec => spec.startsWith('^') && matchRefspecSource(spec.slice(1), branchRef) !== undefined)) {
+    return false;
+  }
+  for (const spec of refspecs) {
+    const [source, destination] = spec.replace(/^\+/, '').split(':', 2);
+    if (!destination) continue;
+    const matched = matchRefspecSource(source, branchRef);
+    if (matched === undefined) continue;
+    const trackingRef = destination.replace('*', () => matched);
+    if (await hasLocalRef(git, root, trackingRef)) return true;
+  }
+  return false;
 }
 
 async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, expectedBranch) {
@@ -57,7 +97,12 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
     const configuredPush = pushRef ? undefined : await readGitConfig(git, expectedRoot, `remote.${remote}.push`, true);
     let remotePushRef = pushRef;
     if (configuredPush !== undefined) {
-      remotePushRef = await resolveBranchPushRef(git, expectedRoot, branchRef, configuredPush.split('\0'));
+      const refspecs = configuredPush.split('\0');
+      remotePushRef = await resolveBranchPushRef(git, expectedRoot, branchRef, refspecs);
+      if (!remotePushRef && refspecs.some(spec => spec === ':' || spec === '+:')
+        && await hasFetchedBranch(git, expectedRoot, remote, branchRef)) {
+        remotePushRef = branchRef;
+      }
     }
     if (remotePushRef && !remotePushRef.startsWith('refs/')) {
       // The push atom is for a local branch, so infer its destination namespace
@@ -79,8 +124,7 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
         && pushTrackingRef && pushTrackingRef === upstreamTrackingRef) {
         remotePushRef = trackingRef;
       } else if (configuredPush === undefined && (pushDefault === 'current' || (pushDefault === 'matching' && pushTrackingRef))) {
-        if (pushDefault === 'current' || await git(expectedRoot, ['for-each-ref', '--count=1',
-          '--format=%(refname)', '--', pushTrackingRef]) === pushTrackingRef) {
+        if (pushDefault === 'current' || await hasLocalRef(git, expectedRoot, pushTrackingRef)) {
           remotePushRef = branchRef;
         }
       }
