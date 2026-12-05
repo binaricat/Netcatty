@@ -1950,7 +1950,7 @@ async function launchMstscWithCredentialCleanup({
   let exited = false;
   const onExit = () => {
     exited = true;
-    if (spawnConfirmed) {
+    if (spawnConfirmed && credTarget) {
       void deleteCreatedCredential(credTarget);
     }
   };
@@ -2007,7 +2007,7 @@ async function launchMstscWithCredentialCleanup({
   } catch {
     // ignore
   }
-  if (exited) {
+  if (exited && credTarget) {
     void deleteCreatedCredential(credTarget);
   }
   return true;
@@ -2302,6 +2302,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
         : "";
 
       let createdCredTarget = null;
+      let hasExistingDomainCred = false;
       if (
         platform === "win32"
         && password
@@ -2317,6 +2318,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
           const readResult = await windowsCredentialManager.read(credTarget);
           if (readResult && readResult.ok === true) {
             if (typeof readResult.existsDomain === "boolean") {
+              hasExistingDomainCred = readResult.existsDomain === true;
               shouldWrite = readResult.existsDomain === false;
               preserveGenericOnDelete = readResult.existsGeneric === true;
             } else {
@@ -2354,12 +2356,14 @@ function registerMainOsHandlers(ipcMain, options = {}) {
         }
       }
 
-      if (createdCredTarget) {
+      if (createdCredTarget || hasExistingDomainCred) {
         const autoLoginContent = setRdpPromptForCredentials(baseContent, false);
         try {
           await fsImpl.promises.writeFile(rdpPath, autoLoginContent, { encoding: "utf8", mode: 0o600 });
         } catch (writeErr) {
-          await deleteCreatedCredential(createdCredTarget);
+          if (createdCredTarget) {
+            await deleteCreatedCredential(createdCredTarget);
+          }
           throw writeErr;
         }
 
@@ -2374,9 +2378,11 @@ function registerMainOsHandlers(ipcMain, options = {}) {
           return { ok: true, filePath: rdpPath, tunnelId: ephemeralTunnelId };
         }
 
-        await deleteCreatedCredential(createdCredTarget);
-        const fallbackContent = setRdpPromptForCredentials(baseContent, true);
-        await fsImpl.promises.writeFile(rdpPath, fallbackContent, { encoding: "utf8", mode: 0o600 });
+        if (createdCredTarget) {
+          await deleteCreatedCredential(createdCredTarget);
+          const fallbackContent = setRdpPromptForCredentials(baseContent, true);
+          await fsImpl.promises.writeFile(rdpPath, fallbackContent, { encoding: "utf8", mode: 0o600 });
+        }
         const openErr = await shell.openPath(rdpPath);
         if (openErr) {
           return { ok: false, error: openErr, filePath: rdpPath, tunnelId: ephemeralTunnelId };
