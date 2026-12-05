@@ -22,7 +22,7 @@ function createWorktree(t) {
   return { root, child, git, read };
 }
 
-const github = (repository, branch) => ({ kind: 'github', repository, branch });
+const github = (repository, branch) => ({ kind: 'github', repositories: [repository], branch });
 
 test('PR lookup resolves tracking and push branches from the actual local worktree', { skip: !supported }, async t => {
   const { root, child, git, read } = createWorktree(t);
@@ -176,6 +176,33 @@ test('PR lookup honors push auto-setup without an upstream', { skip: !supported 
   git('config', '--unset', 'remote.origin.push');
   git('config', 'push.autoSetupRemote', 'false');
   assert.deepEqual(await read(), github('base/project', 'topic'));
+});
+
+test('PR lookup ignores a merge setting without a branch remote', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('config', 'branch.topic.merge', 'refs/heads/public-topic');
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+  git('config', 'push.default', 'upstream');
+  assert.deepEqual(await read(), github('base/project', 'topic'));
+  git('config', 'push.autoSetupRemote', 'true');
+  assert.deepEqual(await read(), github('fork/project', 'topic'));
+});
+
+test('PR lookup collects distinct GitHub push URLs in Git configuration order', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('config', 'push.default', 'current');
+  git('config', '--add', 'remote.origin.url', 'git@github.com:Fork/Project.git');
+  assert.deepEqual(await read(), { kind: 'github', repositories: ['base/project', 'fork/project'], branch: 'topic' });
+
+  for (const url of ['https://gitlab.com/third/project', 'git@github.com:Fork/Project.git',
+    'https://github.com/fork/project', 'ssh://git@github.com:22/Other/Project.git']) {
+    git('config', '--add', 'remote.origin.pushurl', url);
+  }
+  assert.deepEqual(await read(), { kind: 'github', repositories: ['fork/project', 'other/project'], branch: 'topic' });
+  git('config', 'push.default', 'nothing');
+  assert.deepEqual(await read(), github('base/project', 'topic'), 'fallback uses the first fetch URL');
 });
 
 test('PR lookup preserves the upstream branch when the push URL differs', { skip: !supported }, async t => {

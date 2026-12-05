@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const { createGitHubPullRequestReader } = require('./githubPullRequests.cjs');
 const { githubRemoteRepository } = require('../../domain/terminalPullRequest.cjs');
 
-const context = { repository: 'fork/abc', branch: 'topic/a+b' };
+const context = { repositories: ['fork/abc'], branch: 'topic/a+b' };
 const parent = { full_name: 'ForkParent/abc', private: false };
 const source = { full_name: 'Original/abc', private: false };
 const repo = { full_name: 'Fork/ABC', private: false, parent, source };
@@ -73,6 +73,25 @@ test('lookups share in-flight results and cache by repository and branch with ex
   assert.deepEqual(await read(context), a);
   assert.equal(paths.length, 8);
   assert.equal(paths.filter(path => path === '/repos/fork/abc').length, 1);
+});
+
+test('ordered GitHub push targets can find a match after a failed or empty repository lookup', async () => {
+  const paths = [];
+  const read = createGitHubPullRequestReader({ fetchImpl: async value => {
+    const { pathname } = new URL(value);
+    paths.push(pathname);
+    if (pathname === '/repos/private/abc') return Response.json({ full_name: 'private/abc', private: true });
+    if (pathname === '/repos/empty/abc') return Response.json({ full_name: 'empty/abc', private: false });
+    if (pathname === '/repos/empty/abc/pulls') return Response.json([]);
+    if (pathname === '/repos/fork/abc') return Response.json({ full_name: 'fork/abc', private: false });
+    if (pathname === '/repos/fork/abc/pulls') return Response.json([pull(7, 'fork/abc', context.branch, 'fork/abc')]);
+    assert.fail(`Unexpected request: ${pathname}`);
+  } });
+  const result = await read({ ...context, repositories: ['private/abc', 'empty/abc', 'fork/abc', 'later/abc'] });
+  assert.equal(result.number, 7);
+  assert.deepEqual(paths, ['/repos/private/abc', '/repos/empty/abc', '/repos/empty/abc/pulls', '/repos/fork/abc', '/repos/fork/abc/pulls']);
+  assert.equal((await read({ ...context, repositories: ['empty/abc', 'private/abc'] })).kind, 'unavailable');
+  assert.equal((await read({ ...context, repositories: ['empty/abc'] })).kind, 'none');
 });
 
 test('offline, HTTP errors, private repositories and rate limits are distinct from no PR', async () => {

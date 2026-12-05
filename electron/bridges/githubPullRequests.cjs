@@ -105,8 +105,8 @@ function createGitHubPullRequestReader({ fetchImpl = fetch, isOnline = () => tru
     return none;
   }
 
-  return async ({ repository, branch }) => {
-    if (githubRepository(repository) !== repository || typeof branch !== 'string' || !branch) return unavailable;
+  async function readRepository(repository, branch) {
+    if (githubRepository(repository) !== repository) return unavailable;
     if (!isOnline()) return offline;
     const key = JSON.stringify([repository, branch]);
     const entry = results.get(key);
@@ -127,6 +127,17 @@ function createGitHubPullRequestReader({ fetchImpl = fetch, isOnline = () => tru
     })().finally(() => lookups.delete(key));
     lookups.set(key, lookup);
     return lookup;
+  }
+
+  return async ({ repositories, branch }) => {
+    if (!Array.isArray(repositories) || !repositories.length || typeof branch !== 'string' || !branch) return unavailable;
+    let firstError;
+    for (const repository of repositories) {
+      const result = await readRepository(repository, branch);
+      if (result.kind === 'pull-request') return result;
+      if (result.kind !== 'none') firstError ??= result;
+    }
+    return firstError ?? none;
   };
 }
 
