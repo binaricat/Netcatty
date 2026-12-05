@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { terminalDataToPlainText } from "@/domain/terminalLogSanitizer.shared.cjs";
+import {
+  terminalDataToHtmlContent,
+  terminalDataToPlainText,
+} from "@/domain/terminalLogSanitizer.shared.cjs";
 import {
   createReplaySafeTerminalLog,
   createReplaySafeTerminalLogSanitizer,
@@ -390,4 +393,43 @@ test("post-clear virtual screen preserves SGR colors for LogView and bounds buff
   assert.equal(plain.startsWith("before\n\nline-0\n"), true);
   assert.equal(plain.endsWith("line-1198\nline-1199"), true);
   assert.equal(plain.includes("line-999\nline-1000\nline-1001"), true);
+});
+
+test("successive ED2 + CUP clears preserve every cleared screen in order", () => {
+  const input = "old\r\n\x1b[2Jone\r\n\x1b[2J\x1b[Htwo\r\n\x1b[2J\x1b[Hthree\r\n\x1b[2J\x1b[Hfour\r\n";
+  const log = createReplaySafeTerminalLog(input);
+
+  assert.equal(log, "old\r\n\r\none\r\n\r\ntwo\r\n\r\nthree\r\n\r\nfour\r\n");
+  assert.equal(terminalDataToPlainText(log), "old\n\none\n\ntwo\n\nthree\n\nfour");
+});
+
+test("pre-clear SGR state is synchronized across virtual-screen handoff", () => {
+  const resetAfterClear = createReplaySafeTerminalLog("\x1b[31mold\r\n\x1b[2J\x1b[0mnew\r\n");
+  assert.equal(resetAfterClear, "\x1b[31mold\r\n\x1b[0m\r\nnew\r\n");
+  assert.equal(
+    terminalDataToHtmlContent(resetAfterClear),
+    '<span style="color: var(--ansi-1, #cd3131)">old</span>\n\nnew',
+  );
+
+  const carriedAcrossClear = createReplaySafeTerminalLog(
+    "\x1b[31mold\r\n\x1b[2Jstill-red\r\n\x1b[0mplain\r\n",
+  );
+  assert.equal(
+    terminalDataToHtmlContent(carriedAcrossClear),
+    '<span style="color: var(--ansi-1, #cd3131)">old</span>\n\n<span style="color: var(--ansi-1, #cd3131)">still-red</span>\nplain',
+  );
+
+  const resetByRis = createReplaySafeTerminalLog("\x1b[31mold\r\n\x1bcnew\r\n");
+  assert.equal(
+    terminalDataToHtmlContent(resetByRis),
+    '<span style="color: var(--ansi-1, #cd3131)">old</span>\n\nnew',
+  );
+
+  const queuedSgrBeforeClear = createReplaySafeTerminalLog(
+    "\x1b[H\x1b[31mstay\r\n\x1b[2J\x1b[0mnew\r\n",
+  );
+  assert.equal(
+    terminalDataToHtmlContent(queuedSgrBeforeClear),
+    '<span style="color: var(--ansi-1, #cd3131)">stay</span>\n\nnew',
+  );
 });

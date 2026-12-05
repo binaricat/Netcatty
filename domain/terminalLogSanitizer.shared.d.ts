@@ -5,6 +5,14 @@ interface ReplayAnsiSegment {
 
 interface SharedTerminalTextRendererOptions {
   alternateScreenActive?: boolean;
+  preserveClearedScreens?: boolean;
+}
+
+interface ReplaySgrTracker {
+  apply(params: string): void;
+  hasActiveStyle(): boolean;
+  toAnsiSgr(): string;
+  reset(): void;
 }
 
 interface SharedTerminalTextRenderer {
@@ -26,6 +34,7 @@ declare module "./terminalLogSanitizer.shared.cjs" {
   export function createTerminalTextRenderer(
     options?: SharedTerminalTextRendererOptions,
   ): SharedTerminalTextRenderer;
+  export function createReplaySgrTracker(): ReplaySgrTracker;
   export function terminalDataToPlainText(terminalData: string): string;
   export function terminalDataToHtmlContent(terminalData: string): string;
 }
@@ -34,6 +43,7 @@ declare module "@/domain/terminalLogSanitizer.shared.cjs" {
   export function createTerminalTextRenderer(
     options?: SharedTerminalTextRendererOptions,
   ): SharedTerminalTextRenderer;
+  export function createReplaySgrTracker(): ReplaySgrTracker;
   export function terminalDataToPlainText(terminalData: string): string;
   export function terminalDataToHtmlContent(terminalData: string): string;
 }

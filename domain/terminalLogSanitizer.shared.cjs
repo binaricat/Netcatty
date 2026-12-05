@@ -75,6 +75,7 @@ class TerminalTextRenderer {
     this.pendingClearedScreen = null;
     // Seed when a session log starts while vim/less is already on the alternate buffer.
     this.alternateScreenActive = options.alternateScreenActive === true;
+    this.preserveClearedScreens = options.preserveClearedScreens === true;
   }
 
   feed(input, timestamp) {
@@ -116,7 +117,7 @@ class TerminalTextRenderer {
 
     drainCommitted();
 
-    if (this.lines.length > maxBufferedLines && this.pendingClearedScreen) {
+    if (this.pendingClearedScreen) {
       this.#commitPendingClearedScreen();
       drainCommitted();
     }
@@ -321,6 +322,9 @@ class TerminalTextRenderer {
   #applyRisReset() {
     this.alternateScreenActive = false;
     this.style = createDefaultStyle();
+    if (this.preserveClearedScreens && this.pendingClearedScreen) {
+      this.#commitPendingClearedScreen();
+    }
     this.pendingClearedScreen = null;
 
     // Drop trailing blank rows so "before\\n" + RIS does not leave an empty
@@ -440,58 +444,7 @@ class TerminalTextRenderer {
   #applySgr(values) {
     // Cells share style snapshots. Copy before SGR mutations so earlier output
     // (including preserved cleared screens) keeps its original appearance.
-    this.style = { ...this.style };
-    const codes = values.length > 0 ? values : [0];
-
-    for (let i = 0; i < codes.length; i += 1) {
-      const code = codes[i] ?? 0;
-
-      if (code === 0) {
-        this.style = createDefaultStyle();
-      } else if (code === 1) {
-        this.style.bold = true;
-      } else if (code === 3) {
-        this.style.italic = true;
-      } else if (code === 4) {
-        this.style.underline = true;
-      } else if (code === 7) {
-        this.style.inverse = true;
-      } else if (code === 22) {
-        this.style.bold = false;
-      } else if (code === 23) {
-        this.style.italic = false;
-      } else if (code === 24) {
-        this.style.underline = false;
-      } else if (code === 27) {
-        this.style.inverse = false;
-      } else if (code >= 30 && code <= 37) {
-        this.style.fg = ansiColorVar(code - 30);
-      } else if (code === 39) {
-        this.style.fg = null;
-      } else if (code >= 40 && code <= 47) {
-        this.style.bg = ansiColorVar(code - 40);
-      } else if (code === 49) {
-        this.style.bg = null;
-      } else if (code >= 90 && code <= 97) {
-        this.style.fg = ansiColorVar(8 + code - 90);
-      } else if (code >= 100 && code <= 107) {
-        this.style.bg = ansiColorVar(8 + code - 100);
-      } else if ((code === 38 || code === 48) && codes[i + 1] === 5) {
-        const color = colorFromAnsi256(codes[i + 2]);
-        if (color) {
-          if (code === 38) this.style.fg = color;
-          else this.style.bg = color;
-        }
-        i += 2;
-      } else if ((code === 38 || code === 48) && codes[i + 1] === 2) {
-        const color = colorFromRgb(codes[i + 2], codes[i + 3], codes[i + 4]);
-        if (color) {
-          if (code === 38) this.style.fg = color;
-          else this.style.bg = color;
-        }
-        i += 4;
-      }
-    }
+    this.style = applySgrCodes(this.style, values).style;
   }
 
   #writeText(text) {
@@ -618,6 +571,14 @@ class TerminalTextRenderer {
   }
 
   #clearCurrentLogScreen({ keepPending = false } = {}) {
+    if (
+      keepPending &&
+      this.preserveClearedScreens &&
+      this.pendingClearedScreen &&
+      this.#currentLogScreenHasContent()
+    ) {
+      this.#commitPendingClearedScreen();
+    }
     const targetRow = this.row;
     if (keepPending && this.#currentLogScreenHasContent()) {
       this.pendingClearedScreen = {
@@ -858,9 +819,41 @@ function createTerminalTextRenderer(options = {}) {
   return new TerminalTextRenderer(options);
 }
 
+function createReplaySgrTracker() {
+  let style = createDefaultStyle();
+  let hasUnmodeledSgr = false;
+
+  return {
+    apply(params) {
+      const values = params === ""
+        ? []
+        : params.split(";").map((part) => {
+          if (part === "") return undefined;
+          if (!/^\d+$/.test(part)) return NaN;
+          return Number.parseInt(part, 10);
+        });
+      const result = applySgrCodes(style, values);
+      style = result.style;
+      if (result.sawReset) hasUnmodeledSgr = result.sawUnmodeled;
+      else if (result.sawUnmodeled) hasUnmodeledSgr = true;
+    },
+    hasActiveStyle() {
+      return hasUnmodeledSgr || !isDefaultStyle(style);
+    },
+    toAnsiSgr() {
+      return isDefaultStyle(style) ? "" : styleToAnsiSgr(style, false);
+    },
+    reset() {
+      style = createDefaultStyle();
+      hasUnmodeledSgr = false;
+    },
+  };
+}
+
 module.exports = {
   TerminalTextRenderer,
   createTerminalTextRenderer,
+  createReplaySgrTracker,
   terminalDataToHtmlContent,
   terminalDataToPlainText,
   terminalCursorLine,
@@ -868,6 +861,69 @@ module.exports = {
   renderCursorBoundScreenText,
   alternateScreenActiveAfter,
 };
+
+function applySgrCodes(currentStyle, values) {
+  let style = { ...currentStyle };
+  let sawUnmodeled = false;
+  let sawReset = false;
+  const codes = values.length > 0 ? values : [0];
+
+  for (let i = 0; i < codes.length; i += 1) {
+    const code = codes[i] ?? 0;
+
+    if (code === 0) {
+      style = createDefaultStyle();
+      sawUnmodeled = false;
+      sawReset = true;
+    } else if (code === 1) {
+      style.bold = true;
+    } else if (code === 3) {
+      style.italic = true;
+    } else if (code === 4) {
+      style.underline = true;
+    } else if (code === 7) {
+      style.inverse = true;
+    } else if (code === 22) {
+      style.bold = false;
+    } else if (code === 23) {
+      style.italic = false;
+    } else if (code === 24) {
+      style.underline = false;
+    } else if (code === 27) {
+      style.inverse = false;
+    } else if (code >= 30 && code <= 37) {
+      style.fg = ansiColorVar(code - 30);
+    } else if (code === 39) {
+      style.fg = null;
+    } else if (code >= 40 && code <= 47) {
+      style.bg = ansiColorVar(code - 40);
+    } else if (code === 49) {
+      style.bg = null;
+    } else if (code >= 90 && code <= 97) {
+      style.fg = ansiColorVar(8 + code - 90);
+    } else if (code >= 100 && code <= 107) {
+      style.bg = ansiColorVar(8 + code - 100);
+    } else if ((code === 38 || code === 48) && codes[i + 1] === 5) {
+      const color = colorFromAnsi256(codes[i + 2]);
+      if (color) {
+        if (code === 38) style.fg = color;
+        else style.bg = color;
+      }
+      i += 2;
+    } else if ((code === 38 || code === 48) && codes[i + 1] === 2) {
+      const color = colorFromRgb(codes[i + 2], codes[i + 3], codes[i + 4]);
+      if (color) {
+        if (code === 38) style.fg = color;
+        else style.bg = color;
+      }
+      i += 4;
+    } else {
+      sawUnmodeled = true;
+    }
+  }
+
+  return { style, sawUnmodeled, sawReset };
+}
 
 function createDefaultStyle() {
   return {

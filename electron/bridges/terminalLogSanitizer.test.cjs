@@ -437,3 +437,18 @@ test("pending cleared-screen clones share immutable styles but retain independen
   assert.equal(renderer.toString({ includePendingClearedScreen: true }), "first\nold\n\nnew");
   assert.equal(renderer.toHtmlContent({ includePendingClearedScreen: true }), 'first\n<span style="color: var(--ansi-1, #cd3131)">old</span>\n\n<span style="color: var(--ansi-2, #0dbc79)">new</span>');
 });
+
+test("preserveClearedScreens commits pending ED2 history before subsequent display clears", () => {
+  const input = "old\r\n\x1b[2Jone\r\n\x1b[2J\x1b[Htwo\r\n\x1b[2J\x1b[Hthree\r\n\x1b[2J\x1b[Hfour\r\n";
+
+  const fullRenderer = createTerminalTextRenderer({ preserveClearedScreens: true });
+  fullRenderer.feed(input);
+  assert.equal(fullRenderer.finish(), "old\n\none\n\ntwo\n\nthree\n\nfour");
+
+  const replayRenderer = createTerminalTextRenderer({ preserveClearedScreens: true });
+  replayRenderer.feed(input);
+  const drained = replayRenderer.drainReplayAnsi().map((segment) => segment.text);
+  const tail = replayRenderer.finishReplayAnsi();
+  const combined = `${drained.join("\r\n")}\r\n${tail}`;
+  assert.equal(terminalDataToPlainText(combined), "old\n\none\n\ntwo\n\nthree\n\nfour");
+});
