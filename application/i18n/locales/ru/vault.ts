@@ -922,7 +922,7 @@ export const ruVaultMessages: Messages = {
   'hostDetails.systemSshAgent': 'Использовать системный SSH-агент для входа',
   'hostDetails.systemSshAgent.desc': 'Использовать ключи, разблокированные macOS, Linux, Windows, 1Password или другим совместимым агентом',
   'hostDetails.systemSshAgent.socket': 'Сокет агента',
-  'hostDetails.systemSshAgent.socket.desc': 'Оставьте пустым, чтобы использовать SSH_AUTH_SOCK',
+  'hostDetails.systemSshAgent.socket.desc': 'Оставьте пустым для автоопределения SSH_AUTH_SOCK, если задан; в macOS также проверяет сокет агента Bitwarden',
   'hostDetails.systemSshAgent.identitiesOnly': 'Только настроенные ключи',
   'hostDetails.systemSshAgent.identitiesOnly.desc': 'Использовать ключи агента, соответствующие открытым ключам этого хоста. Чтобы использовать агент без локального открытого ключа, выберите автоматическую аутентификацию и отключите эту настройку.',
   'hostDetails.systemSshAgent.notRunning': 'Системный SSH-агент недоступен',

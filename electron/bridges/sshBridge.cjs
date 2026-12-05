@@ -165,7 +165,7 @@ async function getAvailableAgentSocket() {
     return agentStatus.running ? WIN_SSH_AGENT_PIPE : null;
   }
 
-  return getSshAgentSocket();
+  return getAvailableSystemAgentSocket();
 }
 
 const SSH_DEBUG_REDACTED_KEYS = new Set([
