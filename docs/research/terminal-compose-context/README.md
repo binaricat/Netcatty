@@ -19,4 +19,6 @@
 | GNU Screen | 待接入活动窗口的 cwd 和空提示符 | 待目录层接入后适配 | 待适配 | 待适配 | 待实现 |
 | tmux | 待评估活动 pane 的 cwd 和空提示符 | 待适配 | 待适配 | 待适配 | 待实现 |
 
+Pull Request Chip 已通过 macOS 和 Ubuntu 26.04 ARM64 虚拟机的桌面端人工验收。测试范围见 [Pull Request 首版范围](chips/pull-request.md#首版范围)。
+
 其他本地 POSIX shell 的目录浏览取决于 cwd 识别。Git Chip 需要已确认的 cwd，目录和分支的命令操作还需要识别空提示符。各类路径与启动方式的细节见 [Directory Picker 跨平台设计](chips/directory-picker/cross-platform.md)。

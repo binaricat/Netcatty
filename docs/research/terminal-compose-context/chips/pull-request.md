@@ -4,7 +4,7 @@
 
 在 macOS 和 Linux 本地直接 shell 的 Compose Bar 中，查询当前 GitHub 分支关联的开放 PR。Chip 显示编号和开放／草稿状态，点击后在浏览器打开。查询中、无开放 PR、离线、限流和查询失败各有独立状态。工作树之外、分离的 HEAD、未产生首个提交的分支和不支持的 remote 会隐藏 Chip。
 
-macOS 已在 Electron 中用真实 GitHub 仓库验证 fork、跨仓库同名分支和离开工作树时的行为。Linux 的本地直接 shell 已接入，桌面端实机验证待补。
+已通过 macOS 本地直接 shell 和 Ubuntu 26.04 ARM64 虚拟机本地 Bash 的桌面端人工验收。验收使用公开 GitHub 仓库，覆盖 fork PR 查询与打开、切换分支、跨仓库同名分支和离开工作树。
 
 ## 匹配规则
 
