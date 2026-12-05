@@ -657,3 +657,33 @@ test("FIDO IdentityFile probing expands OpenSSH tokens with the connection conte
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test("materializeSkPrivateKeyFile normalizes SK key line endings", async () => {
+  const pem = makeSkPrivatePem(SK_ECDSA_NISTP256);
+
+  const inputs = [
+    pem.trimEnd(),
+    pem.replace(/\n/g, "\r\n"),
+    pem.replace(/\n/g, "\r\n").trimEnd(),
+  ];
+
+  for (const input of inputs) {
+    const result = await materializeSkPrivateKeyFile(input, {
+      fs,
+      os,
+      path,
+      tempDirBridge: { getTempDir: () => os.tmpdir() },
+    });
+
+    try {
+      const written = fs.readFileSync(result.keyPath, "utf8");
+      assert.equal(written, pem);
+    } finally {
+      fs.rmSync(result.cleanupDir, {
+        recursive: true,
+        force: true,
+      });
+    }
+  }
+});
