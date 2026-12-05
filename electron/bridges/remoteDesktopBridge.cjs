@@ -1950,7 +1950,7 @@ async function launchMstscWithCredentialCleanup({
   let exited = false;
   const onExit = () => {
     exited = true;
-    if (spawnConfirmed) {
+    if (spawnConfirmed && credTarget) {
       void deleteCreatedCredential(credTarget);
     }
   };
@@ -2007,7 +2007,7 @@ async function launchMstscWithCredentialCleanup({
   } catch {
     // ignore
   }
-  if (exited) {
+  if (exited && credTarget) {
     void deleteCreatedCredential(credTarget);
   }
   return true;
@@ -2039,7 +2039,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
   const activeClipboardWriteStreams = new Map();
   const trackedClipboardSenders = new WeakSet();
   const ephemeralSystemTunnels = new Set();
-  const createdWindowsCredentials = new Set();
+  const createdWindowsCredentials = new Map();
   const pendingCredentialCleanups = new Set();
 
   const deleteCreatedCredential = (target) => {
@@ -2049,8 +2049,12 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     if (!windowsCredentialManager || typeof windowsCredentialManager.delete !== "function") {
       return Promise.resolve();
     }
+    const entry = createdWindowsCredentials.get(target);
+    const deleteCall = entry && entry.domainOnly === true
+      ? () => windowsCredentialManager.delete(target, { domainOnly: true })
+      : () => windowsCredentialManager.delete(target);
     const cleanupPromise = Promise.resolve()
-      .then(() => windowsCredentialManager.delete(target))
+      .then(deleteCall)
       .then((result) => {
         // Drop tracking only after a successful delete or confirmed absence.
         if (result && result.ok === true) {
@@ -2298,6 +2302,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
         : "";
 
       let createdCredTarget = null;
+      let hasExistingDomainCred = false;
       if (
         platform === "win32"
         && password
@@ -2308,9 +2313,18 @@ function registerMainOsHandlers(ipcMain, options = {}) {
         && typeof windowsCredentialManager.delete === "function"
       ) {
         let shouldWrite = false;
+        let preserveGenericOnDelete = false;
         try {
           const readResult = await windowsCredentialManager.read(credTarget);
-          shouldWrite = Boolean(readResult && readResult.ok === true && readResult.exists === false);
+          if (readResult && readResult.ok === true) {
+            if (typeof readResult.existsDomain === "boolean") {
+              hasExistingDomainCred = readResult.existsDomain === true;
+              shouldWrite = readResult.existsDomain === false;
+              preserveGenericOnDelete = readResult.existsGeneric === true;
+            } else {
+              shouldWrite = readResult.exists === false;
+            }
+          }
         } catch {
           shouldWrite = false;
         }
@@ -2331,7 +2345,10 @@ function registerMainOsHandlers(ipcMain, options = {}) {
             });
             if (writeResult && writeResult.ok === true) {
               createdCredTarget = credTarget;
-              createdWindowsCredentials.add(credTarget);
+              const existingEntry = createdWindowsCredentials.get(credTarget);
+              createdWindowsCredentials.set(credTarget, {
+                domainOnly: Boolean(preserveGenericOnDelete || existingEntry?.domainOnly),
+              });
             }
           } catch {
             // Fall back to prompt-for-credentials behavior.
@@ -2339,12 +2356,14 @@ function registerMainOsHandlers(ipcMain, options = {}) {
         }
       }
 
-      if (createdCredTarget) {
+      if (createdCredTarget || hasExistingDomainCred) {
         const autoLoginContent = setRdpPromptForCredentials(baseContent, false);
         try {
           await fsImpl.promises.writeFile(rdpPath, autoLoginContent, { encoding: "utf8", mode: 0o600 });
         } catch (writeErr) {
-          await deleteCreatedCredential(createdCredTarget);
+          if (createdCredTarget) {
+            await deleteCreatedCredential(createdCredTarget);
+          }
           throw writeErr;
         }
 
@@ -2359,9 +2378,11 @@ function registerMainOsHandlers(ipcMain, options = {}) {
           return { ok: true, filePath: rdpPath, tunnelId: ephemeralTunnelId };
         }
 
-        await deleteCreatedCredential(createdCredTarget);
-        const fallbackContent = setRdpPromptForCredentials(baseContent, true);
-        await fsImpl.promises.writeFile(rdpPath, fallbackContent, { encoding: "utf8", mode: 0o600 });
+        if (createdCredTarget) {
+          await deleteCreatedCredential(createdCredTarget);
+          const fallbackContent = setRdpPromptForCredentials(baseContent, true);
+          await fsImpl.promises.writeFile(rdpPath, fallbackContent, { encoding: "utf8", mode: 0o600 });
+        }
         const openErr = await shell.openPath(rdpPath);
         if (openErr) {
           return { ok: false, error: openErr, filePath: rdpPath, tunnelId: ephemeralTunnelId };
@@ -2415,7 +2436,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     if (pendingCredentialCleanups.size > 0) {
       await Promise.allSettled([...pendingCredentialCleanups]);
     }
-    for (const target of [...createdWindowsCredentials]) {
+    for (const target of [...createdWindowsCredentials.keys()]) {
       void deleteCreatedCredential(target);
     }
     if (pendingCredentialCleanups.size > 0) {
