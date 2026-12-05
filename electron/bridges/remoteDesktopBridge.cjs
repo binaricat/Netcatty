@@ -14,7 +14,7 @@ const {
   probeTcpConnectRtt,
 } = require("./rdpCleanPathProxy.cjs");
 const { registerRdpdrHandlers } = require("./remoteDesktopRdpdrBridge.cjs");
-const { createProxySocket } = require("./proxyUtils.cjs");
+const { createProxySocket, createVpnSocket, validateJumpChainVpnConfig } = require("./proxyUtils.cjs");
 const { safeSend } = require("./ipcUtils.cjs");
 const { openBoundedForwardOutCallback } = require("./boundedSshChannelOpen.cjs");
 const { probeRemoteDesktop } = require("./remoteDesktopProbe.cjs");
@@ -525,6 +525,13 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
   const targetHost = config.tunnelTargetHost || "127.0.0.1";
   const targetPort = Number(config.port);
   const timeoutMs = Number(config.connectTimeoutMs) || DEFAULT_CONNECT_TIMEOUT_MS;
+  const baseJumps = Array.isArray(sshCfg.jumpHosts)
+    ? sshCfg.jumpHosts
+    : Array.isArray(config.jumpHosts)
+      ? config.jumpHosts
+      : [];
+  const vpnConfig = sshCfg.vpnConfig || config.vpnConfig;
+  validateJumpChainVpnConfig(baseJumps, vpnConfig);
 
   // 1. Try reusing an active pooled SSH transport for this host (shared with terminal/SFTP/PF).
   try {
@@ -537,7 +544,8 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
       keyId: sshCfg.keyId,
       identityId: sshCfg.identityId,
       proxy: sshCfg.proxy || config.proxy,
-      jumpHosts: sshCfg.jumpHosts || config.jumpHosts,
+      vpnConfig,
+      jumpHosts: baseJumps,
       agentForwarding: false,
       protocol: "ssh",
       sftpSudo: false,
@@ -607,11 +615,6 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
     verifyHostKeys: sshCfg.verifyHostKeys,
     proxy: sshCfg.proxy || config.proxy,
   };
-  const baseJumps = Array.isArray(sshCfg.jumpHosts)
-    ? sshCfg.jumpHosts
-    : Array.isArray(config.jumpHosts)
-      ? config.jumpHosts
-      : [];
   const fullChain = [...baseJumps, companionHop];
   const chainResult = await connectThroughChain(
     event,
@@ -621,6 +624,7 @@ async function dialThroughCompanionSsh(event, config, sessionId) {
       knownHosts: config.knownHosts || sshCfg.knownHosts,
       verifyHostKeys: config.verifyHostKeys ?? sshCfg.verifyHostKeys,
       proxy: sshCfg.proxy || config.proxy,
+      vpnConfig,
       sessionId,
       _keyboardInteractiveScope: "external",
     },
@@ -660,6 +664,7 @@ async function defaultDialRemoteDesktop(event, config, sessionId) {
         knownHosts: config.knownHosts,
         verifyHostKeys: config.verifyHostKeys,
         proxy: config.proxy,
+        vpnConfig: config.vpnConfig,
         sessionId,
         _keyboardInteractiveScope: "external",
       },
@@ -678,9 +683,11 @@ async function defaultDialRemoteDesktop(event, config, sessionId) {
     };
   }
 
-  // (b) Proxy (SOCKS5 / HTTP CONNECT / ProxyCommand)
-  if (config.proxy && config.proxy.type) {
-    const sock = await createProxySocket(config.proxy, targetHost, targetPort, { timeoutMs });
+  // (b) Proxy and/or VPN (SOCKS5 / HTTP CONNECT / ProxyCommand / OpenVPN)
+  if ((config.proxy && config.proxy.type) || config.vpnConfig) {
+    const sock = (config.proxy && config.proxy.type)
+      ? await createProxySocket(config.proxy, targetHost, targetPort, { timeoutMs, vpnConfig: config.vpnConfig })
+      : await createVpnSocket(config.vpnConfig, targetHost, targetPort, { timeoutMs });
     return {
       stream: sock,
       serverAddr: `${targetHost}:${targetPort}`,
@@ -701,6 +708,7 @@ function isDirectRemoteDesktopConfig(config) {
   if (config.tunnelViaHostSsh === true && config.sshTunnelConfig) return false;
   if (Array.isArray(config.jumpHosts) && config.jumpHosts.length > 0) return false;
   if (config.proxy && config.proxy.type) return false;
+  if (config.vpnConfig) return false;
   return true;
 }
 
@@ -2039,6 +2047,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
   const activeClipboardWriteStreams = new Map();
   const trackedClipboardSenders = new WeakSet();
   const ephemeralSystemTunnels = new Set();
+  const ephemeralVpnRelays = new Set();
   const createdWindowsCredentials = new Set();
   const pendingCredentialCleanups = new Set();
 
@@ -2213,11 +2222,18 @@ function registerMainOsHandlers(ipcMain, options = {}) {
           addKeysToAgent: sshCfg.addKeysToAgent,
           useKeychain: sshCfg.useKeychain,
           proxy: sshCfg.proxy || payload.proxy,
+          vpnConfig: sshCfg.vpnConfig || payload.vpnConfig,
           jumpHosts: sshCfg.jumpHosts || jumpHosts,
           knownHosts: payload.knownHosts || sshCfg.knownHosts,
           verifyHostKeys: payload.verifyHostKeys ?? sshCfg.verifyHostKeys,
         };
       } else {
+        // Reject incompatible non-first jump-hop VPN assignments before splitting.
+        try {
+          validateJumpChainVpnConfig(jumpHosts, payload.vpnConfig);
+        } catch (error) {
+          return { ok: false, error: error.message };
+        }
         // Use the last jump host as the SSH forwarder to the final VNC/RDP target.
         const lastJump = jumpHosts[jumpHosts.length - 1];
         const priorJumps = jumpHosts.slice(0, -1);
@@ -2244,6 +2260,7 @@ function registerMainOsHandlers(ipcMain, options = {}) {
           addKeysToAgent: lastJump.addKeysToAgent,
           useKeychain: lastJump.useKeychain,
           proxy: lastJump.proxy || payload.proxy,
+          vpnConfig: priorJumps.length === 0 ? (lastJump.vpnConfig || payload.vpnConfig) : payload.vpnConfig,
           jumpHosts: priorJumps,
           knownHosts: payload.knownHosts,
           verifyHostKeys: payload.verifyHostKeys,
@@ -2266,6 +2283,41 @@ function registerMainOsHandlers(ipcMain, options = {}) {
       ephemeralSystemTunnels.add(tunnelId);
       targetHost = "127.0.0.1";
       targetPort = pfResult.localPort;
+    } else if (payload.vpnConfig) {
+      const relayId = `rd-vpn-${crypto.randomUUID()}`;
+      const relayPayload = {
+        relayId,
+        vpnConfig: payload.vpnConfig,
+        remoteHost: targetHost,
+        remotePort: targetPort,
+        ...(payload.proxy ? { proxy: payload.proxy } : {}),
+      };
+      let relayResult;
+      try {
+        if (terminalWorkerManager) {
+          relayResult = await terminalWorkerManager.request("netcatty:vpn:startRelay", relayPayload, {
+            webContentsId: event?.sender?.id,
+          });
+        } else {
+          const { defaultVpnTunnelPool } = require("./vpnBridge/vpnTunnelPool.cjs");
+          relayResult = await defaultVpnTunnelPool.startTcpRelay(relayPayload);
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error: err?.message || "Failed to start VPN relay for system client",
+        };
+      }
+      if (!relayResult?.success || !Number.isFinite(relayResult.localPort)) {
+        return {
+          ok: false,
+          error: relayResult?.error || "Failed to start VPN relay for system client",
+        };
+      }
+      ephemeralTunnelId = relayId;
+      ephemeralVpnRelays.add(relayId);
+      targetHost = "127.0.0.1";
+      targetPort = relayResult.localPort;
     }
 
     if (protocol === "rdp") {
@@ -2388,7 +2440,20 @@ function registerMainOsHandlers(ipcMain, options = {}) {
 
   ipcMain.handle("netcatty:remote-desktop:stop-system-tunnel", async (event, payload = {}) => {
     const tunnelId = typeof payload === "string" ? payload : payload?.tunnelId;
-    if (!tunnelId || !ephemeralSystemTunnels.has(tunnelId)) {
+    if (!tunnelId) {
+      return { ok: false };
+    }
+    if (ephemeralVpnRelays.has(tunnelId)) {
+      ephemeralVpnRelays.delete(tunnelId);
+      if (terminalWorkerManager) {
+        return terminalWorkerManager.request("netcatty:vpn:stopRelay", { relayId: tunnelId }, {
+          webContentsId: event?.sender?.id,
+        });
+      }
+      const { defaultVpnTunnelPool } = require("./vpnBridge/vpnTunnelPool.cjs");
+      return defaultVpnTunnelPool.stopTcpRelay(tunnelId);
+    }
+    if (!ephemeralSystemTunnels.has(tunnelId)) {
       return { ok: false };
     }
     ephemeralSystemTunnels.delete(tunnelId);
@@ -2412,6 +2477,17 @@ function registerMainOsHandlers(ipcMain, options = {}) {
     }
     activeClipboardWriteStreams.clear();
     ephemeralSystemTunnels.clear();
+    for (const relayId of [...ephemeralVpnRelays]) {
+      ephemeralVpnRelays.delete(relayId);
+      try {
+        if (terminalWorkerManager?.isRunning?.()) {
+          await terminalWorkerManager.request("netcatty:vpn:stopRelay", { relayId }, {});
+        } else if (!terminalWorkerManager) {
+          const { defaultVpnTunnelPool } = require("./vpnBridge/vpnTunnelPool.cjs");
+          defaultVpnTunnelPool.stopTcpRelay(relayId);
+        }
+      } catch { /* ignore */ }
+    }
     if (pendingCredentialCleanups.size > 0) {
       await Promise.allSettled([...pendingCredentialCleanups]);
     }

@@ -8,6 +8,7 @@ const {
 const {
   probeRemoteDesktop: defaultProbeRemoteDesktop,
 } = require("./remoteDesktopProbe.cjs");
+const { fingerprintVpnConfig } = require("./vpnBridge/vpnTunnelPool.cjs");
 
 const MAX_CONCURRENT_PROBES = 16;
 const MIN_PROBE_INTERVAL_SECONDS = 5;
@@ -68,10 +69,11 @@ function createMonitorService({
     const proxyPart = probe.proxy && probe.proxy.type
       ? `${probe.proxy.type}:${probe.proxy.host || probe.proxy.hostname || ""}:${probe.proxy.port || ""}:${probe.proxy.command || ""}`
       : "";
+    const vpnPart = fingerprintVpnConfig(probe.vpnConfig);
     const jumpPart = Array.isArray(probe.jumpHosts) && probe.jumpHosts.length > 0
-      ? probe.jumpHosts.map((j) => `${j.hostname || ""}:${j.port || 22}:${j.username || ""}`).join(",")
+      ? probe.jumpHosts.map((j) => `${j.hostname || ""}:${j.port || 22}:${j.username || ""}:${fingerprintVpnConfig(j.vpnConfig)}`).join(",")
       : "";
-    return `probe:${protocol}:${hostname}:${port}:${proxyPart}:${jumpPart}`;
+    return `probe:${protocol}:${hostname}:${port}:${proxyPart}:${vpnPart}:${jumpPart}`;
   }
   function publishState(entry, status) {
     entry.status = status;

@@ -130,6 +130,13 @@ const withoutInheritedProxy = (host: Host): Host => {
   return next;
 };
 
+const withoutInheritedVpn = (host: Host): Host => {
+  if (host.vpnProfileId === undefined) return host;
+  const next = { ...host };
+  delete next.vpnProfileId;
+  return next;
+};
+
 /**
  * Resolve merged group defaults by walking the ancestor chain.
  * For group "A/B/C", merges configs from A, A/B, A/B/C (child overrides parent).
@@ -190,11 +197,20 @@ export function resolveGroupDefaults(
         merged.directProxy = true;
       }
 
+      const groupSetsDirectVpn = config.directVpn === true;
+      if (groupSetsDirectVpn) {
+        delete merged.vpnProfileId;
+        merged.directVpn = true;
+      }
+
       for (const [key, value] of Object.entries(config)) {
-        if (key === 'directProxy') {
+        if (key === 'directProxy' || key === 'directVpn') {
           continue;
         }
         if (groupSetsDirectProxy && (key === 'proxyProfileId' || key === 'proxyConfig')) {
+          continue;
+        }
+        if (groupSetsDirectVpn && key === 'vpnProfileId') {
           continue;
         }
         if (
@@ -236,6 +252,9 @@ export function resolveGroupDefaults(
             delete merged.proxyProfileId;
             delete merged.directProxy;
           }
+          if (key === 'vpnProfileId') {
+            delete merged.directVpn;
+          }
           merged[key] = value;
         }
       }
@@ -258,7 +277,7 @@ export function resolveGroupDefaults(
 
 const INHERITABLE_KEYS: (keyof GroupConfig)[] = [
   'username', 'password', 'savePassword', 'authMethod', 'identityId', 'identityFileId', 'identityFilePaths',
-  'port', 'protocol', 'deviceType', 'agentForwarding', 'x11Forwarding', 'proxyProfileId', 'proxyConfig', 'directProxy', 'hostChain', 'startupCommand', 'startupCommandRunMode',
+  'port', 'protocol', 'deviceType', 'agentForwarding', 'x11Forwarding', 'proxyProfileId', 'proxyConfig', 'directProxy', 'vpnProfileId', 'directVpn', 'hostChain', 'startupCommand', 'startupCommandRunMode',
   'legacyAlgorithms', 'skipEcdsaHostKey', 'algorithms',
   'environmentVariables', 'charset', 'moshEnabled', 'moshServerPath',
   'etEnabled', 'etPort',
@@ -313,6 +332,8 @@ const REMOTE_DESKTOP_INHERITABLE_KEYS = new Set<keyof GroupConfig>([
   'proxyProfileId',
   'proxyConfig',
   'directProxy',
+  'vpnProfileId',
+  'directVpn',
 ]);
 
 const STANDALONE_REMOTE_DESKTOP_SKIP_KEYS = new Set<string>([
@@ -483,6 +504,12 @@ export function applyGroupDefaults(
         host.proxyConfig !== undefined
       ) continue;
     }
+    if (key === 'vpnProfileId') {
+      if (host.directVpn === true || !groupDefaults.vpnProfileId) continue;
+    }
+    if (key === 'directVpn') {
+      if (groupDefaults.directVpn !== true || Boolean(host.vpnProfileId)) continue;
+    }
     const hostValue = (effective as unknown as Record<string, unknown>)[key];
     const groupValue = (groupDefaults as unknown as Record<string, unknown>)[key];
     const emptyStringIsOverride = EMPTY_STRING_OVERRIDES_GROUP_DEFAULT.has(key);
@@ -526,17 +553,21 @@ export function applyGroupDefaults(
       }
     }
   }
+  let result = effective;
+  if (host.directVpn === true || result.directVpn === true) {
+    result = withoutInheritedVpn(result);
+  }
   // Explicit direct (on the host or inherited from the nearest group) beats
   // parent group proxies and the global default. Clearing the setting leaves
   // directProxy unset and still inherits.
-  if (host.directProxy === true || effective.directProxy === true) {
-    return withoutInheritedProxy(effective);
+  if (host.directProxy === true || result.directProxy === true) {
+    return withoutInheritedProxy(result);
   }
-  if (!effective.proxyConfig && !effective.proxyProfileId) {
+  if (!result.proxyConfig && !result.proxyProfileId) {
     const globalProxyProfileId = resolveGlobalProxyProfileId(options);
-    if (globalProxyProfileId) effective.proxyProfileId = globalProxyProfileId;
+    if (globalProxyProfileId) result.proxyProfileId = globalProxyProfileId;
   }
-  return effective;
+  return result;
 }
 
 export function resolveGroupTerminalThemeId(

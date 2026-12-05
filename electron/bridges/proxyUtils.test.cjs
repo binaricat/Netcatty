@@ -9,6 +9,7 @@ const {
   createProxySocket,
   runWhenProxyConnectionReady,
   substituteProxyCommand,
+  validateJumpChainVpnConfig,
 } = require("./proxyUtils.cjs");
 
 const SSH_BANNER = Buffer.from("SSH-2.0-Fixture\r\n");
@@ -283,4 +284,40 @@ test("SOCKS5 keeps an SSH banner coalesced with the connect reply", async (t) =>
   );
   sockets.add(socket);
   assert.match(await remoteIdent(socket), /SSH-2\.0-Fixture/);
+});
+
+test("validateJumpChainVpnConfig rejects VPN assignments on non-first jump hops", () => {
+  assert.throws(
+    () => validateJumpChainVpnConfig([
+      { hostname: "bastion.example.com" },
+      { hostname: "inner.example.com", vpnConfig: { profileId: "vpn-1" } },
+    ]),
+    /jump host 2 \(inner\.example\.com\) is not supported/,
+  );
+});
+
+test("validateJumpChainVpnConfig rejects a target VPN conflicting with the first jump hop", () => {
+  assert.throws(
+    () => validateJumpChainVpnConfig(
+      [{ hostname: "bastion.example.com", vpnConfig: { profileId: "vpn-a" } }],
+      { profileId: "vpn-b" },
+    ),
+    /conflicts with the first jump host VPN/,
+  );
+  assert.throws(
+    () => validateJumpChainVpnConfig(
+      [{ vpnConfig: { profileId: "vpn-a", ovpnContent: "remote old.example.com" } }],
+      { profileId: "vpn-a", ovpnContent: "remote current.example.com" },
+    ),
+    /conflicts with the first jump host VPN/,
+  );
+});
+
+test("validateJumpChainVpnConfig allows a first-hop VPN and a matching target VPN", () => {
+  assert.doesNotThrow(() => validateJumpChainVpnConfig(
+    [{ hostname: "bastion.example.com", vpnConfig: { profileId: "vpn-a" } }],
+    { profileId: "vpn-a" },
+  ));
+  assert.doesNotThrow(() => validateJumpChainVpnConfig([{ hostname: "bastion.example.com" }]));
+  assert.doesNotThrow(() => validateJumpChainVpnConfig(undefined));
 });

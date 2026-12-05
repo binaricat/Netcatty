@@ -11,7 +11,7 @@
  * plaintext, and never persist empty over recoverable ciphertext.
  */
 
-import type { GroupConfig, Host, Identity, ProxyProfile, SSHKey } from "../../domain/models";
+import type { GroupConfig, Host, Identity, ProxyProfile, SSHKey, VpnProfile } from "../../domain/models";
 import type { ProviderConnection, S3Config, WebDAVConfig } from "../../domain/sync";
 import {
   isEncryptedCredentialPlaceholder,
@@ -417,6 +417,41 @@ export function encryptProxyProfiles(profiles: ProxyProfile[]): Promise<ProxyPro
 
 export function decryptProxyProfiles(profiles: ProxyProfile[]): Promise<ProxyProfile[]> {
   return Promise.all(profiles.map(decryptProxyProfileSecrets));
+}
+
+// ---------------------------------------------------------------------------
+// VPN Profile
+// ---------------------------------------------------------------------------
+
+export async function encryptVpnProfileSecrets(profile: VpnProfile): Promise<VpnProfile> {
+  if (!profile.openvpn) return profile;
+  const openvpn = { ...profile.openvpn };
+  openvpn.ovpnContent = (await encryptField(openvpn.ovpnContent)) ?? openvpn.ovpnContent;
+  openvpn.password = await encryptField(openvpn.password);
+  openvpn.privateKeyPassphrase = await encryptField(openvpn.privateKeyPassphrase);
+  return { ...profile, openvpn };
+}
+
+export async function decryptVpnProfileSecrets(profile: VpnProfile): Promise<VpnProfile> {
+  if (!profile.openvpn) return profile;
+  const openvpn = { ...profile.openvpn };
+  openvpn.ovpnContent =
+    persistDecryptedSecret(openvpn.ovpnContent, await decryptField(openvpn.ovpnContent)) ??
+    openvpn.ovpnContent;
+  openvpn.password = persistDecryptedSecret(openvpn.password, await decryptField(openvpn.password));
+  openvpn.privateKeyPassphrase = persistDecryptedSecret(
+    openvpn.privateKeyPassphrase,
+    await decryptField(openvpn.privateKeyPassphrase),
+  );
+  return { ...profile, openvpn };
+}
+
+export function encryptVpnProfiles(profiles: VpnProfile[]): Promise<VpnProfile[]> {
+  return Promise.all(profiles.map(encryptVpnProfileSecrets));
+}
+
+export function decryptVpnProfiles(profiles: VpnProfile[]): Promise<VpnProfile[]> {
+  return Promise.all(profiles.map(decryptVpnProfileSecrets));
 }
 
 // ---------------------------------------------------------------------------

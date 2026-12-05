@@ -18,6 +18,7 @@ import {
   isPortForwardingNonRetryableError,
 } from '../../domain/portForwardingReconnect';
 import { buildSshConnectionCredentials } from '../../domain/sshConnectionCredentials';
+import { getVaultSnapshot } from '../../application/state/vaultSnapshotStore';
 import { logger } from '../../lib/logger';
 import { localStorageAdapter } from '../persistence/localStorageAdapter';
 import { STORAGE_KEY_PF_RECONNECT_CANCEL } from '../config/storageKeys';
@@ -988,6 +989,7 @@ export const startPortForward = async (
       hosts,
       keys,
       identities,
+      vpnProfiles: getVaultSnapshot().vpnProfiles,
       knownHosts,
       terminalSettings,
       formatMissingJumpHostsError: (missingJumpHostIds) =>
