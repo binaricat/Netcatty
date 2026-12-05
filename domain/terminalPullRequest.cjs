@@ -1,4 +1,10 @@
 const repositoryPattern = /^([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9_.-]{1,100})$/i;
+const githubRemotePrefixes = [
+  /^https:\/\/github\.com(?::443)?\//i,
+  /^http:\/\/github\.com(?::80)?\//i,
+  /^ssh:\/\/git@(?:github\.com(?::22)?|ssh\.github\.com:443)\//i,
+  /^git@github\.com:/i,
+];
 
 function githubRepository(value) {
   if (typeof value !== 'string' || /[^\x21-\x7e]/.test(value)) return null;
@@ -9,8 +15,9 @@ function githubRepository(value) {
 
 function githubRemoteRepository(url) {
   // Match before URL normalization can hide path traversal or extra path segments.
-  const match = /^(?:https?:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^\s?#]+?)\/?$/i.exec(url);
-  return match ? githubRepository(match[1].replace(/\.git$/i, '')) : null;
+  if (typeof url !== 'string') return null;
+  const prefix = githubRemotePrefixes.find(pattern => pattern.test(url));
+  return prefix ? githubRepository(url.replace(prefix, '').replace(/\/$/, '').replace(/\.git$/i, '')) : null;
 }
 
 function newestMatchingPullRequest(pulls, repository, branch, base) {

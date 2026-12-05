@@ -39,16 +39,13 @@ async function isBranchPushSource(git, root, branchRef, source) {
 
 async function resolveConfiguredPush(git, root, remote, branchRef, pushRef, refspecs) {
   const exclusions = refspecs.filter(spec => spec.startsWith('^')).map(spec => spec.slice(1));
-  let excluded = false;
   function accepts(destination) {
     const qualified = destination.startsWith('refs/') ? destination : branchPrefix + destination;
     // Git filters the destination ref after matching push rules.
-    if (!exclusions.some(pattern => matchRefspecSource(pattern, qualified) !== undefined)) return true;
-    excluded = true;
-    return false;
+    return !exclusions.some(pattern => matchRefspecSource(pattern, qualified) !== undefined);
   }
 
-  if (pushRef && accepts(pushRef)) return { ref: pushRef, excluded: false };
+  if (pushRef && accepts(pushRef)) return pushRef;
   for (const refspec of refspecs) {
     if (refspec.startsWith('^')) continue;
     // Git's push atoms can omit symbolic, abbreviated, or source-only rules.
@@ -61,20 +58,20 @@ async function resolveConfiguredPush(git, root, remote, branchRef, pushRef, refs
       const matched = matchRefspecSource(source, branchRef);
       if (matched !== undefined) {
         const ref = destination?.replace('*', () => matched) ?? branchRef;
-        if (accepts(ref)) return { ref, excluded: false };
+        if (accepts(ref)) return ref;
       }
       continue;
     }
     if (await isBranchPushSource(git, root, branchRef, source)) {
       const ref = destination ?? branchRef;
-      if (accepts(ref)) return { ref, excluded: false };
+      if (accepts(ref)) return ref;
     }
   }
   if (refspecs.some(spec => spec === ':' || spec === '+:') && await hasFetchedBranch(git, root, remote, branchRef)
     && accepts(branchRef)) {
-    return { ref: branchRef, excluded: false };
+    return branchRef;
   }
-  return { ref: '', excluded };
+  return '';
 }
 
 function matchRefspecSource(source, ref) {
@@ -139,11 +136,8 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
 
     const configuredPush = await readGitConfig(git, expectedRoot, `remote.${remote}.push`, ['--null', '--get-all']);
     let remotePushRef = pushRef;
-    let pushExcluded = false;
     if (configuredPush !== undefined) {
-      const configured = await resolveConfiguredPush(git, expectedRoot, remote, branchRef, pushRef, configuredPush.split('\0'));
-      remotePushRef = configured.ref;
-      pushExcluded = configured.excluded;
+      remotePushRef = await resolveConfiguredPush(git, expectedRoot, remote, branchRef, pushRef, configuredPush.split('\0'));
     }
     if (remotePushRef && !remotePushRef.startsWith('refs/')) {
       // The push atom is for a local branch, so infer its destination namespace
@@ -179,14 +173,16 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
       }
     }
 
-    const fetchRemote = pushExcluded ? fallbackRemote : remote;
+    const hasUnmatchedPushRules = configuredPush !== undefined && !remotePushRef;
+    const fetchRemote = hasUnmatchedPushRules ? fallbackRemote : remote;
     if (!remotes.includes(fetchRemote)) return unsupported;
     const fetchUrl = await git(expectedRoot, ['remote', 'get-url', '--', fetchRemote]);
     const fetchRepository = githubRemoteRepository(fetchUrl);
-    const pushRepository = !pushExcluded && (pushRemote || remotePushRef)
+    const pushRepository = !hasUnmatchedPushRules && (pushRemote || remotePushRef)
       ? githubRemoteRepository(await git(expectedRoot, ['remote', 'get-url', '--push', '--', remote]))
       : null;
-    const usePush = !pushExcluded && (remotePushRef || (pushRemote && (pushRemote !== trackingRemote || pushRepository !== fetchRepository)));
+    const usePush = !hasUnmatchedPushRules
+      && (remotePushRef || (pushRemote && (pushRemote !== trackingRemote || pushRepository !== fetchRepository)));
     const remoteRef = (usePush ? remotePushRef : trackingRef) || branchRef;
     if (!remoteRef.startsWith(branchPrefix)) return unsupported;
     const branch = remoteRef.slice(branchPrefix.length);

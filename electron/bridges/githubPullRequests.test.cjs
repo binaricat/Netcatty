@@ -13,11 +13,15 @@ function pull(number, repository = 'Fork/ABC', branch = context.branch, base = s
 }
 
 test('GitHub remotes accept HTTPS and GitHub SSH and reject non-repository paths', () => {
-  for (const url of ['https://GITHUB.com/Fork/ABC.git', 'git@github.com:Fork/ABC', 'ssh://git@github.com/Fork/ABC.git/']) {
+  for (const url of ['https://GITHUB.com/Fork/ABC.git', 'https://github.com:443/Fork/ABC.git', 'http://github.com:80/Fork/ABC.git',
+    'git@github.com:Fork/ABC', 'ssh://git@github.com/Fork/ABC.git/',
+    'ssh://git@github.com:22/Fork/ABC.git', 'ssh://git@ssh.github.com:443/Fork/ABC.git']) {
     assert.equal(githubRemoteRepository(url), 'fork/abc', url);
   }
   for (const url of ['https://user:secret@github.com/fork/abc', 'https://github.com:123/fork/abc', 'https://github.com.evil/fork/abc',
-    'https://github.com/foo/../fork/abc', 'https://github.com/foo/..', 'https://github.com/fork/abc?token=1', 'git@alias:fork/abc']) {
+    'https://github.com/foo/../fork/abc', 'https://github.com/foo/..', 'https://github.com/fork/abc?token=1', 'git@alias:fork/abc',
+    'ssh://git@github.com:2222/Fork/ABC.git', 'ssh://git@ssh.github.com:22/Fork/ABC.git',
+    'ssh://git@github.com:22/Fork/../ABC.git', 'ssh://git@github.com:22@other.example/Fork/ABC.git']) {
     assert.equal(githubRemoteRepository(url), null, url);
   }
 });
