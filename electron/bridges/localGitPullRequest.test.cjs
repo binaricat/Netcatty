@@ -18,6 +18,7 @@ test('PR lookup resolves tracking and push branches from the actual local worktr
   const read = (branch = 'topic', expectedRoot = root) => readLocalGitPullRequestContext(child, process.env.PATH, expectedRoot, branch);
   const github = (repository, branch) => ({ kind: 'github', repository, branch });
   git('init', '--quiet', '-b', 'topic');
+  git('config', 'push.default', 'simple');
   git('remote', 'add', 'origin', 'https://github.com/base/project.git');
   assert.deepEqual(await read(), { kind: 'unsupported' }, 'unborn branch');
   git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
@@ -30,6 +31,16 @@ test('PR lookup resolves tracking and push branches from the actual local worktr
   git('update-ref', 'refs/remotes/fork/public-topic', head);
   git('branch', '--set-upstream-to=fork/public-topic');
   assert.deepEqual(await read(), github('fork/project', 'public-topic'));
+  git('config', 'push.default', 'current');
+  assert.deepEqual(await read(), github('fork/project', 'topic'));
+  git('config', 'remote.fork.push', 'refs/heads/topic:refs/heads/review/topic');
+  assert.deepEqual(await read(), github('fork/project', 'review/topic'));
+  git('config', 'remote.fork.push', 'refs/heads/other:refs/heads/other');
+  assert.deepEqual(await read(), github('fork/project', 'public-topic'));
+  git('config', '--unset', 'remote.fork.push');
+  git('config', 'push.default', 'upstream');
+  assert.deepEqual(await read(), github('fork/project', 'public-topic'));
+  git('config', 'push.default', 'simple');
   git('remote', 'set-url', '--push', 'fork', 'git@github.com:PushFork/Project.git');
   assert.deepEqual(await read(), github('pushfork/project', 'topic'));
   git('config', 'branch.topic.pushRemote', 'origin');

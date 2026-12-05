@@ -6,6 +6,15 @@ const unavailable = Object.freeze({ kind: 'unavailable' });
 const unsupported = Object.freeze({ kind: 'unsupported' });
 const branchPrefix = 'refs/heads/';
 
+async function readGitConfig(git, root, key) {
+  try {
+    return await git(root, ['config', '--get', key]);
+  } catch (error) {
+    if (error.code !== 1) throw error;
+    return undefined;
+  }
+}
+
 async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, expectedBranch) {
   if (!isPosixDirectoryPath(expectedRoot) || typeof expectedBranch !== 'string') return unavailable;
   try {
@@ -30,7 +39,15 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
     const pushRepository = pushRemote
       ? githubRemoteRepository(await git(expectedRoot, ['remote', 'get-url', '--push', '--', remote]))
       : null;
-    const usePush = Boolean(pushRemote && (pushRef || pushRemote !== trackingRemote || pushRepository !== fetchRepository));
+    let usePush = Boolean(pushRemote && (pushRef || pushRemote !== trackingRemote || pushRepository !== fetchRepository));
+    // Git can omit %(push:remoteref) when push.default supplies the refspec.
+    // An explicit remote push refspec overrides that policy, even when it does
+    // not include this branch.
+    if (!usePush && pushRemote && trackingRef && trackingRef !== branchRef
+      && await readGitConfig(git, expectedRoot, 'push.default') === 'current'
+      && await readGitConfig(git, expectedRoot, `remote.${pushRemote}.push`) === undefined) {
+      usePush = true;
+    }
     const remoteRef = (usePush ? pushRef : trackingRef) || branchRef;
     if (!remoteRef.startsWith(branchPrefix)) return unsupported;
     const branch = remoteRef.slice(branchPrefix.length);
