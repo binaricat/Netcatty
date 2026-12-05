@@ -269,6 +269,7 @@ declare global {
     readLocalSessionGitHead?(sessionId: string, cwd: string): Promise<import('../../domain/terminalGitHead').TerminalGitHeadResult>;
     listLocalSessionGitBranches?(sessionId: string, cwd: string, worktreeRoot: string): Promise<import('../../domain/terminalGitHead').TerminalGitBranchesResult>;
     readLocalSessionGitChanges?(sessionId: string, cwd: string, worktreeRoot: string, refresh?: boolean): Promise<import('../../domain/terminalGitChanges').TerminalGitChangesResult>;
+    readLocalSessionGitPullRequest?(sessionId: string, cwd: string, worktreeRoot: string, branch: string): Promise<import('../../domain/terminalPullRequest').TerminalPullRequestResult>;
     /**
      * Get metadata about an already-connected SSH session — currently the
      * SSH server identification string (the `software` part of the

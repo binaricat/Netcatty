@@ -1,13 +1,13 @@
 # PR 开发顺序
 
-当前覆盖范围见 [Chip 兼容矩阵](README.md#已实现的-chip)。Git Branch 已实现分支展示、搜索、切换和删除草稿。
+当前覆盖范围见 [Chip 兼容矩阵](README.md#chip-兼容矩阵)。Git Branch 已实现分支展示、搜索、切换和删除草稿。
 
 ## 下一批 Chip
 
 | 顺序 | PR | 交付范围 |
 | --- | --- | --- |
 | 1 | [Git Changes 只读摘要](chips/git-changes.md) | 已实现 macOS 和 Linux 本地直接 shell 的改动文件数、增删行和刷新。 |
-| 2 | [Pull Request 查询](chips/pull-request.md) | 根据仓库、remote 和分支查找关联的开放 GitHub PR，显示编号并提供打开入口。 |
+| 2 | [Pull Request 查询](chips/pull-request.md) | 已实现 macOS 和 Linux 本地直接 shell 的公开 GitHub PR 查询、状态与打开入口。 |
 | 3 | [Node Version 只读展示](chips/node-version.md) | 读取当前交互 shell 实际使用的 Node 版本，处理 cwd 和 PATH 变化。 |
 
 ## 兼容性 PR

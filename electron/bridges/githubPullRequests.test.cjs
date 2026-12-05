@@ -1,0 +1,100 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { createGitHubPullRequestReader } = require('./githubPullRequests.cjs');
+const { githubRemoteRepository } = require('../../domain/terminalPullRequest.cjs');
+
+const context = { repository: 'fork/abc', branch: 'topic/a+b' };
+const parent = { full_name: 'ForkParent/abc', private: false };
+const source = { full_name: 'Original/abc', private: false };
+const repo = { full_name: 'Fork/ABC', private: false, parent, source };
+function pull(number, repository = 'Fork/ABC', branch = context.branch, base = source.full_name, draft = false) {
+  return { number, state: 'open', draft, head: { repo: { full_name: repository }, ref: branch },
+    base: { repo: { full_name: base } }, html_url: 'https://untrusted.example/ignored' };
+}
+
+test('GitHub remotes accept HTTPS and GitHub SSH and reject non-repository paths', () => {
+  for (const url of ['https://GITHUB.com/Fork/ABC.git', 'git@github.com:Fork/ABC', 'ssh://git@github.com/Fork/ABC.git/']) {
+    assert.equal(githubRemoteRepository(url), 'fork/abc', url);
+  }
+  for (const url of ['https://user:secret@github.com/fork/abc', 'https://github.com:123/fork/abc', 'https://github.com.evil/fork/abc',
+    'https://github.com/foo/../fork/abc', 'https://github.com/foo/..', 'https://github.com/fork/abc?token=1', 'git@alias:fork/abc']) {
+    assert.equal(githubRemoteRepository(url), null, url);
+  }
+});
+
+test('fork lookup verifies the exact head and base, prefers parent over source, and picks the newest PR in its base', async () => {
+  const calls = [];
+  const requests = createGitHubPullRequestReader({ fetchImpl: async (value, options) => {
+    const url = new URL(value);
+    calls.push(url.pathname);
+    assert.equal(url.origin, 'https://api.github.com');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.headers.Authorization, undefined);
+    assert.equal(options.redirect, 'error');
+    if (url.pathname === '/repos/fork/abc') return Response.json(repo);
+    assert.equal(url.searchParams.get('head'), 'fork:topic/a+b');
+    assert.equal(url.searchParams.get('state'), 'open');
+    if (url.pathname === '/repos/forkparent/abc/pulls') return Response.json([
+      pull(99, 'fork/unrelated', context.branch, parent.full_name),
+      pull(98, 'fork/abc', 'topic/A+B', parent.full_name),
+      pull(97, 'fork/abc', context.branch, 'wrong/abc'),
+      pull(22, 'fork/abc', context.branch, parent.full_name),
+      pull(23, 'fork/abc', context.branch, parent.full_name, true),
+    ]);
+    assert.fail(`Unexpected request: ${url.pathname}`);
+  } });
+  assert.deepEqual(await requests(context), { kind: 'pull-request', number: 23, draft: true, url: 'https://github.com/forkparent/abc/pull/23' });
+  assert.deepEqual(calls, ['/repos/fork/abc', '/repos/forkparent/abc/pulls']);
+});
+
+test('lookups share in-flight results and cache by repository and branch with expiry', async () => {
+  let now = 0;
+  const paths = [];
+  const read = createGitHubPullRequestReader({ now: () => now, fetchImpl: async value => {
+    const { pathname } = new URL(value);
+    paths.push(pathname);
+    if (pathname === '/repos/fork/abc') return Response.json(repo);
+    if (pathname === '/repos/original/abc/pulls') return Response.json([pull(7)]);
+    return Response.json([]);
+  } });
+  const [a, b] = await Promise.all([read(context), read(context)]);
+  assert.deepEqual(a, b);
+  assert.equal(a.number, 7);
+  assert.deepEqual(paths, ['/repos/fork/abc', '/repos/forkparent/abc/pulls', '/repos/original/abc/pulls']);
+  assert.equal((await read({ ...context, branch: 'other' })).kind, 'none');
+  assert.equal(paths.length, 6);
+  assert.deepEqual(await read(context), a);
+  assert.equal(paths.length, 6);
+  now += 5 * 60_000 + 1;
+  assert.deepEqual(await read(context), a);
+  assert.equal(paths.length, 8);
+  assert.equal(paths.filter(path => path === '/repos/fork/abc').length, 1);
+});
+
+test('offline, HTTP errors, private repositories and rate limits are distinct from no PR', async () => {
+  let now = 0;
+  let online = false;
+  let response = () => new Response(null, { status: 404 });
+  let requests = 0;
+  const read = createGitHubPullRequestReader({ now: () => now, isOnline: () => online, fetchImpl: async () => {
+    requests++;
+    return response();
+  } });
+  assert.equal((await read(context)).kind, 'offline');
+  assert.equal(requests, 0);
+  online = true;
+  assert.equal((await read(context)).kind, 'unavailable');
+  response = () => Response.json({ ...repo, private: true });
+  now += 30_001;
+  assert.equal((await read(context)).kind, 'unavailable');
+  assert.equal(requests, 2, 'private repository metadata must not lead to a branch lookup');
+  response = () => new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0', 'retry-after': '120' } });
+  now += 30_001;
+  assert.equal((await read(context)).kind, 'rate-limited');
+  assert.equal((await read({ ...context, branch: 'other' })).kind, 'rate-limited');
+  assert.equal(requests, 3);
+  now += 120_001;
+  response = () => new Response(null, { status: 500 });
+  assert.equal((await read(context)).kind, 'unavailable');
+  assert.equal(requests, 4);
+});
