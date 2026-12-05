@@ -19,6 +19,13 @@ import {
   type GitHubDeviceCodeResponse,
 } from '../../../domain/sync';
 import { netcattyBridge } from '../netcattyBridge';
+import {
+  type AdapterRequestOptions,
+  SYNC_METADATA_TIMEOUT_MS,
+  SYNC_TRANSFER_TIMEOUT_MS,
+  runBridgeCallWithSignal,
+  runFetchWithTimeoutAndSignal,
+} from './adapterAbort';
 
 // ============================================================================
 // Types
@@ -331,19 +338,22 @@ export const findSyncGist = async (
   signal?: AbortSignal
 ): Promise<string | null> => {
   // List user's gists and find ours
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists?per_page=100`, {
-    signal,
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Accept': 'application/vnd.github.v3+json',
+  const gists = await runFetchWithTimeoutAndSignal(
+    `${SYNC_CONSTANTS.GITHUB_API_BASE}/gists?per_page=100`,
+    {
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Accept': 'application/vnd.github.v3+json',
+      },
     },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to list gists: ${response.statusText}`);
-  }
-
-  const gists: GitHubGist[] = await response.json();
+    { signal, timeoutMs: SYNC_METADATA_TIMEOUT_MS, provider: 'GitHub', operation: 'initialize' },
+    async (response) => {
+      if (!response.ok) {
+        throw new Error(`Failed to list gists: ${response.statusText}`);
+      }
+      return (await response.json()) as GitHubGist[];
+    },
+  );
   
   const syncGist = gists.find(g => 
     g.description === SYNC_CONSTANTS.GIST_DESCRIPTION &&
@@ -358,31 +368,41 @@ export const findSyncGist = async (
  */
 export const createSyncGist = async (
   accessToken: string,
-  syncedFile: SyncedFile
+  syncedFile: SyncedFile,
+  options?: AdapterRequestOptions
 ): Promise<string> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists`, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Accept': 'application/vnd.github.v3+json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      description: SYNC_CONSTANTS.GIST_DESCRIPTION,
-      public: false,
-      files: {
-        [SYNC_CONSTANTS.SYNC_FILE_NAME]: {
-          content: JSON.stringify(syncedFile, null, 2),
-        },
+  const gist = await runFetchWithTimeoutAndSignal(
+    `${SYNC_CONSTANTS.GITHUB_API_BASE}/gists`,
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Accept': 'application/vnd.github.v3+json',
+        'Content-Type': 'application/json',
       },
-    }),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to create gist: ${response.statusText}`);
-  }
-
-  const gist: GitHubGist = await response.json();
+      body: JSON.stringify({
+        description: SYNC_CONSTANTS.GIST_DESCRIPTION,
+        public: false,
+        files: {
+          [SYNC_CONSTANTS.SYNC_FILE_NAME]: {
+            content: JSON.stringify(syncedFile, null, 2),
+          },
+        },
+      }),
+    },
+    {
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS,
+      provider: 'GitHub',
+      operation: 'upload',
+    },
+    async (response) => {
+      if (!response.ok) {
+        throw new Error(`Failed to create gist: ${response.statusText}`);
+      }
+      return (await response.json()) as GitHubGist;
+    },
+  );
   return gist.id;
 };
 
@@ -392,27 +412,38 @@ export const createSyncGist = async (
 export const updateSyncGist = async (
   accessToken: string,
   gistId: string,
-  syncedFile: SyncedFile
+  syncedFile: SyncedFile,
+  options?: AdapterRequestOptions
 ): Promise<void> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
-    method: 'PATCH',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Accept': 'application/vnd.github.v3+json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      files: {
-        [SYNC_CONSTANTS.SYNC_FILE_NAME]: {
-          content: JSON.stringify(syncedFile, null, 2),
-        },
+  await runFetchWithTimeoutAndSignal(
+    `${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Accept': 'application/vnd.github.v3+json',
+        'Content-Type': 'application/json',
       },
-    }),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to update gist: ${response.statusText}`);
-  }
+      body: JSON.stringify({
+        files: {
+          [SYNC_CONSTANTS.SYNC_FILE_NAME]: {
+            content: JSON.stringify(syncedFile, null, 2),
+          },
+        },
+      }),
+    },
+    {
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS,
+      provider: 'GitHub',
+      operation: 'upload',
+    },
+    async (response) => {
+      if (!response.ok) {
+        throw new Error(`Failed to update gist: ${response.statusText}`);
+      }
+    },
+  );
 };
 
 /**
@@ -423,24 +454,33 @@ export const updateSyncGist = async (
 const fetchGistRawContent = async (
   accessToken: string,
   rawUrl: string,
+  options?: AdapterRequestOptions,
 ): Promise<string> => {
+  const timeoutMs = options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS;
   const bridge = netcattyBridge.get();
   if (bridge?.githubDownloadGistRawContent) {
-    return bridge.githubDownloadGistRawContent({ accessToken, rawUrl });
+    return runBridgeCallWithSignal(
+      { ...options, timeoutMs },
+      (bridgeOpts) => bridge.githubDownloadGistRawContent!({ accessToken, rawUrl, ...bridgeOpts }),
+    );
   }
 
-  const response = await fetch(rawUrl, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/vnd.github.raw',
+  return runFetchWithTimeoutAndSignal(
+    rawUrl,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/vnd.github.raw',
+      },
     },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to download full gist content: ${response.statusText}`);
-  }
-
-  return response.text();
+    { signal: options?.signal, timeoutMs, provider: 'GitHub', operation: 'download' },
+    async (response) => {
+      if (!response.ok) {
+        throw new Error(`Failed to download full gist content: ${response.statusText}`);
+      }
+      return response.text();
+    },
+  );
 };
 
 const utf8ByteLength = (value: string): number =>
@@ -462,6 +502,7 @@ const gistFileNeedsRawFetch = (file: GitHubGistFile): boolean => {
 const parseSyncedFileFromGistFile = async (
   accessToken: string,
   file: GitHubGistFile | undefined,
+  options?: AdapterRequestOptions,
 ): Promise<SyncedFile | null> => {
   if (!file) return null;
 
@@ -474,7 +515,7 @@ const parseSyncedFileFromGistFile = async (
           'The vault may exceed GitHub Gist size limits.',
       );
     }
-    return tryParse(await fetchGistRawContent(accessToken, file.raw_url));
+    return tryParse(await fetchGistRawContent(accessToken, file.raw_url, options));
   }
 
   if (!file.content) return null;
@@ -484,7 +525,7 @@ const parseSyncedFileFromGistFile = async (
   } catch (error) {
     // Defensive path for incomplete embedded JSON without truncated=true (#2643).
     if (error instanceof SyntaxError && file.raw_url) {
-      return tryParse(await fetchGistRawContent(accessToken, file.raw_url));
+      return tryParse(await fetchGistRawContent(accessToken, file.raw_url, options));
     }
     throw error;
   }
@@ -495,24 +536,35 @@ const parseSyncedFileFromGistFile = async (
  */
 export const downloadSyncGist = async (
   accessToken: string,
-  gistId: string
+  gistId: string,
+  options?: AdapterRequestOptions
 ): Promise<SyncedFile | null> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Accept': 'application/vnd.github.v3+json',
+  const gist = await runFetchWithTimeoutAndSignal(
+    `${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`,
+    {
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Accept': 'application/vnd.github.v3+json',
+      },
     },
-  });
-
-  if (!response.ok) {
-    if (response.status === 404) {
-      return null;
-    }
-    throw new Error(`Failed to download gist: ${response.statusText}`);
-  }
-
-  const gist: GitHubGist = await response.json();
-  return parseSyncedFileFromGistFile(accessToken, gist.files[SYNC_CONSTANTS.SYNC_FILE_NAME]);
+    {
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS,
+      provider: 'GitHub',
+      operation: 'download',
+    },
+    async (response) => {
+      if (!response.ok) {
+        if (response.status === 404) {
+          return null;
+        }
+        throw new Error(`Failed to download gist: ${response.statusText}`);
+      }
+      return (await response.json()) as GitHubGist;
+    },
+  );
+  if (!gist) return null;
+  return parseSyncedFileFromGistFile(accessToken, gist.files[SYNC_CONSTANTS.SYNC_FILE_NAME], options);
 };
 
 /**
@@ -520,19 +572,30 @@ export const downloadSyncGist = async (
  */
 export const deleteSyncGist = async (
   accessToken: string,
-  gistId: string
+  gistId: string,
+  options?: AdapterRequestOptions
 ): Promise<void> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
-    method: 'DELETE',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Accept': 'application/vnd.github.v3+json',
+  await runFetchWithTimeoutAndSignal(
+    `${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`,
+    {
+      method: 'DELETE',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Accept': 'application/vnd.github.v3+json',
+      },
     },
-  });
-
-  if (!response.ok && response.status !== 404) {
-    throw new Error(`Failed to delete gist: ${response.statusText}`);
-  }
+    {
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS,
+      provider: 'GitHub',
+      operation: 'delete',
+    },
+    async (response) => {
+      if (!response.ok && response.status !== 404) {
+        throw new Error(`Failed to delete gist: ${response.statusText}`);
+      }
+    },
+  );
 };
 
 /**
@@ -674,11 +737,11 @@ export class GitHubAdapter {
   /**
    * Initialize or find sync gist
    */
-  async initializeSync(signal?: AbortSignal): Promise<string | null> {
+  async initializeSync(signalOrOptions?: AbortSignal | AdapterRequestOptions): Promise<string | null> {
     if (!this.accessToken) {
       throw new Error('Not authenticated');
     }
-
+    const signal = signalOrOptions instanceof AbortSignal ? signalOrOptions : signalOrOptions?.signal;
     this.gistId = await findSyncGist(this.accessToken, signal);
     return this.gistId;
   }
@@ -686,16 +749,16 @@ export class GitHubAdapter {
   /**
    * Upload sync file
    */
-  async upload(syncedFile: SyncedFile): Promise<string> {
+  async upload(syncedFile: SyncedFile, options?: AdapterRequestOptions): Promise<string> {
     if (!this.accessToken) {
       throw new Error('Not authenticated');
     }
 
     if (this.gistId) {
-      await updateSyncGist(this.accessToken, this.gistId, syncedFile);
+      await updateSyncGist(this.accessToken, this.gistId, syncedFile, options);
       return this.gistId;
     } else {
-      this.gistId = await createSyncGist(this.accessToken, syncedFile);
+      this.gistId = await createSyncGist(this.accessToken, syncedFile, options);
       return this.gistId;
     }
   }
@@ -703,31 +766,31 @@ export class GitHubAdapter {
   /**
    * Download sync file
    */
-  async download(): Promise<SyncedFile | null> {
+  async download(options?: AdapterRequestOptions): Promise<SyncedFile | null> {
     if (!this.accessToken) {
       throw new Error('Not authenticated');
     }
 
     if (!this.gistId) {
-      this.gistId = await findSyncGist(this.accessToken);
+      this.gistId = await findSyncGist(this.accessToken, options?.signal);
     }
 
     if (!this.gistId) {
       return null;
     }
 
-    return downloadSyncGist(this.accessToken, this.gistId);
+    return downloadSyncGist(this.accessToken, this.gistId, options);
   }
 
   /**
    * Delete sync data
    */
-  async deleteSync(): Promise<void> {
+  async deleteSync(options?: AdapterRequestOptions): Promise<void> {
     if (!this.accessToken || !this.gistId) {
       return;
     }
 
-    await deleteSyncGist(this.accessToken, this.gistId);
+    await deleteSyncGist(this.accessToken, this.gistId, options);
     this.gistId = null;
   }
 

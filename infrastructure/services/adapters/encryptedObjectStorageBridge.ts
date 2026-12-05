@@ -100,11 +100,14 @@ export function cloudAdapterAsEncryptedObjectStorage(
     async getCapabilities(): Promise<EncryptedObjectStorageCapabilities> {
       return { ...capabilities };
     },
-    async readObject(key: string): Promise<EncryptedObjectReadResult> {
+    async readObject(
+      key: string,
+      readOptions?: { signal?: AbortSignal },
+    ): Promise<EncryptedObjectReadResult> {
       if (key !== objectKey) {
         return { found: false, key, bytes: null };
       }
-      const file = await adapter.download();
+      const file = await adapter.download(readOptions?.signal ? { signal: readOptions.signal } : undefined);
       if (!file) return { found: false, key, bytes: null };
       const bytes = syncedFileToBytes(file);
       return {
@@ -115,26 +118,37 @@ export function cloudAdapterAsEncryptedObjectStorage(
         contentType: 'application/json',
       };
     },
-    async writeObject(key: string, bytes: Uint8Array): Promise<EncryptedObjectWriteResult> {
+    async writeObject(
+      key: string,
+      bytes: Uint8Array,
+      writeOptions?: { expectedRevision?: string | null; signal?: AbortSignal },
+    ): Promise<EncryptedObjectWriteResult> {
       if (key !== objectKey) {
         throw new Error(`Cloud adapter ${providerId} only supports object key ${objectKey}`);
       }
       const syncedFile = bytesToSyncedFile(bytes);
       // Skip a pre-upload GET for `created`. The single-object vault path does not
       // consume that flag, and WebDAV already pays for pad+verify inside upload.
-      await adapter.upload(syncedFile);
+      await adapter.upload(
+        syncedFile,
+        writeOptions?.signal ? { signal: writeOptions.signal } : undefined,
+      );
       return {
         created: false,
         revision: syncedFile.meta?.version != null ? String(syncedFile.meta.version) : undefined,
       };
     },
-    async deleteObject(key: string): Promise<EncryptedObjectDeleteResult> {
+    async deleteObject(
+      key: string,
+      deleteOptions?: { expectedRevision?: string | null; signal?: AbortSignal },
+    ): Promise<EncryptedObjectDeleteResult> {
       if (key !== objectKey) {
         return { deleted: false };
       }
-      const existing = await adapter.download();
+      const reqOpts = deleteOptions?.signal ? { signal: deleteOptions.signal } : undefined;
+      const existing = await adapter.download(reqOpts);
       if (!existing) return { deleted: false };
-      await adapter.deleteSync();
+      await adapter.deleteSync(reqOpts);
       return { deleted: true };
     },
   };

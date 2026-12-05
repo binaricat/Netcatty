@@ -14,6 +14,111 @@ let nodeHttpHandlerModule = null;
 const loadNodeHttpHandler = () => (nodeHttpHandlerModule ??= require("@smithy/node-http-handler"));
 
 const SYNC_FILE_NAME = "netcatty-vault.json";
+const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
+const DEFAULT_METADATA_TIMEOUT_MS = 30_000;
+const DEFAULT_TRANSFER_TIMEOUT_MS = 120_000;
+
+/** @type {Map<string, { controller: AbortController, cancel: () => void }>} */
+const activeRequests = new Map();
+
+const createSyncCancelledError = () => {
+  const err = new Error("Sync cancelled by user");
+  err.code = "SYNC_CANCELLED";
+  err.name = "AbortError";
+  return err;
+};
+
+const createSyncTimeoutError = (prefix, operation, timeoutMs) => {
+  const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+  const err = new Error(`${prefix} ${operation} timed out after ${seconds}s`);
+  err.code = "SYNC_TIMEOUT";
+  return err;
+};
+
+const isAbortLikeError = (error) => {
+  if (!error || typeof error !== "object") return false;
+  // Check structured abort/timeout markers only — never substring-match "abort"
+  // on ordinary error messages (e.g. "WebDAV replace aborted: ...").
+  return (
+    error.code === "SYNC_CANCELLED" ||
+    error.code === "SYNC_TIMEOUT" ||
+    error.code === "ABORT_ERR" ||
+    error.name === "AbortError"
+  );
+};
+
+const createRequestAbortContext = ({ requestId, timeoutMs, externalSignal } = {}) => {
+  const controller = new AbortController();
+  let cancelled = false;
+  let timedOut = false;
+
+  const cancel = () => {
+    if (controller.signal.aborted) return;
+    cancelled = true;
+    controller.abort(createSyncCancelledError());
+  };
+
+  let onExternalAbort = null;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      cancel();
+    } else {
+      onExternalAbort = () => cancel();
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  let timer = null;
+  if (timeoutMs && timeoutMs > 0) {
+    timer = setTimeout(() => {
+      if (controller.signal.aborted) return;
+      timedOut = true;
+      controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+  }
+
+  if (requestId) {
+    activeRequests.set(requestId, { controller, cancel });
+  }
+
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+    if (requestId) {
+      const current = activeRequests.get(requestId);
+      if (current && current.controller === controller) {
+        activeRequests.delete(requestId);
+      }
+    }
+  };
+
+  return {
+    signal: controller.signal,
+    wasCancelled: () => cancelled,
+    wasTimedOut: () => timedOut,
+    cleanup,
+  };
+};
+
+const cancelCloudSyncRequest = (requestId) => {
+  if (requestId) {
+    const entry = activeRequests.get(requestId);
+    if (!entry) return { cancelled: 0 };
+    entry.cancel();
+    activeRequests.delete(requestId);
+    return { cancelled: 1 };
+  }
+  let cancelled = 0;
+  for (const [id, entry] of activeRequests.entries()) {
+    entry.cancel();
+    activeRequests.delete(id);
+    cancelled += 1;
+  }
+  return { cancelled };
+};
 
 /**
  * Some WebDAV servers (esp. lightweight / local ones) overwrite existing
@@ -31,10 +136,11 @@ const SYNC_FILE_NAME = "netcatty-vault.json";
 const serializeSyncedFileBody = (syncedFile) =>
   Buffer.from(JSON.stringify(syncedFile), "utf8");
 
-const safeDeleteWebdavPath = async (client, path) => {
+const safeDeleteWebdavPath = async (client, path, signal) => {
+  if (signal?.aborted) return;
   try {
-    if (await client.exists(path)) {
-      await client.deleteFile(path);
+    if (await client.exists(path, signal ? { signal } : undefined)) {
+      await client.deleteFile(path, signal ? { signal } : undefined);
     }
   } catch {
     // Best-effort cleanup only (temp files).
@@ -58,11 +164,44 @@ const remoteMatchesUploadedBody = (remoteText, bodyBuffer) => {
   return /^\s*$/.test(remoteText.slice(bodyText.length));
 };
 
-const readExistingByteLengthStrict = async (client, path) => {
+const extractWebdavStatInfo = (rawStat) => {
+  if (!rawStat || typeof rawStat !== "object") return null;
+  const data = rawStat.data && typeof rawStat.data === "object" ? rawStat.data : rawStat;
+  const size = typeof data.size === "number" ? data.size : Number(data.size);
+  const etag =
+    typeof data.etag === "string" && data.etag
+      ? data.etag
+      : typeof rawStat.headers?.etag === "string" && rawStat.headers.etag
+        ? rawStat.headers.etag
+        : undefined;
+  return {
+    size: Number.isFinite(size) && size >= 0 ? size : null,
+    etag,
+  };
+};
+
+const readTempByteLength = async (client, path, signal) => {
+  const reqOpts = signal ? { signal } : undefined;
+  if (typeof client.stat === "function") {
+    try {
+      const rawStat = await client.stat(path, reqOpts);
+      const info = extractWebdavStatInfo(rawStat);
+      if (info && info.size !== null) return info.size;
+    } catch (error) {
+      if (signal?.aborted || isAbortLikeError(error)) throw error;
+      if (error?.status === 404 || error?.response?.status === 404) return 0;
+    }
+  }
+  return readExistingByteLengthStrict(client, path, signal);
+};
+
+const readExistingByteLengthStrict = async (client, path, signal) => {
+  const reqOpts = signal ? { signal } : undefined;
   let exists = false;
   try {
-    exists = await client.exists(path);
+    exists = await client.exists(path, reqOpts);
   } catch (error) {
+    if (signal?.aborted || isAbortLikeError(error)) throw error;
     throw new Error(
       `WebDAV replace aborted: could not check existing file (${
         error instanceof Error ? error.message : String(error)
@@ -71,10 +210,14 @@ const readExistingByteLengthStrict = async (client, path) => {
   }
   if (!exists) return 0;
   try {
-    const existing = await client.getFileContents(path, { format: "text" });
+    const existing = await client.getFileContents(path, {
+      format: "text",
+      ...(signal ? { signal } : {}),
+    });
     if (existing == null) return 0;
     return Buffer.byteLength(String(existing), "utf8");
   } catch (error) {
+    if (signal?.aborted || isAbortLikeError(error)) throw error;
     throw new Error(
       `WebDAV replace aborted: could not read existing file length (${
         error instanceof Error ? error.message : String(error)
@@ -83,47 +226,116 @@ const readExistingByteLengthStrict = async (client, path) => {
   }
 };
 
-const readRemoteText = async (client, path) => {
-  const remote = await client.getFileContents(path, { format: "text", details: true });
+const readRemoteText = async (client, path, signal) => {
+  const remote = await client.getFileContents(path, {
+    format: "text",
+    details: true,
+    ...(signal ? { signal } : {}),
+  });
   return { text: String(remote.data ?? ""), etag: remote.headers.etag || undefined };
 };
 
-const putWebdavFileReplacing = async (client, path, bodyBuffer) => {
+const putWebdavFileReplacing = async (client, path, bodyBuffer, { signal } = {}) => {
   // Fixed temp name so failed cleanups cannot accumulate one full vault per sync.
   const tmpPath = `${path}.tmp`;
+  const reqOpts = signal ? { signal } : {};
 
   // Optional atomic path: pad temp (in case a stale non-truncated .tmp remains),
-  // MOVE into place, then strictly verify the destination.
+  // MOVE into place, then verify via lightweight PROPFIND stat (falling back to
+  // full readback only when stat is unavailable or reports a mismatched length).
   try {
     let tmpMinLen = 0;
     try {
-      tmpMinLen = await readExistingByteLengthStrict(client, tmpPath);
-    } catch {
+      tmpMinLen = await readTempByteLength(client, tmpPath, signal);
+    } catch (err) {
+      if (signal?.aborted || isAbortLikeError(err)) throw err;
       tmpMinLen = 0;
     }
-    await client.putFileContents(tmpPath, padBodyToAtLeast(bodyBuffer, tmpMinLen), {
+    const tmpPayload = padBodyToAtLeast(bodyBuffer, tmpMinLen);
+    await client.putFileContents(tmpPath, tmpPayload, {
       overwrite: true,
+      ...reqOpts,
     });
-    await client.moveFile(tmpPath, path, { overwrite: true });
-    const moved = await readRemoteText(client, path);
+    await client.moveFile(tmpPath, path, { overwrite: true, ...reqOpts });
+
+    if (typeof client.stat === "function") {
+      try {
+        const movedStat = await client.stat(path, reqOpts);
+        const info = extractWebdavStatInfo(movedStat);
+        if (info && info.size === tmpPayload.length) {
+          // Verify that the moved file actually contains THIS upload (guards
+          // against concurrent equal-sized `.tmp` overwrites AND tail truncation
+          // / corruption) using lightweight 512-byte head + tail Range probes.
+          const headLen = Math.min(512, bodyBuffer.length);
+          const expectedHead = bodyBuffer.subarray(0, headLen).toString("utf8");
+          const headRes = await client.getFileContents(path, {
+            format: "text",
+            details: true,
+            headers: { Range: `bytes=0-${headLen - 1}` },
+            ...reqOpts,
+          });
+          const headText = String(headRes?.data ?? "");
+          const rangeEtag = headRes?.headers?.etag || info.etag;
+          if (headRes?.status === 206) {
+            if (headText === expectedHead) {
+              if (tmpPayload.length <= headLen) {
+                return rangeEtag;
+              }
+              const tailStart = Math.max(headLen, tmpPayload.length - 512);
+              const expectedTail = tmpPayload.subarray(tailStart).toString("utf8");
+              const tailRes = await client.getFileContents(path, {
+                format: "text",
+                details: true,
+                headers: { Range: `bytes=${tailStart}-${tmpPayload.length - 1}` },
+                ...reqOpts,
+              });
+              const tailText = String(tailRes?.data ?? "");
+              if (tailRes?.status === 206 && tailText === expectedTail) {
+                return tailRes?.headers?.etag || rangeEtag;
+              }
+              if (tailRes?.status !== 206 && remoteMatchesUploadedBody(tailText, bodyBuffer)) {
+                return tailRes?.headers?.etag || rangeEtag;
+              }
+            }
+            // Head or tail mismatch (concurrent equal-sized overwrite or tail corruption);
+            // fall through to padded in-place PUT.
+          } else if (remoteMatchesUploadedBody(headText, bodyBuffer)) {
+            // Server ignored Range and returned 200 OK with the full body.
+            return rangeEtag;
+          }
+          // Skip a second full-body GET below; we already inspected the destination.
+          throw new Error("WebDAV atomic MOVE verification mismatch");
+        }
+      } catch (err) {
+        if (signal?.aborted || isAbortLikeError(err)) throw err;
+        if (err instanceof Error && err.message === "WebDAV atomic MOVE verification mismatch") {
+          throw err;
+        }
+        // Fall through to full readback verification below.
+      }
+    }
+
+    const moved = await readRemoteText(client, path, signal);
     if (remoteMatchesUploadedBody(moved.text, bodyBuffer)) {
       return moved.etag;
     }
-  } catch {
+  } catch (err) {
+    if (signal?.aborted || isAbortLikeError(err)) throw err;
     // fall through to padded in-place PUT
   }
-  await safeDeleteWebdavPath(client, tmpPath);
+  await safeDeleteWebdavPath(client, tmpPath, signal);
 
   // Keep the canonical path visible. Pad + strict verify so non-truncating
   // servers and concurrent writers that grow the remote cannot leave garbage.
-  let minLen = await readExistingByteLengthStrict(client, path);
+  let minLen = await readExistingByteLengthStrict(client, path, signal);
   for (let attempt = 0; attempt < 3; attempt++) {
     const payload = padBodyToAtLeast(bodyBuffer, minLen);
-    await client.putFileContents(path, payload, { overwrite: true });
+    await client.putFileContents(path, payload, { overwrite: true, ...reqOpts });
     let remote;
     try {
-      remote = await readRemoteText(client, path);
+      remote = await readRemoteText(client, path, signal);
     } catch (error) {
+      if (signal?.aborted || isAbortLikeError(error)) throw error;
       throw new Error(
         `WebDAV upload verification failed: could not re-read file (${
           error instanceof Error ? error.message : String(error)
@@ -207,22 +419,65 @@ const normalizeEndpoint = (endpoint) => {
 
 const ensureLeadingSlash = (value) => (value.startsWith("/") ? value : `/${value}`);
 
-const toBodyString = async (body) => {
+const toBodyString = async (body, signal) => {
   if (!body) return "";
+  if (signal?.aborted) throw createSyncCancelledError();
   if (typeof body === "string") return body;
   if (Buffer.isBuffer(body)) return body.toString("utf8");
   if (body instanceof Uint8Array) return Buffer.from(body).toString("utf8");
   if (typeof body.transformToString === "function") {
-    return await body.transformToString();
+    if (!signal) return await body.transformToString();
+    return await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        try { body.destroy?.(); } catch { /* ignore */ }
+        reject(createSyncCancelledError());
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      Promise.resolve(body.transformToString())
+        .then(
+          (val) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(val);
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+    });
   }
   if (typeof body.on === "function") {
     return await new Promise((resolve, reject) => {
       let data = "";
+      const onAbort = () => {
+        try { body.destroy?.(); } catch { /* ignore */ }
+        reject(createSyncCancelledError());
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      const cleanup = () => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+      };
       body.on("data", (chunk) => {
         data += chunk.toString();
       });
-      body.on("end", () => resolve(data));
-      body.on("error", reject);
+      body.on("end", () => {
+        cleanup();
+        resolve(data);
+      });
+      body.on("error", (err) => {
+        cleanup();
+        reject(err);
+      });
     });
   }
   throw new Error("Unsupported S3 response body");
@@ -279,7 +534,7 @@ const buildWebdavClient = async (config) => {
 
 const getWebdavPath = () => ensureLeadingSlash(SYNC_FILE_NAME);
 
-const buildS3Client = async (config) => {
+const buildS3Client = async (config, { requestTimeoutMs = DEFAULT_TRANSFER_TIMEOUT_MS } = {}) => {
   const clientOptions = {
     region: config.region,
     endpoint: normalizeEndpoint(config.endpoint),
@@ -295,13 +550,19 @@ const buildS3Client = async (config) => {
 
   const endpoint = clientOptions.endpoint || "https://s3.amazonaws.com";
   const agent = await resolveCloudSyncTransportAgent(endpoint, Boolean(config.allowInsecure));
+  const handlerOpts = {
+    connectionTimeout: DEFAULT_CONNECT_TIMEOUT_MS,
+    requestTimeout: requestTimeoutMs,
+  };
   if (agent) {
-    const handlerOpts = isHttpsEndpoint(endpoint)
-      ? { httpsAgent: agent }
-      : { httpAgent: agent };
-    const { NodeHttpHandler } = loadNodeHttpHandler();
-    clientOptions.requestHandler = new NodeHttpHandler(handlerOpts);
+    if (isHttpsEndpoint(endpoint)) {
+      handlerOpts.httpsAgent = agent;
+    } else {
+      handlerOpts.httpAgent = agent;
+    }
   }
+  const { NodeHttpHandler } = loadNodeHttpHandler();
+  clientOptions.requestHandler = new NodeHttpHandler(handlerOpts);
 
   const { S3Client } = loadS3();
   return new S3Client(clientOptions);
@@ -316,7 +577,11 @@ const getS3ObjectKey = (config) => {
 const isS3NotFound = (error) => error?.$metadata?.httpStatusCode === 404;
 const isS3AccessDenied = (error) => error?.$metadata?.httpStatusCode === 403;
 
-const wrapWebdavError = (operation, error, config) => {
+const wrapWebdavError = (operation, error, config, abortCtx, timeoutMs) => {
+  if (abortCtx?.wasCancelled()) return createSyncCancelledError();
+  if (abortCtx?.wasTimedOut()) {
+    return createSyncTimeoutError("WebDAV", operation, timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS);
+  }
   const message = error instanceof Error ? error.message : String(error);
   const details = {
     operation,
@@ -331,7 +596,11 @@ const wrapWebdavError = (operation, error, config) => {
   return buildError(`WebDAV ${operation} failed: ${message}`, details);
 };
 
-const wrapS3Error = (operation, error, config) => {
+const wrapS3Error = (operation, error, config, abortCtx, timeoutMs) => {
+  if (abortCtx?.wasCancelled()) return createSyncCancelledError();
+  if (abortCtx?.wasTimedOut()) {
+    return createSyncTimeoutError("S3", operation, timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS);
+  }
   const message = error instanceof Error ? error.message : String(error);
   const details = {
     operation,
@@ -346,36 +615,59 @@ const wrapS3Error = (operation, error, config) => {
   return buildError(`S3 ${operation} failed: ${message}`, details);
 };
 
-const handleWebdavInitialize = async (config) => {
+const handleWebdavInitialize = async (config, options = {}) => {
+  const timeoutMs = options.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+  const abortCtx = createRequestAbortContext({
+    requestId: options.requestId,
+    timeoutMs,
+    externalSignal: options.signal,
+  });
   try {
     const client = await buildWebdavClient(config);
     const path = getWebdavPath();
-    await client.exists(path);
+    await client.exists(path, { signal: abortCtx.signal });
     return { resourceId: path };
   } catch (error) {
-    throw wrapWebdavError("initialize", error, config);
+    throw wrapWebdavError("initialize", error, config, abortCtx, timeoutMs);
+  } finally {
+    abortCtx.cleanup();
   }
 };
 
-const handleWebdavUpload = async (config, syncedFile) => {
+const handleWebdavUpload = async (config, syncedFile, options = {}) => {
+  const timeoutMs = options.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+  const abortCtx = createRequestAbortContext({
+    requestId: options.requestId,
+    timeoutMs,
+    externalSignal: options.signal,
+  });
   try {
     const client = await buildWebdavClient(config);
     const path = getWebdavPath();
     const body = serializeSyncedFileBody(syncedFile);
-    const etag = await putWebdavFileReplacing(client, path, body);
+    const etag = await putWebdavFileReplacing(client, path, body, { signal: abortCtx.signal });
     return { resourceId: path, etag };
   } catch (error) {
-    throw wrapWebdavError("upload", error, config);
+    throw wrapWebdavError("upload", error, config, abortCtx, timeoutMs);
+  } finally {
+    abortCtx.cleanup();
   }
 };
 
-const handleWebdavDownload = async (config, etag) => {
+const handleWebdavDownload = async (config, etag, options = {}) => {
+  const timeoutMs = options.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+  const abortCtx = createRequestAbortContext({
+    requestId: options.requestId,
+    timeoutMs,
+    externalSignal: options.signal,
+  });
   try {
     const client = await buildWebdavClient(config);
     const path = getWebdavPath();
     const result = await client.getFileContents(path, {
       format: "text",
       details: true,
+      signal: abortCtx.signal,
       ...(etag ? { headers: { "If-None-Match": etag } } : {}),
     });
     if (etag && result.status === 304) return { syncedFile: null, notModified: true };
@@ -384,32 +676,56 @@ const handleWebdavDownload = async (config, etag) => {
       etag: result.headers.etag || undefined,
     };
   } catch (error) {
-    if (error?.status === 404) return { syncedFile: null };
-    throw wrapWebdavError("download", error, config);
+    if (!abortCtx.wasCancelled() && !abortCtx.wasTimedOut() && error?.status === 404) {
+      return { syncedFile: null };
+    }
+    throw wrapWebdavError("download", error, config, abortCtx, timeoutMs);
+  } finally {
+    abortCtx.cleanup();
   }
 };
 
-const handleWebdavDelete = async (config) => {
+const handleWebdavDelete = async (config, options = {}) => {
+  const timeoutMs = options.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+  const abortCtx = createRequestAbortContext({
+    requestId: options.requestId,
+    timeoutMs,
+    externalSignal: options.signal,
+  });
   try {
     const client = await buildWebdavClient(config);
     const path = getWebdavPath();
-    const exists = await client.exists(path);
+    const exists = await client.exists(path, { signal: abortCtx.signal });
     if (!exists) return { ok: true };
-    await client.deleteFile(path);
+    await client.deleteFile(path, { signal: abortCtx.signal });
     return { ok: true };
   } catch (error) {
-    throw wrapWebdavError("delete", error, config);
+    throw wrapWebdavError("delete", error, config, abortCtx, timeoutMs);
+  } finally {
+    abortCtx.cleanup();
   }
 };
 
-const handleS3Initialize = async (config) => {
+const handleS3Initialize = async (config, options = {}) => {
   const { HeadObjectCommand } = loadS3();
   if (!config) throw new Error("Missing S3 config");
-  const client = await buildS3Client(config);
+  const timeoutMs = options.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+  const abortCtx = createRequestAbortContext({
+    requestId: options.requestId,
+    timeoutMs,
+    externalSignal: options.signal,
+  });
+  const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
   const key = getS3ObjectKey(config);
   try {
-    await client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }));
+    await client.send(
+      new HeadObjectCommand({ Bucket: config.bucket, Key: key }),
+      { abortSignal: abortCtx.signal }
+    );
   } catch (error) {
+    if (abortCtx.wasCancelled() || abortCtx.wasTimedOut()) {
+      throw wrapS3Error("initialize", error, config, abortCtx, timeoutMs);
+    }
     if (isS3NotFound(error)) {
       // Missing file is OK.
     } else if (isS3AccessDenied(error)) {
@@ -423,16 +739,24 @@ const handleS3Initialize = async (config) => {
         status: error?.$metadata?.httpStatusCode,
       });
     } else {
-      throw wrapS3Error("initialize", error, config);
+      throw wrapS3Error("initialize", error, config, abortCtx, timeoutMs);
     }
+  } finally {
+    abortCtx.cleanup();
   }
   return { resourceId: key };
 };
 
-const handleS3Upload = async (config, syncedFile) => {
+const handleS3Upload = async (config, syncedFile, options = {}) => {
   const { PutObjectCommand } = loadS3();
   if (!config) throw new Error("Missing S3 config");
-  const client = await buildS3Client(config);
+  const timeoutMs = options.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+  const abortCtx = createRequestAbortContext({
+    requestId: options.requestId,
+    timeoutMs,
+    externalSignal: options.signal,
+  });
+  const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
   const key = getS3ObjectKey(config);
   try {
     await client.send(
@@ -441,81 +765,146 @@ const handleS3Upload = async (config, syncedFile) => {
         Key: key,
         Body: JSON.stringify(syncedFile),
         ContentType: "application/json",
-      })
+      }),
+      { abortSignal: abortCtx.signal }
     );
   } catch (error) {
-    throw wrapS3Error("upload", error, config);
+    throw wrapS3Error("upload", error, config, abortCtx, timeoutMs);
+  } finally {
+    abortCtx.cleanup();
   }
   return { resourceId: key };
 };
 
-const handleS3Download = async (config) => {
+const handleS3Download = async (config, options = {}) => {
   const { GetObjectCommand } = loadS3();
   if (!config) throw new Error("Missing S3 config");
-  const client = await buildS3Client(config);
+  const timeoutMs = options.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+  const abortCtx = createRequestAbortContext({
+    requestId: options.requestId,
+    timeoutMs,
+    externalSignal: options.signal,
+  });
+  const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
   const key = getS3ObjectKey(config);
   try {
     const response = await client.send(
-      new GetObjectCommand({ Bucket: config.bucket, Key: key })
+      new GetObjectCommand({ Bucket: config.bucket, Key: key }),
+      { abortSignal: abortCtx.signal }
     );
-    const text = await toBodyString(response.Body);
+    const text = await toBodyString(response.Body, abortCtx.signal);
     if (!text) return { syncedFile: null };
     return { syncedFile: JSON.parse(text) };
   } catch (error) {
-    if (isS3NotFound(error)) return { syncedFile: null };
-    throw wrapS3Error("download", error, config);
+    if (!abortCtx.wasCancelled() && !abortCtx.wasTimedOut() && isS3NotFound(error)) {
+      return { syncedFile: null };
+    }
+    throw wrapS3Error("download", error, config, abortCtx, timeoutMs);
+  } finally {
+    abortCtx.cleanup();
   }
 };
 
-const handleS3Delete = async (config) => {
+const handleS3Delete = async (config, options = {}) => {
   const { DeleteObjectCommand } = loadS3();
   if (!config) throw new Error("Missing S3 config");
-  const client = await buildS3Client(config);
+  const timeoutMs = options.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+  const abortCtx = createRequestAbortContext({
+    requestId: options.requestId,
+    timeoutMs,
+    externalSignal: options.signal,
+  });
+  const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
   const key = getS3ObjectKey(config);
   try {
-    await client.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
+    await client.send(
+      new DeleteObjectCommand({ Bucket: config.bucket, Key: key }),
+      { abortSignal: abortCtx.signal }
+    );
   } catch (error) {
-    if (isS3NotFound(error)) return { ok: true };
-    throw wrapS3Error("delete", error, config);
+    if (!abortCtx.wasCancelled() && !abortCtx.wasTimedOut() && isS3NotFound(error)) {
+      return { ok: true };
+    }
+    throw wrapS3Error("delete", error, config, abortCtx, timeoutMs);
+  } finally {
+    abortCtx.cleanup();
   }
   return { ok: true };
 };
 
 const registerHandlers = (ipcMain, electronModule) => {
   electronModuleRef = electronModule || null;
+  ipcMain.handle("netcatty:cloudSync:cancel", async (_event, payload) => {
+    return cancelCloudSyncRequest(payload?.requestId);
+  });
+
   ipcMain.handle("netcatty:cloudSync:webdav:initialize", async (_event, payload) => {
-    return handleWebdavInitialize(payload?.config);
+    return handleWebdavInitialize(payload?.config, {
+      requestId: payload?.requestId,
+      timeoutMs: payload?.timeoutMs,
+    });
   });
   ipcMain.handle("netcatty:cloudSync:webdav:upload", async (_event, payload) => {
-    return handleWebdavUpload(payload?.config, payload?.syncedFile);
+    return handleWebdavUpload(payload?.config, payload?.syncedFile, {
+      requestId: payload?.requestId,
+      timeoutMs: payload?.timeoutMs,
+    });
   });
   ipcMain.handle("netcatty:cloudSync:webdav:download", async (_event, payload) => {
-    return handleWebdavDownload(payload?.config, payload?.etag);
+    return handleWebdavDownload(payload?.config, payload?.etag, {
+      requestId: payload?.requestId,
+      timeoutMs: payload?.timeoutMs,
+    });
   });
   ipcMain.handle("netcatty:cloudSync:webdav:delete", async (_event, payload) => {
-    return handleWebdavDelete(payload?.config);
+    return handleWebdavDelete(payload?.config, {
+      requestId: payload?.requestId,
+      timeoutMs: payload?.timeoutMs,
+    });
   });
 
   ipcMain.handle("netcatty:cloudSync:s3:initialize", async (_event, payload) => {
-    return handleS3Initialize(payload?.config);
+    return handleS3Initialize(payload?.config, {
+      requestId: payload?.requestId,
+      timeoutMs: payload?.timeoutMs,
+    });
   });
   ipcMain.handle("netcatty:cloudSync:s3:upload", async (_event, payload) => {
-    return handleS3Upload(payload?.config, payload?.syncedFile);
+    return handleS3Upload(payload?.config, payload?.syncedFile, {
+      requestId: payload?.requestId,
+      timeoutMs: payload?.timeoutMs,
+    });
   });
   ipcMain.handle("netcatty:cloudSync:s3:download", async (_event, payload) => {
-    return handleS3Download(payload?.config);
+    return handleS3Download(payload?.config, {
+      requestId: payload?.requestId,
+      timeoutMs: payload?.timeoutMs,
+    });
   });
   ipcMain.handle("netcatty:cloudSync:s3:delete", async (_event, payload) => {
-    return handleS3Delete(payload?.config);
+    return handleS3Delete(payload?.config, {
+      requestId: payload?.requestId,
+      timeoutMs: payload?.timeoutMs,
+    });
   });
 };
 
 module.exports = {
   registerHandlers,
+  // Shared abort/timeout helpers for main-process OAuth sync bridges
+  DEFAULT_METADATA_TIMEOUT_MS,
+  DEFAULT_TRANSFER_TIMEOUT_MS,
+  createSyncCancelledError,
+  createSyncTimeoutError,
+  createRequestAbortContext,
   // Exposed for tests
   handleWebdavInitialize,
   handleWebdavUpload,
   handleWebdavDownload,
+  handleS3Initialize,
+  handleS3Upload,
+  handleS3Download,
+  cancelCloudSyncRequest,
   parseSyncedFileJson,
   putWebdavFileReplacing,
   buildBasicAuthHeader,

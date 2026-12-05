@@ -1113,6 +1113,8 @@ Highlight the focused split pane:
   'sync.failed': 'Sync failed',
   'sync.connected': 'Connected',
   'sync.syncNow': 'Sync Now',
+  'sync.stopSync': 'Stop Sync',
+  'sync.cancelledToast': 'Sync stopped',
   'sync.recentActivity': 'Recent activity',
   'sync.history.uploaded': 'Uploaded',
   'sync.history.downloaded': 'Downloaded',

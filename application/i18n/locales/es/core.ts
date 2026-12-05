@@ -1113,6 +1113,8 @@ Resalta el panel dividido enfocado:
   'sync.failed': 'La sincronización falló',
   'sync.connected': 'Conectado',
   'sync.syncNow': 'Sincronizar ahora',
+  'sync.stopSync': 'Detener sincronización',
+  'sync.cancelledToast': 'Sincronización detenida',
   'sync.recentActivity': 'Actividad reciente',
   'sync.history.uploaded': 'Subido',
   'sync.history.downloaded': 'Descargado',

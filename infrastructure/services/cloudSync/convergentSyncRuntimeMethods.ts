@@ -31,6 +31,7 @@ import { mergeAiSessionLists, mergeSyncPayloads } from '../../../domain/syncMerg
 import { detectSuspiciousShrink } from '../../../domain/syncGuards';
 import { EncryptionService } from '../EncryptionService';
 import type { CloudAdapter } from '../adapters';
+import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 
 const CONVERGENT_SYNC_LOCK = 'netcatty-convergent-sync-v2';
 const MAX_VERIFY_ROUNDS = 3;
@@ -338,7 +339,12 @@ async function runInitialDownloads(
         error: errorMessage(error),
       };
     }
-  }));
+  })).then((runtimes) => {
+    if (manager.activeSyncAbortSignal?.aborted) {
+      throw createSyncCancelledError();
+    }
+    return runtimes;
+  });
 }
 
 interface PreparedLocalState {
@@ -724,6 +730,9 @@ export async function syncConvergentProvidersUnlockedImpl(
         runtime.error = errorMessage(error);
       }
     }));
+    if (this.activeSyncAbortSignal?.aborted) {
+      throw createSyncCancelledError();
+    }
 
     const verified = await Promise.all(usable.map(async (runtime) => {
       if (runtime.error) return null;
@@ -745,6 +754,9 @@ export async function syncConvergentProvidersUnlockedImpl(
         return null;
       }
     }));
+    if (this.activeSyncAbortSignal?.aborted) {
+      throw createSyncCancelledError();
+    }
 
     canonical = mergeStates(canonical, verified.flatMap((decoded) => decoded ? [decoded.state] : []));
 
@@ -952,12 +964,30 @@ export async function syncAllProvidersConvergentlyImpl(
       }),
     );
   } catch (error) {
-    const message = errorMessage(error);
+    const cancelled = isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted);
+    const message = cancelled ? 'Sync cancelled by user' : errorMessage(error);
     const results = new Map<CloudProvider, SyncResult>();
     const allConnected = connectedProviders(this);
     const affected = opts.targetProviders
       ? allConnected.filter((provider) => opts.targetProviders!.includes(provider))
       : allConnected;
+    if (cancelled) {
+      for (const provider of affected) {
+        results.set(provider, {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        });
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+      }
+      this.state.syncState = 'IDLE';
+      this.state.lastError = null;
+      this.notifyStateChange();
+      return results;
+    }
     for (const provider of affected) {
       results.set(provider, failedResult(provider, message));
       updateProviderFailure(this, provider, error);
@@ -1072,11 +1102,34 @@ export async function resolveConvergentConflictAndSyncImpl(
     if (!committed) {
       throw new Error('Convergent conflict apply completed without committing its replica');
     }
-    const results = await syncConvergentProvidersUnlockedImpl.call(
-      this,
-      prepared.payload,
-      { applyPayload },
-    );
+    let results: Map<CloudProvider, SyncResult>;
+    try {
+      results = await syncConvergentProvidersUnlockedImpl.call(
+        this,
+        prepared.payload,
+        { applyPayload },
+      );
+    } catch (error) {
+      if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+        const cancelledResults = new Map<CloudProvider, SyncResult>();
+        for (const provider of connectedProviders(this)) {
+          cancelledResults.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+        }
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+        this.notifyStateChange();
+        return { payload: prepared.payload, results: cancelledResults };
+      }
+      throw error;
+    }
     const finalReplica = await this.loadConvergentReplica();
     if (!finalReplica) {
       throw new Error('Convergent sync replica disappeared after conflict propagation');
@@ -1103,6 +1156,7 @@ export async function downgradeConvergentSyncImpl(
 ): Promise<Map<CloudProvider, SyncResult>> {
   if (!confirmed) throw new Error('Explicit confirmation is required to downgrade convergent sync');
   return withConvergentSyncWebLock(async () => {
+    try {
     const syncSecurityGeneration = getSyncSecurityGeneration(this);
     assertSyncSecurityGeneration(this, syncSecurityGeneration);
     const providers = connectedProviders(this);
@@ -1324,5 +1378,26 @@ export async function downgradeConvergentSyncImpl(
     this.state.lastError = failed?.error ?? null;
     this.notifyStateChange();
     return results;
+    } catch (error) {
+      if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+        const cancelledResults = new Map<CloudProvider, SyncResult>();
+        for (const provider of connectedProviders(this)) {
+          cancelledResults.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+        }
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+        this.notifyStateChange();
+        return cancelledResults;
+      }
+      throw error;
+    }
   });
 }

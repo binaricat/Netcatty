@@ -6,6 +6,12 @@
  */
 
 const { resolveFetch, postOAuthForm } = require("./oauthHttpHelper.cjs");
+const {
+  DEFAULT_TRANSFER_TIMEOUT_MS,
+  createRequestAbortContext,
+  createSyncCancelledError,
+  createSyncTimeoutError,
+} = require("./cloudSyncBridge.cjs");
 
 const GITHUB_CLIENT_ID = process.env.VITE_SYNC_GITHUB_CLIENT_ID || "";
 const GITHUB_DEVICE_CODE_URL = "https://github.com/login/device/code";
@@ -103,17 +109,28 @@ function registerHandlers(ipcMain, electronModule) {
       throw new Error("Missing GitHub access token");
     }
     const rawUrl = normalizeGistRawUrl(payload?.rawUrl);
-    const res = await fetchImpl(rawUrl, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: "application/vnd.github.raw",
-      },
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      throw new Error(`Failed to download full gist content: ${res.status} - ${text.slice(0, 200)}`);
+    const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    try {
+      const res = await fetchImpl(rawUrl, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/vnd.github.raw",
+        },
+        signal: abortCtx.signal,
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        throw new Error(`Failed to download full gist content: ${res.status} - ${text.slice(0, 200)}`);
+      }
+      return text;
+    } catch (err) {
+      if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+      if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("GitHub", "download", timeoutMs);
+      throw err;
+    } finally {
+      abortCtx.cleanup();
     }
-    return text;
   });
 }
 
