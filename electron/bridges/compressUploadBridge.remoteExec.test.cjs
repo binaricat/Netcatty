@@ -421,7 +421,28 @@ test("cancelled compressed extraction leaves the existing folder untouched", asy
     targetDir: target,
     folderName: "folder",
   });
-  const child = spawn("/bin/sh", ["-c", command], { detached: true, stdio: "ignore" });
+  const binDir = path.join(root, "bin");
+  const tarStarted = path.join(root, "tar-started");
+  fs.mkdirSync(binDir);
+  // Publish readiness from the tar child itself. The wrapper and real tar
+  // share a PID, so a group signal reaches the extractor even before exec.
+  fs.writeFileSync(path.join(binDir, "tar"), [
+    "#!/bin/sh",
+    ': > "$NETCATTY_TEST_TAR_STARTED"',
+    'export PATH="$NETCATTY_TEST_TAR_PATH"',
+    'exec tar "$@"',
+    "",
+  ].join("\n"), { mode: 0o755 });
+  const child = spawn("/bin/sh", ["-c", command], {
+    detached: true,
+    stdio: "ignore",
+    env: {
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH || "/usr/bin:/bin"}`,
+      NETCATTY_TEST_TAR_PATH: process.env.PATH || "/usr/bin:/bin",
+      NETCATTY_TEST_TAR_STARTED: tarStarted,
+    },
+  });
   const exited = new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", (code, signal) => resolve({ code, signal }));
@@ -440,11 +461,10 @@ test("cancelled compressed extraction leaves the existing folder untouched", asy
     return predicate();
   };
   const diagnostic = () => `target=${JSON.stringify(fs.readdirSync(target))}, pid=${child.pid}, exitCode=${child.exitCode}, signalCode=${child.signalCode}`;
-  // Do not interrupt mkdir/cp: wait for the preserved file so cancellation
-  // exercises extraction blocked on the FIFO.
-  assert.equal(await waitFor(() => fs.readdirSync(target).some((name) => (
+  assert.equal(await waitFor(() => fs.existsSync(tarStarted)), true, diagnostic());
+  assert.ok(fs.readdirSync(target).some((name) => (
     name.endsWith(".stage") && fs.existsSync(path.join(target, name, "folder", "old.txt"))
-  ))), true, diagnostic());
+  )), diagnostic());
   process.kill(-child.pid, "SIGTERM");
   assert.equal(
     await waitFor(() => child.exitCode !== null && !fs.readdirSync(target).some((name) => name.includes(".netcatty-compress-"))),
