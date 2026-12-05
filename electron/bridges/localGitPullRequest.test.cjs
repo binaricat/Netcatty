@@ -37,6 +37,8 @@ test('PR lookup resolves tracking and push branches from the actual local worktr
   git('update-ref', 'refs/remotes/fork/public-topic', head);
   git('branch', '--set-upstream-to=fork/public-topic');
   assert.deepEqual(await read(), github('fork/project', 'public-topic'));
+  git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+  assert.deepEqual(await read(), github('fork/project', 'public-topic'), 'upstream mode does not require a fetch mapping');
   git('config', 'push.default', 'current');
   assert.deepEqual(await read(), github('fork/project', 'topic'));
   git('config', 'remote.fork.push', 'refs/heads/topic:refs/heads/review/topic');
@@ -48,7 +50,7 @@ test('PR lookup resolves tracking and push branches from the actual local worktr
   assert.deepEqual(await read(), github('fork/project', 'public-topic'));
   git('config', 'push.default', 'simple');
   git('remote', 'set-url', '--push', 'fork', 'git@github.com:PushFork/Project.git');
-  assert.deepEqual(await read(), github('pushfork/project', 'topic'));
+  assert.deepEqual(await read(), github('fork/project', 'public-topic'), 'simple requires the same branch name on the upstream remote');
   git('config', 'branch.topic.pushRemote', 'origin');
   git('remote', 'set-url', '--push', 'origin', 'ssh://git@github.com:22/Another/Project.git');
   git('config', 'remote.origin.push', 'refs/heads/topic:refs/heads/review/topic');
@@ -128,6 +130,27 @@ test('PR lookup uses the tracked remote when the push remote only maps another b
   git('config', 'branch.topic.pushRemote', 'fork');
   git('config', 'remote.fork.push', 'refs/heads/other:refs/heads/other');
   assert.deepEqual(await read(), github('base/project', 'public-topic'));
+});
+
+test('PR lookup selects a push remote only when the default mode determines a destination', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('update-ref', 'refs/remotes/origin/public-topic', 'HEAD');
+  git('branch', '--set-upstream-to=origin/public-topic');
+  git('remote', 'add', 'fork', 'git@github.com:Fork/Project.git');
+  git('config', 'branch.topic.pushRemote', 'fork');
+
+  for (const policy of ['nothing', 'upstream', 'matching']) {
+    git('config', 'push.default', policy);
+    assert.deepEqual(await read(), github('base/project', 'public-topic'), policy);
+  }
+  git('update-ref', 'refs/remotes/fork/topic', 'HEAD');
+  assert.deepEqual(await read(), github('fork/project', 'topic'), 'matching with a tracked destination');
+  git('config', 'push.default', 'simple');
+  assert.deepEqual(await read(), github('fork/project', 'topic'), 'simple to a different remote');
+  git('config', 'push.default', 'nothing');
+  git('config', 'remote.fork.push', 'refs/heads/topic:refs/heads/review/topic');
+  assert.deepEqual(await read(), github('fork/project', 'review/topic'), 'an explicit refspec takes precedence');
 });
 
 test('PR lookup honors push auto-setup without an upstream', { skip: !supported }, async t => {
