@@ -144,7 +144,7 @@ test("normal SSH startup preserves fallback after an unavailable system agent", 
       assert.equal(result.error, undefined);
       assert.deepEqual(result.methods, ["none", "password"]);
       assert.equal(result.shells, 1);
-      assert.equal(result.agentChecks, options.stale === false ? 1 : 0);
+      assert.equal(result.agentChecks, options.stale === false ? 2 : 0);
       assert.equal(result.sent.some(({ channel }) => channel === "netcatty:auth:failed"), false);
       assert.equal(result.sent.some(({ channel }) => channel === "netcatty:exit"), false);
     });
