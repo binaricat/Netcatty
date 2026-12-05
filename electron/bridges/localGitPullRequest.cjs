@@ -90,6 +90,13 @@ function matchRefspecSource(source, ref) {
   return ref.slice(prefix.length, ref.length - suffix.length);
 }
 
+async function readConfiguredMergeRefs(git, root, branch, branchRemote) {
+  // Fetch refspecs can hide the upstream atoms even when branch.merge is set.
+  if (!branchRemote) return [];
+  const merge = await readGitConfig(git, root, `branch.${branch}.merge`, ['--null', '--get-all']);
+  return merge === undefined ? [] : merge.slice(0, -1).split('\0');
+}
+
 async function resolveDefaultPush(git, root, branch, remote, branchRemote, defaultRemote) {
   const branchRef = branchPrefix + branch;
   if (await readGitBoolean(git, root, `remote.${remote}.mirror`)) return branchRef;
@@ -102,10 +109,8 @@ async function resolveDefaultPush(git, root, branch, remote, branchRemote, defau
   if (!simple && mode !== 'upstream' && mode !== 'tracking') return '';
   if (remote !== (branchRemote || defaultRemote)) return simple ? branchRef : '';
 
-  // Use the configured remote branch, even if the fetch refspec does not map it.
-  const merge = branchRemote ? await readGitConfig(git, root, `branch.${branch}.merge`, ['--null', '--get-all']) : undefined;
-  if (merge === undefined) return await readGitBoolean(git, root, 'push.autoSetupRemote') ? branchRef : '';
-  const refs = merge.slice(0, -1).split('\0');
+  const refs = await readConfiguredMergeRefs(git, root, branch, branchRemote);
+  if (!refs.length) return await readGitBoolean(git, root, 'push.autoSetupRemote') ? branchRef : '';
   if (refs.length !== 1 || (simple && refs[0] !== branchRef)) return '';
   return refs[0];
 }
@@ -177,7 +182,8 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
     // With matching pushes, local refs cannot establish whether a branch
     // exists at the push URL. Keep the tracking target as a lookup fallback.
     if ((!pushRefs.length || pushRefs.includes(matchingPush)) && remotes.includes(fallbackRemote)) {
-      const branch = await readTargetBranch(git, expectedRoot, trackingRef || branchRef);
+      const upstreamRef = trackingRef || (await readConfiguredMergeRefs(git, expectedRoot, head.name, branchRemote))[0];
+      const branch = await readTargetBranch(git, expectedRoot, upstreamRef || branchRef);
       if (branch) {
         const url = await git(expectedRoot, ['remote', 'get-url', '--', fallbackRemote]);
         const repository = githubRemoteRepository(url);

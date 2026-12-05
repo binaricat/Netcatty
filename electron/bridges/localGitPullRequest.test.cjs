@@ -77,7 +77,8 @@ test('PR lookup resolves tracking and push branches from the actual local worktr
   git('update-ref', 'refs/remotes/fork/public-topic', head);
   git('branch', '--set-upstream-to=fork/public-topic');
   assert.deepEqual(await read(), github('fork/project', 'public-topic'));
-  git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+  git('config', 'remote.fork.fetch', '+refs/heads/main:refs/remotes/fork/main');
+  git('config', 'push.default', 'upstream');
   assert.deepEqual(await read(), github('fork/project', 'public-topic'), 'upstream mode does not require a fetch mapping');
   git('config', 'push.default', 'current');
   assert.deepEqual(await read(), github('fork/project', 'topic'));
@@ -217,6 +218,21 @@ test('PR lookup honors push auto-setup without an upstream', { skip: !supported 
   git('config', '--unset', 'remote.origin.push');
   git('config', 'push.autoSetupRemote', 'false');
   assert.deepEqual(await read(), github('base/project', 'topic'));
+});
+
+test('PR lookup uses the configured upstream when the fetch mapping omits it', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('config', 'branch.topic.remote', 'origin');
+  git('config', 'branch.topic.merge', 'refs/heads/public-topic');
+  git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+  git('config', 'push.default', 'nothing');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+  git('config', 'remote.origin.push', 'refs/heads/other:refs/heads/other');
+  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+  git('config', 'remote.origin.push', ':');
+  assert.deepEqual(await read(), githubTargets(['fork/project', 'topic'], ['base/project', 'public-topic']));
 });
 
 test('PR lookup ignores a merge setting without a branch remote', { skip: !supported }, async t => {
