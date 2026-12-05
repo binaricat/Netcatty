@@ -129,11 +129,12 @@ function createGitHubPullRequestReader({ fetchImpl = fetch, isOnline = () => tru
     return lookup;
   }
 
-  return async ({ repositories, branch }) => {
-    if (!Array.isArray(repositories) || !repositories.length || typeof branch !== 'string' || !branch) return unavailable;
+  return async ({ targets }) => {
+    if (!Array.isArray(targets) || !targets.length) return unavailable;
     let firstError;
-    for (const repository of repositories) {
-      const result = await readRepository(repository, branch);
+    for (const target of targets) {
+      const { repository, branch } = target ?? {};
+      const result = typeof branch === 'string' && branch ? await readRepository(repository, branch) : unavailable;
       if (result.kind === 'pull-request') return result;
       if (result.kind !== 'none') firstError ??= result;
     }

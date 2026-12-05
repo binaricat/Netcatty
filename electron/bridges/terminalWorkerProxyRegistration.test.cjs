@@ -528,16 +528,16 @@ test('PR lookup resolves context in the worker and queries GitHub only for the c
   const main = createFakeIpcMain();
   const worker = createFakeIpcMain();
   t.mock.method(cwdModule, 'readLocalSessionCwd', async () => ({ success: true, cwd }));
-  const repositories = ['owner/project', 'other/project'];
+  const targets = [{ repository: 'owner/project', branch: 'work' }, { repository: 'other/project', branch: 'review/work' }];
   t.mock.method(contextModule, 'readLocalGitPullRequestContext', async (actual, pathOverride, root, branch) => {
     assert.deepEqual([actual, pathOverride, root], [cwd, undefined, cwd]);
-    return branch === 'work' ? { kind: 'github', repositories, branch } : unavailable;
+    return branch === 'work' ? { kind: 'github', targets } : unavailable;
   });
   let resolveLookup;
   let started;
   const querying = new Promise(resolve => { started = resolve; });
   t.mock.method(githubModule, 'lookupGitHubPullRequest', context => {
-    assert.deepEqual(context, { kind: 'github', repositories, branch: 'work' });
+    assert.deepEqual(context, { kind: 'github', targets });
     return new Promise(resolve => { resolveLookup = resolve; started(); });
   });
   terminalBridge.init({ sessions });

@@ -22,7 +22,47 @@ function createWorktree(t) {
   return { root, child, git, read };
 }
 
-const github = (repository, branch) => ({ kind: 'github', repositories: [repository], branch });
+const githubTargets = (...pairs) => ({ kind: 'github', targets: pairs.map(([repository, branch]) => ({ repository, branch })) });
+const github = (repository, branch) => githubTargets([repository, branch]);
+
+test('PR lookup retains all destinations of one branch across all GitHub push URLs', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('config', '--add', 'remote.origin.push', 'refs/heads/topic:refs/heads/review/one');
+  git('config', '--add', 'remote.origin.push', 'refs/heads/topic:refs/heads/review/two');
+  git('config', '--add', 'remote.origin.pushurl', 'https://github.com/fork/project');
+  git('config', '--add', 'remote.origin.pushurl', 'https://github.com/other/project');
+  assert.deepEqual(await read(), githubTargets(
+    ['fork/project', 'review/one'], ['fork/project', 'review/two'],
+    ['other/project', 'review/one'], ['other/project', 'review/two'],
+  ));
+
+  git('config', '--add', 'remote.origin.push', 'HEAD:review/two');
+  git('config', '--add', 'remote.origin.push', 'HEAD:refs/tags/review/three');
+  git('config', '--add', 'remote.origin.push', '^refs/heads/review/one');
+  assert.deepEqual(await read(), githubTargets(['fork/project', 'review/two'], ['other/project', 'review/two']));
+
+  git('config', '--add', 'remote.origin.push', ':');
+  git('config', '--add', 'remote.origin.push', 'refs/heads/*:refs/heads/first/*');
+  git('config', '--add', 'remote.origin.push', 'refs/heads/*:refs/heads/second/*');
+  assert.deepEqual(await read(), githubTargets(
+    ['fork/project', 'review/two'], ['fork/project', 'first/topic'],
+    ['other/project', 'review/two'], ['other/project', 'first/topic'],
+  ));
+});
+
+test('PR lookup includes same-name matching branches when their refs were not fetched', { skip: !supported }, async t => {
+  const { git, read } = createWorktree(t);
+  git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  git('config', 'remote.origin.fetch', '+refs/heads/public-topic:refs/remotes/origin/public-topic');
+  git('update-ref', 'refs/remotes/origin/public-topic', 'HEAD');
+  git('branch', '--set-upstream-to=origin/public-topic');
+  git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
+  git('config', 'push.default', 'matching');
+  assert.deepEqual(await read(), githubTargets(['fork/project', 'topic'], ['base/project', 'public-topic']));
+  git('config', 'remote.origin.push', '+:');
+  assert.deepEqual(await read(), githubTargets(['fork/project', 'topic'], ['base/project', 'public-topic']));
+});
 
 test('PR lookup resolves tracking and push branches from the actual local worktree', { skip: !supported }, async t => {
   const { root, child, git, read } = createWorktree(t);
@@ -65,7 +105,7 @@ test('PR lookup resolves tracking and push branches from the actual local worktr
   assert.deepEqual(await read(), { kind: 'unavailable' });
 });
 
-test('PR lookup uses a known same-name remote branch for matching pushes', { skip: !supported }, async t => {
+test('PR lookup keeps the tracking fallback for matching pushes even with a fetched ref', { skip: !supported }, async t => {
   const { git, read } = createWorktree(t);
   git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
   git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/custom/*');
@@ -73,17 +113,17 @@ test('PR lookup uses a known same-name remote branch for matching pushes', { ski
   git('config', 'branch.topic.merge', 'refs/heads/public-topic');
   git('config', 'push.default', 'matching');
   git('update-ref', 'refs/remotes/custom/public-topic', 'HEAD');
-  assert.deepEqual(await read(), github('base/project', 'public-topic'), 'no known same-name remote branch');
+  assert.deepEqual(await read(), githubTargets(['base/project', 'topic'], ['base/project', 'public-topic']));
 
   git('update-ref', 'refs/remotes/custom/topic', 'HEAD');
-  assert.deepEqual(await read(), github('base/project', 'topic'));
+  assert.deepEqual(await read(), githubTargets(['base/project', 'topic'], ['base/project', 'public-topic']));
   git('config', 'remote.origin.push', 'refs/heads/topic:refs/heads/review/topic');
   assert.deepEqual(await read(), github('base/project', 'review/topic'));
   git('config', 'remote.origin.push', 'refs/heads/other:refs/heads/other');
   assert.deepEqual(await read(), github('base/project', 'public-topic'));
 });
 
-test('PR lookup honors configured matching refspecs with a locally known destination', { skip: !supported }, async t => {
+test('PR lookup applies push exclusions and ignores fetch exclusions for matching candidates', { skip: !supported }, async t => {
   const { git, read } = createWorktree(t);
   git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
   git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/custom/*');
@@ -91,13 +131,14 @@ test('PR lookup honors configured matching refspecs with a locally known destina
   git('config', 'branch.topic.merge', 'refs/heads/public-topic');
   git('update-ref', 'refs/remotes/custom/public-topic', 'HEAD');
   git('config', 'remote.origin.push', ':');
-  assert.deepEqual(await read(), github('base/project', 'public-topic'));
+  assert.deepEqual(await read(), githubTargets(['base/project', 'topic'], ['base/project', 'public-topic']));
 
   git('update-ref', 'refs/remotes/custom/topic', 'HEAD');
-  assert.deepEqual(await read(), github('base/project', 'topic'));
+  assert.deepEqual(await read(), githubTargets(['base/project', 'topic'], ['base/project', 'public-topic']));
   git('config', 'remote.origin.push', '+:');
-  assert.deepEqual(await read(), github('base/project', 'topic'));
   git('config', '--add', 'remote.origin.fetch', '^refs/heads/top*');
+  assert.deepEqual(await read(), githubTargets(['base/project', 'topic'], ['base/project', 'public-topic']));
+  git('config', '--add', 'remote.origin.push', '^refs/heads/top*');
   assert.deepEqual(await read(), github('base/project', 'public-topic'));
 });
 
@@ -140,12 +181,12 @@ test('PR lookup selects a push remote only when the default mode determines a de
   git('remote', 'add', 'fork', 'git@github.com:Fork/Project.git');
   git('config', 'branch.topic.pushRemote', 'fork');
 
-  for (const policy of ['nothing', 'upstream', 'matching']) {
+  for (const policy of ['nothing', 'upstream']) {
     git('config', 'push.default', policy);
     assert.deepEqual(await read(), github('base/project', 'public-topic'), policy);
   }
-  git('update-ref', 'refs/remotes/fork/topic', 'HEAD');
-  assert.deepEqual(await read(), github('fork/project', 'topic'), 'matching with a tracked destination');
+  git('config', 'push.default', 'matching');
+  assert.deepEqual(await read(), githubTargets(['fork/project', 'topic'], ['base/project', 'public-topic']));
   git('config', 'push.default', 'simple');
   assert.deepEqual(await read(), github('fork/project', 'topic'), 'simple to a different remote');
   git('config', 'push.default', 'nothing');
@@ -169,7 +210,7 @@ test('PR lookup honors push auto-setup without an upstream', { skip: !supported 
   git('config', 'push.default', 'nothing');
   assert.deepEqual(await read(), github('base/project', 'topic'));
   git('config', 'push.default', 'matching');
-  assert.deepEqual(await read(), github('base/project', 'topic'));
+  assert.deepEqual(await read(), githubTargets(['fork/project', 'topic'], ['base/project', 'topic']));
   git('config', 'push.default', 'simple');
   git('config', 'remote.origin.push', 'refs/heads/other:refs/heads/other');
   assert.deepEqual(await read(), github('base/project', 'topic'), 'explicit push refspecs take precedence');
@@ -194,13 +235,13 @@ test('PR lookup collects distinct GitHub push URLs in Git configuration order', 
   git('commit', '--quiet', '--allow-empty', '-m', 'fixture');
   git('config', 'push.default', 'current');
   git('config', '--add', 'remote.origin.url', 'git@github.com:Fork/Project.git');
-  assert.deepEqual(await read(), { kind: 'github', repositories: ['base/project', 'fork/project'], branch: 'topic' });
+  assert.deepEqual(await read(), githubTargets(['base/project', 'topic'], ['fork/project', 'topic']));
 
   for (const url of ['https://gitlab.com/third/project', 'git@github.com:Fork/Project.git',
     'https://github.com/fork/project', 'ssh://git@github.com:22/Other/Project.git']) {
     git('config', '--add', 'remote.origin.pushurl', url);
   }
-  assert.deepEqual(await read(), { kind: 'github', repositories: ['fork/project', 'other/project'], branch: 'topic' });
+  assert.deepEqual(await read(), githubTargets(['fork/project', 'topic'], ['other/project', 'topic']));
   git('config', 'push.default', 'nothing');
   assert.deepEqual(await read(), github('base/project', 'topic'), 'fallback uses the first fetch URL');
 });
@@ -321,7 +362,7 @@ test('PR lookup resolves configured push sources by branch identity', { skip: !s
   git('config', 'remote.origin.push', '+@:review/topic');
   assert.deepEqual(await read(), github('fork/project', 'review/topic'));
   git('config', '--add', 'remote.origin.push', 'refs/heads/topic:refs/heads/explicit');
-  assert.deepEqual(await read(), github('fork/project', 'explicit'), 'prefer the destination reported by Git');
+  assert.deepEqual(await read(), githubTargets(['fork/project', 'explicit'], ['fork/project', 'review/topic']), 'prefer the destination reported by Git');
 
   git('config', '--unset-all', 'remote.origin.push');
   git('config', 'remote.origin.push', 'HEAD');

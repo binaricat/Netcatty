@@ -5,6 +5,7 @@ const { isPosixDirectoryPath } = require('./sessionPosixDirectoryReader.cjs');
 const unavailable = Object.freeze({ kind: 'unavailable' });
 const unsupported = Object.freeze({ kind: 'unsupported' });
 const branchPrefix = 'refs/heads/';
+const matchingPush = Symbol('matching push');
 
 async function readGitConfig(git, root, key, flags = ['--get']) {
   try {
@@ -37,7 +38,7 @@ async function isBranchPushSource(git, root, branchRef, source) {
   }
 }
 
-async function resolveConfiguredPush(git, root, remote, branchRef, pushRef, refspecs) {
+async function resolveConfiguredPush(git, root, branchRef, pushRef, refspecs) {
   const exclusions = refspecs.filter(spec => spec.startsWith('^')).map(spec => spec.slice(1));
   function accepts(destination) {
     const qualified = destination.startsWith('refs/') ? destination : branchPrefix + destination;
@@ -45,7 +46,9 @@ async function resolveConfiguredPush(git, root, remote, branchRef, pushRef, refs
     return !exclusions.some(pattern => matchRefspecSource(pattern, qualified) !== undefined);
   }
 
-  if (pushRef && accepts(pushRef)) return pushRef;
+  const destinations = new Set();
+  if (pushRef && accepts(pushRef)) destinations.add(pushRef);
+  let wildcardDestination;
   for (const refspec of refspecs) {
     if (refspec.startsWith('^')) continue;
     // Git's push atoms can omit symbolic, abbreviated, or source-only rules.
@@ -56,22 +59,21 @@ async function resolveConfiguredPush(git, root, remote, branchRef, pushRef, refs
     if (!source) continue;
     if (source.includes('*')) {
       const matched = matchRefspecSource(source, branchRef);
-      if (matched !== undefined) {
-        const ref = destination?.replace('*', () => matched) ?? branchRef;
-        if (accepts(ref)) return ref;
+      if (matched !== undefined && wildcardDestination === undefined) {
+        wildcardDestination = destination?.replace('*', () => matched) ?? branchRef;
       }
-      continue;
-    }
-    if (await isBranchPushSource(git, root, branchRef, source)) {
+    } else if (await isBranchPushSource(git, root, branchRef, source)) {
       const ref = destination ?? branchRef;
-      if (accepts(ref)) return ref;
+      if (accepts(ref)) destinations.add(ref);
     }
   }
-  if (refspecs.some(spec => spec === ':' || spec === '+:') && await hasFetchedBranch(git, root, remote, branchRef)
-    && accepts(branchRef)) {
-    return branchRef;
+  // Git applies the first relevant wildcard in addition to explicit rules.
+  if (wildcardDestination !== undefined) {
+    if (accepts(wildcardDestination)) destinations.add(wildcardDestination);
+  } else if (refspecs.some(spec => spec === ':' || spec === '+:') && accepts(branchRef)) {
+    destinations.add(matchingPush);
   }
-  return '';
+  return [...destinations];
 }
 
 function matchRefspecSource(source, ref) {
@@ -85,42 +87,13 @@ function matchRefspecSource(source, ref) {
   return ref.slice(prefix.length, ref.length - suffix.length);
 }
 
-async function hasLocalRef(git, root, ref) {
-  try {
-    await git(root, ['show-ref', '--verify', '--quiet', '--', ref]);
-    return true;
-  } catch (error) {
-    if (error.code !== 1) throw error;
-    return false;
-  }
-}
-
-async function hasFetchedBranch(git, root, remote, branchRef) {
-  // Matching needs a same-name branch on the remote. Use its locally fetched
-  // ref as evidence, including repositories with a custom fetch namespace.
-  const fetch = await readGitConfig(git, root, `remote.${remote}.fetch`, ['--null', '--get-all']);
-  const refspecs = fetch?.split('\0') ?? [];
-  if (refspecs.some(spec => spec.startsWith('^') && matchRefspecSource(spec.slice(1), branchRef) !== undefined)) {
-    return false;
-  }
-  for (const spec of refspecs) {
-    const [source, destination] = spec.replace(/^\+/, '').split(':', 2);
-    if (!destination) continue;
-    const matched = matchRefspecSource(source, branchRef);
-    if (matched === undefined) continue;
-    const trackingRef = destination.replace('*', () => matched);
-    if (await hasLocalRef(git, root, trackingRef)) return true;
-  }
-  return false;
-}
-
 async function resolveDefaultPush(git, root, branch, remote, branchRemote, defaultRemote) {
   const branchRef = branchPrefix + branch;
   if (await readGitBoolean(git, root, `remote.${remote}.mirror`)) return branchRef;
 
   const mode = await readGitConfig(git, root, 'push.default') ?? 'simple';
   if (mode === 'current') return branchRef;
-  if (mode === 'matching') return await hasFetchedBranch(git, root, remote, branchRef) ? branchRef : '';
+  if (mode === 'matching') return matchingPush;
 
   const simple = mode === 'simple';
   if (!simple && mode !== 'upstream' && mode !== 'tracking') return '';
@@ -132,6 +105,22 @@ async function resolveDefaultPush(git, root, branch, remote, branchRemote, defau
   const refs = merge.slice(0, -1).split('\0');
   if (refs.length !== 1 || (simple && refs[0] !== branchRef)) return '';
   return refs[0];
+}
+
+async function readTargetBranch(git, root, ref) {
+  if (!ref.startsWith('refs/')) {
+    // Infer an abbreviated destination's namespace from the local branch.
+    ref = branchPrefix + ref;
+    try {
+      await git(root, ['check-ref-format', ref]);
+    } catch (error) {
+      if (error.code === 1) return undefined;
+      throw error;
+    }
+  }
+  if (!ref.startsWith(branchPrefix)) return undefined;
+  const branch = ref.slice(branchPrefix.length);
+  return branch && Buffer.byteLength(branch) <= 1024 ? branch : undefined;
 }
 
 async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, expectedBranch) {
@@ -155,37 +144,46 @@ async function readLocalGitPullRequestContext(cwd, pathOverride, expectedRoot, e
     const fallbackRemote = branchRemote || defaultRemote;
     const remote = pushRemote || fallbackRemote;
 
-    let remotePushRef = '';
+    let pushRefs = [];
     if (remotes.includes(remote)) {
       const configuredPush = await readGitConfig(git, expectedRoot, `remote.${remote}.push`, ['--null', '--get-all']);
       if (configuredPush !== undefined) {
-        remotePushRef = await resolveConfiguredPush(git, expectedRoot, remote, branchRef, pushRef, configuredPush.split('\0'));
+        pushRefs = await resolveConfiguredPush(git, expectedRoot, branchRef, pushRef, configuredPush.split('\0'));
       } else {
-        remotePushRef = await resolveDefaultPush(git, expectedRoot, head.name, remote, branchRemote, defaultRemote);
+        const ref = await resolveDefaultPush(git, expectedRoot, head.name, remote, branchRemote, defaultRemote);
+        if (ref) pushRefs = [ref];
       }
     }
-    if (remotePushRef && !remotePushRef.startsWith('refs/')) {
-      // The push atom is for a local branch, so infer its destination namespace
-      // from the source when the remote's refs are not available locally.
-      remotePushRef = branchPrefix + remotePushRef;
-      try {
-        await git(expectedRoot, ['check-ref-format', remotePushRef]);
-      } catch (error) {
-        if (error.code === 1) return unsupported;
-        throw error;
+
+    const targets = [];
+    if (pushRefs.length) {
+      const branches = new Set();
+      for (const ref of pushRefs) {
+        const branch = await readTargetBranch(git, expectedRoot, ref === matchingPush ? branchRef : ref);
+        if (branch) branches.add(branch);
+      }
+      if (branches.size) {
+        const urls = await git(expectedRoot, ['remote', 'get-url', '--push', '--all', '--', remote]);
+        const repositories = new Set(urls.split('\n').map(githubRemoteRepository).filter(Boolean));
+        for (const repository of repositories) {
+          for (const branch of branches) targets.push({ repository, branch });
+        }
       }
     }
-    const targetRemote = remotePushRef ? remote : fallbackRemote;
-    if (!remotes.includes(targetRemote)) return unsupported;
-    const remoteRef = remotePushRef || trackingRef || branchRef;
-    if (!remoteRef.startsWith(branchPrefix)) return unsupported;
-    const branch = remoteRef.slice(branchPrefix.length);
-    if (!branch || Buffer.byteLength(branch) > 1024) return unsupported;
-    const args = remotePushRef ? ['--push', '--all', '--', targetRemote] : ['--', targetRemote];
-    const output = await git(expectedRoot, ['remote', 'get-url', ...args]);
-    const urls = remotePushRef ? output.split('\n') : [output];
-    const repositories = [...new Set(urls.map(githubRemoteRepository).filter(Boolean))];
-    return repositories.length ? { kind: 'github', repositories, branch } : unsupported;
+
+    // With matching pushes, local refs cannot establish whether a branch
+    // exists at the push URL. Keep the tracking target as a lookup fallback.
+    if ((!pushRefs.length || pushRefs.includes(matchingPush)) && remotes.includes(fallbackRemote)) {
+      const branch = await readTargetBranch(git, expectedRoot, trackingRef || branchRef);
+      if (branch) {
+        const url = await git(expectedRoot, ['remote', 'get-url', '--', fallbackRemote]);
+        const repository = githubRemoteRepository(url);
+        if (repository && !targets.some(target => target.repository === repository && target.branch === branch)) {
+          targets.push({ repository, branch });
+        }
+      }
+    }
+    return targets.length ? { kind: 'github', targets } : unsupported;
   } catch {
     return unavailable;
   }

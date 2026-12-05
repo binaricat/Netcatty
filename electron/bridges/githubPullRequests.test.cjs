@@ -3,11 +3,15 @@ const { test } = require('node:test');
 const { createGitHubPullRequestReader } = require('./githubPullRequests.cjs');
 const { githubRemoteRepository } = require('../../domain/terminalPullRequest.cjs');
 
-const context = { repositories: ['fork/abc'], branch: 'topic/a+b' };
+const topicBranch = 'topic/a+b';
+function lookup(...repositories) {
+  return { targets: repositories.map(repository => ({ repository, branch: topicBranch })) };
+}
+const context = lookup('fork/abc');
 const parent = { full_name: 'ForkParent/abc', private: false };
 const source = { full_name: 'Original/abc', private: false };
 const repo = { full_name: 'Fork/ABC', private: false, parent, source };
-function pull(number, repository = 'Fork/ABC', branch = context.branch, base = source.full_name, draft = false) {
+function pull(number, repository = 'Fork/ABC', branch = topicBranch, base = source.full_name, draft = false) {
   return { number, state: 'open', draft, head: { repo: { full_name: repository }, ref: branch },
     base: { repo: { full_name: base } }, html_url: 'https://untrusted.example/ignored' };
 }
@@ -39,11 +43,11 @@ test('fork lookup verifies the exact head and base, prefers parent over source, 
     assert.equal(url.searchParams.get('head'), 'fork:topic/a+b');
     assert.equal(url.searchParams.get('state'), 'open');
     if (url.pathname === '/repos/forkparent/abc/pulls') return Response.json([
-      pull(99, 'fork/unrelated', context.branch, parent.full_name),
+      pull(99, 'fork/unrelated', topicBranch, parent.full_name),
       pull(98, 'fork/abc', 'topic/A+B', parent.full_name),
-      pull(97, 'fork/abc', context.branch, 'wrong/abc'),
-      pull(22, 'fork/abc', context.branch, parent.full_name),
-      pull(23, 'fork/abc', context.branch, parent.full_name, true),
+      pull(97, 'fork/abc', topicBranch, 'wrong/abc'),
+      pull(22, 'fork/abc', topicBranch, parent.full_name),
+      pull(23, 'fork/abc', topicBranch, parent.full_name, true),
     ]);
     assert.fail(`Unexpected request: ${url.pathname}`);
   } });
@@ -65,7 +69,7 @@ test('lookups share in-flight results and cache by repository and branch with ex
   assert.deepEqual(a, b);
   assert.equal(a.number, 7);
   assert.deepEqual(paths, ['/repos/fork/abc', '/repos/forkparent/abc/pulls', '/repos/original/abc/pulls']);
-  assert.equal((await read({ ...context, branch: 'other' })).kind, 'none');
+  assert.equal((await read({ targets: [{ repository: 'fork/abc', branch: 'other' }] })).kind, 'none');
   assert.equal(paths.length, 6);
   assert.deepEqual(await read(context), a);
   assert.equal(paths.length, 6);
@@ -84,14 +88,31 @@ test('ordered GitHub push targets can find a match after a failed or empty repos
     if (pathname === '/repos/empty/abc') return Response.json({ full_name: 'empty/abc', private: false });
     if (pathname === '/repos/empty/abc/pulls') return Response.json([]);
     if (pathname === '/repos/fork/abc') return Response.json({ full_name: 'fork/abc', private: false });
-    if (pathname === '/repos/fork/abc/pulls') return Response.json([pull(7, 'fork/abc', context.branch, 'fork/abc')]);
+    if (pathname === '/repos/fork/abc/pulls') return Response.json([pull(7, 'fork/abc', topicBranch, 'fork/abc')]);
     assert.fail(`Unexpected request: ${pathname}`);
   } });
-  const result = await read({ ...context, repositories: ['private/abc', 'empty/abc', 'fork/abc', 'later/abc'] });
+  const result = await read(lookup('private/abc', 'empty/abc', 'fork/abc', 'later/abc'));
   assert.equal(result.number, 7);
   assert.deepEqual(paths, ['/repos/private/abc', '/repos/empty/abc', '/repos/empty/abc/pulls', '/repos/fork/abc', '/repos/fork/abc/pulls']);
-  assert.equal((await read({ ...context, repositories: ['empty/abc', 'private/abc'] })).kind, 'unavailable');
-  assert.equal((await read({ ...context, repositories: ['empty/abc'] })).kind, 'none');
+  assert.equal((await read(lookup('empty/abc', 'private/abc'))).kind, 'unavailable');
+  assert.equal((await read(lookup('empty/abc'))).kind, 'none');
+});
+
+test('ordered targets look up distinct branches of the same repository', async () => {
+  const branches = [];
+  const read = createGitHubPullRequestReader({ fetchImpl: async value => {
+    const url = new URL(value);
+    if (url.pathname === '/repos/fork/abc') return Response.json({ full_name: 'fork/abc', private: false });
+    assert.equal(url.pathname, '/repos/fork/abc/pulls');
+    const head = url.searchParams.get('head');
+    branches.push(head);
+    return Response.json(head === 'fork:review/two' ? [pull(7, 'fork/abc', 'review/two', 'fork/abc')] : []);
+  } });
+  const ordered = { targets: ['review/one', 'review/two', 'review/three'].map(branch => ({ repository: 'fork/abc', branch })) };
+  assert.equal((await read(ordered)).number, 7);
+  assert.deepEqual(branches, ['fork:review/one', 'fork:review/two']);
+  assert.equal((await read({ targets: [ordered.targets[0]] })).kind, 'none');
+  assert.deepEqual(branches, ['fork:review/one', 'fork:review/two']);
 });
 
 test('offline, HTTP errors, private repositories and rate limits are distinct from no PR', async () => {
@@ -114,7 +135,7 @@ test('offline, HTTP errors, private repositories and rate limits are distinct fr
   response = () => new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0', 'retry-after': '120' } });
   now += 30_001;
   assert.equal((await read(context)).kind, 'rate-limited');
-  assert.equal((await read({ ...context, branch: 'other' })).kind, 'rate-limited');
+  assert.equal((await read({ targets: [{ repository: 'fork/abc', branch: 'other' }] })).kind, 'rate-limited');
   assert.equal(requests, 3);
   now += 120_001;
   response = () => new Response(null, { status: 500 });
