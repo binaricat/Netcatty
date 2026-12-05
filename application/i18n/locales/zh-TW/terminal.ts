@@ -20,7 +20,7 @@ export const zhTWTerminalMessages: Messages = {
   'terminal.gitChanges.files.few': '{{count}} 個檔案',
   'terminal.gitChanges.files.many': '{{count}} 個檔案',
   'terminal.gitChanges.files.other': '{{count}} 個檔案',
-  'terminal.pullRequest.label': '提取要求：{{value}}',
+  'terminal.pullRequest.label': '拉取請求：{{value}}',
   'terminal.pullRequest.openInBrowser': '在 GitHub 開啟：{{value}}',
   'terminal.pullRequest.open': '#{{number}} 開啟中',
   'terminal.pullRequest.draft': '#{{number}} 草稿',

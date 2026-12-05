@@ -28,7 +28,10 @@ async function isBranchPushSource(git, root, branchRef, source) {
 
     // Revision expressions return an object rather than a symbolic name. Resolve
     // the starting ref separately to preserve branch identity.
-    const base = /^@\{\d+\}/.test(source) ? 'HEAD' : source.match(/^(.+?)(?:[~^]|@\{)/)?.[1];
+    const selector = source.match(/^@\{([^}]+)\}/);
+    const base = selector
+      ? (/^(?:-\d+|u|upstream|push)$/.test(selector[1]) ? selector[0] : 'HEAD')
+      : source.match(/^(.+?)(?:[~^]|@\{)/)?.[1];
     if (!base || await lookupRef(base) !== branchRef) return false;
     await git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${source}^{commit}`]);
     return true;

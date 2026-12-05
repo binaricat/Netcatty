@@ -55,18 +55,23 @@ function createGitHubPullRequestReader({ fetchImpl = fetch, isOnline = () => tru
       signal, redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer',
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Netcatty' },
     });
-    const remaining = response.headers.get('x-ratelimit-remaining');
-    const retryAfter = response.headers.get('retry-after');
-    if (response.status === 429 || (response.status === 403 && (remaining === '0' || retryAfter))) {
-      const reset = Number(response.headers.get('x-ratelimit-reset')) * 1000;
-      const wait = Math.max(60_000, (Number(retryAfter) || 0) * 1000, reset - now());
-      rateLimitedUntil = now() + Math.min(wait, 60 * 60_000);
-      await response.body?.cancel();
-      throw rateLimited;
-    }
     if (!response.ok) {
-      await response.body?.cancel();
-      throw unavailable;
+      const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
+      const retryAfter = response.headers.get('retry-after');
+      let limited = response.status === 429 || (response.status === 403 && (exhausted || Boolean(retryAfter)));
+      if (response.status === 403 && !limited) {
+        // Secondary limits may only be identified by GitHub's error message.
+        const body = await readJson(response).catch(() => null);
+        limited = typeof body?.message === 'string' && /secondary rate limit/i.test(body.message);
+      } else {
+        await response.body?.cancel();
+      }
+      if (!limited) throw unavailable;
+      const time = now();
+      const reset = exhausted ? Number(response.headers.get('x-ratelimit-reset')) * 1000 - time : 0;
+      const wait = Math.max(60_000, (Number(retryAfter) || 0) * 1000, reset || 0);
+      rateLimitedUntil = Math.max(rateLimitedUntil, time + Math.min(wait, 60 * 60_000));
+      throw rateLimited;
     }
     return readJson(response);
   }
@@ -135,7 +140,7 @@ function createGitHubPullRequestReader({ fetchImpl = fetch, isOnline = () => tru
     for (const target of targets) {
       const { repository, branch } = target ?? {};
       const result = typeof branch === 'string' && branch ? await readRepository(repository, branch) : unavailable;
-      if (result.kind === 'pull-request') return result;
+      if (result.kind === 'pull-request' || result.kind === 'rate-limited') return result;
       if (result.kind !== 'none') firstError ??= result;
     }
     return firstError ?? none;

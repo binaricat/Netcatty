@@ -337,11 +337,13 @@ test('PR lookup resolves push revisions rooted in the current branch', { skip: !
   git('branch', 'other');
   git('remote', 'set-url', '--push', 'origin', 'git@github.com:Fork/Project.git');
 
-  for (const expression of ['HEAD^0', 'HEAD~1', 'topic^{commit}', 'HEAD@{0}', '@{0}']) {
+  for (const expression of ['HEAD^0', 'HEAD~1', 'topic^{commit}', 'HEAD@{0}', '@{0}', '@{now}', '@{now}~1']) {
     git('config', 'remote.origin.push', `${expression}:refs/heads/review/topic`);
     assert.deepEqual(await read(), github('fork/project', 'review/topic'), expression);
   }
-  for (const expression of ['other^0', 'HEAD~2', 'HEAD^{tree}', git('rev-parse', 'HEAD')]) {
+  git('switch', '--quiet', 'other');
+  git('switch', '--quiet', 'topic');
+  for (const expression of ['other^0', '@{-1}^0', 'HEAD~2', 'HEAD^{tree}', git('rev-parse', 'HEAD')]) {
     git('config', 'remote.origin.push', `${expression}:refs/heads/review/topic`);
     assert.deepEqual(await read(), github('base/project', 'topic'), expression);
   }

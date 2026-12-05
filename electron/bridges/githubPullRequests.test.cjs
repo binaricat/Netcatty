@@ -142,3 +142,30 @@ test('offline, HTTP errors, private repositories and rate limits are distinct fr
   assert.equal((await read(context)).kind, 'unavailable');
   assert.equal(requests, 4);
 });
+
+test('a headerless secondary rate limit stops ordered lookups for at least one minute', async () => {
+  let now = 0;
+  const paths = [];
+  const read = createGitHubPullRequestReader({ now: () => now, fetchImpl: async value => {
+    const { pathname } = new URL(value);
+    paths.push(pathname);
+    if (pathname === '/repos/private/abc') return Response.json({ message: 'Resource not accessible' }, { status: 403 });
+    if (pathname === '/repos/fork/abc') return Response.json(repo);
+    if (pathname === '/repos/forkparent/abc/pulls' && now < 60_000) {
+      return Response.json({ message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.' }, {
+        status: 403, headers: { 'x-ratelimit-remaining': '49' },
+      });
+    }
+    if (pathname === '/repos/forkparent/abc/pulls') return Response.json([pull(7, 'fork/abc', topicBranch, parent.full_name)]);
+    assert.fail(`Unexpected request: ${pathname}`);
+  } });
+  assert.equal((await read(lookup('private/abc', 'fork/abc', 'later/abc'))).kind, 'rate-limited');
+  const initialPaths = ['/repos/private/abc', '/repos/fork/abc', '/repos/forkparent/abc/pulls'];
+  assert.deepEqual(paths, initialPaths);
+  now += 59_999;
+  assert.equal((await read(context)).kind, 'rate-limited');
+  assert.deepEqual(paths, initialPaths);
+  now++;
+  assert.equal((await read(context)).number, 7);
+  assert.deepEqual(paths, [...initialPaths, '/repos/forkparent/abc/pulls']);
+});
