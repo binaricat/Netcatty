@@ -1,5 +1,7 @@
 import { parseTerminalActions } from "../../../domain/terminalKeyCodec";
 import type { TerminalKeySendResult } from "../../../infrastructure/ai/terminalKeySenderRegistry";
+import type { TerminalKeyEvent } from "../../../domain/terminalKeyCodec";
+import type { TerminalKeyInput } from "./terminalKeyInput";
 
 /** Keys that alone do not count as the user taking over a terminal_send_keys call. */
 const MODIFIER_ONLY_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]);
@@ -16,10 +18,10 @@ export type TerminalKeySendTarget = {
   isPreempted: () => boolean;
   /** Live xterm `term.modes.applicationCursorKeysMode`. */
   applicationCursorKeys: () => boolean;
-  /** Write one keystroke; false when the terminal no longer accepts input. */
-  writeKey: (data: string) => boolean;
+  /** Write one keystroke or typed text; false when the terminal no longer accepts input. */
+  writeKey: (input: TerminalKeyInput) => boolean;
   /** Ctrl+C through the keyboard's interrupt path; false as for writeKey. */
-  writeInterrupt: () => boolean;
+  writeInterrupt: (keyEvent?: TerminalKeyEvent) => boolean;
   pause: (ms: number) => Promise<unknown>;
 };
 
@@ -40,23 +42,36 @@ export async function runTerminalKeySend(
   if (parsed.ok === false) return { ok: false, code: "INVALID_ACTIONS", error: parsed.error };
   const { keyDelayMs } = parsed;
   let sent = 0;
-  for (const step of parsed.steps) {
-    if (step.kind === "wait") {
-      await target.pause(step.ms);
-      continue;
-    }
-    if (sent > 0 && keyDelayMs > 0) await target.pause(keyDelayMs);
+  // Checked after every pause, so a takeover or disconnect during a wait ends
+  // the call at once instead of after the remaining waits.
+  const stopped = (): TerminalKeySendResult | null => {
     if (target.isPreempted()) {
       return { ok: false, code: "USER_PREEMPTED", sent, error: `Stopped after ${sent} key(s): the user typed in the terminal. Check with the user before continuing.` };
     }
     if (!target.isConnected()) {
       return { ok: false, code: "SESSION_DISCONNECTED", sent, error: `Terminal disconnected after ${sent} key(s).` };
     }
+    return null;
+  };
+  for (const step of parsed.steps) {
+    if (step.kind === "wait") {
+      await target.pause(step.ms);
+      const stop = stopped();
+      if (stop) return stop;
+      continue;
+    }
+    if (sent > 0 && keyDelayMs > 0) await target.pause(keyDelayMs);
+    const stop = stopped();
+    if (stop) return stop;
     // The cursor-key form is chosen now: the program may have switched modes
     // since the call began (e.g. `htop` started by an earlier key).
     const written = step.kind === "interrupt"
-      ? target.writeInterrupt()
-      : target.writeKey(step.applicationData && target.applicationCursorKeys() ? step.applicationData : step.data);
+      ? target.writeInterrupt(step.keyEvent)
+      : target.writeKey({
+        data: step.applicationData && target.applicationCursorKeys() ? step.applicationData : step.data,
+        ...(step.keyEvent ? { keyEvent: step.keyEvent } : {}),
+        ...(step.text ? { text: step.text } : {}),
+      });
     if (!written) {
       return { ok: false, code: "TERMINAL_UNAVAILABLE", sent, error: `Terminal stopped accepting input after ${sent} key(s).` };
     }

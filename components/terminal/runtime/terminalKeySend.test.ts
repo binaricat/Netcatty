@@ -11,7 +11,7 @@ function target(overrides: Partial<TerminalKeySendTarget> = {}) {
     isConnected: () => true,
     isPreempted: () => false,
     applicationCursorKeys: () => false,
-    writeKey: (data) => { writes.push(data); return true; },
+    writeKey: (input) => { writes.push(input.data); return true; },
     writeInterrupt: () => { writes.push("<interrupt>"); return true; },
     pause: async (ms) => { pauses.push(ms); },
     ...overrides,
@@ -27,6 +27,22 @@ test("sends actions in order, Ctrl+C through the interrupt path, and returns the
   assert.deepEqual(result, { ok: true, sent: 3, echo: '"y" wait300ms Enter Ctrl+C' });
   assert.deepEqual(writes, ["y", "\r", "<interrupt>"]);
   assert.deepEqual(pauses, [300]);
+});
+
+test("keys carry their key description and typed text is marked, for keyboard protocols", async () => {
+  const inputs: unknown[] = [];
+  let interruptEvent: unknown;
+  const { t } = target({
+    writeKey: (input) => { inputs.push(input); return true; },
+    writeInterrupt: (keyEvent) => { interruptEvent = keyEvent; return true; },
+  });
+  await send([{ type: "type", text: "hi" }, { type: "key", key: "Esc" }, { type: "key", key: "Ctrl+C" }], t);
+  const none = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+  assert.deepEqual(inputs, [
+    { data: "hi", text: true },
+    { data: "\x1b", keyEvent: { ...none, key: "Escape" } },
+  ]);
+  assert.deepEqual(interruptEvent, { ...none, key: "c", ctrlKey: true });
 });
 
 test("an invalid call or a disconnected terminal sends nothing", async () => {
@@ -54,6 +70,21 @@ test("the user taking over stops the remaining keys and reports how many were se
     error: "Stopped after 1 key(s): the user typed in the terminal. Check with the user before continuing.",
   });
   assert.deepEqual(writes, ["echo hi"]);
+});
+
+test("a takeover or disconnect during a wait ends the call after that wait", async () => {
+  let preempted = false;
+  const taken = target({ isPreempted: () => preempted, pause: async () => { preempted = true; } });
+  const trailing = await send([{ type: "key", key: "q" }, { type: "wait", ms: 3000 }], taken.t);
+  assert.equal((trailing as { code?: string }).code, "USER_PREEMPTED", "a trailing wait does not hide the takeover");
+  assert.equal((trailing as { sent?: number }).sent, 1);
+
+  let connected = true;
+  const paused: number[] = [];
+  const dropped = target({ isConnected: () => connected, pause: async (ms) => { paused.push(ms); connected = false; } });
+  const waits = await send([{ type: "wait", ms: 3000 }, { type: "wait", ms: 3000 }, { type: "wait", ms: 3000 }], dropped.t);
+  assert.equal((waits as { code?: string }).code, "SESSION_DISCONNECTED");
+  assert.deepEqual(paused, [3000], "the remaining waits are skipped");
 });
 
 test("a disconnect mid-send stops with the sent count", async () => {

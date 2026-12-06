@@ -76,7 +76,10 @@ Keys are delivered by the renderer that owns the terminal. Arrows follow the
 program's application-cursor mode at the moment each key is sent (htop, whiptail,
 vim; a program started earlier in the same call counts), Backspace follows the host's
 backspace setting, and Ctrl+C has the keyboard interrupt's effects (stale output is
-dropped, the pending line is cleared). Keys are sent as user input: they disarm the
+dropped, the pending line is cleared). When the program has turned on the Kitty
+keyboard protocol (and it is enabled in Settings), keys and typed text are encoded
+for it exactly as the keyboard would send them, including Ctrl+C. Windows ConPTY's
+win32-input-mode keeps the legacy bytes, which ConPTY still parses. Keys are sent as user input: they disarm the
 post-Ctrl+C output gate, take over telnet/serial auto-login, and are marked sensitive
 at a password prompt so session logs skip them. They get the keyboard's transport
 handling (serial line mode buffers until Enter, serial/telnet local echo) but none of

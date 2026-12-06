@@ -28,15 +28,28 @@ const TERMINAL_ACTIONS_MAX_KEY_DELAY_MS = 500;
 const TERMINAL_ACTIONS_MAX_DURATION_MS = 15_000;
 const ECHO_TEXT_MAX_CHARS = 32;
 
+/**
+ * A key as a DOM KeyboardEvent would describe it, so the terminal can encode it
+ * for a keyboard protocol the program negotiated (Kitty) instead of `data`.
+ */
+export interface TerminalKeyEvent {
+  key: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  metaKey: boolean;
+}
+
 export type TerminalKeyStep =
   /**
    * Bytes to write, as the keyboard sends them (the host's backspace mapping
    * applies on write). `applicationData` replaces them while the program has
    * application cursor keys on (xterm `term.modes.applicationCursorKeysMode`).
+   * `keyEvent` is set for key actions, `text` for typed text.
    */
-  | { kind: 'data'; data: string; applicationData?: string }
+  | { kind: 'data'; data: string; applicationData?: string; keyEvent?: TerminalKeyEvent; text?: true }
   /** Ctrl+C: delivered through the terminal's interrupt path like a real Ctrl+C. */
-  | { kind: 'interrupt' }
+  | { kind: 'interrupt'; keyEvent?: TerminalKeyEvent }
   | { kind: 'wait'; ms: number };
 
 export interface TerminalKeyEncodeOptions {
@@ -160,6 +173,24 @@ function encodeChord(rawKey: string, chord: ParsedKeyChord): Encoded {
   return data([...trimmed].length === 1 ? trimmed : mainKey);
 }
 
+function keyEventFor(rawKey: string, chord: ParsedKeyChord): TerminalKeyEvent {
+  const has = (modifier: ParsedKeyChord['modifiers'][number]) => chord.modifiers.includes(modifier);
+  let key = chord.mainKey === 'Space' ? ' ' : chord.mainKey;
+  let shiftKey = has('shift');
+  if (/^[a-z]$/i.test(key)) {
+    const bare = rawKey.trim();
+    // A bare letter keeps the case written ("Q" is Shift+q); with modifiers the
+    // DOM reports the letter in the case Shift gives it.
+    if (chord.modifiers.length === 0 && /^[a-z]$/i.test(bare)) {
+      key = bare;
+      shiftKey = bare !== bare.toLowerCase();
+    } else {
+      key = shiftKey ? key.toUpperCase() : key.toLowerCase();
+    }
+  }
+  return { key, ctrlKey: has('ctrl'), altKey: has('alt'), shiftKey, metaKey: has('meta') };
+}
+
 /** Encode one key spec, e.g. "Enter", "Ctrl+C", "Shift+Tab", "Down". */
 export function encodeTerminalKey(rawKey: string): Encoded {
   const chord = parseKeyChord(rawKey);
@@ -167,7 +198,9 @@ export function encodeTerminalKey(rawKey: string): Encoded {
   if (['Ctrl', 'Alt', 'Shift', 'Meta'].includes(chord.mainKey)) {
     return { ok: false, error: `key "${rawKey}" is only a modifier; combine it, e.g. "Ctrl+C".` };
   }
-  return encodeChord(rawKey, chord);
+  const encoded = encodeChord(rawKey, chord);
+  if (encoded.ok === false || encoded.step.kind === 'wait') return encoded;
+  return { ok: true, step: { ...encoded.step, keyEvent: keyEventFor(rawKey, chord) } };
 }
 
 function echoText(text: string): string {
@@ -225,7 +258,7 @@ export function parseTerminalActions(
           return { ok: false, error: `${label}: text exceeds ${TERMINAL_ACTIONS_MAX_TEXT_CHARS} characters per call.` };
         }
         // Newlines become Enter (CR), like a keyboard.
-        steps.push({ kind: 'data', data: action.text.replace(/\r\n|\n/g, '\r') });
+        steps.push({ kind: 'data', data: action.text.replace(/\r\n|\n/g, '\r'), text: true });
         echo.push(echoText(action.text));
         break;
       }

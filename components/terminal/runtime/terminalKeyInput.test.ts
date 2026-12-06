@@ -1,7 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { writeTerminalKeyInput, type TerminalKeyInputTarget } from "./terminalKeyInput";
+import { encodeTerminalKey, type TerminalKeyStep } from "../../../domain/terminalKeyCodec";
+import {
+  createKittyKeyboardModeState,
+  encodeKittyCompositionText,
+  encodeKittyKeyEvent,
+  pushKittyKeyboardModeFlags,
+} from "./kittyKeyboardProtocol";
+import {
+  encodeKeyInputForKitty,
+  writeTerminalKeyInput,
+  type KittyKeyEncoder,
+  type TerminalKeyInput,
+  type TerminalKeyInputTarget,
+} from "./terminalKeyInput";
 
 function target(overrides: Partial<TerminalKeyInputTarget> = {}) {
   const session: string[] = [];
@@ -14,7 +27,7 @@ function target(overrides: Partial<TerminalKeyInputTarget> = {}) {
     notifyUserInput: () => { notified += 1; },
     ...overrides,
   };
-  const send = (...keys: string[]) => keys.forEach((key) => writeTerminalKeyInput(key, t));
+  const send = (...keys: string[]) => keys.forEach((key) => writeTerminalKeyInput({ data: key }, t));
   return { send, session, sensitive, screen, notified: () => notified };
 }
 
@@ -67,4 +80,80 @@ test("keys typed at a password prompt are sensitive; Enter ends the prompt", () 
   line.send("pw", "\r");
   assert.deepEqual(line.session, ["pw\r"]);
   assert.deepEqual(line.sensitive, [true], "the buffered line is sent as sensitive");
+});
+
+test("a typed line break ends the password prompt: only the text before it is secret", () => {
+  const passwordPrompt = { current: true };
+  const ssh = target({ protocol: "ssh", passwordPrompt });
+  ssh.send("secret\rls\r", "pwd");
+  assert.deepEqual(ssh.session, ["secret\r", "ls\r", "pwd"]);
+  assert.deepEqual(ssh.sensitive, [true, false, false]);
+  assert.equal(passwordPrompt.current, false);
+
+  const linePrompt = { current: true };
+  const line = target({ protocol: "serial", serialLineMode: true, serialLineBuffer: { current: "" }, passwordPrompt: linePrompt });
+  line.send("pw\rls\r");
+  assert.deepEqual(line.session, ["pw\r", "ls\r"]);
+  assert.deepEqual(line.sensitive, [true, false]);
+
+  const plain = target({ protocol: "ssh" });
+  plain.send("a\rb\r");
+  assert.deepEqual(plain.session, ["a\rb\r"], "without a password prompt the text is written in one piece");
+});
+
+function kittyEncoder(flags: number): KittyKeyEncoder {
+  const state = createKittyKeyboardModeState();
+  pushKittyKeyboardModeFlags(state, flags);
+  return {
+    encodeKey: (event) => encodeKittyKeyEvent(state, event),
+    encodeText: (text) => encodeKittyCompositionText(state, text),
+  };
+}
+
+function keyInput(name: string): TerminalKeyInput {
+  const result = encodeTerminalKey(name);
+  assert.equal(result.ok, true);
+  const step = (result as { step: TerminalKeyStep }).step;
+  return { data: step.kind === "data" ? step.data : "\x03", ...(step.kind !== "wait" && step.keyEvent ? { keyEvent: step.keyEvent } : {}) };
+}
+
+test("Kitty protocol: keys are encoded as the program asked, like the keyboard", () => {
+  const disambiguate = kittyEncoder(1);
+  const kitty = (name: string, encoder = disambiguate) => encodeKeyInputForKitty(keyInput(name), encoder, false);
+  assert.equal(kitty("Ctrl+C"), "\x1b[99;5u");
+  assert.equal(kitty("Esc"), "\x1b[27u");
+  assert.equal(kitty("Alt+x"), "\x1b[120;3u");
+  // Keys the protocol leaves alone keep the legacy bytes.
+  assert.equal(kitty("Enter"), "\r");
+  assert.equal(kitty("q"), "q");
+  assert.equal(kitty("Down"), "\x1b[B");
+  // With event types the release follows the press.
+  assert.equal(kitty("Esc", kittyEncoder(1 | 2)), "\x1b[27u\x1b[27;1:3u");
+  // Reporting all keys: text as associated-text events, line breaks as Enter.
+  const all = kittyEncoder(1 | 8 | 16);
+  assert.equal(kitty("Enter", all), "\x1b[13u");
+  assert.equal(encodeKeyInputForKitty({ data: "hi\r", text: true }, all, false), "\x1b[0;;104:105u\x1b[13u");
+  assert.equal(encodeKeyInputForKitty({ data: "hi\r", text: true }, disambiguate, false), "hi\r");
+});
+
+test("protocol-encoded input skips line mode and local echo; Enter still ends a password prompt", () => {
+  const all = kittyEncoder(1 | 8 | 16);
+  const passwordPrompt = { current: true };
+  const session: Array<[string, boolean]> = [];
+  const screen: string[] = [];
+  const t: TerminalKeyInputTarget = {
+    protocol: "telnet",
+    telnetLocalEcho: true,
+    passwordPrompt,
+    encode: (input) => encodeKeyInputForKitty(input, all, false),
+    writeToSession: (data, sensitive) => session.push([data, sensitive]),
+    writeToTerminal: (data) => screen.push(data),
+  };
+  writeTerminalKeyInput({ data: "pw\rls", text: true }, t);
+  assert.deepEqual(session, [
+    ["\x1b[0;;112:119u\x1b[13u", true],
+    ["\x1b[0;;108:115u", false],
+  ]);
+  assert.equal(passwordPrompt.current, false);
+  assert.deepEqual(screen, []);
 });

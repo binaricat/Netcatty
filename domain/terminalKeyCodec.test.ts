@@ -91,7 +91,28 @@ test('Alt prefixes ESC; Shift uppercases letters; a bare character keeps its cas
 });
 
 test('Backspace sends DEL like the keyboard (the host mapping applies on write)', () => {
-  assert.deepEqual(encodeTerminalKey('Backspace'), { ok: true, step: { kind: 'data', data: '\x7f' } });
+  const result = encodeTerminalKey('Backspace');
+  assert.equal(result.ok && result.step.kind === 'data' ? result.step.data : null, '\x7f');
+});
+
+test('key steps describe the key as a DOM KeyboardEvent would, for negotiated keyboard protocols', () => {
+  const event = (name: string) => {
+    const result = encodeTerminalKey(name);
+    assert.equal(result.ok, true);
+    return (result as { step: { keyEvent?: unknown } }).step.keyEvent;
+  };
+  const none = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+  assert.deepEqual(event('Ctrl+C'), { ...none, key: 'c', ctrlKey: true });
+  assert.deepEqual(event('ctrl+c'), { ...none, key: 'c', ctrlKey: true });
+  assert.deepEqual(event('Shift+a'), { ...none, key: 'A', shiftKey: true });
+  assert.deepEqual(event('Q'), { ...none, key: 'Q', shiftKey: true });
+  assert.deepEqual(event('q'), { ...none, key: 'q' });
+  assert.deepEqual(event('Esc'), { ...none, key: 'Escape' });
+  assert.deepEqual(event('Space'), { ...none, key: ' ' });
+  assert.deepEqual(event('Alt+Down'), { ...none, key: 'ArrowDown', altKey: true });
+  assert.deepEqual(event('Meta+x'), { ...none, key: 'x', metaKey: true });
+  const typed = parse([{ type: 'type', text: 'hi' }]).steps[0];
+  assert.deepEqual(typed, { kind: 'data', data: 'hi', text: true });
 });
 
 test('keys with no terminal meaning are rejected', () => {

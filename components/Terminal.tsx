@@ -3322,8 +3322,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
           isConnected: () => statusRef.current === "connected",
           isPreempted: () => preempted,
           applicationCursorKeys: () => termRef.current?.modes.applicationCursorKeysMode === true,
-          writeKey: (data) => xtermRuntimeRef.current?.writeKeyInput(data) === true,
-          writeInterrupt: () => xtermRuntimeRef.current?.writeKeyInterrupt() === true,
+          writeKey: (input) => xtermRuntimeRef.current?.writeKeyInput(input) === true,
+          writeInterrupt: (keyEvent) => xtermRuntimeRef.current?.writeKeyInterrupt(keyEvent) === true,
           pause: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
         });
       } finally {
