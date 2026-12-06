@@ -20,12 +20,19 @@ import {
 import { cn } from '../../lib/utils';
 import {
   domCodeToQemuKeycode,
+  domCodeToVncKeysym,
   domEventToVncKeysym,
   textToVncKeysymSequence,
   unicodeCharToVncKeysym,
   VNC_SPECIAL_CHORDS,
   type RemoteDesktopSpecialKeyId,
 } from './vncKeymap';
+import {
+  focusRemoteDesktopInput,
+  shouldIgnoreCompositionEnd,
+  shouldSkipImeKeyDown,
+  syncRemoteDesktopImeFocus,
+} from './remoteDesktopImeInput';
 import {
   isRemoteDesktopGrabReleaseChord,
   type RemoteDesktopCanvasHandle,
@@ -407,7 +414,11 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     );
 
     const focusInput = useCallback(() => {
-      imeInputRef.current?.focus({ preventScroll: true });
+      focusRemoteDesktopInput({
+        keyboardGrabActive: propsRef.current.keyboardGrabActive,
+        canvas: canvasRef.current,
+        imeInput: imeInputRef.current,
+      });
     }, []);
 
     // Sync local clipboard to VNC server on focus or manual request
@@ -754,6 +765,19 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       }
       sendBinary(buildSetReadOnlyFrame(viewOnly));
     }, [releaseAllInputs, sendBinary, viewOnly]);
+
+    // Switch keyboard focus between the non-IME canvas (Keys: Remote) and the
+    // hidden IME textarea (Keys: Local) whenever keyboardGrabActive flips.
+    useEffect(() => {
+      syncRemoteDesktopImeFocus({
+        keyboardGrabActive,
+        isVisible: propsRef.current.isVisible,
+        canvas: canvasRef.current,
+        imeInput: imeInputRef.current,
+        container: containerRef.current,
+        activeElement: typeof document !== 'undefined' ? document.activeElement : null,
+      });
+    }, [keyboardGrabActive]);
 
     // Sync remote cursor CSS immediately when showRemoteCursor toggles
     useEffect(() => {
@@ -1259,7 +1283,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
     const handleMouseDown = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
-        imeInputRef.current?.focus({ preventScroll: true });
+        focusInput();
         if (propsRef.current.viewOnly) return;
         e.preventDefault();
         if (pointerRafRef.current !== null) {
@@ -1273,7 +1297,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         lastSentPointerRef.current = { x: pos.x, y: pos.y, buttons: buttonsMaskRef.current };
         sendBinary(buildPointerFrame(pos.x, pos.y, buttonsMaskRef.current));
       },
-      [mapPointerCoords, sendBinary],
+      [focusInput, mapPointerCoords, sendBinary],
     );
 
     const handleMouseUp = useCallback(
@@ -1352,7 +1376,13 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           return;
         }
         if (propsRef.current.viewOnly) return;
-        if (e.nativeEvent.isComposing || e.key === 'Process') return;
+        if (shouldSkipImeKeyDown({
+          keyboardGrabActive: propsRef.current.keyboardGrabActive,
+          isComposing: e.nativeEvent.isComposing,
+          key: e.key,
+        })) {
+          return;
+        }
 
         const mapCmd = propsRef.current.mapCmdToCtrl;
         const isCmdMappedKey = mapCmd && (e.code === 'MetaLeft' || e.code === 'MetaRight' || e.metaKey);
@@ -1369,7 +1399,10 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         }
 
         const isMetaKey = mapCmd && (e.code === 'MetaLeft' || e.code === 'MetaRight');
-        const keysym = isMetaKey ? 0xffe3 : domEventToVncKeysym(e.nativeEvent);
+        const keysym = isMetaKey
+          ? 0xffe3
+          : domEventToVncKeysym(e.nativeEvent)
+            ?? (propsRef.current.keyboardGrabActive ? domCodeToVncKeysym(e.code, e.shiftKey) : null);
         if (keysym === null) return;
         e.preventDefault();
         if (propsRef.current.keyboardGrabActive) {
@@ -1411,7 +1444,15 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
     const handleCompositionEnd = useCallback(
       (e: React.CompositionEvent<HTMLTextAreaElement>) => {
-        if (propsRef.current.viewOnly) return;
+        if (shouldIgnoreCompositionEnd({
+          viewOnly: propsRef.current.viewOnly,
+          keyboardGrabActive: propsRef.current.keyboardGrabActive,
+        })) {
+          if (imeInputRef.current) {
+            imeInputRef.current.value = '';
+          }
+          return;
+        }
         const committed = e.data;
         if (committed) {
           for (const ch of committed) {
@@ -1459,17 +1500,26 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           'relative flex h-full w-full flex-1 items-center justify-center bg-black outline-none',
           displayMode === 'actual' ? 'overflow-auto' : 'overflow-hidden',
         )}
-        onMouseDown={() => imeInputRef.current?.focus({ preventScroll: true })}
+        onMouseDown={focusInput}
       >
         <textarea
           ref={imeInputRef}
           aria-label="VNC keyboard input"
           className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0"
+          tabIndex={keyboardGrabActive ? -1 : undefined}
+          readOnly={keyboardGrabActive}
+          inputMode={keyboardGrabActive ? 'none' : undefined}
           autoCapitalize="off"
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          onFocus={() => syncLocalClipboardToServer(false)}
+          onFocus={() => {
+            if (propsRef.current.keyboardGrabActive) {
+              canvasRef.current?.focus({ preventScroll: true });
+              return;
+            }
+            syncLocalClipboardToServer(false);
+          }}
           onBlur={releaseAllInputs}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
@@ -1482,7 +1532,13 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         />
         <canvas
           ref={canvasRef}
+          tabIndex={0}
+          className="outline-none"
           style={canvasStyle}
+          onFocus={() => syncLocalClipboardToServer(false)}
+          onBlur={releaseAllInputs}
+          onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
           onContextMenu={(e) => e.preventDefault()}
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}

@@ -57,6 +57,12 @@ import {
   createStableCanvasCaptureStream,
 } from './remoteDesktopVideoCapture';
 import type { RemoteDesktopSpecialKeyId } from './vncKeymap';
+import {
+  focusRemoteDesktopInput,
+  shouldIgnoreCompositionEnd,
+  shouldSkipImeKeyDown,
+  syncRemoteDesktopImeFocus,
+} from './remoteDesktopImeInput';
 
 import type {
   ClipboardData as IronClipboardData,
@@ -610,7 +616,11 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     }, [emitClipboardTransfer]);
 
     const focusInput = useCallback(() => {
-      imeInputRef.current?.focus({ preventScroll: true });
+      focusRemoteDesktopInput({
+        keyboardGrabActive: propsRef.current.keyboardGrabActive,
+        canvas: canvasRef.current,
+        imeInput: imeInputRef.current,
+      });
     }, []);
 
     // Sync local clipboard to remote when focused or manually requested
@@ -1000,6 +1010,19 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         releaseAllInputs();
       }
     }, [isVisible, releaseAllInputs, viewOnly]);
+
+    // Switch keyboard focus between the non-IME canvas (Keys: Remote) and the
+    // hidden IME textarea (Keys: Local) whenever keyboardGrabActive flips.
+    useEffect(() => {
+      syncRemoteDesktopImeFocus({
+        keyboardGrabActive,
+        isVisible: propsRef.current.isVisible,
+        canvas: canvasRef.current,
+        imeInput: imeInputRef.current,
+        container: containerRef.current,
+        activeElement: typeof document !== 'undefined' ? document.activeElement : null,
+      });
+    }, [keyboardGrabActive]);
 
     // Connect IronRDP WASM session
     useEffect(() => {
@@ -1828,7 +1851,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     const handleMouseDown = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
-        imeInputRef.current?.focus({ preventScroll: true });
+        focusInput();
         audioPlayerRef.current?.resume();
         if (propsRef.current.viewOnly) return;
         e.preventDefault();
@@ -1844,7 +1867,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           mod.DeviceEvent.mouseButtonPressed(e.button),
         ]);
       },
-      [applyDeviceEvents, mapPointerCoords],
+      [applyDeviceEvents, focusInput, mapPointerCoords],
     );
 
     const handleMouseUp = useCallback(
@@ -1913,7 +1936,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           return;
         }
         if (propsRef.current.viewOnly) return;
-        if (e.nativeEvent.isComposing || e.key === 'Process') return;
+        if (shouldSkipImeKeyDown({
+          keyboardGrabActive: propsRef.current.keyboardGrabActive,
+          isComposing: e.nativeEvent.isComposing,
+          key: e.key,
+        })) {
+          return;
+        }
 
         const mapCmd = propsRef.current.mapCmdToCtrl;
         const isCmdMappedKey = mapCmd && (e.code === 'MetaLeft' || e.code === 'MetaRight' || e.metaKey);
@@ -1969,7 +1998,15 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     const handleCompositionEnd = useCallback(
       (e: React.CompositionEvent<HTMLTextAreaElement>) => {
-        if (propsRef.current.viewOnly) return;
+        if (shouldIgnoreCompositionEnd({
+          viewOnly: propsRef.current.viewOnly,
+          keyboardGrabActive: propsRef.current.keyboardGrabActive,
+        })) {
+          if (imeInputRef.current) {
+            imeInputRef.current.value = '';
+          }
+          return;
+        }
         const committed = e.data;
         if (committed) {
           applyDeviceEvents((mod) => {
@@ -2174,7 +2211,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const canvasElement = (
       <canvas
         ref={canvasRef}
+        tabIndex={0}
+        className="outline-none"
         style={canvasStyle}
+        onFocus={() => void syncLocalClipboardToRdp()}
+        onBlur={releaseAllInputs}
+        onKeyDown={handleKeyDown}
+        onKeyUp={handleKeyUp}
         onContextMenu={(e) => e.preventDefault()}
         onMouseMove={handleMouseMove}
         onMouseDown={handleMouseDown}
@@ -2189,7 +2232,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           'relative flex h-full w-full flex-1 items-center justify-center bg-black outline-none',
           displayMode === 'actual' ? 'overflow-auto' : 'overflow-hidden',
         )}
-        onMouseDown={() => imeInputRef.current?.focus({ preventScroll: true })}
+        onMouseDown={focusInput}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -2199,11 +2242,20 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           ref={imeInputRef}
           aria-label="RDP keyboard input"
           className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0"
+          tabIndex={keyboardGrabActive ? -1 : undefined}
+          readOnly={keyboardGrabActive}
+          inputMode={keyboardGrabActive ? 'none' : undefined}
           autoCapitalize="off"
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          onFocus={() => void syncLocalClipboardToRdp()}
+          onFocus={() => {
+            if (propsRef.current.keyboardGrabActive) {
+              canvasRef.current?.focus({ preventScroll: true });
+              return;
+            }
+            void syncLocalClipboardToRdp();
+          }}
           onBlur={releaseAllInputs}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}

@@ -74,6 +74,7 @@ const DOM_CODE_TO_SPECIAL_KEYSYM: Record<string, number> = {
   Tab: X11_KEYSYM.Tab,
   Enter: X11_KEYSYM.Return,
   Escape: X11_KEYSYM.Escape,
+  Space: X11_KEYSYM.Space,
   Pause: X11_KEYSYM.Pause,
   ScrollLock: X11_KEYSYM.Scroll_Lock,
   PrintScreen: X11_KEYSYM.Print,
@@ -347,6 +348,53 @@ export function domEventToVncKeysym(event: VncKeyboardEventLike): number | null 
     return unicodeCharToVncKeysym(chars[0]);
   }
 
+  return null;
+}
+
+const DIGIT_SHIFT_CHARS = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('] as const;
+
+const DOM_CODE_TO_ASCII_PAIR: Record<string, readonly [string, string]> = {
+  Minus: ['-', '_'],
+  Equal: ['=', '+'],
+  BracketLeft: ['[', '{'],
+  BracketRight: [']', '}'],
+  Backslash: ['\\', '|'],
+  IntlBackslash: ['\\', '|'],
+  Semicolon: [';', ':'],
+  Quote: ["'", '"'],
+  Backquote: ['`', '~'],
+  Comma: [',', '<'],
+  Period: ['.', '>'],
+  Slash: ['/', '?'],
+};
+
+/**
+ * Fallback mapper from physical DOM `KeyboardEvent.code` to an X11 Keysym.
+ * Used when keyboard grab ("Keys: Remote") is active and a local IME still
+ * reports `key === 'Process'` or `isComposing === true` so raw keystrokes can
+ * still reach the remote IME.
+ */
+export function domCodeToVncKeysym(code: string | undefined, shiftKey = false): number | null {
+  if (!code) return null;
+  if (code in DOM_CODE_TO_SPECIAL_KEYSYM) {
+    return DOM_CODE_TO_SPECIAL_KEYSYM[code];
+  }
+  if (code.length === 4 && code.startsWith('Key')) {
+    const ch = code[3];
+    if (ch >= 'A' && ch <= 'Z') {
+      return (shiftKey ? ch : ch.toLowerCase()).charCodeAt(0);
+    }
+  }
+  if (code.length === 6 && code.startsWith('Digit')) {
+    const digit = code.charCodeAt(5) - 0x30;
+    if (digit >= 0 && digit <= 9) {
+      return shiftKey ? DIGIT_SHIFT_CHARS[digit].charCodeAt(0) : code.charCodeAt(5);
+    }
+  }
+  const pair = DOM_CODE_TO_ASCII_PAIR[code];
+  if (pair) {
+    return (shiftKey ? pair[1] : pair[0]).charCodeAt(0);
+  }
   return null;
 }
 
