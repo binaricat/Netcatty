@@ -1008,13 +1008,27 @@ async function distinguishMissingTargetFromBrokenSymlink(sftp, encodedPath) {
 }
 
 /**
+ * Extract numeric uid/gid from raw SFTP attributes. Ownership is preserved
+ * best-effort: a non-root client cannot chown to another owner, so the restore
+ * path must tolerate permission errors.
+ */
+function ownerFromAttrs(attrs) {
+  const uid = Number(attrs?.uid);
+  const gid = Number(attrs?.gid);
+  return {
+    uid: Number.isInteger(uid) && uid >= 0 ? uid : null,
+    gid: Number.isInteger(gid) && gid >= 0 ? gid : null,
+  };
+}
+
+/**
  * Plan overwrite strategy for a remote upload target.
  * - Confirmed symlinks: write in-place so the server follows the link.
  * - When lstat is unavailable but the path exists: write in-place so we never
  *   replace an unknown link node via stage+rename.
  * - Confirmed regular files (new or existing): stage + rename so cancel cannot
- *   keep mutating the final destination. Restore mode bits after promotion
- *   (SFTP v3 cannot portably preserve owner/ACL/xattr/hard-links).
+ *   keep mutating the final destination. Restore mode and ownership bits after
+ *   promotion (owner/ACL/xattr/hard-links remain best-effort over SFTP v3).
  */
 async function planRemoteUploadReplace(client, encodedPath, remotePath, signal = null) {
   try {
@@ -1051,9 +1065,12 @@ async function planRemoteUploadReplace(client, encodedPath, remotePath, signal =
       const existingMode = Number.isFinite(mode) && mode > 0
         ? (mode & 0o7777)
         : null;
+      const owner = ownerFromAttrs(attrs);
       return {
         writeInPlace: false,
         existingMode,
+        existingUid: owner.uid,
+        existingGid: owner.gid,
         destinationExisted: true,
         destinationSnapshot: await finalizeDestinationSnapshot(
           client,
@@ -1074,7 +1091,14 @@ async function planRemoteUploadReplace(client, encodedPath, remotePath, signal =
         const existingMode = Number.isFinite(mode) && mode > 0
           ? (mode & 0o7777)
           : null;
-        return { writeInPlace: true, existingMode, destinationExisted: true };
+        const owner = ownerFromAttrs(attrs);
+        return {
+          writeInPlace: true,
+          existingMode,
+          existingUid: owner.uid,
+          existingGid: owner.gid,
+          destinationExisted: true,
+        };
       }
     } catch (statError) {
       if (!isRemoteMissingError(statError)) {
@@ -1336,6 +1360,45 @@ async function restoreRemoteMode(client, encodedPath, mode, options = {}) {
         return;
       }
       reject(new Error("Remote server does not support restoring file mode"));
+    });
+  } catch (err) {
+    if (!bestEffort) throw err;
+  }
+}
+
+/**
+ * Restore captured uid/gid ownership onto the remote path. Always best-effort:
+ * SFTP v3 cannot portably preserve ownership, a non-root client cannot chown to
+ * another owner, and a failed chown must never fail an upload whose bytes are
+ * already committed.
+ */
+async function restoreRemoteOwner(client, encodedPath, uid, gid, options = {}) {
+  const effectiveUid = Number.isInteger(uid) && uid >= 0 ? uid : undefined;
+  const effectiveGid = Number.isInteger(gid) && gid >= 0 ? gid : undefined;
+  if (effectiveUid === undefined && effectiveGid === undefined) return;
+  const bestEffort = options?.bestEffort !== false;
+  try {
+    const { isScpModeClient } = require("./sftpBridge/scpBackend.cjs");
+    // SCP stat does not carry numeric uid/gid; there is nothing to restore.
+    if (isScpModeClient(client)) return;
+    if (typeof client.chown === "function") {
+      await client.chown(encodedPath, effectiveUid, effectiveGid);
+      return;
+    }
+    const sftp = await requireSftpChannel(client);
+    await new Promise((resolve, reject) => {
+      if (typeof sftp.chown === "function") {
+        sftp.chown(encodedPath, effectiveUid, effectiveGid, (err) => (err ? reject(err) : resolve()));
+        return;
+      }
+      if (typeof sftp.setstat === "function") {
+        const attrs = {};
+        if (effectiveUid !== undefined) attrs.uid = effectiveUid;
+        if (effectiveGid !== undefined) attrs.gid = effectiveGid;
+        sftp.setstat(encodedPath, attrs, (err) => (err ? reject(err) : resolve()));
+        return;
+      }
+      reject(new Error("Remote server does not support restoring file ownership"));
     });
   } catch (err) {
     if (!bestEffort) throw err;
@@ -1607,6 +1670,13 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
         encoding,
       });
     }
+    // Ownership is best-effort: bytes are already published and a non-root
+    // client cannot chown to another owner, so a failure must not fail the upload.
+    await restoreRemoteOwner(client, encodedPath, plan.existingUid, plan.existingGid, {
+      bestEffort: true,
+      remotePath,
+      encoding,
+    });
     // SCP stat reports the link node itself. After an in-place symlink upload,
     // it cannot reliably verify the followed target's byte count.
     if (Number.isFinite(expectedSize) && expectedSize >= 0 && !(scpMode && plan.writeInPlace)) {
@@ -1730,6 +1800,13 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
           ));
         assertCanPromote();
       }
+      // Ownership survives the stage→final rename (same inode), so apply it to
+      // the stage now. Best-effort: a non-root client cannot chown to another owner.
+      await restoreRemoteOwner(client, encodedStagedPath, plan.existingUid, plan.existingGid, {
+        bestEffort: true,
+        remotePath,
+        encoding,
+      });
       commitPromotion();
       backupCleanupWarning = await renameRemotePath(client, encodedStagedPath, encodedPath, encodedBackupPath, {
         stagePath: stagedLogical,
@@ -2002,6 +2079,23 @@ function createSessionBackedSftpClient(sessionId, sshClient, options = {}) {
           return;
         }
         sftp.setstat(remotePath, { mode }, (err) => (err ? reject(err) : resolve()));
+      });
+    },
+    async chown(remotePath, uid, gid) {
+      const sftp = await requireSftpChannel(client);
+      await new Promise((resolve, reject) => {
+        if (typeof sftp.chown === "function") {
+          sftp.chown(remotePath, uid, gid, (err) => (err ? reject(err) : resolve()));
+          return;
+        }
+        const attrs = {};
+        if (Number.isInteger(uid) && uid >= 0) attrs.uid = uid;
+        if (Number.isInteger(gid) && gid >= 0) attrs.gid = gid;
+        if (typeof sftp.setstat === "function") {
+          sftp.setstat(remotePath, attrs, (err) => (err ? reject(err) : resolve()));
+          return;
+        }
+        reject(new Error("Remote server does not support restoring file ownership"));
       });
     },
     async end() {
