@@ -242,7 +242,7 @@ async function assertRemoteUploadSize(client, remotePath, expectedSize) {
 
   let attrs;
   try {
-    attrs = await client.stat(remotePath);
+    attrs = await boundedClientStat(client, remotePath);
   } catch (err) {
     throw new Error(
       `Upload completed but remote file could not be verified (${remotePath}): ${err.message || String(err)}`,
@@ -670,7 +670,7 @@ async function statRemoteStageSize(client, sftpId, filePath, encoding) {
   }
   const stat = isScpModeClient(client)
     ? await getScpBackendForClient(client).stat(filePath, { encoding })
-    : await client.stat(encodePathForSession(sftpId, filePath, encoding));
+    : await boundedClientStat(client, encodePathForSession(sftpId, filePath, encoding));
   return Math.max(0, Number(stat?.size) || 0);
 }
 
@@ -2058,6 +2058,108 @@ function isSftpChannelEnded(sftp) {
 }
 
 /**
+ * Run a wrapper-level SFTP call (client.stat/lstat) with a request timeout and
+ * a channel-death watch. ssh2-sftp-client keeps a stale `sftp` after a TCP
+ * reset, so an unguarded wrapper call hangs forever once the channel silently
+ * ends — and that hang can pin the whole `netcatty:transfer:*` IPC handler,
+ * freezing the SFTP tool until the app is restarted. readSftpRange /
+ * writeSftpRange already use the same death watch for raw-channel calls.
+ */
+async function runBoundedSftpWrapperCall(client, call, options = {}) {
+  const sftp = client?.sftp;
+  const timeoutMs = Number(options.timeoutMs) > 0
+    ? Number(options.timeoutMs)
+    : SFTP_REQUEST_TIMEOUT_MS;
+  if (isSftpChannelEnded(sftp) || sftp?.destroyed === true) {
+    throw sftpChannelClosedError(null, sftp);
+  }
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    let unwatch = () => {};
+    let timer = null;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { unwatch(); } catch { /* ignore */ }
+      if (error) reject(error);
+      else resolve(value);
+    };
+    if (sftp && typeof sftp.on === "function") {
+      unwatch = watchSftpChannelDeath(sftp, (error) => finish(error));
+    }
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        const error = new Error(`SFTP request timed out after ${timeoutMs} ms`);
+        error.code = "SFTP_REQUEST_TIMEOUT";
+        error.sftpRequestTimedOut = true;
+        finish(error);
+      }, timeoutMs);
+    }
+    try {
+      Promise.resolve(call()).then(
+        (value) => finish(null, value),
+        (error) => finish(error),
+      );
+    } catch (error) {
+      finish(error);
+    }
+  });
+}
+
+function boundedClientStat(client, encodedPath, options = {}) {
+  return runBoundedSftpWrapperCall(client, () => client.stat(encodedPath), options);
+}
+
+function boundedClientLstat(client, encodedPath, options = {}) {
+  return runBoundedSftpWrapperCall(client, () => client.lstat(encodedPath), options);
+}
+
+/**
+ * Run a raw ssh2 SFTP callback operation (e.g. setstat/open/fsetstat/close)
+ * with the same channel-death watch and request timeout as readSftpRange /
+ * writeSftpRange, plus an inactivity deadline. A raw callback on a channel that
+ * died after the caller's pre-check would otherwise never settle.
+ */
+function runBoundedRawSftpCall(sftp, invoke, options = {}) {
+  const timeoutMs = Number(options.timeoutMs) > 0
+    ? Number(options.timeoutMs)
+    : SFTP_REQUEST_TIMEOUT_MS;
+  if (isSftpChannelEnded(sftp) || sftp?.destroyed === true) {
+    return Promise.reject(sftpChannelClosedError(null, sftp));
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let unwatch = () => {};
+    let timer = null;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { unwatch(); } catch { /* ignore */ }
+      if (error) reject(error);
+      else resolve(value);
+    };
+    if (sftp && typeof sftp.on === "function") {
+      unwatch = watchSftpChannelDeath(sftp, (error) => finish(error));
+    }
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        const error = new Error(`SFTP request timed out after ${timeoutMs} ms`);
+        error.code = "SFTP_REQUEST_TIMEOUT";
+        error.sftpRequestTimedOut = true;
+        finish(error);
+      }, timeoutMs);
+    }
+    try {
+      invoke(finish);
+    } catch (error) {
+      finish(error);
+    }
+  });
+}
+
+/**
  * Shared-channel failure that main used to recover by opening a fresh SFTP
  * subsystem. File status (ENOENT / EACCES) is the same on any channel.
  */
@@ -2132,7 +2234,7 @@ async function truncateRemoteStagedToCheckpoint(client, stagedRemote, checkpoint
       stagedRemote.path,
       stagedRemote.encoding,
     );
-    const stat = await client.stat(encoded);
+    const stat = await boundedClientStat(client, encoded);
     const size = Math.max(0, Number(stat?.size) || 0);
     if (size <= checkpoint) return;
     // ssh2's SFTP has no ftruncate, and ssh2-sftp-client has no truncate.
@@ -2140,22 +2242,22 @@ async function truncateRemoteStagedToCheckpoint(client, stagedRemote, checkpoint
     // the raw ssh2 channel, same as the mode/mtime setstat calls above.
     const sftp = client.sftp;
     if (sftp && typeof sftp.setstat === "function") {
-      await new Promise((resolve, reject) => {
-        sftp.setstat(encoded, { size: checkpoint }, (err) => (err ? reject(err) : resolve()));
+      await runBoundedRawSftpCall(sftp, (finish) => {
+        sftp.setstat(encoded, { size: checkpoint }, (err) => finish(err || null));
       });
       return;
     }
     if (sftp && typeof sftp.fsetstat === "function" && typeof sftp.open === "function") {
-      await new Promise((resolve, reject) => {
+      await runBoundedRawSftpCall(sftp, (finish) => {
         sftp.open(encoded, "r+", (openErr, handle) => {
-          if (openErr) return reject(openErr);
+          if (openErr) return finish(openErr);
           sftp.fsetstat(handle, { size: checkpoint }, (statErr) => {
-            const finish = (err) => (err ? reject(err) : resolve());
+            const done = (err) => finish(err || null);
             if (typeof sftp.close === "function") {
-              sftp.close(handle, () => finish(statErr));
+              sftp.close(handle, () => done(statErr));
               return;
             }
-            finish(statErr);
+            done(statErr);
           });
         });
       });
@@ -2623,7 +2725,7 @@ async function prepareUploadFallbackCheckpoint(transfer, client, fileSize, sendP
         throw new Error("SFTP channel closed");
       }
       const encoded = encodePathForSession(staged.sftpId, staged.path, staged.encoding);
-      stagedSize = Number((await (staged.client || client).stat(encoded))?.size);
+      stagedSize = Number((await boundedClientStat(staged.client || client, encoded))?.size);
     } catch { /* missing staged file — restart */ }
     if (!Number.isFinite(stagedSize) || stagedSize !== fallbackCheckpoint) {
       transfer.checkpointBytes = 0;
@@ -5281,7 +5383,8 @@ async function uploadFileConcurrent(
               });
               size = Number(st?.size);
             } else if (typeof staged.client?.stat === "function") {
-              const st = await staged.client.stat(
+              const st = await boundedClientStat(
+                staged.client,
                 encodePathForSession(staged.sftpId, staged.path, staged.encoding),
               );
               size = Number(st?.size);
@@ -5676,7 +5779,7 @@ async function downloadFileOnChannel(
   if (!sftp) throw new Error("SFTP client not ready");
   transfer.pauseSupported = Boolean(transfer.resumable);
   const initialSource = transfer.resumable
-    ? await runCancelablePreflight(() => client.stat(remotePath))
+    ? await runCancelablePreflight(() => boundedClientStat(client, remotePath))
     : null;
 
   // Planned snapshot already fully staged (including zero-byte snapshots).
@@ -5698,7 +5801,7 @@ async function downloadFileOnChannel(
       try {
         await acquireSessionFastDownloadSlot(client, transfer);
         holdSessionSlot = true;
-        const latestSource = await runCancelablePreflight(() => client.stat(remotePath));
+        const latestSource = await runCancelablePreflight(() => boundedClientStat(client, remotePath));
         await assertDownloadSourceAfterTransfer(initialSource, latestSource, fileSize, {
           localPath,
           client,
@@ -5740,7 +5843,7 @@ async function downloadFileOnChannel(
     transfer.phase = "verifying";
     transfer.publishCurrentProgress?.();
     try {
-      const latestSource = await runCancelablePreflight(() => client.stat(remotePath));
+      const latestSource = await runCancelablePreflight(() => boundedClientStat(client, remotePath));
       // Downloads capture a fixed snapshot; remote appends (live logs) are OK
       // only when the full planned prefix still matches the staged file.
       await assertDownloadSourceAfterTransfer(initialSource, latestSource, fileSize, {
@@ -6447,7 +6550,7 @@ async function startTransferNow(event, payload, onProgress) {
         // sit in requireSftpChannel for ~10s; cancel must not wait that out.
         await requireSftpChannel(client, { signal: transfer.signal });
         const encoded = encodePathForSession(sourceSftpId, sourcePath, sourceEncoding);
-        const st = await client.stat(encoded);
+        const st = await boundedClientStat(client, encoded);
         size = st.size;
         // ssh2 attrs: mtime is seconds.
         mtimeMs = Number.isFinite(st.mtimeMs) ? st.mtimeMs
@@ -6714,7 +6817,7 @@ async function startTransferNow(event, payload, onProgress) {
           const stat = await runCancelablePreflight(async () => {
             await requireSftpChannel(client);
             const encodedSourcePath = encodePathForSession(sourceSftpId, sourcePath, sourceEncoding);
-            return client.stat(encodedSourcePath);
+            return boundedClientStat(client, encodedSourcePath);
           });
           fileSize = stat.size;
         }
@@ -7959,7 +8062,7 @@ async function pauseTransfer(_event, payload) {
         const staged = transfer.stagedRemote;
         const stat = isScpModeClient(staged.client)
           ? await getScpBackendForClient(staged.client).stat(staged.path, { encoding: staged.encoding })
-          : await staged.client.stat(encodePathForSession(staged.sftpId, staged.path, staged.encoding));
+          : await boundedClientStat(staged.client, encodePathForSession(staged.sftpId, staged.path, staged.encoding));
         transfer.checkpointBytes = stat.size;
       } catch (statError) {
         if (!(Number.isFinite(transfer.checkpointBytes) && transfer.checkpointBytes >= 0)) {
@@ -8250,7 +8353,8 @@ async function sameHostCopyDirectory(event, payload) {
     // Merges must use recursive SFTP transfers to preserve destination child modes.
     // Only a clearly missing target is safe for the remote cp optimization.
     try {
-      await runTransferCancelablePreflight(transfer, () => client.lstat(
+      await runTransferCancelablePreflight(transfer, () => boundedClientLstat(
+        client,
         encodePathForSession(sftpId, targetPath, resolvedEncoding),
       ));
       return { success: false };
@@ -8605,6 +8709,9 @@ module.exports = {
     sessionFastDownloadWaiters.get(client)?.length || 0
   ),
   _execSshCommandCancellableForTests: execSshCommandCancellable,
+  _boundedClientStatForTests: boundedClientStat,
+  _boundedClientLstatForTests: boundedClientLstat,
+  _runBoundedRawSftpCallForTests: runBoundedRawSftpCall,
   _assertSourceMetadataUnchangedForTests: assertSourceMetadataUnchanged,
   _assertDownloadSourceAfterTransferForTests: assertDownloadSourceAfterTransfer,
   _assertLocalDownloadMatchesRemotePrefixForTests: assertLocalDownloadMatchesRemotePrefix,
