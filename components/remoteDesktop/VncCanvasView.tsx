@@ -29,6 +29,7 @@ import {
 } from './vncKeymap';
 import {
   focusRemoteDesktopInput,
+  redirectRemoteDesktopFocus,
   shouldIgnoreCompositionEnd,
   shouldSkipImeKeyDown,
   syncRemoteDesktopImeFocus,
@@ -1514,8 +1515,12 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           autoCorrect="off"
           spellCheck={false}
           onFocus={() => {
-            if (propsRef.current.keyboardGrabActive) {
-              canvasRef.current?.focus({ preventScroll: true });
+            if (redirectRemoteDesktopFocus({
+              source: 'ime',
+              keyboardGrabActive: propsRef.current.keyboardGrabActive,
+              canvas: canvasRef.current,
+              imeInput: imeInputRef.current,
+            })) {
               return;
             }
             syncLocalClipboardToServer(false);
@@ -1532,10 +1537,20 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         />
         <canvas
           ref={canvasRef}
-          tabIndex={0}
+          tabIndex={keyboardGrabActive ? 0 : -1}
           className="outline-none"
           style={canvasStyle}
-          onFocus={() => syncLocalClipboardToServer(false)}
+          onFocus={() => {
+            if (redirectRemoteDesktopFocus({
+              source: 'canvas',
+              keyboardGrabActive: propsRef.current.keyboardGrabActive,
+              canvas: canvasRef.current,
+              imeInput: imeInputRef.current,
+            })) {
+              return;
+            }
+            syncLocalClipboardToServer(false);
+          }}
           onBlur={releaseAllInputs}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}

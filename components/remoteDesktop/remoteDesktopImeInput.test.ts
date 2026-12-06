@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   focusRemoteDesktopInput,
+  redirectRemoteDesktopFocus,
   shouldIgnoreCompositionEnd,
   shouldSkipImeKeyDown,
   syncRemoteDesktopImeFocus,
@@ -114,6 +115,79 @@ test('syncRemoteDesktopImeFocus moves focus off IME textarea to canvas on grab o
   assert.equal(els.getActive(), toolbarButton);
 });
 
+test('redirectRemoteDesktopFocus prevents local-mode canvas focus from stealing IME input and vice versa', () => {
+  const els = createFakeElements();
+
+  // Keys: Local (grab inactive) -- canvas focus redirects to IME textarea
+  els.setActive(els.canvas);
+  assert.equal(
+    redirectRemoteDesktopFocus({
+      source: 'canvas',
+      keyboardGrabActive: false,
+      canvas: els.canvas,
+      imeInput: els.imeInput,
+    }),
+    true,
+  );
+  assert.equal(els.getActive(), els.imeInput);
+
+  // Keys: Local -- IME textarea keeps focus without redirecting
+  assert.equal(
+    redirectRemoteDesktopFocus({
+      source: 'ime',
+      keyboardGrabActive: false,
+      canvas: els.canvas,
+      imeInput: els.imeInput,
+    }),
+    false,
+  );
+  assert.equal(els.getActive(), els.imeInput);
+
+  // Keys: Remote (grab active) -- IME textarea focus redirects to canvas
+  assert.equal(
+    redirectRemoteDesktopFocus({
+      source: 'ime',
+      keyboardGrabActive: true,
+      canvas: els.canvas,
+      imeInput: els.imeInput,
+    }),
+    true,
+  );
+  assert.equal(els.getActive(), els.canvas);
+
+  // Keys: Remote -- canvas keeps focus without redirecting
+  assert.equal(
+    redirectRemoteDesktopFocus({
+      source: 'canvas',
+      keyboardGrabActive: true,
+      canvas: els.canvas,
+      imeInput: els.imeInput,
+    }),
+    false,
+  );
+  assert.equal(els.getActive(), els.canvas);
+
+  // Missing target element returns false safely
+  assert.equal(
+    redirectRemoteDesktopFocus({
+      source: 'canvas',
+      keyboardGrabActive: false,
+      canvas: els.canvas,
+      imeInput: null,
+    }),
+    false,
+  );
+  assert.equal(
+    redirectRemoteDesktopFocus({
+      source: 'ime',
+      keyboardGrabActive: true,
+      canvas: null,
+      imeInput: els.imeInput,
+    }),
+    false,
+  );
+});
+
 test('shouldSkipImeKeyDown and shouldIgnoreCompositionEnd bypass local IME only while grab is active', () => {
   // Keys: Local (grab inactive) -- preserve local IME composition model
   assert.equal(shouldSkipImeKeyDown({ keyboardGrabActive: false, isComposing: true, key: 'a' }), true);
@@ -138,13 +212,20 @@ test('VncCanvasView and RdpCanvasView wire focusable canvas, grab-toggle focus s
   ] as const) {
     assert.match(src, /focusRemoteDesktopInput\(/, `${name} must route focus via focusRemoteDesktopInput`);
     assert.match(src, /syncRemoteDesktopImeFocus\(/, `${name} must switch focus when keyboardGrabActive flips`);
+    assert.match(src, /redirectRemoteDesktopFocus\(\{\s*source:\s*'canvas'/, `${name} must redirect canvas focus back to IME textarea when grab is inactive`);
+    assert.match(src, /redirectRemoteDesktopFocus\(\{\s*source:\s*'ime'/, `${name} must redirect IME textarea focus to canvas when grab is active`);
     assert.match(src, /shouldSkipImeKeyDown\(/, `${name} must guard isComposing/Process via shouldSkipImeKeyDown`);
     assert.match(src, /shouldIgnoreCompositionEnd\(/, `${name} must ignore compositionEnd while grab is active`);
     assert.match(src, /readOnly=\{keyboardGrabActive\}/, `${name} must mark hidden textarea readOnly while grab is active`);
     assert.match(
       src,
-      /<canvas[\s\S]*?tabIndex=\{0\}[\s\S]*?onKeyDown=\{handleKeyDown\}[\s\S]*?onKeyUp=\{handleKeyUp\}/,
-      `${name} canvas must be focusable and handle keydown/keyup`,
+      /<canvas[\s\S]*?tabIndex=\{keyboardGrabActive \? 0 : -1\}[\s\S]*?onKeyDown=\{handleKeyDown\}[\s\S]*?onKeyUp=\{handleKeyUp\}/,
+      `${name} canvas must only be in the tab order while grab is active and handle keydown/keyup`,
+    );
+    assert.doesNotMatch(
+      src,
+      /<canvas[\s\S]*?tabIndex=\{0\}/,
+      `${name} canvas must not have an unconditional tabIndex={0} tab stop in Keys: Local mode`,
     );
     assert.doesNotMatch(
       src,

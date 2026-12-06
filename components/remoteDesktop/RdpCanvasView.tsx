@@ -59,6 +59,7 @@ import {
 import type { RemoteDesktopSpecialKeyId } from './vncKeymap';
 import {
   focusRemoteDesktopInput,
+  redirectRemoteDesktopFocus,
   shouldIgnoreCompositionEnd,
   shouldSkipImeKeyDown,
   syncRemoteDesktopImeFocus,
@@ -2211,10 +2212,20 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const canvasElement = (
       <canvas
         ref={canvasRef}
-        tabIndex={0}
+        tabIndex={keyboardGrabActive ? 0 : -1}
         className="outline-none"
         style={canvasStyle}
-        onFocus={() => void syncLocalClipboardToRdp()}
+        onFocus={() => {
+          if (redirectRemoteDesktopFocus({
+            source: 'canvas',
+            keyboardGrabActive: propsRef.current.keyboardGrabActive,
+            canvas: canvasRef.current,
+            imeInput: imeInputRef.current,
+          })) {
+            return;
+          }
+          void syncLocalClipboardToRdp();
+        }}
         onBlur={releaseAllInputs}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
@@ -2250,8 +2261,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           autoCorrect="off"
           spellCheck={false}
           onFocus={() => {
-            if (propsRef.current.keyboardGrabActive) {
-              canvasRef.current?.focus({ preventScroll: true });
+            if (redirectRemoteDesktopFocus({
+              source: 'ime',
+              keyboardGrabActive: propsRef.current.keyboardGrabActive,
+              canvas: canvasRef.current,
+              imeInput: imeInputRef.current,
+            })) {
               return;
             }
             void syncLocalClipboardToRdp();

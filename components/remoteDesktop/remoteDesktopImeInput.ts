@@ -27,6 +27,26 @@ export function focusRemoteDesktopInput(params: {
   return 'ime';
 }
 
+export function redirectRemoteDesktopFocus(params: {
+  source: 'canvas' | 'ime';
+  keyboardGrabActive: boolean;
+  canvas: FocusableElementLike | null | undefined;
+  imeInput: FocusableElementLike | null | undefined;
+}): boolean {
+  const { source, keyboardGrabActive, canvas, imeInput } = params;
+  if (source === 'canvas' && !keyboardGrabActive) {
+    if (!imeInput) return false;
+    imeInput.focus({ preventScroll: true });
+    return true;
+  }
+  if (source === 'ime' && keyboardGrabActive) {
+    if (!canvas) return false;
+    canvas.focus({ preventScroll: true });
+    return true;
+  }
+  return false;
+}
+
 export function syncRemoteDesktopImeFocus<TNode = Node>(params: {
   keyboardGrabActive: boolean;
   isVisible: boolean;
