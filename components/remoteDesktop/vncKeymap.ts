@@ -74,7 +74,6 @@ const DOM_CODE_TO_SPECIAL_KEYSYM: Record<string, number> = {
   Tab: X11_KEYSYM.Tab,
   Enter: X11_KEYSYM.Return,
   Escape: X11_KEYSYM.Escape,
-  Space: X11_KEYSYM.Space,
   Pause: X11_KEYSYM.Pause,
   ScrollLock: X11_KEYSYM.Scroll_Lock,
   PrintScreen: X11_KEYSYM.Print,
@@ -376,6 +375,7 @@ const DOM_CODE_TO_ASCII_PAIR: Record<string, readonly [string, string]> = {
  */
 export function domCodeToVncKeysym(code: string | undefined, shiftKey = false): number | null {
   if (!code) return null;
+  if (code === 'Space') return X11_KEYSYM.Space;
   if (code in DOM_CODE_TO_SPECIAL_KEYSYM) {
     return DOM_CODE_TO_SPECIAL_KEYSYM[code];
   }
