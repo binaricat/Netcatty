@@ -1349,10 +1349,16 @@ export async function downgradeConvergentSyncImpl(
         });
         this.updateProviderStatus(provider, 'connected');
       } catch (error) {
+        if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+          throw createSyncCancelledError();
+        }
         const message = updateProviderFailure(this, provider, error);
         results.set(provider, failedResult(provider, message));
       }
     }));
+    if (this.activeSyncAbortSignal?.aborted) {
+      throw createSyncCancelledError();
+    }
     let failed = [...results.values()].find((result) => !result.success);
     if (!failed) {
       try {

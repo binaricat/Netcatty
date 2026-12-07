@@ -26,7 +26,7 @@ const sampleSyncedFile = {
   payload: "encrypted-payload-data",
 };
 
-function startInstrumentedWebdavServer({ hangOnMethod = null, swapTmpOnMove = null, denyTmp = false } = {}) {
+function startInstrumentedWebdavServer({ hangOnMethod = null, swapTmpOnMove = null, denyTmp = false, bumpEtagOnSecondGet = false } = {}) {
   const files = new Map();
   const methodCounts = { GET: 0, PUT: 0, MOVE: 0, PROPFIND: 0, DELETE: 0 };
   let totalGetBytes = 0;
@@ -129,11 +129,15 @@ function startInstrumentedWebdavServer({ hangOnMethod = null, swapTmpOnMove = nu
         const end = Math.min(Number(endStr), body.length - 1);
         const slice = body.subarray(start, end + 1);
         totalGetBytes += slice.length;
+        const etag =
+          bumpEtagOnSecondGet && methodCounts.GET >= 2
+            ? `"etag-${body.length}-rev2"`
+            : `"etag-${body.length}"`;
         res.writeHead(206, {
           "Content-Type": "application/octet-stream",
           "Content-Length": String(slice.length),
           "Content-Range": `bytes ${start}-${end}/${body.length}`,
-          ETag: `"etag-${body.length}"`,
+          ETag: etag,
         });
         res.end(slice);
         return;
@@ -224,6 +228,27 @@ test("WebDAV atomic MOVE detects tail corruption even when size and head 512B ma
     await handleWebdavUpload(config, largeFile);
     assert.equal(srv.files.get("/netcatty-vault.json").toString("utf8"), JSON.stringify(largeFile));
     assert.ok(srv.methodCounts.PUT >= 2, "expected fallback PUT after tail corruption detected");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("WebDAV atomic MOVE rejects mismatched ETag between head and tail Range probes and falls back safely", async () => {
+  const largeFile = {
+    ...sampleSyncedFile,
+    payload: "x".repeat(64 * 1024),
+  };
+  const srv = await startInstrumentedWebdavServer({ bumpEtagOnSecondGet: true });
+  const config = {
+    endpoint: srv.endpoint,
+    authType: "basic",
+    username: "u",
+    password: "p",
+  };
+  try {
+    await handleWebdavUpload(config, largeFile);
+    assert.equal(srv.files.get("/netcatty-vault.json").toString("utf8"), JSON.stringify(largeFile));
+    assert.ok(srv.methodCounts.PUT >= 2, "expected fallback PUT when ETag changed between head and tail probes");
   } finally {
     await srv.close();
   }

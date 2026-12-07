@@ -275,29 +275,45 @@ const putWebdavFileReplacing = async (client, path, bodyBuffer, { signal } = {})
             ...reqOpts,
           });
           const headText = String(headRes?.data ?? "");
-          const rangeEtag = headRes?.headers?.etag || info.etag;
+          const headEtag = headRes?.headers?.etag || undefined;
+          const rangeEtag = headEtag || info.etag;
           if (headRes?.status === 206) {
             if (headText === expectedHead) {
               if (tmpPayload.length <= headLen) {
                 return rangeEtag;
               }
-              const tailStart = Math.max(headLen, tmpPayload.length - 512);
-              const expectedTail = tmpPayload.subarray(tailStart).toString("utf8");
+              // Probe the end of the actual JSON body (not trailing whitespace
+              // padding) and require a matching ETag across both Range GETs so
+              // a concurrent replacement between probes cannot mix revisions.
+              const tailStart = Math.max(headLen, bodyBuffer.length - 512);
+              const tailEnd = bodyBuffer.length - 1;
+              const expectedTail = bodyBuffer.subarray(tailStart, tailEnd + 1).toString("utf8");
               const tailRes = await client.getFileContents(path, {
                 format: "text",
                 details: true,
-                headers: { Range: `bytes=${tailStart}-${tmpPayload.length - 1}` },
+                headers: { Range: `bytes=${tailStart}-${tailEnd}` },
                 ...reqOpts,
               });
               const tailText = String(tailRes?.data ?? "");
-              if (tailRes?.status === 206 && tailText === expectedTail) {
-                return tailRes?.headers?.etag || rangeEtag;
+              const tailEtag = tailRes?.headers?.etag || undefined;
+              const normalizeEtag = (value) =>
+                String(value || "").trim().replace(/^W\//i, "").replace(/^"+|"+$/g, "");
+              const normHeadEtag = normalizeEtag(headEtag);
+              const normTailEtag = normalizeEtag(tailEtag);
+              const normStatEtag = normalizeEtag(info.etag);
+              const sameRevision =
+                Boolean(normHeadEtag) &&
+                Boolean(normTailEtag) &&
+                normHeadEtag === normTailEtag &&
+                (!normStatEtag || normHeadEtag === normStatEtag);
+              if (tailRes?.status === 206 && sameRevision && tailText === expectedTail) {
+                return tailEtag;
               }
               if (tailRes?.status !== 206 && remoteMatchesUploadedBody(tailText, bodyBuffer)) {
-                return tailRes?.headers?.etag || rangeEtag;
+                return tailEtag || rangeEtag;
               }
             }
-            // Head or tail mismatch (concurrent equal-sized overwrite or tail corruption);
+            // Head/tail mismatch, missing ETag, or revision changed mid-probe;
             // fall through to padded in-place PUT.
           } else if (remoteMatchesUploadedBody(headText, bodyBuffer)) {
             // Server ignored Range and returned 200 OK with the full body.
