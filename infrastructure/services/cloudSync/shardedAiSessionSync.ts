@@ -21,11 +21,12 @@
  *    with `aiSessionShards: undefined`, so older clients read standard vaults.
  */
 
-import type {
-  AiSessionShardEntry,
-  AiSessionShardManifest,
-  SyncPayload,
-  SyncedFile,
+import {
+  SYNC_CONSTANTS,
+  type AiSessionShardEntry,
+  type AiSessionShardManifest,
+  type SyncPayload,
+  type SyncedFile,
 } from '../../../domain/sync';
 import type { AISession } from '../../ai/types';
 import { EncryptionService } from '../EncryptionService';
@@ -33,6 +34,8 @@ import type { CloudAdapter } from '../adapters';
 
 const textEncoder = new TextEncoder();
 const SHARD_PROBE_CONCURRENCY = 6;
+const SHARD_KEY_DERIVATION_SALT = textEncoder.encode('netcatty-ai-shard-key-v1');
+const stretchedKeyFingerprintCache = new Map<string, Promise<string>>();
 
 async function sha256Hex(input: string): Promise<string> {
   const bytes = textEncoder.encode(input);
@@ -43,6 +46,45 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 /**
+ * Derive a PBKDF2-stretched key fingerprint from the master password so
+ * knowing a session's plaintext (`contentHash`) and remote shard object name
+ * cannot be used for fast offline brute-force of the master password.
+ */
+async function deriveStretchedKeyFingerprint(masterPassword: string): Promise<string> {
+  let cached = stretchedKeyFingerprintCache.get(masterPassword);
+  if (!cached) {
+    cached = (async () => {
+      const keyMaterial = await crypto.subtle.importKey(
+        'raw',
+        textEncoder.encode(masterPassword),
+        'PBKDF2',
+        false,
+        ['deriveBits'],
+      );
+      const bits = await crypto.subtle.deriveBits(
+        {
+          name: 'PBKDF2',
+          salt: SHARD_KEY_DERIVATION_SALT,
+          iterations: SYNC_CONSTANTS.PBKDF2_ITERATIONS,
+          hash: 'SHA-256',
+        },
+        keyMaterial,
+        256,
+      );
+      return Array.from(new Uint8Array(bits))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    })();
+    // Keep cache bounded to avoid retaining old passwords indefinitely.
+    if (stretchedKeyFingerprintCache.size >= 4) {
+      stretchedKeyFingerprintCache.clear();
+    }
+    stretchedKeyFingerprintCache.set(masterPassword, cached);
+  }
+  return cached;
+}
+
+/**
  * Derive an encryption-key-scoped shard object key so rotating the master
  * password never reuses an existing shard encrypted under a prior password.
  */
@@ -50,7 +92,7 @@ export async function computeScopedShardKey(
   masterPassword: string,
   contentHash: string,
 ): Promise<string> {
-  const keyFingerprint = await sha256Hex(`netcatty-shard-key-v1:${masterPassword}`);
+  const keyFingerprint = await deriveStretchedKeyFingerprint(masterPassword);
   return sha256Hex(`${keyFingerprint}:${contentHash}`);
 }
 
@@ -149,7 +191,7 @@ export async function prepareShardedSyncPayload(params: {
   // Deduplicate within a single sync publish only — always revalidate against
   // the remote provider on every sync so externally deleted shards are healed.
   const verifiedThisCycle = new Set<string>();
-  const keyFingerprint = await sha256Hex(`netcatty-shard-key-v1:${masterPassword}`);
+  const keyFingerprint = await deriveStretchedKeyFingerprint(masterPassword);
 
   const preparedItems = await Promise.all(
     payload.aiSessions.map(async (session) => {

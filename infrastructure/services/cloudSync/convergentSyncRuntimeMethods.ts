@@ -632,7 +632,7 @@ export async function syncConvergentProvidersUnlockedImpl(
       const decoded = preflight[index];
       if (
         !decoded
-        || decoded.file.meta.syncSchemaVersion !== 2
+        || (decoded.file.meta.syncSchemaVersion !== 2 && decoded.file.meta.syncSchemaVersion !== 3)
         || !versionVectorDominates(decoded.state.vector, expected.vector)
       ) return;
       try {
