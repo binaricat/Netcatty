@@ -241,6 +241,8 @@ export class CloudSyncManager {
   activeSyncAbortSignal: AbortSignal | undefined;
   /** Controller owned by the currently active sync operation (for manual cancellation). */
   private activeSyncController: AbortController | null = null;
+  /** Live managed sync abort scopes (prevents restoring an already-finished scope after overlapping runs). */
+  private activeSyncControllers: AbortController[] = [];
 
   constructor() {
     this.state = this.loadInitialState();
@@ -734,18 +736,21 @@ export class CloudSyncManager {
    * immediately regain control and retry manual sync.
    */
   cancelActiveSync(): boolean {
-    const controller = this.activeSyncController;
-    const wasSyncing = this.state.syncState === 'SYNCING' || Boolean(controller);
+    const liveControllers = [...this.activeSyncControllers];
+    const hasLiveControllers = liveControllers.length > 0;
+    const wasSyncing = this.state.syncState === 'SYNCING' || hasLiveControllers;
     if (!wasSyncing) return false;
-    if (controller && !controller.signal.aborted) {
-      controller.abort(createSyncCancelledError());
+    for (const controller of liveControllers) {
+      if (!controller.signal.aborted) {
+        controller.abort(createSyncCancelledError());
+      }
     }
     try {
       void netcattyBridge.get()?.cloudSyncCancel?.();
     } catch {
       // Best-effort cancellation for main-process S3/WebDAV requests.
     }
-    if (!controller && this.state.syncState === 'SYNCING') {
+    if (!hasLiveControllers && this.state.syncState === 'SYNCING') {
       // Defensive recovery if syncState was somehow left in SYNCING without an active controller.
       this.state.syncState = 'IDLE';
       this.state.lastError = null;
@@ -763,8 +768,6 @@ export class CloudSyncManager {
     externalSignal: AbortSignal | undefined,
     task: () => Promise<T>,
   ): Promise<T> {
-    const previousSignal = this.activeSyncAbortSignal;
-    const previousController = this.activeSyncController;
     const controller = new AbortController();
     const onExternalAbort = () => {
       if (!controller.signal.aborted) {
@@ -778,6 +781,7 @@ export class CloudSyncManager {
         externalSignal.addEventListener('abort', onExternalAbort, { once: true });
       }
     }
+    this.activeSyncControllers.push(controller);
     this.activeSyncController = controller;
     this.activeSyncAbortSignal = controller.signal;
     try {
@@ -786,10 +790,14 @@ export class CloudSyncManager {
       if (externalSignal) {
         externalSignal.removeEventListener('abort', onExternalAbort);
       }
-      if (this.activeSyncController === controller) {
-        this.activeSyncController = previousController;
+      const idx = this.activeSyncControllers.indexOf(controller);
+      if (idx !== -1) {
+        this.activeSyncControllers.splice(idx, 1);
       }
-      this.activeSyncAbortSignal = previousSignal;
+      const nextLiveController =
+        this.activeSyncControllers[this.activeSyncControllers.length - 1] ?? null;
+      this.activeSyncController = nextLiveController;
+      this.activeSyncAbortSignal = nextLiveController?.signal;
     }
   }
 
