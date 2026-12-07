@@ -255,13 +255,50 @@ function buildVncEncodings(rfb2, qualityPreset, customOpts = {}) {
   return list.filter((entry) => typeof entry === "number");
 }
 
+function resumeVncAutoUpdate(client, { continuousUpdatesEnabled = false } = {}) {
+  if (!client || client.closed) return;
+  if (continuousUpdatesEnabled) {
+    client.autoUpdate = false;
+    return;
+  }
+  client.autoUpdate = true;
+  client.requestUpdate(true);
+}
+
 function dispatchVncClientMessage(
   client,
   data,
   isBinary,
-  { readOnly = false, setReadOnly, rfb2Module, onSetEncodings } = {},
+  {
+    readOnly = false,
+    setReadOnly,
+    rfb2Module,
+    onSetEncodings,
+    continuousUpdatesEnabled = false,
+    onPause,
+    onResumeAutoUpdate,
+  } = {},
 ) {
   if (!client || client.closed) return;
+
+  const applyPause = (paused) => {
+    const nextPaused = Boolean(paused);
+    onPause?.(nextPaused);
+    if (nextPaused) {
+      client.autoUpdate = false;
+      return;
+    }
+    if (typeof onResumeAutoUpdate === "function") {
+      onResumeAutoUpdate();
+      return;
+    }
+    resumeVncAutoUpdate(client, { continuousUpdatesEnabled });
+  };
+
+  const requestRefresh = (incremental) => {
+    if (incremental && continuousUpdatesEnabled) return;
+    client.requestUpdate(incremental);
+  };
 
   const applyEncodings = (preset) => {
     if (typeof onSetEncodings === "function") {
@@ -318,11 +355,10 @@ function dispatchVncClientMessage(
         }
         break;
       case "refresh":
-        client.requestUpdate(msg.incremental === true);
+        requestRefresh(msg.incremental === true);
         break;
       case "pause":
-        client.autoUpdate = !msg.paused;
-        if (!msg.paused) client.requestUpdate(true);
+        applyPause(msg.paused);
         break;
       case "setEncodings":
         if (typeof msg.quality === "string") {
@@ -375,12 +411,10 @@ function dispatchVncClientMessage(
       client.updateClipboard(buf.subarray(1).toString("utf8"));
       break;
     case VNC_C2S.REFRESH:
-      client.requestUpdate(buf.length >= 2 && buf[1] !== 0);
+      requestRefresh(buf.length >= 2 && buf[1] !== 0);
       break;
     case VNC_C2S.PAUSE: {
-      const paused = buf.length >= 2 && buf[1] !== 0;
-      client.autoUpdate = !paused;
-      if (!paused) client.requestUpdate(true);
+      applyPause(buf.length >= 2 && buf[1] !== 0);
       break;
     }
     case VNC_C2S.SET_ENCODINGS: {
@@ -969,14 +1003,24 @@ async function attachVncSessionToWebSocket({
         xvp: Boolean(client.supports?.xvp),
       });
 
+      const resumeAutoUpdateIfAllowed = () => {
+        if (userPaused || backpressurePaused) return;
+        resumeVncAutoUpdate(client, { continuousUpdatesEnabled });
+      };
+
       let lastSupportsJson = "";
-      const syncCapabilitiesIfChanged = () => {
+      const broadcastCapabilitiesIfChanged = () => {
         const supports = snapshotSupports();
         const nextJson = JSON.stringify(supports);
         if (nextJson !== lastSupportsJson) {
           lastSupportsJson = nextJson;
           sendBinary(encodeVncJsonFrame(VNC_S2C.CAPABILITIES, { supports }));
         }
+        return supports;
+      };
+
+      const syncCapabilitiesIfChanged = () => {
+        const supports = broadcastCapabilitiesIfChanged();
         // Enable RFB Continuous Updates as soon as the server confirms support
         if (
           supports.continuousUpdates
@@ -988,6 +1032,9 @@ async function attachVncSessionToWebSocket({
           continuousUpdatesEnabled = true;
           try {
             client.enableContinuousUpdates(true, 0, 0, client.width, client.height);
+            if (continuousUpdatesEnabled) {
+              client.autoUpdate = false;
+            }
           } catch {
             continuousUpdatesEnabled = false;
           }
@@ -1006,10 +1053,7 @@ async function attachVncSessionToWebSocket({
               if (closed || !client || client.closed) return;
               if ((Number(ws.bufferedAmount) || 0) <= WS_BACKPRESSURE_HIGH_WATER / 2) {
                 backpressurePaused = false;
-                if (!userPaused) {
-                  client.autoUpdate = true;
-                  client.requestUpdate(true);
-                }
+                resumeAutoUpdateIfAllowed();
               } else {
                 checkBackpressure();
               }
@@ -1096,7 +1140,13 @@ async function attachVncSessionToWebSocket({
         sendBinary(encodeVncTextFrame(VNC_S2C.DESKTOP_NAME, name));
       });
       client.on("endOfContinuousUpdates", () => {
+        const wasContinuousUpdatesEnabled = continuousUpdatesEnabled;
         continuousUpdatesEnabled = false;
+        if (wasContinuousUpdatesEnabled) {
+          broadcastCapabilitiesIfChanged();
+          resumeAutoUpdateIfAllowed();
+          return;
+        }
         syncCapabilitiesIfChanged();
       });
 
@@ -1108,17 +1158,16 @@ async function attachVncSessionToWebSocket({
             : Buffer.byteLength(String(data || ""), "utf8");
         totalTxBytes += len;
         intervalTxBytes += len;
-        if (isBinary) {
-          const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
-          if (buf.length >= 2 && buf[0] === VNC_C2S.PAUSE) {
-            userPaused = buf[1] !== 0;
-          }
-        }
         dispatchVncClientMessage(client, data, isBinary, {
           readOnly,
           setReadOnly: (next) => {
             readOnly = Boolean(next);
           },
+          continuousUpdatesEnabled,
+          onPause: (paused) => {
+            userPaused = Boolean(paused);
+          },
+          onResumeAutoUpdate: resumeAutoUpdateIfAllowed,
           rfb2Module: rfb2,
           onSetEncodings: (preset) => {
             if (typeof client.setEncodings !== "function") return;
