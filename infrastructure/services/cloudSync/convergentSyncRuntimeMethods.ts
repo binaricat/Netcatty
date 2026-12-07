@@ -31,6 +31,26 @@ import { mergeAiSessionLists, mergeSyncPayloads } from '../../../domain/syncMerg
 import { detectSuspiciousShrink } from '../../../domain/syncGuards';
 import { EncryptionService } from '../EncryptionService';
 import type { CloudAdapter } from '../adapters';
+import {
+  hydrateShardedSyncPayload,
+  prepareShardedSyncPayload,
+} from './shardedAiSessionSync';
+
+/**
+ * Per-adapter-instance cache of content hashes confirmed present on that remote
+ * provider. Weak-keyed so disconnect / adapter recreation / key rotation
+ * automatically starts fresh and re-verifies remote shard presence.
+ */
+const confirmedProviderShardHashes = new WeakMap<object, Set<string>>();
+
+function getConfirmedShardHashes(adapter: CloudAdapter): Set<string> {
+  let set = confirmedProviderShardHashes.get(adapter);
+  if (!set) {
+    set = new Set<string>();
+    confirmedProviderShardHashes.set(adapter, set);
+  }
+  return set;
+}
 
 const CONVERGENT_SYNC_LOCK = 'netcatty-convergent-sync-v2';
 const MAX_VERIFY_ROUNDS = 3;
@@ -101,10 +121,20 @@ function syntheticLegacyDeviceId(provider: CloudProvider, file: SyncedFile): str
 async function decodeRemote(
   manager: any,
   provider: CloudProvider,
+  adapter: CloudAdapter,
   file: SyncedFile,
   syncSecurityGeneration?: number,
+  localSessions?: SyncPayload['aiSessions'],
 ): Promise<DecodedRemote> {
-  const payload = await EncryptionService.decryptPayload(file, manager.masterPassword);
+  const rawPayload = await EncryptionService.decryptPayload(file, manager.masterPassword);
+  assertSyncSecurityGeneration(manager, syncSecurityGeneration);
+  const { payload } = await hydrateShardedSyncPayload({
+    adapter,
+    payload: rawPayload,
+    masterPassword: manager.masterPassword,
+    localSessions,
+    confirmedHashes: getConfirmedShardHashes(adapter),
+  });
   assertSyncSecurityGeneration(manager, syncSecurityGeneration);
   const state = validateConvergentSyncPayload(file.meta, payload);
   if (state) return { payload, state, file };
@@ -237,6 +267,7 @@ async function downloadProviderState(
   manager: any,
   runtime: ProviderRuntime,
   syncSecurityGeneration?: number,
+  localSessions?: SyncPayload['aiSessions'],
 ): Promise<DecodedRemote | null> {
   const file = await runtime.adapter.download({
     signal: manager.activeSyncAbortSignal,
@@ -247,7 +278,14 @@ async function downloadProviderState(
     runtime.latestRemotePayload = undefined;
     return null;
   }
-  const decoded = await decodeRemote(manager, runtime.provider, file, syncSecurityGeneration);
+  const decoded = await decodeRemote(
+    manager,
+    runtime.provider,
+    runtime.adapter,
+    file,
+    syncSecurityGeneration,
+    localSessions,
+  );
   runtime.latestRemotePayload = decoded.payload;
   return decoded;
 }
@@ -310,6 +348,7 @@ async function runInitialDownloads(
   providers: CloudProvider[],
   syncSecurityGeneration?: number,
   announce = true,
+  localSessions?: SyncPayload['aiSessions'],
 ): Promise<ProviderRuntime[]> {
   return Promise.all(providers.map(async (provider): Promise<ProviderRuntime> => {
     if (announce) {
@@ -321,7 +360,12 @@ async function runInitialDownloads(
       assertSyncSecurityGeneration(manager, syncSecurityGeneration);
       const runtime: ProviderRuntime = { provider, adapter, latestRemote: null };
       try {
-        const decoded = await downloadProviderState(manager, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(
+          manager,
+          runtime,
+          syncSecurityGeneration,
+          localSessions,
+        );
         if (decoded) {
           runtime.verifiedState = decoded.state;
           runtime.verifiedPayload = decoded.payload;
@@ -474,7 +518,13 @@ export async function syncConvergentProvidersUnlockedImpl(
     }
   }
 
-  const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration);
+  const runtimes = await runInitialDownloads(
+    this,
+    providers,
+    syncSecurityGeneration,
+    true,
+    inputPayload.aiSessions,
+  );
   // Adapter acquisition failures are terminal for this cycle. Download,
   // decrypt, and verification failures remain retryable in later rounds.
   const usable = runtimes.filter((runtime) => Boolean(runtime.adapter));
@@ -566,7 +616,12 @@ export async function syncConvergentProvidersUnlockedImpl(
 
     const preflight = await Promise.all(usable.map(async (runtime) => {
       try {
-        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(
+          this,
+          runtime,
+          syncSecurityGeneration,
+          inputPayload.aiSessions,
+        );
         runtime.error = undefined;
         return decoded;
       } catch (error) {
@@ -700,8 +755,18 @@ export async function syncConvergentProvidersUnlockedImpl(
       if (!outgoingPayload) return;
       try {
         const remoteVersion = runtime.latestRemote?.meta.version ?? this.state.localVersion;
+        const { outgoingPayload: wirePayload } = await prepareShardedSyncPayload({
+          adapter: runtime.adapter,
+          payload: outgoingPayload!,
+          masterPassword: this.masterPassword,
+          deviceId: this.state.deviceId,
+          deviceName: this.state.deviceName,
+          appVersion,
+          confirmedHashes: getConfirmedShardHashes(runtime.adapter),
+        });
+        assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const file = await EncryptionService.encryptPayload(
-          outgoingPayload!,
+          wirePayload,
           this.masterPassword,
           this.state.deviceId,
           this.state.deviceName,
@@ -730,7 +795,12 @@ export async function syncConvergentProvidersUnlockedImpl(
       const preflightDecoded = preflightVerified.get(runtime.provider);
       if (preflightDecoded) return preflightDecoded;
       try {
-        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(
+          this,
+          runtime,
+          syncSecurityGeneration,
+          aiSessions,
+        );
         if (!decoded) throw new Error('Provider returned no file after upload');
         if (!versionVectorDominates(decoded.state.vector, expected.vector)) {
           throw new Error('Remote verification did not retain the expected convergent state');
@@ -1114,7 +1184,13 @@ export async function downgradeConvergentSyncImpl(
     const results = new Map<CloudProvider, SyncResult>();
     this.state.syncState = 'SYNCING';
     this.state.lastError = null;
-    const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration);
+    const runtimes = await runInitialDownloads(
+      this,
+      providers,
+      syncSecurityGeneration,
+      true,
+      localPayload.aiSessions,
+    );
     const failedPreflight = runtimes.find((runtime) => runtime.error || !runtime.adapter);
     if (failedPreflight) {
       const message = `Downgrade preflight failed for ${failedPreflight.provider}: ${failedPreflight.error ?? 'provider adapter unavailable'}`;
@@ -1268,6 +1344,9 @@ export async function downgradeConvergentSyncImpl(
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         if (validateConvergentSyncPayload(verifiedFile.meta, verifiedPayload) !== null) {
           throw new Error('Provider still contains convergent metadata after downgrade');
+        }
+        if (verifiedPayload.aiSessionShards) {
+          throw new Error('Provider still contains sharded AI session manifest after downgrade');
         }
         if (!cloudSyncPayloadsEqual(outgoing, verifiedPayload)) {
           throw new Error('Provider payload changed while verifying downgrade');

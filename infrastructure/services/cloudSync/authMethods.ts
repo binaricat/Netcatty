@@ -2,6 +2,7 @@
 
 
 import { EncryptionService } from '../EncryptionService';
+import { hydrateShardedSyncPayload } from './shardedAiSessionSync';
 import { createAdapter, type CloudAdapter } from '../adapters';
 import type GitHubAdapter from '../adapters/GitHubAdapter';
 import type GoogleDriveAdapter from '../adapters/GoogleDriveAdapter';
@@ -745,10 +746,16 @@ export async function inspectProviderRemoteImpl(this: any,provider: CloudProvide
       };
     }
 
+    const rawPayload = await EncryptionService.decryptPayload(inspection.remoteFile, this.masterPassword);
+    const { payload } = await hydrateShardedSyncPayload({
+      adapter,
+      payload: rawPayload,
+      masterPassword: this.masterPassword,
+    });
     return {
       remoteChanged: inspection.remoteChanged,
       remoteFile: inspection.remoteFile,
-      payload: await EncryptionService.decryptPayload(inspection.remoteFile, this.masterPassword),
+      payload,
     };
   }
 
