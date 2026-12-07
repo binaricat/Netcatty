@@ -18,6 +18,7 @@ import {
 import { detectSuspiciousShrink, type ShrinkFinding } from '../../../domain/syncGuards';
 import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction, type CloudSyncConflictAction, type CloudSyncStrategy } from '../../../domain/syncStrategy';
 import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
+import { isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
 import {
@@ -477,6 +478,7 @@ export async function syncAllProvidersImpl(this: any,
 
     const overrideShrinkRequested = opts.overrideShrink === true;
     const syncSecurityGeneration = getSyncSecurityGeneration(this);
+    const runSignal: AbortSignal | undefined = this.activeSyncAbortSignal;
 
     if (!payload) {
       // Caller should provide payload from app state
@@ -518,6 +520,9 @@ export async function syncAllProvidersImpl(this: any,
     // 1. Parallel Checks
     const checkTasks = connectedProviders.map(async (provider) => {
       try {
+        if (runSignal?.aborted) {
+          return { provider, cancelled: true as const };
+        }
         // We handle connection error here to prevent one provider blocking others
         const adapter = await this.getConnectedAdapter(provider);
         const providerIdentity = providerConnectionIdentity(this.state.providers[provider]);
@@ -529,11 +534,34 @@ export async function syncAllProvidersImpl(this: any,
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         return { provider, adapter, check, providerIdentity };
       } catch (error) {
+        if (isSyncCancelledError(error) || runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          return { provider, cancelled: true as const };
+        }
         return { provider, error: String(error) };
       }
     });
 
     const checkResults = await Promise.all(checkTasks);
+    if (runSignal?.aborted) {
+      for (const provider of connectedProviders) {
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        results.set(provider, {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        });
+      }
+      this.state.syncState = 'IDLE';
+      this.state.lastError = null;
+      this.notifyStateChange();
+      return results;
+    }
 
     if (payload.aiSessions === undefined) {
       let remoteSessions: SyncPayload['aiSessions'];
@@ -938,6 +966,18 @@ export async function syncAllProvidersImpl(this: any,
     // fresh anchor paired with a stale base.
     const uploadTasks = validUploads.map(async ({ provider, adapter }) => {
       try {
+        if (runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          return;
+        }
         const entry = checkResults.find((result) => result.provider === provider);
         const checkedRemoteFile = entry?.check?.remoteFile;
         const noOpResult = await tryAcceptIdenticalRemoteImpl.call(
@@ -966,6 +1006,18 @@ export async function syncAllProvidersImpl(this: any,
             assertSyncSecurityGeneration(this, syncSecurityGeneration);
           }
         }
+        if (runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          return;
+        }
         const providerPayload = withSyncReliabilityMeta(payload, providerBase ?? providerRemoteRef, {
           deviceId: this.state.deviceId,
           now: Date.now(),
@@ -979,9 +1031,28 @@ export async function syncAllProvidersImpl(this: any,
           baseVersion
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        const result = await this.uploadToProvider(provider, adapter, syncedFile, providerPayload, syncSecurityGeneration);
+        const result = await this.uploadToProvider(
+          provider,
+          adapter,
+          syncedFile,
+          providerPayload,
+          syncSecurityGeneration,
+          runSignal,
+        );
         results.set(provider, result);
       } catch (error) {
+        if (isSyncCancelledError(error) || runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          return;
+        }
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const msg = String(error);
         this.state.lastError = msg;
@@ -1014,6 +1085,7 @@ export async function syncAllProvidersImpl(this: any,
     const resultList = Array.from(results.values());
     const hasSuccess = resultList.some((r) => r.success);
     const hasConflict = resultList.some((r) => r.conflictDetected);
+    const hasCancelled = resultList.some((r) => r.cancelled) || Boolean(runSignal?.aborted);
     if (hasConflict) {
       // Prefer CONFLICT over IDLE even when another provider succeeded, so the
       // conflict UI from uploadToProvider is not wiped by a mixed multi-provider run.
@@ -1039,6 +1111,9 @@ export async function syncAllProvidersImpl(this: any,
           }
         }
       }
+    } else if (hasCancelled) {
+      this.state.syncState = 'IDLE';
+      this.state.lastError = null;
     } else {
       this.state.syncState = 'ERROR';
       // lastError is set by uploadToProvider

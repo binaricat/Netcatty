@@ -9,7 +9,7 @@ import { summarizeSyncChanges, withSyncReliabilityMeta } from '../../../domain/s
 import { detectSuspiciousShrink, type ShrinkFinding } from '../../../domain/syncGuards';
 import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction } from '../../../domain/syncStrategy';
 import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
-import { isSyncCancelledError } from '../adapters/adapterAbort';
+import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
 import type { CloudAdapter } from '../adapters';
@@ -62,6 +62,7 @@ async function uploadLocalPayloadImpl(this: any,
   baseVersion: number,
   remoteFile?: SyncedFile | null,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<SyncResult> {
   assertConvergentSyncWriteCompatible(remoteFile?.meta, payload);
   const overrideShrinkRequested = opts.overrideShrink === true;
@@ -120,12 +121,23 @@ async function uploadLocalPayloadImpl(this: any,
   );
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
 
-  const result = await this.uploadToProvider(provider, adapter, syncedFile, payloadForUpload, syncSecurityGeneration);
+  const result = await this.uploadToProvider(
+    provider,
+    adapter,
+    syncedFile,
+    payloadForUpload,
+    syncSecurityGeneration,
+    syncSignal,
+  );
 
   if (result.success) {
     this.exitBlockedState();
     this.state.syncState = 'IDLE';
     this.state.lastShrinkFinding = undefined;
+  } else if (result.cancelled) {
+    this.state.syncState = 'IDLE';
+    this.state.lastError = null;
+    this.notifyStateChange();
   } else if (result.conflictDetected) {
     // Conflict UI / CONFLICT state already set by uploadToProvider.
   } else {
@@ -177,11 +189,16 @@ export async function uploadToProviderImpl(this: any,
   syncedFile: SyncedFile,
   payloadForBase?: SyncPayload,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<SyncResult> {
+    const signal = syncSignal ?? this.activeSyncAbortSignal;
     try {
       assertSyncSecurityGeneration(this, syncSecurityGeneration);
+      if (signal?.aborted) {
+        throw signal.reason ?? createSyncCancelledError();
+      }
       const resourceId = await adapter.upload(syncedFile, {
-        signal: this.activeSyncAbortSignal,
+        signal,
       });
       assertSyncSecurityGeneration(this, syncSecurityGeneration);
       this.state.lastError = null;
@@ -240,13 +257,14 @@ export async function uploadToProviderImpl(this: any,
       this.emit({ type: 'SYNC_COMPLETED', provider, result });
       return result;
     } catch (error) {
-      if (isSyncCancelledError(error) || this.activeSyncAbortSignal?.aborted) {
-        this.state.syncState = 'IDLE';
-        this.state.lastError = null;
+      if (isSyncCancelledError(error) || signal?.aborted) {
+        // Leave global syncState finalization to the enclosing run so a
+        // multi-provider sync stays SYNCING until every worker has settled
+        // (preventing an overlapping retry from replacing activeSyncAbortSignal
+        // while another worker is still encrypting a cancelled snapshot).
         if (this.state.providers[provider]?.status === 'syncing') {
           this.updateProviderStatus(provider, 'connected');
         }
-        this.notifyStateChange();
         return {
           success: false,
           provider,
@@ -260,7 +278,7 @@ export async function uploadToProviderImpl(this: any,
       if (isConditionalWriteConflictError(error)) {
         try {
           const remoteFile = await adapter.download({
-            signal: this.activeSyncAbortSignal,
+            signal,
           });
           if (remoteFile) {
             this.state.syncState = 'CONFLICT';
@@ -425,6 +443,7 @@ export async function syncToProviderImpl(this: any,
 
     const overrideShrinkRequested = opts.overrideShrink === true;
     const syncSecurityGeneration = getSyncSecurityGeneration(this);
+    const runSignal: AbortSignal | undefined = this.activeSyncAbortSignal;
 
     let adapter: CloudAdapter;
     try {
@@ -594,6 +613,7 @@ export async function syncToProviderImpl(this: any,
             mergedSyncedFile,
             mergedPayload,
             syncSecurityGeneration,
+            runSignal,
           );
 
           if (uploadResult.success) {
@@ -618,6 +638,13 @@ export async function syncToProviderImpl(this: any,
               action: 'merge',
               mergedPayload,
             };
+          }
+
+          if (uploadResult.cancelled) {
+            this.state.syncState = 'IDLE';
+            this.state.lastError = null;
+            this.notifyStateChange();
+            return uploadResult;
           }
 
           // Upload after merge failed — preserve CONFLICT when conditional write
@@ -670,10 +697,11 @@ export async function syncToProviderImpl(this: any,
         this.state.localVersion,
         checkResult.remoteFile,
         syncSecurityGeneration,
+        runSignal,
       );
 
     } catch (error) {
-      if (isSyncCancelledError(error) || this.activeSyncAbortSignal?.aborted) {
+      if (isSyncCancelledError(error) || runSignal?.aborted) {
         this.state.syncState = 'IDLE';
         this.state.lastError = null;
         if (this.state.providers[provider]?.status === 'syncing') {

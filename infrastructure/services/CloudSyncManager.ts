@@ -696,8 +696,17 @@ export class CloudSyncManager {
     syncedFile: SyncedFile,
     payloadForBase?: SyncPayload,
     syncSecurityGeneration?: number,
+    syncSignal?: AbortSignal,
   ): Promise<SyncResult> {
-    return uploadToProviderImpl.call(this, provider, adapter, syncedFile, payloadForBase, syncSecurityGeneration);
+    return uploadToProviderImpl.call(
+      this,
+      provider,
+      adapter,
+      syncedFile,
+      payloadForBase,
+      syncSecurityGeneration,
+      syncSignal,
+    );
   }
 
   /**
