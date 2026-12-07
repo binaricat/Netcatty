@@ -4,6 +4,7 @@ import test from "node:test";
 import React from "react";
 
 import type { AISession } from "../../infrastructure/ai/types.ts";
+import type { TitleRegenerationProgress } from "../../application/state/titleRegenerationFeedback.ts";
 import { getLoadedLocaleMessages, loadLocaleMessages } from "../../application/i18n/messages.ts";
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment } from "../test-support/renderReactDom.tsx";
 
@@ -54,7 +55,8 @@ function baseProps() {
     onRename: undefined as ((_sessionId: string, _title: string) => void) | undefined,
     onDelete: (_sessionId: string) => {},
     onDeleteMany: undefined as ((_ids: string[]) => void) | undefined,
-    onRegenerateTitle: undefined as ((_sessionId: string, _approval?: UserTitleApproval) => void) | undefined,
+    onRegenerateTitles: undefined as ((_ids: string[], _approvals?: ReadonlyMap<string, UserTitleApproval>) => void) | undefined,
+    titleRegenerationProgress: undefined as ReadonlyMap<string, TitleRegenerationProgress> | undefined,
     onExport: (_sessionId: string) => {},
   };
 }
@@ -73,6 +75,33 @@ async function renderManager(dom: ReturnType<typeof installDomEnvironment>, prop
   );
   return renderer;
 }
+
+test("a finished rename run keeps its counts and retries only the failed rows", async () => {
+  const dom = installDomEnvironment();
+  const restoreGlobals = installRadixGlobals(dom);
+  try {
+    const props = baseProps();
+    props.sessions = [makeSession({ id: 'ok' }), makeSession({ id: 'failed' }), makeSession({ id: 'skip' })];
+    props.titleRegenerationProgress = new Map([
+      ['ok', { state: 'updated' }],
+      ['failed', { state: 'failed', reason: 'rateLimited' }],
+      ['skip', { state: 'skipped', reason: 'changed' }],
+    ]);
+    const requests: string[][] = [];
+    props.onRegenerateTitles = (ids) => { requests.push(ids); };
+    const renderer = await renderManager(dom, props);
+    const summary = renderer.container.querySelector('[data-section="ai-title-regeneration-summary"]')!;
+    assert.match(summary.textContent ?? '', /3\/3 processed/);
+    assert.match(summary.textContent ?? '', /1 renamed.*1 skipped.*1 failed/);
+    assert.match(renderer.container.querySelector('[data-title-regeneration-state="failed"]')?.textContent ?? '', /Provider rate limit/);
+    await dispatchDomEvent(summary.querySelector('button')!, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(requests, [['failed']]);
+    await renderer.unmount();
+  } finally {
+    restoreGlobals();
+    dom.cleanup();
+  }
+});
 
 const rows = (renderer: { container: HTMLElement }) =>
   Array.from(renderer.container.querySelectorAll<HTMLElement>('[data-session-id]'));
@@ -587,9 +616,9 @@ test("selection mode is triggered from the drawer overflow menu, confirms bulk d
     const approvals = new Map<string, UserTitleApproval>();
     const activated: string[] = [];
     props.onDeleteMany = (ids) => deletedMany.push(ids);
-    props.onRegenerateTitle = (id, approval) => {
-      regenerated.push(id);
-      if (approval) approvals.set(id, approval);
+    props.onRegenerateTitles = (ids, passedApprovals) => {
+      regenerated.push(...ids);
+      passedApprovals?.forEach((approval, id) => approvals.set(id, approval));
     };
     props.onSelect = (id) => activated.push(id);
 
