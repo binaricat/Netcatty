@@ -1,4 +1,5 @@
 import { ComposeGitBranchChip } from './ComposeGitBranchChip';
+import { ComposeGitChangesChip } from './ComposeGitChangesChip';
 import { ComposeDirectoryPicker } from './ComposeDirectoryPicker';
 /**
  * Terminal Compose Bar
@@ -7,7 +8,7 @@ import { ComposeDirectoryPicker } from './ComposeDirectoryPicker';
  */
 import { GripHorizontal, Pin, Plus, Radio, Search, X } from 'lucide-react';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { GitBranchCommandDraft } from '../../application/state/useComposeGitBranch';
+import { useComposeGitBranch, type GitBranchCommandDraft } from '../../application/state/useComposeGitBranch';
 import { useGitBranchDraft } from '../../application/state/useGitBranchDraft';
 import { terminalReconnectRegistry } from '../../application/state/terminalReconnectRegistry';
 import { useComposeBarHistory } from '../../application/state/useComposeBarHistory';
@@ -30,6 +31,16 @@ import {
   mergeComposeBarSnippetMap,
   resolveComposeBarDefaultSeedIds,
 } from './composeBarHelpers';
+
+function ComposeGitChips({ sessionId, ...props }: Omit<React.ComponentProps<typeof ComposeGitBranchChip>, 'model'> & {
+  sessionId: string;
+}) {
+  const model = useComposeGitBranch(sessionId);
+  return <>
+    <ComposeGitBranchChip model={model} {...props} />
+    <ComposeGitChangesChip scope={model.scope} worktreeRoot={model.head?.worktreeRoot} theme={props.theme} />
+  </>;
+}
 
 const SNIPPET_STRIP_HEIGHT = 30;
 const RESIZE_HANDLE_HEIGHT = 6;
@@ -870,7 +881,7 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
               theme={theme}
               onReturnFocus={handleReturnFocus}
             />
-            <ComposeGitBranchChip key={`git-${sessionId}`} sessionId={sessionId} theme={theme}
+            <ComposeGitChips key={`git-${sessionId}`} sessionId={sessionId} theme={theme}
               onReturnFocus={handleReturnFocus} onDraftCommand={stageBranchCommand} draftPending={branchDraftStatus !== null} />
             {pinnedSnippets.length > 0 && (
               <span

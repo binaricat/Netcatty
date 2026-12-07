@@ -472,3 +472,43 @@ test("terminal worker mode handles stateless local shell and path queries in mai
   assert.equal(terminalWorkerManager.sends.length, 0);
 });
 
+
+test('Git Changes routes through the current terminal owner and rejects a stale cwd', {
+  skip: process.platform !== 'darwin' && process.platform !== 'linux',
+}, async t => {
+  const cwdModule = require('./localSessionCwd.cjs');
+  const changesModule = require('./localGitChanges.cjs');
+  const { realpathSync } = require('node:fs');
+  const cwd = realpathSync(process.cwd());
+  const channel = 'netcatty:local:gitChanges';
+  const unavailable = { kind: 'unavailable' };
+  const payload = { sessionId: 'local', cwd, worktreeRoot: cwd, refresh: true };
+  const sessions = new Map([['local', { type: 'local', webContentsId: 42 }]]);
+  const main = createFakeIpcMain();
+  const worker = createFakeIpcMain();
+  t.mock.method(cwdModule, 'readLocalSessionCwd', async () => ({ success: true, cwd }));
+  let finish;
+  let started;
+  const reading = new Promise(resolve => { started = resolve; });
+  t.mock.method(changesModule, 'localGitChanges', (...args) => {
+    assert.deepEqual(args, [cwd, undefined, cwd, true]);
+    return new Promise(resolve => { finish = resolve; started(); });
+  });
+  terminalBridge.init({ sessions });
+  terminalBridge.registerHandlers(worker, { workerRuntime: true });
+  let owner = 42;
+  terminalBridge.registerHandlers(main, { terminalWorkerManager: {
+    getSessionOwnerWebContentsId: () => owner,
+    request: (name, data, { webContentsId }) => worker.handlers.get(name)({ sender: { id: webContentsId } }, data),
+  } });
+  const read = main.handlers.get(channel);
+  assert.deepEqual(await read({ sender: { id: 43 } }, payload), unavailable);
+  assert.deepEqual(await read(fakeEvent, { ...payload, cwd: '/' }), unavailable);
+  assert.equal(changesModule.localGitChanges.mock.callCount(), 0);
+  assert.equal(cwdModule.readLocalSessionCwd.mock.callCount(), 1);
+  const pending = read(fakeEvent, payload);
+  await reading;
+  owner = 43;
+  finish({ kind: 'summary', files: 1, additions: 1, deletions: 0 });
+  assert.deepEqual(await pending, unavailable);
+});

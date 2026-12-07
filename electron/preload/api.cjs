@@ -535,6 +535,8 @@ function createPreloadApi(ctx) {
     ipcRenderer.invoke("netcatty:local:gitHead", { sessionId, cwd }),
   listLocalSessionGitBranches: (sessionId, cwd, worktreeRoot) =>
     ipcRenderer.invoke("netcatty:local:gitBranch", { sessionId, cwd, worktreeRoot }),
+  readLocalSessionGitChanges: (sessionId, cwd, worktreeRoot, refresh) =>
+    ipcRenderer.invoke("netcatty:local:gitChanges", { sessionId, cwd, worktreeRoot, refresh }),
   getSessionRemoteInfo: async (sessionId) => {
     return ipcRenderer.invoke("netcatty:ssh:remoteInfo", { sessionId });
   },

@@ -9,6 +9,7 @@ const rfb2 = require("rfb2");
 const {
   VNC_S2C,
   VNC_C2S,
+  attachVncSessionToWebSocket,
   buildPreferredVncSecurity,
   isAllowedLoopbackOrigin,
   createRemoteDesktopService,
@@ -1067,5 +1068,325 @@ describe("remoteDesktopBridge VNC Fence RTT, stats IPC, and RDPDR OS handler wir
     const opensslOrder = buildPreferredVncSecurity(rfb2, false, { allowAnonymousDh: true });
     assert.equal(opensslOrder.includes(S.TLSVnc), true);
     assert.ok(opensslOrder.indexOf(S.TLSVnc) < opensslOrder.indexOf(S.VNC));
+  });
+});
+
+describe("remoteDesktopBridge VNC ContinuousUpdates autoUpdate guard (#4740)", () => {
+  function createFakeVncRfb2(overrides = {}) {
+    const state = {
+      client: null,
+      updateRequests: [],
+      continuousUpdatesCalls: [],
+      setEncodingsCalls: [],
+    };
+    const fakeRfb2 = {
+      encodings: rfb2.encodings,
+      jpegQuality: rfb2.jpegQuality,
+      compressionLevel: rfb2.compressionLevel,
+      defaultSecurity: rfb2.defaultSecurity,
+      securityName: () => "VNCAuth",
+      toRgba: (_pf, data) => data,
+      createConnection: () => {
+        const client = new EventEmitter();
+        state.client = client;
+        client.width = 800;
+        client.height = 600;
+        client.name = "ContinuousUpdatesTestDesktop";
+        client.securityType = 2;
+        client.closed = false;
+        client.autoUpdate = false;
+        client.pixelFormat = {};
+        client.colorMap = null;
+        client.supports = {
+          fence: false,
+          extendedDesktopSize: false,
+          unicodeClipboard: false,
+          extendedClipboard: false,
+          qemuExtendedKeyEvent: false,
+          continuousUpdates: false,
+          xvp: false,
+          ...(overrides.supports || {}),
+        };
+        client.enableContinuousUpdates = (enable, x, y, w, h) => {
+          state.continuousUpdatesCalls.push({ enable, x, y, w, h });
+          if (typeof overrides.onEnableContinuousUpdates === "function") {
+            overrides.onEnableContinuousUpdates(enable, x, y, w, h);
+          }
+        };
+        client.requestUpdate = (incremental) => {
+          state.updateRequests.push(incremental);
+        };
+        client.setEncodings = (enc) => {
+          state.setEncodingsCalls.push(enc);
+        };
+        client.pointerEvent = () => {};
+        client.keyEvent = () => {};
+        client.destroy = () => {
+          if (client.closed) return;
+          client.closed = true;
+          client.emit("close");
+        };
+        setImmediate(() => {
+          if (!client.closed) client.emit("connect");
+        });
+        return client;
+      },
+    };
+    return { fakeRfb2, state };
+  }
+
+  function createFakeWs() {
+    const ws = new EventEmitter();
+    ws.readyState = 1;
+    ws.bufferedAmount = 0;
+    ws.sent = [];
+    ws.send = (buf) => {
+      ws.sent.push(Buffer.from(buf));
+    };
+    ws.close = () => {
+      if (ws.readyState === 3) return;
+      ws.readyState = 3;
+      ws.emit("close");
+    };
+    return ws;
+  }
+
+  it("disables autoUpdate when ContinuousUpdates is enabled and blocks incremental FBURs while allowing full refreshes", async () => {
+    const { fakeRfb2, state } = createFakeVncRfb2();
+    const fakeEvent = { sender: { id: 501, isDestroyed: () => false, send: () => {} } };
+    const service = createRemoteDesktopService({
+      rfb2Module: fakeRfb2,
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+    });
+
+    try {
+      const started = await service.startSession(fakeEvent, {
+        protocol: "vnc",
+        hostname: "127.0.0.1",
+        port: 5900,
+      });
+
+      const ws = new WebSocket(started.wsUrl, { headers: { Origin: "app://netcatty" } });
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Timed out waiting for READY")), 3000);
+        ws.on("message", (data) => {
+          const buf = Buffer.from(data);
+          if (buf[0] === VNC_S2C.READY) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+
+      assert.equal(state.client.autoUpdate, true);
+      assert.deepEqual(state.updateRequests, [false]);
+
+      // Server advertises ContinuousUpdates via initial EndOfContinuousUpdates
+      state.client.supports.continuousUpdates = true;
+      state.client.emit("endOfContinuousUpdates");
+
+      assert.equal(state.continuousUpdatesCalls.length, 1);
+      assert.deepEqual(state.continuousUpdatesCalls[0], { enable: true, x: 0, y: 0, w: 800, h: 600 });
+      assert.equal(state.client.autoUpdate, false);
+      assert.deepEqual(state.updateRequests, [false]);
+
+      // Subsequent updates must keep autoUpdate off and not emit incremental FBURs
+      state.client.emit("update", []);
+      assert.equal(state.client.autoUpdate, false);
+      assert.deepEqual(state.updateRequests, [false]);
+
+      // Pause and resume (binary and JSON) must not re-enable autoUpdate or send incremental FBURs
+      ws.send(Buffer.from([VNC_C2S.PAUSE, 1]), { binary: true });
+      ws.send(Buffer.from([VNC_C2S.PAUSE, 0]), { binary: true });
+      ws.send(JSON.stringify({ type: "pause", paused: true }));
+      ws.send(JSON.stringify({ type: "pause", paused: false }));
+
+      // Incremental refresh requests must be ignored while CU is on
+      ws.send(Buffer.from([VNC_C2S.REFRESH, 1]), { binary: true });
+      ws.send(JSON.stringify({ type: "refresh", incremental: true }));
+
+      // Full refreshes (incremental=0) and SET_ENCODINGS remain allowed
+      ws.send(Buffer.from([VNC_C2S.REFRESH, 0]), { binary: true });
+      ws.send(Buffer.concat([Buffer.from([VNC_C2S.SET_ENCODINGS]), Buffer.from("high")]), { binary: true });
+
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      assert.equal(state.client.autoUpdate, false);
+      assert.equal(state.updateRequests.includes(true), false);
+      assert.deepEqual(state.updateRequests, [false, false, false]);
+      assert.equal(state.setEncodingsCalls.length, 1);
+
+      ws.close();
+      state.client.destroy();
+    } finally {
+      await service.stopAll();
+    }
+  });
+
+  it("does not re-enable autoUpdate or send incremental FBUR on backpressure resume while ContinuousUpdates is on", async () => {
+    const { fakeRfb2, state } = createFakeVncRfb2();
+    const ws = createFakeWs();
+    const sessionPromise = attachVncSessionToWebSocket({
+      ws,
+      config: { hostname: "127.0.0.1", port: 5900 },
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+      rfb2Module: fakeRfb2,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false]);
+
+    // Enable CU
+    state.client.supports.continuousUpdates = true;
+    state.client.emit("update", []);
+    assert.equal(state.continuousUpdatesCalls.length, 1);
+    assert.equal(state.client.autoUpdate, false);
+
+    // Trigger WebSocket backpressure above 8 MiB high-water mark, then drain
+    ws.bufferedAmount = 9 * 1024 * 1024;
+    state.client.emit("rect", {
+      type: "jpeg",
+      x: 0,
+      y: 0,
+      width: 4,
+      height: 4,
+      jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    });
+    ws.bufferedAmount = 0;
+
+    await new Promise((resolve) => setTimeout(resolve, 130));
+
+    assert.equal(state.client.autoUpdate, false);
+    assert.deepEqual(state.updateRequests, [false]);
+
+    ws.close();
+    await sessionPromise;
+  });
+
+  it("keeps existing autoUpdate and backpressure resume behavior when server never advertises ContinuousUpdates", async () => {
+    const { fakeRfb2, state } = createFakeVncRfb2();
+    const ws = createFakeWs();
+    const sessionPromise = attachVncSessionToWebSocket({
+      ws,
+      config: { hostname: "127.0.0.1", port: 5900 },
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+      rfb2Module: fakeRfb2,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false]);
+    assert.equal(state.continuousUpdatesCalls.length, 0);
+
+    // Backpressure pause -> drain -> resumes autoUpdate + incremental FBUR
+    ws.bufferedAmount = 9 * 1024 * 1024;
+    state.client.emit("rect", {
+      type: "jpeg",
+      x: 0,
+      y: 0,
+      width: 4,
+      height: 4,
+      jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    });
+    assert.equal(state.client.autoUpdate, false);
+
+    ws.bufferedAmount = 0;
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false, true]);
+
+    // Pause / resume without CU still toggles autoUpdate and issues incremental FBUR on resume
+    ws.emit("message", Buffer.from([VNC_C2S.PAUSE, 1]), true);
+    assert.equal(state.client.autoUpdate, false);
+    ws.emit("message", Buffer.from([VNC_C2S.PAUSE, 0]), true);
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false, true, true]);
+
+    ws.close();
+    await sessionPromise;
+  });
+
+  it("restores autoUpdate on endOfContinuousUpdates unless paused, and leaves autoUpdate unchanged if enableContinuousUpdates throws", async () => {
+    // 1. Throwing enableContinuousUpdates leaves autoUpdate true
+    const throwing = createFakeVncRfb2({
+      onEnableContinuousUpdates: () => {
+        throw new Error("CU rejected");
+      },
+    });
+    const ws1 = createFakeWs();
+    const session1 = attachVncSessionToWebSocket({
+      ws: ws1,
+      config: { hostname: "127.0.0.1", port: 5900 },
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+      rfb2Module: throwing.fakeRfb2,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    throwing.state.client.supports.continuousUpdates = true;
+    throwing.state.client.emit("update", []);
+    assert.equal(throwing.state.client.autoUpdate, true);
+    assert.deepEqual(throwing.state.updateRequests, [false]);
+    ws1.close();
+    await session1;
+
+    // 2. endOfContinuousUpdates restores autoUpdate + requestUpdate(true) when not paused,
+    //    and respects user pause when paused
+    const { fakeRfb2, state } = createFakeVncRfb2();
+    const ws2 = createFakeWs();
+    const session2 = attachVncSessionToWebSocket({
+      ws: ws2,
+      config: { hostname: "127.0.0.1", port: 5900 },
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+      rfb2Module: fakeRfb2,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    state.client.supports.continuousUpdates = true;
+    state.client.emit("update", []);
+    assert.equal(state.client.autoUpdate, false);
+    assert.deepEqual(state.updateRequests, [false]);
+
+    // Server ends CU while active and unpaused -> restores autoUpdate=true + requestUpdate(true)
+    state.client.emit("endOfContinuousUpdates");
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false, true]);
+
+    // Re-enable CU on next update, then user pauses before server ends CU
+    state.client.emit("update", []);
+    assert.equal(state.client.autoUpdate, false);
+
+    ws2.emit("message", Buffer.from([VNC_C2S.PAUSE, 1]), true);
+    state.client.emit("endOfContinuousUpdates");
+    assert.equal(state.client.autoUpdate, false);
+    assert.deepEqual(state.updateRequests, [false, true]);
+
+    // User resumes after CU ended -> restores autoUpdate=true + requestUpdate(true)
+    ws2.emit("message", Buffer.from([VNC_C2S.PAUSE, 0]), true);
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false, true, true]);
+
+    ws2.close();
+    await session2;
   });
 });

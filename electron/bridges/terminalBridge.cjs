@@ -2668,6 +2668,7 @@ function registerWorkerSend(ipcMain, terminalWorkerManager, channel) {
 
 const LOCAL_GIT_HEAD_CHANNEL = "netcatty:local:gitHead";
 const LOCAL_GIT_BRANCH_CHANNEL = "netcatty:local:gitBranch";
+const LOCAL_GIT_CHANGES_CHANNEL = "netcatty:local:gitChanges";
 const gitHeadUnavailable = Object.freeze({ kind: "unavailable" });
 const SESSION_DIRECTORY_CHANNEL = "netcatty:local:sessionDirectory";
 const sessionDirectoryUnavailable = Object.freeze({ success: false, error: "unavailable" });
@@ -2692,7 +2693,7 @@ async function readSessionGitHead(event, { sessionId, cwd } = {}, workerRuntime 
   return canRead() ? result : gitHeadUnavailable;
 }
 
-async function listSessionGitBranches(event, { sessionId, cwd, worktreeRoot } = {}, workerRuntime = false) {
+async function readSessionGitWorktree(event, { sessionId, cwd, worktreeRoot, refresh } = {}, workerRuntime, read) {
   if (process.platform !== 'darwin' && process.platform !== 'linux') return gitHeadUnavailable;
   const session = sessions.get(sessionId);
   const ownsSession = () => session?.type === 'local' && !session.closed && sessions.get(sessionId) === session
@@ -2701,13 +2702,12 @@ async function listSessionGitBranches(event, { sessionId, cwd, worktreeRoot } = 
   if (!ownsSession() || !isPosixDirectoryPath(cwd)) return gitHeadUnavailable;
   const { readLocalSessionCwd } = require('./localSessionCwd.cjs');
   const { realpath } = require('node:fs/promises');
-  const { localGitBranches } = require('./localGitHead.cjs');
   try {
     const live = await readLocalSessionCwd(session);
     if (!ownsSession() || !live.success || !isPosixDirectoryPath(live.cwd)) return gitHeadUnavailable;
     const [requested, actual] = await Promise.all([realpath(cwd), realpath(live.cwd)]);
     if (requested !== actual || !ownsSession()) return gitHeadUnavailable;
-    const result = await localGitBranches(actual, session.gitPathOverride, worktreeRoot);
+    const result = await read(actual, session.gitPathOverride, worktreeRoot, refresh === true);
     return ownsSession() ? result : gitHeadUnavailable;
   } catch {
     return gitHeadUnavailable;
@@ -2872,6 +2872,7 @@ function registerHandlers(ipcMain, options = {}) {
       [SESSION_DIRECTORY_CHANNEL, sessionDirectoryUnavailable],
       [LOCAL_GIT_HEAD_CHANNEL, gitHeadUnavailable],
       [LOCAL_GIT_BRANCH_CHANNEL, gitHeadUnavailable],
+      [LOCAL_GIT_CHANGES_CHANNEL, gitHeadUnavailable],
     ]) {
       ipcMain.handle(channel, async (event, payload) => {
         const webContentsId = event.sender.id;
@@ -2967,7 +2968,9 @@ function registerHandlers(ipcMain, options = {}) {
   ipcMain.handle(LOCAL_GIT_HEAD_CHANNEL, (event, payload) =>
     readSessionGitHead(event, payload, options.workerRuntime === true));
   ipcMain.handle(LOCAL_GIT_BRANCH_CHANNEL, (event, payload) =>
-    listSessionGitBranches(event, payload, options.workerRuntime === true));
+    readSessionGitWorktree(event, payload, options.workerRuntime === true, require('./localGitHead.cjs').localGitBranches));
+  ipcMain.handle(LOCAL_GIT_CHANGES_CHANNEL, (event, payload) =>
+    readSessionGitWorktree(event, payload, options.workerRuntime === true, require('./localGitChanges.cjs').localGitChanges));
   ipcMain.handle("netcatty:telnet:start", wrapSessionStart(startTelnetSession));
   ipcMain.handle("netcatty:mosh:start", wrapSessionStart(startMoshSession));
   ipcMain.handle("netcatty:et:start", wrapSessionStart(startEtSession));

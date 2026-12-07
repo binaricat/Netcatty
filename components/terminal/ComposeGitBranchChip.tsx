@@ -2,7 +2,7 @@ import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { Check, ChevronDown, GitBranch, LoaderCircle, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
-import { useComposeGitBranch, type GitBranchCommandDraft } from '../../application/state/useComposeGitBranch';
+import { type useComposeGitBranch, type GitBranchCommandDraft } from '../../application/state/useComposeGitBranch';
 import type { TerminalGitHead } from '../../domain/terminalGitHead';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import type { ComposeBarTheme } from './TerminalComposeBar';
@@ -19,13 +19,12 @@ const chipClass = 'flex h-6 min-w-0 max-w-[min(180px,35%)] shrink items-center g
 const branchRowHeight = 32;
 const branchViewportHeight = branchRowHeight * 7;
 
-export function ComposeGitBranchChip({ sessionId, theme, onReturnFocus, onDraftCommand, draftPending }: {
-  sessionId: string; theme: ComposeBarTheme; onReturnFocus: () => void;
+export function ComposeGitBranchChip({ model, theme, onReturnFocus, onDraftCommand, draftPending }: {
+  model: ReturnType<typeof useComposeGitBranch>; theme: ComposeBarTheme; onReturnFocus: () => void;
   onDraftCommand: (draft: GitBranchCommandDraft) => boolean;
   draftPending: boolean;
 }) {
   const { t } = useI18n();
-  const model = useComposeGitBranch(sessionId);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState<number | null>(null);

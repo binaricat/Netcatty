@@ -307,7 +307,7 @@ export const zhTWVaultMessages: Messages = {
   'hostDetails.systemSshAgent': '使用系統 SSH 金鑰登入',
   'hostDetails.systemSshAgent.desc': '使用已由 macOS、Linux、Windows、1Password 或其他相容服務解鎖的金鑰',
   'hostDetails.systemSshAgent.socket': '代理位址',
-  'hostDetails.systemSshAgent.socket.desc': '留空時使用 SSH_AUTH_SOCK',
+  'hostDetails.systemSshAgent.socket.desc': '留空時自動偵測 SSH_AUTH_SOCK（若已設定），在 macOS 上也會尋找 Bitwarden 代理位址',
   'hostDetails.systemSshAgent.identitiesOnly': '僅使用已設定的金鑰',
   'hostDetails.systemSshAgent.identitiesOnly.desc': '僅嘗試與此主機已設定公鑰相符的代理程式金鑰。若要使用代理程式中的金鑰且本機沒有公鑰，請將驗證方式設為「自動選擇」並關閉此選項。',
   'hostDetails.systemSshAgent.notRunning': '系統 SSH 金鑰服務無法使用',

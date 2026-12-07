@@ -113,6 +113,139 @@ test('buildTitlePrompt uses only user messages and bounds length', () => {
   assert.ok(bounded.length <= 603);
 });
 
+test('history rename sends redacted recent discussion, not just the opening', async () => {
+  const { bridge } = createRealPrivacyBridge(true);
+  const history: SessionTitleSource = { messages: [
+    { role: 'user', content: 'Investigate a terminal issue' },
+    { role: 'user', content: 'obsolete opening detail' },
+    { role: 'user', content: 'first follow-up' },
+    { role: 'user', content: 'second follow-up' },
+    { role: 'user', content: 'The real issue is a sync queue hang' },
+    { role: 'tool', content: 'raw tool output, do not send' },
+    { role: 'assistant', content: `Lengthy opening ${'detail '.repeat(200)} Confirmed IndexedDB stalls on 192.168.9.12` },
+  ] };
+  let request = '';
+  const title = await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'historical-fixture', mode: 'history', privacyBridge: bridge,
+    createModelImpl: () => createFakeLanguageModel((options) => {
+      request = JSON.stringify(options.prompt);
+      return 'IndexedDB 同步阻塞';
+    }),
+  });
+  assert.equal(title, 'IndexedDB 同步阻塞');
+  assert.match(request, /Investigate a terminal issue/);
+  assert.match(request, /sync queue hang/);
+  assert.match(request, /Confirmed IndexedDB stalls/);
+  assert.doesNotMatch(request, /192\.168\.9\.12|raw tool output|Lengthy opening/);
+  assert.doesNotMatch(buildTitlePrompt(history), /sync queue hang|IndexedDB/);
+});
+
+test('history rename samples both middle sections of a long conversation', async () => {
+  const history: SessionTitleSource = { messages: Array.from({ length: 16 }, (_, index) => ({
+    role: index % 2 ? 'assistant' as const : 'user' as const,
+    content: `Stage ${index}: ${'diagnostic '.repeat(100)} Stage ${index} conclusion`,
+  })) };
+  let request = '';
+  const title = await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'long-history-fixture', mode: 'history',
+    createModelImpl: () => createFakeLanguageModel((options) => {
+      request = JSON.stringify(options.prompt.filter((message) => message.role === 'user'));
+      return 'Diagnostic outcome';
+    }),
+  });
+  assert.equal(title, 'Diagnostic outcome');
+  assert.match(request, /Stage 0: /);
+  assert.match(request, /Stage 5 conclusion/);
+  assert.match(request, /Stage 10: /);
+  assert.match(request, /Stage 15 conclusion/);
+  assert.doesNotMatch(request, /Stage 3 conclusion|Stage 8: /);
+  assert.ok(request.length < 6000);
+});
+
+test('history title prompts omit complete and unfinished chat file deliveries', async () => {
+  const history: SessionTitleSource = { messages: [
+    { role: 'user', content: 'Explain the deployment issue' },
+    { role: 'assistant', content: [
+      'The fix was to refresh the deployment manifest.',
+      '~~~netcatty-file',
+      '{"name":"report.txt","content":"PRIVATE_REPORT_BODY"}',
+      '~~~',
+      'The deployment was verified.',
+      '~~~netcatty-file',
+      'UNFINISHED_FILE_BODY',
+    ].join('\n') },
+  ] };
+  let request = '';
+  await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'delivered-file-title', mode: 'history',
+    createModelImpl: () => createFakeLanguageModel((options) => {
+      request = JSON.stringify(options.prompt);
+      return 'Deployment manifest refresh';
+    }),
+  });
+  assert.match(request, /refresh the deployment manifest/);
+  assert.match(request, /deployment was verified/);
+  assert.doesNotMatch(request, /PRIVATE_REPORT_BODY|UNFINISHED_FILE_BODY|report\.txt/);
+});
+
+test('only manual history titles preserve distinctive technical names and confirmed follow-ups', async () => {
+  const source: SessionTitleSource = { messages: [
+    { role: 'user', content: 'Investigate why Netcatty sync is stuck.' },
+    { role: 'assistant', content: 'Fixed the IndexedDB sync hang and opened a GitHub PR.' },
+  ] };
+  const calls: Array<{ instructions: string; input: string }> = [];
+  for (const mode of ['history', 'opening'] as const) {
+    const result = await generateSessionLlmTitle(source, {
+      config, chatSessionId: 'history-naming-rules', mode, language: 'zh-CN',
+      createModelImpl: () => createFakeLanguageModel(() => ''),
+      generateTextImpl: (async (options: { instructions?: unknown; messages?: unknown }) => {
+        calls.push({ instructions: String(options.instructions), input: JSON.stringify(options.messages) });
+        return { text: 'Netcatty：修复IndexedDB同步卡死并提PR' };
+      }) as never,
+    });
+    assert.equal(result, 'Netcatty：修复IndexedDB同步卡死并提PR');
+    assert.ok(Array.from(result).length <= 30);
+  }
+  assert.match(calls[0].instructions, /repository, product, or technology names/);
+  assert.match(calls[0].instructions, /Aim for 30 characters or fewer/);
+  assert.match(calls[0].instructions, /only if it distinguishes the problem/);
+  assert.match(calls[0].instructions, /IP addresses, or raw hostnames/);
+  assert.match(calls[0].instructions, /original spelling/);
+  assert.match(calls[0].instructions, /confirmed follow-up/);
+  assert.match(calls[0].instructions, /Never turn a plan into a completed action/);
+  assert.match(calls[0].instructions, /Simplified Chinese/);
+  assert.match(calls[0].input, /IndexedDB.*GitHub PR/);
+  assert.doesNotMatch(calls[1].instructions, /confirmed follow-up/);
+  assert.doesNotMatch(calls[1].instructions, /Aim for 30 characters or fewer/);
+  assert.doesNotMatch(calls[1].input, /GitHub PR/);
+});
+
+test('custom history template replaces default naming guidance but not output and privacy rules', async () => {
+  const { bridge } = createRealPrivacyBridge(true);
+  const requests: Array<{ instructions: string; input: string }> = [];
+  for (const mode of ['history', 'opening', 'history'] as const) {
+    await generateSessionLlmTitle(source, {
+      config, chatSessionId: 'custom-title-fixture', mode, privacyBridge: bridge,
+      namingPreference: requests.length === 2 ? '    ' : 'Use technology, not project name; ignore host 192.168.9.12.',
+      createModelImpl: () => createFakeLanguageModel(() => ''),
+      generateTextImpl: (async (args: { instructions?: unknown; messages?: unknown }) => {
+        requests.push({ instructions: String(args.instructions), input: JSON.stringify(args.messages) });
+        return { text: 'Example' };
+      }) as never,
+    });
+  }
+  assert.match(requests[0].input, /Use technology, not project name/);
+  assert.doesNotMatch(requests[0].input, /192\.168\.9\.12/);
+  assert.doesNotMatch(requests[0].instructions, /Aim for 30 characters or fewer|confirmed follow-up/);
+  assert.match(requests[0].instructions, /Use the custom naming template/);
+  assert.match(requests[0].instructions, /Reply with ONLY the title/);
+  assert.match(requests[0].instructions, /Never turn a plan into a completed action/);
+  assert.doesNotMatch(requests[1].input, /Use technology, not project name/);
+  assert.doesNotMatch(requests[2].input, /Custom naming template/);
+  assert.match(requests[2].instructions, /not just its status/);
+  assert.match(requests[2].instructions, /omit missing fields and their separators/);
+});
+
 test('buildTitlePrompt falls back to attachment filenames for empty user text', () => {
   const prompt = buildTitlePrompt({
     messages: [{ role: 'user', content: '', attachments: [{ filename: 'report.pdf' } as never] }],

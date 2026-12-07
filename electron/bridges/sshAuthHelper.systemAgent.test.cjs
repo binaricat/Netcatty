@@ -132,6 +132,156 @@ test("non-macOS forwarding keeps the existing agent resolution path", async () =
   assert.deepEqual(calls, [undefined]);
 });
 
+async function listenFakeAgentSocket(t, socketPath, identityCount) {
+  const server = net.createServer((socket) => {
+    socket.once("data", () => {
+      const response = Buffer.from([0, 0, 0, 5, 12, 0, 0, 0, 0]);
+      response.writeUInt32BE(identityCount, 5);
+      socket.write(response);
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, resolve);
+  });
+  t.after(() => server.close());
+}
+
+test("macOS login discovers a connectable Bitwarden home socket with identities when no inherited env is set", async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-bw-home-"));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const bitwardenSocket = path.join(homeDir, ".bitwarden-ssh-agent.sock");
+  await listenFakeAgentSocket(t, bitwardenSocket, 1);
+
+  assert.equal(await getAvailableAgentSocket(undefined, {
+    platform: "darwin",
+    localEnv: {},
+    homedir: homeDir,
+  }), bitwardenSocket);
+  assert.equal(await getAvailableAgentSocket("", {
+    platform: "darwin",
+    localEnv: {},
+    homedir: homeDir,
+  }), bitwardenSocket);
+});
+
+test("macOS login prefers a Bitwarden home socket with identities over an empty inherited agent", async () => {
+  const inheritedSocket = "/private/tmp/com.apple.launchd.test/Listeners";
+  const bitwardenSocket = "/Users/alice/.bitwarden-ssh-agent.sock";
+  const checked = [];
+
+  const result = await getAvailableAgentSocket(undefined, {
+    platform: "darwin",
+    localEnv: { SSH_AUTH_SOCK: inheritedSocket },
+    homedir: "/Users/alice",
+    getAvailableAgentSocketImpl: async (candidate) => {
+      checked.push(candidate);
+      return candidate;
+    },
+    socketAgentIdentityCount: async (candidate) => (
+      candidate === bitwardenSocket ? 1 : 0
+    ),
+  });
+
+  assert.equal(result, bitwardenSocket);
+  assert.deepEqual(checked, [inheritedSocket, bitwardenSocket]);
+});
+
+test("macOS login keeps the inherited agent when only the inherited socket is available", async () => {
+  const inheritedSocket = "/private/tmp/com.apple.launchd.test/Listeners";
+
+  const result = await getAvailableAgentSocket(undefined, {
+    platform: "darwin",
+    localEnv: { SSH_AUTH_SOCK: inheritedSocket },
+    homedir: "/Users/alice",
+    getAvailableAgentSocketImpl: async (candidate) => (
+      candidate === inheritedSocket ? candidate : null
+    ),
+    socketAgentIdentityCount: async () => 0,
+  });
+
+  assert.equal(result, inheritedSocket);
+});
+
+test("macOS login keeps an explicitly configured IdentityAgent path authoritative", async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-explicit-agent-"));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const bitwardenSocket = path.join(homeDir, ".bitwarden-ssh-agent.sock");
+  const explicitSocket = path.join(homeDir, "custom.sock");
+  await listenFakeAgentSocket(t, bitwardenSocket, 1);
+  await listenFakeAgentSocket(t, explicitSocket, 0);
+
+  let identityChecks = 0;
+  assert.equal(await getAvailableAgentSocket(explicitSocket, {
+    platform: "darwin",
+    localEnv: {},
+    homedir: homeDir,
+    socketAgentIdentityCount: async () => {
+      identityChecks += 1;
+      return 0;
+    },
+  }), explicitSocket);
+  assert.equal(identityChecks, 0);
+
+  assert.equal(await getAvailableAgentSocket(path.join(homeDir, "missing.sock"), {
+    platform: "darwin",
+    localEnv: {},
+    homedir: homeDir,
+  }), null);
+});
+
+test("macOS login disables agent discovery for IdentityAgent none and unresolvable values", async () => {
+  const inheritedSocket = "/private/tmp/com.apple.launchd.test/Listeners";
+  const injected = {
+    platform: "darwin",
+    localEnv: { SSH_AUTH_SOCK: inheritedSocket },
+    homedir: "/Users/alice",
+    getAvailableAgentSocketImpl: async () => {
+      throw new Error("must not probe sockets when IdentityAgent disables login");
+    },
+    socketAgentIdentityCount: async () => {
+      throw new Error("must not count identities when IdentityAgent disables login");
+    },
+  };
+
+  assert.equal(await getAvailableAgentSocket("none", injected), null);
+  assert.equal(await getAvailableAgentSocket("\"none\"", injected), null);
+  assert.equal(await getAvailableAgentSocket("$NETCATTY_UNSET_TEST_IDENTITY_AGENT", injected), null);
+});
+
+test("non-macOS login with empty IdentityAgent keeps the existing resolution path", async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-linux-agent-"));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const bitwardenSocket = path.join(homeDir, ".bitwarden-ssh-agent.sock");
+  const envSocket = path.join(homeDir, "env-agent.sock");
+  await listenFakeAgentSocket(t, bitwardenSocket, 1);
+  await listenFakeAgentSocket(t, envSocket, 0);
+
+  const previousSock = process.env.SSH_AUTH_SOCK;
+  t.after(() => {
+    if (previousSock === undefined) delete process.env.SSH_AUTH_SOCK;
+    else process.env.SSH_AUTH_SOCK = previousSock;
+  });
+
+  delete process.env.SSH_AUTH_SOCK;
+  assert.equal(await getAvailableAgentSocket(undefined, {
+    platform: "linux",
+    homedir: homeDir,
+    socketAgentIdentityCount: async () => {
+      throw new Error("must not inspect identities outside macOS discovery");
+    },
+  }), null);
+
+  process.env.SSH_AUTH_SOCK = envSocket;
+  assert.equal(await getAvailableAgentSocket(undefined, {
+    platform: "linux",
+    homedir: homeDir,
+    socketAgentIdentityCount: async () => {
+      throw new Error("must not inspect identities outside macOS discovery");
+    },
+  }), envSocket);
+});
+
 test("explicit agent opt-out suppresses automatic socket fallback", () => {
   const auth = buildAuthHandler({
     username: "deploy",
