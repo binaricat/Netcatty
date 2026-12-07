@@ -51,6 +51,12 @@ test("first launch maps Spanish, Russian, and English system locales", () => {
   assert.equal(resolveDefaultUiLocale(null, ["en-GB"]), "en");
 });
 
+test("first launch maps Arabic system locales to ar", () => {
+  for (const tag of ["ar", "ar-SA", "ar-EG", "ar_AE"]) {
+    assert.equal(resolveDefaultUiLocale(null, [tag]), "ar", `expected ${tag} -> ar`);
+  }
+});
+
 test("first launch falls back to DEFAULT_UI_LOCALE for unsupported or empty locales", () => {
   assert.equal(resolveDefaultUiLocale(null, ["fr-FR"]), DEFAULT_UI_LOCALE);
   assert.equal(resolveDefaultUiLocale(undefined, ["ja-JP"]), DEFAULT_UI_LOCALE);

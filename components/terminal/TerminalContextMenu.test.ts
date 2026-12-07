@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import en from "../../application/i18n/locales/en.ts";
 import ru from "../../application/i18n/locales/ru.ts";
 import es from "../../application/i18n/locales/es.ts";
+import ar from "../../application/i18n/locales/ar.ts";
 import zhCN from "../../application/i18n/locales/zh-CN.ts";
 import { markMiddleClickContextMenuEvent } from "./runtime/middleClickBehavior.ts";
 import * as terminalContextMenu from "./TerminalContextMenu.tsx";
@@ -119,7 +120,7 @@ test("shows upload clipboard image context menu action when a handler exists", (
 });
 
 test("localizes the upload clipboard image context menu label", () => {
-  const locales = { en, ru, es, "zh-CN": zhCN };
+  const locales = { en, ru, es, "zh-CN": zhCN, ar };
   const keys = [
     "terminal.menu.uploadClipboardImage",
     "terminal.clipboardImageUpload.noImage",
