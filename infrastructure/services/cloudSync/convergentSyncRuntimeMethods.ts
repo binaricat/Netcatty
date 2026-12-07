@@ -34,6 +34,7 @@ import type { CloudAdapter } from '../adapters';
 import {
   hydrateShardedSyncPayload,
   prepareShardedSyncPayload,
+  supportsShardStorage,
 } from './shardedAiSessionSync';
 
 const CONVERGENT_SYNC_LOCK = 'netcatty-convergent-sync-v2';
@@ -594,16 +595,36 @@ export async function syncConvergentProvidersUnlockedImpl(
     return true;
   };
 
+  const collectKnownSessions = (
+    baseSessions: SyncPayload['aiSessions'],
+    remotes: ProviderRuntime[],
+  ): SyncPayload['aiSessions'] => {
+    const collected: NonNullable<SyncPayload['aiSessions']> = [];
+    if (Array.isArray(baseSessions)) collected.push(...baseSessions);
+    for (const runtime of remotes) {
+      if (Array.isArray(runtime.latestRemotePayload?.aiSessions)) {
+        collected.push(...runtime.latestRemotePayload.aiSessions);
+      }
+      if (Array.isArray(runtime.verifiedPayload?.aiSessions)) {
+        collected.push(...runtime.verifiedPayload.aiSessions);
+      }
+    }
+    return collected.length > 0 ? collected : baseSessions;
+  };
+
   for (let round = 0; round < maxRounds && usable.length > 0; round += 1) {
     if (round > 0) await jitter(round);
 
+    // Reuse sessions already hydrated in runInitialDownloads or earlier rounds
+    // so preflight never downloads or decrypts the same immutable shard twice.
+    const preflightKnownSessions = collectKnownSessions(inputPayload.aiSessions, usable);
     const preflight = await Promise.all(usable.map(async (runtime) => {
       try {
         const decoded = await downloadProviderState(
           this,
           runtime,
           syncSecurityGeneration,
-          inputPayload.aiSessions,
+          preflightKnownSessions,
         );
         runtime.error = undefined;
         return decoded;
@@ -734,7 +755,37 @@ export async function syncConvergentProvidersUnlockedImpl(
     await Promise.all(usable.map(async (runtime) => {
       // Upload when CRDT preflight missed OR sidecars diverge for this provider.
       if (runtime.error) return;
-      if (preflightVerified.has(runtime.provider) && !providerSidecarMismatch(runtime) && !providerChatMismatch(runtime)) return;
+      const preflightDecoded = preflightVerified.get(runtime.provider);
+      if (preflightDecoded && !providerSidecarMismatch(runtime) && !providerChatMismatch(runtime)) {
+        // Even on a v3 sharded no-op (where hydration succeeded from local
+        // cache), reconcile remote shard existence and self-heal any externally
+        // deleted shard before accepting the no-op.
+        if (
+          preflightDecoded.file.meta.syncSchemaVersion === 3
+          && supportsShardStorage(runtime.adapter)
+          && Array.isArray(aiSessions)
+          && aiSessions.length > 0
+        ) {
+          try {
+            await prepareShardedSyncPayload({
+              adapter: runtime.adapter,
+              payload: { ...inputPayload, aiSessions },
+              masterPassword: this.masterPassword,
+              deviceId: this.state.deviceId,
+              deviceName: this.state.deviceName,
+              appVersion,
+              assertSecurityGeneration: () => assertSyncSecurityGeneration(this, syncSecurityGeneration),
+            });
+          } catch (error) {
+            preflightVerified.delete(runtime.provider);
+            runtime.verifiedState = undefined;
+            runtime.verifiedPayload = undefined;
+            runtime.verifiedFile = undefined;
+            runtime.error = errorMessage(error);
+          }
+        }
+        return;
+      }
       if (!outgoingPayload) return;
       try {
         const remoteVersion = runtime.latestRemote?.meta.version ?? this.state.localVersion;
@@ -773,6 +824,7 @@ export async function syncConvergentProvidersUnlockedImpl(
       }
     }));
 
+    const verifyKnownSessions = collectKnownSessions(aiSessions, usable);
     const verified = await Promise.all(usable.map(async (runtime) => {
       if (runtime.error) return null;
       const preflightDecoded = preflightVerified.get(runtime.provider);
@@ -782,7 +834,7 @@ export async function syncConvergentProvidersUnlockedImpl(
           this,
           runtime,
           syncSecurityGeneration,
-          aiSessions,
+          verifyKnownSessions,
         );
         if (!decoded) throw new Error('Provider returned no file after upload');
         if (!versionVectorDominates(decoded.state.vector, expected.vector)) {

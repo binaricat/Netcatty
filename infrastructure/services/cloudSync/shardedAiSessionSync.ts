@@ -35,6 +35,7 @@ import type { CloudAdapter } from '../adapters';
 const textEncoder = new TextEncoder();
 const SHARD_PROBE_CONCURRENCY = 6;
 const SHARD_KEY_DERIVATION_SALT = textEncoder.encode('netcatty-ai-shard-key-v1');
+let stretchedKeyCacheGeneration = 0;
 let cachedStretchedKeyFingerprint: {
   passwordDigest: string;
   promise: Promise<string>;
@@ -46,6 +47,7 @@ let cachedStretchedKeyFingerprint: {
  * so no key-derivation state outlives the unlocked vault lifecycle.
  */
 export function clearStretchedKeyFingerprintCache(): void {
+  stretchedKeyCacheGeneration += 1;
   cachedStretchedKeyFingerprint = null;
 }
 
@@ -68,10 +70,17 @@ async function sha256Hex(input: string): Promise<string> {
  * cannot be used for fast offline brute-force of the master password.
  */
 async function deriveStretchedKeyFingerprint(masterPassword: string): Promise<string> {
+  // Capture the invalidation generation before the first await so a lock or
+  // master-key rotation racing with sha256Hex cannot have its cleared cache
+  // repopulated by this stale derivation.
+  const cacheGeneration = stretchedKeyCacheGeneration;
   // Key the single-slot cache by a digest rather than retaining the raw master
   // password string in module scope, and invalidate it on lock / key rotation.
   const passwordDigest = await sha256Hex(masterPassword);
-  if (cachedStretchedKeyFingerprint?.passwordDigest === passwordDigest) {
+  if (
+    cacheGeneration === stretchedKeyCacheGeneration &&
+    cachedStretchedKeyFingerprint?.passwordDigest === passwordDigest
+  ) {
     return cachedStretchedKeyFingerprint.promise;
   }
   const promise = (async () => {
@@ -96,7 +105,9 @@ async function deriveStretchedKeyFingerprint(masterPassword: string): Promise<st
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   })();
-  cachedStretchedKeyFingerprint = { passwordDigest, promise };
+  if (cacheGeneration === stretchedKeyCacheGeneration) {
+    cachedStretchedKeyFingerprint = { passwordDigest, promise };
+  }
   try {
     return await promise;
   } catch (error) {

@@ -424,3 +424,15 @@ test('prepareShardedSyncPayload aborts before putShard if security generation ch
   assert.equal(putCalls, 0);
   assert.equal(backingShards.size, 0);
 });
+
+test('in-flight shard-key derivation does not repopulate cache after lockImpl clears it', async () => {
+  clearStretchedKeyFingerprintCache();
+  assert.equal(hasCachedStretchedKeyFingerprint(), false);
+
+  const pending = computeScopedShardKey(MASTER_PASSWORD, 'race-hash');
+  // Immediately lock before the async sha256Hex + PBKDF2 derivation settles.
+  clearStretchedKeyFingerprintCache();
+  await pending;
+
+  assert.equal(hasCachedStretchedKeyFingerprint(), false);
+});
