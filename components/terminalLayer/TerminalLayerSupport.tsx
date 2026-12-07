@@ -152,6 +152,7 @@ export type SnippetExecutor = (
 export type PendingTerminalSelectionForAI = {
   requestId: string;
   tabId: string;
+  sourceSessionId?: string;
   text: string;
 };
 
@@ -378,7 +379,10 @@ const AIStateMaintenanceHostInner: React.FC<AIStateMaintenanceHostProps> = ({
   }
 
   // Guard missing prop so a wiring gap cannot crash the terminal shell.
-  const workspaces = workspacesProp ?? EMPTY_WORKSPACES;
+  const workspaces = useMemo(
+    () => workspacesProp?.filter(workspace => !workspace.layoutOnly) ?? EMPTY_WORKSPACES,
+    [workspacesProp],
+  );
 
   const {
     cleanupOrphanedSessions,
@@ -584,7 +588,7 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
         hostIdBySessionId.set(info.sessionId, info.hostId);
       }
     }
-    const next = (workspaces ?? []).map((workspace) => {
+    const next = (workspaces ?? []).filter(workspace => !workspace.layoutOnly).map((workspace) => {
       const hostIds = Array.from(
         new Set(
           collectSessionIds(workspace.root)
@@ -641,6 +645,7 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
 
     const context = contextsByTabId.get(pendingTerminalSelection.tabId);
     if (!context) return;
+    if (pendingTerminalSelection.sourceSessionId && context.scopeTargetId !== pendingTerminalSelection.sourceSessionId) return;
 
     const attachment = createTerminalSelectionAttachment(pendingTerminalSelection.text);
     markTerminalSelectionRequestConsumed(pendingTerminalSelection.requestId);
@@ -675,6 +680,7 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
       const targetTabId = payload.workspaceId || payload.sessionId;
       const context = contextsByTabId.get(targetTabId) ?? contextsByTabId.get(payload.sessionId);
       if (!context) return false;
+      if (context.scopeType === 'terminal' && context.scopeTargetId !== payload.sessionId) return false;
       const scopeKey = `${context.scopeType}:${context.scopeTargetId ?? ''}`;
       const isSessionView =
         panelViewByScope[scopeKey]?.mode === 'session'

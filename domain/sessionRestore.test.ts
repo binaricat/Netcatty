@@ -411,6 +411,18 @@ test("a workspace whose member sessions are unrestorable is still dropped", () =
   assert.equal(sanitized.activeTabId, "vault");
 });
 
+test("layout-only splits restore as layout-only without a shared chat anchor", () => {
+  const sanitized = sanitizeSessionRestorePayload({
+    version: 1, savedAt: 1, activeTabId: "split", tabOrder: ["split"], sessions: [],
+    workspaces: [{
+      id: "split", title: "Split", layoutOnly: true, viewMode: "split", anchorChatId: "stale-chat",
+      root: { id: "empty", type: "split", direction: "vertical", children: [], sizes: [] },
+    }],
+  });
+  assert.equal(sanitized.workspaces[0]?.layoutOnly, true);
+  assert.equal(sanitized.workspaces[0]?.anchorChatId, undefined);
+});
+
 test("anchorChatId survives the snapshot roundtrip and drops invalid values", () => {
   const payload = buildSessionRestorePayload({
     sessions: [session("s1", "ws-1")],

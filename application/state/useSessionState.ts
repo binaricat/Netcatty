@@ -1372,7 +1372,7 @@ export const useSessionState = ({
   const setWorkspaceAnchorChat = useCallback((workspaceId: string, chatId: string | null) => {
     setWorkspaces(prev => {
       const index = prev.findIndex(ws => ws.id === workspaceId);
-      if (index < 0) return prev;
+      if (index < 0 || prev[index].layoutOnly) return prev;
       if (prev[index].anchorChatId === (chatId ?? undefined)) return prev;
       const next = prev.slice();
       next[index] = chatId
@@ -1503,13 +1503,14 @@ export const useSessionState = ({
     });
   }, [setActiveTabId]);
 
-  const convertSessionToWorkspace = useCallback((sessionId: string) => {
+  const convertSessionToWorkspace = useCallback((sessionId: string, mode: 'workspace' | 'layout-only' = 'workspace') => {
     const standaloneIds = orphanSessionsRef.current.map(session => session.id);
     const workspace = createWorkspaceFromSessionIds([sessionId], {
       title: DEFAULT_WORKSPACE_TITLE,
       autoTitle: true,
-      viewMode: 'focus',
+      viewMode: mode === 'layout-only' ? 'split' : 'focus',
     });
+    if (mode === 'layout-only') workspace.layoutOnly = true;
 
     setSessions(prev => {
       const source = prev.find(session => session.id === sessionId);

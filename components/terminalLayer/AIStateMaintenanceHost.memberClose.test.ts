@@ -152,4 +152,51 @@ test('mounted workspace chat survives last-member close without defeating detach
       }
     });
   }
+
+  await t.test('a layout-only group never inherits or takes over a member chat', async () => {
+    dom.window.localStorage.clear();
+    const idb = installFakeIndexedDb();
+    __resetIdbPersistenceForTests();
+    const chat: AISession = {
+      id: 'layout-member-chat', title: 'Private terminal history', agentId: 'catty',
+      scope: { type: 'terminal', targetId: 'left' }, messages: [], createdAt: 1, updatedAt: 2,
+    };
+    const activeMap = { 'terminal:left': chat.id };
+    setLatestAISessionsSnapshot([chat]);
+    setLatestAIActiveSessionMapSnapshot(activeMap);
+    setLatestAIDraftsByScopeSnapshot({});
+    setLatestAIPanelViewByScopeSnapshot({});
+    dom.window.localStorage.setItem('netcatty_ai_sessions_v1', JSON.stringify([chat]));
+    dom.window.localStorage.setItem('netcatty_ai_active_session_map_v1', JSON.stringify(activeMap));
+    let workspaces: Workspace[] = [];
+    const liveIds = new Set(['split', 'left', 'right']);
+    const container = dom.window.document.createElement('div');
+    const root = createRoot(container);
+    const render = () => act(async () => root.render(React.createElement(I18nProvider, null,
+      React.createElement(AIStateProvider, null,
+        React.createElement(AIStateMaintenanceHost, { workspaces, validAIScopeTargetIds: liveIds }),
+      ),
+    )));
+    try {
+      await render();
+      workspaces = [{
+        id: 'split', title: 'Split', layoutOnly: true, focusedSessionId: 'left',
+        root: { id: 'root', type: 'split', direction: 'vertical', children: [
+          { id: 'left-pane', type: 'pane', sessionId: 'left' },
+          { id: 'right-pane', type: 'pane', sessionId: 'right' },
+        ] },
+      }];
+      await render();
+      assert.equal(getAISessionsSnapshot().activeSessionIdMap['terminal:left'], chat.id);
+      assert.equal(getAISessionsSnapshot().activeSessionIdMap['workspace:split'], undefined);
+      workspaces = [{ ...workspaces[0], focusedSessionId: 'right', root: { id: 'right-pane', type: 'pane', sessionId: 'right' } }];
+      await render();
+      assert.deepEqual(getAISessionsSnapshot().sessions.find(session => session.id === chat.id)?.scope, chat.scope);
+      assert.equal(getAISessionsSnapshot().activeSessionIdMap['workspace:split'], undefined);
+    } finally {
+      await act(async () => root.unmount());
+      await __flushIdbWritesForTests();
+      idb.restore();
+    }
+  });
 });

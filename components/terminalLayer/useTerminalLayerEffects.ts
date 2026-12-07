@@ -127,7 +127,9 @@ export function useTerminalLayerEffects(ctx: TerminalLayerEffectsContext) {
     const remaps: SidePanelTabRemap[] = [];
 
     for (const workspace of workspaces) {
-      if (previousIds.has(workspace.id)) continue;
+      // Visual groups start with all side panels closed, even if the
+      // source terminal already had an automatically opened Agent pane.
+      if (workspace.layoutOnly || previousIds.has(workspace.id)) continue;
       remaps.push({
         kind: 'promote',
         fromTabIds: collectSessionIds(workspace.root),
@@ -142,6 +144,7 @@ export function useTerminalLayerEffects(ctx: TerminalLayerEffectsContext) {
       // Orphan (or other workspace) joined an existing workspace tab.
       if (previousIds.has(session.workspaceId)) {
         const workspace = workspaces.find((entry: { id: string }) => entry.id === session.workspaceId);
+        if (workspace?.layoutOnly) continue;
         const focusedSessionId = workspace?.focusedSessionId;
         remaps.push({
           kind: 'promote',

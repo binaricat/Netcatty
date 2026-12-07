@@ -1,4 +1,4 @@
-import { Copy, FileCode, FileText, LayoutGrid, Minus, Server, Square, SquareArrowOutUpRight, Terminal, TerminalSquare, Usb, X } from 'lucide-react';
+import { Columns2, Copy, FileCode, FileText, LayoutGrid, Minus, Server, Square, SquareArrowOutUpRight, Terminal, TerminalSquare, Usb, X } from 'lucide-react';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { activeTabStore, useActiveTabId, useIsTabActive } from '../../application/state/activeTabStore';
 import {
@@ -837,7 +837,7 @@ interface SessionTopTabProps {
   onCopySession: (sessionId: string) => void;
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow: (sessionId: string) => void;
-  onConvertSessionToWorkspace?: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string, mode?: 'workspace' | 'layout-only') => void;
   onMoveSessionToNewWindow?: (sessionId: string) => void;
   onEditHost?: (host: Host) => void;
   renderBulkCloseItems: RenderBulkCloseItems;
@@ -1123,6 +1123,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
   );
   const detachSessions = workspaceSessions ?? [];
   const tabLabel = resolveWorkspaceTopTabLabel(workspace, detachSessions, dynamicTabTitleMode);
+  const TabIcon = workspace.layoutOnly ? Columns2 : LayoutGrid;
 
   return (
     <ContextMenu>
@@ -1187,13 +1188,13 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
           )}
           <div className="flex items-center gap-2 truncate">
             <TabIconSlot shortcutNumber={shortcutNumber}>
-              <LayoutGrid
+              <TabIcon
                 size={14}
                 className="shrink-0"
                 style={{ color: isActive ? 'var(--top-tabs-accent, hsl(var(--accent)))' : 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
               />
             </TabIconSlot>
-            <span className="truncate leading-5" title={tabLabel}>{tabLabel}</span>
+            <span className="truncate leading-5" title={workspace.layoutOnly ? `${tabLabel} — ${t('tabs.layoutOnlySplit')}` : tabLabel}>{tabLabel}</span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             {hasActivity && sessionStatusDot('connected', true)}
@@ -1218,7 +1219,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         </ContextMenuItem>
         {onRequestAddToWorkspace && (
           <ContextMenuItem onClick={() => onRequestAddToWorkspace(workspace.id)}>
-            {t('tabs.addSessionToWorkspace')}
+            {t(workspace.layoutOnly ? 'tabs.addSessionToSplit' : 'tabs.addSessionToWorkspace')}
             {isActive && <BoundMenuShortcut action="addSessionToWorkspace" />}
           </ContextMenuItem>
         )}

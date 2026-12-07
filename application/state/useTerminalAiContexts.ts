@@ -15,6 +15,12 @@ import type { TerminalContextReader } from '../../domain/terminalContextRead';
 import { detectLocalOs } from '../../lib/localShell';
 import type { Host, PortForwardingRule, TerminalSession, Workspace } from '../../types';
 
+function withoutLayoutGroup(session: TerminalSession | undefined, workspaces: readonly Workspace[]) {
+  return session?.workspaceId && workspaces.some(workspace => workspace.id === session.workspaceId && workspace.layoutOnly)
+    ? { ...session, workspaceId: undefined }
+    : session;
+}
+
 interface UseTerminalAiContextsOptions {
   hosts: Host[];
   hostsRef: React.MutableRefObject<Host[]>;
@@ -44,13 +50,14 @@ export function buildAllTerminalAiInfos(
   hosts: Host[],
   portForwardingRules: PortForwardingRule[],
   localOs: 'linux' | 'macos' | 'windows',
+  workspaces: readonly Workspace[] = [],
 ): AITerminalSessionInfo[] {
   const infos: AITerminalSessionInfo[] = [];
   const seen = new Set<string>();
   for (const session of sessions) {
     if (!session.id || seen.has(session.id)) continue;
     seen.add(session.id);
-    infos.push(buildAITerminalSessionInfo(session, sessionHostsMap.get(session.id), localOs, {
+    infos.push(buildAITerminalSessionInfo(withoutLayoutGroup(session, workspaces), sessionHostsMap.get(session.id), localOs, {
       allHosts: hosts,
       portForwardingRules,
     }));
@@ -83,7 +90,7 @@ export function useTerminalAiContexts({
 
     for (const tabId of tabIds) {
       const workspace = workspaceById.get(tabId);
-      if (workspace) {
+      if (workspace && !workspace.layoutOnly) {
         const sessionIds = collectSessionIds(workspace.root);
         contexts.set(tabId, {
           scopeType: 'workspace',
@@ -105,7 +112,16 @@ export function useTerminalAiContexts({
         continue;
       }
 
-      const session = sessionById.get(tabId);
+      const session = workspace
+        ? (() => {
+            const memberIds = collectSessionIds(workspace.root);
+            const focusedId = workspace.focusedSessionId;
+            const sessionId = focusedId && memberIds.includes(focusedId) && sessionById.has(focusedId)
+              ? focusedId
+              : memberIds.find(id => sessionById.has(id));
+            return sessionId ? sessionById.get(sessionId) : undefined;
+          })()
+        : sessionById.get(tabId);
       if (!session) continue;
 
       contexts.set(tabId, {
@@ -115,7 +131,7 @@ export function useTerminalAiContexts({
         scopeLabel: session.hostLabel ?? '',
         terminalSessions: [
           buildAITerminalSessionInfo(
-            session,
+            withoutLayoutGroup(session, workspaces),
             sessionHostsMap.get(session.id),
             localOs,
             { allHosts, portForwardingRules },
@@ -132,11 +148,11 @@ export function useTerminalAiContexts({
   const previousAppTerminalInfosRef = useRef<AITerminalSessionInfo[] | null>(null);
   const appTerminalInfos = useMemo(() => {
     const localOs = detectLocalOs(navigator.userAgent || navigator.platform);
-    const next = buildAllTerminalAiInfos(sessions, sessionHostsMap, hosts, portForwardingRules, localOs);
+    const next = buildAllTerminalAiInfos(sessions, sessionHostsMap, hosts, portForwardingRules, localOs, workspaces);
     const retained = retainStableAiTerminalSessionInfos(previousAppTerminalInfosRef.current, next);
     previousAppTerminalInfosRef.current = retained;
     return retained;
-  }, [sessions, sessionHostsMap, hosts, portForwardingRules]);
+  }, [sessions, sessionHostsMap, hosts, portForwardingRules, workspaces]);
 
   const resolveAIExecutorContext = useCallback((scope: {
     type: 'terminal' | 'workspace';
@@ -147,15 +163,15 @@ export function useTerminalAiContexts({
     const latestSessions = sessionsRef.current;
     const latestHosts = hostsRef.current;
     const localOs = detectLocalOs(navigator.userAgent || navigator.platform);
+    const workspace = scope.type === 'workspace'
+      ? latestWorkspaces.find((entry) => entry.id === scope.targetId)
+      : undefined;
     const sessionIds = scope.type === 'workspace'
-      ? (() => {
-          const workspace = scope.targetId ? latestWorkspaces.find((w) => w.id === scope.targetId) : undefined;
-          return workspace?.root ? collectSessionIds(workspace.root) : [];
-        })()
+      ? workspace && !workspace.layoutOnly ? collectSessionIds(workspace.root) : []
       : scope.targetId ? [scope.targetId] : [];
 
     const workspaceName = scope.type === 'workspace'
-      ? latestWorkspaces.find((w) => w.id === scope.targetId)?.title ?? scope.label
+      && !workspace?.layoutOnly ? workspace?.title ?? scope.label
       : undefined;
 
     const detachedSessionIds = new Set(
@@ -166,15 +182,18 @@ export function useTerminalAiContexts({
       sessions: sessionIds.map((sid) => {
         const session = latestSessions.find((s) => s.id === sid);
         const host = session ? sessionHostsMap.get(session.id) : undefined;
-        return buildAITerminalSessionInfo(session, host, localOs, {
+        return buildAITerminalSessionInfo(withoutLayoutGroup(session, latestWorkspaces), host, localOs, {
           allHosts: latestHosts,
           portForwardingRules: portForwardingRulesRef.current,
         });
       }),
-      workspaceId: scope.type === 'workspace' ? scope.targetId : undefined,
+      workspaceId: scope.type === 'workspace' && !workspace?.layoutOnly ? scope.targetId : undefined,
       workspaceName,
       ...(detachedSessionIds.size > 0 ? { detachedSessionIds } : {}),
       readTerminalContext: (request: Parameters<TerminalContextReader>[0]) => {
+        if (workspace?.layoutOnly) {
+          return Promise.resolve({ ok: false as const, error: 'A layout-only split has no shared terminal scope.' });
+        }
         const reader = terminalContextReadersRef.current.get(request.sessionId);
         if (!reader) {
           return Promise.resolve({

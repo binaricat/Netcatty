@@ -634,6 +634,8 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     if (!session) return;
     const workspaceId = session.workspaceId;
     const tabId = workspaceId || sessionId;
+    const workspace = workspaceId ? workspacesRef.current.find(ws => ws.id === workspaceId) : undefined;
+    if (workspace?.layoutOnly) return;
 
     // Within a workspace every member session maps to the same tab id, so the
     // preset (and any auto-open host binding) must come from the workspace's
@@ -641,7 +643,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     // SFTP pruning and host selection regardless of focus.
     let presetSession = session;
     if (workspaceId) {
-      const focusedSessionId = workspacesRef.current.find(ws => ws.id === workspaceId)?.focusedSessionId;
+      const focusedSessionId = workspace?.focusedSessionId;
       const focusedSession = focusedSessionId
         ? sessionsRef.current.find(s => s.id === focusedSessionId)
         : undefined;
@@ -671,6 +673,10 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
 
     const applyAutoOpen = (remoteSshVersion?: string) => {
       if (sidePanelOpenTabsRef.current.has(tabId)) return;
+      // A pending SSH version lookup may complete after the pane was grouped.
+      const currentWorkspaceId = sessionsRef.current.find(s => s.id === presetSession.id)?.workspaceId;
+      if (currentWorkspaceId !== presetSession.workspaceId || (currentWorkspaceId
+        && workspacesRef.current.some(ws => ws.id === currentWorkspaceId && ws.layoutOnly))) return;
 
       const targetPanel = resolveSessionSidePanelAutoOpen({
         session: presetSession,
@@ -2334,6 +2340,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     setPendingTerminalSelectionForAI({
       requestId: crypto.randomUUID(),
       tabId,
+      ...(ws?.layoutOnly ? { sourceSessionId } : {}),
       text,
     });
     handleSwitchSidePanelTab('ai');
