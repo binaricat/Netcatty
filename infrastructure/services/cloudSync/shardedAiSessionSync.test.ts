@@ -10,11 +10,14 @@ import type { AISession } from '../../ai/types';
 import { EncryptionService } from '../EncryptionService';
 import type { CloudAdapter } from '../adapters';
 import {
+  clearStretchedKeyFingerprintCache,
   computeScopedShardKey,
   computeSessionContentHash,
+  hasCachedStretchedKeyFingerprint,
   hydrateShardedSyncPayload,
   prepareShardedSyncPayload,
 } from './shardedAiSessionSync';
+import { lockImpl } from './stateAndSecurityMethods';
 
 const MASTER_PASSWORD = 'correct-horse-battery-staple';
 
@@ -349,4 +352,75 @@ test('hydrateShardedSyncPayload fails closed on missing or tampered shards and p
       }),
     /Missing remote AI session shard/i,
   );
+});
+
+test('lockImpl clears the stretched shard-key fingerprint cache', async () => {
+  clearStretchedKeyFingerprintCache();
+  assert.equal(hasCachedStretchedKeyFingerprint(), false);
+
+  await computeScopedShardKey(MASTER_PASSWORD, 'abc123');
+  assert.equal(hasCachedStretchedKeyFingerprint(), true);
+
+  const mockManager = {
+    state: {
+      securityState: 'UNLOCKED',
+      unlockedKey: { derivedKey: {} },
+    },
+    masterPassword: MASTER_PASSWORD,
+    bumpSyncSecurityGeneration: () => undefined,
+    stopAutoSync: () => undefined,
+    emit: () => undefined,
+  };
+  lockImpl.call(mockManager);
+
+  assert.equal(hasCachedStretchedKeyFingerprint(), false);
+  assert.equal(mockManager.masterPassword, null);
+  assert.equal(mockManager.state.securityState, 'LOCKED');
+});
+
+test('prepareShardedSyncPayload aborts before putShard if security generation changes during shardExists', async () => {
+  const backingShards = new Map<string, SyncedFile>();
+  let putCalls = 0;
+  let generation = 1;
+  const adapter: CloudAdapter = {
+    provider: 's3',
+    isAuthenticated: true,
+    initialize: async () => undefined,
+    upload: async () => 'etag',
+    download: async () => null,
+    getMeta: async () => null,
+    delete: async () => undefined,
+    disconnect: async () => undefined,
+    shardExists: async () => {
+      // Simulate vault lock / master-key rotation while the probe is in flight.
+      generation += 1;
+      return false;
+    },
+    putShard: async (key, file) => {
+      putCalls += 1;
+      backingShards.set(key, file);
+    },
+    getShard: async (key) => backingShards.get(key) ?? null,
+  };
+
+  const session = makeSession('s-lock', 'sensitive chat', 1000);
+  await assert.rejects(
+    () =>
+      prepareShardedSyncPayload({
+        adapter,
+        payload: makeBasePayload([session]),
+        masterPassword: MASTER_PASSWORD,
+        deviceId: 'dev-a',
+        deviceName: 'Device A',
+        appVersion: '1.2.2',
+        assertSecurityGeneration: () => {
+          if (generation !== 1) {
+            throw new Error('Sync cancelled because master key changed');
+          }
+        },
+      }),
+    /master key changed/i,
+  );
+  assert.equal(putCalls, 0);
+  assert.equal(backingShards.size, 0);
 });

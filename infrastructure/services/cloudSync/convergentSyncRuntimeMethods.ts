@@ -745,6 +745,7 @@ export async function syncConvergentProvidersUnlockedImpl(
           deviceId: this.state.deviceId,
           deviceName: this.state.deviceName,
           appVersion,
+          assertSecurityGeneration: () => assertSyncSecurityGeneration(this, syncSecurityGeneration),
         });
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const file = await EncryptionService.encryptPayload(

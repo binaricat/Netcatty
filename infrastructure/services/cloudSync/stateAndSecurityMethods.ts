@@ -26,6 +26,7 @@ import {
   DEFAULT_CLOUD_SYNC_STRATEGY,
   normalizeCloudSyncStrategy,
 } from '../../../domain/syncStrategy';
+import { clearStretchedKeyFingerprintCache } from './shardedAiSessionSync';
 import {
   coalesceStoredSyncPreferences,
   hasSyncPreferenceFields,
@@ -552,6 +553,7 @@ export function handleStorageEventImpl(this: any, event: StorageEvent): void {
         // Master key was set up or changed in another window. Lock this
         // window so it cannot keep syncing with the stale in-memory password.
         this.bumpSyncSecurityGeneration?.();
+        clearStretchedKeyFingerprintCache();
         this.state.masterKeyConfig = nextConfig;
         this.state.securityState = 'LOCKED';
         this.state.unlockedKey = null;
@@ -561,6 +563,7 @@ export function handleStorageEventImpl(this: any, event: StorageEvent): void {
       } else if (this.state.masterKeyConfig) {
         // Master key was removed in another window
         this.bumpSyncSecurityGeneration?.();
+        clearStretchedKeyFingerprintCache();
         this.state.masterKeyConfig = null;
         this.state.securityState = 'NO_KEY';
         this.state.unlockedKey = null;
@@ -1021,6 +1024,7 @@ export function lockImpl(this: any): void {
 
     // Clear sensitive data from memory
     this.bumpSyncSecurityGeneration?.();
+    clearStretchedKeyFingerprintCache();
     this.state.unlockedKey = null;
     this.masterPassword = null;
     this.state.securityState = 'LOCKED';
@@ -1068,6 +1072,7 @@ export async function changeMasterKeyImpl(this: any,oldPassword: string, newPass
     );
 
     this.bumpSyncSecurityGeneration?.();
+    clearStretchedKeyFingerprintCache();
     this.state.masterKeyConfig = newConfig;
     this.state.securityState = 'UNLOCKED';
     this.masterPassword = newPassword;

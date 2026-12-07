@@ -35,7 +35,24 @@ import type { CloudAdapter } from '../adapters';
 const textEncoder = new TextEncoder();
 const SHARD_PROBE_CONCURRENCY = 6;
 const SHARD_KEY_DERIVATION_SALT = textEncoder.encode('netcatty-ai-shard-key-v1');
-const stretchedKeyFingerprintCache = new Map<string, Promise<string>>();
+let cachedStretchedKeyFingerprint: {
+  passwordDigest: string;
+  promise: Promise<string>;
+} | null = null;
+
+/**
+ * Clear the in-memory stretched shard-key fingerprint cache.
+ * Must be called whenever the vault is locked or the master password changes
+ * so no key-derivation state outlives the unlocked vault lifecycle.
+ */
+export function clearStretchedKeyFingerprintCache(): void {
+  cachedStretchedKeyFingerprint = null;
+}
+
+/** @internal Visible for tests verifying lock/rotation cleanup. */
+export function hasCachedStretchedKeyFingerprint(): boolean {
+  return cachedStretchedKeyFingerprint !== null;
+}
 
 async function sha256Hex(input: string): Promise<string> {
   const bytes = textEncoder.encode(input);
@@ -51,37 +68,43 @@ async function sha256Hex(input: string): Promise<string> {
  * cannot be used for fast offline brute-force of the master password.
  */
 async function deriveStretchedKeyFingerprint(masterPassword: string): Promise<string> {
-  let cached = stretchedKeyFingerprintCache.get(masterPassword);
-  if (!cached) {
-    cached = (async () => {
-      const keyMaterial = await crypto.subtle.importKey(
-        'raw',
-        textEncoder.encode(masterPassword),
-        'PBKDF2',
-        false,
-        ['deriveBits'],
-      );
-      const bits = await crypto.subtle.deriveBits(
-        {
-          name: 'PBKDF2',
-          salt: SHARD_KEY_DERIVATION_SALT,
-          iterations: SYNC_CONSTANTS.PBKDF2_ITERATIONS,
-          hash: 'SHA-256',
-        },
-        keyMaterial,
-        256,
-      );
-      return Array.from(new Uint8Array(bits))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
-    })();
-    // Keep cache bounded to avoid retaining old passwords indefinitely.
-    if (stretchedKeyFingerprintCache.size >= 4) {
-      stretchedKeyFingerprintCache.clear();
-    }
-    stretchedKeyFingerprintCache.set(masterPassword, cached);
+  // Key the single-slot cache by a digest rather than retaining the raw master
+  // password string in module scope, and invalidate it on lock / key rotation.
+  const passwordDigest = await sha256Hex(masterPassword);
+  if (cachedStretchedKeyFingerprint?.passwordDigest === passwordDigest) {
+    return cachedStretchedKeyFingerprint.promise;
   }
-  return cached;
+  const promise = (async () => {
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      textEncoder.encode(masterPassword),
+      'PBKDF2',
+      false,
+      ['deriveBits'],
+    );
+    const bits = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: SHARD_KEY_DERIVATION_SALT,
+        iterations: SYNC_CONSTANTS.PBKDF2_ITERATIONS,
+        hash: 'SHA-256',
+      },
+      keyMaterial,
+      256,
+    );
+    return Array.from(new Uint8Array(bits))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  })();
+  cachedStretchedKeyFingerprint = { passwordDigest, promise };
+  try {
+    return await promise;
+  } catch (error) {
+    if (cachedStretchedKeyFingerprint?.promise === promise) {
+      cachedStretchedKeyFingerprint = null;
+    }
+    throw error;
+  }
 }
 
 /**
@@ -165,6 +188,7 @@ export async function prepareShardedSyncPayload(params: {
   deviceId: string;
   deviceName: string;
   appVersion: string;
+  assertSecurityGeneration?: () => void;
 }): Promise<{
   outgoingPayload: SyncPayload;
   uploadedShards: number;
@@ -177,6 +201,7 @@ export async function prepareShardedSyncPayload(params: {
     deviceId,
     deviceName,
     appVersion,
+    assertSecurityGeneration,
   } = params;
 
   if (!supportsShardStorage(adapter) || !Array.isArray(payload.aiSessions) || payload.aiSessions.length === 0) {
@@ -191,7 +216,9 @@ export async function prepareShardedSyncPayload(params: {
   // Deduplicate within a single sync publish only — always revalidate against
   // the remote provider on every sync so externally deleted shards are healed.
   const verifiedThisCycle = new Set<string>();
+  assertSecurityGeneration?.();
   const keyFingerprint = await deriveStretchedKeyFingerprint(masterPassword);
+  assertSecurityGeneration?.();
 
   const preparedItems = await Promise.all(
     payload.aiSessions.map(async (session) => {
@@ -224,7 +251,9 @@ export async function prepareShardedSyncPayload(params: {
           reusedShards += 1;
           continue;
         }
+        assertSecurityGeneration?.();
         const existsRemotely = await adapter.shardExists!(current.shardKey);
+        assertSecurityGeneration?.();
         if (existsRemotely) {
           verifiedThisCycle.add(current.shardKey);
           reusedShards += 1;
@@ -253,7 +282,9 @@ export async function prepareShardedSyncPayload(params: {
           appVersion,
           0,
         );
+        assertSecurityGeneration?.();
         await adapter.putShard!(current.shardKey, encryptedShard);
+        assertSecurityGeneration?.();
         verifiedThisCycle.add(current.shardKey);
         uploadedShards += 1;
       }

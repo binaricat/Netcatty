@@ -9,6 +9,7 @@
  * - Auto-sync scheduling
  */
 
+import { clearStretchedKeyFingerprintCache } from './cloudSync/shardedAiSessionSync';
 import {
   type CloudProvider,
   type SecurityState,
@@ -368,6 +369,7 @@ export class CloudSyncManager {
 
   private bumpSyncSecurityGeneration(): void {
     this.syncSecurityGeneration += 1;
+    clearStretchedKeyFingerprintCache();
   }
 
   private getSyncSecurityGeneration(): number {
