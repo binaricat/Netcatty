@@ -6,6 +6,7 @@ import {
 } from '../../../domain/sync';
 import { version as appVersion } from '../../../package.json';
 import { EncryptionService } from '../EncryptionService';
+import { hydrateShardedSyncPayload } from './shardedAiSessionSync';
 import { decryptProviderSecrets } from '../../persistence/secureFieldAdapter';
 import { mergeAiSessionLists, mergeSyncPayloads } from '../../../domain/syncMerge';
 import { cloudSyncPayloadsEqual } from '../../../domain/convergentSync';
@@ -78,9 +79,20 @@ async function downloadRemoteForSyncAllImpl(this: any,
   syncSecurityGeneration?: number,
 ): Promise<SyncResult> {
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
-  const payload = stripSyncPayloadEncryptedCredentials(
-    await EncryptionService.decryptPayload(remoteFile, this.masterPassword),
-  );
+  const rawPayload = await EncryptionService.decryptPayload(remoteFile, this.masterPassword);
+  assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  let hydratedPayload = rawPayload;
+  if (rawPayload.aiSessionShards) {
+    const adapter = await this.getConnectedAdapter(provider);
+    assertSyncSecurityGeneration(this, syncSecurityGeneration);
+    const hydrated = await hydrateShardedSyncPayload({
+      adapter,
+      payload: rawPayload,
+      masterPassword: this.masterPassword,
+    });
+    hydratedPayload = hydrated.payload;
+  }
+  const payload = stripSyncPayloadEncryptedCredentials(hydratedPayload);
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
   this.updateProviderStatus(provider, 'connected');
 

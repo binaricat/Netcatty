@@ -36,22 +36,6 @@ import {
   prepareShardedSyncPayload,
 } from './shardedAiSessionSync';
 
-/**
- * Per-adapter-instance cache of content hashes confirmed present on that remote
- * provider. Weak-keyed so disconnect / adapter recreation / key rotation
- * automatically starts fresh and re-verifies remote shard presence.
- */
-const confirmedProviderShardHashes = new WeakMap<object, Set<string>>();
-
-function getConfirmedShardHashes(adapter: CloudAdapter): Set<string> {
-  let set = confirmedProviderShardHashes.get(adapter);
-  if (!set) {
-    set = new Set<string>();
-    confirmedProviderShardHashes.set(adapter, set);
-  }
-  return set;
-}
-
 const CONVERGENT_SYNC_LOCK = 'netcatty-convergent-sync-v2';
 const MAX_VERIFY_ROUNDS = 3;
 const MAX_JITTER_MS = 180;
@@ -133,7 +117,6 @@ async function decodeRemote(
     payload: rawPayload,
     masterPassword: manager.masterPassword,
     localSessions,
-    confirmedHashes: getConfirmedShardHashes(adapter),
   });
   assertSyncSecurityGeneration(manager, syncSecurityGeneration);
   const state = validateConvergentSyncPayload(file.meta, payload);
@@ -762,7 +745,6 @@ export async function syncConvergentProvidersUnlockedImpl(
           deviceId: this.state.deviceId,
           deviceName: this.state.deviceName,
           appVersion,
-          confirmedHashes: getConfirmedShardHashes(runtime.adapter),
         });
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const file = await EncryptionService.encryptPayload(

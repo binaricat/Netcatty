@@ -32,6 +32,27 @@ import { EncryptionService } from '../EncryptionService';
 import type { CloudAdapter } from '../adapters';
 
 const textEncoder = new TextEncoder();
+const SHARD_PROBE_CONCURRENCY = 6;
+
+async function sha256Hex(input: string): Promise<string> {
+  const bytes = textEncoder.encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Derive an encryption-key-scoped shard object key so rotating the master
+ * password never reuses an existing shard encrypted under a prior password.
+ */
+export async function computeScopedShardKey(
+  masterPassword: string,
+  contentHash: string,
+): Promise<string> {
+  const keyFingerprint = await sha256Hex(`netcatty-shard-key-v1:${masterPassword}`);
+  return sha256Hex(`${keyFingerprint}:${contentHash}`);
+}
 
 export interface ShardTransferStats {
   uploadedShards: number;
@@ -102,7 +123,6 @@ export async function prepareShardedSyncPayload(params: {
   deviceId: string;
   deviceName: string;
   appVersion: string;
-  confirmedHashes: Set<string>;
 }): Promise<{
   outgoingPayload: SyncPayload;
   uploadedShards: number;
@@ -115,7 +135,6 @@ export async function prepareShardedSyncPayload(params: {
     deviceId,
     deviceName,
     appVersion,
-    confirmedHashes,
   } = params;
 
   if (!supportsShardStorage(adapter) || !Array.isArray(payload.aiSessions) || payload.aiSessions.length === 0) {
@@ -127,53 +146,77 @@ export async function prepareShardedSyncPayload(params: {
   let uploadedShards = 0;
   let reusedShards = 0;
   const entries: AiSessionShardEntry[] = [];
+  // Deduplicate within a single sync publish only — always revalidate against
+  // the remote provider on every sync so externally deleted shards are healed.
+  const verifiedThisCycle = new Set<string>();
+  const keyFingerprint = await sha256Hex(`netcatty-shard-key-v1:${masterPassword}`);
 
-  for (const session of payload.aiSessions) {
-    const { contentHash, byteSize } = await computeSessionContentHash(session);
+  const preparedItems = await Promise.all(
+    payload.aiSessions.map(async (session) => {
+      const { contentHash, byteSize } = await computeSessionContentHash(session);
+      const shardKey = await sha256Hex(`${keyFingerprint}:${contentHash}`);
+      return { session, contentHash, shardKey, byteSize };
+    }),
+  );
+
+  for (const item of preparedItems) {
     entries.push({
-      sessionId: session.id,
-      contentHash,
-      updatedAt: session.updatedAt,
-      byteSize,
+      sessionId: item.session.id,
+      contentHash: item.contentHash,
+      shardKey: item.shardKey,
+      updatedAt: item.session.updatedAt,
+      byteSize: item.byteSize,
     });
-
-    if (confirmedHashes.has(contentHash)) {
-      reusedShards += 1;
-      continue;
-    }
-
-    const existsRemotely = await adapter.shardExists!(contentHash);
-    if (existsRemotely) {
-      confirmedHashes.add(contentHash);
-      reusedShards += 1;
-      continue;
-    }
-
-    // Shard missing remotely (new edit, restored from local backup, or
-    // externally deleted) — encrypt and upload it before publishing manifest.
-    const shardPayload: SyncPayload = {
-      hosts: [],
-      keys: [],
-      identities: [],
-      snippets: [],
-      customGroups: [],
-      portForwardingRules: [],
-      knownHosts: [],
-      aiSessions: [session],
-      syncedAt: payload.syncedAt,
-    };
-    const encryptedShard: SyncedFile = await EncryptionService.encryptPayload(
-      shardPayload,
-      masterPassword,
-      deviceId,
-      deviceName,
-      appVersion,
-      0,
-    );
-    await adapter.putShard!(contentHash, encryptedShard);
-    confirmedHashes.add(contentHash);
-    uploadedShards += 1;
   }
+
+  // Bounded-concurrency probe & upload so large vaults stay fast without
+  // overwhelming S3/WebDAV connections.
+  let nextIdx = 0;
+  const workerCount = Math.min(SHARD_PROBE_CONCURRENCY, preparedItems.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < preparedItems.length) {
+        const current = preparedItems[nextIdx];
+        nextIdx += 1;
+        if (verifiedThisCycle.has(current.shardKey)) {
+          reusedShards += 1;
+          continue;
+        }
+        const existsRemotely = await adapter.shardExists!(current.shardKey);
+        if (existsRemotely) {
+          verifiedThisCycle.add(current.shardKey);
+          reusedShards += 1;
+          continue;
+        }
+
+        // Shard missing remotely (new edit, password rotation, restored from
+        // local backup, or externally deleted) — encrypt and upload before
+        // publishing the manifest.
+        const shardPayload: SyncPayload = {
+          hosts: [],
+          keys: [],
+          identities: [],
+          snippets: [],
+          customGroups: [],
+          portForwardingRules: [],
+          knownHosts: [],
+          aiSessions: [current.session],
+          syncedAt: payload.syncedAt,
+        };
+        const encryptedShard: SyncedFile = await EncryptionService.encryptPayload(
+          shardPayload,
+          masterPassword,
+          deviceId,
+          deviceName,
+          appVersion,
+          0,
+        );
+        await adapter.putShard!(current.shardKey, encryptedShard);
+        verifiedThisCycle.add(current.shardKey);
+        uploadedShards += 1;
+      }
+    }),
+  );
 
   const manifest: AiSessionShardManifest = {
     version: 1,
@@ -202,13 +245,12 @@ export async function hydrateShardedSyncPayload(params: {
   payload: SyncPayload;
   masterPassword: string;
   localSessions?: AISession[];
-  confirmedHashes?: Set<string>;
 }): Promise<{
   payload: SyncPayload;
   downloadedShards: number;
   localCacheHits: number;
 }> {
-  const { adapter, payload, masterPassword, localSessions, confirmedHashes } = params;
+  const { adapter, payload, masterPassword, localSessions } = params;
   const manifest = payload.aiSessionShards;
   if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.entries)) {
     return { payload, downloadedShards: 0, localCacheHits: 0 };
@@ -241,10 +283,11 @@ export async function hydrateShardedSyncPayload(params: {
       );
     }
 
-    const shardFile = await adapter.getShard!(entry.contentHash);
+    const objectKey = entry.shardKey || entry.contentHash;
+    const shardFile = await adapter.getShard!(objectKey);
     if (!shardFile) {
       throw new Error(
-        `Missing remote AI session shard ${entry.contentHash} for session ${entry.sessionId}`,
+        `Missing remote AI session shard ${objectKey} for session ${entry.sessionId}`,
       );
     }
 
@@ -252,18 +295,17 @@ export async function hydrateShardedSyncPayload(params: {
     const session = decrypted.aiSessions?.[0];
     if (!session) {
       throw new Error(
-        `Remote AI session shard ${entry.contentHash} did not contain a session payload`,
+        `Remote AI session shard ${objectKey} did not contain a session payload`,
       );
     }
 
     const { contentHash: actualHash } = await computeSessionContentHash(session);
     if (actualHash !== entry.contentHash) {
       throw new Error(
-        `Remote AI session shard ${entry.contentHash} failed integrity verification (got ${actualHash})`,
+        `Remote AI session shard ${objectKey} failed integrity verification (got ${actualHash})`,
       );
     }
 
-    confirmedHashes?.add(entry.contentHash);
     hydratedSessions.push(session);
     downloadedShards += 1;
   }

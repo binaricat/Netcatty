@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import {
+  createConvergentSyncStateFromPayload,
+  withConvergentSyncEnvelope,
+} from '../../../domain/convergentSync';
 import type { SyncPayload, SyncedFile } from '../../../domain/sync';
 import type { AISession } from '../../ai/types';
 import { EncryptionService } from '../EncryptionService';
 import type { CloudAdapter } from '../adapters';
 import {
+  computeScopedShardKey,
   computeSessionContentHash,
   hydrateShardedSyncPayload,
   prepareShardedSyncPayload,
@@ -82,22 +87,26 @@ function createInMemoryShardAdapter(backingShards = new Map<string, SyncedFile>(
   return { adapter, backingShards, stats };
 }
 
-test('incremental upload writes only changed session shards and keeps core vault slim', async () => {
+test('incremental upload writes only changed session shards and bumps convergent meta to syncSchemaVersion 3', async () => {
   const { adapter, backingShards, stats } = createInMemoryShardAdapter();
-  const confirmed = new Set<string>();
 
   const s1 = makeSession('s1', 'hello one', 1000);
   const s2 = makeSession('s2', 'hello two', 2000);
   const s3 = makeSession('s3', 'hello three', 3000);
 
+  const initialState = createConvergentSyncStateFromPayload(makeBasePayload([s1, s2, s3]), 'dev-a', 10_000);
+  const convergentPayload = withConvergentSyncEnvelope(initialState, {
+    syncedAt: 10_000,
+    aiSessions: [s1, s2, s3],
+  });
+
   const first = await prepareShardedSyncPayload({
     adapter,
-    payload: makeBasePayload([s1, s2, s3]),
+    payload: convergentPayload,
     masterPassword: MASTER_PASSWORD,
     deviceId: 'dev-a',
     deviceName: 'Device A',
     appVersion: '1.2.2',
-    confirmedHashes: confirmed,
   });
 
   assert.equal(first.uploadedShards, 3);
@@ -105,6 +114,29 @@ test('incremental upload writes only changed session shards and keeps core vault
   assert.equal(first.outgoingPayload.aiSessions, undefined);
   assert.equal(first.outgoingPayload.aiSessionShards?.entries.length, 3);
   assert.equal(backingShards.size, 3);
+
+  // Sharded convergent vault must carry syncSchemaVersion: 3 so pre-sharding v2
+  // clients fail closed instead of treating missing inline aiSessions as empty.
+  const encryptedSharded = await EncryptionService.encryptPayload(
+    first.outgoingPayload,
+    MASTER_PASSWORD,
+    'dev-a',
+    'Device A',
+    '1.2.2',
+    0,
+  );
+  assert.equal(encryptedSharded.meta.syncSchemaVersion, 3);
+
+  // Non-sharded convergent vault stays at syncSchemaVersion: 2.
+  const encryptedInline = await EncryptionService.encryptPayload(
+    convergentPayload,
+    MASTER_PASSWORD,
+    'dev-a',
+    'Device A',
+    '1.2.2',
+    0,
+  );
+  assert.equal(encryptedInline.meta.syncSchemaVersion, 2);
 
   // Edit only s2; s1 and s3 must be reused with zero uploads.
   const s2Edited = makeSession('s2', 'hello two updated', 4000);
@@ -115,7 +147,6 @@ test('incremental upload writes only changed session shards and keeps core vault
     deviceId: 'dev-a',
     deviceName: 'Device A',
     appVersion: '1.2.2',
-    confirmedHashes: confirmed,
   });
 
   assert.equal(second.uploadedShards, 1);
@@ -125,7 +156,6 @@ test('incremental upload writes only changed session shards and keeps core vault
 
 test('incremental download reuses matching local sessions with zero shard GETs for unchanged chats', async () => {
   const { adapter, stats } = createInMemoryShardAdapter();
-  const confirmed = new Set<string>();
 
   const s1 = makeSession('s1', 'unchanged 1', 1000);
   const s2 = makeSession('s2', 'unchanged 2', 2000);
@@ -138,16 +168,13 @@ test('incremental download reuses matching local sessions with zero shard GETs f
     deviceId: 'dev-a',
     deviceName: 'Device A',
     appVersion: '1.2.2',
-    confirmedHashes: confirmed,
   });
 
-  // Device B already has s1 and s2 locally; only s3 should be downloaded.
   const hydrated = await hydrateShardedSyncPayload({
     adapter,
     payload: prepared.outgoingPayload,
     masterPassword: MASTER_PASSWORD,
     localSessions: [s1, s2],
-    confirmedHashes: new Set<string>(),
   });
 
   assert.equal(hydrated.localCacheHits, 2);
@@ -160,7 +187,7 @@ test('incremental download reuses matching local sessions with zero shard GETs f
   );
 });
 
-test('two-device restore self-heals even if a remote shard was externally deleted (#4605 scenario)', async () => {
+test('two-device restore and external deletion while connected immediately re-upload missing shard', async () => {
   const sharedRemoteShards = new Map<string, SyncedFile>();
   const devA = createInMemoryShardAdapter(sharedRemoteShards);
   const devB = createInMemoryShardAdapter(sharedRemoteShards);
@@ -169,9 +196,9 @@ test('two-device restore self-heals even if a remote shard was externally delete
   const restoredChat = makeSession('chat-restored', 'important conversation from backup', 1000);
   const otherChat = makeSession('chat-other', 'active conversation', 2000);
   const { contentHash: restoredHash } = await computeSessionContentHash(restoredChat);
+  const restoredKey = await computeScopedShardKey(MASTER_PASSWORD, restoredHash);
 
   // 1. Device A initially syncs both chats.
-  const confirmedA = new Set<string>();
   await prepareShardedSyncPayload({
     adapter: devA.adapter,
     payload: makeBasePayload([restoredChat, otherChat]),
@@ -179,9 +206,8 @@ test('two-device restore self-heals even if a remote shard was externally delete
     deviceId: 'dev-a',
     deviceName: 'Device A',
     appVersion: '1.2.2',
-    confirmedHashes: confirmedA,
   });
-  assert.equal(sharedRemoteShards.has(restoredHash), true);
+  assert.equal(sharedRemoteShards.has(restoredKey), true);
 
   // 2. Device B syncs with only otherChat — immutable shards are NOT auto-deleted.
   await prepareShardedSyncPayload({
@@ -191,14 +217,13 @@ test('two-device restore self-heals even if a remote shard was externally delete
     deviceId: 'dev-b',
     deviceName: 'Device B',
     appVersion: '1.2.2',
-    confirmedHashes: new Set<string>(),
   });
-  assert.equal(sharedRemoteShards.has(restoredHash), true, 'sync must never auto-delete old shards');
+  assert.equal(sharedRemoteShards.has(restoredKey), true, 'sync must never auto-delete old shards');
 
-  // 3. Even if an external cleanup deletes restoredHash, Device A restoring from
-  //    local backup (fresh cache) probes shardExists and re-materializes it!
-  sharedRemoteShards.delete(restoredHash);
-  assert.equal(sharedRemoteShards.has(restoredHash), false);
+  // 3. Even if an external cleanup deletes restoredKey while Device A stays connected,
+  //    Device A revalidates shardExists before publishing and immediately re-uploads it!
+  sharedRemoteShards.delete(restoredKey);
+  assert.equal(sharedRemoteShards.has(restoredKey), false);
 
   const restoredUpload = await prepareShardedSyncPayload({
     adapter: devA.adapter,
@@ -207,10 +232,9 @@ test('two-device restore self-heals even if a remote shard was externally delete
     deviceId: 'dev-a',
     deviceName: 'Device A',
     appVersion: '1.2.2',
-    confirmedHashes: new Set<string>(), // fresh session / post-restore
   });
   assert.equal(restoredUpload.uploadedShards, 1);
-  assert.equal(sharedRemoteShards.has(restoredHash), true);
+  assert.equal(sharedRemoteShards.has(restoredKey), true);
 
   // 4. Device C (empty local state) loads the restored conversation cleanly.
   const loadedByC = await hydrateShardedSyncPayload({
@@ -226,10 +250,52 @@ test('two-device restore self-heals even if a remote shard was externally delete
   assert.equal(loadedByC.payload.aiSessions?.[0]?.messages[0]?.content, 'important conversation from backup');
 });
 
+test('master password rotation writes new key-scoped shard keys instead of reusing old-password shards', async () => {
+  const { adapter, backingShards } = createInMemoryShardAdapter();
+  const s1 = makeSession('s1', 'sensitive conversation', 1000);
+
+  const oldUpload = await prepareShardedSyncPayload({
+    adapter,
+    payload: makeBasePayload([s1]),
+    masterPassword: 'old-master-password',
+    deviceId: 'dev-a',
+    deviceName: 'Device A',
+    appVersion: '1.2.2',
+  });
+  const oldKey = oldUpload.outgoingPayload.aiSessionShards?.entries[0]?.shardKey;
+  assert.ok(oldKey);
+
+  // Rotate master password: same plaintext session must get a distinct shardKey
+  // and upload a newly encrypted shard that decrypts under the new password.
+  const newUpload = await prepareShardedSyncPayload({
+    adapter,
+    payload: makeBasePayload([s1], 20_000),
+    masterPassword: 'new-master-password',
+    deviceId: 'dev-a',
+    deviceName: 'Device A',
+    appVersion: '1.2.2',
+  });
+  const newKey = newUpload.outgoingPayload.aiSessionShards?.entries[0]?.shardKey;
+  assert.ok(newKey);
+  assert.notEqual(newKey, oldKey);
+  assert.equal(newUpload.uploadedShards, 1);
+  assert.equal(backingShards.size, 2);
+
+  // New device with new password decrypts the rotated shard cleanly.
+  const hydrated = await hydrateShardedSyncPayload({
+    adapter,
+    payload: newUpload.outgoingPayload,
+    masterPassword: 'new-master-password',
+    localSessions: [],
+  });
+  assert.equal(hydrated.payload.aiSessions?.[0]?.messages[0]?.content, 'sensitive conversation');
+});
+
 test('hydrateShardedSyncPayload fails closed on missing or tampered shards and produces legacy-readable inline payload', async () => {
   const { adapter, backingShards } = createInMemoryShardAdapter();
   const s1 = makeSession('s1', 'original message', 1000);
   const { contentHash } = await computeSessionContentHash(s1);
+  const shardKey = await computeScopedShardKey(MASTER_PASSWORD, contentHash);
 
   const prepared = await prepareShardedSyncPayload({
     adapter,
@@ -238,10 +304,8 @@ test('hydrateShardedSyncPayload fails closed on missing or tampered shards and p
     deviceId: 'dev-a',
     deviceName: 'Device A',
     appVersion: '1.2.2',
-    confirmedHashes: new Set<string>(),
   });
 
-  // Hydrated payload has inline aiSessions and no aiSessionShards (legacy-compatible).
   const hydrated = await hydrateShardedSyncPayload({
     adapter,
     payload: prepared.outgoingPayload,
@@ -251,7 +315,7 @@ test('hydrateShardedSyncPayload fails closed on missing or tampered shards and p
   assert.equal(hydrated.payload.aiSessionShards, undefined);
   assert.equal(hydrated.payload.aiSessions?.length, 1);
 
-  // Tamper with shard content under the same hash key → must fail integrity check.
+  // Tamper with shard content under the same shardKey → must fail integrity check.
   const tamperedSession = makeSession('s1', 'tampered message', 1000);
   const tamperedShard = await EncryptionService.encryptPayload(
     makeBasePayload([tamperedSession]),
@@ -261,7 +325,7 @@ test('hydrateShardedSyncPayload fails closed on missing or tampered shards and p
     '1.2.2',
     0,
   );
-  backingShards.set(contentHash, tamperedShard);
+  backingShards.set(shardKey, tamperedShard);
   await assert.rejects(
     () =>
       hydrateShardedSyncPayload({
@@ -274,7 +338,7 @@ test('hydrateShardedSyncPayload fails closed on missing or tampered shards and p
   );
 
   // Delete shard → must fail closed instead of silently dropping the session.
-  backingShards.delete(contentHash);
+  backingShards.delete(shardKey);
   await assert.rejects(
     () =>
       hydrateShardedSyncPayload({
