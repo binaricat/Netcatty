@@ -1297,6 +1297,7 @@ export async function downgradeConvergentSyncImpl(
     }
     assertSyncSecurityGeneration(this, syncSecurityGeneration);
 
+    let downgradeCancelled = false;
     await Promise.all(runtimes.map(async (runtime) => {
       const { provider, adapter, latestRemote: before } = runtime;
       try {
@@ -1350,13 +1351,14 @@ export async function downgradeConvergentSyncImpl(
         this.updateProviderStatus(provider, 'connected');
       } catch (error) {
         if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
-          throw createSyncCancelledError();
+          downgradeCancelled = true;
+          return;
         }
         const message = updateProviderFailure(this, provider, error);
         results.set(provider, failedResult(provider, message));
       }
     }));
-    if (this.activeSyncAbortSignal?.aborted) {
+    if (downgradeCancelled || this.activeSyncAbortSignal?.aborted) {
       throw createSyncCancelledError();
     }
     let failed = [...results.values()].find((result) => !result.success);
