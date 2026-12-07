@@ -47,7 +47,7 @@ const isAbortLikeError = (error) => {
   );
 };
 
-const createRequestAbortContext = ({ requestId, timeoutMs, externalSignal } = {}) => {
+const createRequestAbortContext = ({ requestId, timeoutMs, externalSignal, senderId } = {}) => {
   const controller = new AbortController();
   let cancelled = false;
   let timedOut = false;
@@ -79,7 +79,7 @@ const createRequestAbortContext = ({ requestId, timeoutMs, externalSignal } = {}
   }
 
   if (requestId) {
-    activeRequests.set(requestId, { controller, cancel });
+    activeRequests.set(requestId, { controller, cancel, senderId: senderId ?? null });
   }
 
   const cleanup = () => {
@@ -103,16 +103,22 @@ const createRequestAbortContext = ({ requestId, timeoutMs, externalSignal } = {}
   };
 };
 
-const cancelCloudSyncRequest = (requestId) => {
+const cancelCloudSyncRequest = (requestId, senderId = null) => {
   if (requestId) {
     const entry = activeRequests.get(requestId);
     if (!entry) return { cancelled: 0 };
+    if (senderId !== null && entry.senderId !== null && entry.senderId !== senderId) {
+      return { cancelled: 0 };
+    }
     entry.cancel();
     activeRequests.delete(requestId);
     return { cancelled: 1 };
   }
   let cancelled = 0;
   for (const [id, entry] of activeRequests.entries()) {
+    if (senderId !== null && entry.senderId !== null && entry.senderId !== senderId) {
+      continue;
+    }
     entry.cancel();
     activeRequests.delete(id);
     cancelled += 1;
@@ -637,6 +643,7 @@ const handleWebdavInitialize = async (config, options = {}) => {
     requestId: options.requestId,
     timeoutMs,
     externalSignal: options.signal,
+    senderId: options.senderId,
   });
   try {
     const client = await buildWebdavClient(config);
@@ -656,6 +663,7 @@ const handleWebdavUpload = async (config, syncedFile, options = {}) => {
     requestId: options.requestId,
     timeoutMs,
     externalSignal: options.signal,
+    senderId: options.senderId,
   });
   try {
     const client = await buildWebdavClient(config);
@@ -676,6 +684,7 @@ const handleWebdavDownload = async (config, etag, options = {}) => {
     requestId: options.requestId,
     timeoutMs,
     externalSignal: options.signal,
+    senderId: options.senderId,
   });
   try {
     const client = await buildWebdavClient(config);
@@ -707,6 +716,7 @@ const handleWebdavDelete = async (config, options = {}) => {
     requestId: options.requestId,
     timeoutMs,
     externalSignal: options.signal,
+    senderId: options.senderId,
   });
   try {
     const client = await buildWebdavClient(config);
@@ -730,6 +740,7 @@ const handleS3Initialize = async (config, options = {}) => {
     requestId: options.requestId,
     timeoutMs,
     externalSignal: options.signal,
+    senderId: options.senderId,
   });
   const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
   const key = getS3ObjectKey(config);
@@ -771,6 +782,7 @@ const handleS3Upload = async (config, syncedFile, options = {}) => {
     requestId: options.requestId,
     timeoutMs,
     externalSignal: options.signal,
+    senderId: options.senderId,
   });
   const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
   const key = getS3ObjectKey(config);
@@ -800,6 +812,7 @@ const handleS3Download = async (config, options = {}) => {
     requestId: options.requestId,
     timeoutMs,
     externalSignal: options.signal,
+    senderId: options.senderId,
   });
   const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
   const key = getS3ObjectKey(config);
@@ -829,6 +842,7 @@ const handleS3Delete = async (config, options = {}) => {
     requestId: options.requestId,
     timeoutMs,
     externalSignal: options.signal,
+    senderId: options.senderId,
   });
   const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
   const key = getS3ObjectKey(config);
@@ -850,57 +864,67 @@ const handleS3Delete = async (config, options = {}) => {
 
 const registerHandlers = (ipcMain, electronModule) => {
   electronModuleRef = electronModule || null;
-  ipcMain.handle("netcatty:cloudSync:cancel", async (_event, payload) => {
-    return cancelCloudSyncRequest(payload?.requestId);
+  const senderIdFrom = (event) => event?.sender?.id ?? null;
+
+  ipcMain.handle("netcatty:cloudSync:cancel", async (event, payload) => {
+    return cancelCloudSyncRequest(payload?.requestId, senderIdFrom(event));
   });
 
-  ipcMain.handle("netcatty:cloudSync:webdav:initialize", async (_event, payload) => {
+  ipcMain.handle("netcatty:cloudSync:webdav:initialize", async (event, payload) => {
     return handleWebdavInitialize(payload?.config, {
       requestId: payload?.requestId,
       timeoutMs: payload?.timeoutMs,
+      senderId: senderIdFrom(event),
     });
   });
-  ipcMain.handle("netcatty:cloudSync:webdav:upload", async (_event, payload) => {
+  ipcMain.handle("netcatty:cloudSync:webdav:upload", async (event, payload) => {
     return handleWebdavUpload(payload?.config, payload?.syncedFile, {
       requestId: payload?.requestId,
       timeoutMs: payload?.timeoutMs,
+      senderId: senderIdFrom(event),
     });
   });
-  ipcMain.handle("netcatty:cloudSync:webdav:download", async (_event, payload) => {
+  ipcMain.handle("netcatty:cloudSync:webdav:download", async (event, payload) => {
     return handleWebdavDownload(payload?.config, payload?.etag, {
       requestId: payload?.requestId,
       timeoutMs: payload?.timeoutMs,
+      senderId: senderIdFrom(event),
     });
   });
-  ipcMain.handle("netcatty:cloudSync:webdav:delete", async (_event, payload) => {
+  ipcMain.handle("netcatty:cloudSync:webdav:delete", async (event, payload) => {
     return handleWebdavDelete(payload?.config, {
       requestId: payload?.requestId,
       timeoutMs: payload?.timeoutMs,
+      senderId: senderIdFrom(event),
     });
   });
 
-  ipcMain.handle("netcatty:cloudSync:s3:initialize", async (_event, payload) => {
+  ipcMain.handle("netcatty:cloudSync:s3:initialize", async (event, payload) => {
     return handleS3Initialize(payload?.config, {
       requestId: payload?.requestId,
       timeoutMs: payload?.timeoutMs,
+      senderId: senderIdFrom(event),
     });
   });
-  ipcMain.handle("netcatty:cloudSync:s3:upload", async (_event, payload) => {
+  ipcMain.handle("netcatty:cloudSync:s3:upload", async (event, payload) => {
     return handleS3Upload(payload?.config, payload?.syncedFile, {
       requestId: payload?.requestId,
       timeoutMs: payload?.timeoutMs,
+      senderId: senderIdFrom(event),
     });
   });
-  ipcMain.handle("netcatty:cloudSync:s3:download", async (_event, payload) => {
+  ipcMain.handle("netcatty:cloudSync:s3:download", async (event, payload) => {
     return handleS3Download(payload?.config, {
       requestId: payload?.requestId,
       timeoutMs: payload?.timeoutMs,
+      senderId: senderIdFrom(event),
     });
   });
-  ipcMain.handle("netcatty:cloudSync:s3:delete", async (_event, payload) => {
+  ipcMain.handle("netcatty:cloudSync:s3:delete", async (event, payload) => {
     return handleS3Delete(payload?.config, {
       requestId: payload?.requestId,
       timeoutMs: payload?.timeoutMs,
+      senderId: senderIdFrom(event),
     });
   });
 };

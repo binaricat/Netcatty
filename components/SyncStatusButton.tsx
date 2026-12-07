@@ -113,7 +113,7 @@ const StatusIndicator: React.FC<StatusIndicatorProps> = ({ status, size = 'sm', 
 
 interface SyncStatusButtonProps {
     onOpenSettings?: () => void;
-    onSyncNow?: () => Promise<void>; // Callback to trigger sync with current data
+    onSyncNow?: () => Promise<boolean | void>; // Callback to trigger sync with current data
     className?: string;
     style?: React.CSSProperties;
 }
@@ -408,8 +408,10 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
                                         if (onSyncNow) {
                                             setIsSyncingManual(true);
                                              try {
-                                                 await onSyncNow();
-                                                toast.success(t('sync.toast.completedMessage'), t('sync.cloudSync'));
+                                                 const result = await onSyncNow();
+                                                 if (result !== false) {
+                                                     toast.success(t('sync.toast.completedMessage'), t('sync.cloudSync'));
+                                                 }
                                              } catch (error) {
                                                 toast.error(
                                                     error instanceof Error ? error.message : t('sync.failed'),

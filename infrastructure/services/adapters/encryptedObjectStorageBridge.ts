@@ -21,6 +21,7 @@ import type {
   SyncedFile,
 } from '../../../domain/sync';
 import type { CloudAdapter } from './index';
+import { SYNC_METADATA_TIMEOUT_MS, raceWithTimeoutAndSignal } from './adapterAbort';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -223,16 +224,28 @@ export function encryptedObjectStorageAsCloudAdapter(
 
   let capabilities: EncryptedObjectStorageCapabilities | null = null;
 
-  const ensureConnected = async (): Promise<void> => {
+  const ensureConnected = async (signal?: AbortSignal): Promise<void> => {
     if (sessionConnected && !options.rebindSession) return;
     // rebindSession: always re-run connect so a replaced plugin runtime gets a
     // fresh client. Connect is expected to be idempotent when still healthy.
-    const result = await storage.connect();
-    account = result.account;
-    capabilities = await storage.getCapabilities();
-    authenticated = true;
-    sessionConnected = true;
-    refreshResourceId(objectKey);
+    const connectWork = (async () => {
+      const result = await storage.connect();
+      account = result.account;
+      capabilities = await storage.getCapabilities();
+      authenticated = true;
+      sessionConnected = true;
+      refreshResourceId(objectKey);
+    })();
+    if (signal) {
+      await raceWithTimeoutAndSignal(connectWork, {
+        signal,
+        timeoutMs: SYNC_METADATA_TIMEOUT_MS,
+        provider: storage.providerId,
+        operation: 'connect',
+      });
+    } else {
+      await connectWork;
+    }
   };
 
   /** After I/O failure, force the next ensureConnected to re-issue connect(). */
@@ -279,7 +292,7 @@ export function encryptedObjectStorageAsCloudAdapter(
     },
     async upload(syncedFile: SyncedFile, uploadOptions?: { signal?: AbortSignal }): Promise<string> {
       try {
-        await ensureConnected();
+        await ensureConnected(uploadOptions?.signal);
         const bytes = syncedFileToBytes(syncedFile);
         if (
           capabilities?.maxObjectBytes != null
@@ -352,7 +365,7 @@ export function encryptedObjectStorageAsCloudAdapter(
     },
     async download(downloadOptions?: { signal?: AbortSignal }): Promise<SyncedFile | null> {
       try {
-        await ensureConnected();
+        await ensureConnected(downloadOptions?.signal);
         const result = await storage.readObject(objectKey, { signal: downloadOptions?.signal });
         if (!result.found || !result.bytes) {
           // Confirmed absence: next conditional write must use expectedRevision null.
@@ -372,7 +385,7 @@ export function encryptedObjectStorageAsCloudAdapter(
     },
     async deleteSync(deleteOptions?: { signal?: AbortSignal }): Promise<void> {
       try {
-        await ensureConnected();
+        await ensureConnected(deleteOptions?.signal);
         await storage.deleteObject(objectKey, {
           ...(typeof lastRevision === 'string' ? { expectedRevision: lastRevision } : {}),
           signal: deleteOptions?.signal,
