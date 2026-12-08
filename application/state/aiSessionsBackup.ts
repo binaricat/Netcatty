@@ -150,7 +150,7 @@ export function planAiSessionsImport(
       scopeOrigin: previous.scopeOrigin,
     };
     const transcriptChanged = previous.agentId !== candidate.agentId || !aiSessionTranscriptsEqual(previous, candidate);
-    const reset = mode === 'replace' && transcriptChanged
+    const reset = mode === 'replace'
       ? { at: Math.max(Date.now(), (previous.historyReset?.at ?? 0) + 1, (entry.historyReset?.at ?? 0) + 1), id: crypto.randomUUID() }
       : previous.historyReset;
     const next = {

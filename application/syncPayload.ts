@@ -1367,6 +1367,7 @@ async function applyAiSessionData(
       ? { ...rest, scope: local.scope,
         ...(local.scopeDangling ? { scopeDangling: true } : {}),
         ...(local.scopeOrigin ? { scopeOrigin: local.scopeOrigin } : {}),
+        ...(local.workspaceNameSnapshot ? { workspaceNameSnapshot: local.workspaceNameSnapshot } : {}),
       }
       : rest;
     return local?.externalSessionId && !transcriptChanged
