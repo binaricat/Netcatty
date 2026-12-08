@@ -153,9 +153,13 @@ async function downloadRemoteConflictPayloadImpl(this: any,
   provider: CloudProvider,
   remoteFile: SyncedFile,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<SyncResult> {
   let remotePayload: SyncPayload;
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
   try {
     remotePayload = await EncryptionService.decryptPayload(
       remoteFile,
@@ -165,6 +169,9 @@ async function downloadRemoteConflictPayloadImpl(this: any,
     throw new Error(`Decryption failed (master password may differ between devices): ${decryptError instanceof Error ? decryptError.message : String(decryptError)}`);
   }
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
 
   this.exitBlockedState();
   this.state.syncState = 'IDLE';
@@ -506,6 +513,7 @@ export async function syncToProviderImpl(this: any,
             provider,
             checkResult.remoteFile,
             syncSecurityGeneration,
+            runSignal,
           );
         }
 
@@ -519,6 +527,7 @@ export async function syncToProviderImpl(this: any,
             checkResult.remoteFile.meta.version,
             checkResult.remoteFile,
             syncSecurityGeneration,
+            runSignal,
           );
         }
 
