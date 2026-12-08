@@ -212,7 +212,7 @@ test('two-device restore and external deletion while connected immediately re-up
   });
   assert.equal(sharedRemoteShards.has(restoredKey), true);
 
-  // 2. Device B syncs with only otherChat — immutable shards are NOT auto-deleted.
+  // 2. Device B syncs with only otherChat -- immutable shards are NOT auto-deleted.
   await prepareShardedSyncPayload({
     adapter: devB.adapter,
     payload: makeBasePayload([otherChat], 3000),
@@ -318,7 +318,7 @@ test('hydrateShardedSyncPayload fails closed on missing or tampered shards and p
   assert.equal(hydrated.payload.aiSessionShards, undefined);
   assert.equal(hydrated.payload.aiSessions?.length, 1);
 
-  // Tamper with shard content under the same shardKey → must fail integrity check.
+  // Tamper with shard content under the same shardKey -> must fail integrity check.
   const tamperedSession = makeSession('s1', 'tampered message', 1000);
   const tamperedShard = await EncryptionService.encryptPayload(
     makeBasePayload([tamperedSession]),
@@ -340,7 +340,7 @@ test('hydrateShardedSyncPayload fails closed on missing or tampered shards and p
     /failed integrity verification/i,
   );
 
-  // Delete shard → must fail closed instead of silently dropping the session.
+  // Delete shard -> must fail closed instead of silently dropping the session.
   backingShards.delete(shardKey);
   await assert.rejects(
     () =>

@@ -224,7 +224,7 @@ export async function prepareShardedSyncPayload(params: {
   let uploadedShards = 0;
   let reusedShards = 0;
   const entries: AiSessionShardEntry[] = [];
-  // Deduplicate within a single sync publish only — always revalidate against
+  // Deduplicate within a single sync publish only -- always revalidate against
   // the remote provider on every sync so externally deleted shards are healed.
   const verifiedThisCycle = new Set<string>();
   assertSecurityGeneration?.();
@@ -272,7 +272,7 @@ export async function prepareShardedSyncPayload(params: {
         }
 
         // Shard missing remotely (new edit, password rotation, restored from
-        // local backup, or externally deleted) — encrypt and upload before
+        // local backup, or externally deleted) -- encrypt and upload before
         // publishing the manifest.
         const shardPayload: SyncPayload = {
           hosts: [],
