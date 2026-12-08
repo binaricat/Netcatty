@@ -12,6 +12,19 @@ export type { UploadedFile } from '../../infrastructure/ai/types';
 /** Reject only known binary blobs that AI models can't process */
 const REJECTED_MIME_PREFIXES = ['video/', 'audio/'];
 
+/** Maximum size for an AI chat attachment read into renderer memory (20 MiB). */
+export const MAX_AI_CHAT_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+export interface RejectedUploadFile {
+  filename: string;
+  size: number;
+}
+
+export interface ConvertFilesResult {
+  uploads: UploadedFile[];
+  rejectedTooLarge: RejectedUploadFile[];
+}
+
 /**
  * Infer MIME type from file extension when the browser/Electron doesn't
  * provide one (common for .yaml, .sh, .toml, and other code/text files).
@@ -116,12 +129,31 @@ async function fileToDataUrl(file: File): Promise<{ dataUrl: string; base64: str
   });
 }
 
-export async function convertFilesToUploads(inputFiles: File[]): Promise<UploadedFile[]> {
+export async function convertFilesToUploads(inputFiles: File[]): Promise<ConvertFilesResult> {
   const supported = inputFiles.filter(isSupportedFile);
-  if (supported.length === 0) return [];
+  if (supported.length === 0) {
+    return { uploads: [], rejectedTooLarge: [] };
+  }
+
+  const accepted: File[] = [];
+  const rejectedTooLarge: RejectedUploadFile[] = [];
+  for (const file of supported) {
+    if (file.size > MAX_AI_CHAT_ATTACHMENT_BYTES) {
+      rejectedTooLarge.push({
+        filename: file.name || `file-${Date.now()}`,
+        size: file.size,
+      });
+    } else {
+      accepted.push(file);
+    }
+  }
+
+  if (accepted.length === 0) {
+    return { uploads: [], rejectedTooLarge };
+  }
 
   const uploads: Array<UploadedFile | null> = await Promise.all(
-    supported.map(async (file) => {
+    accepted.map(async (file) => {
       const id = crypto.randomUUID();
       const filename = file.name || `file-${Date.now()}`;
       const mediaType = inferMediaType(filename, file.type);
@@ -143,5 +175,8 @@ export async function convertFilesToUploads(inputFiles: File[]): Promise<Uploade
     }),
   );
 
-  return uploads.filter((upload): upload is UploadedFile => upload !== null);
+  return {
+    uploads: uploads.filter((upload): upload is UploadedFile => upload !== null),
+    rejectedTooLarge,
+  };
 }
