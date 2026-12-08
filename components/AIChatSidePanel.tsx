@@ -2333,6 +2333,62 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     [managerTerminalInfos, workspaces],
   );
 
+  // Clicking any chat in the All Chats tab opens it directly in this panel.
+  // Chats already belonging to this scope switch immediately; past/closed or
+  // other-scope chats attach to this panel transparently before closing the
+  // drawer so users never have to perform a manual two-step rebind.
+  const handleManagerActivate = useCallback(async (sessionId: string) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) return;
+    const isAlreadyInScope = Boolean(
+      scopeTargetId
+      && !session.scopeDangling
+      && session.scope.type === scopeType
+      && session.scope.targetId === scopeTargetId,
+    );
+    if (isAlreadyInScope || !scopeTargetId || !rebindSessionScope || scopeType === 'global') {
+      handleSelectSession(sessionId);
+      return;
+    }
+    await stopActiveTurnBeforeScopeRebind(sessionId, {
+      abortControllersRef,
+      streamingSessionIds,
+      stopStreamingForSession,
+    });
+    const destinationHostIds = scopeHostIds && scopeHostIds.length > 0
+      ? [...scopeHostIds]
+      : undefined;
+    rebindSessionScope(sessionId, {
+      type: scopeType,
+      targetId: scopeTargetId,
+      hostIds: destinationHostIds,
+    });
+    syncWorkspaceAnchorsForScopeRebind(
+      sessionId,
+      {
+        type: scopeType,
+        targetId: scopeTargetId,
+        label: '',
+        hostIds: destinationHostIds,
+      },
+      workspaces,
+      onSetWorkspaceAnchorChat,
+    );
+    setShowHistory(false);
+  }, [
+    abortControllersRef,
+    handleSelectSession,
+    onSetWorkspaceAnchorChat,
+    rebindSessionScope,
+    scopeHostIds,
+    scopeTargetId,
+    scopeType,
+    sessions,
+    stopStreamingForSession,
+    streamingSessionIds,
+    workspaces,
+  ]);
+
   const handleManagerFocusScope = useCallback((target: {
     type: 'terminal' | 'workspace';
     targetId: string;
@@ -2502,7 +2558,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             hosts={hosts}
             externalAgents={externalAgents}
             rebindTargets={managerRebindTargets}
-            onSelect={handleSelectSession}
+            onSelect={(sessionId) => { void handleManagerActivate(sessionId); }}
             onFocusScope={onFocusAIScopeTarget ? handleManagerFocusScope : undefined}
             onRebind={handleManagerRebind}
             onRename={handleRenameSession}
@@ -2524,7 +2580,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     hosts,
     externalAgents,
     managerRebindTargets,
-    handleSelectSession,
+    handleManagerActivate,
     handleManagerFocusScope,
     handleManagerRebind,
     handleRenameSession,
