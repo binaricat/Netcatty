@@ -138,7 +138,16 @@ export function planAiSessionsImport(
     if (shouldSkip(entry.id)) continue;
     const previous = byId.get(entry.id);
     if (!previous) {
-      byId.set(entry.id, entry);
+      const addedEntry = mode === 'replace'
+        ? {
+            ...entry,
+            historyReset: {
+              at: Math.max(Date.now(), (entry.historyReset?.at ?? 0) + 1),
+              id: crypto.randomUUID(),
+            },
+          }
+        : entry;
+      byId.set(entry.id, addedEntry);
       changes.set(entry.id, 'added');
       continue;
     }
@@ -148,6 +157,7 @@ export function planAiSessionsImport(
       scope: previous.scope,
       scopeDangling: previous.scopeDangling,
       scopeOrigin: previous.scopeOrigin,
+      workspaceNameSnapshot: previous.workspaceNameSnapshot,
     };
     const transcriptChanged = previous.agentId !== candidate.agentId || !aiSessionTranscriptsEqual(previous, candidate);
     const reset = mode === 'replace'
