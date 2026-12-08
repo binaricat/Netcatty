@@ -3,6 +3,7 @@
 
 import { EncryptionService } from '../EncryptionService';
 import { createAdapter, type CloudAdapter } from '../adapters';
+import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import type GitHubAdapter from '../adapters/GitHubAdapter';
 import type GoogleDriveAdapter from '../adapters/GoogleDriveAdapter';
 import type OneDriveAdapter from '../adapters/OneDriveAdapter';
@@ -654,12 +655,17 @@ export async function inspectProviderRemoteStateImpl(this: any,
   provider: CloudProvider,
   adapter: CloudAdapter,
   allowNotModified = false,
+  signal?: AbortSignal,
 ): Promise<{
   remoteChanged: boolean;
   remoteFile: SyncedFile | null;
   error?: string;
 }> {
+    const effectiveSignal = signal ?? this.activeSyncAbortSignal;
     try {
+      if (effectiveSignal?.aborted) {
+        throw effectiveSignal.reason ?? createSyncCancelledError();
+      }
       const anchor = this.loadSyncAnchor(provider);
       // Only runtime inspections may omit the body. Upload preflight also uses
       // unchanged remote payloads to preserve remote-only data and check schema.
@@ -669,7 +675,9 @@ export async function inspectProviderRemoteStateImpl(this: any,
         && adapter.inspectRemote;
       const result = conditional ? await adapter.inspectRemote!(anchor.webdavEtag) : null;
       if (result?.notModified) return { remoteChanged: false, remoteFile: null };
-      const remoteFile = result ? result.remoteFile : await adapter.download();
+      const remoteFile = result
+        ? result.remoteFile
+        : await adapter.download(effectiveSignal ? { signal: effectiveSignal } : undefined);
       const currentSignature = await this.createSyncedFileSignature(remoteFile);
       const currentResourceId = adapter.resourceId || this.state.providers[provider].resourceId || null;
 
@@ -691,6 +699,9 @@ export async function inspectProviderRemoteStateImpl(this: any,
         remoteFile,
       };
     } catch (error) {
+      if (isSyncCancelledError(error) || effectiveSignal?.aborted) {
+        throw isSyncCancelledError(error) ? error : createSyncCancelledError();
+      }
       // A dead OneDrive refresh token surfaces here during sync preflight,
       // syncAll preflight, and startup inspection. Clear the stale credentials
       // so the provider drops to a reconnect state instead of being retried.
@@ -707,12 +718,13 @@ export async function inspectProviderRemoteStateImpl(this: any,
 
 export async function checkProviderConflictImpl(this: any,
   provider: CloudProvider,
-  adapter: CloudAdapter
+  adapter: CloudAdapter,
+  signal?: AbortSignal,
 ): Promise<{
   conflict: boolean;
   remoteFile?: SyncedFile;
 }> {
-    const inspection = await this.inspectProviderRemoteState(provider, adapter);
+    const inspection = await this.inspectProviderRemoteState(provider, adapter, false, signal);
     if (inspection.error) {
       throw new Error(inspection.error);
     }

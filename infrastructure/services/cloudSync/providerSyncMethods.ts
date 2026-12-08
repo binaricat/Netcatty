@@ -469,7 +469,7 @@ export async function syncToProviderImpl(this: any,
       // inspect failure, which the outer try/catch routes to the
       // SYNC_ERROR path — so we never reach the upload branch with an
       // unknown remote state.
-      const checkResult = await this.checkProviderConflict(provider, adapter);
+      const checkResult = await this.checkProviderConflict(provider, adapter, runSignal);
       assertSyncSecurityGeneration(this, syncSecurityGeneration);
       assertConvergentSyncWriteCompatible(checkResult.remoteFile?.meta, payload);
       // Opting out means this device has no chat changes to publish. Retain

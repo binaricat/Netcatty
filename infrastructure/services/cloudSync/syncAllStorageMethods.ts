@@ -530,7 +530,7 @@ export async function syncAllProvidersImpl(this: any,
         this.emit({ type: 'SYNC_STARTED', provider });
 
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        const check = await this.checkProviderConflict(provider, adapter);
+        const check = await this.checkProviderConflict(provider, adapter, runSignal);
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         return { provider, adapter, check, providerIdentity };
       } catch (error) {

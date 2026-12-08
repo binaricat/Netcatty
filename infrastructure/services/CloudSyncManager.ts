@@ -31,11 +31,12 @@ import {
   type ConvergentProviderBaselineV2,
   type ConvergentReplicaRecordV2,
   type ConvergentFieldConflict,
+  isProviderReadyForSync,
 } from '../../domain/sync';
 import type { CloudSyncConflictAction, CloudSyncStrategy } from '../../domain/syncStrategy';
 import { materializeConvergentSyncState } from '../../domain/convergentSync';
 import { type CloudAdapter } from './adapters';
-import { createSyncCancelledError } from './adapters/adapterAbort';
+import { createSyncCancelledError, isSyncCancelledError } from './adapters/adapterAbort';
 import { netcattyBridge } from './netcattyBridge';
 import type { DeviceFlowState } from './adapters/GitHubAdapter';
 import { clearConvergentSyncLocalConfigAfterDowngrade } from './convergentSyncConfig';
@@ -631,12 +632,13 @@ export class CloudSyncManager {
     provider: CloudProvider,
     adapter: CloudAdapter,
     allowNotModified = false,
+    signal?: AbortSignal,
   ): Promise<{
     remoteChanged: boolean;
     remoteFile: SyncedFile | null;
     error?: string;
   }> {
-    return inspectProviderRemoteStateImpl.call(this, provider, adapter, allowNotModified);
+    return inspectProviderRemoteStateImpl.call(this, provider, adapter, allowNotModified, signal);
   }
 
   /**
@@ -654,12 +656,13 @@ export class CloudSyncManager {
    */
   private async checkProviderConflict(
     provider: CloudProvider,
-    adapter: CloudAdapter
+    adapter: CloudAdapter,
+    signal?: AbortSignal,
   ): Promise<{
     conflict: boolean;
     remoteFile?: SyncedFile;
   }> {
-    return checkProviderConflictImpl.call(this, provider, adapter);
+    return checkProviderConflictImpl.call(this, provider, adapter, signal);
   }
 
   async inspectProviderRemote(provider: CloudProvider): Promise<{
@@ -1088,9 +1091,35 @@ export class CloudSyncManager {
       commitReplica: () => Promise<void>,
     ) => Promise<void>,
   ): Promise<Map<CloudProvider, SyncResult>> {
-    return this.runWithManagedSyncAbort(undefined, () =>
-      syncConvergentProvidersUnlockedImpl.call(this, payload, { applyPayload }),
-    );
+    return this.runWithManagedSyncAbort(undefined, async () => {
+      try {
+        return await syncConvergentProvidersUnlockedImpl.call(this, payload, { applyPayload });
+      } catch (error) {
+        if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+          const results = new Map<CloudProvider, SyncResult>();
+          for (const [provider, connection] of Object.entries(
+            this.state.providers,
+          ) as Array<[CloudProvider, ProviderConnection]>) {
+            if (connection?.status === 'syncing') {
+              this.updateProviderStatus(provider, 'connected');
+            }
+            if (isProviderReadyForSync(connection)) {
+              results.set(provider, {
+                success: false,
+                provider,
+                action: 'none',
+                cancelled: true,
+              });
+            }
+          }
+          this.state.syncState = 'IDLE';
+          this.state.lastError = null;
+          this.notifyStateChange();
+          return results;
+        }
+        throw error;
+      }
+    });
   }
 
   clearConvergentSyncStorage(confirmed = false): void {
