@@ -560,7 +560,11 @@ const handleS3ShardExists = async (config, hash) => {
     await client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }));
     return { exists: true };
   } catch (error) {
-    if (isS3NotFound(error)) return { exists: false };
+    // S3 returns 403 instead of 404 on HeadObject for missing keys when
+    // credentials allow GetObject/PutObject without s3:ListBucket. Treat 403
+    // as inconclusive so the caller attempts the idempotent PutObject, which
+    // either succeeds or surfaces a real write-permission error.
+    if (isS3NotFound(error) || isS3AccessDenied(error)) return { exists: false };
     throw wrapS3Error("shardExists", error, config);
   }
 };
