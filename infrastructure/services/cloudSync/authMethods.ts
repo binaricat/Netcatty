@@ -746,11 +746,13 @@ export async function inspectProviderRemoteImpl(this: any,provider: CloudProvide
       };
     }
 
+    const syncSecurityGeneration = this.getSyncSecurityGeneration?.();
     const rawPayload = await EncryptionService.decryptPayload(inspection.remoteFile, this.masterPassword);
     const { payload } = await hydrateShardedSyncPayload({
       adapter,
       payload: rawPayload,
       masterPassword: this.masterPassword,
+      assertSecurityGeneration: () => this.assertSyncSecurityGeneration?.(syncSecurityGeneration),
     });
     return {
       remoteChanged: inspection.remoteChanged,

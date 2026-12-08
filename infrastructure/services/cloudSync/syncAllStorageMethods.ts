@@ -89,6 +89,7 @@ async function downloadRemoteForSyncAllImpl(this: any,
       adapter,
       payload: rawPayload,
       masterPassword: this.masterPassword,
+      assertSecurityGeneration: () => assertSyncSecurityGeneration(this, syncSecurityGeneration),
     });
     hydratedPayload = hydrated.payload;
   }

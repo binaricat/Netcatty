@@ -436,3 +436,58 @@ test('in-flight shard-key derivation does not repopulate cache after lockImpl cl
 
   assert.equal(hasCachedStretchedKeyFingerprint(), false);
 });
+
+test('hydrateShardedSyncPayload stops fetching remaining shards when security generation changes', async () => {
+  const backingShards = new Map<string, SyncedFile>();
+  let getCalls = 0;
+  let generation = 1;
+  const adapter: CloudAdapter = {
+    provider: 's3',
+    isAuthenticated: true,
+    initialize: async () => undefined,
+    upload: async () => 'etag',
+    download: async () => null,
+    getMeta: async () => null,
+    delete: async () => undefined,
+    disconnect: async () => undefined,
+    shardExists: async (key) => backingShards.has(key),
+    putShard: async (key, file) => {
+      backingShards.set(key, file);
+    },
+    getShard: async (key) => {
+      getCalls += 1;
+      // Lock the vault during the first shard GET; remaining shards must not be fetched.
+      generation += 1;
+      return backingShards.get(key) ?? null;
+    },
+  };
+
+  const s1 = makeSession('s1', 'first chat', 1000);
+  const s2 = makeSession('s2', 'second chat', 2000);
+  const s3 = makeSession('s3', 'third chat', 3000);
+  const prepared = await prepareShardedSyncPayload({
+    adapter,
+    payload: makeBasePayload([s1, s2, s3]),
+    masterPassword: MASTER_PASSWORD,
+    deviceId: 'dev-a',
+    deviceName: 'Device A',
+    appVersion: '1.2.2',
+  });
+
+  await assert.rejects(
+    () =>
+      hydrateShardedSyncPayload({
+        adapter,
+        payload: prepared.outgoingPayload,
+        masterPassword: MASTER_PASSWORD,
+        localSessions: [],
+        assertSecurityGeneration: () => {
+          if (generation !== 1) {
+            throw new Error('Sync cancelled because master key changed');
+          }
+        },
+      }),
+    /master key changed/i,
+  );
+  assert.equal(getCalls, 1);
+});

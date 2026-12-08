@@ -329,21 +329,24 @@ export async function hydrateShardedSyncPayload(params: {
   payload: SyncPayload;
   masterPassword: string;
   localSessions?: AISession[];
+  assertSecurityGeneration?: () => void;
 }): Promise<{
   payload: SyncPayload;
   downloadedShards: number;
   localCacheHits: number;
 }> {
-  const { adapter, payload, masterPassword, localSessions } = params;
+  const { adapter, payload, masterPassword, localSessions, assertSecurityGeneration } = params;
   const manifest = payload.aiSessionShards;
   if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.entries)) {
     return { payload, downloadedShards: 0, localCacheHits: 0 };
   }
 
+  assertSecurityGeneration?.();
   // Index local sessions by contentHash for zero-network reuse.
   const localByHash = new Map<string, AISession>();
   if (Array.isArray(localSessions) && localSessions.length > 0) {
     for (const session of localSessions) {
+      assertSecurityGeneration?.();
       const { contentHash } = await computeSessionContentHash(session);
       localByHash.set(contentHash, session);
     }
@@ -354,6 +357,7 @@ export async function hydrateShardedSyncPayload(params: {
   const hydratedSessions: AISession[] = [];
 
   for (const entry of manifest.entries) {
+    assertSecurityGeneration?.();
     const cached = localByHash.get(entry.contentHash);
     if (cached && cached.id === entry.sessionId) {
       hydratedSessions.push(cached);
@@ -368,7 +372,9 @@ export async function hydrateShardedSyncPayload(params: {
     }
 
     const objectKey = entry.shardKey || entry.contentHash;
+    assertSecurityGeneration?.();
     const shardFile = await adapter.getShard!(objectKey);
+    assertSecurityGeneration?.();
     if (!shardFile) {
       throw new Error(
         `Missing remote AI session shard ${objectKey} for session ${entry.sessionId}`,
@@ -376,6 +382,7 @@ export async function hydrateShardedSyncPayload(params: {
     }
 
     const decrypted = await EncryptionService.decryptPayload(shardFile, masterPassword);
+    assertSecurityGeneration?.();
     const session = decrypted.aiSessions?.[0];
     if (!session) {
       throw new Error(

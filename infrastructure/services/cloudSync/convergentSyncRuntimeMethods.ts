@@ -118,6 +118,7 @@ async function decodeRemote(
     payload: rawPayload,
     masterPassword: manager.masterPassword,
     localSessions,
+    assertSecurityGeneration: () => assertSyncSecurityGeneration(manager, syncSecurityGeneration),
   });
   assertSyncSecurityGeneration(manager, syncSecurityGeneration);
   const state = validateConvergentSyncPayload(file.meta, payload);

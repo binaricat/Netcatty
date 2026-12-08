@@ -712,11 +712,14 @@ export async function downloadFromProviderImpl(this: any,provider: CloudProvider
       // Decrypt and hydrate any content-addressed AI session shards
       let payload: SyncPayload;
       try {
+        const syncSecurityGeneration = getSyncSecurityGeneration(this);
         const rawPayload = await EncryptionService.decryptPayload(remoteFile, this.masterPassword);
+        assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const hydrated = await hydrateShardedSyncPayload({
           adapter,
           payload: rawPayload,
           masterPassword: this.masterPassword,
+          assertSecurityGeneration: () => assertSyncSecurityGeneration(this, syncSecurityGeneration),
         });
         payload = hydrated.payload;
       } catch (decryptError) {
