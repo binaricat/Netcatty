@@ -51,11 +51,15 @@ export function createSyncTimeoutError(
   return err;
 }
 
+const BRIDGE_CLIENT_NAMESPACE =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 let nextBridgeRequestSeq = 0;
 
 function generateCloudSyncRequestId(): string {
   nextBridgeRequestSeq += 1;
-  return `cs-${Date.now()}-${nextBridgeRequestSeq}`;
+  return `cs-${BRIDGE_CLIENT_NAMESPACE}-${Date.now()}-${nextBridgeRequestSeq}`;
 }
 
 /**

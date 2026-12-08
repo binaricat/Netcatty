@@ -1088,7 +1088,9 @@ export class CloudSyncManager {
       commitReplica: () => Promise<void>,
     ) => Promise<void>,
   ): Promise<Map<CloudProvider, SyncResult>> {
-    return syncConvergentProvidersUnlockedImpl.call(this, payload, { applyPayload });
+    return this.runWithManagedSyncAbort(undefined, () =>
+      syncConvergentProvidersUnlockedImpl.call(this, payload, { applyPayload }),
+    );
   }
 
   clearConvergentSyncStorage(confirmed = false): void {
