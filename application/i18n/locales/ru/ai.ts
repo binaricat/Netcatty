@@ -5,6 +5,7 @@ export const ruAiMessages: Messages = {
   'ai.chat.iterationLimitReached': 'Достигнут лимит цикла инструментов ({limit} итераций). Можно продолжить в этом чате. Запущенные задачи терминала не останавливаются.',
   'ai.chat.continue': 'Продолжить',
   'ai.chat.attachmentContentUnavailable': 'Содержимое недоступно на этом устройстве',
+  'ai.chat.attachmentTooLarge': 'Вложение слишком большое (лимит {limit}). Выберите файл поменьше.',
   'ai.chat.deliveredTextFile.source': 'Текст включён в ответ',
   'ai.chat.deliveredTextFile.preview': 'Предпросмотр',
   'ai.chat.deliveredTextFile.hidePreview': 'Скрыть предпросмотр',

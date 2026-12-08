@@ -5,6 +5,7 @@ export const enAiMessages: Messages = {
   'ai.chat.iterationLimitReached': 'Tool-loop limit ({limit} iterations) reached. You can continue in this chat. Running terminal jobs are not stopped.',
   'ai.chat.continue': 'Continue',
   'ai.chat.attachmentContentUnavailable': 'Content not available on this device',
+  'ai.chat.attachmentTooLarge': 'Attachment is too large (limit {limit}). Choose a smaller file.',
   'ai.chat.deliveredTextFile.source': 'Text included in this reply',
   'ai.chat.deliveredTextFile.preview': 'Preview',
   'ai.chat.deliveredTextFile.hidePreview': 'Hide preview',

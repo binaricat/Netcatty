@@ -5,6 +5,7 @@ export const zhCNAiMessages: Messages = {
   'ai.chat.iterationLimitReached': '已达到工具循环上限（{limit} 次迭代）。你可以在此对话中继续，正在运行的终端任务不会停止。',
   'ai.chat.continue': '继续',
   'ai.chat.attachmentContentUnavailable': '附件内容未保留在此设备',
+  'ai.chat.attachmentTooLarge': '附件太大了（上限 {limit}），请换一个更小的文件。',
   'ai.chat.deliveredTextFile.source': '文件正文已包含在回复中',
   'ai.chat.deliveredTextFile.preview': '预览',
   'ai.chat.deliveredTextFile.hidePreview': '收起预览',
