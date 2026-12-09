@@ -1049,9 +1049,8 @@ function createMainWindowApi(ctx) {
 
       if (isDev) {
         try {
-          const devUrl = `${getDevRendererBaseUrl(devServerUrl)}${rendererHash}`;
-          lastTargetUrl = devUrl;
-          await win.loadURL(devUrl);
+          lastTargetUrl = `${getDevRendererBaseUrl(devServerUrl)}${rendererHash}`;
+          await win.loadURL(`${getDevRendererBaseUrl(devServerUrl)}${rendererHash}`);
           win.webContents.openDevTools({ mode: "detach" });
           return win;
         } catch (e) {
@@ -1065,7 +1064,7 @@ function createMainWindowApi(ctx) {
       }
       perfTrace.mark("main:load-url");
       lastTargetUrl = `app://netcatty/index.html${rendererHash}`;
-      await win.loadURL(lastTargetUrl);
+      await win.loadURL(`app://netcatty/index.html${rendererHash}`);
       return win;
     }
 
