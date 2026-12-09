@@ -330,15 +330,16 @@ export function createRdpLockKeySynchronizer(
  * RDP keyboard event.
  *
  * For bare `CapsLock`, `NumLock`, and `ScrollLock` events, the Synchronize PDU
- * is authoritative: we invoke `synchronizeLockKeys` and do NOT forward the
- * toggle scancode, preventing IronRDP's direct `writer_tx` Synchronize PDU from
- * overtaking a queued `applyInputs()` scancode and inverting remote lock state.
+ * is authoritative: we invoke `synchronizeLockKeys` (which IronRDP serializes
+ * onto `input_events_tx` in FIFO order alongside `applyInputs()` scancodes)
+ * and do NOT forward the toggle scancode, preventing double-toggles on Windows
+ * or stuck key-down state from macOS's asymmetric CapsLock keydown/keyup events.
  *
  * When a lock key is used as a modified shortcut (Ctrl / Alt / Meta held, such
  * as Ctrl+CapsLock or Alt+CapsLock in Japanese IME), press/release scancodes
  * are forwarded as before and `synchronizeLockKeys` is NOT called on that same
- * event (avoiding the IronRDP queue race). Subsequent non-lock events still
- * perform ambient/pending lock-state synchronization if needed.
+ * event. Subsequent non-lock events still perform ambient/pending lock-state
+ * synchronization if needed.
  *
  * For all other keys, preserves existing scancode press/release forwarding and
  * syncs pending or drifted lock state before `keydown` scancodes.

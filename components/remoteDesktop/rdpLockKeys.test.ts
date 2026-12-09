@@ -972,3 +972,227 @@ test('RdpCanvasView wires lock-key synchronization on connect, focus, pointer en
   // Guard against reintroducing scancode + immediate lock-key sync on the same event.
   assert.doesNotMatch(source, /applyDeviceEvents\(\(mod\) => \[mod\.DeviceEvent\.key(?:Pressed|Released)\(scancode\)\]\);\s*if \(isLockKey\)/);
 });
+
+test('suspended IronRDP input queue preserves FIFO ordering between keystrokes and lock-key syncs', () => {
+  type QueuedFastPathEvent =
+    | { kind: 'scancode'; phase: 'down' | 'up'; scancode: number }
+    | { kind: 'sync'; scrollLock: boolean; numLock: boolean; capsLock: boolean; kanaLock: boolean };
+
+  // Models IronRDP's `input_events_tx` queue while `Session::run()` is paused
+  // (e.g. cooperative yield in 0001-session-responsiveness.patch or reactivation).
+  const inputQueue: QueuedFastPathEvent[] = [];
+  const session: RdpLockKeySyncSession = {
+    synchronizeLockKeys(scrollLock, numLock, capsLock, kanaLock) {
+      inputQueue.push({ kind: 'sync', scrollLock, numLock, capsLock, kanaLock });
+    },
+  };
+  const sendDown = (scancode: number) => inputQueue.push({ kind: 'scancode', phase: 'down', scancode });
+  const sendUp = (scancode: number) => inputQueue.push({ kind: 'scancode', phase: 'up', scancode });
+
+  const sync = createRdpLockKeySynchronizer({ isMac: false });
+  sync.onSessionReady(session);
+
+  // Seed initial state: CapsLock OFF, NumLock ON.
+  sync.syncFromEvent(session, makeModifierEvent({ capsLock: false, numLock: true }), { force: true });
+
+  // While consumer is suspended: type 'a', enable CapsLock, type 'b', disable CapsLock, type 'c'.
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'KeyA', key: 'a', capsLock: false, numLock: true }), {
+    phase: 'keydown',
+    scancode: 0x001e,
+    sendScancode: sendDown,
+  });
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'KeyA', key: 'a', capsLock: false, numLock: true }), {
+    phase: 'keyup',
+    scancode: 0x001e,
+    sendScancode: sendUp,
+  });
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'CapsLock', key: 'CapsLock', capsLock: true, numLock: true }), {
+    phase: 'keydown',
+    repeat: false,
+    scancode: 0x003a,
+    sendScancode: sendDown,
+  });
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'KeyB', key: 'B', capsLock: true, numLock: true }), {
+    phase: 'keydown',
+    scancode: 0x0030,
+    sendScancode: sendDown,
+  });
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'KeyB', key: 'B', capsLock: true, numLock: true }), {
+    phase: 'keyup',
+    scancode: 0x0030,
+    sendScancode: sendUp,
+  });
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'CapsLock', key: 'CapsLock', capsLock: false, numLock: true }), {
+    phase: 'keydown',
+    repeat: false,
+    scancode: 0x003a,
+    sendScancode: sendDown,
+  });
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'KeyC', key: 'c', capsLock: false, numLock: true }), {
+    phase: 'keydown',
+    scancode: 0x002e,
+    sendScancode: sendDown,
+  });
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'KeyC', key: 'c', capsLock: false, numLock: true }), {
+    phase: 'keyup',
+    scancode: 0x002e,
+    sendScancode: sendUp,
+  });
+
+  // Also test NumLock transition: Numpad1 (digit '1') -> NumLock OFF -> Numpad1 (navigation 'End').
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'Numpad1', key: '1', capsLock: false, numLock: true }), {
+    phase: 'keydown',
+    scancode: 0x004f,
+    sendScancode: sendDown,
+  });
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'NumLock', key: 'NumLock', capsLock: false, numLock: false }), {
+    phase: 'keydown',
+    repeat: false,
+    scancode: 0x0045,
+    sendScancode: sendDown,
+  });
+  dispatchRdpKeyboardInput(sync, session, makeModifierEvent({ code: 'Numpad1', key: 'End', capsLock: false, numLock: false }), {
+    phase: 'keydown',
+    scancode: 0x004f,
+    sendScancode: sendDown,
+  });
+
+  // Resume suspended consumer and simulate remote Windows RDP key translation.
+  let remoteCaps = false;
+  let remoteNum = false;
+  const remoteOutput: string[] = [];
+  for (const item of inputQueue) {
+    if (item.kind === 'sync') {
+      remoteCaps = item.capsLock;
+      remoteNum = item.numLock;
+    } else if (item.phase === 'down') {
+      if (item.scancode === 0x001e) remoteOutput.push(remoteCaps ? 'A' : 'a');
+      if (item.scancode === 0x0030) remoteOutput.push(remoteCaps ? 'B' : 'b');
+      if (item.scancode === 0x002e) remoteOutput.push(remoteCaps ? 'C' : 'c');
+      if (item.scancode === 0x004f) remoteOutput.push(remoteNum ? '1' : 'End');
+    }
+  }
+
+  assert.deepEqual(remoteOutput, ['a', 'B', 'c', '1', 'End']);
+});
+
+test('cross-platform JSDOM KeyboardEvent/MouseEvent smoke: Linux X11 rollover, Windows, macOS, focus/viewOnly/reconnect', () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const { KeyboardEvent, MouseEvent } = dom.window;
+
+  // 1. Linux X11: CapsLock keydown reports pre-toggle false; rollover KeyA before keyup reports true.
+  {
+    const log: string[] = [];
+    const session: RdpLockKeySyncSession = {
+      synchronizeLockKeys(_s, num, caps) {
+        log.push(`sync:num=${Number(num)},caps=${Number(caps)}`);
+      },
+    };
+    const sync = createRdpLockKeySynchronizer({ isMac: false });
+    sync.onSessionReady(session);
+
+    sync.syncFromEvent(session, new MouseEvent('mouseenter', { modifierNumLock: true, modifierCapsLock: false }), {
+      force: true,
+    });
+    // X11 CapsLock keydown still reports capsLock=false.
+    dispatchRdpKeyboardInput(
+      sync,
+      session,
+      new KeyboardEvent('keydown', { code: 'CapsLock', key: 'CapsLock', modifierNumLock: true, modifierCapsLock: false }),
+      { phase: 'keydown', repeat: false, scancode: 0x003a, sendScancode: (sc) => log.push(`down:${sc}`) },
+    );
+    // Rollover KeyA pressed before CapsLock keyup already sees capsLock=true -> drift syncs BEFORE KeyA scancode.
+    dispatchRdpKeyboardInput(
+      sync,
+      session,
+      new KeyboardEvent('keydown', { code: 'KeyA', key: 'A', modifierNumLock: true, modifierCapsLock: true }),
+      { phase: 'keydown', scancode: 0x001e, sendScancode: (sc) => log.push(`down:${sc}`) },
+    );
+    // CapsLock keyup confirms capsLock=true.
+    dispatchRdpKeyboardInput(
+      sync,
+      session,
+      new KeyboardEvent('keyup', { code: 'CapsLock', key: 'CapsLock', modifierNumLock: true, modifierCapsLock: true }),
+      { phase: 'keyup', scancode: 0x003a, sendScancode: (sc) => log.push(`up:${sc}`) },
+    );
+
+    assert.deepEqual(log, [
+      'sync:num=1,caps=0',
+      'sync:num=1,caps=0',
+      'sync:num=1,caps=1',
+      `down:${0x001e}`,
+      'sync:num=1,caps=1',
+    ]);
+  }
+
+  // 2. macOS + focus/viewOnly/reconnect lifecycle with real JSDOM events.
+  {
+    const calls: LockKeyCall[] = [];
+    const makeSession = (): RdpLockKeySyncSession => ({
+      synchronizeLockKeys(s, n, c, k) {
+        calls.push([s, n, c, k]);
+      },
+    });
+    const session1 = makeSession();
+    const sync = createRdpLockKeySynchronizer({ isMac: true });
+    sync.onSessionReady(session1);
+
+    // Focus change + mousemove syncs pending state with macOS NumLock defaulted to true.
+    sync.markNeedsSync();
+    assert.equal(
+      sync.syncIfPendingFromEvent(session1, new MouseEvent('mousemove', { modifierCapsLock: true, modifierNumLock: false })),
+      true,
+    );
+    // Subsequent mousemove does not spam.
+    assert.equal(
+      sync.syncIfPendingFromEvent(session1, new MouseEvent('mousemove', { modifierCapsLock: true, modifierNumLock: false })),
+      false,
+    );
+    // viewOnly suppresses sync while still recording observed state.
+    assert.equal(
+      sync.syncFromEvent(session1, new MouseEvent('mousedown', { modifierCapsLock: false, modifierNumLock: false }), {
+        viewOnly: true,
+        force: true,
+      }),
+      false,
+    );
+    // Reconnect replays latest observed state (caps=false, num=true) on the new session.
+    sync.onSessionClosed();
+    const session2 = makeSession();
+    assert.equal(sync.onSessionReady(session2), true);
+
+    assert.deepEqual(calls, [
+      [false, true, true, false],
+      [false, true, false, false],
+    ]);
+  }
+});
+
+test('vendored IronRDP WASM includes 0007 lock-key queue patch and instantiates cleanly', async () => {
+  const pkgJson = JSON.parse(
+    readFileSync(new URL('../../packages/netcatty-ironrdp-wasm/package.json', import.meta.url), 'utf8'),
+  ) as { ironrdp?: { patches?: string[] } };
+  assert.ok(
+    pkgJson.ironrdp?.patches?.includes('0007-queue-synchronize-lock-keys.patch'),
+    'packages/netcatty-ironrdp-wasm/package.json must record 0007-queue-synchronize-lock-keys.patch',
+  );
+
+  const patchText = readFileSync(
+    new URL('../../scripts/ironrdp-web-patches/0007-queue-synchronize-lock-keys.patch', import.meta.url),
+    'utf8',
+  );
+  assert.match(patchText, /enqueue_lock_key_sync\(&self\.input_events_tx/);
+
+  const wasmBytes = readFileSync(
+    new URL('../../packages/netcatty-ironrdp-wasm/ironrdp_web_bg.wasm', import.meta.url),
+  );
+  const wasmMod = await import('../../packages/netcatty-ironrdp-wasm/ironrdp_web.js');
+  wasmMod.initSync({ module: wasmBytes });
+  assert.equal(typeof wasmMod.Session.prototype.synchronizeLockKeys, 'function');
+  assert.equal(typeof wasmMod.Session.prototype.applyInputs, 'function');
+  assert.equal(typeof wasmMod.DeviceEvent.keyPressed, 'function');
+  const tx = new wasmMod.InputTransaction();
+  tx.addEvent(wasmMod.DeviceEvent.keyPressed(0x001e));
+  tx.free();
+});
+
