@@ -55,7 +55,7 @@ import {
   getPersistedAiSessionsSnapshot,
   setLatestAISessionsSnapshot,
   writeSessionsForStorage,
-  cleanupSdkAgentSessions,
+  resetReplacedAIChatSessions,
   cleanupDeletedAIChatSessions,
 } from './state/aiStateSnapshots';
 import { getAISessionsSnapshot, publishAISessionsSnapshot } from './state/aiSessionsStore';
@@ -1380,7 +1380,7 @@ async function applyAiSessionData(
     throw new Error('Unable to save downloaded AI chat history');
   }
   cleanupDeletedAIChatSessions(removedIds);
-  const cleanup = cleanupSdkAgentSessions(resetSdkSessions);
+  const cleanup = resetReplacedAIChatSessions(resetSdkSessions);
   setLatestAISessionsSnapshot(mergedSessions);
   publishAISessionsSnapshot({ ...getAISessionsSnapshot(), sessions: mergedSessions });
   emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);

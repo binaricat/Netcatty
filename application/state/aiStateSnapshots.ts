@@ -72,6 +72,20 @@ export async function cleanupSdkAgentSessions(sessionIds: string[]): Promise<voi
 }
 
 /**
+ * Reset both renderer-side Catty transcript context (SessionStateStore,
+ * compaction cache, traces, tool outputs) and main-process native SDK threads
+ * when a chat's transcript is replaced or rolled back via backup/sync.
+ */
+export async function resetReplacedAIChatSessions(sessionIds: string[]): Promise<void> {
+  if (sessionIds.length === 0) return;
+  const runtime = peekAgentRuntimeCleanup();
+  for (const sessionId of sessionIds) {
+    runtime?.clearChatTranscriptContext?.(sessionId);
+  }
+  await cleanupSdkAgentSessions(sessionIds);
+}
+
+/**
  * Session ids explicitly deleted by the user (or by an authoritative cloud
  * merge). Their disappearance from the persisted set must not trigger the
  * pre-eviction backup generation — only cap-driven drops should.

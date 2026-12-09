@@ -83,14 +83,18 @@ export class AgentRuntime {
     return scope ? { ...scope } : undefined;
   }
 
-  clearChatSession(chatSessionId: string): void {
-    setReversibleModelPrivacy(chatSessionId, false);
-    void netcattyBridge.get()?.aiPrivacyClearSession?.(chatSessionId).catch(() => {});
+  clearChatTranscriptContext(chatSessionId: string): void {
     this.toolOutputStore.prune(chatSessionId);
     this.sessionStateStore.clear(chatSessionId);
     this.traceStore.clear(chatSessionId);
     globalTwoPassCompactionCache.clear(chatSessionId);
     globalTerminalMonitorGuard.clearPrefix(`${chatSessionId}:`);
+  }
+
+  clearChatSession(chatSessionId: string): void {
+    setReversibleModelPrivacy(chatSessionId, false);
+    void netcattyBridge.get()?.aiPrivacyClearSession?.(chatSessionId).catch(() => {});
+    this.clearChatTranscriptContext(chatSessionId);
   }
 
   clearTerminalSession(terminalSessionId: string): void {

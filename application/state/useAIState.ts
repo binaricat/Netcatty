@@ -46,9 +46,9 @@ import {
   bumpDraftUploadGeneration,
   cleanupDeletedAIChatSessions,
   cleanupOrphanedAISessions,
-  cleanupSdkAgentSessions,
   flushBackupMirror,
   getAIBridge,
+  resetReplacedAIChatSessions,
   getDraftUploadGeneration,
   getPersistedAiSessionsSnapshot,
   isAiSessionsHydrationComplete,
@@ -1326,7 +1326,7 @@ export function useAIState(options?: UseAIStateOptions) {
     const syncEnabled = !!localStorageAdapter.read<{ enabled?: boolean }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.enabled;
     const next = prepareRestoredSessions(plan.sessions, syncEnabled);
     if (!writeSessionsForStorage(next)) throw new Error('Unable to save imported AI chats');
-    const cleanup = cleanupSdkAgentSessions(plan.resetNativeSessions);
+    const cleanup = resetReplacedAIChatSessions(plan.resetNativeSessions);
     sessionsRef.current = next;
     setLatestAISessionsSnapshot(next);
     setSessionsRaw(next);

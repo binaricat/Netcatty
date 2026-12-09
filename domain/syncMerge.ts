@@ -604,6 +604,7 @@ function mergeAiMessage(
   earlier: MergeableAiMessage,
   later: MergeableAiMessage,
   base?: MergeableAiMessage,
+  newerUpdatedAt = 0,
   sessionTimestampsEqual = false,
 ): MergeableAiMessage {
   const earlierRevision = earlier.updatedAt;
@@ -621,7 +622,11 @@ function mergeAiMessage(
     } else if (earlierText.startsWith(laterText) || laterText.startsWith(earlierText)) {
       preferred = earlierText.length > laterText.length ? earlier : later;
     } else if (earlierRevision !== laterRevision) {
-      preferred = earlierRevision === undefined ? later : earlier;
+      if (laterRevision !== undefined) {
+        preferred = later;
+      } else {
+        preferred = earlierRevision! > newerUpdatedAt ? earlier : later;
+      }
     } else if (sessionTimestampsEqual) {
       preferred = earlierText > laterText ? earlier : later;
     } else {
@@ -661,7 +666,7 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
       const existing = seen.get(key);
       const attachmentSource = attachmentSources?.get(key);
       seen.set(key, existing
-        ? mergeAiMessage(existing, message, baseMessages.get(key), sessionTimestampsEqual)
+        ? mergeAiMessage(existing, message, baseMessages.get(key), newer.updatedAt ?? 0, sessionTimestampsEqual)
         : attachmentSource ? retainAvailableAttachments(message, attachmentSource) : message);
     }
   }
