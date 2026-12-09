@@ -38,6 +38,33 @@ const MIN_SIZE_TILE_MARGIN = 16;
 const MIN_WINDOW_FLOOR_WIDTH = 320;
 const MIN_WINDOW_FLOOR_HEIGHT = 240;
 
+const RENDERER_CRASH_RECOVERY_MAX_RELOADS = 3;
+const RENDERER_CRASH_RECOVERY_WINDOW_MS = 60 * 1000;
+const RENDERER_CRASH_RECOVERY_DELAY_MS = 250;
+
+function isRecoverableRendererCrashReason(reason) {
+  return reason === "crashed" || reason === "oom";
+}
+
+function createCrashRecoveryTracker({
+  maxReloads = RENDERER_CRASH_RECOVERY_MAX_RELOADS,
+  windowMs = RENDERER_CRASH_RECOVERY_WINDOW_MS,
+  now = () => Date.now(),
+} = {}) {
+  let reloadTimestamps = [];
+  return {
+    tryAcquireReload() {
+      const current = now();
+      reloadTimestamps = reloadTimestamps.filter((ts) => current - ts < windowMs);
+      if (reloadTimestamps.length >= maxReloads) {
+        return { allowed: false, attempt: reloadTimestamps.length, maxReloads };
+      }
+      reloadTimestamps.push(current);
+      return { allowed: true, attempt: reloadTimestamps.length, maxReloads };
+    },
+  };
+}
+
 function pickTargetDisplay(screenModule, bounds) {
   if (!screenModule || typeof screenModule.getDisplayMatching !== "function") {
     return screenModule?.getPrimaryDisplay?.() || null;
@@ -569,9 +596,16 @@ function createMainWindowApi(ctx) {
       });
 
       const detachRemoteDesktopKeyboardGrab = attachRemoteDesktopKeyboardGrab(win);
+      let crashReloadTimer = null;
+      const crashRecovery = createCrashRecoveryTracker();
+      let lastTargetUrl = `app://netcatty/index.html${rendererHash}`;
 
       // Clear reference when the main window is destroyed
       win.on('closed', () => {
+        if (crashReloadTimer) {
+          clearTimeout(crashReloadTimer);
+          crashReloadTimer = null;
+        }
         try {
           detachRemoteDesktopKeyboardGrab?.();
         } catch {
@@ -634,6 +668,45 @@ function createMainWindowApi(ctx) {
           ), { reason: details?.reason, exitCode: details?.exitCode });
         } catch {}
         console.error("[WindowManager] Renderer process gone:", details);
+
+        if (
+          !isRecoverableRendererCrashReason(details?.reason) ||
+          isQuitting ||
+          win.isDestroyed?.() ||
+          crashReloadTimer
+        ) {
+          return;
+        }
+
+        const decision = crashRecovery.tryAcquireReload();
+        if (!decision.allowed) {
+          console.warn(
+            `[WindowManager] Skipping automatic reload after ${decision.maxReloads} renderer crashes within ${RENDERER_CRASH_RECOVERY_WINDOW_MS / 1000}s.`,
+          );
+          return;
+        }
+
+        console.warn(
+          `[WindowManager] Scheduling renderer crash recovery reload (${decision.attempt}/${decision.maxReloads})...`,
+        );
+        crashReloadTimer = setTimeout(() => {
+          crashReloadTimer = null;
+          if (isQuitting || win.isDestroyed?.() || !win.webContents || win.webContents.isDestroyed?.()) {
+            return;
+          }
+          try {
+            const currentUrl = typeof win.webContents.getURL === "function"
+              ? win.webContents.getURL()
+              : "";
+            if (currentUrl && typeof win.webContents.reload === "function") {
+              win.webContents.reload();
+            } else {
+              void Promise.resolve(win.loadURL(lastTargetUrl)).catch(() => {});
+            }
+          } catch (reloadErr) {
+            console.error("[WindowManager] Failed to reload after renderer crash:", reloadErr);
+          }
+        }, RENDERER_CRASH_RECOVERY_DELAY_MS);
       });
 
       // Prevent top-level navigation away from the app origin. If a remote origin ever
@@ -976,7 +1049,9 @@ function createMainWindowApi(ctx) {
 
       if (isDev) {
         try {
-          await win.loadURL(`${getDevRendererBaseUrl(devServerUrl)}${rendererHash}`);
+          const devUrl = `${getDevRendererBaseUrl(devServerUrl)}${rendererHash}`;
+          lastTargetUrl = devUrl;
+          await win.loadURL(devUrl);
           win.webContents.openDevTools({ mode: "detach" });
           return win;
         } catch (e) {
@@ -989,7 +1064,8 @@ function createMainWindowApi(ctx) {
         win.webContents.once("did-finish-load", () => perfTrace.mark("main:did-finish-load"));
       }
       perfTrace.mark("main:load-url");
-      await win.loadURL(`app://netcatty/index.html${rendererHash}`);
+      lastTargetUrl = `app://netcatty/index.html${rendererHash}`;
+      await win.loadURL(lastTargetUrl);
       return win;
     }
 
@@ -998,8 +1074,12 @@ function createMainWindowApi(ctx) {
 }
 
 module.exports = {
+  RENDERER_CRASH_RECOVERY_DELAY_MS,
+  RENDERER_CRASH_RECOVERY_MAX_RELOADS,
   attachDisplayMinimumSync,
+  createCrashRecoveryTracker,
   createMainWindowApi,
+  isRecoverableRendererCrashReason,
   resolveStartupBounds,
   resolveWindowMinimumSize,
   setTerminalKeyboardFocusForWindow,
