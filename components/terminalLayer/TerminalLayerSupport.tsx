@@ -730,13 +730,18 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
         if (!context) return null;
 
         const isVisible = activeTabId === tabId && activeSidePanelTab === 'ai';
+        // A visual split may route this tab to a different terminal from one
+        // click to the next. Never reuse a composer with an unflushed buffer.
+        const panelKey = context.scopeType === 'terminal' && context.scopeTargetId !== tabId
+          ? JSON.stringify([tabId, context.scopeTargetId])
+          : tabId;
 
         return (
           <div
-            key={tabId}
+            key={panelKey}
             className={cn("absolute inset-0 z-10", !isVisible && "hidden")}
           >
-            <LazyLoadBoundary name="AI side panel" resetKey={tabId}>
+            <LazyLoadBoundary name="AI side panel" resetKey={panelKey}>
               <Suspense fallback={<AIChatSidePanelFallback />}>
                 <LazyAIChatSidePanel
                     // Full list keeps fuzzy history ranking; panel areEqual only

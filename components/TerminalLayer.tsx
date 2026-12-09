@@ -2185,8 +2185,15 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       // Reject hidden/popped-out terminals (no main-window tab) and workspace
       // members (focused via their owning `workspace:<id>` scope so the active
       // chat shown in the workspace matches the clicked row).
-      if (!terminal || terminal.hiddenFromTabs || terminal.workspaceId) return false;
-      tabId = terminal.id;
+      if (!terminal || terminal.hiddenFromTabs) return false;
+      if (terminal.workspaceId) {
+        const split = workspacesRef.current.find(candidate => candidate.id === terminal.workspaceId);
+        if (!split?.layoutOnly || !collectSessionIds(split.root).includes(terminal.id)) return false;
+        onSetWorkspaceFocusedSessionRef.current?.(split.id, terminal.id);
+        tabId = split.id;
+      } else {
+        tabId = terminal.id;
+      }
     }
     setMagnifiedPanesByTab((current) => {
       const existing = current.get(tabId);
