@@ -822,19 +822,9 @@ export async function syncConvergentProvidersUnlockedImpl(
   const finalAiSessions = mergeRuntimeAiSessions(inputPayload, successfulRuntimes, cyclePayloadBaseByProvider, strategy);
   if (finalAiSessions !== undefined) mergedPayload.aiSessions = finalAiSessions;
   if (blockChatShrink(finalAiSessions, runtimes)) return results;
-  await Promise.all(successfulRuntimes.map(async (runtime) => {
-    try {
-      await persistProviderVerification(this, runtime, {
-        state: runtime.verifiedState!, file: runtime.verifiedFile!, payload: runtime.verifiedPayload!,
-      });
-    } catch (error) {
-      runtime.error = errorMessage(error);
-    }
-  }));
   if (runSignal?.aborted) {
     throw createSyncCancelledError();
   }
-  hasSuccess = successfulRuntimes.some((runtime) => !runtime.error);
   const localPayloadChanged = !cloudSyncPayloadsEqual(inputPayload, mergedPayload)
     || JSON.stringify(inputPayload.pluginSidecars ?? null)
       !== JSON.stringify(mergedPayload.pluginSidecars ?? null);
@@ -871,7 +861,20 @@ export async function syncConvergentProvidersUnlockedImpl(
     await persistReplica(this, durableBeforeVerification, now());
     updateConflictState(this, durableBeforeVerification);
   }
+  // A downloaded payload must reach the local vault before it can become a
+  // merge baseline. Otherwise Stop or a failed apply can turn a remote-only
+  // record into an apparent local deletion on the next sync.
+  await Promise.all(successfulRuntimes.map(async (runtime) => {
+    try {
+      await persistProviderVerification(this, runtime, {
+        state: runtime.verifiedState!, file: runtime.verifiedFile!, payload: runtime.verifiedPayload!,
+      });
+    } catch (error) {
+      runtime.error = errorMessage(error);
+    }
+  }));
   const conflicts = currentConflicts(hasSuccess ? canonical : durableBeforeVerification);
+  hasSuccess = successfulRuntimes.some((runtime) => !runtime.error);
   for (const runtime of runtimes) {
     if (
       runtime.verifiedState
