@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runTitleRegeneration, summarizeTitleRegeneration, type TitleRegenerationProgress } from './titleRegenerationFeedback';
+import { createTitleRegenerationStore, runTitleRegeneration, summarizeTitleRegeneration, type TitleRegenerationProgress } from './titleRegenerationFeedback';
 import type { RegenerateSessionTitleResult } from './useAIState';
+
+test('batch outcomes survive the last sidebar unsubscribing during generation', async () => {
+  const store = createTitleRegenerationStore();
+  let finish!: (result: RegenerateSessionTitleResult) => void;
+  const unsubscribe = store.subscribe(() => {});
+  const run = store.start(['chat'], new Map([['chat', 'Old']]), () => new Promise(resolve => { finish = resolve; }));
+  assert.equal(store.getSnapshot().get('chat')?.state, 'running');
+  unsubscribe();
+  await store.start(['other'], new Map(), () => { assert.fail('second batch started'); });
+  finish({ status: 'error', error: 'Model returned an empty title' });
+  await run;
+  const reopened = store.subscribe(() => {});
+  assert.deepEqual(store.getSnapshot().get('chat'), { state: 'failed', reason: 'emptyResponse' });
+  reopened();
+});
 import type { TitleDiagnosticEvent } from '../../domain/titleDiagnostics';
 
 test('the next queued item starts only when one of the two slots frees', async () => {

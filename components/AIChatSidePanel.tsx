@@ -1,6 +1,6 @@
 
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useI18n } from '../application/i18n/I18nProvider';
 import { useWindowControls } from '../application/state/useWindowControls';
@@ -57,7 +57,7 @@ import {
 } from './ai/draftSendGate';
 import { draftsByScopeEqualIgnoringComposerText, selectDraftForAgentSwitch } from '../application/state/aiDraftState';
 import { latestAIActiveSessionMapSnapshot, latestAISessionsSnapshot } from '../application/state/aiStateSnapshots';
-import { recordTitleDiagnostic, runTitleRegeneration, type TitleRegenerationProgress } from '../application/state/titleRegenerationFeedback';
+import { recordTitleDiagnostic, titleRegenerationStore } from '../application/state/titleRegenerationFeedback';
 import { sanitizeContextWindow } from '../infrastructure/ai/contextCompaction';
 import {
   buildPromptWithTerminalSelectionAttachments,
@@ -2448,24 +2448,14 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     deleteSession(sessionId);
   }, [abortControllersRef, deleteSession, stopStreamingForSession, streamingSessionIds]);
 
-  // Keep outcomes when the history drawer is closed. Hold one batch per panel
-  // so selecting a disjoint set cannot bypass the two-request limit here.
-  const titleRegenerationRunningRef = useRef(false);
-  const [titleRegenerationProgress, setTitleRegenerationProgress] =
-    useState<ReadonlyMap<string, TitleRegenerationProgress>>(new Map());
+  // The history manager is reachable from several transient sidebars.
+  const titleRegenerationProgress = useSyncExternalStore(
+    titleRegenerationStore.subscribe, titleRegenerationStore.getSnapshot, titleRegenerationStore.getSnapshot,
+  );
   const handleManagerRegenerateTitles = useCallback(async (sessionIds: string[]) => {
-    if (!regenerateSessionTitle || sessionIds.length === 0 || titleRegenerationRunningRef.current) return;
-    const ids = [...new Set(sessionIds)];
+    if (!regenerateSessionTitle || sessionIds.length === 0) return;
     const expectedTitles = new Map(sessionsRef.current.map(session => [session.id, session.title]));
-    titleRegenerationRunningRef.current = true;
-    setTitleRegenerationProgress(new Map(ids.map(id => [id, { state: 'queued' }])));
-    try {
-      await runTitleRegeneration(ids, expectedTitles, regenerateSessionTitle, (id, progress) => {
-        setTitleRegenerationProgress((current) => new Map(current).set(id, progress));
-      }, recordTitleDiagnostic);
-    } finally {
-      titleRegenerationRunningRef.current = false;
-    }
+    await titleRegenerationStore.start(sessionIds, expectedTitles, regenerateSessionTitle, recordTitleDiagnostic);
   }, [regenerateSessionTitle]);
 
   const handleManagerDeleteMany = useCallback(async (sessionIds: string[]) => {
