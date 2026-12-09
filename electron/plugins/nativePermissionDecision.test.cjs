@@ -141,6 +141,32 @@ test("native prompts share human-readable permission explanations and deny unkno
   assert.equal(prompts, 0);
 });
 
+test("native permission prompts follow the Arabic UI locale", async () => {
+  let captured;
+  const provider = createNativePermissionDecisionProvider({
+    getLocale: () => "ar",
+    dialog: {
+      async showMessageBox(options) {
+        captured = options;
+        return { response: 0 };
+      },
+    },
+  });
+  await provider(permissionRequest({ sessionId: "session-1" }));
+  assert.equal(captured.title, "طلب إذن من إضافة");
+  assert.match(captured.message, /^تطلب الإضافة Permissions الإذن filesystem\.read$/u);
+  assert.deepEqual(captured.buttons, [
+    "رفض",
+    "السماح مرة واحدة",
+    "السماح لهذه الجلسة",
+    "السماح حتى إغلاق التطبيق",
+    "السماح دائمًا",
+  ]);
+  assert.match(captured.detail, /قراءة الملفات المحلية/u);
+  assert.match(captured.detail, /\/allowed \(المجلد وما بداخله\)/u);
+  assert.equal(captured.detail.split("\n").filter((line) => line.startsWith("الإذن:")).length, 1);
+});
+
 
 test("permission parent is resolved at prompt time without forcing focus", async () => {
   const main = { name: "main" };

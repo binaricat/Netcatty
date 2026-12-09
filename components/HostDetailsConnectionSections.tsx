@@ -274,6 +274,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
         >
           <Input
             placeholder={t("hostDetails.hostname.placeholder")}
+            dir="ltr"
             value={form.hostname}
             onChange={(e) => update("hostname", e.target.value)}
             className="h-10 w-full"

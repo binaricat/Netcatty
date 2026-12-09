@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  applyDocumentLocale,
   DEFAULT_UI_LOCALE,
+  getLocaleDirection,
   getSystemLocales,
   matchSupportedLocale,
   resolveDefaultUiLocale,
@@ -140,4 +142,23 @@ test("resolveDefaultUiLocale reads global navigator when systemLocales is omitte
       delete (globalThis as Record<string, unknown>).navigator;
     }
   }
+});
+
+test("Arabic locales lay out right to left and other locales left to right", () => {
+  for (const locale of ["ar", "ar-SA", "ar_EG", " AR "]) {
+    assert.equal(getLocaleDirection(locale), "rtl", `expected ${locale} -> rtl`);
+  }
+  for (const locale of ["en", "es", "ru", "zh-CN", "zh-TW", "", null, undefined]) {
+    assert.equal(getLocaleDirection(locale), "ltr", `expected ${String(locale)} -> ltr`);
+  }
+});
+
+test("applyDocumentLocale keeps lang and dir in step when switching locales", () => {
+  const root = { lang: "", dir: "" } as unknown as HTMLElement;
+  applyDocumentLocale(root, "ar");
+  assert.equal(root.lang, "ar");
+  assert.equal(root.dir, "rtl");
+  applyDocumentLocale(root, "en");
+  assert.equal(root.lang, "en");
+  assert.equal(root.dir, "ltr");
 });

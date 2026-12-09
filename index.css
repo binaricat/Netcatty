@@ -594,6 +594,14 @@ html[data-theme-transition] *::after {
   }
 }
 
+/* RTL UI locales mirror the app chrome, but terminal grids and code editors
+   lay out columns left to right, so keep them LTR. */
+[dir="rtl"] .xterm,
+[dir="rtl"] .monaco-editor,
+[dir="rtl"] .monaco-diff-editor {
+  direction: ltr;
+}
+
 .xterm-container[data-font-smoothing="true"],
 .xterm-container[data-font-smoothing="true"] .xterm,
 .xterm-container[data-font-smoothing="true"] .xterm-screen,

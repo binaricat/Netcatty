@@ -97,7 +97,7 @@ import {
   STORAGE_KEY_SHOW_TAB_NUMBER_BADGES,
   STORAGE_KEY_DISABLE_TERMINAL_FONT_ZOOM,
 } from '../../infrastructure/config/storageKeys';
-import { resolveDefaultUiLocale, resolveSupportedLocale } from '../../infrastructure/config/i18n';
+import { applyDocumentLocale, resolveDefaultUiLocale, resolveSupportedLocale } from '../../infrastructure/config/i18n';
 import {
   addCustomKeyBindingExtra,
   areCustomKeyBindingsEqual,
@@ -1623,7 +1623,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   }, []);
 
   useLayoutEffect(() => {
-    document.documentElement.lang = uiLanguage;
+    applyDocumentLocale(document.documentElement, uiLanguage);
     const decision = shouldPersistAndBroadcastSettingChange(
       uiLanguageMutationSourceRef.current,
       persistMountedRef.current,
