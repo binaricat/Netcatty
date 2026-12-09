@@ -109,3 +109,42 @@ export function summarizeTitleRegeneration(rows: ReadonlyMap<string, TitleRegene
   }
   return summary;
 }
+
+// The history manager can be opened from any sidebar in this renderer. Keep
+// one bounded batch here so a detached/unmounted panel cannot lose outcomes.
+export function createTitleRegenerationStore() {
+  let progress: ReadonlyMap<string, TitleRegenerationProgress> = new Map();
+  let running = false;
+  const listeners = new Set<() => void>();
+  const publish = (next: ReadonlyMap<string, TitleRegenerationProgress>) => {
+    progress = next;
+    for (const listener of listeners) listener();
+  };
+  return {
+    getSnapshot: () => progress,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    async start(
+      sessionIds: readonly string[],
+      titles: Parameters<typeof runTitleRegeneration>[1],
+      run: Parameters<typeof runTitleRegeneration>[2],
+      record?: Parameters<typeof runTitleRegeneration>[4],
+    ) {
+      if (running || sessionIds.length === 0) return;
+      const ids = [...new Set(sessionIds)];
+      running = true;
+      try {
+        publish(new Map(ids.map(id => [id, { state: 'queued' }])));
+        await runTitleRegeneration(ids, titles, run, (id, outcome) => {
+          publish(new Map(progress).set(id, outcome));
+        }, record);
+      } finally {
+        running = false;
+      }
+    },
+  };
+}
+
+export const titleRegenerationStore = createTitleRegenerationStore();
