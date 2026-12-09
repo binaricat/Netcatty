@@ -64,6 +64,27 @@ const nonEmptyString = (value: unknown): string | null => {
   return trimmed ? trimmed : null;
 };
 
+const decodePercentEncodedLabel = (value: unknown): string | null => {
+  const raw = nonEmptyString(value);
+  if (!raw) return null;
+  if (!raw.includes("%")) return raw;
+  try {
+    const decoded = decodeURIComponent(raw).trim();
+    return decoded || null;
+  } catch {
+    const decoded = raw
+      .replace(/(?:%[0-9a-fA-F]{2})+/g, (segment) => {
+        try {
+          return decodeURIComponent(segment);
+        } catch {
+          return segment;
+        }
+      })
+      .trim();
+    return decoded || null;
+  }
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -115,10 +136,13 @@ const extractEmbeddedRdpTarget = (
   const tokenValue = nonEmptyString(token?.value ?? payload.value);
   const asset = isRecord(payload.asset) ? payload.asset : undefined;
   const fileName = nonEmptyString(file?.name);
-  const fileBaseName = fileName?.replace(/\.rdp$/i, "").trim() || null;
+  const rawFileBaseName = fileName?.replace(/\.rdp$/i, "").trim() || null;
+  const fileBaseName = decodePercentEncodedLabel(rawFileBaseName)
+    ?.replace(/\.rdp$/i, "")
+    .trim() || null;
 
   const label = nonEmptyString(asset?.name)
-    || nonEmptyString(payload.name)
+    || decodePercentEncodedLabel(payload.name)
     || fileBaseName
     || parsed.hostname;
   const username = parsed.username || (tokenId ? `JMS-${tokenId}` : "");
@@ -163,7 +187,9 @@ const extractJmsTarget = (
   if (!hostname || port === null) return null;
 
   const asset = isRecord(payload.asset) ? payload.asset : undefined;
-  const label = nonEmptyString(asset?.name) || nonEmptyString(payload.name) || hostname;
+  const label = nonEmptyString(asset?.name)
+    || decodePercentEncodedLabel(payload.name)
+    || hostname;
 
   return {
     protocol,

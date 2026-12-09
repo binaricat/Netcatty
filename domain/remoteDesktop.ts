@@ -1192,7 +1192,15 @@ export interface RdpNegotiatedSecurityInfo {
 }
 
 const STANDARD_RDP_ONLY_ERROR_RE =
-  /server only supports standard rdp security|ssl_not_allowed_by_server|standard rdp security is not supported/i;
+  /server only supports standard rdp security|ssl_not_allowed_by_server|standard rdp security is not supported|server selected standard_rdp_security/i;
+
+// IronRDP's ConnectionInitiationWaitConfirm returns ConnectorErrorKind::Reason
+// (mapped to IronErrorKind::General, not NegotiationFailure) when a server
+// responds with X.224 Connection Confirm selecting PROTOCOL_RDP
+// (STANDARD_RDP_SECURITY) while the client advertised Enhanced RDP Security
+// (SSL / HYBRID / HYBRID_EX).
+const STANDARD_RDP_PROTOCOL_MISMATCH_RE =
+  /client advertised [^\n]*,\s*but server selected standard_rdp_security/i;
 
 /**
  * Resolve the effective RDP security mode for a connection attempt given the
@@ -1211,23 +1219,32 @@ export function resolveEffectiveRdpSecurityMode(
 
 /**
  * Decide the next `auto`-mode negotiation fallback stage after a pre-auth
- * `NegotiationFailure`. Explicit security modes (`nla`, `tls`, `rdp`) never
- * auto-downgrade, and non-negotiation errors (e.g. wrong password) never retry.
+ * negotiation failure or X.224 initiation mismatch where the server selected
+ * `STANDARD_RDP_SECURITY`. Explicit security modes (`nla`, `tls`, `rdp`) never
+ * auto-downgrade, and auth or non-negotiation errors never retry.
  */
 export function resolveNextRdpAutoFallback(options: {
   configuredMode: RdpSecurityMode | undefined;
   currentStage: RdpAutoFallbackStage;
   isNegotiationFailure: boolean;
+  isAuthError?: boolean;
   errorMessage?: string;
 }): Exclude<RdpAutoFallbackStage, 'none'> | null {
   const mode = options.configuredMode ?? DEFAULT_RDP_SECURITY_MODE;
-  if (mode !== 'auto' || !options.isNegotiationFailure) {
+  if (mode !== 'auto' || options.isAuthError) {
     return null;
   }
   if (options.currentStage === 'rdp') {
     return null;
   }
-  if (options.errorMessage && STANDARD_RDP_ONLY_ERROR_RE.test(options.errorMessage)) {
+  const errorMessage = options.errorMessage ?? '';
+  if (!options.isNegotiationFailure) {
+    if (STANDARD_RDP_PROTOCOL_MISMATCH_RE.test(errorMessage)) {
+      return 'rdp';
+    }
+    return null;
+  }
+  if (STANDARD_RDP_ONLY_ERROR_RE.test(errorMessage)) {
     return 'rdp';
   }
   if (options.currentStage === 'none') {

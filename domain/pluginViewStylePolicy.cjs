@@ -1,7 +1,12 @@
 "use strict";
 
 // Plugin styles are untrusted: they are never inserted before this check.
-const cssTree = require("css-tree");
+// Loaded on first use: the parser is large and only plugin-drawn views need it.
+let cssTreeModule = null;
+function getCssTree() {
+  if (!cssTreeModule) cssTreeModule = require("css-tree");
+  return cssTreeModule;
+}
 const MAX_CSS_LENGTH = 128 * 1024;
 const MAX_AST_NODES = 40_000;
 const ALLOWED_AT_RULES = new Set(["media", "supports", "container", "keyframes", "-webkit-keyframes", "layer"]);
@@ -26,7 +31,7 @@ const HOST_TOKENS = new Set([
   "--border", "--input", "--ring",
   "--radius", "--font-sans", "--font-mono",
 ]);
-const decode = (name) => cssTree.ident.decode(name).toLowerCase();
+const decode = (name) => getCssTree().ident.decode(name).toLowerCase();
 const MAX_STYLESHEET_CACHE_ENTRIES = 32;
 const MAX_INLINE_STYLE_CACHE_ENTRIES = 256;
 const validatedStylesheetCache = new Map();
@@ -56,6 +61,7 @@ function validatePluginCss(source, context = "stylesheet") {
   const cache = context === "stylesheet" ? validatedStylesheetCache : validatedInlineStyleCache;
   const cached = getCachedCss(cache, source);
   if (cached !== undefined) return cached;
+  const cssTree = getCssTree();
   let ast;
   try { ast = cssTree.parse(source, { context, parseCustomProperty: true, positions: false }); }
   catch { throw new TypeError("Invalid plugin stylesheet"); }

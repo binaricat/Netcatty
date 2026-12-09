@@ -5,11 +5,14 @@ import test from "node:test";
 import { idleThemeUserIntent, resolveGlobalTerminalAppearance } from "../../domain/terminalAppearanceRuntime.ts";
 import {
   hasPersistedAppearanceChanged,
+  isStaleStorageEventValue,
   resolveAppearanceStorageEvent,
   resolveAppearanceSyncState,
   resolveIncomingAppearanceValue,
+  shouldPersistAndBroadcastSettingChange,
   type AppearanceState,
   type AppearanceRenderSnapshot,
+  type SettingMutationSource,
   type StoredAppearanceValues,
 } from "./appearanceSync.ts";
 import {
@@ -352,7 +355,7 @@ test("cloud sync rehydrate picks up follow-app terminal theme from storage", () 
   const stateSource = readFileSync(new URL("./useSettingsState.ts", import.meta.url), "utf8");
   const rehydrateIndex = stateSource.indexOf("const rehydrateAllFromStorage = useCallback(() => {");
   assert.ok(rehydrateIndex >= 0, "rehydrateAllFromStorage must exist");
-  const nextCallbackIndex = stateSource.indexOf("}, [applyIncomingCustomKeyBindings", rehydrateIndex);
+  const nextCallbackIndex = stateSource.indexOf("customThemeStore.loadFromStorage();", rehydrateIndex);
   assert.ok(nextCallbackIndex > rehydrateIndex, "rehydrate callback body must be bounded");
   const rehydrateBody = stateSource.slice(rehydrateIndex, nextCallbackIndex);
   assert.match(
@@ -362,7 +365,152 @@ test("cloud sync rehydrate picks up follow-app terminal theme from storage", () 
   );
   assert.match(
     rehydrateBody,
-    /setFollowAppTerminalThemeState/,
-    "rehydrate must update React follow-app state from storage after cloud sync",
+    /applyIncomingFollowAppTerminalTheme/,
+    "rehydrate must update React follow-app state from storage after cloud sync without echoing",
   );
+});
+
+test("shouldPersistAndBroadcastSettingChange suppresses incoming writes and IPC echoes", () => {
+  assert.deepEqual(
+    shouldPersistAndBroadcastSettingChange("incoming", true),
+    { shouldPersist: false, shouldBroadcast: false, nextSource: "local" },
+  );
+  assert.deepEqual(
+    shouldPersistAndBroadcastSettingChange("incoming", false),
+    { shouldPersist: false, shouldBroadcast: false, nextSource: "local" },
+  );
+  assert.deepEqual(
+    shouldPersistAndBroadcastSettingChange("local", true),
+    { shouldPersist: true, shouldBroadcast: true, nextSource: "local" },
+  );
+  assert.deepEqual(
+    shouldPersistAndBroadcastSettingChange("local", false),
+    { shouldPersist: true, shouldBroadcast: false, nextSource: "local" },
+  );
+});
+
+test("isStaleStorageEventValue detects superseded StorageEvent snapshots", () => {
+  assert.equal(isStaleStorageEventValue("light", "dark"), true);
+  assert.equal(isStaleStorageEventValue("dark", "dark"), false);
+  assert.equal(isStaleStorageEventValue("dark", null), false);
+});
+
+test("rapid 20-theme switching oscillates without echo suppression and converges cleanly with it", () => {
+  const themeSequence = Array.from({ length: 20 }, (_, i) => `theme-${i + 1}`);
+
+  const simulateRapidSwitches = (
+    decide: (source: SettingMutationSource, mounted: boolean) => {
+      shouldPersist: boolean;
+      shouldBroadcast: boolean;
+      nextSource: SettingMutationSource;
+    },
+    filterStaleStorage: boolean,
+  ) => {
+    let winA = "theme-0";
+    let winB = "theme-0";
+    let sourceA: SettingMutationSource = "local";
+    let sourceB: SettingMutationSource = "local";
+    let storage = "theme-0";
+
+    const ipcQueue: Array<{ to: "A" | "B"; value: string }> = [];
+    const storageQueue: Array<{ to: "A" | "B"; newValue: string }> = [];
+    const historyA: string[] = [];
+    const historyB: string[] = [];
+    let echoFromB = 0;
+
+    const flushEffect = (win: "A" | "B") => {
+      const source = win === "A" ? sourceA : sourceB;
+      const value = win === "A" ? winA : winB;
+      const decision = decide(source, true);
+      if (win === "A") sourceA = decision.nextSource;
+      else sourceB = decision.nextSource;
+
+      if (decision.shouldPersist && storage !== value) {
+        storage = value;
+        storageQueue.push({ to: win === "A" ? "B" : "A", newValue: value });
+      }
+      if (decision.shouldBroadcast) {
+        if (win === "B") echoFromB += 1;
+        ipcQueue.push({ to: win === "A" ? "B" : "A", value });
+      }
+    };
+
+    const setLocalA = (value: string) => {
+      if (winA === value) return;
+      sourceA = "local";
+      winA = value;
+      historyA.push(value);
+      flushEffect("A");
+    };
+
+    const applyIncoming = (win: "A" | "B", value: string) => {
+      if (win === "A") {
+        if (winA === value) return;
+        sourceA = "incoming";
+        winA = value;
+        historyA.push(value);
+        flushEffect("A");
+      } else {
+        if (winB === value) return;
+        sourceB = "incoming";
+        winB = value;
+        historyB.push(value);
+        flushEffect("B");
+      }
+    };
+
+    // Rapidly fire 20 switches in Window A while interleaving in-flight IPC/storage delivery.
+    for (let i = 0; i < themeSequence.length; i += 1) {
+      setLocalA(themeSequence[i]);
+      if (i % 3 === 1 && ipcQueue.length > 0) {
+        const msg = ipcQueue.shift()!;
+        applyIncoming(msg.to, msg.value);
+      }
+    }
+
+    // Drain remaining IPC & storage queues with a cap to catch infinite ping-pong.
+    let steps = 0;
+    const MAX_STEPS = 200;
+    while ((ipcQueue.length > 0 || storageQueue.length > 0) && steps < MAX_STEPS) {
+      steps += 1;
+      if (ipcQueue.length > 0) {
+        const msg = ipcQueue.shift()!;
+        applyIncoming(msg.to, msg.value);
+      } else if (storageQueue.length > 0) {
+        const ev = storageQueue.shift()!;
+        if (filterStaleStorage && isStaleStorageEventValue(ev.newValue, storage)) {
+          continue;
+        }
+        applyIncoming(ev.to, ev.newValue);
+      }
+    }
+
+    return {
+      winA,
+      winB,
+      storage,
+      historyA,
+      historyB,
+      echoFromB,
+      hitLoopCap: steps >= MAX_STEPS,
+    };
+  };
+
+  // Legacy behavior: always persists and rebroadcasts on incoming updates -> infinite loop.
+  const legacy = simulateRapidSwitches(
+    () => ({ shouldPersist: true, shouldBroadcast: true, nextSource: "local" }),
+    false,
+  );
+  assert.equal(legacy.hitLoopCap, true, "legacy always-echo behavior should hit the loop cap");
+  assert.ok(legacy.echoFromB > 0, "legacy behavior should echo from Window B");
+  assert.ok(legacy.historyA.length > themeSequence.length, "Window A should oscillate after rapid switches");
+
+  // Fixed behavior: incoming updates never overwrite storage or echo over IPC -> zero echoes, clean convergence.
+  const fixed = simulateRapidSwitches(shouldPersistAndBroadcastSettingChange, true);
+  assert.equal(fixed.hitLoopCap, false);
+  assert.equal(fixed.echoFromB, 0);
+  assert.equal(fixed.winA, "theme-20");
+  assert.equal(fixed.winB, "theme-20");
+  assert.equal(fixed.storage, "theme-20");
+  assert.deepEqual(fixed.historyA, themeSequence);
 });

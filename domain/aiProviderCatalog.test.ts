@@ -19,7 +19,7 @@ test('PROVIDER_CATALOG covers every AIProviderId exactly once', () => {
   assert.equal(new Set(catalogIds).size, catalogIds.length);
 });
 
-test('sponsor section leads the grouped catalog and includes HuaLongAI', () => {
+test('sponsor section leads the grouped catalog and includes HuaLongAI and ZhenAPI', () => {
   const sections = groupProviderCatalog(PROVIDER_CATALOG);
   assert.equal(sections[0]?.category, 'sponsor');
   assert.deepEqual(
@@ -30,6 +30,11 @@ test('sponsor section leads the grouped catalog and includes HuaLongAI', () => {
   assert.equal(hualong.isSponsor, true);
   assert.equal(hualong.sponsorUrl, 'https://netcatty.hualong-ai.com/');
   assert.equal(hualong.domain, 'api.hualong.online');
+
+  const zhenapi = PROVIDER_CATALOG_BY_ID.zhenapi;
+  assert.equal(zhenapi.isSponsor, true);
+  assert.equal(zhenapi.sponsorUrl, 'https://zhenapi.ai/p/netcatty');
+  assert.equal(zhenapi.domain, 'api.zhenapi.ai');
 });
 
 test('filterProviderCatalog matches by alias, domain, localized name, and multi-token query', () => {
@@ -51,12 +56,15 @@ test('filterProviderCatalog matches by alias, domain, localized name, and multi-
 
   const multiToken = filterProviderCatalog(PROVIDER_CATALOG, 'hualong claude', PROVIDER_PRESETS);
   assert.deepEqual(multiToken.map((e) => e.providerId), ['hualong']);
+
+  const zhenByDomain = filterProviderCatalog(PROVIDER_CATALOG, 'zhenapi.ai', PROVIDER_PRESETS);
+  assert.deepEqual(zhenByDomain.map((e) => e.providerId), ['zhenapi']);
 });
 
 test('countProviderCatalogByTab returns accurate per-category and total counts', () => {
   const counts = countProviderCatalogByTab(PROVIDER_CATALOG);
   assert.equal(counts.all, PROVIDER_CATALOG.length);
-  assert.equal(counts.sponsor, 1);
+  assert.equal(counts.sponsor, 2);
   assert.equal(counts.official, 3);
   assert.equal(counts.gateway, 2);
   assert.equal(counts.cn, 6);

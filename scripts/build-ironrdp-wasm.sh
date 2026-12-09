@@ -224,7 +224,10 @@ package_output() {
       "0003-rdpdr-drives-and-multimonitor.patch",
       "0004-standard-rdp-security.patch",
       "0005-license-request-fallback-public-key.patch",
-      "0006-tolerate-late-font-map.patch"
+      "0006-tolerate-late-font-map.patch",
+      "0007-queue-synchronize-lock-keys.patch",
+      "0008-preserve-connect-leftover-and-early-fastpath.patch",
+      "0009-preserve-non-io-channel-pdus-during-activation.patch"
     ]
   }
 }
@@ -244,6 +247,9 @@ Self-contained WebAssembly build of [Devolutions/IronRDP](https://github.com/Dev
   4. \`0004-standard-rdp-security.patch\` — Fixes \`ConferenceCreateRequest\` GCC \`connectPDU\` PER length encoding, raises \`ServerSecurityData\` certificate size limits, and adds Standard RDP Security (MS-RDPBCGR 5.3) with 40/56/128-bit RC4 (standard & salted MAC, 4096-packet key update) and FIPS (3DES-EDE3-CBC + HMAC-SHA1) across Slow-Path, Fast-Path, and Deactivation-Reactivation, plus \`security_info_callback\`.
   5. \`0005-license-request-fallback-public-key.patch\` — Reuses the server public key from Standard RDP Server Security Data when the Server License Request omits its certificate, for both new and cached license responses.
   6. \`0006-tolerate-late-font-map.patch\` — Tolerates a Font Map PDU after connection finalization.
+  7. \`0007-queue-synchronize-lock-keys.patch\` — Routes \`Session::synchronize_lock_keys\` through \`input_events_tx\` (\`RdpInputEvent::FastPath\`) so lock-key Synchronize PDUs preserve strict FIFO ordering with queued \`apply_inputs\` scancodes across cooperative yields and reactivation.
+  8. \`0008-preserve-connect-leftover-and-early-fastpath.patch\` — Preserves buffered \`LocalFuturesFramed\` leftover bytes across the \`connect()\` to \`Session::run()\` handoff (preventing framing and stream-cipher desync when servers like xrdp pipeline initial frames behind Font Map) and decrypts/discards early Fast-Path frames during Standard RDP connection finalization.
+  9. \`0009-preserve-non-io-channel-pdus-during-activation.patch\` — Buffers interleaved non-I/O-channel PDUs (negotiated static virtual channels such as \`rdpdr\`/\`drdynvc\` and message-channel PDUs such as \`Heartbeat\`) in FIFO order during initial activation and Deactivation-Reactivation instead of passing them to \`ShareControlHeader::decode\` (fixes JumpServer Razor / FreeRDP proxy \`invalid pdu_type at offset 6\`).
 
 ## Rebuilding
 

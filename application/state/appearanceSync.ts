@@ -48,6 +48,61 @@ export type AppearanceStorageEventResolution = {
   next: AppearanceState;
 };
 
+export type SettingMutationSource = 'local' | 'incoming';
+
+export type AppearanceMutationSources = {
+  theme: SettingMutationSource;
+  lightUiThemeId: SettingMutationSource;
+  darkUiThemeId: SettingMutationSource;
+  accentMode: SettingMutationSource;
+};
+
+export type SettingSyncDecision = {
+  shouldPersist: boolean;
+  shouldBroadcast: boolean;
+  nextSource: SettingMutationSource;
+};
+
+/**
+ * Decide whether a settings state transition should write back to shared
+ * localStorage and/or broadcast over cross-window IPC.
+ *
+ * Incoming cross-window updates (IPC, storage events, or cloud-sync rehydrate)
+ * must neither overwrite localStorage (which may already contain a newer write
+ * from the originating window and would trigger spurious storage events) nor
+ * rebroadcast over IPC -- otherwise rapid theme switches ping-pong indefinitely
+ * between open windows (#4565).
+ */
+export function shouldPersistAndBroadcastSettingChange(
+  mutationSource: SettingMutationSource,
+  persistMounted: boolean,
+): SettingSyncDecision {
+  if (mutationSource === 'incoming') {
+    return {
+      shouldPersist: false,
+      shouldBroadcast: false,
+      nextSource: 'local',
+    };
+  }
+  return {
+    shouldPersist: true,
+    shouldBroadcast: persistMounted,
+    nextSource: 'local',
+  };
+}
+
+/**
+ * Returns true when a queued cross-window StorageEvent carries an older
+ * snapshot that has already been superseded by a newer committed value in
+ * shared localStorage.
+ */
+export function isStaleStorageEventValue(
+  eventNewValue: string | null,
+  currentStoredValue: string | null,
+): boolean {
+  return currentStoredValue !== null && eventNewValue !== currentStoredValue;
+}
+
 export function hasPersistedAppearanceChanged(
   previous: AppearanceRenderSnapshot,
   current: AppearanceRenderSnapshot,
