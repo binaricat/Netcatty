@@ -590,7 +590,10 @@ function chooseAiTitle<T extends MergeableAiSession>(newer: T, older: T, base?: 
     if (newer.title === base.title) return older;
     if (older.title === base.title) return newer;
   }
-  if (olderRevision !== newerRevision) return olderRevision > newerRevision ? older : newer;
+  if (olderRevision !== newerRevision) {
+    if (newerRevision > 0) return newer;
+    return olderRevision > (newer.updatedAt ?? 0) ? older : newer;
+  }
   if (newerRevision > 0 && newer.title !== older.title) {
     return (older.title ?? '') > (newer.title ?? '') ? older : newer;
   }
@@ -601,6 +604,7 @@ function mergeAiMessage(
   earlier: MergeableAiMessage,
   later: MergeableAiMessage,
   base?: MergeableAiMessage,
+  sessionTimestampsEqual = false,
 ): MergeableAiMessage {
   const earlierRevision = earlier.updatedAt;
   const laterRevision = later.updatedAt;
@@ -618,8 +622,10 @@ function mergeAiMessage(
       preferred = earlierText.length > laterText.length ? earlier : later;
     } else if (earlierRevision !== laterRevision) {
       preferred = earlierRevision === undefined ? later : earlier;
-    } else {
+    } else if (sessionTimestampsEqual) {
       preferred = earlierText > laterText ? earlier : later;
+    } else {
+      preferred = later;
     }
   } else if ((earlierRevision ?? 0) > (laterRevision ?? 0)) {
     preferred = earlier;
@@ -647,6 +653,7 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
     (base?.historyReset?.id === a.historyReset?.id ? base?.messages ?? [] : [])
       .map(message => [aiMessageKey(message), message]),
   );
+  const sessionTimestampsEqual = (a.updatedAt ?? 0) === (b.updatedAt ?? 0);
   const seen = new Map<string, MergeableAiMessage>();
   for (const session of historySource ? [historySource] : [older, newer]) {
     for (const message of session.messages ?? []) {
@@ -654,7 +661,7 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
       const existing = seen.get(key);
       const attachmentSource = attachmentSources?.get(key);
       seen.set(key, existing
-        ? mergeAiMessage(existing, message, baseMessages.get(key))
+        ? mergeAiMessage(existing, message, baseMessages.get(key), sessionTimestampsEqual)
         : attachmentSource ? retainAvailableAttachments(message, attachmentSource) : message);
     }
   }
