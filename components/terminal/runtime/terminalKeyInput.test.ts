@@ -157,3 +157,24 @@ test("protocol-encoded input skips line mode and local echo; Enter still ends a 
   assert.equal(passwordPrompt.current, false);
   assert.deepEqual(screen, []);
 });
+
+test("serial character mode: Backspace erases the tracked character and its full width", () => {
+  const session: Array<[string, string | undefined]> = [];
+  const screen: string[] = [];
+  const recorded: string[] = [];
+  const t: TerminalKeyInputTarget = {
+    protocol: "serial",
+    serialLocalEcho: true,
+    serialCharMode: {
+      backspace: () => ({ eraseChar: "你", cells: 2 }),
+      record: (data) => recorded.push(data),
+    },
+    writeToSession: (data, _sensitive, eraseChar) => session.push([data, eraseChar]),
+    writeToTerminal: (data) => screen.push(data),
+  };
+  writeTerminalKeyInput({ data: "你", text: true }, t);
+  writeTerminalKeyInput({ data: "\x7f" }, t);
+  assert.deepEqual(session, [["你", undefined], ["\x7f", "你"]]);
+  assert.deepEqual(recorded, ["你", "\x7f"]);
+  assert.deepEqual(screen, ["你", "\b \b\b \b"]);
+});

@@ -266,6 +266,30 @@ test("managed chats get the send-keys flag only while the setting is on", () => 
   assert.equal(flag(), undefined);
 });
 
+test("stopping the chat (session.cancel) tells the renderer to drop the keys still to be sent", async () => {
+  const { bridge, chat } = createBridge();
+  const ops = [];
+  let finishSend;
+  bridge.setVaultAgentInvoker(async (op, params) => {
+    ops.push({ op, params });
+    if (op === "terminal.sendKeys") {
+      await new Promise((resolve) => { finishSend = resolve; });
+      return { ok: false, code: "CANCELLED", sent: 1, error: "Stopped after 1 key(s): the chat was stopped." };
+    }
+    if (op === "terminal.readContext") return { ok: true, content: "$ " };
+    return { ok: true };
+  });
+  const sending = bridge.dispatchBuiltinRpc("netcatty/sendKeys", keys(chat));
+  while (!finishSend) await tick();
+  bridge.applyChatSessionCancelled(chat, true);
+  assert.deepEqual(ops.find((entry) => entry.op === "terminal.sendKeys.cancel")?.params, { sessionId: "ssh-1" });
+  finishSend();
+  const result = await sending;
+  assert.equal(result.code, "CANCELLED");
+  assert.equal(result.sent, 1);
+  bridge.applyChatSessionCancelled(chat, false);
+});
+
 test("the catalog marks terminal_send_keys fresh-only and MCP-only", () => {
   const capability = require("../capabilities/registry.cjs").getCapabilityByRpcMethod("netcatty/sendKeys", "builtin");
   assert.equal(capability.id, "terminal.sendKeys");

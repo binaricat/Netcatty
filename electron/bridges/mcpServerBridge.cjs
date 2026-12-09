@@ -3208,6 +3208,7 @@ function applyChatSessionCancelled(chatSessionId, cancelled) {
     cancelWorkerBackgroundJobsForSession(chatSessionId);
     clearPendingApprovals(chatSessionId);
     void cancelSftpOpsForSession(chatSessionId);
+    _sendKeysHandler?.cancelForChat(chatSessionId);
   } else {
     setChatSessionCancelled(chatSessionId, false);
   }

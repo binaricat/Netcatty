@@ -26,6 +26,7 @@ const SEND_KEYS_MAX_KEY_DELAY_MS = 500;
 const SEND_KEYS_SERIAL_DEFAULT_KEY_DELAY_MS = 20;
 // Renderer pacing is capped at 15 s by the codec; leave room for IPC.
 const SEND_KEYS_RENDERER_TIMEOUT_MS = 25_000;
+const SEND_KEYS_CANCEL_TIMEOUT_MS = 5000;
 
 const SEND_KEYS_DISABLED_MESSAGE =
   "terminal_send_keys is disabled. The user can enable \"Allow AI to send keystrokes\" in Settings → AI → Safety.";
@@ -171,6 +172,8 @@ function createSendKeysHandler(deps) {
   const isCancelled = deps.isCancelled || (() => false);
   // One send per session at a time: parallel tool calls must not interleave keys.
   const activeSessions = deps.activeSends;
+  /** sessionId -> { chatSessionId, webContents } while the renderer sends keys. */
+  const inFlight = new Map();
 
   async function readScreen(sessionId, params) {
     try {
@@ -224,14 +227,24 @@ function createSendKeysHandler(deps) {
     const before = wait.active ? await readScreen(sessionId, params) : null;
     wait.before = before?.ok === false ? null : before;
 
-    const written = await deps.invokeRenderer("terminal.sendKeys", {
-      sessionId,
-      actions,
-      keyDelayMs,
-    }, {
-      webContents: owner.webContents,
-      timeoutMs: SEND_KEYS_RENDERER_TIMEOUT_MS,
-    });
+    if (isCancelled(params.chatSessionId)) {
+      return { ok: false, code: "CANCELLED", error: "The chat was stopped; no keys were sent." };
+    }
+    // Recorded so a Stop (cancelForChat) can reach the renderer mid-send.
+    inFlight.set(sessionId, { chatSessionId: params.chatSessionId, webContents: owner.webContents });
+    let written;
+    try {
+      written = await deps.invokeRenderer("terminal.sendKeys", {
+        sessionId,
+        actions,
+        keyDelayMs,
+      }, {
+        webContents: owner.webContents,
+        timeoutMs: SEND_KEYS_RENDERER_TIMEOUT_MS,
+      });
+    } finally {
+      inFlight.delete(sessionId);
+    }
     if (!written || written.ok !== true) {
       return {
         ok: false,
@@ -266,7 +279,21 @@ function createSendKeysHandler(deps) {
     return result;
   }
 
-  return async function handleSendKeys(params = {}) {
+  /**
+   * Stop the chat's sends in progress: their renderers skip the keys still to
+   * be sent. Called from the bridge's chat cancellation (Stop).
+   */
+  function cancelForChat(chatSessionId) {
+    for (const [sessionId, send] of inFlight) {
+      if (!chatSessionId || send.chatSessionId !== chatSessionId) continue;
+      Promise.resolve(deps.invokeRenderer("terminal.sendKeys.cancel", { sessionId }, {
+        webContents: send.webContents,
+        timeoutMs: SEND_KEYS_CANCEL_TIMEOUT_MS,
+      })).catch(() => {});
+    }
+  }
+
+  async function handleSendKeys(params = {}) {
     if (!deps.isEnabled()) {
       return { ok: false, code: "SEND_KEYS_DISABLED", error: SEND_KEYS_DISABLED_MESSAGE };
     }
@@ -348,7 +375,9 @@ function createSendKeysHandler(deps) {
     } finally {
       activeSessions.delete(sessionId);
     }
-  };
+  }
+
+  return Object.assign(handleSendKeys, { cancelForChat });
 }
 
 module.exports = {

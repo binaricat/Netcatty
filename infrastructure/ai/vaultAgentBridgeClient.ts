@@ -1,5 +1,5 @@
 import { readScreenContext } from "../scripts/screenSnapshotRegistry";
-import { sendTerminalKeys } from "./terminalKeySenderRegistry";
+import { cancelTerminalKeySend, sendTerminalKeys } from "./terminalKeySenderRegistry";
 import {
   captureRemoteDesktopFrame,
   getCapturedRemoteDesktopFrame,
@@ -1701,8 +1701,10 @@ export function shouldBypassVaultAgentSerialization(
     op === 'session.reconnect'
     || op === 'session.inspectRecovery'
     || op === 'remoteDesktop.readScreen'
-    // Keystrokes answer a waiting program; never queue them behind vault work.
+    // Keystrokes answer a waiting program; never queue them behind vault work,
+    // and a Stop must reach a send in progress.
     || op === 'terminal.sendKeys'
+    || op === 'terminal.sendKeys.cancel'
   ) return true;
   if (op !== 'scripts.run' && op !== 'snippets.run') return false;
   return parseOptionalBoolean(params.wait) ?? false;
@@ -1811,6 +1813,8 @@ export async function dispatchVaultAgentBridgeRequest(
         ? await handleTerminalContextRead(safeParams)
         : op === 'terminal.sendKeys'
           ? await handleTerminalSendKeys(safeParams)
+        : op === 'terminal.sendKeys.cancel'
+          ? { ok: true, cancelled: typeof safeParams.sessionId === 'string' && cancelTerminalKeySend(safeParams.sessionId) }
         : op === 'remoteDesktop.readScreen'
           ? await handleRemoteDesktopScreenRead(safeParams)
           : activeHandler ? await activeHandler(op, safeParams)

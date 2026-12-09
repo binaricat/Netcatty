@@ -1503,6 +1503,32 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       : null
   );
 
+  // Serial character mode: the keyboard path's tracking of the typed line, so
+  // an injected Backspace erases a whole character like a real one.
+  const serialKeyTyping = {
+    backspace: () => {
+      if (!ctx.commandBufferRef.current || !lastInputWasPrintable) return { cells: 1 };
+      const lastChar = getLastChar(ctx.commandBufferRef.current);
+      return {
+        cells: stringCellWidth(lastChar, term),
+        ...(ctx.serialByteOrientedBackspace === true ? { eraseChar: lastChar } : {}),
+      };
+    },
+    record: (data: string) => {
+      if (data === "\x7f" || data === "\b") {
+        ctx.commandBufferRef.current = removeLastChar(ctx.commandBufferRef.current);
+      } else if (data === "\x15") {
+        ctx.commandBufferRef.current = "";
+        lastInputWasPrintable = true;
+      } else if (isPrintableInput(data) || /[\r\n]/.test(data)) {
+        recordSerialTextInput(data);
+      } else {
+        // An escape sequence or control key: the cursor may have moved.
+        lastInputWasPrintable = false;
+      }
+    },
+  };
+
   const writeKeyInput = (input: TerminalKeyInput) => {
     const id = ctx.sessionRef.current;
     if (!id) return false;
@@ -1522,7 +1548,12 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
         const kitty = kittyKeyEncoder();
         return kitty ? encodeKeyInputForKitty(chunk, kitty, term.modes.applicationCursorKeysMode) : chunk.data;
       },
-      writeToSession: (nextData, sensitive) => ctx.terminalBackend.writeToSession(id, nextData, { sensitive }),
+      serialCharMode: ctx.host.protocol === "serial" && !ctx.serialLineMode ? serialKeyTyping : undefined,
+      writeToSession: (nextData, sensitive, serialEraseChar) => ctx.terminalBackend.writeToSession(
+        id,
+        nextData,
+        serialEraseChar === undefined ? { sensitive } : { sensitive, serialEraseChar },
+      ),
       writeToTerminal: writeLocalTerminalData,
       notifyUserInput: () => ctx.terminalBackend.notifyUserInput?.(id),
     });

@@ -82,7 +82,8 @@ for it exactly as the keyboard would send them, including Ctrl+C. Windows ConPTY
 win32-input-mode keeps the legacy bytes, which ConPTY still parses. Keys are sent as user input: they disarm the
 post-Ctrl+C output gate, take over telnet/serial auto-login, and are marked sensitive
 at a password prompt so session logs skip them. They get the keyboard's transport
-handling (serial line mode buffers until Enter, serial/telnet local echo) but none of
+handling (serial line mode buffers until Enter, serial/telnet local echo, a Backspace
+that erases a whole multi-byte character on byte-oriented serial devices) but none of
 its user-only effects: no broadcast to other terminals, no command history, no sudo
 autofill.
 
@@ -123,9 +124,15 @@ The other way round, while a send runs no command can start on that session:
 until it ends.
 
 While actions are being sent, a real keypress (including Ctrl+C and app shortcuts) or a
-paste by the user in that terminal stops the remaining actions and returns
-`USER_PREEMPTED` with the number of keys already sent. Pressing only a modifier
-(Shift, Ctrl, Alt, Meta) does not.
+paste (keyboard, context menu or middle click) by the user in that terminal stops the
+remaining actions and returns `USER_PREEMPTED` with the number of keys already sent.
+Pressing only a modifier (Shift, Ctrl, Alt, Meta) does not, nor do automatic terminal
+replies or mouse reports. Stopping the chat drops the remaining actions too and returns
+`CANCELLED` with the number of keys already sent. Both are checked before every key
+and after every wait.
+
+A hidden tab whose terminal was hibernated is woken first, as for snippets, and stays
+awake until the last key is sent.
 
 ## Output
 

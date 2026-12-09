@@ -15,9 +15,11 @@ export type TerminalKeySendResult =
   | { ok: true; sent: number; echo: string }
   | { ok: false; code?: string; error: string; sent?: number };
 
-export type TerminalKeySender = (request: TerminalKeySendRequest) => Promise<TerminalKeySendResult>;
+/** `signal` aborts when the chat that asked for the keys is stopped. */
+export type TerminalKeySender = (request: TerminalKeySendRequest, signal: AbortSignal) => Promise<TerminalKeySendResult>;
 
 const senders = new Map<string, TerminalKeySender>();
+const inFlight = new Map<string, AbortController>();
 
 export function registerTerminalKeySender(sessionId: string, sender: TerminalKeySender): () => void {
   senders.set(sessionId, sender);
@@ -35,5 +37,19 @@ export async function sendTerminalKeys(request: TerminalKeySendRequest): Promise
       error: `Terminal session "${request.sessionId}" is not open in this window.`,
     };
   }
-  return sender(request);
+  // The main process allows one send per session, so one controller suffices.
+  const controller = new AbortController();
+  inFlight.set(request.sessionId, controller);
+  try {
+    return await sender(request, controller.signal);
+  } finally {
+    if (inFlight.get(request.sessionId) === controller) inFlight.delete(request.sessionId);
+  }
+}
+
+/** Stop the keys still to be sent to a session (the chat was stopped). */
+export function cancelTerminalKeySend(sessionId: string): boolean {
+  const controller = inFlight.get(sessionId);
+  controller?.abort();
+  return Boolean(controller);
 }

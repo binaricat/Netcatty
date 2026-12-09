@@ -118,7 +118,7 @@ import { ScriptRecordingIndicator } from "./terminal/ScriptRecordingIndicator";
 import { ScriptSaveRecordingDialog } from "./scripts/ScriptSaveRecordingDialog";
 import { registerScreenSnapshotProvider } from "@/infrastructure/scripts/screenSnapshotRegistry.ts";
 import { registerTerminalKeySender } from "@/infrastructure/ai/terminalKeySenderRegistry.ts";
-import { isUserTakeoverKey, runTerminalKeySend } from "./terminal/runtime/terminalKeySend";
+import { isUserTakeoverData, isUserTakeoverKey, runTerminalKeySend } from "./terminal/runtime/terminalKeySend";
 import {
   SCRIPT_RECORDING_LIMIT_EVENT,
   useScriptRecorder,
@@ -709,6 +709,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     kittyKeyboardProtocolEnabledForSessionRef.current;
   const isSearchOpenRef = useRef(false);
   const hibernateFileTransferActiveRef = useRef(false);
+  // terminal_send_keys calls in progress; the runtime must not hibernate mid-send.
+  const keySendActiveRef = useRef(0);
   const handleUpdateHostFromTerminal = useCallback((hostUpdate: TerminalHostUpdate) => {
     onUpdateHost?.(hostUpdate as Host);
   }, [onUpdateHost]);
@@ -2476,6 +2478,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       && canHibernateTerminalRuntimeSession(hibernateStatus, backendId)
       && !isSearchOpenRef.current
       && !hibernateFileTransferActiveRef.current
+      && keySendActiveRef.current === 0
       && !runtimeHasInlineImages()
       && hibernateEnabledRef.current
       && termRef.current === term
@@ -3298,22 +3301,32 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   // password-prompt sensitivity, the Ctrl+C interrupt path) without its
   // user-only effects such as broadcast to other terminals.
   useEffect(() => {
-    return registerTerminalKeySender(sessionId, async (request) => {
+    return registerTerminalKeySender(sessionId, async (request, signal) => {
       if (request.sessionId !== sessionId) {
         return { ok: false, error: `Key sender is registered for "${sessionId}", not "${request.sessionId}".` };
       }
-      // A real keypress or paste in this terminal hands control back to the
-      // user. Listen on the DOM: app shortcuts such as Ctrl+C are handled before
-      // xterm and never reach term.onKey.
+      // A hidden tab may be hibernated (no runtime). Wake it like a snippet
+      // does, and keep it awake until the last key is sent.
+      keySendActiveRef.current += 1;
+      let disposeOnData: { dispose(): void } | undefined;
+      let element: HTMLElement | undefined;
       let preempted = false;
-      const element = termRef.current?.element;
+      // A real keypress or paste in this terminal hands control back to the
+      // user. Keydown is read on the DOM, since app shortcuts such as Ctrl+C
+      // are handled before xterm; every paste path ends in xterm's onData.
       const onUserKey = (event: KeyboardEvent) => {
         if (isUserTakeoverKey(event.key)) preempted = true;
       };
-      const onUserPaste = () => { preempted = true; };
-      element?.addEventListener("keydown", onUserKey, true);
-      element?.addEventListener("paste", onUserPaste, true);
       try {
+        if ((!termRef.current || !sessionRef.current) && hibernatedRef.current) {
+          await wakeHibernatedRuntimeForConnectedRef.current?.().catch(() => false);
+        }
+        const term = termRef.current;
+        element = term?.element;
+        element?.addEventListener("keydown", onUserKey, true);
+        disposeOnData = term?.onData((data) => {
+          if (isUserTakeoverData(data)) preempted = true;
+        });
         // Deliberately not `automated`: these keys stand in for the user's
         // keyboard, so they disarm the post-Ctrl+C output gate, cancel pending
         // snippet writes, and take over telnet/serial auto-login like typing.
@@ -3321,6 +3334,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
           sessionId,
           isConnected: () => statusRef.current === "connected",
           isPreempted: () => preempted,
+          isCancelled: () => signal.aborted,
           applicationCursorKeys: () => termRef.current?.modes.applicationCursorKeysMode === true,
           writeKey: (input) => xtermRuntimeRef.current?.writeKeyInput(input) === true,
           writeInterrupt: (keyEvent) => xtermRuntimeRef.current?.writeKeyInterrupt(keyEvent) === true,
@@ -3328,10 +3342,13 @@ const TerminalComponent: React.FC<TerminalProps> = ({
         });
       } finally {
         element?.removeEventListener("keydown", onUserKey, true);
-        element?.removeEventListener("paste", onUserPaste, true);
+        disposeOnData?.dispose();
+        keySendActiveRef.current -= 1;
+        // A still-hidden tab may hibernate again now.
+        if (keySendActiveRef.current === 0 && !isVisibleRef.current) scheduleHibernateRetry();
       }
     });
-  }, [sessionId]);
+  }, [scheduleHibernateRetry, sessionId]);
 
   useEffect(() => {
     const startHandler = (event: Event) => {

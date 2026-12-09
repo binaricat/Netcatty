@@ -61,8 +61,21 @@ export type TerminalKeyInputTarget = {
   term?: XTerm | null;
   /** Bytes for the terminal's live keyboard mode; absent or equal to `data` for legacy input. */
   encode?: (input: TerminalKeyInput) => string;
-  /** `sensitive`: typed at a password prompt, so logs and input interceptors skip it. */
-  writeToSession: (data: string, sensitive: boolean) => void;
+  /**
+   * Serial character mode: the keyboard's tracking of the typed line, so a
+   * Backspace erases a whole character on byte-oriented devices (`eraseChar`)
+   * and its full width in the local echo (`cells`).
+   */
+  serialCharMode?: {
+    backspace: () => { eraseChar?: string; cells: number };
+    record: (data: string) => void;
+  };
+  /**
+   * `sensitive`: typed at a password prompt, so logs and input interceptors
+   * skip it. `serialEraseChar`: the character a Backspace erases (byte-oriented
+   * serial devices).
+   */
+  writeToSession: (data: string, sensitive: boolean, serialEraseChar?: string) => void;
   writeToTerminal: (data: string) => void;
   notifyUserInput?: () => void;
 };
@@ -108,9 +121,12 @@ export function writeTerminalKeyInput(input: TerminalKeyInput, target: TerminalK
     });
     return;
   }
-  writeToSession(mapTerminalBackspaceInput(data, target.backspaceBehavior));
+  const isBackspace = data === "\x7f" || data === "\b";
+  const erase = isBackspace ? target.serialCharMode?.backspace() : undefined;
+  target.writeToSession(mapTerminalBackspaceInput(data, target.backspaceBehavior), sensitive, erase?.eraseChar);
+  target.serialCharMode?.record(data);
   const echo = target.protocol === "serial" && target.serialLocalEcho
-    ? formatSerialLocalEcho(data)
+    ? formatSerialLocalEcho(data, erase?.cells)
     : target.protocol === "telnet" && target.telnetLocalEcho
       ? formatTelnetLocalEcho(data)
       : "";

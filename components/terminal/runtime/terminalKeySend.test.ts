@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { isUserTakeoverKey, runTerminalKeySend, type TerminalKeySendTarget } from "./terminalKeySend";
+import { isUserTakeoverData, isUserTakeoverKey, runTerminalKeySend, type TerminalKeySendTarget } from "./terminalKeySend";
 
 function target(overrides: Partial<TerminalKeySendTarget> = {}) {
   const writes: string[] = [];
@@ -10,6 +10,7 @@ function target(overrides: Partial<TerminalKeySendTarget> = {}) {
     sessionId: "s-1",
     isConnected: () => true,
     isPreempted: () => false,
+    isCancelled: () => false,
     applicationCursorKeys: () => false,
     writeKey: (input) => { writes.push(input.data); return true; },
     writeInterrupt: () => { writes.push("<interrupt>"); return true; },
@@ -121,4 +122,19 @@ test("key delay paces between keys, not before the first", async () => {
 test("pressing only a modifier does not count as taking over", () => {
   for (const key of ["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]) assert.equal(isUserTakeoverKey(key), false, key);
   for (const key of ["c", "Enter", "Escape", "ArrowDown", "F1", " "]) assert.equal(isUserTakeoverKey(key), true, key);
+});
+
+test("stopping the chat drops the keys still to be sent", async () => {
+  let cancelled = false;
+  const { t, writes } = target({ isCancelled: () => cancelled, pause: async () => { cancelled = true; } });
+  const result = await send([{ type: "type", text: "apt upgrade" }, { type: "wait", ms: 2000 }, { type: "key", key: "Enter" }], t);
+  assert.deepEqual(result, { ok: false, code: "CANCELLED", sent: 1, error: "Stopped after 1 key(s): the chat was stopped." });
+  assert.deepEqual(writes, ["apt upgrade"]);
+});
+
+test("typing and pastes count as taking over; terminal replies and mouse reports do not", () => {
+  for (const data of ["x", "\r", "\x1b[200~pasted\x1b[201~", "pasted text", "\x03"]) assert.equal(isUserTakeoverData(data), true, JSON.stringify(data));
+  for (const data of ["\x1b[I", "\x1b[O", "\x1b[12;40R", "\x1b[?1;2c", "\x1b[<0;10;5M", "\x1b[<35;12;7m", "\x1b[M !!"]) {
+    assert.equal(isUserTakeoverData(data), false, JSON.stringify(data));
+  }
 });

@@ -177,14 +177,48 @@ test("times out without failing: keys were sent and the screen is returned", asy
   assert.equal(result.screen.content, "still busy");
 });
 
-test("stops waiting when the chat is cancelled", async () => {
+test("stops waiting when the chat is cancelled after the keys were sent", async () => {
   let cancelled = false;
+  let reads = 0;
   const { deps } = createDeps({
-    readContext: async () => { cancelled = true; return { ok: true, content: "x", readinessContext: "" }; },
+    // The first read is the screen before the keys; cancel while waiting after them.
+    readContext: async () => { reads += 1; if (reads > 1) cancelled = true; return { ok: true, content: "x", readinessContext: "" }; },
     isCancelled: () => cancelled,
   });
   const result = await createSendKeysHandler(deps)({ chatSessionId: "c-1", sessionId: "s-1", actions: YES_ENTER, waitFor: "$ " });
   assert.equal(result.wait, "cancelled");
+});
+
+test("a stopped chat sends nothing", async () => {
+  const { deps, calls } = createDeps({ isCancelled: () => true });
+  const result = await createSendKeysHandler(deps)({ chatSessionId: "c-1", sessionId: "s-1", actions: YES_ENTER });
+  assert.equal(result.code, "CANCELLED");
+  assert.equal(calls.renderer.length, 0);
+});
+
+test("cancelForChat reaches the renderer of that chat's send in progress, and only that chat's", async () => {
+  let finish;
+  const { deps, calls } = createDeps({
+    invokeRenderer: async (op, params, options) => {
+      calls.renderer.push({ op, params, options });
+      if (op === "terminal.sendKeys") await new Promise((resolve) => { finish = resolve; });
+      return { ok: true, sent: 2, echo: "\"y\" Enter" };
+    },
+  });
+  const handler = createSendKeysHandler(deps);
+  const sending = handler({ chatSessionId: "c-1", sessionId: "s-1", actions: YES_ENTER });
+  while (!finish) await new Promise((resolve) => setImmediate(resolve));
+  handler.cancelForChat("other-chat");
+  handler.cancelForChat(undefined);
+  assert.equal(calls.renderer.filter((call) => call.op === "terminal.sendKeys.cancel").length, 0);
+  handler.cancelForChat("c-1");
+  const cancel = calls.renderer.find((call) => call.op === "terminal.sendKeys.cancel");
+  assert.deepEqual(cancel.params, { sessionId: "s-1" });
+  assert.deepEqual(cancel.options.webContents, { id: 7 }, "sent to the window that owns the terminal");
+  finish();
+  await sending;
+  handler.cancelForChat("c-1");
+  assert.equal(calls.renderer.filter((call) => call.op === "terminal.sendKeys.cancel").length, 1, "nothing in flight after the send");
 });
 
 test("timeoutMs and keyDelayMs are clamped; serial sessions default to a small key delay", async () => {

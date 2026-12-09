@@ -2,6 +2,7 @@ import { parseTerminalActions } from "../../../domain/terminalKeyCodec";
 import type { TerminalKeySendResult } from "../../../infrastructure/ai/terminalKeySenderRegistry";
 import type { TerminalKeyEvent } from "../../../domain/terminalKeyCodec";
 import type { TerminalKeyInput } from "./terminalKeyInput";
+import { isTerminalReportSequence } from "./terminalReportSequence";
 
 /** Keys that alone do not count as the user taking over a terminal_send_keys call. */
 const MODIFIER_ONLY_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]);
@@ -11,11 +12,25 @@ export function isUserTakeoverKey(key: string): boolean {
   return !MODIFIER_ONLY_KEYS.has(key);
 }
 
+/**
+ * Whether xterm input (`term.onData`) came from the user: typing and every kind
+ * of paste (context menu, middle click). Automatic replies to the program's
+ * queries and mouse reports (moving over a TUI) do not count.
+ */
+export function isUserTakeoverData(data: string): boolean {
+  if (isTerminalReportSequence(data)) return false;
+  // X10 (ESC [ M) and SGR (ESC [ < ... M/m) mouse reports.
+  if (data.startsWith("\x1b[M")) return false;
+  return !(data.startsWith("\x1b[<") && /^[0-9;]*[Mm]$/.test(data.slice(3)));
+}
+
 export type TerminalKeySendTarget = {
   sessionId: string;
   isConnected: () => boolean;
   /** True once the user has pressed a key or pasted in this terminal. */
   isPreempted: () => boolean;
+  /** True once the chat that asked for the keys was stopped. */
+  isCancelled: () => boolean;
   /** Live xterm `term.modes.applicationCursorKeysMode`. */
   applicationCursorKeys: () => boolean;
   /** Write one keystroke or typed text; false when the terminal no longer accepts input. */
@@ -28,8 +43,8 @@ export type TerminalKeySendTarget = {
 /**
  * Run terminal_send_keys actions in one terminal: validate them all first
  * (nothing is sent for an invalid call), then send them in order. Stops when
- * the user takes over or the terminal disconnects, reporting how many keys
- * were sent.
+ * the chat is stopped, the user takes over or the terminal disconnects,
+ * reporting how many keys were sent.
  */
 export async function runTerminalKeySend(
   request: { actions: unknown; keyDelayMs?: number },
@@ -45,6 +60,9 @@ export async function runTerminalKeySend(
   // Checked after every pause, so a takeover or disconnect during a wait ends
   // the call at once instead of after the remaining waits.
   const stopped = (): TerminalKeySendResult | null => {
+    if (target.isCancelled()) {
+      return { ok: false, code: "CANCELLED", sent, error: `Stopped after ${sent} key(s): the chat was stopped.` };
+    }
     if (target.isPreempted()) {
       return { ok: false, code: "USER_PREEMPTED", sent, error: `Stopped after ${sent} key(s): the user typed in the terminal. Check with the user before continuing.` };
     }
