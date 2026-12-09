@@ -34,7 +34,7 @@ import {
   setSessionView,
   updateDraftForScope,
 } from './aiDraftState';
-import { convertFilesToUploads } from './useFileUpload';
+import { convertFilesToUploads, type ConvertFilesResult } from './useFileUpload';
 import { removeProviderReferences } from './aiProviderCleanup';
 import { publishAISessionsSnapshot } from './aiSessionsStore';
 import { planSessionFork } from '../../domain/aiSessionFork';
@@ -1525,20 +1525,21 @@ export function useAIState(options?: UseAIStateOptions) {
     scopeKey: string,
     fallbackAgentId: string,
     inputFiles: File[],
-  ) => {
+  ): Promise<ConvertFilesResult> => {
     ensureDraftForScope(scopeKey, fallbackAgentId);
     const initialUploadGeneration = getDraftUploadGeneration(scopeKey);
-    const uploads = await convertFilesToUploads(inputFiles);
-    if (uploads.length === 0) return;
+    const result = await convertFilesToUploads(inputFiles);
+    if (result.uploads.length === 0) return result;
 
     if (getDraftUploadGeneration(scopeKey) !== initialUploadGeneration) {
-      return;
+      return result;
     }
 
     updateDraftIfPresent(scopeKey, (draft) => ({
       ...draft,
-      attachments: [...draft.attachments, ...uploads],
+      attachments: [...draft.attachments, ...result.uploads],
     }));
+    return result;
   }, [ensureDraftForScope, updateDraftIfPresent]);
 
   const removeDraftFile = useCallback((scopeKey: string, fallbackAgentId: string, fileId: string) => {

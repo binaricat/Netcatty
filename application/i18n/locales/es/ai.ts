@@ -5,6 +5,7 @@ export const esAiMessages: Messages = {
   'ai.chat.iterationLimitReached': 'Se alcanzó el límite del bucle de herramientas ({limit} iteraciones). Puedes continuar en este chat. Las tareas de terminal en ejecución no se detienen.',
   'ai.chat.continue': 'Continuar',
   'ai.chat.attachmentContentUnavailable': 'Contenido no disponible en este dispositivo',
+  'ai.chat.attachmentTooLarge': 'El archivo adjunto es demasiado grande (límite {limit}). Elige un archivo más pequeño.',
   'ai.chat.deliveredTextFile.source': 'Texto incluido en esta respuesta',
   'ai.chat.deliveredTextFile.preview': 'Vista previa',
   'ai.chat.deliveredTextFile.hidePreview': 'Ocultar vista previa',

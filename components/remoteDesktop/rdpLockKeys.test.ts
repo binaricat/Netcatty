@@ -959,7 +959,14 @@ test('RdpCanvasView wires lock-key synchronization on connect, focus, pointer en
   assert.match(source, /if \(!e\.nativeEvent\.isComposing && isLockKey && !isRdpLockKeyShortcutEvent\(e\)\)/);
   assert.match(source, /onMouseEnter=\{handleMouseEnter\}/);
   assert.match(source, /window\.addEventListener\('focus', handleWindowFocus\)/);
-  assert.match(source, /onFocus=\{\(\) => \{\s*lockKeySync\.markNeedsSync\(\);\s*void syncLocalClipboardToRdp\(\);\s*\}\}/);
+  assert.match(
+    source,
+    /source: 'canvas',[\s\S]*?return;\s*\}\s*lockKeySync\.markNeedsSync\(\);\s*void syncLocalClipboardToRdp\(\);/,
+  );
+  assert.match(
+    source,
+    /source: 'ime',[\s\S]*?return;\s*\}\s*lockKeySync\.markNeedsSync\(\);\s*void syncLocalClipboardToRdp\(\);/,
+  );
   // Keyboard handlers delegate to dispatchRdpKeyboardInput so lock keys use Synchronize PDU without forwarding toggle scancodes.
   assert.match(
     source,
