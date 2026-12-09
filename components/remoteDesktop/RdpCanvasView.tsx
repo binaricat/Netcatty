@@ -105,6 +105,67 @@ interface WebkitFileSystemEntryLike {
   isDirectory?: boolean;
 }
 
+export interface RdpIronErrorKindMap {
+  General: number;
+  WrongPassword: number;
+  LogonFailure: number;
+  AccessDenied: number;
+  RDCleanPath: number;
+  ProxyConnect: number;
+  NegotiationFailure: number;
+}
+
+export interface RdpConnectFailureOutcome {
+  nextFallbackStage: Exclude<RdpAutoFallbackStage, 'none'> | null;
+  message: string;
+  isAuthError: boolean;
+  kind?: number;
+}
+
+export function classifyRdpConnectFailure(
+  err: unknown,
+  errorKinds: RdpIronErrorKindMap,
+  configuredMode: NormalizedRdpConfig['securityMode'] | undefined,
+  currentStage: RdpAutoFallbackStage,
+): RdpConnectFailureOutcome {
+  const ironErr = err as { kind?: () => number; backtrace?: () => string; message?: string };
+  const kind = typeof ironErr?.kind === 'function' ? ironErr.kind() : undefined;
+  const rawMsg = typeof ironErr?.backtrace === 'function'
+    ? ironErr.backtrace()
+    : err instanceof Error
+      ? err.message
+      : String(err);
+
+  const isAuthError =
+    kind === errorKinds.WrongPassword
+    || kind === errorKinds.LogonFailure
+    || kind === errorKinds.AccessDenied;
+  const canTriggerAutoFallback =
+    kind === errorKinds.NegotiationFailure
+    || kind === errorKinds.General;
+
+  // CRITICAL: In `auto` mode, if negotiation fails BEFORE credentials are sent,
+  // step through NLA -> TLS -> Standard RDP. NEVER auto-retry on WrongPassword /
+  // LogonFailure / AccessDenied (or transport/proxy/unknown errors) to prevent
+  // Windows NLA account lockout or false downgrades!
+  const nextFallbackStage = canTriggerAutoFallback
+    ? resolveNextRdpAutoFallback({
+        configuredMode,
+        currentStage,
+        isNegotiationFailure: kind === errorKinds.NegotiationFailure,
+        isAuthError,
+        errorMessage: rawMsg,
+      })
+    : null;
+
+  return {
+    nextFallbackStage,
+    message: rawMsg.split('\n')[0] || 'RDP connection failed',
+    isAuthError,
+    kind,
+  };
+}
+
 function getDataTransferItemEntry(item: DataTransferItem): WebkitFileSystemEntryLike | null {
   const maybeItem = item as DataTransferItem & {
     webkitGetAsEntry?: () => WebkitFileSystemEntryLike | null;
@@ -1604,36 +1665,21 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           session = await builder.connect();
         } catch (err) {
           if (disposed) return;
-          const ironErr = err as { kind?: () => number; backtrace?: () => string; message?: string };
-          const kind = typeof ironErr?.kind === 'function' ? ironErr.kind() : undefined;
-          const msg = typeof ironErr?.backtrace === 'function'
-            ? ironErr.backtrace()
-            : err instanceof Error
-              ? err.message
-              : String(err);
-
-          // CRITICAL: In `auto` mode, if negotiation fails BEFORE credentials are sent,
-          // step through NLA -> TLS -> Standard RDP. NEVER auto-retry on WrongPassword /
-          // LogonFailure / AccessDenied to prevent Windows NLA account lockout!
-          const nextFallbackStage = resolveNextRdpAutoFallback({
-            configuredMode: securityMode,
-            currentStage: autoFallbackStage,
-            isNegotiationFailure: kind === mod.IronErrorKind.NegotiationFailure,
-            errorMessage: msg,
-          });
-          if (nextFallbackStage) {
-            callbacksRef.current.onNegotiationFallbackNeeded?.(nextFallbackStage);
+          const outcome = classifyRdpConnectFailure(
+            err,
+            mod.IronErrorKind,
+            securityMode,
+            autoFallbackStage,
+          );
+          if (outcome.nextFallbackStage) {
+            callbacksRef.current.onNegotiationFallbackNeeded?.(outcome.nextFallbackStage);
             return;
           }
 
-          const isAuthError =
-            kind === mod.IronErrorKind.WrongPassword
-            || kind === mod.IronErrorKind.LogonFailure
-            || kind === mod.IronErrorKind.AccessDenied;
           callbacksRef.current.onError({
-            message: msg.split('\n')[0] || 'RDP connection failed',
-            isAuthError,
-            kind,
+            message: outcome.message,
+            isAuthError: outcome.isAuthError,
+            kind: outcome.kind,
           });
           return;
         } finally {
