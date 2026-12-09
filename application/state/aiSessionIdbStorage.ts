@@ -1,4 +1,18 @@
 import type { AISession } from '../../infrastructure/ai/types';
+import { STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY } from '../../infrastructure/config/storageKeys';
+import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
+import { sanitizeOversizedSessionAttachments } from '../../domain/aiSessionAttachmentSanitizer';
+import {
+  beginPendingSessionRead,
+  clearPendingSessionRead,
+  isRecoveryStateEmpty,
+  normalizeAiSessionsIdbRecoveryState,
+  promotePendingReadToQuarantine,
+  pruneQuarantinedSessionIds,
+  quarantineSessionId,
+  removeQuarantinedSessionIds,
+  type AiSessionsIdbRecoveryState,
+} from '../../domain/aiSessionIdbRecovery';
 
 /**
  * IndexedDB persistence for AI chat sessions (issue #4123).
@@ -11,6 +25,13 @@ import type { AISession } from '../../infrastructure/ai/types';
  * IndexedDB removes both halves of that failure mode: records are written
  * per session (no global re-serialization), and there is no shared byte
  * quota to defend, so byte-driven eviction disappears entirely.
+ *
+ * Issue #4765: reading the store uses `getAllKeys()` + per-key `get(id)` with
+ * a synchronous crash-breadcrumb in localStorage (`STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY`).
+ * If a legacy oversized record crashes the renderer during `get(id)`, the next
+ * boot promotes that key into `quarantinedIds` and skips deserializing it so
+ * healthy sessions and the rest of the app load cleanly. Readable legacy
+ * sessions with >20 MiB attachments are sanitized in place.
  *
  * Layout:
  * - db `netcatty_ai_sessions`
@@ -54,6 +75,66 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
 }
 
 let openPromise: Promise<IDBDatabase> | null = null;
+/** In-process mutex so concurrent guarded reads never clobber each other's pendingReadId. */
+let guardedReadQueue: Promise<void> = Promise.resolve();
+/** Fallback recovery state for headless/Node test environments without localStorage. */
+let fallbackRecoveryState: AiSessionsIdbRecoveryState = { pendingReadId: null, quarantinedIds: [] };
+
+function hasLocalStorage(): boolean {
+  try {
+    const storage = (globalThis as { localStorage?: unknown }).localStorage;
+    return typeof storage !== 'undefined' && storage !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function readAiSessionsIdbRecoveryState(): AiSessionsIdbRecoveryState {
+  if (!hasLocalStorage()) {
+    return normalizeAiSessionsIdbRecoveryState(fallbackRecoveryState);
+  }
+  try {
+    return normalizeAiSessionsIdbRecoveryState(
+      localStorageAdapter.read<AiSessionsIdbRecoveryState>(STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY),
+    );
+  } catch {
+    return normalizeAiSessionsIdbRecoveryState(fallbackRecoveryState);
+  }
+}
+
+function writeAiSessionsIdbRecoveryState(state: AiSessionsIdbRecoveryState): void {
+  const normalized = normalizeAiSessionsIdbRecoveryState(state);
+  if (!hasLocalStorage()) {
+    fallbackRecoveryState = normalized;
+    return;
+  }
+  try {
+    if (isRecoveryStateEmpty(normalized)) {
+      localStorageAdapter.remove(STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY);
+    } else {
+      localStorageAdapter.write(STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY, normalized);
+    }
+  } catch {
+    fallbackRecoveryState = normalized;
+  }
+}
+
+export function getQuarantinedAiSessionIds(): string[] {
+  return readAiSessionsIdbRecoveryState().quarantinedIds;
+}
+
+function withGuardedReadLock<T>(operation: () => Promise<T>): Promise<T> {
+  const previous = guardedReadQueue;
+  let release!: () => void;
+  guardedReadQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return previous
+    .then(operation, operation)
+    .finally(() => {
+      release();
+    });
+}
 
 function upgradeDatabase(db: IDBDatabase) {
   if (!db.objectStoreNames.contains(AI_SESSIONS_IDB_SESSION_STORE)) {
@@ -97,15 +178,103 @@ export function openAiSessionsIdb(): Promise<IDBDatabase> {
 
 export function resetAiSessionsIdbForTests() {
   openPromise = null;
+  guardedReadQueue = Promise.resolve();
+  fallbackRecoveryState = { pendingReadId: null, quarantinedIds: [] };
+}
+
+export async function idbGetAllSessionKeys(db?: IDBDatabase): Promise<string[]> {
+  const database = db ?? await openAiSessionsIdb();
+  const transaction = database.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readonly');
+  const keys = await requestToPromise(
+    transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE).getAllKeys(),
+  );
+  return Array.isArray(keys) ? keys.map(String) : [];
+}
+
+function prepareRecoveryForKeys(existingKeys: readonly string[]): {
+  recoveryRef: { state: AiSessionsIdbRecoveryState };
+  quarantinedSet: Set<string>;
+} {
+  const initial = readAiSessionsIdbRecoveryState();
+  const promoted = promotePendingReadToQuarantine(initial);
+  if (promoted.promotedId !== null) {
+    console.warn(
+      `[AIState] Quarantined AI session "${promoted.promotedId}" after an incomplete IndexedDB read (likely renderer crash).`,
+    );
+  }
+  const pruned = pruneQuarantinedSessionIds(promoted.state, new Set(existingKeys));
+  if (pruned !== initial) {
+    writeAiSessionsIdbRecoveryState(pruned);
+  }
+  return {
+    recoveryRef: { state: pruned },
+    quarantinedSet: new Set(pruned.quarantinedIds),
+  };
+}
+
+async function readSingleSessionGuarded(
+  database: IDBDatabase,
+  id: string,
+  recoveryRef: { state: AiSessionsIdbRecoveryState },
+): Promise<{ ok: true; session: AISession | undefined } | { ok: false }> {
+  // Open the transaction before recording the crash breadcrumb so a closed-DB
+  // InvalidStateError is never misclassified as an unreadable record.
+  const transaction = database.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readonly');
+  const store = transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE);
+
+  recoveryRef.state = beginPendingSessionRead(recoveryRef.state, id);
+  writeAiSessionsIdbRecoveryState(recoveryRef.state);
+
+  try {
+    const record = await requestToPromise(store.get(id) as IDBRequest<AISession | undefined>);
+    recoveryRef.state = clearPendingSessionRead(recoveryRef.state, id);
+    writeAiSessionsIdbRecoveryState(recoveryRef.state);
+    return { ok: true, session: record };
+  } catch (error) {
+    recoveryRef.state = quarantineSessionId(recoveryRef.state, id);
+    writeAiSessionsIdbRecoveryState(recoveryRef.state);
+    console.warn(`[AIState] Quarantined AI session "${id}" after IndexedDB read error:`, error);
+    return { ok: false };
+  }
 }
 
 export async function idbGetAllSessions(db?: IDBDatabase): Promise<AISession[]> {
-  const database = db ?? await openAiSessionsIdb();
-  const transaction = database.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readonly');
-  const result = await requestToPromise(
-    transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE).getAll() as IDBRequest<AISession[]>,
-  );
-  return Array.isArray(result) ? result : [];
+  return withGuardedReadLock(async () => {
+    const database = db ?? await openAiSessionsIdb();
+    const keys = await idbGetAllSessionKeys(database);
+    const { recoveryRef, quarantinedSet } = prepareRecoveryForKeys(keys);
+
+    const sessions: AISession[] = [];
+    const sanitizedToPersist: AISession[] = [];
+    let strippedAttachmentsTotal = 0;
+
+    for (const id of keys) {
+      if (quarantinedSet.has(id)) continue;
+      const result = await readSingleSessionGuarded(database, id, recoveryRef);
+      if (!result.ok) {
+        quarantinedSet.add(id);
+        continue;
+      }
+      if (!result.session || typeof result.session !== 'object') continue;
+      const sanitized = sanitizeOversizedSessionAttachments(result.session);
+      sessions.push(sanitized.session);
+      if (sanitized.changed) {
+        sanitizedToPersist.push(sanitized.session);
+        strippedAttachmentsTotal += sanitized.strippedAttachmentCount;
+      }
+    }
+
+    if (sanitizedToPersist.length > 0) {
+      console.warn(
+        `[AIState] Stripped ${strippedAttachmentsTotal} oversized legacy attachment(s) across ${sanitizedToPersist.length} AI session(s).`,
+      );
+      await idbPutSessions(database, sanitizedToPersist).catch((error) => {
+        console.warn('[AIState] Failed to persist sanitized AI sessions:', error);
+      });
+    }
+
+    return sessions;
+  });
 }
 
 export interface AiSessionStorageUsage {
@@ -114,38 +283,51 @@ export interface AiSessionStorageUsage {
   unmeasuredCount: number;
 }
 
-/** Size of the JSON payloads in a consistent read-only snapshot of local history. */
+/**
+ * Size of the JSON payloads in local history. Uses per-key guarded reads so
+ * quarantined/oversized records are skipped instead of crashing the renderer.
+ */
 export async function measureAiSessionStorageUsage(signal: AbortSignal): Promise<AiSessionStorageUsage> {
   signal.throwIfAborted();
-  const db = await openAiSessionsIdb();
-  signal.throwIfAborted();
-  const tx = db.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readonly');
-  const request = tx.objectStore(AI_SESSIONS_IDB_SESSION_STORE).openCursor();
-  const usage = { recordCount: 0, jsonBytes: 0, unmeasuredCount: 0 };
-  const encoder = new TextEncoder();
+  return withGuardedReadLock(async () => {
+    signal.throwIfAborted();
+    const db = await openAiSessionsIdb();
+    signal.throwIfAborted();
+    const keys = await idbGetAllSessionKeys(db);
+    signal.throwIfAborted();
+    const { recoveryRef, quarantinedSet } = prepareRecoveryForKeys(keys);
 
-  return new Promise((resolve, reject) => {
-    tx.onabort = () => reject(tx.error ?? new Error('History scan aborted'));
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      if (signal.aborted) {
-        reject(signal.reason);
-        return;
+    const usage: AiSessionStorageUsage = { recordCount: 0, jsonBytes: 0, unmeasuredCount: 0 };
+    const encoder = new TextEncoder();
+
+    for (const id of keys) {
+      signal.throwIfAborted();
+      if (quarantinedSet.has(id)) {
+        usage.recordCount += 1;
+        usage.unmeasuredCount += 1;
+        continue;
       }
-      const cursor = request.result;
-      if (!cursor) {
-        resolve(usage);
-        return;
+      const result = await readSingleSessionGuarded(db, id, recoveryRef);
+      // Check abort only AFTER pendingReadId was cleared so canceling Measure
+      // never leaves a stale crash breadcrumb behind.
+      signal.throwIfAborted();
+      if (!result.ok) {
+        quarantinedSet.add(id);
+        usage.recordCount += 1;
+        usage.unmeasuredCount += 1;
+        continue;
       }
-      usage.recordCount++;
+      if (result.session === undefined) continue;
+      usage.recordCount += 1;
       try {
-        usage.jsonBytes += encoder.encode(JSON.stringify(cursor.value)).byteLength;
+        usage.jsonBytes += encoder.encode(JSON.stringify(result.session)).byteLength;
       } catch {
         // Structured clone also accepts cycles and BigInts, which JSON cannot represent.
-        usage.unmeasuredCount++;
+        usage.unmeasuredCount += 1;
       }
-      cursor.continue();
-    };
+    }
+
+    return usage;
   });
 }
 
@@ -167,12 +349,48 @@ export async function idbDeleteSessionIds(db: IDBDatabase, ids: string[]): Promi
   const store = transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE);
   for (const id of ids) store.delete(id);
   await transactionDone(transaction);
+  const current = readAiSessionsIdbRecoveryState();
+  const next = removeQuarantinedSessionIds(current, ids);
+  if (next !== current) {
+    writeAiSessionsIdbRecoveryState(next);
+  }
 }
 
 export async function idbClearSessions(db: IDBDatabase): Promise<void> {
   const transaction = db.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readwrite');
   transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE).clear();
   await transactionDone(transaction);
+  const current = readAiSessionsIdbRecoveryState();
+  if (!isRecoveryStateEmpty(current)) {
+    writeAiSessionsIdbRecoveryState({ pendingReadId: null, quarantinedIds: [] });
+  }
+}
+
+export interface DeleteQuarantinedSessionsResult {
+  deletedIds: string[];
+  remainingQuarantinedIds: string[];
+}
+
+/**
+ * Delete quarantined AI session records by key (`store.delete(id)`) without
+ * ever reading or deserializing their values, clear their quarantine state,
+ * and notify peer windows.
+ */
+export async function deleteQuarantinedAiSessionRecords(): Promise<DeleteQuarantinedSessionsResult> {
+  return withGuardedReadLock(async () => {
+    const initial = readAiSessionsIdbRecoveryState();
+    const targets = initial.quarantinedIds;
+    if (targets.length === 0) {
+      return { deletedIds: [], remainingQuarantinedIds: [] };
+    }
+    const db = await openAiSessionsIdb();
+    await idbDeleteSessionIds(db, targets);
+    publishAiSessionsIdbChange();
+    return {
+      deletedIds: [...targets],
+      remainingQuarantinedIds: getQuarantinedAiSessionIds(),
+    };
+  });
 }
 
 export async function idbGetMeta<T>(db: IDBDatabase, key: string): Promise<T | undefined> {
@@ -294,13 +512,20 @@ export async function loadOrMigrateAiSessions(
     console.warn('[AIState] IndexedDB read failed, falling back to the legacy localStorage store:', error);
     return legacyFallback(true);
   }
+  const quarantinedIds = new Set(getQuarantinedAiSessionIds());
+  const hasUnresolvedDiskSessionsWithQuarantine = (list: AISession[]) => {
+    const ids = new Set(list.map(session => session.id));
+    for (const id of quarantinedIds) ids.add(id);
+    return diskOnlySessionIds.some(id => !ids.has(id));
+  };
   let marker: AiSessionsMigrationMarker | undefined;
   try {
     marker = await idbGetMeta<AiSessionsMigrationMarker>(db, AI_SESSIONS_META_MIGRATION_KEY);
   } catch {
     marker = undefined;
   }
-  if (marker || (sessions.length > 0 && !hasUnresolvedDiskSessions(sessions))) {
+  const hasIdbRecords = sessions.length > 0 || quarantinedIds.size > 0;
+  if (marker || (hasIdbRecords && !hasUnresolvedDiskSessionsWithQuarantine(sessions))) {
     if (!marker) {
       // First boot on a store that already holds sessions (e.g. migrated by
       // a build without the marker): record one-shot completion so the
@@ -318,16 +543,20 @@ export async function loadOrMigrateAiSessions(
   // Unfinished migration (empty or partially populated IDB). The legacy key is
   // intentionally NOT removed: it stays as a read-only fallback for one
   // release.
-  const legacy = parseLegacySessions(await readLegacyRaw());
+  const legacy = parseLegacySessions(await readLegacyRaw()).map(
+    (session) => sanitizeOversizedSessionAttachments(session).session,
+  );
   // A partial migration may already have primary/chunk records in IDB. Only
-  // fill missing marked IDs; never replay stale primary data over live IDB.
+  // fill missing marked IDs; never replay stale primary data over live IDB or
+  // overwrite quarantined records.
   const existingIds = new Set(sessions.map(session => session.id));
+  for (const id of quarantinedIds) existingIds.add(id);
   const diskOnlyIds = new Set(diskOnlySessionIds);
-  const recovered = sessions.length === 0
+  const recovered = !hasIdbRecords
     ? legacy
     : legacy.filter(session => diskOnlyIds.has(session.id) && !existingIds.has(session.id));
   const merged = [...sessions, ...recovered].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-  const migrationPending = hasUnresolvedDiskSessions(merged);
+  const migrationPending = hasUnresolvedDiskSessionsWithQuarantine(merged);
   const result: AiSessionsBootLoadResult = {
     sessions: merged,
     source: sessions.length > 0 ? 'indexeddb' : merged.length > 0 ? 'legacy-localstorage' : 'none',
