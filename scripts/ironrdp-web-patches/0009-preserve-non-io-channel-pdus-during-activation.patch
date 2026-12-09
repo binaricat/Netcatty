@@ -1,0 +1,726 @@
+diff --git a/crates/ironrdp-connector/src/connection.rs b/crates/ironrdp-connector/src/connection.rs
+index 21a1eed..b1d8bc3 100644
+--- a/crates/ironrdp-connector/src/connection.rs
++++ b/crates/ironrdp-connector/src/connection.rs
+@@ -29,6 +29,10 @@ use crate::{
+ /// transport protocol: reliable + lossy UDP).
+ const MAX_MULTITRANSPORT_REQUESTS: usize = 2;
+ 
++/// Maximum number of static virtual channel PDUs buffered if the server begins
++/// sending channel data before connection activation completes.
++const MAX_DEFERRED_ACTIVATION_FRAMES: usize = 1024;
++
+ /// Size of the auto-detect header that precedes a Bandwidth Measure payload.
+ ///
+ /// `headerLength` + `headerTypeId` + `sequenceNumber` + `requestType` +
+@@ -213,6 +217,11 @@ pub struct ConnectionResult {
+     ///
+     /// `None` for Enhanced RDP Security (TLS/CredSSP/Entra) and `ENCRYPTION_LEVEL_NONE`.
+     pub standard_rdp_security: Option<StandardRdpSecurity>,
++    /// Negotiated static virtual channel X.224 frames that arrived before
++    /// connection activation completed (already decrypted when Standard RDP
++    /// Security is active). Callers should feed these to `ActiveStage` in FIFO
++    /// order before reading subsequent transport frames.
++    pub deferred_svc_frames: Vec<Vec<u8>>,
+ }
+ 
+ impl ConnectionResult {
+@@ -493,6 +502,8 @@ pub struct ClientConnector {
+     standard_rdp_security: Option<StandardRdpSecurity>,
+     /// DER public key retained from the Standard RDP Security exchange for licensing.
+     fallback_server_public_key: Option<Vec<u8>>,
++    /// Negotiated static virtual channel frames buffered while awaiting activation completion.
++    deferred_svc_frames: Vec<Vec<u8>>,
+ }
+ 
+ impl ClientConnector {
+@@ -524,6 +535,7 @@ impl ClientConnector {
+             pending_standard_security: None,
+             standard_rdp_security: None,
+             fallback_server_public_key: None,
++            deferred_svc_frames: Vec::new(),
+         }
+     }
+ 
+@@ -1677,6 +1689,38 @@ impl ClientConnector {
+             return self.step_message_channel_pdu(ctx, received_at, user_channel_id, output);
+         }
+ 
++        // Some servers and RDP proxies (e.g. FreeRDP freerdp-proxy / JumpServer Razor)
++        // open static virtual channels (such as RDPDR) and transmit channel PDUs before
++        // connection activation finishes. Those PDUs start with CHANNEL_PDU_HEADER rather
++        // than ShareControlHeader; buffer negotiated SVC frames in arrival order so the
++        // active session can process them once connected.
++        if !input.is_empty()
++            && matches!(
++                self.state,
++                ClientConnectorState::MultitransportBootstrapping { .. }
++                    | ClientConnectorState::CapabilitiesExchange { .. }
++                    | ClientConnectorState::ConnectionFinalization { .. }
++            )
++            && let Ok(ctx) = mcs::decode_send_data_indication(input)
++            && self.static_channels.get_by_channel_id(ctx.channel_id).is_some()
++        {
++            if self.deferred_svc_frames.len() >= MAX_DEFERRED_ACTIVATION_FRAMES {
++                return Err(reason_err!(
++                    "StaticVirtualChannel",
++                    "server sent more than {} static virtual channel PDUs before activation completed",
++                    MAX_DEFERRED_ACTIVATION_FRAMES,
++                ));
++            }
++            debug!(
++                channel_id = ctx.channel_id,
++                frame_len = input.len(),
++                state = self.state.name(),
++                "Buffering static virtual channel PDU received during connection activation"
++            );
++            self.deferred_svc_frames.push(input.to_vec());
++            return Ok(Written::Nothing);
++        }
++
+         let (written, next_state) = match mem::take(&mut self.state) {
+             // Invalid state
+             ClientConnectorState::Consumed => {
+@@ -2310,6 +2354,7 @@ impl ClientConnector {
+                                     compression_type: self.config.compression_type,
+                                     server_rdp_version,
+                                     standard_rdp_security: self.standard_rdp_security.take(),
++                                    deferred_svc_frames: mem::take(&mut self.deferred_svc_frames),
+                                 },
+                             }
+                         }
+@@ -3262,4 +3307,196 @@ mod tests {
+             "expected StandardRdpSecurity decrypt error, got: {err}"
+         );
+     }
++
++    #[test]
++    fn buffers_interleaved_negotiated_svc_pdus_during_activation_and_rejects_malformed_io_pdus() {
++        use core::any::TypeId;
++        use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
++        use std::borrow::Cow;
++
++        use ironrdp_core::{WriteBuf, encode_vec};
++        use ironrdp_pdu::gcc::{ChannelName, RdpVersion};
++        use ironrdp_pdu::mcs::SendDataIndication;
++        use ironrdp_pdu::rdp::capability_sets::{DemandActive, ServerDemandActive};
++        use ironrdp_pdu::rdp::client_info::CompressionType;
++        use ironrdp_pdu::rdp::finalization_messages::FontPdu;
++        use ironrdp_pdu::rdp::headers::{
++            CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu, StreamPriority,
++        };
++        use ironrdp_pdu::x224::X224;
++        use ironrdp_svc::{SvcClientProcessor, SvcMessage, SvcProcessor};
++
++        use super::{ClientConnector, ClientConnectorState, Sequence as _};
++
++        #[derive(Debug)]
++        struct TestRdpdrSvc;
++
++        ironrdp_core::impl_as_any!(TestRdpdrSvc);
++
++        impl SvcProcessor for TestRdpdrSvc {
++            fn channel_name(&self) -> ChannelName {
++                ChannelName::from_static(b"rdpdr\0\0\0")
++            }
++
++            fn process(&mut self, _payload: &[u8]) -> ironrdp_pdu::PduResult<Vec<SvcMessage>> {
++                Ok(Vec::new())
++            }
++        }
++
++        impl SvcClientProcessor for TestRdpdrSvc {}
++
++        const USER_CHANNEL_ID: u16 = 1002;
++        const IO_CHANNEL_ID: u16 = 1003;
++        const MESSAGE_CHANNEL_ID: u16 = 1004;
++        const RDPDR_CHANNEL_ID: u16 = 1005;
++        const UNKNOWN_CHANNEL_ID: u16 = 1099;
++        const SHARE_ID: u32 = 0x0001_0000;
++
++        let make_channel_frame = |channel_id: u16, user_data: Vec<u8>| -> Vec<u8> {
++            encode_vec(&X224(SendDataIndication {
++                initiator_id: USER_CHANNEL_ID,
++                channel_id,
++                user_data: Cow::Owned(user_data),
++            }))
++            .expect("encode SendDataIndication")
++        };
++
++        let make_io_frame = |pdu: ShareControlPdu| -> Vec<u8> {
++            let hdr = ShareControlHeader {
++                share_id: SHARE_ID,
++                pdu_source: USER_CHANNEL_ID,
++                share_control_pdu: pdu,
++            };
++            make_channel_frame(IO_CHANNEL_ID, encode_vec(&hdr).expect("encode ShareControlHeader"))
++        };
++
++        // Typical RDPDR Server Announce Request payload:
++        // CHANNEL_PDU_HEADER { length: 12 (0x0000_000c), flags: FIRST|LAST (0x0000_0003) }
++        // followed by RDPDR header + server announce body.
++        // Bytes [2..4] are 0x0000 (invalid ShareControlHeader pdu_type == 0 at offset 6).
++        let svc_payload_1 = vec![
++            0x0c, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x72, 0x44, 0x6e, 0x41, 0x01, 0x00, 0x0c, 0x00, 0x01,
++            0x00, 0x00, 0x00,
++        ];
++        let svc_payload_2 = vec![
++            0x0c, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x72, 0x44, 0x6e, 0x41, 0x01, 0x00, 0x0c, 0x00, 0x02,
++            0x00, 0x00, 0x00,
++        ];
++        let svc_frame_1 = make_channel_frame(RDPDR_CHANNEL_ID, svc_payload_1.clone());
++        let svc_frame_2 = make_channel_frame(RDPDR_CHANNEL_ID, svc_payload_2);
++
++        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3389));
++        let mut connector = ClientConnector::new(test_config(), addr).with_static_channel(TestRdpdrSvc);
++        connector
++            .static_channels
++            .attach_channel_id(TypeId::of::<TestRdpdrSvc>(), RDPDR_CHANNEL_ID);
++        connector.message_channel_id = Some(MESSAGE_CHANNEL_ID);
++        connector.server_rdp_version = Some(RdpVersion::V5_PLUS);
++        connector.state = ClientConnectorState::MultitransportBootstrapping {
++            io_channel_id: IO_CHANNEL_ID,
++            user_channel_id: USER_CHANNEL_ID,
++            message_channel_id: Some(MESSAGE_CHANNEL_ID),
++            requests_seen: 0,
++        };
++
++        let mut buf = WriteBuf::new();
++
++        // 1. Interleaved RDPDR PDU during MultitransportBootstrapping is buffered, not rejected.
++        let written = connector
++            .step(&svc_frame_1, None, &mut buf)
++            .expect("buffer SVC PDU during MultitransportBootstrapping");
++        assert!(written.size().is_none());
++        assert!(matches!(
++            connector.state,
++            ClientConnectorState::MultitransportBootstrapping { .. }
++        ));
++
++        // 2. Unnegotiated channel ID must still fail cleanly.
++        let unknown_frame = make_channel_frame(UNKNOWN_CHANNEL_ID, svc_payload_1.clone());
++        let err = connector
++            .step(&unknown_frame, None, &mut buf)
++            .expect_err("unknown channel must fail");
++        assert!(
++            format!("{err:?}").contains("unexpected channel"),
++            "unexpected error for unknown channel: {err:?}"
++        );
++
++        // Restore state to continue activation after testing the unknown-channel error path.
++        connector.state = ClientConnectorState::MultitransportBootstrapping {
++            io_channel_id: IO_CHANNEL_ID,
++            user_channel_id: USER_CHANNEL_ID,
++            message_channel_id: Some(MESSAGE_CHANNEL_ID),
++            requests_seen: 0,
++        };
++
++        // 3. Demand Active transitions into ConnectionFinalization.
++        let demand_active = make_io_frame(ShareControlPdu::ServerDemandActive(ServerDemandActive {
++            pdu: DemandActive {
++                source_descriptor: "jumpserver".to_owned(),
++                capability_sets: Vec::new(),
++            },
++        }));
++        buf.clear();
++        connector
++            .step(&demand_active, None, &mut buf)
++            .expect("process DemandActive");
++        assert!(matches!(
++            connector.state,
++            ClientConnectorState::ConnectionFinalization { .. }
++        ));
++
++        // Drive client finalization sends until waiting for server responses.
++        while connector.next_pdu_hint().is_none() {
++            buf.clear();
++            connector.step_no_input(&mut buf).expect("send finalization PDU");
++        }
++
++        // 4. Interleaved RDPDR PDU during ConnectionFinalization::WaitForResponse is buffered in FIFO order.
++        buf.clear();
++        let written = connector
++            .step(&svc_frame_2, None, &mut buf)
++            .expect("buffer SVC PDU during ConnectionFinalization");
++        assert!(written.size().is_none());
++        assert!(matches!(
++            connector.state,
++            ClientConnectorState::ConnectionFinalization { .. }
++        ));
++
++        // 5. FontMap finishes activation and surfaces both deferred SVC frames in exact arrival order.
++        let font_map = make_io_frame(ShareControlPdu::Data(ShareDataHeader {
++            share_data_pdu: ShareDataPdu::FontMap(FontPdu::default()),
++            stream_priority: StreamPriority::Medium,
++            compression_flags: CompressionFlags::empty(),
++            compression_type: CompressionType::K8,
++        }));
++        buf.clear();
++        connector.step(&font_map, None, &mut buf).expect("process FontMap");
++
++        let ClientConnectorState::Connected { result } = connector.state else {
++            panic!("expected Connected state after FontMap");
++        };
++        assert_eq!(result.deferred_svc_frames, vec![svc_frame_1, svc_frame_2]);
++
++        // 6. Verify a malformed PDU on io_channel_id still fails with invalid pdu_type.
++        let mut malformed_connector = ClientConnector::new(test_config(), addr).with_static_channel(TestRdpdrSvc);
++        malformed_connector
++            .static_channels
++            .attach_channel_id(TypeId::of::<TestRdpdrSvc>(), RDPDR_CHANNEL_ID);
++        malformed_connector.state = ClientConnectorState::CapabilitiesExchange {
++            connection_activation: super::ConnectionActivationSequence::new(
++                test_config(),
++                IO_CHANNEL_ID,
++                USER_CHANNEL_ID,
++            ),
++        };
++        let malformed_io_frame = make_channel_frame(IO_CHANNEL_ID, svc_payload_1);
++        buf.clear();
++        let err = malformed_connector
++            .step(&malformed_io_frame, None, &mut buf)
++            .expect_err("malformed I/O channel PDU must still fail");
++        assert!(
++            format!("{err:?}").contains("invalid pdu type"),
++            "expected invalid pdu type error, got: {err:?}"
++        );
++    }
+ }
+diff --git a/crates/ironrdp-web/src/monitor_layout_tests.rs b/crates/ironrdp-web/src/monitor_layout_tests.rs
+index 3243871..4abf8c6 100644
+--- a/crates/ironrdp-web/src/monitor_layout_tests.rs
++++ b/crates/ironrdp-web/src/monitor_layout_tests.rs
+@@ -166,8 +166,12 @@ async fn callback_receives_initial_changed_and_reactivated_layouts() {
+         camera_callback: None,
+         camera: None,
+         monitor_layout_callback: Some(callback),
++        display_control_caps_callback: None,
++        rdpdr_request_callback: None,
+         input_events_rx: RefCell::new(Some(input_events_rx)),
+         rdp_reader: RefCell::new(Some(reader)),
++        rdp_reader_leftover: RefCell::new(Some(ironrdp_futures::bytes::BytesMut::new())),
++        standard_rdp_decryptor: RefCell::new(Some(None)),
+         clipboard: RefCell::new(Some(None)),
+         printer: RefCell::new(Some(None)),
+         connection_result: RefCell::new(Some(connector::ConnectionResult {
+@@ -188,6 +192,8 @@ async fn callback_receives_initial_changed_and_reactivated_layouts() {
+             activation_factory: ConnectionActivationFactory::new(config, IO_CHANNEL_ID, USER_CHANNEL_ID),
+             compression_type: None,
+             server_rdp_version: RdpVersion::V5_PLUS,
++            standard_rdp_security: None,
++            deferred_svc_frames: Vec::new(),
+         })),
+     };
+ 
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 0fc74c7..0cacb99 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -5,6 +5,7 @@ use core::pin::Pin;
+ use core::task::{Context, Poll};
+ use core::time::Duration;
+ use std::borrow::Cow;
++use std::collections::VecDeque;
+ use std::rc::Rc;
+ 
+ use crate::canvas::Canvas;
+@@ -56,7 +57,7 @@ use ironrdp::session::image::DecodedImage;
+ use ironrdp::session::{ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason};
+ use ironrdp_core::WriteBuf;
+ use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
+-use ironrdp_futures::{FramedWrite, single_sequence_step_read};
++use ironrdp_futures::FramedWrite;
+ use ironrdp_svc::SvcProcessorMessages;
+ use rgb::AsPixels as _;
+ use tap::prelude::*;
+@@ -1222,6 +1223,83 @@ fn union_rect(a: InclusiveRectangle, b: InclusiveRectangle) -> InclusiveRectangl
+     }
+ }
+ 
++/// Maximum number of non-I/O-channel PDUs buffered while waiting for
++/// Deactivation-Reactivation to finish. Prevents unbounded memory growth
++/// if a misbehaving peer floods virtual channel traffic without completing
++/// activation.
++const MAX_DEFERRED_REACTIVATION_FRAMES: usize = 1024;
++
++type DeferredFrame = (Action, Vec<u8>, Option<connector::MonotonicInstant>);
++
++async fn step_reactivation<S>(
++    framed: &mut ironrdp_futures::Framed<S>,
++    connection_activation: &mut connector::connection_activation::ConnectionActivationSequence,
++    standard_rdp_decryptor: &mut Option<StandardRdpDecryptor>,
++    deferred_frames: &mut VecDeque<DeferredFrame>,
++    buf: &mut WriteBuf,
++) -> Result<connector::Written, IronError>
++where
++    S: ironrdp_futures::FramedRead,
++{
++    buf.clear();
++
++    if connection_activation.next_pdu_hint().is_none() {
++        return Ok(connection_activation.step_no_input(buf)?);
++    }
++
++    let io_channel_id = connection_activation.io_channel_id();
++
++    let (input_frame, received_at) = loop {
++        let (action, raw_frame) = framed.read_pdu().await.context("read reactivation frame")?;
++        let received_at = framed.last_read_at();
++
++        // Always decrypt incoming wire frames in arrival order when Standard RDP
++        // Security is active so the RC4/FIPS cipher state and packet counters stay
++        // synchronized across Deactivation-Reactivation, even for discarded
++        // Fast-Path frames or deferred non-I/O-channel PDUs.
++        let plain: Vec<u8> = if let Some(decryptor) = standard_rdp_decryptor.as_mut() {
++            decryptor
++                .decrypt_frame(&raw_frame)
++                .map_err(|err| IronError::from(anyhow::anyhow!("Standard RDP decrypt failed: {err}")))?
++        } else {
++            raw_frame.to_vec()
++        };
++
++        if action != Action::X224 {
++            debug!("Discarding late Fast-Path frame during Deactivation-Reactivation");
++            continue;
++        }
++
++        // Proxies such as FreeRDP freerdp-proxy (JumpServer Razor) can forward
++        // static virtual channel PDUs (rdpdr, drdynvc, cliprdr, rdpsnd) or
++        // message-channel PDUs (Heartbeat, AutoDetect) concurrently with a
++        // Deactivation-Reactivation Sequence. Those PDUs do not start with a
++        // ShareControlHeader; preserve them in FIFO order so ActiveStage
++        // processes them once reactivation completes.
++        if let Ok(ind) = ironrdp::pdu::mcs::decode_send_data_indication(&plain)
++            && ind.channel_id != io_channel_id
++        {
++            if deferred_frames.len() >= MAX_DEFERRED_REACTIVATION_FRAMES {
++                return Err(IronError::from(anyhow::anyhow!(
++                    "server sent more than {MAX_DEFERRED_REACTIVATION_FRAMES} non-I/O-channel PDUs during Deactivation-Reactivation"
++                )));
++            }
++            debug!(
++                channel_id = ind.channel_id,
++                io_channel_id,
++                frame_len = plain.len(),
++                "Deferring non-I/O-channel PDU received during Deactivation-Reactivation"
++            );
++            deferred_frames.push_back((action, plain, received_at));
++            continue;
++        }
++
++        break (plain, received_at);
++    };
++
++    Ok(connection_activation.step(&input_frame, received_at, buf)?)
++}
++
+ impl iron_remote_desktop::Session for Session {
+     type SessionTerminationInfo = SessionTerminationInfo;
+     type InputTransaction = InputTransaction;
+@@ -1297,6 +1375,15 @@ impl iron_remote_desktop::Session for Session {
+         // We retain the factory to drive the Deactivation-Reactivation Sequence locally.
+         let activation_factory = connection_result.activation_factory;
+ 
++        // Already-decrypted non-I/O-channel frames deferred during initial
++        // connection activation or Deactivation-Reactivation, drained into
++        // ActiveStage in FIFO order before reading subsequent wire frames.
++        let mut pending_frames: VecDeque<DeferredFrame> = connection_result
++            .deferred_svc_frames
++            .into_iter()
++            .map(|frame| (Action::X224, frame, None))
++            .collect();
++
+         let mut active_stage = ActiveStageBuilder {
+             static_channels: connection_result.static_channels,
+             user_channel_id: connection_result.user_channel_id,
+@@ -1332,7 +1419,12 @@ impl iron_remote_desktop::Session for Session {
+         }
+ 
+         let disconnect_reason = 'outer: loop {
+-            let outputs = select! {
++            let outputs = if let Some((action, payload, received_at)) = pending_frames.pop_front() {
++                frames_since_yield = frames_since_yield.saturating_add(1);
++                trace!(?action, frame_length = payload.len(), "Processing deferred frame");
++                active_stage.process(&mut image, action, &payload, received_at)?
++            } else {
++                select! {
+                 frame = framed.read_pdu().fuse() => {
+                     frames_since_yield = frames_since_yield.saturating_add(1);
+ 
+@@ -1667,6 +1759,7 @@ impl iron_remote_desktop::Session for Session {
+                         Vec::new()
+                     }
+                 }
++            }
+             };
+ 
+             // UNTESTED: HTML canvas dimensions stay synchronized with `image` after an EGFX
+@@ -1809,30 +1902,14 @@ impl iron_remote_desktop::Session for Session {
+                         let mut connection_activation = activation_factory.create();
+                         let mut buf = WriteBuf::new();
+                         'activation_seq: loop {
+-                            let written = if let Some(decryptor) = standard_rdp_decryptor.as_mut() {
+-                                buf.clear();
+-                                if connection_activation.next_pdu_hint().is_some() {
+-                                    // Read and decrypt every incoming wire frame (including any late
+-                                    // pre-activation Fast-Path output frames) so the Standard RDP
+-                                    // stream cipher and packet counters stay synchronized across
+-                                    // Deactivation-Reactivation.
+-                                    let decrypted_x224 = loop {
+-                                        let (action, raw_frame) = framed.read_pdu().await.context("read reactivation frame")?;
+-                                        let plain = decryptor
+-                                            .decrypt_frame(&raw_frame)
+-                                            .map_err(|err| IronError::from(anyhow::anyhow!("Standard RDP decrypt failed: {err}")))?;
+-                                        if action == Action::X224 {
+-                                            break plain;
+-                                        }
+-                                        debug!("Discarding late Fast-Path frame during Deactivation-Reactivation");
+-                                    };
+-                                    connection_activation.step(&decrypted_x224, framed.last_read_at(), &mut buf)?
+-                                } else {
+-                                    connection_activation.step_no_input(&mut buf)?
+-                                }
+-                            } else {
+-                                single_sequence_step_read(&mut framed, &mut connection_activation, &mut buf).await?
+-                            };
++                            let written = step_reactivation(
++                                &mut framed,
++                                &mut connection_activation,
++                                &mut standard_rdp_decryptor,
++                                &mut pending_frames,
++                                &mut buf,
++                            )
++                            .await?;
+ 
+                             if written.size().is_some() {
+                                 self.writer_tx
+@@ -4371,6 +4448,229 @@ mod tests {
+         );
+     }
+ 
++    fn run_ready_future<F: Future>(fut: F) -> F::Output {
++        let mut fut = core::pin::pin!(fut);
++        let waker = core::task::Waker::noop();
++        let mut cx = Context::from_waker(waker);
++        for _ in 0..1024 {
++            if let Poll::Ready(output) = fut.as_mut().poll(&mut cx) {
++                return output;
++            }
++        }
++        panic!("in-memory future did not resolve within 1024 polls");
++    }
++
++    #[test]
++    fn reactivation_defers_interleaved_svc_and_message_channel_pdus_and_discards_late_fastpath() {
++        use iron_remote_desktop::IronError as _;
++        use ironrdp::connector::connection_activation::ConnectionActivationFactory;
++        use ironrdp::pdu::mcs::SendDataIndication;
++        use ironrdp::pdu::rdp::capability_sets::{DemandActive, ServerDemandActive};
++        use ironrdp::pdu::rdp::client_info::CompressionType;
++        use ironrdp::pdu::rdp::finalization_messages::FontPdu;
++        use ironrdp::pdu::rdp::headers::{
++            CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu, StreamPriority,
++        };
++        use ironrdp::pdu::x224::X224;
++
++        const USER_CHANNEL_ID: u16 = 1002;
++        const IO_CHANNEL_ID: u16 = 1003;
++        const MESSAGE_CHANNEL_ID: u16 = 1004;
++        const RDPDR_CHANNEL_ID: u16 = 1005;
++        const DRDYNVC_CHANNEL_ID: u16 = 1006;
++        const SHARE_ID: u32 = 0x0001_0000;
++
++        let make_channel_frame = |channel_id: u16, user_data: Vec<u8>| -> Vec<u8> {
++            ironrdp_core::encode_vec(&X224(SendDataIndication {
++                initiator_id: USER_CHANNEL_ID,
++                channel_id,
++                user_data: Cow::Owned(user_data),
++            }))
++            .expect("encode SendDataIndication")
++        };
++
++        let make_io_frame = |pdu: ShareControlPdu| -> Vec<u8> {
++            let control = ShareControlHeader {
++                share_id: SHARE_ID,
++                pdu_source: USER_CHANNEL_ID,
++                share_control_pdu: pdu,
++            };
++            make_channel_frame(
++                IO_CHANNEL_ID,
++                ironrdp_core::encode_vec(&control).expect("encode ShareControlHeader"),
++            )
++        };
++
++        // 1. RDPDR Server Announce on static virtual channel 1005 (CHANNEL_PDU_HEADER has 0x0000 at bytes [2..4]).
++        let rdpdr_frame = make_channel_frame(
++            RDPDR_CHANNEL_ID,
++            vec![
++                0x0c, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x72, 0x44, 0x6e, 0x41, 0x01, 0x00, 0x0c, 0x00, 0x01,
++                0x00, 0x00, 0x00,
++            ],
++        );
++        // 2. Late pre-deactivation Fast-Path output frame (action bits = 0x00, 1-byte length = 4).
++        let fastpath_frame = vec![0x00, 0x04, 0x00, 0x00];
++        // 3. Server Demand Active on I/O channel.
++        let demand_active = make_io_frame(ShareControlPdu::ServerDemandActive(ServerDemandActive {
++            pdu: DemandActive {
++                source_descriptor: "jumpserver-razor".to_owned(),
++                capability_sets: Vec::new(),
++            },
++        }));
++        // 4. Server Heartbeat PDU on message channel 1004 (BasicSecurityHeader has 0x0000 at bytes [2..4]).
++        let heartbeat_frame = make_channel_frame(MESSAGE_CHANNEL_ID, vec![0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00]);
++        // 5. DRDYNVC Caps Request on static virtual channel 1006.
++        let drdynvc_frame = make_channel_frame(
++            DRDYNVC_CHANNEL_ID,
++            vec![0x08, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x50, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
++        );
++        // 6. Server Font Map on I/O channel completing reactivation.
++        let font_map = make_io_frame(ShareControlPdu::Data(ShareDataHeader {
++            share_data_pdu: ShareDataPdu::FontMap(FontPdu::default()),
++            stream_priority: StreamPriority::Medium,
++            compression_flags: CompressionFlags::empty(),
++            compression_type: CompressionType::K8,
++        }));
++        // 7. Trailing SVC frame coalesced in the same buffer after Font Map.
++        let trailing_rdpdr_frame = make_channel_frame(
++            RDPDR_CHANNEL_ID,
++            vec![
++                0x0c, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x72, 0x44, 0x6e, 0x41, 0x01, 0x00, 0x0c, 0x00, 0x09,
++                0x00, 0x00, 0x00,
++            ],
++        );
++
++        let mut coalesced = BytesMut::new();
++        for frame in [
++            &rdpdr_frame,
++            &fastpath_frame,
++            &demand_active,
++            &heartbeat_frame,
++            &drdynvc_frame,
++            &font_map,
++            &trailing_rdpdr_frame,
++        ] {
++            coalesced.extend_from_slice(frame);
++        }
++
++        let config = build_config(
++            String::new(),
++            String::new(),
++            None,
++            "ironrdp-web-test".to_owned(),
++            DesktopSize {
++                width: 1280,
++                height: 720,
++            },
++            false,
++            SecurityConfig {
++                enable_credssp: true,
++                enable_standard_rdp_security: false,
++            },
++        );
++        let factory = ConnectionActivationFactory::new(config, IO_CHANNEL_ID, USER_CHANNEL_ID);
++        let mut activation = factory.create();
++        let mut framed = ironrdp_futures::LocalFuturesFramed::new_with_leftover(
++            Cursor::new(Vec::<u8>::new()),
++            coalesced,
++        );
++        let mut decryptor = None;
++        let mut deferred = VecDeque::new();
++        let mut buf = WriteBuf::new();
++
++        while !matches!(
++            activation.connection_activation_state(),
++            ConnectionActivationState::Finalized { .. }
++        ) {
++            if let Err(err) = run_ready_future(step_reactivation(
++                &mut framed,
++                &mut activation,
++                &mut decryptor,
++                &mut deferred,
++                &mut buf,
++            )) {
++                panic!(
++                    "reactivation step must succeed with interleaved non-I/O frames: {}",
++                    err.backtrace()
++                );
++            }
++        }
++
++        // All three non-I/O-channel frames must be preserved in exact FIFO arrival order,
++        // and the late Fast-Path frame must be discarded.
++        let deferred_payloads: Vec<Vec<u8>> = deferred
++            .into_iter()
++            .map(|(action, payload, _)| {
++                assert_eq!(action, Action::X224);
++                payload
++            })
++            .collect();
++        assert_eq!(deferred_payloads, vec![rdpdr_frame, heartbeat_frame, drdynvc_frame]);
++
++        // Coalesced trailing frame after FontMap remains intact in the framed buffer.
++        let (next_action, next_frame) = run_ready_future(framed.read_pdu()).expect("read trailing frame");
++        assert_eq!(next_action, Action::X224);
++        assert_eq!(next_frame.as_ref(), trailing_rdpdr_frame.as_slice());
++    }
++
++    #[test]
++    fn reactivation_rejects_malformed_io_channel_pdu() {
++        use iron_remote_desktop::IronError as _;
++        use ironrdp::connector::connection_activation::ConnectionActivationFactory;
++        use ironrdp::pdu::mcs::SendDataIndication;
++        use ironrdp::pdu::x224::X224;
++
++        const USER_CHANNEL_ID: u16 = 1002;
++        const IO_CHANNEL_ID: u16 = 1003;
++
++        // Invalid ShareControlHeader (pdu_type == 0) sent directly on io_channel_id MUST still fail.
++        let malformed_io_frame = ironrdp_core::encode_vec(&X224(SendDataIndication {
++            initiator_id: USER_CHANNEL_ID,
++            channel_id: IO_CHANNEL_ID,
++            user_data: Cow::Owned(vec![0x0c, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00]),
++        }))
++        .expect("encode SendDataIndication");
++
++        let config = build_config(
++            String::new(),
++            String::new(),
++            None,
++            "ironrdp-web-test".to_owned(),
++            DesktopSize {
++                width: 1280,
++                height: 720,
++            },
++            false,
++            SecurityConfig {
++                enable_credssp: true,
++                enable_standard_rdp_security: false,
++            },
++        );
++        let factory = ConnectionActivationFactory::new(config, IO_CHANNEL_ID, USER_CHANNEL_ID);
++        let mut activation = factory.create();
++        let mut framed = ironrdp_futures::LocalFuturesFramed::new(Cursor::new(malformed_io_frame));
++        let mut decryptor = None;
++        let mut deferred = VecDeque::new();
++        let mut buf = WriteBuf::new();
++
++        let Err(err) = run_ready_future(step_reactivation(
++            &mut framed,
++            &mut activation,
++            &mut decryptor,
++            &mut deferred,
++            &mut buf,
++        )) else {
++            panic!("malformed I/O-channel PDU must fail decoding");
++        };
++        assert!(
++            err.backtrace().contains("invalid pdu type"),
++            "expected invalid pdu type error, got: {}",
++            err.backtrace()
++        );
++        assert!(deferred.is_empty());
++    }
++
+     #[cfg(target_arch = "wasm32")]
+     #[wasm_bindgen_test::wasm_bindgen_test]
+     fn the_camera_h264_extension_sets_the_flag() {
