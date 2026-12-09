@@ -18,7 +18,7 @@ import {
 import { detectSuspiciousShrink, type ShrinkFinding } from '../../../domain/syncGuards';
 import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction, type CloudSyncConflictAction, type CloudSyncStrategy } from '../../../domain/syncStrategy';
 import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
-import { isSyncCancelledError } from '../adapters/adapterAbort';
+import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
 import {
@@ -77,12 +77,19 @@ async function downloadRemoteForSyncAllImpl(this: any,
   provider: CloudProvider,
   remoteFile: SyncedFile,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<SyncResult> {
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
   const payload = stripSyncPayloadEncryptedCredentials(
     await EncryptionService.decryptPayload(remoteFile, this.masterPassword),
   );
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
   this.updateProviderStatus(provider, 'connected');
 
   const result: SyncResult = {
@@ -662,6 +669,7 @@ export async function syncAllProvidersImpl(this: any,
             newestConflict.provider as CloudProvider,
             newestConflict.check!.remoteFile!,
             syncSecurityGeneration,
+            runSignal,
           );
           const sourceProvider = newestConflict.provider as CloudProvider;
           results.set(sourceProvider, remoteResult);
@@ -675,6 +683,23 @@ export async function syncAllProvidersImpl(this: any,
             }
           }
         } catch (error) {
+          if (isSyncCancelledError(error) || runSignal?.aborted) {
+            for (const provider of connectedProviders) {
+              if (this.state.providers[provider]?.status === 'syncing') {
+                this.updateProviderStatus(provider, 'connected');
+              }
+              results.set(provider, {
+                success: false,
+                provider,
+                action: 'none',
+                cancelled: true,
+              });
+            }
+            this.state.syncState = 'IDLE';
+            this.state.lastError = null;
+            this.notifyStateChange();
+            return results;
+          }
           const msg = String(error);
           this.state.syncState = 'ERROR';
           this.state.lastError = msg;
