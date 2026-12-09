@@ -166,13 +166,18 @@ export const ProviderConfigForm: React.FC<{
     apiKey: form.apiKey,
     customHeaders,
     style: resolvedStyle,
+    openaiApi: !fixedProtocol && resolvedStyle === "openai" ? form.openaiApi : "",
+    defaultModel: form.defaultModel,
     skipTLSVerify: form.skipTLSVerify,
     modelsEndpoint: preset?.modelsEndpoint ?? "",
   }), [
     form.apiKey,
     customHeaders,
     form.baseURL,
+    form.defaultModel,
+    form.openaiApi,
     form.skipTLSVerify,
+    fixedProtocol,
     preset?.defaultBaseURL,
     preset?.modelsEndpoint,
     resolvedStyle,
@@ -319,6 +324,8 @@ export const ProviderConfigForm: React.FC<{
         customHeaders,
         providerId: provider.providerId,
         style: resolvedStyle,
+        openaiApi: !fixedProtocol && resolvedStyle === "openai" ? form.openaiApi : undefined,
+        modelId: form.defaultModel,
         presetModelsEndpoint: preset?.modelsEndpoint,
         skipTLSVerify: form.skipTLSVerify,
       });
@@ -344,7 +351,7 @@ export const ProviderConfigForm: React.FC<{
           message: t("ai.providers.test.ok", { latency }),
         });
       } else if (classified.health === "warn") {
-        const warnKey = classified.modelCount === 0 || classified.error
+        const warnKey = !classified.modelVerified && (classified.modelCount === 0 || classified.error)
           ? "ai.providers.test.warn"
           : "ai.providers.test.warnSlow";
         setProbeResult({
@@ -370,7 +377,7 @@ export const ProviderConfigForm: React.FC<{
     } finally {
       if (probeRequestIdRef.current === requestId) setIsTesting(false);
     }
-  }, [form.apiKey, customHeaders, form.skipTLSVerify, preset?.modelsEndpoint, provider.providerId, resolvedBaseURL, resolvedStyle, t]);
+  }, [form.apiKey, form.defaultModel, form.openaiApi, customHeaders, fixedProtocol, form.skipTLSVerify, preset?.modelsEndpoint, provider.providerId, resolvedBaseURL, resolvedStyle, t]);
 
   const handleSave = useCallback(async () => {
     if (isSaving || (!fixedProtocol && (headersLoading || headersLoadError || !parsedHeaders.valid))) return;
