@@ -39,6 +39,12 @@ import {
 import { cn } from '../../lib/utils';
 import { toast } from '../ui/toast';
 import { RdpAudioPlayer, type RdpAudioMessage } from './rdpAudioPlayer';
+import {
+  createRdpLockKeySynchronizer,
+  dispatchRdpKeyboardInput,
+  isRdpLockKeyEvent,
+  isRdpLockKeyShortcutEvent,
+} from './rdpLockKeys';
 import { domCodeToRdpScancode, RDP_SPECIAL_CHORDS } from './rdpScancodeMap';
 import {
   computeClipboardUploadProgress,
@@ -208,6 +214,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
     const sessionRef = useRef<IronSession | null>(null);
     const modRef = useRef<IronRdpModule | null>(null);
+    const [lockKeySync] = useState(createRdpLockKeySynchronizer);
     const audioPlayerRef = useRef<RdpAudioPlayer | null>(null);
     const lastAltRightUpRef = useRef(0);
     const lastClipboardGuardStateRef = useRef<ReturnType<typeof nextRdpClipboardGuardState>>({
@@ -354,10 +361,11 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     }, []);
 
     const releaseAllInputs = useCallback(() => {
+      lockKeySync.onInputsReleased();
       try {
         sessionRef.current?.releaseAllInputs();
       } catch { /* ignore */ }
-    }, []);
+    }, [lockKeySync]);
 
     const sendSpecialKey = useCallback(
       (id: RemoteDesktopSpecialKeyId) => {
@@ -617,12 +625,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     }, [emitClipboardTransfer]);
 
     const focusInput = useCallback(() => {
+      lockKeySync.markNeedsSync();
       focusRemoteDesktopInput({
         keyboardGrabActive: propsRef.current.keyboardGrabActive,
         canvas: canvasRef.current,
         imeInput: imeInputRef.current,
       });
-    }, []);
+    }, [lockKeySync]);
 
     // Sync local clipboard to remote when focused or manually requested
     const syncLocalClipboardToRdp = useCallback(async (force = false) => {
@@ -1005,12 +1014,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       ],
     );
 
-    // Release keys when hidden or switching into view-only mode
+    // Release keys when hidden or switching into view-only mode; mark lock keys for re-sync when active again
     useEffect(() => {
       if (!isVisible || viewOnly) {
         releaseAllInputs();
+        return;
       }
-    }, [isVisible, releaseAllInputs, viewOnly]);
+      lockKeySync.markNeedsSync();
+    }, [isVisible, lockKeySync, releaseAllInputs, viewOnly]);
 
     // Switch keyboard focus between the non-IME canvas (Keys: Remote) and the
     // hidden IME textarea (Keys: Local) whenever keyboardGrabActive flips.
@@ -1636,6 +1647,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         }
 
         sessionRef.current = session;
+        lockKeySync.onSessionReady(session, { viewOnly: propsRef.current.viewOnly });
         const size = session.desktopSize();
         const w = size.width || alignedW;
         const h = size.height || alignedH;
@@ -1676,6 +1688,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         } finally {
           if (sessionRef.current === session) {
             sessionRef.current = null;
+            lockKeySync.onSessionClosed();
           }
           try { session.free(); } catch { /* ignore */ }
         }
@@ -1693,6 +1706,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         window.clearTimeout(startTimer);
         const session = sessionRef.current;
         sessionRef.current = null;
+        lockKeySync.onSessionClosed();
         if (session) {
           try { session.releaseAllInputs(); } catch { /* ignore */ }
           try { session.shutdown(); } catch { /* ignore */ }
@@ -1839,15 +1853,28 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       applyDeviceEvents((mod) => [mod.DeviceEvent.mouseMove(pending.x, pending.y)]);
     }, [applyDeviceEvents]);
 
+    const handleMouseEnter = useCallback(
+      (e: React.MouseEvent<HTMLCanvasElement>) => {
+        lockKeySync.syncFromEvent(sessionRef.current, e, {
+          viewOnly: propsRef.current.viewOnly,
+          force: true,
+        });
+      },
+      [lockKeySync],
+    );
+
     const handleMouseMove = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
         if (propsRef.current.viewOnly) return;
+        lockKeySync.syncIfPendingFromEvent(sessionRef.current, e, {
+          viewOnly: propsRef.current.viewOnly,
+        });
         pendingPointerRef.current = mapPointerCoords(e.clientX, e.clientY);
         if (pointerRafRef.current === null) {
           pointerRafRef.current = window.requestAnimationFrame(flushPendingPointerMove);
         }
       },
-      [flushPendingPointerMove, mapPointerCoords],
+      [flushPendingPointerMove, lockKeySync, mapPointerCoords],
     );
 
     const handleMouseDown = useCallback(
@@ -1855,6 +1882,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         focusInput();
         audioPlayerRef.current?.resume();
         if (propsRef.current.viewOnly) return;
+        lockKeySync.syncFromEvent(sessionRef.current, e, {
+          viewOnly: propsRef.current.viewOnly,
+          force: true,
+        });
         e.preventDefault();
         if (pointerRafRef.current !== null) {
           window.cancelAnimationFrame(pointerRafRef.current);
@@ -1868,7 +1899,21 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           mod.DeviceEvent.mouseButtonPressed(e.button),
         ]);
       },
-      [applyDeviceEvents, focusInput, mapPointerCoords],
+      [applyDeviceEvents, focusInput, lockKeySync, mapPointerCoords],
+    );
+
+    const handleContainerMouseDown = useCallback(
+      (e: React.MouseEvent<HTMLDivElement>) => {
+        focusInput();
+        if (propsRef.current.viewOnly) return;
+        if (e.target === e.currentTarget || e.target === viewportRef.current) {
+          lockKeySync.syncFromEvent(sessionRef.current, e, {
+            viewOnly: propsRef.current.viewOnly,
+            force: true,
+          });
+        }
+      },
+      [focusInput, lockKeySync],
     );
 
     const handleMouseUp = useCallback(
@@ -1937,11 +1982,18 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           return;
         }
         if (propsRef.current.viewOnly) return;
+        const isLockKey = isRdpLockKeyEvent(e);
         if (shouldSkipImeKeyDown({
           keyboardGrabActive: propsRef.current.keyboardGrabActive,
           isComposing: e.nativeEvent.isComposing,
           key: e.key,
         })) {
+          if (!e.nativeEvent.isComposing && isLockKey && !isRdpLockKeyShortcutEvent(e)) {
+            lockKeySync.syncFromEvent(sessionRef.current, e, {
+              viewOnly: propsRef.current.viewOnly,
+              force: !e.repeat,
+            });
+          }
           return;
         }
 
@@ -1963,14 +2015,22 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           ? 'ControlLeft'
           : e.code;
         const scancode = domCodeToRdpScancode(effectiveCode);
-        if (scancode === null) return;
+        if (!isLockKey && scancode === null) return;
         e.preventDefault();
         if (propsRef.current.keyboardGrabActive) {
           e.stopPropagation();
         }
-        applyDeviceEvents((mod) => [mod.DeviceEvent.keyPressed(scancode)]);
+        dispatchRdpKeyboardInput(lockKeySync, sessionRef.current, e, {
+          phase: 'keydown',
+          viewOnly: propsRef.current.viewOnly,
+          repeat: e.repeat,
+          scancode,
+          sendScancode: (code) => {
+            applyDeviceEvents((mod) => [mod.DeviceEvent.keyPressed(code)]);
+          },
+        });
       },
-      [applyDeviceEvents, releaseAllInputs],
+      [applyDeviceEvents, lockKeySync, releaseAllInputs],
     );
 
     const handleKeyUp = useCallback(
@@ -1986,15 +2046,23 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           lastAltRightUpRef.current = now;
         }
         if (propsRef.current.viewOnly) return;
+        const isLockKey = isRdpLockKeyEvent(e);
         const effectiveCode = propsRef.current.mapCmdToCtrl && (e.code === 'MetaLeft' || e.code === 'MetaRight')
           ? 'ControlLeft'
           : e.code;
         const scancode = domCodeToRdpScancode(effectiveCode);
-        if (scancode === null) return;
+        if (!isLockKey && scancode === null) return;
         e.preventDefault();
-        applyDeviceEvents((mod) => [mod.DeviceEvent.keyReleased(scancode)]);
+        dispatchRdpKeyboardInput(lockKeySync, sessionRef.current, e, {
+          phase: 'keyup',
+          viewOnly: propsRef.current.viewOnly,
+          scancode,
+          sendScancode: (code) => {
+            applyDeviceEvents((mod) => [mod.DeviceEvent.keyReleased(code)]);
+          },
+        });
       },
-      [applyDeviceEvents, releaseAllInputs],
+      [applyDeviceEvents, lockKeySync, releaseAllInputs],
     );
 
     const handleCompositionEnd = useCallback(
@@ -2032,17 +2100,23 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     }, []);
 
     // Global reset prevents stuck drag overlay if user drops outside window or hits Esc.
+    // Window focus marks lock keys for re-sync in case Caps/Num/Scroll Lock changed in another app.
     useEffect(() => {
       if (typeof window === 'undefined') return undefined;
+      const handleWindowFocus = () => {
+        lockKeySync.markNeedsSync();
+      };
       window.addEventListener('dragend', resetDragOverlay);
       window.addEventListener('drop', resetDragOverlay);
       window.addEventListener('blur', resetDragOverlay);
+      window.addEventListener('focus', handleWindowFocus);
       return () => {
         window.removeEventListener('dragend', resetDragOverlay);
         window.removeEventListener('drop', resetDragOverlay);
         window.removeEventListener('blur', resetDragOverlay);
+        window.removeEventListener('focus', handleWindowFocus);
       };
-    }, [resetDragOverlay]);
+    }, [lockKeySync, resetDragOverlay]);
 
     const resolveDragOverlayMeta = useCallback(
       (dataTransfer: DataTransfer | null): { itemCount: number; blockedReason?: 'disabled' | 'view-only' } => {
@@ -2224,12 +2298,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           })) {
             return;
           }
+          lockKeySync.markNeedsSync();
           void syncLocalClipboardToRdp();
         }}
         onBlur={releaseAllInputs}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onContextMenu={(e) => e.preventDefault()}
+        onMouseEnter={handleMouseEnter}
         onMouseMove={handleMouseMove}
         onMouseDown={handleMouseDown}
         onMouseUp={handleMouseUp}
@@ -2243,7 +2319,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           'relative flex h-full w-full flex-1 items-center justify-center bg-black outline-none',
           displayMode === 'actual' ? 'overflow-auto' : 'overflow-hidden',
         )}
-        onMouseDown={focusInput}
+        onMouseDown={handleContainerMouseDown}
         onClick={focusInput}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
@@ -2270,6 +2346,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             })) {
               return;
             }
+            lockKeySync.markNeedsSync();
             void syncLocalClipboardToRdp();
           }}
           onBlur={releaseAllInputs}
