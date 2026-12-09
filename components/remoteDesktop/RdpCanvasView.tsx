@@ -2244,6 +2244,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           displayMode === 'actual' ? 'overflow-auto' : 'overflow-hidden',
         )}
         onMouseDown={focusInput}
+        onClick={focusInput}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}

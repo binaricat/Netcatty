@@ -1502,6 +1502,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           displayMode === 'actual' ? 'overflow-auto' : 'overflow-hidden',
         )}
         onMouseDown={focusInput}
+        onClick={focusInput}
       >
         <textarea
           ref={imeInputRef}
