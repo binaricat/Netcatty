@@ -84,7 +84,6 @@ export class AgentRuntime {
   }
 
   clearChatTranscriptContext(chatSessionId: string): void {
-    this.toolOutputStore.prune(chatSessionId);
     this.sessionStateStore.clear(chatSessionId);
     this.traceStore.clear(chatSessionId);
     globalTwoPassCompactionCache.clear(chatSessionId);
@@ -94,6 +93,9 @@ export class AgentRuntime {
   clearChatSession(chatSessionId: string): void {
     setReversibleModelPrivacy(chatSessionId, false);
     void netcattyBridge.get()?.aiPrivacyClearSession?.(chatSessionId).catch(() => {});
+    // Pruning retires the ID permanently. A transcript replacement keeps
+    // this chat alive and must retain access to its archived output handles.
+    this.toolOutputStore.prune(chatSessionId);
     this.clearChatTranscriptContext(chatSessionId);
   }
 
