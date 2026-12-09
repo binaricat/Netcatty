@@ -255,6 +255,8 @@ export interface ToolResult {
 export interface AISession {
   id: string;
   title: string;
+  /** Version of a user-chosen title, including an approved AI replacement. */
+  userTitleUpdatedAt?: number;
   agentId: string;
   scope: AISessionScope;
   /**

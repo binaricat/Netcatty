@@ -142,6 +142,7 @@ export function buildUndoLastTurnBranch(
     id: options.newId,
     messages: retainedPrefix,
     ...(hasRetainedUserMessage ? {} : { title: 'New Chat' }),
+    userTitleUpdatedAt: undefined,
     externalSessionId: undefined,
     createdAt: options.now,
     updatedAt: options.now,

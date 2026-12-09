@@ -398,6 +398,34 @@ test('manual rename uses history mode and applies its result with auto-title off
   }
 });
 
+test('user titles stay protected even when named New Chat; AI regeneration requires exact approval', async () => {
+  const session = untitledSession();
+  let calls = 0;
+  const { capture, cleanup } = await setupHook({
+    sessions: [session], providers: [providerA], activeProviderId: providerA.id,
+    generateSessionTitle: async () => { calls++; return 'AI replacement'; },
+  });
+  try {
+    await act(async () => { capture.ai!.updateSessionTitle(session.id, 'New Chat'); });
+    const titleStamp = capture.sessions[0].userTitleUpdatedAt!;
+    assert.ok(titleStamp > 0);
+    await act(async () => capture.ai!.autoTitleSession(session.id, 'Opening prompt'));
+    assert.equal(capture.sessions[0].title, 'New Chat');
+    assert.deepEqual(await capture.ai!.regenerateSessionTitle(session.id), { status: 'protected' });
+    assert.equal(calls, 0);
+    await act(async () => {
+      assert.deepEqual(await capture.ai!.regenerateSessionTitle(session.id, 'New Chat', {
+        title: 'New Chat', userTitleUpdatedAt: titleStamp,
+      }), { status: 'updated', title: 'AI replacement' });
+    });
+    assert.ok(capture.sessions[0].userTitleUpdatedAt! > titleStamp);
+    assert.deepEqual(await capture.ai!.regenerateSessionTitle(session.id), { status: 'protected' });
+    assert.equal(calls, 1);
+  } finally {
+    await cleanup();
+  }
+});
+
 test('manual regeneration does not claim success after a concurrent title change', async () => {
   const session = { ...untitledSession(), title: 'Old title' };
   const pending = deferred<string>();
