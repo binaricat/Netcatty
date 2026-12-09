@@ -12,6 +12,7 @@ Self-contained WebAssembly build of [Devolutions/IronRDP](https://github.com/Dev
   5. `0005-license-request-fallback-public-key.patch` — Reuses the server public key from Standard RDP Server Security Data when the Server License Request omits its certificate, for both new and cached license responses.
   6. `0006-tolerate-late-font-map.patch` — Tolerates a Font Map PDU after connection finalization.
   7. `0007-queue-synchronize-lock-keys.patch` — Routes `Session::synchronize_lock_keys` through `input_events_tx` (`RdpInputEvent::FastPath`) so lock-key Synchronize PDUs preserve strict FIFO ordering with queued `apply_inputs` scancodes across cooperative yields and reactivation.
+  8. `0008-preserve-connect-leftover-and-early-fastpath.patch` — Preserves buffered `LocalFuturesFramed` leftover bytes across the `connect()` to `Session::run()` handoff (preventing framing and stream-cipher desync when servers like xrdp pipeline initial frames behind Font Map) and decrypts/discards early Fast-Path frames during Standard RDP connection finalization.
 
 ## Rebuilding
 
