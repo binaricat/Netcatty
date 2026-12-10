@@ -15,6 +15,7 @@ import {
   STORAGE_KEY_AI_PERMISSION_MODE,
   STORAGE_KEY_AI_PRIVACY,
   STORAGE_KEY_AI_SESSION_IDLE_TIMEOUT_MINUTES,
+  STORAGE_KEY_AI_ALLOW_SEND_KEYS,
 } from '../../infrastructure/config/storageKeys';
 import type { AIPermissionMode } from '../../infrastructure/ai/types';
 import { DEFAULT_EXTERNAL_MCP_HTTP_PORT } from '../../domain/externalMcpHttp';
@@ -369,6 +370,7 @@ type ExternalMcpConfig = {
 
 type ExternalMcpBridge = {
   aiMcpSetPermissionMode?: (mode: AIPermissionMode) => Promise<unknown> | unknown;
+  aiMcpSetSendKeysEnabled?: (enabled: boolean) => Promise<unknown> | unknown;
   externalMcpSetConfig?: (config: ExternalMcpConfig) => Promise<unknown> | unknown;
   externalMcpSetEnabled?: (enabled: boolean) => Promise<unknown> | unknown;
   externalMcpGetStatus?: () => Promise<{
@@ -715,6 +717,14 @@ export async function syncExternalMcpStartupState(
     await Promise.resolve(bridge?.aiMcpSetPermissionMode?.(readAIPermissionMode()));
   } catch {
     // Permission sync is best-effort; the main process keeps its safe default.
+  }
+  try {
+    // Same for the keystroke tool, so discovery lists terminal_send_keys correctly.
+    await Promise.resolve(bridge?.aiMcpSetSendKeysEnabled?.(
+      localStorageAdapter.readBoolean(STORAGE_KEY_AI_ALLOW_SEND_KEYS) === true,
+    ));
+  } catch {
+    // Best-effort; the main process default (disabled) is the safe one.
   }
   let configError = initialPlan.configError;
   try {

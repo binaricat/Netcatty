@@ -177,7 +177,11 @@ function createBackgroundJobApi(ctx) {
     
     function getSessionBusyError(sessionId) {
       const active = activeSessionExecutions.get(sessionId);
-      if (!active) return null;
+      if (!active) {
+        return activeSendKeysSessions.has(sessionId)
+          ? { ok: false, error: "Session has a terminal_send_keys call in progress. Wait for it to finish before starting a command." }
+          : null;
+      }
       return {
         ok: false,
         error: `Session already has ${describeActiveSessionExecution(active)} in progress. Wait for it to finish or stop it before starting another command.`,

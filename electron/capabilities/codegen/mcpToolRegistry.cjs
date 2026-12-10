@@ -12,6 +12,7 @@ const CONTEXT_TOOLS = new Set(["get_environment"]);
 const ATTACHMENT_LIST_TOOLS = new Set(["list_attachments"]);
 const ATTACHMENT_READ_TOOLS = new Set(["read_attachment"]);
 const REMOTE_DESKTOP_READ_SCREEN_TOOLS = new Set(["remote_desktop_read_screen"]);
+const TERMINAL_SEND_KEYS_TOOLS = new Set(["terminal_send_keys"]);
 const SFTP_WRITE_TOOLS = new Set([
   "sftp_write_file",
   "sftp_mkdir",
@@ -21,9 +22,19 @@ const SFTP_WRITE_TOOLS = new Set([
 ]);
 
 function buildZodField(field) {
-  let schema = field.type === "number" ? z.number() : z.string();
+  let schema;
   if (field.type === "number") {
-    schema = schema.int().min(0);
+    schema = z.number().int().min(0);
+  } else if (field.type === "stringList") {
+    // Models send a real array most of the time, but some clients serialize
+    // nested arrays as a JSON string. Accept both; the bridge normalizes.
+    schema = z.union([z.array(z.string()), z.string()]);
+  } else if (field.type === "jsonArray") {
+    // Array of objects (e.g. terminal_send_keys actions), or its JSON string.
+    // Items are validated by the handler, which reports `Action #N: ...`.
+    schema = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
+  } else {
+    schema = z.string();
   }
   if (field.description) {
     schema = schema.describe(field.description);
@@ -131,6 +142,35 @@ function formatTerminalExecuteMcpResponse(result) {
     return { content: [{ type: "text", text }], isError: true };
   }
   return { content: [{ type: "text", text }] };
+}
+
+const SEND_KEYS_WAIT_TEXT = Object.freeze({
+  quiet: "Wait: screen quiet",
+  timeout: "Wait: timed out",
+  cancelled: "Wait: stopped (chat cancelled)",
+});
+
+/** Plain-text result for terminal_send_keys: what was sent, the wait outcome, the screen. */
+function formatTerminalSendKeysMcpResponse(result) {
+  if (!result || typeof result !== "object" || result.ok === false) {
+    return { content: [{ type: "text", text: formatRpcError(result) }], isError: true };
+  }
+  // The echo shows how the actions were read ("yes" typed, Enter a key).
+  const lines = [typeof result.echo === "string" && result.echo
+    ? `Sent: ${result.echo}`
+    : `Sent ${Number(result.sent) || 0} key(s).`];
+  if (result.wait === "matched") lines.push(`Wait: matched ${JSON.stringify(String(result.matched ?? ""))}`);
+  else if (SEND_KEYS_WAIT_TEXT[result.wait]) lines.push(SEND_KEYS_WAIT_TEXT[result.wait]);
+  const screen = result.screen;
+  if (screen && typeof screen === "object") {
+    if (screen.ok === false) {
+      lines.push(`[screen unavailable] ${screen.error || "read failed"}`);
+    } else if (typeof screen.content === "string") {
+      lines.push(screen.alternateScreen ? "Screen (full-screen program):" : "Screen:");
+      lines.push(screen.content);
+    }
+  }
+  return { content: [{ type: "text", text: lines.join("\n") }] };
 }
 
 function createToolHandler(toolDef, deps) {
@@ -247,6 +287,21 @@ function createToolHandler(toolDef, deps) {
       return { content };
     }
 
+    if (TERMINAL_SEND_KEYS_TOOLS.has(mcpTool)) {
+      if (typeof deps.isSendKeysEnabled === "function" && !deps.isSendKeysEnabled()) {
+        return {
+          content: [{ type: "text", text: "Error: terminal_send_keys is disabled. Enable \"Allow AI to send keystrokes\" in Settings → AI → Safety." }],
+          isError: true,
+        };
+      }
+      const guardErr = guardWriteOperation("", { skipBlocklist: true });
+      if (guardErr) {
+        return { content: [{ type: "text", text: `Error: ${guardErr}` }], isError: true };
+      }
+      const result = await rpcCall(rpcMethod, { ...scopeParams, ...args });
+      return formatTerminalSendKeysMcpResponse(result);
+    }
+
     // Writes that must stay available in observer mode (stops) declare it in the
     // catalog; the bridge enforces the same policy again.
     if (policy?.write && !policy.bypassesObserverBlock) {
@@ -269,18 +324,22 @@ function createToolHandler(toolDef, deps) {
   };
 }
 
+/** Register one catalog tool and return the SDK handle (enable/disable/remove). */
+function registerMcpTool(server, deps, toolDef) {
+  if (!toolDef?.mcpTool || !toolDef.rpcMethod) return null;
+  const handler = createToolHandler(toolDef, deps);
+  const toolDescription = deps.catalogDescription(toolDef.mcpTool, toolDef.description);
+  // Empty Zod objects reject omitted `arguments`. MCP allows omitting them
+  // for no-arg tools; skip the schema so both omitted and {} are valid.
+  if (isEmptyMcpInputShape(toolDef.inputShape)) {
+    return server.tool(toolDef.mcpTool, toolDescription, async () => handler({}));
+  }
+  return server.tool(toolDef.mcpTool, toolDescription, buildZodShapeObject(toolDef.inputShape), handler);
+}
+
 function registerMcpTools(server, deps, tools = listMcpTools()) {
   for (const toolDef of tools) {
-    if (!toolDef.mcpTool || !toolDef.rpcMethod) continue;
-    const handler = createToolHandler(toolDef, deps);
-    const toolDescription = deps.catalogDescription(toolDef.mcpTool, toolDef.description);
-    // Empty Zod objects reject omitted `arguments`. MCP allows omitting them
-    // for no-arg tools; skip the schema so both omitted and {} are valid.
-    if (isEmptyMcpInputShape(toolDef.inputShape)) {
-      server.tool(toolDef.mcpTool, toolDescription, async () => handler({}));
-      continue;
-    }
-    server.tool(toolDef.mcpTool, toolDescription, buildZodShapeObject(toolDef.inputShape), handler);
+    registerMcpTool(server, deps, toolDef);
   }
   return tools.length;
 }
@@ -293,6 +352,7 @@ module.exports = {
   formatTerminalExecuteResult,
   formatTerminalExecuteMcpResponse,
   hasTerminalExecuteEvidence,
+  registerMcpTool,
   registerMcpTools,
   SFTP_WRITE_TOOLS,
 };

@@ -166,6 +166,30 @@ const TERMINAL_CAPABILITIES = [
       public: { rpcMethod: "public/terminalStopBulk", mcpTool: "terminal_stop_bulk" },
     },
   },
+  {
+    id: "terminal.sendKeys",
+    domain: "terminal",
+    status: CAPABILITY_STATUS.IMPLEMENTED,
+    description: "Press keys in a terminal session and return the screen.",
+    policy: {
+      write: true,
+      sensitiveRead: false,
+      longRunning: true,
+      requiresChatSession: true,
+      bypassesObserverBlock: false,
+      bypassesApproval: false,
+      bypassesChatCancel: false,
+      // A remembered grant would be "any keys, any session": every call needs
+      // its own approval in confirm mode, like terminal_execute_bulk.
+      requiresFreshApproval: true,
+    },
+    // MCP only, and only while Settings → AI → Safety → "Allow AI to send
+    // keystrokes" is on. No CLI surface; Catty/global agents are excluded in
+    // CATTY_CAPABILITY_DENYLIST.
+    surfaces: {
+      builtin: { rpcMethod: "netcatty/sendKeys", mcpTool: "terminal_send_keys" },
+    },
+  },
 ];
 
 module.exports = { TERMINAL_CAPABILITIES };

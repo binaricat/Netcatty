@@ -135,6 +135,7 @@ function createExternalMcpHttpServer(deps = {}) {
   const chatSessionId = deps.chatSessionId || EXTERNAL_MCP_CHAT_SESSION_ID;
   const dispatchRpc = deps.dispatchRpc;
   const getPermissionMode = deps.getPermissionMode || (() => "confirm");
+  const getSendKeysEnabled = deps.getSendKeysEnabled || (() => false);
   const isEnabled = deps.isEnabled || (() => true);
   const recordActivity = deps.recordActivity || (() => {});
   const attachExternalClient = deps.attachExternalClient || ((client) => () => client.destroy());
@@ -155,6 +156,7 @@ function createExternalMcpHttpServer(deps = {}) {
   let startChain = Promise.resolve();
   let generation = 0;
   let sweepTimer = null;
+  const sessionToolRefreshers = new Map();
 
   function runtime() {
     if (!mcpRuntime) mcpRuntime = loadMcpRuntime();
@@ -218,15 +220,29 @@ function createExternalMcpHttpServer(deps = {}) {
         };
       },
     );
-    registerProgressiveMcpTools(server, {
+    const progressive = registerProgressiveMcpTools(server, {
       rpcCall: protectedRpcCall,
       scopeParams: { chatSessionId },
       guardWriteOperation,
       catalogDescription(toolName, fallback) {
         return getCatalogToolDescription(toolName) || fallback;
       },
+      isSendKeysEnabled: () => getSendKeysEnabled() === true,
+      isOptionalToolEnabled: (name) => name === "terminal_send_keys" && getSendKeysEnabled() === true,
     });
+    sessionToolRefreshers.set(server, progressive.refreshOptionalTools);
     return server;
+  }
+
+  /** Re-evaluate setting-gated tools (terminal_send_keys) on every open session. */
+  function refreshOptionalTools() {
+    for (const refresh of sessionToolRefreshers.values()) {
+      try {
+        refresh();
+      } catch {
+        // A closing session may reject list_changed; the next session re-reads.
+      }
+    }
   }
 
   function dropSession(sessionId) {
@@ -239,6 +255,7 @@ function createExternalMcpHttpServer(deps = {}) {
     } catch {
       // Best-effort approval-client detach.
     }
+    sessionToolRefreshers.delete(session.server);
     void Promise.resolve(session.server?.close?.()).catch(() => {});
   }
 
@@ -289,6 +306,7 @@ function createExternalMcpHttpServer(deps = {}) {
         // Best-effort approval-client detach.
       }
       try {
+        sessionToolRefreshers.delete(session.server);
         await session.server?.close?.();
       } catch {
         // Best-effort MCP server close.
@@ -340,6 +358,7 @@ function createExternalMcpHttpServer(deps = {}) {
       // The SDK answers 406/415 before onsessioninitialized. That is not a throw,
       // so the synthetic approval client and MCP server would otherwise stay up.
       if (!session.sessionId) {
+        sessionToolRefreshers.delete(server);
         detach();
         try {
           await server.close?.();
@@ -348,6 +367,7 @@ function createExternalMcpHttpServer(deps = {}) {
         }
       }
     } catch (error) {
+      sessionToolRefreshers.delete(server);
       if (session.sessionId) dropSession(session.sessionId);
       else detach();
       try {
@@ -542,6 +562,7 @@ function createExternalMcpHttpServer(deps = {}) {
   return {
     start,
     stop,
+    refreshOptionalTools,
     getState,
     DEFAULT_EXTERNAL_MCP_HTTP_PORT,
   };

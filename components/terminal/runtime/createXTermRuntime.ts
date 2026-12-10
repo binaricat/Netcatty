@@ -162,6 +162,13 @@ import {
 import { sanitizeTerminalInput } from "./terminalInputSanitize";
 import { formatTelnetLocalEcho } from "./telnetLocalEcho";
 import {
+  encodeKeyInputForKitty,
+  writeTerminalKeyInput,
+  type KittyKeyEncoder,
+  type TerminalKeyInput,
+} from "./terminalKeyInput";
+import type { TerminalKeyEvent } from "../../../domain/terminalKeyCodec";
+import {
   isTerminalFontSizeAction,
   nextTerminalFontSizeForAction,
   nextTerminalFontSizeForWheel,
@@ -353,6 +360,15 @@ export type XTermRuntime = {
   dispose: () => void;
   /** Track the pending final line of a serial snippet left for editing. */
   recordSerialSnippetInput: (data: string) => void;
+  /**
+   * MCP terminal_send_keys: write one keystroke or typed text with the
+   * keyboard's handling (keyboard protocol, serial line mode, local echo,
+   * backspace mapping, password-prompt sensitivity). False when the terminal
+   * has no session.
+   */
+  writeKeyInput: (input: TerminalKeyInput) => boolean;
+  /** MCP terminal_send_keys: Ctrl+C with the keyboard interrupt's side effects. */
+  writeKeyInterrupt: (keyEvent?: TerminalKeyEvent) => boolean;
   invalidatePendingPasteDraft: () => void;
   /** Current working directory detected via OSC 7 */
   currentCwd: string | undefined;
@@ -1474,6 +1490,119 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   const recordSerialSnippetInput = (data: string) => {
     const text = recordSerialTextInput(data);
     if (ctx.serialLocalEcho) writeLocalTerminalData(formatSerialLocalEcho(text));
+  };
+
+  // The Kitty encoders while the program has the protocol on; ConPTY's
+  // win32-input-mode still parses legacy VT input, as Kitty is off there.
+  const kittyKeyEncoder = (): KittyKeyEncoder | null => (
+    !term.modes.win32InputMode && kittyKeyboardProtocolEnabled && isKittyKeyboardModeActive(kittyKeyboardMode)
+      ? {
+        encodeKey: (event) => encodeKittyKeyEvent(kittyKeyboardMode, event),
+        encodeText: (text) => encodeKittyCompositionText(kittyKeyboardMode, text),
+      }
+      : null
+  );
+
+  // Serial character mode: the keyboard path's tracking of the typed line, so
+  // an injected Backspace erases a whole character like a real one.
+  const serialKeyTyping = {
+    backspace: () => {
+      if (!ctx.commandBufferRef.current || !lastInputWasPrintable) return { cells: 1 };
+      const lastChar = getLastChar(ctx.commandBufferRef.current);
+      return {
+        cells: stringCellWidth(lastChar, term),
+        ...(ctx.serialByteOrientedBackspace === true ? { eraseChar: lastChar } : {}),
+      };
+    },
+    record: (data: string) => {
+      if (data === "\x7f" || data === "\b") {
+        ctx.commandBufferRef.current = removeLastChar(ctx.commandBufferRef.current);
+      } else if (data === "\x15") {
+        ctx.commandBufferRef.current = "";
+        lastInputWasPrintable = true;
+      } else if (isPrintableInput(data) || /[\r\n]/.test(data)) {
+        recordSerialTextInput(data);
+      } else {
+        // An escape sequence or control key: the cursor may have moved.
+        lastInputWasPrintable = false;
+      }
+    },
+  };
+
+  const writeKeyInput = (input: TerminalKeyInput) => {
+    const id = ctx.sessionRef.current;
+    if (!id) return false;
+    // As on the keyboard path: input goes ahead of queued output, and ends the
+    // interrupt display gate a preceding Ctrl+C armed.
+    prioritizeTerminalInput(term, id, getFlowControllerForTerm(term), ctx.terminalBackend);
+    writeTerminalKeyInput(input, {
+      protocol: ctx.host.protocol,
+      backspaceBehavior: ctx.host.backspaceBehavior,
+      serialLineMode: ctx.serialLineMode,
+      serialLocalEcho: ctx.serialLocalEcho,
+      serialLineBuffer: ctx.serialLineBufferRef,
+      telnetLocalEcho: ctx.telnetLocalEchoRef?.current === true,
+      passwordPrompt: ctx.passwordPromptActiveRef,
+      term,
+      encode: (chunk) => {
+        const kitty = kittyKeyEncoder();
+        return kitty ? encodeKeyInputForKitty(chunk, kitty, term.modes.applicationCursorKeysMode) : chunk.data;
+      },
+      serialCharMode: ctx.host.protocol === "serial" && !ctx.serialLineMode ? serialKeyTyping : undefined,
+      writeToSession: (nextData, sensitive, serialEraseChar) => ctx.terminalBackend.writeToSession(
+        id,
+        nextData,
+        serialEraseChar === undefined ? { sensitive } : { sensitive, serialEraseChar },
+      ),
+      writeToTerminal: writeLocalTerminalData,
+      notifyUserInput: () => ctx.terminalBackend.notifyUserInput?.(id),
+    });
+    return true;
+  };
+
+  // Mirrors the keydown interrupt (Ctrl+C) path, minus what only applies to the
+  // user's own keyboard: script recording, interrupt tracing, broadcast.
+  const writeKeyInterrupt = (keyEvent?: TerminalKeyEvent) => {
+    const id = ctx.sessionRef.current;
+    if (!id || ctx.statusRef.current !== "connected") return false;
+    // As on the keyboard: a program with the Kitty protocol on gets its own
+    // Ctrl+C sequence instead of the urgent interrupt.
+    const kitty = keyEvent ? kittyKeyEncoder() : null;
+    const kittySequence = kitty && keyEvent
+      ? kitty.encodeKey({ ...keyEvent, type: "keydown", applicationCursorMode: term.modes.applicationCursorKeysMode })
+      : null;
+    if (kittySequence !== null && kittySequence !== "\x03") return writeKeyInput({ data: "\x03", keyEvent });
+    ctx.sudoAutofillRef?.current?.abort();
+    prioritizeTerminalInput(
+      term,
+      id,
+      getFlowControllerForTerm(term),
+      ctx.terminalBackend,
+      {
+        reason: "interrupt",
+        drainStaleOutput: shouldArmTerminalInterruptDisplayGateForProtocol(ctx.host.protocol),
+      },
+    );
+    clearTerminalInputStateForInterrupt({
+      commandBufferRef: ctx.commandBufferRef,
+      serialLineBufferRef: ctx.serialLineBufferRef,
+      onAutocompleteInput: ctx.onAutocompleteInput,
+    });
+    lastInputWasPrintable = true;
+    invalidatePendingPasteDraft();
+    if (ctx.passwordPromptActiveRef) ctx.passwordPromptActiveRef.current = false;
+    if (isPluginHostProtocol(ctx.host.protocol) && ctx.terminalBackend.signalPluginConnection) {
+      ctx.terminalBackend.interruptSession?.(id, undefined, { cancelPendingWritesOnly: true });
+      void ctx.terminalBackend.signalPluginConnection(id, "interrupt").catch(() => {
+        if (ctx.terminalBackend.interruptSession) ctx.terminalBackend.interruptSession(id);
+        else ctx.terminalBackend.writeToSession(id, "\x03");
+      });
+    } else if (ctx.terminalBackend.interruptSession) {
+      ctx.terminalBackend.interruptSession(id);
+    } else {
+      ctx.terminalBackend.writeToSession(id, "\x03");
+    }
+    return true;
   };
 
   const handleTerminalInputData = (
@@ -3749,6 +3878,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     getKittyKeyboardProtocolEnabled: () => kittyKeyboardProtocolEnabled,
     setKittyKeyboardProtocolEnabled,
     recordSerialSnippetInput,
+    writeKeyInput,
+    writeKeyInterrupt,
     invalidatePendingPasteDraft,
     dispose: () => {
       runtimeDisposed = true;

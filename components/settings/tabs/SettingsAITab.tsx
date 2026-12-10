@@ -171,6 +171,8 @@ interface SettingsAITabProps {
   setMaxIterations: (value: number) => void;
   toolOutputMaxChars: number;
   setToolOutputMaxChars: (value: number) => void;
+  allowSendKeys: boolean;
+  setAllowSendKeys: (value: boolean) => void;
   aiSessionMessageCap: number;
   setAiSessionMessageCap: (value: number) => void;
   webSearchConfig: WebSearchConfig | null;
@@ -218,6 +220,8 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
   setMaxIterations,
   toolOutputMaxChars,
   setToolOutputMaxChars,
+  allowSendKeys,
+  setAllowSendKeys,
   aiSessionMessageCap,
   setAiSessionMessageCap,
   webSearchConfig,
@@ -1587,6 +1591,8 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
             setMaxIterations={setMaxIterations}
             toolOutputMaxChars={toolOutputMaxChars}
             setToolOutputMaxChars={setToolOutputMaxChars}
+            allowSendKeys={allowSendKeys}
+            setAllowSendKeys={setAllowSendKeys}
           />
           <PermissionGrantsSettings
             grants={permissionGrants}

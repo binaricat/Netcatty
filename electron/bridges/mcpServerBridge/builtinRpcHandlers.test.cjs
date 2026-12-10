@@ -34,6 +34,7 @@ const MCP_BRIDGE_BUILTIN_CAPABILITY_IDS = [
   "terminal.startBulk",
   "terminal.pollBulk",
   "terminal.stopBulk",
+  "terminal.sendKeys",
 ];
 
 test("buildBuiltinRpcHandlerRegistry maps catalog builtin rpcMethod to handlers", () => {
