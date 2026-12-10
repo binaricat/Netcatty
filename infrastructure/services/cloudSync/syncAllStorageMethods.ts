@@ -1147,9 +1147,7 @@ export async function syncAllProvidersImpl(this: any,
       // and clear its anchor so the next retry re-inspects remote instead of
       // interpreting unapplied remote-only items as local deletions.
       if (wasMerged) {
-        for (const [provider, result] of results) {
-          if (!result.success) continue;
-          const prevBase = preUploadBases.get(provider) ?? null;
+        for (const [provider, prevBase] of preUploadBases) {
           try {
             if (prevBase) {
               await this.saveSyncBase(prevBase, provider);

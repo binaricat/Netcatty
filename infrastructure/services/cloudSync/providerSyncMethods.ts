@@ -595,7 +595,7 @@ export async function syncToProviderImpl(this: any,
           acceptingIdenticalRemote = true;
           const unchangedMerge = await tryAcceptIdenticalRemoteImpl.call(
             this, provider, adapter, mergedPayload, checkResult.remoteFile,
-            syncSecurityGeneration, providerIdentity,
+            syncSecurityGeneration, providerIdentity, runSignal,
           );
           acceptingIdenticalRemote = false;
           if (unchangedMerge) {
