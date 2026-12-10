@@ -280,6 +280,10 @@ test("session top tab label only shows the host label for ssh sessions", () => {
   );
 });
 
+test("外部 MCP 专用会话显示 AI 标签", () => {
+  assert.equal(formatSessionTopTabLabel({ externalMcpOwned: true, hostLabel: "prod-web", hostname: "example.invalid" }), "[AI] prod-web");
+});
+
 test("session top tab label treats missing protocol as ssh", () => {
   assert.equal(
     formatSessionTopTabLabel({

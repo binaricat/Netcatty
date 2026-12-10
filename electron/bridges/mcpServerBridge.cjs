@@ -817,9 +817,11 @@ function syncLiveSessionsToExternalScope(chatSessionId = EXTERNAL_MCP_CHAT_SESSI
   if (sessions && typeof sessions.entries === "function") {
     for (const [sessionId, session] of sessions.entries()) {
       if (!session || typeof session !== "object") continue;
-      const previous = existingMeta.get(sessionId) || findSessionMetaAcrossScopes(sessionId) || {};
+      if (!existingMeta.has(sessionId) && liveSessionMetadata.get(sessionId)?.externalMcpOwned !== true) continue;
+      const previous = findSessionMetaAcrossScopes(sessionId) || {};
       sessionList.push({
         sessionId,
+        externalMcpOwned: true,
         hostId: session.hostId || previous.hostId || "",
         savedHostId: session.savedHostId || previous.savedHostId || "",
         hostname: session.hostname || session.host || previous.hostname || "",
@@ -839,42 +841,15 @@ function syncLiveSessionsToExternalScope(chatSessionId = EXTERNAL_MCP_CHAT_SESSI
       });
     }
   }
-  // Terminal-worker mode keeps live sessions off the main-process map. Do not
-  // wipe renderer-pushed external scope metadata with an empty live snapshot.
-  if (sessionList.length === 0) {
-    if (existingScoped?.sessionIds?.length) {
-      return {
-        ok: true,
-        count: existingScoped.sessionIds.length,
-        chatSessionId,
-        preserved: true,
-      };
-    }
-    // Only seed when the external scope key has never been written. An explicit
-    // empty updateSessionMetadata([]) must stay empty (authoritative clear).
-    if (!scopedMetadata.has(chatSessionId)) {
-      const seeded = seedExternalScopeFromOtherScopes(chatSessionId);
-      if (seeded) {
-        return {
-          ok: true,
-          count: seeded,
-          chatSessionId,
-          seeded: true,
-        };
-      }
-    }
-    return { ok: true, count: 0, chatSessionId };
-  }
-  // A reconnecting renderer tab can be absent from the backend map while
-  // another terminal is still live. Preserve its already scoped metadata;
-  // authoritative renderer updates remove it when the tab actually closes.
+  // 工作进程托管的终端和重连中的标签可能不在主进程的运行时表中。
   const liveIds = new Set(sessionList.map((entry) => entry.sessionId));
-  for (const [sessionId, meta] of existingMeta) {
-    if (!liveIds.has(sessionId) && meta.connected === false) {
-      sessionList.push({ sessionId, ...meta });
-    }
+  for (const sessionId of new Set([...existingMeta.keys(), ...liveSessionMetadata.keys()])) {
+    if (liveIds.has(sessionId)) continue;
+    if (!existingMeta.has(sessionId) && liveSessionMetadata.get(sessionId)?.externalMcpOwned !== true) continue;
+    const meta = findSessionMetaAcrossScopes(sessionId);
+    if (meta) sessionList.push({ sessionId, ...meta, externalMcpOwned: true });
   }
-  updateSessionMetadata(sessionList, chatSessionId);
+  if (sessionList.length) updateSessionMetadata(sessionList, chatSessionId);
   return { ok: true, count: sessionList.length, chatSessionId };
 }
 
@@ -907,6 +882,7 @@ function updateLiveSessionMetadata(sessionList) {
     if (!entry || typeof entry !== "object" || !entry.sessionId) continue;
     if (entry.connected === true) sessionService?.forgetReconnect(entry.sessionId);
     next.set(entry.sessionId, {
+      ...(entry.externalMcpOwned === true ? { externalMcpOwned: true } : {}),
       hostname: entry.hostname || "",
       label: entry.label || "",
       os: entry.os || "",
@@ -924,25 +900,6 @@ function updateLiveSessionMetadata(sessionList) {
   }
   liveSessionMetadata = next;
   return { ok: true, count: next.size };
-}
-
-function seedExternalScopeFromOtherScopes(chatSessionId) {
-  const byId = new Map();
-  for (const [scopeId, scoped] of scopedMetadata.entries()) {
-    if (scopeId === chatSessionId || !scoped?.metadata) continue;
-    for (const [sessionId, meta] of scoped.metadata.entries()) {
-      if (!sessionId || !meta) continue;
-      const existing = byId.get(sessionId);
-      const existingRevision = Number.isSafeInteger(existing?._revision) ? existing._revision : 0;
-      const revision = Number.isSafeInteger(meta._revision) ? meta._revision : 0;
-      if (!existing || revision > existingRevision) {
-        byId.set(sessionId, { sessionId, ...meta });
-      }
-    }
-  }
-  if (byId.size === 0) return 0;
-  updateSessionMetadata(Array.from(byId.values()), chatSessionId);
-  return byId.size;
 }
 
 function getPermissionMode() {
@@ -1003,11 +960,15 @@ function beginChatExecution(chatSessionId, sessionId, command) {
  * @param {string} [chatSessionId] - AI chat session ID for per-scope isolation
  */
 function updateSessionMetadata(sessionList, chatSessionId) {
-  const incoming = Array.isArray(sessionList) ? sessionList : [];
+  const list = Array.isArray(sessionList) ? sessionList : [];
+  const incoming = chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
+    ? list.filter((entry) => entry?.sessionId && (entry.externalMcpOwned === true
+      || openedSessionOwnership.validate(chatSessionId, entry.sessionId).ok))
+    : list;
   const updateRevision = ++sessionMetadataRevision;
   // Authoritative empty replace: clear retention ownership for this scope so a
   // later non-empty sync cannot resurrect sessions via cross-scope fallback.
-  if (chatSessionId && incoming.length === 0) {
+  if (chatSessionId && chatSessionId !== EXTERNAL_MCP_CHAT_SESSION_ID && incoming.length === 0) {
     openedSessionOwnership.releaseScopeOwnership(chatSessionId);
   }
   // host_open merges the new session into this chat scope, but the AI side
@@ -1032,6 +993,7 @@ function updateSessionMetadata(sessionList, chatSessionId) {
   const metaMap = new Map();
   for (const s of effectiveList) {
     metaMap.set(s.sessionId, {
+      ...(chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID ? { externalMcpOwned: true } : {}),
       hostname: s.hostname || "",
       label: s.label || "",
       os: s.os || "",
@@ -1073,6 +1035,7 @@ function mergeSessionMetadata(sessionList, chatSessionId) {
     const previous = byId.get(entry.sessionId) || {};
     byId.set(entry.sessionId, {
       sessionId: entry.sessionId,
+      ...(entry.externalMcpOwned === true || previous.externalMcpOwned === true ? { externalMcpOwned: true } : {}),
       hostname: entry.hostname || previous.hostname || "",
       label: entry.label || previous.label || "",
       os: entry.os || previous.os || "",
@@ -1362,9 +1325,10 @@ function ensureOpenedSessionMetadata(chatSessionId, sessionId, result) {
   if (!chatSessionId || !sessionId) return;
   if (scopedMetadata.get(chatSessionId)?.metadata?.has(sessionId)) return;
   const latest = findSessionMetaAcrossScopes(sessionId, chatSessionId);
-  mergeSessionMetadata([
-    latest ? { sessionId, ...latest } : buildOpenedSessionMeta(result, sessionId),
-  ], chatSessionId);
+  mergeSessionMetadata([{
+    ...(latest ? { sessionId, ...latest } : buildOpenedSessionMeta(result, sessionId)),
+    ...(chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID ? { externalMcpOwned: true } : {}),
+  }], chatSessionId);
 }
 
 /**
@@ -2059,6 +2023,9 @@ function getDispatchCapabilityRpc() {
     // Reuse adds visibility only: never grant ownership or change the original
     // owner's idle lifecycle merely because another chat referenced the tab.
     if (result?.reused === true) {
+      if (chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
+        && !getScopedSessionIds(chatSessionId).includes(sessionId)
+        && liveSessionMetadata.get(sessionId)?.externalMcpOwned !== true) return false;
       if (generation?.ownershipGeneration?.revoked) {
         // A late renderer merge must not recreate a deleted chat's scope.
         scopedMetadata.delete(chatSessionId);
@@ -2789,6 +2756,10 @@ async function dispatchCore(method, params, approvalContext = {}) {
   else debugLog("dispatch", { method, params, permissionMode });
 
   if (!method.startsWith("netcatty/")) {
+    if (params?.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID && params.sessionId) {
+      const scopeErr = validateSessionScope(params.sessionId, params.chatSessionId, params.scopedSessionIds);
+      if (scopeErr) return { ok: false, error: scopeErr };
+    }
     const capabilityResult = await dispatchCapabilityRpc(method, params || {}, approvalContext);
     if (capabilityResult !== getCapabilityRpcDispatchMod().UNROUTED) {
       return capabilityResult;
@@ -2985,7 +2956,9 @@ async function handleGetContext(params, approvalContext) {
   if (hasScopedContext && (!resolvedScopedIds || resolvedScopedIds.length === 0)) {
     return {
       environment: "netcatty-terminal",
-      description: "No hosts are available in the current scope.",
+      description: chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
+        ? "No dedicated AI terminals are open. Use vault_hosts_list and host_open to open one; user tabs are not exposed."
+        : "No hosts are available in the current scope.",
       hosts: [],
       hostCount: 0,
       ...(delegated ? {} : { tools: toolHints }),

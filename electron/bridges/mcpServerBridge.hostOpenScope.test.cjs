@@ -111,7 +111,7 @@ test("authoritative empty scope replace still clears host_open-owned sessions", 
       connected: true,
       hostId: "host-b",
     },
-  ], "__external_mcp__");
+  ], "chat-tab");
   bridge.updateSessionMetadata([
     {
       sessionId: "sess-original",
@@ -155,7 +155,7 @@ test("retained host_open metadata refreshes connected from another scope", async
     hostId: "host-b",
   });
 
-  // Another surface (External MCP / opened tab) learns the session connected.
+  // 另一个聊天作用域先看到连接成功。
   bridge.updateSessionMetadata([
     {
       sessionId: "sess-opened",
@@ -166,7 +166,7 @@ test("retained host_open metadata refreshes connected from another scope", async
       protocol: "ssh",
       username: "root",
     },
-  ], "__external_mcp__");
+  ], "chat-tab");
 
   // Original chat sidebar still pushes only the focused tab.
   bridge.updateSessionMetadata([
@@ -213,7 +213,7 @@ test("retained host_open metadata accepts a later disconnect from another scope"
     hostId: "host-b",
   });
 
-  // The focused tab moved away; External MCP later learns the host dropped.
+  // 焦点已切走，由另一个聊天作用域报告连接断开。
   bridge.updateSessionMetadata([
     {
       sessionId: "sess-opened",
@@ -223,7 +223,7 @@ test("retained host_open metadata accepts a later disconnect from another scope"
       hostId: "host-b",
       protocol: "ssh",
     },
-  ], "__external_mcp__");
+  ], "chat-tab");
 
   bridge.updateSessionMetadata([
     {
@@ -282,7 +282,7 @@ test("getSessionMeta clears stopped port forwards from another scope while owned
       protocol: "ssh",
       activePortForwards: [],
     },
-  ], "__external_mcp__");
+  ], "chat-tab");
 
   assert.equal(bridge.getSessionMeta("sess-opened", "chat-1")?.connected, true);
   assert.deepEqual(bridge.getSessionMeta("sess-opened", "chat-1")?.activePortForwards, []);
@@ -316,7 +316,7 @@ test("getSessionMeta does not let another scope clear forwards on a live non-own
       hostId: "host-a",
       activePortForwards: [],
     },
-  ], "__external_mcp__");
+  ], "chat-tab");
 
   assert.deepEqual(
     bridge.getSessionMeta("sess-live", "chat-1")?.activePortForwards,
@@ -525,7 +525,7 @@ test("clean shell exit keeps ownership until the tab is explicitly closed", asyn
   assert.deepEqual(bridge.getScopedSessionIds("chat-1"), ["sess-original"]);
 });
 
-test("latest metadata revision wins across multiple chat and external scopes", async (t) => {
+test("latest metadata revision wins across multiple chat scopes", async (t) => {
   const bridge = loadFreshBridge();
   t.after(() => bridge.cleanup());
   bridge.init({ sessions: new Map(), electronModule: null });
@@ -556,7 +556,7 @@ test("latest metadata revision wins across multiple chat and external scopes", a
     sessionId: "sess-opened",
     connected: false,
     activePortForwards: [],
-  }], "__external_mcp__");
+  }], "chat-tab");
   assert.equal(bridge.getSessionMeta("sess-opened", "chat-owner")?.connected, false);
   assert.deepEqual(bridge.getSessionMeta("sess-opened", "chat-owner")?.activePortForwards, []);
 
@@ -606,26 +606,34 @@ test("host_open finishing after an empty scope replace restores its returned ses
   assert.equal(bridge.getSessionMeta("sess-opened", "chat-race")?.connected, false);
 });
 
-test("initial external scope seed selects the latest session snapshot", (t) => {
+test("外部 MCP 不接收普通终端，显式会话 ID 也不能扩大作用域", async (t) => {
   const bridge = loadFreshBridge();
   t.after(() => bridge.cleanup());
-  bridge.init({ sessions: new Map(), electronModule: null });
+  let writes = 0;
+  const manual = { sessionId: "manual", label: "[AI] user renamed", connected: true };
+  bridge.init({ sessions: new Map([[manual.sessionId, { stream: { write: () => { writes += 1; } } }]]), electronModule: null });
+  bridge.setExternalMcpHooks({ isEnabled: () => true });
+  bridge.setPermissionMode("auto");
+  let vaultCalls = 0;
+  bridge.setVaultAgentInvoker(async () => { vaultCalls += 1; return { ok: true }; });
+  const scope = bridge.EXTERNAL_MCP_CHAT_SESSION_ID;
+  bridge.updateSessionMetadata([manual], "chat-user");
+  bridge.updateLiveSessionMetadata([manual]);
+  bridge.mergeSessionMetadata([manual], scope);
+  assert.deepEqual((await bridge.dispatchBuiltinRpc("netcatty/getContext", { chatSessionId: scope })).hosts, []);
 
-  bridge.updateSessionMetadata([{
-    sessionId: "sess-shared",
-    connected: true,
-    username: "old-user",
-  }], "chat-old");
-  bridge.updateSessionMetadata([{
-    sessionId: "sess-shared",
-    connected: false,
-    username: "new-user",
-  }], "chat-new");
-
-  const seeded = bridge.syncLiveSessionsToExternalScope();
-  assert.equal(seeded.seeded, true);
-  assert.equal(bridge.getSessionMeta("sess-shared", "__external_mcp__")?.connected, false);
-  assert.equal(bridge.getSessionMeta("sess-shared", "__external_mcp__")?.username, "new-user");
+  bridge.updateLiveSessionMetadata([manual, { sessionId: "ai", externalMcpOwned: true, connected: false }]);
+  const context = await bridge.dispatchBuiltinRpc("netcatty/getContext", { chatSessionId: scope });
+  assert.deepEqual(context.hosts.map(({ sessionId, connected }) => ({ sessionId, connected })), [
+    { sessionId: "ai", connected: false },
+  ]);
+  const params = { chatSessionId: scope, sessionId: manual.sessionId, scopedSessionIds: [manual.sessionId] };
+  for (const method of ["netcatty/exec", "netcatty/readContext", "public/vault/scripts/run"]) {
+    assert.equal((await bridge.dispatchBuiltinRpc(method, { ...params, command: "date" })).ok, false);
+  }
+  assert.equal(writes, 0);
+  assert.equal(vaultCalls, 0);
+  assert.deepEqual(bridge.getScopedSessionIds("chat-user"), [manual.sessionId]);
 });
 
 test("explicit close before host_open returns cannot revive the closed session", async (t) => {
