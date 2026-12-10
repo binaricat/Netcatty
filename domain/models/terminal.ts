@@ -782,6 +782,7 @@ export interface TerminalSession {
    * external MCP session list.
    */
   hiddenFromTabs?: boolean;
+  externalMcpOwned?: true;
   /**
    * Runtime marker for a user tab moved into its own window ("Move tab to new
    * window"). Set together with hiddenFromTabs; unlike silent AI sessions it

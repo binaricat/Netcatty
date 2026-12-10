@@ -35,18 +35,18 @@ test('MCP host_open forwards the schema input through RPC and vault service to t
   t.after(async () => act(async () => renderer.unmount()));
   await render();
   let lastOpenOptions: { workspaceId?: string; chatSessionId?: string } | undefined;
-  const deps = {
+  const deps: Pick<VaultAgentApiDeps, 'getHosts' | 'resolveEffectiveHost' | 'findExistingSessionForHost' | 'openHost'> = {
     getHosts: () => [host],
     resolveEffectiveHost: (value: Host) => value,
-    findExistingSessionForHost: (hostId: string) => finder(hostId),
-    openHost: (openedHost: Host, _isExternalMcpCall: boolean, options?: { workspaceId?: string; chatSessionId?: string }) => {
+    findExistingSessionForHost: (hostId, externalMcp) => finder(hostId, externalMcp),
+    openHost: (openedHost, isExternalMcpCall, options) => {
       lastOpenOptions = options;
       const sessionId = `new-${tabs.length}`;
-      tabs.push(createHostTerminalSession(sessionId, openedHost));
+      tabs.push({ ...createHostTerminalSession(sessionId, openedHost), ...(isExternalMcpCall ? { externalMcpOwned: true } : {}) });
       return { ok: true as const, sessionId, host };
     },
-  } as unknown as VaultAgentApiDeps;
-  bridge.setVaultAgentInvoker((op: string, params: Record<string, unknown>) => handleVaultAgentOp(op, params, deps));
+  };
+  bridge.setVaultAgentInvoker((op: string, params: Record<string, unknown>) => handleVaultAgentOp(op, params, deps as VaultAgentApiDeps));
   let openTool: ((args: Record<string, unknown>) => Promise<unknown>) | undefined;
   let schema: { parse: (args: Record<string, unknown>) => Record<string, unknown> };
   registerMcpTools({
@@ -151,4 +151,24 @@ test('MCP host_open forwards the schema input through RPC and vault service to t
   assert.equal(changedPlugin.reused, undefined);
   assert.deepEqual(tabs[0].pluginConnection?.configuration, { endpoint: 'original.invalid' });
   assert.deepEqual(tabs[1].pluginConnection?.configuration, { endpoint: 'replacement.invalid' });
+
+  host.protocol = 'ssh';
+  host.hostname = 'example.invalid';
+  tabs.splice(0, tabs.length, { ...createHostTerminalSession('user-htop', host), status: 'connected', customName: '[AI] user renamed' });
+  await render();
+  const scope = bridge.EXTERNAL_MCP_CHAT_SESSION_ID;
+  const openExternal = () => bridge.dispatchBuiltinRpc('public/vault/hosts/open', { chatSessionId: scope, hostId: host.id });
+  const external = await openExternal();
+  assert.equal(external.ok, true);
+  assert.equal(external.sessionId, 'new-1');
+  assert.equal(external.reused, undefined);
+  assert.equal(tabs[1].externalMcpOwned, true);
+  assert.deepEqual(bridge.getScopedSessionIds(scope), [external.sessionId]);
+  await render();
+  const reusedExternal = await openExternal();
+  assert.equal(reusedExternal.sessionId, external.sessionId);
+  assert.equal(reusedExternal.reused, true);
+  assert.equal(reusedExternal.status, 'reconnecting');
+  assert.equal((await run({ hostId: host.id })).sessionId, 'user-htop');
+  assert.equal(tabs.length, 2);
 });

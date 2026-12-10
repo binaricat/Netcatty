@@ -1,6 +1,6 @@
 import type { TerminalSession } from './models';
 
-type BroadcastSession = Pick<TerminalSession, 'id' | 'workspaceId' | 'hiddenFromTabs'>;
+type BroadcastSession = Pick<TerminalSession, 'id' | 'workspaceId' | 'hiddenFromTabs' | 'externalMcpOwned'>;
 
 /**
  * The fail-closed password-prompt heuristic pauses broadcasting while an
@@ -49,18 +49,17 @@ export function resolveTerminalBroadcastTargetIds({
    */
   includeGlobalPeersWithoutToolbar?: boolean;
 }): string[] {
+  const sourceSession = sessions.find((session) => session.id === sourceSessionId);
+  const peers = sessions.filter((session) => session.externalMcpOwned === sourceSession?.externalMcpOwned);
+
   if (directTargetSessionIds) {
     const directTargetIds = new Set(directTargetSessionIds);
-    return sessions
-      .filter((session) => directTargetIds.has(session.id))
-      .map((session) => session.id);
+    return peers.filter((session) => directTargetIds.has(session.id)).map((session) => session.id);
   }
 
-  const sourceSession = sessions.find((session) => session.id === sourceSessionId);
   if (!sourceSession) return [];
-
   if (sourceSession.workspaceId) {
-    return sessions
+    return peers
       .filter((session) => (
         session.workspaceId === sourceSession.workspaceId
         && session.id !== sourceSessionId
@@ -71,7 +70,7 @@ export function resolveTerminalBroadcastTargetIds({
   if (sourceSession.hiddenFromTabs) return [];
   if (!globalBroadcastEnabled && !includeGlobalPeersWithoutToolbar) return [];
 
-  return sessions
+  return peers
     .filter((session) => (
       !session.workspaceId
       && !session.hiddenFromTabs
