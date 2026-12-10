@@ -490,7 +490,7 @@ export async function syncToProviderImpl(this: any,
       }
       const unchanged = await tryAcceptIdenticalRemoteImpl.call(
         this, provider, adapter, payload, checkResult.remoteFile,
-        syncSecurityGeneration, providerIdentity,
+        syncSecurityGeneration, providerIdentity, runSignal,
       );
       if (unchanged) {
         this.exitBlockedState();
