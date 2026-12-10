@@ -152,17 +152,24 @@ export function planAiSessionsImport(
       continue;
     }
     if (mode === 'merge' && entry.agentId !== previous.agentId) continue;
-    const candidate = mode === 'replace' ? entry : {
-      ...mergeAiSessionLists([previous], [{ ...entry, historyReset: previous.historyReset }])[0],
-      scope: previous.scope,
-      scopeDangling: previous.scopeDangling,
-      scopeOrigin: previous.scopeOrigin,
-      workspaceNameSnapshot: previous.workspaceNameSnapshot,
-    };
-    const transcriptChanged = previous.agentId !== candidate.agentId || !aiSessionTranscriptsEqual(previous, candidate);
     const reset = mode === 'replace'
       ? { at: Math.max(Date.now(), (previous.historyReset?.at ?? 0) + 1, (entry.historyReset?.at ?? 0) + 1), id: crypto.randomUUID() }
       : previous.historyReset;
+    const candidate = mode === 'replace'
+      ? {
+          ...entry,
+          // Keep the backup's exact message membership while hydrating any
+          // metadata-only attachments from matching local messages.
+          messages: mergeAiSessionLists([previous], [{ ...entry, historyReset: reset }])[0].messages,
+        }
+      : {
+          ...mergeAiSessionLists([previous], [{ ...entry, historyReset: previous.historyReset }])[0],
+          scope: previous.scope,
+          scopeDangling: previous.scopeDangling,
+          scopeOrigin: previous.scopeOrigin,
+          workspaceNameSnapshot: previous.workspaceNameSnapshot,
+        };
+    const transcriptChanged = previous.agentId !== candidate.agentId || !aiSessionTranscriptsEqual(previous, candidate);
     const next = {
       ...candidate,
       historyReset: reset,
