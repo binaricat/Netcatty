@@ -581,8 +581,22 @@ function hasSameWorkspaceBinding(
 }
 
 function chooseAiTitle<T extends MergeableAiSession>(newer: T, older: T, base?: T): T {
-  const newerRevision = newer.titleUpdatedAt ?? 0;
-  const olderRevision = older.titleUpdatedAt ?? 0;
+  // Older clients update `updatedAt` on rename while preserving any inherited
+  // `titleUpdatedAt`. When a side changed the title from `base` without
+  // advancing `base.titleUpdatedAt`, use its session timestamp as its clock.
+  const baseRevision = base?.titleUpdatedAt ?? 0;
+  const newerLegacyRename = Boolean(
+    base?.title !== undefined
+    && newer.title !== base.title
+    && (newer.titleUpdatedAt ?? 0) === baseRevision,
+  );
+  const olderLegacyRename = Boolean(
+    base?.title !== undefined
+    && older.title !== base.title
+    && (older.titleUpdatedAt ?? 0) === baseRevision,
+  );
+  const newerRevision = newerLegacyRename ? (newer.updatedAt ?? 0) : (newer.titleUpdatedAt ?? 0);
+  const olderRevision = olderLegacyRename ? (older.updatedAt ?? 0) : (older.titleUpdatedAt ?? 0);
   if (olderRevision && newerRevision && olderRevision !== newerRevision) {
     return olderRevision > newerRevision ? older : newer;
   }
