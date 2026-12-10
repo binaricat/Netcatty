@@ -323,6 +323,18 @@ interface VaultViewProps {
   };
 }
 
+function downloadHostExport(content: string, type: string, filename: string) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 const VaultViewInner: React.FC<VaultViewProps> = ({
   hosts,
   keys,
@@ -929,15 +941,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
       return;
     }
 
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `hosts_export_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadHostExport(csv, "text/csv;charset=utf-8;", `hosts_export_${new Date().toISOString().slice(0, 10)}.csv`);
 
     if (unreadablePassphraseCount > 0) {
       toast.warning(
@@ -966,6 +970,21 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
       );
     }
   }, [hosts, keys, proxyProfiles, identities, groupConfigs, t]);
+
+  const handleExportSshConfig = useCallback(async () => {
+    try {
+      const { exportVaultSshConfig } = await import("../domain/vaultSshConfigExport");
+      const { text, skippedCount } = exportVaultSshConfig(hosts, groupConfigs, identities, keys, proxyProfileIdSet);
+      if (!text) {
+        toast.warning(t("vault.hosts.export.sshEmpty"));
+        return;
+      }
+      downloadHostExport(text, "text/plain;charset=utf-8", "netcatty-ssh.conf");
+      if (skippedCount) toast.warning(t("vault.hosts.export.sshSkipped", { count: skippedCount }));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error), t("vault.hosts.export.sshFailed"));
+    }
+  }, [hosts, groupConfigs, identities, keys, proxyProfileIdSet, t]);
 
   // Copy hostname/IP for cross-host paste without opening the editor
   const handleCopyHostname = useCallback(
@@ -1686,6 +1705,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           handleEditHost,
           handleEditTag,
           handleExportHosts,
+          handleExportSshConfig,
           handleHostConnect,
           handleImportFileSelected,
           handleNewHost,
