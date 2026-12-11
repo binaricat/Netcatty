@@ -41,6 +41,9 @@ const TITLE_INPUT_MAX_CHARS = 600;
 const TITLE_INPUT_TOTAL_MAX_CHARS = 1200;
 const HISTORY_RECENT_MESSAGES = 6;
 const HISTORY_SAMPLE_LIMIT = 12;
+// Per-message overhead can exhaust a small context window even for a short
+// transcript; retry with this many messages before declaring "no input".
+const HISTORY_FALLBACK_SAMPLE_MESSAGES = 4;
 const HISTORY_MAX_RAW_MESSAGE_CHARS = 128_000;
 const HISTORY_INPUT_BUDGET = 8192;
 const HISTORY_REQUEST_OVERHEAD_TOKENS = 256;
@@ -298,6 +301,18 @@ function selectTitleMessages(
   return visible.filter((_, index) => chosen.has(index));
 }
 
+/**
+ * Bounded sample used when the selected transcript cannot fit the final
+ * budget: keeps the opening user message (the conversation's goal) plus the
+ * most recent turns, so a non-empty history is never treated as absent.
+ */
+function boundedHistorySample(messages: SessionTitleSource['messages']): SessionTitleSource['messages'] {
+  if (messages.length <= HISTORY_FALLBACK_SAMPLE_MESSAGES) return messages;
+  const opening = messages.find((message) => message?.role === 'user') ?? messages[0];
+  const tail = messages.slice(-(HISTORY_FALLBACK_SAMPLE_MESSAGES - 1));
+  return tail.includes(opening) ? tail : [opening, ...tail];
+}
+
 function formatHistoryTitlePrompt(messages: SessionTitleSource['messages'], budget: number, providerId: string): string {
   const excerpts = messages
     .map(({ role, content }) => ({ prefix: `${role}: `, text: stripControlChars(content ?? '').replace(/\s+/g, ' ').trim() }))
@@ -548,9 +563,19 @@ export async function generateSessionLlmTitle(
     const preamble = style ? `Custom naming template: ${JSON.stringify(style)}\n\nConversation excerpts:\n` : '';
     const estimate = (text: string) => estimateTitleTokens(text, config.providerId);
     const reservedInput = estimate(instructions) + estimate(preamble) + HISTORY_REQUEST_OVERHEAD_TOKENS;
-    const prompt = mode === 'history'
+    let prompt = mode === 'history'
       ? formatHistoryTitlePrompt(promptSource.messages, inputBudget - reservedInput, config.providerId)
       : formatTitlePrompt(promptSource.messages, mode);
+    if (!prompt && mode === 'history') {
+      // Per-message overhead can exhaust a small context window even though
+      // the transcript has text; retry with a bounded sample instead of
+      // classifying a non-empty history as "no conversation text".
+      prompt = formatHistoryTitlePrompt(
+        boundedHistorySample(promptSource.messages),
+        inputBudget - reservedInput,
+        config.providerId,
+      );
+    }
     if (!prompt) {
       if (mode === 'history' && inputBudget <= reservedInput + 12) {
         options.onError?.(new Error('The configured model context window is too small for title generation'));
