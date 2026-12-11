@@ -688,6 +688,23 @@ function createBridgeRegistrar(context) {
     });
     transferBridge.registerHandlers(ipcMain, { terminalWorkerManager });
     portForwardingBridge.registerHandlers(ipcMain, { terminalWorkerManager });
+    const vpnBridge = require("../bridges/vpnBridge/index.cjs");
+    vpnBridge.registerHandlers(ipcMain, {
+      terminalWorkerManager,
+      dialog: electronModule.dialog,
+      BrowserWindow,
+    });
+    require("../plugins/shutdownCoordinator.cjs").registerPluginShutdown(async () => {
+      try {
+        if (terminalWorkerManager) {
+          await terminalWorkerManager.request("netcatty:vpn:disconnectAll", {}, {});
+        } else {
+          vpnBridge.defaultVpnTunnelPool.disconnectAll();
+        }
+      } catch (error) {
+        console.warn("[VpnBridge] Shutdown cleanup failed:", error?.message || error);
+      }
+    });
     const sshChannelBridge = require("../bridges/sshChannelBridge.cjs");
     sshChannelBridge.init({ sessions, sftpClients, userDataDir });
     sshChannelBridge.registerHandlers(ipcMain, { terminalWorkerManager });
@@ -753,10 +770,14 @@ function createBridgeRegistrar(context) {
     });
     if (electronModule.WebContentsView && electronModule.session?.fromPartition) {
       const { createHostBrowserManager } = require("../hostBrowser/hostBrowserManager.cjs");
+      const hostBrowserPortForwardingBridge =
+        terminalWorkerManager && typeof portForwardingBridge.createWorkerPortForwardingAdapter === "function"
+          ? portForwardingBridge.createWorkerPortForwardingAdapter(terminalWorkerManager)
+          : portForwardingBridge;
       const hostBrowserManager = createHostBrowserManager({
         electron: electronModule,
         app,
-        portForwardingBridge,
+        portForwardingBridge: hostBrowserPortForwardingBridge,
       });
       ipcMain.handle("netcatty:host-browser:request-panel", (event, request) => {
         const senderWindow = BrowserWindow.fromWebContents(event.sender);

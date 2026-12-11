@@ -2327,19 +2327,33 @@ function createStartSessionApi(ctx) {
           delete connectOpts.port;
 
           sendProgress(totalHops, totalHops, targetProgressLabel, 'connecting');
-        } else if (hasProxy) {
+        } else if (hasProxy || options.vpnConfig) {
           sendProgress(1, 1, options.hostname, 'connecting');
-          connectionSocket = await createProxySocket(
-            options.proxy,
-            options.hostname,
-            options.port || 22,
-            {
-              timeoutMs: tcpConnectTimeoutMs,
-              ...(testTransport
-                ? { onSocket: (socket) => { testTransport.pendingConn = socket; } }
-                : {}),
-            }
-          );
+          const { createVpnSocket } = require("../proxyUtils.cjs");
+          connectionSocket = hasProxy
+            ? await createProxySocket(
+                options.proxy,
+                options.hostname,
+                options.port || 22,
+                {
+                  timeoutMs: tcpConnectTimeoutMs,
+                  vpnConfig: options.vpnConfig,
+                  ...(testTransport
+                    ? { onSocket: (socket) => { testTransport.pendingConn = socket; } }
+                    : {}),
+                },
+              )
+            : await createVpnSocket(
+                options.vpnConfig,
+                options.hostname,
+                options.port || 22,
+                {
+                  timeoutMs: tcpConnectTimeoutMs,
+                  ...(testTransport
+                    ? { onSocket: (socket) => { testTransport.pendingConn = socket; } }
+                    : {}),
+                },
+              );
           connectOpts.sock = connectionSocket;
           delete connectOpts.host;
           delete connectOpts.port;

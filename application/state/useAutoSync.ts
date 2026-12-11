@@ -79,6 +79,7 @@ interface AutoSyncConfig {
   keys: SyncPayload['keys'];
   identities?: SyncPayload['identities'];
   proxyProfiles?: SyncPayload['proxyProfiles'];
+  vpnProfiles?: SyncPayload['vpnProfiles'];
   snippets: SyncPayload['snippets'];
   customGroups: SyncPayload['customGroups'];
   snippetPackages?: SyncPayload['snippetPackages'];
@@ -158,6 +159,7 @@ const getSyncPayloadDataHash = (payload: SyncPayload): string => {
     keys: payload.keys,
     identities: payload.identities,
     proxyProfiles: payload.proxyProfiles,
+    vpnProfiles: payload.vpnProfiles,
     snippets: payload.snippets,
     customGroups: payload.customGroups,
     snippetPackages: payload.snippetPackages,
@@ -291,6 +293,7 @@ export const useAutoSync = (config: AutoSyncConfig) => {
       keys: config.keys,
       identities: config.identities,
       proxyProfiles: config.proxyProfiles,
+      vpnProfiles: config.vpnProfiles,
       snippets: config.snippets,
       customGroups: config.customGroups,
       snippetPackages: config.snippetPackages,
@@ -306,6 +309,7 @@ export const useAutoSync = (config: AutoSyncConfig) => {
     config.keys,
     config.identities,
     config.proxyProfiles,
+    config.vpnProfiles,
     config.snippets,
     config.customGroups,
     config.snippetPackages,

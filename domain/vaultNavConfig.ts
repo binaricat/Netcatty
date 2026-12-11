@@ -8,6 +8,7 @@ export type BuiltinVaultNavId =
   | 'hosts'
   | 'keys'
   | 'proxies'
+  | 'vpns'
   | 'port'
   | 'snippets'
   | 'notes'
@@ -53,6 +54,7 @@ export const DEFAULT_BUILTIN_VAULT_NAV_ORDER: readonly BuiltinVaultNavId[] = [
   'hosts',
   'keys',
   'proxies',
+  'vpns',
   'port',
   'snippets',
   'notes',

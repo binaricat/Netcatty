@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import type { Host, Identity, KnownHost, SSHKey, TerminalSettings } from "../../../domain/models";
 import { buildSshConnectionCredentials } from "../../../domain/sshConnectionCredentials";
+import { getVaultSnapshot } from "../vaultSnapshotStore";
 
 interface UseSftpHostCredentialsParams {
   hosts: Host[];
@@ -33,6 +34,7 @@ export const buildSftpHostCredentials = ({
     hosts,
     keys,
     identities,
+    vpnProfiles: getVaultSnapshot().vpnProfiles,
     knownHosts,
     terminalSettings,
     jumpHostsOverride,

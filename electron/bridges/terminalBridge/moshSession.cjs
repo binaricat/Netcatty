@@ -998,6 +998,9 @@ function createMoshSessionApi(ctx) {
      * CI, and release builds exercise the same binary.
      */
     async function startMoshSession(event, options, opts = {}) {
+      if (options?.vpnConfig) {
+        throw new Error("Mosh does not support VPN connections. Use SSH or disable VPN for this host.");
+      }
       const optionsEnv = options.env || {};
       // Program discovery must consider the same PATH the spawned PTY will
       // receive, including host-level terminal environment overrides.

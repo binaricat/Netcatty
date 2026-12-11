@@ -38,6 +38,8 @@ import {
   sanitizeCredentialValue,
 } from "../../../domain/credentials";
 import { resolveBridgeSshAgentAuth, resolveHostAuth } from "../../../domain/sshAuth";
+import { resolveHostVpnRuntimeConfig } from "../../../domain/vpn";
+import { getVaultSnapshot } from "../../../application/state/vaultSnapshotStore";
 import { connectionTotpFields } from "../../../domain/totpConfig";
 import { requiresFidoSshAgentAuth } from "../../../domain/fidoSsh";
 import {
@@ -587,6 +589,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
         proxy: hasUsableProxyConfig(jumpHost.proxyConfig)
           ? resolveProxyConfigAuth(jumpHost.proxyConfig, ctx.identities)
           : undefined,
+        vpnConfig: resolveHostVpnRuntimeConfig(jumpHost, getVaultSnapshot().vpnProfiles),
         identityFilePaths: jumpIdentityFilePaths,
         ...jumpAgentAuth,
         keepaliveInterval: hopKeepalive.interval,
@@ -832,6 +835,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
           sftpFileProtocol: ctx.host.sftpFileProtocol || "auto",
           env: termEnv,
           proxy: proxyConfig,
+          vpnConfig: resolveHostVpnRuntimeConfig(ctx.host, getVaultSnapshot().vpnProfiles),
           jumpHosts: jumpHosts.length > 0 ? jumpHosts : undefined,
           keepaliveInterval: keepalive.interval,
           keepaliveCountMax: keepalive.countMax,
@@ -1048,6 +1052,14 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
       return;
     }
 
+    if (!ctx.host.directVpn && ctx.host.vpnProfileId) {
+      failSessionStart(
+        term,
+        "Telnet does not support VPN connections. Use SSH for this host or set this host's VPN to Direct.",
+      );
+      return;
+    }
+
     let disposeAutoLoginComplete: (() => void) | undefined;
     let disposeAutoLoginCancelled: (() => void) | undefined;
     let cancelPendingStartupCommand: (() => void) | undefined;
@@ -1238,6 +1250,17 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
         return;
       }
 
+      const hasConfiguredVpn =
+        (!ctx.host.directVpn && Boolean(ctx.host.vpnProfileId)) ||
+        ctx.resolvedChainHosts.some((jumpHost) => !jumpHost.directVpn && Boolean(jumpHost.vpnProfileId));
+      if (hasConfiguredVpn) {
+        failSessionStart(
+          term,
+          "Mosh does not support VPN connections. Use SSH for this host or set this host's VPN to Direct.",
+        );
+        return;
+      }
+
       const hydratedAuth = await hydrateAndResolveConnectAuth(isCurrentAttempt, {
         clearKeyForPasswordAuth: true,
       });
@@ -1414,6 +1437,17 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
             "terminal.et.proxyUnsupported",
             "EternalTerminal does not currently support Netcatty proxy settings. Use SSH or remove the proxy for this host.",
           ),
+        );
+        return;
+      }
+
+      const hasConfiguredVpn =
+        (!ctx.host.directVpn && Boolean(ctx.host.vpnProfileId)) ||
+        ctx.resolvedChainHosts.some((jumpHost) => !jumpHost.directVpn && Boolean(jumpHost.vpnProfileId));
+      if (hasConfiguredVpn) {
+        failSessionStart(
+          term,
+          "EternalTerminal does not currently support Netcatty VPN profiles. Use SSH for this host or set this host's VPN to Direct.",
         );
         return;
       }

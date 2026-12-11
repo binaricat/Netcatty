@@ -179,12 +179,16 @@ const LazyConnectionLogsManager = lazy(() => import("./ConnectionLogsManager"));
 const KeychainManager = lazy(() => import("./KeychainManager"));
 const PortForwarding = lazy(() => import("./PortForwardingNew"));
 const ProxyProfilesManager = lazy(() => import("./ProxyProfilesManager"));
+const VpnProfilesManager = lazy(() =>
+  import("./VpnProfilesManager").then((mod) => ({ default: mod.VpnProfilesManager })),
+);
 const SnippetsManager = lazy(() => import("./SnippetsManager"));
 
 export type VaultSection =
   | "hosts"
   | "keys"
   | "proxies"
+  | "vpns"
   | "snippets"
   | "notes"
   | "port"
@@ -1780,6 +1784,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           protocolSelectHost,
           proxyProfiles,
           ProxyProfilesManager,
+          VpnProfilesManager,
           quickConnectTarget,
           quickConnectWarnings,
           QuickConnectWizard,

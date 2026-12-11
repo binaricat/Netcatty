@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Combobox } from "../ui/combobox";
+import { Shield } from "lucide-react";
 import React, { useCallback, useRef } from "react";
 import { deleteVaultKey } from "../../application/defaultKeyPassphrases";
 import { VaultGroupDeletionConfirmationChangedError } from "../../application/state/useVaultGroupDeletion";
@@ -29,6 +30,7 @@ import {
 } from "./VaultPageHeader";
 import { useConnectionLogsStore } from "../../application/state/connectionLogsStore";
 import { useNotesStore } from "../../application/state/notesStore";
+import { useVaultSnapshot, useVaultSnapshotActions } from "../../application/state/vaultSnapshotStore";
 import { LazyLoadBoundary } from "../ui/lazy-load-boundary";
 import { toast } from "../ui/toast";
 import { AppWordmark } from "../AppWordmark";
@@ -140,6 +142,25 @@ function VaultConnectionLogsSection({
       onDelete={deleteConnectionLog}
       onClearUnsaved={clearUnsavedConnectionLogs}
       onOpenLogView={onOpenLogView}
+    />
+  );
+}
+
+function VaultVpnSection({
+  VpnProfilesManager,
+}: {
+  VpnProfilesManager: React.ComponentType<any>;
+}) {
+  const vault = useVaultSnapshot();
+  const actions = useVaultSnapshotActions();
+  return (
+    <VpnProfilesManager
+      vpnProfiles={[...vault.vpnProfiles]}
+      hosts={[...vault.hosts]}
+      groupConfigs={[...vault.groupConfigs]}
+      onUpdateVpnProfiles={(next: any) => actions?.updateVpnProfiles?.(next)}
+      onUpdateHosts={(next: any) => actions?.updateHosts?.(next)}
+      onUpdateGroupConfigs={(next: any) => actions?.updateGroupConfigs?.(next)}
     />
   );
 }
@@ -401,6 +422,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     protocolSelectHost,
     proxyProfiles,
     ProxyProfilesManager,
+    VpnProfilesManager,
     quickConnectTarget,
     quickConnectWarnings,
     QuickConnectWizard,
@@ -617,6 +639,15 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
           label: t("vault.nav.proxies"),
           icon: <Globe size={16} className="flex-shrink-0" />,
           locked: isLockedVaultNavId("proxies"),
+        },
+      ],
+      [
+        "vpns",
+        {
+          id: "vpns",
+          label: t("vault.nav.vpns"),
+          icon: <Shield size={16} className="flex-shrink-0" />,
+          locked: isLockedVaultNavId("vpns"),
         },
       ],
       [
@@ -1542,6 +1573,13 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                     onUpdateHosts={onUpdateHosts}
                     onUpdateGroupConfigs={onUpdateGroupConfigs}
                   />
+                </Suspense>
+              </LazyLoadBoundary>
+            )}
+            {currentSection === "vpns" && VpnProfilesManager && (
+              <LazyLoadBoundary name="VPN profiles" resetKey="vpns">
+                <Suspense fallback={<VaultSectionLoading />}>
+                  <VaultVpnSection VpnProfilesManager={VpnProfilesManager} />
                 </Suspense>
               </LazyLoadBoundary>
             )}
