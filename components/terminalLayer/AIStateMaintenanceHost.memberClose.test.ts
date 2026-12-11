@@ -152,4 +152,96 @@ test('mounted workspace chat survives last-member close without defeating detach
       }
     });
   }
+
+  await t.test('a layout-only group never inherits or takes over a member chat', async () => {
+    dom.window.localStorage.clear();
+    const idb = installFakeIndexedDb();
+    __resetIdbPersistenceForTests();
+    const chat: AISession = {
+      id: 'layout-member-chat', title: 'Private terminal history', agentId: 'catty',
+      scope: { type: 'terminal', targetId: 'left' }, messages: [], createdAt: 1, updatedAt: 2,
+    };
+    const activeMap = { 'terminal:left': chat.id };
+    setLatestAISessionsSnapshot([chat]);
+    setLatestAIActiveSessionMapSnapshot(activeMap);
+    setLatestAIDraftsByScopeSnapshot({});
+    setLatestAIPanelViewByScopeSnapshot({});
+    dom.window.localStorage.setItem('netcatty_ai_sessions_v1', JSON.stringify([chat]));
+    dom.window.localStorage.setItem('netcatty_ai_active_session_map_v1', JSON.stringify(activeMap));
+    let workspaces: Workspace[] = [];
+    const liveIds = new Set(['split', 'left', 'right']);
+    const container = dom.window.document.createElement('div');
+    const root = createRoot(container);
+    const render = () => act(async () => root.render(React.createElement(I18nProvider, null,
+      React.createElement(AIStateProvider, null,
+        React.createElement(AIStateMaintenanceHost, { workspaces, validAIScopeTargetIds: liveIds }),
+      ),
+    )));
+    try {
+      await render();
+      workspaces = [{
+        id: 'split', title: 'Split', layoutOnly: true, focusedSessionId: 'left',
+        root: { id: 'root', type: 'split', direction: 'vertical', children: [
+          { id: 'left-pane', type: 'pane', sessionId: 'left' },
+          { id: 'right-pane', type: 'pane', sessionId: 'right' },
+        ] },
+      }];
+      await render();
+      assert.equal(getAISessionsSnapshot().activeSessionIdMap['terminal:left'], chat.id);
+      assert.equal(getAISessionsSnapshot().activeSessionIdMap['workspace:split'], undefined);
+      workspaces = [{ ...workspaces[0], focusedSessionId: 'right', root: { id: 'right-pane', type: 'pane', sessionId: 'right' } }];
+      await render();
+      assert.deepEqual(getAISessionsSnapshot().sessions.find(session => session.id === chat.id)?.scope, chat.scope);
+      assert.equal(getAISessionsSnapshot().activeSessionIdMap['workspace:split'], undefined);
+    } finally {
+      await act(async () => root.unmount());
+      await __flushIdbWritesForTests();
+      idb.restore();
+    }
+  });
+
+  await t.test('retargeting a layout-only panel keeps unflushed drafts on their original terminals', async () => {
+    dom.window.localStorage.clear();
+    const idb = installFakeIndexedDb();
+    __resetIdbPersistenceForTests();
+    setLatestAISessionsSnapshot([]);
+    setLatestAIActiveSessionMapSnapshot({});
+    setLatestAIPanelViewByScopeSnapshot({});
+    setLatestAIDraftsByScopeSnapshot({});
+    const container = dom.window.document.createElement('div');
+    const root = createRoot(container);
+    const liveIds = new Set(['split', 'left', 'right']);
+    let target = 'left';
+    const render = () => act(async () => root.render(React.createElement(I18nProvider, null,
+      React.createElement(AIStateProvider, null,
+        React.createElement(AIChatPanelsHost, {
+          mountedTabIds: ['split'], activeTabId: 'split', activeSidePanelTab: 'ai',
+          liveScopeTargetIds: liveIds, resolveExecutorContext: () => ({}) as never,
+          contextsByTabId: new Map([['split', {
+            scopeType: 'terminal', scopeTargetId: target, scopeLabel: target,
+            scopeHostIds: [], terminalSessions: [],
+          }]]),
+          notes: [], hosts: [], snippets: [],
+        }),
+      ),
+    )));
+    try {
+      await render();
+      await act(async () => readPanel().setInputValue('left draft'));
+      target = 'right';
+      await render();
+      assert.notEqual(readPanel().inputValue, 'left draft');
+      await act(async () => readPanel().setInputValue('right draft'));
+      target = 'left';
+      await render();
+      assert.equal(readPanel().inputValue, 'left draft');
+      target = 'right';
+      await render();
+      assert.equal(readPanel().inputValue, 'right draft');
+    } finally {
+      await act(async () => root.unmount());
+      await __flushIdbWritesForTests();
+      idb.restore();
+    }
+  });
 });

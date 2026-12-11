@@ -935,7 +935,10 @@ function AppViewInner({ domains }: AppViewProps) {
           hosts={hosts}
           workspaceTitle={
             addToWorkspaceDialog.mode === 'append'
-              ? workspaces.find((w) => w.id === addToWorkspaceDialog.workspaceId)?.title
+              ? (() => {
+                  const workspace = workspaces.find((w) => w.id === addToWorkspaceDialog.workspaceId);
+                  return workspace?.layoutOnly ? t('tabs.layoutOnlySplit') : workspace?.title;
+                })()
               : 'New Workspace'
           }
           onAdd={(targets) => {

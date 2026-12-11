@@ -15,7 +15,7 @@ interface SessionTabContextMenuContentProps {
   /** Duplicate the session with a brand-new connection (fresh auth, e.g. a new bastion login). */
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow?: (sessionId: string) => void;
-  onConvertSessionToWorkspace?: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string, mode?: 'workspace' | 'layout-only') => void;
   /** Move this live session into its own window (no reconnect). */
   onMoveSessionToNewWindow?: (sessionId: string) => void;
   onDetachSession?: (sessionId: string) => void;
@@ -62,9 +62,14 @@ export function SessionTabContextMenuContent({
         </ContextMenuItem>
       )}
       {onConvertSessionToWorkspace && (
-        <ContextMenuItem onClick={() => onConvertSessionToWorkspace(sessionId)}>
-          {t('tabs.convertToWorkspace')}
-        </ContextMenuItem>
+        <>
+          <ContextMenuItem onClick={() => onConvertSessionToWorkspace(sessionId)}>
+            {t('tabs.convertToWorkspace')}
+          </ContextMenuItem>
+          <ContextMenuItem onClick={() => onConvertSessionToWorkspace(sessionId, 'layout-only')}>
+            {t('tabs.convertToLayoutOnlySplit')}
+          </ContextMenuItem>
+        </>
       )}
       {onMoveSessionToNewWindow && (
         <ContextMenuItem

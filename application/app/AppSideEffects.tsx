@@ -1594,7 +1594,7 @@ export function AppSideEffects() {
       : undefined;
     const target = resolveAgentHostOpenWorkspace(options?.workspaceId, turnScope ? { scope: turnScope } : chat, {
       activeTabId: activeTabStore.getActiveTabId(),
-      workspaceIds: workspaces.map(workspace => workspace.id),
+      workspaceIds: workspaces.filter(workspace => !workspace.layoutOnly).map(workspace => workspace.id),
       terminalSessions: sessionsRef.current,
     });
     if (target.error) return { ok: false as const, error: target.error };
