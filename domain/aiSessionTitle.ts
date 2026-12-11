@@ -67,7 +67,9 @@ export function canAutoTitleSession(
  * - When `expectedTitle` is provided, applies `nextTitle` only if the session
  *   still exists and its current title equals `expectedTitle` strictly.
  */
-export function applySessionTitleIfCurrent<T extends Pick<AISession, 'id' | 'title' | 'updatedAt'>>(
+export function applySessionTitleIfCurrent<
+  T extends Pick<AISession, 'id' | 'title' | 'updatedAt'> & { titleUpdatedAt?: number },
+>(
   sessions: readonly T[],
   sessionId: string,
   nextTitle: string,
@@ -94,6 +96,7 @@ export function applySessionTitleIfCurrent<T extends Pick<AISession, 'id' | 'tit
   next[index] = {
     ...current,
     title: nextTitle,
+    titleUpdatedAt: Math.max(now, (current.titleUpdatedAt ?? 0) + 1),
     updatedAt: now,
   };
   return { sessions: next, updated: true };

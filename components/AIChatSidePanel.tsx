@@ -690,14 +690,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     });
   }, [exportSessionsBackup, t]);
 
-  const handleImportSessions = useCallback(() => {
-    void importSessionsBackup?.().then((count) => {
-      if (count <= 0) {
+  const handleImportSessions = useCallback((mode?: import('../application/state/aiSessionsBackup').AiSessionsImportMode) => {
+    void importSessionsBackup?.(mode).then((result) => {
+      if (!result) return;
+      if (Object.values(result).every(count => count === 0)) {
         toast.warning(t('ai.chat.importNone'));
         return;
       }
-      toast.success(t('ai.chat.importDone').replace('{n}', String(count)));
-    });
+      toast.success(t('ai.chat.importSummary', result));
+    }).catch(() => toast.error(t('ai.chat.importFailed')));
   }, [importSessionsBackup, t]);
 
 
@@ -1880,7 +1881,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       let currentSession = currentSessionView ?? null;
       if (isDraftMode) {
         const scope: AISessionScope = { type: scopeType, targetId: scopeTargetId, hostIds: scopeHostIds };
-        const createdSession = createSession(scope, sendAgentId, scopeLabel);
+        const createdSession = createSession(scope, sendAgentId, scopeLabel, scopeLabel);
         sessionId = createdSession.id;
         currentSession = createdSession;
         if (useDraftAttachments) clearScopeDraft({ keepPendingText: keepPendingAfterSend() });
@@ -2429,6 +2430,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       workspaces,
       onSetWorkspaceAnchorChat,
     );
+    if (target.type === scopeType && target.targetId === scopeTargetId) setShowHistory(false);
     const session = sessions.find((item) => item.id === sessionId);
     toast.success(
       t('ai.chat.managerRebindDone')
@@ -2438,7 +2440,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             ? t('ai.chat.chatsScopeWorkspace')
             : t('ai.chat.chatsScopeTerminal'))),
     );
-  }, [abortControllersRef, onSetWorkspaceAnchorChat, rebindSessionScope, sessions, stopStreamingForSession, streamingSessionIds, t, workspaces]);
+  }, [abortControllersRef, onSetWorkspaceAnchorChat, rebindSessionScope, scopeTargetId, scopeType, sessions, stopStreamingForSession, streamingSessionIds, t, workspaces]);
 
   const handleManagerDelete = useCallback(async (sessionId: string) => {
     if (abortControllersRef.current.has(sessionId) || streamingSessionIds.has(sessionId)) {
