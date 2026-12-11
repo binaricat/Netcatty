@@ -722,16 +722,34 @@ export async function syncToProviderImpl(this: any,
         // before Stop lands. Settings skips the local apply for a cancelled
         // run, so restore the pre-merge state: otherwise the retained base
         // makes remote-only records look deleted locally on the next retry.
-        if (mergeBaseForRollback !== undefined) {
+        if (
+          mergeBaseForRollback !== undefined
+          && providerConnectionIdentity(this.state.providers[provider]) === providerIdentity
+        ) {
+          const assertSameConnection = () => {
+            if (providerConnectionIdentity(this.state.providers[provider]) !== providerIdentity) {
+              throw new Error('Provider connection changed during cancellation rollback');
+            }
+          };
           try {
             if (mergeBaseForRollback) {
-              await this.saveSyncBase(mergeBaseForRollback, provider);
+              await this.saveSyncBase(mergeBaseForRollback, provider, assertSameConnection);
+              assertSameConnection();
               this.clearSyncAnchor?.(provider);
             } else {
+              assertSameConnection();
               await clearProviderMergeStateImpl.call(this, provider);
             }
           } catch {
-            this.clearSyncAnchor?.(provider);
+            // If restoring the old base failed (e.g. quota/IndexedDB error),
+            // invalidate the unapplied merged base as well as the anchor so the
+            // next sync cannot interpret unapplied remote-only items as local
+            // deletions (only when the connection is still the same account).
+            if (providerConnectionIdentity(this.state.providers[provider]) === providerIdentity) {
+              await clearProviderMergeStateImpl.call(this, provider).catch(() => {
+                this.clearSyncAnchor?.(provider);
+              });
+            }
           }
         }
         this.state.syncState = 'IDLE';

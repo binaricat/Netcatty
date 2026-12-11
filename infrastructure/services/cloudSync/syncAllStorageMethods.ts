@@ -1012,10 +1012,17 @@ export async function syncAllProvidersImpl(this: any,
     // apply in useAutoSync), we can restore that provider's base and clear its
     // anchor instead of letting the next sync treat remote-only items as local
     // deletions.
-    const preUploadBases = new Map<CloudProvider, SyncPayload | null>();
+    const preUploadBases = new Map<CloudProvider, {
+      base: SyncPayload | null;
+      providerIdentity: string;
+    }>();
     if (wasMerged) {
       for (const { provider } of validUploads) {
-        preUploadBases.set(provider, await this.loadSyncBase(provider));
+        const entry = checkResults.find((result) => result.provider === provider);
+        preUploadBases.set(provider, {
+          base: await this.loadSyncBase(provider),
+          providerIdentity: entry?.providerIdentity ?? providerConnectionIdentity(this.state.providers[provider]),
+        });
       }
     }
 
@@ -1148,12 +1155,23 @@ export async function syncAllProvidersImpl(this: any,
       // and clear its anchor so the next retry re-inspects remote instead of
       // interpreting unapplied remote-only items as local deletions.
       if (wasMerged) {
-        for (const [provider, prevBase] of preUploadBases) {
+        for (const [provider, snapshot] of preUploadBases) {
+          const { base: prevBase, providerIdentity: expectedIdentity } = snapshot;
+          if (providerConnectionIdentity(this.state.providers[provider]) !== expectedIdentity) {
+            continue;
+          }
+          const assertSameConnection = () => {
+            if (providerConnectionIdentity(this.state.providers[provider]) !== expectedIdentity) {
+              throw new Error('Provider connection changed during cancellation rollback');
+            }
+          };
           try {
             if (prevBase) {
-              await this.saveSyncBase(prevBase, provider);
+              await this.saveSyncBase(prevBase, provider, assertSameConnection);
+              assertSameConnection();
               this.clearSyncAnchor?.(provider);
             } else {
+              assertSameConnection();
               // No pre-upload base existed: clear this provider's merge state
               // entirely (storage + IndexedDB blobs), not just the anchor. A
               // retained freshly created base would make unapplied remote-only
@@ -1161,7 +1179,15 @@ export async function syncAllProvidersImpl(this: any,
               await clearProviderMergeStateImpl.call(this, provider);
             }
           } catch {
-            this.clearSyncAnchor?.(provider);
+            // If restoring the old base failed (e.g. quota/IndexedDB error),
+            // invalidate the unapplied merged base as well as the anchor so the
+            // next sync cannot interpret unapplied remote-only items as local
+            // deletions (only when the connection is still the same account).
+            if (providerConnectionIdentity(this.state.providers[provider]) === expectedIdentity) {
+              await clearProviderMergeStateImpl.call(this, provider).catch(() => {
+                this.clearSyncAnchor?.(provider);
+              });
+            }
           }
         }
       }
