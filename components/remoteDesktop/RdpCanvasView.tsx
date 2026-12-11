@@ -1950,6 +1950,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     const handleContainerMouseDown = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
+        if (e.target === canvasRef.current) return;
         focusInput();
         if (propsRef.current.viewOnly) return;
         if (e.target === e.currentTarget || e.target === viewportRef.current) {
