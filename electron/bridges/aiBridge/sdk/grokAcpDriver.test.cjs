@@ -1930,7 +1930,7 @@ test("runGrokAcpTurn fails on session/prompt JSON-RPC error (no silent done)", a
     };
     stdin.end = () => {};
     child.stdin = stdin;
-    child.pid = 8;
+    // This EventEmitter has no OS process group. Teardown uses its kill stub.
     child.killed = false;
     child.exitCode = null;
     child.kill = () => { child.killed = true; };

@@ -165,7 +165,7 @@ async function getAvailableAgentSocket() {
     return agentStatus.running ? WIN_SSH_AGENT_PIPE : null;
   }
 
-  return getSshAgentSocket();
+  return getAvailableSystemAgentSocket();
 }
 
 const SSH_DEBUG_REDACTED_KEYS = new Set([
@@ -877,6 +877,10 @@ async function connectThroughChain(event, options, jumpHosts, targetHost, target
             return;
           }
           console.log(`[Chain] Hop ${i + 1}/${totalHops}: forwardOut from ${hopLabel} to ${nextHost}:${nextPort} SUCCESS`);
+          // This channel carries the next SSH transport. On target EOF, finish
+          // the writable half so ssh2 completes the close handshake and reports
+          // the disconnect to the terminal, as it does for a direct TCP socket.
+          stream.allowHalfOpen = false;
           resolve(stream);
         });
       });

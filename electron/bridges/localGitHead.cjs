@@ -18,32 +18,44 @@ async function createGitRunner(pathOverride) {
   env.GIT_TERMINAL_PROMPT = '0';
   env.GIT_OPTIONAL_LOCKS = '0';
   env.GIT_NO_LAZY_FETCH = '1';
+  env.GIT_ALLOW_PROTOCOL = ''; // Also prevent implicit fetches on older Git.
   const shellPath = pathOverride ?? (await getShellEnv()).PATH;
   const searchPath = (shellPath ?? '').split(path.delimiter).filter(entry => path.posix.isAbsolute(entry)).join(path.delimiter);
   if (!searchPath && pathOverride !== undefined) return null;
   env.PATH = searchPath || '/usr/bin:/bin';
-  return async (directory, args, options) => {
+  const git = async (directory, args, options) => {
     const { stdout } = await run('git', args, { cwd: directory, env, timeout: 2000, maxBuffer: 16384, ...options });
-    return stdout.replace(/\n$/, '');
+    return typeof stdout === 'string' ? stdout.replace(/\n$/, '') : stdout;
   };
+  return Object.assign(git, { searchPath: env.PATH });
 }
 
-async function readHead(git, cwd) {
+async function readWorktree(git, cwd) {
   try {
     const worktreeRoot = await git(cwd, ['rev-parse', '--show-toplevel']);
-    if (!path.posix.isAbsolute(worktreeRoot)) return unavailable;
-    try {
-      const ref = await git(worktreeRoot, ['symbolic-ref', '--quiet', 'HEAD']);
-      if (!ref.startsWith(branchPrefix)) return unavailable;
-      return { kind: 'branch', worktreeRoot, name: ref.slice(branchPrefix.length) };
-    } catch (error) {
-      if (error.code !== 1) return unavailable;
-      const hash = await git(worktreeRoot, ['rev-parse', '--short', 'HEAD']);
-      return /^[a-f0-9]+$/.test(hash) ? { kind: 'detached', worktreeRoot, hash } : unavailable;
-    }
+    return isPosixDirectoryPath(worktreeRoot) ? { kind: 'worktree', worktreeRoot } : unavailable;
   } catch (error) {
     return /^fatal: (not a git repository|this operation must be run in a work tree)\b/.test(error.stderr ?? '')
       ? outsideWorktree : unavailable;
+  }
+}
+
+async function readHead(git, cwd) {
+  const worktree = await readWorktree(git, cwd);
+  if (worktree.kind !== 'worktree') return worktree;
+  const { worktreeRoot } = worktree;
+  try {
+    const ref = await git(worktreeRoot, ['symbolic-ref', '--quiet', 'HEAD']);
+    if (!ref.startsWith(branchPrefix)) return unavailable;
+    return { kind: 'branch', worktreeRoot, name: ref.slice(branchPrefix.length) };
+  } catch (error) {
+    if (error.code !== 1) return unavailable;
+    try {
+      const hash = await git(worktreeRoot, ['rev-parse', '--short', 'HEAD']);
+      return /^[a-f0-9]+$/.test(hash) ? { kind: 'detached', worktreeRoot, hash } : unavailable;
+    } catch {
+      return unavailable;
+    }
   }
 }
 
@@ -69,4 +81,4 @@ async function localGitBranches(cwd, pathOverride, expectedRoot) {
   }
 }
 
-module.exports = { readLocalGitHead, localGitBranches };
+module.exports = { createGitRunner, readWorktree, readLocalGitHead, localGitBranches };

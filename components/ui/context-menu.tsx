@@ -147,8 +147,9 @@ const ContextMenuItem = React.forwardRef<
   React.ElementRef<typeof ContextMenuPrimitive.Item>,
   React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Item> & {
     inset?: boolean;
+    shortcut?: string;
   }
->(({ className, inset, ...props }, ref) => (
+>(({ className, inset, shortcut, children, ...props }, ref) => (
   <ContextMenuPrimitive.Item
     ref={ref}
     className={cn(
@@ -157,7 +158,14 @@ const ContextMenuItem = React.forwardRef<
       className,
     )}
     {...props}
-  />
+  >
+    {shortcut ? (
+      <>
+        {children}
+        <ContextMenuShortcut>{shortcut}</ContextMenuShortcut>
+      </>
+    ) : children}
+  </ContextMenuPrimitive.Item>
 ));
 ContextMenuItem.displayName = ContextMenuPrimitive.Item.displayName;
 
@@ -239,16 +247,20 @@ ContextMenuSeparator.displayName = ContextMenuPrimitive.Separator.displayName;
 
 const ContextMenuShortcut = ({
   className,
+  children,
   ...props
 }: React.HTMLAttributes<HTMLSpanElement>) => {
+  if (!children) return null;
   return (
     <span
       className={cn(
-        "ml-auto shrink-0 pl-4 text-xs tracking-widest text-muted-foreground",
+        "ml-auto shrink-0 whitespace-nowrap pl-4 text-xs text-muted-foreground",
         className,
       )}
       {...props}
-    />
+    >
+      {children}
+    </span>
   );
 };
 ContextMenuShortcut.displayName = "ContextMenuShortcut";

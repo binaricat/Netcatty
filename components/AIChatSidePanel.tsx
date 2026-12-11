@@ -56,6 +56,7 @@ import {
   tryBeginSendForKey,
 } from './ai/draftSendGate';
 import { draftsByScopeEqualIgnoringComposerText, selectDraftForAgentSwitch } from '../application/state/aiDraftState';
+import { MAX_AI_CHAT_ATTACHMENT_BYTES } from '../application/state/useFileUpload';
 import { latestAIActiveSessionMapSnapshot, latestAISessionsSnapshot } from '../application/state/aiStateSnapshots';
 import { sanitizeContextWindow } from '../infrastructure/ai/contextCompaction';
 import {
@@ -880,8 +881,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
   const addFiles = useCallback(async (inputFiles: File[]) => {
     enterScopeDraftMode(currentAgentId, panelViewRef.current.mode === 'session');
-    await addDraftFiles(scopeKey, currentAgentId, inputFiles);
-  }, [addDraftFiles, currentAgentId, enterScopeDraftMode, scopeKey]);
+    const result = await addDraftFiles(scopeKey, currentAgentId, inputFiles);
+    if (result?.rejectedTooLarge.length) {
+      toast.warning(
+        t('ai.chat.attachmentTooLarge', {
+          limit: `${MAX_AI_CHAT_ATTACHMENT_BYTES / (1024 * 1024)} MB`,
+        }),
+      );
+    }
+  }, [addDraftFiles, currentAgentId, enterScopeDraftMode, scopeKey, t]);
 
   const removeFile = useCallback((fileId: string) => {
     removeDraftFile(scopeKey, currentAgentId, fileId);
@@ -2459,6 +2467,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       toast.info(t('ai.chat.managerRegenerateTitleUnchanged'));
     } else if (result.status === 'no-model') {
       toast.warning(t('ai.chat.managerRegenerateTitleNoModel'));
+    } else if (result.status === 'empty') {
+      toast.info(t('ai.chat.managerRegenerateTitleEmpty'));
+    } else if (result.status === 'busy') {
+      toast.info(t('ai.chat.managerRegenerateTitleBusy'));
     } else if (result.status === 'error') {
       toast.error(t('ai.chat.managerRegenerateTitleFailed').replace('{error}', result.error));
     }

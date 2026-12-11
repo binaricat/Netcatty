@@ -18,6 +18,12 @@ test('matchCodingCliProviderFromCommand resolves known CLIs', () => {
   assert.equal(matchCodingCliProviderFromCommand('factory')?.id, 'droid');
   assert.equal(matchCodingCliProviderFromCommand('grok')?.id, 'grok');
   assert.equal(matchCodingCliProviderFromCommand('C:\\\\Tools\\\\grok.exe')?.id, 'grok');
+  assert.equal(matchCodingCliProviderFromCommand('qoder')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('/usr/local/bin/qoder --acp')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('/usr/local/bin/qodercli --resume previous')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('qodercli.cmd')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('qodercn')?.id, 'qoder');
+  assert.equal(matchCodingCliProviderFromCommand('qoderclicn')?.id, 'qoder');
 });
 
 test('matchCodingCliProviderFromTitle detects Claude Code and Codex titles', () => {
@@ -36,6 +42,10 @@ test('matchCodingCliProviderFromTitle detects Claude Code and Codex titles', () 
   assert.equal(
     matchCodingCliProviderFromTitle('Factory Droid · auth flow')?.id,
     'droid',
+  );
+  assert.equal(
+    matchCodingCliProviderFromTitle('Qoder CLI · netcatty')?.id,
+    'qoder',
   );
   assert.equal(
     matchCodingCliProviderFromTitle('android@pixel:~'),

@@ -2,7 +2,7 @@
  * Settings AI Tab - AI provider configuration, agent CLI detection, and safety settings
  *
  * Sub-components live in ./ai/ directory:
- *   - ProviderCard, ProviderConfigForm, AddProviderDropdown
+ *   - ProviderCard, ProviderConfigForm, AddProviderModal
  *   - ModelSelector
  *   - CodexConnectionCard, ClaudeCodeCard, CodebuddyCard
  *   - SafetySettings
@@ -46,7 +46,7 @@ import {
   normalizeCodexBridgeError,
 } from "./ai/types";
 import { ProviderCard } from "./ai/ProviderCard";
-import { AddProviderDropdown } from "./ai/AddProviderDropdown";
+import { AddProviderModal } from "./ai/AddProviderModal";
 import { CodexConnectionCard } from "./ai/CodexConnectionCard";
 import { ClaudeCodeCard } from "./ai/ClaudeCodeCard";
 import { CopilotCliCard } from "./ai/CopilotCliCard";
@@ -65,6 +65,7 @@ import { WebSearchSettings } from "./ai/WebSearchSettings";
 import { QuickMessagesSettings } from "./ai/QuickMessagesSettings";
 import { ChatHistoryStorageUsage } from "./ai/ChatHistoryStorageUsage";
 import { TitleModelPicker } from "./ai/TitleModelPicker";
+import { TitleNamingPreference } from "./ai/TitleNamingPreference";
 import type { AIQuickMessage } from "../../../infrastructure/ai/quickMessages";
 import { encryptField } from "../../../infrastructure/persistence/secureFieldAdapter";
 import { CursorSdkCard } from "./ai/CursorSdkCard";
@@ -766,6 +767,12 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
     )));
   }, [setExternalAgents]);
 
+  const setNativeQuestions = useCallback((agentId: string, enabled: boolean) => {
+    setExternalAgents(agents => agents.map(agent =>
+      agent.id === agentId ? { ...agent, allowNativeUserQuestions: enabled } : agent));
+  }, [setExternalAgents]);
+  const opencodeQuestionAgent = externalAgents.find(agent => agent.id === "discovered_opencode");
+
   const handleGrokRuntimeChange = useCallback((runtime: 'acp' | 'streaming-json') => {
     setExternalAgents((agents) => {
       const managedId = "discovered_grok";
@@ -1069,7 +1076,12 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
           <SettingsSection
             anchorId="ai-providers"
             title={t('ai.providers')}
-            actions={<AddProviderDropdown onAdd={handleAddProvider} />}
+            actions={
+              <AddProviderModal
+                onAdd={handleAddProvider}
+                configuredProviderIds={providers.map((p) => p.providerId)}
+              />
+            }
           >
             {providers.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border/60 p-6 text-center">
@@ -1161,6 +1173,15 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
               appServerStatus={codexAppServerStatus}
               onAppServerRuntimeChange={handleCodexRuntimeChange}
             />
+            {codexRuntime === 'app-server' && codexManagedAgent && (
+              <SettingCard>
+                <SettingRow label={t('ai.agentQuestions.title')} description={t('ai.agentQuestions.codexDescription')}>
+                  <Toggle checked={codexManagedAgent.allowNativeUserQuestions === true}
+                    onChange={enabled => setNativeQuestions(codexManagedAgent.id, enabled)}
+                    ariaLabel={t('ai.agentQuestions.title')} />
+                </SettingRow>
+              </SettingCard>
+            )}
           </SettingsSection>
 
           <SettingsSection
@@ -1244,6 +1265,16 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
               onResetPath={() => void handleResetCustomPath("opencode")}
               i18nPrefix="ai.opencode"
             />
+            {opencodeQuestionAgent && opencodePathInfo?.available
+              && /(?:^|\s)v?1\.\d+\.\d+\b/i.test(opencodePathInfo.version ?? '') && (
+              <SettingCard>
+                <SettingRow label={t('ai.agentQuestions.title')} description={t('ai.agentQuestions.description')}>
+                  <Toggle checked={opencodeQuestionAgent.allowNativeUserQuestions === true}
+                    onChange={enabled => setNativeQuestions(opencodeQuestionAgent.id, enabled)}
+                    ariaLabel={t('ai.agentQuestions.title')} />
+                </SettingRow>
+              </SettingCard>
+            )}
           </SettingsSection>
 
           <SettingsSection
@@ -1286,6 +1317,15 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
               advancedOptions={codebuddyAdvancedOptions}
               onAdvancedOptionsChange={updateCodebuddyAdvancedOptions}
             />
+            {codebuddyManagedAgent && (
+              <SettingCard>
+                <SettingRow label={t('ai.agentQuestions.title')} description={t('ai.agentQuestions.description')}>
+                  <Toggle checked={codebuddyManagedAgent.allowNativeUserQuestions === true}
+                    onChange={enabled => setNativeQuestions(codebuddyManagedAgent.id, enabled)}
+                    ariaLabel={t('ai.agentQuestions.title')} />
+                </SettingRow>
+              </SettingCard>
+            )}
           </SettingsSection>
 
           <SettingsSection
@@ -1404,24 +1444,23 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
                   ariaLabel={t('ai.chatHistory.autoLlmTitle')}
                 />
               </SettingRow>
-              {autoLlmTitle && (
-                <SettingRow
-                  anchorId="ai-chat-history-title-model"
-                  label={t('ai.chatHistory.titleModel')}
-                  description={t('ai.chatHistory.titleModel.description')}
-                >
-                  <TitleModelPicker
-                    providers={providers}
-                    activeProviderId={activeProviderId}
-                    activeModelId={activeModelId}
-                    agentProviderMap={agentProviderMap}
-                    agentModelMap={agentModelMap}
-                    value={titleModel}
-                    onChange={setTitleModel}
-                    t={t}
-                  />
-                </SettingRow>
-              )}
+              <SettingRow
+                anchorId="ai-chat-history-title-model"
+                label={t('ai.chatHistory.titleModel')}
+                description={t('ai.chatHistory.titleModel.description')}
+              >
+                <TitleModelPicker
+                  providers={providers}
+                  activeProviderId={activeProviderId}
+                  activeModelId={activeModelId}
+                  agentProviderMap={agentProviderMap}
+                  agentModelMap={agentModelMap}
+                  value={titleModel}
+                  onChange={setTitleModel}
+                  t={t}
+                />
+              </SettingRow>
+              <TitleNamingPreference />
             </SettingCard>
           </SettingsSection>
 

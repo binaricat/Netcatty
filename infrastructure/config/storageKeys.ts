@@ -233,6 +233,8 @@ export const STORAGE_KEY_AI_SESSIONS = 'netcatty_ai_sessions_v1';
 export const STORAGE_KEY_AI_SESSIONS_OVERFLOW = 'netcatty_ai_sessions_overflow_v1';
 /** IDs intentionally retained only in the disk backup after aggregate quota exhaustion. */
 export const STORAGE_KEY_AI_SESSIONS_DISK_OVERFLOW = 'netcatty_ai_sessions_disk_overflow_v1';
+/** Crash-breadcrumb and quarantine list for oversized or unreadable AI session IndexedDB records. */
+export const STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY = 'netcatty_ai_sessions_idb_recovery_v1';
 /** Opt-in flag: include AI chat sessions in cloud sync payloads. */
 export const STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS = 'netcatty_cloud_sync_ai_sessions_v1';
 export const STORAGE_KEY_AI_ACTIVE_SESSION_MAP = 'netcatty_ai_active_session_map_v1';
@@ -249,6 +251,7 @@ export const STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION = 'netcatty_ai_show_t
 export const STORAGE_KEY_AI_AUTO_LLM_TITLE = 'netcatty_ai_auto_llm_title_v1';
 /** Optional provider+model dedicated to one-shot title generation (local-only). */
 export const STORAGE_KEY_AI_TITLE_MODEL = 'netcatty_ai_title_model_v1';
+export const STORAGE_KEY_AI_TITLE_NAMING_PREFERENCE = 'netcatty_ai_title_naming_preference_v1';
 /** External MCP: whether the user last enabled the public catalog MCP endpoint. */
 export const STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED = 'netcatty_ai_external_mcp_enabled_v1';
 /** External MCP lifecycle mode: temporary (idle timeout) or persistent (restore on launch). */

@@ -43,7 +43,10 @@ test("build.files includes the prompt classifier required by Mosh", () => {
 test("build.files includes shared interrupt parsing, command log, SDK session identity, and localShell CJS modules", () => {
   for (const sharedPath of [
     "domain/terminalInterruptParsing.shared.cjs",
+    "domain/terminalGitChanges.cjs",
     "domain/programmaticCommandLog.shared.cjs",
+    "domain/terminalLogSanitizer.shared.cjs",
+    "domain/terminalWidthData.shared.cjs",
     "domain/sdkSessionIdentity.shared.cjs",
   ]) {
     assert.ok(

@@ -7,6 +7,7 @@ import type { SftpTreeFolderDoubleClickBehavior } from '../../domain/sftpTreeFol
 export interface SftpPaneTreeViewProps {
   pane: SftpPane;
   side: 'left' | 'right';
+  isPaneFocused?: boolean;
   onPrepareSelection: () => void;
   onLoadChildren: (path: string) => Promise<SftpFileEntry[]>;
   onMoveEntriesToPath: (sourcePaths: string[], targetPath: string) => Promise<void>;

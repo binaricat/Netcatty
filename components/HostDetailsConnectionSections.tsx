@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Building2, ChevronDown, Eye, EyeOff, FileKey, FolderLock, Key, KeyRound, MapPin, Plug, Plus, Shapes, Shield, Terminal, Trash2, User, UserCheck, X } from "lucide-react";
 import type { Host, Identity } from "../types";
 import { applyHostAuthMethodSelection } from "../domain/sshAuth";
@@ -15,7 +15,7 @@ import { cn } from "../lib/utils";
 import { RdpProtocolIcon, VncProtocolIcon } from "./icons/RemoteDesktopIcons";
 import { HostTotpFields } from "./HostTotpFields";
 import { HostIconPicker } from "./HostIconPicker";
-import { parseOptionalPortInput } from "./HostDetailsPanel.helpers";
+import { parseOptionalPortInput, parseVncPortWhileTyping } from "./HostDetailsPanel.helpers";
 import { TerminalEncodingSelect } from "./TerminalEncodingSelect";
 import { Button } from "./ui/button";
 import { HostDetailsSection, HostDetailsSettingRow } from "./host-details";
@@ -134,7 +134,6 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   onCompanionCredentialDraftChange,
   resolutionDraft,
   onResolutionDraftChange,
-  effectiveTelnetPort,
   effectiveTelnetUsername,
   effectiveTelnetPassword,
   selectedTelnetIdentity,
@@ -192,24 +191,31 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
     );
 
   const [vncPortText, setVncPortText] = useState<string>(() =>
-    form.port !== undefined
-      ? String(form.port)
-      : groupDefaults?.vncConfig?.port !== undefined
-        ? ""
-        : String(DEFAULT_VNC_PORT),
+    form.port !== undefined ? String(form.port) : "",
   );
+  const lastVncPortSyncRef = useRef<{
+    hostId: string | undefined;
+    isVncPrimary: boolean;
+    port: number | undefined;
+  }>({
+    hostId: form.id,
+    isVncPrimary,
+    port: form.port,
+  });
 
   useEffect(() => {
-    if (isVncPrimary) {
-      setVncPortText(
-        form.port !== undefined
-          ? String(form.port)
-          : groupDefaults?.vncConfig?.port !== undefined
-            ? ""
-            : String(DEFAULT_VNC_PORT),
-      );
+    const prev = lastVncPortSyncRef.current;
+    const identityChanged = prev.hostId !== form.id || prev.isVncPrimary !== isVncPrimary;
+    const portChangedExternally = prev.port !== form.port;
+    lastVncPortSyncRef.current = {
+      hostId: form.id,
+      isVncPrimary,
+      port: form.port,
+    };
+    if (isVncPrimary && (identityChanged || portChangedExternally)) {
+      setVncPortText(form.port !== undefined ? String(form.port) : "");
     }
-  }, [form.id, form.port, isVncPrimary, groupDefaults?.vncConfig?.port]);
+  }, [form.id, form.port, isVncPrimary]);
 
   const updateStandaloneDesktopPort = (nextPort: number | undefined) => {
     setForm((prev: Host) => ({
@@ -441,22 +447,39 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                         const raw = e.target.value;
                         setVncPortText(raw);
                         if (!raw.trim()) {
+                          lastVncPortSyncRef.current = {
+                            ...lastVncPortSyncRef.current,
+                            port: undefined,
+                          };
                           updateStandaloneDesktopPort(undefined);
                           return;
                         }
-                        const parsed = parseVncPortOrDisplay(raw);
+                        const parsed = parseVncPortWhileTyping(raw);
                         if (parsed !== null) {
+                          lastVncPortSyncRef.current = {
+                            ...lastVncPortSyncRef.current,
+                            port: parsed,
+                          };
                           updateStandaloneDesktopPort(parsed);
                         }
                       }}
                       onBlur={() => {
-                        if (!vncPortText.trim() && groupDefaults?.vncConfig?.port !== undefined) {
+                        if (!vncPortText.trim()) {
+                          setVncPortText("");
+                          lastVncPortSyncRef.current = {
+                            ...lastVncPortSyncRef.current,
+                            port: undefined,
+                          };
                           updateStandaloneDesktopPort(undefined);
                           return;
                         }
                         const parsed = parseVncPortOrDisplay(vncPortText);
                         const resolved = parsed ?? (groupDefaults?.vncConfig?.port !== undefined ? undefined : DEFAULT_VNC_PORT);
                         setVncPortText(resolved !== undefined ? String(resolved) : "");
+                        lastVncPortSyncRef.current = {
+                          ...lastVncPortSyncRef.current,
+                          port: resolved,
+                        };
                         updateStandaloneDesktopPort(resolved);
                       }}
                       placeholder={
@@ -627,7 +650,13 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                   <div className="ml-auto w-1/2 min-w-0 flex items-center gap-2 justify-end">
                     <Input
                       type="number"
-                      value={effectiveTelnetPort ?? form.telnetPort ?? form.port ?? 23}
+                      value={
+                        typeof form.telnetPort === "number"
+                          ? form.telnetPort
+                          : !resolvedEnabledProtocols.ssh && typeof form.port === "number"
+                            ? form.port
+                            : ""
+                      }
                       onChange={(e) => {
                         const parsed = parseOptionalPortInput(e.target.value);
                         setForm((prev: Host) => ({
@@ -636,7 +665,13 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                           telnetPort: parsed,
                         }));
                       }}
-                      placeholder="23"
+                      placeholder={
+                        groupDefaults?.telnetPort !== undefined
+                          ? String(groupDefaults.telnetPort)
+                          : !resolvedEnabledProtocols.ssh && groupDefaults?.port !== undefined
+                            ? String(groupDefaults.port)
+                            : "23"
+                      }
                       className="h-8 flex-1 min-w-0 text-center font-mono text-sm"
                     />
                     <span className="text-xs text-muted-foreground shrink-0">

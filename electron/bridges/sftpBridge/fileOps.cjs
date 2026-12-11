@@ -1,5 +1,6 @@
 /* eslint-disable no-undef */
 const { executeBoundedSshCommand } = require("../boundedSshExec.cjs");
+const { isValidUtf8, hasThreeOrFourByteUtf8 } = require("./filenameEncoding.cjs");
 const MAX_IN_MEMORY_SFTP_READ_BYTES = 10 * 1024 * 1024;
 const DEFAULT_IN_MEMORY_SFTP_READ_TIMEOUT_MS = 30_000;
 
@@ -146,8 +147,9 @@ function createFileOpsApi(ctx) {
         let encoding = resolveEncodingForRequest(payload.sftpId, requestedEncoding);
         if (requestedEncoding === "auto") {
           // Detect from raw basename bytes (base64 field) before final decode.
-          // Only upgrade to gb18030 on positive non-UTF-8 evidence; never demote
-          // a previously resolved gb18030 session when a dir is ASCII-only.
+          // Upgrade to gb18030 on invalid UTF-8, demote back to utf-8 on valid
+          // UTF-8 with a 3- or 4-byte sequence (e.g. CJK), and preserve previous
+          // encoding when empty, ASCII-only, or 2-byte-only UTF-8 (e.g. 0xc3 0xab).
           try {
             // Use tracked backend exec path (getScpBackendForClient wraps exec) so
             // closeSftp can abort a hung auto-detect probe on shared sessions.
@@ -164,18 +166,20 @@ function createFileOpsApi(ctx) {
             });
             if (raw.code === 0 && raw.stdout) {
               let needsGb = false;
+              let hasStrongUtf8 = false;
               let parsedAny = false;
               for (const line of String(raw.stdout).split(/\r?\n/)) {
                 if (!line) continue;
                 const parts = line.split("|");
                 if (parts.length < 5) continue;
                 if (parts[4]) parsedAny = true;
-                try {
-                  // eslint-disable-next-line no-new
-                  new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(parts[4], "base64"));
-                } catch {
+                const rawName = Buffer.from(parts[4], "base64");
+                if (!isValidUtf8(rawName)) {
                   needsGb = true;
                   break;
+                }
+                if (!hasStrongUtf8 && hasThreeOrFourByteUtf8(rawName)) {
+                  hasStrongUtf8 = true;
                 }
               }
               // Empty basenames (no base64/openssl on remote) → fall through to backend.list
@@ -185,7 +189,7 @@ function createFileOpsApi(ctx) {
               }
               if (needsGb) {
                 encoding = updateResolvedEncoding(payload.sftpId, "auto", "gb18030");
-              } else if (encoding !== "gb18030") {
+              } else if (hasStrongUtf8 || encoding !== "gb18030") {
                 encoding = updateResolvedEncoding(payload.sftpId, "auto", "utf-8");
               }
               // Reuse the probe listing instead of listing the directory twice.

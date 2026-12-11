@@ -14,9 +14,22 @@ import {
   NETWORK_DEVICE_OPTIONS,
   POSIX_PLATFORM_OPTIONS,
 } from "../domain/host";
+import { parseVncPortOrDisplay } from "../domain/remoteDesktop";
 
 export const parseOptionalPortInput = (value: string): number | undefined =>
   value ? Number(value) : undefined;
+
+export const parseVncPortWhileTyping = (value: string): number | null => {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith(":")) {
+    return parseVncPortOrDisplay(trimmed);
+  }
+  if (!/^\d{3,5}$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 100 || parsed > 65535) return null;
+  return parsed;
+};
 
 export const resolvePrimaryProtocolSwitchPort = (
   currentPort: number | undefined,

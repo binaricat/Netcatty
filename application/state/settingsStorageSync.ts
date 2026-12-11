@@ -4,6 +4,7 @@ import { parseCustomKeyBindingsStorageRecord } from '../../domain/customKeyBindi
 import { resolveSupportedLocale } from '../../infrastructure/config/i18n';
 import {
   STORAGE_KEY_AUTO_UPDATE_ENABLED,
+  STORAGE_KEY_COLOR,
   STORAGE_KEY_CUSTOM_CSS,
   STORAGE_KEY_CUSTOM_KEY_BINDINGS,
   STORAGE_KEY_EDITOR_WORD_WRAP,
@@ -62,8 +63,9 @@ import {
   STORAGE_KEY_REMOTE_DESKTOP_RECORDING_MAX_MB,
   STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS,
 } from '../../infrastructure/config/storageKeys';
+import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { resolveAppIconVariant, type AppIconVariant } from '../../domain/appIconVariant';
-import { resolveAppearanceStorageEvent } from './appearanceSync';
+import { isStaleStorageEventValue, resolveAppearanceStorageEvent } from './appearanceSync';
 import {
   isValidUiFontId,
   migrateIncomingTerminalFontId,
@@ -168,20 +170,20 @@ interface UseSettingsStorageSyncParams {
   windowOpacity: number;
   windowBackgroundBlur: boolean;
   appIconVariant: AppIconVariant;
-  setTheme: Dispatch<SetStateAction<'dark' | 'light' | 'system'>>;
-  setLightUiThemeId: Dispatch<SetStateAction<string>>;
-  setDarkUiThemeId: Dispatch<SetStateAction<string>>;
-  setAccentMode: Dispatch<SetStateAction<'theme' | 'custom'>>;
+  setTheme: (theme: 'dark' | 'light' | 'system') => void;
+  setLightUiThemeId: (themeId: string) => void;
+  setDarkUiThemeId: (themeId: string) => void;
+  setAccentMode: (mode: 'theme' | 'custom') => void;
   applyIncomingCustomAccent: (raw: unknown) => void;
-  setCustomCSS: Dispatch<SetStateAction<string>>;
-  setUiFontFamilyId: Dispatch<SetStateAction<string>>;
+  setCustomCSS: (css: string) => void;
+  setUiFontFamilyId: (fontId: string) => void;
   setHotkeyScheme: Dispatch<SetStateAction<HotkeyScheme>>;
-  setUiLanguage: Dispatch<SetStateAction<UILanguage>>;
-  setTerminalThemeId: Dispatch<SetStateAction<string>>;
-  setTerminalThemeDarkId: Dispatch<SetStateAction<string>>;
-  setTerminalThemeLightId: Dispatch<SetStateAction<string>>;
-  setFollowAppTerminalThemeState: Dispatch<SetStateAction<boolean>>;
-  setTerminalFontFamilyId: Dispatch<SetStateAction<string>>;
+  setUiLanguage: (lang: UILanguage) => void;
+  setTerminalThemeId: (themeId: string) => void;
+  setTerminalThemeDarkId: (themeId: string) => void;
+  setTerminalThemeLightId: (themeId: string) => void;
+  setFollowAppTerminalThemeState: (enabled: boolean) => void;
+  setTerminalFontFamilyId: (fontFamilyId: string) => void;
   setTerminalFontSize: (raw: unknown) => void;
   setSftpDoubleClickBehavior: Dispatch<SetStateAction<'open' | 'transfer'>>;
   setSftpAutoSync: Dispatch<SetStateAction<boolean>>;
@@ -295,6 +297,13 @@ export function useSettingsStorageSync({
       const s = settingsSnapshotRef.current;
       const appearance = resolveAppearanceStorageEvent(s, e.key, e.newValue);
       if (appearance.handled) {
+        if (
+          e.key !== STORAGE_KEY_COLOR
+          && e.key !== null
+          && isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))
+        ) {
+          return;
+        }
         if (appearance.next.theme !== s.theme) setTheme(appearance.next.theme);
         if (appearance.next.lightUiThemeId !== s.lightUiThemeId) setLightUiThemeId(appearance.next.lightUiThemeId);
         if (appearance.next.darkUiThemeId !== s.darkUiThemeId) setDarkUiThemeId(appearance.next.darkUiThemeId);
@@ -311,12 +320,19 @@ export function useSettingsStorageSync({
         return;
       }
       if (e.key === STORAGE_KEY_CUSTOM_CSS && e.newValue !== null) {
-        if (e.newValue !== s.customCSS) {
+        if (
+          !isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))
+          && e.newValue !== s.customCSS
+        ) {
           setCustomCSS(e.newValue);
         }
       }
       if (e.key === STORAGE_KEY_UI_FONT_FAMILY && e.newValue) {
-        if (isValidUiFontId(e.newValue) && e.newValue !== s.uiFontFamilyId) {
+        if (
+          !isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))
+          && isValidUiFontId(e.newValue)
+          && e.newValue !== s.uiFontFamilyId
+        ) {
           setUiFontFamilyId(e.newValue);
         }
       }
@@ -327,9 +343,11 @@ export function useSettingsStorageSync({
         }
       }
       if (e.key === STORAGE_KEY_UI_LANGUAGE && e.newValue) {
-        const next = resolveSupportedLocale(e.newValue);
-        if (next !== s.uiLanguage) {
-          setUiLanguage(next as UILanguage);
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          const next = resolveSupportedLocale(e.newValue);
+          if (next !== s.uiLanguage) {
+            setUiLanguage(next as UILanguage);
+          }
         }
       }
       if (e.key === STORAGE_KEY_CUSTOM_KEY_BINDINGS && e.newValue) {
@@ -349,31 +367,40 @@ export function useSettingsStorageSync({
       }
       // Sync terminal theme from other windows
       if (e.key === STORAGE_KEY_TERM_THEME && e.newValue) {
-        if (e.newValue !== s.terminalThemeId) {
+        if (
+          !isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))
+          && e.newValue !== s.terminalThemeId
+        ) {
           setTerminalThemeId(e.newValue);
         }
       }
       // Sync per-mode follow terminal themes from other windows
       if (e.key === STORAGE_KEY_TERM_THEME_DARK && e.newValue) {
-        const next = e.newValue;
-        setTerminalThemeDarkId((prev) => (prev === next ? prev : next));
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          setTerminalThemeDarkId(e.newValue);
+        }
       }
       if (e.key === STORAGE_KEY_TERM_THEME_LIGHT && e.newValue) {
-        const next = e.newValue;
-        setTerminalThemeLightId((prev) => (prev === next ? prev : next));
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          setTerminalThemeLightId(e.newValue);
+        }
       }
       // Sync follow-app-theme toggle from other windows
       if (e.key === STORAGE_KEY_TERM_FOLLOW_APP_THEME && e.newValue) {
-        const next = e.newValue === 'true';
-        if (next !== s.followAppTerminalTheme) {
-          setFollowAppTerminalThemeState(next);
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          const next = e.newValue === 'true';
+          if (next !== s.followAppTerminalTheme) {
+            setFollowAppTerminalThemeState(next);
+          }
         }
       }
       // Sync terminal font family from other windows
       if (e.key === STORAGE_KEY_TERM_FONT_FAMILY && e.newValue) {
-        const migrated = migrateIncomingTerminalFontId(e.newValue);
-        if (migrated && migrated !== s.terminalFontFamilyId) {
-          setTerminalFontFamilyId(migrated);
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          const migrated = migrateIncomingTerminalFontId(e.newValue);
+          if (migrated && migrated !== s.terminalFontFamilyId) {
+            setTerminalFontFamilyId(migrated);
+          }
         }
       }
       // Sync terminal font size from other windows

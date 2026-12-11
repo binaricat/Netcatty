@@ -876,7 +876,7 @@ export const esVaultMessages: Messages = {
   'hostDetails.systemSshAgent': 'Usar el agente SSH del sistema para iniciar sesión',
   'hostDetails.systemSshAgent.desc': 'Usa claves ya desbloqueadas por macOS, Linux, Windows, 1Password u otro agente SSH compatible',
   'hostDetails.systemSshAgent.socket': 'Socket del agente',
-  'hostDetails.systemSshAgent.socket.desc': 'Déjalo vacío para usar SSH_AUTH_SOCK',
+  'hostDetails.systemSshAgent.socket.desc': 'Déjalo vacío para detectar automáticamente SSH_AUTH_SOCK si está presente; en macOS también busca el socket del agente de Bitwarden',
   'hostDetails.systemSshAgent.identitiesOnly': 'Usar solo las claves configuradas',
   'hostDetails.systemSshAgent.identitiesOnly.desc': 'Usa las claves del agente que coincidan con las claves públicas configuradas para este host. Para usar el agente sin una clave pública local, elige la autenticación automática y desactiva esta opción.',
   'hostDetails.systemSshAgent.notRunning': 'El agente SSH del sistema no está disponible',

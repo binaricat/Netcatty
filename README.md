@@ -55,6 +55,38 @@
 
 ---
 
+<a name="sponsors"></a>
+# ❤️ Sponsors
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">
+        <img src="docs/assets/sponsors/hualong-card.png" alt="HuaLongAI" width="175" />
+      </a>
+    </td>
+    <td>
+      Thanks to <strong>HuaLongAI</strong> for sponsoring this project!<br />
+      HuaLongAI is a stable, efficient API relay service focused on Codex, DeepSeek, and Claude models: 100% direct from official sources, never diluted, highly available, with average SLA above 99.2%. Billing is transparent, with token-level bills you can verify line by line, and enterprise contracts and invoices are supported.
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">Sign up here for an exclusive $2 free credit</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">
+        <img src="docs/assets/sponsors/zhenapi-card.png" alt="ZhenAPI" width="175" />
+      </a>
+    </td>
+    <td>
+      Thanks to <strong>ZhenAPI</strong> for sponsoring this project!<br />
+      ZhenAPI is an enterprise-grade AI API gateway offering one-stop access to full-strength official Claude, Codex/GPT, Gemini, Grok, and DeepSeek models (up to 93% off GPT and 86% off Claude). It features side-by-side official rate comparison, authentic unmodified responses, zero code/prompt logging, ¥0 charge on errors, non-expiring balance, and corporate invoicing.
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">Sign up here for an exclusive ¥5 free credit (+¥3 community bonus)</a>
+    </td>
+  </tr>
+</table>
+
+---
+
 <a name="catty-agent"></a>
 # 🔥 Catty Agent — Your IT Ops AI Partner
 
@@ -112,6 +144,7 @@ Watch Catty Agent orchestrate a Docker Swarm cluster across two servers in one c
 
 # Contents <!-- omit in toc -->
 
+- [❤️ Sponsors](#sponsors)
 - [🔥 Catty Agent — AI Partner](#catty-agent)
 - [🧩 Plugin System](#plugin-system)
 - [What is Netcatty](#what-is-netcatty)

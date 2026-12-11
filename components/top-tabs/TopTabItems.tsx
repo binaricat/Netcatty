@@ -36,6 +36,7 @@ import { Host, TerminalSession, Workspace } from '../../types';
 import { DISTRO_LOGOS, DISTRO_COLORS } from '../DistroAvatar';
 import { getShellIconPath, isMonochromeShellIcon } from '../../lib/useDiscoveredShells';
 import { handleTabCloseButtonMouseDown, handleTabDragThresholdDrag, handleTabDragThresholdDragStart, handleTabDragThresholdMouseDown, handleTabDragThresholdRelease, handleTabMiddleClickClose } from '../../lib/tabInteractions';
+import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '../ui/context-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { SessionTabContextMenuContent } from './SessionTabContextMenuContent';
@@ -380,7 +381,7 @@ type RenderBulkCloseItems = (anchorId: string) => React.ReactNode;
 /** 1-9 badge aligned with Cmd/Ctrl+[1...9] tab switching. */
 export const TabShortcutNumberBadge: React.FC<{ number: number }> = memo(({ number }) => (
   <span
-    className="inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+    className="absolute inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
     style={{
       color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))',
       backgroundColor: 'color-mix(in srgb, var(--top-tabs-fg, hsl(var(--foreground))) 12%, transparent)',
@@ -401,8 +402,15 @@ export const TabIconSlot: React.FC<{ shortcutNumber?: number; children: React.Re
   children,
 }) => {
   const held = useShortcutModifierHeldValue();
-  if (shortcutNumber != null && held) return <TabShortcutNumberBadge number={shortcutNumber} />;
-  return <>{children}</>;
+  if (shortcutNumber == null) return <>{children}</>;
+
+  return (
+    <div className="relative inline-flex shrink-0 items-center justify-center">
+      {/* The original icon sets the slot size even while the badge covers it. */}
+      <div className={cn('flex', held && 'invisible')}>{children}</div>
+      {held && <TabShortcutNumberBadge number={shortcutNumber} />}
+    </div>
+  );
 };
 
 const TOP_TAB_COMFORT_EDGE_RATIO = 0.22;
@@ -626,7 +634,10 @@ export const PluginViewTopTab: React.FC<PluginViewTopTabProps> = memo(({
         <TooltipContent>{tab.pluginName}</TooltipContent>
       </Tooltip>
       <ContextMenuContent>
-        <ContextMenuItem onClick={() => onClose(tab.id)}>{t('common.close')}</ContextMenuItem>
+        <ContextMenuItem onClick={() => onClose(tab.id)}>
+          {t('common.close')}
+          {isActive && <BoundMenuShortcut action="closeTab" />}
+        </ContextMenuItem>
         {renderBulkCloseItems(tab.id)}
       </ContextMenuContent>
     </ContextMenu>
@@ -800,6 +811,7 @@ export const EditorTopTab: React.FC<EditorTopTabProps> = memo(({
       <ContextMenuItem onClick={() => onRequestCloseEditorTab(editorTab.id)}>
         <X size={14} className="mr-2" />
         {t('sftp.editor.close')}
+        {isActive && !isDetached && <BoundMenuShortcut action="closeTab" />}
       </ContextMenuItem>
     </ContextMenuContent>
     </ContextMenu>
@@ -994,6 +1006,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
     <ContextMenu>
       {tabTrigger}
       <SessionTabContextMenuContent
+        closeShortcutAction={isActive ? 'closeTab' : undefined}
         sessionId={session.id}
         onCloseSession={onCloseSession}
         onCopySession={onCopySession}
@@ -1206,6 +1219,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         {onRequestAddToWorkspace && (
           <ContextMenuItem onClick={() => onRequestAddToWorkspace(workspace.id)}>
             {t('tabs.addSessionToWorkspace')}
+            {isActive && <BoundMenuShortcut action="addSessionToWorkspace" />}
           </ContextMenuItem>
         )}
         {onDetachSessionFromWorkspace && detachSessions.map((session) => (
@@ -1223,6 +1237,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         )}
         <ContextMenuItem className="text-destructive" onClick={() => onCloseWorkspace(workspace.id)}>
           {t('common.close')}
+          {isActive && <BoundMenuShortcut action="closeTab" />}
         </ContextMenuItem>
         {renderBulkCloseItems(workspace.id)}
       </ContextMenuContent>

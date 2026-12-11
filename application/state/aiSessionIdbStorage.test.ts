@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { JSDOM } from 'jsdom';
 import type { AISession } from '../../infrastructure/ai/types';
+import { STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY } from '../../infrastructure/config/storageKeys';
+import { MAX_AI_CHAT_ATTACHMENT_BYTES } from '../../domain/aiSessionAttachmentSanitizer';
 import { installFakeIndexedDb } from './testSupport/fakeIndexedDb';
 import {
   AI_SESSIONS_META_LAST_WRITE_KEY,
   AI_SESSIONS_META_MIGRATION_KEY,
   AI_SESSIONS_META_SCHEMA_VERSION_KEY,
+  deleteQuarantinedAiSessionRecords,
+  getQuarantinedAiSessionIds,
   idbClearSessions,
   idbDeleteSessionIds,
   idbGetAllSessions,
@@ -19,6 +24,7 @@ import {
   mirrorActiveSessionMapToIdb,
   openAiSessionsIdb,
   readActiveSessionMapFromIdb,
+  readAiSessionsIdbRecoveryState,
   resetAiSessionsIdbForTests,
 } from './aiSessionIdbStorage';
 
@@ -303,5 +309,212 @@ test('a pre-marker store that already holds sessions records the marker on boot'
   } finally {
     idb.restore();
     resetAiSessionsIdbForTests();
+  }
+});
+
+// ── Issue #4765: oversized record crash-breadcrumb quarantine & sanitization ──
+
+function installLocalStorageDom() {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: dom.window.localStorage });
+  return {
+    dom,
+    restore() {
+      if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage);
+      else Reflect.deleteProperty(globalThis, 'localStorage');
+      dom.window.close();
+    },
+  };
+}
+
+test('crash-breadcrumb recovery promotes an interrupted read on next boot, skips it in reads & measure, and deletes it by key without get()', async () => {
+  const env = installLocalStorageDom();
+  const readKeys: string[] = [];
+  const breadcrumbsObservedDuringGet: Record<string, string | null> = {};
+  const idb = installFakeIndexedDb({
+    onGet: (storeName, key) => {
+      if (storeName !== 'sessions') return;
+      readKeys.push(key);
+      const raw = env.dom.window.localStorage.getItem(STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY);
+      breadcrumbsObservedDuringGet[key] = raw ? JSON.parse(raw).pendingReadId : null;
+    },
+  });
+
+  try {
+    const db = await openAiSessionsIdb();
+    await idbPutSessions(db, [
+      makeSession('healthy-a', 3),
+      makeSession('huge-288mb', 2),
+      makeSession('healthy-b', 1),
+    ]);
+
+    // First verify normal per-key reads persist pendingReadId synchronously right before store.get(id)
+    // and clear it immediately after.
+    await idbGetAllSessions(db);
+    assert.deepEqual(breadcrumbsObservedDuringGet, {
+      'healthy-a': 'healthy-a',
+      'huge-288mb': 'huge-288mb',
+      'healthy-b': 'healthy-b',
+    });
+    assert.equal(env.dom.window.localStorage.getItem(STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY), null);
+
+    // Boot #1 crash simulation: renderer exits abruptly while pendingReadId='huge-288mb' is in localStorage.
+    readKeys.length = 0;
+    env.dom.window.localStorage.setItem(
+      STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY,
+      JSON.stringify({ pendingReadId: 'huge-288mb', quarantinedIds: [] }),
+    );
+    resetAiSessionsIdbForTests();
+
+    // Boot #2: pendingReadId is promoted to quarantinedIds, huge-288mb is never read, healthy sessions load cleanly.
+    const boot = await loadOrMigrateAiSessions(() => null);
+    assert.equal(boot.source, 'indexeddb');
+    assert.deepEqual(boot.sessions.map((s) => s.id), ['healthy-a', 'healthy-b']);
+    assert.deepEqual(readKeys, ['healthy-a', 'healthy-b']);
+    assert.deepEqual(getQuarantinedAiSessionIds(), ['huge-288mb']);
+    assert.equal(readAiSessionsIdbRecoveryState().pendingReadId, null);
+
+    // measureAiSessionStorageUsage skips huge-288mb without calling store.get('huge-288mb').
+    readKeys.length = 0;
+    const usage = await measureAiSessionStorageUsage(new AbortController().signal);
+    assert.deepEqual(readKeys, ['healthy-a', 'healthy-b']);
+    assert.equal(usage.recordCount, 3);
+    assert.equal(usage.unmeasuredCount, 1);
+    assert.equal(
+      usage.jsonBytes,
+      Buffer.byteLength(JSON.stringify(makeSession('healthy-a', 3)))
+        + Buffer.byteLength(JSON.stringify(makeSession('healthy-b', 1))),
+    );
+
+    // Explicit cleanup deletes huge-288mb by key without ever calling store.get('huge-288mb').
+    readKeys.length = 0;
+    const deleted = await deleteQuarantinedAiSessionRecords();
+    assert.deepEqual(deleted, { deletedIds: ['huge-288mb'], remainingQuarantinedIds: [] });
+    assert.deepEqual(readKeys, []);
+    assert.deepEqual(
+      idb.db.dumpStore('sessions').map((s) => (s as AISession).id),
+      ['healthy-a', 'healthy-b'],
+    );
+    assert.equal(env.dom.window.localStorage.getItem(STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY), null);
+  } finally {
+    idb.restore();
+    resetAiSessionsIdbForTests();
+    env.restore();
+  }
+});
+
+test('a JS error during single-key store.get(id) quarantines that record and still loads all healthy sessions', async () => {
+  const env = installLocalStorageDom();
+  const readKeys: string[] = [];
+  const idb = installFakeIndexedDb({
+    onGet: (storeName, key) => {
+      if (storeName === 'sessions') readKeys.push(key);
+    },
+    failGetForIds: {
+      'corrupt-record': new RangeError('DataCloneError: value too large'),
+    },
+  });
+
+  try {
+    const db = await openAiSessionsIdb();
+    await idbPutSessions(db, [
+      makeSession('good-1', 3),
+      makeSession('corrupt-record', 2),
+      makeSession('good-2', 1),
+    ]);
+
+    const first = await idbGetAllSessions(db);
+    assert.deepEqual(first.map((s) => s.id), ['good-1', 'good-2']);
+    assert.deepEqual(getQuarantinedAiSessionIds(), ['corrupt-record']);
+    assert.equal(readAiSessionsIdbRecoveryState().pendingReadId, null);
+
+    // Subsequent reads skip the quarantined key entirely.
+    readKeys.length = 0;
+    const second = await idbGetAllSessions(db);
+    assert.deepEqual(second.map((s) => s.id), ['good-1', 'good-2']);
+    assert.deepEqual(readKeys, ['good-1', 'good-2']);
+  } finally {
+    idb.restore();
+    resetAiSessionsIdbForTests();
+    env.restore();
+  }
+});
+
+test('readable legacy sessions with >20 MiB attachments are sanitized and written back cleanly on read', async () => {
+  const env = installLocalStorageDom();
+  const idb = installFakeIndexedDb();
+
+  try {
+    const db = await openAiSessionsIdb();
+    const smallBase64 = Buffer.from('small-content').toString('base64');
+    // Slightly over 20 MiB decoded (~28M base64 chars)
+    const oversizedBase64 = 'A'.repeat(Math.ceil((MAX_AI_CHAT_ATTACHMENT_BYTES + 12) / 3) * 4);
+    const legacySession: AISession = {
+      ...makeSession('legacy-big-att', 5),
+      messages: [
+        {
+          id: 'msg-1',
+          role: 'user',
+          content: 'Keep this message text',
+          timestamp: 5,
+          attachments: [
+            {
+              base64Data: smallBase64,
+              mediaType: 'text/plain',
+              filename: 'notes.txt',
+            },
+            {
+              base64Data: oversizedBase64,
+              mediaType: 'application/zip',
+              filename: 'archive.zip',
+            },
+          ],
+        },
+      ],
+    };
+    await idbPutSessions(db, [legacySession]);
+
+    const loaded = await idbGetAllSessions(db);
+    assert.equal(loaded.length, 1);
+    const [msg] = loaded[0].messages;
+    assert.equal(msg.content, 'Keep this message text');
+    assert.equal(msg.attachments?.[0].base64Data, smallBase64);
+    assert.equal(msg.attachments?.[0].contentUnavailable, undefined);
+    assert.equal(msg.attachments?.[1].base64Data, '');
+    assert.equal(msg.attachments?.[1].contentUnavailable, true);
+    assert.equal(msg.attachments?.[1].filename, 'archive.zip');
+
+    // Verify the sanitized session was written back to IndexedDB.
+    const stored = idb.db.dumpStore('sessions')[0] as AISession;
+    assert.equal(stored.messages[0].attachments?.[1].base64Data, '');
+    assert.equal(stored.messages[0].attachments?.[1].contentUnavailable, true);
+  } finally {
+    idb.restore();
+    resetAiSessionsIdbForTests();
+    env.restore();
+  }
+});
+
+test('aborting measureAiSessionStorageUsage mid-scan never leaves a stale pendingReadId breadcrumb', async () => {
+  const env = installLocalStorageDom();
+  const controller = new AbortController();
+  const idb = installFakeIndexedDb({
+    onGet: (storeName, key) => {
+      if (storeName === 'sessions' && key === 'chat-1') {
+        controller.abort();
+      }
+    },
+  });
+
+  try {
+    const db = await openAiSessionsIdb();
+    await idbPutSessions(db, [makeSession('chat-1', 2), makeSession('chat-2', 1)]);
+    await assert.rejects(measureAiSessionStorageUsage(controller.signal), { name: 'AbortError' });
+    assert.deepEqual(readAiSessionsIdbRecoveryState(), { pendingReadId: null, quarantinedIds: [] });
+  } finally {
+    idb.restore();
+    resetAiSessionsIdbForTests();
+    env.restore();
   }
 });

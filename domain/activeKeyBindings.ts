@@ -35,6 +35,30 @@ export const listActiveSystemBindings = (
   });
 };
 
+const MAC_MODIFIERS: Record<string, string> = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Cmd: '⌘' };
+const MAC_MODIFIER_ORDER = ['⌃', '⌥', '⇧', '⌘'];
+
+// Use the first enabled chord, including user-added alternatives when the
+// primary binding is disabled. macOS menu modifiers follow native glyph order.
+export function getMenuShortcut(
+  action: string,
+  scheme: HotkeyScheme,
+  bindings: readonly KeyBinding[],
+): string | undefined {
+  if (scheme === 'disabled') return undefined;
+  const binding = bindings.find((entry) => (
+    entry.action === action && entry[scheme] && entry[scheme] !== 'Disabled'
+  ));
+  if (!binding) return undefined;
+
+  const parts = binding[scheme].split(/\s*\+\s*/);
+  if (scheme === 'pc') return parts.join('+');
+  const key = parts.pop() ?? '';
+  const modifiers = parts.map((part) => MAC_MODIFIERS[part] ?? part);
+  modifiers.sort((a, b) => MAC_MODIFIER_ORDER.indexOf(a) - MAC_MODIFIER_ORDER.indexOf(b));
+  return modifiers.join('') + key;
+}
+
 export const findActiveSystemShortcutConflict = (
   key: string,
   hotkeyScheme: HotkeyScheme,

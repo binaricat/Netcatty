@@ -1299,9 +1299,6 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const handleToggleKeyboardGrab = useCallback(() => {
     const next = !keyboardGrabActive;
     applyKeyboardGrab(next);
-    if (next) {
-      canvasHandleRef.current?.focusInput?.();
-    }
   }, [applyKeyboardGrab, keyboardGrabActive]);
 
   const handleSendSpecialKey = useCallback((id: RemoteDesktopSpecialKeyId) => {

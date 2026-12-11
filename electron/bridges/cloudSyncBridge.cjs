@@ -770,6 +770,7 @@ const handleS3Initialize = async (config, options = {}) => {
     }
   } finally {
     abortCtx.cleanup();
+    client.destroy?.();
   }
   return { resourceId: key };
 };
@@ -800,6 +801,7 @@ const handleS3Upload = async (config, syncedFile, options = {}) => {
     throw wrapS3Error("upload", error, config, abortCtx, timeoutMs);
   } finally {
     abortCtx.cleanup();
+    client.destroy?.();
   }
   return { resourceId: key };
 };
@@ -831,6 +833,7 @@ const handleS3Download = async (config, options = {}) => {
     throw wrapS3Error("download", error, config, abortCtx, timeoutMs);
   } finally {
     abortCtx.cleanup();
+    client.destroy?.();
   }
 };
 
@@ -858,6 +861,7 @@ const handleS3Delete = async (config, options = {}) => {
     throw wrapS3Error("delete", error, config, abortCtx, timeoutMs);
   } finally {
     abortCtx.cleanup();
+    client.destroy?.();
   }
   return { ok: true };
 };

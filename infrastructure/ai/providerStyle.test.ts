@@ -17,7 +17,7 @@ test("resolveProviderStyle falls back to providerId for google", () => {
 });
 
 test("resolveProviderStyle treats every other providerId as the OpenAI-compatible family", () => {
-  for (const providerId of ["openai", "ollama", "openrouter", "opencode-go", "qwen", "deepseek", "kimi", "zhipu", "doubao", "mimo", "custom"] as const) {
+  for (const providerId of ["hualong", "zhenapi", "openai", "ollama", "openrouter", "opencode-go", "qwen", "deepseek", "kimi", "zhipu", "doubao", "mimo", "custom"] as const) {
     assert.equal(resolveProviderStyle({ providerId }), "openai", `expected openai for ${providerId}`);
   }
 });
@@ -81,4 +81,20 @@ test("domestic provider presets expose provider-specific model suggestions", () 
   assert.ok(!PROVIDER_PRESETS.doubao.defaultModels?.some((model) => model.startsWith("ep-")));
   assert.ok(PROVIDER_PRESETS.mimo.defaultModels?.includes("mimo-v2.5-pro"));
   assert.equal(PROVIDER_PRESETS.custom.defaultModels, undefined);
+});
+
+test("sponsor preset HuaLongAI configures OpenAI-compatible relay endpoint and promo URL", () => {
+  assert.equal(PROVIDER_PRESETS.hualong.name, "HuaLongAI");
+  assert.equal(PROVIDER_PRESETS.hualong.defaultBaseURL, "https://api.hualong.online/v1");
+  assert.equal(PROVIDER_PRESETS.hualong.modelsEndpoint, "/models");
+  assert.equal(PROVIDER_PRESETS.hualong.sponsorUrl, "https://netcatty.hualong-ai.com/");
+  assert.ok(PROVIDER_PRESETS.hualong.defaultModels?.includes("deepseek-v4.1-flash"));
+});
+
+test("sponsor preset ZhenAPI configures OpenAI-compatible relay endpoint and promo URL", () => {
+  assert.equal(PROVIDER_PRESETS.zhenapi.name, "ZhenAPI");
+  assert.equal(PROVIDER_PRESETS.zhenapi.defaultBaseURL, "https://api.zhenapi.ai/v1");
+  assert.equal(PROVIDER_PRESETS.zhenapi.modelsEndpoint, "/models");
+  assert.equal(PROVIDER_PRESETS.zhenapi.sponsorUrl, "https://zhenapi.ai/p/netcatty");
+  assert.deepEqual(PROVIDER_PRESETS.zhenapi.defaultModels, ["gpt-6.2-sol", "claude-sonnet-5-5", "deepseek-flash"]);
 });
