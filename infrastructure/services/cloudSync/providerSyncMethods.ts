@@ -644,6 +644,10 @@ export async function syncToProviderImpl(this: any,
             runSignal,
           );
 
+          if (uploadResult.cancelled || runSignal?.aborted) {
+            throw createSyncCancelledError();
+          }
+
           if (uploadResult.success) {
             // Base was persisted inside uploadToProvider before the
             // anchor advanced, so a crash between them cannot leave a
@@ -683,7 +687,9 @@ export async function syncToProviderImpl(this: any,
           }
           return uploadResult;
         } catch (mergeError) {
-          if (acceptingIdenticalRemote) throw mergeError;
+          if (acceptingIdenticalRemote || isSyncCancelledError(mergeError) || runSignal?.aborted) {
+            throw mergeError;
+          }
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           // Merge failed — fall back to conflict UI
           console.error('[CloudSyncManager] Merge failed, falling back to conflict UI', mergeError);
@@ -767,13 +773,22 @@ export async function syncToProviderImpl(this: any,
               }
             } catch {
               // If restoring the old base failed (e.g. quota/IndexedDB error),
-              // invalidate the unapplied merged base as well as the anchor so the
-              // next sync cannot interpret unapplied remote-only items as local
-              // deletions (only when the connection is still the same account).
+              // invalidate the unapplied merged base ONLY if it is still the
+              // exact base written by THIS cancelled run. If a peer window
+              // committed a newer baseline (e.g. causing saveSyncBase CAS to
+              // reject), preserve the peer's newer baseline untouched.
               if (matchesRollback()) {
-                await clearProviderMergeStateImpl.call(this, provider).catch(() => {
-                  this.clearSyncAnchor?.(provider);
-                });
+                const latestBase = await this.loadSyncBase(provider).catch(() => null);
+                const stillOwnedByCancelledRun = Boolean(
+                  latestBase
+                  && latestBase.syncedAt === mergeWrittenBaseForRollback.syncedAt
+                  && cloudSyncPayloadsEqual(latestBase, mergeWrittenBaseForRollback),
+                );
+                if (stillOwnedByCancelledRun) {
+                  await clearProviderMergeStateImpl.call(this, provider).catch(() => {
+                    this.clearSyncAnchor?.(provider);
+                  });
+                }
               }
             }
           }

@@ -55,6 +55,7 @@ test("syncToProviderImpl restores the pre-merge base when cancelled inside the m
   EncryptionService.decryptPayload = async () => remote;
   EncryptionService.encryptPayload = async () => remoteFile("github", 4, 400);
   const controller = new AbortController();
+  let storedBase: SyncPayload | null = preMergeBase;
   const savedBases: SyncPayload[] = [];
   const clearedAnchors: string[] = [];
   try {
@@ -76,13 +77,11 @@ test("syncToProviderImpl restores the pre-merge base when cancelled inside the m
       },
       getConnectedAdapter: async () => ({}),
       checkProviderConflict: async () => ({ conflict: true, remoteFile: remoteFile("github", 3, 300) }),
-      // Stop lands right after the merge path loaded its base, while the
-      // identical-remote save may already have persisted base and anchor.
-      loadSyncBase: async () => {
-        controller.abort(createSyncCancelledError());
-        return preMergeBase;
+      loadSyncBase: async () => storedBase,
+      saveSyncBase: async (incoming: SyncPayload) => {
+        storedBase = incoming;
+        savedBases.push(incoming);
       },
-      saveSyncBase: async (incoming: SyncPayload) => { savedBases.push(incoming); },
       clearSyncAnchor: (provider: string) => { clearedAnchors.push(provider); },
       removeFromStorage: () => {},
       loadProviderConnection: () => undefined,
@@ -92,10 +91,18 @@ test("syncToProviderImpl restores the pre-merge base when cancelled inside the m
       notifyStateChange: () => {},
       emit: () => {},
       exitBlockedState: () => {},
-      uploadToProvider: async () => ({ success: false, provider: "github", action: "none" }),
+      // Simulate uploadToProvider persisting the merged base and then Stop
+      // landing before the sync returns to Settings.
+      uploadToProvider: async (_provider: CloudProvider, _adapter: unknown, _file: SyncedFile, payloadForBase: SyncPayload) => {
+        storedBase = payloadForBase;
+        savedBases.push(payloadForBase);
+        controller.abort(createSyncCancelledError());
+        return { success: true, provider: "github", action: "upload" };
+      },
     };
     const result = await syncToProviderImpl.call(subject as never, "github", payload("local"));
     assert.equal(result.cancelled, true);
+    assert.equal(storedBase, preMergeBase, "the pre-merge base must be restored");
     assert.ok(savedBases.includes(preMergeBase), "the pre-merge base must be restored");
     assert.deepEqual(clearedAnchors, ["github"]);
   } finally {

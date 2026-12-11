@@ -1232,13 +1232,22 @@ export async function syncAllProvidersImpl(this: any,
             }
           } catch {
             // If restoring the old base failed (e.g. quota/IndexedDB error),
-            // invalidate the unapplied merged base as well as the anchor so the
-            // next sync cannot interpret unapplied remote-only items as local
-            // deletions (only when the connection is still the same account).
+            // invalidate the unapplied merged base ONLY if it is still the
+            // exact base written by THIS cancelled run. If a peer window
+            // committed a newer baseline (causing saveSyncBase CAS to reject),
+            // preserve the peer's newer baseline untouched.
             if (matchesRollback()) {
-              await clearProviderMergeStateImpl.call(this, provider).catch(() => {
-                this.clearSyncAnchor?.(provider);
-              });
+              const latestBase = await this.loadSyncBase(provider).catch(() => null);
+              const stillOwnedByCancelledRun = Boolean(
+                latestBase
+                && latestBase.syncedAt === writtenBase.syncedAt
+                && cloudSyncPayloadsEqual(latestBase, writtenBase),
+              );
+              if (stillOwnedByCancelledRun) {
+                await clearProviderMergeStateImpl.call(this, provider).catch(() => {
+                  this.clearSyncAnchor?.(provider);
+                });
+              }
             }
           }
         }
