@@ -683,3 +683,28 @@ test('generateSessionLlmTitle includes the user configured language in system in
   assert.equal(failed, '');
   assert.match(String(reportedError), /rate limited 429/);
 });
+
+test('a small context window with many short turns still requests a title', async () => {
+  // Per-message overhead can exhaust a tiny context window even though every
+  // turn is short: the history must not be classified as "no conversation text".
+  const messages = Array.from({ length: 180 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+    content: index % 2 === 0 ? 'Continue.' : 'Done.',
+  }));
+  let requests = 0;
+  const phases: string[] = [];
+  const title = await generateSessionLlmTitle({ messages }, {
+    config: { ...config, contextWindow: 2048 },
+    chatSessionId: 'many-short-turns',
+    mode: 'history',
+    createModelImpl: () => createFakeLanguageModel(() => {
+      requests += 1;
+      return 'Short turns';
+    }),
+    observe: (value: { phase: string }) => { phases.push(value.phase); },
+  });
+  assert.equal(requests, 1, 'a model request must run');
+  assert.ok(!phases.includes('no-input'), 'non-empty history must not report no-input');
+  assert.equal(title, 'Short turns');
+});
+
