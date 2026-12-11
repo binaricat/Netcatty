@@ -468,6 +468,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const explicitPanelView = panelViewByScope[scopeKey];
   const currentDraft = draftsByScope[scopeKey] ?? null;
   const pendingComposerTextRef = useRef<string | null>(null);
+  // Live scope, so a flush cleanup can tell a scope retarget (the local
+  // composer buffer must be dropped) from a same-scope flush (keep it).
+  const latestScopeKeyRef = useRef(scopeKey);
+  latestScopeKeyRef.current = scopeKey;
   const visibleHistorySessionIds = useMemo(
     () => new Set(historySessions.map((session) => session.id)),
     [historySessions],
@@ -931,6 +935,20 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
   useEffect(() => () => {
     flushDraftText();
+    // A layout-only split retargets this panel to another terminal scope
+    // without remounting it, so the local composer buffer would otherwise be
+    // carried over: the new scope would display it and the next flush would
+    // persist it as that scope's draft, overwriting text already typed there.
+    // The flushed text now lives in the previous scope's draft, so drop the
+    // buffer only when the scope actually changed (same-scope flushes must
+    // keep it so text typed during a send survives).
+    if (latestScopeKeyRef.current !== scopeKey) {
+      pendingComposerTextRef.current = null;
+      // The render-time reconciliation may already have merged the previous
+      // scope's text into this scope's draft snapshot; drop it so the next
+      // render rebuilds it from this scope's own draft.
+      currentDraftRef.current = null;
+    }
   }, [flushDraftText, scopeKey]);
 
   useEffect(() => {
