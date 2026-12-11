@@ -119,6 +119,29 @@ export function providerConnectionIdentity(connection: ProviderConnection | unde
   });
 }
 
+/**
+ * Check whether `current` still refers to the same provider account/config as
+ * `initial` for cancellation-rollback ownership, allowing a previously unset
+ * `resourceId` that this sync run itself lazily discovered or created.
+ */
+export function isSameProviderForRollback(
+  current: ProviderConnection | undefined,
+  initial: ProviderConnection | undefined,
+  resolvedResourceId?: string | null,
+): boolean {
+  if (!current || !initial) return current === initial;
+  const baseKey = (conn: ProviderConnection) => JSON.stringify({
+    account: conn.account,
+    config: conn.config,
+    credential: conn.credential,
+  });
+  if (baseKey(current) !== baseKey(initial)) return false;
+  const currentId = current.resourceId ?? null;
+  const initialId = initial.resourceId ?? null;
+  if (currentId === initialId) return true;
+  return initialId === null && Boolean(resolvedResourceId) && currentId === resolvedResourceId;
+}
+
 function persistedProviderIdentity(provider: CloudProvider, connection: ProviderConnection): string {
   const config = connection.config;
   let configIdentity: unknown = config;
@@ -1014,14 +1037,16 @@ export async function syncAllProvidersImpl(this: any,
     // deletions.
     const preUploadBases = new Map<CloudProvider, {
       base: SyncPayload | null;
-      providerIdentity: string;
+      initialConnection: ProviderConnection | undefined;
+      adapter: CloudAdapter;
     }>();
     if (wasMerged) {
-      for (const { provider } of validUploads) {
-        const entry = checkResults.find((result) => result.provider === provider);
+      for (const { provider, adapter } of validUploads) {
+        const currentConn = this.state.providers[provider];
         preUploadBases.set(provider, {
           base: await this.loadSyncBase(provider),
-          providerIdentity: entry?.providerIdentity ?? providerConnectionIdentity(this.state.providers[provider]),
+          initialConnection: currentConn ? { ...currentConn } : undefined,
+          adapter,
         });
       }
     }
@@ -1156,12 +1181,17 @@ export async function syncAllProvidersImpl(this: any,
       // interpreting unapplied remote-only items as local deletions.
       if (wasMerged) {
         for (const [provider, snapshot] of preUploadBases) {
-          const { base: prevBase, providerIdentity: expectedIdentity } = snapshot;
-          if (providerConnectionIdentity(this.state.providers[provider]) !== expectedIdentity) {
+          const { base: prevBase, initialConnection, adapter } = snapshot;
+          const matchesRollback = () => isSameProviderForRollback(
+            this.state.providers[provider],
+            initialConnection,
+            adapter.resourceId,
+          );
+          if (!matchesRollback()) {
             continue;
           }
           const assertSameConnection = () => {
-            if (providerConnectionIdentity(this.state.providers[provider]) !== expectedIdentity) {
+            if (!matchesRollback()) {
               throw new Error('Provider connection changed during cancellation rollback');
             }
           };
@@ -1183,7 +1213,7 @@ export async function syncAllProvidersImpl(this: any,
             // invalidate the unapplied merged base as well as the anchor so the
             // next sync cannot interpret unapplied remote-only items as local
             // deletions (only when the connection is still the same account).
-            if (providerConnectionIdentity(this.state.providers[provider]) === expectedIdentity) {
+            if (matchesRollback()) {
               await clearProviderMergeStateImpl.call(this, provider).catch(() => {
                 this.clearSyncAnchor?.(provider);
               });

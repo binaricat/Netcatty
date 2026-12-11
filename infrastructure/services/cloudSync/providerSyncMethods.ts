@@ -24,7 +24,11 @@ import type {
   SyncResult,
 } from '../../../domain/sync';
 import { isConditionalWriteConflictError } from '../adapters/encryptedObjectStorageBridge';
-import { providerConnectionIdentity, tryAcceptIdenticalRemoteImpl } from './syncAllStorageMethods';
+import {
+  isSameProviderForRollback,
+  providerConnectionIdentity,
+  tryAcceptIdenticalRemoteImpl,
+} from './syncAllStorageMethods';
 import { clearProviderMergeStateImpl } from './authMethods';
 
 function getSyncSecurityGeneration(manager: any): number | undefined {
@@ -465,6 +469,9 @@ export async function syncToProviderImpl(this: any,
       };
     }
     assertSyncSecurityGeneration(this, syncSecurityGeneration);
+    const initialConnection = this.state.providers[provider]
+      ? { ...this.state.providers[provider] }
+      : undefined;
     const providerIdentity = providerConnectionIdentity(this.state.providers[provider]);
 
     this.updateProviderStatus(provider, 'syncing');
@@ -722,12 +729,17 @@ export async function syncToProviderImpl(this: any,
         // before Stop lands. Settings skips the local apply for a cancelled
         // run, so restore the pre-merge state: otherwise the retained base
         // makes remote-only records look deleted locally on the next retry.
+        const matchesRollback = () => isSameProviderForRollback(
+          this.state.providers[provider],
+          initialConnection,
+          adapter.resourceId,
+        );
         if (
           mergeBaseForRollback !== undefined
-          && providerConnectionIdentity(this.state.providers[provider]) === providerIdentity
+          && matchesRollback()
         ) {
           const assertSameConnection = () => {
-            if (providerConnectionIdentity(this.state.providers[provider]) !== providerIdentity) {
+            if (!matchesRollback()) {
               throw new Error('Provider connection changed during cancellation rollback');
             }
           };
@@ -745,7 +757,7 @@ export async function syncToProviderImpl(this: any,
             // invalidate the unapplied merged base as well as the anchor so the
             // next sync cannot interpret unapplied remote-only items as local
             // deletions (only when the connection is still the same account).
-            if (providerConnectionIdentity(this.state.providers[provider]) === providerIdentity) {
+            if (matchesRollback()) {
               await clearProviderMergeStateImpl.call(this, provider).catch(() => {
                 this.clearSyncAnchor?.(provider);
               });
