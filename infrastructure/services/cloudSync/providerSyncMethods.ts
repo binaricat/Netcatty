@@ -25,6 +25,7 @@ import type {
 } from '../../../domain/sync';
 import { isConditionalWriteConflictError } from '../adapters/encryptedObjectStorageBridge';
 import { providerConnectionIdentity, tryAcceptIdenticalRemoteImpl } from './syncAllStorageMethods';
+import { clearProviderMergeStateImpl } from './authMethods';
 
 function getSyncSecurityGeneration(manager: any): number | undefined {
   return typeof manager.getSyncSecurityGeneration === 'function'
@@ -471,6 +472,11 @@ export async function syncToProviderImpl(this: any,
     this.state.syncState = 'SYNCING';
     this.emit({ type: 'SYNC_STARTED', provider });
 
+    // Undefined until the merge path loads a base; null means "no base existed".
+    // On cancellation we restore it so a merged base/anchor persisted before
+    // Stop cannot make unapplied remote-only records look like local deletions.
+    let mergeBaseForRollback: SyncPayload | null | undefined = undefined;
+
     try {
       // 1. Check for conflict. `checkProviderConflict` throws on
       // inspect failure, which the outer try/catch routes to the
@@ -550,6 +556,7 @@ export async function syncToProviderImpl(this: any,
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           const base = await this.loadSyncBase(provider);
           baseForConflict = base;
+          mergeBaseForRollback = base;
           const localHealed = healPoisonedSecretsForMerge(payload, remotePayload, base);
           remotePayload = healPoisonedSecretsForMerge(remotePayload, payload, base);
           remotePayloadForConflict = remotePayload;
@@ -711,6 +718,22 @@ export async function syncToProviderImpl(this: any,
 
     } catch (error) {
       if (isSyncCancelledError(error) || runSignal?.aborted) {
+        // The merge path can persist a merged base and advance the anchor
+        // before Stop lands. Settings skips the local apply for a cancelled
+        // run, so restore the pre-merge state: otherwise the retained base
+        // makes remote-only records look deleted locally on the next retry.
+        if (mergeBaseForRollback !== undefined) {
+          try {
+            if (mergeBaseForRollback) {
+              await this.saveSyncBase(mergeBaseForRollback, provider);
+              this.clearSyncAnchor?.(provider);
+            } else {
+              await clearProviderMergeStateImpl.call(this, provider);
+            }
+          } catch {
+            this.clearSyncAnchor?.(provider);
+          }
+        }
         this.state.syncState = 'IDLE';
         this.state.lastError = null;
         if (this.state.providers[provider]?.status === 'syncing') {

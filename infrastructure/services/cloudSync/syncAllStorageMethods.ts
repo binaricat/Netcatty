@@ -21,6 +21,7 @@ import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentS
 import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
+import { clearProviderMergeStateImpl } from './authMethods';
 import {
   coalesceStoredSyncPreferences,
   hasSyncPreferenceFields,
@@ -1152,10 +1153,12 @@ export async function syncAllProvidersImpl(this: any,
             if (prevBase) {
               await this.saveSyncBase(prevBase, provider);
               this.clearSyncAnchor?.(provider);
-            } else if (typeof this.clearProviderMergeState === 'function') {
-              await this.clearProviderMergeState(provider);
             } else {
-              this.clearSyncAnchor?.(provider);
+              // No pre-upload base existed: clear this provider's merge state
+              // entirely (storage + IndexedDB blobs), not just the anchor. A
+              // retained freshly created base would make unapplied remote-only
+              // records look like local deletions on the next retry.
+              await clearProviderMergeStateImpl.call(this, provider);
             }
           } catch {
             this.clearSyncAnchor?.(provider);
