@@ -484,9 +484,12 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         },
       );
 
-      // Apply merged payloads first (before checking for failures) so local
-      // state gets updated even when some providers failed
       const resultList = Array.from(results.values());
+      // Cancellation applies to the entire run, even if another provider
+      // completed its download before Stop was clicked.
+      if (resultList.some((result) => result.cancelled)) return false;
+
+      // Ordinary partial failures still allow safe downloaded data to apply.
       const allProvidersSynced = resultList.length > 0
         && resultList.every((result) => result.success);
 

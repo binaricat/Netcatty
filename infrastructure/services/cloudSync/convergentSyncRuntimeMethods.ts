@@ -31,6 +31,7 @@ import { mergeAiSessionLists, mergeSyncPayloads } from '../../../domain/syncMerg
 import { detectSuspiciousShrink } from '../../../domain/syncGuards';
 import { EncryptionService } from '../EncryptionService';
 import type { CloudAdapter } from '../adapters';
+import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 
 const CONVERGENT_SYNC_LOCK = 'netcatty-convergent-sync-v2';
 const MAX_VERIFY_ROUNDS = 3;
@@ -237,9 +238,14 @@ async function downloadProviderState(
   manager: any,
   runtime: ProviderRuntime,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<DecodedRemote | null> {
+  const signal = syncSignal ?? manager.activeSyncAbortSignal;
+  if (signal?.aborted) {
+    throw createSyncCancelledError();
+  }
   const file = await runtime.adapter.download({
-    signal: manager.activeSyncAbortSignal,
+    signal,
   });
   assertSyncSecurityGeneration(manager, syncSecurityGeneration);
   runtime.latestRemote = file;
@@ -310,7 +316,9 @@ async function runInitialDownloads(
   providers: CloudProvider[],
   syncSecurityGeneration?: number,
   announce = true,
+  syncSignal?: AbortSignal,
 ): Promise<ProviderRuntime[]> {
+  const signal = syncSignal ?? manager.activeSyncAbortSignal;
   return Promise.all(providers.map(async (provider): Promise<ProviderRuntime> => {
     if (announce) {
       manager.updateProviderStatus(provider, 'syncing');
@@ -321,7 +329,7 @@ async function runInitialDownloads(
       assertSyncSecurityGeneration(manager, syncSecurityGeneration);
       const runtime: ProviderRuntime = { provider, adapter, latestRemote: null };
       try {
-        const decoded = await downloadProviderState(manager, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(manager, runtime, syncSecurityGeneration, signal);
         if (decoded) {
           runtime.verifiedState = decoded.state;
           runtime.verifiedPayload = decoded.payload;
@@ -338,7 +346,12 @@ async function runInitialDownloads(
         error: errorMessage(error),
       };
     }
-  }));
+  })).then((runtimes) => {
+    if (signal?.aborted) {
+      throw createSyncCancelledError();
+    }
+    return runtimes;
+  });
 }
 
 interface PreparedLocalState {
@@ -411,9 +424,11 @@ export async function syncConvergentProvidersUnlockedImpl(
       payload: SyncPayload,
       commitReplica: () => Promise<void>,
     ) => Promise<void>;
+    signal?: AbortSignal;
   } = {},
 ): Promise<Map<CloudProvider, SyncResult>> {
   const results = new Map<CloudProvider, SyncResult>();
+  const runSignal: AbortSignal | undefined = options.signal ?? this.activeSyncAbortSignal;
   const allConnected = connectedProviders(this);
   const providers = options.targetProviders
     ? allConnected.filter((provider) => options.targetProviders!.includes(provider))
@@ -474,7 +489,7 @@ export async function syncConvergentProvidersUnlockedImpl(
     }
   }
 
-  const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration);
+  const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration, true, runSignal);
   // Adapter acquisition failures are terminal for this cycle. Download,
   // decrypt, and verification failures remain retryable in later rounds.
   const usable = runtimes.filter((runtime) => Boolean(runtime.adapter));
@@ -566,7 +581,7 @@ export async function syncConvergentProvidersUnlockedImpl(
 
     const preflight = await Promise.all(usable.map(async (runtime) => {
       try {
-        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration, runSignal);
         runtime.error = undefined;
         return decoded;
       } catch (error) {
@@ -709,8 +724,11 @@ export async function syncConvergentProvidersUnlockedImpl(
           remoteVersion,
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
+        if (runSignal?.aborted) {
+          throw createSyncCancelledError();
+        }
         runtime.resourceId = await runtime.adapter.upload(file, {
-          signal: this.activeSyncAbortSignal,
+          signal: runSignal,
         });
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         runtime.latestRemote = file;
@@ -724,13 +742,16 @@ export async function syncConvergentProvidersUnlockedImpl(
         runtime.error = errorMessage(error);
       }
     }));
+    if (runSignal?.aborted) {
+      throw createSyncCancelledError();
+    }
 
     const verified = await Promise.all(usable.map(async (runtime) => {
       if (runtime.error) return null;
       const preflightDecoded = preflightVerified.get(runtime.provider);
       if (preflightDecoded) return preflightDecoded;
       try {
-        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration, runSignal);
         if (!decoded) throw new Error('Provider returned no file after upload');
         if (!versionVectorDominates(decoded.state.vector, expected.vector)) {
           throw new Error('Remote verification did not retain the expected convergent state');
@@ -745,6 +766,9 @@ export async function syncConvergentProvidersUnlockedImpl(
         return null;
       }
     }));
+    if (runSignal?.aborted) {
+      throw createSyncCancelledError();
+    }
 
     canonical = mergeStates(canonical, verified.flatMap((decoded) => decoded ? [decoded.state] : []));
 
@@ -798,16 +822,9 @@ export async function syncConvergentProvidersUnlockedImpl(
   const finalAiSessions = mergeRuntimeAiSessions(inputPayload, successfulRuntimes, cyclePayloadBaseByProvider, strategy);
   if (finalAiSessions !== undefined) mergedPayload.aiSessions = finalAiSessions;
   if (blockChatShrink(finalAiSessions, runtimes)) return results;
-  await Promise.all(successfulRuntimes.map(async (runtime) => {
-    try {
-      await persistProviderVerification(this, runtime, {
-        state: runtime.verifiedState!, file: runtime.verifiedFile!, payload: runtime.verifiedPayload!,
-      });
-    } catch (error) {
-      runtime.error = errorMessage(error);
-    }
-  }));
-  hasSuccess = successfulRuntimes.some((runtime) => !runtime.error);
+  if (runSignal?.aborted) {
+    throw createSyncCancelledError();
+  }
   const localPayloadChanged = !cloudSyncPayloadsEqual(inputPayload, mergedPayload)
     || JSON.stringify(inputPayload.pluginSidecars ?? null)
       !== JSON.stringify(mergedPayload.pluginSidecars ?? null);
@@ -844,7 +861,20 @@ export async function syncConvergentProvidersUnlockedImpl(
     await persistReplica(this, durableBeforeVerification, now());
     updateConflictState(this, durableBeforeVerification);
   }
+  // A downloaded payload must reach the local vault before it can become a
+  // merge baseline. Otherwise Stop or a failed apply can turn a remote-only
+  // record into an apparent local deletion on the next sync.
+  await Promise.all(successfulRuntimes.map(async (runtime) => {
+    try {
+      await persistProviderVerification(this, runtime, {
+        state: runtime.verifiedState!, file: runtime.verifiedFile!, payload: runtime.verifiedPayload!,
+      });
+    } catch (error) {
+      runtime.error = errorMessage(error);
+    }
+  }));
   const conflicts = currentConflicts(hasSuccess ? canonical : durableBeforeVerification);
+  hasSuccess = successfulRuntimes.some((runtime) => !runtime.error);
   for (const runtime of runtimes) {
     if (
       runtime.verifiedState
@@ -943,21 +973,41 @@ export async function syncAllProvidersConvergentlyImpl(
       : opts.conflictActionOverride === 'download-remote'
         ? 'preferCloud'
         : undefined;
+    const runSignal: AbortSignal | undefined = this.activeSyncAbortSignal;
     return await withConvergentSyncWebLock(
       () => syncConvergentProvidersUnlockedImpl.call(this, inputPayload, {
         strategyOverride,
         overrideShrink: opts.overrideShrink,
         targetProviders: opts.targetProviders,
         applyPayload: opts.applyPayload,
+        signal: runSignal,
       }),
     );
   } catch (error) {
-    const message = errorMessage(error);
+    const cancelled = isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted);
+    const message = cancelled ? 'Sync cancelled by user' : errorMessage(error);
     const results = new Map<CloudProvider, SyncResult>();
     const allConnected = connectedProviders(this);
     const affected = opts.targetProviders
       ? allConnected.filter((provider) => opts.targetProviders!.includes(provider))
       : allConnected;
+    if (cancelled) {
+      for (const provider of affected) {
+        results.set(provider, {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        });
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+      }
+      this.state.syncState = 'IDLE';
+      this.state.lastError = null;
+      this.notifyStateChange();
+      return results;
+    }
     for (const provider of affected) {
       results.set(provider, failedResult(provider, message));
       updateProviderFailure(this, provider, error);
@@ -1072,11 +1122,34 @@ export async function resolveConvergentConflictAndSyncImpl(
     if (!committed) {
       throw new Error('Convergent conflict apply completed without committing its replica');
     }
-    const results = await syncConvergentProvidersUnlockedImpl.call(
-      this,
-      prepared.payload,
-      { applyPayload },
-    );
+    let results: Map<CloudProvider, SyncResult>;
+    try {
+      results = await syncConvergentProvidersUnlockedImpl.call(
+        this,
+        prepared.payload,
+        { applyPayload },
+      );
+    } catch (error) {
+      if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+        const cancelledResults = new Map<CloudProvider, SyncResult>();
+        for (const provider of connectedProviders(this)) {
+          cancelledResults.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+        }
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+        this.notifyStateChange();
+        return { payload: prepared.payload, results: cancelledResults };
+      }
+      throw error;
+    }
     const finalReplica = await this.loadConvergentReplica();
     if (!finalReplica) {
       throw new Error('Convergent sync replica disappeared after conflict propagation');
@@ -1102,7 +1175,9 @@ export async function downgradeConvergentSyncImpl(
   ) => Promise<void>,
 ): Promise<Map<CloudProvider, SyncResult>> {
   if (!confirmed) throw new Error('Explicit confirmation is required to downgrade convergent sync');
+  const runSignal: AbortSignal | undefined = this.activeSyncAbortSignal;
   return withConvergentSyncWebLock(async () => {
+    try {
     const syncSecurityGeneration = getSyncSecurityGeneration(this);
     assertSyncSecurityGeneration(this, syncSecurityGeneration);
     const providers = connectedProviders(this);
@@ -1114,7 +1189,7 @@ export async function downgradeConvergentSyncImpl(
     const results = new Map<CloudProvider, SyncResult>();
     this.state.syncState = 'SYNCING';
     this.state.lastError = null;
-    const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration);
+    const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration, true, runSignal);
     const failedPreflight = runtimes.find((runtime) => runtime.error || !runtime.adapter);
     if (failedPreflight) {
       const message = `Downgrade preflight failed for ${failedPreflight.provider}: ${failedPreflight.error ?? 'provider adapter unavailable'}`;
@@ -1243,6 +1318,7 @@ export async function downgradeConvergentSyncImpl(
     }
     assertSyncSecurityGeneration(this, syncSecurityGeneration);
 
+    let downgradeCancelled = false;
     await Promise.all(runtimes.map(async (runtime) => {
       const { provider, adapter, latestRemote: before } = runtime;
       try {
@@ -1255,12 +1331,15 @@ export async function downgradeConvergentSyncImpl(
           before?.meta.version ?? this.state.localVersion,
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
+        if (runSignal?.aborted) {
+          throw createSyncCancelledError();
+        }
         await adapter.upload(file, {
-          signal: this.activeSyncAbortSignal,
+          signal: runSignal,
         });
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const verifiedFile = await adapter.download({
-          signal: this.activeSyncAbortSignal,
+          signal: runSignal,
         });
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         if (!verifiedFile) throw new Error('Provider returned no file after downgrade');
@@ -1295,10 +1374,17 @@ export async function downgradeConvergentSyncImpl(
         });
         this.updateProviderStatus(provider, 'connected');
       } catch (error) {
+        if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+          downgradeCancelled = true;
+          return;
+        }
         const message = updateProviderFailure(this, provider, error);
         results.set(provider, failedResult(provider, message));
       }
     }));
+    if (downgradeCancelled || this.activeSyncAbortSignal?.aborted) {
+      throw createSyncCancelledError();
+    }
     let failed = [...results.values()].find((result) => !result.success);
     if (!failed) {
       try {
@@ -1324,5 +1410,26 @@ export async function downgradeConvergentSyncImpl(
     this.state.lastError = failed?.error ?? null;
     this.notifyStateChange();
     return results;
+    } catch (error) {
+      if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+        const cancelledResults = new Map<CloudProvider, SyncResult>();
+        for (const provider of connectedProviders(this)) {
+          cancelledResults.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+        }
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+        this.notifyStateChange();
+        return cancelledResults;
+      }
+      throw error;
+    }
   });
 }

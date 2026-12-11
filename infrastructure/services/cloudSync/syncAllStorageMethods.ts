@@ -18,8 +18,10 @@ import {
 import { detectSuspiciousShrink, type ShrinkFinding } from '../../../domain/syncGuards';
 import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction, type CloudSyncConflictAction, type CloudSyncStrategy } from '../../../domain/syncStrategy';
 import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
+import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
+import { clearProviderMergeStateImpl } from './authMethods';
 import {
   coalesceStoredSyncPreferences,
   hasSyncPreferenceFields,
@@ -76,12 +78,19 @@ async function downloadRemoteForSyncAllImpl(this: any,
   provider: CloudProvider,
   remoteFile: SyncedFile,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<SyncResult> {
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
   const payload = stripSyncPayloadEncryptedCredentials(
     await EncryptionService.decryptPayload(remoteFile, this.masterPassword),
   );
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
   this.updateProviderStatus(provider, 'connected');
 
   const result: SyncResult = {
@@ -108,6 +117,29 @@ export function providerConnectionIdentity(connection: ProviderConnection | unde
     credential: connection?.credential,
     resourceId: connection?.resourceId,
   });
+}
+
+/**
+ * Check whether `current` still refers to the same provider account/config as
+ * `initial` for cancellation-rollback ownership, allowing a previously unset
+ * `resourceId` that this sync run itself lazily discovered or created.
+ */
+export function isSameProviderForRollback(
+  current: ProviderConnection | undefined,
+  initial: ProviderConnection | undefined,
+  resolvedResourceId?: string | null,
+): boolean {
+  if (!current || !initial) return current === initial;
+  const baseKey = (conn: ProviderConnection) => JSON.stringify({
+    account: conn.account,
+    config: conn.config,
+    credential: conn.credential,
+  });
+  if (baseKey(current) !== baseKey(initial)) return false;
+  const currentId = current.resourceId ?? null;
+  const initialId = initial.resourceId ?? null;
+  if (currentId === initialId) return true;
+  return initialId === null && Boolean(resolvedResourceId) && currentId === resolvedResourceId;
 }
 
 function persistedProviderIdentity(provider: CloudProvider, connection: ProviderConnection): string {
@@ -230,7 +262,16 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
   checkedRemoteFile: SyncedFile | undefined,
   syncSecurityGeneration: number | undefined,
   expectedProviderIdentity: string,
+  syncSignal?: AbortSignal,
+  onBaseWritten?: (written: SyncPayload) => void,
 ): Promise<SyncResult | null> {
+  const signal = syncSignal ?? this.activeSyncAbortSignal;
+  const assertNotCancelled = () => {
+    if (signal?.aborted) {
+      throw signal.reason ?? createSyncCancelledError();
+    }
+  };
+  assertNotCancelled();
   // A first-party OAuth refresh starts an asynchronous connection save
   // during the remote check. Let that write settle before snapshotting
   // the sequence, so it is not mistaken for a competing account switch.
@@ -334,10 +375,14 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
           || !remoteCoversSyncDeletions(checkedRemotePayload, providerBase)
         ) {
           const assertCanPersist = () => {
+            assertNotCancelled();
             assertSyncSecurityGeneration(this, syncSecurityGeneration);
             assertProviderConnectionUnchanged();
           };
+          assertCanPersist();
           await this.saveSyncBase(checkedRemotePayload, provider, assertCanPersist);
+          onBaseWritten?.(checkedRemotePayload);
+          assertNotCancelled();
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           assertProviderConnectionUnchanged();
         }
@@ -351,10 +396,13 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
           || this.state.providers[provider]?.resourceId
           || null;
         const assertCanPersistAnchor = () => {
+          assertNotCancelled();
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           assertProviderConnectionUnchanged();
         };
+        assertCanPersistAnchor();
         await this.saveSyncAnchor(provider, checkedRemoteFile, resolvedResourceId, assertCanPersistAnchor);
+        assertNotCancelled();
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         assertProviderConnectionUnchanged();
         // Invalidate pending decrypts before taking the state snapshot.
@@ -370,14 +418,17 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
           lastSyncVersion: checkedRemoteFile.meta.version,
         };
         const assertCanPersistConnection = () => {
+          assertNotCancelled();
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           assertProviderConnectionUnchanged(
             originalProviderWriteSeq == null ? undefined : originalProviderWriteSeq + 1,
           );
         };
+        assertNotCancelled();
         await this.saveProviderConnection(
           provider, connection, undefined, assertCanPersistConnection, true,
         );
+        assertNotCancelled();
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         if (
           originalProviderWriteSeq != null
@@ -477,6 +528,7 @@ export async function syncAllProvidersImpl(this: any,
 
     const overrideShrinkRequested = opts.overrideShrink === true;
     const syncSecurityGeneration = getSyncSecurityGeneration(this);
+    const runSignal: AbortSignal | undefined = this.activeSyncAbortSignal;
 
     if (!payload) {
       // Caller should provide payload from app state
@@ -518,6 +570,9 @@ export async function syncAllProvidersImpl(this: any,
     // 1. Parallel Checks
     const checkTasks = connectedProviders.map(async (provider) => {
       try {
+        if (runSignal?.aborted) {
+          return { provider, cancelled: true as const };
+        }
         // We handle connection error here to prevent one provider blocking others
         const adapter = await this.getConnectedAdapter(provider);
         const providerIdentity = providerConnectionIdentity(this.state.providers[provider]);
@@ -525,15 +580,38 @@ export async function syncAllProvidersImpl(this: any,
         this.emit({ type: 'SYNC_STARTED', provider });
 
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        const check = await this.checkProviderConflict(provider, adapter);
+        const check = await this.checkProviderConflict(provider, adapter, runSignal);
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         return { provider, adapter, check, providerIdentity };
       } catch (error) {
+        if (isSyncCancelledError(error) || runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          return { provider, cancelled: true as const };
+        }
         return { provider, error: String(error) };
       }
     });
 
     const checkResults = await Promise.all(checkTasks);
+    if (runSignal?.aborted) {
+      for (const provider of connectedProviders) {
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        results.set(provider, {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        });
+      }
+      this.state.syncState = 'IDLE';
+      this.state.lastError = null;
+      this.notifyStateChange();
+      return results;
+    }
 
     if (payload.aiSessions === undefined) {
       let remoteSessions: SyncPayload['aiSessions'];
@@ -634,6 +712,7 @@ export async function syncAllProvidersImpl(this: any,
             newestConflict.provider as CloudProvider,
             newestConflict.check!.remoteFile!,
             syncSecurityGeneration,
+            runSignal,
           );
           const sourceProvider = newestConflict.provider as CloudProvider;
           results.set(sourceProvider, remoteResult);
@@ -647,6 +726,23 @@ export async function syncAllProvidersImpl(this: any,
             }
           }
         } catch (error) {
+          if (isSyncCancelledError(error) || runSignal?.aborted) {
+            for (const provider of connectedProviders) {
+              if (this.state.providers[provider]?.status === 'syncing') {
+                this.updateProviderStatus(provider, 'connected');
+              }
+              results.set(provider, {
+                success: false,
+                provider,
+                action: 'none',
+                cancelled: true,
+              });
+            }
+            this.state.syncState = 'IDLE';
+            this.state.lastError = null;
+            this.notifyStateChange();
+            return results;
+          }
           const msg = String(error);
           this.state.syncState = 'ERROR';
           this.state.lastError = msg;
@@ -936,13 +1032,52 @@ export async function syncAllProvidersImpl(this: any,
     // Ordering matters: a crash between the two writes must leave the
     // stale anchor re-triggering inspection on next startup, not a
     // fresh anchor paired with a stale base.
+    // Snapshot pre-upload bases before parallel uploads so that if this merged
+    // run is cancelled after one provider succeeds (suppressing the local
+    // apply in useAutoSync), we can restore that provider's base and clear its
+    // anchor instead of letting the next sync treat remote-only items as local
+    // deletions.
+    const preUploadBases = new Map<CloudProvider, {
+      base: SyncPayload | null;
+      initialConnection: ProviderConnection | undefined;
+      adapter: CloudAdapter;
+      writtenBase: SyncPayload | null;
+    }>();
+    if (wasMerged) {
+      for (const { provider, adapter } of validUploads) {
+        const currentConn = this.state.providers[provider];
+        preUploadBases.set(provider, {
+          base: await this.loadSyncBase(provider),
+          initialConnection: currentConn ? { ...currentConn } : undefined,
+          adapter,
+          writtenBase: null,
+        });
+      }
+    }
+
     const uploadTasks = validUploads.map(async ({ provider, adapter }) => {
       try {
+        if (runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          return;
+        }
         const entry = checkResults.find((result) => result.provider === provider);
         const checkedRemoteFile = entry?.check?.remoteFile;
+        const rollbackSnapshot = preUploadBases.get(provider);
         const noOpResult = await tryAcceptIdenticalRemoteImpl.call(
           this, provider, adapter, payload, checkedRemoteFile,
-          syncSecurityGeneration, entry?.providerIdentity ?? '',
+          syncSecurityGeneration, entry?.providerIdentity ?? '', runSignal,
+          (written) => {
+            if (rollbackSnapshot) rollbackSnapshot.writtenBase = written;
+          },
         );
         if (noOpResult) {
           results.set(provider, noOpResult);
@@ -966,6 +1101,18 @@ export async function syncAllProvidersImpl(this: any,
             assertSyncSecurityGeneration(this, syncSecurityGeneration);
           }
         }
+        if (runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          return;
+        }
         const providerPayload = withSyncReliabilityMeta(payload, providerBase ?? providerRemoteRef, {
           deviceId: this.state.deviceId,
           now: Date.now(),
@@ -979,9 +1126,29 @@ export async function syncAllProvidersImpl(this: any,
           baseVersion
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        const result = await this.uploadToProvider(provider, adapter, syncedFile, providerPayload, syncSecurityGeneration);
+        if (rollbackSnapshot) rollbackSnapshot.writtenBase = providerPayload;
+        const result = await this.uploadToProvider(
+          provider,
+          adapter,
+          syncedFile,
+          providerPayload,
+          syncSecurityGeneration,
+          runSignal,
+        );
         results.set(provider, result);
       } catch (error) {
+        if (isSyncCancelledError(error) || runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          return;
+        }
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const msg = String(error);
         this.state.lastError = msg;
@@ -1014,7 +1181,91 @@ export async function syncAllProvidersImpl(this: any,
     const resultList = Array.from(results.values());
     const hasSuccess = resultList.some((r) => r.success);
     const hasConflict = resultList.some((r) => r.conflictDetected);
-    if (hasConflict) {
+    const hasCancelled = resultList.some((r) => r.cancelled) || Boolean(runSignal?.aborted);
+    if (hasCancelled) {
+      // Cancellation suppresses the local apply in callers like useAutoSync.
+      // If a merged upload already persisted its merged base/anchor on a
+      // sibling provider before Stop, restore that provider's pre-upload base
+      // and clear its anchor so the next retry re-inspects remote instead of
+      // interpreting unapplied remote-only items as local deletions.
+      if (wasMerged) {
+        for (const [provider, snapshot] of preUploadBases) {
+          const { base: prevBase, initialConnection, adapter, writtenBase } = snapshot;
+          if (!writtenBase) continue;
+          const matchesRollback = () => isSameProviderForRollback(
+            this.state.providers[provider],
+            initialConnection,
+            adapter.resourceId,
+          );
+          if (!matchesRollback()) {
+            continue;
+          }
+          // Only roll back if the currently persisted base is still the exact
+          // base written by THIS cancelled run; never overwrite a newer sync
+          // completed by a peer window on the same account/resource.
+          const currentBase = await this.loadSyncBase(provider);
+          const isOwnedByCancelledRun = Boolean(
+            currentBase
+            && currentBase.syncedAt === writtenBase.syncedAt
+            && cloudSyncPayloadsEqual(currentBase, writtenBase),
+          );
+          if (!isOwnedByCancelledRun) {
+            continue;
+          }
+          const assertSameConnection = () => {
+            if (!matchesRollback()) {
+              throw new Error('Provider connection changed during cancellation rollback');
+            }
+          };
+          try {
+            if (prevBase) {
+              await this.saveSyncBase(prevBase, provider, assertSameConnection);
+              assertSameConnection();
+              this.clearSyncAnchor?.(provider);
+            } else {
+              assertSameConnection();
+              // No pre-upload base existed: clear this provider's merge state
+              // entirely (storage + IndexedDB blobs), not just the anchor. A
+              // retained freshly created base would make unapplied remote-only
+              // records look like local deletions on the next retry.
+              await clearProviderMergeStateImpl.call(this, provider);
+            }
+          } catch {
+            // If restoring the old base failed (e.g. quota/IndexedDB error),
+            // invalidate the unapplied merged base ONLY if it is still the
+            // exact base written by THIS cancelled run. If a peer window
+            // committed a newer baseline (causing saveSyncBase CAS to reject),
+            // preserve the peer's newer baseline untouched.
+            if (matchesRollback()) {
+              const latestBase = await this.loadSyncBase(provider).catch(() => null);
+              const stillOwnedByCancelledRun = Boolean(
+                latestBase
+                && latestBase.syncedAt === writtenBase.syncedAt
+                && cloudSyncPayloadsEqual(latestBase, writtenBase),
+              );
+              if (stillOwnedByCancelledRun) {
+                await clearProviderMergeStateImpl.call(this, provider).catch(() => {
+                  this.clearSyncAnchor?.(provider);
+                });
+              }
+            }
+          }
+        }
+      }
+      for (const provider of connectedProviders) {
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        results.set(provider, {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        });
+      }
+      this.state.syncState = 'IDLE';
+      this.state.lastError = null;
+    } else if (hasConflict) {
       // Prefer CONFLICT over IDLE even when another provider succeeded, so the
       // conflict UI from uploadToProvider is not wiped by a mixed multi-provider run.
       this.state.syncState = 'CONFLICT';
@@ -1046,18 +1297,20 @@ export async function syncAllProvidersImpl(this: any,
     this.notifyStateChange(); // Notify UI that sync is complete
 
     // Process errors from initial checks (if any)
-    checkResults.forEach((r) => {
-      if (r.error) {
-        results.set(r.provider as CloudProvider, {
-          success: false,
-          provider: r.provider as CloudProvider,
-          action: 'none',
-          error: r.error,
-        });
-        this.updateProviderStatus(r.provider as CloudProvider, 'error', r.error);
-        this.emit({ type: 'SYNC_ERROR', provider: r.provider as CloudProvider, error: r.error });
-      }
-    });
+    if (!hasCancelled) {
+      checkResults.forEach((r) => {
+        if (r.error) {
+          results.set(r.provider as CloudProvider, {
+            success: false,
+            provider: r.provider as CloudProvider,
+            action: 'none',
+            error: r.error,
+          });
+          this.updateProviderStatus(r.provider as CloudProvider, 'error', r.error);
+          this.emit({ type: 'SYNC_ERROR', provider: r.provider as CloudProvider, error: r.error });
+        }
+      });
+    }
 
     return results;
   }

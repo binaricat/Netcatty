@@ -113,7 +113,7 @@ const StatusIndicator: React.FC<StatusIndicatorProps> = ({ status, size = 'sm', 
 
 interface SyncStatusButtonProps {
     onOpenSettings?: () => void;
-    onSyncNow?: () => Promise<void>; // Callback to trigger sync with current data
+    onSyncNow?: () => Promise<boolean | void>; // Callback to trigger sync with current data
     className?: string;
     style?: React.CSSProperties;
 }
@@ -384,39 +384,56 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
                                 </div>
                             )}
 
-                            {/* Sync Button */}
-                            <Button
-                                size="sm"
-                                variant="outline"
-                                className="w-full gap-1"
-                                disabled={sync.isSyncing || isSyncingManual}
-                                onClick={async () => {
-                                    if (onSyncNow) {
-                                        setIsSyncingManual(true);
-                                         try {
-                                             await onSyncNow();
-                                            toast.success(t('sync.toast.completedMessage'), t('sync.cloudSync'));
-                                         } catch (error) {
-                                            toast.error(
-                                                error instanceof Error ? error.message : t('sync.failed'),
-                                                t('sync.toast.errorTitle'),
-                                            );
-                                         } finally {
-                                            setIsSyncingManual(false);
-                                         }
-                                    } else {
-                                        setIsOpen(false);
-                                        onOpenSettings?.();
-                                    }
-                                }}
-                            >
-                                {(sync.isSyncing || isSyncingManual) ? (
-                                    <Loader2 size={14} className="animate-spin" />
-                                ) : (
-                                    <RefreshCw size={14} />
-                                )}
-                                {t('sync.syncNow')}
-                            </Button>
+                            {/* Sync / Stop Sync Button */}
+                            {sync.isSyncing ? (
+                                <Button
+                                    size="sm"
+                                    variant="destructive"
+                                    className="w-full gap-1.5"
+                                    onClick={() => {
+                                        sync.cancelSync();
+                                        toast.info(t('sync.cancelledToast'), t('sync.cloudSync'));
+                                    }}
+                                >
+                                    <X size={14} />
+                                    {t('sync.stopSync')}
+                                </Button>
+                            ) : (
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="w-full gap-1"
+                                    disabled={isSyncingManual}
+                                    onClick={async () => {
+                                        if (onSyncNow) {
+                                            setIsSyncingManual(true);
+                                             try {
+                                                 const result = await onSyncNow();
+                                                 if (result !== false) {
+                                                     toast.success(t('sync.toast.completedMessage'), t('sync.cloudSync'));
+                                                 }
+                                             } catch (error) {
+                                                toast.error(
+                                                    error instanceof Error ? error.message : t('sync.failed'),
+                                                    t('sync.toast.errorTitle'),
+                                                );
+                                             } finally {
+                                                setIsSyncingManual(false);
+                                             }
+                                        } else {
+                                            setIsOpen(false);
+                                            onOpenSettings?.();
+                                        }
+                                    }}
+                                >
+                                    {isSyncingManual ? (
+                                        <Loader2 size={14} className="animate-spin" />
+                                    ) : (
+                                        <RefreshCw size={14} />
+                                    )}
+                                    {t('sync.syncNow')}
+                                </Button>
+                            )}
                         </div>
                     )}
                 </div>

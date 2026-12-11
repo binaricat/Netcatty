@@ -665,6 +665,8 @@ Vaults 分頁維持扁平，不使用這塊背景。
   'sync.failed': '同步失敗',
   'sync.connected': '已連線',
   'sync.syncNow': '立即同步',
+  'sync.stopSync': '停止同步',
+  'sync.cancelledToast': '已停止同步',
   'sync.recentActivity': '最近活動',
   'sync.pending': '有待同步的變更',
   'sync.history.uploaded': '已 Upload',

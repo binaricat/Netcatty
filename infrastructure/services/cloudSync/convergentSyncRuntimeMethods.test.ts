@@ -319,6 +319,36 @@ test('chat-only convergent changes merge both transcripts, apply them, and remai
   } finally { encryption.restore(); }
 });
 
+test('an unapplied convergent download never advances the provider baseline', async () => {
+  const encryption = installEncryptionDouble();
+  try {
+    const local = payload('base');
+    const base = createConvergentSyncStateFromPayload(local, 'seed', NOW);
+    const remote = remoteState(base, local, payload('remote-only'), 'remote-device', NOW + 1);
+    const github = adapter(encryption.register(withConvergentSyncEnvelope(remote, { syncedAt: NOW + 1 })));
+    const baselines: Partial<Record<CloudProvider, ConvergentProviderBaselineV2>> = {};
+    const subject = manager(base, { github }, baselines);
+    await assert.rejects(
+      syncConvergentProvidersUnlockedImpl.call(subject, local, {
+        now: () => NOW + 10, jitter: async () => {},
+        applyPayload: async () => { throw new Error('stopped before local commit'); },
+      }),
+      /stopped before local commit/,
+    );
+    assert.equal(baselines.github, undefined);
+    const results = await syncConvergentProvidersUnlockedImpl.call(subject, local, {
+      now: () => NOW + 20, jitter: async () => {},
+      applyPayload: async (incoming, commit) => {
+        assert.equal(incoming.hosts[0]?.label, 'remote-only');
+        assert.equal(baselines.github, undefined);
+        await commit();
+      },
+    });
+    assert.equal(results.get('github')?.success, true);
+    assert.equal(baselines.github?.materializedPayload.hosts[0]?.label, 'remote-only');
+  } finally { encryption.restore(); }
+});
+
 test('convergent verification rejects an upload whose chat history was dropped', async () => {
   const encryption = installEncryptionDouble();
   try {

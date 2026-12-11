@@ -18,6 +18,13 @@ const {
   resolveFetch,
   postOAuthForm,
 } = require("./oauthHttpHelper.cjs");
+const {
+  DEFAULT_METADATA_TIMEOUT_MS,
+  DEFAULT_TRANSFER_TIMEOUT_MS,
+  createRequestAbortContext,
+  createSyncCancelledError,
+  createSyncTimeoutError,
+} = require("./cloudSyncBridge.cjs");
 
 const describeGoogleApiError = (status, text) => {
   const data = safeJsonParse(text);
@@ -90,18 +97,29 @@ function registerHandlers(ipcMain, electronModule) {
       body.set("client_secret", clientSecret);
     }
 
-    const data = await postOAuthForm(fetchImpl, GOOGLE_TOKEN_URL, body, {
-      label: "Google token refresh",
-      serviceLabel: "Google services",
-    });
+    const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    try {
+      const data = await postOAuthForm(fetchImpl, GOOGLE_TOKEN_URL, body, {
+        label: "Google token refresh",
+        serviceLabel: "Google services",
+        signal: abortCtx.signal,
+      });
 
-    return {
-      accessToken: data.access_token,
-      refreshToken,
-      expiresAt: Date.now() + (data.expires_in || 0) * 1000,
-      tokenType: data.token_type,
-      scope: data.scope,
-    };
+      return {
+        accessToken: data.access_token,
+        refreshToken,
+        expiresAt: Date.now() + (data.expires_in || 0) * 1000,
+        tokenType: data.token_type,
+        scope: data.scope,
+      };
+    } catch (err) {
+      if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+      if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("Google Drive", "token refresh", timeoutMs);
+      throw err;
+    } finally {
+      abortCtx.cleanup();
+    }
   });
 
   ipcMain.handle("netcatty:google:oauth:userinfo", async (_event, payload) => {
@@ -139,40 +157,49 @@ function registerHandlers(ipcMain, electronModule) {
     const fileName = isNonEmptyString(payload?.fileName) ? payload.fileName : DEFAULT_SYNC_FILE_NAME;
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
 
-    const params = new URLSearchParams({
-      spaces: "appDataFolder",
-      q: `name = '${fileName}'`,
-      fields: "files(id, name, modifiedTime)",
-    });
-
-    let res;
+    const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
     try {
-      res = await fetchImpl(`${GOOGLE_DRIVE_API}/files?${params.toString()}`, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: "application/json",
-        },
+      const params = new URLSearchParams({
+        spaces: "appDataFolder",
+        q: `name = '${fileName}'`,
+        fields: "files(id, name, modifiedTime)",
       });
-    } catch (err) {
-      throw new Error(
-        `Google Drive network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
-      );
-    }
 
-    const text = await res.text();
-    if (!res.ok) {
-      if (res.status === 403) {
-        throw new Error("Google Drive API not enabled. Please enable it in Google Cloud Console.");
+      let res;
+      try {
+        res = await fetchImpl(`${GOOGLE_DRIVE_API}/files?${params.toString()}`, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: "application/json",
+          },
+          signal: abortCtx.signal,
+        });
+      } catch (err) {
+        if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+        if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("Google Drive", "initialize", timeoutMs);
+        throw new Error(
+          `Google Drive network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
+        );
       }
-      if (res.status === 401) {
-        throw new Error("Token expired or invalid. Please reconnect Google Drive.");
-      }
-      throw new Error(`Google Drive API error: ${describeGoogleApiError(res.status, text)}`);
-    }
 
-    const data = safeJsonParse(text);
-    const fileId = data?.files?.[0]?.id || null;
-    return { fileId };
+      const text = await res.text();
+      if (!res.ok) {
+        if (res.status === 403) {
+          throw new Error("Google Drive API not enabled. Please enable it in Google Cloud Console.");
+        }
+        if (res.status === 401) {
+          throw new Error("Token expired or invalid. Please reconnect Google Drive.");
+        }
+        throw new Error(`Google Drive API error: ${describeGoogleApiError(res.status, text)}`);
+      }
+
+      const data = safeJsonParse(text);
+      const fileId = data?.files?.[0]?.id || null;
+      return { fileId };
+    } finally {
+      abortCtx.cleanup();
+    }
   });
 
   ipcMain.handle("netcatty:google:drive:createSyncFile", async (_event, payload) => {
@@ -182,57 +209,66 @@ function registerHandlers(ipcMain, electronModule) {
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
     if (!syncedFile) throw new Error("Missing syncedFile");
 
-    const boundary = `----netcatty_${randomUUID()}`;
-    const metadata = JSON.stringify({
-      name: fileName,
-      parents: ["appDataFolder"],
-    });
-    const content = JSON.stringify(syncedFile, null, 2);
-
-    const body =
-      `--${boundary}\r\n` +
-      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-      `${metadata}\r\n` +
-      `--${boundary}\r\n` +
-      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-      `${content}\r\n` +
-      `--${boundary}--\r\n`;
-
-    let res;
+    const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
     try {
-      res = await fetchImpl(`${GOOGLE_DRIVE_UPLOAD_API}/files?uploadType=multipart`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: "application/json",
-          "Content-Type": `multipart/related; boundary=${boundary}`,
-        },
-        body,
+      const boundary = `----netcatty_${randomUUID()}`;
+      const metadata = JSON.stringify({
+        name: fileName,
+        parents: ["appDataFolder"],
       });
-    } catch (err) {
-      throw new Error(
-        `Google Drive upload network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
-      );
-    }
+      const content = JSON.stringify(syncedFile, null, 2);
 
-    const text = await res.text();
-    if (!res.ok) {
-      if (res.status === 403) {
-        throw new Error("Google Drive API not enabled. Please enable it in Google Cloud Console.");
+      const body =
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${metadata}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${content}\r\n` +
+        `--${boundary}--\r\n`;
+
+      let res;
+      try {
+        res = await fetchImpl(`${GOOGLE_DRIVE_UPLOAD_API}/files?uploadType=multipart`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: "application/json",
+            "Content-Type": `multipart/related; boundary=${boundary}`,
+          },
+          body,
+          signal: abortCtx.signal,
+        });
+      } catch (err) {
+        if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+        if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("Google Drive", "upload", timeoutMs);
+        throw new Error(
+          `Google Drive upload network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
+        );
       }
-      if (res.status === 401) {
-        throw new Error("Token expired or invalid. Please reconnect Google Drive.");
+
+      const text = await res.text();
+      if (!res.ok) {
+        if (res.status === 403) {
+          throw new Error("Google Drive API not enabled. Please enable it in Google Cloud Console.");
+        }
+        if (res.status === 401) {
+          throw new Error("Token expired or invalid. Please reconnect Google Drive.");
+        }
+        throw new Error(`Google Drive upload error: ${describeGoogleApiError(res.status, text)}`);
       }
-      throw new Error(`Google Drive upload error: ${describeGoogleApiError(res.status, text)}`);
-    }
 
-    const data = safeJsonParse(text);
-    const fileId = data?.id;
-    if (!isNonEmptyString(fileId)) {
-      throw new Error(`Google Drive upload invalid response: ${text.slice(0, 200)}`);
-    }
+      const data = safeJsonParse(text);
+      const fileId = data?.id;
+      if (!isNonEmptyString(fileId)) {
+        throw new Error(`Google Drive upload invalid response: ${text.slice(0, 200)}`);
+      }
 
-    return { fileId };
+      return { fileId };
+    } finally {
+      abortCtx.cleanup();
+    }
   });
 
   ipcMain.handle("netcatty:google:drive:updateSyncFile", async (_event, payload) => {
@@ -243,35 +279,44 @@ function registerHandlers(ipcMain, electronModule) {
     if (!isNonEmptyString(fileId)) throw new Error("Missing fileId");
     if (!syncedFile) throw new Error("Missing syncedFile");
 
-    let res;
+    const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
     try {
-      res = await fetchImpl(`${GOOGLE_DRIVE_UPLOAD_API}/files/${encodeURIComponent(fileId)}?uploadType=media`, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(syncedFile, null, 2),
-      });
-    } catch (err) {
-      throw new Error(
-        `Google Drive update network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
-      );
-    }
-
-    const text = await res.text();
-    if (!res.ok) {
-      if (res.status === 403) {
-        throw new Error("Google Drive API not enabled. Please enable it in Google Cloud Console.");
+      let res;
+      try {
+        res = await fetchImpl(`${GOOGLE_DRIVE_UPLOAD_API}/files/${encodeURIComponent(fileId)}?uploadType=media`, {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(syncedFile, null, 2),
+          signal: abortCtx.signal,
+        });
+      } catch (err) {
+        if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+        if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("Google Drive", "upload", timeoutMs);
+        throw new Error(
+          `Google Drive update network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
+        );
       }
-      if (res.status === 401) {
-        throw new Error("Token expired or invalid. Please reconnect Google Drive.");
-      }
-      throw new Error(`Google Drive update error: ${describeGoogleApiError(res.status, text)}`);
-    }
 
-    return { ok: true };
+      const text = await res.text();
+      if (!res.ok) {
+        if (res.status === 403) {
+          throw new Error("Google Drive API not enabled. Please enable it in Google Cloud Console.");
+        }
+        if (res.status === 401) {
+          throw new Error("Token expired or invalid. Please reconnect Google Drive.");
+        }
+        throw new Error(`Google Drive update error: ${describeGoogleApiError(res.status, text)}`);
+      }
+
+      return { ok: true };
+    } finally {
+      abortCtx.cleanup();
+    }
   });
 
   ipcMain.handle("netcatty:google:drive:downloadSyncFile", async (_event, payload) => {
@@ -280,35 +325,44 @@ function registerHandlers(ipcMain, electronModule) {
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
     if (!isNonEmptyString(fileId)) throw new Error("Missing fileId");
 
-    let res;
+    const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
     try {
-      res = await fetchImpl(`${GOOGLE_DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: "application/json",
-        },
-      });
-    } catch (err) {
-      throw new Error(
-        `Google Drive download network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
-      );
-    }
-
-    const text = await res.text();
-    if (!res.ok) {
-      if (res.status === 404) return { syncedFile: null };
-      if (res.status === 401) {
-        throw new Error("Token expired or invalid. Please reconnect Google Drive.");
+      let res;
+      try {
+        res = await fetchImpl(`${GOOGLE_DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: "application/json",
+          },
+          signal: abortCtx.signal,
+        });
+      } catch (err) {
+        if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+        if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("Google Drive", "download", timeoutMs);
+        throw new Error(
+          `Google Drive download network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
+        );
       }
-      throw new Error(`Google Drive download error: ${describeGoogleApiError(res.status, text)}`);
-    }
 
-    const data = safeJsonParse(text);
-    if (!data) {
-      throw new Error(`Google Drive download invalid JSON: ${text.slice(0, 200)}`);
-    }
+      const text = await res.text();
+      if (!res.ok) {
+        if (res.status === 404) return { syncedFile: null };
+        if (res.status === 401) {
+          throw new Error("Token expired or invalid. Please reconnect Google Drive.");
+        }
+        throw new Error(`Google Drive download error: ${describeGoogleApiError(res.status, text)}`);
+      }
 
-    return { syncedFile: data };
+      const data = safeJsonParse(text);
+      if (!data) {
+        throw new Error(`Google Drive download invalid JSON: ${text.slice(0, 200)}`);
+      }
+
+      return { syncedFile: data };
+    } finally {
+      abortCtx.cleanup();
+    }
   });
 
   ipcMain.handle("netcatty:google:drive:deleteSyncFile", async (_event, payload) => {
@@ -317,30 +371,39 @@ function registerHandlers(ipcMain, electronModule) {
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
     if (!isNonEmptyString(fileId)) throw new Error("Missing fileId");
 
-    let res;
+    const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
+    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
     try {
-      res = await fetchImpl(`${GOOGLE_DRIVE_API}/files/${encodeURIComponent(fileId)}`, {
-        method: "DELETE",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: "application/json",
-        },
-      });
-    } catch (err) {
-      throw new Error(
-        `Google Drive delete network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
-      );
-    }
-
-    if (!res.ok && res.status !== 404) {
-      const text = await res.text();
-      if (res.status === 401) {
-        throw new Error("Token expired or invalid. Please reconnect Google Drive.");
+      let res;
+      try {
+        res = await fetchImpl(`${GOOGLE_DRIVE_API}/files/${encodeURIComponent(fileId)}`, {
+          method: "DELETE",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: "application/json",
+          },
+          signal: abortCtx.signal,
+        });
+      } catch (err) {
+        if (abortCtx.wasCancelled()) throw createSyncCancelledError();
+        if (abortCtx.wasTimedOut()) throw createSyncTimeoutError("Google Drive", "delete", timeoutMs);
+        throw new Error(
+          `Google Drive delete network error. Check your network/VPN and whether Google services are reachable. (${describeNetworkError(err)})`
+        );
       }
-      throw new Error(`Google Drive delete error: ${describeGoogleApiError(res.status, text)}`);
-    }
 
-    return { ok: true };
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text();
+        if (res.status === 401) {
+          throw new Error("Token expired or invalid. Please reconnect Google Drive.");
+        }
+        throw new Error(`Google Drive delete error: ${describeGoogleApiError(res.status, text)}`);
+      }
+
+      return { ok: true };
+    } finally {
+      abortCtx.cleanup();
+    }
   });
 }
 

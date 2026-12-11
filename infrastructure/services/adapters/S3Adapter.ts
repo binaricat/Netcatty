@@ -10,6 +10,12 @@ import {
   type OAuthTokens,
 } from '../../../domain/sync';
 import { netcattyBridge } from '../netcattyBridge';
+import {
+  type AdapterRequestOptions,
+  SYNC_METADATA_TIMEOUT_MS,
+  SYNC_TRANSFER_TIMEOUT_MS,
+  runBridgeCallWithSignal,
+} from './adapterAbort';
 
 const normalizeEndpoint = (endpoint: string): string => {
   const trimmed = endpoint.trim();
@@ -50,7 +56,7 @@ export class S3Adapter {
     this.account = null;
   }
 
-  async initializeSync(): Promise<string | null> {
+  async initializeSync(options?: AdapterRequestOptions): Promise<string | null> {
     if (!this.config) {
       throw new Error('Missing S3 config');
     }
@@ -58,12 +64,16 @@ export class S3Adapter {
     if (!bridge?.cloudSyncS3Initialize) {
       throw new Error('S3 sync requires the Netcatty desktop sync bridge');
     }
-    const result = await bridge.cloudSyncS3Initialize(this.config);
+    const config = this.config;
+    const result = await runBridgeCallWithSignal(
+      { ...options, timeoutMs: options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS },
+      (bridgeOpts) => bridge.cloudSyncS3Initialize!(config, bridgeOpts),
+    );
     this.resource = result?.resourceId || this.getObjectKey();
     return this.resource;
   }
 
-  async upload(syncedFile: SyncedFile): Promise<string> {
+  async upload(syncedFile: SyncedFile, options?: AdapterRequestOptions): Promise<string> {
     if (!this.config) {
       throw new Error('Missing S3 config');
     }
@@ -71,12 +81,16 @@ export class S3Adapter {
     if (!bridge?.cloudSyncS3Upload) {
       throw new Error('S3 sync requires the Netcatty desktop sync bridge');
     }
-    const result = await bridge.cloudSyncS3Upload(this.config, syncedFile);
+    const config = this.config;
+    const result = await runBridgeCallWithSignal(
+      { ...options, timeoutMs: options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS },
+      (bridgeOpts) => bridge.cloudSyncS3Upload!(config, syncedFile, bridgeOpts),
+    );
     this.resource = result?.resourceId || this.getObjectKey();
     return this.resource;
   }
 
-  async download(): Promise<SyncedFile | null> {
+  async download(options?: AdapterRequestOptions): Promise<SyncedFile | null> {
     if (!this.config) {
       throw new Error('Missing S3 config');
     }
@@ -84,11 +98,15 @@ export class S3Adapter {
     if (!bridge?.cloudSyncS3Download) {
       throw new Error('S3 sync requires the Netcatty desktop sync bridge');
     }
-    const result = await bridge.cloudSyncS3Download(this.config);
+    const config = this.config;
+    const result = await runBridgeCallWithSignal(
+      { ...options, timeoutMs: options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS },
+      (bridgeOpts) => bridge.cloudSyncS3Download!(config, bridgeOpts),
+    );
     return (result?.syncedFile ?? null) as SyncedFile | null;
   }
 
-  async deleteSync(): Promise<void> {
+  async deleteSync(options?: AdapterRequestOptions): Promise<void> {
     if (!this.config) {
       return;
     }
@@ -96,7 +114,11 @@ export class S3Adapter {
     if (!bridge?.cloudSyncS3Delete) {
       throw new Error('S3 sync requires the Netcatty desktop sync bridge');
     }
-    await bridge.cloudSyncS3Delete(this.config);
+    const config = this.config;
+    await runBridgeCallWithSignal(
+      { ...options, timeoutMs: options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS },
+      (bridgeOpts) => bridge.cloudSyncS3Delete!(config, bridgeOpts),
+    );
   }
 
   getTokens(): OAuthTokens | null {
