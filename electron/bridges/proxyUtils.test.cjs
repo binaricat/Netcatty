@@ -284,3 +284,84 @@ test("SOCKS5 keeps an SSH banner coalesced with the connect reply", async (t) =>
   sockets.add(socket);
   assert.match(await remoteIdent(socket), /SSH-2\.0-Fixture/);
 });
+
+async function captureSocks5ConnectRequest(t, targetHost) {
+  const sockets = new Set();
+  let resolveRequest;
+  const requestSeen = new Promise((resolve) => { resolveRequest = resolve; });
+  const proxy = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => {});
+    socket.once("data", () => {
+      socket.write(Buffer.from([0x05, 0x00]));
+      socket.once("data", (request) => {
+        resolveRequest(Buffer.from(request));
+        socket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 22]));
+      });
+    });
+  });
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await closeServer(proxy);
+  });
+  const port = await listen(proxy);
+  const socket = await createProxySocket(
+    { type: "socks5", host: "127.0.0.1", port },
+    targetHost,
+    2222,
+    { timeoutMs: 2000 },
+  );
+  sockets.add(socket);
+  return requestSeen;
+}
+
+test("SOCKS5 sends an IPv4 literal target as ATYP 0x01", async (t) => {
+  const request = await captureSocks5ConnectRequest(t, "203.0.113.10");
+  assert.deepEqual(
+    [...request],
+    [0x05, 0x01, 0x00, 0x01, 203, 0, 113, 10, 0x08, 0xae],
+  );
+});
+
+test("SOCKS5 sends an IPv6 literal target as ATYP 0x04", async (t) => {
+  const request = await captureSocks5ConnectRequest(t, "2001:db8::1");
+  assert.deepEqual(
+    [...request],
+    [
+      0x05, 0x01, 0x00, 0x04,
+      0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
+      0x08, 0xae,
+    ],
+  );
+});
+
+test("SOCKS5 sends a host name target as ATYP 0x03", async (t) => {
+  const request = await captureSocks5ConnectRequest(t, "ssh.example.com");
+  const name = Buffer.from("ssh.example.com");
+  assert.deepEqual(
+    [...request],
+    [0x05, 0x01, 0x00, 0x03, name.length, ...name, 0x08, 0xae],
+  );
+});
+
+test("SOCKS5 encodes other IPv6 literal forms as ATYP 0x04", async (t) => {
+  const cases = [
+    ["::ffff:192.0.2.1", "00000000000000000000ffffc0000201"],
+    ["[::1]", "00000000000000000000000000000001"],
+    ["::", "00000000000000000000000000000000"],
+    ["1:2:3:4:5:6:7:8", "00010002000300040005000600070008"],
+  ];
+  for (const [host, address] of cases) {
+    const request = await captureSocks5ConnectRequest(t, host);
+    assert.equal(request.toString("hex"), `05010004${address}08ae`, host);
+  }
+});
+
+test("SOCKS5 keeps an IPv6 literal with a zone id as a host name", async (t) => {
+  const request = await captureSocks5ConnectRequest(t, "fe80::1%en0");
+  const name = Buffer.from("fe80::1%en0");
+  assert.deepEqual(
+    [...request],
+    [0x05, 0x01, 0x00, 0x03, name.length, ...name, 0x08, 0xae],
+  );
+});

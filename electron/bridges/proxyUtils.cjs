@@ -126,6 +126,42 @@ function socks5ConnectReplyLength(buffer) {
     return buffer.length < total ? null : total;
 }
 
+function ipv6ToBytes(address) {
+    let text = address;
+    const lastColon = text.lastIndexOf(":");
+    const tail = text.slice(lastColon + 1);
+    if (net.isIPv4(tail)) {
+        // IPv4-suffixed form such as ::ffff:192.0.2.1.
+        const [a, b, c, d] = tail.split(".").map(Number);
+        text = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+    }
+    const [head, rest] = text.split("::");
+    const headGroups = head ? head.split(":") : [];
+    const restGroups = rest === undefined ? [] : (rest ? rest.split(":") : []);
+    const zeroGroups = rest === undefined ? 0 : 8 - headGroups.length - restGroups.length;
+    const groups = [...headGroups, ...Array(zeroGroups).fill("0"), ...restGroups];
+    const bytes = Buffer.alloc(16);
+    groups.forEach((group, index) => bytes.writeUInt16BE(parseInt(group, 16), index * 2));
+    return bytes;
+}
+
+// SOCKS5 DST.ADDR (ATYP + address). IP literals use the IPv4/IPv6 address
+// types: some proxies treat an IP sent as a domain name (ATYP 0x03)
+// differently, e.g. resolving or routing it as a host name.
+function socks5TargetAddress(targetHost) {
+    const host = String(targetHost);
+    if (net.isIPv4(host)) {
+        return Buffer.from([0x01, ...host.split(".").map(Number)]);
+    }
+    const unbracketed = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+    // Keep zone ids (fe80::1%en0) on the name path: ATYP 0x04 cannot carry them.
+    if (!unbracketed.includes("%") && net.isIPv6(unbracketed)) {
+        return Buffer.concat([Buffer.from([0x04]), ipv6ToBytes(unbracketed)]);
+    }
+    const hostBuf = Buffer.from(host);
+    return Buffer.concat([Buffer.from([0x03, hostBuf.length]), hostBuf]);
+}
+
 function createProxyCommandSocket(proxy, targetHost, targetPort, options = {}) {
     const command = substituteProxyCommand(proxy.command, targetHost, targetPort, { platform: process.platform }).trim();
     if (!command) return Promise.reject(new Error("ProxyCommand is required"));
@@ -360,10 +396,9 @@ function createProxySocket(proxy, targetHost, targetPort, options = {}) {
 
                 const sendConnectRequest = () => {
                     // SOCKS5 connect request
-                    const hostBuf = Buffer.from(targetHost);
                     const request = Buffer.concat([
-                        Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]),
-                        hostBuf,
+                        Buffer.from([0x05, 0x01, 0x00]),
+                        socks5TargetAddress(targetHost),
                         Buffer.from([(targetPort >> 8) & 0xff, targetPort & 0xff])
                     ]);
                     socket.write(request);
