@@ -263,6 +263,7 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
   syncSecurityGeneration: number | undefined,
   expectedProviderIdentity: string,
   syncSignal?: AbortSignal,
+  onBaseWritten?: (written: SyncPayload) => void,
 ): Promise<SyncResult | null> {
   const signal = syncSignal ?? this.activeSyncAbortSignal;
   const assertNotCancelled = () => {
@@ -380,6 +381,7 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
           };
           assertCanPersist();
           await this.saveSyncBase(checkedRemotePayload, provider, assertCanPersist);
+          onBaseWritten?.(checkedRemotePayload);
           assertNotCancelled();
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           assertProviderConnectionUnchanged();
@@ -1039,6 +1041,7 @@ export async function syncAllProvidersImpl(this: any,
       base: SyncPayload | null;
       initialConnection: ProviderConnection | undefined;
       adapter: CloudAdapter;
+      writtenBase: SyncPayload | null;
     }>();
     if (wasMerged) {
       for (const { provider, adapter } of validUploads) {
@@ -1047,6 +1050,7 @@ export async function syncAllProvidersImpl(this: any,
           base: await this.loadSyncBase(provider),
           initialConnection: currentConn ? { ...currentConn } : undefined,
           adapter,
+          writtenBase: null,
         });
       }
     }
@@ -1067,9 +1071,13 @@ export async function syncAllProvidersImpl(this: any,
         }
         const entry = checkResults.find((result) => result.provider === provider);
         const checkedRemoteFile = entry?.check?.remoteFile;
+        const rollbackSnapshot = preUploadBases.get(provider);
         const noOpResult = await tryAcceptIdenticalRemoteImpl.call(
           this, provider, adapter, payload, checkedRemoteFile,
           syncSecurityGeneration, entry?.providerIdentity ?? '', runSignal,
+          (written) => {
+            if (rollbackSnapshot) rollbackSnapshot.writtenBase = written;
+          },
         );
         if (noOpResult) {
           results.set(provider, noOpResult);
@@ -1118,6 +1126,7 @@ export async function syncAllProvidersImpl(this: any,
           baseVersion
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
+        if (rollbackSnapshot) rollbackSnapshot.writtenBase = providerPayload;
         const result = await this.uploadToProvider(
           provider,
           adapter,
@@ -1181,13 +1190,26 @@ export async function syncAllProvidersImpl(this: any,
       // interpreting unapplied remote-only items as local deletions.
       if (wasMerged) {
         for (const [provider, snapshot] of preUploadBases) {
-          const { base: prevBase, initialConnection, adapter } = snapshot;
+          const { base: prevBase, initialConnection, adapter, writtenBase } = snapshot;
+          if (!writtenBase) continue;
           const matchesRollback = () => isSameProviderForRollback(
             this.state.providers[provider],
             initialConnection,
             adapter.resourceId,
           );
           if (!matchesRollback()) {
+            continue;
+          }
+          // Only roll back if the currently persisted base is still the exact
+          // base written by THIS cancelled run; never overwrite a newer sync
+          // completed by a peer window on the same account/resource.
+          const currentBase = await this.loadSyncBase(provider);
+          const isOwnedByCancelledRun = Boolean(
+            currentBase
+            && currentBase.syncedAt === writtenBase.syncedAt
+            && cloudSyncPayloadsEqual(currentBase, writtenBase),
+          );
+          if (!isOwnedByCancelledRun) {
             continue;
           }
           const assertSameConnection = () => {

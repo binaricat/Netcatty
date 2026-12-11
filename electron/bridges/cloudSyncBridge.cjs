@@ -637,6 +637,41 @@ const wrapS3Error = (operation, error, config, abortCtx, timeoutMs) => {
   return buildError(`S3 ${operation} failed: ${message}`, details);
 };
 
+const awaitWithAbort = (promise, abortCtx, onLateResolve) => {
+  if (abortCtx.signal.aborted) {
+    Promise.resolve(promise).then((val) => {
+      if (onLateResolve) onLateResolve(val);
+    }).catch(() => {});
+    return Promise.reject(abortCtx.signal.reason || new Error("Aborted"));
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(abortCtx.signal.reason || new Error("Aborted"));
+    };
+    abortCtx.signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(promise).then(
+      (val) => {
+        abortCtx.signal.removeEventListener("abort", onAbort);
+        if (settled) {
+          if (onLateResolve) onLateResolve(val);
+          return;
+        }
+        settled = true;
+        resolve(val);
+      },
+      (err) => {
+        abortCtx.signal.removeEventListener("abort", onAbort);
+        if (settled) return;
+        settled = true;
+        reject(err);
+      }
+    );
+  });
+};
+
 const handleWebdavInitialize = async (config, options = {}) => {
   const timeoutMs = options.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
   const abortCtx = createRequestAbortContext({
@@ -646,7 +681,7 @@ const handleWebdavInitialize = async (config, options = {}) => {
     senderId: options.senderId,
   });
   try {
-    const client = await buildWebdavClient(config);
+    const client = await awaitWithAbort(buildWebdavClient(config), abortCtx);
     const path = getWebdavPath();
     await client.exists(path, { signal: abortCtx.signal });
     return { resourceId: path };
@@ -666,7 +701,7 @@ const handleWebdavUpload = async (config, syncedFile, options = {}) => {
     senderId: options.senderId,
   });
   try {
-    const client = await buildWebdavClient(config);
+    const client = await awaitWithAbort(buildWebdavClient(config), abortCtx);
     const path = getWebdavPath();
     const body = serializeSyncedFileBody(syncedFile);
     const etag = await putWebdavFileReplacing(client, path, body, { signal: abortCtx.signal });
@@ -687,7 +722,7 @@ const handleWebdavDownload = async (config, etag, options = {}) => {
     senderId: options.senderId,
   });
   try {
-    const client = await buildWebdavClient(config);
+    const client = await awaitWithAbort(buildWebdavClient(config), abortCtx);
     const path = getWebdavPath();
     const result = await client.getFileContents(path, {
       format: "text",
@@ -719,7 +754,7 @@ const handleWebdavDelete = async (config, options = {}) => {
     senderId: options.senderId,
   });
   try {
-    const client = await buildWebdavClient(config);
+    const client = await awaitWithAbort(buildWebdavClient(config), abortCtx);
     const path = getWebdavPath();
     const exists = await client.exists(path, { signal: abortCtx.signal });
     if (!exists) return { ok: true };
@@ -742,9 +777,14 @@ const handleS3Initialize = async (config, options = {}) => {
     externalSignal: options.signal,
     senderId: options.senderId,
   });
-  const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
+  let client = null;
   const key = getS3ObjectKey(config);
   try {
+    client = await awaitWithAbort(
+      buildS3Client(config, { requestTimeoutMs: timeoutMs }),
+      abortCtx,
+      (lateClient) => lateClient?.destroy?.()
+    );
     await client.send(
       new HeadObjectCommand({ Bucket: config.bucket, Key: key }),
       { abortSignal: abortCtx.signal }
@@ -770,7 +810,7 @@ const handleS3Initialize = async (config, options = {}) => {
     }
   } finally {
     abortCtx.cleanup();
-    client.destroy?.();
+    client?.destroy?.();
   }
   return { resourceId: key };
 };
@@ -785,9 +825,14 @@ const handleS3Upload = async (config, syncedFile, options = {}) => {
     externalSignal: options.signal,
     senderId: options.senderId,
   });
-  const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
+  let client = null;
   const key = getS3ObjectKey(config);
   try {
+    client = await awaitWithAbort(
+      buildS3Client(config, { requestTimeoutMs: timeoutMs }),
+      abortCtx,
+      (lateClient) => lateClient?.destroy?.()
+    );
     await client.send(
       new PutObjectCommand({
         Bucket: config.bucket,
@@ -801,7 +846,7 @@ const handleS3Upload = async (config, syncedFile, options = {}) => {
     throw wrapS3Error("upload", error, config, abortCtx, timeoutMs);
   } finally {
     abortCtx.cleanup();
-    client.destroy?.();
+    client?.destroy?.();
   }
   return { resourceId: key };
 };
@@ -816,9 +861,14 @@ const handleS3Download = async (config, options = {}) => {
     externalSignal: options.signal,
     senderId: options.senderId,
   });
-  const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
+  let client = null;
   const key = getS3ObjectKey(config);
   try {
+    client = await awaitWithAbort(
+      buildS3Client(config, { requestTimeoutMs: timeoutMs }),
+      abortCtx,
+      (lateClient) => lateClient?.destroy?.()
+    );
     const response = await client.send(
       new GetObjectCommand({ Bucket: config.bucket, Key: key }),
       { abortSignal: abortCtx.signal }
@@ -833,7 +883,7 @@ const handleS3Download = async (config, options = {}) => {
     throw wrapS3Error("download", error, config, abortCtx, timeoutMs);
   } finally {
     abortCtx.cleanup();
-    client.destroy?.();
+    client?.destroy?.();
   }
 };
 
@@ -847,9 +897,14 @@ const handleS3Delete = async (config, options = {}) => {
     externalSignal: options.signal,
     senderId: options.senderId,
   });
-  const client = await buildS3Client(config, { requestTimeoutMs: timeoutMs });
+  let client = null;
   const key = getS3ObjectKey(config);
   try {
+    client = await awaitWithAbort(
+      buildS3Client(config, { requestTimeoutMs: timeoutMs }),
+      abortCtx,
+      (lateClient) => lateClient?.destroy?.()
+    );
     await client.send(
       new DeleteObjectCommand({ Bucket: config.bucket, Key: key }),
       { abortSignal: abortCtx.signal }
@@ -861,7 +916,7 @@ const handleS3Delete = async (config, options = {}) => {
     throw wrapS3Error("delete", error, config, abortCtx, timeoutMs);
   } finally {
     abortCtx.cleanup();
-    client.destroy?.();
+    client?.destroy?.();
   }
   return { ok: true };
 };

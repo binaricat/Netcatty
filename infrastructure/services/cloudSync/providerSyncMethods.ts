@@ -8,7 +8,7 @@ import { stripSyncPayloadEncryptedCredentials, healPoisonedSecretsForMerge } fro
 import { summarizeSyncChanges, withSyncReliabilityMeta } from '../../../domain/syncReliability';
 import { detectSuspiciousShrink, type ShrinkFinding } from '../../../domain/syncGuards';
 import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction } from '../../../domain/syncStrategy';
-import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
+import { assertConvergentSyncWriteCompatible, cloudSyncPayloadsEqual } from '../../../domain/convergentSync';
 import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
@@ -483,6 +483,7 @@ export async function syncToProviderImpl(this: any,
     // On cancellation we restore it so a merged base/anchor persisted before
     // Stop cannot make unapplied remote-only records look like local deletions.
     let mergeBaseForRollback: SyncPayload | null | undefined = undefined;
+    let mergeWrittenBaseForRollback: SyncPayload | null = null;
 
     try {
       // 1. Check for conflict. `checkProviderConflict` throws on
@@ -610,6 +611,9 @@ export async function syncToProviderImpl(this: any,
           const unchangedMerge = await tryAcceptIdenticalRemoteImpl.call(
             this, provider, adapter, mergedPayload, checkResult.remoteFile,
             syncSecurityGeneration, providerIdentity, runSignal,
+            (written) => {
+              mergeWrittenBaseForRollback = written;
+            },
           );
           acceptingIdenticalRemote = false;
           if (unchangedMerge) {
@@ -630,6 +634,7 @@ export async function syncToProviderImpl(this: any,
           );
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
 
+          mergeWrittenBaseForRollback = mergedPayload;
           const uploadResult = await this.uploadToProvider(
             provider,
             adapter,
@@ -736,31 +741,40 @@ export async function syncToProviderImpl(this: any,
         );
         if (
           mergeBaseForRollback !== undefined
+          && mergeWrittenBaseForRollback !== null
           && matchesRollback()
         ) {
-          const assertSameConnection = () => {
-            if (!matchesRollback()) {
-              throw new Error('Provider connection changed during cancellation rollback');
-            }
-          };
-          try {
-            if (mergeBaseForRollback) {
-              await this.saveSyncBase(mergeBaseForRollback, provider, assertSameConnection);
-              assertSameConnection();
-              this.clearSyncAnchor?.(provider);
-            } else {
-              assertSameConnection();
-              await clearProviderMergeStateImpl.call(this, provider);
-            }
-          } catch {
-            // If restoring the old base failed (e.g. quota/IndexedDB error),
-            // invalidate the unapplied merged base as well as the anchor so the
-            // next sync cannot interpret unapplied remote-only items as local
-            // deletions (only when the connection is still the same account).
-            if (matchesRollback()) {
-              await clearProviderMergeStateImpl.call(this, provider).catch(() => {
+          const currentBase = await this.loadSyncBase(provider);
+          const isOwnedByCancelledRun = Boolean(
+            currentBase
+            && currentBase.syncedAt === mergeWrittenBaseForRollback.syncedAt
+            && cloudSyncPayloadsEqual(currentBase, mergeWrittenBaseForRollback),
+          );
+          if (isOwnedByCancelledRun) {
+            const assertSameConnection = () => {
+              if (!matchesRollback()) {
+                throw new Error('Provider connection changed during cancellation rollback');
+              }
+            };
+            try {
+              if (mergeBaseForRollback) {
+                await this.saveSyncBase(mergeBaseForRollback, provider, assertSameConnection);
+                assertSameConnection();
                 this.clearSyncAnchor?.(provider);
-              });
+              } else {
+                assertSameConnection();
+                await clearProviderMergeStateImpl.call(this, provider);
+              }
+            } catch {
+              // If restoring the old base failed (e.g. quota/IndexedDB error),
+              // invalidate the unapplied merged base as well as the anchor so the
+              // next sync cannot interpret unapplied remote-only items as local
+              // deletions (only when the connection is still the same account).
+              if (matchesRollback()) {
+                await clearProviderMergeStateImpl.call(this, provider).catch(() => {
+                  this.clearSyncAnchor?.(provider);
+                });
+              }
             }
           }
         }
