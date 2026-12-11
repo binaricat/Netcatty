@@ -17,6 +17,7 @@ export type AITerminalSessionInfo = {
   connected: boolean;
   workspaceId?: string;
   hiddenFromTabs?: boolean;
+  externalMcpOwned?: true;
   hostChain?: Array<{ hostId: string; label?: string; hostname?: string }>;
   activePortForwards?: Array<{
     ruleId: string;
@@ -102,6 +103,7 @@ export const buildAITerminalSessionInfo = (
     connected: session?.status === 'connected',
     ...(session?.workspaceId ? { workspaceId: session.workspaceId } : {}),
     ...(session?.hiddenFromTabs ? { hiddenFromTabs: true } : {}),
+    ...(session?.externalMcpOwned ? { externalMcpOwned: true } : {}),
     ...(hostChain?.length ? { hostChain } : {}),
     ...(activePortForwards?.length ? { activePortForwards } : {}),
   };

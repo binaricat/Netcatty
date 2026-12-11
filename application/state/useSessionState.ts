@@ -160,16 +160,17 @@ export function appendWorkspaceRootPaneIfMissing(
   workspaceId: string,
   sessionId: string,
   direction: SplitDirection = 'vertical',
+  focus = true,
 ): Workspace[] {
   return workspaces.map(ws => {
     if (ws.id !== workspaceId) return ws;
     if (collectSessionIds(ws.root).includes(sessionId)) {
-      return ws.focusedSessionId === sessionId ? ws : { ...ws, focusedSessionId: sessionId };
+      return !focus || ws.focusedSessionId === sessionId ? ws : { ...ws, focusedSessionId: sessionId };
     }
     return {
       ...ws,
       root: appendPaneToWorkspaceRoot(ws.root, sessionId, direction),
-      focusedSessionId: sessionId,
+      focusedSessionId: focus ? sessionId : ws.focusedSessionId,
     };
   });
 }
@@ -636,8 +637,9 @@ export const useSessionState = ({
     return sessionId;
   }, [setActiveTabId]);
 
-  const connectToHost = useCallback((host: Host, options?: { hidden?: boolean }) => {
+  const connectToHost = useCallback((host: Host, options?: { hidden?: boolean; externalMcp?: boolean }) => {
     const hidden = options?.hidden === true;
+    const externalMcp = options?.externalMcp === true;
     const isSshHost = !host.protocol || host.protocol === "ssh" || host.protocol === "mosh" || host.protocol === "et";
     const defaultCompanionProto: RemoteDesktopProtocol | null = isSshHost
       ? host.rdpConfig?.enabled && host.rdpConfig?.defaultConnect
@@ -646,12 +648,18 @@ export const useSessionState = ({
           ? "vnc"
           : null
       : null;
-    const newSession = defaultCompanionProto
+    const newSession = !externalMcp && defaultCompanionProto
       ? createRemoteDesktopSession(crypto.randomUUID(), host, defaultCompanionProto)
       : createHostTerminalSession(crypto.randomUUID(), host);
-    const sessionToAdd = hidden ? { ...newSession, hiddenFromTabs: true } : newSession;
-    setSessions(prev => [...prev, sessionToAdd]);
-    if (!hidden) setActiveTabId(newSession.id);
+    const sessionToAdd: TerminalSession = {
+      ...newSession,
+      ...(hidden ? { hiddenFromTabs: true } : {}),
+      ...(externalMcp ? { externalMcpOwned: true } : {}),
+    };
+    const addSession = () => setSessions(prev => [...prev, sessionToAdd]);
+    if (externalMcp) flushSync(addSession);
+    else addSession();
+    if (!hidden && !externalMcp) setActiveTabId(newSession.id);
     return newSession.id;
   }, [setActiveTabId]);
 
@@ -1186,6 +1194,7 @@ export const useSessionState = ({
     workspaceId: string,
     host: Host,
     direction: SplitDirection = 'vertical',
+    externalMcp = false,
   ): string | null => {
     // Cheap early-exit using the ref when the workspace is clearly
     // absent. The authoritative check lives inside the setWorkspaces
@@ -1194,6 +1203,7 @@ export const useSessionState = ({
 
     const newSessionId = crypto.randomUUID();
     const newSession = createWorkspaceHostTerminalSession(newSessionId, host, workspaceId);
+    if (externalMcp) newSession.externalMcpOwned = true;
 
     // Nest setSessions + setActiveTabId inside the setWorkspaces updater
     // so we only commit the session when the workspace update actually
@@ -1206,8 +1216,8 @@ export const useSessionState = ({
       const target = prev.find(w => w.id === workspaceId);
       if (!target) return prev;
       setSessions(s => addTerminalSessionIfMissing(s, newSession));
-      setActiveTabId(workspaceId);
-      return appendWorkspaceRootPaneIfMissing(prev, workspaceId, newSessionId, direction);
+      if (!externalMcp) setActiveTabId(workspaceId);
+      return appendWorkspaceRootPaneIfMissing(prev, workspaceId, newSessionId, direction, !externalMcp);
     });
     return newSessionId;
   }, [setActiveTabId]);
@@ -1218,10 +1228,11 @@ export const useSessionState = ({
     workspaceId: string,
     host: Host,
     direction: SplitDirection = 'vertical',
+    externalMcp = false,
   ): string | null => {
     let sessionId: string | null = null;
     flushSync(() => {
-      sessionId = appendHostToWorkspace(workspaceId, host, direction);
+      sessionId = appendHostToWorkspace(workspaceId, host, direction, externalMcp);
     });
     if (!sessionId) return null;
     const committedWorkspace = workspacesRef.current.find(w => w.id === workspaceId);

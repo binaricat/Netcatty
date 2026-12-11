@@ -64,6 +64,21 @@ test('workspace host opening acknowledges committed insertion and rejects queued
     assert.equal(state.sessions.filter(s => s.id === insertedId).length, 1);
     assert.equal(collectSessionIds(state.workspaces[0].root).filter(id => id === insertedId).length, 1);
   });
+  const alreadyFocused = state!.workspaces[0].focusedSessionId;
+  await act(async () => {
+    activeTabStore.setActiveTabId('vault');
+    const aiPaneId = state.appendHostToWorkspaceConfirmed(workspaceId, resolvedHost, undefined, true);
+    assert.ok(aiPaneId);
+    assert.equal(state.sessions.find(s => s.id === aiPaneId)?.externalMcpOwned, true);
+    assert.equal(state.workspaces[0].focusedSessionId, alreadyFocused);
+    assert.equal(activeTabStore.getActiveTabId(), 'vault');
+  });
+  let aiTabId = '';
+  await act(async () => { aiTabId = state.connectToHost(resolvedHost, { externalMcp: true }); });
+  assert.equal(state!.sessions.find(s => s.id === aiTabId)?.externalMcpOwned, true);
+  assert.equal(state!.sessions.find(s => s.id === aiTabId)?.hiddenFromTabs, undefined);
+  assert.equal(activeTabStore.getActiveTabId(), 'vault');
+  await act(async () => { state.closeSession(aiTabId); });
   await act(async () => {
     // The rendered ref still contains the workspace; its close updater is queued.
     state.closeWorkspace(workspaceId);
@@ -80,6 +95,6 @@ test('workspace host opening acknowledges committed insertion and rejects queued
 
 test('agent workspace host opening uses the common launch and history handler', () => {
   const source = readFileSync(new URL('../app/AppSideEffects.tsx', import.meta.url), 'utf8');
-  assert.match(source, /const sessionId = handleConnectToHost\(host, true, hidden, target\.workspaceId\)/);
-  assert.match(source, /connectToHost: workspaceId\s*\? \(candidate: Host\) => appendHostToWorkspaceConfirmed\(workspaceId, candidate\)\s*: connectToHost/);
+  assert.match(source, /const sessionId = handleConnectToHost\(host, true, hidden, workspaceId, isExternalMcpCall\)/);
+  assert.match(source, /appendHostToWorkspaceConfirmed\(workspaceId, candidate, undefined, externalMcp\)/);
 });

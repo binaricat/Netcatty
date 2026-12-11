@@ -98,6 +98,7 @@ declare global {
     }>;
     aiMcpUpdateSessions?(sessions: Array<{
       sessionId: string;
+      externalMcpOwned?: true;
       hostId?: string;
       hostname: string;
       label: string;
@@ -113,6 +114,7 @@ declare global {
     /** Update the app-owned live session snapshot used by existing AI scopes. */
     aiMcpUpdateLiveSessions?(sessions: Array<{
       sessionId: string;
+      externalMcpOwned?: true;
       hostId?: string;
       hostname: string;
       label: string;

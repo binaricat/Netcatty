@@ -125,13 +125,13 @@ export function useHostOpenSessionReuse({ sessions, hosts, keys, identities, res
     }
   }, [sessions, hosts, connectionKey, resolveEffectiveHost]);
 
-  return useCallback(async (hostId: string) => {
+  return useCallback(async (hostId: string, externalMcp = false) => {
     const host = hosts.find((candidate) => candidate.id === hostId);
     if (!host) return undefined;
     try {
       const requestedKey = await connectionKey(resolveEffectiveHost(host));
       const matches = await Promise.all(sessions.map(async (session) => {
-        if (session.hostId !== hostId) return undefined;
+        if (session.hostId !== hostId || Boolean(session.externalMcpOwned) !== externalMcp) return undefined;
         const opening = openingKeys.current.get(session.id);
         const openingKey = opening && ('localHost' in opening
           // An explicit empty selector means backend default, not today's

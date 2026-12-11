@@ -545,7 +545,7 @@ export function buildSessionRestorePayload(input: BuildSessionRestorePayloadInpu
     // of an AI task, not as a user-intended workspace to bring back on launch.
     // Tabs moved to their own window are still user tabs and restore normally.
     sessions: input.sessions
-      .filter((session) => !session.ephemeralHost && (!session.hiddenFromTabs || session.poppedOut))
+      .filter((session) => !session.ephemeralHost && !session.externalMcpOwned && (!session.hiddenFromTabs || session.poppedOut))
       .map(restoreSession),
     workspaces: input.workspaces,
   });

@@ -11,8 +11,8 @@ import type { TerminalSession } from './models.ts';
 
 const session = (
   id: string,
-  overrides: Pick<TerminalSession, 'workspaceId' | 'hiddenFromTabs'> = {},
-): Pick<TerminalSession, 'id' | 'workspaceId' | 'hiddenFromTabs'> => ({
+  overrides: Pick<TerminalSession, 'workspaceId' | 'hiddenFromTabs' | 'externalMcpOwned'> = {},
+): Pick<TerminalSession, 'id' | 'workspaceId' | 'hiddenFromTabs' | 'externalMcpOwned'> => ({
   id,
   ...overrides,
 });
@@ -57,6 +57,20 @@ test('global broadcast targets only other visible orphan sessions', () => {
     }),
     [],
   );
+});
+
+test('广播不跨越用户与外部 MCP 会话', () => {
+  const user = session('user');
+  const ai = session('ai', { externalMcpOwned: true });
+  const input = { sessions: [user, ai], globalBroadcastEnabled: true };
+  assert.deepEqual(resolveTerminalBroadcastTargetIds({ ...input, sourceSessionId: user.id }), []);
+  assert.deepEqual(resolveTerminalBroadcastTargetIds({ ...input, sourceSessionId: ai.id }), []);
+  assert.deepEqual(resolveTerminalBroadcastTargetIds({ ...input, sourceSessionId: user.id, directTargetSessionIds: [ai.id] }), []);
+  assert.deepEqual(resolveTerminalBroadcastTargetIds({
+    ...input,
+    sessions: [user, ai].map((entry) => ({ ...entry, workspaceId: 'shared' })),
+    sourceSessionId: user.id,
+  }), []);
 });
 
 test('direct target IDs bypass workspace and global mode selection', () => {
