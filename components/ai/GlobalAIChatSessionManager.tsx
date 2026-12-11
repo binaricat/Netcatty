@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from '../ui/select';
 import { ConfirmDialog } from '../ui/confirm-dialog';
+import type { UserTitleApproval } from '../../domain/aiSessionTitle';
 import { SESSION_HISTORY_ROW_CLASSNAMES } from './sessionHistoryLayout';
 import { GlobalSessionSelectionContext } from './sessionHistorySelectionContext';
 import { formatRelativeTime } from '../AIChatSessionHistoryDrawer';
@@ -59,9 +60,9 @@ interface GlobalAIChatSessionManagerProps {
   onDelete: (sessionId: string) => void;
   onDeleteMany?: (sessionIds: string[]) => void;
   /** Re-run LLM title generation for an existing chat (no placeholder gate). */
-  onRegenerateTitle?: (sessionId: string) => void | Promise<unknown>;
+  onRegenerateTitle?: (sessionId: string, approval?: UserTitleApproval) => void | Promise<unknown>;
   /** Batch re-run LLM title generation for multiple selected chats. */
-  onRegenerateTitles?: (sessionIds: string[]) => void | Promise<unknown>;
+  onRegenerateTitles?: (sessionIds: string[], approvals?: ReadonlyMap<string, UserTitleApproval>) => void | Promise<unknown>;
   onExport: (sessionId: string) => void;
   /** Optional controlled selection mode; falls back to SessionHistoryDrawer context. */
   selectionMode?: boolean;
@@ -101,6 +102,11 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
   const [renderCount, setRenderCount] = useState(MANAGER_RENDER_BATCH);
   const [deleteTarget, setDeleteTarget] = useState<AISession | null>(null);
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  const [titleConfirmation, setTitleConfirmation] = useState<{
+    ids: string[];
+    approvals: Map<string, UserTitleApproval>;
+    bulk: boolean;
+  } | null>(null);
   const [moveSession, setMoveSession] = useState<AISession | null>(null);
   const [openMenuSessionId, setOpenMenuSessionId] = useState<string | null>(null);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
@@ -247,14 +253,14 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
     else ids.forEach((id) => onDelete(id));
     exitSelectionMode();
   };
-  const runSingleRegenerate = useCallback((sessionId: string) => {
+  const runSingleRegenerate = useCallback((sessionId: string, approval?: UserTitleApproval) => {
     if (!onRegenerateTitle) return;
     setRegeneratingIds((prev) => {
       const next = new Set(prev);
       next.add(sessionId);
       return next;
     });
-    void Promise.resolve(onRegenerateTitle(sessionId)).finally(() => {
+    void Promise.resolve(onRegenerateTitle(sessionId, approval)).finally(() => {
       setRegeneratingIds((prev) => {
         if (!prev.has(sessionId)) return prev;
         const next = new Set(prev);
@@ -264,9 +270,8 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
     });
   }, [onRegenerateTitle]);
 
-  const commitBulkRegenerate = () => {
-    if ((!onRegenerateTitles && !onRegenerateTitle) || activeSelectedIds.size === 0) return;
-    const ids = [...activeSelectedIds];
+  const commitBulkRegenerate = (ids: string[], approvals?: ReadonlyMap<string, UserTitleApproval>) => {
+    if ((!onRegenerateTitles && !onRegenerateTitle) || ids.length === 0) return;
     setRegeneratingIds((prev) => {
       const next = new Set(prev);
       ids.forEach((id) => next.add(id));
@@ -280,10 +285,23 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
       });
     };
     if (onRegenerateTitles) {
-      void Promise.resolve(onRegenerateTitles(ids)).finally(clearIds);
+      void Promise.resolve(onRegenerateTitles(ids, approvals)).finally(clearIds);
       return;
     }
-    void Promise.all(ids.map((id) => Promise.resolve(onRegenerateTitle!(id)))).finally(clearIds);
+    void Promise.all(ids.map((id) => Promise.resolve(onRegenerateTitle!(id, approvals?.get(id))))).finally(clearIds);
+  };
+
+  const requestRegeneration = (ids: string[], bulk: boolean) => {
+    const approvals = new Map<string, UserTitleApproval>();
+    const selected = new Set(ids);
+    for (const { id, title, userTitleUpdatedAt } of sessions) {
+      if (selected.has(id) && userTitleUpdatedAt !== undefined) {
+        approvals.set(id, { title, userTitleUpdatedAt });
+      }
+    }
+    if (approvals.size > 0) setTitleConfirmation({ ids, approvals, bulk });
+    else if (bulk) commitBulkRegenerate(ids);
+    else if (ids[0]) runSingleRegenerate(ids[0]);
   };
 
   const getOtherMoveTargets = (session: AISession) =>
@@ -392,7 +410,7 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
               <button
                 type="button"
                 disabled={activeSelectedIds.size === 0 || [...activeSelectedIds].some((id) => regeneratingIds.has(id))}
-                onClick={commitBulkRegenerate}
+                onClick={() => requestRegeneration([...activeSelectedIds], true)}
                 className="flex items-center gap-1 rounded px-2 py-1 text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-40 whitespace-nowrap cursor-pointer"
               >
                 <RefreshCw
@@ -619,7 +637,7 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setOpenMenuSessionId(null);
-                                  runSingleRegenerate(row.session.id);
+                                  requestRegeneration([row.session.id], false);
                                 }}
                                 className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-foreground/85 hover:bg-muted disabled:opacity-40 cursor-pointer"
                               >
@@ -721,6 +739,24 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
           )}
         </div>
       </ScrollArea>
+      <ConfirmDialog
+        open={titleConfirmation !== null}
+        title={t('ai.chat.managerConfirmProtectedTitle')}
+        message={titleConfirmation
+          ? titleConfirmation.bulk
+            ? t('ai.chat.managerConfirmProtectedBatch', { n: String(titleConfirmation.approvals.size) })
+            : t('ai.chat.managerConfirmProtectedSingle', { title: titleConfirmation.approvals.values().next().value?.title ?? '' })
+          : undefined}
+        confirmLabel={t('ai.chat.managerConfirmProtectedProceed')}
+        onOpenChange={(open) => { if (!open) setTitleConfirmation(null); }}
+        onConfirm={() => {
+          if (!titleConfirmation) return;
+          const { ids, approvals, bulk } = titleConfirmation;
+          setTitleConfirmation(null);
+          if (bulk) commitBulkRegenerate(ids, approvals);
+          else if (ids[0]) runSingleRegenerate(ids[0], approvals.get(ids[0]));
+        }}
+      />
       <ConfirmDialog
         open={deleteTarget != null}
         title={t('ai.chat.managerDeleteTitle')}

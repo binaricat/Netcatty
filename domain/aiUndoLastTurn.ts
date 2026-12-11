@@ -141,7 +141,12 @@ export function buildUndoLastTurnBranch(
     ...source,
     id: options.newId,
     messages: retainedPrefix,
-    ...(hasRetainedUserMessage ? {} : { title: 'New Chat' }),
+    // Keep the user-title protection together with the title it protects:
+    // clearing it unconditionally would let auto-titling overwrite a title the
+    // user chose on the retained branch (including a manual "New Chat").
+    ...(hasRetainedUserMessage
+      ? {}
+      : { title: 'New Chat', userTitleUpdatedAt: undefined }),
     externalSessionId: undefined,
     createdAt: options.now,
     updatedAt: options.now,
