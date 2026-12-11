@@ -580,7 +580,11 @@ function hasSameWorkspaceBinding(
   );
 }
 
-function chooseAiTitle<T extends MergeableAiSession>(newer: T, older: T, base?: T): T {
+function chooseAiTitle<T extends MergeableAiSession>(
+  newer: T,
+  older: T,
+  base?: T,
+): { source: T; titleUpdatedAt: number | undefined } {
   // Older clients update `updatedAt` on rename while preserving any inherited
   // `titleUpdatedAt`. When a side changed the title from `base` without
   // advancing `base.titleUpdatedAt`, use its session timestamp as its clock.
@@ -597,21 +601,29 @@ function chooseAiTitle<T extends MergeableAiSession>(newer: T, older: T, base?: 
   );
   const newerRevision = newerLegacyRename ? (newer.updatedAt ?? 0) : (newer.titleUpdatedAt ?? 0);
   const olderRevision = olderLegacyRename ? (older.updatedAt ?? 0) : (older.titleUpdatedAt ?? 0);
+  const pick = (source: T): { source: T; titleUpdatedAt: number | undefined } => {
+    const inferred = (source === newer && newerLegacyRename) || (source === older && olderLegacyRename);
+    if (inferred) {
+      const clock = Math.max(source.updatedAt ?? 0, source.titleUpdatedAt ?? 0);
+      return { source, titleUpdatedAt: clock > 0 ? clock : source.titleUpdatedAt };
+    }
+    return { source, titleUpdatedAt: source.titleUpdatedAt };
+  };
   if (olderRevision && newerRevision && olderRevision !== newerRevision) {
-    return olderRevision > newerRevision ? older : newer;
+    return pick(olderRevision > newerRevision ? older : newer);
   }
   if (base?.title !== undefined && newer.title !== older.title) {
-    if (newer.title === base.title) return older;
-    if (older.title === base.title) return newer;
+    if (newer.title === base.title) return pick(older);
+    if (older.title === base.title) return pick(newer);
   }
   if (olderRevision !== newerRevision) {
-    if (newerRevision > 0) return newer;
-    return olderRevision > (newer.updatedAt ?? 0) ? older : newer;
+    if (newerRevision > 0) return pick(newer);
+    return pick(olderRevision > (newer.updatedAt ?? 0) ? older : newer);
   }
   if (newerRevision > 0 && newer.title !== older.title) {
-    return (older.title ?? '') > (newer.title ?? '') ? older : newer;
+    return pick((older.title ?? '') > (newer.title ?? '') ? older : newer);
   }
-  return newer;
+  return pick(newer);
 }
 
 function mergeAiMessage(
@@ -659,7 +671,7 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
 ): T {
   const newer = (b.updatedAt ?? 0) > (a.updatedAt ?? 0) ? b : a;
   const older = newer === a ? b : a;
-  const titleSource = chooseAiTitle(newer, older, base);
+  const { source: titleSource, titleUpdatedAt } = chooseAiTitle(newer, older, base);
   const resetOrder = (a.historyReset?.at ?? 0) - (b.historyReset?.at ?? 0)
     || (a.historyReset?.id ?? '').localeCompare(b.historyReset?.id ?? '');
   const historySource = resetOrder === 0 ? undefined : resetOrder > 0 ? a : b;
@@ -698,7 +710,7 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
     workspaceNameSnapshot?: string;
   };
   if (titleSource.title !== undefined) merged.title = titleSource.title;
-  if (titleSource.titleUpdatedAt !== undefined) merged.titleUpdatedAt = titleSource.titleUpdatedAt;
+  if (titleUpdatedAt !== undefined) merged.titleUpdatedAt = titleUpdatedAt;
   else delete merged.titleUpdatedAt;
   if (newer.scopeLabel ?? older.scopeLabel) merged.scopeLabel = newer.scopeLabel ?? older.scopeLabel;
   const compactionSource = (historySource ?? newer) as typeof merged;
