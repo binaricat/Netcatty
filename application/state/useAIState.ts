@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { readTitleNamingPreference } from './titleNamingPreference';
+import { getTitleRequestStatus } from './titleRegenerationFeedback';
 import {
   STORAGE_KEY_AI_HOST_PERMISSIONS,
   STORAGE_KEY_AI_SESSIONS,
@@ -108,14 +109,17 @@ import {
   resolveEffectiveTitleModelConfig,
 } from '../../domain/aiSessionTitle';
 import type { generateSessionLlmTitle as GenerateSessionLlmTitleFn } from '../../infrastructure/ai/sessionTitleGeneration';
+import type { ObserveTitleModel } from '../../domain/titleDiagnostics';
 
 export type RegenerateSessionTitleResult =
   | { status: 'updated'; title: string }
   | { status: 'unchanged'; title: string }
+  | { status: 'changed'; title: string }
+  | { status: 'cancelled' }
   | { status: 'busy' }
   | { status: 'no-model' }
   | { status: 'empty' }
-  | { status: 'error'; error: string };
+  | { status: 'error'; error: string; statusCode?: number };
 
 function readConfiguredUiLanguage(): string | undefined {
   try {
@@ -1099,17 +1103,19 @@ export function useAIState(options?: UseAIStateOptions) {
    * (session-history management: no placeholder gate). The old title is the
    * expected value, so a user rename during generation still wins.
    */
-  const regenerateSessionTitle = useCallback(async (sessionId: string, expectedTitle?: string): Promise<RegenerateSessionTitleResult> => {
+  const regenerateSessionTitle = useCallback(async (sessionId: string, expectedTitle?: string, observe?: ObserveTitleModel): Promise<RegenerateSessionTitleResult> => {
     if (!sessionId || titleAbortControllersRef.current.has(sessionId)) {
       return { status: 'busy' };
     }
     const snapshot = latestAISessionsSnapshot ?? sessionsRef.current;
     const session = snapshot.find((s) => s.id === sessionId);
-    if (!session || session.messages.length === 0) {
+    if (!session || !session.messages.some((message) =>
+      (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string' && message.content.trim(),
+    )) {
       return { status: 'empty' };
     }
     if (expectedTitle !== undefined && session.title !== expectedTitle) {
-      return { status: 'unchanged', title: session.title };
+      return { status: 'changed', title: session.title };
     }
     const resolvedTitleConfig = resolveEffectiveTitleModelConfig({
       titleModel: titleModelRef.current,
@@ -1126,13 +1132,16 @@ export function useAIState(options?: UseAIStateOptions) {
     const controller = new AbortController();
     titleAbortControllersRef.current.set(sessionId, controller);
     let capturedError: unknown = null;
+    let noInput = false;
     try {
+      observe?.({ phase: 'provider-sync' });
       const bridge = getAIBridge() as {
         aiSyncProviders?: (providers: ProviderConfig[]) => Promise<unknown>;
       } | undefined;
       if (bridge?.aiSyncProviders && providersRef.current.length > 0) {
         await bridge.aiSyncProviders(providersRef.current);
       }
+      observe?.({ phase: 'prepare' });
       const generateTitle = generateSessionTitleRef.current
         ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
       const generated = await generateTitle(
@@ -1146,20 +1155,27 @@ export function useAIState(options?: UseAIStateOptions) {
           namingPreference,
           language: readConfiguredUiLanguage(),
           onError: (err) => { capturedError = err; },
+          observe: (observation) => {
+            noInput = observation.phase === 'no-input';
+            observe?.(observation);
+          },
         },
       );
       if (controller.signal.aborted) {
-        return { status: 'error', error: 'Aborted' };
+        return { status: 'cancelled' };
       }
       if (!generated) {
+        if (noInput) return { status: 'empty' };
         const message = capturedError instanceof Error
           ? capturedError.message
           : (capturedError ? String(capturedError) : 'Model returned an empty title');
-        return { status: 'error', error: message };
+        return { status: 'error', error: message, statusCode: getTitleRequestStatus(capturedError) };
       }
+      observe?.({ phase: 'apply' });
       const current = latestAISessionsSnapshot ?? (mountedRef.current ? sessionsRef.current : getPersistedAiSessionsSnapshot());
       const currentSession = current.find((item) => item.id === sessionId);
       if (!currentSession) return { status: 'empty' };
+      if (currentSession.title !== session.title) return { status: 'changed', title: currentSession.title };
       const result = applySessionTitleIfCurrent(current, sessionId, generated, session.title);
       if (!result.updated) return { status: 'unchanged', title: currentSession.title };
       setLatestAISessionsSnapshot(result.sessions);
@@ -1171,8 +1187,9 @@ export function useAIState(options?: UseAIStateOptions) {
       emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
       return { status: 'updated', title: generated };
     } catch (error) {
+      if (controller.signal.aborted) return { status: 'cancelled' };
       const message = error instanceof Error ? error.message : String(error);
-      return { status: 'error', error: message };
+      return { status: 'error', error: message, statusCode: getTitleRequestStatus(error) };
     } finally {
       if (titleAbortControllersRef.current.get(sessionId) === controller) {
         titleAbortControllersRef.current.delete(sessionId);

@@ -2,6 +2,7 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import { CheckSquare, Download, FolderInput, MoreHorizontal, Pencil, RefreshCw, Search, Square, Trash2, X } from 'lucide-react';
 import type { AISession, ExternalAgentConfig } from '../../infrastructure/ai/types';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { summarizeTitleRegeneration, type TitleRegenerationProgress } from '../../application/state/titleRegenerationFeedback';
 import { cn } from '../../lib/utils';
 import { Dropdown, DropdownContent, DropdownTrigger } from '../ui/dropdown';
 import { Input } from '../ui/input';
@@ -58,10 +59,9 @@ interface GlobalAIChatSessionManagerProps {
   onRename?: (sessionId: string, title: string) => void;
   onDelete: (sessionId: string) => void;
   onDeleteMany?: (sessionIds: string[]) => void;
-  /** Re-run LLM title generation for an existing chat (no placeholder gate). */
-  onRegenerateTitle?: (sessionId: string) => void | Promise<unknown>;
-  /** Batch re-run LLM title generation for multiple selected chats. */
+  /** Re-run LLM title generation for one or more selected chats. */
   onRegenerateTitles?: (sessionIds: string[]) => void | Promise<unknown>;
+  titleRegenerationProgress?: ReadonlyMap<string, TitleRegenerationProgress>;
   onExport: (sessionId: string) => void;
   /** Optional controlled selection mode; falls back to SessionHistoryDrawer context. */
   selectionMode?: boolean;
@@ -88,8 +88,8 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
   onRename,
   onDelete,
   onDeleteMany,
-  onRegenerateTitle,
   onRegenerateTitles,
+  titleRegenerationProgress,
   onExport,
   selectionMode: controlledSelectionMode,
   onSelectionModeChange,
@@ -106,7 +106,11 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [uncontrolledSelectionMode, setUncontrolledSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [regeneratingIds, setRegeneratingIds] = useState<Set<string>>(new Set());
+  const titleSummary = titleRegenerationProgress?.size ? summarizeTitleRegeneration(titleRegenerationProgress) : null;
+  const titleRunBusy = !!titleSummary && titleSummary.done < titleSummary.total;
+  const failedTitleIds = titleSummary?.failed
+    ? [...(titleRegenerationProgress ?? [])].filter(([, entry]) => entry.state === 'failed').map(([id]) => id)
+    : [];
   const [renameDraft, setRenameDraft] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
 
@@ -247,43 +251,8 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
     else ids.forEach((id) => onDelete(id));
     exitSelectionMode();
   };
-  const runSingleRegenerate = useCallback((sessionId: string) => {
-    if (!onRegenerateTitle) return;
-    setRegeneratingIds((prev) => {
-      const next = new Set(prev);
-      next.add(sessionId);
-      return next;
-    });
-    void Promise.resolve(onRegenerateTitle(sessionId)).finally(() => {
-      setRegeneratingIds((prev) => {
-        if (!prev.has(sessionId)) return prev;
-        const next = new Set(prev);
-        next.delete(sessionId);
-        return next;
-      });
-    });
-  }, [onRegenerateTitle]);
-
-  const commitBulkRegenerate = () => {
-    if ((!onRegenerateTitles && !onRegenerateTitle) || activeSelectedIds.size === 0) return;
-    const ids = [...activeSelectedIds];
-    setRegeneratingIds((prev) => {
-      const next = new Set(prev);
-      ids.forEach((id) => next.add(id));
-      return next;
-    });
-    const clearIds = () => {
-      setRegeneratingIds((prev) => {
-        const next = new Set(prev);
-        ids.forEach((id) => next.delete(id));
-        return next;
-      });
-    };
-    if (onRegenerateTitles) {
-      void Promise.resolve(onRegenerateTitles(ids)).finally(clearIds);
-      return;
-    }
-    void Promise.all(ids.map((id) => Promise.resolve(onRegenerateTitle!(id)))).finally(clearIds);
+  const startTitleRegeneration = (ids: string[]) => {
+    if (!titleRunBusy && ids.length > 0) void onRegenerateTitles?.(ids);
   };
 
   const getOtherMoveTargets = (session: AISession) =>
@@ -370,6 +339,20 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
           </Select>
         )}
       </div>
+      {titleSummary && (
+        <div className="shrink-0 space-y-1 border-b border-border/40 bg-muted/25 px-3 py-2 text-xs" data-section="ai-title-regeneration-summary">
+          <div role="status" className="space-y-0.5">
+            <div className="font-medium text-foreground">{t('ai.chat.titleFeedback.progress', titleSummary)}</div>
+            <div className="text-muted-foreground">{t('ai.chat.titleFeedback.summary', titleSummary)}</div>
+          </div>
+          {!titleRunBusy && failedTitleIds.length > 0 && onRegenerateTitles && (
+            <button type="button" className="rounded-sm underline underline-offset-2 hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={() => startTitleRegeneration(failedTitleIds)}>
+              {t('ai.chat.titleFeedback.retryFailed')}
+            </button>
+          )}
+        </div>
+      )}
       {selectionMode && (
         <div
           className="px-3 py-1.5 shrink-0 border-b border-border/30 bg-muted/30 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]"
@@ -388,16 +371,16 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
             {t('ai.chat.managerSelectedCount', { n: String(activeSelectedIds.size) })}
           </span>
           <div className="ml-auto flex items-center gap-1">
-            {(onRegenerateTitles || onRegenerateTitle) && (
+            {onRegenerateTitles && (
               <button
                 type="button"
-                disabled={activeSelectedIds.size === 0 || [...activeSelectedIds].some((id) => regeneratingIds.has(id))}
-                onClick={commitBulkRegenerate}
+                disabled={activeSelectedIds.size === 0 || titleRunBusy}
+                onClick={() => startTitleRegeneration([...activeSelectedIds])}
                 className="flex items-center gap-1 rounded px-2 py-1 text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-40 whitespace-nowrap cursor-pointer"
               >
                 <RefreshCw
                   size={12}
-                  className={[...activeSelectedIds].some((id) => regeneratingIds.has(id)) ? 'animate-spin' : undefined}
+                  className={titleRunBusy ? 'motion-safe:animate-spin' : undefined}
                 />
                 {t('ai.chat.managerRegenerateTitle')}
               </button>
@@ -445,6 +428,7 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                 const canMoveElsewhere = otherMoveTargets.length > 0;
                 const isRenaming = renamingSessionId === row.session.id;
                 const isMenuOpen = openMenuSessionId === row.session.id;
+                const titleProgress = titleRegenerationProgress?.get(row.session.id);
                 const subtitleParts: Array<{ text: string; bold: boolean; truncate: boolean }> = [];
                 if (row.scopeLabel) {
                   subtitleParts.push({ text: row.scopeLabel, bold: true, truncate: true });
@@ -552,6 +536,14 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                               </span>
                             )}
                           </div>
+                          {titleProgress && (
+                            <div className={cn('mt-0.5 break-words text-xs',
+                              titleProgress.state === 'failed' ? 'text-destructive' : 'text-muted-foreground',
+                            )} data-title-regeneration-state={titleProgress.state}>
+                              {t(`ai.chat.titleFeedback.${titleProgress.state}`)}
+                              {'reason' in titleProgress && <>{' — '}{t(`ai.chat.titleFeedback.${titleProgress.reason}`)}</>}
+                            </div>
+                          )}
                           {subtitleParts.length > 0 && (
                             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/70 min-w-0">
                               {subtitleParts.map((part, index) => (
@@ -570,9 +562,6 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                         </div>
                       </div>
                       <div className={SESSION_HISTORY_ROW_CLASSNAMES.meta}>
-                        {regeneratingIds.has(row.session.id) && (
-                          <RefreshCw size={11} className="animate-spin text-muted-foreground/70 shrink-0" />
-                        )}
                         <span className={SESSION_HISTORY_ROW_CLASSNAMES.time}>
                           {formatRelativeTime(new Date(row.lastMessageAt), t)}
                         </span>
@@ -612,14 +601,14 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                                 <span>{t('ai.chat.renameChat')}</span>
                               </button>
                             )}
-                            {onRegenerateTitle && (
+                            {onRegenerateTitles && (
                               <button
                                 type="button"
-                                disabled={regeneratingIds.has(row.session.id)}
+                                disabled={titleRunBusy}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setOpenMenuSessionId(null);
-                                  runSingleRegenerate(row.session.id);
+                                  startTitleRegeneration([row.session.id]);
                                 }}
                                 className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-foreground/85 hover:bg-muted disabled:opacity-40 cursor-pointer"
                               >
@@ -627,7 +616,6 @@ export const GlobalAIChatSessionManager: React.FC<GlobalAIChatSessionManagerProp
                                   size={12}
                                   className={cn(
                                     'shrink-0 text-muted-foreground',
-                                    regeneratingIds.has(row.session.id) && 'animate-spin',
                                   )}
                                 />
                                 <span>{t('ai.chat.managerRegenerateTitle')}</span>

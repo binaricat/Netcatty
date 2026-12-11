@@ -18,6 +18,7 @@ const { appendVaultAgentGuidance, VAULT_NOTES_CLI_GUIDANCE } = require("../share
 const mcpServerBridge = require("./mcpServerBridge.cjs");
 const { createExternalMcpController } = require("./externalMcpController.cjs");
 const { registerPrivacyHandlers } = require("./aiBridge/privacyHandlers.cjs");
+const { createTitleDiagnosticsWriter } = require("./aiBridge/titleDiagnostics.cjs");
 const { getCliLauncherPath, TOOL_CLI_DISCOVERY_ENV_VAR } = require("../cli/discoveryPath.cjs");
 const { injectCliTransportEnv } = require("../cli/cliChatSession.cjs");
 const { getExternalMcpDiscoveryFilePath } = require("../cli/externalMcpDiscoveryPath.cjs");
@@ -1007,6 +1008,9 @@ function createHandlerContext(ipcMain) {
 
 function registerHandlers(ipcMain) {
   const context = createHandlerContext(ipcMain);
+  const recordTitleDiagnostic = createTitleDiagnosticsWriter(() => electronModule.app.getPath("userData"));
+  ipcMain.handle("netcatty:ai:title-diagnostic", (event, payload) =>
+    validateSender(event) && event.senderFrame?.parent === null ? recordTitleDiagnostic(payload) : false);
   Object.assign(context, createAgentCliHelpers(context));
   registeredContext = context;
 

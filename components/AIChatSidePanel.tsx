@@ -1,6 +1,6 @@
 
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useI18n } from '../application/i18n/I18nProvider';
 import { useWindowControls } from '../application/state/useWindowControls';
@@ -58,6 +58,7 @@ import {
 import { draftsByScopeEqualIgnoringComposerText, selectDraftForAgentSwitch } from '../application/state/aiDraftState';
 import { MAX_AI_CHAT_ATTACHMENT_BYTES } from '../application/state/useFileUpload';
 import { latestAIActiveSessionMapSnapshot, latestAISessionsSnapshot } from '../application/state/aiStateSnapshots';
+import { recordTitleDiagnostic, titleRegenerationStore } from '../application/state/titleRegenerationFeedback';
 import { sanitizeContextWindow } from '../infrastructure/ai/contextCompaction';
 import {
   buildPromptWithTerminalSelectionAttachments,
@@ -2455,74 +2456,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     deleteSession(sessionId);
   }, [abortControllersRef, deleteSession, stopStreamingForSession, streamingSessionIds]);
 
-  // Regeneration lives in useAIState so it can reuse the maintainer's
-  // title-model resolution and atomic title-write helpers.
-  const handleManagerRegenerateTitle = useCallback(async (sessionId: string) => {
-    if (!regenerateSessionTitle) return;
-    const result = await regenerateSessionTitle(sessionId);
-    if (!result) return;
-    if (result.status === 'updated') {
-      toast.success(t('ai.chat.managerRegenerateTitleUpdated'));
-    } else if (result.status === 'unchanged') {
-      toast.info(t('ai.chat.managerRegenerateTitleUnchanged'));
-    } else if (result.status === 'no-model') {
-      toast.warning(t('ai.chat.managerRegenerateTitleNoModel'));
-    } else if (result.status === 'empty') {
-      toast.info(t('ai.chat.managerRegenerateTitleEmpty'));
-    } else if (result.status === 'busy') {
-      toast.info(t('ai.chat.managerRegenerateTitleBusy'));
-    } else if (result.status === 'error') {
-      toast.error(t('ai.chat.managerRegenerateTitleFailed').replace('{error}', result.error));
-    }
-  }, [regenerateSessionTitle, t]);
-
+  // The history manager is reachable from several transient sidebars.
+  const titleRegenerationProgress = useSyncExternalStore(
+    titleRegenerationStore.subscribe, titleRegenerationStore.getSnapshot, titleRegenerationStore.getSnapshot,
+  );
   const handleManagerRegenerateTitles = useCallback(async (sessionIds: string[]) => {
     if (!regenerateSessionTitle || sessionIds.length === 0) return;
-    let updated = 0;
-    let unchanged = 0;
-    let noModel = 0;
-    let failed = 0;
-    let lastError = '';
     const expectedTitles = new Map(sessionsRef.current.map(session => [session.id, session.title]));
-    const concurrency = 2;
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(concurrency, sessionIds.length) }, async () => {
-      while (cursor < sessionIds.length) {
-        const currentId = sessionIds[cursor];
-        cursor += 1;
-        const expectedTitle = expectedTitles.get(currentId);
-        if (expectedTitle === undefined) continue;
-        const result = await regenerateSessionTitle(currentId, expectedTitle);
-        if (!result) continue;
-        if (result.status === 'updated') updated += 1;
-        else if (result.status === 'unchanged') unchanged += 1;
-        else if (result.status === 'no-model') noModel += 1;
-        else if (result.status === 'error') {
-          failed += 1;
-          lastError = result.error;
-        }
-      }
-    });
-    await Promise.all(workers);
-
-    if (noModel === sessionIds.length) {
-      toast.warning(t('ai.chat.managerRegenerateTitleNoModel'));
-      return;
-    }
-    if (updated > 0 && failed === 0) {
-      toast.success(t('ai.chat.managerRegenerateTitleBatchDone').replace('{n}', String(updated)));
-    } else if (updated > 0 && failed > 0) {
-      toast.warning(
-        t('ai.chat.managerRegenerateTitleBatchPartial')
-          .replace('{updated}', String(updated))
-          .replace('{failed}', String(failed)),
-      );
-    } else if (failed > 0) {
-      toast.error(t('ai.chat.managerRegenerateTitleFailed').replace('{error}', lastError || 'Unknown error'));
-    } else if (unchanged > 0) {
-      toast.info(t('ai.chat.managerRegenerateTitleUnchanged'));
-    }
-  }, [regenerateSessionTitle, t]);
+    await titleRegenerationStore.start(sessionIds, expectedTitles, regenerateSessionTitle, recordTitleDiagnostic);
+  }, [regenerateSessionTitle]);
 
   const handleManagerDeleteMany = useCallback(async (sessionIds: string[]) => {
     for (const sessionId of sessionIds) {
@@ -2570,8 +2512,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             onRename={handleRenameSession}
             onDelete={(sessionId) => { void handleManagerDelete(sessionId); }}
             onDeleteMany={(ids) => { void handleManagerDeleteMany(ids); }}
-            onRegenerateTitle={(sessionId) => handleManagerRegenerateTitle(sessionId)}
-            onRegenerateTitles={(ids) => handleManagerRegenerateTitles(ids)}
+            onRegenerateTitles={regenerateSessionTitle ? handleManagerRegenerateTitles : undefined}
+            titleRegenerationProgress={titleRegenerationProgress}
             onExport={handleManagerExport}
           />
         )
@@ -2592,8 +2534,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     handleRenameSession,
     handleManagerDelete,
     handleManagerDeleteMany,
-    handleManagerRegenerateTitle,
     handleManagerRegenerateTitles,
+    regenerateSessionTitle,
+    titleRegenerationProgress,
     handleManagerExport,
     onFocusAIScopeTarget,
   ]);

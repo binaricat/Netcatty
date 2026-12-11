@@ -357,7 +357,7 @@ test('a queued regeneration preserves a title renamed before its request starts'
   try {
     await act(async () => { capture.ai!.updateSessionTitle(session.id, 'Manual'); });
     const result = await capture.ai!.regenerateSessionTitle(session.id, session.title);
-    assert.deepEqual(result, { status: 'unchanged', title: 'Manual' });
+    assert.deepEqual(result, { status: 'changed', title: 'Manual' });
     assert.equal(calls, 0);
     assert.equal(capture.sessions[0].title, 'Manual');
   } finally {
@@ -413,7 +413,7 @@ test('manual regeneration does not claim success after a concurrent title change
     setLatestAISessionsSnapshot([{ ...session, title: 'Changed elsewhere' }]);
     await act(async () => {
       pending.resolve('AI title');
-      assert.deepEqual(await result, { status: 'unchanged', title: 'Changed elsewhere' });
+      assert.deepEqual(await result, { status: 'changed', title: 'Changed elsewhere' });
     });
   } finally {
     await cleanup();
