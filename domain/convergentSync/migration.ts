@@ -156,8 +156,8 @@ export function refreshConvergentSyncMigrationPlan(
 function runtimeSchema(meta: SyncFileMeta): 1 | 2 | 'future' | 'invalid' {
   const value = (meta as { syncSchemaVersion?: unknown }).syncSchemaVersion;
   if (value === undefined) return 1;
-  if (value === 2) return 2;
-  if (typeof value === 'number' && Number.isInteger(value) && value > 2) return 'future';
+  if (value === 2 || value === 3) return 2;
+  if (typeof value === 'number' && Number.isInteger(value) && value > 3) return 'future';
   return 'invalid';
 }
 

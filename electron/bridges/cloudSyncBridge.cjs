@@ -14,6 +14,26 @@ let nodeHttpHandlerModule = null;
 const loadNodeHttpHandler = () => (nodeHttpHandlerModule ??= require("@smithy/node-http-handler"));
 
 const SYNC_FILE_NAME = "netcatty-vault.json";
+const SHARD_DIR_NAME = "ai-shards";
+const VALID_SHARD_HASH_RE = /^[0-9a-f]{64}$/;
+
+const assertValidShardHash = (hash) => {
+  const normalized = String(hash || "").trim().toLowerCase();
+  if (!VALID_SHARD_HASH_RE.test(normalized)) {
+    throw new Error(`Invalid shard hash: ${String(hash || "")}`);
+  }
+  return normalized;
+};
+
+const getWebdavShardDirPath = () => ensureLeadingSlash(SHARD_DIR_NAME);
+const getWebdavShardPath = (hash) => `${getWebdavShardDirPath()}/${assertValidShardHash(hash)}.json`;
+
+const getS3ShardObjectKey = (config, hash) => {
+  const normalizedHash = assertValidShardHash(hash);
+  const prefix = String(config.prefix || "").trim().replace(/^\/+|\/+$/g, "");
+  if (!prefix) return `${SHARD_DIR_NAME}/${normalizedHash}.json`;
+  return `${prefix}/${SHARD_DIR_NAME}/${normalizedHash}.json`;
+};
 
 /**
  * Some WebDAV servers (esp. lightweight / local ones) overwrite existing
@@ -489,6 +509,112 @@ const handleS3Delete = async (config) => {
   return { ok: true };
 };
 
+const handleWebdavShardExists = async (config, hash) => {
+  try {
+    const client = await buildWebdavClient(config);
+    const path = getWebdavShardPath(hash);
+    const exists = await client.exists(path);
+    return { exists: Boolean(exists) };
+  } catch (error) {
+    if (error?.status === 404) return { exists: false };
+    throw wrapWebdavError("shardExists", error, config);
+  }
+};
+
+const handleWebdavPutShard = async (config, hash, syncedFile) => {
+  try {
+    const client = await buildWebdavClient(config);
+    const dirPath = getWebdavShardDirPath();
+    try {
+      if (!(await client.exists(dirPath))) {
+        await client.createDirectory(dirPath, { recursive: true });
+      }
+    } catch (dirErr) {
+      // 405 Method Not Allowed / 409 Conflict commonly means directory already exists.
+      const status = dirErr?.status || dirErr?.response?.status;
+      if (status !== 405 && status !== 409) {
+        throw dirErr;
+      }
+    }
+    const path = getWebdavShardPath(hash);
+    const body = serializeSyncedFileBody(syncedFile);
+    // Shards are immutable and content-addressed by SHA-256, so identical-hash
+    // writes always have the same logical payload and never suffer shrink tails.
+    await client.putFileContents(path, body, { overwrite: true });
+    return { ok: true };
+  } catch (error) {
+    throw wrapWebdavError("putShard", error, config);
+  }
+};
+
+const handleWebdavGetShard = async (config, hash) => {
+  try {
+    const client = await buildWebdavClient(config);
+    const path = getWebdavShardPath(hash);
+    const result = await client.getFileContents(path, { format: "text" });
+    return { syncedFile: parseSyncedFileJson(result) };
+  } catch (error) {
+    if (error?.status === 404) return { syncedFile: null };
+    throw wrapWebdavError("getShard", error, config);
+  }
+};
+
+const handleS3ShardExists = async (config, hash) => {
+  const { HeadObjectCommand } = loadS3();
+  if (!config) throw new Error("Missing S3 config");
+  const client = await buildS3Client(config);
+  const key = getS3ShardObjectKey(config, hash);
+  try {
+    await client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }));
+    return { exists: true };
+  } catch (error) {
+    // S3 returns 403 instead of 404 on HeadObject for missing keys when
+    // credentials allow GetObject/PutObject without s3:ListBucket. Treat 403
+    // as inconclusive so the caller attempts the idempotent PutObject, which
+    // either succeeds or surfaces a real write-permission error.
+    if (isS3NotFound(error) || isS3AccessDenied(error)) return { exists: false };
+    throw wrapS3Error("shardExists", error, config);
+  }
+};
+
+const handleS3PutShard = async (config, hash, syncedFile) => {
+  const { PutObjectCommand } = loadS3();
+  if (!config) throw new Error("Missing S3 config");
+  const client = await buildS3Client(config);
+  const key = getS3ShardObjectKey(config, hash);
+  try {
+    await client.send(
+      new PutObjectCommand({
+        Bucket: config.bucket,
+        Key: key,
+        Body: JSON.stringify(syncedFile),
+        ContentType: "application/json",
+      })
+    );
+    return { ok: true };
+  } catch (error) {
+    throw wrapS3Error("putShard", error, config);
+  }
+};
+
+const handleS3GetShard = async (config, hash) => {
+  const { GetObjectCommand } = loadS3();
+  if (!config) throw new Error("Missing S3 config");
+  const client = await buildS3Client(config);
+  const key = getS3ShardObjectKey(config, hash);
+  try {
+    const response = await client.send(
+      new GetObjectCommand({ Bucket: config.bucket, Key: key })
+    );
+    const text = await toBodyString(response.Body);
+    if (!text) return { syncedFile: null };
+    return { syncedFile: JSON.parse(text) };
+  } catch (error) {
+    if (isS3NotFound(error)) return { syncedFile: null };
+    throw wrapS3Error("getShard", error, config);
+  }
+};
+
 const registerHandlers = (ipcMain, electronModule) => {
   electronModuleRef = electronModule || null;
   ipcMain.handle("netcatty:cloudSync:webdav:initialize", async (_event, payload) => {
@@ -503,6 +629,15 @@ const registerHandlers = (ipcMain, electronModule) => {
   ipcMain.handle("netcatty:cloudSync:webdav:delete", async (_event, payload) => {
     return handleWebdavDelete(payload?.config);
   });
+  ipcMain.handle("netcatty:cloudSync:webdav:shardExists", async (_event, payload) => {
+    return handleWebdavShardExists(payload?.config, payload?.hash);
+  });
+  ipcMain.handle("netcatty:cloudSync:webdav:putShard", async (_event, payload) => {
+    return handleWebdavPutShard(payload?.config, payload?.hash, payload?.syncedFile);
+  });
+  ipcMain.handle("netcatty:cloudSync:webdav:getShard", async (_event, payload) => {
+    return handleWebdavGetShard(payload?.config, payload?.hash);
+  });
 
   ipcMain.handle("netcatty:cloudSync:s3:initialize", async (_event, payload) => {
     return handleS3Initialize(payload?.config);
@@ -516,6 +651,15 @@ const registerHandlers = (ipcMain, electronModule) => {
   ipcMain.handle("netcatty:cloudSync:s3:delete", async (_event, payload) => {
     return handleS3Delete(payload?.config);
   });
+  ipcMain.handle("netcatty:cloudSync:s3:shardExists", async (_event, payload) => {
+    return handleS3ShardExists(payload?.config, payload?.hash);
+  });
+  ipcMain.handle("netcatty:cloudSync:s3:putShard", async (_event, payload) => {
+    return handleS3PutShard(payload?.config, payload?.hash, payload?.syncedFile);
+  });
+  ipcMain.handle("netcatty:cloudSync:s3:getShard", async (_event, payload) => {
+    return handleS3GetShard(payload?.config, payload?.hash);
+  });
 };
 
 module.exports = {
@@ -524,6 +668,12 @@ module.exports = {
   handleWebdavInitialize,
   handleWebdavUpload,
   handleWebdavDownload,
+  handleWebdavShardExists,
+  handleWebdavPutShard,
+  handleWebdavGetShard,
+  handleS3ShardExists,
+  handleS3PutShard,
+  handleS3GetShard,
   parseSyncedFileJson,
   putWebdavFileReplacing,
   buildBasicAuthHeader,

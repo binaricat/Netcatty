@@ -254,14 +254,28 @@ export interface SyncFileMeta {
   algorithm: 'AES-256-GCM'; // Encryption algorithm identifier
   kdf: 'PBKDF2' | 'Argon2id'; // Key derivation function
   kdfIterations?: number;   // PBKDF2 iterations (if applicable)
-  /** Present only for convergent-sync payloads. Unknown future versions fail closed. */
-  syncSchemaVersion?: 2;
+  /** Present only for convergent-sync payloads (2 = inline, 3 = sharded AI sessions). Unknown future versions fail closed. */
+  syncSchemaVersion?: 2 | 3;
 }
 
 /**
  * Complete synced file structure
  * The payload contains all encrypted user data
  */
+export interface AiSessionShardEntry {
+  sessionId: string;
+  contentHash: string;
+  /** Encryption-key-scoped SHA-256 object key under `ai-shards/<shardKey>.json`. */
+  shardKey?: string;
+  updatedAt: number;
+  byteSize: number;
+}
+
+export interface AiSessionShardManifest {
+  version: 1;
+  entries: AiSessionShardEntry[];
+}
+
 export interface SyncedFile {
   meta: SyncFileMeta;
   payload: string;          // Base64 encrypted ciphertext
@@ -298,6 +312,13 @@ export interface SyncPayload {
    * are stripped — only their metadata travels.
    */
   aiSessions?: import('../infrastructure/ai/types').AISession[];
+  /**
+   * Optional content-addressed AI session shard manifest (convergent v2+ on S3/WebDAV).
+   * Full session bodies live in immutable `ai-shards/<sha256>.json` objects and
+   * are hydrated into `aiSessions` on download. Always materialized inline on
+   * legacy sync or convergent downgrade so older clients remain compatible.
+   */
+  aiSessionShards?: AiSessionShardManifest;
   browserBookmarks?: import('./browserBookmark').BrowserBookmark[];
   
   // Known hosts
