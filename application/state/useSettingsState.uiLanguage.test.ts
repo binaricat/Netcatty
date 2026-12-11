@@ -144,3 +144,26 @@ test("useSettingsState preserves explicit stored UI language over system locale"
     },
   );
 });
+
+test("useSettingsState sets RTL document direction for an Arabic system locale on first launch", async () => {
+  await withLanguageDom(
+    { languages: ["ar-SA", "en-US"], language: "ar-SA" },
+    async ({ dom, root, setLanguageCalls }) => {
+      let observedLanguage = "";
+      function Probe() {
+        const settings = useSettingsState({ enableSettingsSync: false, enableSystemEffects: false });
+        observedLanguage = settings.uiLanguage;
+        return null;
+      }
+
+      await act(async () => {
+        root.render(React.createElement(Probe));
+      });
+
+      assert.equal(observedLanguage, "ar");
+      assert.equal(dom.window.document.documentElement.lang, "ar");
+      assert.equal(dom.window.document.documentElement.dir, "rtl");
+      assert.deepEqual(setLanguageCalls, ["ar"]);
+    },
+  );
+});

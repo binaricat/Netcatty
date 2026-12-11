@@ -10,7 +10,7 @@ const {
 } = require("./terminalInterceptorMessages.cjs");
 
 test("terminal interceptor native prompts cover every application locale and fall back to English", () => {
-  for (const locale of ["en", "zh-CN", "zh-TW", "ru"]) {
+  for (const locale of ["en", "zh-CN", "zh-TW", "ru", "ar"]) {
     const messages = terminalInterceptorMessages(locale);
     assert.ok(messages.noInterceptor);
     assert.ok(messages.selectTitle("input"));

@@ -5,7 +5,7 @@ const { PERMISSION_DESCRIPTIONS, describePluginPermission } = require('./pluginP
 test('permission explanation coverage cannot drift from the canonical permission catalog', () => {
   assert.deepEqual(Object.keys(PERMISSION_DESCRIPTIONS).sort(), [...schema.$defs.PluginPermission.enum].sort());
   for (const id of schema.$defs.PluginPermission.enum) {
-    for (const locale of ['en', 'zh-CN']) {
+    for (const locale of ['en', 'zh-CN', 'ar']) {
       const description = describePluginPermission(id, locale);
       assert.equal(description.known, true); assert.ok(description.description.length > 5);
     }

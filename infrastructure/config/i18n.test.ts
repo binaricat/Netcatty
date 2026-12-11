@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  applyDocumentLocale,
   DEFAULT_UI_LOCALE,
+  getLocaleDirection,
   getSystemLocales,
   matchSupportedLocale,
   resolveDefaultUiLocale,
@@ -49,6 +51,12 @@ test("first launch maps Spanish, Russian, and English system locales", () => {
   assert.equal(resolveDefaultUiLocale(null, ["en"]), "en");
   assert.equal(resolveDefaultUiLocale(null, ["en-US"]), "en");
   assert.equal(resolveDefaultUiLocale(null, ["en-GB"]), "en");
+});
+
+test("first launch maps Arabic system locales to ar", () => {
+  for (const tag of ["ar", "ar-SA", "ar-EG", "ar_AE"]) {
+    assert.equal(resolveDefaultUiLocale(null, [tag]), "ar", `expected ${tag} -> ar`);
+  }
 });
 
 test("first launch falls back to DEFAULT_UI_LOCALE for unsupported or empty locales", () => {
@@ -134,4 +142,23 @@ test("resolveDefaultUiLocale reads global navigator when systemLocales is omitte
       delete (globalThis as Record<string, unknown>).navigator;
     }
   }
+});
+
+test("Arabic locales lay out right to left and other locales left to right", () => {
+  for (const locale of ["ar", "ar-SA", "ar_EG", " AR "]) {
+    assert.equal(getLocaleDirection(locale), "rtl", `expected ${locale} -> rtl`);
+  }
+  for (const locale of ["en", "es", "ru", "zh-CN", "zh-TW", "", null, undefined]) {
+    assert.equal(getLocaleDirection(locale), "ltr", `expected ${String(locale)} -> ltr`);
+  }
+});
+
+test("applyDocumentLocale keeps lang and dir in step when switching locales", () => {
+  const root = { lang: "", dir: "" } as unknown as HTMLElement;
+  applyDocumentLocale(root, "ar");
+  assert.equal(root.lang, "ar");
+  assert.equal(root.dir, "rtl");
+  applyDocumentLocale(root, "en");
+  assert.equal(root.lang, "en");
+  assert.equal(root.dir, "ltr");
 });
