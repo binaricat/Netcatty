@@ -247,6 +247,7 @@ const DRIVER_REGISTRY = {
           env: options.env,
           pathToCodebuddyCode: options.pathToCodebuddyCode,
           mcpServers: options.mcpServers,
+          strictMcpConfig: options.strictMcpConfig,
           permissionMode: options.permissionMode,
           extraArgs: options.extraArgs,
           systemPrompt: options.systemPrompt,

@@ -623,8 +623,8 @@ async function runCodebuddyTurn({ prompt, attachments, options, emitter, queryFn
     }
     if (!hasContent && !options.abortController?.signal?.aborted) {
       emitter.emitError(
-        "CodeBuddy returned an empty response. Run `codebuddy` in a terminal to log in, " +
-        "or set CODEBUDDY_API_KEY / CODEBUDDY_AUTH_TOKEN.",
+        "CodeBuddy returned an empty response. Check the CLI output, connection, " +
+        "model availability and authentication, then try again.",
       );
       return { sessionId };
     }
@@ -700,6 +700,7 @@ function mapCodebuddyModels(models) {
  */
 async function raceCodebuddyModelRequest(request, signal) {
   if (!signal) return { type: "models", models: await request() };
+  if (signal.aborted) return { type: "aborted" };
   let onAbort;
   const abortPromise = new Promise((resolve) => {
     onAbort = () => resolve({ type: "aborted" });
@@ -721,15 +722,21 @@ async function listCodebuddyModelsViaSession({ createSessionFn, pathToCodebuddyC
   let session;
   try {
     session = createSessionFn({ pathToCodebuddyCode, env });
-    if (typeof session?.getAvailableModelsRaw !== "function") return null;
-
-    const rawResult = await raceCodebuddyModelRequest(
-      () => session.getAvailableModelsRaw(),
-      signal,
-    );
-    if (rawResult.type === "aborted") return [];
-    if (Array.isArray(rawResult.models) && rawResult.models.length > 0) {
-      return mapCodebuddyModels(rawResult.models);
+    if (typeof session?.getAvailableModelsRaw === "function") {
+      try {
+        const rawResult = await raceCodebuddyModelRequest(
+          () => session.getAvailableModelsRaw(),
+          signal,
+        );
+        if (rawResult.type === "aborted") return [];
+        if (Array.isArray(rawResult.models) && rawResult.models.length > 0) {
+          const models = mapCodebuddyModels(rawResult.models);
+          if (models.length) return models;
+        }
+      } catch {
+        if (signal?.aborted) return [];
+        // Older CLI versions can reject this newer control request.
+      }
     }
 
     // Some CLI versions implement the V2 control request but only return the
@@ -742,10 +749,11 @@ async function listCodebuddyModelsViaSession({ createSessionFn, pathToCodebuddyC
       );
       if (simpleResult.type === "aborted") return [];
       if (Array.isArray(simpleResult.models) && simpleResult.models.length > 0) {
-        return mapCodebuddyModels(simpleResult.models);
+        const models = mapCodebuddyModels(simpleResult.models);
+        if (models.length) return models;
       }
     }
-    return [];
+    return null;
   } catch {
     return signal?.aborted ? [] : null;
   } finally {
@@ -791,6 +799,7 @@ async function listCodebuddyModels({
     queryOptions: { pathToCodebuddyCode, env },
     externalSignal,
     mapModels: mapCodebuddyModels,
+    closeQuery: closeCodebuddyIdleQuery,
   });
 }
 
@@ -994,6 +1003,13 @@ function buildCodebuddyElicitation(emitter, pendingMap, { chatSessionId } = {}) 
 // MCP server status & account info (SDK 0.3.258)
 // ---------------------------------------------------------------------------
 
+function closeCodebuddyIdleQuery(query) {
+  // In SDK 0.3.312, return() only interrupts. A control-only query never
+  // enters the iterator whose finally block closes the CLI transport.
+  if (typeof query.cleanup === "function") return query.cleanup();
+  return query.return?.(undefined);
+}
+
 /**
  * Query MCP server connection status via the SDK control channel.
  * Returns [] on failure.
@@ -1016,7 +1032,7 @@ async function getCodebuddyMcpStatus({ pathToCodebuddyCode, env, queryFn }) {
     return [];
   } finally {
     abortController.abort();
-    try { await q.return?.(undefined); } catch { /* best effort */ }
+    try { await closeCodebuddyIdleQuery(q); } catch { /* best effort */ }
   }
 }
 
@@ -1042,7 +1058,7 @@ async function getCodebuddyAccountInfo({ pathToCodebuddyCode, env, queryFn }) {
     return null;
   } finally {
     abortController.abort();
-    try { await q.return?.(undefined); } catch { /* best effort */ }
+    try { await closeCodebuddyIdleQuery(q); } catch { /* best effort */ }
   }
 }
 

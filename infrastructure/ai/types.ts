@@ -398,6 +398,7 @@ export interface DiscoveredAgent {
   /** Absolute resolved CLI path (preferred over `path`). */
   binPath?: string;
   installed?: boolean;
+  /** CodeBuddy discovery only detects configured credentials; it does not validate them. */
   authenticated?: boolean;
   authSource?: string | null;
 }
@@ -982,33 +983,43 @@ export const CURSOR_MODEL_PRESETS: AgentModelPreset[] = [
   },
 ];
 
-// CodeBuddy's SDK model enumeration can be empty depending on CLI/account
-// state; keep a CLI-supported fallback list so users can still pass --model.
+// Snapshot the built-in China edition catalog from CodeBuddy CLI 2.191.0.
+// Live SDK discovery takes precedence for each configured account.
 const CODEBUDDY_REASONING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
-function codebuddyPreset(id: string, name: string): AgentModelPreset {
+function codebuddyPreset(
+  id: string,
+  name: string,
+  thinkingLevels: readonly (typeof CODEBUDDY_REASONING_LEVELS)[number][] = CODEBUDDY_REASONING_LEVELS,
+  defaultThinkingLevel: (typeof CODEBUDDY_REASONING_LEVELS)[number] = 'medium',
+): AgentModelPreset {
   return {
     id,
     name,
-    thinkingLevels: [...CODEBUDDY_REASONING_LEVELS],
-    defaultThinkingLevel: 'medium',
+    thinkingLevels: [...thinkingLevels],
+    defaultThinkingLevel,
     encodeDefaultThinking: false,
   };
 }
 
 export const CODEBUDDY_MODEL_PRESETS: AgentModelPreset[] = [
   codebuddyPreset('deepseek-v4-pro', 'DeepSeek V4 Pro'),
-  codebuddyPreset('deepseek-v4-flash', 'DeepSeek V4 Flash'),
-  codebuddyPreset('deepseek-v3-2-volc', 'DeepSeek V3.2'),
+  codebuddyPreset('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'),
+  codebuddyPreset('glm-5.3', 'GLM 5.3'),
+  codebuddyPreset('glm-5.3-flash', 'GLM 5.3 Flash', ['low', 'high', 'max'], 'high'),
+  codebuddyPreset('glm-5.3-flashx', 'GLM 5.3 FlashX', ['low', 'high', 'max'], 'high'),
+  codebuddyPreset('glm-5.2', 'GLM 5.2'),
   codebuddyPreset('glm-5.1', 'GLM 5.1'),
-  codebuddyPreset('glm-5.0', 'GLM 5.0'),
-  codebuddyPreset('glm-5.0-turbo', 'GLM 5.0 Turbo'),
   codebuddyPreset('glm-5v-turbo', 'GLM 5V Turbo'),
-  codebuddyPreset('glm-4.7', 'GLM 4.7'),
   codebuddyPreset('minimax-m3-pay', 'MiniMax M3'),
   codebuddyPreset('minimax-m2.7', 'MiniMax M2.7'),
+  codebuddyPreset('kimi-k3-2', 'Kimi K3'),
+  codebuddyPreset('kimi-k2.8-preview', 'Kimi K2.8 Preview', ['low', 'high', 'max'], 'high'),
+  codebuddyPreset('kimi-k2.7', 'Kimi K2.7 Code'),
   codebuddyPreset('kimi-k2.6', 'Kimi K2.6'),
-  codebuddyPreset('hy3-preview', 'Hy3 Preview'),
+  codebuddyPreset('hy4-preview', 'Hy4 Preview', ['high'], 'high'),
+  codebuddyPreset('hy3', 'Hy3'),
+  codebuddyPreset('hy3-x', 'Hy3 X'),
 ];
 
 export const OPENCODE_MODEL_PRESETS: AgentModelPreset[] = [
