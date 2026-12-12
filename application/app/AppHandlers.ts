@@ -8,6 +8,26 @@ import { resolveHostDefaultLocalShell } from '../../domain/localShellHost';
 import { getAvailablePaneMagnificationController } from '../../domain/paneMagnification';
 import { sanitizeHostIconFields } from '../../domain/hostIcon';
 import { resolveEffectiveTerminalProtocol } from '../../domain/terminalProtocol';
+import { isPluginHostProtocol } from '../../domain/pluginConnection';
+import {
+  applyHostDefaultConnectProtocol,
+  buildHostForProtocolOverride,
+  isRemoteDesktopProtocol,
+  resolveRemoteDesktopConnectionSpec,
+  shouldPromptHostProtocolOnConnect,
+  type RemoteDesktopProtocol,
+} from '../../domain/remoteDesktop';
+import { resolveTerminalChainHosts } from '../../domain/terminalHostResolution';
+import { selectConnectionLogForTerminalDataCapture } from '../../domain/connectionLog';
+import {
+  buildSystemRemoteDesktopPayload,
+  isRemoteDesktopGrabReleaseChord,
+  isTargetInsideRemoteDesktopCapture,
+} from '../../components/remoteDesktop/remoteDesktopHelpers';
+import {
+  getConnectionLogsActions,
+  getConnectionLogsSnapshot,
+} from '../state/connectionLogsStore';
 import { getTerminalPassthroughActions } from '../state/useGlobalHotkeys';
 import { getSettingsChromeSnapshot } from '../state/settingsChromeStore';
 import { isHostTreeWorkTabSurface } from './workTabSurface';
@@ -73,7 +93,7 @@ export const getLogHostVisualSnapshot = (host: Host) => {
  * spawning a new shell via connection reuse.
  */
 export function buildAiSilentSessionPopupPayload(session: TerminalSession): TerminalPopupPayload {
-  const { hiddenFromTabs: _hiddenFromTabs, ...sourceSession } = session;
+  const { hiddenFromTabs: _hiddenFromTabs, poppedOut: _poppedOut, ...sourceSession } = session;
   return {
     title: session.hostLabel || 'Terminal',
     parentSessionId: session.id,
@@ -89,6 +109,7 @@ export async function handleTrayJumpToSessionImpl(getCtx: AppContextGetter, sess
   const {
     sessions,
     setActiveTabId,
+    setSessionPoppedOut,
     setWorkspaceFocusedSession,
     netcattyBridge,
     toast,
@@ -111,13 +132,20 @@ export async function handleTrayJumpToSessionImpl(getCtx: AppContextGetter, sess
       return;
     }
     try {
-      const result = await bridge.openTerminalPopup(buildAiSilentSessionPopupPayload(session));
+      const payload = session.poppedOut
+        ? { ...buildAiSilentSessionPopupPayload(session), moveSession: true }
+        : buildAiSilentSessionPopupPayload(session);
+      const result = await bridge.openTerminalPopup(payload);
       if (!result?.success) {
         toast?.error?.(
           result?.error
             || t?.('tabs.copyTabToNewWindowFailed')
             || 'Failed to open tab in a new window',
         );
+      } else if (session.poppedOut) {
+        // Reassert popped-out state in case a stale attach-closed event from a
+        // prior crashed popup arrived while the replacement popup was attaching.
+        setSessionPoppedOut?.(sessionId, true);
       }
     } catch (err) {
       toast?.error?.(
@@ -242,11 +270,24 @@ export function flushQueuedTrayPanelConnectHostsImpl(getCtx: AppContextGetter) {
 }
 
 export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: KeyboardEvent) {
-  const { HOTKEY_DEBUG, closeTabKeyStr, executeHotkeyAction, hotkeyScheme, keyBindings, matchesKeyBinding } = getCtx();
+  const { HOTKEY_DEBUG, executeHotkeyAction, hotkeyScheme, keyBindings, matchesKeyBinding } = getCtx();
 {
+    if (
+      isTargetInsideRemoteDesktopCapture(e.target, e.composedPath?.bind(e))
+      && !isRemoteDesktopGrabReleaseChord(e)
+    ) {
+      return;
+    }
+
     const isMac = hotkeyScheme === 'mac';
+    // Secondary chords added in Settings share the action of their default
+    // binding, so every "is this action's shortcut?" check must scan all of them.
+    const matchesActionHotkey = (action: string): boolean => keyBindings.some((binding) => (
+      binding.action === action
+      && matchesKeyBinding(e, isMac ? binding.mac : binding.pc, isMac)
+    ));
     const target = e.target as HTMLElement;
-    const isCloseTabHotkey = closeTabKeyStr ? matchesKeyBinding(e, closeTabKeyStr, isMac) : false;
+    const isCloseTabHotkey = matchesActionHotkey('closeTab');
     const dialogHotkeyScope = target.closest?.('[data-hotkey-close-tab="true"]');
 
     if (isCloseTabHotkey && dialogHotkeyScope) {
@@ -273,15 +314,9 @@ export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: Keybo
       target instanceof HTMLElement &&
       !!target.closest?.(".xterm, .xterm-helper-textarea, .xterm-screen, .xterm-viewport");
 
-    const quickSwitchBinding = keyBindings.find((binding) => binding.action === 'quickSwitch');
-    const quickSwitchKeyStr = quickSwitchBinding ? (isMac ? quickSwitchBinding.mac : quickSwitchBinding.pc) : null;
-    const isQuickSwitchHotkey = quickSwitchKeyStr ? matchesKeyBinding(e, quickSwitchKeyStr, isMac) : false;
-    const paneZoomBinding = keyBindings.find((binding) => binding.action === 'togglePaneZoom');
-    const paneZoomKeyStr = paneZoomBinding ? (isMac ? paneZoomBinding.mac : paneZoomBinding.pc) : null;
-    const isPaneZoomHotkey = paneZoomKeyStr ? matchesKeyBinding(e, paneZoomKeyStr, isMac) : false;
-    const hostTreeBinding = keyBindings.find((binding) => binding.action === 'toggleHostTree');
-    const hostTreeKeyStr = hostTreeBinding ? (isMac ? hostTreeBinding.mac : hostTreeBinding.pc) : null;
-    const isHostTreeHotkey = hostTreeKeyStr ? matchesKeyBinding(e, hostTreeKeyStr, isMac) : false;
+    const isQuickSwitchHotkey = matchesActionHotkey('quickSwitch');
+    const isPaneZoomHotkey = matchesActionHotkey('togglePaneZoom');
+    const isHostTreeHotkey = matchesActionHotkey('toggleHostTree');
 
     if (
       (isFormElement || isMonacoElement)
@@ -322,6 +357,34 @@ export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: Keybo
       if (binding.category === 'sftp') {
         continue;
       }
+      if (binding.action === 'commandPalette') {
+        const hasOpenHostModal = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]:not([data-plugin-dialog])'),
+        ).some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        if (!hasOpenHostModal) {
+          const inPluginSurface = Boolean(target?.closest?.('[data-plugin-remote-surface]'));
+          const visibleFullBleedSurfaces = Array.from(
+            document.querySelectorAll<HTMLElement>('[data-plugin-chrome="full-bleed"] [data-plugin-remote-surface]'),
+          ).filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+          const active = document.activeElement;
+          const focusInsideHostChrome = Boolean(
+            active
+            && active !== document.body
+            && active !== document.documentElement
+            && !visibleFullBleedSurfaces.some((el) => el.contains(active))
+            && !active.closest?.('[data-plugin-view-slot]'),
+          );
+          if (inPluginSurface || (visibleFullBleedSurfaces.length > 0 && !focusInsideHostChrome)) {
+            return;
+          }
+        }
+      }
       if (TERMINAL_PASSTHROUGH_ACTIONS.has(binding.action)) {
         if (isTerminalElement) {
           return;
@@ -331,8 +394,13 @@ export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: Keybo
 
       // An unavailable action must leave the chord to the terminal.
       // Broadcast keeps Ctrl/Cmd+B for tmux; the host list keeps Ctrl/Cmd+Shift+B
-      // when the sidebar cannot show. Dispatch once before consuming it.
-      if (binding.action === 'broadcast' || binding.action === 'toggleHostTree') {
+      // when the sidebar cannot show; addSessionToWorkspace keeps Ctrl/Cmd+N
+      // when no workspace tab is active. Dispatch once before consuming it.
+      if (
+        binding.action === 'broadcast'
+        || binding.action === 'toggleHostTree'
+        || binding.action === 'addSessionToWorkspace'
+      ) {
         if (executeHotkeyAction(binding.action, e) === true) {
           e.preventDefault();
           e.stopPropagation();
@@ -365,21 +433,12 @@ export function handleEscapeKeyDownImpl(getCtx: AppContextGetter, e: KeyboardEve
   const {
     isQuickSwitcherOpen,
     setIsQuickSwitcherOpen,
-    sftpPaneMagnificationRef,
-    terminalPaneMagnificationRef,
   } = getCtx();
 {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
     if (isQuickSwitcherOpen) {
       setIsQuickSwitcherOpen(false);
       return;
-    }
-    if (getAvailablePaneMagnificationController([
-      sftpPaneMagnificationRef?.current,
-      terminalPaneMagnificationRef?.current,
-    ])?.restore()) {
-      e.preventDefault();
-      e.stopPropagation();
     }
   }
 }
@@ -704,6 +763,96 @@ export async function copySessionToNewWindowWithCurrentShellImpl(getCtx: AppCont
   }
 }
 
+const inFlightMoveSessions = new Set<string>();
+
+/**
+ * Move a solo tab into its own window without reconnecting: an attach popup
+ * takes over the same live PTY (no second login, e.g. on a bastion with seat
+ * limits). The tab is hidden only after the popup actually attaches, and
+ * closing the popup brings it back via onTerminalPopupAttachClosed.
+ */
+export async function moveSessionToNewWindowImpl(getCtx: AppContextGetter, sessionId: string) {
+  if (inFlightMoveSessions.has(sessionId)) return false;
+  const {
+    getActiveTabId,
+    getOrderedTabs,
+    netcattyBridge,
+    sessions,
+    setActiveTabId,
+    setSessionPoppedOut,
+    t,
+    toast,
+  } = getCtx();
+  const session = sessions.find((item: TerminalSession) => item.id === sessionId);
+  // Attach mode only takes over a live non-plugin backend; plugin connections
+  // remain owned by their source renderer until plugin lifetime transfer exists.
+  if (
+    !session
+    || session.workspaceId
+    || session.hiddenFromTabs
+    || session.status !== 'connected'
+    || isPluginHostProtocol(session.protocol)
+    || (typeof session.protocol === 'string' && session.protocol.startsWith('plugin:'))
+  ) {
+    return false;
+  }
+
+  const fail = (error?: string) => {
+    toast?.error?.(error || (t?.('tabs.moveTabToNewWindowFailed') ?? 'Failed to move tab to a new window'));
+    return false;
+  };
+  const bridge = netcattyBridge?.get?.();
+  if (!bridge?.openTerminalPopup) return fail();
+
+  inFlightMoveSessions.add(sessionId);
+  try {
+    const result = await bridge.openTerminalPopup({ ...buildAiSilentSessionPopupPayload(session), moveSession: true });
+    if (!result?.success) return fail(result?.error);
+
+    const latestCtx = getCtx();
+    const latestSessions: TerminalSession[] = latestCtx.sessions ?? sessions;
+    const stillPresent = latestSessions.find((item: TerminalSession) => item.id === sessionId);
+    if (!stillPresent || stillPresent.workspaceId || stillPresent.hiddenFromTabs) {
+      if (typeof result.popupId === 'string' && result.popupId) {
+        void bridge.closeTerminalPopup?.(result.popupId);
+      }
+      return false;
+    }
+
+    const latestGetActiveTabId = latestCtx.getActiveTabId ?? getActiveTabId;
+    const latestGetOrderedTabs = latestCtx.getOrderedTabs ?? getOrderedTabs;
+    const latestSetActiveTabId = latestCtx.setActiveTabId ?? setActiveTabId;
+    const latestSetSessionPoppedOut = latestCtx.setSessionPoppedOut ?? setSessionPoppedOut;
+    const isActive = typeof latestGetActiveTabId === 'function' ? latestGetActiveTabId() === sessionId : true;
+
+    latestSetSessionPoppedOut(sessionId, true);
+    if (isActive) {
+      const orderedTabs = typeof latestGetOrderedTabs === 'function' ? latestGetOrderedTabs() : null;
+      let fallbackTab: string | undefined;
+      if (Array.isArray(orderedTabs) && orderedTabs.length > 0) {
+        const index = orderedTabs.indexOf(sessionId);
+        const candidate = index >= 0
+          ? (orderedTabs[index - 1] ?? orderedTabs[index + 1])
+          : orderedTabs.filter((id: string) => id !== sessionId).slice(-1)[0];
+        if (candidate && candidate !== sessionId) {
+          fallbackTab = candidate;
+        }
+      }
+      if (!fallbackTab) {
+        fallbackTab = latestSessions
+          .filter((item: TerminalSession) => item.id !== sessionId && !item.workspaceId && !item.hiddenFromTabs)
+          .slice(-1)[0]?.id ?? 'vault';
+      }
+      latestSetActiveTabId(fallbackTab);
+    }
+    return true;
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : undefined);
+  } finally {
+    inFlightMoveSessions.delete(sessionId);
+  }
+}
+
 export async function confirmIfBusyLocalTerminalImpl(getCtx: AppContextGetter, sessionIds: string[]) {
   const { netcattyBridge, sessions, t } = getCtx();
 {
@@ -766,6 +915,40 @@ export function collectBatchBusyProbeSessionIds(
   return sessionIdsToProbe;
 }
 
+/**
+ * Stamp `endTime` on open RDP/VNC `ConnectionLog` entries when remote desktop
+ * sessions close so they do not stay stuck at "Ongoing" in Connection Logs.
+ */
+export function stampRemoteDesktopSessionEndTimes(
+  getCtx: AppContextGetter,
+  closingSessionIds: readonly string[],
+): number {
+  if (!closingSessionIds.length) return 0;
+  const ctx = getCtx();
+  const sessionsList: TerminalSession[] = Array.isArray(ctx.sessions) ? ctx.sessions : [];
+  const logs = Array.isArray(ctx.connectionLogs)
+    ? ctx.connectionLogs
+    : [...getConnectionLogsSnapshot().connectionLogs];
+  const updateLog = ctx.updateConnectionLog ?? getConnectionLogsActions()?.updateConnectionLog;
+  if (!updateLog || logs.length === 0) return 0;
+
+  let stamped = 0;
+  const now = Date.now();
+  for (const sessionId of new Set(closingSessionIds)) {
+    const session = sessionsList.find((candidate) => candidate.id === sessionId);
+    const matchingLog = selectConnectionLogForTerminalDataCapture(logs, {
+      sessionId,
+      hostname: session?.hostname,
+    });
+    if (!matchingLog || matchingLog.endTime) continue;
+    const protocol = session?.protocol ?? matchingLog.protocol;
+    if (!isRemoteDesktopProtocol(protocol)) continue;
+    void Promise.resolve(updateLog(matchingLog.id, { endTime: now })).catch(() => {});
+    stamped += 1;
+  }
+  return stamped;
+}
+
 export async function closeTabsBatchImpl(getCtx: AppContextGetter, targetIds: string[]) {
   const {
     closeLogView, closeSessions, closeTabsInFlightRef, closeWorkspace,
@@ -803,6 +986,12 @@ export async function closeTabsBatchImpl(getCtx: AppContextGetter, targetIds: st
       sessions.some((session) => session.workspaceId === id && keepTabIds.has(session.id))
     ));
     const standaloneSessionIds = effectiveRegularIds.filter((id) => sessions.some((session) => session.id === id));
+    const workspaceSessionIds = effectiveRegularIds.flatMap((id) => (
+      workspaces.some((workspace) => workspace.id === id)
+        ? sessions.filter((session) => session.workspaceId === id).map((session) => session.id)
+        : []
+    ));
+    stampRemoteDesktopSessionEndTimes(getCtx, [...standaloneSessionIds, ...workspaceSessionIds]);
     if (standaloneSessionIds.length) closeSessions(standaloneSessionIds);
     for (const id of effectiveRegularIds) {
       if (workspaces.some((workspace) => workspace.id === id)) closeWorkspace(id);
@@ -825,7 +1014,7 @@ export async function closeTabsBatchImpl(getCtx: AppContextGetter, targetIds: st
 }
 
 export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string, e: KeyboardEvent) {
-  const { IS_DEV, MOVE_FOCUS_DEBOUNCE_MS, activeTabStore, addConnectionLogRef, canUseGlobalBroadcast, closePluginViewTab, closeSession, closeTabInFlightRef, closeWorkspace, collectSessionIds, confirmIfBusyLocalTerminal, createLocalTerminalWithCurrentShell, editorTabs, fromEditorTabId, handleOpenSettingsRef, handleRequestCloseEditorTabRef, isEditorTabId, isPluginViewTabId, isQuickSwitcherOpen, lastMoveFocusTimeRef, moveFocusInWorkspace, orderedTabs, resolveCloseIntent, resolveSnippetsShortcutIntent, sessions, setActiveTabId, setAddToWorkspaceDialog, setIsQuickSwitcherOpen, setNavigateToSection, settings, sftpPaneMagnificationRef, splitSessionWithCurrentShell, systemInfoRef, terminalPaneMagnificationRef, toEditorTabId, toggleBroadcast, toggleGlobalBroadcast, toggleHostTree, toggleScriptsSidePanelRef, toggleSidePanelRef, toggleWindowOpacity, workspaces } = getCtx();
+  const { IS_DEV, MOVE_FOCUS_DEBOUNCE_MS, activeTabStore, addConnectionLogRef, canUseGlobalBroadcast, closePluginViewTab, closeSession, closeTabInFlightRef, closeWorkspace, collectSessionIds, confirmIfBusyLocalTerminal, createLocalTerminalWithCurrentShell, editorTabs, fromEditorTabId, handleOpenSettingsRef, handleRequestCloseEditorTabRef, hostsById, isEditorTabId, isPluginViewTabId, isQuickSwitcherOpen, lastMoveFocusTimeRef, moveFocusInWorkspace, orderedTabs, reopenLastClosedTab, resolveCloseIntent, resolveSnippetsShortcutIntent, sessions, setActiveTabId, setAddToWorkspaceDialog, setIsQuickSwitcherOpen, setNavigateToSection, settings, sftpPaneMagnificationRef, splitSessionWithCurrentShell, systemInfoRef, terminalPaneMagnificationRef, toEditorTabId, toggleBroadcast, toggleGlobalBroadcast, toggleHostTree, toggleScriptsSidePanelRef, toggleSidePanelRef, toggleWindowOpacity, workspaces } = getCtx();
 {
     const shortcutTabs = buildNumberShortcutTabTargets({
       showSftpTab: settings.showSftpTab ?? true,
@@ -884,29 +1073,31 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
         const session = sessions.find((s) => s.id === currentId) ?? null;
         const workspace = workspaces.find((w) => w.id === currentId) ?? null;
 
-        const focusIsInsideTerminal = !!document.activeElement?.closest('[data-session-id]');
-
         const intent = resolveCloseIntent({
           activeTabId: currentId,
           workspace: workspace ? { id: workspace.id, focusedSessionId: workspace.focusedSessionId } : null,
           sessionForTab: session,
-          focusIsInsideTerminal,
         });
 
         closeTabInFlightRef.current = true;
         (async () => {
           try {
             switch (intent.kind) {
-              case 'closeTerminal':
               case 'closeSingleTab': {
                 const ok = await confirmIfBusyLocalTerminal([intent.sessionId]);
-                if (ok) closeSession(intent.sessionId);
+                if (ok) {
+                  stampRemoteDesktopSessionEndTimes(getCtx, [intent.sessionId]);
+                  closeSession(intent.sessionId);
+                }
                 return;
               }
               case 'closeWorkspace': {
                 const ids = sessions.filter((s) => s.workspaceId === intent.workspaceId).map((s) => s.id);
                 const ok = await confirmIfBusyLocalTerminal(ids);
-                if (ok) closeWorkspace(intent.workspaceId);
+                if (ok) {
+                  stampRemoteDesktopSessionEndTimes(getCtx, ids);
+                  closeWorkspace(intent.workspaceId);
+                }
                 return;
               }
               case 'noop':
@@ -941,12 +1132,20 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
                 : aliveIds[0];
               if (focusedId) {
                 const ok = await confirmIfBusyLocalTerminal([focusedId]);
-                if (ok) closeSession(focusedId);
+                if (ok) {
+                  stampRemoteDesktopSessionEndTimes(getCtx, [focusedId]);
+                  // The pane shortcut closes the tab when only one pane remains.
+                  if (aliveIds.length === 1) closeWorkspace(workspace.id);
+                  else closeSession(focusedId);
+                }
               }
             } else if (session) {
               // Standalone session tab — close the session
               const ok = await confirmIfBusyLocalTerminal([session.id]);
-              if (ok) closeSession(session.id);
+              if (ok) {
+                stampRemoteDesktopSessionEndTimes(getCtx, [session.id]);
+                closeSession(session.id);
+              }
             }
           } finally {
             closeTabInFlightRef.current = false;
@@ -971,6 +1170,39 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
         });
         break;
       }
+      case 'reopenClosedTab': {
+        const reopened = reopenLastClosedTab?.({
+          availableHostIds: hostsById ? new Set(hostsById.keys()) : undefined,
+          hostsById,
+        });
+        if (reopened && addConnectionLogRef?.current) {
+          const reopenedSessions = reopened.kind === 'session'
+            ? [reopened.session]
+            : reopened.sessions;
+          const localUsername = systemInfoRef?.current?.username ?? '';
+          const localHostname = systemInfoRef?.current?.hostname ?? '';
+          const startTime = Date.now();
+          for (const reopenedSession of reopenedSessions) {
+            addConnectionLogRef.current({
+              sessionId: reopenedSession.id,
+              hostId: reopenedSession.protocol === 'local' && reopenedSession.hostId === 'local-terminal'
+                ? ''
+                : reopenedSession.hostId,
+              hostLabel: reopenedSession.hostLabel,
+              hostname: reopenedSession.hostname,
+              username: reopenedSession.protocol === 'local'
+                ? localUsername
+                : reopenedSession.username,
+              protocol: reopenedSession.protocol || 'ssh',
+              startTime,
+              localUsername,
+              localHostname,
+              saved: false,
+            });
+          }
+        }
+        break;
+      }
       case 'openHosts':
         setActiveTabId('vault');
         break;
@@ -991,6 +1223,17 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
         // button, but without having to open QS first.
         setAddToWorkspaceDialog({ mode: 'create' });
         break;
+      case 'addSessionToWorkspace': {
+        // Open the same append-mode picker the workspace tab context menu
+        // uses, targeting the currently active workspace. A standalone tab
+        // (or vault/settings) has no workspace to append into, so return false
+        // to leave the chord for the active surface or terminal.
+        const currentId = activeTabStore.getActiveTabId();
+        const activeWs = (workspaces ?? []).find((w) => w.id === currentId);
+        if (!activeWs || typeof setAddToWorkspaceDialog !== 'function') return false;
+        setAddToWorkspaceDialog({ mode: 'append', workspaceId: activeWs.id });
+        return true;
+      }
       case 'portForwarding':
         // Navigate to vault and open port forwarding section
         setActiveTabId('vault');
@@ -1217,7 +1460,11 @@ export function handleConnectToHostImpl(getCtx: AppContextGetter, host: Host, hi
       // Local-shell vault hosts carry no SSH credentials, so log the system
       // user like local terminals do (see handleCreateLocalTerminalImpl)
       // instead of 'root' or an inherited group SSH username.
-      username: protocol === 'local' ? username : (resolvedAuth.username || 'root'),
+      username: protocol === 'local'
+        ? username
+        : isRemoteDesktopProtocol(protocol)
+          ? (effectiveHost.username || '')
+          : (resolvedAuth.username || 'root'),
       protocol,
       ...getLogHostVisualSnapshot(effectiveHost),
       startTime: Date.now(),
@@ -1227,6 +1474,102 @@ export function handleConnectToHostImpl(getCtx: AppContextGetter, host: Host, hi
     });
     return sessionId;
   }
+}
+
+export function handleConnectRemoteDesktopImpl(
+  getCtx: AppContextGetter,
+  host: Host,
+  protocol: RemoteDesktopProtocol,
+  options?: { splitFromSessionId?: string },
+) {
+  const { addConnectionLog, connectToHostRemoteDesktop, identities, resolveEffectiveHost, systemInfoRef } = getCtx();
+  const effectiveHost = resolveEffectiveHost(host);
+  const spec = resolveRemoteDesktopConnectionSpec(effectiveHost, protocol, identities ?? []);
+  const sessionId = connectToHostRemoteDesktop(effectiveHost, protocol, options);
+  if (!sessionId) return null;
+  const { username: localUsername, hostname: localHostname } = systemInfoRef.current;
+  addConnectionLog({
+    sessionId,
+    hostId: host.id,
+    hostLabel: spec.isCompanion ? `${spec.label} (${protocol.toUpperCase()})` : spec.label,
+    hostname: spec.hostHostname,
+    username: spec.username,
+    protocol,
+    ...getLogHostVisualSnapshot(effectiveHost),
+    startTime: Date.now(),
+    localUsername,
+    localHostname,
+    saved: false,
+  });
+  return sessionId;
+}
+
+export async function handleOpenSystemRemoteDesktopImpl(
+  getCtx: AppContextGetter,
+  host: Host,
+  protocol: RemoteDesktopProtocol,
+  rawRdpContent?: string,
+) {
+  const {
+    groupConfigs,
+    hosts,
+    identities,
+    keys,
+    knownHosts,
+    netcattyBridge,
+    proxyProfiles,
+    resolveEffectiveHost,
+    toast,
+  } = getCtx();
+  const rdBridge = netcattyBridge.get()?.remoteDesktop;
+  if (!rdBridge?.openSystemClient) {
+    toast?.error?.('System remote desktop launch is unavailable');
+    return { ok: false };
+  }
+  const effectiveHost = resolveEffectiveHost(host);
+  const chainHosts = resolveTerminalChainHosts({
+    host: effectiveHost,
+    hosts: hosts ?? [],
+    groupConfigs: groupConfigs ?? [],
+    proxyProfiles: proxyProfiles ?? [],
+  });
+  const payload = buildSystemRemoteDesktopPayload({
+    host: effectiveHost,
+    protocol,
+    chainHosts,
+    keys: keys ?? [],
+    identities: identities ?? [],
+    knownHosts: knownHosts ?? [],
+    rawRdpContent,
+  });
+  try {
+    const result = await rdBridge.openSystemClient(payload);
+    if (!result?.ok) {
+      toast?.error?.(result?.error || 'Failed to open system remote desktop client');
+    }
+    return result;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to open system remote desktop client';
+    toast?.error?.(message);
+    return { ok: false, error: message };
+  }
+}
+
+export function startRestoredSessionConnectionLogImpl(getCtx: AppContextGetter, session: TerminalSession) {
+  const { addConnectionLog, systemInfoRef } = getCtx();
+  const { username, hostname } = systemInfoRef.current;
+  addConnectionLog({
+    sessionId: session.id,
+    hostId: session.hostId,
+    hostLabel: session.hostLabel,
+    hostname: session.hostname,
+    username: session.username,
+    protocol: session.protocol || 'ssh',
+    startTime: Date.now(),
+    localUsername: username,
+    localHostname: hostname,
+    saved: false,
+  });
 }
 
 export async function handleTerminalDataCaptureImpl(getCtx: AppContextGetter, sessionId: string, data: string) {
@@ -1248,10 +1591,16 @@ export async function handleTerminalDataCaptureImpl(getCtx: AppContextGetter, se
       // The IndexedDB replay write commits asynchronously. Waiting here keeps
       // a crash during session teardown from dropping the newest capture any
       // more often than the old synchronous localStorage write.
-      await updateConnectionLog(matchingLog.id, {
-        endTime: Date.now(),
-        terminalData: data,
-      });
+      const isRemoteDesktopLog = isRemoteDesktopProtocol(session?.protocol ?? matchingLog.protocol);
+      await updateConnectionLog(
+        matchingLog.id,
+        isRemoteDesktopLog && !data
+          ? { endTime: Date.now() }
+          : {
+              endTime: Date.now(),
+              terminalData: data,
+            },
+      );
       if (IS_DEV) console.log('[handleTerminalDataCapture] Updated log with terminalData');
 
       // Auto-save is now handled by real-time streaming in the main process
@@ -1273,38 +1622,57 @@ export function hasMultipleProtocolsImpl(getCtx: AppContextGetter, host: Host) {
     // SSH/Telnet pickers driven by an inherited group Telnet flag. Hosts
     // without an explicit protocol are legacy SSH entries.
     const effective = resolveEffectiveHost(host);
-    const effectiveProtocol = effective.protocol ?? 'ssh';
-    return effectiveProtocol === 'ssh' && Boolean(effective.telnetEnabled);
+    return shouldPromptHostProtocolOnConnect(effective);
   }
 }
 
 export function handleHostConnectWithProtocolCheckImpl(getCtx: AppContextGetter, host: Host) {
-  const { handleConnectToHost, hasMultipleProtocols, resolveEffectiveHost, setIsQuickSwitcherOpen, setProtocolSelectHost, setQuickSearch } = getCtx();
+  const { handleConnectToHost, hasMultipleProtocols, resolveEffectiveHost, setIsQuickSwitcherOpen, setProtocolSelectHost } = getCtx();
 {
     if (hasMultipleProtocols(host)) {
       setProtocolSelectHost(resolveEffectiveHost(host));
       setIsQuickSwitcherOpen(false);
-      setQuickSearch('');
     } else {
       handleConnectToHost(host);
       setIsQuickSwitcherOpen(false);
-      setQuickSearch('');
     }
   }
 }
 
-export function handleProtocolSelectImpl(getCtx: AppContextGetter, protocol: HostProtocol, port: number) {
-  const { handleConnectToHost, protocolSelectHost, setProtocolSelectHost } = getCtx();
+export function handleProtocolSelectImpl(
+  getCtx: AppContextGetter,
+  protocol: HostProtocol,
+  port: number,
+  rememberDefault?: boolean,
+) {
+  const {
+    handleConnectToHost,
+    handleConnectRemoteDesktop,
+    protocolSelectHost,
+    setProtocolSelectHost,
+    updateHosts,
+  } = getCtx();
 {
     if (protocolSelectHost) {
-      const hostWithProtocol: Host = {
-        ...protocolSelectHost,
-        protocol: (protocol === 'mosh' || protocol === 'et') ? 'ssh' : protocol,
-        port,
-        moshEnabled: protocol === 'mosh',
-        etEnabled: protocol === 'et',
-      };
-      handleConnectToHost(hostWithProtocol);
+      if (
+        rememberDefault &&
+        typeof updateHosts === 'function' &&
+        (protocol === 'ssh' || protocol === 'mosh' || protocol === 'et' || protocol === 'rdp' || protocol === 'vnc' || protocol === 'telnet')
+      ) {
+        updateHosts((prev: Host[]) =>
+          prev.map((h) =>
+            h.id === protocolSelectHost.id
+              ? applyHostDefaultConnectProtocol(h, protocol)
+              : h,
+          ),
+        );
+      }
+      const dispatch = buildHostForProtocolOverride(protocolSelectHost, protocol, port);
+      if (dispatch.mode === 'remoteDesktop' && typeof handleConnectRemoteDesktop === 'function') {
+        handleConnectRemoteDesktop(dispatch.host, dispatch.protocol);
+      } else {
+        handleConnectToHost(dispatch.host);
+      }
       setProtocolSelectHost(null);
     }
   }

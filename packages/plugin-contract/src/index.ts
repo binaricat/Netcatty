@@ -24,6 +24,7 @@ export {
   PLUGIN_SYNC_MAX_REVISION_LENGTH,
   PLUGIN_TERMINAL_INTERCEPTOR_MAX_CHUNK_BYTES,
   PLUGIN_TERMINAL_INTERCEPTOR_MAX_WINDOW_BYTES,
+  PLUGIN_VIEW_OPEN_MAX_PARAMS_BYTES,
   PLUGIN_WIRE_MAX_SAFE_INTEGER,
 } from "./generated/plugin-contract-limits.js";
 export {
@@ -55,15 +56,24 @@ export { inspectPluginBrandIcon, PLUGIN_BRAND_ICON_FEATURE, PLUGIN_BRAND_ICON_MA
 export const PLUGIN_NETWORK_CREDENTIAL_LEASE_FEATURE = "network.credential-lease" as const satisfies import("./generated/plugin-contract.js").NetworkCredentialLeaseFeature;
 export const PLUGIN_BYTE_STREAM_FEATURE = "network.byte-streams" as const satisfies import("./generated/plugin-contract.js").ByteStreamFeature;
 export const PLUGIN_AI_MODEL_INVOCATION_FEATURE = "ai.model-invocation" as const satisfies import("./generated/plugin-contract.js").PluginAIModelInvocationFeature;
+export const PLUGIN_AI_SIDEBAR_TOOLS_FEATURE = "ai.sidebar-tools" as const satisfies import("./generated/plugin-contract.js").PluginAISidebarToolsFeature;
 export const PLUGIN_AGENT_SESSIONS_FEATURE = "ai.agent-sessions" as const satisfies import("./generated/plugin-contract.js").PluginAgentFeature;
 export const PLUGIN_AGENT_CAPABILITIES = ["session.environment", "terminal.execute", "terminal.start", "terminal.poll", "terminal.stop", "harness.terminal.read_context"] as const satisfies import("./generated/plugin-contract.js").PluginAgentCapabilities;
 export const PLUGIN_SELECTED_CONTEXT_FEATURE = "context.selected-read" as const satisfies import("./generated/plugin-contract.js").PluginSelectedContextFeature;
 
 export const PLUGIN_HOST_INTERACTION_FEATURE = "host.interactions" as const satisfies import("./generated/plugin-contract.js").HostInteractionFeature;
 export const PLUGIN_HOST_VAULT_FEATURE = "vault.host-actions" as const satisfies import("./generated/plugin-contract.js").HostVaultFeature;
+export const PLUGIN_HOST_VAULT_EXEC_FEATURE = "vault.host-exec" as const satisfies import("./generated/plugin-contract.js").HostVaultExecFeature;
+export const PLUGIN_HOST_VAULT_PROBE_FEATURE = "vault.host-probe" as const satisfies import("./generated/plugin-contract.js").HostVaultProbeFeature;
+export const PLUGIN_HOST_VAULT_SFTP_FEATURE = "vault.host-sftp" as const satisfies import("./generated/plugin-contract.js").HostVaultSftpFeature;
+export const PLUGIN_HOST_PORT_FORWARD_FEATURE = "vault.port-forwarding" as const satisfies import("./generated/plugin-contract.js").HostPortForwardFeature;
+export const PLUGIN_HOST_SNIPPETS_FEATURE = "vault.snippets" as const satisfies import("./generated/plugin-contract.js").HostSnippetsFeature;
+export const PLUGIN_TERMINAL_SESSION_CONTROL_FEATURE = "terminal.session-control" as const satisfies import("./generated/plugin-contract.js").TerminalSessionControlFeature;
+export const PLUGIN_WORKSPACE_TABS_FEATURE = "workspace.tabs" as const satisfies import("./generated/plugin-contract.js").WorkspaceTabsFeature;
 
 export const PLUGIN_VAULT_PAGES_FEATURE = "views.vault-pages" as const satisfies import("./generated/plugin-contract.js").VaultPagesFeature;
 export const PLUGIN_TERMINAL_SIDEBAR_FEATURE = "views.terminal-sidebar" as const satisfies import("./generated/plugin-contract.js").TerminalSidebarFeature;
+export const PLUGIN_VIEW_BADGES_FEATURE = "views.badges" as const satisfies import("./generated/plugin-contract.js").ViewBadgesFeature;
 export const PLUGIN_INTERACTIVE_COMMAND_FEATURE = "commands.interactive" as const satisfies import("./generated/plugin-contract.js").InteractiveCommandFeature;
 
 export const PLUGIN_THEME_PACK_FEATURE = "appearance.theme-packs" as const satisfies import("./generated/plugin-contract.js").ThemePackFeature;
@@ -72,3 +82,5 @@ export const PLUGIN_TERMINAL_SELECTION_SHARING_FEATURE = "terminal.selection-sha
 
 export const PLUGIN_TERMINAL_INPUT_DRAFT_FEATURE = "terminal.input-drafts" as const satisfies import("./generated/plugin-contract.js").TerminalInputDraftFeature;
 export const PLUGIN_FILESYSTEM_DIRECTORY_ENUMERATION_FEATURE = "filesystem.directory-enumeration" as const satisfies import("./generated/plugin-contract.js").FilesystemDirectoryEnumerationFeature;
+
+export const PLUGIN_HOST_BYTE_STREAM_FEATURE = "network.host-byte-streams" as const satisfies import("./generated/plugin-contract.js").HostByteStreamFeature;

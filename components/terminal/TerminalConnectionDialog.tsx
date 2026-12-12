@@ -15,6 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { TerminalAuthDialog, TerminalAuthDialogProps } from './TerminalAuthDialog';
 import { TerminalConnectionProgress, TerminalConnectionProgressProps } from './TerminalConnectionProgress';
 import { HostKeyInfo, TerminalHostKeyVerification } from './TerminalHostKeyVerification';
+import { useAnimatedConnectionProgress } from './connectionTicker';
 import {
     resolveDisconnectedDialogTerminalRoot,
     restoreTerminalFocusFromDisconnectedDialog,
@@ -27,7 +28,28 @@ export interface ChainProgress {
     currentHop: number;
     totalHops: number;
     currentHostLabel: string;
+    /** host:port of the hop being connected; falls back to the target's address. */
+    currentHostAddress?: string;
 }
+
+/**
+ * Address line under the "Chain X of Y" heading. Jump hops are always SSH, so
+ * they show the hop's own address; the final hop keeps the target's
+ * protocol-aware line (Mosh/ET/Telnet ports differ from the SSH port).
+ */
+export const resolveChainProgressAddressLine = (
+    chainProgress: Pick<ChainProgress, 'currentHop' | 'totalHops' | 'currentHostAddress'>,
+    host: Pick<Host, 'hostname'>,
+    protocolInfo: { i18nKey: string; showPort: boolean; port: number },
+    t: (key: string) => string,
+): string => {
+    const isJumpHop = chainProgress.currentHop < chainProgress.totalHops;
+    if (isJumpHop && chainProgress.currentHostAddress) {
+        return `${t('terminal.connection.protocol.ssh')} ${chainProgress.currentHostAddress}`;
+    }
+    const address = protocolInfo.showPort ? formatHostPort(host.hostname, protocolInfo.port) : host.hostname;
+    return `${t(protocolInfo.i18nKey)} ${address}`;
+};
 
 export interface TerminalConnectionDialogProps {
     host: Host;
@@ -35,6 +57,8 @@ export interface TerminalConnectionDialogProps {
     restoreState?: 'restored-disconnected';
     error: string | null;
     progressValue: number;
+    /** Animate indeterminate progress locally from `progressValue` (terminal connects). */
+    progressAnimating?: boolean;
     chainProgress: ChainProgress | null;
     needsAuth: boolean;
     showLogs: boolean;
@@ -52,12 +76,35 @@ export interface TerminalConnectionDialogProps {
         onContinue: () => void;
         onAddAndContinue: () => void;
     };
+    /** Optional protocol override when testing companion RDP/VNC on an SSH host. */
+    protocolOverride?: 'ssh' | 'rdp' | 'vnc';
+    /** Optional structured summary block shown when status === 'connected'. */
+    summaryContent?: React.ReactNode;
     // Progress props
     progressProps: Omit<TerminalConnectionProgressProps, 'status' | 'error' | 'showLogs' | 'showEnterReconnectHint'>;
 }
 
 // Helper to get protocol display info
-const getProtocolInfo = (host: Host): { i18nKey: string; showPort: boolean; port: number } => {
+const getProtocolInfo = (
+    host: Host,
+    protocolOverride?: 'ssh' | 'rdp' | 'vnc',
+): { i18nKey: string; fallbackLabel?: string; showPort: boolean; port: number } => {
+    if (protocolOverride === 'rdp') {
+        return {
+            i18nKey: '',
+            fallbackLabel: 'RDP',
+            showPort: true,
+            port: host.rdpConfig?.port || (host.protocol === 'rdp' ? host.port : undefined) || 3389,
+        };
+    }
+    if (protocolOverride === 'vnc') {
+        return {
+            i18nKey: '',
+            fallbackLabel: 'VNC',
+            showPort: true,
+            port: host.vncConfig?.port || (host.protocol === 'vnc' ? host.port : undefined) || 5900,
+        };
+    }
     // Check moshEnabled first since mosh uses protocol: "ssh" with moshEnabled: true
     if (host.moshEnabled) {
         return { i18nKey: 'terminal.connection.protocol.mosh', showPort: true, port: host.port || 22 };
@@ -80,6 +127,10 @@ const getProtocolInfo = (host: Host): { i18nKey: string; showPort: boolean; port
         case 'telnet':
             // Telnet uses telnetPort, not port (which is SSH port)
             return { i18nKey: 'terminal.connection.protocol.telnet', showPort: true, port: resolveTelnetPort(host) };
+        case 'rdp':
+            return { i18nKey: '', fallbackLabel: 'RDP', showPort: true, port: host.rdpConfig?.port || host.port || 3389 };
+        case 'vnc':
+            return { i18nKey: '', fallbackLabel: 'VNC', showPort: true, port: host.vncConfig?.port || host.port || 5900 };
         case 'mosh':
             return { i18nKey: 'terminal.connection.protocol.mosh', showPort: true, port: host.port || 22 };
         case 'serial':
@@ -95,7 +146,8 @@ export const TerminalConnectionDialog: React.FC<TerminalConnectionDialogProps> =
     status,
     restoreState,
     error,
-    progressValue,
+    progressValue: progressBaseValue,
+    progressAnimating = false,
     chainProgress,
     needsAuth,
     showLogs,
@@ -106,14 +158,18 @@ export const TerminalConnectionDialog: React.FC<TerminalConnectionDialogProps> =
     showEnterReconnectHint,
     isFocusedPane,
     hostKeyVerification,
+    protocolOverride,
+    summaryContent,
     progressProps,
 }) => {
     const { t } = useI18n();
+    const progressValue = useAnimatedConnectionProgress(progressBaseValue, progressAnimating);
     const hasError = Boolean(error);
     const isRestoredDisconnected = status === 'disconnected' && restoreState === 'restored-disconnected';
     const isConnecting = status === 'connecting';
     const canDismissDisconnected = status === 'disconnected' && !needsAuth && !!onDismissDisconnected;
-    const protocolInfo = getProtocolInfo(host);
+    const protocolInfo = getProtocolInfo(host, protocolOverride);
+    const protocolLabel = protocolInfo.i18nKey ? t(protocolInfo.i18nKey) : (protocolInfo.fallbackLabel ?? '');
     const isVerifyingHostKey = Boolean(hostKeyVerification);
     const isHostKeyChanged = hostKeyVerification?.hostKeyInfo.status === 'changed';
     const shouldCompleteProgress = hasError || (!isConnecting && !needsAuth);
@@ -299,7 +355,7 @@ export const TerminalConnectionDialog: React.FC<TerminalConnectionDialogProps> =
                                         className="text-[10px] font-mono truncate"
                                         style={{ color: 'color-mix(in srgb, var(--terminal-ui-fg, var(--foreground)) 58%, transparent)' }}
                                     >
-                                        {t(protocolInfo.i18nKey)} {protocolInfo.showPort ? formatHostPort(host.hostname, protocolInfo.port) : host.hostname}
+                                        {resolveChainProgressAddressLine(chainProgress, host, protocolInfo, t)}
                                     </div>
                                 </>
                             ) : (
@@ -309,7 +365,7 @@ export const TerminalConnectionDialog: React.FC<TerminalConnectionDialogProps> =
                                         className="text-[10px] font-mono truncate"
                                         style={{ color: 'color-mix(in srgb, var(--terminal-ui-fg, var(--foreground)) 58%, transparent)' }}
                                     >
-                                        {t(protocolInfo.i18nKey)} {protocolInfo.showPort ? formatHostPort(host.hostname, protocolInfo.port) : host.hostname}
+                                        {protocolLabel} {protocolInfo.showPort ? formatHostPort(host.hostname, protocolInfo.port) : host.hostname}
                                     </div>
                                 </>
                             )}
@@ -439,6 +495,7 @@ export const TerminalConnectionDialog: React.FC<TerminalConnectionDialogProps> =
                                 </div>
                             </div>
                         )}
+                        {status === 'connected' && summaryContent}
                         <TerminalConnectionProgress
                             status={status}
                             error={error}

@@ -1,51 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
+import { readTitleNamingPreference } from './titleNamingPreference';
 import {
-  STORAGE_KEY_AI_PROVIDERS,
-  STORAGE_KEY_AI_ACTIVE_PROVIDER,
-  STORAGE_KEY_AI_ACTIVE_MODEL,
-  STORAGE_KEY_AI_PERMISSION_MODE,
-  STORAGE_KEY_AI_TOOL_INTEGRATION_MODE,
   STORAGE_KEY_AI_HOST_PERMISSIONS,
-  STORAGE_KEY_AI_EXTERNAL_AGENTS,
-  STORAGE_KEY_AI_DEFAULT_AGENT,
-  STORAGE_KEY_AI_COMMAND_BLOCKLIST,
-  STORAGE_KEY_AI_COMMAND_TIMEOUT,
-  STORAGE_KEY_AI_RESPONSE_IDLE_TIMEOUT,
-  STORAGE_KEY_AI_MAX_ITERATIONS,
   STORAGE_KEY_AI_SESSIONS,
+  STORAGE_KEY_AI_SESSIONS_OVERFLOW,
+  STORAGE_KEY_AI_SESSIONS_DISK_OVERFLOW,
   STORAGE_KEY_AI_ACTIVE_SESSION_MAP,
   STORAGE_KEY_AI_AGENT_MODEL_MAP,
   STORAGE_KEY_AI_AGENT_PROVIDER_MAP,
   STORAGE_KEY_AI_AGENT_THINKING_MAP,
-  STORAGE_KEY_AI_WEB_SEARCH,
-  STORAGE_KEY_AI_QUICK_MESSAGES,
   STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS,
+  STORAGE_KEY_UI_LANGUAGE,
 } from '../../infrastructure/config/storageKeys';
-import type { AIQuickMessage } from '../../infrastructure/ai/quickMessages';
-import { sanitizeQuickMessages } from '../../infrastructure/ai/quickMessages';
 import type {
   AIDraft,
   AISessionContextCompaction,
   AISession,
-  AIPermissionMode,
-  AIToolIntegrationMode,
-  ProviderConfig,
   HostAIPermission,
-  ExternalAgentConfig,
   ChatMessage,
   AISessionScope,
-  WebSearchConfig,
-} from '../../infrastructure/ai/types';
-import {
-  DEFAULT_COMMAND_TIMEOUT_SECONDS,
-  DEFAULT_RESPONSE_IDLE_TIMEOUT_SECONDS,
-  normalizeCommandTimeoutSeconds,
-  normalizeResponseIdleTimeoutSeconds,
+  ProviderConfig,
 } from '../../infrastructure/ai/types';
 import {
   activateDraftView,
   clearScopeDraftState,
+  clearSessionViewsForSession,
+  demoteImplicitSourceViewsForSession,
   draftsByScopeEqualIgnoringAllComposerText,
   ensureDraftForScopeState,
   pruneStaleSessionPanelViews,
@@ -53,7 +34,7 @@ import {
   setSessionView,
   updateDraftForScope,
 } from './aiDraftState';
-import { convertFilesToUploads } from './useFileUpload';
+import { convertFilesToUploads, type ConvertFilesResult } from './useFileUpload';
 import { removeProviderReferences } from './aiProviderCleanup';
 import { publishAISessionsSnapshot } from './aiSessionsStore';
 import { planSessionFork } from '../../domain/aiSessionFork';
@@ -64,17 +45,23 @@ import {
   bumpDraftUploadGeneration,
   cleanupDeletedAIChatSessions,
   cleanupOrphanedAISessions,
-  latestAIActiveTargetIdsSnapshot,
-  getAIBridge,
   flushBackupMirror,
+  getAIBridge,
   getDraftUploadGeneration,
+  getPersistedAiSessionsSnapshot,
+  isAiSessionsHydrationComplete,
   latestAIActiveSessionMapSnapshot,
+  latestAIActiveTargetIdsSnapshot,
   latestAIDraftsByScopeSnapshot,
   latestAIPanelViewByScopeSnapshot,
   latestAISessionsSnapshot,
+  markAiSessionsHydrationComplete,
   prepareRestoredSessions,
-  scheduleBackupMirror,
+  readAiSessionMessageCap,
   rebindActiveSessionMap,
+  scheduleBackupMirror,
+  seedLastPersistedSessions,
+  setAiSessionsBackupRecoveryPending,
   writeSessionsForStorage,
   setLatestAIActiveSessionMapSnapshot,
   setLatestAIDraftsByScopeSnapshot,
@@ -84,16 +71,27 @@ import {
   type PanelViewByScope,
 } from './aiStateSnapshots';
 import {
+  AI_SESSIONS_IDB_VERSION,
+  AI_SESSIONS_META_LAST_WRITE_KEY,
+  AI_SESSIONS_META_SCHEMA_VERSION_KEY,
+  idbGetAllSessions,
+  idbPutMeta,
+  idbPutSessions,
+  loadOrMigrateAiSessions,
+  mirrorActiveSessionMapToIdb,
+  openAiSessionsIdb,
+  publishAiSessionsIdbChange,
+  readActiveSessionMapFromIdb,
+  subscribeAiSessionsIdbChange,
+} from './aiSessionIdbStorage';
+import {
   isMissingOrCorruptSessionsStore,
   mergeImportedSessions,
   parseBackupSessions,
   readLiveSessionsArray,
 } from './aiSessionsBackup';
 import { AI_STATE_CHANGED_EVENT, emitAIStateChanged } from './aiStateEvents';
-import {
-  persistCommandBlocklistSetting,
-  readCommandBlocklistSetting,
-} from './commandBlocklistSettings';
+import { useSharedAISettingsState } from './useAISettingsState';
 import {
   handoffDissolvedWorkspaceAIScope,
   retargetWorkspaceActiveChatAfterMemberLoss,
@@ -103,85 +101,54 @@ import {
   buildUndoLastTurnBranch,
   type UndoLastTurnRestoredDraft,
 } from '../../domain/aiUndoLastTurn';
+import {
+  applySessionTitleIfCurrent,
+  buildFallbackTitle,
+  canAutoTitleSession,
+  resolveEffectiveTitleModelConfig,
+} from '../../domain/aiSessionTitle';
+import type { generateSessionLlmTitle as GenerateSessionLlmTitleFn } from '../../infrastructure/ai/sessionTitleGeneration';
 
+export type RegenerateSessionTitleResult =
+  | { status: 'updated'; title: string }
+  | { status: 'unchanged'; title: string }
+  | { status: 'busy' }
+  | { status: 'no-model' }
+  | { status: 'empty' }
+  | { status: 'error'; error: string };
 
-function providerPatchIsNoop(
-  current: ProviderConfig,
-  updates: Partial<ProviderConfig>,
-): boolean {
-  for (const key of Object.keys(updates) as Array<keyof ProviderConfig>) {
-    const nextValue = updates[key];
-    const prevValue = current[key];
-    if (nextValue === prevValue) continue;
-    if (key === 'modelContextWindows') {
-      const prevWindows = (prevValue ?? {}) as Record<string, number>;
-      const nextWindows = (nextValue ?? {}) as Record<string, number>;
-      const nextKeys = Object.keys(nextWindows);
-      if (nextKeys.length !== Object.keys(prevWindows).length) return false;
-      if (nextKeys.some((modelId) => prevWindows[modelId] !== nextWindows[modelId])) return false;
-      continue;
-    }
-    return false;
+function readConfiguredUiLanguage(): string | undefined {
+  try {
+    const stored = localStorageAdapter.readString(STORAGE_KEY_UI_LANGUAGE);
+    if (stored && stored.trim()) return stored.trim();
+  } catch {
+    // Ignore storage read errors.
   }
-  return true;
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string' && navigator.language.trim()) {
+    return navigator.language.trim();
+  }
+  return undefined;
 }
 
-export function useAIState() {
-  // ── Provider Config ──
-  const [providers, setProvidersRaw] = useState<ProviderConfig[]>(() =>
-    localStorageAdapter.read<ProviderConfig[]>(STORAGE_KEY_AI_PROVIDERS) ?? []
-  );
-  const [activeProviderId, setActiveProviderIdRaw] = useState<string>(() =>
-    localStorageAdapter.readString(STORAGE_KEY_AI_ACTIVE_PROVIDER) ?? ''
-  );
-  const [activeModelId, setActiveModelIdRaw] = useState<string>(() =>
-    localStorageAdapter.readString(STORAGE_KEY_AI_ACTIVE_MODEL) ?? ''
-  );
+export interface UseAIStateOptions {
+  /** Optional test injection for one-shot LLM title generation. */
+  generateSessionTitle?: typeof GenerateSessionLlmTitleFn;
+}
 
-  // ── Permission Model ──
-  const [globalPermissionMode, setGlobalPermissionModeRaw] = useState<AIPermissionMode>(() => {
-    const stored = localStorageAdapter.readString(STORAGE_KEY_AI_PERMISSION_MODE);
-    if (stored === 'observer' || stored === 'confirm' || stored === 'auto') return stored;
-    return 'confirm';
-  });
-  const [toolIntegrationMode, setToolIntegrationModeRaw] = useState<AIToolIntegrationMode>(() => {
-    const stored = localStorageAdapter.readString(STORAGE_KEY_AI_TOOL_INTEGRATION_MODE);
-    return stored === 'skills' ? 'skills' : 'mcp';
-  });
+export function useAIState(options?: UseAIStateOptions) {
   const [hostPermissions, setHostPermissionsRaw] = useState<HostAIPermission[]>(() =>
     localStorageAdapter.read<HostAIPermission[]>(STORAGE_KEY_AI_HOST_PERMISSIONS) ?? []
   );
 
-  // ── External Agents ──
-  const [externalAgents, setExternalAgentsRaw] = useState<ExternalAgentConfig[]>(() =>
-    localStorageAdapter.read<ExternalAgentConfig[]>(STORAGE_KEY_AI_EXTERNAL_AGENTS) ?? []
-  );
-  const [defaultAgentId, setDefaultAgentIdRaw] = useState<string>(() =>
-    localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? 'catty'
-  );
-
-  // ── Safety Settings ──
-  const [commandBlocklist, setCommandBlocklistRaw] = useState<string[]>(readCommandBlocklistSetting);
-  const [commandTimeout, setCommandTimeoutRaw] = useState<number>(() =>
-    normalizeCommandTimeoutSeconds(
-      localStorageAdapter.readNumber(STORAGE_KEY_AI_COMMAND_TIMEOUT) ?? DEFAULT_COMMAND_TIMEOUT_SECONDS,
-    )
-  );
-  const [responseIdleTimeout, setResponseIdleTimeoutRaw] = useState<number>(() =>
-    normalizeResponseIdleTimeoutSeconds(
-      localStorageAdapter.readNumber(STORAGE_KEY_AI_RESPONSE_IDLE_TIMEOUT)
-        ?? DEFAULT_RESPONSE_IDLE_TIMEOUT_SECONDS,
-    )
-  );
-  const [maxIterations, setMaxIterationsRaw] = useState<number>(() =>
-    localStorageAdapter.readNumber(STORAGE_KEY_AI_MAX_ITERATIONS) ?? 20
-  );
-
   // ── Sessions ──
-  const [sessions, setSessionsRaw] = useState<AISession[]>(() =>
-    latestAISessionsSnapshot
-      ?? readLiveSessionsArray(localStorageAdapter.readString(STORAGE_KEY_AI_SESSIONS))
-  );
+  // Memory-only initial state: the primary store is IndexedDB and loads
+  // asynchronously in the boot effect below (issue #4123). The legacy
+  // localStorage key is read-only fallback and must not pre-seed stale data.
+  const [sessions, setSessionsRaw] = useState<AISession[]>(() => latestAISessionsSnapshot ?? []);
+  // Issue #4125 review P2②: flips true when the boot load settles. The
+  // active-pointer validation effect waits for it — the initially-empty
+  // in-memory session array must never null the persisted pointers.
+  const [sessionsHydrated, setSessionsHydrated] = useState(() => isAiSessionsHydrationComplete());
   // An explicit empty array is authoritative, even if the backup is stale.
   // Only a missing or corrupt store can be restored from disk.
   useEffect(() => {
@@ -189,48 +156,159 @@ export function useAIState() {
     return () => window.removeEventListener('beforeunload', flushBackupMirror);
   }, []);
   useEffect(() => {
-    const liveRaw = localStorageAdapter.readString(STORAGE_KEY_AI_SESSIONS);
-    if (!isMissingOrCorruptSessionsStore(liveRaw)) {
-      if (readLiveSessionsArray(liveRaw).length > 0 && liveRaw != null) scheduleBackupMirror(liveRaw);
-      return;
-    }
-    if (latestAISessionsSnapshot && latestAISessionsSnapshot.length > 0) return;
-    const bridge = getAIBridge();
-    if (!bridge?.aiSessionsBackupReadLatest) return;
     let cancelled = false;
+    let cleanupAfterHydration = false;
     void (async () => {
       try {
-        const liveRaw = localStorageAdapter.readString(STORAGE_KEY_AI_SESSIONS);
-        if (!isMissingOrCorruptSessionsStore(liveRaw)) return;
+        // 1. IndexedDB (primary) → one-time legacy localStorage migration.
+        const diskOnlyIds = new Set(localStorageAdapter.read<string[]>(STORAGE_KEY_AI_SESSIONS_DISK_OVERFLOW) ?? []);
+        setAiSessionsBackupRecoveryPending(diskOnlyIds.size > 0);
+        const boot = await loadOrMigrateAiSessions(
+          async () => {
+            // Legacy retention split history between the primary key, JSON
+            // chunks, and explicitly marked disk-only records. Resolve all
+            // slices before the one-shot migration records completion.
+            const chunks: string[] = [];
+            for (let index = 0; ; index += 1) {
+              const key = index === 0 ? STORAGE_KEY_AI_SESSIONS_OVERFLOW : `${STORAGE_KEY_AI_SESSIONS_OVERFLOW}_${index + 1}`;
+              const chunk = localStorageAdapter.readString(key);
+              if (chunk == null) break;
+              chunks.push(chunk);
+            }
+            let legacy = mergeImportedSessions(
+              readLiveSessionsArray(chunks.join('')),
+              readLiveSessionsArray(localStorageAdapter.readString(STORAGE_KEY_AI_SESSIONS)),
+            );
+            if (diskOnlyIds.size > 0) {
+              try {
+                const backup = await getAIBridge()?.aiSessionsBackupReadLatest?.();
+                if (backup?.ok) {
+                  legacy = mergeImportedSessions(
+                    (parseBackupSessions(backup.json) ?? []).filter(session => diskOnlyIds.has(session.id)),
+                    legacy,
+                  );
+                }
+              } catch (error) {
+                console.warn('[AIState] Disk-only session recovery failed; migration will retry on the next boot:', error);
+              }
+            }
+            return JSON.stringify(legacy);
+          },
+          [...diskOnlyIds],
+        );
+        setAiSessionsBackupRecoveryPending(boot.migrationPending);
+        if (cancelled) return;
+        if (boot.idbFailed && boot.sessions.length > 0) {
+          // Issue #4125 review P2①: the legacy set is not in IndexedDB yet.
+          // Persist it best-effort (one re-open retry) BEFORE seeding the
+          // diff baseline; if the store is still unreachable, leave the
+          // baseline unset so the next edit performs a full write instead of
+          // a diff that would drop the un-persisted sessions after IndexedDB
+          // recovers.
+          try {
+            const db = await openAiSessionsIdb();
+            if (!cancelled) {
+              await idbPutSessions(db, boot.sessions);
+              await idbPutMeta(db, AI_SESSIONS_META_SCHEMA_VERSION_KEY, AI_SESSIONS_IDB_VERSION);
+              await idbPutMeta(db, AI_SESSIONS_META_LAST_WRITE_KEY, Date.now());
+              publishAiSessionsIdbChange();
+              seedLastPersistedSessions(boot.sessions);
+            }
+          } catch (error) {
+            console.warn(
+              '[AIState] Could not persist the legacy sessions after an IndexedDB failure;'
+              + ' the diff baseline stays unset so the next edit rewrites every record:',
+              error,
+            );
+          }
+        } else {
+          seedLastPersistedSessions(boot.sessions);
+        }
+
+        // Restore the mirrored active-pointer map when the localStorage key
+        // is missing (fresh profile restored from IndexedDB).
+        if (localStorageAdapter.readString(STORAGE_KEY_AI_ACTIVE_SESSION_MAP) == null) {
+          const mirrored = await readActiveSessionMapFromIdb();
+          if (cancelled) return;
+          if (mirrored && Object.keys(mirrored).length > 0
+            && localStorageAdapter.readString(STORAGE_KEY_AI_ACTIVE_SESSION_MAP) == null) {
+            localStorageAdapter.write(STORAGE_KEY_AI_ACTIVE_SESSION_MAP, mirrored);
+            setLatestAIActiveSessionMapSnapshot(mirrored);
+            setActiveSessionIdMapRaw(mirrored);
+          }
+        }
+
+        const bootSessions = boot.sessions;
+        if (bootSessions.length > 0) {
+          const live = latestAISessionsSnapshot ?? sessionsRef.current;
+          if (live.length > 0) {
+            // Sessions were created before the async load finished: merge
+            // (live records win by id) instead of clobbering either side.
+            const byId = new Map(bootSessions.map(session => [session.id, session]));
+            for (const session of live) byId.set(session.id, session);
+            const merged = Array.from(byId.values())
+              .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+            setLatestAISessionsSnapshot(merged);
+            sessionsRef.current = merged;
+            setSessionsRaw(merged);
+            writeSessionsForStorage(merged);
+            return;
+          }
+          setLatestAISessionsSnapshot(bootSessions);
+          sessionsRef.current = bootSessions;
+          setSessionsRaw(bootSessions);
+          scheduleBackupMirror(JSON.stringify(bootSessions));
+          cleanupAfterHydration = true;
+          return;
+        }
+
+        // A previously initialized empty IDB is a committed deletion. An
+        // incomplete migration must retry only its marked disk-only records.
+        if (boot.authoritativeEmpty || boot.migrationPending) return;
+
+        // 2. Uninitialized store (and no legacy data to migrate): the #4018 disk
+        // backup remains the last restore step. Only when the legacy store
+        // is also missing or corrupt — a valid empty legacy array is an
+        // intentional wipe and stays authoritative.
+        if (!isMissingOrCorruptSessionsStore(localStorageAdapter.readString(STORAGE_KEY_AI_SESSIONS))) {
+          return;
+        }
+        const bridge = getAIBridge();
+        if (!bridge?.aiSessionsBackupReadLatest) return;
         const backup = await bridge.aiSessionsBackupReadLatest?.();
         if (cancelled || !backup?.ok) return;
         // Re-check after the async gap: a session may have been created
         // while the backup was being read; never restore over live state.
-        // Cover both persisted storage and in-memory snapshot/React state —
+        // Cover persisted storage and in-memory snapshot/React state —
         // createSession updates the snapshot before the debounced disk write.
+        if ((latestAISessionsSnapshot?.length ?? 0) > 0) return;
+        if (sessionsRef.current.length > 0) return;
+        // Issue #4125 review P2③: one open retry already happened inside
+        // the boot load. If the store is still unopenable, do not let the
+        // recheck rejection reach the outer catch — the disk backup below
+        // is the recovery source.
+        try {
+          if ((await idbGetAllSessions()).length > 0) return;
+        } catch (error) {
+          console.warn(
+            '[AIState] IndexedDB recheck failed during the disk-backup restore;'
+            + ' applying the newest backup generation as the recovery source:',
+            error,
+          );
+        }
         if (!isMissingOrCorruptSessionsStore(localStorageAdapter.readString(STORAGE_KEY_AI_SESSIONS))) {
           return;
         }
-        if ((latestAISessionsSnapshot?.length ?? 0) > 0) return;
         const syncEnabled = !!localStorageAdapter.read<{ enabled?: boolean }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.enabled;
         const restored = prepareRestoredSessions(parseBackupSessions(backup.json) ?? [], syncEnabled);
         if (restored.length === 0) return;
         // Apply restore synchronously (not inside a setState updater). A
         // deferred updater would leave didRestore false and skip dangling
         // marking even when the records later land in React state.
-        if ((latestAISessionsSnapshot?.length ?? 0) > 0) return;
-        if (sessionsRef.current.length > 0) return;
-        if (!isMissingOrCorruptSessionsStore(localStorageAdapter.readString(STORAGE_KEY_AI_SESSIONS))) {
-          return;
-        }
         setLatestAISessionsSnapshot(restored);
         writeSessionsForStorage(restored);
         emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
-        // Restore does not change live terminals/workspaces, so the orphan-
-        // cleanup effect will not run. Reuse the last known live target set
-        // (empty is valid: nothing live) so chats bound to missing scopes
-        // become dangling and /chats can offer /rebind.
-        cleanupOrphanedAISessions(latestAIActiveTargetIdsSnapshot);
+        cleanupAfterHydration = true;
         const nextSessions = latestAISessionsSnapshot ?? restored;
         sessionsRef.current = nextSessions;
         setSessionsRaw(nextSessions);
@@ -240,10 +318,25 @@ export function useAIState() {
             ?? {},
         );
         console.info(
-          `[AIState] Restored ${restored.length} AI session(s) from the disk backup.`,
+          `[AIState] Restored ${nextSessions.length} AI session(s) from the disk backup.`,
         );
-      } catch {
-        // Backup restore must never break startup.
+      } catch (error) {
+        // Boot load must never break startup — but it must not vanish
+        // silently either (issue #4125 review P2③).
+        console.warn('[AIState] AI session boot load failed:', error);
+      } finally {
+        markAiSessionsHydrationComplete();
+        if (!cancelled) {
+          // Maintenance may have mounted before hydration with unchanged live
+          // targets. Replay it now against the authoritative boot history.
+          if (cleanupAfterHydration) {
+            cleanupOrphanedAISessions(latestAIActiveTargetIdsSnapshot);
+            const nextSessions = latestAISessionsSnapshot ?? sessionsRef.current;
+            sessionsRef.current = nextSessions;
+            setSessionsRaw(nextSessions);
+          }
+          setSessionsHydrated(true);
+        }
       }
     })();
     return () => {
@@ -253,7 +346,7 @@ export function useAIState() {
   // Ref that always holds the latest sessions for use inside debounced callbacks
   const sessionsRef = useRef(sessions);
   useEffect(() => {
-    sessionsRef.current = sessions;
+    sessionsRef.current = latestAISessionsSnapshot ?? sessions;
   }, [sessions]);
   // Per-scope active session: keyed by `${scopeType}:${scopeTargetId}`
   const [activeSessionIdMap, setActiveSessionIdMapRaw] = useState<Record<string, string | null>>(() =>
@@ -296,23 +389,94 @@ export function useAIState() {
     localStorageAdapter.read<Record<string, string>>(STORAGE_KEY_AI_AGENT_THINKING_MAP) ?? {}
   );
 
-  // ── Web Search Config ──
-  const [webSearchConfig, setWebSearchConfigRaw] = useState<WebSearchConfig | null>(() =>
-    localStorageAdapter.read<WebSearchConfig>(STORAGE_KEY_AI_WEB_SEARCH) ?? null
-  );
+  const handleRemoveProviderReferences = useCallback((id: string) => {
+    const cleanup = removeProviderReferences(
+      id,
+      agentProviderMapRef.current,
+      agentModelMapRef.current,
+    );
+    if (cleanup.providerMapChanged) {
+      localStorageAdapter.write(STORAGE_KEY_AI_AGENT_PROVIDER_MAP, cleanup.agentProviderMap);
+      setAgentProviderMapRaw(cleanup.agentProviderMap);
+    }
+    if (cleanup.modelMapChanged) {
+      localStorageAdapter.write(STORAGE_KEY_AI_AGENT_MODEL_MAP, cleanup.agentModelMap);
+      setAgentModelMapRaw(cleanup.agentModelMap);
+    }
+  }, []);
 
-  // ── Quick Messages (slash prompts) ──
-  const [quickMessages, setQuickMessagesRaw] = useState<AIQuickMessage[]>(() =>
-    sanitizeQuickMessages(localStorageAdapter.read<unknown>(STORAGE_KEY_AI_QUICK_MESSAGES)),
-  );
+  const {
+    providers,
+    setProviders,
+    addProvider,
+    updateProvider,
+    removeProvider,
+    activeProviderId,
+    setActiveProviderId,
+    activeModelId,
+    setActiveModelId,
+    activeProvider,
+    globalPermissionMode,
+    setGlobalPermissionMode,
+    toolIntegrationMode,
+    setToolIntegrationMode,
+    externalAgents,
+    setExternalAgents,
+    defaultAgentId,
+    setDefaultAgentId,
+    commandBlocklist,
+    setCommandBlocklist,
+    commandTimeout,
+    setCommandTimeout,
+    responseIdleTimeout,
+    setResponseIdleTimeout,
+    maxIterations,
+    setMaxIterations,
+    toolOutputMaxChars,
+    setToolOutputMaxChars,
+    webSearchConfig,
+    setWebSearchConfig,
+    quickMessages,
+    setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
+  } = useSharedAISettingsState({
+    ignoreInvalidPermissionModeOnStorage: true,
+    onRemoveProvider: handleRemoveProviderReferences,
+  });
+
+  const providersRef = useRef(providers);
+  providersRef.current = providers;
+  const activeProviderIdRef = useRef(activeProviderId);
+  activeProviderIdRef.current = activeProviderId;
+  const activeModelIdRef = useRef(activeModelId);
+  activeModelIdRef.current = activeModelId;
+  const autoLlmTitleRef = useRef(autoLlmTitle);
+  autoLlmTitleRef.current = autoLlmTitle;
+  const titleModelRef = useRef(titleModel);
+  titleModelRef.current = titleModel;
+  const generateSessionTitleRef = useRef(options?.generateSessionTitle);
+  generateSessionTitleRef.current = options?.generateSessionTitle;
+  const pendingCreatedSessionIdsRef = useRef<Set<string>>(new Set());
+  const titleAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  useEffect(() => {
+    for (const session of sessions) {
+      pendingCreatedSessionIdsRef.current.delete(session.id);
+    }
+  }, [sessions]);
 
   useEffect(() => {
-    setLatestAISessionsSnapshot(sessions);
+    if (latestAISessionsSnapshot === null) setLatestAISessionsSnapshot(sessions);
   }, [sessions]);
 
   useEffect(() => {
     setLatestAIActiveSessionMapSnapshot(activeSessionIdMap);
-  }, [activeSessionIdMap]);
+    // Do not overwrite the IndexedDB fallback with the initial empty
+    // state before the boot effect has a chance to read it.
+    if (sessionsHydrated) void mirrorActiveSessionMapToIdb(activeSessionIdMap);
+  }, [activeSessionIdMap, sessionsHydrated]);
 
   useEffect(() => {
     setLatestAIDraftsByScopeSnapshot(draftsByScope);
@@ -323,6 +487,11 @@ export function useAIState() {
   }, [panelViewByScope]);
 
   useEffect(() => {
+    // Issue #4125 review P2②: before boot hydration settles, `sessions` is
+    // the initially-empty in-memory array; validating pointers against it
+    // would null every pointer and break workspace restore. No pointer
+    // writes before hydration completes.
+    if (!sessionsHydrated) return;
     const validSessionIds = new Set<string>(sessions.map((session) => session.id));
     let changed = false;
     const nextActiveSessionIdMap: Record<string, string | null> = {};
@@ -351,25 +520,20 @@ export function useAIState() {
       emitAIStateChanged(AI_STATE_CHANGED_PANEL_VIEW_BY_SCOPE);
       return next;
     });
-  }, [sessions, activeSessionIdMap]);
+  }, [sessions, activeSessionIdMap, sessionsHydrated]);
 
   const setActiveSessionId = useCallback((scopeKey: string, id: string | null) => {
-    let nextActiveSessionIdMap: Record<string, string | null> | null = null;
+    // React can defer a functional updater. Persist the selection from
+    // the synchronous snapshot so batched selections cannot miss a write.
+    const current = latestAIActiveSessionMapSnapshot
+      ?? localStorageAdapter.read<Record<string, string | null>>(STORAGE_KEY_AI_ACTIVE_SESSION_MAP)
+      ?? {};
+    if (current[scopeKey] === id) return;
 
-    setActiveSessionIdMapRaw(prev => {
-      if (prev[scopeKey] === id) {
-        return prev;
-      }
-
-      const next = { ...prev, [scopeKey]: id };
-      nextActiveSessionIdMap = next;
-      return next;
-    });
-
-    if (!nextActiveSessionIdMap) return;
-
-    setLatestAIActiveSessionMapSnapshot(nextActiveSessionIdMap);
-    localStorageAdapter.write(STORAGE_KEY_AI_ACTIVE_SESSION_MAP, nextActiveSessionIdMap);
+    const next = { ...current, [scopeKey]: id };
+    setLatestAIActiveSessionMapSnapshot(next);
+    localStorageAdapter.write(STORAGE_KEY_AI_ACTIVE_SESSION_MAP, next);
+    setActiveSessionIdMapRaw(next);
     emitAIStateChanged(STORAGE_KEY_AI_ACTIVE_SESSION_MAP);
   }, []);
 
@@ -432,53 +596,6 @@ export function useAIState() {
     });
   }, []);
 
-  const setWebSearchConfig = useCallback((config: WebSearchConfig | null) => {
-    setWebSearchConfigRaw(config);
-    if (config) {
-      localStorageAdapter.write(STORAGE_KEY_AI_WEB_SEARCH, config);
-    } else {
-      localStorageAdapter.remove(STORAGE_KEY_AI_WEB_SEARCH);
-    }
-  }, []);
-
-  const setQuickMessages = useCallback((value: AIQuickMessage[] | ((prev: AIQuickMessage[]) => AIQuickMessage[])) => {
-    setQuickMessagesRaw((prev) => {
-      const nextRaw = typeof value === 'function' ? value(prev) : value;
-      const next = sanitizeQuickMessages(nextRaw);
-      localStorageAdapter.write(STORAGE_KEY_AI_QUICK_MESSAGES, next);
-      emitAIStateChanged(STORAGE_KEY_AI_QUICK_MESSAGES);
-      return next;
-    });
-  }, []);
-
-  // ── Persist helpers ──
-  const setProviders = useCallback((value: ProviderConfig[] | ((prev: ProviderConfig[]) => ProviderConfig[])) => {
-    setProvidersRaw(prev => {
-      const next = typeof value === 'function' ? value(prev) : value;
-      if (next === prev) return prev;
-      localStorageAdapter.write(STORAGE_KEY_AI_PROVIDERS, next);
-      return next;
-    });
-  }, []);
-
-  const setActiveProviderId = useCallback((id: string) => {
-    setActiveProviderIdRaw(id);
-    localStorageAdapter.writeString(STORAGE_KEY_AI_ACTIVE_PROVIDER, id);
-  }, []);
-
-  const setActiveModelId = useCallback((id: string) => {
-    setActiveModelIdRaw(id);
-    localStorageAdapter.writeString(STORAGE_KEY_AI_ACTIVE_MODEL, id);
-  }, []);
-
-  const setGlobalPermissionMode = useCallback((mode: AIPermissionMode) => {
-    setGlobalPermissionModeRaw(mode);
-    localStorageAdapter.writeString(STORAGE_KEY_AI_PERMISSION_MODE, mode);
-    // Sync to MCP Server bridge (observer mode blocks write operations)
-    const bridge = getAIBridge();
-    bridge?.aiMcpSetPermissionMode?.(mode);
-  }, []);
-
   const setHostPermissions = useCallback((value: HostAIPermission[] | ((prev: HostAIPermission[]) => HostAIPermission[])) => {
     setHostPermissionsRaw(prev => {
       const next = typeof value === 'function' ? value(prev) : value;
@@ -487,144 +604,14 @@ export function useAIState() {
     });
   }, []);
 
-  const setToolIntegrationMode = useCallback((mode: AIToolIntegrationMode) => {
-    setToolIntegrationModeRaw(mode);
-    localStorageAdapter.writeString(STORAGE_KEY_AI_TOOL_INTEGRATION_MODE, mode);
-    const bridge = getAIBridge();
-    bridge?.aiMcpSetToolIntegrationMode?.(mode);
-  }, []);
-
-  const setExternalAgents = useCallback((value: ExternalAgentConfig[] | ((prev: ExternalAgentConfig[]) => ExternalAgentConfig[])) => {
-    setExternalAgentsRaw(prev => {
-      const next = typeof value === 'function' ? value(prev) : value;
-      localStorageAdapter.write(STORAGE_KEY_AI_EXTERNAL_AGENTS, next);
-      return next;
-    });
-  }, []);
-
-  const setDefaultAgentId = useCallback((id: string) => {
-    setDefaultAgentIdRaw(id);
-    localStorageAdapter.writeString(STORAGE_KEY_AI_DEFAULT_AGENT, id);
-  }, []);
-
-  const setCommandBlocklist = useCallback((value: string[]) => {
-    setCommandBlocklistRaw(value);
-    persistCommandBlocklistSetting(value);
-    // Sync to MCP Server bridge so SDK agents also respect the blocklist
-    const bridge = getAIBridge();
-    bridge?.aiMcpSetCommandBlocklist?.(value);
-  }, []);
-
-  const setCommandTimeout = useCallback((value: number) => {
-    const normalizedValue = normalizeCommandTimeoutSeconds(value);
-    setCommandTimeoutRaw(normalizedValue);
-    localStorageAdapter.writeNumber(STORAGE_KEY_AI_COMMAND_TIMEOUT, normalizedValue);
-    // Sync to MCP Server bridge
-    const bridge = getAIBridge();
-    bridge?.aiMcpSetCommandTimeout?.(normalizedValue);
-  }, []);
-
-  const setResponseIdleTimeout = useCallback((value: number) => {
-    const normalizedValue = normalizeResponseIdleTimeoutSeconds(value);
-    setResponseIdleTimeoutRaw(normalizedValue);
-    localStorageAdapter.writeNumber(STORAGE_KEY_AI_RESPONSE_IDLE_TIMEOUT, normalizedValue);
-  }, []);
-
-  const setMaxIterations = useCallback((value: number) => {
-    setMaxIterationsRaw(value);
-    localStorageAdapter.writeNumber(STORAGE_KEY_AI_MAX_ITERATIONS, value);
-    // Sync to MCP Server bridge (used by SDK agent path)
-    const bridge = getAIBridge();
-    bridge?.aiMcpSetMaxIterations?.(value);
-  }, []);
-
   // ── Cross-window sync via storage events ──
-  // When the settings window updates localStorage, the main window picks up changes.
+  // Shared AI settings sync is handled by useSharedAISettingsState; this
+  // listener handles session/agent/host-permission keys owned by useAIState.
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
       try {
-        switch (e.key) {
-          case STORAGE_KEY_AI_PROVIDERS: {
-            const parsed = localStorageAdapter.read<ProviderConfig[]>(STORAGE_KEY_AI_PROVIDERS);
-            if (parsed != null && !Array.isArray(parsed)) {
-              console.warn('[useAIState] Cross-window sync: AI_PROVIDERS is not an array, skipping');
-              break;
-            }
-            setProvidersRaw(parsed ?? []);
-            break;
-          }
-          case STORAGE_KEY_AI_ACTIVE_PROVIDER:
-            setActiveProviderIdRaw(localStorageAdapter.readString(STORAGE_KEY_AI_ACTIVE_PROVIDER) ?? '');
-            break;
-          case STORAGE_KEY_AI_ACTIVE_MODEL:
-            setActiveModelIdRaw(localStorageAdapter.readString(STORAGE_KEY_AI_ACTIVE_MODEL) ?? '');
-            break;
-          case STORAGE_KEY_AI_PERMISSION_MODE: {
-            const mode = localStorageAdapter.readString(STORAGE_KEY_AI_PERMISSION_MODE);
-            if (mode === 'observer' || mode === 'confirm' || mode === 'auto') {
-              setGlobalPermissionModeRaw(mode);
-              getAIBridge()?.aiMcpSetPermissionMode?.(mode);
-            }
-            break;
-          }
-          case STORAGE_KEY_AI_TOOL_INTEGRATION_MODE:
-            {
-              const mode = localStorageAdapter.readString(STORAGE_KEY_AI_TOOL_INTEGRATION_MODE) === 'skills'
-                ? 'skills'
-                : 'mcp';
-              setToolIntegrationModeRaw(mode);
-              getAIBridge()?.aiMcpSetToolIntegrationMode?.(mode);
-            }
-            break;
-          case STORAGE_KEY_AI_EXTERNAL_AGENTS: {
-            const agents = localStorageAdapter.read<ExternalAgentConfig[]>(STORAGE_KEY_AI_EXTERNAL_AGENTS);
-            if (agents != null && !Array.isArray(agents)) {
-              console.warn('[useAIState] Cross-window sync: AI_EXTERNAL_AGENTS is not an array, skipping');
-              break;
-            }
-            setExternalAgentsRaw(agents ?? []);
-            break;
-          }
-          case STORAGE_KEY_AI_DEFAULT_AGENT:
-            setDefaultAgentIdRaw(localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? 'catty');
-            break;
-          case STORAGE_KEY_AI_COMMAND_BLOCKLIST: {
-            const blocklist = readCommandBlocklistSetting();
-            setCommandBlocklistRaw(blocklist);
-            getAIBridge()?.aiMcpSetCommandBlocklist?.(blocklist);
-            break;
-          }
-          case STORAGE_KEY_AI_COMMAND_TIMEOUT: {
-            const timeout = localStorageAdapter.readNumber(STORAGE_KEY_AI_COMMAND_TIMEOUT) ?? DEFAULT_COMMAND_TIMEOUT_SECONDS;
-            if (!Number.isFinite(timeout)) {
-              console.warn('[useAIState] Cross-window sync: AI_COMMAND_TIMEOUT is not a finite number, skipping');
-              break;
-            }
-            const normalizedTimeout = normalizeCommandTimeoutSeconds(timeout);
-            setCommandTimeoutRaw(normalizedTimeout);
-            getAIBridge()?.aiMcpSetCommandTimeout?.(normalizedTimeout);
-            break;
-          }
-          case STORAGE_KEY_AI_RESPONSE_IDLE_TIMEOUT: {
-            const timeout = localStorageAdapter.readNumber(STORAGE_KEY_AI_RESPONSE_IDLE_TIMEOUT)
-              ?? DEFAULT_RESPONSE_IDLE_TIMEOUT_SECONDS;
-            if (!Number.isFinite(timeout)) {
-              console.warn('[useAIState] Cross-window sync: AI_RESPONSE_IDLE_TIMEOUT is not a finite number, skipping');
-              break;
-            }
-            setResponseIdleTimeoutRaw(normalizeResponseIdleTimeoutSeconds(timeout));
-            break;
-          }
-          case STORAGE_KEY_AI_MAX_ITERATIONS: {
-            const iters = localStorageAdapter.readNumber(STORAGE_KEY_AI_MAX_ITERATIONS) ?? 20;
-            if (!Number.isFinite(iters)) {
-              console.warn('[useAIState] Cross-window sync: AI_MAX_ITERATIONS is not a finite number, skipping');
-              break;
-            }
-            setMaxIterationsRaw(iters);
-            getAIBridge()?.aiMcpSetMaxIterations?.(iters);
-            break;
-          }
+        const key = e.key;
+        switch (key) {
           case STORAGE_KEY_AI_HOST_PERMISSIONS: {
             const perms = localStorageAdapter.read<HostAIPermission[]>(STORAGE_KEY_AI_HOST_PERMISSIONS);
             if (perms != null && !Array.isArray(perms)) {
@@ -635,7 +622,10 @@ export function useAIState() {
             break;
           }
           case STORAGE_KEY_AI_SESSIONS: {
-            const nextSessions = localStorageAdapter.read<AISession[]>(STORAGE_KEY_AI_SESSIONS) ?? [];
+            // Session writes no longer land in localStorage (issue #4123);
+            // the cross-window signal is the IndexedDB change channel and the
+            // storage event only fires as a legacy fallback.
+            const nextSessions = getPersistedAiSessionsSnapshot();
             setLatestAISessionsSnapshot(nextSessions);
             setSessionsRaw(nextSessions);
             break;
@@ -656,14 +646,6 @@ export function useAIState() {
             setActiveSessionIdMapRaw(nextActiveSessionIdMap);
             break;
           }
-          case STORAGE_KEY_AI_WEB_SEARCH:
-            setWebSearchConfigRaw(localStorageAdapter.read<WebSearchConfig>(STORAGE_KEY_AI_WEB_SEARCH) ?? null);
-            break;
-          case STORAGE_KEY_AI_QUICK_MESSAGES: {
-            const messages = localStorageAdapter.read<unknown>(STORAGE_KEY_AI_QUICK_MESSAGES);
-            setQuickMessagesRaw(sanitizeQuickMessages(messages));
-            break;
-          }
         }
       } catch (err) {
         console.warn('[useAIState] Cross-window sync: failed to process storage event for key', e.key, err);
@@ -677,8 +659,7 @@ export function useAIState() {
         case STORAGE_KEY_AI_SESSIONS:
           setSessionsRaw(
             latestAISessionsSnapshot
-              ?? localStorageAdapter.read<AISession[]>(STORAGE_KEY_AI_SESSIONS)
-              ?? [],
+              ?? getPersistedAiSessionsSnapshot(),
           );
           return;
         case STORAGE_KEY_AI_ACTIVE_SESSION_MAP:
@@ -705,38 +686,58 @@ export function useAIState() {
     };
   }, []);
 
-  // ── Sync initial safety settings to MCP Server on mount ──
-  useEffect(() => {
-    const bridge = getAIBridge();
-    const initialBlocklist = readCommandBlocklistSetting();
-    bridge?.aiMcpSetCommandBlocklist?.(initialBlocklist);
-    const initialTimeout = normalizeCommandTimeoutSeconds(
-      localStorageAdapter.readNumber(STORAGE_KEY_AI_COMMAND_TIMEOUT) ?? DEFAULT_COMMAND_TIMEOUT_SECONDS,
-    );
-    bridge?.aiMcpSetCommandTimeout?.(initialTimeout);
-    const initialMaxIter = localStorageAdapter.readNumber(STORAGE_KEY_AI_MAX_ITERATIONS) ?? 20;
-    bridge?.aiMcpSetMaxIterations?.(initialMaxIter);
-    const storedPermMode = localStorageAdapter.readString(STORAGE_KEY_AI_PERMISSION_MODE);
-    const initialPermMode: AIPermissionMode =
-      storedPermMode === 'observer' || storedPermMode === 'confirm' || storedPermMode === 'auto'
-        ? storedPermMode
-        : 'confirm';
-    bridge?.aiMcpSetPermissionMode?.(initialPermMode);
-    const initialToolMode: AIToolIntegrationMode =
-      localStorageAdapter.readString(STORAGE_KEY_AI_TOOL_INTEGRATION_MODE) === 'skills'
-        ? 'skills'
-        : 'mcp';
-    bridge?.aiMcpSetToolIntegrationMode?.(initialToolMode);
-  }, []);
+  // Cross-window AI session sync: session writes land in IndexedDB now, so
+  // the localStorage `storage` event no longer fires for them. Other windows
+  // announce their writes on a BroadcastChannel; the receiver reloads the
+  // store from IndexedDB.
+  useEffect(() => subscribeAiSessionsIdbChange(() => {
+    void (async () => {
+      try {
+        const next = await idbGetAllSessions();
+        if (next.length === 0) {
+          if (!isAiSessionsHydrationComplete()) return;
+          // Issue #4125 review P2④: after hydration an empty store is an
+          // intentional cross-window deletion — adopt it instead of keeping
+          // the deleted session alive locally (its next edit would
+          // resurrect it). The pointer-validation effect clears the
+          // now-stale pointers. Only the pre-hydration window keeps the
+          // early-return: the boot load owns the store view until it
+          // settles.
+          setLatestAISessionsSnapshot([]);
+          seedLastPersistedSessions([]);
+          setSessionsRaw([]);
+          return;
+        }
+        setLatestAISessionsSnapshot(next);
+        seedLastPersistedSessions(next);
+        setSessionsRaw(next);
+      } catch {
+        // Cross-window refresh is best-effort.
+      }
+    })();
+  }), []);
 
   // ── Session CRUD ──
-  const persistSessions = useCallback((next: AISession[]) => {
-    writeSessionsForStorage(next);
+  const persistSessions = useCallback((next: AISession[], deletedSessionIds?: readonly string[]) => {
+    writeSessionsForStorage(next, { deletedSessionIds });
   }, []);
 
   // Debounced version of persistSessions for high-frequency updates (e.g. streaming)
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+
+  // Commit against the shared session snapshot at the time of the mutation.
+  // Only the render is batched. A title result or another message arriving
+  // in the same batch must see every earlier mutation, including other chats.
+  const mutateSessions = useCallback((update: (current: AISession[]) => AISession[]) => {
+    if (!mountedRef.current) return;
+    const current = latestAISessionsSnapshot ?? sessionsRef.current;
+    const next = update(current);
+    if (next === current) return;
+    setLatestAISessionsSnapshot(next);
+    sessionsRef.current = next;
+    setSessionsRaw(next);
+  }, []);
 
   const debouncedPersistSessions = useCallback(() => {
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
@@ -796,42 +797,56 @@ export function useAIState() {
       createdAt: now,
       updatedAt: now,
     };
+    // Keep the source workspace name when the fork stays in that workspace;
+    // a fork into a different/terminal scope must not inherit a stale name.
+    if (
+      source.workspaceNameSnapshot
+      && (!viewingScope || (viewingScope.type === 'workspace' && viewingScope.targetId === source.scope.targetId))
+    ) {
+      fork.workspaceNameSnapshot = source.workspaceNameSnapshot;
+    }
     if (plan.contextCompaction) {
       fork.contextCompaction = plan.contextCompaction;
     }
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       // Keep the source alongside its branch within the existing history limit.
       const next = [fork, { ...source, updatedAt: now }, ...prev.filter(session => session.id !== source.id)];
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
     const scopeKey = `${fork.scope.type}:${fork.scope.targetId ?? ''}`;
     setActiveSessionId(scopeKey, fork.id);
     return fork;
-  }, [persistSessions, setActiveSessionId]);
+  }, [mutateSessions, persistSessions, setActiveSessionId]);
 
-  const createSession = useCallback((scope: AISessionScope, agentId?: string): AISession => {
+  const createSession = useCallback((
+    scope: AISessionScope,
+    agentId?: string,
+    workspaceNameSnapshot?: string,
+  ): AISession => {
     const now = Date.now();
     const session: AISession = {
       id: `ai_${now}_${Math.random().toString(36).slice(2, 8)}`,
       title: 'New Chat',
       agentId: agentId || defaultAgentId,
       scope,
+      ...(scope.type === 'workspace' && workspaceNameSnapshot
+        ? { workspaceNameSnapshot }
+        : {}),
       messages: [],
       createdAt: now,
       updatedAt: now,
     };
-    setSessionsRaw(prev => {
+    pendingCreatedSessionIdsRef.current.add(session.id);
+    mutateSessions(prev => {
       const next = [session, ...prev];
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
     const scopeKey = `${scope.type}:${scope.targetId ?? ''}`;
     setActiveSessionId(scopeKey, session.id);
     return session;
-  }, [defaultAgentId, persistSessions, setActiveSessionId]);
+  }, [mutateSessions, defaultAgentId, persistSessions, setActiveSessionId]);
 
   // Non-destructive "undo last turn": branch the session at the boundary
   // before the latest user message and keep the original in history intact.
@@ -855,28 +870,32 @@ export function useAIState() {
     if (viewingScope) {
       branched.scope = { ...branched.scope, ...viewingScope };
     }
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       // Keep both recently used chats within the existing history limit.
       const next = [branched, { ...source, updatedAt: branched.updatedAt }, ...prev.filter(session => session.id !== source.id)];
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
     const scopeKey = `${branched.scope.type}:${branched.scope.targetId ?? ''}`;
     setActiveSessionId(scopeKey, branched.id);
     return { sessionId: branched.id, restored: result.restored };
-  }, [persistSessions, setActiveSessionId]);
+  }, [mutateSessions, persistSessions, setActiveSessionId]);
 
   const deleteSession = useCallback((sessionId: string, scopeKey?: string) => {
+    pendingCreatedSessionIdsRef.current.delete(sessionId);
+    const pendingTitleController = titleAbortControllersRef.current.get(sessionId);
+    if (pendingTitleController) {
+      titleAbortControllersRef.current.delete(sessionId);
+      pendingTitleController.abort();
+    }
     cleanupDeletedAIChatSessions([sessionId]);
     if (persistTimerRef.current) {
       clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
     }
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.filter(s => s.id !== sessionId);
-      setLatestAISessionsSnapshot(next);
-      persistSessions(next);
+      persistSessions(next, [sessionId]);
       return next;
     });
     if (scopeKey) {
@@ -904,23 +923,30 @@ export function useAIState() {
         return next;
       });
     }
-  }, [persistSessions]);
+  }, [mutateSessions, persistSessions]);
 
   const deleteSessionsByTarget = useCallback((scopeType: 'terminal' | 'workspace', targetId: string) => {
     const removedSessionIds = sessionsRef.current
       .filter(s => s.scope.type === scopeType && s.scope.targetId === targetId)
       .map(s => s.id);
+    for (const removedId of removedSessionIds) {
+      pendingCreatedSessionIdsRef.current.delete(removedId);
+      const pendingTitleController = titleAbortControllersRef.current.get(removedId);
+      if (pendingTitleController) {
+        titleAbortControllersRef.current.delete(removedId);
+        pendingTitleController.abort();
+      }
+    }
     cleanupDeletedAIChatSessions(removedSessionIds);
     if (persistTimerRef.current) {
       clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
     }
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.filter(s => {
         return !(s.scope.type === scopeType && s.scope.targetId === targetId);
       });
-      setLatestAISessionsSnapshot(next);
-      persistSessions(next);
+      persistSessions(next, removedSessionIds);
       return next;
     });
     const scopeKey = `${scopeType}:${targetId}`;
@@ -934,15 +960,224 @@ export function useAIState() {
       }
       return prev;
     });
-  }, [persistSessions]);
+  }, [mutateSessions, persistSessions]);
 
   const updateSessionTitle = useCallback((sessionId: string, title: string) => {
-    setSessionsRaw(prev => {
+    // Manual rename supersedes any in-flight automatic title generation.
+    const pendingTitleController = titleAbortControllersRef.current.get(sessionId);
+    if (pendingTitleController) {
+      titleAbortControllersRef.current.delete(sessionId);
+      pendingTitleController.abort();
+    }
+    mutateSessions(prev => {
       const next = prev.map(s => s.id === sessionId ? { ...s, title, updatedAt: Date.now() } : s);
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
+  }, [mutateSessions, persistSessions]);
+
+  /**
+   * Auto-title a session if it still carries the placeholder title. Writes a
+   * deterministic fallback immediately, then (when enabled and a model is
+   * configured) upgrades it with a one-shot LLM summary. Lives in application
+   * state so panel close/reopen cannot break the in-flight lifecycle, and
+   * compares against live state atomically so a user rename always wins.
+   */
+  const autoTitleSession = useCallback(async (
+    sessionId: string,
+    text: string,
+    callerSignal?: AbortSignal,
+  ): Promise<void> => {
+    if (!sessionId) return;
+    if (titleAbortControllersRef.current.has(sessionId)) return;
+
+    const snapshot = latestAISessionsSnapshot ?? sessionsRef.current;
+    const existing = snapshot.find((s) => s.id === sessionId);
+    if (existing && !canAutoTitleSession(existing)) return;
+    if (!existing && !pendingCreatedSessionIdsRef.current.has(sessionId)) return;
+
+    const fallback = buildFallbackTitle(text);
+
+    // Phase 1: Atomically apply the deterministic fallback while still untitled.
+    mutateSessions((prev) => {
+      const result = applySessionTitleIfCurrent(prev, sessionId, fallback);
+      if (!result.updated) return prev;
+      persistSessions(result.sessions);
+      return result.sessions;
+    });
+
+    if (!autoLlmTitleRef.current || callerSignal?.aborted) return;
+
+    const resolvedTitleConfig = resolveEffectiveTitleModelConfig({
+      titleModel: titleModelRef.current,
+      providers: providersRef.current,
+      activeProviderId: activeProviderIdRef.current,
+      activeModelId: activeModelIdRef.current,
+      agentProviderMap: agentProviderMapRef.current,
+      agentModelMap: agentModelMapRef.current,
+    });
+    if (!resolvedTitleConfig) return;
+
+    const requestController = new AbortController();
+    titleAbortControllersRef.current.set(sessionId, requestController);
+    const onCallerAbort = () => requestController.abort();
+    if (callerSignal) {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+
+    try {
+      const latestBeforeCall = (latestAISessionsSnapshot ?? sessionsRef.current)
+        .find((s) => s.id === sessionId);
+      if (
+        latestBeforeCall
+        && !canAutoTitleSession(latestBeforeCall)
+        && latestBeforeCall.title !== fallback
+      ) {
+        return;
+      }
+      const sourceMessages = latestBeforeCall?.messages?.length
+        ? latestBeforeCall.messages
+        : (text ? [{ role: 'user' as const, content: text }] : []);
+      if (sourceMessages.length === 0) return;
+
+      const bridge = getAIBridge() as {
+        aiSyncProviders?: (providers: ProviderConfig[]) => Promise<unknown>;
+      } | undefined;
+      if (bridge?.aiSyncProviders && providersRef.current.length > 0) {
+        await bridge.aiSyncProviders(providersRef.current);
+      }
+
+      const generateTitle = generateSessionTitleRef.current
+        ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
+
+      const generated = await generateTitle(
+        { messages: sourceMessages },
+        {
+          config: resolvedTitleConfig,
+          chatSessionId: sessionId,
+          signal: requestController.signal,
+          language: readConfiguredUiLanguage(),
+        },
+      );
+
+      if (requestController.signal.aborted || !generated || generated === fallback) {
+        return;
+      }
+
+      // Phase 2: Atomically promote the LLM title only if the session still
+      // exists and still holds the exact fallback title applied in Phase 1.
+      if (mountedRef.current) {
+        mutateSessions((prev) => {
+          const result = applySessionTitleIfCurrent(prev, sessionId, generated, fallback);
+          if (!result.updated) return prev;
+          persistSessions(result.sessions);
+          return result.sessions;
+        });
+      } else {
+        const current = latestAISessionsSnapshot ?? getPersistedAiSessionsSnapshot();
+        const result = applySessionTitleIfCurrent(current, sessionId, generated, fallback);
+        if (result.updated) {
+          setLatestAISessionsSnapshot(result.sessions);
+          persistSessions(result.sessions);
+          emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
+        }
+      }
+    } catch {
+      // Generation never throws; fallback was already applied above.
+    } finally {
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+      if (titleAbortControllersRef.current.get(sessionId) === requestController) {
+        titleAbortControllersRef.current.delete(sessionId);
+      }
+    }
+  }, [mutateSessions, persistSessions]);
+
+  /**
+   * Explicitly regenerate an existing chat's title with the configured LLM
+   * (session-history management: no placeholder gate). The old title is the
+   * expected value, so a user rename during generation still wins.
+   */
+  const regenerateSessionTitle = useCallback(async (sessionId: string, expectedTitle?: string): Promise<RegenerateSessionTitleResult> => {
+    if (!sessionId || titleAbortControllersRef.current.has(sessionId)) {
+      return { status: 'busy' };
+    }
+    const snapshot = latestAISessionsSnapshot ?? sessionsRef.current;
+    const session = snapshot.find((s) => s.id === sessionId);
+    if (!session || session.messages.length === 0) {
+      return { status: 'empty' };
+    }
+    if (expectedTitle !== undefined && session.title !== expectedTitle) {
+      return { status: 'unchanged', title: session.title };
+    }
+    const resolvedTitleConfig = resolveEffectiveTitleModelConfig({
+      titleModel: titleModelRef.current,
+      providers: providersRef.current,
+      activeProviderId: activeProviderIdRef.current,
+      activeModelId: activeModelIdRef.current,
+      agentProviderMap: agentProviderMapRef.current,
+      agentModelMap: agentModelMapRef.current,
+    });
+    if (!resolvedTitleConfig) {
+      return { status: 'no-model' };
+    }
+    const namingPreference = readTitleNamingPreference();
+    const controller = new AbortController();
+    titleAbortControllersRef.current.set(sessionId, controller);
+    let capturedError: unknown = null;
+    try {
+      const bridge = getAIBridge() as {
+        aiSyncProviders?: (providers: ProviderConfig[]) => Promise<unknown>;
+      } | undefined;
+      if (bridge?.aiSyncProviders && providersRef.current.length > 0) {
+        await bridge.aiSyncProviders(providersRef.current);
+      }
+      const generateTitle = generateSessionTitleRef.current
+        ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
+      const generated = await generateTitle(
+        { messages: session.messages },
+        {
+          config: resolvedTitleConfig,
+          chatSessionId: sessionId,
+          signal: controller.signal,
+          fallbackOnFailure: false,
+          mode: 'history',
+          namingPreference,
+          language: readConfiguredUiLanguage(),
+          onError: (err) => { capturedError = err; },
+        },
+      );
+      if (controller.signal.aborted) {
+        return { status: 'error', error: 'Aborted' };
+      }
+      if (!generated) {
+        const message = capturedError instanceof Error
+          ? capturedError.message
+          : (capturedError ? String(capturedError) : 'Model returned an empty title');
+        return { status: 'error', error: message };
+      }
+      const current = latestAISessionsSnapshot ?? (mountedRef.current ? sessionsRef.current : getPersistedAiSessionsSnapshot());
+      const currentSession = current.find((item) => item.id === sessionId);
+      if (!currentSession) return { status: 'empty' };
+      const result = applySessionTitleIfCurrent(current, sessionId, generated, session.title);
+      if (!result.updated) return { status: 'unchanged', title: currentSession.title };
+      setLatestAISessionsSnapshot(result.sessions);
+      persistSessions(result.sessions);
+      if (mountedRef.current) {
+        sessionsRef.current = result.sessions;
+        setSessionsRaw(result.sessions);
+      }
+      emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
+      return { status: 'updated', title: generated };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { status: 'error', error: message };
+    } finally {
+      if (titleAbortControllersRef.current.get(sessionId) === controller) {
+        titleAbortControllersRef.current.delete(sessionId);
+      }
+    }
   }, [persistSessions]);
 
   // Issue #4015 R2: rebind a dangling chat to the panel's current scope.
@@ -951,9 +1186,19 @@ export function useAIState() {
   const rebindSessionScope = useCallback((
     sessionId: string,
     scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] },
+    workspaceNameSnapshot?: string,
   ) => {
     const scopeKey = `${scope.type}:${scope.targetId}`;
-    setSessionsRaw(prev => {
+    // Capture the PRE-rebind active map before rebindActiveSessionMap drops the
+    // source pointers (issue #4159 round 4). After a restart the active map is
+    // restored but panelViewByScope is memory-only and starts empty, so a scope
+    // whose only chat is rebound has no explicit view for the round-3 purge to
+    // demote. These keys are the implicit source views we must write to draft.
+    const preRebindActiveSessionIdMap =
+      latestAIActiveSessionMapSnapshot
+        ?? localStorageAdapter.read<Record<string, string | null>>(STORAGE_KEY_AI_ACTIVE_SESSION_MAP)
+        ?? {};
+    mutateSessions(prev => {
       const next = prev.map(s => {
         if (s.id !== sessionId) return s;
         const { scopeDangling: _cleared, ...rest } = s;
@@ -966,13 +1211,18 @@ export function useAIState() {
         if (scope.hostIds && scope.hostIds.length > 0) {
           nextScope.hostIds = [...scope.hostIds];
         }
+        // Snapshot follows the binding: keep it only for workspace scopes.
+        // `rest` may still carry a stale snapshot from a previous workspace.
+        const { workspaceNameSnapshot: _staleSnapshot, ...withoutSnapshot } = rest;
         return {
-          ...rest,
+          ...withoutSnapshot,
           scope: nextScope,
+          ...(scope.type === 'workspace' && workspaceNameSnapshot
+            ? { workspaceNameSnapshot }
+            : {}),
           updatedAt: Date.now(),
         } as AISession;
       });
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
@@ -988,18 +1238,43 @@ export function useAIState() {
       return next;
     });
     // Open the rebound chat in this panel; active-map alone loses to an
-    // explicit draft/session panelView that still points elsewhere.
-    setPanelViewByScope((prev) => setSessionView(prev, scopeKey, sessionId));
-  }, [persistSessions, setPanelViewByScope]);
+    // explicit draft/session panelView that still points elsewhere. Clear any
+    // SOURCE scope's view that still points at this chat first: the moved chat
+    // stays rank-1 visible in the source workspace, so a surviving view would
+    // let its active-session effect recreate the pointer rebindActiveSessionMap
+    // just removed (follow-up turns would still use the source executor).
+    // Restored sessions have no explicit source view at all (empty panel views),
+    // so also demote the implicit source scopes from the PRE-rebind active map.
+    // Both demotions + the destination view land in ONE updater (no intermediate
+    // state where the rank-1 fallback could re-select the moved chat).
+    setPanelViewByScope((prev) =>
+      setSessionView(
+        demoteImplicitSourceViewsForSession(
+          clearSessionViewsForSession(prev, sessionId, scopeKey),
+          preRebindActiveSessionIdMap,
+          sessionId,
+          scopeKey,
+        ),
+        scopeKey,
+        sessionId,
+      ),
+    );
+  }, [mutateSessions, persistSessions, setPanelViewByScope]);
 
   // Manual durability escape hatch (issue #4015 follow-up): export the
   // current store to a user-chosen JSON file, or import one back in.
   // Import is an explicit action, so it may overwrite the live store.
-  const exportSessionsBackup = useCallback(async (): Promise<string | null> => {
+  // With `sessionIds`, export only those chats (global session manager,
+  // issue #4098 phase 4) — import merges by id, so a single-chat export
+  // restores just that chat.
+  const exportSessionsBackup = useCallback(async (sessionIds?: readonly string[]): Promise<string | null> => {
     const bridge = getAIBridge();
     if (!bridge?.aiSessionsBackupExport) return null;
+    const source = sessionIds && sessionIds.length > 0
+      ? sessionsRef.current.filter((session) => sessionIds.includes(session.id))
+      : sessionsRef.current;
     const result = await bridge.aiSessionsBackupExport({
-      json: JSON.stringify(sessionsRef.current),
+      json: JSON.stringify(source),
     });
     return result?.success ? (result.filePath ?? '') : null;
   }, []);
@@ -1016,11 +1291,10 @@ export function useAIState() {
     const syncEnabled = !!localStorageAdapter.read<{ enabled?: boolean }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.enabled;
     const next = prepareRestoredSessions(mergeImportedSessions(sessionsRef.current, imported), syncEnabled);
     if (!writeSessionsForStorage(next)) return 0;
-    const persisted = readLiveSessionsArray(localStorageAdapter.readString(STORAGE_KEY_AI_SESSIONS));
     const importedIds = new Set(imported.map(session => session.id));
-    sessionsRef.current = persisted;
-    setLatestAISessionsSnapshot(persisted);
-    setSessionsRaw(persisted);
+    sessionsRef.current = next;
+    setLatestAISessionsSnapshot(next);
+    setSessionsRaw(next);
     emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
     // Import does not change live terminals/workspaces, so the orphan-cleanup
     // effect will not run. Reuse the last known live target set (empty is
@@ -1029,7 +1303,7 @@ export function useAIState() {
     cleanupOrphanedAISessions(latestAIActiveTargetIdsSnapshot);
     const nextSessions =
       latestAISessionsSnapshot
-      ?? persisted;
+      ?? next;
     sessionsRef.current = nextSessions;
     setSessionsRaw(nextSessions);
     setActiveSessionIdMapRaw(
@@ -1037,63 +1311,65 @@ export function useAIState() {
         ?? localStorageAdapter.read<Record<string, string | null>>(STORAGE_KEY_AI_ACTIVE_SESSION_MAP)
         ?? {},
     );
-    return persisted.filter(session => importedIds.has(session.id)).length;
+    return nextSessions.filter(session => importedIds.has(session.id)).length;
   }, []);
 
   const updateSessionExternalSessionId = useCallback((sessionId: string, externalSessionId: string | undefined) => {
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => (
         s.id === sessionId
           ? { ...s, externalSessionId, updatedAt: Date.now() }
           : s
       ));
-      setLatestAISessionsSnapshot(next);
       debouncedPersistSessions();
       return next;
     });
-  }, [debouncedPersistSessions]);
+  }, [mutateSessions, debouncedPersistSessions]);
 
-  // Local-only retention. Synced history must match the full-history storage policy.
-  const MAX_MESSAGES_PER_SESSION = 500;
+  // Local-only retention. Synced history must match the full-history storage
+  // policy. The in-memory bound follows the user-configurable per-session cap
+  // (see aiStateSnapshots.readAiSessionMessageCap) but never below this floor,
+  // so the default behavior is unchanged and RAM stays bounded when the user
+  // lowers the persisted cap.
+  const MIN_IN_MEMORY_MESSAGES_PER_SESSION = 500;
 
   const addMessageToSession = useCallback((sessionId: string, message: ChatMessage) => {
     const syncEnabled = localStorageAdapter.read<{ enabled?: boolean }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.enabled === true;
-    setSessionsRaw(prev => {
+    const inMemoryCap = Math.max(readAiSessionMessageCap(), MIN_IN_MEMORY_MESSAGES_PER_SESSION);
+    mutateSessions(prev => {
       const next = prev.map(s => {
         if (s.id !== sessionId) return s;
         let msgs = [...s.messages, message];
         // Dropping synced prefixes makes the next cloud merge add them back.
-        if (!syncEnabled && msgs.length > MAX_MESSAGES_PER_SESSION) {
+        if (!syncEnabled && msgs.length > inMemoryCap) {
           const systemMsgs = msgs.filter(m => m.role === 'system');
           const nonSystemMsgs = msgs.filter(m => m.role !== 'system');
-          const dropped = nonSystemMsgs.length - (MAX_MESSAGES_PER_SESSION - systemMsgs.length);
-          console.warn(`[useAIState] Session ${sessionId}: trimmed ${dropped} oldest non-system message(s) to stay within ${MAX_MESSAGES_PER_SESSION} limit`);
-          msgs = [...systemMsgs, ...nonSystemMsgs.slice(-MAX_MESSAGES_PER_SESSION + systemMsgs.length)];
+          const dropped = nonSystemMsgs.length - (inMemoryCap - systemMsgs.length);
+          console.warn(`[useAIState] Session ${sessionId}: trimmed ${dropped} oldest non-system message(s) to stay within ${inMemoryCap} limit`);
+          msgs = [...systemMsgs, ...nonSystemMsgs.slice(-inMemoryCap + systemMsgs.length)];
         }
         return { ...s, messages: msgs, updatedAt: Date.now() };
       });
-      setLatestAISessionsSnapshot(next);
       debouncedPersistSessions();
       return next;
     });
-  }, [debouncedPersistSessions]);
+  }, [mutateSessions, debouncedPersistSessions]);
 
   const updateLastMessage = useCallback((sessionId: string, updater: (msg: ChatMessage) => ChatMessage) => {
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => {
         if (s.id !== sessionId || s.messages.length === 0) return s;
         const msgs = [...s.messages];
         msgs[msgs.length - 1] = updater(msgs[msgs.length - 1]);
         return { ...s, messages: msgs, updatedAt: Date.now() };
       });
-      setLatestAISessionsSnapshot(next);
       debouncedPersistSessions();
       return next;
     });
-  }, [debouncedPersistSessions]);
+  }, [mutateSessions, debouncedPersistSessions]);
 
   const updateMessageById = useCallback((sessionId: string, messageId: string, updater: (msg: ChatMessage) => ChatMessage) => {
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => {
         if (s.id !== sessionId) return s;
         const idx = s.messages.findIndex(m => m.id === messageId);
@@ -1102,41 +1378,31 @@ export function useAIState() {
         msgs[idx] = updater(msgs[idx]);
         return { ...s, messages: msgs, updatedAt: Date.now() };
       });
-      setLatestAISessionsSnapshot(next);
       debouncedPersistSessions();
       return next;
     });
-  }, [debouncedPersistSessions]);
+  }, [mutateSessions, debouncedPersistSessions]);
 
   const persistContextCompaction = useCallback((
     sessionId: string,
     contextCompaction: AISessionContextCompaction,
   ) => {
-    setSessionsRaw(prev => {
+    mutateSessions(prev => {
       const next = prev.map(s => s.id === sessionId
         ? { ...s, contextCompaction, updatedAt: Date.now() }
         : s);
-      setLatestAISessionsSnapshot(next);
       persistSessions(next);
       return next;
     });
-  }, [persistSessions]);
+  }, [mutateSessions, persistSessions]);
 
   const ensureDraftForScope = useCallback((scopeKey: string, agentId: string): void => {
-    let nextDraftsByScope: DraftsByScope | null = null;
-    let textOnly = false;
-
-    setDraftsByScopeRaw((prev) => {
-      const next = ensureDraftForScopeState(prev, scopeKey, agentId);
-      if (next === prev) return prev;
-      nextDraftsByScope = next;
-      textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
-      return next;
-    });
-
-    if (!nextDraftsByScope) return;
-
-    setLatestAIDraftsByScopeSnapshot(nextDraftsByScope);
+    const prev = latestAIDraftsByScopeSnapshot;
+    const next = ensureDraftForScopeState(prev, scopeKey, agentId);
+    if (next === prev) return;
+    const textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
+    setLatestAIDraftsByScopeSnapshot(next);
+    setDraftsByScopeRaw(next);
     if (textOnly) return;
     bumpDraftMutationVersion(scopeKey);
     emitAIStateChanged(AI_STATE_CHANGED_DRAFTS_BY_SCOPE);
@@ -1147,31 +1413,24 @@ export function useAIState() {
     fallbackAgentId: string,
     updater: (draft: AIDraft) => AIDraft,
   ): void => {
-    let nextDraftsByScope: DraftsByScope | null = null;
-    let textOnly = false;
-
-    setDraftsByScopeRaw((prev) => {
-      const next = updateDraftForScope(
-        prev,
-        scopeKey,
-        fallbackAgentId,
-        (draft) => {
-          const updated = updater(draft);
-          if (updated === draft) return draft;
-          return {
-            ...updated,
-            updatedAt: Date.now(),
-          };
-        },
-      );
-      if (next === prev) return prev;
-      nextDraftsByScope = next;
-      textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
-      return next;
-    });
-
-    if (!nextDraftsByScope) return;
-    setLatestAIDraftsByScopeSnapshot(nextDraftsByScope);
+    const prev = latestAIDraftsByScopeSnapshot;
+    const next = updateDraftForScope(
+      prev,
+      scopeKey,
+      fallbackAgentId,
+      (draft) => {
+        const updated = updater(draft);
+        if (updated === draft) return draft;
+        return {
+          ...updated,
+          updatedAt: Date.now(),
+        };
+      },
+    );
+    if (next === prev) return;
+    const textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
+    setLatestAIDraftsByScopeSnapshot(next);
+    setDraftsByScopeRaw(next);
     if (textOnly) return;
     bumpDraftMutationVersion(scopeKey);
     emitAIStateChanged(AI_STATE_CHANGED_DRAFTS_BY_SCOPE);
@@ -1181,32 +1440,25 @@ export function useAIState() {
     scopeKey: string,
     updater: (draft: AIDraft) => AIDraft,
   ): void => {
-    let nextDraftsByScope: DraftsByScope | null = null;
-    let textOnly = false;
+    const prev = latestAIDraftsByScopeSnapshot;
+    const currentDraft = prev[scopeKey];
+    if (!currentDraft) return;
 
-    setDraftsByScopeRaw((prev) => {
-      const currentDraft = prev[scopeKey];
-      if (!currentDraft) return prev;
-
-      const updated = updater(currentDraft);
-      const nextDraft = updated === currentDraft
-        ? currentDraft
-        : {
-          ...updated,
-          updatedAt: Date.now(),
-        };
-      if (nextDraft === currentDraft) return prev;
-      const next = {
-        ...prev,
-        [scopeKey]: nextDraft,
+    const updated = updater(currentDraft);
+    const nextDraft = updated === currentDraft
+      ? currentDraft
+      : {
+        ...updated,
+        updatedAt: Date.now(),
       };
-      nextDraftsByScope = next;
-      textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
-      return next;
-    });
-
-    if (!nextDraftsByScope) return;
-    setLatestAIDraftsByScopeSnapshot(nextDraftsByScope);
+    if (nextDraft === currentDraft) return;
+    const next: DraftsByScope = {
+      ...prev,
+      [scopeKey]: nextDraft,
+    };
+    const textOnly = draftsByScopeEqualIgnoringAllComposerText(prev, next);
+    setLatestAIDraftsByScopeSnapshot(next);
+    setDraftsByScopeRaw(next);
     if (textOnly) return;
     bumpDraftMutationVersion(scopeKey);
     emitAIStateChanged(AI_STATE_CHANGED_DRAFTS_BY_SCOPE);
@@ -1241,38 +1493,30 @@ export function useAIState() {
   }, [setPanelViewByScope]);
 
   const clearDraftForScope = useCallback((scopeKey: string) => {
-    const currentPanelViewByScope = panelViewByScope;
-    let nextDraftsByScope: DraftsByScope | null = null;
-    let nextPanelViewByScope: PanelViewByScope | null = null;
-    let draftsChanged = false;
-    let panelViewChanged = false;
-
-    setDraftsByScopeRaw((prevDraftsByScope) => {
-      const next = clearScopeDraftState(
-        prevDraftsByScope,
-        currentPanelViewByScope,
-        scopeKey,
-      );
-      draftsChanged = next.draftsByScope !== prevDraftsByScope;
-      panelViewChanged = next.panelViewByScope !== currentPanelViewByScope;
-      nextDraftsByScope = next.draftsByScope;
-      nextPanelViewByScope = next.panelViewByScope;
-      return draftsChanged ? next.draftsByScope : prevDraftsByScope;
-    });
+    const prevDraftsByScope = latestAIDraftsByScopeSnapshot;
+    const currentPanelViewByScope = latestAIPanelViewByScopeSnapshot ?? panelViewByScope;
+    const next = clearScopeDraftState(
+      prevDraftsByScope,
+      currentPanelViewByScope,
+      scopeKey,
+    );
+    const draftsChanged = next.draftsByScope !== prevDraftsByScope;
+    const panelViewChanged = next.panelViewByScope !== currentPanelViewByScope;
 
     if (!draftsChanged && !panelViewChanged) return;
 
     bumpDraftMutationVersion(scopeKey);
     bumpDraftUploadGeneration(scopeKey);
 
-    if (draftsChanged && nextDraftsByScope) {
-      setLatestAIDraftsByScopeSnapshot(nextDraftsByScope);
+    if (draftsChanged) {
+      setLatestAIDraftsByScopeSnapshot(next.draftsByScope);
+      setDraftsByScopeRaw(next.draftsByScope);
       emitAIStateChanged(AI_STATE_CHANGED_DRAFTS_BY_SCOPE);
     }
 
-    if (panelViewChanged && nextPanelViewByScope) {
-      setLatestAIPanelViewByScopeSnapshot(nextPanelViewByScope);
-      setPanelViewByScopeRaw(nextPanelViewByScope);
+    if (panelViewChanged) {
+      setLatestAIPanelViewByScopeSnapshot(next.panelViewByScope);
+      setPanelViewByScopeRaw(next.panelViewByScope);
       emitAIStateChanged(AI_STATE_CHANGED_PANEL_VIEW_BY_SCOPE);
     }
   }, [panelViewByScope]);
@@ -1281,20 +1525,21 @@ export function useAIState() {
     scopeKey: string,
     fallbackAgentId: string,
     inputFiles: File[],
-  ) => {
+  ): Promise<ConvertFilesResult> => {
     ensureDraftForScope(scopeKey, fallbackAgentId);
     const initialUploadGeneration = getDraftUploadGeneration(scopeKey);
-    const uploads = await convertFilesToUploads(inputFiles);
-    if (uploads.length === 0) return;
+    const result = await convertFilesToUploads(inputFiles);
+    if (result.uploads.length === 0) return result;
 
     if (getDraftUploadGeneration(scopeKey) !== initialUploadGeneration) {
-      return;
+      return result;
     }
 
     updateDraftIfPresent(scopeKey, (draft) => ({
       ...draft,
-      attachments: [...draft.attachments, ...uploads],
+      attachments: [...draft.attachments, ...result.uploads],
     }));
+    return result;
   }, [ensureDraftForScope, updateDraftIfPresent]);
 
   const removeDraftFile = useCallback((scopeKey: string, fallbackAgentId: string, fileId: string) => {
@@ -1306,11 +1551,11 @@ export function useAIState() {
 
   const cleanupOrphanedSessions = useCallback((activeTargetIds: Set<string>) => {
     cleanupOrphanedAISessions(activeTargetIds);
+    if (!isAiSessionsHydrationComplete()) return;
 
     const nextSessions =
       latestAISessionsSnapshot
-      ?? localStorageAdapter.read<AISession[]>(STORAGE_KEY_AI_SESSIONS)
-      ?? [];
+      ?? getPersistedAiSessionsSnapshot();
     sessionsRef.current = nextSessions;
     setSessionsRaw(nextSessions);
     setActiveSessionIdMapRaw(
@@ -1362,8 +1607,7 @@ export function useAIState() {
       ?? {};
     const currentSessions =
       latestAISessionsSnapshot
-      ?? localStorageAdapter.read<AISession[]>(STORAGE_KEY_AI_SESSIONS)
-      ?? [];
+      ?? getPersistedAiSessionsSnapshot();
     const currentPanelViewByScope = latestAIPanelViewByScopeSnapshot ?? {};
     const result = handoffDissolvedWorkspaceAIScope({
       activeSessionIdMap: currentMap,
@@ -1401,6 +1645,7 @@ export function useAIState() {
     previousMemberTerminalIds: readonly string[];
     currentMemberTerminalIds: readonly string[];
     preferredTerminalId?: string | null;
+    activeTargetIds?: ReadonlySet<string>;
   }) => {
     const currentMap =
       latestAIActiveSessionMapSnapshot
@@ -1408,8 +1653,7 @@ export function useAIState() {
       ?? {};
     const currentSessions =
       latestAISessionsSnapshot
-      ?? localStorageAdapter.read<AISession[]>(STORAGE_KEY_AI_SESSIONS)
-      ?? [];
+      ?? getPersistedAiSessionsSnapshot();
     const result = retargetWorkspaceActiveChatAfterMemberLoss({
       activeSessionIdMap: currentMap,
       sessions: currentSessions,
@@ -1417,6 +1661,7 @@ export function useAIState() {
       previousMemberTerminalIds: input.previousMemberTerminalIds,
       currentMemberTerminalIds: input.currentMemberTerminalIds,
       preferredTerminalId: input.preferredTerminalId,
+      activeTargetIds: input.activeTargetIds,
     });
     if (!result.changed) return;
 
@@ -1434,51 +1679,6 @@ export function useAIState() {
       setSessionsRaw(result.sessions);
     }
   }, [persistSessions]);
-
-  // ── Provider CRUD helpers ──
-  const addProvider = useCallback((provider: ProviderConfig) => {
-    setProviders(prev => [...prev, provider]);
-  }, [setProviders]);
-
-  const updateProvider = useCallback((id: string, updates: Partial<ProviderConfig>) => {
-    setProviders((prev) => {
-      const index = prev.findIndex((provider) => provider.id === id);
-      if (index < 0) return prev;
-      const current = prev[index];
-      if (providerPatchIsNoop(current, updates)) return prev;
-      const next = prev.slice();
-      next[index] = { ...current, ...updates };
-      return next;
-    });
-  }, [setProviders]);
-
-  const removeProvider = useCallback((id: string) => {
-    setProviders(prev => prev.filter(p => p.id !== id));
-    setActiveProviderIdRaw(prevId => {
-      if (prevId === id) {
-        const next = '';
-        localStorageAdapter.writeString(STORAGE_KEY_AI_ACTIVE_PROVIDER, next);
-        return next;
-      }
-      return prevId;
-    });
-    const cleanup = removeProviderReferences(
-      id,
-      agentProviderMapRef.current,
-      agentModelMapRef.current,
-    );
-    if (cleanup.providerMapChanged) {
-      localStorageAdapter.write(STORAGE_KEY_AI_AGENT_PROVIDER_MAP, cleanup.agentProviderMap);
-      setAgentProviderMapRaw(cleanup.agentProviderMap);
-    }
-    if (cleanup.modelMapChanged) {
-      localStorageAdapter.write(STORAGE_KEY_AI_AGENT_MODEL_MAP, cleanup.agentModelMap);
-      setAgentModelMapRaw(cleanup.agentModelMap);
-    }
-  }, [setProviders]);
-
-  // ── Computed ──
-  const activeProvider = providers.find(p => p.id === activeProviderId) ?? null;
 
   // Stream/message updates publish here so AIConfig Context consumers do not
   // re-render on every token. AIChatPanelsHost reads aiSessionsStore instead.
@@ -1520,6 +1720,8 @@ export function useAIState() {
     setResponseIdleTimeout,
     maxIterations,
     setMaxIterations,
+    toolOutputMaxChars,
+    setToolOutputMaxChars,
     agentModelMap,
     setAgentModel,
     agentProviderMap,
@@ -1530,6 +1732,10 @@ export function useAIState() {
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
     // sessions / activeSessionIdMap / draftsByScope / panelViewByScope live in
     // aiSessionsStore so streaming updates do not rebuild this config object.
     setActiveSessionId,
@@ -1545,6 +1751,8 @@ export function useAIState() {
     deleteSession,
     deleteSessionsByTarget,
     updateSessionTitle,
+    autoTitleSession,
+    regenerateSessionTitle,
     rebindSessionScope,
     exportSessionsBackup,
     importSessionsBackup,
@@ -1587,6 +1795,8 @@ export function useAIState() {
     setResponseIdleTimeout,
     maxIterations,
     setMaxIterations,
+    toolOutputMaxChars,
+    setToolOutputMaxChars,
     agentModelMap,
     setAgentModel,
     agentProviderMap,
@@ -1597,6 +1807,10 @@ export function useAIState() {
     setWebSearchConfig,
     quickMessages,
     setQuickMessages,
+    autoLlmTitle,
+    setAutoLlmTitle,
+    titleModel,
+    setTitleModel,
     setActiveSessionId,
     ensureDraftForScope,
     updateDraft,
@@ -1610,6 +1824,8 @@ export function useAIState() {
     deleteSession,
     deleteSessionsByTarget,
     updateSessionTitle,
+    autoTitleSession,
+    regenerateSessionTitle,
     rebindSessionScope,
     exportSessionsBackup,
     importSessionsBackup,

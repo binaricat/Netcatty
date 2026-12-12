@@ -345,10 +345,12 @@ export interface SyncPayload {
     sftpAutoSync?: boolean;
     sftpShowHiddenFiles?: boolean;
     sftpUseCompressedUpload?: boolean;
+    sftpUsePackedDownload?: boolean;
     sftpSkipUnchanged?: boolean;
     sftpAutoOpenSidebar?: boolean;
     sftpFollowTerminalCwd?: boolean;
     sftpDefaultViewMode?: 'list' | 'tree';
+    sftpTreeDoubleClickBehavior?: 'navigate' | 'expand';
     sftpGlobalBookmarks?: import('./models').SftpBookmark[];
     // Vault: show recently connected hosts
     showRecentHosts?: boolean;
@@ -388,6 +390,7 @@ export interface SyncPayload {
       commandTimeout?: number;
       responseIdleTimeout?: number;
       maxIterations?: number;
+      toolOutputMaxChars?: number;
       agentModelMap?: Record<string, string>;
       agentProviderMap?: Record<string, string>;
       agentThinkingMap?: Record<string, string>;

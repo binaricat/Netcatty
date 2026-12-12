@@ -9,11 +9,11 @@ const { codebuddySessionManager } = require("./codebuddySessionManager.cjs");
 const mimoDriver = require("./mimoDriver.cjs");
 
 test("registry exposes SDK backends", () => {
-  assert.deepEqual(listBackends().sort(), ["claude", "codebuddy", "codex", "copilot", "cursor", "grok", "mimo", "opencode"]);
+  assert.deepEqual(listBackends().sort(), ["agy", "claude", "codebuddy", "codex", "copilot", "cursor", "grok", "mimo", "opencode"]);
 });
 
 test("getDriver returns a driver with runTurn", () => {
-  for (const key of ["claude", "codebuddy", "codex", "copilot", "cursor", "grok", "mimo", "opencode"]) {
+  for (const key of ["agy", "claude", "codebuddy", "codex", "copilot", "cursor", "grok", "mimo", "opencode"]) {
     const d = getDriver(key);
     assert.equal(typeof d.runTurn, "function", `${key} must expose runTurn`);
   }
@@ -24,7 +24,7 @@ test("getDriver throws on unknown backend", () => {
 });
 
 test("SDK drivers expose listModels; codex returns [] (no catalog)", async () => {
-  for (const key of ["claude", "codebuddy", "codex", "copilot", "cursor", "grok", "mimo", "opencode"]) {
+  for (const key of ["agy", "claude", "codebuddy", "codex", "copilot", "cursor", "grok", "mimo", "opencode"]) {
     assert.equal(typeof getDriver(key).listModels, "function", `${key} must expose listModels`);
   }
   assert.deepEqual(await getDriver("codex").listModels({}), []);
@@ -44,6 +44,24 @@ test("MiMo driver receives Netcatty permission mode and approval bridge", async 
     assert.equal(received.clearPendingApprovals, clear);
   } finally {
     mimoDriver.runMimoTurn = original;
+  }
+});
+
+test("Grok ACP receives the chat-scoped review bridge only for non-delegated turns", async () => {
+  const driver = require("./grokAcpDriver.cjs");
+  const original = driver.runGrokAcpTurn;
+  let received;
+  const review = async () => true;
+  driver.runGrokAcpTurn = async (options) => { received = options; };
+  try {
+    const options = { chatSessionId: "chat-1", requestApprovalFromRenderer: review };
+    await getDriver("grok").runTurn(options);
+    assert.equal(received.chatSessionId, "chat-1");
+    assert.equal(received.requestApprovalFromRenderer, review);
+    await getDriver("grok").runTurn({ ...options, delegatedAgent: true });
+    assert.equal(received.requestApprovalFromRenderer, undefined);
+  } finally {
+    driver.runGrokAcpTurn = original;
   }
 });
 
@@ -141,4 +159,25 @@ test("registry forwards the same live session guard to every prompt driver", asy
   t.mock.method(codebuddySessionManager, "runTurn", async (context) => { received = context; return {}; });
   await getDriver("codebuddy").runTurn({ prompt: "hello", emitter: {}, env: {}, assertSessionValid });
   assert.equal(received.assertSessionValid, assertSessionValid, "CodeBuddy V2");
+});
+
+test("Antigravity receives the protected resume history and the native approval bridge", async () => {
+  const agy = require("./agyAcpDriver.cjs");
+  const original = agy.runAgyAcpTurn;
+  let options;
+  agy.runAgyAcpTurn = async (context) => { options = context; };
+  try {
+    const approve = async () => false;
+    const clear = () => {};
+    await getDriver("agy").runTurn({
+      historySeed: "prior protected messages", chatSessionId: "chat",
+      requestApprovalFromRenderer: approve, clearPendingApprovals: clear,
+    });
+    assert.equal(options.historySeed, "prior protected messages");
+    assert.equal(options.chatSessionId, "chat");
+    assert.equal(options.requestApprovalFromRenderer, approve);
+    assert.equal(options.clearPendingApprovals, clear);
+  } finally {
+    agy.runAgyAcpTurn = original;
+  }
 });

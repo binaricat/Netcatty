@@ -11,6 +11,7 @@ const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const { getTempFilePath } = require("./tempDirBridge.cjs");
 const { invalidateSshTransport } = require("./sshTransportInvalidation.cjs");
+const { registerWorkerHandle } = require("./workerIpcProxy.cjs");
 
 /**
  * Escape shell arguments to prevent injection attacks
@@ -52,13 +53,16 @@ function buildAtomicRemoteExtractionCommand({
     `staged_final=${escapeShellArg(stagedFinalDir)}`,
     "rollback_compressed_upload() {",
     "  status=$1",
-    "  trap - EXIT HUP INT TERM",
+    // Ignore cancellation during rollback, including in cleanup children.
+    // Resetting these signals to defaults would let another TERM abort cleanup.
+    "  trap - EXIT",
+    "  trap '' HUP INT TERM",
+    "  rm -f -- \"$archive\" || true",
     "  if [ ! -e \"$final\" ] && [ ! -L \"$final\" ] && { [ -e \"$backup\" ] || [ -L \"$backup\" ]; }; then",
     "    mv -- \"$backup\" \"$final\" 2>/dev/null || true",
     "  fi",
-    "  make_tree_writable \"$stage\"",
-    "  rm -rf -- \"$stage\"",
-    "  rm -f -- \"$archive\"",
+    "  make_tree_writable \"$stage\" || true",
+    "  rm -rf -- \"$stage\" || true",
     "  exit \"$status\"",
     "}",
     "make_tree_writable() {",
@@ -1071,12 +1075,6 @@ async function checkCompressedUploadSupport(event, payload) {
       error: err.message
     };
   }
-}
-
-function registerWorkerHandle(ipcMain, terminalWorkerManager, channel) {
-  ipcMain.handle(channel, (event, payload) => terminalWorkerManager.request(channel, payload, {
-    webContentsId: event?.sender?.id,
-  }));
 }
 
 /**

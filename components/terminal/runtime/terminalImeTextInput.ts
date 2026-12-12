@@ -4,9 +4,11 @@
  * an `input`/`insertText` event. xterm.js sends the keydown character and then
  * drops the input event because `_keyDownSeen` is set — so the PTY receives
  * "," instead of "，".
+ * macOS Pinyin halfwidth mode does the inverse: keydown reports "，" but
+ * insertText commits "," (#4653).
  *
  * Defer those keydowns to the following insertText. If no remap arrives before
- * keyup/blur, the original ASCII key is flushed. Composition (keyCode 229 /
+ * keyup/blur, the original key is flushed. Composition (keyCode 229 /
  * isComposing) stays on xterm's CompositionHelper path.
  *
  * The deferral must never outlive the keystroke it was armed for: Windows IMEs
@@ -32,6 +34,9 @@ export type ImeTextInputEvent = Pick<InputEvent, "data" | "inputType">;
 /** Printable ASCII punctuation IMEs commonly remap to full-width forms. */
 const ASCII_PUNCTUATION_RE = /^[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]$/;
 
+/** Single Unicode punctuation glyphs, including CJK and full-width forms. */
+const UNICODE_PUNCTUATION_RE = /^\p{P}$/u;
+
 export function isAsciiPunctuationKey(key: string): boolean {
   return ASCII_PUNCTUATION_RE.test(key);
 }
@@ -42,7 +47,8 @@ export function shouldDeferKeyDownForImeTextInput(
   if (event.type !== undefined && event.type !== "keydown") return false;
   if (event.isComposing === true || event.keyCode === 229) return false;
   if (event.altKey || event.ctrlKey || event.metaKey) return false;
-  return isAsciiPunctuationKey(event.key);
+  return isAsciiPunctuationKey(event.key) ||
+    (event.key.charCodeAt(0) > 0x7f && UNICODE_PUNCTUATION_RE.test(event.key));
 }
 
 /** Key releases that carry no keystroke of their own. */
@@ -186,5 +192,5 @@ export function isUnchangedDeferredImeTextInput(
   deferredKey: string | null | undefined,
   text: string,
 ): boolean {
-  return deferredKey != null && text === deferredKey;
+  return deferredKey != null && isAsciiPunctuationKey(deferredKey) && text === deferredKey;
 }

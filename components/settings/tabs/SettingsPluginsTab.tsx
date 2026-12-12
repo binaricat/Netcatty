@@ -1,4 +1,5 @@
 import { PluginThirdPartyMarket } from './PluginThirdPartyMarket';
+import { PluginGitHubInstall } from './PluginGitHubInstall';
 import { usePluginUpdateCheck } from '../../../application/state/usePluginUpdateCheck';
 import { usePluginManager } from '../../../application/state/usePluginManager';
 import { PluginManagementDialog } from './PluginManagementDialog';
@@ -16,12 +17,14 @@ import { Button } from '../../ui/button';
 import { SettingsAnchor, SettingsTabContent } from '../settings-ui';
 import { PluginSettingsEntry, PluginSettingsDialog } from '../../plugins/PluginSettingsEntry';
 
-function PluginManagementContent({ manager }: {
+function PluginManagementContent({ manager, updates, initialPluginId }: {
   manager: ReturnType<typeof usePluginManager>;
+  updates: ReturnType<typeof usePluginUpdateCheck>;
+  initialPluginId?: string | null;
 }) {
   const { t } = useI18n();
   const [catalogToolbar, setCatalogToolbar] = useState<HTMLDivElement | null>(null);
-  const [selectedInstalled, setSelectedInstalled] = useState<string | null>(null);
+  const [selectedInstalled, setSelectedInstalled] = useState<string | null>(initialPluginId ?? null);
   const [pluginView, setPluginView] = useState<'installed' | 'marketplace' | 'thirdparty'>('installed');
   return (
     <div className="space-y-5">
@@ -34,14 +37,16 @@ function PluginManagementContent({ manager }: {
           </TabsList>
           <div className="flex items-center gap-2">
           {pluginView === 'installed' && <PluginStatus noVault={manager.credentialStorageAvailable === false} />}
+          {pluginView === 'installed' && manager.plugins.length > 0 && <Button variant="outline" size="sm" disabled={updates.busy || manager.busy || Boolean(updates.updatingId) || !manager.available || !manager.statusKnown} onClick={() => void updates.check()}>{t(updates.busy ? 'settings.plugins.landing.checkingUpdates' : 'settings.plugins.landing.checkUpdates')}</Button>}
           <div ref={setCatalogToolbar} className="flex items-center gap-2" />
+          <PluginGitHubInstall disabled={!manager.available || manager.busy} onInstalled={async () => { setPluginView('installed'); await manager.refresh(); }} />
           <Button variant="outline" size="sm" disabled={!manager.available || manager.busy} onClick={() => { setPluginView('installed'); void manager.importPackage(); }}><FolderOpen size={14} className="mr-2" />{t('settings.plugins.manager.import')}</Button>
           </div>
         </div>
-        <TabsContent forceMount hidden={pluginView !== 'marketplace'} value="marketplace" className="m-0 space-y-6"><PluginMarketplace installed={manager.plugins} toolbarContainer={pluginView === 'marketplace' ? catalogToolbar : undefined} noVault={manager.credentialStorageAvailable === false} /></TabsContent>
-        <TabsContent forceMount hidden={pluginView !== 'thirdparty'} value="thirdparty" className="m-0 space-y-6"><PluginThirdPartyMarket installed={manager.plugins} toolbarContainer={pluginView === 'thirdparty' ? catalogToolbar : undefined} noVault={manager.credentialStorageAvailable === false} /></TabsContent>
+        <TabsContent forceMount hidden={pluginView !== 'marketplace'} value="marketplace" className="m-0 space-y-6"><PluginMarketplace installed={manager.plugins} toolbarContainer={pluginView === 'marketplace' ? catalogToolbar : undefined} noVault={manager.credentialStorageAvailable === false} onToggleEnabled={(pluginId, enabled) => manager.setEnabled(pluginId, enabled)} managerBusy={manager.busy} /></TabsContent>
+        <TabsContent forceMount hidden={pluginView !== 'thirdparty'} value="thirdparty" className="m-0 space-y-6"><PluginThirdPartyMarket installed={manager.plugins} toolbarContainer={pluginView === 'thirdparty' ? catalogToolbar : undefined} noVault={manager.credentialStorageAvailable === false} onToggleEnabled={(pluginId, enabled) => manager.setEnabled(pluginId, enabled)} managerBusy={manager.busy} /></TabsContent>
         <TabsContent value="installed" className="m-0 space-y-6">
-        <PluginPackageManager manager={manager} initialSelectedId={selectedInstalled} onSelectionChange={(id) => { setSelectedInstalled(id); }} detailActions={selectedInstalled && <PluginSettingsEntry key={`settings:${selectedInstalled}`} pluginId={selectedInstalled} />} />
+        <PluginPackageManager manager={manager} updates={updates} initialSelectedId={selectedInstalled} onSelectionChange={(id) => { setSelectedInstalled(id); }} detailActions={selectedInstalled && <PluginSettingsEntry key={`settings:${selectedInstalled}`} pluginId={selectedInstalled} />} />
         </TabsContent>
         </Tabs>
     </div>
@@ -52,8 +57,9 @@ function PluginManagementContent({ manager }: {
 export default function SettingsPluginsTab() {
   const { locale } = useI18n();
   const manager = usePluginManager();
-  const updates = usePluginUpdateCheck(manager.plugins);
+  const updates = usePluginUpdateCheck(manager.plugins, () => manager.refresh());
   const [open, setOpen] = useState(false);
+  const [initialDetailId, setInitialDetailId] = useState<string | null>(null);
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const managerButton = useRef<HTMLButtonElement | null>(null);
@@ -67,10 +73,14 @@ export default function SettingsPluginsTab() {
         <PluginSettingsLanding manager={manager} updates={updates} managerButtonRef={managerButton} settingsAvailable={settingsAvailable} settingsError={contributions.error?.message} onManage={(pluginId, element) => {
           opener.current = element;
           if (pluginId) setSettingsPluginId(pluginId);
-          else setOpen(true);
+          else { setInitialDetailId(null); setOpen(true); }
+        }} onOpenDetail={(pluginId, element) => {
+          opener.current = element;
+          setInitialDetailId(pluginId);
+          setOpen(true);
         }} />
-        <PluginManagementDialog open={open} onOpenChange={setOpen} trigger={null} restoreFocusTo={opener} fallbackFocusTo={managerButton}>
-          <PluginManagementContent manager={manager} />
+        <PluginManagementDialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) setInitialDetailId(null); }} trigger={null} restoreFocusTo={opener} fallbackFocusTo={managerButton}>
+          <PluginManagementContent key={initialDetailId ?? 'all'} manager={manager} updates={updates} initialPluginId={initialDetailId} />
         </PluginManagementDialog>
         {settingsPluginId && <PluginSettingsDialog key={settingsPluginId} pluginId={settingsPluginId} onClose={() => setSettingsPluginId(null)} restoreFocusTo={opener} />}
       </SettingsAnchor>

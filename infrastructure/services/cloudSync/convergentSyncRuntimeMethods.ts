@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import packageJson from '../../../package.json';
+import { version as appVersion } from '../../../package.json';
 import {
   isProviderReadyForSync,
   type CloudProvider,
@@ -406,6 +406,7 @@ export async function syncConvergentProvidersUnlockedImpl(
     jitter?: (round: number) => Promise<void>;
     strategyOverride?: CloudSyncStrategy;
     overrideShrink?: boolean;
+    targetProviders?: CloudProvider[];
     applyPayload?: (
       payload: SyncPayload,
       commitReplica: () => Promise<void>,
@@ -413,7 +414,10 @@ export async function syncConvergentProvidersUnlockedImpl(
   } = {},
 ): Promise<Map<CloudProvider, SyncResult>> {
   const results = new Map<CloudProvider, SyncResult>();
-  const providers = connectedProviders(this);
+  const allConnected = connectedProviders(this);
+  const providers = options.targetProviders
+    ? allConnected.filter((provider) => options.targetProviders!.includes(provider))
+    : allConnected;
   if (providers.length === 0) return results;
   if (this.state.securityState !== 'UNLOCKED' || !this.masterPassword) {
     for (const provider of providers) results.set(provider, failedResult(provider, 'Vault is locked'));
@@ -701,7 +705,7 @@ export async function syncConvergentProvidersUnlockedImpl(
           this.masterPassword,
           this.state.deviceId,
           this.state.deviceName,
-          packageJson.version,
+          appVersion,
           remoteVersion,
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
@@ -926,6 +930,7 @@ export async function syncAllProvidersConvergentlyImpl(
   opts: {
     conflictActionOverride?: CloudSyncConflictAction;
     overrideShrink?: boolean;
+    targetProviders?: CloudProvider[];
     applyPayload?: (
       payload: SyncPayload,
       commitReplica: () => Promise<void>,
@@ -942,13 +947,18 @@ export async function syncAllProvidersConvergentlyImpl(
       () => syncConvergentProvidersUnlockedImpl.call(this, inputPayload, {
         strategyOverride,
         overrideShrink: opts.overrideShrink,
+        targetProviders: opts.targetProviders,
         applyPayload: opts.applyPayload,
       }),
     );
   } catch (error) {
     const message = errorMessage(error);
     const results = new Map<CloudProvider, SyncResult>();
-    for (const provider of connectedProviders(this)) {
+    const allConnected = connectedProviders(this);
+    const affected = opts.targetProviders
+      ? allConnected.filter((provider) => opts.targetProviders!.includes(provider))
+      : allConnected;
+    for (const provider of affected) {
       results.set(provider, failedResult(provider, message));
       updateProviderFailure(this, provider, error);
       this.emit({ type: 'SYNC_ERROR', provider, error: message });
@@ -1241,7 +1251,7 @@ export async function downgradeConvergentSyncImpl(
           this.masterPassword,
           this.state.deviceId,
           this.state.deviceName,
-          packageJson.version,
+          appVersion,
           before?.meta.version ?? this.state.localVersion,
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);

@@ -283,6 +283,9 @@ export function stripAiSessionDeviceState<T extends { messages?: unknown[] }>(se
   // External SDK IDs refer to provider threads/local runtime files on the
   // source device. Fresh receivers must replay the portable history instead.
   delete portableSession.externalSessionId;
+  // Workspace names are device-local labels; a name from another machine is
+  // meaningless (or stale) here, so never let the snapshot travel.
+  delete portableSession.workspaceNameSnapshot;
   return portableSession as T;
 }
 
@@ -514,6 +517,23 @@ function mergeAiMessageOrder(
   return [...ordered];
 }
 
+type AiSessionWorkspaceFields = {
+  scope?: { type?: string; targetId?: string };
+  workspaceNameSnapshot?: string;
+};
+
+function hasSameWorkspaceBinding(
+  a: AiSessionWorkspaceFields,
+  b: AiSessionWorkspaceFields,
+): boolean {
+  return (
+    a.scope?.type === 'workspace'
+    && Boolean(a.scope.targetId)
+    && b.scope?.type === 'workspace'
+    && a.scope.targetId === b.scope.targetId
+  );
+}
+
 function mergeAiSessionPair<T extends { id: string; updatedAt?: number; messages?: Array<{ id?: string; timestamp?: number }> }>(
   a: T,
   b: T,
@@ -539,7 +559,16 @@ function mergeAiSessionPair<T extends { id: string; updatedAt?: number; messages
   const messages = mergeAiMessageOrder(primary.messages ?? [], secondary.messages ?? []).map((key) => seen.get(key)!);
   const merged = { ...newer, messages, updatedAt: Math.max(a.updatedAt ?? 0, b.updatedAt ?? 0) } as T & {
     contextCompaction?: { compactedMessageCount: number };
+    workspaceNameSnapshot?: string;
   };
+  // Cloud payloads strip workspaceNameSnapshot because workspace titles are
+  // device-local. Keep the receiver's captured snapshot when the newer incoming
+  // update preserves the same workspace binding; drop it on rebind.
+  const newerFields = newer as T & AiSessionWorkspaceFields;
+  const olderFields = older as T & AiSessionWorkspaceFields;
+  if (!merged.workspaceNameSnapshot && olderFields.workspaceNameSnapshot && hasSameWorkspaceBinding(newerFields, olderFields)) {
+    merged.workspaceNameSnapshot = olderFields.workspaceNameSnapshot;
+  }
   const count = merged.contextCompaction?.compactedMessageCount;
   if (count && count > 0) {
     const portablePrefix = (items: typeof messages) => stripAiSessionPayloadForSync([{ messages: items.slice(0, count) }])[0].messages;
@@ -972,6 +1001,24 @@ export function mergeSyncPayloads(
   }
 
   const groupConfigs = unwrapGC(groupConfigsResult.merged);
+
+  // A host can win locally while the independent group merge deletes its
+  // path (e.g. a null baseline plus remote move tombstones, #4344). Retain
+  // occupied groups and ancestors, along with their removed defaults, so
+  // those hosts keep their configuration and the groups remain editable.
+  const restoredGroupPaths = new Set([
+    ...(local.customGroups ?? []), ...(remote.customGroups ?? []),
+  ].filter((path) => !customGroups.includes(path) && hosts.merged.some((host) => (
+    host.group === path || host.group?.startsWith(`${path}/`)
+  ))));
+  customGroups.push(...restoredGroupPaths);
+  const configPaths = new Set(groupConfigs.map((config) => config.path));
+  for (const config of [...(local.groupConfigs ?? []), ...(remote.groupConfigs ?? [])]) {
+    if (restoredGroupPaths.has(config.path) && !configPaths.has(config.path)) {
+      groupConfigs.push(config);
+      configPaths.add(config.path);
+    }
+  }
 
   // Plugin sidecars: three-way merge so local resets propagate and baselines
   // from missing plugins are preserved. An *omitted* pluginSidecars field means

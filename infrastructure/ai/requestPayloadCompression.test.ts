@@ -164,3 +164,76 @@ test("compressMessagesForRequestTooLargeRetry still placeholders text/plain file
     text: `[file attachment omitted to keep the AI request small: filename=note.txt, mediaType=text/plain, ${text.length} chars]`,
   });
 });
+
+test("truncateTextWithHeadAndTail scales head and tail to use larger maxChars budgets", () => {
+  const value = `${"H".repeat(20_000)}${"M".repeat(40_000)}${"T".repeat(20_000)}`;
+  const truncated = truncateTextWithHeadAndTail(value, 50_000);
+  assert.ok(truncated.startsWith("HHH"));
+  assert.ok(truncated.endsWith("TTT"));
+  assert.ok(truncated.includes("[... output truncated for request size ...]"));
+  assert.ok(truncated.length <= 50_000);
+  assert.ok(truncated.length >= 49_000);
+});
+
+test("compressMessagesForRequestTooLargeRetry honors custom maxToolResultChars for live and replayed results", () => {
+  const mediumPayload = Array.from({ length: 800 }, (_, i) => `row-${i}-${"x".repeat(30)}`).join("\n");
+  const jsonPart = {
+    type: "tool-result" as const,
+    toolCallId: "call-1",
+    toolName: "sftp_read_file",
+    output: { type: "json" as const, value: { ok: true, content: mediumPayload } },
+  };
+  const replayedPart = {
+    type: "tool-result" as const,
+    toolCallId: "call-1",
+    toolName: "sftp_read_file",
+    output: { type: "text" as const, value: JSON.stringify({ ok: true, content: mediumPayload }) },
+  };
+  const messages: ModelMessage[] = [
+    { role: "tool", content: [jsonPart] },
+    { role: "tool", content: [replayedPart] },
+  ];
+
+  const preserved = compressMessagesForRequestTooLargeRetry(messages, {
+    preserveAttachments: true,
+    maxToolResultChars: 50_000,
+  });
+  assert.equal(preserved.didAdjust, false);
+  assert.deepEqual(preserved.messages, messages);
+});
+
+test("compressMessagesForRequestTooLargeRetry strips tool-result content images on 413 retry while preserving them on routine pass", () => {
+  const messages: ModelMessage[] = [
+    {
+      role: "tool",
+      content: [{
+        type: "tool-result",
+        toolCallId: "rd-1",
+        toolName: "remote_desktop_read_screen",
+        output: {
+          type: "content",
+          value: [
+            { type: "text", text: JSON.stringify({ ok: true, sessionId: "rdp-1" }) },
+            {
+              type: "file",
+              mediaType: "image/jpeg",
+              data: { type: "data", data: "Z".repeat(50_000) },
+              filename: "remote-screen.jpg",
+            },
+          ],
+        },
+      }],
+    } as unknown as ModelMessage,
+  ];
+
+  const routine = compressMessagesForRequestTooLargeRetry(messages, { preserveAttachments: true });
+  assert.equal(routine.didAdjust, false);
+  assert.deepEqual(routine.messages, messages);
+
+  const retry413 = compressMessagesForRequestTooLargeRetry(messages, { preserveAttachments: false });
+  assert.equal(retry413.didAdjust, true);
+  const serialized = JSON.stringify(retry413.messages);
+  assert.doesNotMatch(serialized, /ZZZZZZZZ/);
+  assert.match(serialized, /image omitted for request size/);
+  assert.match(serialized, /rdp-1/);
+});

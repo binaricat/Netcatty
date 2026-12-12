@@ -14,7 +14,7 @@ import { useWindowControls } from "../application/state/useWindowControls";
 import { useUpdateCheck } from "../application/state/useUpdateCheck";
 import { I18nProvider, useI18n } from "../application/i18n/I18nProvider";
 import { sanitizePortForwardingRulesForSync } from "../application/syncPayload";
-import type { AppLockGateRenderContext } from "./AppLockGate";
+import { ReportRendererReady, type AppLockGateRenderContext } from "./AppLockGate";
 import { toast } from "./ui/toast";
 import { SettingsTabContent } from "./settings/settings-ui";
 import { SettingsFocusProvider, useSettingsFocus } from "./settings/SettingsFocusContext";
@@ -28,8 +28,8 @@ import { setupMcpApprovalBridge } from "../infrastructure/ai/shared/approvalGate
 import { usePluginContributions } from "../application/state/usePluginContributions";
 import { PluginContributionHost } from "./plugins/PluginContributionHost";
 import { PluginPermissionHost } from "./plugins/PluginPermissionHost";
-import { matchesKeyBinding } from "../domain/models";
-import { isPrimaryModifierWBinding } from "../application/state/windowCommandClose";
+import { isNativeCloseTabBound } from "../application/state/windowCommandClose";
+import { getSettingsWindowClassName } from "./settings/settingsWindowChrome";
 
 const LazySettingsApplicationTab = lazy(() => import("./SettingsApplicationTab"));
 const LazySettingsAppearanceTab = lazy(() => import("./settings/tabs/SettingsAppearanceTab"));
@@ -247,12 +247,22 @@ const SettingsAITabContainer: React.FC = () => {
                 setResponseIdleTimeout={aiState.setResponseIdleTimeout}
                 maxIterations={aiState.maxIterations}
                 setMaxIterations={aiState.setMaxIterations}
+                toolOutputMaxChars={aiState.toolOutputMaxChars}
+                setToolOutputMaxChars={aiState.setToolOutputMaxChars}
+                aiSessionMessageCap={aiState.aiSessionMessageCap}
+                setAiSessionMessageCap={aiState.setAiSessionMessageCap}
                 webSearchConfig={aiState.webSearchConfig}
                 setWebSearchConfig={aiState.setWebSearchConfig}
                 quickMessages={aiState.quickMessages}
                 setQuickMessages={aiState.setQuickMessages}
                 showTerminalSelectionAIAction={aiState.showTerminalSelectionAIAction}
                 setShowTerminalSelectionAIAction={aiState.setShowTerminalSelectionAIAction}
+                autoLlmTitle={aiState.autoLlmTitle}
+                setAutoLlmTitle={aiState.setAutoLlmTitle}
+                titleModel={aiState.titleModel}
+                setTitleModel={aiState.setTitleModel}
+                agentProviderMap={aiState.agentProviderMap}
+                agentModelMap={aiState.agentModelMap}
             />
         </AITabErrorBoundary>
     );
@@ -330,7 +340,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
     const pluginThemeTokens = useMemo(() => selectPluginThemeTokens(committedAppThemeStyle as Record<string, unknown>), [committedAppThemeStyle]);
     const { t } = useI18n();
     const { request, clearFocus, openSearch } = useSettingsFocus();
-    const { notifyRendererReady, closeSettingsWindow, onWindowCommandCloseRequested } = useWindowControls();
+    const { closeSettingsWindow, onWindowCommandCloseRequested } = useWindowControls();
     const { updateState, checkNow, installUpdate, openReleasePage, startDownload, isUpdateDemoMode } = useUpdateCheck({
         autoUpdateEnabled: settings.autoUpdateEnabled,
         // Install blocked by unsaved editors in the main window — surface a toast
@@ -340,17 +350,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
     const [activeTab, setActiveTab] = useState("application");
     const [mountedTabs, setMountedTabs] = useState(() => new Set(["application"]));
     const { available: pluginRuntimeAvailable } = usePluginContributions();
-    const closeTabKeyStr = useMemo(() => {
-        if (settings.hotkeyScheme === "disabled") return null;
-        const binding = settings.keyBindings.find((item) => item.action === "closeTab");
-        if (!binding) return null;
-        return settings.hotkeyScheme === "mac" ? binding.mac : binding.pc;
-    }, [settings.hotkeyScheme, settings.keyBindings]);
-    const nativeCommandWClosesSettings = isPrimaryModifierWBinding(closeTabKeyStr, matchesKeyBinding, true);
-
-    useEffect(() => {
-        notifyRendererReady();
-    }, [notifyRendererReady]);
+    const nativeCommandWClosesSettings = isNativeCloseTabBound(settings.hotkeyScheme, settings.keyBindings, true);
 
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
@@ -407,6 +407,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
         const nestedDelayMs = (request.aiSubTab || request.syncSubTab) ? 80 : 40;
         const focusHandle = window.setTimeout(() => {
             void focusSettingsAnchor(request.anchorId, {
+                fallbackAnchorId: request.fallbackAnchorId,
                 attempts: 48,
                 delayMs: 50,
             }).finally(() => {
@@ -433,7 +434,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
 
     return (
         <>
-        <div className="settings-window h-screen flex flex-col bg-background text-foreground font-sans">
+        <div className={getSettingsWindowClassName(isMac)}>
             <div className="shrink-0 border-b border-border app-drag">
                 <div className="flex items-center justify-between px-4 pt-3">
                     {isMac && <div className="h-6" />}
@@ -547,6 +548,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                     {mountedTabs.has("appearance") && (
                         <SettingsLazyTab value="appearance">
                             <LazySettingsAppearanceTab
+                                pluginRuntimeAvailable={pluginRuntimeAvailable}
                                 theme={settings.theme}
                                 resolvedTheme={settings.resolvedTheme}
                                 setTheme={settings.setTheme}
@@ -574,6 +576,8 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 setShowSftpTab={settings.setShowSftpTab}
                                 showHostTreeSidebar={settings.showHostTreeSidebar}
                                 setShowHostTreeSidebar={settings.setShowHostTreeSidebar}
+                                removeTopTabsDragArea={settings.removeTopTabsDragArea}
+                                setRemoveTopTabsDragArea={settings.setRemoveTopTabsDragArea}
                                 windowOpacity={settings.windowOpacity}
                                 setWindowOpacity={settings.setWindowOpacity}
                                 windowBackgroundBlur={settings.windowBackgroundBlur}
@@ -633,6 +637,9 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 setDisableTerminalFontZoom={settings.setDisableTerminalFontZoom}
                                 keyBindings={settings.keyBindings}
                                 updateKeyBinding={settings.updateKeyBinding}
+                                addKeyBindingExtra={settings.addKeyBindingExtra}
+                                updateKeyBindingExtra={settings.updateKeyBindingExtra}
+                                removeKeyBindingExtra={settings.removeKeyBindingExtra}
                                 resetKeyBinding={settings.resetKeyBinding}
                                 resetAllKeyBindings={settings.resetAllKeyBindings}
                                 setIsHotkeyRecording={settings.setIsHotkeyRecording}
@@ -681,6 +688,8 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 setSshDeepLinkEnabled={settings.setSshDeepLinkEnabled}
                                 jmsDeepLinkEnabled={settings.jmsDeepLinkEnabled}
                                 setJmsDeepLinkEnabled={settings.setJmsDeepLinkEnabled}
+                                jumpServerRdpLaunchMode={settings.jumpServerRdpLaunchMode}
+                                setJumpServerRdpLaunchMode={settings.setJumpServerRdpLaunchMode}
                                 explorerContextMenuEnabled={settings.explorerContextMenuEnabled}
                                 setExplorerContextMenuEnabled={settings.setExplorerContextMenuEnabled}
                                 explorerContextMenuSupported={settings.explorerContextMenuSupported}
@@ -740,6 +749,7 @@ export default function SettingsPage({
         <I18nProvider locale={settings.uiLanguage}>
             <SettingsFocusProvider>
                 <SettingsPageContent settings={settings} appLock={appLock} />
+                <ReportRendererReady />
             </SettingsFocusProvider>
         </I18nProvider>
     );

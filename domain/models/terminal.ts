@@ -1,4 +1,11 @@
-import type { HostProtocol, PluginConnectionConfig, SerialConfig, Snippet } from './connection';
+import type {
+  HostProtocol,
+  PluginConnectionConfig,
+  RdpConfig,
+  SerialConfig,
+  Snippet,
+  VncConfig,
+} from './connection';
 import type { CodingCliProviderId } from '../codingCliProviders';
 import {
   normalizeHibernateHiddenTabsDelaySec,
@@ -71,6 +78,8 @@ export interface KeywordHighlightRule {
 export type TerminalTabDoubleClickBehavior = 'duplicate' | 'copy' | 'disabled';
 
 export interface TerminalSettings {
+  /** Context chips below quick commands in the compose bar. */
+  contextChipsEnabled?: boolean;
   // Rendering
   scrollback: number; // Number of lines kept in buffer
   drawBoldInBrightColors: boolean; // Draw bold text in bright colors
@@ -158,6 +167,7 @@ export interface TerminalSettings {
   keepaliveInterval: number; // Seconds between SSH-level keepalive packets (0 = disabled)
   keepaliveCountMax: number; // Unanswered keepalives before declaring the connection dead
   sshAutoReconnectEnabled: boolean; // Automatically reconnect SSH sessions after unexpected disconnects
+  sshAutoReconnectInterval: number; // Seconds between automatic SSH reconnect attempts (5-3600)
   x11Display: string; // Optional local X11 DISPLAY override (empty = use system DISPLAY/default)
 
   // Mosh Connection
@@ -259,6 +269,8 @@ export interface TerminalSettings {
   autocompleteMaxSuggestions: number; // Maximum suggestions in popup menu
   /** Scope for history-backed autocomplete suggestions (host vs all hosts). */
   autocompleteHistoryScope: AutocompleteHistoryScope;
+  /** Include matching code snippets in terminal autocomplete suggestions. */
+  autocompleteShowSnippets: boolean;
 
   /**
    * Assist for sudo/su password prompts: off, quick Enter-to-paste (hint),
@@ -425,6 +437,15 @@ export const normalizeCursorBarWidth = (value: unknown): number => {
   return Number.isFinite(width) ? Math.min(4, Math.max(1, Math.round(width))) : DEFAULT_TERMINAL_SETTINGS.cursorBarWidth;
 };
 
+export const SSH_AUTO_RECONNECT_INTERVAL_MIN = 5;
+export const SSH_AUTO_RECONNECT_INTERVAL_MAX = 3600;
+
+export const normalizeSshAutoReconnectInterval = (value: unknown): number => (
+  typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(SSH_AUTO_RECONNECT_INTERVAL_MAX, Math.max(SSH_AUTO_RECONNECT_INTERVAL_MIN, Math.round(value)))
+    : SSH_AUTO_RECONNECT_INTERVAL_MIN
+);
+
 export const normalizeTerminalSettings = (
   settings?: Partial<TerminalSettings> | null,
 ): TerminalSettings => {
@@ -438,12 +459,14 @@ export const normalizeTerminalSettings = (
   const mergedSettings = {
     ...DEFAULT_TERMINAL_SETTINGS,
     ...(settings ?? {}),
+    contextChipsEnabled: settings?.contextChipsEnabled !== false,
     middleClickBehavior,
     middleClickPaste: middleClickBehavior === 'paste',
     wordSeparators,
     linkBrowser: settings?.linkBrowser === 'system' ? 'system' as const : 'netcatty' as const,
     shiftEnterNewlineText,
     cursorBarWidth: normalizeCursorBarWidth(settings?.cursorBarWidth),
+    sshAutoReconnectInterval: normalizeSshAutoReconnectInterval(settings?.sshAutoReconnectInterval),
     dynamicTabTitleMode: isDynamicTabTitleMode(settings?.dynamicTabTitleMode)
       ? settings.dynamicTabTitleMode
       : DEFAULT_TERMINAL_SETTINGS.dynamicTabTitleMode,
@@ -459,6 +482,7 @@ export const normalizeTerminalSettings = (
     autocompleteHistoryScope: isAutocompleteHistoryScope(settings?.autocompleteHistoryScope)
       ? settings.autocompleteHistoryScope
       : DEFAULT_TERMINAL_SETTINGS.autocompleteHistoryScope,
+    autocompleteShowSnippets: settings?.autocompleteShowSnippets !== false,
     oscNotifications: isOscNotificationMode(settings?.oscNotifications)
       ? settings.oscNotifications
       : DEFAULT_TERMINAL_SETTINGS.oscNotifications,
@@ -531,6 +555,7 @@ export function isLegacyDefaultShiftEnterNewlineText(value: unknown): boolean {
 }
 
 const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
+  contextChipsEnabled: true,
   scrollback: DEFAULT_TERMINAL_SCROLLBACK,
   drawBoldInBrightColors: true,
   terminalEmulationType: 'xterm-256color',
@@ -593,6 +618,7 @@ const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   // still close the tab, and administrative idle/timeout exits stay
   // disconnected. Users on always-stable links can turn it off.
   sshAutoReconnectEnabled: true,
+  sshAutoReconnectInterval: SSH_AUTO_RECONNECT_INTERVAL_MIN,
   x11Display: '', // Empty = use DISPLAY/default local X server
   moshClientPath: '', // Legacy mosh-client override; normal UI uses bundled mosh-client
   showHostInfoBar: true, // Preserve the existing host information bar by default
@@ -640,6 +666,7 @@ const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   autocompleteMinChars: 1, // Start suggesting after 1 character
   autocompleteMaxSuggestions: 50, // Show up to 50 suggestions (popup scrolls)
   autocompleteHistoryScope: 'host', // Per-host history suggestions by default (#2595)
+  autocompleteShowSnippets: true, // Include matching code snippets in autocomplete by default
   passwordPromptAssist: 'hint', // Historical sudo confirm-to-fill; picker is opt-in (#2156)
 };
 
@@ -704,6 +731,10 @@ export interface TerminalSession {
   charset?: string; // Connection-time charset override (e.g. for quick-connect serial)
   // Serial-specific connection settings
   serialConfig?: SerialConfig;
+  // Remote desktop (VNC / RDP) session configuration & companion marker
+  vncConfig?: VncConfig;
+  rdpConfig?: RdpConfig;
+  remoteDesktopCompanion?: boolean;
   localShell?: string;       // Shell command for local terminals (from discovery)
   localShellArgs?: string[]; // Shell args for local terminals (from discovery)
   localShellName?: string;   // Display name for local shell (e.g., "Zsh", "Ubuntu (WSL)")
@@ -728,6 +759,10 @@ export interface TerminalSession {
   customName?: string;
   /** Runtime shell-reported window title (OSC 0/2), shown on tabs when enabled */
   dynamicTitle?: string;
+  /** Runtime hostname detected from the current shell prompt (presentation only) */
+  promptHostname?: string;
+  /** The prompt hostname came from a target reached through an interactive jump host. */
+  promptHostnameFromJumpServer?: boolean;
   /** Sticky coding CLI provider detected from launch command or window title */
   codingCliProviderId?: CodingCliProviderId;
   /** Runtime marker for sessions reconstructed from startup restore. */
@@ -747,6 +782,12 @@ export interface TerminalSession {
    * external MCP session list.
    */
   hiddenFromTabs?: boolean;
+  /**
+   * Runtime marker for a user tab moved into its own window ("Move tab to new
+   * window"). Set together with hiddenFromTabs; unlike silent AI sessions it
+   * still restores on relaunch and returns to the tab bar when the window closes.
+   */
+  poppedOut?: boolean;
   /** Runtime hint to auto-open a side panel once the session connects. */
   autoOpenSidePanel?: 'sftp';
   /** Latest known working directory captured from terminal cwd tracking. */

@@ -1,4 +1,4 @@
-import cattyToolSpecs from './generated/cattyToolSpecs.json';
+import toolNameIndex from './generated/toolNameIndex.json';
 import {
   buildAlwaysAllowCommandPatterns,
   extractGrantableShellCommandSegments,
@@ -37,29 +37,22 @@ function ruleMatchesCapability(rule: PermissionGrantRule, ctx: PermissionGrantMa
     && ruleMatchesTarget(rule, ctx);
 }
 
-type CattyToolSpecRef = {
-  capabilityId: string;
-  toolName: string;
-  rpcMethod: string | null;
-  policy?: {
-    write?: boolean;
-    bypassesApproval?: boolean;
-  };
-};
+export const HIGH_RISK_REMOTE_DESKTOP_CAPABILITY_ID = 'harness.remote_desktop.act:high-risk';
 
-const TOOL_NAME_TO_CAPABILITY = new Map<string, string>();
-const RPC_METHOD_TO_CAPABILITY = new Map<string, string>();
+const TOOL_NAME_TO_CAPABILITY = toolNameIndex.sidebarToolNameToCapability as Record<string, string>;
+const RPC_METHOD_TO_CAPABILITY = toolNameIndex.sidebarRpcMethodToCapability as Record<string, string>;
+const FRESH_APPROVAL_ONLY_CAPABILITIES = new Set<string>([
+  HIGH_RISK_REMOTE_DESKTOP_CAPABILITY_ID,
+  ...toolNameIndex.freshApprovalOnlyCapabilities,
+]);
 
-for (const spec of cattyToolSpecs as CattyToolSpecRef[]) {
-  TOOL_NAME_TO_CAPABILITY.set(spec.toolName, spec.capabilityId);
-  if (spec.rpcMethod) {
-    RPC_METHOD_TO_CAPABILITY.set(spec.rpcMethod, spec.capabilityId);
-  }
+export function isFreshApprovalOnlyCapability(capabilityId: string | undefined): boolean {
+  return Boolean(capabilityId && FRESH_APPROVAL_ONLY_CAPABILITIES.has(capabilityId));
 }
 
 export function resolveCapabilityId(toolOrRpcName: string): string {
-  return TOOL_NAME_TO_CAPABILITY.get(toolOrRpcName)
-    ?? RPC_METHOD_TO_CAPABILITY.get(toolOrRpcName)
+  return TOOL_NAME_TO_CAPABILITY[toolOrRpcName]
+    ?? RPC_METHOD_TO_CAPABILITY[toolOrRpcName]
     ?? toolOrRpcName;
 }
 
@@ -121,6 +114,7 @@ export function matchPermissionGrant(
   rules: readonly PermissionGrantRule[],
   ctx: PermissionGrantMatchContext,
 ): PermissionGrantRule | null {
+  if (isFreshApprovalOnlyCapability(ctx.capabilityId)) return null;
   if (rules.length === 0) return null;
 
   const args = ctx.args ?? {};
@@ -174,7 +168,7 @@ export function sanitizePermissionGrants(raw: unknown): PermissionGrantRule[] {
     if (!entry || typeof entry !== 'object') continue;
     const record = entry as Record<string, unknown>;
     const capabilityId = typeof record.capabilityId === 'string' ? record.capabilityId.trim() : '';
-    if (!capabilityId) continue;
+    if (!capabilityId || isFreshApprovalOnlyCapability(capabilityId)) continue;
 
     const rule: PermissionGrantRule = {
       id: typeof record.id === 'string' && record.id.trim()
@@ -223,11 +217,7 @@ const COMMAND_GRANT_CAPABILITIES = new Set([
 ]);
 
 const GRANTABLE_CAPABILITY_IDS: readonly string[] = Object.freeze(
-  [...new Set(
-    (cattyToolSpecs as CattyToolSpecRef[])
-      .filter((spec) => spec.policy?.write && !spec.policy?.bypassesApproval)
-      .map((spec) => spec.capabilityId),
-  )].sort(),
+  [...toolNameIndex.grantableCapabilityIds],
 );
 
 export function listGrantableCapabilityIds(): readonly string[] {
@@ -253,6 +243,9 @@ export function buildGrantsFromApproval(
   args: Record<string, unknown>,
   _chatSessionId?: string,
 ): PermissionGrantRule[] {
+  if (isFreshApprovalOnlyCapability(capabilityId)) {
+    return [];
+  }
   // OpenCode-style always-allow: global scope (not bound to a terminal session UUID).
   const sessionPattern = '*';
   const commandPatterns = resolveCommandGrantPatterns(capabilityId, args);
@@ -294,38 +287,4 @@ export function setActivePermissionGrants(rules: PermissionGrantRule[]): void {
 
 export function getActivePermissionGrants(): readonly PermissionGrantRule[] {
   return activeRules;
-}
-
-export class PermissionGrantStore {
-  private rules: PermissionGrantRule[];
-
-  constructor(rules: PermissionGrantRule[] = []) {
-    this.rules = [...rules];
-  }
-
-  getRules(): readonly PermissionGrantRule[] {
-    return this.rules;
-  }
-
-  setRules(rules: PermissionGrantRule[]): void {
-    this.rules = [...rules];
-  }
-
-  addRule(rule: PermissionGrantRule): void {
-    this.rules = [...this.rules, rule];
-  }
-
-  updateRule(id: string, updates: Partial<Omit<PermissionGrantRule, 'id' | 'createdAt'>>): void {
-    this.rules = this.rules.map((rule) => (
-      rule.id === id ? { ...rule, ...updates } : rule
-    ));
-  }
-
-  removeRule(id: string): void {
-    this.rules = this.rules.filter((rule) => rule.id !== id);
-  }
-
-  match(ctx: PermissionGrantMatchContext): PermissionGrantRule | null {
-    return matchPermissionGrant(this.rules, ctx);
-  }
 }

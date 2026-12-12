@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { detectPrompt, getAlignedPrompt, isProgramInputPromptText } from "./autocomplete/promptDetector.ts";
+import { detectPrompt, noteMacShellPromptEdit, getAlignedPrompt, isProgramInputPromptText } from "./autocomplete/promptDetector.ts";
 import { resolveAutocompleteQueryInput } from "./autocomplete/terminalAutocompletePrompt.ts";
 import { getSnippetSuggestions } from "./autocomplete/snippetCompleter.ts";
 import { stringCellWidth } from "./autocomplete/terminalStringCellWidth.ts";
 import { getCommandToRecordOnEnter } from "./autocomplete/useTerminalAutocomplete.ts";
+import { isIdleShellReadyForCommandInjection } from '../../domain/terminalCommandInjectionReady';
 
 function createFakeTerm(lineText: string, cursorX: number) {
   return {
@@ -57,6 +58,106 @@ function createWrappedFakeTerm(rows: string[], cursorY: number, cursorX: number,
     },
   };
 }
+
+test('recognizes the macOS Bash and sh login prompt without swallowing typed input', () => {
+  for (const [prompt, cwd] of [
+    ['MacBook-Pro:~ tester$ ', '/Users/tester'], ['MacBook-Pro:work tree tester$ ', '/src/work tree'],
+    ['MacBook-Pro:logical alias tester$ ', '/Users/tester/physical repo'],
+    ['MacBook-Pro:/ root# ', '/'], ['MacBook-Pro:C# repo tester$ ', '/src/C# repo'],
+    ['MacBook-Pro:$ prices root# ', '/src/$ prices'],
+  ]) {
+    for (const input of ['', 'echo hi > output', 'echo value # comment', 'echo tester$ more', 'echo root# more']) {
+      const text = prompt + input;
+      const detected = detectPrompt(createPaddedFakeTerm(text, stringCellWidth(text)) as never, cwd);
+      assert.equal(detected.promptText, prompt);
+      assert.equal(detected.userInput, input);
+      assert.equal(isIdleShellReadyForCommandInjection({
+        hasLiveTerminal: true,
+        alternateScreenActive: false,
+        isAtPrompt: detected.isAtPrompt,
+        userInputLength: detected.userInput.length,
+      }), input === '');
+    }
+  }
+});
+
+test('a host prompt preserves recalled input even when the command ends with a prompt marker', () => {
+  for (const prompt of ['host:~/repo$ ', 'host:repo$ ', 'host: ']) {
+    const input = 'echo value$';
+    const text = prompt + input;
+    const term = createPaddedFakeTerm(text, stringCellWidth(text)) as never;
+    for (const cwd of [undefined, '/src/repo']) {
+      const detected = detectPrompt(term, cwd);
+      assert.equal(detected.promptText, prompt);
+      assert.equal(detected.userInput, input);
+    }
+  }
+});
+
+test('macOS history recall cannot extend the prompt beyond its pre-edit cursor', () => {
+  for (const recalled of ['echo value$', 'echo value$ ', 'repo tester$ ']) {
+    const prompt = 'host:';
+    const screen = createPaddedFakeTerm(prompt, prompt.length);
+    noteMacShellPromptEdit(screen as never, '\x1b[A');
+    const edited = prompt + recalled;
+    screen.buffer.active = createPaddedFakeTerm(edited, edited.length).buffer.active;
+    const detected = detectPrompt(screen as never, '/src/repo');
+    assert.equal(detected.isAtPrompt && !detected.userInput.length, false);
+    // A new command line can have a different prompt after changing directory.
+    noteMacShellPromptEdit(screen as never, '\r');
+    const next = 'MacBook-Pro:logical alias tester$ ';
+    screen.buffer.active = createPaddedFakeTerm(next, next.length).buffer.active;
+    assert.equal(detectPrompt(screen as never, '/src/repo').promptText, next);
+  }
+});
+
+test('long native Windows paths remain empty shell prompts for directory navigation', () => {
+  const prompts = [
+    String.raw`PS C:\Users\tester\git\Netcatty-directory-picker> `,
+    String.raw`PS C:\Projects\${'long-directory-'.repeat(20)}> `,
+    String.raw`C:\Projects\a directory with spaces\nested\working-copy>`,
+    String.raw`PS \\server\share\a directory with spaces\working-copy> `,
+    String.raw`PS Microsoft.PowerShell.Core\FileSystem::\\files.example.com\share\working-copy> `,
+    String.raw`PS FileSystem::\\192.0.2.10\share\working-copy> `,
+    String.raw`PS ProjectDrive:\a-directory\another-directory\working-copy> `,
+    String.raw`PS Microsoft.PowerShell.Core\FileSystem::\\files.example.com\Shared Documents\working-copy> `,
+    String.raw`PS FileSystem::\\192.0.2.10\Shared Documents> `,
+    String.raw`\\server\Shared Documents\deep-directory\working-copy>`,
+  ];
+  for (const prompt of prompts) {
+    const detected = detectPrompt(createPaddedFakeTerm(prompt, stringCellWidth(prompt), 512) as never);
+    assert.equal(detected.isAtPrompt, true, prompt);
+    assert.equal(detected.promptText, prompt, prompt);
+    assert.equal(detected.userInput, '', prompt);
+    const ready = { hasLiveTerminal: true, alternateScreenActive: false,
+      isAtPrompt: detected.isAtPrompt, userInputLength: detected.userInput.length, pendingTypedInputLength: 0 };
+    assert.equal(isIdleShellReadyForCommandInjection(ready), true, prompt);
+    assert.equal(isIdleShellReadyForCommandInjection({ ...ready, sensitiveInputActive: true }), false);
+    assert.equal(isIdleShellReadyForCommandInjection({ ...ready, alternateScreenActive: true }), false);
+    assert.equal(isIdleShellReadyForCommandInjection({ ...ready, pendingTypedInputLength: 1 }), false);
+    const command = prompt + 'echo > output';
+    const typed = detectPrompt(createPaddedFakeTerm(command, stringCellWidth(command), 512) as never);
+    assert.equal(typed.promptText, prompt);
+    assert.equal(typed.userInput, 'echo > output');
+  }
+});
+
+test('wrapped Windows directory prompts preserve the boundary and typed input', () => {
+  for (const prompt of [String.raw`PS C:\Projects\deep\working-copy\nested-directory> `,
+    String.raw`PS Microsoft.PowerShell.Core\FileSystem::\\files.example.com\share\nested-directory> `,
+    String.raw`PS Microsoft.PowerShell.Core\FileSystem::\\files.example.com\Shared Documents\nested-directory> `,
+    String.raw`PS ProjectDrive:\working-copy\nested-directory> `]) {
+    for (const input of ['', 'echo > output']) {
+      const content = prompt + input;
+      const cols = 24;
+      const rows = content.match(new RegExp(`.{1,${cols}}`, 'g'))!;
+      const result = detectPrompt(createWrappedFakeTerm(rows, rows.length - 1, rows.at(-1)!.length, cols) as never);
+      assert.equal(result.isAtPrompt, true);
+      assert.equal(result.promptText, prompt);
+      assert.equal(result.userInput, input);
+    }
+  }
+});
 
 test("keeps raw input when a standard shell prompt echo is still behind", () => {
   const term = createFakeTerm("$ do", 4);
@@ -877,3 +978,25 @@ test("password, passphrase, PIN, and secret prompts stay uncompletable (#3622)",
     assert.equal(resolveAutocompleteQueryInput(result.prompt, "use", true), null, line);
   }
 });
+
+test("detectPrompt recognizes standard root-directory shell prompts ending in :/$ (#1982)", () => {
+  for (const [line, expectedPrompt, expectedInput] of [
+    ["ubuntu@prod:/$ ", "ubuntu@prod:/$ ", ""],
+    ['ubuntu@prod:/$ echo "unclosed', "ubuntu@prod:/$ ", 'echo "unclosed'],
+    ["(venv) ubuntu@prod:/$ ls", "(venv) ubuntu@prod:/$ ", "ls"],
+    ["alpine:/$ ", "alpine:/$ ", ""],
+    ["/$ ", "/$ ", ""],
+    ["ubuntu@box:~$ echo user@host:/$ ", "ubuntu@box:~$ ", "echo user@host:/$ "],
+  ] as const) {
+    const result = detectPrompt(createFakeTerm(line, line.length) as never);
+    assert.equal(result.isAtPrompt, true, line);
+    assert.equal(result.promptText, expectedPrompt, line);
+    assert.equal(result.userInput, expectedInput, line);
+  }
+
+  for (const nonPrompt of ["echo foo/$ ", "https://example.com/$ "]) {
+    const result = detectPrompt(createFakeTerm(nonPrompt, nonPrompt.length) as never);
+    assert.equal(result.isAtPrompt, false, nonPrompt);
+  }
+});
+

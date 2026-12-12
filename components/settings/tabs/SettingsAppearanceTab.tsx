@@ -40,6 +40,7 @@ const CUSTOM_CSS_HELP_PROSE_CLASS =
   "text-xs text-foreground/90 leading-relaxed [&>*:first-child]:mt-0 [&>*:last-child]:mb-0";
 
 function SettingsAppearanceTab(props: {
+  pluginRuntimeAvailable: boolean;
   theme: "dark" | "light" | "system";
   resolvedTheme: "dark" | "light";
   setTheme: (theme: "dark" | "light" | "system") => void;
@@ -67,6 +68,8 @@ function SettingsAppearanceTab(props: {
   setShowSftpTab: (enabled: boolean) => void;
   showHostTreeSidebar: boolean;
   setShowHostTreeSidebar: (enabled: boolean) => void;
+  removeTopTabsDragArea: boolean;
+  setRemoveTopTabsDragArea: (enabled: boolean) => void;
   windowOpacity: number;
   setWindowOpacity: (opacity: number) => void;
   windowBackgroundBlur: boolean;
@@ -140,6 +143,8 @@ function SettingsAppearanceTab(props: {
     setShowSftpTab,
     showHostTreeSidebar,
     setShowHostTreeSidebar,
+    removeTopTabsDragArea,
+    setRemoveTopTabsDragArea,
     windowOpacity,
     setWindowOpacity,
     windowBackgroundBlur,
@@ -366,7 +371,9 @@ function SettingsAppearanceTab(props: {
             {renderThemeSwatches(visibleUiThemes, visibleUiThemeId, setVisibleUiThemeId)}
           </div>
         </SettingsAnchor>
-        <PluginThemePicker mode={resolvedTheme} onRestore={() => (resolvedTheme === "dark" ? setDarkUiThemeId : setLightUiThemeId)(resolvedTheme === "dark" ? "midnight" : "snow")} />
+        {props.pluginRuntimeAvailable && (
+          <PluginThemePicker mode={resolvedTheme} onRestore={() => (resolvedTheme === "dark" ? setDarkUiThemeId : setLightUiThemeId)(resolvedTheme === "dark" ? "midnight" : "snow")} />
+        )}
         {pluginThemeError && <p role="alert" className="text-xs text-destructive">{pluginThemeError}</p>}
         <SettingRow
           anchorId="appearance-accent-mode"
@@ -523,6 +530,13 @@ function SettingsAppearanceTab(props: {
           <Toggle checked={showHostTreeSidebar} onChange={setShowHostTreeSidebar} />
         </SettingRow>
         <SettingRow
+          anchorId="appearance-vault-remove-top-tabs-drag-area"
+          label={t('settings.vault.removeTopTabsDragArea')}
+          description={t('settings.vault.removeTopTabsDragAreaDesc')}
+        >
+          <Toggle checked={removeTopTabsDragArea} onChange={setRemoveTopTabsDragArea} />
+        </SettingRow>
+        <SettingRow
           anchorId="appearance-vault-auto-import-known-hosts"
           label={t('settings.vault.autoImportSystemKnownHosts')}
           description={t('settings.vault.autoImportSystemKnownHostsDesc')}
@@ -592,14 +606,19 @@ function SettingsAppearanceTab(props: {
           <h3 className="text-sm font-semibold text-foreground">
             {t("settings.appearance.customCss")}
           </h3>
-          <button
-            type="button"
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-            aria-label={t("settings.appearance.customCss.help.ariaLabel")}
-            onClick={() => setCustomCssHelpOpen(true)}
-          >
-            <HelpCircle size={13} />
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                aria-label={t("settings.appearance.customCss.help.ariaLabel")}
+                onClick={() => setCustomCssHelpOpen(true)}
+              >
+                <HelpCircle size={13} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>{t("settings.appearance.customCss.help.ariaLabel")}</TooltipContent>
+          </Tooltip>
         </div>
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">

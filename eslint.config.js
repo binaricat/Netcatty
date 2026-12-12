@@ -10,13 +10,17 @@ export default [
     files: ["examples/plugins/starter-netcatty/panel.js"],
     languageOptions: { globals: globals.browser },
   },
+  {
+    files: ["plugins/*/scripts/**/*.{js,mjs,cjs}"],
+    languageOptions: { globals: globals.node },
+  },
   // The recommended preset has no file scope of its own, so scope it off all of
   // electron/ — that main-process tree is historically unlinted. The bridges
   // get a focused rule set in the dedicated block at the end of this config;
   // every other electron/ file matches no config and stays unlinted as before.
   { ...js.configs.recommended, ignores: ["electron/**"] },
   {
-    ignores: ["node_modules/**", "**/dist/**", "scripts/**", "public/monaco/**", ".github/**", ".claude/**", "release/**", "release-build/**", ".worktrees/**"],
+    ignores: ["node_modules/**", "**/dist/**", "scripts/**", "public/monaco/**", "packages/netcatty-ironrdp-wasm/**", ".github/**", ".claude/**", "release/**", "release-build/**", ".worktrees/**"],
   },
   {
     files: ["**/*.{ts,tsx}"],

@@ -1,6 +1,10 @@
-import React, { type Dispatch, type SetStateAction } from 'react';
-import { History, Plus, Undo2 } from 'lucide-react';
+import React, { useState, type Dispatch, type SetStateAction } from 'react';
+import { History, Plus, Sparkles, Undo2, Wrench, X } from 'lucide-react';
 import type { AIPermissionMode, AISession, ChatMessage, DiscoveredAgent, ExternalAgentConfig, AgentModelPreset, ProviderConfig, UploadedFile } from '../infrastructure/ai/types';
+import type {
+  PluginAISidebarPrompt,
+  PluginAISidebarTurnContext,
+} from '../infrastructure/ai/pluginAiSidebarTypes';
 import type { Host, VaultNote } from '../types';
 import type { UserSkillOption } from './ai/userSkillsState';
 import type { AIQuickMessage } from '../infrastructure/ai/quickMessages';
@@ -26,6 +30,7 @@ type TerminalSessionSummary = {
   hostname: string;
   label: string;
   connected: boolean;
+  protocol?: string;
 };
 
 interface AIChatPanelContentProps {
@@ -54,8 +59,11 @@ interface AIChatPanelContentProps {
   activeCompaction?: import('../application/state/useAgentCompactionUi').ActiveCompactionUi | null;
   contextUsage?: import('../application/state/useAgentCompactionUi').AgentContextUsage | null;
   inputValue: string;
+  inputValueRevision?: number;
   setInputValue: (value: string) => void;
-  handleSend: () => void;
+  handleSend: (textOverride?: string) => void;
+  onSendWithGrokMode?: (text: string) => void;
+  handleSendQuickPrompt?: (promptText: string) => void;
   handleCompact: () => void;
   /** Rename a chat by id (history drawer edit affordance). Panel action, never agent content. */
   onRenameSession?: (sessionId: string, title: string) => void;
@@ -71,6 +79,8 @@ interface AIChatPanelContentProps {
   /** Manual durability escape hatch: export/import the whole session store. */
   onExportSessions?: () => void;
   onImportSessions?: () => void;
+  /** Global session manager slot rendered by the drawer's "all chats" tab (#4098). */
+  globalManagerNode?: React.ReactNode;
   /** Undo last turn is offered at a safe boundary (never mid-tool / mid-compaction). */
   canUndoLastTurn?: boolean;
   handleUndoLastTurn?: () => void;
@@ -85,6 +95,8 @@ interface AIChatPanelContentProps {
   providerDisplayName?: string;
   modelDisplayName?: string;
   modelCatalogWarning?: string;
+  /** Whether the composer warning banner itself was dismissed (picker still sees raw warning). */
+  modelCatalogWarningDismissed?: boolean;
   /** Live SDK model catalog is loading (no built-in presets to show yet). */
   modelCatalogLoading?: boolean;
   /** Provenance of the active model list, rendered as the picker status chip. */
@@ -93,6 +105,9 @@ interface AIChatPanelContentProps {
   modelCatalogFetchedAt?: string;
   /** Retry a failed SDK model catalog load from the warning banner. */
   handleModelCatalogRetry?: () => void;
+  /** Dismiss the warning banner for this agent config until a clean catalog re-arms it. */
+  handleModelCatalogDismiss?: () => void;
+  handleModelPickerOpen?: () => void;
   agentModelPresets: AgentModelPreset[];
   /** Suppress the composer picker's "use custom model" action (locked model). */
   allowCustomModelEntry?: boolean;
@@ -126,6 +141,11 @@ interface AIChatPanelContentProps {
   parked?: boolean;
   /** Disable header transitions while send preflight is in flight. */
   sending?: boolean;
+  /** Contextual plugin view metadata & registered tools injected into Catty Agent. */
+  pluginContext?: PluginAISidebarTurnContext | null;
+  pluginSuggestedPrompts?: readonly PluginAISidebarPrompt[];
+  onClosePanel?: () => void;
+  borderlessChrome?: boolean;
 }
 
 export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
@@ -153,8 +173,11 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   activeCompaction = null,
   contextUsage = null,
   inputValue,
+  inputValueRevision,
   setInputValue,
   handleSend,
+  handleSendQuickPrompt,
+  onSendWithGrokMode,
   handleCompact,
   onRenameSession,
   onRenameActiveChat,
@@ -164,12 +187,15 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   onDismissPanelCommandNote,
   onExportSessions,
   onImportSessions,
+  globalManagerNode,
   canUndoLastTurn = false,
   handleUndoLastTurn,
   canCompact = false,
   handleSteer,
   handleStop,
   handleModelCatalogRetry,
+  handleModelCatalogDismiss,
+  handleModelPickerOpen,
   canSteer,
   isSteering,
   steerWarning,
@@ -178,6 +204,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   providerDisplayName,
   modelDisplayName,
   modelCatalogWarning,
+  modelCatalogWarningDismissed = false,
   modelCatalogLoading = false,
   modelCatalogSource,
   modelCatalogFetchedAt,
@@ -210,13 +237,20 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   onOpenVaultSection,
   parked = false,
   sending = false,
+  pluginContext = null,
+  pluginSuggestedPrompts,
+  onClosePanel,
+  borderlessChrome = false,
 }) => {
+  const [showPluginTools, setShowPluginTools] = useState(false);
+  const handleContinue = React.useCallback(() => handleSend(t('ai.chat.continue')), [handleSend, t]);
   const mentionHosts = React.useMemo(
     () => terminalSessions.map((session) => ({
       sessionId: session.sessionId,
       hostname: session.hostname,
       label: session.label,
       connected: session.connected,
+      protocol: session.protocol,
     })),
     [terminalSessions],
   );
@@ -253,7 +287,9 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
         <React.Profiler {...getAIPanelProfilerProps('AIChatPanel.Header')}>
           <div className={cn(
             TERMINAL_SIDE_PANEL_INNER_HEADER_CLASS,
-            'px-2 flex items-center justify-between border-b border-border/50',
+            borderlessChrome
+              ? 'px-2.5 flex items-center justify-between'
+              : 'px-2 flex items-center justify-between border-b border-border/50',
           )}>
             <AgentSelector
               currentAgentId={currentAgentId}
@@ -318,9 +354,77 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                 </TooltipTrigger>
                 <TooltipContent>{t('ai.chat.newChat')}</TooltipContent>
               </Tooltip>
+              {onClosePanel && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6 rounded-md text-muted-foreground/62 hover:bg-white/[0.05] hover:text-foreground"
+                      aria-label={t('common.close')}
+                      onClick={onClosePanel}
+                    >
+                      <X size={13} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('common.close')}</TooltipContent>
+                </Tooltip>
+              )}
             </div>
           </div>
         </React.Profiler>
+      )}
+
+      {/* ── Borderless Plugin Context Strip ── */}
+      {!parked && pluginContext && !showHistory && (
+        <div
+          data-section="plugin-ai-context-strip"
+          className="shrink-0 px-3 pt-2 pb-1"
+        >
+          <div className="rounded-xl bg-muted/30 dark:bg-white/[0.035] px-2.5 py-2">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Sparkles size={12} className="shrink-0 text-primary/80" />
+                <span className="truncate text-[12px] font-medium text-foreground/90">
+                  {pluginContext.title || pluginContext.pluginName}
+                </span>
+              </div>
+              {pluginContext.tools.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowPluginTools((prev) => !prev)}
+                  className={cn(
+                    'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
+                    showPluginTools
+                      ? 'bg-primary/15 text-primary'
+                      : 'bg-background/60 text-muted-foreground hover:bg-background hover:text-foreground',
+                  )}
+                >
+                  <Wrench size={10} />
+                  <span>{pluginContext.tools.length} tools</span>
+                </button>
+              )}
+            </div>
+            {pluginContext.subtitle && (
+              <p className="mt-0.5 truncate text-[11px] text-muted-foreground/75">
+                {pluginContext.subtitle}
+              </p>
+            )}
+            {showPluginTools && pluginContext.tools.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1 pt-1.5 border-t border-border/20">
+                {pluginContext.tools.map((tool) => (
+                  <span
+                    key={tool.qualifiedName}
+                    title={tool.description}
+                    className="inline-flex items-center gap-1 rounded-md bg-background/65 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                  >
+                    <span>{tool.name}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* ── Main content ── */}
@@ -334,6 +438,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
             onRename={onRenameSession}
             onExportSessions={onExportSessions}
             onImportSessions={onImportSessions}
+            globalManager={globalManagerNode}
             onClose={() => setShowHistory(false)}
           />
         </React.Profiler>
@@ -345,6 +450,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
               <ChatMessageList
                 messages={messages}
                 isStreaming={isStreaming}
+                onContinue={handleContinue}
                 activeSessionId={activeSessionId}
                 activeCompaction={activeCompaction}
                 contextCompaction={activeSession?.contextCompaction}
@@ -356,6 +462,28 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                 onOpenVaultSection={onOpenVaultSection}
               />
             </React.Profiler>
+          )}
+
+          {/* Borderless Plugin Starter Prompt Chips (when chat is empty) */}
+          {!parked && messages.length === 0 && pluginSuggestedPrompts && pluginSuggestedPrompts.length > 0 && (
+            <div
+              data-section="plugin-ai-suggested-prompts"
+              className="shrink-0 px-3 pb-2"
+            >
+              <div className="flex flex-wrap gap-1.5">
+                {pluginSuggestedPrompts.map((item, idx) => (
+                  <button
+                    key={`${item.label}-${idx}`}
+                    type="button"
+                    disabled={sending || isStreaming || !canSendCurrentAgent}
+                    onClick={() => handleSend(item.prompt)}
+                    className="rounded-lg bg-muted/35 dark:bg-white/[0.045] hover:bg-muted/65 dark:hover:bg-white/[0.09] px-2.5 py-1.5 text-left text-[11.5px] leading-snug text-foreground/80 hover:text-foreground transition-colors cursor-pointer disabled:pointer-events-none disabled:opacity-45"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
 
           {/* Recent sessions (Zed-style, shown when no messages) */}
@@ -413,7 +541,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                   <div role="status" className="mx-3 mb-1.5 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-4 text-amber-600 dark:text-amber-400">
                     {steerWarning}
                   </div>
-                ) : modelCatalogWarning ? (
+                ) : modelCatalogWarning && !modelCatalogWarningDismissed ? (
                   <div role="status" className="mx-3 mb-1.5 flex items-center gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-4 text-amber-600 dark:text-amber-400">
                     <span className="min-w-0 flex-1">{modelCatalogWarning}</span>
                     {handleModelCatalogRetry && (
@@ -422,6 +550,17 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                         className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-600 underline-offset-2 transition-colors hover:bg-amber-500/10 hover:text-amber-500 hover:underline cursor-pointer dark:text-amber-400 dark:hover:text-amber-300"
                       >
                         {t('ai.chat.modelCatalogRetry')}
+                      </button>
+                    )}
+                    {handleModelCatalogDismiss && (
+                      <button
+                        type="button"
+                        aria-label={t('common.close')}
+                        title={t('common.close')}
+                        onClick={handleModelCatalogDismiss}
+                        className="shrink-0 rounded p-0.5 text-amber-600/70 transition-colors hover:bg-amber-500/10 hover:text-amber-600 cursor-pointer dark:text-amber-400/70 dark:hover:text-amber-300"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     )}
                   </div>
@@ -433,8 +572,11 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                 <ChatInput
                   parked={parked}
                   value={inputValue}
+                  valueRevision={inputValueRevision}
                   onChange={setInputValue}
                   onSend={handleSend}
+                  onSendQuickPrompt={handleSendQuickPrompt}
+                  onSendWithGrokMode={onSendWithGrokMode}
                   onCompact={handleCompact}
                   onRenameSession={onRenameActiveChat}
                   onListChats={onListChats}
@@ -456,6 +598,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                   modelCatalogFetchedAt={modelCatalogFetchedAt}
                   modelCatalogWarning={modelCatalogWarning}
                   onRefreshModelCatalog={handleModelCatalogRetry}
+                  onModelPickerOpen={handleModelPickerOpen}
                   allowCustomModelEntry={allowCustomModelEntry}
                   selectedModelId={selectedAgentModel}
                   onModelSelect={handleAgentModelSelect}

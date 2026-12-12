@@ -40,6 +40,21 @@ test('buildManagedAgentState removes stale managed agents when path detection fa
   assert.equal(state.defaultAgentId, 'catty');
 });
 
+test('a temporary unavailable probe preserves the per-agent question preference', () => {
+  for (const key of ['codex', 'codebuddy', 'opencode'] as const) {
+    const id = `discovered_${key}`;
+    const state = buildManagedAgentState([{
+      id, name: key, command: key, enabled: true, sdkBackend: key, allowNativeUserQuestions: true,
+    }], id, key, null);
+    assert.equal(state.agents[0]?.available, false);
+    assert.equal(state.agents[0]?.allowNativeUserQuestions, true);
+    const recovered = buildManagedAgentState(state.agents, id, key, {
+      available: true, path: key, version: '1.0',
+    });
+    assert.equal(recovered.agents[0]?.allowNativeUserQuestions, true);
+  }
+});
+
 test('buildManagedAgentState keeps unrelated defaults when removing stale managed agents', () => {
   const agents: ExternalAgentConfig[] = [
     {
@@ -69,6 +84,30 @@ test('buildManagedAgentState keeps unrelated defaults when removing stale manage
     ['custom-agent'],
   );
   assert.equal(state.defaultAgentId, 'custom-agent');
+});
+
+test('a failed saved-path probe keeps the override, preferences, and default until recovery', () => {
+  const agent: ExternalAgentConfig = {
+    id: 'discovered_copilot',
+    name: 'GitHub Copilot CLI',
+    command: 'C:/npm/copilot.cmd',
+    commandSource: 'manual',
+    sdkBackend: 'copilot',
+    enabled: false,
+    available: true,
+  };
+  const unavailable = buildManagedAgentState([agent], agent.id, 'copilot', null, 'manual');
+  assert.deepEqual(unavailable.agents, [{ ...agent, available: false }]);
+  assert.equal(unavailable.defaultAgentId, agent.id);
+  assert.equal(getInitialManagedAgentPaths(unavailable.agents).copilot, agent.command);
+
+  const recovered = buildManagedAgentState(unavailable.agents, agent.id, 'copilot', {
+    path: agent.command, version: '1.0.106', available: true,
+  }, 'manual');
+  assert.equal(recovered.agents[0].available, true);
+  assert.equal(recovered.agents[0].enabled, false);
+  assert.equal(recovered.defaultAgentId, agent.id);
+  assert.deepEqual(buildManagedAgentState(recovered.agents, agent.id, 'copilot', null, 'auto').agents, []);
 });
 
 test('buildManagedAgentState stores the system Claude executable for SDK runs', () => {

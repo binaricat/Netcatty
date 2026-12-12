@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
+import { isRemoteDesktopProtocol } from '../../domain/remoteDesktop';
 import { canUseDirectSessionWriteFallback } from './terminalLayerSessionRouting';
 
 // Exercise the actual workspace send callback without constructing terminals.
@@ -15,7 +16,7 @@ const code = ts.transpileModule(source.slice(start, end) + '\nglobalThis.send = 
 }).outputText;
 
 type Status = 'connected' | 'connecting' | 'disconnected';
-type Executor = (text: string, executeImmediately: boolean, options?: { broadcast?: boolean; sensitive?: boolean }) => boolean | Promise<boolean>;
+type Executor = (text: string, executeImmediately: boolean, options?: { broadcast?: boolean; sensitive?: boolean; preferBracketedPaste?: boolean }) => boolean | Promise<boolean>;
 function setup(
   statuses: Status[],
   broadcast = false,
@@ -24,6 +25,7 @@ function setup(
   broadcastPasswordBypass = false,
   restoredDisconnected = new Set<string>(),
   composeSendToAll?: boolean,
+  protocols: Array<string | undefined> = [],
 ) {
   const writes: string[] = [];
   const context = {
@@ -32,6 +34,7 @@ function setup(
     activeWorkspaceRef: { current: { id: 'workspace', focusedSessionId: '0' } },
     sessionsRef: { current: statuses.map((status, index) => ({
       id: String(index), workspaceId: 'workspace', status,
+      protocol: protocols[index],
       restoreState: restoredDisconnected.has(String(index)) ? 'restored-disconnected' : undefined,
     })) },
     isBroadcastEnabled: () => broadcast,
@@ -40,6 +43,7 @@ function setup(
     broadcastPasswordBypassRef: { current: broadcastPasswordBypass },
     snippetExecutorsRef: { current: executors },
     canUseDirectSessionWriteFallback,
+    isRemoteDesktopProtocol,
     terminalBackend: { writeToSession: (id: string) => writes.push(id) },
   };
   runInNewContext(code, context);
@@ -95,6 +99,24 @@ test('compose send-to-all fans out while toolbar broadcast stays off', async () 
   assert.equal(await send('command'), true);
   assert.deepEqual(writes, ['0', '1']);
 });
+
+for (const sendToAll of [false, true]) {
+  test(`workspace compose requests supported bracketed paste on each target (all=${sendToAll})`, async () => {
+    const calls: string[] = [];
+    const text = 'echo one\necho two\necho three';
+    const executors = new Map<string, Executor>(['0', '1'].map(id => [id, async (command, noAutoRun, options) => {
+      assert.equal(command, text);
+      assert.equal(noAutoRun, false);
+      assert.equal(options?.preferBracketedPaste, true);
+      assert.equal(options?.broadcast, false);
+      calls.push(id);
+      return true;
+    }]));
+    const { send } = setup(['connected', 'connected'], false, executors, new Set(), false, new Set(), sendToAll);
+    assert.equal(await send(text), true);
+    assert.deepEqual(calls, sendToAll ? ['0', '1'] : ['0']);
+  });
+}
 
 test('compose send-to-all keeps a bypassed sensitive peer out of history', async () => {
   const executors = new Map<string, Executor>([
@@ -203,6 +225,34 @@ test('executor waking into a sensitive prompt does not record history', async ()
   assert.equal(await setup(['connected'], false, executors, sensitive).send('command'), false);
 });
 
+test('workspace compose skips VNC and RDP remote desktop sessions', async () => {
+  const { send, writes } = setup(
+    ['connected', 'connected', 'connected'],
+    false,
+    new Map(),
+    new Set(),
+    false,
+    new Set(),
+    true,
+    ['ssh', 'rdp', 'vnc'],
+  );
+  assert.equal(await send('uname -a'), true);
+  assert.deepEqual(writes, ['0']);
+
+  const rdpOnly = setup(
+    ['connected'],
+    false,
+    new Map(),
+    new Set(),
+    false,
+    new Set(),
+    false,
+    ['rdp'],
+  );
+  assert.equal(await rdpOnly.send('uname -a'), false);
+  assert.deepEqual(rdpOnly.writes, []);
+});
+
 const soloSource = readFileSync(new URL('../terminal/TerminalView.tsx', import.meta.url), 'utf8');
 const soloStart = soloSource.indexOf('onSend={async (text) => {');
 const soloEnd = soloSource.indexOf('\n            }}', soloStart);
@@ -231,7 +281,8 @@ test('solo compose send uses the compose-bar target while toolbar broadcast stay
   const context = {
     send: undefined as unknown as (text: string) => Promise<boolean>,
     sessionId: 'a', sessionRef: { current: 'a' },
-    executeSnippetCommand: (_text: string, _noAutoRun?: boolean, options?: { broadcast?: boolean }) => {
+    executeSnippetCommand: (_text: string, _noAutoRun?: boolean, options?: { broadcast?: boolean; preferBracketedPaste?: boolean }) => {
+      assert.equal(options?.preferBracketedPaste, true);
       calls.push(options?.broadcast);
       return true;
     },

@@ -122,6 +122,65 @@ test("public IPv4 and IPv6 are hidden, including bracketed addresses and IPv4-ma
   assert.equal(session.redact("invalid 999.999.999.999 and 1.2.3.4.5"), "invalid 999.999.999.999 and 1.2.3.4.5");
 });
 
+test("tcpdump dotted ip.port and ss colon ip:port forms mask addresses while preserving ports and negatives", () => {
+  const session = enabledSession();
+  const cases = [
+    ["203.0.113.10.58326", /^\[NC_[a-f0-9]{12}_IP_\d+\]\.58326$/],
+    ["2001:db8::1.443", /^\[NC_[a-f0-9]{12}_IP_\d+\]\.443$/],
+    ["2001:db8::2.443:", /^\[NC_[a-f0-9]{12}_IP_\d+\]\.443:$/],
+    ["::ffff:203.0.113.10.443", /^\[NC_[a-f0-9]{12}_IP_\d+\]\.443$/],
+    [
+      "IP 203.0.113.10.58326 > 198.51.100.20.443: Flags [S]",
+      /^IP \[NC_[a-f0-9]{12}_IP_\d+\]\.58326 > \[NC_[a-f0-9]{12}_IP_\d+\]\.443: Flags \[S\]$/,
+    ],
+    [
+      "IP 203.0.113.10.7 > 198.51.100.20.9: Flags [S]",
+      /^IP \[NC_[a-f0-9]{12}_IP_\d+\]\.7 > \[NC_[a-f0-9]{12}_IP_\d+\]\.9: Flags \[S\]$/,
+    ],
+    [
+      "IP6 2001:db8::1.54321 > 2001:db8::2.443: Flags [S]",
+      /^IP6 \[NC_[a-f0-9]{12}_IP_\d+\]\.54321 > \[NC_[a-f0-9]{12}_IP_\d+\]\.443: Flags \[S\]$/,
+    ],
+    ["203.0.113.10:8443", /^\[NC_[a-f0-9]{12}_IP_\d+\]:8443$/],
+    ["[2001:db8::5]:8443", /^\[\[NC_[a-f0-9]{12}_IP_\d+\]\]:8443$/],
+    [
+      "LISTEN 0 128 203.0.113.10:443 0.0.0.0:*",
+      /^LISTEN 0 128 \[NC_[a-f0-9]{12}_IP_\d+\]:443 0\.0\.0\.0:\*$/,
+    ],
+    ["203.0.113.0/24", /^\[NC_[a-f0-9]{12}_IP_\d+\]\/24$/],
+  ];
+  for (const [input, expected] of cases) {
+    const masked = session.redact(input);
+    assert.match(masked, expected, input);
+    assert.equal(session.restore(masked), input, input);
+  }
+  for (const unchanged of [
+    "Linux 6.12.111+deb13-amd64",
+    "10.0.0.0/8",
+    "203.0.113.10.example.com",
+    "203.0.113.10.443.example.com",
+    "203.0.113.10.65536",
+    "203.0.113.10.0080",
+    "2001:db8::1.65536",
+    "2001:db8::1.443.5",
+    "2001:db8::1.443.test",
+    "2001:db8::1.443x",
+    "1.2.3.4.5",
+    "1.2.3.4.5.6",
+    "1.2.3.4.5.6.7",
+    "1.2.3.4.5.6.7.8",
+    "999.999.999.999.443",
+    "IP 10.0.0.1.58326 > 192.168.1.2.443: Flags [S]",
+  ]) {
+    assert.equal(session.redact(unchanged), unchanged, unchanged);
+  }
+  const all = enabledSession({ redactPrivateIps: true });
+  const privLine = "IP 10.0.0.1.58326 > 192.168.1.2.443: Flags [S]";
+  const maskedPriv = all.redact(privLine);
+  assert.match(maskedPriv, /^IP \[NC_[a-f0-9]{12}_IP_\d+\]\.58326 > \[NC_[a-f0-9]{12}_IP_\d+\]\.443: Flags \[S\]$/);
+  assert.equal(all.restore(maskedPriv), privLine);
+});
+
 test("private, loopback, link-local, CGNAT, and mapped private addresses are preserved by default", () => {
   const session = enabledSession();
   for (const address of [
@@ -256,6 +315,47 @@ test("managed aliases stay intact alongside new secrets and do not become learne
   assert.equal(session.redact(token, { acceptExistingTokens: true }), token);
 });
 
+test("AI opt-in keeps unknown aliases opaque alongside known tokens and new secrets", () => {
+  const session = createRedactionSession({ enabled: true }, { passthroughUnknownTokens: true });
+  const known = session.redact("8.8.8.8");
+  const foreign = enabledSession().redact("1.1.1.1");
+  for (const unknown of [foreign, "[NC_unknown]", "[NC_unclosed", known.replace("_IP_", "_HOST_")]) {
+    const source = { [unknown]: [`${known} ${unknown}`, unknown] };
+    assert.deepEqual(session.restore(source), { [unknown]: [`8.8.8.8 ${unknown}`, unknown] });
+    assert.equal(session.restore(`[NC_x ${known} ${unknown}]`), `[NC_x 8.8.8.8 ${unknown}]`);
+    assert.equal(session.restore(`[NC_x ${unknown} ${known}]`), `[NC_x ${unknown} 8.8.8.8]`);
+    assert.deepEqual(session.redact(source, { acceptExistingTokens: true }), source);
+    const masked = session.redact({ password: `raw-prefix${unknown}` }, { acceptExistingTokens: true });
+    // Malformed literals inside a password value are credential text too.
+    if (TOKEN.test(unknown)) assert.equal(masked.password.includes(unknown), true);
+    else assert.match(masked.password, TOKEN);
+    assert.equal(masked.password.includes("raw-prefix"), false);
+    assert.deepEqual(session.restore(masked), { password: `raw-prefix${unknown}` });
+  }
+});
+
+test("AI opt-in scans credentials, IPs and custom patterns inside malformed token spans", () => {
+  for (const prefix of ["[NC_unclosed", "[NC_x"]) {
+    for (const address of ["8.8.8.8", "10.0.0.8"]) {
+      const session = createRedactionSession({
+        enabled: true, redactPrivateIps: true, patterns: ["ACCOUNT-[0-9]+"],
+      }, { passthroughUnknownTokens: true });
+      const suffix = prefix === "[NC_x" ? "]" : "";
+      const source = `${prefix} password=hunter2 host=${address} ACCOUNT-123${suffix}`;
+      const masked = session.redact(source, { acceptExistingTokens: true });
+      assert.equal(masked.startsWith(`${prefix} password=`), true);
+      assert.equal(masked.includes("hunter2"), false);
+      assert.equal(masked.includes(address), false);
+      assert.equal(masked.includes("ACCOUNT-123"), false);
+      assert.match(masked, /password=\[NC_[a-f0-9]{12}_SECRET_\d+\]/);
+      assert.match(masked, /host=\[NC_[a-f0-9]{12}_IP_\d+\]/);
+      assert.equal(session.restore(masked), source);
+      assert.throws(() => enabledSession().redact(source, { acceptExistingTokens: true }),
+        /Unknown External MCP redaction token/);
+    }
+  }
+});
+
 test("managed aliases do not break credential or custom-pattern context around raw fragments", () => {
   const session = enabledSession({ patterns: ["SENSITIVE-BEGIN[\\s\\S]*?SENSITIVE-END"] });
   const token = session.redact("8.8.8.8");
@@ -325,6 +425,7 @@ test("unknown, modified, cross-session tokens and tokens in object keys fail clo
   const issued = session.redact("8.8.8.8");
   for (const unknown of [
     "[NC_unknown_IP_1]", "[NC_unclosed", issued.replace("_IP_", "_HOST_"), `${issued.slice(0, -1)}0]`,
+    `[NC_x ${issued}]`, `[NC_unclosed ${issued}`,
   ]) {
     assert.throws(() => session.restore(`ping ${unknown}`), /Unknown External MCP redaction token/);
     assert.throws(() => session.restore({ [unknown]: "test" }), /Unknown External MCP redaction token/);

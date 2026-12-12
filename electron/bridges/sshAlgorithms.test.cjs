@@ -80,6 +80,49 @@ function buildKexInit(algorithms) {
   });
 }
 
+test("KEX negotiation explains only confirmed post-quantum-only server offers", () => {
+  const mlkem = "mlkem768x25519-sha256";
+  const sntrup = "sntrup761x25519-sha512";
+  const markers = ["ext-info-s", "kex-strict-s-v00@openssh.com"];
+  const algorithms = {
+    serverHostKey: ["ssh-ed25519"],
+    cipher: ["aes128-ctr"],
+    hmac: ["hmac-sha2-256"],
+    compress: ["none"],
+  };
+  const local = buildKexInit({ ...algorithms, kex: ["ecdh-sha2-nistp256"] });
+  const mismatch = "Handshake failed: no matching key exchange algorithm";
+
+  function negotiate(remoteKex, { server = false, hostKeys = algorithms.serverHostKey } = {}) {
+    const remote = buildKexInit({ ...algorithms, kex: remoteKex, serverHostKey: hostKeys });
+    let error;
+    KEX_HANDLERS[MESSAGE.KEXINIT]({
+      _server: server,
+      _offer: local,
+      _strictMode: false,
+      disconnect() {},
+      _destruct() {},
+      _onError(err) { error = err; },
+    }, kexPayloadFrom(remote));
+    assert.equal(error.level, "handshake");
+    return error.message;
+  }
+
+  for (const method of [mlkem, sntrup, `${sntrup}@openssh.com`]) {
+    const message = negotiate([...markers, method]);
+    assert.ok(message.startsWith(mismatch));
+    assert.match(message, /system OpenSSH client/);
+    assert.ok(message.includes(method));
+  }
+  assert.ok(negotiate([mlkem, sntrup, ...markers]).includes(`${mlkem}, ${sntrup}`));
+  for (const methods of [markers, ["curve25519-sha256"], [mlkem, "curve25519-sha256"], [mlkem, "unknown-kex"]]) {
+    assert.equal(negotiate(methods), mismatch);
+  }
+  assert.equal(negotiate([mlkem], { server: true }), mismatch);
+  assert.equal(negotiate([mlkem, "ecdh-sha2-nistp256"], { hostKeys: ["unknown-host-key"] }),
+    "Handshake failed: no matching host key format");
+});
+
 function readLegacyGexRequestBits(compatFlags) {
   const algorithms = sshBridge.buildAlgorithms(true);
   const writtenPackets = [];

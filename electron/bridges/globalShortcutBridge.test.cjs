@@ -83,16 +83,11 @@ function createElectronStub() {
     }
   }
 
-  return {
+  const electronModule = {
     Tray: FakeTray,
     Menu: {
       buildFromTemplate(template) {
         return { template };
-      },
-    },
-    BrowserWindow: {
-      getAllWindows() {
-        return [];
       },
     },
     globalShortcut: {
@@ -128,6 +123,8 @@ function createElectronStub() {
       quit() {},
     },
   };
+  installFakeTrayPanelWindow(electronModule);
+  return electronModule;
 }
 
 function createAppLockControllerStub(initialState = { locked: false, reason: null }) {
@@ -547,6 +544,41 @@ test("tray session menu reveal cancels a pending fullscreen hide before focusing
   });
 });
 
+test("tray menu click on a popped-out tab does not focus or show the hidden main window", async () => {
+  const bridge = loadBridge();
+  const electronModule = createElectronStub();
+  const win = new FakeWindow({ visible: false });
+  electronModule.BrowserWindow.getAllWindows = () => [win];
+  bridge.init({ electronModule, getMainWindow: () => win });
+  const ipcMain = createIpcMainStub();
+  bridge.registerHandlers(ipcMain);
+
+  await withPlatform("linux", async () => {
+    await ipcMain.handlers.get("netcatty:tray:setCloseToTray")(null, { enabled: true });
+    await ipcMain.handlers.get("netcatty:tray:updateMenuData")(null, {
+      sessions: [{
+        id: "s-pop",
+        label: "prod",
+        hostLabel: "prod.example",
+        status: "connected",
+        aiHidden: false,
+        poppedOut: true,
+      }],
+    });
+
+    const sessionItem = bridge.getTray().contextMenu.template
+      .filter((item) => typeof item.click === "function")
+      .find((item) => String(item.label).includes("prod.example"));
+    assert.ok(sessionItem);
+    sessionItem.click();
+    await Promise.resolve();
+
+    assert.equal(win.showCalls, 0);
+    assert.deepEqual(win.sentMessages, [["netcatty:tray:focusSession", "s-pop"]]);
+    bridge.cleanup();
+  });
+});
+
 test("tray port-forward menu reveal cancels a pending fullscreen hide before toggling", async () => {
   await withPatchedTimers(async ({ flushNextTimer, getPendingTimerCount }) => {
     const bridge = loadBridge();
@@ -760,14 +792,8 @@ test("tray icon event registration is platform-dependent", async () => {
 
     const win = new FakeWindow();
     win.minimized = true;
-    const initializedElectronModule = {
-        ...createElectronStub(),
-        BrowserWindow: {
-          getAllWindows() {
-            return [win];
-          },
-        },
-      };
+    const initializedElectronModule = createElectronStub();
+    initializedElectronModule.BrowserWindow.getAllWindows = () => [win];
     bridge.init({
       electronModule: initializedElectronModule,
       getMainWindow: () => win,
@@ -803,14 +829,8 @@ test("tray icon event registration is platform-dependent", async () => {
     const appLockController = createAppLockControllerStub();
     const win = new FakeWindow();
     win.minimized = true;
-    const initializedElectronModule = {
-        ...createElectronStub(),
-        BrowserWindow: {
-          getAllWindows() {
-            return [win];
-          },
-        },
-      };
+    const initializedElectronModule = createElectronStub();
+    initializedElectronModule.BrowserWindow.getAllWindows = () => [win];
     bridge.init({
       electronModule: initializedElectronModule,
       getMainWindow: () => win,
@@ -1328,6 +1348,7 @@ test("tray menu updates refresh an already open tray panel", async () => {
     class FakePanelWindow extends FakeWindow {
       constructor() {
         super();
+        this.visible = false;
         const webContents = new EventEmitter();
         webContents.send = (channel, ...args) => {
           sentMessages.push([channel, ...args]);
@@ -1502,6 +1523,9 @@ function installFakeTrayPanelWindow(electronModule, { getBoundsSize } = {}) {
         height: opts.height,
       };
       this.setBoundsCalls = [];
+      this.loadURLCalls = [];
+      this.showCalls = 0;
+      this.focusCalls = 0;
       this.destroyed = false;
       this.visible = false;
       const webContents = new EventEmitter();
@@ -1509,7 +1533,9 @@ function installFakeTrayPanelWindow(electronModule, { getBoundsSize } = {}) {
       this.webContents = webContents;
     }
 
-    async loadURL() {}
+    async loadURL(url) {
+      this.loadURLCalls.push(url);
+    }
     getBounds() {
       if (getBoundsSize) return { ...this.bounds, ...getBoundsSize };
       return { ...this.bounds };
@@ -1521,15 +1547,24 @@ function installFakeTrayPanelWindow(electronModule, { getBoundsSize } = {}) {
     isDestroyed() {
       return this.destroyed;
     }
+    isVisible() {
+      return this.visible;
+    }
     show() {
+      this.showCalls += 1;
       this.visible = true;
+      this.emit("show");
     }
     hide() {
       this.visible = false;
+      this.emit("hide");
     }
-    focus() {}
+    focus() {
+      this.focusCalls += 1;
+    }
     destroy() {
       this.destroyed = true;
+      this.emit("closed");
     }
   }
 
@@ -1538,6 +1573,84 @@ function installFakeTrayPanelWindow(electronModule, { getBoundsSize } = {}) {
   electronModule.BrowserWindow = FakePanelWindow;
   return FakePanelWindow;
 }
+
+test("createTray preloads the hidden panel without showing, focusing, or positioning it", async () => {
+  await withPlatform("win32", async () => {
+    const bridge = loadBridge();
+    const electronModule = createElectronStub();
+    const FakePanelWindow = electronModule.BrowserWindow;
+    bridge.init({ electronModule, getMainWindow: () => null });
+
+    try {
+      bridge.createTray();
+
+      assert.ok(bridge.getTray());
+      assert.equal(FakePanelWindow.instances.length, 1);
+      const panelWin = FakePanelWindow.instances[0];
+      assert.equal(bridge.getTrayPanelWindow(), panelWin);
+      assert.equal(panelWin.opts.show, false);
+      assert.equal(panelWin.opts.skipTaskbar, true);
+      assert.equal(panelWin.loadURLCalls.length, 1);
+      assert.match(panelWin.loadURLCalls[0], /#\/tray$/);
+      panelWin.webContents.emit("did-finish-load");
+      assert.equal(panelWin.isVisible(), false);
+      assert.equal(panelWin.showCalls, 0);
+      assert.equal(panelWin.focusCalls, 0);
+      assert.deepEqual(panelWin.setBoundsCalls, []);
+    } finally {
+      bridge.cleanup();
+    }
+  });
+});
+
+test("idle destroy rewarms the hidden tray panel for the next click", async () => {
+  await withPatchedTimers(async ({ flushNextTimer, getPendingTimerCount }) => {
+    await withPlatform("win32", async () => {
+      const bridge = loadBridge();
+      const electronModule = createElectronStub();
+      const FakePanelWindow = electronModule.BrowserWindow;
+      const eventBounds = { x: 1200, y: 860, width: 24, height: 24 };
+      electronModule.screen = {
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }),
+      };
+
+      try {
+        await enableCloseToTray(bridge, electronModule);
+        const rightClick = bridge.getTray().handlers.get("right-click");
+        const firstWin = FakePanelWindow.instances[0];
+        firstWin.webContents.emit("did-finish-load");
+        rightClick(null, eventBounds);
+        assert.equal(firstWin.showCalls, 1);
+        rightClick(null, eventBounds);
+        assert.equal(firstWin.isVisible(), false);
+        assert.equal(getPendingTimerCount(), 1);
+
+        assert.equal(flushNextTimer(), true);
+        assert.equal(firstWin.isDestroyed(), true);
+        assert.equal(FakePanelWindow.instances.length, 2);
+        const secondWin = FakePanelWindow.instances[1];
+        assert.equal(bridge.getTrayPanelWindow(), secondWin);
+        assert.equal(secondWin.opts.show, false);
+        assert.equal(secondWin.opts.skipTaskbar, true);
+        assert.deepEqual(secondWin.loadURLCalls, firstWin.loadURLCalls);
+        assert.equal(secondWin.showCalls, 0);
+        assert.equal(secondWin.focusCalls, 0);
+        assert.deepEqual(secondWin.setBoundsCalls, []);
+        secondWin.webContents.emit("did-finish-load");
+        assert.equal(secondWin.isVisible(), false);
+        assert.equal(secondWin.showCalls, 0);
+        assert.equal(getPendingTimerCount(), 0);
+
+        rightClick(null, eventBounds);
+        assert.equal(FakePanelWindow.instances.length, 2);
+        assert.equal(secondWin.showCalls, 1);
+        assert.equal(secondWin.focusCalls, 1);
+      } finally {
+        bridge.cleanup();
+      }
+    });
+  });
+});
 
 test("Windows right-click places the designed panel above the taskbar from event bounds", async () => {
   await withPlatform("win32", async () => {
@@ -2175,4 +2288,207 @@ test("tray icon crop drops the transparent margin and keeps a full-bleed image",
   };
   assert.equal(bridge.__cropTransparentMarginForTests(fullBleed), fullBleed);
   assert.equal(cropCalls, 0);
+});
+
+function withPatchedIntervals(run) {
+  const originalSetInterval = global.setInterval;
+  const originalClearInterval = global.clearInterval;
+  let nextIntervalId = 1;
+  let createdCount = 0;
+  const intervals = new Map();
+
+  global.setInterval = (fn, delay, ...args) => {
+    const id = nextIntervalId++;
+    createdCount += 1;
+    intervals.set(id, { fn: () => fn(...args), delay });
+    return id;
+  };
+
+  global.clearInterval = (id) => {
+    intervals.delete(id);
+  };
+
+  const tickIntervals = () => {
+    for (const entry of [...intervals.values()]) {
+      entry.fn();
+    }
+  };
+
+  return Promise.resolve()
+    .then(() =>
+      run({
+        getActiveIntervalCount: () => intervals.size,
+        getCreatedIntervalCount: () => createdCount,
+        tickIntervals,
+      }))
+    .finally(() => {
+      global.setInterval = originalSetInterval;
+      global.clearInterval = originalClearInterval;
+    });
+}
+
+test("tray panel refresh timer clears on blur, hide, and closed (resetting panel state on closed)", async () => {
+  await withPatchedIntervals(async ({ getActiveIntervalCount, tickIntervals }) => {
+    await withPlatform("darwin", async () => {
+      const bridge = loadBridge();
+      const electronModule = createElectronStub();
+      const sentMessages = [];
+      const createdWindows = [];
+
+      class FakePanelWindow extends FakeWindow {
+        constructor() {
+          super();
+          this.visible = false;
+          this.focused = false;
+          createdWindows.push(this);
+          const webContents = new EventEmitter();
+          webContents.send = (channel, ...args) => {
+            sentMessages.push([channel, ...args]);
+          };
+          this.webContents = webContents;
+        }
+
+        async loadURL() {}
+        getBounds() { return { width: 360, height: 520 }; }
+        setBounds() {}
+        destroy() { this.destroyed = true; }
+      }
+
+      FakePanelWindow.getAllWindows = () => [];
+      electronModule.BrowserWindow = FakePanelWindow;
+      electronModule.screen = {
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+      };
+
+      try {
+        await enableCloseToTray(bridge, electronModule);
+        const trayInstance = bridge.getTray();
+        trayInstance.getBounds = () => ({ x: 100, y: 0, width: 24, height: 24 });
+
+        // Open tray panel -> starts 1s refresh timer.
+        trayInstance.handlers.get("click")();
+        assert.equal(createdWindows.length, 1);
+        const firstWin = createdWindows[0];
+        assert.equal(getActiveIntervalCount(), 1);
+        firstWin.webContents.emit("did-finish-load");
+        assert.equal(firstWin.isVisible(), true);
+
+        sentMessages.length = 0;
+        tickIntervals();
+        assert.deepEqual(sentMessages, [["netcatty:trayPanel:refresh"]]);
+
+        // Normal dismissal via blur must call hideTrayPanel() and clear the refresh timer.
+        firstWin.emit("blur");
+        assert.equal(firstWin.isVisible(), false);
+        assert.equal(getActiveIntervalCount(), 0);
+        sentMessages.length = 0;
+        tickIntervals();
+        assert.deepEqual(sentMessages, []);
+
+        // Re-open, then simulate external/OS hide event without hideTrayPanel().
+        trayInstance.handlers.get("click")();
+        assert.equal(firstWin.isVisible(), true);
+        assert.equal(getActiveIntervalCount(), 1);
+        firstWin.visible = false;
+        firstWin.emit("hide");
+        assert.equal(getActiveIntervalCount(), 0);
+
+        // Re-open, then close the panel window: must clear timer and reset panel state.
+        trayInstance.handlers.get("click")();
+        assert.equal(getActiveIntervalCount(), 1);
+        firstWin.destroyed = true;
+        firstWin.emit("closed");
+        assert.equal(getActiveIntervalCount(), 0);
+        assert.equal(bridge.getTrayPanelWindow(), null);
+
+        // Next click must recreate the panel window and wait for did-finish-load
+        // (proving trayPanelReady and trayPanelShowWhenReady were reset on closed).
+        trayInstance.handlers.get("click")();
+        assert.equal(createdWindows.length, 2);
+        const secondWin = createdWindows[1];
+        assert.equal(secondWin.showCalls, 0);
+        assert.equal(getActiveIntervalCount(), 1);
+        secondWin.webContents.emit("did-finish-load");
+        assert.equal(secondWin.showCalls, 1);
+      } finally {
+        bridge.cleanup();
+      }
+    });
+  });
+});
+
+test("destroyTray hides tray panel, clears refresh timer, cancels pending show, and unbinds Windows scale listener", async () => {
+  await withPatchedIntervals(async ({ getActiveIntervalCount }) => {
+    await withPlatform("win32", async () => {
+      const appIconManager = require("./appIconManager.cjs");
+      const bridge = loadBridge();
+      const scaleHolder = { scale: 1 };
+      const { electronModule, resizes, fireScaleChange } = createRecordingTrayElectron(scaleHolder);
+      const createdWindows = [];
+
+      class FakePanelWindow extends FakeWindow {
+        constructor() {
+          super();
+          this.visible = false;
+          this.focused = false;
+          createdWindows.push(this);
+          const webContents = new EventEmitter();
+          webContents.send = () => {};
+          this.webContents = webContents;
+        }
+
+        async loadURL() {}
+        getBounds() { return { width: 360, height: 520 }; }
+        setBounds() {}
+        destroy() { this.destroyed = true; }
+      }
+
+      FakePanelWindow.getAllWindows = () => [];
+      electronModule.BrowserWindow = FakePanelWindow;
+      electronModule.screen.getDisplayNearestPoint = () => ({
+        workArea: { x: 0, y: 0, width: 1440, height: 900 },
+      });
+
+      try {
+        appIconManager.initializeAppIconManager(process.cwd(), { preferPublic: true, isMac: false });
+        assert.equal(applyIconVariant("bright"), true);
+        const { ipcMain } = await enableCloseToTray(bridge, electronModule);
+        const trayInstance = bridge.getTray();
+        assert.ok(trayInstance);
+
+        // Open tray panel on Windows via right-click before did-finish-load completes.
+        trayInstance.handlers.get("right-click")(null, { x: 1200, y: 860, width: 24, height: 24 });
+        assert.equal(createdWindows.length, 1);
+        const panelWin = createdWindows[0];
+        assert.equal(getActiveIntervalCount(), 1);
+
+        // Hiding the tray icon calls destroyTray() while the app stays alive.
+        await ipcMain.handlers.get("netcatty:tray:setShowTrayIcon")(null, { enabled: false });
+        assert.equal(bridge.getTray(), null);
+        assert.equal(getActiveIntervalCount(), 0);
+        assert.equal(panelWin.hideCalls, 1);
+
+        // Late did-finish-load must not pop the panel back open.
+        panelWin.webContents.emit("did-finish-load");
+        assert.equal(panelWin.showCalls, 0);
+
+        // Scale listener must have been unbound by destroyTray().
+        const resizeCountAfterDestroy = resizes.length;
+        scaleHolder.scale = 2;
+        fireScaleChange();
+        assert.equal(resizes.length, resizeCountAfterDestroy);
+
+        // Re-enabling the tray icon re-binds the scale listener cleanly.
+        await ipcMain.handlers.get("netcatty:tray:setShowTrayIcon")(null, { enabled: true });
+        assert.ok(bridge.getTray());
+        const resizeCountAfterRecreate = resizes.length;
+        scaleHolder.scale = 1.5;
+        fireScaleChange();
+        assert.ok(resizes.length > resizeCountAfterRecreate);
+      } finally {
+        bridge.cleanup();
+        appIconManager.initializeAppIconManager(process.cwd(), { preferPublic: true, isMac: false });
+      }
+    });
+  });
 });

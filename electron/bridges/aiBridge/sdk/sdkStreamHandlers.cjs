@@ -2,24 +2,38 @@
 
 const { getDriver, listBackends } = require("./index.cjs");
 const { buildSdkAgentEnv } = require("./env.cjs");
-const { buildInjectedMcpServers } = require("./injectMcp.cjs");
 const { createStreamEmitter } = require("./emit.cjs");
-const { buildNetcattySkillsOpenCodePathAllowlist } = require("./netcattySkillsOpenCodePermissions.cjs");
+const { createAgentFormBroker } = require("./agentFormBroker.cjs");
 const { getToolCliStateDir } = require("../../../cli/discoveryPath.cjs");
 const tempDirBridge = require("../../tempDirBridge.cjs");
 const { realpathSync } = require("node:fs");
 const { createHash } = require("node:crypto");
-const { CodexAppServerRuntime } = require("../codexAppServer/runtime.cjs");
-const { probeCodexAppServer } = require("../codexAppServer/probe.cjs");
-const { codebuddySessionManager } = require("./codebuddySessionManager.cjs");
-const codebuddyDriver = require("./codebuddyDriver.cjs");
-const { OPENCODE_SERVER_START_TIMEOUT_MS } = require("./opencodeDriver.cjs");
 const {
   buildLastKnownCatalogPath,
+  readLastKnownCatalogAlias,
   readLastKnownCatalogEntry,
+  readLastKnownCatalogStore,
   refreshLastKnownCatalogCurrentId,
+  writeLastKnownCatalogAlias,
   writeLastKnownCatalogEntry,
 } = require("./modelCatalogLastKnown.cjs");
+
+const buildInjectedMcpServers = (...args) => require("./injectMcp.cjs").buildInjectedMcpServers(...args);
+const buildNetcattySkillsOpenCodePathAllowlist = (...args) =>
+  require("./netcattySkillsOpenCodePermissions.cjs").buildNetcattySkillsOpenCodePathAllowlist(...args);
+const probeCodexAppServer = (...args) => require("../codexAppServer/probe.cjs").probeCodexAppServer(...args);
+const getCodexAppServerRuntimeClass = () => require("../codexAppServer/runtime.cjs").CodexAppServerRuntime;
+const getOpenCodeServerStartTimeoutMs = () => require("./opencodeDriver.cjs").OPENCODE_SERVER_START_TIMEOUT_MS;
+const getCodebuddyDriver = () => require("./codebuddyDriver.cjs");
+const getCodebuddySessionManager = () => require("./codebuddySessionManager.cjs").codebuddySessionManager;
+function getCodebuddySessionManagerIfLoaded() {
+  try {
+    const resolved = require.resolve("./codebuddySessionManager.cjs");
+    return require.cache[resolved]?.exports?.codebuddySessionManager || null;
+  } catch {
+    return null;
+  }
+}
 
 const VALID_BACKENDS = new Set(listBackends());
 
@@ -31,6 +45,8 @@ const VALID_BACKENDS = new Set(listBackends());
 // (issue #2184).
 const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 const MODEL_CACHE_MAX_ENTRIES = 32;
+const MODEL_CATALOG_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const MODEL_CATALOG_RETRY_MS = 15 * 60 * 1000;
 const MODEL_LIST_TIMEOUT_MS = 10000;
 // Per-backend overrides for the catalog budget above. MiMo cold-boots a
 // dedicated `mimo serve` process for every catalog pull (unlike OpenCode's
@@ -39,6 +55,9 @@ const MODEL_LIST_TIMEOUT_MS = 10000;
 const MODEL_LIST_TIMEOUT_OVERRIDES_MS = { mimo: 30_000 };
 const sdkModelCache = new Map();
 const sdkModelInFlight = new Map();
+const sdkModelRefreshFailures = new Map();
+const sdkModelKeyAliases = new Map();
+const cursorCliBinCache = new Map();
 const {
   parseSdkSessionIdentity: parseSdkSessionIdentityPayload,
   normalizeSdkRuntime,
@@ -141,11 +160,15 @@ const SDK_MODEL_CACHE_ENV_KEYS = [
 // catalog + server teardown) instead of aborting mid-IPC.
 const MODEL_LIST_DEADLINE_HEADROOM_MS = 1_000;
 
-function buildSdkModelCacheKey(backendKey, binPath, env, runtime = "sdk") {
+function buildSdkModelEnvHash(env) {
   const envFingerprint = SDK_MODEL_CACHE_ENV_KEYS
     .map((key) => `${key}=${env?.[key] == null ? "" : String(env[key])}`)
     .join("\u0000");
-  const envHash = createHash("sha256").update(envFingerprint).digest("hex");
+  return createHash("sha256").update(envFingerprint).digest("hex");
+}
+
+function buildSdkModelCacheKey(backendKey, binPath, env, runtime = "sdk") {
+  const envHash = buildSdkModelEnvHash(env);
   return [String(backendKey || ""), String(binPath || ""), String(runtime || "sdk"), envHash].join("\u0000");
 }
 
@@ -221,6 +244,11 @@ function remapLastKnownCurrentModelId(lastKnown) {
       && model.thinkingLevels.some((level) => `${model.id}/${level}` === lastKnown.currentModelId)))
     ? lastKnown.currentModelId
     : lastKnown.models[0]?.id ?? null;
+}
+
+function isFreshModelCatalog(catalog) {
+  const fetchedAtMs = Date.parse(catalog?.fetchedAt || "");
+  return Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs < MODEL_CATALOG_MAX_AGE_MS;
 }
 
 /**
@@ -447,7 +475,7 @@ function resolveRealCliPath(cliPath, realpath = realpathSync) {
   try { return realpath(cliPath); } catch { return cliPath; }
 }
 
-function normalizeConfiguredCommandPath(command, normalizeCliPathForPlatform) {
+function normalizeConfiguredCommandPath(command, normalizeCliPathForPlatform, { validate = true } = {}) {
   const raw = String(command || "").trim();
   const pathLike = raw.includes("/") || raw.includes("\\") || /^[a-z]:/i.test(raw);
   if (!raw || !pathLike) {
@@ -457,6 +485,7 @@ function normalizeConfiguredCommandPath(command, normalizeCliPathForPlatform) {
     ? normalizeCliPathForPlatform(raw)
     : raw;
   if (!normalized) {
+    if (!validate) return raw;
     throw new Error(`Agent CLI path not found: ${raw}`);
   }
   return normalized;
@@ -486,9 +515,14 @@ function resolveConfiguredSdkPath({
 function resolveSdkBackendBinPath({
   backendKey, configuredCommand, shellEnv, env, resolveCliFromPath, normalizeCliPathForPlatform,
   resolveSdkBinPath, resolveClaudeCodeExecutableForSdk, resolveCodexExecutableForSdk,
-  resolveCodebuddyExecutableForSdk, realpath = realpathSync,
+  resolveCodebuddyExecutableForSdk, realpath = realpathSync, allowPathProbe = true,
+  validateConfiguredPath = true,
 }) {
-  const configuredPath = normalizeConfiguredCommandPath(configuredCommand, normalizeCliPathForPlatform);
+  const configuredPath = normalizeConfiguredCommandPath(
+    configuredCommand,
+    normalizeCliPathForPlatform,
+    { validate: validateConfiguredPath },
+  );
   if (configuredPath) {
     return resolveConfiguredSdkPath({
       backendKey,
@@ -500,9 +534,18 @@ function resolveSdkBackendBinPath({
     });
   }
 
+  const normalizeOptionalEnvPath = (rawValue) => {
+    const raw = String(rawValue || "").trim();
+    if (!raw) return null;
+    const normalized = typeof normalizeCliPathForPlatform === "function"
+      ? normalizeCliPathForPlatform(raw)
+      : raw;
+    return normalized || (!validateConfiguredPath ? raw : null);
+  };
+
   if (backendKey === "codebuddy") {
-    const configuredEnvPath = normalizeCliPathForPlatform?.(env?.CODEBUDDY_CODE_PATH);
-    const rawPath = configuredEnvPath || resolveCliFromPath(backendKey, shellEnv) || undefined;
+    const configuredEnvPath = normalizeOptionalEnvPath(env?.CODEBUDDY_CODE_PATH);
+    const rawPath = configuredEnvPath || (allowPathProbe ? resolveCliFromPath(backendKey, shellEnv) : null) || undefined;
     if (!rawPath) return undefined;
     const realPath = resolveRealCliPath(rawPath, realpath);
     // On Windows the discovered path is an npm shim (codebuddy.cmd/.ps1) that the
@@ -516,16 +559,36 @@ function resolveSdkBackendBinPath({
     return sdkPath;
   }
   if (backendKey === "opencode") {
-    const configuredEnvPath = normalizeCliPathForPlatform?.(env?.OPENCODE_BIN);
-    const rawPath = configuredEnvPath || resolveCliFromPath(backendKey, shellEnv) || undefined;
+    const configuredEnvPath = normalizeOptionalEnvPath(env?.OPENCODE_BIN);
+    const rawPath = configuredEnvPath || (allowPathProbe ? resolveCliFromPath(backendKey, shellEnv) : null) || undefined;
     return rawPath ? resolveRealCliPath(rawPath, realpath) : undefined;
   }
   if (backendKey === "mimo") {
-    const configuredEnvPath = normalizeCliPathForPlatform?.(env?.MIMOCODE_BIN || env?.MIMOCODE_BIN_PATH);
-    const rawPath = configuredEnvPath || resolveCliFromPath(backendKey, shellEnv) || undefined;
+    const configuredEnvPath = normalizeOptionalEnvPath(env?.MIMOCODE_BIN || env?.MIMOCODE_BIN_PATH);
+    const rawPath = configuredEnvPath || (allowPathProbe ? resolveCliFromPath(backendKey, shellEnv) : null) || undefined;
     return rawPath ? resolveRealCliPath(rawPath, realpath) : undefined;
   }
-  return resolveSdkBinPath?.(backendKey, shellEnv) || undefined;
+  return allowPathProbe ? (resolveSdkBinPath?.(backendKey, shellEnv) || undefined) : undefined;
+}
+
+async function resolveSdkBackendBinPathAsync({
+  backendKey, shellEnv, resolveCliFromPathAsync, resolveSdkBinPathAsync,
+  resolveCodebuddyExecutableForSdk, realpath = realpathSync,
+}) {
+  if (backendKey === "codebuddy") {
+    const rawPath = await resolveCliFromPathAsync?.(backendKey, shellEnv) || undefined;
+    if (!rawPath) return undefined;
+    const realPath = resolveRealCliPath(rawPath, realpath);
+    const sdkPath = typeof resolveCodebuddyExecutableForSdk === "function"
+      ? resolveCodebuddyExecutableForSdk(realPath)
+      : realPath;
+    return sdkPath || undefined;
+  }
+  if (backendKey === "opencode" || backendKey === "mimo") {
+    const rawPath = await resolveCliFromPathAsync?.(backendKey, shellEnv) || undefined;
+    return rawPath ? resolveRealCliPath(rawPath, realpath) : undefined;
+  }
+  return await resolveSdkBinPathAsync?.(backendKey, shellEnv) || undefined;
 }
 
 function defaultWriteAttachmentToTemp(attachment) {
@@ -620,6 +683,7 @@ function shouldReplaySdkHistory({
   if (
     backendKey === "codebuddy"
     || backendKey === "grok"
+    || backendKey === "agy"
     || codexRuntime === "app-server"
   ) {
     return !resumeSessionId;
@@ -678,13 +742,20 @@ function redactSdkAnswerContent(privacyService, chatSessionId, value) {
 }
 
 function registerSdkStreamHandlers(ctx) {
-  const privacyService = ctx.aiPrivacyService || require("../../../shared/aiPrivacyService.cjs");
+  let _privacyService = ctx.aiPrivacyService || null;
+  const getPrivacyService = () => (_privacyService ??= require("../../../shared/aiPrivacyService.cjs"));
+  const privacyService = {
+    checkSession: (...args) => getPrivacyService().checkSession(...args),
+    redact: (...args) => getPrivacyService().redact(...args),
+    restore: (...args) => getPrivacyService().restore(...args),
+  };
   const injectCliEnv = typeof ctx.withCliDiscoveryEnv === "function"
     ? ctx.withCliDiscoveryEnv
     : (env) => env;
   with (ctx) {
     // chatSessionId -> { sessionId } for resume; controller per requestId.
     const sdkActiveStreams = new Map(); // requestId -> AbortController
+    const agentForms = createAgentFormBroker();
     const sdkRequestSessions = new Map(); // requestId -> chatSessionId
     const sdkRequestRuntimes = new Map(); // requestId -> { backendKey, codexRuntime }
     const sdkSessionIds = new Map(); // chatSessionId -> last sessionId
@@ -692,44 +763,51 @@ function registerSdkStreamHandlers(ctx) {
     // Only native IDs observed in this process under the current chat mapping
     // are eligible for a protected resume.
     const sdkPrivateSessionIds = new Map();
-    const codexAppServerRuntime = new CodexAppServerRuntime({
-      appVersion: electronModule?.app?.getVersion?.() || "0.0.0",
-      transformUserInputAnswers(answers, context) {
-        privacyService.checkSession(context.chatSessionId);
-        return redactSdkAnswerContent(privacyService, context.chatSessionId, answers);
-      },
-      sendInteractionRequest(payload, context) {
-        const sender = context?.sender;
-        if (!sender || sender.isDestroyed?.()) return false;
-        // Native approval arguments must remain exact: accepting them cannot
-        // replace the command/path that Codex will actually execute.
-        const displayed = { ...payload };
-        if (privacyService.checkSession(context.chatSessionId)) {
-          const restore = (value) => privacyService.restore(context.chatSessionId, value);
-          if (Array.isArray(displayed.questions)) {
-            displayed.questions = displayed.questions.map((question) => ({
-              ...question,
-              ...(typeof question.question === "string" ? { question: restore(question.question) } : {}),
-              ...(typeof question.header === "string" ? { header: restore(question.header) } : {}),
-              ...(Array.isArray(question.options) ? {
-                options: question.options.map((option) => ({
-                  ...option,
-                  ...(typeof option.label === "string" ? { label: restore(option.label) } : {}),
-                  ...(typeof option.description === "string" ? { description: restore(option.description) } : {}),
-                })),
-              } : {}),
-            }));
-          }
-        }
-        safeSend(sender, "netcatty:ai:codex-app-server:interaction-request", displayed);
-        return true;
-      },
-      sendInteractionCleared(payload, context) {
-        const sender = context?.sender;
-        if (!sender || sender.isDestroyed?.()) return;
-        safeSend(sender, "netcatty:ai:codex-app-server:interaction-cleared", payload);
-      },
-    });
+    let _codexAppServerRuntime = null;
+    const getCodexAppServerRuntime = () => {
+      if (!_codexAppServerRuntime) {
+        const CodexAppServerRuntime = getCodexAppServerRuntimeClass();
+        _codexAppServerRuntime = new CodexAppServerRuntime({
+          appVersion: electronModule?.app?.getVersion?.() || "0.0.0",
+          transformUserInputAnswers(answers, context) {
+            privacyService.checkSession(context.chatSessionId);
+            return redactSdkAnswerContent(privacyService, context.chatSessionId, answers);
+          },
+          sendInteractionRequest(payload, context) {
+            const sender = context?.sender;
+            if (!sender || sender.isDestroyed?.()) return false;
+            // Native approval arguments must remain exact: accepting them cannot
+            // replace the command/path that Codex will actually execute.
+            const displayed = { ...payload };
+            if (privacyService.checkSession(context.chatSessionId)) {
+              const restore = (value) => privacyService.restore(context.chatSessionId, value);
+              if (Array.isArray(displayed.questions)) {
+                displayed.questions = displayed.questions.map((question) => ({
+                  ...question,
+                  ...(typeof question.question === "string" ? { question: restore(question.question) } : {}),
+                  ...(typeof question.header === "string" ? { header: restore(question.header) } : {}),
+                  ...(Array.isArray(question.options) ? {
+                    options: question.options.map((option) => ({
+                      ...option,
+                      ...(typeof option.label === "string" ? { label: restore(option.label) } : {}),
+                      ...(typeof option.description === "string" ? { description: restore(option.description) } : {}),
+                    })),
+                  } : {}),
+                }));
+              }
+            }
+            safeSend(sender, "netcatty:ai:codex-app-server:interaction-request", displayed);
+            return true;
+          },
+          sendInteractionCleared(payload, context) {
+            const sender = context?.sender;
+            if (!sender || sender.isDestroyed?.()) return;
+            safeSend(sender, "netcatty:ai:codex-app-server:interaction-cleared", payload);
+          },
+        });
+      }
+      return _codexAppServerRuntime;
+    };
 
     ipcMain.handle(
       "netcatty:ai:sdk-agent:stream",
@@ -739,7 +817,7 @@ function registerSdkStreamHandlers(ctx) {
           requestId, chatSessionId, sdkBackend, prompt, cwd,
           model, existingSessionId, toolIntegrationMode,
           defaultTargetSession, userSkillsContext, agentEnv: requestedAgentEnv, agentCommand,
-          codexRuntime: requestedCodexRuntime, permissionMode,
+          codexRuntime: requestedCodexRuntime, permissionMode, allowNativeUserQuestions,
           // SDK 0.3.258 advanced options (passed from renderer via sdkAgentAdapter)
           effort, maxTurns, maxBudgetUsd, fallbackModel,
           sandbox, agents, outputFormat, enableFileCheckpointing,
@@ -952,9 +1030,9 @@ function registerSdkStreamHandlers(ctx) {
             toolIntegrationMode: effectiveMode,
             onStagedAttachment: (attachment) => stagedAttachments.push(attachment),
           });
-          // Grok may fall back to session/new when resume/load fails; keep a
-          // history seed so that path is not history-less (Codex review #2666).
-          const historySeed = backendKey === "grok" && resumeSessionId && !replayHistory
+          // Grok and Antigravity ACP may fall back to session/new when resume/load
+          // fails; keep a history seed so that path is not history-less (#2666).
+          const historySeed = (backendKey === "grok" || backendKey === "agy") && resumeSessionId && !replayHistory
             ? formatSdkHistoryReplaySection(payload?.historyMessages)
             : "";
           mcpServerBridge.updateAttachmentMetadata?.(stagedAttachments, chatSessionId);
@@ -1060,12 +1138,14 @@ function registerSdkStreamHandlers(ctx) {
             cwd: delegatedCwd || cwd || process.cwd(),
             model: model || undefined,
             permissionMode: permissionMode || "confirm",
+            allowNativeUserQuestions: !delegatedAgent && allowNativeUserQuestions === true,
             env,
             binPath,
             cursorAuthMode: backendKey === "cursor" ? cursorAuthMode : undefined,
             cursorCliBinPath: backendKey === "cursor" ? cursorCliBinPath : undefined,
             grokRuntime: backendKey === "grok" ? grokRuntime : undefined,
-            historySeed: backendKey === "grok" ? protectedHistorySeed : undefined,
+            chooseGrokMode: backendKey === "grok" && payload.chooseGrokMode === true,
+            historySeed: backendKey === "grok" || backendKey === "agy" ? protectedHistorySeed : undefined,
             getTempDir: () => tempDirBridge.getTempDir(),
             injectedMcpServers,
             claudeSettings,
@@ -1075,6 +1155,9 @@ function registerSdkStreamHandlers(ctx) {
               : undefined,
             skillsPathAllowlist,
             emitter: driverEmitter,
+            requestUserForm: delegatedAgent ? undefined : (form, signal, validateContent) => agentForms.request(form, {
+              chatSessionId, signal, sender: event.sender, emitter: driverEmitter, validateContent,
+            }),
             signal: abortController.signal,
             abortController,
             resumeSessionId,
@@ -1084,7 +1167,13 @@ function registerSdkStreamHandlers(ctx) {
             // Approval channel for codebuddy canUseTool permission handler:
             // when the CLI hits a security restriction, route the decision
             // through the renderer approval UI instead of throwing an error.
-            requestApprovalFromRenderer: mcpServerBridge.requestApprovalFromRenderer,
+            requestApprovalFromRenderer: (toolName, args, approvalChatId, approvalContext) => {
+              if (privacyEnabled && approvalContext?.interactionKind === "plan-review") {
+                // Display only; the Grok response still carries just the decision.
+                args = { ...args, plan: privacyService.restore(chatSessionId, args.plan) };
+              }
+              return mcpServerBridge.requestApprovalFromRenderer?.(toolName, args, approvalChatId, approvalContext);
+            },
             clearPendingApprovals: mcpServerBridge.clearPendingApprovals,
             // SDK 0.3.258 advanced options
             effort: effort || undefined,
@@ -1100,7 +1189,7 @@ function registerSdkStreamHandlers(ctx) {
             persistSession: persistSession != null ? persistSession : undefined,
           };
           const result = codexRuntime === "app-server"
-            ? await codexAppServerRuntime.runTurn(commonTurnContext)
+            ? await getCodexAppServerRuntime().runTurn(commonTurnContext)
             : await driver.runTurn(commonTurnContext);
 
           // Persist any new session id for resume on the next turn.
@@ -1129,6 +1218,7 @@ function registerSdkStreamHandlers(ctx) {
       // Manual refresh (retry banner / picker refresh button) must always go
       // live; automatic loads follow the LKG-first policy below.
       const force = payload?.force === true;
+      const cacheOnly = payload?.cacheOnly === true;
       const backendKey = resolveBackendKey(sdkBackend);
       if (!backendKey) return { ok: false, error: `Unknown SDK backend: ${sdkBackend}` };
 
@@ -1138,7 +1228,7 @@ function registerSdkStreamHandlers(ctx) {
           return { ok: true, currentModelId: null, models: [] };
         }
         const shellEnv = await getShellEnv();
-        const normalizedAgentEnv = normalizeAgentEnv(requestedAgentEnv);
+        const normalizedAgentEnv = { ...(normalizeAgentEnv(requestedAgentEnv) || {}) };
         const cursorAuthMode = normalizedAgentEnv.NETCATTY_CURSOR_AUTH_MODE === "cli-login"
           ? "cli-login"
           : "api-key";
@@ -1157,7 +1247,15 @@ function registerSdkStreamHandlers(ctx) {
         if (cursorAuthMode === "cli-login") {
           delete env.CURSOR_API_KEY;
         }
-        const binPath = resolveSdkBackendBinPath({
+        let configuredPathError = null;
+        if (!cacheOnly) {
+          try {
+            normalizeConfiguredCommandPath(agentCommand, normalizeCliPathForPlatform, { validate: true });
+          } catch (err) {
+            configuredPathError = err;
+          }
+        }
+        const explicitBinPath = resolveSdkBackendBinPath({
           backendKey,
           configuredCommand: agentCommand,
           shellEnv,
@@ -1168,74 +1266,318 @@ function registerSdkStreamHandlers(ctx) {
           resolveClaudeCodeExecutableForSdk,
           resolveCodexExecutableForSdk,
           resolveCodebuddyExecutableForSdk,
+          allowPathProbe: false,
+          validateConfiguredPath: false,
         });
-        if (backendKey === "cursor" && cursorAuthMode === "cli-login") {
-          const looksLikeSentinel = !cursorCliBinPath
-            || cursorCliBinPath === "cursor"
-            || /(?:^|[/\\])cursor$/i.test(cursorCliBinPath);
-          if (looksLikeSentinel && typeof probeCursorCliAuth === "function") {
-            try {
-              const cliAuth = probeCursorCliAuth({ env: shellEnv });
-              if (cliAuth?.binPath) cursorCliBinPath = cliAuth.binPath;
-            } catch { /* best effort */ }
-          }
-          if (!cursorCliBinPath) {
-            // Only `cursor-agent` — bare `agent` collides with other CLIs (e.g. Grok).
-            cursorCliBinPath = await resolveCliFromPathAsync?.("cursor-agent", shellEnv)
-              || null;
-          }
-        }
+        const binPath = cacheOnly || configuredPathError
+          ? explicitBinPath
+          : resolveSdkBackendBinPath({
+            backendKey,
+            configuredCommand: agentCommand,
+            shellEnv,
+            env,
+            resolveCliFromPath,
+            normalizeCliPathForPlatform,
+            resolveSdkBinPath,
+            resolveClaudeCodeExecutableForSdk,
+            resolveCodexExecutableForSdk,
+            resolveCodebuddyExecutableForSdk,
+            allowPathProbe: true,
+            validateConfiguredPath: true,
+          });
         const codexRuntime = backendKey === "codex" && requestedCodexRuntime === "app-server"
           ? "app-server"
           : "sdk";
+        const runtimeKey = `${codexRuntime}:${cursorAuthMode}`;
+        const shouldCacheModels = shouldCacheSdkRuntimeModels(backendKey);
+        const lastKnownPath = resolveLastKnownCatalogPath(electronModule);
+        const initialCursorCliBinPath = cursorCliBinPath;
+        const isCursorCliLoginSentinel = backendKey === "cursor"
+          && cursorAuthMode === "cli-login"
+          && (!cursorCliBinPath
+            || cursorCliBinPath === "cursor"
+            || /(?:^|[/\\])cursor$/i.test(cursorCliBinPath));
+        const rawConfiguredCommand = String(agentCommand || "").trim();
+        const hasConfiguredPathLikeCommand = Boolean(
+          rawConfiguredCommand
+          && (rawConfiguredCommand.includes("/") || rawConfiguredCommand.includes("\\") || /^[a-z]:/i.test(rawConfiguredCommand)),
+        );
+        const rawEnvBinPath = !hasConfiguredPathLikeCommand
+          ? (backendKey === "codebuddy"
+            ? String(env?.CODEBUDDY_CODE_PATH || "").trim()
+            : backendKey === "opencode"
+              ? String(env?.OPENCODE_BIN || "").trim()
+              : backendKey === "mimo"
+                ? String(env?.MIMOCODE_BIN || env?.MIMOCODE_BIN_PATH || "").trim()
+                : "")
+          : "";
+        const needsResolvedKeyAlias = isCursorCliLoginSentinel
+          || !explicitBinPath
+          || hasConfiguredPathLikeCommand
+          || Boolean(rawEnvBinPath);
+        const pathHash = needsResolvedKeyAlias
+          ? createHash("sha256").update(String(shellEnv?.PATH || "")).digest("hex")
+          : null;
+        const aliasKey = needsResolvedKeyAlias
+          ? buildSdkModelCacheKey(
+            backendKey,
+            hasConfiguredPathLikeCommand && !isCursorCliLoginSentinel
+              ? `alias:configured:${rawConfiguredCommand}`
+              : rawEnvBinPath && !isCursorCliLoginSentinel
+                ? `alias:env-bin:${rawEnvBinPath}`
+                : `alias:${rawConfiguredCommand}:${String(initialCursorCliBinPath || "")}:${pathHash}`,
+            env,
+            runtimeKey,
+          )
+          : null;
+        const recordResolvedKeyAlias = (targetKey) => {
+          if (!aliasKey || !targetKey || targetKey === aliasKey) return;
+          setSdkModelCacheEntry(sdkModelKeyAliases, aliasKey, {
+            at: Date.now(),
+            targetKey,
+          }, { ttlMs: MODEL_CATALOG_MAX_AGE_MS });
+          writeLastKnownCatalogAlias(lastKnownPath, aliasKey, targetKey);
+        };
+        const cursorBinCacheKey = isCursorCliLoginSentinel
+          ? createHash("sha256").update([
+            String(shellEnv?.PATH || ""),
+            String(shellEnv?.HOME || ""),
+            String(shellEnv?.USERPROFILE || ""),
+            String(initialCursorCliBinPath || ""),
+          ].join("\u0000")).digest("hex")
+          : null;
+        if (isCursorCliLoginSentinel && !force) {
+          const cachedCursorBin = getSdkModelCacheEntry(cursorCliBinCache, cursorBinCacheKey, {
+            ttlMs: MODEL_CATALOG_MAX_AGE_MS,
+          });
+          if (cachedCursorBin?.binPath) {
+            cursorCliBinPath = cachedCursorBin.binPath;
+          }
+        }
         // claude/copilot/opencode enumerate models via the SDK; codex's sdk
         // driver returns [] and falls back to the App Server catalog (see
         // fetchSdkModelCatalog). Cache + in-flight coalescing avoid spawn
         // storms (#2184).
-        const cacheKey = buildSdkModelCacheKey(
+        const buildCacheKey = () => buildSdkModelCacheKey(
           backendKey,
           cursorAuthMode === "cli-login" ? (cursorCliBinPath || binPath) : binPath,
           env,
-          `${codexRuntime}:${cursorAuthMode}`,
+          runtimeKey,
         );
-        const shouldCacheModels = shouldCacheSdkRuntimeModels(backendKey);
-        const cached = !force && shouldCacheModels ? getSdkModelCacheEntry(sdkModelCache, cacheKey) : null;
-        if (cached) {
-          // A cache hit replays the live fetch that populated the entry, so it
-          // keeps the live provenance (and the original fetchedAt).
-          return {
-            ok: true,
-            currentModelId: cached.currentModelId || null,
-            models: cached.models,
-            ...(cached.fetchedAt ? { source: "live", fetchedAt: cached.fetchedAt } : {}),
-          };
+        const tryServeCachedCatalog = (key) => {
+          const cached = !force && shouldCacheModels ? getSdkModelCacheEntry(sdkModelCache, key) : null;
+          if (cached) {
+            // A cache hit replays the live fetch that populated the entry, so it
+            // keeps the live provenance (and the original fetchedAt).
+            return {
+              value: {
+                ok: true,
+                currentModelId: cached.currentModelId || null,
+                models: cached.models,
+                ...(cached.fetchedAt ? { source: "live", fetchedAt: cached.fetchedAt } : {}),
+              },
+            };
+          }
+
+          // In-flight entries are live fetches, so forced refreshes can share
+          // them without replaying either memory or persisted cache results.
+          const existing = sdkModelInFlight.get(key);
+          if (existing && !cacheOnly) return { promise: existing };
+
+          // Normal loads reuse a fresh catalog and revalidate stale ones on use.
+          // A failed revalidation is briefly cached to avoid repeat queries when
+          // switching panels; manual refresh bypasses the retry interval.
+          if (!force || cacheOnly) {
+            const failedRefresh = getSdkModelCacheEntry(sdkModelRefreshFailures, key, {
+              ttlMs: MODEL_CATALOG_RETRY_MS,
+            });
+            if (failedRefresh) return { value: failedRefresh.result };
+
+            const lastKnown = readLastKnownCatalogEntry(lastKnownPath, key);
+            if (lastKnown && (cacheOnly || isFreshModelCatalog(lastKnown))) {
+              console.debug(
+                `[sdk] list-models(${backendKey}) serving last-known-good catalog from ${lastKnown.fetchedAt} without a live fetch`,
+              );
+              return {
+                value: {
+                  ok: true,
+                  currentModelId: remapLastKnownCurrentModelId(lastKnown),
+                  models: lastKnown.models,
+                  source: "last-known-good",
+                  fetchedAt: lastKnown.fetchedAt,
+                },
+              };
+            }
+          }
+          return null;
+        };
+
+        const resolveAliasedKey = () => {
+          if (!aliasKey) return null;
+          return getSdkModelCacheEntry(sdkModelKeyAliases, aliasKey, {
+            ttlMs: MODEL_CATALOG_MAX_AGE_MS,
+          })?.targetKey || readLastKnownCatalogAlias(lastKnownPath, aliasKey);
+        };
+        const cacheCursorBinFromKey = (targetKey) => {
+          if (!isCursorCliLoginSentinel || !cursorBinCacheKey || !targetKey) return;
+          const resolvedBin = targetKey.split("\u0000")[1] || "";
+          if (!resolvedBin || resolvedBin === "cursor" || /(?:^|[/\\])cursor$/i.test(resolvedBin)) return;
+          setSdkModelCacheEntry(cursorCliBinCache, cursorBinCacheKey, {
+            at: Date.now(),
+            binPath: resolvedBin,
+          }, { ttlMs: MODEL_CATALOG_MAX_AGE_MS });
+        };
+
+        if (cacheOnly) {
+          const aliasedKey = resolveAliasedKey();
+          if (aliasedKey) {
+            const aliasedImmediate = tryServeCachedCatalog(aliasedKey);
+            if (aliasedImmediate) {
+              if (aliasedImmediate.value?.source === "live" || isFreshModelCatalog(aliasedImmediate.value)) {
+                cacheCursorBinFromKey(aliasedKey);
+              }
+              return aliasedImmediate.value;
+            }
+          }
+          const exactKey = buildCacheKey();
+          const exactImmediate = tryServeCachedCatalog(exactKey);
+          if (exactImmediate) return exactImmediate.value;
+          // Backward-compatible exact lookup for pre-alias v1 stores: only when
+          // persisted entries exist for this backend+runtime, resolve the
+          // executable asynchronously (never blocking on sync PATH lookup and
+          // never spawning Cursor status probes) and match only its exact key.
+          if (isCursorCliLoginSentinel || !explicitBinPath) {
+            const hasStoredEntriesForBackend = Object.keys(readLastKnownCatalogStore(lastKnownPath)).some((key) => {
+              const parts = key.split("\u0000");
+              return parts.length === 4 && parts[0] === backendKey && parts[2] === runtimeKey;
+            });
+            if (hasStoredEntriesForBackend) {
+              const asyncBinPath = isCursorCliLoginSentinel
+                ? await resolveCliFromPathAsync?.("cursor-agent", shellEnv) || null
+                : await resolveSdkBackendBinPathAsync({
+                  backendKey,
+                  shellEnv,
+                  resolveCliFromPathAsync: typeof resolveCliFromPathAsync === "function" ? resolveCliFromPathAsync : undefined,
+                  resolveSdkBinPathAsync: typeof resolveSdkBinPathAsync === "function" ? resolveSdkBinPathAsync : undefined,
+                  resolveCodebuddyExecutableForSdk,
+                });
+              if (asyncBinPath) {
+                const asyncKey = buildSdkModelCacheKey(backendKey, asyncBinPath, env, runtimeKey);
+                const asyncImmediate = tryServeCachedCatalog(asyncKey);
+                if (asyncImmediate) {
+                  if (asyncImmediate.value?.source === "live" || isFreshModelCatalog(asyncImmediate.value)) {
+                    cacheCursorBinFromKey(asyncKey);
+                  }
+                  recordResolvedKeyAlias(asyncKey);
+                  return asyncImmediate.value;
+                }
+              }
+            }
+          }
+          return { ok: true, currentModelId: null, models: [] };
         }
 
-        // In-flight entries are live fetches, so forced refreshes can share
-        // them without replaying either memory or persisted cache results.
-        const existing = sdkModelInFlight.get(cacheKey);
-        if (existing) return await existing;
-
-        const lastKnownPath = resolveLastKnownCatalogPath(electronModule);
-        // LKG-first policy: a non-force load never spends the live-fetch budget
-        // while a persisted catalog exists — the picker hydrates instantly from
-        // disk (source 'last-known-good', persisted fetchedAt for the chip) and
-        // the user refreshes manually. Only a cache miss with no persisted
-        // entry (fresh install, new profile fingerprint) goes live
-        // automatically. force skips this branch and always attempts live.
-        if (!force) {
-          const lastKnown = readLastKnownCatalogEntry(lastKnownPath, cacheKey);
+        let cacheKey = (!binPath && !isCursorCliLoginSentinel)
+          ? (resolveAliasedKey() || buildCacheKey())
+          : buildCacheKey();
+        if (configuredPathError) {
+          const fallbackKey = resolveAliasedKey() || cacheKey;
+          const fallbackImmediate = tryServeCachedCatalog(fallbackKey);
+          if (fallbackImmediate) {
+            const result = fallbackImmediate.promise ? await fallbackImmediate.promise : fallbackImmediate.value;
+            recordResolvedKeyAlias(fallbackKey);
+            return result;
+          }
+          const lastKnown = readLastKnownCatalogEntry(lastKnownPath, fallbackKey);
           if (lastKnown) {
             console.debug(
-              `[sdk] list-models(${backendKey}) serving last-known-good catalog from ${lastKnown.fetchedAt} without a live fetch`,
+              `[sdk] list-models(${backendKey}) unavailable, serving last-known-good catalog from ${lastKnown.fetchedAt}`,
             );
-            return {
+            const result = {
               ok: true,
               currentModelId: remapLastKnownCurrentModelId(lastKnown),
               models: lastKnown.models,
+              warning: `${configuredPathError?.message || String(configuredPathError)} — serving the last-known-good catalog fetched at ${lastKnown.fetchedAt}`,
               source: "last-known-good",
               fetchedAt: lastKnown.fetchedAt,
             };
+            if (!isFreshModelCatalog(lastKnown)) {
+              setSdkModelCacheEntry(sdkModelRefreshFailures, fallbackKey, { at: Date.now(), result }, {
+                ttlMs: MODEL_CATALOG_RETRY_MS,
+              });
+            }
+            recordResolvedKeyAlias(fallbackKey);
+            return result;
+          }
+          throw configuredPathError;
+        }
+        const immediate = tryServeCachedCatalog(cacheKey);
+        if (immediate) {
+          const result = immediate.promise ? await immediate.promise : immediate.value;
+          recordResolvedKeyAlias(cacheKey);
+          return result;
+        }
+
+        if (isCursorCliLoginSentinel) {
+          const stillSentinel = !cursorCliBinPath
+            || cursorCliBinPath === "cursor"
+            || /(?:^|[/\\])cursor$/i.test(cursorCliBinPath);
+          if (stillSentinel && !force) {
+            const aliasedKey = resolveAliasedKey();
+            if (aliasedKey && aliasedKey !== cacheKey) {
+              const aliasedImmediate = tryServeCachedCatalog(aliasedKey);
+              if (aliasedImmediate) {
+                const result = aliasedImmediate.promise ? await aliasedImmediate.promise : aliasedImmediate.value;
+                cacheCursorBinFromKey(aliasedKey);
+                recordResolvedKeyAlias(aliasedKey);
+                return result;
+              }
+            }
+          }
+          // Any non-cached load (missing catalog, stale >=12h revalidation, or
+          // forced refresh) re-probes the sentinel so a moved cursor-agent
+          // binary is discovered automatically instead of staying pinned.
+          let resolvedCursorBin = null;
+          if (typeof probeCursorCliAuth === "function") {
+            try {
+              const cliAuth = await probeCursorCliAuth({ env: shellEnv });
+              if (cliAuth?.binPath) resolvedCursorBin = cliAuth.binPath;
+            } catch { /* best effort */ }
+          }
+          if (!resolvedCursorBin && (!cursorCliBinPath || stillSentinel)) {
+            // Only `cursor-agent` — bare `agent` collides with other CLIs (e.g. Grok).
+            resolvedCursorBin = await resolveCliFromPathAsync?.("cursor-agent", shellEnv)
+              || null;
+          }
+          if (resolvedCursorBin) {
+            cursorCliBinPath = resolvedCursorBin;
+            setSdkModelCacheEntry(cursorCliBinCache, cursorBinCacheKey, {
+              at: Date.now(),
+              binPath: resolvedCursorBin,
+            }, { ttlMs: MODEL_CATALOG_MAX_AGE_MS });
+          } else {
+            cursorCliBinCache.delete(cursorBinCacheKey);
+          }
+          const resolvedCacheKey = buildCacheKey();
+          if (resolvedCacheKey !== cacheKey) {
+            cacheKey = resolvedCacheKey;
+            const resolvedImmediate = tryServeCachedCatalog(cacheKey);
+            if (resolvedImmediate) {
+              const result = resolvedImmediate.promise ? await resolvedImmediate.promise : resolvedImmediate.value;
+              recordResolvedKeyAlias(cacheKey);
+              return result;
+            }
+          } else if (!resolvedCursorBin) {
+            const fallbackAliasedKey = resolveAliasedKey();
+            if (fallbackAliasedKey && fallbackAliasedKey !== cacheKey) {
+              cacheKey = fallbackAliasedKey;
+              const fallbackImmediate = tryServeCachedCatalog(cacheKey);
+              if (fallbackImmediate) {
+                const result = fallbackImmediate.promise ? await fallbackImmediate.promise : fallbackImmediate.value;
+                recordResolvedKeyAlias(cacheKey);
+                return result;
+              }
+            }
           }
         }
         const loadPromise = (async () => {
@@ -1247,7 +1589,7 @@ function registerSdkStreamHandlers(ctx) {
             // win over both the shared default and OpenCode's budget.
             const catalogBudgetMs = MODEL_LIST_TIMEOUT_OVERRIDES_MS[backendKey]
               ?? (backendKey === "opencode"
-                ? OPENCODE_SERVER_START_TIMEOUT_MS + MODEL_LIST_TIMEOUT_MS
+                ? getOpenCodeServerStartTimeoutMs() + MODEL_LIST_TIMEOUT_MS
                 : MODEL_LIST_TIMEOUT_MS);
             const raw = await withTimeout(
               fetchSdkModelCatalog({
@@ -1260,12 +1602,50 @@ function registerSdkStreamHandlers(ctx) {
                 catalogDeadlineTs: Date.now() + catalogBudgetMs - MODEL_LIST_DEADLINE_HEADROOM_MS,
                 cursorAuthMode: backendKey === "cursor" ? cursorAuthMode : undefined,
                 cursorCliBinPath: backendKey === "cursor" ? cursorCliBinPath : undefined,
-                codexAppServerRuntime,
+                codexAppServerRuntime: backendKey === "codex" ? getCodexAppServerRuntime() : null,
               }),
               catalogBudgetMs,
               abortController,
             );
             const { currentModelId, models } = normalizeSdkListModelsResult(raw);
+            if (models.length === 0 && currentModelId && !force) {
+              const existingLastKnown = readLastKnownCatalogEntry(lastKnownPath, cacheKey);
+              if (existingLastKnown) {
+                // Automatic stale-catalog revalidation returned only a current
+                // model id without catalog rows: treat it as incomplete so the
+                // picker keeps its saved choices and original catalog age while
+                // honoring the reported current id.
+                refreshLastKnownCatalogCurrentId(lastKnownPath, cacheKey, currentModelId);
+                const preserved = readLastKnownCatalogEntry(lastKnownPath, cacheKey) || existingLastKnown;
+                const hasCurrentRow = preserved.models.some((model) => model && (
+                  model.id === currentModelId
+                  || (Array.isArray(model.thinkingLevels)
+                    && model.thinkingLevels.some((level) => `${model.id}/${level}` === currentModelId))
+                ));
+                const preservedModels = hasCurrentRow
+                  ? preserved.models
+                  : [...preserved.models, { id: currentModelId, name: currentModelId }];
+                const result = {
+                  ok: true,
+                  currentModelId: remapLastKnownCurrentModelId({
+                    ...preserved,
+                    models: preservedModels,
+                    currentModelId,
+                  }),
+                  models: preservedModels,
+                  source: "last-known-good",
+                  fetchedAt: preserved.fetchedAt,
+                };
+                if (!isFreshModelCatalog(preserved)) {
+                  setSdkModelCacheEntry(sdkModelRefreshFailures, cacheKey, { at: Date.now(), result }, {
+                    ttlMs: MODEL_CATALOG_RETRY_MS,
+                  });
+                }
+                recordResolvedKeyAlias(cacheKey);
+                return result;
+              }
+            }
+            sdkModelRefreshFailures.delete(cacheKey);
             const fetchedAt = new Date().toISOString();
             // Do not cache degraded empty catalogs: listOpenCodeModels and
             // other drivers often return [] on timeout/startup failure, and
@@ -1283,6 +1663,7 @@ function registerSdkStreamHandlers(ctx) {
                 models,
                 currentModelId,
               });
+              recordResolvedKeyAlias(cacheKey);
             } else if (currentModelId) {
               // A current-only success still advertises a usable selection.
               // Keep previous rows when available; otherwise persist that
@@ -1296,6 +1677,7 @@ function registerSdkStreamHandlers(ctx) {
                   currentModelId,
                 });
               }
+              recordResolvedKeyAlias(cacheKey);
             }
             return {
               ok: true,
@@ -1319,7 +1701,7 @@ function registerSdkStreamHandlers(ctx) {
               console.debug(
                 `[sdk] list-models(${backendKey}) unavailable, serving last-known-good catalog from ${lastKnown.fetchedAt}`,
               );
-              return {
+              const result = {
                 ok: true,
                 currentModelId: remapLastKnownCurrentModelId(lastKnown),
                 models: lastKnown.models,
@@ -1327,6 +1709,13 @@ function registerSdkStreamHandlers(ctx) {
                 source: "last-known-good",
                 fetchedAt: lastKnown.fetchedAt,
               };
+              if (!isFreshModelCatalog(lastKnown)) {
+                setSdkModelCacheEntry(sdkModelRefreshFailures, cacheKey, { at: Date.now(), result }, {
+                  ttlMs: MODEL_CATALOG_RETRY_MS,
+                });
+              }
+              recordResolvedKeyAlias(cacheKey);
+              return result;
             }
             console.debug(`[sdk] list-models(${backendKey}) unavailable, using curated presets`);
             return {
@@ -1405,7 +1794,7 @@ function registerSdkStreamHandlers(ctx) {
       } catch (error) {
         return { status: "failed", message: error.message };
       }
-      const result = await codexAppServerRuntime.steerTurn(requestId, {
+      const result = await getCodexAppServerRuntime().steerTurn(requestId, {
         chatSessionId,
         prompt: protectedSteerPrompt,
         attachments: stagedAttachments,
@@ -1436,7 +1825,7 @@ function registerSdkStreamHandlers(ctx) {
       mcpServerBridge.cancelWorkerBackgroundJobsForSession?.(effectiveChatSessionId);
       mcpServerBridge.clearPendingApprovals(effectiveChatSessionId);
       void mcpServerBridge.cancelSftpOpsForSession?.(effectiveChatSessionId);
-      await codexAppServerRuntime.cancelTurn(requestId);
+      await _codexAppServerRuntime?.cancelTurn(requestId);
       const controller = sdkActiveStreams.get(requestId);
       if (controller) {
         controller.abort();
@@ -1471,8 +1860,8 @@ function registerSdkStreamHandlers(ctx) {
       // Keep privacy mappings and native-history provenance until explicit chat
       // deletion clears the shared privacy service. Its tombstone then prevents
       // any stale native ID from being reused.
-      codebuddySessionManager.closeForChat(chatSessionId);
-      await codexAppServerRuntime.cleanupChatSession(chatSessionId);
+      getCodebuddySessionManagerIfLoaded()?.closeForChat(chatSessionId);
+      await _codexAppServerRuntime?.cleanupChatSession(chatSessionId);
       await mcpServerBridge.cleanupScopedMetadata(chatSessionId);
       return { ok: true };
     });
@@ -1480,7 +1869,7 @@ function registerSdkStreamHandlers(ctx) {
     ipcMain.handle("netcatty:ai:codex-app-server:interaction-response", async (event, payload) => {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
       try {
-        const ok = codexAppServerRuntime.respondInteraction(payload?.interactionId, payload, event.sender);
+        const ok = _codexAppServerRuntime?.respondInteraction(payload?.interactionId, payload, event.sender) === true;
         return ok ? { ok: true } : { ok: false, error: "Interaction not found" };
       } catch (error) {
         return { ok: false, error: error.message };
@@ -1489,7 +1878,7 @@ function registerSdkStreamHandlers(ctx) {
 
     ipcMain.handle("netcatty:ai:codex-app-server:interaction-cancel-timeout", async (event, payload) => {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
-      const cancelled = codexAppServerRuntime.cancelInteractionTimeout(
+      const cancelled = _codexAppServerRuntime?.cancelInteractionTimeout(
         payload?.interactionId,
         event.sender,
       ) === true;
@@ -1545,7 +1934,7 @@ function registerSdkStreamHandlers(ctx) {
           resolveCliFromPath, normalizeCliPathForPlatform, resolveSdkBinPath,
           resolveClaudeCodeExecutableForSdk, resolveCodexExecutableForSdk, resolveCodebuddyExecutableForSdk,
         });
-        const status = await codebuddyDriver.getCodebuddyMcpStatus({ pathToCodebuddyCode: binPath, env });
+        const status = await getCodebuddyDriver().getCodebuddyMcpStatus({ pathToCodebuddyCode: binPath, env });
         return { ok: true, servers: status };
       } catch (err) {
         return { ok: false, error: err?.message || String(err) };
@@ -1569,7 +1958,7 @@ function registerSdkStreamHandlers(ctx) {
           resolveCliFromPath, normalizeCliPathForPlatform, resolveSdkBinPath,
           resolveClaudeCodeExecutableForSdk, resolveCodexExecutableForSdk, resolveCodebuddyExecutableForSdk,
         });
-        const info = await codebuddyDriver.getCodebuddyAccountInfo({ pathToCodebuddyCode: binPath, env });
+        const info = await getCodebuddyDriver().getCodebuddyAccountInfo({ pathToCodebuddyCode: binPath, env });
         return { ok: true, account: info };
       } catch (err) {
         return { ok: false, error: err?.message || String(err) };
@@ -1580,7 +1969,15 @@ function registerSdkStreamHandlers(ctx) {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
       const { elicitationId, action, content } = payload || {};
       if (!elicitationId) return { ok: false, error: "Missing elicitationId" };
-      const pending = codebuddySessionManager.elicitationPending.get(elicitationId);
+      const form = agentForms.get(elicitationId);
+      if (form && form.sender.id !== event.sender?.id) {
+        return { ok: false, error: "Elicitation does not belong to this renderer" };
+      }
+      if (form && action === "accept" && form.validateContent && !form.validateContent(content)) {
+        return { ok: false, error: "Please check the answers and try again." };
+      }
+      const sessionManager = getCodebuddySessionManagerIfLoaded();
+      const pending = form || sessionManager?.elicitationPending?.get(elicitationId);
       if (!pending) return { ok: false, error: "Elicitation not found or already resolved" };
       let protectedContent = content;
       if (content !== undefined && content !== null) {
@@ -1591,7 +1988,8 @@ function registerSdkStreamHandlers(ctx) {
           return { ok: false, error: error.message };
         }
       }
-      const resolved = codebuddySessionManager.resolveElicitation(elicitationId, {
+      const resolved = form ? agentForms.respond(elicitationId, event.sender, action, protectedContent)
+        : sessionManager.resolveElicitation(elicitationId, {
         action: action || "cancel",
         content: protectedContent || undefined,
       });
@@ -1601,7 +1999,7 @@ function registerSdkStreamHandlers(ctx) {
     ipcMain.handle("netcatty:ai:sdk-agent:plugin-install", async (event, payload) => {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
       try {
-        const result = await codebuddyDriver.codebuddyInstallPlugin(payload?.options || {});
+        const result = await getCodebuddyDriver().codebuddyInstallPlugin(payload?.options || {});
         return { ok: true, result };
       } catch (err) {
         return { ok: false, error: err?.message || String(err) };
@@ -1611,7 +2009,7 @@ function registerSdkStreamHandlers(ctx) {
     ipcMain.handle("netcatty:ai:sdk-agent:plugin-enable", async (event, payload) => {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
       try {
-        const result = await codebuddyDriver.codebuddyEnablePlugin(payload?.name, payload?.marketplace);
+        const result = await getCodebuddyDriver().codebuddyEnablePlugin(payload?.name, payload?.marketplace);
         return { ok: true, result };
       } catch (err) {
         return { ok: false, error: err?.message || String(err) };
@@ -1621,7 +2019,7 @@ function registerSdkStreamHandlers(ctx) {
     ipcMain.handle("netcatty:ai:sdk-agent:plugin-disable", async (event, payload) => {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
       try {
-        const result = await codebuddyDriver.codebuddyDisablePlugin(payload?.name, payload?.marketplace);
+        const result = await getCodebuddyDriver().codebuddyDisablePlugin(payload?.name, payload?.marketplace);
         return { ok: true, result };
       } catch (err) {
         return { ok: false, error: err?.message || String(err) };
@@ -1631,7 +2029,7 @@ function registerSdkStreamHandlers(ctx) {
     ipcMain.handle("netcatty:ai:sdk-agent:marketplace-install", async (event, payload) => {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
       try {
-        const result = await codebuddyDriver.codebuddyInstallMarketplace(payload?.options || {});
+        const result = await getCodebuddyDriver().codebuddyInstallMarketplace(payload?.options || {});
         return { ok: true, result };
       } catch (err) {
         return { ok: false, error: err?.message || String(err) };
@@ -1641,7 +2039,7 @@ function registerSdkStreamHandlers(ctx) {
     ipcMain.handle("netcatty:ai:sdk-agent:marketplace-remove", async (event, payload) => {
       if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
       try {
-        const result = await codebuddyDriver.codebuddyRemoveMarketplace(payload?.options || {});
+        const result = await getCodebuddyDriver().codebuddyRemoveMarketplace(payload?.options || {});
         return { ok: true, result };
       } catch (err) {
         return { ok: false, error: err?.message || String(err) };
@@ -1655,8 +2053,25 @@ function registerSdkStreamHandlers(ctx) {
     ctx.sdkRequestSessions = sdkRequestSessions;
     ctx.sdkRequestRuntimes = sdkRequestRuntimes;
     ctx.sdkModelCache = sdkModelCache; // exposed for catalog tests
-    ctx.codexAppServerRuntime = codexAppServerRuntime;
-    ctx.codebuddySessionManager = codebuddySessionManager;
+    ctx.sdkModelRefreshFailures = sdkModelRefreshFailures; // exposed for catalog tests
+    ctx.sdkModelKeyAliases = sdkModelKeyAliases; // exposed for catalog tests
+    ctx.cursorCliBinCache = cursorCliBinCache; // exposed for catalog tests
+    Object.defineProperty(ctx, "codexAppServerRuntime", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return getCodexAppServerRuntime();
+      },
+    });
+    Object.defineProperty(ctx, "codebuddySessionManager", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return getCodebuddySessionManager();
+      },
+    });
+    ctx.closeCodexAppServerRuntimeIfLoaded = () => _codexAppServerRuntime?.close?.();
+    ctx.closeCodebuddySessionsIfLoaded = () => getCodebuddySessionManagerIfLoaded()?.closeAll?.();
   }
 }
 

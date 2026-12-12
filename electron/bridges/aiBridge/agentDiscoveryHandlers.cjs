@@ -15,15 +15,32 @@ function computeCursorInstallState({ sdkInstalled, cliBinPath, cliLoginOk } = {}
   };
 }
 
+/**
+ * Locate the ESM entry that `import("@cursor/sdk")` loads, without evaluating
+ * the ~4 MB SDK (it used to be imported here just to detect it, which also
+ * kept it resident in the main process for good). The package does not export
+ * package.json and its CommonJS build is stripped from release builds, so walk
+ * the resolution paths for the ESM entry instead of using require.resolve.
+ */
+function isCursorSdkInstalled() {
+  const nodePath = require("node:path");
+  const nodeFs = require("node:fs");
+  for (const base of require.resolve.paths("@cursor/sdk") || []) {
+    try {
+      if (nodeFs.existsSync(nodePath.join(base, "@cursor", "sdk", "dist", "esm", "index.js"))) return true;
+    } catch { /* keep looking */ }
+  }
+  return false;
+}
+
 async function probeCursorSdkAvailability(shellEnv, options = {}) {
   const platformPackageName = getCursorPlatformPackageName();
 
   let sdkInstalled = false;
   if (platformPackageName) {
     try {
-      await import("@cursor/sdk");
       require.resolve(`${platformPackageName}/package.json`);
-      sdkInstalled = true;
+      sdkInstalled = isCursorSdkInstalled();
     } catch {
       sdkInstalled = false;
     }
@@ -38,7 +55,7 @@ async function probeCursorSdkAvailability(shellEnv, options = {}) {
   let cliAuth = { authenticated: false, authSource: null, email: null, binPath: null };
   try {
     if (probeCli) {
-      cliAuth = probeCli({ env: shellEnv }) || cliAuth;
+      cliAuth = (await probeCli({ env: shellEnv })) || cliAuth;
     }
   } catch {
     cliAuth = { authenticated: false, authSource: null, email: null, binPath: null };
@@ -99,14 +116,16 @@ function registerAgentDiscoveryHandlers(ctx) {
         description: "OpenAI's coding agent", sdkBackend: "codex", args: [] },
       { command: "copilot", name: "GitHub Copilot CLI", icon: "copilot",
         description: "GitHub's coding agent CLI", sdkBackend: "copilot", args: [] },
+      { command: "agy", name: "Antigravity CLI", icon: "google",
+        description: "Google Antigravity coding agent CLI via ACP", sdkBackend: "agy", args: [] },
       { command: "cursor", name: "Cursor", icon: "cursor",
         description: "Cursor's coding agent via Cursor SDK", sdkBackend: "cursor", args: [] },
-      { command: "codebuddy", name: "CodeBuddy Code", icon: "codebuddy",
-        description: "Tencent's coding agent CLI (Agent SDK)", sdkBackend: "codebuddy", args: [] },
       { command: "opencode", name: "OpenCode", icon: "opencode",
         description: "Open source coding agent via the official OpenCode SDK", sdkBackend: "opencode", args: [] },
       { command: "grok", name: "Grok Build", icon: "grok",
         description: "xAI's Grok Build coding agent CLI", sdkBackend: "grok", args: [] },
+      { command: "codebuddy", name: "CodeBuddy Code", icon: "codebuddy",
+        description: "Tencent's coding agent CLI (Agent SDK)", sdkBackend: "codebuddy", args: [] },
       { command: "mimo", name: "MiMo Code", icon: "mimo",
         description: "Xiaomi's MiMo Code CLI, an OpenCode fork", sdkBackend: "mimo", args: [] },
     ];
@@ -143,9 +162,9 @@ function registerAgentDiscoveryHandlers(ctx) {
       let auth = { authenticated: false, authSource: null };
       try {
         if (agent.command === "claude") {
-          auth = probeClaudeAuth({ env: shellEnv });
+          auth = await probeClaudeAuth({ env: shellEnv });
         } else if (agent.command === "copilot") {
-          auth = probeCopilotAuth({});
+          auth = await probeCopilotAuth({});
         } else if (agent.command === "codex") {
           auth = { authenticated: false, authSource: null };
         } else if (agent.command === "cursor") {

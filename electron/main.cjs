@@ -18,12 +18,37 @@ if (process.env.ELECTRON_RUN_AS_NODE) {
   delete process.env.ELECTRON_RUN_AS_NODE;
 }
 
+// Opt-in startup timeline (NETCATTY_PERF_TRACE=1); a no-op otherwise.
+const perfTrace = require("./perfTrace.cjs");
+perfTrace.mark("main:entry");
+
 // Load crash log bridge early so process-level error handlers can use it
 const crashLogBridge = require("./bridges/crashLogBridge.cjs");
 const {
+  createDiagnosticLogger,
   createProcessErrorController,
   installProcessErrorHandlers,
 } = require("./bridges/processErrorGuards.cjs");
+// Diagnostics must stay writable-safe: logging a broken stdout/stderr delivers
+// a new process-level error straight back into these handlers (see
+// createDiagnosticLogger). Errors themselves are still captured above.
+const logProcessDiagnostic = createDiagnosticLogger(
+  (...args) => console.error(...args),
+  {
+    streams: [process.stdout, process.stderr],
+    // The logger consumes the stream `error` event, so forward the first sink
+    // failure explicitly or it would never reach the crash log. Only this
+    // logger reports: both share the same streams, so reporting in both would
+    // record every failure twice.
+    onError(err) {
+      try { crashLogBridge.captureError('stdio', err); } catch {}
+    },
+  },
+);
+const logProcessWarning = createDiagnosticLogger(
+  (...args) => console.warn(...args),
+  { streams: [process.stdout, process.stderr] },
+);
 const processErrorController = createProcessErrorController({
   captureError(source, err) {
     try { crashLogBridge.captureError(source, err); } catch {}
@@ -31,17 +56,17 @@ const processErrorController = createProcessErrorController({
   onFatalError(err, context) {
     uninstallProcessErrorHandlers();
     if (context?.origin === 'unhandledRejection') {
-      console.error('Unhandled rejection:', context.reason);
+      logProcessDiagnostic('Unhandled rejection:', context.reason);
     } else {
-      console.error('Uncaught exception:', err);
+      logProcessDiagnostic('Uncaught exception:', err);
     }
     throw err;
   },
   logError(...args) {
-    console.error(...args);
+    logProcessDiagnostic(...args);
   },
   logWarn(...args) {
-    console.warn(...args);
+    logProcessWarning(...args);
   },
 });
 let uninstallProcessErrorHandlers = installProcessErrorHandlers(process, processErrorController);
@@ -62,7 +87,12 @@ if (!app || !BrowserWindow) {
 const path = require("node:path");
 const os = require("node:os");
 const fs = require("node:fs");
+const { Readable } = require("node:stream");
 const { execFile } = require("node:child_process");
+// Separate profile selection from renderer loading. In particular, source
+// builds serving dist/ still need a non-production profile.
+const { configureAppProfile } = require("./appProfile.cjs");
+const { isDev, effectiveDevServerUrl } = configureAppProfile(app, process.env.VITE_DEV_SERVER_URL);
 const { getCliDiscoveryFilePath } = require("./cli/discoveryPath.cjs");
 const {
   SSH_DEEP_LINK_CHANNEL,
@@ -124,6 +154,10 @@ try {
         supportFetchAPI: true,
         corsEnabled: true,
         stream: true,
+        // Let V8 reuse compiled code for the renderer bundles across launches
+        // and windows (requires `standard`). Without it every window
+        // recompiles the multi-megabyte entry chunk from scratch.
+        codeCache: true,
       },
     },
     {
@@ -134,6 +168,16 @@ try {
         supportFetchAPI: true,
         corsEnabled: false,
         codeCache: true,
+      },
+    },
+    {
+      scheme: "netcatty-media",
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+        stream: true,
       },
     },
   ]);
@@ -208,6 +252,7 @@ const {
 } = require("./main/appLockLifecycle.cjs");
 const ptyProcessTree = require("./bridges/ptyProcessTree.cjs");
 const { queryDirtyEditors } = require("./bridges/dirtyEditorGuard.cjs");
+const { finalizeSessionLogs } = require("./bridges/sessionLogShutdown.cjs");
 
 // GPU settings
 // NOTE: Do not disable Chromium sandbox by default.
@@ -217,14 +262,37 @@ if (process.env.NETCATTY_NO_SANDBOX === "1") {
 }
 // Avoid Chromium spare renderers that inflate baseline memory for little gain.
 app.commandLine.appendSwitch("disable-features", "SpareRendererForSitePerProcess");
-// Aggressive GPU enablement can break some environments; opt out with NETCATTY_COMPAT_GPU=1.
+// Reduce V8 heap/bytecode overhead across main and renderer processes without
+// disabling TurboFan or WebAssembly (required for IronRDP WASM).
+if (process.env.NETCATTY_DISABLE_V8_MEMORY_FLAGS !== "1") {
+  const existingJsFlags = app.commandLine.getSwitchValue("js-flags");
+  const memoryJsFlags = "--optimize-for-size --max-semi-space-size=2 --flush-bytecode";
+  app.commandLine.appendSwitch(
+    "js-flags",
+    existingJsFlags ? `${existingJsFlags} ${memoryJsFlags}` : memoryJsFlags,
+  );
+}
+// Aggressive GPU enablement can inflate GPU memory or trigger driver leaks
+// (e.g. Windows Intel Iris Xe zero-copy D3D11 staging textures); opt out with
+// NETCATTY_COMPAT_GPU=1 or opt in to forced GPU rasterization/zero-copy with
+// NETCATTY_AGGRESSIVE_GPU=1.
 if (process.env.NETCATTY_COMPAT_GPU !== "1") {
-  // Force hardware acceleration even on blocklisted GPUs (macs sometimes fall back to software)
+  // Keep hardware WebGL2 available even on blocklisted GPUs.
   app.commandLine.appendSwitch("ignore-gpu-blocklist");
   app.commandLine.appendSwitch("ignore-gpu-blacklist"); // Some Chromium builds use this alias; keep both for safety
-  app.commandLine.appendSwitch("enable-gpu-rasterization");
-  app.commandLine.appendSwitch("enable-zero-copy");
+  app.commandLine.appendSwitch("gpu-rasterization-msaa-sample-count", "0");
+  app.commandLine.appendSwitch("skia-resource-cache-limit-mb", "16");
+  if (process.env.NETCATTY_AGGRESSIVE_GPU === "1") {
+    app.commandLine.appendSwitch("enable-gpu-rasterization");
+    app.commandLine.appendSwitch("enable-zero-copy");
+  }
 }
+
+// Linux: Chromium only auto-selects gnome-libsecret / kwallet from
+// GNOME/KDE desktop names. Other compositors (niri/sway/Hyprland) fall
+// through to BASIC_TEXT even when Secret Service is running (#4189).
+const { applyLinuxPasswordStore } = require("./linuxPasswordStore.cjs");
+applyLinuxPasswordStore(app);
 
 // Silence noisy DevTools Autofill CDP errors (Electron's backend doesn't expose this domain)
 app.on("web-contents-created", (_event, contents) => {
@@ -255,21 +323,43 @@ app.on("web-contents-created", (_event, contents) => {
   });
 });
 
-// Application configuration
-const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-// Never treat a packaged app as "dev" even if the user has VITE_DEV_SERVER_URL set globally.
-const isDev = !app.isPackaged && !!devServerUrl;
-const effectiveDevServerUrl = isDev ? devServerUrl : undefined;
-if (isDev) {
-  app.setName("Netcatty Dev");
-  app.setPath("userData", path.join(app.getPath("userData"), "dev"));
-}
 const { applyPortableDataDirectory } = require("./portableData.cjs");
 const portableData = applyPortableDataDirectory({ app });
 if (portableData) {
   console.info(`[Main] Portable data directory: ${portableData.dataDirectory}`);
 }
-const preload = path.join(__dirname, "preload.cjs");
+const { guardLocalStorageLevelDb } = require("./leveldbStorageGuard.cjs");
+const levelDbGuardResult = guardLocalStorageLevelDb({
+  userDataDir: app.getPath("userData"),
+});
+if (levelDbGuardResult.status === "recovered") {
+  console.warn(
+    `[Main] Recovered missing Local Storage LevelDB CURRENT -> ${levelDbGuardResult.manifest} (backup: ${levelDbGuardResult.backupDir})`,
+  );
+} else if (
+  levelDbGuardResult.status === "blocked" ||
+  levelDbGuardResult.status === "backup_failed"
+) {
+  const backupNote = levelDbGuardResult.status === "backup_failed"
+    ? `Automatic backup failed before startup (${levelDbGuardResult.error?.message || "unknown error"}). No files were modified.`
+    : `A forensic backup of your LevelDB folder was saved to:\n${levelDbGuardResult.backupDir}`;
+  const errorMessage = [
+    "Netcatty detected that your Local Storage LevelDB CURRENT index file is missing or empty while existing database files are still present.",
+    "Startup was stopped to prevent Chromium from wiping your saved hosts, workspaces, and sessions.",
+    backupNote,
+  ].join("\n\n");
+  console.error(
+    `[Main] Local Storage LevelDB guard blocked startup (${levelDbGuardResult.status}): ${errorMessage}`,
+  );
+  try {
+    electronModule.dialog?.showErrorBox?.("Netcatty Storage Protection", errorMessage);
+  } catch {
+    // ignore
+  }
+  app.exit(1);
+}
+const { resolvePreloadPath } = require("./preloadPath.cjs");
+const preload = resolvePreloadPath(__dirname);
 const isMac = process.platform === "darwin";
 const appIconManager = require("./bridges/appIconManager.cjs");
 const appPath = path.join(__dirname, "..");
@@ -395,14 +485,25 @@ function registerAppProtocol() {
           fullPath = path.resolve(distPath, "index.html");
         }
 
-        const file = await fs.promises.readFile(fullPath);
-        return new Response(file, {
+        const stat = await fs.promises.stat(fullPath);
+        if (!stat.isFile()) {
+          return notFound();
+        }
+
+        const headers = {
+          ...APP_PROTOCOL_HEADERS,
+          "Cache-Control": resolveAppProtocolCacheControl(fullPath, distPath),
+          "Content-Type": resolveContentType(fullPath),
+          "Content-Length": String(stat.size),
+        };
+
+        const body = stat.size >= 256 * 1024 && typeof Readable?.toWeb === "function"
+          ? Readable.toWeb(fs.createReadStream(fullPath))
+          : await fs.promises.readFile(fullPath);
+
+        return new Response(body, {
           status: 200,
-          headers: {
-            ...APP_PROTOCOL_HEADERS,
-            "Cache-Control": resolveAppProtocolCacheControl(fullPath, distPath),
-            "Content-Type": resolveContentType(fullPath),
-          },
+          headers,
         });
       } catch (err) {
         return notFound();
@@ -410,6 +511,26 @@ function registerAppProtocol() {
     });
   } catch (err) {
     console.error("[Main] Failed to register app:// protocol handler:", err);
+  }
+}
+
+function registerMediaProtocol() {
+  if (!protocol?.handle) return;
+
+  try {
+    const recordingsModule = require("./bridges/remoteDesktopRecordingsBridge.cjs");
+    const recordingsBridge = recordingsModule.init({
+      app,
+      userDataDir: app.getPath("userData"),
+      electronModule,
+      shell,
+      BrowserWindow,
+    });
+    protocol.handle("netcatty-media", (request) => (
+      recordingsBridge.handleMediaProtocolRequest(request)
+    ));
+  } catch (err) {
+    console.error("[Main] Failed to register netcatty-media:// protocol handler:", err);
   }
 }
 
@@ -467,9 +588,7 @@ function getAppLockReopenWindows() {
 // Shared state
 const sessions = new Map();
 const sftpClients = new Map();
-const keyRoot = path.join(os.homedir(), ".netcatty", "keys");
 const APP_LOCK_SETTINGS_FILE = "app-lock-settings.json";
-let cloudSyncSessionPassword = null;
 const CLOUD_SYNC_PASSWORD_FILE = "netcatty_cloud_sync_master_password_v1";
 let appLockSettingsStore = null;
 const appLockRuntimeBridge = createAppLockRuntimeBridge();
@@ -495,31 +614,6 @@ function getAppLockNativeWindowHandle() {
   const win = getLiveAppLockWindows()[0] || null;
   return win ? win.getNativeWindowHandle() : null;
 }
-
-// Key management helpers
-const ensureKeyDir = async () => {
-  try {
-    await fs.promises.mkdir(keyRoot, { recursive: true, mode: 0o700 });
-  } catch (err) {
-    console.warn("Unable to ensure key cache dir", err);
-  }
-};
-
-const writeKeyToDisk = async (keyId, privateKey) => {
-  if (!privateKey) return null;
-  await ensureKeyDir();
-  const safeId = String(keyId || "temp").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
-  const filename = `${safeId}.pem`;
-  const target = path.join(keyRoot, filename);
-  const normalized = privateKey.endsWith("\n") ? privateKey : `${privateKey}\n`;
-  try {
-    await fs.promises.writeFile(target, normalized, { mode: 0o600 });
-    return target;
-  } catch (err) {
-    console.error("Failed to persist private key", err);
-    return null;
-  }
-};
 
 const { createBridgeRegistrar } = require("./main/registerBridges.cjs");
 
@@ -1321,8 +1415,11 @@ if (!gotLock) {
   });
 
   // Application lifecycle
+  perfTrace.mark("main:modules-loaded");
   app.whenReady().then(async () => {
+    perfTrace.mark("main:when-ready");
     registerAppProtocol();
+    registerMediaProtocol();
     const initialSshDeepLinkPreference = applyInitialSshDeepLinkPreference({
       enabled: sshDeepLinkEnabled,
       applyPreference: (enabled) => applySshProtocolClientPreference({ app, enabled, isDev }),
@@ -1441,10 +1538,12 @@ if (!gotLock) {
         //   - local-fonts: terminal font picker enumeration (this PR)
         //   - clipboard-read / clipboard-sanitized-write: terminal & SFTP
         //     copy-paste flows (navigator.clipboard.{read,write}Text)
+        //   - fullscreen: remote desktop (RDP/VNC) true native fullscreen
         const APP_ALLOWED_PERMISSIONS = new Set([
           "local-fonts",
           "clipboard-read",
           "clipboard-sanitized-write",
+          "fullscreen",
         ]);
 
         defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
@@ -1628,7 +1727,17 @@ if (!gotLock) {
     }
     getWindowManager().setIsQuitting(true);
     quitGuardChannelBusy = true;
-    void runPluginShutdown()
+    void (async () => {
+      try {
+        await Promise.all(getWindowManager().getAppContentWindows().map((win) => (
+          finalizeSessionLogs(win.webContents, { ipcMain: electronModule.ipcMain })
+        )));
+        await sessionLogStreamManager.cleanupAll();
+      } catch (error) {
+        console.warn("[SessionLogs] Shutdown failed; continuing app quit:", error);
+      }
+      return runPluginShutdown();
+    })()
       .then(({ timedOut }) => {
         if (timedOut) console.warn("[Plugins] Shutdown deadline elapsed; continuing app quit");
       })
@@ -1691,11 +1800,6 @@ if (!gotLock) {
   // Cleanup all PTY sessions and port forwarding tunnels before quitting
   app.on("will-quit", () => {
     try {
-      sessionLogStreamManager.cleanupAll();
-    } catch (err) {
-      console.warn("Error during session log stream cleanup:", err);
-    }
-    try {
       terminalBridge.cleanupAllSessions();
     } catch (err) {
       console.warn("Error during terminal cleanup:", err);
@@ -1711,6 +1815,11 @@ if (!gotLock) {
       portForwardingBridge.stopAllPortForwards();
     } catch (err) {
       console.warn("Error during port forwarding cleanup:", err);
+    }
+    try {
+      getFileWatcherBridge().cleanup?.();
+    } catch (err) {
+      console.warn("Error during file watcher cleanup:", err);
     }
     try {
       getGlobalShortcutBridge().cleanup();
@@ -1737,6 +1846,4 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
 module.exports = {
   sessions,
   sftpClients,
-  ensureKeyDir,
-  writeKeyToDisk,
 };

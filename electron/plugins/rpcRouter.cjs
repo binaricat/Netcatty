@@ -220,7 +220,9 @@ class PluginRpcRouter {
     }
     this.#forgetPending(message.id, pending);
     if (Object.hasOwn(message, "error")) {
-      pending.reject(new PluginRpcError(message.error.code, message.error.message, message.error.data));
+      const remoteError = new PluginRpcError(message.error.code, message.error.message, message.error.data);
+      remoteError.remote = true;
+      pending.reject(remoteError);
       return;
     }
     try {
@@ -316,6 +318,16 @@ class PluginRpcRouter {
         signal: controller.signal,
         notification: true,
       })), controller.signal);
+    } catch (error) {
+      // Non-protocol application/authorization errors on a fire-and-forget
+      // notification (e.g. denied permission or App Lock) must not escalate
+      // to a fatal protocol violation that terminates and quarantines the plugin.
+      if (!(error instanceof PluginRpcError)
+        || error.code === RPC_ERRORS.parseError
+        || error.code === RPC_ERRORS.invalidRequest
+        || error.code === RPC_ERRORS.invalidParams) {
+        throw error;
+      }
     } finally {
       clearTimeout(timer);
       this.inflightNotifications.delete(controller);

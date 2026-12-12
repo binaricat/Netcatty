@@ -16,6 +16,12 @@ import {
   decryptLocalStorageValue,
   encryptLocalStorageValue,
 } from './encryptedLocalStorage';
+import {
+  idbDeleteSyncBlobs,
+  idbGetSyncBlob,
+  idbPutSyncBlob,
+  isSyncBlobIdbAvailable,
+} from './syncBlobIdbStorage';
 
 /** Built-ins plus any dynamic plugin providers currently in manager state. */
 function listedProviders(manager: any): CloudProvider[] {
@@ -117,15 +123,29 @@ export function clearConvergentSyncStorageImpl(this: any, confirmed: boolean): v
   }
 }
 
-function encryptedSyncStorageKeys(manager: any): string[] {
-  const keys = new Set<string>([
-    manager.syncBaseKey(),
-    manager.syncSnapshotsKey(),
-    SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
-  ]);
-  for (const provider of listedProviders(manager)) {
+function syncBlobStorageKeys(manager: any): string[] {
+  const keys = new Set<string>([manager.syncBaseKey()]);
+  if (typeof manager.syncSnapshotsKey === 'function') {
+    keys.add(manager.syncSnapshotsKey());
+  }
+  const providers = new Set<CloudProvider>(listedProviders(manager));
+  if (typeof manager?.listRegisteredPluginProviderIds === 'function') {
+    for (const id of manager.listRegisteredPluginProviderIds()) {
+      providers.add(id as CloudProvider);
+    }
+  }
+  for (const provider of providers) {
     keys.add(manager.syncBaseKey(provider));
-    keys.add(manager.syncSnapshotsKey(provider));
+    if (typeof manager.syncSnapshotsKey === 'function') {
+      keys.add(manager.syncSnapshotsKey(provider));
+    }
+  }
+  return [...keys];
+}
+
+function localOnlyEncryptedSyncKeys(manager: any): string[] {
+  const keys = new Set<string>([SYNC_STORAGE_KEYS.CONVERGENT_REPLICA]);
+  for (const provider of listedProviders(manager)) {
     keys.add(manager.convergentProviderBaselineKey(provider));
   }
   return [...keys];
@@ -143,54 +163,127 @@ export async function reencryptSyncStorageImpl(
   newKey: CryptoKey,
   newConfig: MasterKeyConfig,
 ): Promise<void> {
-  const keys = encryptedSyncStorageKeys(this);
+  const localOnlyKeys = localOnlyEncryptedSyncKeys(this);
+  const idbBlobKeys = syncBlobStorageKeys(this);
+  const idbAvailable = isSyncBlobIdbAvailable();
   const previousConfig = (
     this.loadFromStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG)
     ?? this.state.masterKeyConfig
   ) as MasterKeyConfig | null;
-  const originals = new Map<string, string | null>();
-  const replacements = new Map<string, string>();
-  for (const key of keys) {
+  const localOriginals = new Map<string, unknown>();
+  const localReplacements = new Map<string, string>();
+  const idbOriginals = new Map<string, string | null>();
+  const idbReplacements = new Map<string, string>();
+  const legacyKeysToRemove: string[] = [];
+
+  for (const key of localOnlyKeys) {
     const encoded = this.loadFromStorage(key) as unknown;
     if (encoded == null) {
-      originals.set(key, null);
+      localOriginals.set(key, null);
       continue;
     }
     if (typeof encoded !== 'string') throw new Error(`Encrypted sync record ${key} is invalid`);
-    originals.set(key, encoded);
+    localOriginals.set(key, encoded);
     const value = await decryptLocalStorageValue<unknown>(encoded, oldKey);
-    replacements.set(key, await encryptLocalStorageValue(value, newKey));
+    localReplacements.set(key, await encryptLocalStorageValue(value, newKey));
   }
-  for (const [key, original] of originals) {
+
+  for (const key of idbBlobKeys) {
+    const legacyEncoded = this.loadFromStorage(key) as unknown;
+    const idbEncoded = idbAvailable ? await idbGetSyncBlob(key) : null;
+    localOriginals.set(key, legacyEncoded ?? null);
+    if (idbAvailable) {
+      idbOriginals.set(key, idbEncoded);
+    }
+
+    if (idbEncoded !== null) {
+      const value = await decryptLocalStorageValue<unknown>(idbEncoded, oldKey);
+      idbReplacements.set(key, await encryptLocalStorageValue(value, newKey));
+      if (legacyEncoded != null) {
+        legacyKeysToRemove.push(key);
+      }
+      continue;
+    }
+
+    if (legacyEncoded == null) continue;
+    if (typeof legacyEncoded !== 'string') throw new Error(`Encrypted sync record ${key} is invalid`);
+    const value = await decryptLocalStorageValue<unknown>(legacyEncoded, oldKey);
+    const reencrypted = await encryptLocalStorageValue(value, newKey);
+    if (idbAvailable) {
+      idbReplacements.set(key, reencrypted);
+      legacyKeysToRemove.push(key);
+    } else {
+      localReplacements.set(key, reencrypted);
+    }
+  }
+
+  for (const [key, original] of localOriginals) {
     const current = this.loadFromStorage(key) as unknown;
     if ((current ?? null) !== original) {
       throw new Error('Sync data changed while the master key was being rotated');
     }
   }
+  if (idbAvailable) {
+    for (const [key, original] of idbOriginals) {
+      const current = await idbGetSyncBlob(key);
+      if ((current ?? null) !== original) {
+        throw new Error('Sync data changed while the master key was being rotated');
+      }
+    }
+  }
+
   const currentConfig = this.loadFromStorage(
     SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG,
   ) as MasterKeyConfig | null;
   if (JSON.stringify(currentConfig) !== JSON.stringify(previousConfig)) {
     throw new Error('Master key configuration changed while it was being rotated');
   }
-  const committed: string[] = [];
+
+  const committedLocal: string[] = [];
+  const committedIdb: string[] = [];
   try {
-    for (const [key, replacement] of replacements) {
+    for (const [key, replacement] of localReplacements) {
       if (this.saveToStorage(key, replacement) === false) {
         throw new Error(`Unable to persist re-encrypted sync record: ${key}`);
       }
-      committed.push(key);
+      committedLocal.push(key);
+    }
+    for (const [key, replacement] of idbReplacements) {
+      await idbPutSyncBlob(key, replacement, {
+        errorLabel: `re-encrypted sync record (${key})`,
+      });
+      committedIdb.push(key);
     }
     if (this.saveToStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, newConfig) === false) {
       throw new Error('Unable to persist the new master key configuration');
     }
   } catch (error) {
-    for (const key of committed.reverse()) {
-      const original = originals.get(key);
-      if (original !== undefined) this.saveToStorage(key, original);
+    for (const key of committedIdb.reverse()) {
+      const original = idbOriginals.get(key) ?? null;
+      try {
+        if (original !== null) {
+          await idbPutSyncBlob(key, original);
+        } else {
+          await idbDeleteSyncBlobs([key]);
+        }
+      } catch (rollbackError) {
+        console.warn(`[CloudSyncManager] Failed to roll back IndexedDB sync record ${key}`, rollbackError);
+      }
+    }
+    for (const key of committedLocal.reverse()) {
+      const original = localOriginals.get(key);
+      if (original !== undefined && original !== null) this.saveToStorage(key, original);
     }
     if (previousConfig) this.saveToStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, previousConfig);
     else this.removeFromStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG);
     throw error;
+  }
+
+  for (const key of legacyKeysToRemove) {
+    try {
+      this.removeFromStorage(key);
+    } catch (removeError) {
+      console.warn(`[CloudSyncManager] Failed to remove migrated legacy sync record ${key}`, removeError);
+    }
   }
 }

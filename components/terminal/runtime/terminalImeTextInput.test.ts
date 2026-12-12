@@ -43,27 +43,32 @@ test("shouldDeferKeyDownForImeTextInput defers bare ASCII punctuation keydowns",
   );
 });
 
+test("shouldDeferKeyDownForImeTextInput defers bare CJK punctuation keydowns", () => {
+  for (const key of ["，", "。", "；", "？", "、", "：", "！", "「", "」"]) {
+    assert.equal(shouldDeferKeyDownForImeTextInput({ type: "keydown", key }), true, key);
+  }
+});
+
+test("shouldDeferKeyDownForImeTextInput leaves non-punctuation keys alone", () => {
+  for (const key of ["a", "Z", "0", " ", "Enter", "ArrowLeft", "中", "Ａ", "１", "　", "，，"]) {
+    assert.equal(shouldDeferKeyDownForImeTextInput({ type: "keydown", key }), false, key);
+  }
+});
+
 test("shouldDeferKeyDownForImeTextInput leaves composition and modified keys alone", () => {
-  assert.equal(
-    shouldDeferKeyDownForImeTextInput({ type: "keydown", key: ",", keyCode: 229 }),
-    false,
-  );
-  assert.equal(
-    shouldDeferKeyDownForImeTextInput({ type: "keydown", key: ",", isComposing: true }),
-    false,
-  );
-  assert.equal(
-    shouldDeferKeyDownForImeTextInput({ type: "keydown", key: ",", ctrlKey: true }),
-    false,
-  );
-  assert.equal(
-    shouldDeferKeyDownForImeTextInput({ type: "keydown", key: "a", keyCode: 65 }),
-    false,
-  );
-  assert.equal(
-    shouldDeferKeyDownForImeTextInput({ type: "keypress", key: "," }),
-    false,
-  );
+  for (const key of [",", "，"]) {
+    for (const event of [
+      { type: "keydown", key, keyCode: 229 },
+      { type: "keydown", key, isComposing: true },
+      { type: "keydown", key, ctrlKey: true },
+      { type: "keydown", key, altKey: true },
+      { type: "keydown", key, metaKey: true },
+      { type: "keypress", key },
+      { type: "keyup", key },
+    ]) {
+      assert.equal(shouldDeferKeyDownForImeTextInput(event), false, JSON.stringify(event));
+    }
+  }
 });
 
 test("shouldBlockKeyPressForImeTextInput only while a deferral is armed", () => {
@@ -391,9 +396,22 @@ test("shouldCommitDeferredImeTextInput accepts insertText payloads while deferre
   );
 });
 
-test("isUnchangedDeferredImeTextInput detects English punctuation flush", () => {
+test("macOS Pinyin halfwidth insertText can commit after a fullwidth keydown (#4653)", () => {
+  let deferredKey: string | null = null;
+  const keydown = { type: "keydown", key: "，", code: "Comma", keyCode: 188 };
+  if (shouldDeferKeyDownForImeTextInput(keydown)) deferredKey = keydown.key;
+  assert.equal(deferredKey, "，");
+  assert.equal(
+    shouldCommitDeferredImeTextInput(deferredKey, { inputType: "insertText", data: "," }),
+    true,
+  );
+});
+
+test("isUnchangedDeferredImeTextInput detects only ASCII punctuation flush", () => {
   assert.equal(isUnchangedDeferredImeTextInput(",", ","), true);
   assert.equal(isUnchangedDeferredImeTextInput(",", "，"), false);
+  assert.equal(isUnchangedDeferredImeTextInput("，", "，"), false);
+  assert.equal(isUnchangedDeferredImeTextInput("，", ","), false);
   assert.equal(isUnchangedDeferredImeTextInput(null, ","), false);
 });
 

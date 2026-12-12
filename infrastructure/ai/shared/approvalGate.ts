@@ -26,6 +26,7 @@ import { STORAGE_KEY_AI_PERMISSION_GRANTS } from '../../config/storageKeys';
 import { globalTraceStore } from '../harness/traceStore';
 import {
   getActivePermissionGrants,
+  isFreshApprovalOnlyCapability,
   matchPermissionGrant,
   resolveCapabilityId,
   sanitizePermissionGrants,
@@ -44,6 +45,7 @@ export interface ApprovalRequest {
   approvalType?: 'command' | 'file-change' | 'permissions';
   itemId?: string;
   allowSession?: boolean;
+  interactionKind?: 'plan-review';
   target?: { sessionId: string; hostId: string; label: string; hostname: string };
 }
 
@@ -71,14 +73,6 @@ function refreshPermissionGrantsFromStorage(): void {
   setActivePermissionGrants(
     sanitizePermissionGrants(localStorageAdapter.read<unknown>(STORAGE_KEY_AI_PERMISSION_GRANTS)),
   );
-}
-
-export function setGrantPersister(persister: GrantPersister | null): void {
-  grantPersisterStack.length = 0;
-  if (persister) {
-    grantPersisterStack.push(persister);
-  }
-  grantPersister = persister;
 }
 
 /** Register a grant persister; supports multiple mounted AI panels via a stack. */
@@ -154,8 +148,11 @@ function emitApprovalEvent(
 }
 
 function isGrantedByRules(request: ApprovalRequest): boolean {
-  refreshPermissionGrantsFromStorage();
   const capabilityId = request.capabilityId ?? resolveCapabilityId(request.toolName);
+  if (isFreshApprovalOnlyCapability(capabilityId)) {
+    return false;
+  }
+  refreshPermissionGrantsFromStorage();
   return matchPermissionGrant(getActivePermissionGrants(), {
     capabilityId,
     chatSessionId: request.chatSessionId,
@@ -331,7 +328,8 @@ export function resolveApproval(
 
   const finish = (accepted: boolean) => {
     let persistedGrantId: string | undefined;
-    if (approved && accepted && request?.source !== 'codex-app-server' && persistGrants?.length) {
+    if (approved && accepted && request?.source !== 'codex-app-server'
+      && request?.interactionKind !== 'plan-review' && persistGrants?.length) {
       for (const grant of persistGrants) {
         grantPersister?.(grant);
         persistedGrantId = grant.id;
@@ -422,13 +420,6 @@ export function clearPendingApprovalIds(toolCallIds: string[]): void {
 }
 
 /**
- * Check if a specific toolCallId has a pending approval.
- */
-export function hasPendingApproval(toolCallId: string): boolean {
-  return pendingApprovals.has(toolCallId);
-}
-
-/**
  * Clear pending approvals, optionally scoped to a specific chatSessionId.
  * Resolves matching entries with `false` (denied) so execute functions don't hang.
  * Also notifies cleared-listeners so the UI can remove stale approval cards.
@@ -488,6 +479,7 @@ export function setupMcpApprovalBridge(): () => void {
         chatSessionId?: string;
         target?: ApprovalRequest['target'];
         allowSession?: boolean;
+        interactionKind?: ApprovalRequest['interactionKind'];
       }) => void) => () => void;
       onMcpApprovalCleared?: (cb: (payload: {
         approvalIds: string[];
@@ -506,6 +498,7 @@ export function setupMcpApprovalBridge(): () => void {
       source: 'mcp',
       target: payload.target,
       allowSession: payload.allowSession,
+      interactionKind: payload.interactionKind,
     };
 
     // Store in pendingApprovals so it survives unmount/remount

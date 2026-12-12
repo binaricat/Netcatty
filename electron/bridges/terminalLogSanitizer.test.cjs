@@ -3,11 +3,69 @@ const assert = require("node:assert/strict");
 const {
   createTerminalTextRenderer,
   terminalDataToPlainText,
+  terminalCursorLine,
+  terminalCursorState,
 } = require("./terminalLogSanitizer.cjs");
 const { terminalDataToHtml } = require("./sessionLogsBridge.cjs");
 
 test("plain text rendering applies backspace edits", () => {
   assert.equal(terminalDataToPlainText("hellp\bo\n"), "hello");
+});
+
+test("cursor state preserves ambiguous blank replacement output", () => {
+  const prompt = "prompt> ";
+  for (const width of [1, 2, 5, 11]) {
+    const output = prompt + "x".repeat(width) + "\b".repeat(width)
+      + " ".repeat(width) + "\b".repeat(width);
+    const expected = { line: prompt + " ".repeat(width), column: prompt.length };
+    assert.deepEqual(terminalCursorState(output), expected);
+    const renderer = createTerminalTextRenderer();
+    for (const ch of output) renderer.feed(ch);
+    assert.equal(renderer.getCursorLine(), expected.line);
+  }
+  assert.deepEqual(terminalCursorState(`${prompt}\x1b[?1049halt`), { line: "", column: 0 });
+});
+
+test("cursor columns use display widths without inserting padding into log text", () => {
+  const text = "\u754c\u{1f600}e\u0301";
+  assert.deepEqual(terminalCursorState(text), { line: text, column: 5 });
+  assert.equal(terminalDataToPlainText(text), text);
+  const renderer = createTerminalTextRenderer();
+  for (const ch of text) renderer.feed(ch);
+  assert.equal(renderer.getCursorLine(), text);
+  assert.equal(renderer.toHtmlContent().replace(/<[^>]*>/g, ""), text);
+});
+
+test("wide-cell overwrites, erases and preserved screens render complete glyphs", () => {
+  assert.equal(terminalDataToPlainText("\u754cA\rX"), "X A");
+  assert.equal(terminalDataToPlainText("\u754cA\r\x1b[CX"), " XA");
+  assert.equal(terminalDataToPlainText("A\u754cB\r\x1b[2CX"), "A XB");
+  assert.equal(terminalDataToPlainText("\u754cA\r\x1b[C\x1b[K"), "");
+  assert.equal(terminalDataToPlainText("\u754c\x1b[2J\x1b[H\u65b0"), "\u754c\n\u65b0");
+});
+
+test("wide and combining erasures preserve displayed blanks", () => {
+  const prompt = "\u754c> ";
+  for (const text of ["\u754c", "\u{1f600}"]) {
+    const erased = prompt + text + "\b\b  \b\b";
+    assert.deepEqual(terminalCursorState(erased), {
+      line: prompt + "  ", column: 4,
+    });
+  }
+  assert.equal(terminalCursorState(prompt + "e\u0301\b \b").line, prompt + " ");
+  const partial = terminalCursorState(prompt + "\u{1f44d}\u{1f3fd}\b\b  \b\b");
+  assert.equal(partial.column, 6);
+  assert.equal(partial.line, prompt + "\u{1f44d}  ");
+});
+
+test("spacing marks and soft hyphens remain separate input cells", () => {
+  for (const suffix of ["\u093e", "\u00ad"]) {
+    assert.equal(terminalCursorState("x" + suffix).column, 2);
+    const afterDelete = terminalCursorState("x" + suffix + "\b \b");
+    assert.equal(afterDelete.column, 1);
+    assert.equal(afterDelete.line, "x ");
+  }
+  assert.equal(terminalCursorState("\u1100\u1161\u11a8").column, 2);
 });
 
 test("plain text rendering applies carriage-return overwrites", () => {
@@ -378,4 +436,180 @@ test("pending cleared-screen clones share immutable styles but retain independen
   assert.equal(savedLine[0].style.fg, "var(--ansi-1, #cd3131)");
   assert.equal(renderer.toString({ includePendingClearedScreen: true }), "first\nold\n\nnew");
   assert.equal(renderer.toHtmlContent({ includePendingClearedScreen: true }), 'first\n<span style="color: var(--ansi-1, #cd3131)">old</span>\n\n<span style="color: var(--ansi-2, #0dbc79)">new</span>');
+});
+
+test("preserveClearedScreens commits pending ED2 history before subsequent display clears", () => {
+  const input = "old\r\n\x1b[2Jone\r\n\x1b[2J\x1b[Htwo\r\n\x1b[2J\x1b[Hthree\r\n\x1b[2J\x1b[Hfour\r\n";
+
+  const fullRenderer = createTerminalTextRenderer({ preserveClearedScreens: true });
+  fullRenderer.feed(input);
+  assert.equal(fullRenderer.finish(), "old\n\none\n\ntwo\n\nthree\n\nfour");
+
+  const replayRenderer = createTerminalTextRenderer({ preserveClearedScreens: true });
+  replayRenderer.feed(input);
+  const drained = replayRenderer.drainReplayAnsi().map((segment) => segment.text);
+  const tail = replayRenderer.finishReplayAnsi();
+  const combined = `${drained.join("\r\n")}\r\n${tail}`;
+  assert.equal(terminalDataToPlainText(combined), "old\n\none\n\ntwo\n\nthree\n\nfour");
+});
+
+test("successive home + ED0 honors preserveClearedScreens without changing default TUI dedup", () => {
+  const input = "\x1b[2Jone\n\x1b[H\x1b[Jtwo\n\x1b[H\x1b[Jthree\n";
+
+  // Default renderer keeps TUI-style home+ED0 deduplication.
+  assert.equal(terminalDataToPlainText(input), "one\n\nthree");
+  const defaultRenderer = createTerminalTextRenderer();
+  defaultRenderer.feed(input);
+  assert.equal(defaultRenderer.finish(), "one\n\nthree");
+
+  // preserveClearedScreens commits intermediate home+ED0 screens like ED2.
+  const preservingRenderer = createTerminalTextRenderer({ preserveClearedScreens: true });
+  preservingRenderer.feed(input);
+  assert.equal(preservingRenderer.finish(), "one\n\ntwo\n\nthree");
+
+  const replayRenderer = createTerminalTextRenderer({ preserveClearedScreens: true });
+  replayRenderer.feed(input);
+  const drained = replayRenderer.drainReplayAnsi().map((segment) => segment.text);
+  const tail = replayRenderer.finishReplayAnsi();
+  const combined = `${drained.join("\r\n")}\r\n${tail}`;
+  assert.equal(terminalDataToPlainText(combined), "one\n\ntwo\n\nthree");
+});
+
+test("maxBufferedCells bounds newline-free live virtual screen during feed and keeps cursor consistent", () => {
+  const cap = 1000;
+  const renderer = createTerminalTextRenderer({
+    preserveClearedScreens: true,
+    maxBufferedCells: cap,
+  });
+
+  renderer.feed(`\x1b[2J${"a".repeat(cap * 25)}END\b!`);
+  const rawCellCount = renderer.lines.reduce((sum, line) => sum + line.length, 0);
+  assert.equal(renderer.getBufferedCellCount(), rawCellCount);
+  assert.equal(rawCellCount <= cap, true);
+  assert.equal(renderer.col <= cap, true);
+
+  // Subsequent writes, drain, and finish remain consistent and never throw.
+  renderer.feed("\r\nnext");
+  assert.equal(renderer.getBufferedCellCount() <= cap, true);
+  assert.doesNotThrow(() => renderer.drainReplayAnsi({ maxBufferedCells: cap }));
+  assert.equal(renderer.getBufferedCellCount() <= cap, true);
+  const finished = renderer.finishReplayAnsi();
+  assert.equal(finished.includes("EN!\r\nnext"), true);
+  assert.equal(renderer.getBufferedCellCount(), 0);
+});
+
+test("maxBufferedCells handles wide-char boundaries, huge column jumps, and drainReplayAnsi caps", () => {
+  const cap = 32;
+  const wideRenderer = createTerminalTextRenderer({ maxBufferedCells: cap });
+  wideRenderer.feed(`\x1b[2J${"\u754c".repeat(100)}Z`);
+  assert.equal(wideRenderer.getBufferedCellCount() <= cap, true);
+  assert.equal(wideRenderer.lines[wideRenderer.row][0]?.continuation, undefined);
+  assert.equal(wideRenderer.finish().endsWith("\u754cZ"), true);
+
+  const jumpRenderer = createTerminalTextRenderer({ maxBufferedCells: cap });
+  jumpRenderer.feed("\x1b[2J\x1b[2000000Gx");
+  assert.equal(jumpRenderer.getBufferedCellCount() <= cap, true);
+  assert.equal(jumpRenderer.finish().endsWith("x"), true);
+
+  const drainBounded = createTerminalTextRenderer({ preserveClearedScreens: true });
+  drainBounded.feed(`\x1b[2J${"b".repeat(500)}TAIL`);
+  assert.equal(drainBounded.getBufferedCellCount(), 504);
+  drainBounded.drainReplayAnsi({ maxBufferedCells: 64 });
+  assert.equal(drainBounded.getBufferedCellCount() <= 64, true);
+  assert.equal(drainBounded.finishReplayAnsi().endsWith("TAIL"), true);
+});
+
+test("clamps pathological CUP/CUD/VPA row jumps and empty-row floods before allocation when bounded", () => {
+  const capCells = 100_000;
+  const capLines = 1000;
+  const payloads = [
+    "\x1b[2J\x1b[100000000;1Hhi",
+    "\x1bc\x1b[100000000;1Hhi",
+    "\x1b[2J\x1b[100000000Bhi",
+    "\x1b[2J\x1b[100000000Ehi",
+    "\x1b[2J\x1b[100000000dhi",
+    "\x1b[2J\x1b[100000000ehi",
+    `\x1b[2J${"\n".repeat(5_000)}hi`,
+  ];
+
+  for (const payload of payloads) {
+    const start = Date.now();
+    const renderer = createTerminalTextRenderer({
+      preserveClearedScreens: true,
+      maxBufferedCells: capCells,
+    });
+    assert.doesNotThrow(() => renderer.feed(payload));
+    const elapsedMs = Date.now() - start;
+    assert.equal(elapsedMs < 2000, true);
+    assert.equal(renderer.lines.length <= capLines, true);
+    assert.equal(renderer.getBufferedLineCount() <= capLines, true);
+    assert.equal(renderer.getBufferedCellCount() <= capCells, true);
+    const out = renderer.drainReplayAnsi().map((s) => s.text).join("") + renderer.finishReplayAnsi();
+    assert.equal(out.endsWith("hi"), true);
+  }
+});
+
+test("spills completed lines during feed instead of discarding them under maxBufferedCells", () => {
+  const capCells = 100_000;
+  const lineCount = 900;
+  const padding = "x".repeat(140);
+  const makeLine = (i) => `line-${String(i).padStart(4, "0")}-${padding}`;
+
+  // Incremental feed + drainReplayAnsi (one line per feed, matching Codex repro).
+  const incremental = createTerminalTextRenderer({
+    preserveClearedScreens: true,
+    maxBufferedLines: 1000,
+    maxBufferedCells: capCells,
+  });
+  incremental.feed("\x1b[2J");
+  let incrementalAnsi = "";
+  let drainedDuringFeed = false;
+  for (let i = 0; i < lineCount; i += 1) {
+    incremental.feed(`${makeLine(i)}\r\n`);
+    assert.equal(incremental.getBufferedCellCount() <= capCells, true);
+    const segments = incremental.drainReplayAnsi({
+      maxBufferedLines: 1000,
+      maxBufferedCells: capCells,
+    });
+    if (segments.length > 0) {
+      drainedDuringFeed = true;
+      incrementalAnsi += segments.map((s) => s.text).join("");
+    }
+    assert.equal(incremental.getBufferedCellCount() <= capCells, true);
+    assert.equal(incremental.lines.length <= 1000, true);
+  }
+  incrementalAnsi += incremental.finishReplayAnsi();
+  assert.equal(drainedDuringFeed, true);
+  const incrementalLines = terminalDataToPlainText(incrementalAnsi).split("\n");
+  assert.equal(incrementalLines.length, lineCount);
+  assert.equal(incrementalLines[0], makeLine(0));
+  assert.equal(incrementalLines[336], makeLine(336));
+  assert.equal(incrementalLines[337], makeLine(337));
+  assert.equal(incrementalLines[lineCount - 1], makeLine(lineCount - 1));
+
+  // Single large feed() must spill during ingest and preserve all lines on finish() / finishReplayAnsi().
+  const bulkInput = `\x1b[2J${Array.from({ length: lineCount }, (_, i) => `${makeLine(i)}\r\n`).join("")}`;
+
+  const finishPlainRenderer = createTerminalTextRenderer({
+    preserveClearedScreens: true,
+    maxBufferedCells: capCells,
+  });
+  finishPlainRenderer.feed(bulkInput);
+  assert.equal(finishPlainRenderer.getBufferedCellCount() <= capCells, true);
+  assert.equal(finishPlainRenderer.lines.length <= 1000, true);
+  const plainLines = finishPlainRenderer.finish().split("\n");
+  assert.equal(plainLines.length, lineCount);
+  assert.equal(plainLines[0], makeLine(0));
+  assert.equal(plainLines[lineCount - 1], makeLine(lineCount - 1));
+
+  const finishAnsiRenderer = createTerminalTextRenderer({
+    preserveClearedScreens: true,
+    maxBufferedCells: capCells,
+  });
+  finishAnsiRenderer.feed(bulkInput);
+  assert.equal(finishAnsiRenderer.getBufferedCellCount() <= capCells, true);
+  const ansiLines = terminalDataToPlainText(finishAnsiRenderer.finishReplayAnsi()).split("\n");
+  assert.equal(ansiLines.length, lineCount);
+  assert.equal(ansiLines[0], makeLine(0));
+  assert.equal(ansiLines[lineCount - 1], makeLine(lineCount - 1));
 });

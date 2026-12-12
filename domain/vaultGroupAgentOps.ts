@@ -144,13 +144,35 @@ export function patchGroupConfig(
       next.authMethod = undefined;
     }
   }
-  if (Object.hasOwn(defaults, 'proxyProfileId')) {
+  const hasProxyProfileId = Object.hasOwn(defaults, 'proxyProfileId');
+  const hasDirectProxy = Object.hasOwn(defaults, 'directProxy');
+  let parsedDirectProxy: boolean | undefined;
+  if (hasDirectProxy) {
+    parsedDirectProxy = bool(defaults.directProxy);
+    if (parsedDirectProxy === undefined) return { ok: false, error: 'directProxy must be true or false.' };
+  }
+  if (hasProxyProfileId) {
     const proxyProfileId = String(defaults.proxyProfileId ?? '');
+    if (proxyProfileId && parsedDirectProxy === true) {
+      return { ok: false, error: 'directProxy and proxyProfileId cannot both be set.' };
+    }
     if (proxyProfileId && !proxyProfiles.some((profile) => profile.id === proxyProfileId)) {
       return { ok: false, error: `Proxy profile "${proxyProfileId}" was not found.` };
     }
-    next.proxyProfileId = proxyProfileId;
+    // Like Group Details: an empty value removes the group proxy so a parent
+    // group proxy (or the global default) applies, instead of blocking it.
+    next.proxyProfileId = proxyProfileId || undefined;
     next.proxyConfig = undefined;
+    next.directProxy = undefined;
+  }
+  if (hasDirectProxy) {
+    if (parsedDirectProxy) {
+      next.directProxy = true;
+      next.proxyProfileId = undefined;
+      next.proxyConfig = undefined;
+    } else {
+      next.directProxy = undefined;
+    }
   }
   if (Object.hasOwn(defaults, 'jumpHostIds')) {
     let ids: unknown = defaults.jumpHostIds;

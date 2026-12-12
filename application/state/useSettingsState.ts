@@ -11,7 +11,7 @@ import {
   publishTerminalSettingsSnapshot,
   registerTerminalSettingsActions,
 } from './terminalSettingsStore';
-import { SyncConfig, TerminalSettings, HotkeyScheme, CustomKeyBindings, DEFAULT_KEY_BINDINGS, KeyBinding, UILanguage, SessionLogFormat, normalizeTerminalSettings } from '../../domain/models';
+import { SyncConfig, TerminalSettings, HotkeyScheme, CustomKeyBindings, DEFAULT_KEY_BINDINGS, UILanguage, SessionLogFormat, normalizeTerminalSettings } from '../../domain/models';
 import {
   normalizeAppLockTimeoutMinutes,
   type AppLockSettings,
@@ -62,6 +62,11 @@ import {
   STORAGE_KEY_SESSION_LOGS_DIR,
   STORAGE_KEY_SESSION_LOGS_FORMAT,
   STORAGE_KEY_SESSION_LOGS_TIMESTAMPS_ENABLED,
+  STORAGE_KEY_REMOTE_DESKTOP_AUTO_RECORD,
+  STORAGE_KEY_REMOTE_DESKTOP_RECORDING_FPS,
+  STORAGE_KEY_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO,
+  STORAGE_KEY_REMOTE_DESKTOP_RECORDING_MAX_MB,
+  STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS,
   STORAGE_KEY_SSH_DEBUG_LOGS_ENABLED,
   STORAGE_KEY_SSH_DEEP_LINK_ENABLED,
   STORAGE_KEY_JMS_DEEP_LINK_ENABLED,
@@ -83,6 +88,7 @@ import {
   STORAGE_KEY_SHOW_ONLY_UNGROUPED_HOSTS_IN_ROOT,
   STORAGE_KEY_SHOW_SFTP_TAB,
   STORAGE_KEY_SHOW_HOST_TREE_SIDEBAR,
+  STORAGE_KEY_REMOVE_TOP_TABS_DRAG_AREA,
   STORAGE_KEY_TERMINAL_SIDE_PANEL_AUTO_OPEN,
   STORAGE_KEY_TERMINAL_SIDE_PANEL_AUTO_OPEN_TAB,
   STORAGE_KEY_LOCAL_SHELL_SIDE_PANEL_AUTO_OPEN,
@@ -91,15 +97,19 @@ import {
   STORAGE_KEY_SHOW_TAB_NUMBER_BADGES,
   STORAGE_KEY_DISABLE_TERMINAL_FONT_ZOOM,
 } from '../../infrastructure/config/storageKeys';
-import { DEFAULT_UI_LOCALE, resolveSupportedLocale } from '../../infrastructure/config/i18n';
+import { resolveDefaultUiLocale, resolveSupportedLocale } from '../../infrastructure/config/i18n';
 import {
+  addCustomKeyBindingExtra,
   areCustomKeyBindingsEqual,
   nextCustomKeyBindingsSyncVersion,
   parseCustomKeyBindingsStorageRecord,
+  removeCustomKeyBindingExtra,
   resetCustomKeyBinding,
+  resolveKeyBindings,
   serializeCustomKeyBindingsStorageRecord,
   shouldApplyIncomingCustomKeyBindingsRecord,
   updateCustomKeyBinding as updateCustomKeyBindingRecord,
+  updateCustomKeyBindingExtra,
 } from '../../domain/customKeyBindings';
 import { resolveGlobalTerminalAppearance, idleThemeUserIntent } from '../../domain/terminalAppearanceRuntime';
 import { DEFAULT_FONT_SIZE, TERMINAL_FONT_AUTO } from '../../infrastructure/config/fonts';
@@ -139,6 +149,7 @@ import {
   DEFAULT_HOST_CLICK_BEHAVIOR,
   DEFAULT_SHOW_SFTP_TAB,
   DEFAULT_SHOW_HOST_TREE_SIDEBAR,
+  DEFAULT_REMOVE_TOP_TABS_DRAG_AREA,
   DEFAULT_SHELL_ONLY_TAB_NUMBER_SHORTCUTS,
   DEFAULT_SHOW_TAB_NUMBER_BADGES,
   DEFAULT_DISABLE_TERMINAL_FONT_ZOOM,
@@ -171,7 +182,33 @@ import {
 } from '../../domain/startupLanding';
 import { resolveRestorePreviousSessionSetting, resolveRestoreTerminalCwdSetting } from './sessionRestoreSettings';
 import { sessionRestoreStorage } from './sessionRestoreStorage';
-import { useSettingsStorageSync } from './settingsStorageSync';
+import {
+  DEFAULT_JUMPSERVER_RDP_LAUNCH_MODE,
+  DEFAULT_REMOTE_DESKTOP_AUTO_RECORD,
+  DEFAULT_REMOTE_DESKTOP_RECORDING_FPS,
+  DEFAULT_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO,
+  DEFAULT_REMOTE_DESKTOP_RECORDING_MAX_MB,
+  DEFAULT_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS,
+  isJumpServerRdpLaunchMode,
+  normalizeRemoteDesktopRecordingFps,
+  normalizeRemoteDesktopRecordingMaxMb,
+  normalizeRemoteDesktopRecordingRetentionDays,
+  STORAGE_KEY_JUMPSERVER_RDP_LAUNCH_MODE,
+  useSettingsStorageSync,
+  type JumpServerRdpLaunchMode,
+  type RemoteDesktopRecordingFps,
+} from './settingsStorageSync';
+export {
+  DEFAULT_JUMPSERVER_RDP_LAUNCH_MODE,
+  DEFAULT_REMOTE_DESKTOP_AUTO_RECORD,
+  DEFAULT_REMOTE_DESKTOP_RECORDING_FPS,
+  DEFAULT_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO,
+  DEFAULT_REMOTE_DESKTOP_RECORDING_MAX_MB,
+  DEFAULT_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS,
+  STORAGE_KEY_JUMPSERVER_RDP_LAUNCH_MODE,
+  type JumpServerRdpLaunchMode,
+  type RemoteDesktopRecordingFps,
+};
 import { useSettingsIpcSync } from './settingsIpcSync';
 import { TERMINAL_THEME_AUTO } from '../../domain/terminalAppearance';
 import { customThemeStore, useCustomThemes } from '../state/customThemeStore';
@@ -214,8 +251,11 @@ import {
 import {
   hasPersistedAppearanceChanged,
   resolveAppearanceSyncState,
+  shouldPersistAndBroadcastSettingChange,
+  type AppearanceMutationSources,
   type AppearanceRenderSnapshot,
   type AppearanceSyncEvent,
+  type SettingMutationSource,
 } from './appearanceSync';
 
 export const useSettingsState = (options: { enableSettingsSync?: boolean; enableSystemEffects?: boolean } = {}) => {
@@ -225,7 +265,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   const initialCustomKeyBindingsRecord =
     parseCustomKeyBindingsStorageRecord(localStorageAdapter.readString(STORAGE_KEY_CUSTOM_KEY_BINDINGS));
   const uiFontsLoaded = useUIFontsLoaded();
-  const [theme, setTheme] = useState<'dark' | 'light' | 'system'>(() => {
+  const [theme, setThemeState] = useState<'dark' | 'light' | 'system'>(() => {
     const stored = readStoredString(STORAGE_KEY_THEME);
     return stored && isValidTheme(stored) ? stored : DEFAULT_THEME;
   });
@@ -233,11 +273,11 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   const [systemPreference, setSystemPreference] = useState<'light' | 'dark'>(getSystemPreference);
   // resolvedTheme is always 'light' or 'dark' - derived synchronously from theme + OS preference
   const resolvedTheme: 'light' | 'dark' = theme === 'system' ? systemPreference : theme;
-  const [lightUiThemeId, setLightUiThemeId] = useState<string>(() => {
+  const [lightUiThemeId, setLightUiThemeIdState] = useState<string>(() => {
     const stored = readStoredString(STORAGE_KEY_UI_THEME_LIGHT);
     return stored && isValidUiThemeId('light', stored) ? stored : DEFAULT_LIGHT_UI_THEME;
   });
-  const [darkUiThemeId, setDarkUiThemeId] = useState<string>(() => {
+  const [darkUiThemeId, setDarkUiThemeIdState] = useState<string>(() => {
     const stored = readStoredString(STORAGE_KEY_UI_THEME_DARK);
     return stored && isValidUiThemeId('dark', stored) ? stored : DEFAULT_DARK_UI_THEME;
   });
@@ -267,7 +307,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
       return incoming;
     });
   }, []);
-  const [accentMode, setAccentMode] = useState<'theme' | 'custom'>(() => {
+  const [accentMode, setAccentModeState] = useState<'theme' | 'custom'>(() => {
     const stored = readStoredString(STORAGE_KEY_ACCENT_MODE);
     if (stored === 'theme' || stored === 'custom') return stored;
     const raw = readStoredString(STORAGE_KEY_COLOR);
@@ -283,12 +323,140 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     }
     return DEFAULT_ACCENT_MODE;
   });
-  const [uiFontFamilyId, setUiFontFamilyId] = useState<string>(() => {
+  const appearanceMutationSourceRef = useRef<AppearanceMutationSources>({
+    theme: 'local',
+    lightUiThemeId: 'local',
+    darkUiThemeId: 'local',
+    accentMode: 'local',
+  });
+  // Latest appearance kept in a ref so sequential keyed IPC updates (one multi-field
+  // change -> multiple notifies) can compose without waiting for a React re-render.
+  const appearanceStateRef = useRef({
+    theme,
+    lightUiThemeId,
+    darkUiThemeId,
+    accentMode,
+    customAccent,
+    customAccentVersion: customAccentRecord.version,
+  });
+  appearanceStateRef.current = {
+    theme,
+    lightUiThemeId,
+    darkUiThemeId,
+    accentMode,
+    customAccent,
+    customAccentVersion: customAccentRecord.version,
+  };
+  const setTheme = useCallback((nextValue: SetStateAction<'dark' | 'light' | 'system'>) => {
+    setThemeState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      appearanceMutationSourceRef.current.theme = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingTheme = useCallback((next: 'dark' | 'light' | 'system') => {
+    if (appearanceStateRef.current.theme !== next) {
+      appearanceStateRef.current = { ...appearanceStateRef.current, theme: next };
+    }
+    setThemeState((prev) => {
+      if (prev === next) return prev;
+      appearanceMutationSourceRef.current.theme = 'incoming';
+      return next;
+    });
+  }, []);
+  const setLightUiThemeId = useCallback((nextValue: SetStateAction<string>) => {
+    setLightUiThemeIdState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      appearanceMutationSourceRef.current.lightUiThemeId = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingLightUiThemeId = useCallback((next: string) => {
+    if (appearanceStateRef.current.lightUiThemeId !== next) {
+      appearanceStateRef.current = { ...appearanceStateRef.current, lightUiThemeId: next };
+    }
+    setLightUiThemeIdState((prev) => {
+      if (prev === next) return prev;
+      appearanceMutationSourceRef.current.lightUiThemeId = 'incoming';
+      return next;
+    });
+  }, []);
+  const setDarkUiThemeId = useCallback((nextValue: SetStateAction<string>) => {
+    setDarkUiThemeIdState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      appearanceMutationSourceRef.current.darkUiThemeId = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingDarkUiThemeId = useCallback((next: string) => {
+    if (appearanceStateRef.current.darkUiThemeId !== next) {
+      appearanceStateRef.current = { ...appearanceStateRef.current, darkUiThemeId: next };
+    }
+    setDarkUiThemeIdState((prev) => {
+      if (prev === next) return prev;
+      appearanceMutationSourceRef.current.darkUiThemeId = 'incoming';
+      return next;
+    });
+  }, []);
+  const setAccentMode = useCallback((nextValue: SetStateAction<'theme' | 'custom'>) => {
+    setAccentModeState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      appearanceMutationSourceRef.current.accentMode = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingAccentMode = useCallback((next: 'theme' | 'custom') => {
+    if (appearanceStateRef.current.accentMode !== next) {
+      appearanceStateRef.current = { ...appearanceStateRef.current, accentMode: next };
+    }
+    setAccentModeState((prev) => {
+      if (prev === next) return prev;
+      appearanceMutationSourceRef.current.accentMode = 'incoming';
+      return next;
+    });
+  }, []);
+  const [uiFontFamilyId, setUiFontFamilyIdState] = useState<string>(() => {
     const stored = readStoredString(STORAGE_KEY_UI_FONT_FAMILY);
     return stored && isValidUiFontId(stored) ? stored : DEFAULT_UI_FONT_ID;
   });
+  const uiFontFamilyMutationSourceRef = useRef<SettingMutationSource>('local');
+  const setUiFontFamilyId = useCallback((nextValue: SetStateAction<string>) => {
+    setUiFontFamilyIdState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      uiFontFamilyMutationSourceRef.current = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingUiFontFamilyId = useCallback((next: string) => {
+    setUiFontFamilyIdState((prev) => {
+      if (prev === next) return prev;
+      uiFontFamilyMutationSourceRef.current = 'incoming';
+      return next;
+    });
+  }, []);
   const [syncConfig, setSyncConfig] = useState<SyncConfig | null>(() => localStorageAdapter.read<SyncConfig>(STORAGE_KEY_SYNC));
-  const [terminalThemeId, setTerminalThemeId] = useState<string>(() => localStorageAdapter.readString(STORAGE_KEY_TERM_THEME) || DEFAULT_TERMINAL_THEME);
+  const [terminalThemeId, setTerminalThemeIdState] = useState<string>(() => localStorageAdapter.readString(STORAGE_KEY_TERM_THEME) || DEFAULT_TERMINAL_THEME);
+  const terminalThemeMutationSourceRef = useRef<SettingMutationSource>('local');
+  const setTerminalThemeId = useCallback((nextValue: SetStateAction<string>) => {
+    setTerminalThemeIdState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      terminalThemeMutationSourceRef.current = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingTerminalThemeId = useCallback((next: string) => {
+    setTerminalThemeIdState((prev) => {
+      if (prev === next) return prev;
+      terminalThemeMutationSourceRef.current = 'incoming';
+      return next;
+    });
+  }, []);
   const [followAppTerminalTheme, setFollowAppTerminalThemeState] = useState<boolean>(() => {
     const stored = localStorageAdapter.readString(STORAGE_KEY_TERM_FOLLOW_APP_THEME);
     if (stored !== null) return stored === 'true';
@@ -300,16 +468,80 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     const isUpgrade = !!localStorageAdapter.readString(STORAGE_KEY_TERM_THEME);
     return !isUpgrade;
   });
-  const [terminalThemeDarkId, setTerminalThemeDarkId] = useState<string>(
+  const followAppTerminalThemeMutationSourceRef = useRef<SettingMutationSource>('local');
+  const setFollowAppTerminalTheme = useCallback((nextValue: SetStateAction<boolean>) => {
+    setFollowAppTerminalThemeState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      followAppTerminalThemeMutationSourceRef.current = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingFollowAppTerminalTheme = useCallback((next: boolean) => {
+    setFollowAppTerminalThemeState((prev) => {
+      if (prev === next) return prev;
+      followAppTerminalThemeMutationSourceRef.current = 'incoming';
+      return next;
+    });
+  }, []);
+  const [terminalThemeDarkId, setTerminalThemeDarkIdState] = useState<string>(
     () => localStorageAdapter.readString(STORAGE_KEY_TERM_THEME_DARK) || TERMINAL_THEME_AUTO,
   );
-  const [terminalThemeLightId, setTerminalThemeLightId] = useState<string>(
+  const terminalThemeDarkMutationSourceRef = useRef<SettingMutationSource>('local');
+  const setTerminalThemeDarkId = useCallback((nextValue: SetStateAction<string>) => {
+    setTerminalThemeDarkIdState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      terminalThemeDarkMutationSourceRef.current = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingTerminalThemeDarkId = useCallback((next: string) => {
+    setTerminalThemeDarkIdState((prev) => {
+      if (prev === next) return prev;
+      terminalThemeDarkMutationSourceRef.current = 'incoming';
+      return next;
+    });
+  }, []);
+  const [terminalThemeLightId, setTerminalThemeLightIdState] = useState<string>(
     () => localStorageAdapter.readString(STORAGE_KEY_TERM_THEME_LIGHT) || TERMINAL_THEME_AUTO,
   );
-  const [terminalFontFamilyId, setTerminalFontFamilyId] = useState<string>(() => {
+  const terminalThemeLightMutationSourceRef = useRef<SettingMutationSource>('local');
+  const setTerminalThemeLightId = useCallback((nextValue: SetStateAction<string>) => {
+    setTerminalThemeLightIdState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      terminalThemeLightMutationSourceRef.current = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingTerminalThemeLightId = useCallback((next: string) => {
+    setTerminalThemeLightIdState((prev) => {
+      if (prev === next) return prev;
+      terminalThemeLightMutationSourceRef.current = 'incoming';
+      return next;
+    });
+  }, []);
+  const [terminalFontFamilyId, setTerminalFontFamilyIdState] = useState<string>(() => {
     const stored = localStorageAdapter.readString(STORAGE_KEY_TERM_FONT_FAMILY);
     return migrateIncomingTerminalFontId(stored) ?? TERMINAL_FONT_AUTO;
   });
+  const terminalFontFamilyMutationSourceRef = useRef<SettingMutationSource>('local');
+  const setTerminalFontFamilyId = useCallback((nextValue: SetStateAction<string>) => {
+    setTerminalFontFamilyIdState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      terminalFontFamilyMutationSourceRef.current = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingTerminalFontFamilyId = useCallback((next: string) => {
+    setTerminalFontFamilyIdState((prev) => {
+      if (prev === next) return prev;
+      terminalFontFamilyMutationSourceRef.current = 'incoming';
+      return next;
+    });
+  }, []);
   const [terminalFontSizeRecord, setTerminalFontSizeRecord] = useState<TerminalFontSizeRecord>(() => {
     const stored = readStoredString(STORAGE_KEY_TERM_FONT_SIZE);
     if (stored === null) {
@@ -355,10 +587,26 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     terminalFontSizeRecordRef.current = resolution.record;
     setTerminalFontSizeRecord(resolution.record);
   }, []);
-  const [uiLanguage, setUiLanguage] = useState<UILanguage>(() => {
+  const [uiLanguage, setUiLanguageState] = useState<UILanguage>(() => {
     const stored = readStoredString(STORAGE_KEY_UI_LANGUAGE);
-    return resolveSupportedLocale(stored || DEFAULT_UI_LOCALE);
+    return resolveDefaultUiLocale(stored);
   });
+  const uiLanguageMutationSourceRef = useRef<SettingMutationSource>('local');
+  const setUiLanguage = useCallback((nextValue: SetStateAction<UILanguage>) => {
+    setUiLanguageState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      uiLanguageMutationSourceRef.current = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingUiLanguage = useCallback((next: UILanguage) => {
+    setUiLanguageState((prev) => {
+      if (prev === next) return prev;
+      uiLanguageMutationSourceRef.current = 'incoming';
+      return next;
+    });
+  }, []);
   const [appLockSettings, setAppLockSettingsState] = useState<AppLockSettings>({
     enabled: false,
     timeoutMinutes: 15,
@@ -386,9 +634,25 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     initialCustomKeyBindingsRecord?.bindings || {}
   );
   const [isHotkeyRecording, setIsHotkeyRecordingState] = useState(false);
-  const [customCSS, setCustomCSS] = useState<string>(() =>
+  const [customCSS, setCustomCSSState] = useState<string>(() =>
     localStorageAdapter.readString(STORAGE_KEY_CUSTOM_CSS) || ''
   );
+  const customCssMutationSourceRef = useRef<SettingMutationSource>('local');
+  const setCustomCSS = useCallback((nextValue: SetStateAction<string>) => {
+    setCustomCSSState((prev) => {
+      const next = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      if (prev === next) return prev;
+      customCssMutationSourceRef.current = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingCustomCSS = useCallback((next: string) => {
+    setCustomCSSState((prev) => {
+      if (prev === next) return prev;
+      customCssMutationSourceRef.current = 'incoming';
+      return next;
+    });
+  }, []);
   const [sftpDoubleClickBehavior, setSftpDoubleClickBehavior] = useState<'open' | 'transfer'>(() => {
     const stored = readStoredString(STORAGE_KEY_SFTP_DOUBLE_CLICK_BEHAVIOR);
     return (stored === 'open' || stored === 'transfer') ? stored : DEFAULT_SFTP_DOUBLE_CLICK_BEHAVIOR;
@@ -439,6 +703,10 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   const [showHostTreeSidebar, setShowHostTreeSidebarState] = useState<boolean>(() => {
     const stored = localStorageAdapter.readBoolean(STORAGE_KEY_SHOW_HOST_TREE_SIDEBAR);
     return stored ?? DEFAULT_SHOW_HOST_TREE_SIDEBAR;
+  });
+  const [removeTopTabsDragArea, setRemoveTopTabsDragAreaState] = useState<boolean>(() => {
+    const stored = localStorageAdapter.readBoolean(STORAGE_KEY_REMOVE_TOP_TABS_DRAG_AREA);
+    return stored ?? DEFAULT_REMOVE_TOP_TABS_DRAG_AREA;
   });
   const [terminalSidePanelAutoOpen, setTerminalSidePanelAutoOpenState] = useState<boolean>(() => {
     const stored = localStorageAdapter.readBoolean(STORAGE_KEY_TERMINAL_SIDE_PANEL_AUTO_OPEN);
@@ -532,6 +800,35 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     const stored = readStoredString(STORAGE_KEY_SESSION_LOGS_TIMESTAMPS_ENABLED);
     return stored === 'true' ? true : DEFAULT_SESSION_LOGS_TIMESTAMPS_ENABLED;
   });
+  // Remote Desktop Session Recordings Settings (device-local)
+  const [remoteDesktopAutoRecord, setRemoteDesktopAutoRecordState] = useState<boolean>(() => {
+    const stored = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_AUTO_RECORD);
+    if (stored === null) return DEFAULT_REMOTE_DESKTOP_AUTO_RECORD;
+    return stored === 'true';
+  });
+  const [remoteDesktopRecordingFps, setRemoteDesktopRecordingFpsState] = useState<RemoteDesktopRecordingFps>(() => {
+    const stored = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_FPS);
+    return stored === null
+      ? DEFAULT_REMOTE_DESKTOP_RECORDING_FPS
+      : normalizeRemoteDesktopRecordingFps(stored);
+  });
+  const [remoteDesktopRecordingIncludeAudio, setRemoteDesktopRecordingIncludeAudioState] = useState<boolean>(() => {
+    const stored = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO);
+    if (stored === null) return DEFAULT_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO;
+    return stored === 'true';
+  });
+  const [remoteDesktopRecordingMaxMb, setRemoteDesktopRecordingMaxMbState] = useState<number>(() => {
+    const stored = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_MAX_MB);
+    return stored === null
+      ? DEFAULT_REMOTE_DESKTOP_RECORDING_MAX_MB
+      : normalizeRemoteDesktopRecordingMaxMb(stored);
+  });
+  const [remoteDesktopRecordingRetentionDays, setRemoteDesktopRecordingRetentionDaysState] = useState<number>(() => {
+    const stored = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS);
+    return stored === null
+      ? DEFAULT_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS
+      : normalizeRemoteDesktopRecordingRetentionDays(stored);
+  });
   const [sshDebugLogsEnabled, setSshDebugLogsEnabled] = useState<boolean>(() => {
     const stored = readStoredString(STORAGE_KEY_SSH_DEBUG_LOGS_ENABLED);
     return stored === 'true' ? true : DEFAULT_SSH_DEBUG_LOGS_ENABLED;
@@ -543,6 +840,10 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   const [jmsDeepLinkEnabled, setJmsDeepLinkEnabledState] = useState<boolean>(() => {
     const stored = localStorageAdapter.readBoolean(STORAGE_KEY_JMS_DEEP_LINK_ENABLED);
     return stored ?? DEFAULT_JMS_DEEP_LINK_ENABLED;
+  });
+  const [jumpServerRdpLaunchMode, setJumpServerRdpLaunchModeState] = useState<JumpServerRdpLaunchMode>(() => {
+    const stored = readStoredString(STORAGE_KEY_JUMPSERVER_RDP_LAUNCH_MODE);
+    return isJumpServerRdpLaunchMode(stored) ? stored : DEFAULT_JUMPSERVER_RDP_LAUNCH_MODE;
   });
   const [explorerContextMenuEnabled, setExplorerContextMenuEnabledState] = useState<boolean>(() => {
     const stored = localStorageAdapter.readBoolean(STORAGE_KEY_EXPLORER_CONTEXT_MENU_ENABLED);
@@ -683,24 +984,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   const persistMountedRef = useRef(false);
   const appearanceTransitionModeRef = useRef<ThemeTransitionMode>('view');
   const previousAppearanceRenderRef = useRef<AppearanceRenderSnapshot | null>(null);
-  // Latest appearance kept in a ref so sequential keyed IPC updates (one multi-field
-  // change -> multiple notifies) can compose without waiting for a React re-render.
-  const appearanceStateRef = useRef({
-    theme,
-    lightUiThemeId,
-    darkUiThemeId,
-    accentMode,
-    customAccent,
-    customAccentVersion: customAccentRecord.version,
-  });
-  appearanceStateRef.current = {
-    theme,
-    lightUiThemeId,
-    darkUiThemeId,
-    accentMode,
-    customAccent,
-    customAccentVersion: customAccentRecord.version,
-  };
+  const previousUiFontFamilyIdRef = useRef<string | null>(null);
 
   const setTerminalSettings = useCallback((nextValue: SetStateAction<TerminalSettings>) => {
     setTerminalSettingsState((prev) => {
@@ -976,23 +1260,23 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
       customAccentMutationSourceRef.current = 'incoming';
       setCustomAccentRecord({ color: nextAccent, version: nextAccentVersion });
     }
-    setTheme(nextTheme);
-    setLightUiThemeId(nextLightId);
-    setDarkUiThemeId(nextDarkId);
-    setAccentMode(nextAccentMode);
+    if (nextTheme !== current.theme) applyIncomingTheme(nextTheme);
+    if (nextLightId !== current.lightUiThemeId) applyIncomingLightUiThemeId(nextLightId);
+    if (nextDarkId !== current.darkUiThemeId) applyIncomingDarkUiThemeId(nextDarkId);
+    if (nextAccentMode !== current.accentMode) applyIncomingAccentMode(nextAccentMode);
 
     const effective = nextTheme === 'system' ? getSystemPreference() : nextTheme;
     const tokens = getUiThemeById(effective, effective === 'dark' ? nextDarkId : nextLightId).tokens;
     runThemeTransition(() => {
       applyThemeTokens(nextTheme, effective, tokens, nextAccentMode, nextAccent);
     });
-  }, []);
+  }, [applyIncomingAccentMode, applyIncomingDarkUiThemeId, applyIncomingLightUiThemeId, applyIncomingTheme]);
 
   const syncCustomCssFromStorage = useCallback(() => {
     const storedCss = localStorageAdapter.readString(STORAGE_KEY_CUSTOM_CSS) || '';
-    setCustomCSS((prev) => (prev === storedCss ? prev : storedCss));
+    applyIncomingCustomCSS(storedCss);
     applyCustomCssToDocument(storedCss);
-  }, []);
+  }, [applyIncomingCustomCSS]);
 
   const rehydrateAllFromStorage = useCallback(() => {
     // Theme & appearance (already have helper)
@@ -1001,11 +1285,11 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
 
     // UI Font
     const storedFont = readStoredString(STORAGE_KEY_UI_FONT_FAMILY);
-    if (storedFont) setUiFontFamilyId(storedFont);
+    if (storedFont) applyIncomingUiFontFamilyId(storedFont);
 
     // Language
     const storedLang = readStoredString(STORAGE_KEY_UI_LANGUAGE);
-    if (storedLang) setUiLanguage(storedLang as UILanguage);
+    if (storedLang) applyIncomingUiLanguage(storedLang as UILanguage);
 
     void netcattyBridge.get()?.getAppLockSettings?.().then((next) => {
       if (next) setAppLockSettingsState(next);
@@ -1013,21 +1297,21 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
 
     // Terminal
     const storedTermTheme = readStoredString(STORAGE_KEY_TERM_THEME);
-    if (storedTermTheme) setTerminalThemeId(storedTermTheme);
+    if (storedTermTheme) applyIncomingTerminalThemeId(storedTermTheme);
     // Cloud sync writes follow-app via applySyncableSettings; without this the
     // open window keeps the pre-sync flag while terminalThemeId updates, which
     // flickers between the local default theme and the synced one (#2757).
     const storedFollowAppTermTheme = readStoredString(STORAGE_KEY_TERM_FOLLOW_APP_THEME);
     if (storedFollowAppTermTheme === 'true' || storedFollowAppTermTheme === 'false') {
-      setFollowAppTerminalThemeState(storedFollowAppTermTheme === 'true');
+      applyIncomingFollowAppTerminalTheme(storedFollowAppTermTheme === 'true');
     }
     const storedTermThemeDark = readStoredString(STORAGE_KEY_TERM_THEME_DARK);
-    if (storedTermThemeDark) setTerminalThemeDarkId(storedTermThemeDark);
+    if (storedTermThemeDark) applyIncomingTerminalThemeDarkId(storedTermThemeDark);
     const storedTermThemeLight = readStoredString(STORAGE_KEY_TERM_THEME_LIGHT);
-    if (storedTermThemeLight) setTerminalThemeLightId(storedTermThemeLight);
+    if (storedTermThemeLight) applyIncomingTerminalThemeLightId(storedTermThemeLight);
     const storedTermFont = readStoredString(STORAGE_KEY_TERM_FONT_FAMILY);
     const migratedTermFont = migrateIncomingTerminalFontId(storedTermFont);
-    if (migratedTermFont) setTerminalFontFamilyId(migratedTermFont);
+    if (migratedTermFont) applyIncomingTerminalFontFamilyId(migratedTermFont);
     const storedTermSize = readStoredString(STORAGE_KEY_TERM_FONT_SIZE);
     if (storedTermSize != null) applyIncomingTerminalFontSize(storedTermSize);
     const storedTermSettings = readStoredString(STORAGE_KEY_TERM_SETTINGS);
@@ -1055,10 +1339,38 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     if (storedSshDebugLogsEnabled === 'true' || storedSshDebugLogsEnabled === 'false') {
       setSshDebugLogsEnabled(storedSshDebugLogsEnabled === 'true');
     }
+    const storedRdAutoRecord = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_AUTO_RECORD);
+    setRemoteDesktopAutoRecordState(
+      storedRdAutoRecord === null ? DEFAULT_REMOTE_DESKTOP_AUTO_RECORD : storedRdAutoRecord === 'true',
+    );
+    const storedRdFps = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_FPS);
+    setRemoteDesktopRecordingFpsState(
+      storedRdFps === null ? DEFAULT_REMOTE_DESKTOP_RECORDING_FPS : normalizeRemoteDesktopRecordingFps(storedRdFps),
+    );
+    const storedRdAudio = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO);
+    setRemoteDesktopRecordingIncludeAudioState(
+      storedRdAudio === null ? DEFAULT_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO : storedRdAudio === 'true',
+    );
+    const storedRdMaxMb = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_MAX_MB);
+    setRemoteDesktopRecordingMaxMbState(
+      storedRdMaxMb === null ? DEFAULT_REMOTE_DESKTOP_RECORDING_MAX_MB : normalizeRemoteDesktopRecordingMaxMb(storedRdMaxMb),
+    );
+    const storedRdRetention = readStoredString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS);
+    setRemoteDesktopRecordingRetentionDaysState(
+      storedRdRetention === null
+        ? DEFAULT_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS
+        : normalizeRemoteDesktopRecordingRetentionDays(storedRdRetention),
+    );
     const storedSshDeepLinkEnabled = localStorageAdapter.readBoolean(STORAGE_KEY_SSH_DEEP_LINK_ENABLED);
     applyIncomingSshDeepLinkEnabled(storedSshDeepLinkEnabled ?? DEFAULT_SSH_DEEP_LINK_ENABLED);
     const storedJmsDeepLinkEnabled = localStorageAdapter.readBoolean(STORAGE_KEY_JMS_DEEP_LINK_ENABLED);
     applyIncomingJmsDeepLinkEnabled(storedJmsDeepLinkEnabled ?? DEFAULT_JMS_DEEP_LINK_ENABLED);
+    const storedJumpServerRdpLaunchMode = readStoredString(STORAGE_KEY_JUMPSERVER_RDP_LAUNCH_MODE);
+    setJumpServerRdpLaunchModeState(
+      isJumpServerRdpLaunchMode(storedJumpServerRdpLaunchMode)
+        ? storedJumpServerRdpLaunchMode
+        : DEFAULT_JUMPSERVER_RDP_LAUNCH_MODE,
+    );
     const storedExplorerContextMenuEnabled = localStorageAdapter.readBoolean(STORAGE_KEY_EXPLORER_CONTEXT_MENU_ENABLED);
     applyIncomingExplorerContextMenuEnabled(storedExplorerContextMenuEnabled ?? DEFAULT_EXPLORER_CONTEXT_MENU_ENABLED);
 
@@ -1093,6 +1405,8 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     setShowSftpTabState(storedShowSftpTab ?? DEFAULT_SHOW_SFTP_TAB);
     const storedShowHostTreeSidebar = localStorageAdapter.readBoolean(STORAGE_KEY_SHOW_HOST_TREE_SIDEBAR);
     setShowHostTreeSidebarState(storedShowHostTreeSidebar ?? DEFAULT_SHOW_HOST_TREE_SIDEBAR);
+    const storedRemoveTopTabsDragArea = localStorageAdapter.readBoolean(STORAGE_KEY_REMOVE_TOP_TABS_DRAG_AREA);
+    setRemoveTopTabsDragAreaState(storedRemoveTopTabsDragArea ?? DEFAULT_REMOVE_TOP_TABS_DRAG_AREA);
     const storedTerminalSidePanelAutoOpen = localStorageAdapter.readBoolean(STORAGE_KEY_TERMINAL_SIDE_PANEL_AUTO_OPEN);
     setTerminalSidePanelAutoOpenState(storedTerminalSidePanelAutoOpen ?? DEFAULT_TERMINAL_SIDE_PANEL_AUTO_OPEN_ENABLED);
     const storedTerminalSidePanelAutoOpenTab = readStoredString(STORAGE_KEY_TERMINAL_SIDE_PANEL_AUTO_OPEN_TAB);
@@ -1139,7 +1453,23 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
 
     // Custom terminal themes
     customThemeStore.loadFromStorage();
-  }, [applyIncomingCustomKeyBindings, applyIncomingExplorerContextMenuEnabled, applyIncomingJmsDeepLinkEnabled, applyIncomingSshDeepLinkEnabled, applyIncomingTerminalFontSize, syncAppearanceFromStorage, syncCustomCssFromStorage, setTerminalSettings]);
+  }, [
+    applyIncomingCustomKeyBindings,
+    applyIncomingExplorerContextMenuEnabled,
+    applyIncomingFollowAppTerminalTheme,
+    applyIncomingJmsDeepLinkEnabled,
+    applyIncomingSshDeepLinkEnabled,
+    applyIncomingTerminalFontFamilyId,
+    applyIncomingTerminalFontSize,
+    applyIncomingTerminalThemeDarkId,
+    applyIncomingTerminalThemeId,
+    applyIncomingTerminalThemeLightId,
+    applyIncomingUiFontFamilyId,
+    applyIncomingUiLanguage,
+    syncAppearanceFromStorage,
+    syncCustomCssFromStorage,
+    setTerminalSettings,
+  ]);
 
   useLayoutEffect(() => {
     const appearanceRender: AppearanceRenderSnapshot = {
@@ -1169,54 +1499,106 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
       apply();
     }
     if (!persistedAppearanceChanged && persistMountedRef.current) return;
-    localStorageAdapter.writeString(STORAGE_KEY_THEME, theme);
-    localStorageAdapter.writeString(STORAGE_KEY_UI_THEME_LIGHT, lightUiThemeId);
-    localStorageAdapter.writeString(STORAGE_KEY_UI_THEME_DARK, darkUiThemeId);
-    localStorageAdapter.writeString(STORAGE_KEY_ACCENT_MODE, accentMode);
-    // Never let a stale effect overwrite a newer revision already on disk.
-    const storedAccent = parseCustomAccentRecord(
-      localStorageAdapter.readString(STORAGE_KEY_COLOR),
-    );
-    if (
-      shouldApplyCustomAccentRecord(storedAccent, customAccentRecord)
-      || storedAccent.version === customAccentRecord.version
-    ) {
-      localStorageAdapter.writeString(
-        STORAGE_KEY_COLOR,
-        serializeCustomAccentRecord(customAccentRecord),
-      );
+    const themeChanged = !previousAppearance || previousAppearance.theme !== theme;
+    const lightUiThemeChanged = !previousAppearance || previousAppearance.lightUiThemeId !== lightUiThemeId;
+    const darkUiThemeChanged = !previousAppearance || previousAppearance.darkUiThemeId !== darkUiThemeId;
+    const accentModeChanged = !previousAppearance || previousAppearance.accentMode !== accentMode;
+    const customAccentChanged =
+      !previousAppearance
+      || previousAppearance.customAccent !== customAccent
+      || previousAppearance.customAccentVersion !== customAccentRecord.version;
+
+    const themeDecision = themeChanged
+      ? shouldPersistAndBroadcastSettingChange(
+          appearanceMutationSourceRef.current.theme,
+          persistMountedRef.current,
+        )
+      : null;
+    if (themeDecision) {
+      appearanceMutationSourceRef.current.theme = themeDecision.nextSource;
+      if (themeDecision.shouldPersist) {
+        localStorageAdapter.writeString(STORAGE_KEY_THEME, theme);
+      }
+    }
+    const lightUiThemeDecision = lightUiThemeChanged
+      ? shouldPersistAndBroadcastSettingChange(
+          appearanceMutationSourceRef.current.lightUiThemeId,
+          persistMountedRef.current,
+        )
+      : null;
+    if (lightUiThemeDecision) {
+      appearanceMutationSourceRef.current.lightUiThemeId = lightUiThemeDecision.nextSource;
+      if (lightUiThemeDecision.shouldPersist) {
+        localStorageAdapter.writeString(STORAGE_KEY_UI_THEME_LIGHT, lightUiThemeId);
+      }
+    }
+    const darkUiThemeDecision = darkUiThemeChanged
+      ? shouldPersistAndBroadcastSettingChange(
+          appearanceMutationSourceRef.current.darkUiThemeId,
+          persistMountedRef.current,
+        )
+      : null;
+    if (darkUiThemeDecision) {
+      appearanceMutationSourceRef.current.darkUiThemeId = darkUiThemeDecision.nextSource;
+      if (darkUiThemeDecision.shouldPersist) {
+        localStorageAdapter.writeString(STORAGE_KEY_UI_THEME_DARK, darkUiThemeId);
+      }
+    }
+    const accentModeDecision = accentModeChanged
+      ? shouldPersistAndBroadcastSettingChange(
+          appearanceMutationSourceRef.current.accentMode,
+          persistMountedRef.current,
+        )
+      : null;
+    if (accentModeDecision) {
+      appearanceMutationSourceRef.current.accentMode = accentModeDecision.nextSource;
+      if (accentModeDecision.shouldPersist) {
+        localStorageAdapter.writeString(STORAGE_KEY_ACCENT_MODE, accentMode);
+      }
+    }
+    const customAccentDecision = customAccentChanged
+      ? shouldBroadcastCustomAccentChange(
+          customAccentMutationSourceRef.current,
+          persistMountedRef.current,
+        )
+      : null;
+    if (customAccentDecision) {
+      customAccentMutationSourceRef.current = customAccentDecision.nextSource;
+      // Never let an incoming update or stale effect overwrite a newer revision already on disk.
+      if (!persistMountedRef.current || customAccentDecision.shouldBroadcast) {
+        const storedAccent = parseCustomAccentRecord(
+          localStorageAdapter.readString(STORAGE_KEY_COLOR),
+        );
+        if (
+          shouldApplyCustomAccentRecord(storedAccent, customAccentRecord)
+          || storedAccent.version === customAccentRecord.version
+        ) {
+          localStorageAdapter.writeString(
+            STORAGE_KEY_COLOR,
+            serializeCustomAccentRecord(customAccentRecord),
+          );
+        }
+      }
     }
     // Fix 1: Skip IPC broadcast on initial mount (values already match localStorage)
     if (!persistMountedRef.current) return;
-    // Emit a keyed IPC notification for each changed appearance field so the
+    // Emit a keyed IPC notification for each locally changed appearance field so the
     // receiver can apply the payload value even if shared storage is still stale.
-    // resolveAppearanceSyncState only trusts the announced key's value; other
-    // fields fall back to storage, so every changed field must be announced.
-    if (!previousAppearance || previousAppearance.theme !== theme) {
+    // Incoming updates skip both storage write-back and IPC echo (#4565).
+    if (themeDecision?.shouldBroadcast) {
       notifySettingsChanged(STORAGE_KEY_THEME, theme);
     }
-    if (!previousAppearance || previousAppearance.lightUiThemeId !== lightUiThemeId) {
+    if (lightUiThemeDecision?.shouldBroadcast) {
       notifySettingsChanged(STORAGE_KEY_UI_THEME_LIGHT, lightUiThemeId);
     }
-    if (!previousAppearance || previousAppearance.darkUiThemeId !== darkUiThemeId) {
+    if (darkUiThemeDecision?.shouldBroadcast) {
       notifySettingsChanged(STORAGE_KEY_UI_THEME_DARK, darkUiThemeId);
     }
-    if (!previousAppearance || previousAppearance.accentMode !== accentMode) {
+    if (accentModeDecision?.shouldBroadcast) {
       notifySettingsChanged(STORAGE_KEY_ACCENT_MODE, accentMode);
     }
-    if (
-      !previousAppearance
-      || previousAppearance.customAccent !== customAccent
-      || previousAppearance.customAccentVersion !== customAccentRecord.version
-    ) {
-      const decision = shouldBroadcastCustomAccentChange(
-        customAccentMutationSourceRef.current,
-        true,
-      );
-      customAccentMutationSourceRef.current = decision.nextSource;
-      if (decision.shouldBroadcast) {
-        notifySettingsChanged(STORAGE_KEY_COLOR, customAccentRecord);
-      }
+    if (customAccentDecision?.shouldBroadcast) {
+      notifySettingsChanged(STORAGE_KEY_COLOR, customAccentRecord);
     }
   }, [theme, resolvedTheme, lightUiThemeId, darkUiThemeId, accentMode, customAccent, customAccentRecord, notifySettingsChanged, pluginThemeRevision]);
 
@@ -1231,12 +1613,28 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     return () => mql.removeEventListener('change', handler);
   }, []);
 
+  // Listen for system theme changes from main process (fallback when matchMedia doesn't fire)
+  useEffect(() => {
+    const bridge = netcattyBridge.get();
+    if (!bridge?.onSystemThemeChanged) return;
+    return bridge.onSystemThemeChanged((payload) => {
+      setSystemPreference(payload.isDark ? 'dark' : 'light');
+    });
+  }, []);
+
   useLayoutEffect(() => {
-    localStorageAdapter.writeString(STORAGE_KEY_UI_LANGUAGE, uiLanguage);
     document.documentElement.lang = uiLanguage;
-    netcattyBridge.get()?.setLanguage?.(uiLanguage);
-    // Fix 1: Skip IPC broadcast on initial mount
-    if (persistMountedRef.current) {
+    const decision = shouldPersistAndBroadcastSettingChange(
+      uiLanguageMutationSourceRef.current,
+      persistMountedRef.current,
+    );
+    uiLanguageMutationSourceRef.current = decision.nextSource;
+    if (decision.shouldPersist) {
+      localStorageAdapter.writeString(STORAGE_KEY_UI_LANGUAGE, uiLanguage);
+      netcattyBridge.get()?.setLanguage?.(uiLanguage);
+    }
+    // Fix 1: Skip IPC broadcast on initial mount and incoming sync updates
+    if (decision.shouldBroadcast) {
       notifySettingsChanged(STORAGE_KEY_UI_LANGUAGE, uiLanguage);
     }
   }, [uiLanguage, notifySettingsChanged]);
@@ -1246,9 +1644,20 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   useLayoutEffect(() => {
     const font = uiFontStore.getFontById(uiFontFamilyId);
     document.documentElement.style.setProperty('--font-sans', withWindowsEmojiFallback(font.family));
-    localStorageAdapter.writeString(STORAGE_KEY_UI_FONT_FAMILY, uiFontFamilyId);
-    // Fix 1: Skip IPC broadcast on initial mount
-    if (persistMountedRef.current) {
+    const uiFontChanged = previousUiFontFamilyIdRef.current === null
+      || previousUiFontFamilyIdRef.current !== uiFontFamilyId;
+    previousUiFontFamilyIdRef.current = uiFontFamilyId;
+    if (!uiFontChanged && persistMountedRef.current) return;
+    const decision = shouldPersistAndBroadcastSettingChange(
+      uiFontFamilyMutationSourceRef.current,
+      persistMountedRef.current,
+    );
+    uiFontFamilyMutationSourceRef.current = decision.nextSource;
+    if (decision.shouldPersist) {
+      localStorageAdapter.writeString(STORAGE_KEY_UI_FONT_FAMILY, uiFontFamilyId);
+    }
+    // Fix 1: Skip IPC broadcast on initial mount and incoming sync updates
+    if (decision.shouldBroadcast) {
       notifySettingsChanged(STORAGE_KEY_UI_FONT_FAMILY, uiFontFamilyId);
     }
   }, [uiFontFamilyId, uiFontsLoaded, notifySettingsChanged]);
@@ -1257,13 +1666,13 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     enabled: enableSettingsSync,
     syncAppearanceFromStorage,
     syncCustomCssFromStorage,
-    setUiLanguage,
-    setUiFontFamilyId,
-    setTerminalThemeId,
-    setTerminalThemeDarkId,
-    setTerminalThemeLightId,
-    setFollowAppTerminalThemeState,
-    setTerminalFontFamilyId,
+    setUiLanguage: applyIncomingUiLanguage,
+    setUiFontFamilyId: applyIncomingUiFontFamilyId,
+    setTerminalThemeId: applyIncomingTerminalThemeId,
+    setTerminalThemeDarkId: applyIncomingTerminalThemeDarkId,
+    setTerminalThemeLightId: applyIncomingTerminalThemeLightId,
+    setFollowAppTerminalThemeState: applyIncomingFollowAppTerminalTheme,
+    setTerminalFontFamilyId: applyIncomingTerminalFontFamilyId,
     setTerminalFontSize: applyIncomingTerminalFontSize,
     mergeIncomingTerminalSettings,
     setEditorWordWrapState,
@@ -1274,6 +1683,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     setSshDebugLogsEnabled,
     setSshDeepLinkEnabledState: applyIncomingSshDeepLinkEnabled,
     setJmsDeepLinkEnabledState: applyIncomingJmsDeepLinkEnabled,
+    setJumpServerRdpLaunchModeState,
     setExplorerContextMenuEnabledState: applyIncomingExplorerContextMenuEnabled,
     setHotkeyScheme,
     applyIncomingCustomKeyBindings,
@@ -1348,7 +1758,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     const unsubscribe = bridge.onLanguageChanged((language) => {
       if (typeof language !== 'string' || !language.length) return;
       const next = resolveSupportedLocale(language);
-      setUiLanguage((prev) => (prev === next ? prev : next));
+      applyIncomingUiLanguage(next as UILanguage);
     });
     return () => {
       try {
@@ -1357,7 +1767,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
         // ignore
       }
     };
-  }, [enableSettingsSync]);
+  }, [enableSettingsSync, applyIncomingUiLanguage]);
 
   useEffect(() => {
     const bridge = netcattyBridge.get();
@@ -1386,51 +1796,105 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     terminalThemeId, followAppTerminalTheme, terminalFontFamilyId, terminalFontSize,
     sftpDoubleClickBehavior, sftpAutoSync, sftpShowHiddenFiles,
     sftpUseCompressedUpload, sftpSkipUnchanged, sftpAutoOpenSidebar, sftpFollowTerminalCwd, sftpDefaultViewMode,
-    showRecentHosts, hostClickBehavior, showOnlyUngroupedHostsInRoot, showSftpTab, showHostTreeSidebar, terminalSidePanelAutoOpen, terminalSidePanelAutoOpenTab, localShellSidePanelAutoOpen, localShellSidePanelAutoOpenTab, shellOnlyTabNumberShortcuts, showTabNumberBadges, disableTerminalFontZoom, restorePreviousSession, restoreTerminalCwd, startupLanding,
-    editorWordWrap, sessionLogsEnabled, sessionLogsDir, sessionLogsFormat, sessionLogsTimestampsEnabled, sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, explorerContextMenuEnabled,
+    showRecentHosts, hostClickBehavior, showOnlyUngroupedHostsInRoot, showSftpTab, showHostTreeSidebar, removeTopTabsDragArea, terminalSidePanelAutoOpen, terminalSidePanelAutoOpenTab, localShellSidePanelAutoOpen, localShellSidePanelAutoOpenTab, shellOnlyTabNumberShortcuts, showTabNumberBadges, disableTerminalFontZoom, restorePreviousSession, restoreTerminalCwd, startupLanding,
+    editorWordWrap, sessionLogsEnabled, sessionLogsDir, sessionLogsFormat, sessionLogsTimestampsEnabled,
+    remoteDesktopAutoRecord, remoteDesktopRecordingFps, remoteDesktopRecordingIncludeAudio, remoteDesktopRecordingMaxMb, remoteDesktopRecordingRetentionDays,
+    sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, jumpServerRdpLaunchMode, explorerContextMenuEnabled,
     globalHotkeyEnabled, autoUpdateEnabled, windowOpacity, windowBackgroundBlur, appIconVariant,
-    setTheme, setLightUiThemeId, setDarkUiThemeId, setAccentMode,
+    setTheme: applyIncomingTheme,
+    setLightUiThemeId: applyIncomingLightUiThemeId,
+    setDarkUiThemeId: applyIncomingDarkUiThemeId,
+    setAccentMode: applyIncomingAccentMode,
     applyIncomingCustomAccent,
-    setCustomCSS, setUiFontFamilyId, setHotkeyScheme, setUiLanguage,
-    setTerminalThemeId, setTerminalThemeDarkId, setTerminalThemeLightId,
-    setFollowAppTerminalThemeState, setTerminalFontFamilyId, setTerminalFontSize: applyIncomingTerminalFontSize,
+    setCustomCSS: applyIncomingCustomCSS,
+    setUiFontFamilyId: applyIncomingUiFontFamilyId,
+    setHotkeyScheme,
+    setUiLanguage: applyIncomingUiLanguage,
+    setTerminalThemeId: applyIncomingTerminalThemeId,
+    setTerminalThemeDarkId: applyIncomingTerminalThemeDarkId,
+    setTerminalThemeLightId: applyIncomingTerminalThemeLightId,
+    setFollowAppTerminalThemeState: applyIncomingFollowAppTerminalTheme,
+    setTerminalFontFamilyId: applyIncomingTerminalFontFamilyId,
+    setTerminalFontSize: applyIncomingTerminalFontSize,
     setSftpDoubleClickBehavior, setSftpAutoSync, setSftpShowHiddenFiles,
     setSftpUseCompressedUpload, setSftpSkipUnchanged, setSftpAutoOpenSidebar, setSftpFollowTerminalCwd, setSftpDefaultViewMode,
-    setShowRecentHostsState, setHostClickBehaviorState, setShowOnlyUngroupedHostsInRootState, setShowSftpTabState, setShowHostTreeSidebarState, setTerminalSidePanelAutoOpenState, setTerminalSidePanelAutoOpenTabState, setLocalShellSidePanelAutoOpenState, setLocalShellSidePanelAutoOpenTabState, setShellOnlyTabNumberShortcutsState, setShowTabNumberBadgesState, setDisableTerminalFontZoomState, setRestorePreviousSessionState, setRestoreTerminalCwdState, setStartupLandingState,
-    setEditorWordWrapState, setSessionLogsEnabled, setSessionLogsDir, setSessionLogsFormat, setSessionLogsTimestampsEnabled, setSshDebugLogsEnabled, setSshDeepLinkEnabledState: applyIncomingSshDeepLinkEnabled, setJmsDeepLinkEnabledState: applyIncomingJmsDeepLinkEnabled, setExplorerContextMenuEnabledState: applyIncomingExplorerContextMenuEnabled,
+    setShowRecentHostsState, setHostClickBehaviorState, setShowOnlyUngroupedHostsInRootState, setShowSftpTabState, setShowHostTreeSidebarState, setRemoveTopTabsDragAreaState, setTerminalSidePanelAutoOpenState, setTerminalSidePanelAutoOpenTabState, setLocalShellSidePanelAutoOpenState, setLocalShellSidePanelAutoOpenTabState, setShellOnlyTabNumberShortcutsState, setShowTabNumberBadgesState, setDisableTerminalFontZoomState, setRestorePreviousSessionState, setRestoreTerminalCwdState, setStartupLandingState,
+    setEditorWordWrapState, setSessionLogsEnabled, setSessionLogsDir, setSessionLogsFormat, setSessionLogsTimestampsEnabled,
+    setRemoteDesktopAutoRecordState, setRemoteDesktopRecordingFpsState, setRemoteDesktopRecordingIncludeAudioState, setRemoteDesktopRecordingMaxMbState, setRemoteDesktopRecordingRetentionDaysState,
+    setSshDebugLogsEnabled, setSshDeepLinkEnabledState: applyIncomingSshDeepLinkEnabled, setJmsDeepLinkEnabledState: applyIncomingJmsDeepLinkEnabled, setJumpServerRdpLaunchModeState, setExplorerContextMenuEnabledState: applyIncomingExplorerContextMenuEnabled,
     setGlobalHotkeyEnabled, setWindowOpacity: applyIncomingWindowOpacity, setWindowBackgroundBlur, setAppIconVariant, setAutoUpdateEnabled, setWorkspaceFocusStyleState,
     setSftpTransferConcurrencyState, setSshTransportIdleTtlMsState,
     applyIncomingCustomKeyBindings, mergeIncomingTerminalSettings,
   });
 
   useEffect(() => {
-    localStorageAdapter.writeString(STORAGE_KEY_TERM_THEME, terminalThemeId);
-    if (!persistMountedRef.current) return;
-    notifySettingsChanged(STORAGE_KEY_TERM_THEME, terminalThemeId);
+    const decision = shouldPersistAndBroadcastSettingChange(
+      terminalThemeMutationSourceRef.current,
+      persistMountedRef.current,
+    );
+    terminalThemeMutationSourceRef.current = decision.nextSource;
+    if (decision.shouldPersist) {
+      localStorageAdapter.writeString(STORAGE_KEY_TERM_THEME, terminalThemeId);
+    }
+    if (decision.shouldBroadcast) {
+      notifySettingsChanged(STORAGE_KEY_TERM_THEME, terminalThemeId);
+    }
   }, [terminalThemeId, notifySettingsChanged]);
 
   useEffect(() => {
-    localStorageAdapter.writeString(STORAGE_KEY_TERM_FOLLOW_APP_THEME, String(followAppTerminalTheme));
-    if (!persistMountedRef.current) return;
-    notifySettingsChanged(STORAGE_KEY_TERM_FOLLOW_APP_THEME, String(followAppTerminalTheme));
+    const decision = shouldPersistAndBroadcastSettingChange(
+      followAppTerminalThemeMutationSourceRef.current,
+      persistMountedRef.current,
+    );
+    followAppTerminalThemeMutationSourceRef.current = decision.nextSource;
+    if (decision.shouldPersist) {
+      localStorageAdapter.writeString(STORAGE_KEY_TERM_FOLLOW_APP_THEME, String(followAppTerminalTheme));
+    }
+    if (decision.shouldBroadcast) {
+      notifySettingsChanged(STORAGE_KEY_TERM_FOLLOW_APP_THEME, String(followAppTerminalTheme));
+    }
   }, [followAppTerminalTheme, notifySettingsChanged]);
 
   useEffect(() => {
-    localStorageAdapter.writeString(STORAGE_KEY_TERM_THEME_DARK, terminalThemeDarkId);
-    if (!persistMountedRef.current) return;
-    notifySettingsChanged(STORAGE_KEY_TERM_THEME_DARK, terminalThemeDarkId);
+    const decision = shouldPersistAndBroadcastSettingChange(
+      terminalThemeDarkMutationSourceRef.current,
+      persistMountedRef.current,
+    );
+    terminalThemeDarkMutationSourceRef.current = decision.nextSource;
+    if (decision.shouldPersist) {
+      localStorageAdapter.writeString(STORAGE_KEY_TERM_THEME_DARK, terminalThemeDarkId);
+    }
+    if (decision.shouldBroadcast) {
+      notifySettingsChanged(STORAGE_KEY_TERM_THEME_DARK, terminalThemeDarkId);
+    }
   }, [terminalThemeDarkId, notifySettingsChanged]);
 
   useEffect(() => {
-    localStorageAdapter.writeString(STORAGE_KEY_TERM_THEME_LIGHT, terminalThemeLightId);
-    if (!persistMountedRef.current) return;
-    notifySettingsChanged(STORAGE_KEY_TERM_THEME_LIGHT, terminalThemeLightId);
+    const decision = shouldPersistAndBroadcastSettingChange(
+      terminalThemeLightMutationSourceRef.current,
+      persistMountedRef.current,
+    );
+    terminalThemeLightMutationSourceRef.current = decision.nextSource;
+    if (decision.shouldPersist) {
+      localStorageAdapter.writeString(STORAGE_KEY_TERM_THEME_LIGHT, terminalThemeLightId);
+    }
+    if (decision.shouldBroadcast) {
+      notifySettingsChanged(STORAGE_KEY_TERM_THEME_LIGHT, terminalThemeLightId);
+    }
   }, [terminalThemeLightId, notifySettingsChanged]);
 
   useEffect(() => {
-    localStorageAdapter.writeString(STORAGE_KEY_TERM_FONT_FAMILY, terminalFontFamilyId);
-    if (!persistMountedRef.current) return;
-    notifySettingsChanged(STORAGE_KEY_TERM_FONT_FAMILY, terminalFontFamilyId);
+    const decision = shouldPersistAndBroadcastSettingChange(
+      terminalFontFamilyMutationSourceRef.current,
+      persistMountedRef.current,
+    );
+    terminalFontFamilyMutationSourceRef.current = decision.nextSource;
+    if (decision.shouldPersist) {
+      localStorageAdapter.writeString(STORAGE_KEY_TERM_FONT_FAMILY, terminalFontFamilyId);
+    }
+    if (decision.shouldBroadcast) {
+      notifySettingsChanged(STORAGE_KEY_TERM_FONT_FAMILY, terminalFontFamilyId);
+    }
   }, [terminalFontFamilyId, notifySettingsChanged]);
 
   useEffect(() => {
@@ -1540,6 +2004,13 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     notifySettingsChanged(STORAGE_KEY_SHOW_HOST_TREE_SIDEBAR, enabled);
   }, [notifySettingsChanged]);
 
+  const setRemoveTopTabsDragArea = useCallback((enabled: boolean) => {
+    setRemoveTopTabsDragAreaState(enabled);
+    localStorageAdapter.writeBoolean(STORAGE_KEY_REMOVE_TOP_TABS_DRAG_AREA, enabled);
+    if (!persistMountedRef.current) return;
+    notifySettingsChanged(STORAGE_KEY_REMOVE_TOP_TABS_DRAG_AREA, enabled);
+  }, [notifySettingsChanged]);
+
   const setTerminalSidePanelAutoOpen = useCallback((enabled: boolean) => {
     setTerminalSidePanelAutoOpenState(enabled);
     localStorageAdapter.writeBoolean(STORAGE_KEY_TERMINAL_SIDE_PANEL_AUTO_OPEN, enabled);
@@ -1618,10 +2089,17 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   // Apply and persist custom CSS
   useEffect(() => {
     applyCustomCssToDocument(customCSS);
-    localStorageAdapter.writeString(STORAGE_KEY_CUSTOM_CSS, customCSS);
-    // Skip IPC on initial mount
-    if (!persistMountedRef.current) return;
-    notifySettingsChanged(STORAGE_KEY_CUSTOM_CSS, customCSS);
+    const decision = shouldPersistAndBroadcastSettingChange(
+      customCssMutationSourceRef.current,
+      persistMountedRef.current,
+    );
+    customCssMutationSourceRef.current = decision.nextSource;
+    if (decision.shouldPersist) {
+      localStorageAdapter.writeString(STORAGE_KEY_CUSTOM_CSS, customCSS);
+    }
+    if (decision.shouldBroadcast) {
+      notifySettingsChanged(STORAGE_KEY_CUSTOM_CSS, customCSS);
+    }
   }, [customCSS, notifySettingsChanged]);
 
   // Persist SFTP double-click behavior
@@ -1703,6 +2181,59 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     if (!persistMountedRef.current) return;
     notifySettingsChanged(STORAGE_KEY_SESSION_LOGS_TIMESTAMPS_ENABLED, sessionLogsTimestampsEnabled);
   }, [sessionLogsTimestampsEnabled, notifySettingsChanged]);
+
+  // Persist Remote Desktop Recordings settings (device-local)
+  const setRemoteDesktopAutoRecord = useCallback((enabled: boolean) => {
+    setRemoteDesktopAutoRecordState(Boolean(enabled));
+  }, []);
+  const setRemoteDesktopRecordingFps = useCallback((fps: RemoteDesktopRecordingFps) => {
+    setRemoteDesktopRecordingFpsState(normalizeRemoteDesktopRecordingFps(fps));
+  }, []);
+  const setRemoteDesktopRecordingIncludeAudio = useCallback((enabled: boolean) => {
+    setRemoteDesktopRecordingIncludeAudioState(Boolean(enabled));
+  }, []);
+  const setRemoteDesktopRecordingMaxMb = useCallback((maxMb: number) => {
+    setRemoteDesktopRecordingMaxMbState(normalizeRemoteDesktopRecordingMaxMb(maxMb));
+  }, []);
+  const setRemoteDesktopRecordingRetentionDays = useCallback((days: number) => {
+    setRemoteDesktopRecordingRetentionDaysState(normalizeRemoteDesktopRecordingRetentionDays(days));
+  }, []);
+
+  useEffect(() => {
+    localStorageAdapter.writeString(STORAGE_KEY_REMOTE_DESKTOP_AUTO_RECORD, remoteDesktopAutoRecord ? 'true' : 'false');
+    if (!persistMountedRef.current) return;
+    notifySettingsChanged(STORAGE_KEY_REMOTE_DESKTOP_AUTO_RECORD, remoteDesktopAutoRecord);
+  }, [remoteDesktopAutoRecord, notifySettingsChanged]);
+
+  useEffect(() => {
+    localStorageAdapter.writeString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_FPS, String(remoteDesktopRecordingFps));
+    if (!persistMountedRef.current) return;
+    notifySettingsChanged(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_FPS, remoteDesktopRecordingFps);
+  }, [remoteDesktopRecordingFps, notifySettingsChanged]);
+
+  useEffect(() => {
+    localStorageAdapter.writeString(
+      STORAGE_KEY_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO,
+      remoteDesktopRecordingIncludeAudio ? 'true' : 'false',
+    );
+    if (!persistMountedRef.current) return;
+    notifySettingsChanged(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO, remoteDesktopRecordingIncludeAudio);
+  }, [remoteDesktopRecordingIncludeAudio, notifySettingsChanged]);
+
+  useEffect(() => {
+    localStorageAdapter.writeString(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_MAX_MB, String(remoteDesktopRecordingMaxMb));
+    if (!persistMountedRef.current) return;
+    notifySettingsChanged(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_MAX_MB, remoteDesktopRecordingMaxMb);
+  }, [remoteDesktopRecordingMaxMb, notifySettingsChanged]);
+
+  useEffect(() => {
+    localStorageAdapter.writeString(
+      STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS,
+      String(remoteDesktopRecordingRetentionDays),
+    );
+    if (!persistMountedRef.current) return;
+    notifySettingsChanged(STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS, remoteDesktopRecordingRetentionDays);
+  }, [remoteDesktopRecordingRetentionDays, notifySettingsChanged]);
 
   useEffect(() => {
     localStorageAdapter.writeString(STORAGE_KEY_SSH_DEBUG_LOGS_ENABLED, sshDebugLogsEnabled ? 'true' : 'false');
@@ -1830,6 +2361,17 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     notifySettingsChanged(STORAGE_KEY_JMS_DEEP_LINK_ENABLED, jmsDeepLinkEnabled);
   }, [jmsDeepLinkEnabled, notifySettingsChanged]);
 
+  const setJumpServerRdpLaunchMode = useCallback((mode: JumpServerRdpLaunchMode) => {
+    if (!isJumpServerRdpLaunchMode(mode)) return;
+    setJumpServerRdpLaunchModeState(mode);
+  }, []);
+
+  useEffect(() => {
+    localStorageAdapter.writeString(STORAGE_KEY_JUMPSERVER_RDP_LAUNCH_MODE, jumpServerRdpLaunchMode);
+    if (!persistMountedRef.current) return;
+    notifySettingsChanged(STORAGE_KEY_JUMPSERVER_RDP_LAUNCH_MODE, jumpServerRdpLaunchMode);
+  }, [jumpServerRdpLaunchMode, notifySettingsChanged]);
+
   useEffect(() => {
     explorerContextMenuEnabledRef.current = explorerContextMenuEnabled;
   }, [explorerContextMenuEnabled]);
@@ -1930,17 +2472,10 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   }, []);
 
   // Get merged key bindings (defaults + custom overrides)
-  const keyBindings = useMemo((): KeyBinding[] => {
-    return DEFAULT_KEY_BINDINGS.map(binding => {
-      const custom = customKeyBindings[binding.id];
-      if (!custom) return binding;
-      return {
-        ...binding,
-        mac: custom.mac ?? binding.mac,
-        pc: custom.pc ?? binding.pc,
-      };
-    });
-  }, [customKeyBindings]);
+  const keyBindings = useMemo(
+    () => resolveKeyBindings(DEFAULT_KEY_BINDINGS, customKeyBindings),
+    [customKeyBindings],
+  );
 
   // Update a single key binding
   const updateKeyBinding = useCallback((bindingId: string, scheme: 'mac' | 'pc', newKey: string) => {
@@ -1950,6 +2485,21 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   // Reset a key binding to default
   const resetKeyBinding = useCallback((bindingId: string, scheme?: 'mac' | 'pc') => {
     setCustomKeyBindings(prev => resetCustomKeyBinding(prev, bindingId, scheme));
+  }, [setCustomKeyBindings]);
+
+  // Add a secondary chord that triggers the same action as the default binding
+  const addKeyBindingExtra = useCallback((bindingId: string, scheme: 'mac' | 'pc', newKey: string) => {
+    setCustomKeyBindings(prev => addCustomKeyBindingExtra(prev, bindingId, scheme, newKey));
+  }, [setCustomKeyBindings]);
+
+  // Re-record an existing secondary chord
+  const updateKeyBindingExtra = useCallback((bindingId: string, index: number, scheme: 'mac' | 'pc', newKey: string) => {
+    setCustomKeyBindings(prev => updateCustomKeyBindingExtra(prev, bindingId, index, scheme, newKey));
+  }, [setCustomKeyBindings]);
+
+  // Remove a secondary chord
+  const removeKeyBindingExtra = useCallback((bindingId: string, index: number) => {
+    setCustomKeyBindings(prev => removeCustomKeyBindingExtra(prev, bindingId, index));
   }, [setCustomKeyBindings]);
 
   // Reset all key bindings to defaults
@@ -2017,6 +2567,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
       windowOpacity,
       showSftpTab,
       showHostTreeSidebar,
+      removeTopTabsDragArea,
       showRecentHosts,
       hostClickBehavior,
       showOnlyUngroupedHostsInRoot,
@@ -2041,6 +2592,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     restoreTerminalCwd,
     shellOnlyTabNumberShortcuts,
     showHostTreeSidebar,
+    removeTopTabsDragArea,
     showOnlyUngroupedHostsInRoot,
     showRecentHosts,
     showSftpTab,
@@ -2121,7 +2673,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
       setTerminalThemeId,
       setTerminalThemeDarkId,
       setTerminalThemeLightId,
-      setFollowAppTerminalTheme: setFollowAppTerminalThemeState,
+      setFollowAppTerminalTheme,
       setTerminalFontFamilyId,
       setTerminalFontSize,
       updateTerminalSetting,
@@ -2135,6 +2687,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   }, [
     applyAppTheme,
     setEditorWordWrap,
+    setFollowAppTerminalTheme,
     setSftpFollowTerminalCwd,
     setTerminalFontFamilyId,
     setTerminalFontSize,
@@ -2171,7 +2724,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     terminalThemeId,
     setTerminalThemeId,
     followAppTerminalTheme,
-    setFollowAppTerminalTheme: setFollowAppTerminalThemeState,
+    setFollowAppTerminalTheme,
     terminalThemeDarkId,
     setTerminalThemeDarkId,
     terminalThemeLightId,
@@ -2189,6 +2742,9 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     keyBindings,
     customKeyBindings,
     updateKeyBinding,
+    updateKeyBindingExtra,
+    addKeyBindingExtra,
+    removeKeyBindingExtra,
     resetKeyBinding,
     resetAllKeyBindings,
     isHotkeyRecording,
@@ -2221,6 +2777,8 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     setShowSftpTab,
     showHostTreeSidebar,
     setShowHostTreeSidebar,
+    removeTopTabsDragArea,
+    setRemoveTopTabsDragArea,
     terminalSidePanelAutoOpen,
     setTerminalSidePanelAutoOpen,
     terminalSidePanelAutoOpenTab,
@@ -2257,12 +2815,25 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     setSessionLogsFormat,
     sessionLogsTimestampsEnabled,
     setSessionLogsTimestampsEnabled,
+    // Remote Desktop Recordings
+    remoteDesktopAutoRecord,
+    setRemoteDesktopAutoRecord,
+    remoteDesktopRecordingFps,
+    setRemoteDesktopRecordingFps,
+    remoteDesktopRecordingIncludeAudio,
+    setRemoteDesktopRecordingIncludeAudio,
+    remoteDesktopRecordingMaxMb,
+    setRemoteDesktopRecordingMaxMb,
+    remoteDesktopRecordingRetentionDays,
+    setRemoteDesktopRecordingRetentionDays,
     sshDebugLogsEnabled,
     setSshDebugLogsEnabled,
     sshDeepLinkEnabled,
     setSshDeepLinkEnabled,
     jmsDeepLinkEnabled,
     setJmsDeepLinkEnabled,
+    jumpServerRdpLaunchMode,
+    setJumpServerRdpLaunchMode,
     explorerContextMenuEnabled,
     setExplorerContextMenuEnabled,
     explorerContextMenuSupported,
@@ -2305,7 +2876,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
       customKeyBindings, editorWordWrap,
       sftpDoubleClickBehavior, sftpAutoSync, sftpShowHiddenFiles, sftpUseCompressedUpload, sftpSkipUnchanged, sftpAutoOpenSidebar, sftpFollowTerminalCwd, sftpDefaultViewMode,
       showRecentHosts, hostClickBehavior, showOnlyUngroupedHostsInRoot, showSftpTab, showHostTreeSidebar, terminalSidePanelAutoOpen, terminalSidePanelAutoOpenTab, localShellSidePanelAutoOpen, localShellSidePanelAutoOpenTab, shellOnlyTabNumberShortcuts, showTabNumberBadges, disableTerminalFontZoom, globalDefaultProxyProfileId,
-      customThemes, workspaceFocusStyle, sessionLogsTimestampsEnabled, sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, explorerContextMenuEnabled,
+      customThemes, workspaceFocusStyle, sessionLogsTimestampsEnabled, sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, jumpServerRdpLaunchMode, explorerContextMenuEnabled,
     ]),
   };
 };

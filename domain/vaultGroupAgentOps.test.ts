@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Host, ManagedSource, ProxyProfile } from './models';
+import { applyGroupDefaults, resolveGroupDefaults } from './groupConfig';
 import { deleteGroup, upsertGroup } from './vaultGroupAgentOps';
 
 const hosts: Host[] = [
@@ -23,6 +24,79 @@ describe('vaultGroupAgentOps', () => {
     assert.equal(result.state.hosts[0]?.group, 'production/web');
     assert.equal(result.state.managedSources[0]?.groupName, 'production/web');
     assert.equal(result.config?.username, 'deploy');
+  });
+
+  it('clearing a child group proxy lets the parent group proxy apply, like Group Details', () => {
+    const result = upsertGroup({
+      groups: ['prod', 'prod/web'],
+      configs: [
+        { path: 'prod', proxyConfig: { type: 'http', host: 'parent-gw.test', port: 3128 } },
+        { path: 'prod/web', proxyProfileId: 'proxy-1' },
+      ],
+      hosts,
+      managedSources: [],
+    }, 'prod/web', '{"proxyProfileId":""}', [], proxyProfiles);
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.config?.proxyProfileId, undefined);
+    assert.equal(result.config?.proxyConfig, undefined);
+    const proxyOptions = { validProxyProfileIds: new Set(['proxy-1']), globalProxyProfileId: '' };
+    const effective = applyGroupDefaults(
+      hosts[0], resolveGroupDefaults('prod/web', result.state.configs, proxyOptions), proxyOptions,
+    );
+    assert.equal(effective.proxyConfig?.host, 'parent-gw.test');
+  });
+
+  it('supports setting and clearing directProxy on groups consistently with Group Details', () => {
+    const proxyOptions = { validProxyProfileIds: new Set(['proxy-1']), globalProxyProfileId: 'proxy-1' };
+    const initialState = {
+      groups: ['prod', 'prod/web'],
+      configs: [
+        { path: 'prod', proxyConfig: { type: 'http' as const, host: 'parent-gw.test', port: 3128 } },
+        { path: 'prod/web', proxyProfileId: 'proxy-1' },
+      ],
+      hosts,
+      managedSources: [],
+    };
+
+    const setDirect = upsertGroup(initialState, 'prod/web', '{"directProxy":true}', [], proxyProfiles);
+    assert.equal(setDirect.ok, true);
+    if (!setDirect.ok) return;
+    assert.equal(setDirect.config?.directProxy, true);
+    assert.equal(setDirect.config?.proxyProfileId, undefined);
+    assert.equal(setDirect.config?.proxyConfig, undefined);
+    const directEffective = applyGroupDefaults(
+      hosts[0], resolveGroupDefaults('prod/web', setDirect.state.configs, proxyOptions), proxyOptions,
+    );
+    assert.equal(directEffective.directProxy, true);
+    assert.equal(directEffective.proxyProfileId, undefined);
+    assert.equal(directEffective.proxyConfig, undefined);
+
+    const replacedWithProfile = upsertGroup(setDirect.state, 'prod/web', '{"proxyProfileId":"proxy-1"}', [], proxyProfiles);
+    assert.equal(replacedWithProfile.ok, true);
+    if (!replacedWithProfile.ok) return;
+    assert.equal(replacedWithProfile.config?.directProxy, undefined);
+    assert.equal(replacedWithProfile.config?.proxyProfileId, 'proxy-1');
+
+    const clearedViaEmptyProfile = upsertGroup(setDirect.state, 'prod/web', '{"proxyProfileId":""}', [], proxyProfiles);
+    assert.equal(clearedViaEmptyProfile.ok, true);
+    if (!clearedViaEmptyProfile.ok) return;
+    assert.equal(clearedViaEmptyProfile.config?.directProxy, undefined);
+    assert.equal(clearedViaEmptyProfile.config?.proxyProfileId, undefined);
+    const inheritedAgain = applyGroupDefaults(
+      hosts[0], resolveGroupDefaults('prod/web', clearedViaEmptyProfile.state.configs, proxyOptions), proxyOptions,
+    );
+    assert.equal(inheritedAgain.proxyConfig?.host, 'parent-gw.test');
+
+    const clearedViaFalse = upsertGroup(setDirect.state, 'prod/web', '{"directProxy":false}', [], proxyProfiles);
+    assert.equal(clearedViaFalse.ok, true);
+    if (!clearedViaFalse.ok) return;
+    assert.equal(clearedViaFalse.config?.directProxy, undefined);
+
+    assert.equal(
+      upsertGroup(initialState, 'prod/web', '{"directProxy":true,"proxyProfileId":"proxy-1"}', [], proxyProfiles).ok,
+      false,
+    );
   });
 
   it('rejects missing identities, proxy profiles, and jump hosts', () => {

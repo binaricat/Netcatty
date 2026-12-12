@@ -1,4 +1,73 @@
-import { CustomKeyBindings } from './models';
+import { CustomKeyBindings, KeyBinding, KeyBindingExtra } from './models';
+
+/**
+ * Expand user-added secondary chords into real bindings so the dispatcher can
+ * match them like any default shortcut. `extraOf` keeps them out of the
+ * one-row-per-action settings list.
+ */
+const expandExtraKeyBindings = (
+  bindings: readonly KeyBinding[],
+  customKeyBindings: CustomKeyBindings,
+): KeyBinding[] => {
+  const expanded: KeyBinding[] = [];
+  for (const binding of bindings) {
+    expanded.push(binding);
+    (customKeyBindings[binding.id]?.extra ?? []).forEach((extra, index) => {
+      const mac = extra.mac ?? 'Disabled';
+      const pc = extra.pc ?? 'Disabled';
+      if (mac === 'Disabled' && pc === 'Disabled') return;
+      expanded.push({
+        ...binding,
+        id: `${binding.id}::extra-${index}`,
+        mac,
+        pc,
+        extraOf: binding.id,
+      });
+    });
+  }
+  return expanded;
+};
+
+export const resolveKeyBindings = (
+  defaults: readonly KeyBinding[],
+  customKeyBindings: CustomKeyBindings,
+): KeyBinding[] => {
+  let merged = defaults.map(binding => {
+    const custom = customKeyBindings[binding.id];
+    if (!custom) return binding;
+    return {
+      ...binding,
+      mac: custom.mac ?? binding.mac,
+      pc: custom.pc ?? binding.pc,
+    };
+  });
+
+  for (const scheme of ['mac', 'pc'] as const) {
+    const customChords = { sftp: new Set<string>(), app: new Set<string>() };
+    for (const binding of merged) {
+      if (customKeyBindings[binding.id]?.[scheme] != null && binding[scheme] !== 'Disabled') {
+        customChords[binding.category === 'sftp' ? 'sftp' : 'app'].add(binding[scheme]);
+      }
+      for (const extra of customKeyBindings[binding.id]?.extra ?? []) {
+        const chord = extra[scheme];
+        if (chord && chord !== 'Disabled') {
+          customChords[binding.category === 'sftp' ? 'sftp' : 'app'].add(chord);
+        }
+      }
+    }
+
+    // SFTP has its own input context; all other categories share the app-level handler.
+    // Custom shortcuts win over defaults in that context; custom conflicts remain unchanged.
+    merged = merged.map(binding => (
+      customKeyBindings[binding.id]?.[scheme] == null &&
+      customChords[binding.category === 'sftp' ? 'sftp' : 'app'].has(binding[scheme])
+        ? { ...binding, [scheme]: 'Disabled' }
+        : binding
+    ));
+  }
+
+  return expandExtraKeyBindings(merged, customKeyBindings);
+};
 
 const SYNC_VERSION_FIELD = '__netcattySyncVersion';
 const SYNC_ORIGIN_FIELD = '__netcattySyncOrigin';
@@ -130,4 +199,57 @@ export const resetCustomKeyBinding = (
     ...bindings,
     [bindingId]: nextBinding,
   };
+};
+
+const writeExtras = (
+  bindings: CustomKeyBindings,
+  bindingId: string,
+  extra: KeyBindingExtra[],
+): CustomKeyBindings => {
+  const existing = bindings[bindingId] ?? {};
+  const next = { ...existing, extra: extra.length > 0 ? extra : undefined };
+  if (next.mac == null && next.pc == null && !next.extra) {
+    const { [bindingId]: _removed, ...rest } = bindings;
+    return rest;
+  }
+  return {
+    ...bindings,
+    [bindingId]: next,
+  };
+};
+
+/** Append a secondary chord to a binding without touching its primary chord. */
+export const addCustomKeyBindingExtra = (
+  bindings: CustomKeyBindings,
+  bindingId: string,
+  scheme: 'mac' | 'pc',
+  newKey: string,
+): CustomKeyBindings => {
+  const extra = [...(bindings[bindingId]?.extra ?? [])];
+  extra.push({ [scheme]: newKey } as KeyBindingExtra);
+  return writeExtras(bindings, bindingId, extra);
+};
+
+export const updateCustomKeyBindingExtra = (
+  bindings: CustomKeyBindings,
+  bindingId: string,
+  index: number,
+  scheme: 'mac' | 'pc',
+  newKey: string,
+): CustomKeyBindings => {
+  const extra = [...(bindings[bindingId]?.extra ?? [])];
+  if (index < 0 || index >= extra.length) return bindings;
+  extra[index] = { ...extra[index], [scheme]: newKey };
+  return writeExtras(bindings, bindingId, extra);
+};
+
+export const removeCustomKeyBindingExtra = (
+  bindings: CustomKeyBindings,
+  bindingId: string,
+  index: number,
+): CustomKeyBindings => {
+  const extra = [...(bindings[bindingId]?.extra ?? [])];
+  if (index < 0 || index >= extra.length) return bindings;
+  extra.splice(index, 1);
+  return writeExtras(bindings, bindingId, extra);
 };

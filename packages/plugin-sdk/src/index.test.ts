@@ -38,6 +38,15 @@ test("byte streams and AI/context clients expose only canonical requests", () =>
       await context.ai.readTurn({ turnHandle: turn.turnHandle });
       const selected = await context.selectedContext.list({});
       await context.selectedContext.read({ handle: selected.items[0].handle, version: selected.items[0].version });
+      const opened = await context.views.open({ viewId: "com.example.plugin.workbench", params: { connectionId: "db-1" } });
+      const _openedFlag: boolean = opened.opened;
+      const _focusedFlag: boolean = opened.focused;
+      void _openedFlag;
+      void _focusedFlag;
+      // @ts-expect-error views.open result is readonly
+      opened.focused = false;
+      // @ts-expect-error views.open rejects unknown properties
+      await context.views.open({ viewId: "com.example.plugin.workbench", context: {} });
       // @ts-expect-error source identity is host-owned
       await context.network.connect({ endpoint: "tcp://example.test:22", sourceOwner: "spoofed" });
       // @ts-expect-error TLS validation cannot be disabled
@@ -55,6 +64,12 @@ const testSecretStore: PluginSecretStore = {
   async get() {
     return testSecretRef;
   },
+  async getPlaintext() {
+    return "own-secret-value";
+  },
+  async readOwn() {
+    return "own-secret-value";
+  },
   async set() {
     return testSecretRef;
   },
@@ -66,9 +81,13 @@ function assertSdkTypeChecks(source: string) {
   const fixturePath = join(sdkDirectory, "__provider-overload-fixture.ts");
   const compilerOptions: ts.CompilerOptions = {
     allowImportingTsExtensions: true,
+    baseUrl: sdkDirectory,
     module: ts.ModuleKind.NodeNext,
     moduleResolution: ts.ModuleResolutionKind.NodeNext,
     noEmit: true,
+    paths: {
+      "@netcatty/plugin-contract": ["../../plugin-contract/src/index.ts"],
+    },
     skipLibCheck: true,
     strict: true,
     target: ts.ScriptTarget.ES2022,

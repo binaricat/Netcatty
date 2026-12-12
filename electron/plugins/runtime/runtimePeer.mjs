@@ -5,7 +5,13 @@ import {
   PLUGIN_ERROR_WIRE_CODES,
   pluginErrorToRpcError,
 } from "@netcatty/plugin-sdk";
-import { createMessagePortStreamEnvelope, PLUGIN_HOST_INTERACTION_LIMITS, PLUGIN_FILESYSTEM_DIRECTORY_ENUMERATION_FEATURE } from "@netcatty/plugin-contract";
+import {
+  createMessagePortStreamEnvelope,
+  PLUGIN_FILESYSTEM_DIRECTORY_ENUMERATION_FEATURE,
+  PLUGIN_HOST_INTERACTION_LIMITS,
+  PLUGIN_JSON_MAX_DEPTH,
+  PLUGIN_JSON_MAX_NODES,
+} from "@netcatty/plugin-contract";
 import { createPluginStreamEndpoint } from "./pluginStreamEndpoint.mjs";
 import { connectByteStream } from "./byteStreamClient.mjs";
 
@@ -87,6 +93,96 @@ function freezeRuntimeJson(value) {
   return freeze(clone);
 }
 
+/**
+ * Normalizes outbound JSON-RPC values so HTML structured cloning over Electron
+ * MessagePort matches JSON serialization semantics (omitting `undefined` object
+ * properties, normalizing non-finite numbers and `undefined` array entries to
+ * `null`) instead of failing host `assertPluginJsonValue` as a protocol error.
+ */
+function sanitizeOutboundJsonValueInternal(value, depth, ancestors, budget) {
+  if (depth > PLUGIN_JSON_MAX_DEPTH) {
+    throw new RangeError(`Plugin JSON exceeds ${PLUGIN_JSON_MAX_DEPTH} levels`);
+  }
+  budget.nodes += 1;
+  if (budget.nodes > PLUGIN_JSON_MAX_NODES) {
+    throw new RangeError(`Plugin JSON exceeds ${PLUGIN_JSON_MAX_NODES} values`);
+  }
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+    return null;
+  }
+  if (typeof value !== "object") {
+    throw new TypeError("Plugin wire values must be JSON values");
+  }
+  if (ancestors.has(value)) {
+    throw new TypeError("Plugin JSON values must not contain cycles");
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("Plugin JSON objects must be plain objects");
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (Object.keys(value).length !== value.length || Reflect.ownKeys(value).length !== value.length + 1) {
+        throw new TypeError("Plugin JSON arrays must be dense and contain no named properties");
+      }
+      const out = new Array(value.length);
+      for (let index = 0; index < value.length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+        if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
+          throw new TypeError("Plugin JSON arrays must contain enumerable data properties only");
+        }
+        out[index] = sanitizeOutboundJsonValueInternal(descriptor.value, depth + 1, ancestors, budget);
+      }
+      return out;
+    }
+    const stringKeys = Object.keys(value);
+    const out = {};
+    for (const key of stringKeys) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !("value" in descriptor)) {
+        throw new TypeError("Plugin JSON objects must contain own data properties");
+      }
+      if (
+        descriptor.value === undefined
+        || typeof descriptor.value === "function"
+        || typeof descriptor.value === "symbol"
+      ) {
+        continue;
+      }
+      const sanitized = sanitizeOutboundJsonValueInternal(descriptor.value, depth + 1, ancestors, budget);
+      Object.defineProperty(out, key, {
+        value: sanitized,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+function sanitizeOutboundJsonValue(value, initialDepth = 1) {
+  return sanitizeOutboundJsonValueInternal(value, initialDepth, new WeakSet(), { nodes: 0 });
+}
+
+function sanitizeLogFields(fields) {
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) return undefined;
+  try {
+    return sanitizeOutboundJsonValue(fields, 2);
+  } catch {
+    return { note: "[unserializable log fields]" };
+  }
+}
+
 function messageData(value) {
   return value && typeof value === "object" && "data" in value ? value.data : value;
 }
@@ -95,7 +191,7 @@ function closeTransferredPorts(ports) {
   for (const port of ports ?? []) port?.close?.();
 }
 
-function createTransportAdapter(port) {
+function createTransportAdapter(port, transferArrayBuffers) {
   const listeners = new Set();
   const handle = (event) => {
     const value = messageData(event);
@@ -106,7 +202,9 @@ function createTransportAdapter(port) {
   port.start?.();
   return {
     post(message, transfer = []) {
-      port.postMessage(message, transfer);
+      port.postMessage(message, transferArrayBuffers
+        ? transfer
+        : transfer.filter((item) => !(item instanceof ArrayBuffer)));
     },
     onMessage(listener) {
       listeners.add(listener);
@@ -177,27 +275,50 @@ function createHostClient(transport) {
   }
   function request(method, params, options = {}) {
     if (options.cancellationToken?.isCancellationRequested) return Promise.reject(new PluginError("cancelled", "Plugin request cancelled"));
+    let sanitizedParams;
+    if (params !== undefined) {
+      try {
+        sanitizedParams = sanitizeOutboundJsonValue(params, 1);
+      } catch (error) {
+        return Promise.reject(new PluginError(
+          "invalid_argument",
+          error instanceof Error ? error.message : "Plugin RPC parameters must be JSON values",
+        ));
+      }
+    }
     const id = nextId;
     nextId = nextId === Number.MAX_SAFE_INTEGER ? 0 : nextId + 1;
     return new Promise((resolve, reject) => {
       const cancellationId = options.cancellationToken ? `browser-${id}` : undefined;
       const pendingRequest = { resolve, reject };
-      pending.set(`${typeof id}:${String(id)}`, pendingRequest);
-      transport.post({
-        jsonrpc: "2.0",
-        id,
-        method,
-        params,
-        ...(cancellationId === undefined ? {} : { cancellationId }),
-        ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
-      });
+      const pendingKey = `${typeof id}:${String(id)}`;
+      pending.set(pendingKey, pendingRequest);
+      try {
+        transport.post({
+          jsonrpc: "2.0",
+          id,
+          method,
+          ...(sanitizedParams === undefined ? {} : { params: sanitizedParams }),
+          ...(cancellationId === undefined ? {} : { cancellationId }),
+          ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+        });
+      } catch (error) {
+        pending.delete(pendingKey);
+        reject(new PluginError("unavailable", error instanceof Error ? error.message : "Plugin host transport failed"));
+        return;
+      }
       pendingRequest.cancellation = options.cancellationToken?.onCancellationRequested(() => {
-        notify("$/cancelRequest", { cancellationId });
+        try { notify("$/cancelRequest", { cancellationId }); } catch {}
       });
     });
   }
   function notify(method, params) {
-    transport.post({ jsonrpc: "2.0", method, params });
+    const sanitizedParams = params === undefined ? undefined : sanitizeOutboundJsonValue(params, 1);
+    transport.post({
+      jsonrpc: "2.0",
+      method,
+      ...(sanitizedParams === undefined ? {} : { params: sanitizedParams }),
+    });
   }
   function close() {
     const error = new PluginError("unavailable", "Plugin host disconnected");
@@ -345,6 +466,56 @@ function createEmitter() {
   };
 }
 
+const FILE_CHUNK_BYTES = 2 * 1024 * 1024;
+const FILE_DIALOG_DEADLINE_MS = 300_000;
+const VIEW_OPEN_FEATURES = Object.freeze([
+  "views.host-drawn",
+  "views.vault-pages",
+  "views.terminal-sidebar",
+]);
+const VIEW_OPEN_MAX_PARAMS_BYTES = 16_384;
+
+function bytesToBase64(bytes) {
+  if (typeof Buffer === "function") return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+  let binary = "";
+  const step = 0x8000;
+  for (let offset = 0; offset < bytes.byteLength; offset += step) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + step));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(encoded) {
+  if (typeof Buffer === "function") {
+    const buf = Buffer.from(encoded, "base64");
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const binary = atob(encoded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function concatUint8Arrays(chunks, totalBytes) {
+  const out = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function toBytes(data, encoding) {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (typeof data === "string") {
+    if (encoding === "base64") return base64ToBytes(data);
+    return new TextEncoder().encode(data);
+  }
+  throw new PluginError("invalid_argument", "File data must be a Uint8Array, ArrayBuffer, or string");
+}
+
 function createPluginContext(config, client, runtimeApi) {
   const subscriptions = new DisposableStore();
   const storage = {
@@ -354,11 +525,18 @@ function createPluginContext(config, client, runtimeApi) {
       .then(() => undefined),
     delete: (key) => client.request("storage.delete", { key: assertStorageKey(key) })
       .then(() => undefined),
-    keys: () => client.request("storage.keys", {}).then((result) => result?.keys ?? []),
+    keys: (options) => client.request(
+      "storage.keys",
+      options?.prefix !== undefined ? { prefix: options.prefix } : {},
+    ).then((result) => result?.keys ?? []),
   };
+  const readOwnSecret = (key) => client.request("secrets.getPlaintext", { key: assertStorageKey(key) })
+    .then((result) => result?.found ? result.value : undefined);
   const secrets = {
     get: (key) => client.request("secrets.get", { key: assertStorageKey(key) })
       .then((result) => result?.found ? result.secret : undefined),
+    getPlaintext: readOwnSecret,
+    readOwn: readOwnSecret,
     set: (key, value) => client.request("secrets.set", {
       key: assertStorageKey(key),
       value,
@@ -369,40 +547,401 @@ function createPluginContext(config, client, runtimeApi) {
   const credentials = {
     createLease: (secret, options) => client.request("credentials.createLease", {
       secret: assertCredentialRef(secret),
-      operationId: options?.operationId,
-      purpose: options?.purpose,
+      ...(options?.operationId === undefined ? {} : { operationId: options.operationId }),
+      ...(options?.purpose === undefined ? {} : { purpose: options.purpose }),
       ...(options?.ttlMs === undefined ? {} : { ttlMs: options.ttlMs }),
     }),
   };
   const interact = (params) => client.request("ui.interact", params, { deadlineMs: PLUGIN_HOST_INTERACTION_LIMITS.timeoutMs })
     .then((result) => result.cancelled ? undefined : result.value);
+  const readFileHandleAll = async (handleId, options = {}) => {
+    const chunks = [];
+    let offset = 0;
+    let total = 0;
+    while (true) {
+      const page = await client.request("ui.readFileHandle", {
+        handleId,
+        offset,
+        length: FILE_CHUNK_BYTES,
+        encoding: "base64",
+      }, { deadlineMs: 60_000 });
+      const bytes = page.bytesRead > 0 ? base64ToBytes(page.data) : new Uint8Array(0);
+      if (bytes.byteLength > 0) {
+        chunks.push(bytes);
+        offset += bytes.byteLength;
+        total += bytes.byteLength;
+      }
+      if (page.eof || page.bytesRead === 0) break;
+    }
+    const merged = concatUint8Arrays(chunks, total);
+    return options?.readAs === "utf8" ? new TextDecoder().decode(merged) : merged;
+  };
+  const writeFileHandleAll = async (handleId, data, options = {}) => {
+    const bytes = toBytes(data, options?.encoding);
+    if (bytes.byteLength === 0) {
+      return client.request("ui.writeFileHandle", {
+        handleId, data: "", encoding: "base64", mode: "replace", commit: true,
+      }, { deadlineMs: 60_000 });
+    }
+    let lastResult;
+    for (let offset = 0; offset < bytes.byteLength; offset += FILE_CHUNK_BYTES) {
+      const end = Math.min(offset + FILE_CHUNK_BYTES, bytes.byteLength);
+      const slice = bytes.subarray(offset, end);
+      lastResult = await client.request("ui.writeFileHandle", {
+        handleId,
+        data: bytesToBase64(slice),
+        encoding: "base64",
+        mode: offset === 0 ? "replace" : "append",
+        commit: end >= bytes.byteLength,
+      }, { deadlineMs: 60_000 });
+    }
+    return { bytesWritten: bytes.byteLength, totalSize: lastResult?.totalSize ?? bytes.byteLength };
+  };
+  const materializeOpenedPayload = async (result, readAs) => {
+    if (result.streamed) {
+      return readFileHandleAll(result.handleId, { readAs });
+    }
+    if (readAs === "utf8") {
+      return result.encoding === "utf8" ? result.data : new TextDecoder().decode(base64ToBytes(result.data ?? ""));
+    }
+    return result.encoding === "base64" ? base64ToBytes(result.data ?? "") : new TextEncoder().encode(result.data ?? "");
+  };
   const ui = {
     quickPick: (title, items) => interact({ kind: "quickPick", title, items }),
     input: (title, initialValue) => interact({ kind: "input", title, ...(initialValue === undefined ? {} : { initialValue }) }),
+    confirm: (options) => interact({ kind: "confirm", ...options }).then((value) => value === true),
+    openExternalUrl: (options) => interact({ kind: "openExternalUrl", ...options }).then((value) => value === true),
+    openFile: async (options = {}) => {
+      const result = await client.request("ui.openFile", {
+        ...(options?.title === undefined ? {} : { title: options.title }),
+        ...(options?.filters === undefined ? {} : { filters: options.filters }),
+        ...(options?.readAs === undefined ? {} : { readAs: options.readAs }),
+        ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+      }, { deadlineMs: FILE_DIALOG_DEADLINE_MS });
+      if (result?.cancelled) return { cancelled: true };
+      const data = await materializeOpenedPayload(result, options?.readAs);
+      return {
+        cancelled: false,
+        name: result.name,
+        size: result.size,
+        handleId: result.handleId,
+        data,
+      };
+    },
+    saveFile: async (options = {}) => {
+      const bytes = options?.data === undefined ? new Uint8Array(0) : toBytes(options.data, options.encoding);
+      const baseReq = {
+        ...(options?.title === undefined ? {} : { title: options.title }),
+        ...(options?.defaultName === undefined ? {} : { defaultName: options.defaultName }),
+        ...(options?.filters === undefined ? {} : { filters: options.filters }),
+      };
+      if (bytes.byteLength <= FILE_CHUNK_BYTES) {
+        return client.request("ui.saveFile", {
+          ...baseReq,
+          data: bytesToBase64(bytes),
+          encoding: "base64",
+        }, { deadlineMs: FILE_DIALOG_DEADLINE_MS });
+      }
+      const opened = await client.request("ui.saveFile", {
+        ...baseReq,
+        deferredWrite: true,
+      }, { deadlineMs: FILE_DIALOG_DEADLINE_MS });
+      if (opened?.cancelled) return { cancelled: true };
+      const written = await writeFileHandleAll(opened.handleId, bytes);
+      return {
+        cancelled: false,
+        name: opened.name,
+        size: written.totalSize,
+        handleId: opened.handleId,
+      };
+    },
+    readFileHandle: readFileHandleAll,
+    writeFileHandle: writeFileHandleAll,
+    closeFileHandle: (handleId) => client.request("ui.closeFileHandle", { handleId }).then(() => undefined),
+    bindFileHandle: (handleId) => client.request("ui.bindFileHandle", { handleId }, { deadlineMs: 20_000 }),
+    reopenFileHandle: async (bindingToken, options = {}) => {
+      const result = await client.request("ui.reopenFileHandle", {
+        bindingToken,
+        ...(options?.readAs === undefined ? {} : { readAs: options.readAs }),
+        ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+      }, { deadlineMs: FILE_DIALOG_DEADLINE_MS });
+      if (!result?.found) return { found: false };
+      const data = await materializeOpenedPayload(result, options?.readAs);
+      return {
+        found: true,
+        name: result.name,
+        size: result.size,
+        handleId: result.handleId,
+        data,
+      };
+    },
+    revokeFileBinding: (bindingToken) => client.request("ui.revokeFileBinding", { bindingToken }, { deadlineMs: 20_000 }).then(() => undefined),
   };
-  const vault = Object.fromEntries(["selectHosts", "requestHostDraft", "requestConnect"].map((method) => [
-    method, (params) => client.request(`vault.${method}`, params, { deadlineMs: PLUGIN_HOST_INTERACTION_LIMITS.timeoutMs }),
-  ]));
+  const vaultSftp = {
+    listDir: (params, cancellationToken) => {
+      if (!config.enabledFeatures?.includes("vault.host-sftp")) return Promise.reject(new PluginError("unsupported", "Host SFTP feature is not enabled"));
+      return client.request("vault.sftp.listDir", params, { cancellationToken, deadlineMs: 35_000 });
+    },
+    stat: (params, cancellationToken) => {
+      if (!config.enabledFeatures?.includes("vault.host-sftp")) return Promise.reject(new PluginError("unsupported", "Host SFTP feature is not enabled"));
+      return client.request("vault.sftp.stat", params, { cancellationToken, deadlineMs: 35_000 });
+    },
+    readFile: (params, cancellationToken) => {
+      if (!config.enabledFeatures?.includes("vault.host-sftp")) return Promise.reject(new PluginError("unsupported", "Host SFTP feature is not enabled"));
+      return client.request("vault.sftp.readFile", params, { cancellationToken, deadlineMs: 35_000 });
+    },
+    writeFile: (params, cancellationToken) => {
+      if (!config.enabledFeatures?.includes("vault.host-sftp")) return Promise.reject(new PluginError("unsupported", "Host SFTP feature is not enabled"));
+      return client.request("vault.sftp.writeFile", params, { cancellationToken, deadlineMs: 35_000 });
+    },
+    mkdir: (params, cancellationToken) => {
+      if (!config.enabledFeatures?.includes("vault.host-sftp")) return Promise.reject(new PluginError("unsupported", "Host SFTP feature is not enabled"));
+      return client.request("vault.sftp.mkdir", params, { cancellationToken, deadlineMs: 35_000 });
+    },
+    delete: (params, cancellationToken) => {
+      if (!config.enabledFeatures?.includes("vault.host-sftp")) return Promise.reject(new PluginError("unsupported", "Host SFTP feature is not enabled"));
+      return client.request("vault.sftp.delete", params, { cancellationToken, deadlineMs: 35_000 });
+    },
+  };
+  const vault = {
+    ...Object.fromEntries(["selectHosts", "requestHostDraft", "requestConnect"].map((method) => [
+      method, (params) => client.request(`vault.${method}`, params, { deadlineMs: PLUGIN_HOST_INTERACTION_LIMITS.timeoutMs }),
+    ])),
+    resolveHostBindings: (params) => client.request("vault.resolveHostBindings", params, { deadlineMs: 20_000 }),
+    execHostCommand: (params, cancellationToken) => {
+      if (!config.enabledFeatures?.includes("vault.host-exec")) {
+        return Promise.reject(new PluginError("unsupported", "Host SSH exec feature is not enabled"));
+      }
+      const timeoutMs = Number.isSafeInteger(params?.timeoutMs) ? params.timeoutMs : 10_000;
+      return client.request("vault.execHostCommand", params, {
+        cancellationToken,
+        deadlineMs: Math.min(Math.max(timeoutMs, 1_000) + 20_000, 50_000),
+      });
+    },
+    probeHost: (params, cancellationToken) => {
+      if (!config.enabledFeatures?.includes("vault.host-probe")) {
+        return Promise.reject(new PluginError("unsupported", "Host probe feature is not enabled"));
+      }
+      const timeoutMs = Number.isSafeInteger(params?.timeoutMs) ? params.timeoutMs : 5_000;
+      return client.request("vault.probeHost", params, {
+        cancellationToken,
+        deadlineMs: Math.min(Math.max(timeoutMs, 1_000) + 10_000, 25_000),
+      });
+    },
+    sftp: vaultSftp,
+    listGroups: () => client.request("vault.listGroups", {}),
+    updateHostNotes: (params) => client.request("vault.updateHostNotes", params),
+    updateHostTags: (params) => client.request("vault.updateHostTags", params),
+    revokeHostBinding: (hostBindingToken) => client.request("vault.revokeHostBinding", { hostBindingToken }),
+  };
+  const portForward = {
+    list: () => {
+      if (!config.enabledFeatures?.includes("vault.port-forwarding")) return Promise.reject(new PluginError("unsupported", "Port forwarding feature is not enabled"));
+      return client.request("portForward.list", {});
+    },
+    create: (params) => {
+      if (!config.enabledFeatures?.includes("vault.port-forwarding")) return Promise.reject(new PluginError("unsupported", "Port forwarding feature is not enabled"));
+      return client.request("portForward.create", params);
+    },
+    start: (params) => {
+      if (!config.enabledFeatures?.includes("vault.port-forwarding")) return Promise.reject(new PluginError("unsupported", "Port forwarding feature is not enabled"));
+      return client.request("portForward.start", params, { deadlineMs: 30_000 });
+    },
+    stop: (params) => {
+      if (!config.enabledFeatures?.includes("vault.port-forwarding")) return Promise.reject(new PluginError("unsupported", "Port forwarding feature is not enabled"));
+      return client.request("portForward.stop", params);
+    },
+    delete: (params) => {
+      if (!config.enabledFeatures?.includes("vault.port-forwarding")) return Promise.reject(new PluginError("unsupported", "Port forwarding feature is not enabled"));
+      return client.request("portForward.delete", params);
+    },
+  };
+  const snippets = {
+    list: (params) => {
+      if (!config.enabledFeatures?.includes("vault.snippets")) return Promise.reject(new PluginError("unsupported", "Snippets feature is not enabled"));
+      return client.request("snippets.list", params ?? {});
+    },
+    get: (params) => {
+      if (!config.enabledFeatures?.includes("vault.snippets")) return Promise.reject(new PluginError("unsupported", "Snippets feature is not enabled"));
+      return client.request("snippets.get", params);
+    },
+    save: (params) => {
+      if (!config.enabledFeatures?.includes("vault.snippets")) return Promise.reject(new PluginError("unsupported", "Snippets feature is not enabled"));
+      return client.request("snippets.save", params);
+    },
+    delete: (params) => {
+      if (!config.enabledFeatures?.includes("vault.snippets")) return Promise.reject(new PluginError("unsupported", "Snippets feature is not enabled"));
+      return client.request("snippets.delete", params);
+    },
+  };
+  const workspace = {
+    listTabs: () => {
+      if (!config.enabledFeatures?.includes("workspace.tabs")) return Promise.reject(new PluginError("unsupported", "Workspace tabs feature is not enabled"));
+      return client.request("workspace.listTabs", {});
+    },
+    focusTab: (params) => {
+      if (!config.enabledFeatures?.includes("workspace.tabs")) return Promise.reject(new PluginError("unsupported", "Workspace tabs feature is not enabled"));
+      return client.request("workspace.focusTab", params);
+    },
+  };
   const clipboard = {
     readText: (title) => interact({ kind: "clipboard.read", title }),
     writeText: (text, title) => interact({ kind: "clipboard.write", title, text }).then((value) => value === true),
   };
   const network = {
+    connectViaHost: (request, cancellationToken) => connectByteStream({ client, streams: runtimeApi.streams, subscriptions,
+      enabledFeatures: config.enabledFeatures }, request, cancellationToken, true),
     connect: (request, cancellationToken) => connectByteStream({ client, streams: runtimeApi.streams, subscriptions,
       enabledFeatures: config.enabledFeatures }, request, cancellationToken),
     request: (request) => client.request("network.request", request, {
       deadlineMs: forwardedDeadline(request?.timeoutMs, 300_000),
     }),
   };
-  const ai = Object.fromEntries(["openChat", "startTurn", "readTurn", "stopTurn", "closeChat"].map((operation) => [
-    operation, (params) => client.request(`ai.${operation}`, params, operation === "readTurn" ? { deadlineMs: 65_000 } : {}),
+  const aiBase = Object.fromEntries(["openChat", "startTurn", "readTurn", "stopTurn", "closeChat"].map((operation) => [
+    operation, (params) => client.request(`ai.${operation}`, params, { deadlineMs: 65_000 }),
   ]));
+  const ai = {
+    ...aiBase,
+    async registerTools(tools, executor, options = {}) {
+      if (!config.enabledFeatures?.includes("ai.sidebar-tools")) {
+        throw new PluginError("unsupported", "AI sidebar tools feature is not enabled");
+      }
+      if (!Array.isArray(tools)) {
+        throw new PluginError("invalid_argument", "Plugin AI tools must be an array");
+      }
+      if (typeof executor !== "function") {
+        throw new PluginError("invalid_argument", "Plugin AI tool executor must be a function");
+      }
+      const viewId = options?.viewId !== undefined
+        ? assertOwnedContributionId(config.pluginId, options.viewId, "Plugin view")
+        : undefined;
+      const scopeKey = viewId ?? "*";
+      const normalizedTools = tools.map((toolDef) => {
+        if (!toolDef || typeof toolDef !== "object" || Array.isArray(toolDef)) {
+          throw new PluginError("invalid_argument", "Plugin AI tool definition must be an object");
+        }
+        const toolViewId = toolDef.viewId !== undefined
+          ? assertOwnedContributionId(config.pluginId, toolDef.viewId, "Plugin view")
+          : undefined;
+        return {
+          ...toolDef,
+          ...(toolViewId ? { viewId: toolViewId } : {}),
+        };
+      });
+      const prevBucket = runtimeApi.aiToolBuckets.get(scopeKey);
+      const prevExecutors = new Map();
+      if (prevBucket) {
+        for (const name of prevBucket.names) {
+          const existing = runtimeApi.aiToolExecutors.get(name);
+          if (existing?.scopeKey === scopeKey) {
+            prevExecutors.set(name, existing);
+            runtimeApi.aiToolExecutors.delete(name);
+          }
+        }
+      }
+      const names = normalizedTools.map((toolDef) => toolDef.name);
+      const token = Symbol("aiToolRegistration");
+      const displacedExecutors = new Map();
+      runtimeApi.aiToolBuckets.set(scopeKey, { token, names });
+      for (const name of names) {
+        if (runtimeApi.aiToolExecutors.has(name)) {
+          displacedExecutors.set(name, runtimeApi.aiToolExecutors.get(name));
+        }
+        runtimeApi.aiToolExecutors.set(name, { scopeKey, token, executor });
+      }
+      try {
+        await client.request("ai.registerTools", {
+          ...(viewId ? { viewId } : {}),
+          tools: normalizedTools,
+        });
+      } catch (error) {
+        if (runtimeApi.aiToolBuckets.get(scopeKey)?.token === token) {
+          if (prevBucket) runtimeApi.aiToolBuckets.set(scopeKey, prevBucket);
+          else runtimeApi.aiToolBuckets.delete(scopeKey);
+          for (const name of names) {
+            if (runtimeApi.aiToolExecutors.get(name)?.token === token) {
+              runtimeApi.aiToolExecutors.delete(name);
+            }
+          }
+          for (const [name, entry] of displacedExecutors) {
+            if (!runtimeApi.aiToolExecutors.has(name)) runtimeApi.aiToolExecutors.set(name, entry);
+          }
+          for (const [name, entry] of prevExecutors) {
+            if (!runtimeApi.aiToolExecutors.has(name)) runtimeApi.aiToolExecutors.set(name, entry);
+          }
+        }
+        throw error;
+      }
+      let disposed = false;
+      return Object.freeze({
+        dispose() {
+          if (disposed) return;
+          disposed = true;
+          const current = runtimeApi.aiToolBuckets.get(scopeKey);
+          if (current?.token !== token) return;
+          runtimeApi.aiToolBuckets.delete(scopeKey);
+          for (const name of names) {
+            if (runtimeApi.aiToolExecutors.get(name)?.token === token) {
+              runtimeApi.aiToolExecutors.delete(name);
+            }
+          }
+          void client.request("ai.registerTools", {
+            ...(viewId ? { viewId } : {}),
+            tools: [],
+          }).catch(() => {});
+        },
+      });
+    },
+    setContext(params) {
+      if (!config.enabledFeatures?.includes("ai.sidebar-tools")) {
+        return Promise.reject(new PluginError("unsupported", "AI sidebar tools feature is not enabled"));
+      }
+      if (!params || typeof params !== "object" || Array.isArray(params)) {
+        return Promise.reject(new PluginError("invalid_argument", "Plugin AI context must be an object"));
+      }
+      const viewId = assertOwnedContributionId(config.pluginId, params.viewId, "Plugin view");
+      return client.request("ai.setContext", { ...params, viewId }).then(() => undefined);
+    },
+    clearContext(viewId) {
+      if (!config.enabledFeatures?.includes("ai.sidebar-tools")) {
+        return Promise.reject(new PluginError("unsupported", "AI sidebar tools feature is not enabled"));
+      }
+      const ownedViewId = assertOwnedContributionId(config.pluginId, viewId, "Plugin view");
+      return client.request("ai.setContext", { viewId: ownedViewId }).then(() => undefined);
+    },
+    openSidebar(params = {}) {
+      if (!config.enabledFeatures?.includes("ai.sidebar-tools")) {
+        return Promise.reject(new PluginError("unsupported", "AI sidebar tools feature is not enabled"));
+      }
+      const normalized = params && typeof params === "object" && !Array.isArray(params) ? params : {};
+      const viewId = normalized.viewId !== undefined
+        ? assertOwnedContributionId(config.pluginId, normalized.viewId, "Plugin view")
+        : undefined;
+      return client.request("ai.openSidebar", {
+        ...normalized,
+        ...(viewId ? { viewId } : {}),
+      }).then(() => undefined);
+    },
+    closeSidebar(params = {}) {
+      if (!config.enabledFeatures?.includes("ai.sidebar-tools")) {
+        return Promise.reject(new PluginError("unsupported", "AI sidebar tools feature is not enabled"));
+      }
+      const normalized = params && typeof params === "object" && !Array.isArray(params) ? params : {};
+      const viewId = normalized.viewId !== undefined
+        ? assertOwnedContributionId(config.pluginId, normalized.viewId, "Plugin view")
+        : undefined;
+      return client.request("ai.closeSidebar", {
+        ...normalized,
+        ...(viewId ? { viewId } : {}),
+      }).then(() => undefined);
+    },
+  };
   const selectedContext = {
     list: (params) => client.request("context.selected.list", params),
     read: (params) => client.request("context.selected.read", params),
   };
   const agent = Object.fromEntries(["listBackends", "selectTargets", "listChats", "openChat", "send", "read", "history", "stop", "closeChat"].map((operation) => [
-    operation, (params) => client.request(`agent.${operation}`, params, operation === "read" ? { deadlineMs: 65_000 } : {}),
+    operation, (params) => client.request(`agent.${operation}`, params, { deadlineMs: 65_000 }),
   ]));
   const filesystem = {
     readFile: (filePath, options = {}) => client.request("filesystem.readFile", {
@@ -518,13 +1057,69 @@ function createPluginContext(config, client, runtimeApi) {
     }),
     getState: (viewId, scopeId) => client.request("views.getState", {
       viewId: assertOwnedContributionId(config.pluginId, viewId, "Plugin view"),
-      scopeId,
+      ...(scopeId === undefined ? {} : { scopeId }),
     }).then((result) => result?.state),
     setState: (viewId, scopeId, state) => client.request("views.setState", {
       viewId: assertOwnedContributionId(config.pluginId, viewId, "Plugin view"),
       scopeId,
       state,
     }).then(() => undefined),
+    setBadge(viewOrBadge, maybeBadge) {
+      let params;
+      if (typeof viewOrBadge === "string") {
+        const viewId = assertOwnedContributionId(config.pluginId, viewOrBadge, "Plugin view");
+        if (maybeBadge === null || maybeBadge === undefined) {
+          params = { viewId, count: null, text: null, dot: false, tooltip: null };
+        } else if (typeof maybeBadge === "object" && !Array.isArray(maybeBadge)) {
+          params = { ...maybeBadge, viewId };
+        } else {
+          return Promise.reject(new PluginError("invalid_argument", "Plugin view badge must be an object or null"));
+        }
+      } else if (viewOrBadge && typeof viewOrBadge === "object" && !Array.isArray(viewOrBadge)) {
+        const viewId = assertOwnedContributionId(config.pluginId, viewOrBadge.viewId, "Plugin view");
+        params = { ...viewOrBadge, viewId };
+      } else {
+        return Promise.reject(new PluginError("invalid_argument", "Plugin view badge must be an object"));
+      }
+      return client.request("views.setBadge", params).then(() => undefined);
+    },
+    async open(options) {
+      if (!VIEW_OPEN_FEATURES.some((feature) => config.enabledFeatures?.includes(feature))) {
+        throw new PluginError(
+          "unsupported",
+          "Required view feature is not enabled: views.host-drawn, views.vault-pages, or views.terminal-sidebar",
+        );
+      }
+      if (!options || typeof options !== "object" || Array.isArray(options)) {
+        throw new PluginError("invalid_argument", "Plugin view open parameters must be an object");
+      }
+      for (const key of Object.keys(options)) {
+        if (key !== "viewId" && key !== "params") {
+          throw new PluginError("invalid_argument", `Unknown plugin view open parameter: ${key}`);
+        }
+      }
+      const viewId = assertOwnedContributionId(config.pluginId, options.viewId, "Plugin view");
+      const hasParams = Object.hasOwn(options, "params") && options.params !== undefined;
+      if (hasParams) {
+        let serialized;
+        try {
+          serialized = JSON.stringify(options.params);
+        } catch {
+          throw new PluginError("invalid_argument", "Plugin view open params must be valid JSON");
+        }
+        if (serialized === undefined) {
+          throw new PluginError("invalid_argument", "Plugin view open params must be valid JSON");
+        }
+        if (new TextEncoder().encode(serialized).byteLength > VIEW_OPEN_MAX_PARAMS_BYTES) {
+          throw new PluginError("invalid_argument", `Plugin view open params exceed ${VIEW_OPEN_MAX_PARAMS_BYTES} bytes`);
+        }
+      }
+      const result = await client.request("views.open", {
+        viewId,
+        ...(hasParams ? { params: options.params } : {}),
+      });
+      return Object.freeze(result);
+    },
   };
   const providers = {
     register(providerId, kind, handler) {
@@ -554,6 +1149,22 @@ function createPluginContext(config, client, runtimeApi) {
       if (!config.enabledFeatures?.includes("terminal.input-drafts")) return Promise.reject(new Error("Terminal input drafts are unsupported"));
       return interact({ kind: "terminal.input.propose", handle, text, title }).then((value) => value === true);
     },
+    listSessions: () => {
+      if (!config.enabledFeatures?.includes("terminal.session-control")) return Promise.reject(new PluginError("unsupported", "Terminal session control is not enabled"));
+      return client.request("terminals.listSessions", {});
+    },
+    readScreen: (params) => {
+      if (!config.enabledFeatures?.includes("terminal.session-control")) return Promise.reject(new PluginError("unsupported", "Terminal session control is not enabled"));
+      return client.request("terminals.readScreen", params);
+    },
+    sendInput: (params) => {
+      if (!config.enabledFeatures?.includes("terminal.session-control")) return Promise.reject(new PluginError("unsupported", "Terminal session control is not enabled"));
+      return client.request("terminals.sendInput", params);
+    },
+    openLocal: () => {
+      if (!config.enabledFeatures?.includes("terminal.session-control")) return Promise.reject(new PluginError("unsupported", "Terminal session control is not enabled"));
+      return client.request("terminals.openLocal", {});
+    },
     onDidChange: runtimeApi.terminalEvents.event,
   };
   const environment = {
@@ -566,11 +1177,18 @@ function createPluginContext(config, client, runtimeApi) {
   };
   const logger = Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [
     level,
-    (message, fields) => client.notify("log.write", {
-      level,
-      message: String(message).slice(0, 2_048),
-      ...(fields === undefined ? {} : { fields }),
-    }),
+    (message, fields) => {
+      const safeFields = sanitizeLogFields(fields);
+      try {
+        client.notify("log.write", {
+          level,
+          message: String(message).slice(0, 2_048),
+          ...(safeFields === undefined ? {} : { fields: safeFields }),
+        });
+      } catch {
+        // Ignore logging transport errors inside runtime error handlers.
+      }
+    },
   ]));
   return {
     pluginId: config.pluginId,
@@ -594,6 +1212,9 @@ function createPluginContext(config, client, runtimeApi) {
     selectedContext,
     ui,
     vault,
+    portForward,
+    snippets,
+    workspace,
     clipboard,
     filesystem,
     companions,
@@ -606,9 +1227,10 @@ export async function startPluginRuntime({
   port,
   config,
   loadPlugin,
+  transferArrayBuffers = true,
   loadTerminalInterceptorTransport: loadTerminalInterceptorTransportForRuntime = loadTerminalInterceptorTransport,
 }) {
-  const transport = createTransportAdapter(port);
+  const transport = createTransportAdapter(port, transferArrayBuffers);
   const client = createHostClient(transport);
   const cancellation = new Map();
   let plugin;
@@ -618,6 +1240,8 @@ export async function startPluginRuntime({
   const runtimeApi = {
     commandHandlers: new Map(),
     providerHandlers: new Map(),
+    aiToolBuckets: new Map(),
+    aiToolExecutors: new Map(),
     settingsChanged: createEmitter(),
     environmentChanged: createEmitter(),
     terminalEvents: createEmitter(),
@@ -662,8 +1286,11 @@ export async function startPluginRuntime({
     if (message.method === "plugin.deactivate") {
       if (!deactivated) {
         deactivated = true;
-        await plugin.deactivate?.();
-        context?.subscriptions.dispose();
+        try {
+          await plugin.deactivate?.();
+        } finally {
+          context?.subscriptions.dispose();
+        }
       }
       return null;
     }
@@ -686,6 +1313,27 @@ export async function startPluginRuntime({
       const handler = runtimeApi.commandHandlers.get(command);
       if (!handler) throw new PluginError("failed_precondition", `Plugin command has no registered handler: ${command}`);
       return await handler(message.params?.args, message.params?.invocation);
+    }
+    if (message.method === "plugin.ai.invokeTool") {
+      if (!activated || !context) throw new PluginError("failed_precondition", "Plugin is not activated");
+      const toolName = message.params?.toolName;
+      if (typeof toolName !== "string" || !/^[a-z][a-z0-9_]{0,47}$/u.test(toolName)) {
+        throw new PluginError("invalid_argument", "Plugin AI tool name is invalid");
+      }
+      const entry = runtimeApi.aiToolExecutors.get(toolName);
+      if (!entry || typeof entry.executor !== "function") {
+        throw new PluginError("not_found", `Plugin AI tool has no registered executor: ${toolName}`);
+      }
+      const rawArgs = message.params?.args;
+      const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+        ? freezeRuntimeJson(rawArgs)
+        : Object.freeze({});
+      const meta = Object.freeze({
+        ...(typeof message.params?.viewId === "string" ? { viewId: message.params.viewId } : {}),
+        ...(typeof message.params?.chatSessionId === "string" ? { chatSessionId: message.params.chatSessionId } : {}),
+        cancellationToken,
+      });
+      return await entry.executor(toolName, args, meta);
     }
     if (message.method === "provider.invoke") {
       if (!activated || !context) throw new PluginError("failed_precondition", "Plugin is not activated");
@@ -968,16 +1616,33 @@ export async function startPluginRuntime({
     const cancellationId = message.cancellationId;
     const source = new CancellationTokenSource();
     if (cancellationId) cancellation.set(cancellationId, source);
-    void handleRequest(message, source.token, ports).then(
-      (result) => transport.post({
-        jsonrpc: "2.0",
-        id: message.id,
-        result: result === undefined ? null : result,
-      }),
-      (error) => {
-        const rpcError = normalizeError(error);
+    const sendRpcFailure = (error) => {
+      const rpcError = normalizeError(error);
+      try {
         transport.post(makeRpcFailure(message.id, rpcError.code, rpcError.message, rpcError.data));
+      } catch {}
+    };
+    void handleRequest(message, source.token, ports).then(
+      (result) => {
+        let safeResult;
+        try {
+          safeResult = result === undefined ? null : sanitizeOutboundJsonValue(result, 1);
+        } catch (error) {
+          sendRpcFailure(new PluginError(
+            "internal",
+            error instanceof Error ? error.message : "Plugin RPC result must be a JSON value",
+          ));
+          return;
+        }
+        try {
+          transport.post({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: safeResult,
+          });
+        } catch {}
       },
+      sendRpcFailure,
     ).finally(() => {
       if (cancellationId) cancellation.delete(cancellationId);
       source.dispose();
@@ -991,6 +1656,8 @@ export async function startPluginRuntime({
       for (const source of cancellation.values()) source.cancel();
       runtimeApi.commandHandlers.clear();
       runtimeApi.providerHandlers.clear();
+      runtimeApi.aiToolBuckets.clear();
+      runtimeApi.aiToolExecutors.clear();
       runtimeApi.settingsChanged.clear();
       runtimeApi.environmentChanged.clear();
       runtimeApi.terminalEvents.clear();
@@ -1000,8 +1667,12 @@ export async function startPluginRuntime({
       for (const emitter of runtimeApi.viewMessages.values()) emitter.clear();
       cancellation.clear();
       if (!deactivated) {
-        await plugin.deactivate?.();
-        context?.subscriptions.dispose();
+        deactivated = true;
+        try {
+          await plugin.deactivate?.();
+        } finally {
+          context?.subscriptions.dispose();
+        }
       }
       transport.close();
     },

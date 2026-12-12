@@ -2,17 +2,22 @@ import React from 'react';
 
 import type { useI18n } from '../../application/i18n/I18nProvider';
 import type { Host, TerminalSession } from '../../types';
+import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import { ContextMenuContent, ContextMenuItem } from '../ui/context-menu';
 
 type TranslateFn = ReturnType<typeof useI18n>['t'];
 
 interface SessionTabContextMenuContentProps {
   sessionId: string;
+  closeShortcutAction?: 'closeTab' | 'closeSession';
   onCloseSession: (sessionId: string) => void;
   onCopySession?: (sessionId: string) => void;
   /** Duplicate the session with a brand-new connection (fresh auth, e.g. a new bastion login). */
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow?: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string) => void;
+  /** Move this live session into its own window (no reconnect). */
+  onMoveSessionToNewWindow?: (sessionId: string) => void;
   onDetachSession?: (sessionId: string) => void;
   onReconnectSession: (sessionId: string) => void;
   sessionStatus: TerminalSession['status'];
@@ -27,10 +32,13 @@ interface SessionTabContextMenuContentProps {
 
 export function SessionTabContextMenuContent({
   sessionId,
+  closeShortcutAction,
   onCloseSession,
   onCopySession,
   onDuplicateSession,
   onCopySessionToNewWindow,
+  onMoveSessionToNewWindow,
+  onConvertSessionToWorkspace,
   onDetachSession,
   onReconnectSession,
   sessionStatus,
@@ -51,6 +59,19 @@ export function SessionTabContextMenuContent({
       {onCopySessionToNewWindow && (
         <ContextMenuItem onClick={() => onCopySessionToNewWindow(sessionId)}>
           {t('tabs.copyTabToNewWindow')}
+        </ContextMenuItem>
+      )}
+      {onConvertSessionToWorkspace && (
+        <ContextMenuItem onClick={() => onConvertSessionToWorkspace(sessionId)}>
+          {t('tabs.convertToWorkspace')}
+        </ContextMenuItem>
+      )}
+      {onMoveSessionToNewWindow && (
+        <ContextMenuItem
+          disabled={sessionStatus !== 'connected'}
+          onClick={() => onMoveSessionToNewWindow(sessionId)}
+        >
+          {t('tabs.moveTabToNewWindow')}
         </ContextMenuItem>
       )}
       {onDuplicateSession && (
@@ -79,6 +100,7 @@ export function SessionTabContextMenuContent({
       </ContextMenuItem>
       <ContextMenuItem className="text-destructive" onClick={() => onCloseSession(sessionId)}>
         {t('common.close')}
+        {closeShortcutAction && <BoundMenuShortcut action={closeShortcutAction} />}
       </ContextMenuItem>
       {renderBulkCloseItems?.(sessionId)}
     </ContextMenuContent>

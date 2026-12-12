@@ -30,11 +30,12 @@ test('landing rows expose real sources/status/settings and quick toggles preserv
   }] as NetcattyInstalledPlugin[];
   const changes: Array<[string, boolean]> = [];
   const opened: Array<string | null> = [];
+  const detailsOpened: string[] = [];
   let refreshes = 0;
   const manager = { plugins, available: true, statusKnown: true, busy: false, error: null as string | null, credentialStorageAvailable: true,
     async refresh() { refreshes++; }, async setEnabled(id: string, enabled: boolean) { changes.push([id, enabled]); }, async importPackage() {}, async uninstall() {} };
   Object.assign(dom.window, { netcatty: { async getPluginLogStatus() { return { saveToDisk: false, verbose: false, droppedRecords: 0, writeErrors: 0, pendingBytes: 0, maxBytes: 3145728, retentionDays: 7 }; } } });
-  const render = async (value = manager, settingsAvailable = new Set(['com.example.alpha'])) => act(async () => root.render(<I18nProvider locale="en"><PluginSettingsLanding manager={value} settingsAvailable={settingsAvailable} onManage={(id) => opened.push(id)} /></I18nProvider>));
+  const render = async (value = manager, settingsAvailable = new Set(['com.example.alpha'])) => act(async () => root.render(<I18nProvider locale="en"><PluginSettingsLanding manager={value} settingsAvailable={settingsAvailable} onManage={(id) => opened.push(id)} onOpenDetail={(id) => detailsOpened.push(id)} /></I18nProvider>));
   const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === label)!;
   const byLabel = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
   try {
@@ -52,7 +53,8 @@ test('landing rows expose real sources/status/settings and quick toggles preserv
     assert.ok(content.classList.contains('min-w-0'));
     assert.equal(content.firstElementChild?.querySelector('[title="Alpha"]')?.textContent, 'Alpha');
     assert.ok(content.firstElementChild?.classList.contains('text-sm'), 'title remains 14px');
-    assert.equal(content.lastElementChild?.textContent, 'Synthetic description');
+    assert.equal(content.lastElementChild, sourceRows[0], 'landing rows omit verbose description text');
+    assert.doesNotMatch(installedSection().textContent!, /Synthetic description/);
     assert.ok(content.classList.contains('text-xs'), 'metadata and description remain 12px');
     assert.ok(!content.parentElement?.classList.contains('mt-0.5'), 'shared SettingRow margin does not compress the local stack');
     const thirdParty = sourceRows[1].querySelector<HTMLElement>('[data-plugin-source]')!;
@@ -63,6 +65,8 @@ test('landing rows expose real sources/status/settings and quick toggles preserv
     await act(async () => button('Browse').click());
     await act(async () => byLabel('Settings for Alpha').click());
     assert.deepEqual(opened, [null, 'com.example.alpha']);
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-plugin-open-detail="com.example.alpha"]')!.click());
+    assert.deepEqual(detailsOpened, ['com.example.alpha']);
     await act(async () => byLabel('Disable Alpha').click());
     assert.deepEqual(changes, [['com.example.alpha', false]]);
     assert.equal(byLabel('Disable Alpha').getAttribute('aria-checked'), 'true', 'no optimistic flip before host approval');

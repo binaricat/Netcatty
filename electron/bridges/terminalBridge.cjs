@@ -13,14 +13,31 @@ const { promisify } = require("node:util");
 const { StringDecoder } = require("node:string_decoder");
 const { ensureNodePtySpawnHelperExecutable } = require("./nodePtySpawnHelperPermissions.cjs");
 const { createTerminalFlowPauseArbiter } = require("./terminalFlowPauseArbiter.cjs");
+const { registerWorkerHandle } = require("./workerIpcProxy.cjs");
 
-ensureNodePtySpawnHelperExecutable();
+const isElectronRuntime = Boolean(process.versions?.electron);
 
 const terminalFlowPauseArbiter = createTerminalFlowPauseArbiter();
 const trackedFlowPauseSenders = new WeakSet();
 
-const pty = require("node-pty");
-const { SerialPort } = require("serialport");
+let _pty = null;
+let _serialPort = null;
+if (!isElectronRuntime) {
+  ensureNodePtySpawnHelperExecutable();
+  _pty = require("node-pty");
+  ({ SerialPort: _serialPort } = require("serialport"));
+}
+function getPty() {
+  if (!_pty) {
+    ensureNodePtySpawnHelperExecutable();
+    _pty = require("node-pty");
+  }
+  return _pty;
+}
+function getSerialPort() {
+  if (!_serialPort) ({ SerialPort: _serialPort } = require("serialport"));
+  return _serialPort;
+}
 const { createSerialTransport } = require("./serialNamedPipe.cjs");
 const {
   configureTerminalSessionDataEmitter,
@@ -52,17 +69,38 @@ const {
   stashPendingInterruptOutputMeta,
   takePendingInterruptOutputMeta,
 } = require("./terminalInterruptOutputGate.cjs");
-const iconv = require("iconv-lite");
+let _iconv = null;
+function getIconv() {
+  if (!_iconv) _iconv = require("iconv-lite");
+  return _iconv;
+}
 const ptyProcessTree = require("./ptyProcessTree.cjs");
 
 const sessionLogStreamManager = require("./sessionLogStreamManager.cjs");
-const { detectShellKind } = require("./ai/ptyExec.cjs");
-const { stripAnsi, trackSessionIdlePrompt } = require("./ai/shellUtils.cjs");
+let _ptyExecHelpers = null;
+const detectShellKind = (...args) => (_ptyExecHelpers ??= require("./ai/ptyExecHelpers.cjs")).detectShellKind(...args);
+let _shellUtils = null;
+function getShellUtils() {
+  if (!_shellUtils) _shellUtils = require("./ai/shellUtils.cjs");
+  return _shellUtils;
+}
+const stripAnsi = (...args) => getShellUtils().stripAnsi(...args);
+const trackSessionIdlePrompt = (...args) => getShellUtils().trackSessionIdlePrompt(...args);
+const bumpSessionReadinessGeneration = (...args) => getShellUtils().bumpSessionReadinessGeneration(...args);
 const { createZmodemSentry } = require("./zmodemHelper.cjs");
 const { discoverShells } = require("./shellDiscovery.cjs");
 const { isWindowsAppExecutionAliasPath } = require("../../lib/localShell.cjs");
-const moshHandshake = require("./moshHandshake.cjs");
+let _moshHandshake = null;
+function getMoshHandshake() {
+  if (!_moshHandshake) _moshHandshake = require("./moshHandshake.cjs");
+  return _moshHandshake;
+}
 const tempDirBridge = require("./tempDirBridge.cjs");
+const { preparePowerShellDirectoryIntegration } = require('./powerShellDirectoryIntegration.cjs');
+const { prepareCmdDirectoryIntegration } = require('./cmdDirectoryIntegration.cjs');
+const { prepareGitBashDirectoryIntegration } = require('./gitBashDirectoryIntegration.cjs');
+const { prepareCygwinDirectoryIntegration } = require('./cygwinDirectoryIntegration.cjs');
+const { prepareWslDirectoryIntegration } = require('./wslDirectoryIntegration.cjs');
 const { createTelnetAutoLogin, isAutoLoginWakeInput } = require("./telnetAutoLogin.cjs");
 const telnetProtocol = require("./telnetProtocol.cjs");
 const { createPtyOutputBuffer } = require("./ptyOutputBuffer.cjs");
@@ -71,11 +109,14 @@ const { releaseConnectionRef } = require("./sshConnectionPool.cjs");
 const { normalizeTerminalEncoding, encodeTerminalInput, expandSerialBackspace } = require("./terminalEncoding.cjs");
 const { isTerminalReportSequence } = require("./terminalReportSequence.cjs");
 const { receiveYmodemFiles, sendYmodemCancel, sendYmodemFile } = require("./ymodemTransfer.cjs");
-const {
-  getNativeOpenSshAgentSocket,
-  getNativeOpenSshForwardingAgentSocket,
-  prepareSystemSshAgentForAuth,
-} = require("./sshAuthHelper.cjs");
+let _sshAuthHelper = null;
+function getSshAuthHelper() {
+  if (!_sshAuthHelper) _sshAuthHelper = require("./sshAuthHelper.cjs");
+  return _sshAuthHelper;
+}
+const getNativeOpenSshAgentSocket = (...args) => getSshAuthHelper().getNativeOpenSshAgentSocket(...args);
+const getNativeOpenSshForwardingAgentSocket = (...args) => getSshAuthHelper().getNativeOpenSshForwardingAgentSocket(...args);
+const prepareSystemSshAgentForAuth = (...args) => getSshAuthHelper().prepareSystemSshAgentForAuth(...args);
 
 const execFileAsync = promisify(execFile);
 
@@ -166,8 +207,15 @@ const {
   retryPendingAttachedSessionOutput,
   releaseAttachedSessionState,
   setRestoreAttachedSessionOutput,
+  clearAttachPopupAttached,
+  clearDetachedReplayCapture,
+  failAttachPopupAuthorization,
+  markAttachPopupAttached,
+  markAttachPopupReady,
+  peekDetachedReplayData,
   setAttachHomeLookup,
   setFanoutSessionExit,
+  takeDetachedReplayData,
   validateAttachPopupAuthorization,
 } = require("./terminalAttachRestore.cjs");
 
@@ -235,7 +283,7 @@ function requestTerminalSessionSnapshot(event, payload, terminalWorkerManager = 
       pendingTerminalSnapshots.delete(requestId);
       resolve({ success: false, snapshot: "", error: "timeout" });
     }, TERMINAL_SNAPSHOT_TIMEOUT_MS);
-    pendingTerminalSnapshots.set(requestId, { resolve, timeout, webContentsId: home.id });
+    pendingTerminalSnapshots.set(requestId, { resolve, timeout, webContentsId: home.id, sessionId });
     try {
       home.send("netcatty:terminal:snapshot-request", { sessionId, requestId });
     } catch (err) {
@@ -269,6 +317,7 @@ function handleTerminalSessionSnapshotResponse(event, payload) {
       : undefined,
     cwd: payload?.cwd === null ? null : typeof payload?.cwd === "string" ? payload.cwd : undefined,
     title: payload?.title === null ? null : typeof payload?.title === "string" ? payload.title : undefined,
+    pendingReplay: peekDetachedReplayData(pending.sessionId) || undefined,
   });
 }
 
@@ -331,6 +380,9 @@ function applyTerminalSessionSnapshot(event, payload, terminalWorkerManager = nu
     : undefined;
   const cwd = payload?.cwd === null ? null : typeof payload?.cwd === "string" ? payload.cwd : undefined;
   const title = payload?.title === null ? null : typeof payload?.title === "string" ? payload.title : undefined;
+  const connectionLogDelta = typeof payload?.connectionLogDelta === "string"
+    ? payload.connectionLogDelta
+    : undefined;
   if (
     !sessionId
     || !hasSnapshot
@@ -355,7 +407,7 @@ function applyTerminalSessionSnapshot(event, payload, terminalWorkerManager = nu
     return Promise.resolve({ success: false, error: "Home renderer not found" });
   }
   try {
-    const home = findRegisteredMainWebContents(homeId);
+    const home = findLiveAttachHomeWebContents(homeId);
     if (!home) {
       return Promise.resolve({ success: false, error: "Home renderer unavailable" });
     }
@@ -365,7 +417,7 @@ function applyTerminalSessionSnapshot(event, payload, terminalWorkerManager = nu
         pendingTerminalSnapshotApplies.delete(requestId);
         resolve({ success: false, error: "timeout" });
       }, TERMINAL_SNAPSHOT_TIMEOUT_MS);
-      pendingTerminalSnapshotApplies.set(requestId, { resolve, timeout, webContentsId: home.id });
+      pendingTerminalSnapshotApplies.set(requestId, { resolve, timeout, webContentsId: home.id, sessionId });
       try {
         home.send("netcatty:terminal:apply-snapshot", {
           sessionId,
@@ -380,6 +432,7 @@ function applyTerminalSessionSnapshot(event, payload, terminalWorkerManager = nu
           passwordPromptActive,
           cwd,
           title,
+          connectionLogDelta,
           requestId,
         });
       } catch (err) {
@@ -398,6 +451,9 @@ function handleTerminalSessionApplySnapshotResponse(event, payload) {
   if (!pending || pending.webContentsId !== event?.sender?.id) return;
   clearTimeout(pending.timeout);
   pendingTerminalSnapshotApplies.delete(payload.requestId);
+  if (payload?.success !== false) {
+    clearDetachedReplayCapture(pending.sessionId);
+  }
   pending.resolve(payload?.success === false
     ? { success: false, error: payload?.error || "Snapshot apply failed" }
     : { success: true });
@@ -432,6 +488,9 @@ async function rebindTerminalSessionOutput(event, payload, terminalWorkerManager
         await restoreAttachedSessionOutput(sessionId, terminalWorkerManager);
         return { success: false, error: "Attach window closed during rebind" };
       }
+      if (result?.success) {
+        markAttachPopupAttached(payload?.authorization, sessionId, sender.id);
+      }
       return result;
     } catch (err) {
       return { success: false, error: err?.message || String(err) };
@@ -458,6 +517,7 @@ async function rebindTerminalSessionOutput(event, payload, terminalWorkerManager
       await restoreAttachedSessionOutput(sessionId, terminalWorkerManager);
       return { success: false, error: "Attach window closed during rebind" };
     }
+    markAttachPopupAttached(payload?.authorization, sessionId, sender.id);
     return {
       success: true,
       previousWebContentsId,
@@ -492,6 +552,34 @@ function fanoutSessionLifecycleEvent(
   attachHomeWebContentsIds.delete(sessionId);
 }
 
+function findLiveAttachHomeWebContents(homeId) {
+  if (typeof homeId !== "number") return null;
+  try {
+    const wm = require("./windowManager.cjs");
+    const candidates = [
+      ...(typeof wm.getMainWindows === "function"
+        ? wm.getMainWindows()
+        : (typeof wm.getMainWindow === "function" ? [wm.getMainWindow()].filter(Boolean) : [])),
+      ...(typeof wm.getAppContentWindows === "function" ? wm.getAppContentWindows() : []),
+    ];
+    for (const win of candidates) {
+      const contents = win?.webContents;
+      if (contents && contents.id === homeId && !contents.isDestroyed?.()) {
+        return contents;
+      }
+    }
+  } catch {
+    // ignore unavailable window manager during isolated tests/startup
+  }
+  try {
+    const direct = electronModule?.webContents?.fromId?.(homeId);
+    if (direct && !direct.isDestroyed?.()) return direct;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 function findRegisteredMainWebContents(preferredId) {
   try {
     const wm = require("./windowManager.cjs");
@@ -506,6 +594,17 @@ function findRegisteredMainWebContents(preferredId) {
     if (typeof preferredId === "number") {
       const preferred = liveContents.find((contents) => contents.id === preferredId);
       if (preferred) return preferred;
+      // Peer session windows (#/session-window) are registered as app-content
+      // windows rather than main windows; honor an exact live match when
+      // returning a moved tab to the peer window it came from.
+      if (typeof wm.getAppContentWindows === "function") {
+        for (const win of wm.getAppContentWindows()) {
+          const contents = win?.webContents;
+          if (contents && contents.id === preferredId && !contents.isDestroyed?.()) {
+            return contents;
+          }
+        }
+      }
     }
     return liveContents[0] || null;
   } catch {
@@ -555,6 +654,10 @@ async function restoreAttachedSessionOutputOnce(
               sessions, sessionId, home, closeSession, true,
             );
             attachHomeWebContentsIds.delete(sessionId);
+            const replay = takeDetachedReplayData(sessionId);
+            if (replay && !terminalOutputChannel?.send?.(sessionId, replay)) {
+              home.send("netcatty:data", { sessionId, data: replay });
+            }
             result = { success: true, restored: true, webContentsId: home.id };
           }
         } catch (err) {
@@ -636,6 +739,8 @@ async function restoreTerminalSessionOutput(event, payload, terminalWorkerManage
         return { success: false, error: result?.error || "Failed to restore session output" };
       }
       terminalWorkerManager.clearAttachHome?.(sessionId, target.id);
+      clearAttachPopupAttached(payload?.authorization, sessionId, event?.sender?.id);
+      clearDetachedReplayCapture(sessionId);
       return { success: true, restored: true, webContentsId: target.id };
     } catch (err) {
       return { success: false, error: err?.message || String(err) };
@@ -654,6 +759,8 @@ async function restoreTerminalSessionOutput(event, payload, terminalWorkerManage
       sessions, sessionId, target, closeSession, true,
     );
     attachHomeWebContentsIds.delete(sessionId);
+    clearAttachPopupAttached(payload?.authorization, sessionId, event?.sender?.id);
+    clearDetachedReplayCapture(sessionId);
     return { success: true, restored: true, webContentsId: target.id };
   } catch (err) {
     return { success: false, error: err?.message || String(err) };
@@ -959,6 +1066,9 @@ async function buildLocalSessionEnv(
 ) {
   const { buildTerminalProcessEnv } = require("./httpNetworkProxyBridge.cjs");
   const env = { ...buildTerminalProcessEnv(baseEnv), ...(payload?.env || {}) };
+  // AppImage's ARGV0 makes zsh rename external commands, including ssh. Xorg
+  // then mistakes ssh's X11 connection for a local client and sends unusable fds.
+  delete env.ARGV0;
   if (platform !== "win32") return env;
 
   const { getPathEnvKey, resolveWindowsLivePath } = require("./ai/shellUtils.cjs");
@@ -1054,16 +1164,39 @@ async function startLocalSession(event, payload) {
     }
   }
   
-  const proc = pty.spawn(shell, shellArgs, {
-    name: env.TERM || "xterm-256color",
-    cols: payload?.cols || 80,
-    rows: payload?.rows || 24,
-    env,
-    cwd,
-    encoding: null, // Return Buffer for ZMODEM binary support
-    // node-pty can only clear ConPTY through its bundled conpty.dll.
-    useConptyDll: process.platform === "win32",
-  });
+  const directoryIntegration = preparePowerShellDirectoryIntegration(shell, shellArgs)
+    ?? prepareCmdDirectoryIntegration(shell, shellArgs, env)
+    ?? (isWslExecutable(shell) ? prepareWslDirectoryIntegration(shell, shellArgs, env,
+      discoverShells().find(item => item.id.startsWith('wsl-') && item.args?.[1] === shellArgs[1])) : null)
+    ?? (process.platform === 'win32' && path.win32.basename(shell).toLowerCase() === 'bash.exe'
+      ? (prepareGitBashDirectoryIntegration(shell, shellArgs, env, discoverShells().find(item => item.id === 'git-bash')?.command)
+        ?? prepareCygwinDirectoryIntegration(shell, shellArgs, env, discoverShells().find(item => item.id === 'cygwin')?.command)) : null);
+  let proc;
+  try {
+    proc = getPty().spawn(shell, directoryIntegration?.args ?? shellArgs, {
+      name: env.TERM || "xterm-256color",
+      cols: payload?.cols || 80,
+      rows: payload?.rows || 24,
+      env: { ...env, ...directoryIntegration?.env },
+      cwd,
+      encoding: null, // Return Buffer for ZMODEM binary support
+      // node-pty can only clear ConPTY through its bundled conpty.dll.
+      useConptyDll: process.platform === "win32",
+    });
+  } catch (error) {
+    directoryIntegration?.cleanup?.();
+    throw error;
+  }
+  directoryIntegration?.reader.setProcessId?.(proc.pid);
+  if (directoryIntegration) {
+    // All writers (interactive input, snippets and AI exec) share this PTY.
+    // Invalidate at the transport boundary, including direct proc/pty writes.
+    const write = proc.write.bind(proc);
+    proc.write = (data) => {
+      if (!isTerminalReportSequence(data) && /[\r\n\x03]/.test(String(data))) directoryIntegration.reader.invalidate();
+      return write(data);
+    };
+  }
   
   const session = {
     proc,
@@ -1082,6 +1215,8 @@ async function startLocalSession(event, payload) {
     label: "Local Terminal",
     shellExecutable: shell,
     shellKind,
+    gitPathOverride: typeof payload?.env?.PATH === "string" ? payload.env.PATH : undefined,
+    directoryIntegration: directoryIntegration?.reader,
     flushPendingData: null,
     lastIdlePrompt: "",
     lastIdlePromptAt: 0,
@@ -1090,6 +1225,7 @@ async function startLocalSession(event, payload) {
   const { claimSessionSlot } = require("./sessionBootEpoch.cjs");
   const claim = claimSessionSlot(sessions, sessionId, session, payload?.bootEpoch);
   if (!claim.ok) {
+    directoryIntegration?.cleanup?.();
     try { proc.kill(); } catch { /* ignore */ }
     const supersededError = new Error("Local session superseded by a newer reconnect");
     supersededError.code = "NETCATTY_BOOT_SUPERSEDED";
@@ -1176,9 +1312,11 @@ async function startLocalSession(event, payload) {
     proc.onData((data) => {
       if (sessions.get(sessionId) !== session) return;
       if (!shouldProcessSessionOutput(session)) return;
-      trackSessionIdlePrompt(session, data);
-      bufferLocalData(data);
-      sessionLogStreamManager.appendData(sessionId, data);
+      const visibleData = session.directoryIntegration?.consume?.(data) ?? data;
+      if (!visibleData) return;
+      trackSessionIdlePrompt(session, visibleData);
+      bufferLocalData(visibleData);
+      sessionLogStreamManager.appendData(sessionId, visibleData);
     });
   }
 
@@ -1187,6 +1325,8 @@ async function startLocalSession(event, payload) {
     const finalizeExit = () => {
       if (localExitFinalized) return;
       localExitFinalized = true;
+      session.directoryIntegration?.invalidate();
+      directoryIntegration?.cleanup?.();
       sessionLogStreamManager.stopStream(sessionId, logStreamToken);
       if (sessions.get(sessionId) !== session) return;
       ptyProcessTree.unregisterPid(sessionId);
@@ -1214,91 +1354,126 @@ async function startLocalSession(event, payload) {
 /**
  * Start a Telnet session using native Node.js net module
  */
-const { createTelnetSessionApi } = require("./terminalBridge/telnetSession.cjs");
-const telnetSessionApi = createTelnetSessionApi({
-  get sessions() { return sessions; },
-  get electronModule() { return electronModule; },
-  net, randomUUID, StringDecoder, iconv, Buffer, console, setTimeout, clearTimeout,
-  normalizeTerminalEncoding, encodeTerminalInput, createTelnetAutoLogin, telnetProtocol,
-  createPtyOutputBuffer, sessionLogStreamManager, createZmodemSentry, ptyProcessTree,
-  enableTcpNoDelay, trackSessionIdlePrompt, stripAnsi, clearPendingAutomatedWrites,
-  openTerminalOutputSession, closeTerminalOutputSession,
-  get selectZmodemUploadFiles() { return selectZmodemUploadFiles; },
-  get selectZmodemDownloadDirectory() { return selectZmodemDownloadDirectory; },
-});
-const { startTelnetSession } = telnetSessionApi;
+let _telnetSessionApi = null;
+function getTelnetSessionApi() {
+  if (!_telnetSessionApi) {
+    const { createTelnetSessionApi } = require("./terminalBridge/telnetSession.cjs");
+    _telnetSessionApi = createTelnetSessionApi({
+      get sessions() { return sessions; },
+      get electronModule() { return electronModule; },
+      get iconv() { return getIconv(); },
+      net, randomUUID, StringDecoder, Buffer, console, setTimeout, clearTimeout,
+      normalizeTerminalEncoding, encodeTerminalInput, createTelnetAutoLogin, telnetProtocol,
+      createPtyOutputBuffer, sessionLogStreamManager, createZmodemSentry, ptyProcessTree,
+      enableTcpNoDelay, trackSessionIdlePrompt, stripAnsi, clearPendingAutomatedWrites,
+      openTerminalOutputSession, closeTerminalOutputSession,
+      get selectZmodemUploadFiles() { return selectZmodemUploadFiles; },
+      get selectZmodemDownloadDirectory() { return selectZmodemDownloadDirectory; },
+    });
+  }
+  return _telnetSessionApi;
+}
+const startTelnetSession = (...args) => getTelnetSessionApi().startTelnetSession(...args);
 
 /**
  * Resolve Netcatty's bundled bare `mosh-client` binary.
  *
  * Returns the absolute path or null.
  */
-const { createMoshSessionApi } = require("./terminalBridge/moshSession.cjs");
-const moshSessionApi = createMoshSessionApi({
-  get sessions() { return sessions; },
-  get electronModule() { return electronModule; },
-  os, fs, net, path, pty, iconv, Buffer, StringDecoder, process, console,
-  setTimeout, clearTimeout, setInterval, clearInterval,
-  randomUUID, execFileAsync, ptyProcessTree, sessionLogStreamManager,
-  stripAnsi, trackSessionIdlePrompt, createZmodemSentry, moshHandshake, tempDirBridge,
-  createPtyOutputBuffer, enableTcpNoDelay, normalizeTerminalEncoding,
-  resolvePosixExecutable, findExecutable, isExecutableFile,
-  openTerminalOutputSession, closeTerminalOutputSession,
-  get selectZmodemUploadFiles() { return selectZmodemUploadFiles; },
-  get selectZmodemDownloadDirectory() { return selectZmodemDownloadDirectory; },
-  ensureMoshStatsConnection: (...args) => require("./sshBridge.cjs").ensureMoshStatsConnection(...args),
-  getAvailableAgentSocket: getNativeOpenSshAgentSocket,
-  getAvailableForwardingAgentSocket: getNativeOpenSshForwardingAgentSocket,
-  prepareSystemSshAgentForAuth,
-  bundledMoshClient: (...args) => bundledMoshClient(...args),
-});
-const {
-  resolveBareMoshClient,
-  addBundledMoshRuntimeEnv,
-  createMoshUtf8Decoder,
-  buildMoshSshAuthArgs,
-  cleanupMoshAuthTempFiles,
-  startMoshSessionViaHandshake,
-  swapToMoshClient,
-  resolveLangFromCharsetForMosh,
-  startMoshSession,
-} = moshSessionApi;
+let _moshSessionApi = null;
+function getMoshSessionApi() {
+  if (!_moshSessionApi) {
+    const { createMoshSessionApi } = require("./terminalBridge/moshSession.cjs");
+    _moshSessionApi = createMoshSessionApi({
+      get sessions() { return sessions; },
+      get electronModule() { return electronModule; },
+      get pty() { return getPty(); },
+      get iconv() { return getIconv(); },
+      get moshHandshake() { return getMoshHandshake(); },
+      os, fs, net, path, Buffer, StringDecoder, process, console,
+      setTimeout, clearTimeout, setInterval, clearInterval,
+      randomUUID, execFileAsync, ptyProcessTree, sessionLogStreamManager,
+      stripAnsi, trackSessionIdlePrompt, createZmodemSentry, tempDirBridge,
+      createPtyOutputBuffer, enableTcpNoDelay, normalizeTerminalEncoding,
+      resolvePosixExecutable, findExecutable, isExecutableFile,
+      openTerminalOutputSession, closeTerminalOutputSession,
+      get selectZmodemUploadFiles() { return selectZmodemUploadFiles; },
+      get selectZmodemDownloadDirectory() { return selectZmodemDownloadDirectory; },
+      ensureMoshStatsConnection: (...args) => require("./sshBridge.cjs").ensureMoshStatsConnection(...args),
+      getAvailableAgentSocket: getNativeOpenSshAgentSocket,
+      getAvailableForwardingAgentSocket: getNativeOpenSshForwardingAgentSocket,
+      prepareSystemSshAgentForAuth,
+      bundledMoshClient: (...args) => bundledMoshClient(...args),
+    });
+  }
+  return _moshSessionApi;
+}
+const resolveBareMoshClient = (...args) => getMoshSessionApi().resolveBareMoshClient(...args);
+const addBundledMoshRuntimeEnv = (...args) => getMoshSessionApi().addBundledMoshRuntimeEnv(...args);
+const createMoshUtf8Decoder = (...args) => getMoshSessionApi().createMoshUtf8Decoder(...args);
+const buildMoshSshAuthArgs = (...args) => getMoshSessionApi().buildMoshSshAuthArgs(...args);
+const cleanupMoshAuthTempFiles = (...args) => getMoshSessionApi().cleanupMoshAuthTempFiles(...args);
+const startMoshSessionViaHandshake = (...args) => getMoshSessionApi().startMoshSessionViaHandshake(...args);
+const swapToMoshClient = (...args) => getMoshSessionApi().swapToMoshClient(...args);
+const resolveLangFromCharsetForMosh = (...args) => getMoshSessionApi().resolveLangFromCharsetForMosh(...args);
+const startMoshSession = (...args) => getMoshSessionApi().startMoshSession(...args);
 
 /**
  * EternalTerminal session API. `et` is a self-contained client that performs
  * its own SSH bootstrap + ET protocol handshake, so Netcatty just spawns the
  * bundled `et` binary as a PTY (no Node handshake wrapper like Mosh needs).
  */
-const { createEtSessionApi } = require("./terminalBridge/etSession.cjs");
-const etSessionApi = createEtSessionApi({
-  get sessions() { return sessions; },
-  get electronModule() { return electronModule; },
-  os, fs, path, pty, process, console,
-  randomUUID, execFile, execFileSync, StringDecoder,
-  sessionLogStreamManager, tempDirBridge,
-  createZmodemSentry, trackSessionIdlePrompt, createPtyOutputBuffer,
-  findExecutable,
-  openTerminalOutputSession, closeTerminalOutputSession,
-  getAvailableAgentSocket: getNativeOpenSshAgentSocket,
-  getAvailableForwardingAgentSocket: getNativeOpenSshForwardingAgentSocket,
-  prepareSystemSshAgentForAuth,
-  get selectZmodemUploadFiles() { return selectZmodemUploadFiles; },
-  get selectZmodemDownloadDirectory() { return selectZmodemDownloadDirectory; },
-  bundledEtClient: (...args) => bundledEtClient(...args),
-});
-const {
-  startEtSession,
-  execOnEtSession,
-  cleanupStaleEtTempDirs,
-  cleanupSessionExternalAuthArtifacts,
-} = etSessionApi;
+let _etSessionApi = null;
+function getEtSessionApi() {
+  if (!_etSessionApi) {
+    const { createEtSessionApi } = require("./terminalBridge/etSession.cjs");
+    _etSessionApi = createEtSessionApi({
+      get sessions() { return sessions; },
+      get electronModule() { return electronModule; },
+      get pty() { return getPty(); },
+      os, fs, path, process, console,
+      randomUUID, execFile, execFileSync, StringDecoder,
+      sessionLogStreamManager, tempDirBridge,
+      createZmodemSentry, trackSessionIdlePrompt, createPtyOutputBuffer,
+      findExecutable,
+      openTerminalOutputSession, closeTerminalOutputSession,
+      getAvailableAgentSocket: getNativeOpenSshAgentSocket,
+      getAvailableForwardingAgentSocket: getNativeOpenSshForwardingAgentSocket,
+      prepareSystemSshAgentForAuth,
+      get selectZmodemUploadFiles() { return selectZmodemUploadFiles; },
+      get selectZmodemDownloadDirectory() { return selectZmodemDownloadDirectory; },
+      bundledEtClient: (...args) => bundledEtClient(...args),
+    });
+  }
+  return _etSessionApi;
+}
+const startEtSession = (...args) => getEtSessionApi().startEtSession(...args);
+const execOnEtSession = (...args) => getEtSessionApi().execOnEtSession(...args);
+function cleanupStaleEtTempDirs() {
+  try {
+    const tempDir = tempDirBridge.getTempDir();
+    if (!fs.existsSync(tempDir)) return;
+    const entries = fs.readdirSync(tempDir);
+    for (const entry of entries) {
+      if (!entry.startsWith("et-ssh-home-")) continue;
+      try {
+        fs.rmSync(path.join(tempDir, entry), { recursive: true, force: true });
+      } catch {
+        // ignore per-entry cleanup failures
+      }
+    }
+  } catch {
+    // ignore — best-effort cleanup
+  }
+}
+const cleanupSessionExternalAuthArtifacts = (...args) => getEtSessionApi().cleanupSessionExternalAuthArtifacts(...args);
 
 /**
  * List available serial ports (hardware only)
  */
 async function listSerialPorts() {
   try {
-    const ports = await SerialPort.list();
+    const ports = await getSerialPort().list();
     return ports.map(port => ({
       path: port.path,
       manufacturer: port.manufacturer || '',
@@ -1365,7 +1540,7 @@ async function startSerialSession(event, options) {
         xon: flowControl === 'xon/xoff',
         xoff: flowControl === 'xon/xoff',
         autoOpen: false,
-      }, SerialPort);
+      }, getSerialPort());
 
       const abortPendingOpen = () => {
         try { serialPort.close(); } catch { /* ignore */ }
@@ -1397,7 +1572,7 @@ async function startSerialSession(event, options) {
         console.log(`[Serial] Connected to ${portPath}`);
 
         const initialSerialEncoding = normalizeTerminalEncoding(options.charset);
-        const serialDecoderRef = { current: iconv.getDecoder(initialSerialEncoding) };
+        const serialDecoderRef = { current: getIconv().getDecoder(initialSerialEncoding) };
 
         const session = {
           serialPort,
@@ -1522,11 +1697,13 @@ async function startSerialSession(event, options) {
 
         let serialExitFinalized = false;
         const finalizeSerialExit = ({ exitCode, error, reason }) => {
+          if (logStreamToken) {
+            sessionLogStreamManager.stopStream(sessionId, logStreamToken);
+          }
           if (serialExitFinalized || sessions.get(sessionId) !== session) return;
           serialExitFinalized = true;
           session.zmodemSentry?.cancel();
           session.ymodemAbortController?.abort();
-          sessionLogStreamManager.stopStream(sessionId, logStreamToken);
           const primaryId = session.webContentsId;
           ptyProcessTree.unregisterPid(sessionId);
           clearPendingAutomatedWrites(session);
@@ -1713,6 +1890,9 @@ function writeToSessionNow(payload, data, logRewrite = payload.logRewrite) {
   }
   if (data !== "\x03" && !payload.automated && !isTerminalReportSequence(data)) {
     disarmTerminalInterruptOutputGate(session);
+  }
+  if (!isTerminalReportSequence(data)) {
+    bumpSessionReadinessGeneration(session);
   }
 
   try {
@@ -1918,6 +2098,7 @@ function writeToSessionWithInterception(
 function notifySessionUserInput(event, payload) {
   const session = sessions.get(payload?.sessionId);
   if (!session) return;
+  bumpSessionReadinessGeneration(session);
   if (session.type === 'telnet-native' || session.type === 'serial') {
     session.autoLogin?.handleUserInput();
   }
@@ -1926,6 +2107,9 @@ function notifySessionUserInput(event, payload) {
 function writeToSession(event, payload) {
   const session = sessions.get(payload.sessionId);
   if (!session) return;
+  if (!isTerminalReportSequence(payload.data)) {
+    bumpSessionReadinessGeneration(session);
+  }
 
   try {
     reportOpenedSessionActivity?.({ sessionId: payload.sessionId, phase: "touch" });
@@ -2022,6 +2206,7 @@ function interruptSession(event, payload) {
     return;
   }
   rememberInterruptTrace(session, trace);
+  bumpSessionReadinessGeneration(session);
   resetTerminalFlowAckSample(session);
   logTerminalInterruptDebug("interrupt-session-received", {
     sessionId: payload.sessionId,
@@ -2279,6 +2464,7 @@ function resizeSession(event, payload) {
 function clearSessionPtyBuffer(event, payload) {
   const session = sessions.get(payload?.sessionId);
   if (!session?.proc || typeof session.proc.clear !== "function") return;
+  bumpSessionReadinessGeneration(session);
   try {
     session.proc.clear();
   } catch (err) {
@@ -2292,6 +2478,21 @@ function shouldRevokeOpenedSessionOwnership(payload) {
   // Disconnect / reconnect tear down the transport but keep the tab and session
   // id. Those closes must not drop host_open ownership.
   return payload?.retainOwnership !== true;
+}
+
+function stopSessionLogStreamIfOwned(sessionId, session) {
+  const logStreamToken = session?.logStreamToken ?? session?._logStreamToken;
+  if (logStreamToken) {
+    sessionLogStreamManager.stopStream(sessionId, logStreamToken);
+  }
+}
+
+function clearSshSessionEncodingState(sessionId) {
+  try {
+    require("./sshBridge.cjs").clearSessionEncodingState?.(sessionId);
+  } catch {
+    // Ignore if sshBridge is unavailable in isolated unit tests.
+  }
 }
 
 function reportOpenedSessionClosed(sessionId, payload) {
@@ -2410,10 +2611,12 @@ function closeSession(event, payload) {
   } catch (err) {
     console.warn("Close failed", err);
   } finally {
+    stopSessionLogStreamIfOwned(payload.sessionId, session);
     cleanupMoshAuthTempFiles(session.moshAuthTempFiles);
   }
   ptyProcessTree.unregisterPid(payload.sessionId);
   sessions.delete(payload.sessionId);
+  clearSshSessionEncodingState(payload.sessionId);
   forgetBootEpoch(payload.sessionId, payload?.bootEpoch);
   reportOpenedSessionClosed(payload.sessionId, payload);
   return { closed: true };
@@ -2430,7 +2633,7 @@ function setSessionEncoding(_event, { sessionId, encoding }) {
     return { ok: false, encoding: encoding || 'utf-8' };
   }
   const enc = normalizeTerminalEncoding(encoding);
-  if (!iconv.encodingExists(enc)) {
+  if (!getIconv().encodingExists(enc)) {
     return { ok: false, encoding: enc };
   }
   session.encoding = enc;
@@ -2441,7 +2644,7 @@ function setSessionEncoding(_event, { sessionId, encoding }) {
   }
   // iconv stateful decoders carry partial-byte state from the previous
   // encoding, so swap in a fresh decoder rather than reconfiguring.
-  session.decoderRef.current = iconv.getDecoder(enc);
+  session.decoderRef.current = getIconv().getDecoder(enc);
   return { ok: true, encoding: enc };
 }
 
@@ -2455,20 +2658,60 @@ function getTelnetEchoMode(_event, { sessionId }) {
 /**
  * Register IPC handlers for terminal operations
  */
-function registerWorkerHandle(ipcMain, terminalWorkerManager, channel) {
-  ipcMain.handle(channel, (event, payload) => {
-    return terminalWorkerManager.request(channel, payload, {
-      webContentsId: event?.sender?.id,
-    });
-  });
-}
-
 function registerWorkerSend(ipcMain, terminalWorkerManager, channel) {
   ipcMain.on(channel, (event, payload) => {
     terminalWorkerManager.send(channel, payload, {
       webContentsId: event?.sender?.id,
     });
   });
+}
+
+const LOCAL_GIT_HEAD_CHANNEL = "netcatty:local:gitHead";
+const LOCAL_GIT_BRANCH_CHANNEL = "netcatty:local:gitBranch";
+const LOCAL_GIT_CHANGES_CHANNEL = "netcatty:local:gitChanges";
+const gitHeadUnavailable = Object.freeze({ kind: "unavailable" });
+const SESSION_DIRECTORY_CHANNEL = "netcatty:local:sessionDirectory";
+const sessionDirectoryUnavailable = Object.freeze({ success: false, error: "unavailable" });
+
+async function readLocalSessionDirectory(event, { sessionId, operation, path } = {}, workerRuntime = false) {
+  const session = sessions.get(sessionId);
+  const canRead = () => session && !session.closed && sessions.get(sessionId) === session
+    && (workerRuntime || session.webContentsId === event.sender.id);
+  if (!canRead() || !session.directoryIntegration?.readPath) return sessionDirectoryUnavailable;
+  const result = await session.directoryIntegration.readPath(operation, path);
+  return canRead() ? result : sessionDirectoryUnavailable;
+}
+
+async function readSessionGitHead(event, { sessionId, cwd } = {}, workerRuntime = false) {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return gitHeadUnavailable;
+  const session = sessions.get(sessionId);
+  const canRead = () => session?.type === 'local' && !session.closed && sessions.get(sessionId) === session
+    && (workerRuntime || session.webContentsId === event.sender.id);
+  if (!canRead()) return gitHeadUnavailable;
+  const { readLocalGitHead } = require('./localGitHead.cjs');
+  const result = await readLocalGitHead(cwd, session.gitPathOverride);
+  return canRead() ? result : gitHeadUnavailable;
+}
+
+async function readSessionGitWorktree(event, { sessionId, cwd, worktreeRoot, refresh } = {}, workerRuntime, read) {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return gitHeadUnavailable;
+  const session = sessions.get(sessionId);
+  const ownsSession = () => session?.type === 'local' && !session.closed && sessions.get(sessionId) === session
+    && (workerRuntime || session.webContentsId === event.sender.id);
+  const { isPosixDirectoryPath } = require('./sessionPosixDirectoryReader.cjs');
+  if (!ownsSession() || !isPosixDirectoryPath(cwd)) return gitHeadUnavailable;
+  const { readLocalSessionCwd } = require('./localSessionCwd.cjs');
+  const { realpath } = require('node:fs/promises');
+  try {
+    const live = await readLocalSessionCwd(session);
+    if (!ownsSession() || !live.success || !isPosixDirectoryPath(live.cwd)) return gitHeadUnavailable;
+    const [requested, actual] = await Promise.all([realpath(cwd), realpath(live.cwd)]);
+    if (requested !== actual || !ownsSession()) return gitHeadUnavailable;
+    const result = await read(actual, session.gitPathOverride, worktreeRoot, refresh === true);
+    return ownsSession() ? result : gitHeadUnavailable;
+  } catch {
+    return gitHeadUnavailable;
+  }
 }
 
 function registerHandlers(ipcMain, options = {}) {
@@ -2483,6 +2726,31 @@ function registerHandlers(ipcMain, options = {}) {
     requestTerminalSessionSnapshot(event, payload, terminalWorkerManager));
   ipcMain.handle("netcatty:terminal:applySnapshot", (event, payload) =>
     applyTerminalSessionSnapshot(event, payload, terminalWorkerManager));
+  ipcMain.handle("netcatty:terminal:reportAttachReady", (event, payload) => {
+    const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
+    const authorization = typeof payload?.authorization === "string" ? payload.authorization : "";
+    const ok = markAttachPopupReady(authorization, sessionId, event?.sender?.id);
+    return ok ? { success: true } : { success: false, error: "Unauthorized attach request" };
+  });
+  ipcMain.handle("netcatty:terminal:reportAttachFailed", (event, payload) => {
+    const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
+    const authorization = typeof payload?.authorization === "string" ? payload.authorization : "";
+    const error = typeof payload?.error === "string" ? payload.error : "";
+    const ok = failAttachPopupAuthorization(authorization, sessionId, event?.sender?.id, error);
+    return ok ? { success: true } : { success: false, error: "Unauthorized attach request" };
+  });
+  ipcMain.handle("netcatty:terminal:getDetachedReplayData", (event, payload) => {
+    const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
+    if (!sessionId) return { success: false, data: "" };
+    const senderId = event?.sender?.id;
+    const homeId = terminalWorkerManager?.getAttachHomeWebContentsId?.(sessionId)
+      ?? attachHomeWebContentsIds.get(sessionId)
+      ?? null;
+    if (typeof senderId !== "number" || homeId !== senderId) {
+      return { success: true, data: "" };
+    }
+    return { success: true, data: peekDetachedReplayData(sessionId) };
+  });
   ipcMain.handle("netcatty:terminal:setFlowPausedAndWait", async (event, payload) => {
     const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
     if (!sessionId) return { success: false, error: "Missing terminal session" };
@@ -2599,6 +2867,21 @@ function registerHandlers(ipcMain, options = {}) {
     terminalWorkerManager.onSessionClosed?.(({ sessionId }) => {
       terminalFlowPauseArbiter.clearSession(sessionId);
     });
+    // Output routing lives in main. Only the current routed window can read session paths.
+    for (const [channel, unavailable] of [
+      [SESSION_DIRECTORY_CHANNEL, sessionDirectoryUnavailable],
+      [LOCAL_GIT_HEAD_CHANNEL, gitHeadUnavailable],
+      [LOCAL_GIT_BRANCH_CHANNEL, gitHeadUnavailable],
+      [LOCAL_GIT_CHANGES_CHANNEL, gitHeadUnavailable],
+    ]) {
+      ipcMain.handle(channel, async (event, payload) => {
+        const webContentsId = event.sender.id;
+        const ownsOutput = () => terminalWorkerManager.getSessionOwnerWebContentsId(payload?.sessionId) === webContentsId;
+        if (!ownsOutput()) return unavailable;
+        const result = await terminalWorkerManager.request(channel, payload, { webContentsId });
+        return ownsOutput() ? result : unavailable;
+      });
+    }
     [
       "netcatty:local:start",
       "netcatty:telnet:start",
@@ -2608,12 +2891,15 @@ function registerHandlers(ipcMain, options = {}) {
       "netcatty:serial:list",
       "netcatty:serial:ymodem-send",
       "netcatty:serial:ymodem-receive",
-      "netcatty:local:defaultShell",
-      "netcatty:local:validatePath",
-      "netcatty:shells:discover",
       "netcatty:terminal:setEncoding",
       "netcatty:telnet:getEchoMode",
     ].forEach((channel) => registerWorkerHandle(ipcMain, terminalWorkerManager, channel));
+    // Stateless local shell/path queries do not depend on worker session state;
+    // serving them directly in main avoids spawning the terminal utilityProcess
+    // (45+ MiB) during cold 0-host startup or host-editor validation.
+    ipcMain.handle("netcatty:local:defaultShell", getDefaultShell);
+    ipcMain.handle("netcatty:local:validatePath", validatePath);
+    ipcMain.handle("netcatty:shells:discover", () => discoverShells());
     ipcMain.handle("netcatty:close:await", async (event, payload) => {
       const result = await terminalWorkerManager.request("netcatty:close:await", payload, {
         webContentsId: event?.sender?.id,
@@ -2676,6 +2962,15 @@ function registerHandlers(ipcMain, options = {}) {
     ? sessionLogStreamManager.withSessionLogRestart
     : (handler) => handler;
   ipcMain.handle("netcatty:local:start", wrapSessionStart(startLocalSession));
+  // The worker endpoint is reachable only through main's authorized proxy.
+  ipcMain.handle(SESSION_DIRECTORY_CHANNEL, (event, payload) =>
+    readLocalSessionDirectory(event, payload, options.workerRuntime === true));
+  ipcMain.handle(LOCAL_GIT_HEAD_CHANNEL, (event, payload) =>
+    readSessionGitHead(event, payload, options.workerRuntime === true));
+  ipcMain.handle(LOCAL_GIT_BRANCH_CHANNEL, (event, payload) =>
+    readSessionGitWorktree(event, payload, options.workerRuntime === true, require('./localGitHead.cjs').localGitBranches));
+  ipcMain.handle(LOCAL_GIT_CHANGES_CHANNEL, (event, payload) =>
+    readSessionGitWorktree(event, payload, options.workerRuntime === true, require('./localGitChanges.cjs').localGitChanges));
   ipcMain.handle("netcatty:telnet:start", wrapSessionStart(startTelnetSession));
   ipcMain.handle("netcatty:mosh:start", wrapSessionStart(startMoshSession));
   ipcMain.handle("netcatty:et:start", wrapSessionStart(startEtSession));
@@ -2801,7 +3096,7 @@ function bundledEtClient(opts = {}) {
  */
 function cleanupAllSessions() {
   console.log(`[Terminal] Cleaning up ${sessions.size} sessions before quit`);
-  for (const [sessionId, session] of sessions) {
+  for (const [sessionId, session] of [...sessions.entries()]) {
     try {
       session.zmodemSentry?.cancel();
       cancelActiveYmodemSession(session);
@@ -2842,10 +3137,11 @@ function cleanupAllSessions() {
       }
     } catch (err) {
       // Ignore cleanup errors
+    } finally {
+      try { stopSessionLogStreamIfOwned(sessionId, session); } catch { /* ignore */ }
+      ptyProcessTree.unregisterPid(sessionId);
+      clearSshSessionEncodingState(sessionId);
     }
-  }
-  for (const [sessionId] of sessions) {
-    ptyProcessTree.unregisterPid(sessionId);
   }
   sessions.clear();
   terminalOutputChannel?.closeAll?.();
@@ -2878,6 +3174,7 @@ module.exports = {
   resizeSession,
   clearSessionPtyBuffer,
   setSessionFlowPaused,
+  requestTerminalOutputDrain,
   ackSessionFlow,
   closeSession,
   interruptSession,

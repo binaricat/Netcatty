@@ -12,7 +12,7 @@ const {
   PLUGIN_CRASH_QUARANTINE_THRESHOLD,
   PLUGIN_CRASH_WINDOW_MS,
 } = require("./constants.cjs");
-const { PluginLogger } = require("./pluginLogger.cjs");
+const { PluginLogger, redactLogValue } = require("./pluginLogger.cjs");
 const { PluginRpcError, RPC_ERRORS, raceWithAbort } = require("./rpcRouter.cjs");
 const {
   assertHostMethod,
@@ -48,6 +48,15 @@ function resolveDefaultRuntimeKind({ plugin }) {
   return describePluginRuntime(plugin.manifest).defaultRuntimeKind;
 }
 
+function sanitizeHostErrorMessage(error) {
+  if (error?.remote === true) {
+    const code = Number.isInteger(error.code) ? error.code : "unknown";
+    return `Remote plugin RPC error (code ${code})`;
+  }
+  const raw = error instanceof Error ? error.message : String(error ?? "unknown");
+  return String(redactLogValue(raw)).slice(0, 512);
+}
+
 class RuntimeSupervisor {
   constructor(options) {
     this.electron = options.electron;
@@ -69,6 +78,7 @@ class RuntimeSupervisor {
     if (this.runtimeMessageGuard != null && typeof this.runtimeMessageGuard !== "function") {
       throw new TypeError("Plugin runtime message guard must be a function");
     }
+    this.onRuntimeFailure = typeof options.onRuntimeFailure === "function" ? options.onRuntimeFailure : null;
     this.getInitialEnvironment = options.getInitialEnvironment ?? (() => null);
     if (typeof this.getInitialEnvironment !== "function") {
       throw new TypeError("Plugin initial-environment provider must be a function");
@@ -92,6 +102,7 @@ class RuntimeSupervisor {
       utility: (runtimeOptions) => new UtilityPluginRuntime(runtimeOptions),
     };
     this.runtimeResourceMonitor = options.runtimeResourceMonitor ?? null;
+    this.browserRuntimePool = options.browserRuntimePool ?? null;
     this.runtimeCleanup = options.runtimeCleanup ?? null;
     if (this.runtimeCleanup != null && typeof this.runtimeCleanup !== "function") {
       throw new TypeError("Plugin runtime cleanup must be a function");
@@ -102,6 +113,7 @@ class RuntimeSupervisor {
     this.starting = new Map();
     this.startControllers = new Map();
     this.stopping = new Map();
+    this.exitCleanups = new Map();
     this.runtimeListeners = new Set();
     this.progressListeners = new Set();
     this.uncontainedPlugins = new Set();
@@ -221,6 +233,8 @@ class RuntimeSupervisor {
     }
     const stopping = this.stopping.get(pluginId);
     if (stopping) await stopping;
+    const exitCleanup = this.exitCleanups.get(pluginId);
+    if (exitCleanup) await exitCleanup;
     if (this.shuttingDown) throw new Error("Plugin runtime supervisor is shutting down");
     if (this.starting.has(pluginId)) return this.starting.get(pluginId);
     if (this.runtimes.has(pluginId)) {
@@ -314,7 +328,13 @@ class RuntimeSupervisor {
     });
     logger = this.logService?.createLogger(identity, plugin) ?? new PluginLogger();
     const routes = this.rpcRegistry.createRoutes(identity);
-    const onExit = (details) => { void this.#handleExit(pluginId, runtime, identity, details); };
+    const onExit = (details) => {
+      const cleanup = this.#handleExit(pluginId, runtime, identity, details).catch(() => {});
+      this.exitCleanups.set(pluginId, cleanup);
+      void cleanup.finally(() => {
+        if (this.exitCleanups.get(pluginId) === cleanup) this.exitCleanups.delete(pluginId);
+      });
+    };
     const onProtocolError = (error) => {
       logger.audit({ operation: "runtime.protocol", authorization: "not-reached", result: "error", errorCode: error?.code });
       return logger.write("error", "Plugin protocol violation", { error: error?.message });
@@ -323,6 +343,7 @@ class RuntimeSupervisor {
       ? this.runtimeFactories.browser({
           electron: this.electron,
           protocol: this.protocol,
+          runtimePool: this.browserRuntimePool,
           plugin,
           packageRoot,
           preloadPath: path.join(this.runtimeDirectory, "browserPreload.cjs"),
@@ -427,6 +448,25 @@ class RuntimeSupervisor {
     return error;
   }
 
+  #reportRuntimeFailure(kind, identity, error, extra = {}) {
+    if (!this.onRuntimeFailure) return;
+    const safeError = new Error(sanitizeHostErrorMessage(error));
+    if (error instanceof Error && error.remote !== true && typeof error.code !== "undefined") {
+      safeError.code = error.code;
+    }
+    try {
+      this.onRuntimeFailure({
+        kind,
+        pluginId: identity.pluginId,
+        pluginVersion: identity.pluginVersion,
+        runtimeId: identity.runtimeId,
+        runtimeKind: identity.runtimeKind,
+        ...extra,
+        error: safeError,
+      });
+    } catch {}
+  }
+
   #recordContainmentFailure(identity, error) {
     this.uncontainedPlugins.add(identity.pluginId);
     const active = this.database.getActivePlugin(identity.pluginId);
@@ -437,6 +477,7 @@ class RuntimeSupervisor {
       error: error?.message ?? String(error),
       quarantinedAt: Date.now(),
     });
+    this.#reportRuntimeFailure("containment-failure", identity, error, { quarantined: true });
   }
 
   async #handleExit(pluginId, runtime, identity, details) {
@@ -450,14 +491,19 @@ class RuntimeSupervisor {
       this.#recordContainmentFailure(identity, error);
       return;
     }
+    if (this.shuttingDown) {
+      try { this.#setRuntimeState(identity, "stopped"); } catch {}
+      return;
+    }
     if (details.containmentFailed) {
       this.#recordContainmentFailure(identity, details.error);
       return;
     }
-    if (details.expected || this.shuttingDown) {
+    if (details.expected) {
       this.#setRuntimeState(identity, "stopped");
       return;
     }
+    if (this.runtimes.has(pluginId)) return;
     await this.#recordFailure(identity, details.error);
   }
 
@@ -467,6 +513,7 @@ class RuntimeSupervisor {
       this.#emitRuntimeState(identity, "error", {
         error: error?.message ?? String(error),
       });
+      this.#reportRuntimeFailure("runtime-error", identity, error, { quarantined: false });
       return;
     }
     const crash = this.database.recordCrash(
@@ -478,6 +525,10 @@ class RuntimeSupervisor {
     this.#setRuntimeState(identity, crash.quarantined ? "quarantined" : "error", {
       error: error?.message ?? String(error),
       quarantinedAt: crash.quarantinedAt,
+    });
+    this.#reportRuntimeFailure("runtime-crash", identity, error, {
+      crashCount: crash.count,
+      quarantined: crash.quarantined,
     });
   }
 
@@ -501,11 +552,16 @@ class RuntimeSupervisor {
       if (starting) {
         try { await starting; } catch {}
       }
-      if (plugin && plugin.runtime.quarantinedAt == null && plugin.runtime.status !== "stopped") {
+      const exitCleanup = this.exitCleanups.get(pluginId);
+      if (exitCleanup) {
+        try { await exitCleanup; } catch {}
+      }
+      const latestPlugin = this.database.getActivePlugin(pluginId);
+      if (latestPlugin && latestPlugin.runtime.quarantinedAt == null && latestPlugin.runtime.status !== "stopped" && latestPlugin.runtime.status !== "error") {
         this.#setRuntimeState(identity, "stopped", {
           pluginId,
-          pluginVersion: plugin.activeVersion,
-          kind: plugin.runtime.kind,
+          pluginVersion: latestPlugin.activeVersion,
+          kind: latestPlugin.runtime.kind,
         });
       }
       return;
@@ -579,6 +635,7 @@ class RuntimeSupervisor {
     if (plugin?.enabled) this.database.setEnabled(identity.pluginId, false);
     await this.stop(identity.pluginId);
     this.#setRuntimeState(identity, "error", { error: error?.message ?? String(error) });
+    this.#reportRuntimeFailure("policy-violation", identity, error, { quarantined: false });
   }
 
   getRuntimeIdentity(pluginId) {
@@ -708,6 +765,7 @@ class RuntimeSupervisor {
     await Promise.allSettled([...this.runtimes.keys()].map((pluginId) => this.stop(pluginId)));
     await Promise.allSettled([...this.starting.values()]);
     await Promise.allSettled([...this.stopping.values()]);
+    await Promise.allSettled([...this.exitCleanups.values()]);
     for (const identity of this.runtimeIdentities.values()) this.#releaseRuntimeResources(identity);
     this.resourceMonitors.clear();
     this.runtimeListeners.clear();

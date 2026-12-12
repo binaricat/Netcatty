@@ -10,6 +10,13 @@ normal stacking. The plugin receives only the `netcatty.surface: vault-page`
 context and its own interactions. Selection shares no Vault or session records.
 
 Leaving and returning retains the view within the bounded lifecycle policy.
+A plugin with `views` and negotiated `views.vault-pages` may also open or focus
+its own `vault-page` via `context.views.open({ viewId, params? })`, switching
+to the Vault tab and selecting that page while delivering
+`{ kind: "host-ui.activate", instanceId, params? }` to the live instance
+(retained or newly mounted). Listing still does not auto-activate pages, and
+`params` is bounded plugin-defined JSON (not host records, credentials, or
+contribution `context`).
 Missing/disabled entries, invalid context or failed activation return to Hosts.
 Late failure from an older selection cannot replace a newer page. App Lock,
 disable and runtime termination clear the associated content and authority.

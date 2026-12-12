@@ -82,7 +82,7 @@ const baseProps = (overrides: Partial<AIChatSidePanelProps> = {}): AIChatSidePan
   showDraftView: () => undefined,
   showSessionView: () => undefined,
   clearDraftForScope: () => undefined,
-  addDraftFiles: async () => undefined,
+  addDraftFiles: async () => ({ uploads: [], rejectedTooLarge: [] }),
   removeDraftFile: () => undefined,
   createSession: () => session(),
   deleteSession: () => undefined,
@@ -302,6 +302,18 @@ test('AI side panel re-renders when response wait time changes', () => {
   assert.equal(aiChatSidePanelPropsAreEqual(
     props,
     { ...props, responseIdleTimeout: 600 },
+  ), false);
+});
+
+test('AI side panel re-renders when tool output limit changes', () => {
+  const props = baseProps({
+    isVisible: true,
+    toolOutputMaxChars: 24_000,
+  });
+
+  assert.equal(aiChatSidePanelPropsAreEqual(
+    props,
+    { ...props, toolOutputMaxChars: 64_000 },
   ), false);
 });
 

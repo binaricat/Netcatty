@@ -6,7 +6,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { I18nProvider } from '../../../application/i18n/I18nProvider';
-import { PluginMarketplaceContent } from './PluginMarketplace';
+import { filterPluginCatalog, PluginMarketplaceContent } from './PluginMarketplace';
 import type { usePluginCatalog } from '../../../application/state/usePluginCatalog';
 
 const infoDom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -61,7 +61,7 @@ test('catalog keeps search during selection/back, switches detail, and displays 
     assert.match(detailText, /Incompatible with this host/);
     assert.match(detailText, /Last recorded error/);
     assert.equal(renderer.root.findAllByType('details').length, 0, 'permissions are not hidden in a disclosure');
-    assert.equal(renderer.root.findAll((node) => node.type === 'button' && node.children.includes('Install this version (disabled)')).length, 0, 'source-only cards have no install action');
+    assert.equal(renderer.root.findAll((node) => node.type === 'button' && node.children.includes('Install')).length, 0, 'source-only cards have no install action');
     const back = () => renderer.root.findAllByType('button').find((node) => node.children.includes('All plugins'))!;
     await act(async () => back().props.onClick());
     assert.equal(renderer.root.findAllByType('article').length, 0);
@@ -82,7 +82,12 @@ test('catalog keeps search during selection/back, switches detail, and displays 
 });
 
 
-test('README failure leaves the permissions and source visible, before the failure message', () => {
+test('README renders before Compatibility and permissions, and README failure still leaves permissions and source visible below', () => {
+  const readyHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+    catalog={catalog}
+    selected={entries[0].id} onSelect={() => {}} installed={[]} /></I18nProvider>);
+  assert.ok(readyHtml.indexOf('Author documentation') < readyHtml.indexOf('Compatibility and permissions'), 'README content renders before Compatibility and permissions');
+
   const html = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
     catalog={{ ...catalog, readmeStatus: 'error', readme: null, readmeError: 'Network unavailable' }}
     selected={entries[0].id} onSelect={() => {}} installed={[]} /></I18nProvider>);
@@ -94,7 +99,7 @@ test('README failure leaves the permissions and source visible, before the failu
   assert.match(html, /Host validation and the selected permission mode still apply/);
   assert.doesNotMatch(html, /Check the actual scope in the permission prompt/);
   assert.match(html, /Source example/);
-  assert.ok(html.indexOf('settings.read') < html.indexOf('Network unavailable'));
+  assert.ok(html.indexOf('Network unavailable') < html.indexOf('settings.read'), 'README section stays above Compatibility and permissions');
   assert.match(html, /Retry/);
   assert.doesNotMatch(html, /<details/);
 });
@@ -147,7 +152,7 @@ test('offline catalog warning keeps details visible and disables market installa
     selected={downloadable.id} onSelect={() => {}} installed={[]} /></I18nProvider>);
   assert.match(html, /Offline catalog · installation unavailable/);
   assert.match(html, /Compatibility and permissions/);
-  assert.match(html, /<button[^>]*disabled=""[^>]*>Install this version/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Install<\/button>/);
   assert.match(html, /Notices: 1/);
 });
 
@@ -158,13 +163,44 @@ test('manual refresh remains available after success and is disabled while loadi
   assert.match(loading, /<button[^>]*disabled=""[^>]*>Refresh<\/button>/);
 });
 
-test('replacing an installed plugin discloses that its running version will stop beside the install action', () => {
+test('installing shows a spinner, same-version install hides Install and toggles Enable/Enabled, and upgrades keep replacement notice', () => {
   const downloadable = { ...entries[0], artifact: { url: 'https://github.com/example/plugin/releases/download/v1/plugin.ncpkg', sha256: 'a'.repeat(64) } };
-  const html = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+  const freshHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
     catalog={{ ...catalog, entries: [downloadable] }} selected={downloadable.id} onSelect={() => {}}
-    installed={[{ id: downloadable.id, activeVersion: '0.9.0', enabled: true, source: { id: 'official', kind: 'official', name: 'Official', origin: 'https://plugins.netcatty.app' } } as NetcattyInstalledPlugin]} /></I18nProvider>);
-  assert.match(html, /<p[^>]*>This replaces and stops the installed version\./);
-  assert.ok(html.indexOf('This replaces and stops') < html.indexOf('Install this version (disabled)'));
+    installed={[]} onToggleEnabled={() => {}} /></I18nProvider>);
+  assert.doesNotMatch(freshHtml, /This replaces and stops/);
+  assert.match(freshHtml, />Install<\/button>/);
+  assert.doesNotMatch(freshHtml, /disabled\)/i);
+
+  const busyHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+    catalog={{ ...catalog, entries: [downloadable], busy: true }} selected={downloadable.id} onSelect={() => {}}
+    installed={[]} onToggleEnabled={() => {}} /></I18nProvider>);
+  assert.match(busyHtml, /animate-spin/);
+  assert.match(busyHtml, /Installing\.\.\./);
+
+  const sameDisabledHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+    catalog={{ ...catalog, entries: [downloadable] }} selected={downloadable.id} onSelect={() => {}}
+    installed={[{ id: downloadable.id, activeVersion: '1.0.0', enabled: false, source: { id: 'official', kind: 'official', name: 'Official', origin: 'https://plugins.netcatty.app' } } as NetcattyInstalledPlugin]}
+    onToggleEnabled={() => {}} /></I18nProvider>);
+  assert.doesNotMatch(sameDisabledHtml, />Install<\/button>/);
+  assert.doesNotMatch(sameDisabledHtml, /This replaces and stops/);
+  assert.match(sameDisabledHtml, /aria-pressed="false"[^>]*>Enable<\/button>/);
+
+  const sameEnabledHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+    catalog={{ ...catalog, entries: [downloadable] }} selected={downloadable.id} onSelect={() => {}}
+    installed={[{ id: downloadable.id, activeVersion: '1.0.0', enabled: true, source: { id: 'official', kind: 'official', name: 'Official', origin: 'https://plugins.netcatty.app' } } as NetcattyInstalledPlugin]}
+    onToggleEnabled={() => {}} /></I18nProvider>);
+  assert.doesNotMatch(sameEnabledHtml, />Install<\/button>/);
+  assert.match(sameEnabledHtml, /aria-pressed="true"[^>]*>.*Enabled<\/button>/);
+
+  const upgradeHtml = renderToStaticMarkup(<I18nProvider locale="en"><PluginMarketplaceContent
+    catalog={{ ...catalog, entries: [downloadable] }} selected={downloadable.id} onSelect={() => {}}
+    installed={[{ id: downloadable.id, activeVersion: '0.9.0', enabled: true, source: { id: 'official', kind: 'official', name: 'Official', origin: 'https://plugins.netcatty.app' } } as NetcattyInstalledPlugin]}
+    onToggleEnabled={() => {}} /></I18nProvider>);
+  assert.match(upgradeHtml, /<p[^>]*>This replaces and stops the installed version\./);
+  assert.match(upgradeHtml, /bg-emerald-600[^>]*>.*Update<\/button>/);
+  assert.ok(upgradeHtml.indexOf('This replaces and stops') < upgradeHtml.indexOf('Update</button>'));
+  assert.match(upgradeHtml, /aria-pressed="true"[^>]*>.*Enabled<\/button>/);
 });
 
 test('a mirror cannot claim another source installation or offer cross-source replacement', () => {
@@ -178,5 +214,12 @@ test('a mirror cannot claim another source installation or offer cross-source re
     marketSource={mirror} selected={downloadable.id} onSelect={() => {}} installed={[existing]} /></I18nProvider>);
   assert.match(detail, /installed from another source/);
   assert.match(detail, /https:\/\/plugins.netcatty.app/);
-  assert.match(detail, /disabled=""[^>]*>Install this version/);
+  assert.match(detail, /disabled=""[^>]*>Install<\/button>/);
+});
+
+test('catalog search matches name, author and description without case sensitivity', () => {
+  const sample = [{ id: 'a', name: 'Starter', author: 'Netcatty', description: 'Local greeting' }] as NetcattyPluginCatalogEntry[];
+  for (const query of ['starter', 'NETCATTY', ' greeting ']) assert.equal(filterPluginCatalog(sample, query).length, 1);
+  assert.equal(filterPluginCatalog(sample, 'unrelated').length, 0);
+  assert.equal(filterPluginCatalog(sample, '').length, 1);
 });

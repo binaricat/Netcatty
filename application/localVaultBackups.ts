@@ -57,6 +57,9 @@ export interface LocalVaultBackupPreview {
     noteCount: number;
     identityCount: number;
     portForwardingRuleCount: number;
+    /** Optional so backups written before these counters existed still load. */
+    aiSessionCount?: number;
+    settingCount?: number;
   };
 }
 
@@ -238,7 +241,10 @@ export async function createRequiredProtectiveLocalVaultBackup(
       reason: 'before_restore',
       maxCount: getLocalVaultBackupMaxCount(),
     });
-    return result?.backup ?? null;
+    if (!result?.backup?.id) {
+      throw new Error('Vault backup service returned no recoverable backup');
+    }
+    return result.backup;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new ProtectiveBackupUnavailableError(message);
@@ -378,16 +384,11 @@ export function clearInterruptedVaultApply(): void {
 }
 
 function writeApplyInProgressSentinel(record: VaultApplyInProgressRecord): void {
-  try {
-    localStorageAdapter.writeString(
-      STORAGE_KEY_VAULT_APPLY_IN_PROGRESS,
-      JSON.stringify(record),
-    );
-  } catch (error) {
-    // Sentinel write is best-effort: a failure here means a later crash
-    // won't be detected, but does NOT compromise the apply itself.
-    // Log so a systematic storage outage is diagnosable.
-    console.warn('[localVaultBackups] Failed to set apply-in-progress sentinel:', error);
+  if (!localStorageAdapter.writeString(
+    STORAGE_KEY_VAULT_APPLY_IN_PROGRESS,
+    JSON.stringify(record),
+  )) {
+    throw new Error('Cannot persist the sync interruption marker; local data was not changed');
   }
 }
 

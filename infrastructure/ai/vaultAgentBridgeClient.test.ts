@@ -442,6 +442,194 @@ describe('handleVaultAgentOp vault hosts', () => {
     assert.equal('password' in (hosts?.[0] ?? {}), false);
   });
 
+  describe('host.list filters', () => {
+    const hosts: Host[] = [
+      { id: 'h1', label: 'web-1', hostname: '10.0.0.1', username: 'deploy', port: 22, group: 'prod/web', tags: ['nginx'], os: 'linux' },
+      { id: 'h2', label: 'db-1', hostname: '10.0.0.2', username: 'root', port: 22, group: 'prod/db', tags: ['postgres'], os: 'linux' },
+      { id: 'h3', label: 'old-box', hostname: '10.0.0.3', username: 'root', port: 22, group: 'production-old', tags: [], os: 'linux' },
+      { id: 'h4', label: 'prod', hostname: '10.0.0.4', username: 'root', port: 22, tags: [], os: 'linux' },
+      { id: 'h5', label: 'root-host', hostname: '10.0.0.5', username: 'ops', port: 22, group: 'prod', tags: [], os: 'linux' },
+    ];
+
+    async function listIds(params: Record<string, unknown>): Promise<string[]> {
+      const result = await handleVaultAgentOp('host.list', params, createDeps({ hosts }));
+      assert.equal(result.ok, true);
+      return ((result as { hosts: Array<{ id: string }> }).hosts).map((host) => host.id);
+    }
+
+    it('returns every host when no filter is given', async () => {
+      assert.deepEqual(await listIds({}), ['h1', 'h2', 'h3', 'h4', 'h5']);
+      assert.deepEqual(await listIds({ query: '   ', group: '  ' }), ['h1', 'h2', 'h3', 'h4', 'h5']);
+    });
+
+    it('query matches label, hostname, username, and tags case-insensitively', async () => {
+      assert.deepEqual(await listIds({ query: 'WEB-1' }), ['h1']);
+      assert.deepEqual(await listIds({ query: '10.0.0.2' }), ['h2']);
+      assert.deepEqual(await listIds({ query: 'deploy' }), ['h1']);
+      assert.deepEqual(await listIds({ query: 'Postgres' }), ['h2']);
+    });
+
+    it('query requires every whitespace-separated word to match', async () => {
+      assert.deepEqual(await listIds({ query: 'root db' }), ['h2']);
+      assert.deepEqual(await listIds({ query: 'root nomatch' }), []);
+    });
+
+    it('query does not match group', async () => {
+      assert.deepEqual(await listIds({ query: 'production' }), []);
+      assert.deepEqual(await listIds({ query: 'prod/web' }), []);
+    });
+
+    it('group matches the group and its subgroups on a path boundary', async () => {
+      assert.deepEqual(await listIds({ group: 'prod' }), ['h1', 'h2', 'h5']);
+      assert.deepEqual(await listIds({ group: 'prod/db' }), ['h2']);
+      assert.deepEqual(await listIds({ group: 'production-old' }), ['h3']);
+    });
+
+    it('group tolerates surrounding whitespace and trailing slashes', async () => {
+      assert.deepEqual(await listIds({ group: ' prod/ ' }), ['h1', 'h2', 'h5']);
+      assert.deepEqual(await listIds({ group: 'prod/db//' }), ['h2']);
+    });
+
+    it('normalizes the group filter like saved group paths', async () => {
+      assert.deepEqual(await listIds({ group: '/prod' }), ['h1', 'h2', 'h5']);
+      assert.deepEqual(await listIds({ group: '/prod/web/' }), ['h1']);
+      assert.deepEqual(await listIds({ group: 'prod / web' }), ['h1']);
+      assert.deepEqual(await listIds({ group: 'prod\\web' }), ['h1']);
+      assert.deepEqual(await listIds({ group: 'prod//db' }), ['h2']);
+      // Normalizing never widens a path-boundary match.
+      assert.deepEqual(await listIds({ group: '/production-old' }), ['h3']);
+      assert.deepEqual(await listIds({ group: '/prod/we' }), []);
+    });
+
+    it('group is case-sensitive and ignores ungrouped hosts', async () => {
+      assert.deepEqual(await listIds({ group: 'PROD' }), []);
+      assert.equal((await listIds({ group: 'prod' })).includes('h4'), false);
+    });
+
+    it('treats missing, null and non-string filters as no filter', async () => {
+      const all = ['h1', 'h2', 'h3', 'h4', 'h5'];
+      assert.deepEqual(await listIds(undefined as unknown as Record<string, unknown>), all);
+      assert.deepEqual(await listIds(null as unknown as Record<string, unknown>), all);
+      assert.deepEqual(await listIds({ query: null, group: null }), all);
+      assert.deepEqual(await listIds({ query: undefined, group: undefined }), all);
+      assert.deepEqual(await listIds({ query: 123, group: { a: 1 } }), all);
+      assert.deepEqual(await listIds({ query: ['web'], group: ['prod'] }), all);
+      assert.deepEqual(await listIds({ group: '/' }), all);
+    });
+
+    it('treats query characters literally, not as a pattern', async () => {
+      assert.deepEqual(await listIds({ query: '10.0.0.1' }), ['h1']);
+      assert.deepEqual(await listIds({ query: '.*' }), []);
+      assert.deepEqual(await listIds({ query: '(' }), []);
+    });
+
+    it('does not crash on hosts with missing or malformed fields', async () => {
+      const messy = [
+        { id: 'm1', label: 'solo', hostname: 'solo.example.com', port: 22, tags: 'oops', os: 'linux' },
+        { id: 'm2', hostname: 'bare.example.com', port: 22, tags: null, os: 'linux' },
+        { id: 'm3', label: 'tagged', hostname: 'tagged.example.com', port: 22, tags: 5, os: 'linux' },
+      ] as unknown as Host[];
+      const result = await handleVaultAgentOp('host.list', { query: 'example' }, createDeps({ hosts: messy }));
+      assert.deepEqual((result as { hosts: Array<{ id: string }> }).hosts.map((h) => h.id), ['m1', 'm2', 'm3']);
+      const grouped = await handleVaultAgentOp('host.list', { group: 'prod' }, createDeps({ hosts: messy }));
+      assert.deepEqual((grouped as { hosts: unknown[] }).hosts, []);
+    });
+
+    it('returns an empty list, not an error, when nothing matches', async () => {
+      const result = await handleVaultAgentOp('host.list', { query: 'zzz' }, createDeps({ hosts }));
+      assert.deepEqual(result, { ok: true, hosts: [] });
+    });
+
+    it('matches hosts whose stored group path is noncanonical', async () => {
+      // Host Details saves a typed group verbatim apart from outer whitespace.
+      const stored: Host[] = [
+        { id: 'n1', label: 'api-1', hostname: '10.1.0.1', username: 'ops', port: 22, group: 'prod / web', tags: [], os: 'linux' },
+        { id: 'n2', label: 'db-2', hostname: '10.1.0.2', username: 'ops', port: 22, group: 'prod//db', tags: [], os: 'linux' },
+        { id: 'n3', label: 'misc', hostname: '10.1.0.3', username: 'ops', port: 22, group: 'production', tags: [], os: 'linux' },
+      ];
+      const list = async (group: string) => {
+        const result = await handleVaultAgentOp('host.list', { group }, createDeps({ hosts: stored }));
+        const typed = result as { hosts: Array<{ id: string }>; note?: string };
+        return { ids: typed.hosts.map((host) => host.id), note: typed.note };
+      };
+      // The exact stored value keeps working (it did before normalization).
+      assert.deepEqual(await list('prod / web'), { ids: ['n1'], note: undefined });
+      assert.deepEqual(await list('prod//db'), { ids: ['n2'], note: undefined });
+      // Canonical spellings find the same hosts instead of a false "exists but has no hosts".
+      assert.deepEqual(await list('prod/web'), { ids: ['n1'], note: undefined });
+      assert.deepEqual(await list('/prod/db/'), { ids: ['n2'], note: undefined });
+      // Parent filters still respect path boundaries.
+      assert.deepEqual(await list('prod'), { ids: ['n1', 'n2'], note: undefined });
+    });
+
+    describe('empty group results explain themselves', () => {
+      async function list(params: Record<string, unknown>, customGroups: string[] = []) {
+        const result = await handleVaultAgentOp('host.list', params, createDeps({ hosts, customGroups }));
+        assert.equal(result.ok, true);
+        return result as { ok: true; hosts: unknown[]; note?: string };
+      }
+
+      it('suggests the right case for a case-only mismatch', async () => {
+        const result = await list({ group: 'PROD' });
+        assert.deepEqual(result.hosts, []);
+        assert.equal(result.note, 'No group "PROD". Did you mean "prod"? Group names are case-sensitive.');
+        assert.equal(
+          (await list({ group: 'Prod/Web' })).note,
+          'No group "Prod/Web". Did you mean "prod/web"? Group names are case-sensitive.',
+        );
+      });
+
+      it('lists known group names for an unknown group, including groups that exist only through hosts', async () => {
+        // No saved groups: every name comes from host paths (vault_groups_list would return none).
+        const known = '"prod", "prod/db", "prod/web", "production-old"';
+        const result = await list({ group: 'prd' });
+        assert.deepEqual(result.hosts, []);
+        assert.equal(result.note, `No group "prd". Known groups: ${known}.`);
+        // A path-boundary near miss is still unknown, not a subgroup match.
+        assert.equal((await list({ group: 'prod/we' })).note, `No group "prod/we". Known groups: ${known}.`);
+      });
+
+      it('caps the listed group names and says when the vault has none', async () => {
+        const many = Array.from({ length: 25 }, (_, index) => `g${String(index).padStart(2, '0')}`);
+        const result = await handleVaultAgentOp('host.list', { group: 'zzz' }, createDeps({ hosts: [], customGroups: many }));
+        const note = (result as { note?: string }).note ?? '';
+        assert.match(note, /^No group "zzz"\. Known groups \(20 of 25\): "g00", /);
+        assert.equal(note.includes('"g19"'), true);
+        assert.equal(note.includes('"g20"'), false);
+        const empty = await handleVaultAgentOp('host.list', { group: 'zzz' }, createDeps({ hosts: [] }));
+        assert.equal((empty as { note?: string }).note, 'No group "zzz". The vault has no groups.');
+      });
+
+      it('says when a saved group has no hosts', async () => {
+        const result = await list({ group: '/staging/' }, ['staging']);
+        assert.deepEqual(result.hosts, []);
+        assert.equal(result.note, 'Group "staging" exists but has no hosts.');
+        // Saved subgroups make their parents known too.
+        assert.equal((await list({ group: 'qa' }, ['qa/api'])).note, 'Group "qa" exists but has no hosts.');
+      });
+
+      it('adds no note when hosts are found or the query causes the empty result', async () => {
+        assert.equal('note' in (await list({ group: 'prod' })), false);
+        assert.equal('note' in (await list({ group: 'prod', query: 'zzz' })), false);
+        assert.equal('note' in (await list({ query: 'zzz' })), false);
+        assert.equal('note' in (await list({})), false);
+      });
+
+      it('still explains an unknown group when a query is also given', async () => {
+        assert.equal(
+          (await list({ group: 'prd', query: 'root' })).note,
+          'No group "prd". Known groups: "prod", "prod/db", "prod/web", "production-old".',
+        );
+      });
+    });
+
+    it('combines query and group', async () => {
+      // h2 matches via username, h5 via its label; h3/h4 match the query but sit outside the group.
+      assert.deepEqual(await listIds({ group: 'prod', query: 'root' }), ['h2', 'h5']);
+      assert.deepEqual(await listIds({ group: 'prod/db', query: 'root' }), ['h2']);
+    });
+  });
+
   it('sanitizeHostForAgent omits TOTP secrets', () => {
     const sanitized = sanitizeHostForAgent({
       id: 'host-1',

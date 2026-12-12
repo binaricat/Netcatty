@@ -289,7 +289,11 @@ function createHostBrowserManager({ electron, app, portForwardingBridge }) {
         navigation.acceptedCertificateErrors ||= new Set();
         navigation.acceptedCertificateErrors.add(error.replace(/^net::/, ""));
       }
-      callback(true);
+      // Defer answering until after emission returns; a synchronous callback
+      // frees Electron's SSLErrorHandler before app-level listeners run.
+      setImmediate(() => {
+        if (!contents.isDestroyed()) callback(true);
+      });
     });
     contents.on("before-input-event", (event, input) => {
       const modifier = process.platform === "darwin" ? input.meta : input.control;

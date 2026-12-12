@@ -420,6 +420,9 @@ function ensureTrayPanelWindow() {
   trayPanelReady = false;
   trayPanelShowWhenReady = false;
 
+  const { resolvePreloadPath, resolvePreloadWebPreferences } = require("../preloadPath.cjs");
+  const trayPreload = resolvePreloadPath(path.join(__dirname, ".."));
+
   trayPanelWindow = new BrowserWindow({
     width: TRAY_PANEL_WIDTH,
     height: TRAY_PANEL_HEIGHT,
@@ -441,10 +444,10 @@ function ensureTrayPanelWindow() {
     ...windowsCssRoundedOverlayChromeOptions(),
     ...(process.platform === "darwin" ? { visualEffectState: "active" } : {}),
     webPreferences: {
-      preload: path.join(__dirname, "../preload.cjs"),
+      preload: trayPreload,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      ...resolvePreloadWebPreferences(trayPreload),
       spellcheck: false,
       // Tray must not inherit Chromium page-zoom from the main window origin.
       zoomFactor: 1,
@@ -458,11 +461,37 @@ function ensureTrayPanelWindow() {
     console.log(`[TrayPanel:renderer:${level}] ${message}`);
   });
 
-  trayPanelWindow.on("blur", () => {
+  const panelWin = trayPanelWindow;
+
+  panelWin.on("blur", () => {
     try {
-      trayPanelWindow?.hide();
+      if (trayPanelWindow === panelWin) {
+        hideTrayPanel();
+      }
     } catch {
       // ignore
+    }
+  });
+
+  panelWin.on("show", () => {
+    clearTrayPanelIdleDestroyTimer();
+  });
+
+  panelWin.on("hide", () => {
+    if (trayPanelWindow === panelWin) {
+      trayPanelShowWhenReady = false;
+      clearTrayPanelRefreshTimer();
+      scheduleTrayPanelIdleDestroy(panelWin);
+    }
+  });
+
+  panelWin.on("closed", () => {
+    if (trayPanelWindow === panelWin) {
+      clearTrayPanelRefreshTimer();
+      clearTrayPanelIdleDestroyTimer();
+      trayPanelWindow = null;
+      trayPanelReady = false;
+      trayPanelShowWhenReady = false;
     }
   });
 
@@ -479,6 +508,7 @@ function ensureTrayPanelWindow() {
     }
     if (trayPanelShowWhenReady && trayPanelWindow && !trayPanelWindow.isDestroyed()) {
       trayPanelShowWhenReady = false;
+      clearTrayPanelIdleDestroyTimer();
       try {
         trayPanelWindow.show();
         trayPanelWindow.focus();
@@ -490,6 +520,51 @@ function ensureTrayPanelWindow() {
   });
 
   return trayPanelWindow;
+}
+
+const DEFAULT_TRAY_PANEL_IDLE_DESTROY_MS = 20_000;
+let trayPanelIdleDestroyTimer = null;
+
+function resolveTrayPanelIdleDestroyMs() {
+  const raw = process.env.NETCATTY_TRAY_IDLE_DESTROY_MS;
+  if (raw !== undefined) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return DEFAULT_TRAY_PANEL_IDLE_DESTROY_MS;
+}
+
+function clearTrayPanelIdleDestroyTimer() {
+  if (trayPanelIdleDestroyTimer) {
+    clearTimeout(trayPanelIdleDestroyTimer);
+    trayPanelIdleDestroyTimer = null;
+  }
+}
+
+function scheduleTrayPanelIdleDestroy(panelWin) {
+  clearTrayPanelIdleDestroyTimer();
+  const delayMs = resolveTrayPanelIdleDestroyMs();
+  if (delayMs <= 0) return;
+  trayPanelIdleDestroyTimer = setTimeout(() => {
+    trayPanelIdleDestroyTimer = null;
+    try {
+      if (
+        trayPanelWindow === panelWin
+        && panelWin
+        && !panelWin.isDestroyed()
+        && !panelWin.isVisible()
+        && !trayPanelShowWhenReady
+      ) {
+        panelWin.destroy();
+        if (panelWin.isDestroyed() && tray) {
+          ensureTrayPanelWindow();
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, delayMs);
+  trayPanelIdleDestroyTimer.unref?.();
 }
 
 function readTrayBounds() {
@@ -508,8 +583,16 @@ function readCursorPoint() {
   }
 }
 
+function clearTrayPanelRefreshTimer() {
+  if (trayPanelRefreshTimer) {
+    clearInterval(trayPanelRefreshTimer);
+    trayPanelRefreshTimer = null;
+  }
+}
+
 function showTrayPanel(eventBounds) {
   if (!tray) return;
+  clearTrayPanelIdleDestroyTimer();
   const { screen } = electronModule;
   const win = ensureTrayPanelWindow();
 
@@ -545,7 +628,7 @@ function showTrayPanel(eventBounds) {
 
   pushTrayMenuDataToPanel();
 
-  if (trayPanelRefreshTimer) clearInterval(trayPanelRefreshTimer);
+  clearTrayPanelRefreshTimer();
   trayPanelRefreshTimer = setInterval(() => {
     try {
       if (!trayPanelWindow || trayPanelWindow.isDestroyed() || !trayPanelWindow.isVisible()) return;
@@ -558,13 +641,15 @@ function showTrayPanel(eventBounds) {
 
 function hideTrayPanel() {
   trayPanelShowWhenReady = false;
+  clearTrayPanelRefreshTimer();
   if (trayPanelWindow && !trayPanelWindow.isDestroyed()) {
-    trayPanelWindow.hide();
-  }
-
-  if (trayPanelRefreshTimer) {
-    clearInterval(trayPanelRefreshTimer);
-    trayPanelRefreshTimer = null;
+    const panelWin = trayPanelWindow;
+    try {
+      panelWin.hide();
+    } catch {
+      // ignore
+    }
+    scheduleTrayPanelIdleDestroy(panelWin);
   }
 }
 
@@ -1069,6 +1154,9 @@ function createTray() {
       });
     }
 
+    // Load the hidden panel before the first click needs it.
+    ensureTrayPanelWindow();
+
     console.log("[GlobalShortcut] System tray created");
   } catch (err) {
     console.error("[GlobalShortcut] Error creating tray:", err);
@@ -1109,10 +1197,10 @@ function buildTrayMenuTemplate() {
       menuTemplate.push({
         label: `  ${session.hostLabel || session.label}  (${statusText})`,
         click: () => {
-          // AI silent sessions open a terminal popup from the renderer and must
-          // not be force-focused into a tab-less main-window surface.
+          // AI silent sessions and popped-out tabs open/focus a detached popup
+          // from the renderer and must not restore the main window behind it.
           void sendToMainWindow("netcatty:tray:focusSession", session.id, {
-            focus: session.aiHidden !== true,
+            focus: session.aiHidden !== true && session.poppedOut !== true,
           });
         },
       });
@@ -1269,12 +1357,16 @@ function setTrayMenuData(data) {
   if (data.portForwardRules !== undefined) {
     trayMenuData.portForwardRules = data.portForwardRules;
   }
-  if (data.hosts !== undefined) {
+  const hostsChanged = data.hosts !== undefined;
+  if (hostsChanged) {
     trayMenuData.hosts = data.hosts;
   }
-  // Rebuild menu with new data
+  // Rebuild menu with new data. The Dock menu only lists hosts, and rebuilding
+  // it sorts every host and creates one native item per host, so skip it for
+  // the frequent session/port-forward-only updates (lock changes rebuild it
+  // separately).
   updateTrayMenu();
-  updateDockMenu();
+  if (hostsChanged) updateDockMenu();
   pushTrayMenuDataToPanel();
 }
 
@@ -1282,6 +1374,8 @@ function setTrayMenuData(data) {
  * Destroy the system tray icon
  */
 function destroyTray() {
+  hideTrayPanel();
+  unbindWindowsTrayScaleListener();
   if (tray) {
     try {
       tray.destroy();
@@ -1526,10 +1620,7 @@ function cleanup() {
     }
   }
 
-  if (trayPanelRefreshTimer) {
-    clearInterval(trayPanelRefreshTimer);
-    trayPanelRefreshTimer = null;
-  }
+  clearTrayPanelRefreshTimer();
 
   if (trayPanelWindow && !trayPanelWindow.isDestroyed()) {
     try {

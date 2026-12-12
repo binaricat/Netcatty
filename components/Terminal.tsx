@@ -1,7 +1,12 @@
+import { terminalCwdStore } from '../application/state/terminalCwdStore';
+import { useTerminalExternalEditor } from '../application/state/useTerminalExternalEditor';
+import { useTerminalDirectorySession } from '../application/state/useTerminalDirectorySession';
+import { getTerminalDirectory, refreshObservedTerminalDirectory, scheduleObservedTerminalDirectoryRefresh } from '../application/state/terminalDirectoryRegistry';
 import { publishTerminalSelectionTarget } from "../infrastructure/plugins/terminalSelectionRegistry";
 import { usePluginTerminalSelection } from "../application/state/usePluginTerminalSelection";
 import { clearTerminalBroadcastUserInput, markTerminalBroadcastUserInput } from "./terminal/runtime/terminalPacedBroadcast";
 import { shouldBroadcastDuringSensitivePrompt } from "../domain/terminalBroadcast";
+import { probeAltScreenScheduling } from "./terminal/runtime/terminalWriteCoalescer";
 import { STORAGE_KEY_TERMINAL_BROADCAST_PASSWORD_BYPASS } from "../infrastructure/config/storageKeys";
 import { createTerminalReflowReadingPosition } from "./terminal/terminalReflowReadingPosition";
 import { resolveHostOs } from '../domain/host';
@@ -53,7 +58,7 @@ import {
 import { classifyDistroId, hostRestrictsExtraSshChannels, shouldProbeSessionCwd } from "../domain/host";
 import { shouldCollectServerStats } from "../domain/systemManager/systemTarget";
 import { resolveHostSshConnectionTimeouts } from "../domain/sshConnectionTimeouts";
-import { CONNECTION_PROGRESS_START } from "./terminal/connectionProgress";
+import { CONNECTION_PROGRESS_START, capConnectionProgressLogs } from "./terminal/connectionProgress";
 import { supportsZmodemTerminalDragDrop } from "../lib/zmodemDragDrop";
 import { resolveHostAuth, resolveHostAutofillPassword } from "../domain/sshAuth";
 import { resolveEffectiveTerminalProtocol } from "../domain/terminalProtocol";
@@ -63,12 +68,13 @@ import { clearTerminalBootEpoch, setTerminalBootEpoch } from "../domain/terminal
 import {
   foldTerminalPromptSecurityOutput,
   isConfirmedTerminalShellPrompt,
+  isSensitiveTerminalChallenge,
   isUntrustedTerminalInputPrompt,
 } from "../domain/terminalPromptSecurity";
 import { listPasswordPromptFillCandidates } from "../domain/passwordPromptAssist";
 import { useTerminalBackend } from "../application/state/useTerminalBackend";
 import {
-  TERMINAL_AUTO_RECONNECT_DELAY_MS,
+  getTerminalAutoReconnectDelayMs,
   canAttemptTerminalAutoReconnect,
   shouldAutoReconnectAfterExit,
   shouldContinueAutoReconnectAfterFailure,
@@ -77,6 +83,7 @@ import { useStoredBoolean } from "../application/state/useStoredBoolean";
 import { readOptionalStoredStringValue, useStoredString } from "../application/state/useStoredString";
 import { performSessionLogAction, type SessionLogAction } from "../application/state/sessionLogActions";
 import { useSessionLogBackend } from "../application/state/useSessionLogBackend";
+import { useTerminalSessionCloseCapture } from "../application/state/terminalSessionCloseCapture";
 import { useTerminalLayoutSuppressActive } from "../application/state/terminalLayoutSuppressStore";
 import { useAppearanceChromeStore } from "../application/state/appearanceChromeStore";
 import {
@@ -149,7 +156,7 @@ import { createReplaySafeTerminalLogSanitizer } from "./terminal/replaySafeTermi
 import { createConnectionLogBuffer } from "./terminal/connectionLogBuffer";
 import { createProgrammaticCommandLogRewriter, type ProgrammaticCommandLogRewrite } from "./terminal/programmaticCommandLog";
 import { getSessionLogInitialLine } from "./terminal/sessionLogInitialLine";
-import { getTerminalSelectionForClipboard } from "./terminal/normalizeTerminalSelection";
+import { getTerminalSelectionForClipboard } from "../domain/terminalSelection";
 import { getHistoryPreviewSelectionFromRoot } from "./terminal/runtime/terminalHistoryScrollOverride";
 import { createTerminalOutputHistoryPreview } from "./terminal/runtime/terminalOutputHistory";
 import { useZmodemTransfer } from "./terminal/hooks/useZmodemTransfer";
@@ -173,7 +180,7 @@ import {
   isIdleShellReadyForCommandInjection,
   isShellPromptReadyForInsertion,
 } from "../domain/terminalCommandInjectionReady";
-import { detectPrompt } from "./terminal/autocomplete/promptDetector";
+import { detectPrompt, getPromptLineTextAfterCursor } from "./terminal/autocomplete/promptDetector";
 import type { SensitiveInputActiveRef } from "./terminal/autocomplete/terminalAutocompletePrompt";
 import {
   applyUserCursorPreference,
@@ -221,12 +228,17 @@ import {
 } from "./terminal/sftpCwd";
 import { useTerminalEffects } from "./terminal/useTerminalEffects";
 import { useTerminalHibernateEffect } from "./terminal/useTerminalHibernateEffect";
-import { readActiveTerminalBufferTextRange } from "./terminal/terminalContextBuffer";
+import {
+  readActiveTerminalBufferTextRange,
+  readCursorLogicalTailForReadiness,
+} from "./terminal/terminalContextBuffer";
 import {
   applyAuthoritativeHibernateSnapshot,
   appendHibernatePendingBuffer,
+  compressHibernateSnapshot,
   isTerminalAlternateScreenActive,
   readTerminalHibernateContext,
+  resolveHibernateWakeHistoryAsync,
   resolveTerminalSnapshotCapture,
   serializeTerminalForHibernate,
 } from "./terminal/terminalHibernateRuntime";
@@ -464,6 +476,11 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const sensitivePromptOutputTailRef = useRef("");
   const heredocPromptOriginRef = useRef("");
   const promptSecurityPendingCrRef = useRef(false);
+  const promptSecurityScreenRef = useRef<{
+    // Null until a raw transition or snapshot establishes authoritative screen state.
+    active: boolean | null;
+    incomplete: Parameters<typeof probeAltScreenScheduling>[1];
+  }>({ active: null, incomplete: null });
   const [activeScriptRun, setActiveScriptRun] = useState<import('@/types/global/netcatty-bridge-script.d.ts').ScriptRun | undefined>(undefined);
   const dismissedScriptRunIdsRef = useRef(new Set<string>());
 
@@ -506,6 +523,10 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const availableFonts = useAvailableFonts();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
+  const isPromptSecurityAlternateScreenActive = useCallback(() => (
+    promptSecurityScreenRef.current.active
+    ?? (termRef.current ? isTerminalAlternateScreenActive(termRef.current) : false)
+  ), []);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const serializeAddonRef = useRef<SerializeAddon | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
@@ -519,6 +540,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const softHiddenRef = useRef(false);
   const hasRuntimeRef = useRef(false);
   const hibernateSnapshotRef = useRef("");
+  const hibernateCompressedSnapshotRef = useRef<Uint8Array | null>(null);
+  const hibernateCompressionGenRef = useRef(0);
   const hibernateViewportSnapshotRef = useRef("");
   const hibernateScrollbackSnapshotRef = useRef("");
   const hibernateContextSnapshotRef = useRef("");
@@ -617,22 +640,43 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const onTerminalDataCaptureRef = useRef(onTerminalDataCapture);
   const onSessionExitRef = useRef(onSessionExit);
   const commandBufferRef = useRef<string>("");
-  useEffect(() => registerTerminalCommandInjectionReadyReader(sessionId, (options) => {
-    const term = termRef.current;
-    if (!term) return false;
-    const prompt = detectPrompt(term);
-    const readiness = {
-      sensitiveInputActive: passwordPromptActiveRef.current,
-      hasLiveTerminal: true,
-      alternateScreenActive: isTerminalAlternateScreenActive(term),
-      isAtPrompt: prompt.isAtPrompt,
-      userInputLength: prompt.userInput.length,
-      pendingTypedInputLength: commandBufferRef.current.length,
-    };
-    return options?.allowDraft
-      ? isShellPromptReadyForInsertion(readiness)
-      : isIdleShellReadyForCommandInjection(readiness);
-  }), [sessionId]);
+  const detectCommandPrompt = useCallback((term: XTerm) => {
+    const directory = getTerminalDirectory(sessionId);
+    const macShellCwd = directory?.localPosixSessionId && detectLocalOs(navigator.platform) === "macos"
+      ? directory.getConfirmedCwd() : null;
+    return detectPrompt(term, macShellCwd);
+  }, [sessionId]);
+  useEffect(() => registerTerminalCommandInjectionReadyReader(
+    sessionId,
+    (options) => {
+      const term = termRef.current;
+      if (!term) return false;
+      const prompt = detectCommandPrompt(term);
+      const readiness = {
+        sensitiveInputActive: passwordPromptActiveRef.current,
+        hasLiveTerminal: true,
+        alternateScreenActive: isTerminalAlternateScreenActive(term),
+        isAtPrompt: prompt.isAtPrompt,
+        userInputLength: prompt.userInput.length,
+        pendingTypedInputLength: commandBufferRef.current.length,
+        afterCursorInputLength: getPromptLineTextAfterCursor(term).trim().length,
+      };
+      return options?.allowDraft
+        ? isShellPromptReadyForInsertion(readiness)
+        : isIdleShellReadyForCommandInjection(readiness);
+    },
+    () => {
+      const term = termRef.current;
+      if (!term) return null;
+      const prompt = detectCommandPrompt(term);
+      if (!prompt.isAtPrompt) return null;
+      return {
+        promptText: prompt.promptText,
+        userInput: prompt.userInput,
+        pendingTypedInput: commandBufferRef.current,
+      };
+    },
+  ), [sessionId, detectCommandPrompt]);
   const promptLineBreakStateRef = useRef<PromptLineBreakState>(createPromptLineBreakState());
   const [hasMouseTracking, setHasMouseTracking] = useState(false);
   const mouseTrackingRef = useRef(false);
@@ -683,7 +727,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   isRendererActiveRef.current = isRendererActive;
   const pendingOutputScrollRef = useRef(false);
   const reflowReadingPositionRef = useRef(createTerminalReflowReadingPosition());
-  const lastFittedSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const lastFittedSizeRef = useRef<{ width: number; height: number; dpr?: number } | null>(null);
   const fontWeightFixupDoneRef = useRef(false);
 
   const captureTerminalLogData = useCallback((data: string) => {
@@ -751,6 +795,10 @@ const TerminalComponent: React.FC<TerminalProps> = ({
         viewportY?: number;
       };
       const totalLines = Math.max(0, activeBuffer.length);
+      const includeReadinessContext = request.includeReadinessContext === true;
+      const cursorTail = includeReadinessContext
+        ? readCursorLogicalTailForReadiness(term)
+        : null;
       const viewportStartLine = alternateScreen
         ? 0
         : Math.max(0, activeBuffer.viewportY ?? Math.max(0, totalLines - term.rows));
@@ -789,6 +837,13 @@ const TerminalComponent: React.FC<TerminalProps> = ({
         hasMoreAfter: lineWindow.endLine >= 0 && lineWindow.endLine < totalLines - 1,
         source: 'live',
         alternateScreen,
+        ...(cursorTail
+          ? {
+            ...(cursorTail.cursorLine !== undefined ? { cursorLine: cursorTail.cursorLine } : {}),
+            cursorAtLineEnd: cursorTail.cursorAtLineEnd,
+            readinessContext: alternateScreen ? '' : cursorTail.text,
+          }
+          : {}),
       };
     }
 
@@ -913,8 +968,18 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const lastToastedErrorRef = useRef<string | null>(null);
   const [showLogs, setShowLogs] = useState(false);
-  const [progressLogs, setProgressLogs] = useState<string[]>([]);
-  const [timeLeft, setTimeLeft] = useState(CONNECTION_TIMEOUT / 1000);
+  const [progressLogs, setProgressLogsState] = useState<string[]>([]);
+  // Every writer (starters, auto-reconnect, cancel) appends; an outage with
+  // auto-reconnect on (retry every 5 s, no attempt cap) used to grow this list
+  // and its unvirtualized dialog render for as long as the tab stayed open.
+  const setProgressLogs = useCallback((update: React.SetStateAction<string[]>) => {
+    setProgressLogsState((prev) => capConnectionProgressLogs(
+      typeof update === "function" ? update(prev) : update,
+    ));
+  }, []);
+  // Deadline of the running connection timeout; the dialog counts down from
+  // it locally so per-second ticks do not re-render Terminal/TerminalView.
+  const [connectionDeadlineAt, setConnectionDeadlineAt] = useState<number | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
   const [showSFTP, setShowSFTP] = useState(false);
   const [isSessionLogging, setIsSessionLogging] = useState(false);
@@ -980,10 +1045,12 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     currentHop: number;
     totalHops: number;
     currentHostLabel: string;
+    currentHostAddress?: string;
     connectionPhase: string;
   } | null>(null);
   const [isConnectionAwaitingUserInput, setIsConnectionAwaitingUserInput] = useState(false);
   const [isConnectionPastTcpDial, setIsConnectionPastTcpDial] = useState(false);
+  const [isWaitingForAutoReconnect, setIsWaitingForAutoReconnect] = useState(false);
   const [reconnectNoticeMessage, setReconnectNoticeMessage] = useState<string | null>(null);
 
   // pendingUploadEntries removed - drag-drop uploads now handled by SftpSidePanel
@@ -1117,6 +1184,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
         shouldBroadcastDuringSensitivePrompt({
           sensitivePromptActive: sensitive,
           broadcastPasswordBypass: broadcastPasswordBypassRef.current,
+          sensitivePromptSource: passwordPromptActiveRef.source,
+          alternateScreen: isPromptSecurityAlternateScreenActive(),
         })
         && isBroadcastEnabledRef.current
         && onBroadcastInputRef.current
@@ -1223,6 +1292,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
 
   const clearTerminalCwd = useCallback((options?: { persistRestoreMetadata?: boolean }) => {
     terminalCwdTracker.clearRendererCwd();
+    terminalCwdStore.setCwd(sessionId, null);
     knownCwdRef.current = undefined;
     if (options?.persistRestoreMetadata === false) return;
     onTerminalCwdChange?.(sessionId, null);
@@ -1348,6 +1418,32 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const osc52ReadResolverRef = useRef<((allowed: boolean) => void) | null>(null);
   const [osc7SetupOpen, setOsc7SetupOpen] = useState(false);
   const [osc7SetupRunning, setOsc7SetupRunning] = useState(false);
+
+  const {
+    pendingExternalEditorRequest,
+    handleOscExternalEditorRequest,
+    handleExternalEditorPromptResponse,
+  } = useTerminalExternalEditor({
+    sessionId,
+    status,
+    host,
+    isLocalConnection,
+    isSerialConnection,
+    getBackendSessionId: () => sessionRef.current ?? sessionId,
+    isVisible: () => isVisibleRef.current,
+    getFallbackCwd: () => terminalCwdTracker.getRendererCwd() ?? knownCwdRef.current ?? undefined,
+    isReadyForCommandInjection: () => isTerminalReadyForCommandInjection(sessionId),
+    setupOsc7Tracking: terminalBackend.setupOsc7Tracking,
+    writeToSession: terminalBackend.writeToSession,
+    focusTerminal: () => termRef.current?.focus(),
+    onOpened: (editor, path) =>
+      toast.success(t("terminal.externalEditor.opened", { editor, path })),
+    onOpenFailed: (message) => toast.error(message),
+    formatFallbackOpenError: (editor) =>
+      t("terminal.externalEditor.failed", { editor }),
+    onAutoSetupConfigured: (editor) =>
+      toast.success(t("terminal.externalEditor.autoSetupConfigured", { editor })),
+  });
   const handleOsc52ReadRequest = useCallback((): Promise<boolean> => {
     // Reject if terminal is not visible (background tab) — user can't see the prompt
     if (!isVisibleRef.current) return Promise.resolve(false);
@@ -1499,6 +1595,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       clearTimeout(autoReconnectTimerRef.current);
       autoReconnectTimerRef.current = null;
     }
+    setIsWaitingForAutoReconnect(false);
     if (options?.stopLoop !== false) {
       autoReconnectLoopActiveRef.current = false;
       autoReconnectAttemptRef.current = 0;
@@ -1507,6 +1604,9 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   }, []);
 
   const updateStatus = useCallback((next: TerminalSession["status"]) => {
+    if (next === "disconnected") {
+      promptSecurityScreenRef.current = { active: null, incomplete: null };
+    }
     statusRef.current = next;
     setStatus(next);
     hasConnectedRef.current = next === "connected";
@@ -1530,16 +1630,17 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     // Observe popups display an existing backend; the hidden owner remains the
     // sole authority for reconnecting or replacing that session.
     if (attachExistingSession) return false;
+    const latestTerminalSettings = terminalSettingsRef.current;
     const shouldSchedule = trigger?.evt
       ? shouldAutoReconnectAfterExit({
         evt: trigger.evt,
         host,
-        terminalSettings,
+        terminalSettings: latestTerminalSettings,
         hasEverConnected: hasEverConnectedRef.current,
       })
       : shouldContinueAutoReconnectAfterFailure({
         host,
-        terminalSettings,
+        terminalSettings: latestTerminalSettings,
         loopActive: autoReconnectLoopActiveRef.current,
       });
 
@@ -1557,23 +1658,28 @@ const TerminalComponent: React.FC<TerminalProps> = ({
 
     autoReconnectAttemptRef.current += 1;
     const attempt = autoReconnectAttemptRef.current;
-    const seconds = Math.round(TERMINAL_AUTO_RECONNECT_DELAY_MS / 1000);
+    const delayMs = getTerminalAutoReconnectDelayMs(latestTerminalSettings);
+    const seconds = delayMs / 1000;
     const scheduledMessage = t("terminal.progress.autoReconnectScheduled", { seconds, attempt });
     setReconnectNoticeMessage(scheduledMessage);
 
     setError(null);
     setShowLogs(true);
     setIsDisconnectedDialogDismissed(false);
+    setIsWaitingForAutoReconnect(true);
     setProgressLogs((prev) => [...prev, scheduledMessage]);
     updateStatus("connecting");
 
     autoReconnectTimerRef.current = setTimeout(() => {
       autoReconnectTimerRef.current = null;
+      setIsWaitingForAutoReconnect(false);
       startReconnectRef.current?.("auto");
-    }, TERMINAL_AUTO_RECONNECT_DELAY_MS);
+    }, delayMs);
 
     return true;
-  }, [attachExistingSession, host, t, terminalSettings, updateStatus]);
+  }, [attachExistingSession, host, setProgressLogs, t, updateStatus]);
+  const scheduleAutoReconnectRef = useRef(scheduleAutoReconnect);
+  scheduleAutoReconnectRef.current = scheduleAutoReconnect;
 
   const prepareRestoredReconnect = useCallback(() => {
     suppressHostStartupCommandRef.current = shouldSuppressHostStartupCommandOnReconnect(
@@ -1646,6 +1752,36 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     return captureHandler(capturedSessionId, capturedData);
   }, [finalizeTerminalLogData]);
 
+  useTerminalSessionCloseCapture({
+    sessionId,
+    enabled: !attachExistingSession && restoreState !== "restored-disconnected",
+    hasConnectedRef,
+    terminalDataCapturedRef,
+    finalizeTerminalLogData,
+    onTerminalDataCapture: handleTerminalDataCaptureOnce,
+  });
+
+  useEffect(() => {
+    // Attached popups do not own the ConnectionLog; the home terminal captures it.
+    if (attachExistingSession) return;
+    return netcattyBridge.get()?.onFinalizeSessionLogs?.(async () => {
+      if (terminalDataCapturedRef.current || (restoreState === "restored-disconnected" && statusRef.current === "disconnected")) return;
+      const term = termRef.current;
+      if (term && !await flushPendingTerminalWritesBeforeHibernate(term)) {
+        throw new Error("Terminal output did not drain before quit capture");
+      }
+      try {
+        const detached = await netcattyBridge.get()?.getDetachedTerminalReplayData?.(sessionId);
+        if (detached?.success && typeof detached.data === "string" && detached.data.length > 0) {
+          captureTerminalLogData(detached.data);
+        }
+      } catch {
+        // Best-effort: still finalize local log data if replay query is unavailable.
+      }
+      await handleTerminalDataCaptureOnce(sessionId, finalizeTerminalLogData(), { finalized: true });
+    });
+  }, [attachExistingSession, captureTerminalLogData, restoreState, sessionId, finalizeTerminalLogData, handleTerminalDataCaptureOnce]);
+
   const attachHomeWebContentsIdRef = useRef<number | null | undefined>(undefined);
 
   useEffect(() => {
@@ -1688,8 +1824,16 @@ const TerminalComponent: React.FC<TerminalProps> = ({
             snapshot = serializeAddonRef.current.serialize() || "";
           } else if (hibernatedRef.current || softHiddenRef.current) {
             // Hibernate path: live xterm is torn down; use retained snapshot.
+            const retainedHistory = await resolveHibernateWakeHistoryAsync({
+              snapshot: hibernateSnapshotRef.current,
+              compressedSnapshot: hibernateCompressedSnapshotRef.current,
+              viewportSnapshot: hibernateViewportSnapshotRef.current,
+              scrollbackSnapshot: hibernateScrollbackSnapshotRef.current,
+              pendingBuffer: "",
+              alternateScreen: hibernateAlternateScreenRef.current,
+            });
             snapshot = [
-              hibernateSnapshotRef.current || "",
+              retainedHistory || "",
               hibernatePendingBufferRef.current || "",
             ].join("");
           }
@@ -1728,6 +1872,10 @@ const TerminalComponent: React.FC<TerminalProps> = ({
             throw new Error("Terminal output did not settle before applying the snapshot");
           }
         }
+        promptSecurityScreenRef.current = {
+          active: payload.alternateScreen,
+          incomplete: null,
+        };
         if (typeof payload.perCharacterInput === "boolean") {
           restoreTerminalPerCharacterInput(terminalSettingsRef, payload.perCharacterInput);
           xtermRuntimeRef.current?.restorePerCharacterInput(payload.perCharacterInput);
@@ -1760,6 +1908,18 @@ const TerminalComponent: React.FC<TerminalProps> = ({
             payload.kittyKeyboardModeState,
           );
         }
+        if (typeof payload.connectionLogDelta === "string" && payload.connectionLogDelta.length > 0) {
+          finalizeTerminalLogData?.();
+          connectionLogBufferRef?.current?.append(payload.connectionLogDelta);
+        }
+        if (typeof commandLogRewriterRef !== "undefined" && typeof createProgrammaticCommandLogRewriter === "function") {
+          commandLogRewriterRef.current = createProgrammaticCommandLogRewriter();
+        }
+        if (typeof terminalLogSanitizerRef !== "undefined" && typeof createReplaySafeTerminalLogSanitizer === "function") {
+          terminalLogSanitizerRef.current = createReplaySafeTerminalLogSanitizer({
+            alternateScreenActive: payload.alternateScreen,
+          });
+        }
         if (term) {
           term.reset();
           // The buffer was just wiped; drop ledger stamps anchored to the old
@@ -1771,6 +1931,10 @@ const TerminalComponent: React.FC<TerminalProps> = ({
           xtermRuntimeRef.current?.cursorLineHighlighter.refresh({ force: true });
           try { term.scrollToBottom?.(); } catch { /* ignore */ }
         } else if (hibernatedRef.current || softHiddenRef.current) {
+          if (typeof hibernateCompressedSnapshotRef !== "undefined") {
+            hibernateCompressionGenRef.current += 1;
+            hibernateCompressedSnapshotRef.current = null;
+          }
           applyAuthoritativeHibernateSnapshot({
             snapshot: hibernateSnapshotRef,
             viewportSnapshot: hibernateViewportSnapshotRef,
@@ -1795,6 +1959,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     };
   }, [
     attachExistingSession,
+    finalizeTerminalLogData,
     kittyKeyboardProtocolEnabledForSession,
     onTerminalCwdChange,
     onTerminalTitleChange,
@@ -1896,6 +2061,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
         const capture = resolveTerminalSnapshotCapture(serializedSnapshot, finalContext);
         const snap = capture.snapshot;
         finalContext = capture.context;
+        const connectionLogDelta = finalizeTerminalLogData();
         const applied = await terminalBackend.applySessionSnapshot?.(
           closingSessionId,
           snap,
@@ -1909,10 +2075,12 @@ const TerminalComponent: React.FC<TerminalProps> = ({
             passwordPromptActive: passwordPromptActiveRef.current,
             cwd: knownCwdRef.current ?? null,
             title: terminalTitleRef.current ?? null,
+            ...(connectionLogDelta ? { connectionLogDelta } : {}),
           },
           attachAuthorization || "",
         );
         if (applied && !applied.success) throw new Error(applied.error || "Failed to apply terminal snapshot");
+        connectionLogBufferRef.current.reset();
         // Hand the route home while output is still paused, then detach the
         // popup listener and resume so subsequent bytes land on the home route.
         const restored = await terminalBackend.restoreSessionOutput?.(
@@ -1996,6 +2164,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     hibernatedRef.current = false;
     softHiddenRef.current = false;
     hibernateSnapshotRef.current = "";
+    hibernateCompressionGenRef.current += 1;
+    hibernateCompressedSnapshotRef.current = null;
     hibernateViewportSnapshotRef.current = "";
     hibernateScrollbackSnapshotRef.current = "";
     hibernateContextSnapshotRef.current = "";
@@ -2009,9 +2179,28 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const forceCloseHibernatedSession = useCallback(() => {
     let pendingCapture: void | Promise<void>;
     if (!terminalDataCapturedRef.current) {
-      const hibernatedData = hibernateSnapshotRef.current + hibernatePendingBufferRef.current;
-      if (hibernatedData) {
-        pendingCapture = handleTerminalDataCaptureOnce(sessionId, hibernatedData);
+      const compressed = hibernateCompressedSnapshotRef.current;
+      const pending = hibernatePendingBufferRef.current;
+      if (compressed && compressed.byteLength > 0 && !hibernateSnapshotRef.current) {
+        const snapshotPayload = {
+          snapshot: "",
+          compressedSnapshot: compressed,
+          viewportSnapshot: hibernateViewportSnapshotRef.current,
+          scrollbackSnapshot: hibernateScrollbackSnapshotRef.current,
+          pendingBuffer: "",
+          alternateScreen: hibernateAlternateScreenRef.current,
+        };
+        pendingCapture = resolveHibernateWakeHistoryAsync(snapshotPayload).then((history) => {
+          const hibernatedData = history + pending;
+          if (hibernatedData) {
+            return handleTerminalDataCaptureOnce(sessionId, hibernatedData);
+          }
+        });
+      } else {
+        const hibernatedData = hibernateSnapshotRef.current + pending;
+        if (hibernatedData) {
+          pendingCapture = handleTerminalDataCaptureOnce(sessionId, hibernatedData);
+        }
       }
     }
     disposeDataRef.current?.();
@@ -2061,6 +2250,14 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     chunk: string,
     meta?: TerminalSessionDataMeta,
   ) => {
+    // PTY output reaches this observer before coalesced writes finish parsing.
+    const screenProbe = probeAltScreenScheduling(chunk, promptSecurityScreenRef.current.incomplete);
+    promptSecurityScreenRef.current = {
+      active: screenProbe.lastTransition === null
+        ? promptSecurityScreenRef.current.active
+        : screenProbe.lastTransition === "enter",
+      incomplete: screenProbe.incomplete,
+    };
     const folded = foldTerminalPromptSecurityOutput({
       origin: heredocPromptOriginRef.current,
       current: sensitivePromptOutputTailRef.current,
@@ -2071,9 +2268,9 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     promptSecurityPendingCrRef.current = folded.pendingCr;
     const promptSecurityOptions = {
       allowHostStyleGreaterThan: isNetworkDevice,
-      alternateScreen: termRef.current
+      alternateScreen: promptSecurityScreenRef.current.active ?? (termRef.current
         ? isTerminalAlternateScreenActive(termRef.current)
-        : false,
+        : false),
     };
     if (typeof meta?.pluginPipelineSensitiveInput === "boolean") {
       passwordPromptActiveRef.current = meta.pluginPipelineSensitiveInput;
@@ -2088,17 +2285,24 @@ const TerminalComponent: React.FC<TerminalProps> = ({
         promptSecurityPendingCrRef.current = false;
       }
       return;
-    } else if (isUntrustedTerminalInputPrompt(
-      folded.promptText,
-      promptSecurityOptions,
-    )) {
+    } else if (passwordPromptActiveRef.current && passwordPromptActiveRef.source === "explicit") {
+      return;
+    } else if (isSensitiveTerminalChallenge(folded.promptText)
+      || (!(promptSecurityOptions.alternateScreen && /^:/.test(folded.promptText.trimStart()))
+        && isUntrustedTerminalInputPrompt(
+          folded.promptText,
+          promptSecurityOptions,
+        ))) {
       passwordPromptActiveRef.current = true;
       passwordPromptActiveRef.source = "heuristic";
       autocompleteCloseRef.current?.();
-    } else if (isConfirmedTerminalShellPrompt(
+    } else if ((promptSecurityOptions.alternateScreen && /^:/.test(folded.promptText.trimStart())) || isConfirmedTerminalShellPrompt(
       folded.promptText,
       promptSecurityOptions,
     )) {
+      // Vim ex can end a stale heuristic latch on the alternate screen (#4107).
+      // Other output must confirm a shell prompt: background job output can
+      // arrive while a password is still expected, including inside tmux.
       passwordPromptActiveRef.current = false;
       passwordPromptActiveRef.source = "heuristic";
     }
@@ -2157,9 +2361,9 @@ const TerminalComponent: React.FC<TerminalProps> = ({
           exitMessage,
         );
       onSessionExitRef.current?.(sessionId, evt);
-      scheduleAutoReconnect({ evt });
+      scheduleAutoReconnectRef.current({ evt });
     });
-  }, [host.hostname, host.label, observeTerminalInputPrompt, onTerminalBell, scheduleAutoReconnect, sessionId, terminalBackend]);
+  }, [host.hostname, host.label, observeTerminalInputPrompt, onTerminalBell, sessionId, terminalBackend]);
 
   const clearHibernateRetry = useCallback(() => {
     if (hibernateRetryTimerRef.current === null) return;
@@ -2190,6 +2394,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const applyHibernateSnapshot = useCallback((
     snapshot: {
       snapshot: string;
+      compressedSnapshot?: Uint8Array | null;
       viewportSnapshot: string;
       scrollbackSnapshot: string;
       contextSnapshot?: string;
@@ -2198,12 +2403,29 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       alternateScreen: boolean;
     },
   ) => {
-    hibernateSnapshotRef.current = snapshot.snapshot;
+    hibernateCompressionGenRef.current += 1;
+    if (snapshot.compressedSnapshot && snapshot.compressedSnapshot.byteLength > 0) {
+      hibernateCompressedSnapshotRef.current = snapshot.compressedSnapshot;
+      hibernateSnapshotRef.current = "";
+      hibernateScrollbackSnapshotRef.current = "";
+    } else {
+      hibernateCompressedSnapshotRef.current = null;
+      hibernateSnapshotRef.current = snapshot.snapshot;
+      hibernateScrollbackSnapshotRef.current = snapshot.snapshot ? "" : snapshot.scrollbackSnapshot;
+    }
     hibernateViewportSnapshotRef.current = snapshot.viewportSnapshot;
-    hibernateScrollbackSnapshotRef.current = snapshot.scrollbackSnapshot;
-    hibernateContextSnapshotRef.current = snapshot.contextSnapshot ?? "";
-    hibernateContextViewportSnapshotRef.current = snapshot.contextViewportSnapshot ?? "";
-    hibernateContextScrollbackSnapshotRef.current = snapshot.contextScrollbackSnapshot ?? "";
+    const contextViewport = snapshot.contextViewportSnapshot ?? "";
+    const contextScrollback = snapshot.contextScrollbackSnapshot ?? "";
+    const contextFull = snapshot.contextSnapshot ?? "";
+    // Avoid retaining a duplicate full-scrollback plain-text string when
+    // buildTerminalContextSnapshotText already reconstructs it from scrollback + viewport.
+    const isRedundantFullContext =
+      Boolean(contextScrollback)
+      && Boolean(contextViewport)
+      && contextFull === `${contextScrollback}\n${contextViewport}`;
+    hibernateContextSnapshotRef.current = isRedundantFullContext ? "" : contextFull;
+    hibernateContextViewportSnapshotRef.current = contextViewport;
+    hibernateContextScrollbackSnapshotRef.current = contextScrollback;
     hibernateAlternateScreenRef.current = snapshot.alternateScreen;
   }, []);
 
@@ -2283,6 +2505,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
         preferWasm: resolveHibernatePreferWasmSerialize(terminalSettingsRef.current),
         prepare: () => xtermRuntimeRef.current?.keywordHighlighter.prepareForSerialization()
           ?? Promise.resolve(),
+        compress: false,
       },
     );
 
@@ -2294,6 +2517,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     }
 
     applyHibernateSnapshot(snapshot);
+    const compressionGen = hibernateCompressionGenRef.current;
+    const rawSnapshotToCompress = hibernateSnapshotRef.current;
     isBootActiveRef.current = false;
     const connectedBackendId = hibernateStatus === "connected" ? backendId : null;
     if (connectedBackendId) {
@@ -2308,6 +2533,22 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       beginHibernatedSessionListeners(connectedBackendId);
     }
     hibernatedRef.current = true;
+    // Compress the retained snapshot only after the live runtime is detached
+    // and incoming output is safely routed to hibernatePendingBufferRef.
+    if (rawSnapshotToCompress) {
+      void compressHibernateSnapshot(rawSnapshotToCompress).then((compressed) => {
+        if (
+          compressed
+          && compressed.byteLength > 0
+          && hibernatedRef.current
+          && hibernateCompressionGenRef.current === compressionGen
+          && hibernateSnapshotRef.current === rawSnapshotToCompress
+        ) {
+          hibernateCompressedSnapshotRef.current = compressed;
+          hibernateSnapshotRef.current = "";
+        }
+      });
+    }
     // Hibernation rebuilds the autofill controller on wake; drop any open
     // picker so it cannot stay visible against a non-pending controller.
     setPasswordPickerState(null);
@@ -2545,6 +2786,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const cwdAwareOnCommandSubmitted = useCallback((
     ...args: Parameters<NonNullable<typeof onCommandSubmitted>>
   ) => {
+    scheduleObservedTerminalDirectoryRefresh(sessionId);
     if (!shouldPreserveTerminalCwdAcrossCommand(hostRestrictsExtraSshChannels(host))) {
       invalidateTerminalCwdAfterCommand(
         terminalCwdTracker,
@@ -2558,6 +2800,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   }, [host, onCommandSubmitted, onTerminalCwdChange, sessionId, terminalCwdTracker]);
   const pluginAwareOnCommandCompleted = useCallback(() => {
     pluginTerminalLifecycle.onCommandCompleted();
+    refreshObservedTerminalDirectory(sessionId);
     void xtermRuntimeRef.current?.pluginProviderHost?.commandCompleted();
     // Hibernate wake builds its runtime from this callback. Same local
     // prompt-return refresh as useTerminalEffects (#1952).
@@ -2570,6 +2813,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     cwd: string | null,
     meta?: TerminalCwdChangeMeta,
   ) => {
+    terminalCwdStore.setCwd(changedSessionId, cwd, meta?.source);
     pluginTerminalLifecycle.onCwdChanged(cwd);
     onTerminalCwdChange?.(changedSessionId, cwd, meta);
   }, [onTerminalCwdChange, pluginTerminalLifecycle]);
@@ -2585,6 +2829,13 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     pluginAwareOnTerminalCwdChange(sessionId, normalizedCwd ?? null, meta);
     void refreshProviderOutputs('cwd-changed');
   }, [pluginAwareOnTerminalCwdChange, refreshProviderOutputs, sessionId, terminalCwdTracker]);
+  useTerminalDirectorySession({
+    sessionId, status, host, shellType,
+    getBackendId: () => sessionRef.current,
+    isReady: () => isTerminalReadyForCommandInjection(sessionId),
+    publish: cwd => pluginAwareOnRuntimeCwdChange(cwd, { source: 'backend-strict' }),
+  });
+
   const pluginAwareOnTerminalTitleChange = useCallback((changedSessionId: string, title: string | null) => {
     terminalTitleRef.current = title || undefined;
     pluginTerminalLifecycle.onTitleChanged(title);
@@ -2721,11 +2972,12 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       clearTerminalCwd();
       pluginTerminalLifecycle.onSessionExited(evt.exitCode);
       onSessionExitRef.current?.(closedSessionId, evt);
-      scheduleAutoReconnect({ evt });
+      scheduleAutoReconnectRef.current({ evt });
     },
     onTerminalDataCapture: handleTerminalDataCaptureOnce,
     onTerminalOutput: (chunk: string, meta?: TerminalSessionDataMeta) => {
       observeTerminalInputPrompt(chunk, meta);
+      scheduleObservedTerminalDirectoryRefresh(sessionId);
       appendOutputTriggerOutputRef.current(chunk, meta);
       if (onTerminalOutput) {
         onTerminalOutput(sessionId, chunk);
@@ -3128,9 +3380,13 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       return;
     }
 
+    const dpr = typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+
     if (!options?.force) {
       const lastSize = lastFittedSizeRef.current;
-      if (lastSize && lastSize.width === width && lastSize.height === height) {
+      if (lastSize && lastSize.width === width && lastSize.height === height && (lastSize.dpr ?? 1) === dpr) {
         autocompleteRepositionRef.current?.();
         return;
       }
@@ -3255,7 +3511,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
           }
         }
 
-        lastFittedSizeRef.current = { width, height };
+        lastFittedSizeRef.current = { width, height, dpr };
         // addon-fit 0.11 clears the renderer before resizing, which can show
         // as a one-frame WebGL blink during layout changes. Resize directly
         // using the proposed dimensions to preserve the existing behavior
@@ -3449,6 +3705,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       shouldBroadcastDuringSensitivePrompt({
         sensitivePromptActive: passwordPromptActiveRef.current,
         broadcastPasswordBypass: broadcastPasswordBypassRef.current,
+        sensitivePromptSource: options?.sensitive === true ? "explicit" : passwordPromptActiveRef.source,
+        alternateScreen: isPromptSecurityAlternateScreenActive(),
       })
       && sessionRef.current
       && isBroadcastEnabledRef.current
@@ -3466,7 +3724,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       return true;
     }
     return false;
-  }, [sessionId]);
+  }, [isPromptSecurityAlternateScreenActive, sessionId]);
 
   const executeSnippetCommand = useCallback(async (
     command: string,
@@ -3474,6 +3732,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     options?: {
       broadcast?: boolean;
       multiLineRunMode?: Snippet["multiLineRunMode"];
+      /** Submit compose blocks through the shell's advertised paste support. */
+      preferBracketedPaste?: boolean;
       /** When false, skip term.focus() so multi-tab fan-out does not steal focus. */
       focus?: boolean;
       /** Force sensitive classification on the write (bypassed password fan-out, #3488). */
@@ -3522,7 +3782,11 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     // Wrap in bracketed paste BEFORE appending \r so the Enter is sent
     // outside the paste markers — otherwise shells treat it as pasted text
     // instead of a submit action.
-    if (!lineDelayMs && isMultiLine && term.modes.bracketedPasteMode && !disableBracketedPasteRef.current) {
+    // Compose submits a command block, so keep it in the shell's input buffer
+    // even when clipboard bracketing is disabled. Otherwise a running command
+    // can consume the later lines as stdin (#4062). Still require shell support.
+    if (!lineDelayMs && isMultiLine && term.modes.bracketedPasteMode
+      && (options?.preferBracketedPaste || !disableBracketedPasteRef.current)) {
       data = wrapBracketedPaste(data);
     }
     if (!noAutoRun) data = `${data}\r`;
@@ -3544,6 +3808,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       shouldBroadcastDuringSensitivePrompt({
         sensitivePromptActive: sensitive,
         broadcastPasswordBypass: broadcastPasswordBypassRef.current,
+        sensitivePromptSource: options?.sensitive === true ? "explicit" : passwordPromptActiveRef.source,
+        alternateScreen: isPromptSecurityAlternateScreenActive(),
       })
       && broadcastThisSend
       && onBroadcastInputRef.current
@@ -3584,7 +3850,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       term.focus();
     }
     return true;
-  }, [prepareProgrammaticSudoInput, scrollToBottomAfterProgrammaticInput, terminalBackend, sessionId, host.protocol, serialConfig?.lineMode]);
+  }, [isPromptSecurityAlternateScreenActive, prepareProgrammaticSudoInput, scrollToBottomAfterProgrammaticInput, terminalBackend, sessionId, host.protocol, serialConfig?.lineMode]);
 
   const executeSnippet = useCallback(async (snippet: Snippet) => {
     if (isScriptSnippet(snippet)) {
@@ -3916,6 +4182,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       reconnectPreparationTokenRef.current !== null
       || reconnectWakeInFlightRef.current
     ) return;
+    setIsWaitingForAutoReconnect(false);
     setManualReconnectActive(mode === "manual");
     if (mode === "manual") terminalReconnectRegistry.setActive(sessionId, true);
     const reconnectAttemptMessage = mode === "auto"
@@ -4225,6 +4492,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     resolvedLoginUsername: dragDropSftpHost === host ? resolvedLoginUsername : dragDropSftpHost.username,
     resolvedSudoPassword: dragDropSudoPassword,
     isLocalConnection,
+    shellType,
     isNetworkDevice,
     onOpenSftp,
     resolveSftpInitialPath,
@@ -4578,11 +4846,13 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       });
     },
     onOsc52ReadRequest: handleOsc52ReadRequest,
+    onOscExternalEditorRequest: handleOscExternalEditorRequest,
     onAutocompleteKeyEvent: (e: KeyboardEvent) => autocompleteKeyEventRef.current?.(e) ?? true,
     onAutocompleteInput: (data: string) => autocompleteInputRef.current?.(data),
     onAutocompleteReposition: () => autocompleteRepositionRef.current?.(),
     terminalContextActionsRef,
     isRestoringSelectionRef,
+    isPaneVisibleRef: isVisibleRef,
   };
 
   const safeFitRef = useRef(safeFit);
@@ -4773,6 +5043,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
 
     const getPayload = (): TerminalHibernateWakePayload => ({
       snapshot: hibernateSnapshotRef.current,
+      compressedSnapshot: hibernateCompressedSnapshotRef.current,
       viewportSnapshot: hibernateViewportSnapshotRef.current || hibernateSnapshotRef.current,
       scrollbackSnapshot: hibernateScrollbackSnapshotRef.current,
       pendingBuffer: hibernatePendingBufferRef.current,
@@ -4783,6 +5054,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       sessionId,
       sessionConnected,
       snapshotChars: hibernateSnapshotRef.current.length,
+      compressedBytes: hibernateCompressedSnapshotRef.current?.byteLength ?? 0,
       viewportChars: hibernateViewportSnapshotRef.current.length,
       scrollbackChars: hibernateScrollbackSnapshotRef.current.length,
       pendingChars: hibernatePendingBufferRef.current.length,
@@ -4828,6 +5100,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     softHiddenRef,
     hibernatePendingBufferRef,
     hibernateSnapshotRef,
+    hibernateCompressedSnapshotRef,
     hibernateViewportSnapshotRef,
     hibernateScrollbackSnapshotRef,
     hibernateContextSnapshotRef,
@@ -4840,11 +5113,11 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     onWake: wakeFromHibernateRuntime,
   });
 
-  useTerminalEffects({ CONNECTION_TIMEOUT, Error, XTERM_PERFORMANCE_CONFIG, applyUserCursorPreference, applyUserCursorWidthPreference, shouldApplyUserCursorPreference, snapshotUserCursorPreference, auth, autocompleteCloseRef, autocompleteInputRef, autocompleteKeyEventRef, autocompleteRepositionRef, captureTerminalLogData, chainHosts: resolvedChainHosts, chainProgress, clearTerminalCwd, commandBufferRef, connectionLogBufferRef, containerRef, createPromptLineBreakState, createReplaySafeTerminalLogSanitizer, createXTermRuntime, deferTerminalResizeRef, disableTerminalFontZoomRef, effectiveFontSize, effectiveFontWeight, effectiveTheme, error, executeSnippetCommand, finalizeTerminalLogData, fitAddonRef, fontFamilyId, fontSize, fontWeightFixupDoneRef, forceCloseHibernatedSession, forceSyncRenderAfterResize, handleOsc52ReadRequest, handleTerminalDataCaptureOnce, hasConnectedRef, hasRuntimeRef, host, hotkeySchemeRef, hibernatedRef, identities, inWorkspace, isBootActiveRef, bootEpochRef, isBroadcastEnabledRef, broadcastPasswordBypassRef, isComposeBarOpen: effectiveComposeBarOpen, isConnectionAwaitingUserInput, isConnectionPastTcpDial, isFocusMode, isFocused, isLocalConnection, isNetworkDevice, isResizing: deferTerminalResize, isRestoringSelectionRef, isSearchOpen, isSerialConnection, isVisible, isVisibleRef, keyBindingsRef, keys, kittyKeyboardProtocolEnabledForSession, knownCwdRef, lastFittedSizeRef, lastToastedErrorRef, logger, mouseTrackingRef, needsHostKeyVerification, onBroadcastInputRef, onBroadcastInterruptPriorityChange, onCommandExecuted, onCommandSubmitted: cwdAwareOnCommandSubmitted, onCommandSettled: onCommandSubmitted, onHotkeyActionRef, onOpenExternalError, onOutputTriggerUserInputRef: noteOutputTriggerUserInputRef, onPluginRuntimeCwdChange: pluginAwareOnRuntimeCwdChange, onSnippetShortkeyRef, onSnippetExecutorChange, onTerminalCwdChange, onTerminalTitleChange, onTerminalBell, onTerminalFontSizeChange, paneLayoutKey, passwordPromptActiveRef, pendingAuthRef, pendingOutputScrollRef, pluginDecorationRefreshRef, pluginDecorationRules, pluginDecorationRulesRef, pluginTerminalLifecycle, pluginTerminalProviderRevision, isPluginTerminalProviderAvailable, requestPluginTerminalProviders, prepareRestoredReconnect, prepareInitialCwdIntent, prevIsResizingRef, promptLineBreakStateRef, resizeSession, resolveHostAuth, resolvedFontFamily, safeFit, scriptRecorderRef: recorderRef, searchAddonRef, serialConfig, serialLineBufferRef, serializeAddonRef, sessionId, sessionRef, sessionStarters, setError, setHasMouseTracking, setIsCancelling, setIsDisconnectedDialogDismissed, requestSearchFocus, setNeedsHostKeyVerification, setPendingHostKeyInfo, setPendingHostKeyRequestId, setProgressLogs, setProgressValue, setShowLogs, setStatus, setTimeLeft, shellType, shouldEnableNativeUserInputAutoScroll, shouldProbeSessionCwd, shouldStartTerminalBackend, vaultInitialized, attachExistingSession, attachAuthorization, attachHomeWebContentsIdRef, snippetsRef, splitResizeActive: isResizing, status, statusRef, sudoAutofillRef, t, teardown, telnetLocalEchoRef, termRef, terminalAltKeyOptions, terminalBackend, terminalContextActionsRef, terminalCwdTracker, terminalDataCapturedRef, terminalLogSanitizerRef, terminalOutputHistory: terminalOutputHistoryRef.current, terminalSettings, terminalSettingsRef, terminalTitleRef, toHostKeyInfo, toast, updateStatus, useEffect, useLayoutEffect, workspaceId, xtermRuntimeRef, zmodem, zmodemToastedRef, restoreState });
+  useTerminalEffects({ isPromptSecurityAlternateScreenActive, CONNECTION_TIMEOUT, Error, XTERM_PERFORMANCE_CONFIG, applyUserCursorPreference, applyUserCursorWidthPreference, shouldApplyUserCursorPreference, snapshotUserCursorPreference, auth, autocompleteCloseRef, autocompleteInputRef, autocompleteKeyEventRef, autocompleteRepositionRef, captureTerminalLogData, chainHosts: resolvedChainHosts, chainProgress, clearTerminalCwd, commandBufferRef, connectionLogBufferRef, containerRef, createPromptLineBreakState, createReplaySafeTerminalLogSanitizer, createXTermRuntime, deferTerminalResizeRef, disableTerminalFontZoomRef, effectiveFontSize, effectiveFontWeight, effectiveTheme, error, executeSnippetCommand, finalizeTerminalLogData, fitAddonRef, fontFamilyId, fontSize, fontWeightFixupDoneRef, forceCloseHibernatedSession, forceSyncRenderAfterResize, handleOsc52ReadRequest, handleOscExternalEditorRequest, handleTerminalDataCaptureOnce, hasConnectedRef, hasRuntimeRef, host, hotkeySchemeRef, hibernatedRef, identities, inWorkspace, isBootActiveRef, bootEpochRef, isBroadcastEnabledRef, broadcastPasswordBypassRef, isComposeBarOpen: effectiveComposeBarOpen, isConnectionAwaitingUserInput, isConnectionPastTcpDial, isWaitingForAutoReconnect, isFocusMode, isFocused, isLocalConnection, isNetworkDevice, isResizing: deferTerminalResize, isRestoringSelectionRef, isSearchOpen, isSerialConnection, isVisible, isVisibleRef, keyBindingsRef, keys, kittyKeyboardProtocolEnabledForSession, knownCwdRef, lastFittedSizeRef, lastToastedErrorRef, logger, mouseTrackingRef, needsHostKeyVerification, onBroadcastInputRef, onBroadcastInterruptPriorityChange, onCommandExecuted, onCommandSubmitted: cwdAwareOnCommandSubmitted, onCommandSettled: onCommandSubmitted, onHotkeyActionRef, onOpenExternalError, onOutputTriggerUserInputRef: noteOutputTriggerUserInputRef, onPluginRuntimeCwdChange: pluginAwareOnRuntimeCwdChange, onSnippetShortkeyRef, onSnippetExecutorChange, onTerminalCwdChange, onTerminalTitleChange, onTerminalBell, onTerminalFontSizeChange, paneLayoutKey, passwordPromptActiveRef, pendingAuthRef, pendingOutputScrollRef, pluginDecorationRefreshRef, pluginDecorationRules, pluginDecorationRulesRef, pluginTerminalLifecycle, pluginTerminalProviderRevision, isPluginTerminalProviderAvailable, requestPluginTerminalProviders, prepareRestoredReconnect, prepareInitialCwdIntent, prevIsResizingRef, promptLineBreakStateRef, resizeSession, resolveHostAuth, resolvedFontFamily, safeFit, scriptRecorderRef: recorderRef, searchAddonRef, serialConfig, serialLineBufferRef, serializeAddonRef, sessionId, sessionRef, sessionStarters, setError, setHasMouseTracking, setIsCancelling, setIsDisconnectedDialogDismissed, requestSearchFocus, setNeedsHostKeyVerification, setPendingHostKeyInfo, setPendingHostKeyRequestId, setProgressLogs, setProgressValue, setShowLogs, setStatus, setConnectionDeadlineAt, shellType, shouldEnableNativeUserInputAutoScroll, shouldProbeSessionCwd, shouldStartTerminalBackend, vaultInitialized, attachExistingSession, attachAuthorization, attachHomeWebContentsIdRef, snippetsRef, splitResizeActive: isResizing, status, statusRef, sudoAutofillRef, t, teardown, telnetLocalEchoRef, termRef, terminalAltKeyOptions, terminalBackend, terminalContextActionsRef, terminalCwdTracker, terminalDataCapturedRef, terminalLogSanitizerRef, terminalOutputHistory: terminalOutputHistoryRef.current, terminalSettings, terminalSettingsRef, terminalTitleRef, toHostKeyInfo, toast, updateStatus, useEffect, useLayoutEffect, workspaceId, xtermRuntimeRef, zmodem, zmodemToastedRef, restoreState });
 
   return (
     <>
-      <TerminalView ctx={{ Activity, ArrowDownToLine, ArrowUpFromLine, Button, Clock3, Copy, Cpu, HardDrive, HoverCard, HoverCardContent, HoverCardTrigger, Maximize2, MemoryStick, Radio, RefreshCcw, Sparkles, SquareArrowOutUpRight, Unplug, TerminalAutocomplete, TerminalComposeBar, TerminalConnectionDialog, TerminalContextMenu, TerminalSearchBar, Tooltip, TooltipContent, TooltipTrigger, ZmodemOverwriteDialog, ZmodemProgressIndicator, auth, autocompleteAcceptTextRef, autocompleteCloseRef, autocompleteHostOs, autocompleteInputRef, autocompleteKeyEventRef, autocompleteRepositionRef, autocompleteSettings, canUpdateHost: !!onUpdateHost, chainProgress, cn, compactToolbar, lineTimestampsAvailable, containerRef, effectiveFontSize, effectiveFontWeight, effectiveTheme, error, executeSnippet, executeSnippetCommand, handleAddSelectionToAI: onAddSelectionToAI ? handleAddSelectionToAI : undefined, handleCancelConnect, handleCloseDisconnectedSession, handleCloseSearch, handleDisconnect: (attachExistingSession || compactToolbar) ? undefined : handleDisconnect, handleDismissDisconnectedDialog, handleDragEnter, handleDragLeave, handleDragOver, handleDrop, handleFindNext, handleFindPrevious, handleHostKeyAddAndContinue, handleHostKeyClose, handleHostKeyContinue, handleOpenHostBrowser, handleOpenSFTP, handleOsc52ReadResponse, handleOsc7SetupConfirm, handleOsc7SetupOpenChange, handleReceiveYmodem, handleRetry, handleSearch, handleSendYmodem, handleTopOverlayMouseDownCapture, hasMouseTracking, host, hotkeyScheme, inWorkspace, isBroadcastEnabled, composeSendToAll, onToggleComposeSendTarget, isCancelling, isComposeBarOpen: effectiveComposeBarOpen, isConnectionAwaitingUserInput, isDraggingOver, isFocusMode, isFocusedPane, isLocalConnection, remoteDragDropUsesZmodem, isPluginTerminalProviderAvailable, isReconnectActive, isSerialConnection, isSearchOpen, isSupportedOs, isSystemSidebarEligible, isVisible, keyBindings, keys, identities, knownCwdRef, needsHostKeyVerification, onAddSelectionToAI, onBroadcastInput, onCloseSession, onDetach, onDetachDragEnd, onDetachDragStart, onDetachPointerDown, onEndSessionDrag, onExpandToFocus, onTogglePaneMagnification, onOpenSystem, onRename, onSplitHorizontal, onSplitVertical, onStartSessionDrag, onToggleBroadcast, onUpdateHost: handleUpdateHostFromTerminal, osc52ReadPromptVisible, osc7SetupOpen, osc7SetupRunning, passwordPromptActiveRef, pendingHostKeyInfo, progressLogs, progressValue, renderControls, resolvedFontFamily, restoreState, scrollToBottomAfterProgrammaticInput, searchMatchCount, searchFocusToken, scriptExecutionOverlay: activeScriptRun ? (
+      <TerminalView ctx={{ Activity, ArrowDownToLine, ArrowUpFromLine, Button, Clock3, Copy, Cpu, HardDrive, HoverCard, HoverCardContent, HoverCardTrigger, Maximize2, MemoryStick, Radio, RefreshCcw, Sparkles, SquareArrowOutUpRight, Unplug, TerminalAutocomplete, TerminalComposeBar, TerminalConnectionDialog, TerminalContextMenu, TerminalSearchBar, Tooltip, TooltipContent, TooltipTrigger, ZmodemOverwriteDialog, ZmodemProgressIndicator, auth, autocompleteAcceptTextRef, autocompleteCloseRef, autocompleteHostOs, autocompleteInputRef, autocompleteKeyEventRef, autocompleteRepositionRef, autocompleteSettings, canUpdateHost: !!onUpdateHost, chainProgress, cn, compactToolbar, lineTimestampsAvailable, containerRef, effectiveFontSize, effectiveFontWeight, effectiveTheme, error, executeSnippet, executeSnippetCommand, handleAddSelectionToAI: onAddSelectionToAI ? handleAddSelectionToAI : undefined, handleCancelConnect, handleCloseDisconnectedSession, handleCloseSearch, handleDisconnect: (attachExistingSession || compactToolbar) ? undefined : handleDisconnect, handleDismissDisconnectedDialog, handleDragEnter, handleDragLeave, handleDragOver, handleDrop, handleFindNext, handleFindPrevious, handleHostKeyAddAndContinue, handleHostKeyClose, handleHostKeyContinue, handleOpenHostBrowser, handleOpenSFTP, handleOsc52ReadResponse, handleExternalEditorPromptResponse, handleOsc7SetupConfirm, handleOsc7SetupOpenChange, handleReceiveYmodem, handleRetry, handleSearch, handleSendYmodem, handleTopOverlayMouseDownCapture, hasMouseTracking, host, hotkeyScheme, inWorkspace, isBroadcastEnabled, composeSendToAll, onToggleComposeSendTarget, isCancelling, isComposeBarOpen: effectiveComposeBarOpen, isConnectionAwaitingUserInput, isDraggingOver, isFocusMode, isFocusedPane, isLocalConnection, remoteDragDropUsesZmodem, isPluginTerminalProviderAvailable, isReconnectActive, isSerialConnection, isSearchOpen, isSupportedOs, isSystemSidebarEligible, isVisible, keyBindings, keys, identities, knownCwdRef, needsHostKeyVerification, onAddSelectionToAI, onBroadcastInput, onCloseSession, onDetach, onDetachDragEnd, onDetachDragStart, onDetachPointerDown, onEndSessionDrag, onExpandToFocus, onTogglePaneMagnification, onOpenSystem, onRename, onSplitHorizontal, onSplitVertical, onStartSessionDrag, onToggleBroadcast, onUpdateHost: handleUpdateHostFromTerminal, osc52ReadPromptVisible, pendingExternalEditorRequest, osc7SetupOpen, osc7SetupRunning, passwordPromptActiveRef, pendingHostKeyInfo, progressLogs, progressValue, renderControls, resolvedFontFamily, restoreState, scrollToBottomAfterProgrammaticInput, searchMatchCount, searchFocusToken, scriptExecutionOverlay: activeScriptRun ? (
         <ScriptExecutionOverlay
           run={activeScriptRun}
           onPause={() => { void pauseScriptRun(activeScriptRun.runId); }}
@@ -4853,7 +5126,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
           onDismiss={dismissScriptOverlay}
           compactTopChrome={terminalSettings?.showHostInfoBar === false}
         />
-      ) : null, sessionDisplayName, sessionId, workspaceId, sessionRef, setIsComposeBarOpen, setShowLogs, shouldShowConnectionDialog, showDisconnectedTerminalNotice, showConnectionControls: !attachExistingSession && !compactToolbar, showLogs, showSelectionAIAction: Boolean(showSelectionAIAction && onAddSelectionToAI), isRestoringSelectionRef, snippets, status, sudoHintRef, sudoHintText, passwordPickerState, onPasswordPickerSelect: handlePasswordPickerSelect, passwordPickerTitle, passwordPickerEmptyText, t, termRef, terminalBackend, terminalContextActions, terminalCwdTracker, terminalPreviewVars, terminalSettings, terminalReconnectAvailable: !attachExistingSession, reconnectNoticeMessage, timeLeft, toast, zmodem }} isPaneMagnified={isPaneMagnified} />
+      ) : null, sessionDisplayName, sessionId, workspaceId, sessionRef, setIsComposeBarOpen, setShowLogs, shouldShowConnectionDialog, showDisconnectedTerminalNotice, showConnectionControls: !attachExistingSession && !compactToolbar, showLogs, showSelectionAIAction: Boolean(showSelectionAIAction && onAddSelectionToAI), isRestoringSelectionRef, snippets, status, sudoHintRef, sudoHintText, passwordPickerState, onPasswordPickerSelect: handlePasswordPickerSelect, passwordPickerTitle, passwordPickerEmptyText, t, termRef, terminalBackend, terminalContextActions, terminalCwdTracker, terminalPreviewVars, terminalSettings, terminalReconnectAvailable: !attachExistingSession, reconnectNoticeMessage, connectionDeadlineAt, connectionTimeoutSeconds: CONNECTION_TIMEOUT / 1000, toast, zmodem }} isPaneMagnified={isPaneMagnified} />
       <ScriptSaveRecordingDialog
         open={saveRecordingOpen}
         code={recordedCode}

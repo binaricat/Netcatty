@@ -1,6 +1,11 @@
 "use strict";
 
-const { releaseAttachedSessionState } = require("./terminalAttachRestore.cjs");
+const {
+  appendDetachedReplayData,
+  getLifetimeHeirWebContentsId,
+  releaseAttachedSessionState,
+  takeDetachedReplayData,
+} = require("./terminalAttachRestore.cjs");
 
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
@@ -15,6 +20,10 @@ const {
 const {
   clearTerminalSessionPerformanceState,
 } = require("./emitTerminalSessionData.cjs");
+const {
+  inspectDroppedTerminalState,
+  mergeDroppedOutputMeta,
+} = require("./terminalAltScreenInspector.cjs");
 
 const DEFAULT_CLOSED_SESSION_TOMBSTONE_TTL_MS = 60_000;
 const DEFAULT_MAX_CLOSED_SESSION_TOMBSTONES = 2_048;
@@ -217,135 +226,9 @@ function defaultWorkerScriptPath() {
   return path.join(__dirname, "..", "terminalWorker", "process.cjs");
 }
 
-const ESC = "\x1b";
-const ALT_SCREEN_MODES = new Set([47, 1047, 1049]);
-
-function readCsiSequence(input, startIndex) {
-  if (input[startIndex] !== ESC || input[startIndex + 1] !== "[") return null;
-  for (let index = startIndex + 2; index < input.length; index += 1) {
-    const code = input.charCodeAt(index);
-    if (code >= 0x40 && code <= 0x7e) {
-      return { sequence: input.slice(startIndex, index + 1), end: index + 1 };
-    }
-  }
-  return null;
-}
-
-function getAlternateScreenAction(sequence) {
-  if (!sequence.startsWith("\x1b[") || sequence.length < 3) return null;
-  const final = sequence.at(-1);
-  if (final !== "h" && final !== "l") return null;
-  const params = sequence.slice(2, -1);
-  if (!params.startsWith("?")) return null;
-  const modes = params
-    .slice(1)
-    .split(";")
-    .map((part) => Number.parseInt(part, 10))
-    .filter(Number.isFinite);
-  if (!modes.some((mode) => ALT_SCREEN_MODES.has(mode))) return null;
-  return final === "h" ? "enter" : "leave";
-}
-
-function inspectAlternateScreenWindow(text) {
-  let mayAffectTerminalState = false;
-  let finalAction = null;
-  let hasIncompleteSequence = false;
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] !== ESC) continue;
-    const sequence = readCsiSequence(text, index);
-    if (sequence) {
-      const action = getAlternateScreenAction(sequence.sequence);
-      if (action) {
-        mayAffectTerminalState = true;
-        finalAction = action;
-      }
-      index = sequence.end - 1;
-      continue;
-    }
-    if (text.slice(index).startsWith("\x1b[?")) {
-      mayAffectTerminalState = true;
-      hasIncompleteSequence = true;
-      finalAction = null;
-    }
-  }
-  return { mayAffectTerminalState, finalAction, hasIncompleteSequence };
-}
-
-function inspectAlternateScreenSequenceStartedBeforeBoundary(text, boundary) {
-  let mayAffectTerminalState = false;
-  let finalAction = null;
-  for (let index = 0; index < Math.min(boundary, text.length); index += 1) {
-    if (text[index] !== ESC) continue;
-    const sequence = readCsiSequence(text, index);
-    if (!sequence) {
-      if (text.slice(index).startsWith("\x1b[?")) {
-        mayAffectTerminalState = true;
-      }
-      continue;
-    }
-    if (sequence.end > boundary) {
-      const action = getAlternateScreenAction(sequence.sequence);
-      if (action) {
-        mayAffectTerminalState = true;
-        finalAction = action;
-      }
-    }
-    index = sequence.end - 1;
-  }
-  return { mayAffectTerminalState, finalAction };
-}
-
-function inspectDroppedTerminalState({
-  droppedHead,
-  droppedTail,
-  retainedHead,
-  droppedBytes,
-}) {
-  if (droppedBytes <= 0) {
-    return { mayAffectTerminalState: false, finalAlternateScreenAction: undefined };
-  }
-  const headInspection = inspectAlternateScreenWindow(droppedHead);
-  const tailContext = droppedTail === droppedHead ? droppedHead : droppedTail;
-  const tailInspection = inspectAlternateScreenWindow(tailContext);
-  const tailWithRetainedInspection = inspectAlternateScreenWindow(`${tailContext}${retainedHead}`);
-  const splitTailInspection = inspectAlternateScreenSequenceStartedBeforeBoundary(
-    `${tailContext}${retainedHead}`,
-    tailContext.length,
-  );
-  const sampledBytes = droppedHead.length + (droppedTail === droppedHead ? 0 : droppedTail.length);
-  const hasUninspectedMiddle = droppedBytes > sampledBytes;
-  const finalAlternateScreenAction = splitTailInspection.finalAction
-    || tailInspection.finalAction
-    || (!hasUninspectedMiddle ? headInspection.finalAction : undefined)
-    || undefined;
-  return {
-    mayAffectTerminalState: Boolean(
-      headInspection.hasIncompleteSequence
-      || tailWithRetainedInspection.hasIncompleteSequence
-      || hasUninspectedMiddle
-      || headInspection.finalAction
-      || tailInspection.finalAction
-      || splitTailInspection.mayAffectTerminalState
-      || tailWithRetainedInspection.finalAction
-    ),
-    finalAlternateScreenAction,
-  };
-}
-
 function mergeTerminalOutputMeta(previous, next) {
   if (!next) return previous;
-  const nextAction = next.droppedOutputMayAffectTerminalState
-    ? next.droppedOutputAlternateScreenAction
-    : (next.droppedOutputAlternateScreenAction ?? previous?.droppedOutputAlternateScreenAction);
-  const merged = {
-    ...(previous || {}),
-    ...next,
-    droppedOutputMayAffectTerminalState: Boolean(
-      previous?.droppedOutputMayAffectTerminalState
-      || next.droppedOutputMayAffectTerminalState
-    ),
-    droppedOutputAlternateScreenAction: nextAction,
-  };
+  const merged = mergeDroppedOutputMeta(previous, next);
   const pluginPipelineIngressBytes = Number(previous?.pluginPipelineIngressBytes ?? 0)
     + Number(next.pluginPipelineIngressBytes ?? 0);
   if (pluginPipelineIngressBytes > 0) merged.pluginPipelineIngressBytes = pluginPipelineIngressBytes;
@@ -362,9 +245,6 @@ function mergeTerminalOutputMeta(previous, next) {
   }
   if (!merged.droppedOutputMayAffectTerminalState) {
     delete merged.droppedOutputMayAffectTerminalState;
-  }
-  if (!merged.droppedOutputAlternateScreenAction) {
-    delete merged.droppedOutputAlternateScreenAction;
   }
   return merged;
 }
@@ -388,6 +268,7 @@ function createTerminalWorkerManager(options = {}) {
     workerScriptPath = defaultWorkerScriptPath(),
     electronModule = null,
     onRendererEvent = null,
+    userDataDir = "",
   } = options;
   let child = null;
   let pluginSessionAuthorityEpoch = 0;
@@ -422,6 +303,7 @@ function createTerminalWorkerManager(options = {}) {
   const terminalInterceptorWarningListeners = new Set();
   const sessionOwnedListeners = new Set();
   const sessionClosedListeners = new Set();
+  const workerStartedListeners = new Set();
   const workerExitListeners = new Set();
   const workerRendererEventListeners = new Set();
   const externalSessions = new Map();
@@ -644,7 +526,9 @@ function createTerminalWorkerManager(options = {}) {
   }
 
   function notifyOutputTaps(sessionId, data) {
-    if (!sessionId || !data || outputTaps.size === 0) return;
+    if (!sessionId || !data) return;
+    appendDetachedReplayData(sessionId, data);
+    if (outputTaps.size === 0) return;
     for (const tap of outputTaps) {
       try {
         tap(sessionId, data);
@@ -678,6 +562,12 @@ function createTerminalWorkerManager(options = {}) {
     const closeOwnedSessions = () => {
       for (const [ownedId, owner] of [...rendererSessionOwners]) {
         if (owner !== contents || rendererSessionOwners.get(ownedId) !== contents) continue;
+        // A tab moved into its own window outlives the window it came from.
+        const heirId = getLifetimeHeirWebContentsId(ownedId);
+        if (heirId !== contents.id && isLiveWebContentsId(heirId)) {
+          trackRendererSessionOwner(ownedId, { rendererOwned: true, webContentsId: heirId });
+          continue;
+        }
         // Use the normal close path for pending boots, output/mirror cleanup,
         // and reference-counted SSH/SFTP transport release in the worker.
         // Lifetime teardown closes both an active boot and a queued replacement.
@@ -893,6 +783,10 @@ function createTerminalWorkerManager(options = {}) {
     const ok = await openOutputSession(sessionId, homeId);
     if (ok) {
       clearAttachHome(sessionId, homeId);
+      const replay = takeDetachedReplayData(sessionId);
+      if (replay) {
+        deliverOutputToRenderer(sessionId, replay);
+      }
     }
     return {
       success: ok,
@@ -1852,12 +1746,22 @@ function createTerminalWorkerManager(options = {}) {
     // The worker loads the SSH pool before it can receive IPC. Seed the latest
     // value through its environment so a first request (and every replacement
     // worker) can never briefly use the product default instead of the setting.
+    const workerExecArgv = process.env.NETCATTY_DISABLE_V8_MEMORY_FLAGS === "1"
+      ? undefined
+      : ["--optimize-for-size", "--max-semi-space-size=2"];
+    const env = {
+      ...process.env,
+      [SSH_TRANSPORT_IDLE_TTL_ENV]: String(transportIdleTtlMs),
+      NETCATTY_CUSTOM_TEMP_DIR: customTempDir || "",
+      ...(typeof userDataDir === "string" && userDataDir
+        ? { NETCATTY_USER_DATA_DIR: userDataDir }
+        : {}),
+    };
+    // Electron's utility-process launcher treats empty values as removals.
+    env.NETCATTY_WORKER_EMPTY_ENV_KEYS = JSON.stringify(Object.keys(env).filter(key => env[key] === ""));
     const worker = utilityProcess.fork(workerScriptPath, [], {
-      env: {
-        ...process.env,
-        [SSH_TRANSPORT_IDLE_TTL_ENV]: String(transportIdleTtlMs),
-        NETCATTY_CUSTOM_TEMP_DIR: customTempDir || "",
-      },
+      ...(workerExecArgv ? { execArgv: workerExecArgv } : {}),
+      env,
     });
     child = worker;
     pluginSessionAuthorityEpoch++;
@@ -1867,6 +1771,13 @@ function createTerminalWorkerManager(options = {}) {
     worker.on?.("exit", (code) => {
       if (child === worker) handleExit(code);
     });
+    for (const listener of [...workerStartedListeners]) {
+      try {
+        listener();
+      } catch {
+        // Worker start sync listeners must never break worker boot.
+      }
+    }
     return worker;
   }
 
@@ -2171,6 +2082,12 @@ function createTerminalWorkerManager(options = {}) {
     return Object.freeze({ dispose: () => sessionClosedListeners.delete(listener) });
   }
 
+  function onWorkerStarted(listener) {
+    if (typeof listener !== "function") throw new TypeError("Worker start listener is required");
+    workerStartedListeners.add(listener);
+    return Object.freeze({ dispose: () => workerStartedListeners.delete(listener) });
+  }
+
   function onWorkerExit(listener) {
     if (typeof listener !== "function") throw new TypeError("Worker exit listener is required");
     workerExitListeners.add(listener);
@@ -2214,6 +2131,7 @@ function createTerminalWorkerManager(options = {}) {
       terminalInterceptorWarningListeners.clear();
       sessionOwnedListeners.clear();
       sessionClosedListeners.clear();
+      workerStartedListeners.clear();
       workerExitListeners.clear();
       workerRendererEventListeners.clear();
       for (const external of externalSessions.values()) {
@@ -2248,6 +2166,7 @@ function createTerminalWorkerManager(options = {}) {
     onTerminalInterceptorWarning,
     onSessionOwned,
     onSessionClosed,
+    onWorkerStarted,
     onWorkerExit,
     onWorkerRendererEvent,
     hasOpenSession(sessionId) {

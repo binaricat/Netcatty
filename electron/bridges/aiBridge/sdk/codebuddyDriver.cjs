@@ -15,6 +15,13 @@
 const { mcpEnvPairsToObject } = require("./injectMcp.cjs");
 const { isLikelyNetcattyCliShellCommand } = require("./copilotDriver.cjs");
 const { randomUUID } = require("node:crypto");
+const {
+  buildMultimodalUserPrompt,
+  createIdleAbortableInput,
+  forwardAnthropicStreamEvent,
+  forwardAnthropicToolResultBlocks,
+  querySupportedModelsWithIdleSession,
+} = require("./sdkDriverUtils.cjs");
 
 // Built-in tools that need interactive UI netcatty doesn't provide — they would
 // hang the turn waiting for a response, so they are blocked in BOTH modes.
@@ -23,16 +30,6 @@ const UI_DISALLOWED_TOOLS = ["AskUserQuestion"];
 // Whitelist CodeBuddy built-in tools per tool-integration mode.
 const MCP_MODE_TOOLS = [];
 const SKILLS_MODE_TOOLS = ["Bash"];
-
-const CODEBUDDY_IMAGE_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
-
-function isCodebuddyImageAttachment(attachment) {
-  return Boolean(
-    attachment &&
-    CODEBUDDY_IMAGE_MEDIA_TYPES.has(String(attachment.mediaType || "").toLowerCase()) &&
-    attachment.base64Data,
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Thinking config
@@ -145,8 +142,25 @@ async function createCodebuddySdkMcpServer(toolDefs) {
  * @param {Function} [args.requestApproval]  (toolName, args, chatSessionId) => Promise<boolean>
  * @returns {Function} SDK CanUseTool handler: (toolName, input, options) => Promise<PermissionResult>
  */
-function buildCodebuddyCanUseTool({ permissionMode, chatSessionId, requestApproval }) {
-  return async (toolName, input, _options) => {
+function buildCodebuddyCanUseTool({ permissionMode, chatSessionId, requestApproval, requestUserForm, signal }) {
+  return async (toolName, input, options) => {
+    if (toolName === "AskUserQuestion") {
+      if (typeof requestUserForm === "function") {
+        try {
+          const toolSignal = options?.signal;
+          const answerSignal = signal && toolSignal ? AbortSignal.any([signal, toolSignal]) : signal || toolSignal;
+          const { requestStructuredQuestion } = require("./structuredQuestion.cjs");
+          const result = await requestStructuredQuestion(input?.questions,
+            (form, validateContent) => requestUserForm(form, answerSignal, validateContent), "codebuddy-native");
+          if (!answerSignal?.aborted && result.outcome === "accepted") {
+            const answers = Object.fromEntries(Object.entries(result.answers).map(([question, labels]) =>
+              [question, result.annotations?.[question]?.notes ?? labels.join(", ")]));
+            return { behavior: "allow", updatedInput: { ...input, answers } };
+          }
+        } catch { /* Missing or failed UI is not an answer. */ }
+      }
+      return { behavior: "deny", message: "No answer was provided to AskUserQuestion." };
+    }
     // Auto mode: confirm execution immediately without user interruption.
     if (permissionMode === "auto") {
       return { behavior: "allow" };
@@ -251,23 +265,29 @@ function buildCodebuddyQueryOptions({
   systemPrompt, effort, maxTurns, maxBudgetUsd, fallbackModel,
   sandbox, agents, outputFormat, enableFileCheckpointing,
   traceId, parentSpanId, persistSession, sessionId, hooks,
-  elicitation, canUseTool,
+  elicitation, canUseTool, allowNativeUserQuestions = false,
 }) {
   const builtinTools = codebuddyBuiltinTools(toolIntegrationMode);
+  const mcpMode = builtinTools.length === 0;
+  const mcpServers = toSdkMcpServers(injectedMcpServers);
+  if (mcpMode) {
+    // These are only the app-managed servers. Show their tools directly without
+    // enabling the CLI’s general-purpose discovery tools.
+    for (const server of Object.values(mcpServers)) {
+      if (server.type !== "sdk") server.defer_loading = false;
+    }
+  }
   const options = {
     cwd,
     includePartialMessages: true,
     permissionMode: "bypassPermissions",
     allowDangerouslySkipPermissions: true,
     extraArgs: { "dangerously-skip-permissions": null },
-    mcpServers: toSdkMcpServers(injectedMcpServers),
-    tools: builtinTools,
-    // `tools` is the built-in tool whitelist. In mcp mode it is [], so CodeBuddy
-    // built-ins stay disabled while injected Netcatty MCP tools remain visible.
-    // Do not mirror that empty list into allowedTools: the SDK treats
-    // allowedTools as an auto-approval list, and allowedTools: [] prevents MCP
-    // tool calls from running under bypassPermissions.
-    disallowedTools: [...UI_DISALLOWED_TOOLS],
+    mcpServers,
+    ...(mcpMode ? { strictMcpConfig: true } : {}),
+    // Keep unrelated CLI built-ins disabled by default, including future tools.
+    tools: allowNativeUserQuestions ? [...builtinTools, "AskUserQuestion"] : builtinTools,
+    disallowedTools: allowNativeUserQuestions ? [] : [...UI_DISALLOWED_TOOLS],
     // Keep the SDK isolated from user/project settings so local hooks, plugins,
     // or extra MCP servers cannot expand Netcatty's controlled tool boundary.
     settingSources: [],
@@ -369,14 +389,7 @@ function translateCodebuddyMessage(message, emitter, opts = {}) {
 
   // Streaming deltas (when includePartialMessages is enabled).
   if (type === "stream_event" && message.event) {
-    const ev = message.event;
-    if (ev.type === "content_block_delta" && ev.delta) {
-      if (ev.delta.type === "text_delta" && ev.delta.text) {
-        emitter.text(ev.delta.text);
-      } else if (ev.delta.type === "thinking_delta" && ev.delta.thinking) {
-        emitter.reasoning(ev.delta.thinking);
-      }
-    }
+    forwardAnthropicStreamEvent(message.event, emitter);
     return;
   }
 
@@ -408,14 +421,7 @@ function translateCodebuddyMessage(message, emitter, opts = {}) {
   }
 
   if (type === "user" && message.message && Array.isArray(message.message.content)) {
-    for (const block of message.message.content) {
-      if (block?.type === "tool_result") {
-        const out = typeof block.content === "string"
-          ? block.content
-          : JSON.stringify(block.content);
-        emitter.toolResult(block.tool_use_id, out, undefined);
-      }
-    }
+    forwardAnthropicToolResultBlocks(message.message.content, emitter);
     return;
   }
 
@@ -518,30 +524,7 @@ function classifyCodebuddySpawnError(error) {
 // ---------------------------------------------------------------------------
 
 function buildCodebuddyPromptInput(prompt, attachments) {
-  const imageAttachments = Array.isArray(attachments)
-    ? attachments.filter(isCodebuddyImageAttachment)
-    : [];
-  if (imageAttachments.length === 0) return String(prompt || "");
-
-  const content = [{ type: "text", text: String(prompt || "") }];
-  for (const attachment of imageAttachments) {
-    content.push({
-      type: "image",
-      source: {
-        type: "base64",
-        media_type: String(attachment.mediaType).toLowerCase(),
-        data: attachment.base64Data,
-      },
-    });
-  }
-
-  return (async function* codebuddyPromptInput() {
-    yield {
-      type: "user",
-      message: { role: "user", content },
-      parent_tool_use_id: null,
-    };
-  }());
+  return buildMultimodalUserPrompt(prompt, attachments);
 }
 
 // ---------------------------------------------------------------------------
@@ -811,50 +794,12 @@ async function listCodebuddyModels({
     } catch { return []; }
     query = sdk.query;
   }
-  const queryAbortController = new AbortController();
-  const forwardAbort = () => {
-    try { queryAbortController.abort(externalSignal?.reason); } catch {}
-  };
-  if (externalSignal) {
-    externalSignal.addEventListener("abort", forwardAbort, { once: true });
-    if (externalSignal.aborted) forwardAbort();
-  }
-  async function* idleInput() {
-    await new Promise((resolve) => {
-      if (queryAbortController.signal.aborted) return resolve();
-      queryAbortController.signal.addEventListener("abort", () => resolve(), { once: true });
-    });
-  }
-  let q;
-  try {
-    q = query({
-      prompt: idleInput(),
-      options: {
-        pathToCodebuddyCode,
-        env,
-        abortController: queryAbortController,
-        includePartialMessages: false,
-      },
-    });
-    const result = await Promise.race([
-      Promise.resolve(q.supportedModels()).then((models) => ({ type: "models", models })),
-      new Promise((resolve) => {
-        if (queryAbortController.signal.aborted) return resolve({ type: "aborted" });
-        queryAbortController.signal.addEventListener(
-          "abort",
-          () => resolve({ type: "aborted" }),
-          { once: true },
-        );
-      }),
-    ]);
-    return result.type === "models" ? mapCodebuddyModels(result.models) : [];
-  } catch {
-    return [];
-  } finally {
-    if (externalSignal) externalSignal.removeEventListener("abort", forwardAbort);
-    queryAbortController.abort();
-    try { void Promise.resolve(q?.return?.(undefined)).catch(() => {}); } catch { /* best effort */ }
-  }
+  return querySupportedModelsWithIdleSession({
+    queryFn: query,
+    queryOptions: { pathToCodebuddyCode, env },
+    externalSignal,
+    mapModels: mapCodebuddyModels,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1069,14 +1014,8 @@ async function getCodebuddyMcpStatus({ pathToCodebuddyCode, env, queryFn }) {
     query = sdk.query;
   }
   const abortController = new AbortController();
-  async function* idleInput() {
-    await new Promise((resolve) => {
-      if (abortController.signal.aborted) return resolve();
-      abortController.signal.addEventListener("abort", () => resolve(), { once: true });
-    });
-  }
   const q = query({
-    prompt: idleInput(),
+    prompt: createIdleAbortableInput(abortController.signal),
     options: { pathToCodebuddyCode, env, abortController, includePartialMessages: false },
   });
   try {
@@ -1101,14 +1040,8 @@ async function getCodebuddyAccountInfo({ pathToCodebuddyCode, env, queryFn }) {
     query = sdk.query;
   }
   const abortController = new AbortController();
-  async function* idleInput() {
-    await new Promise((resolve) => {
-      if (abortController.signal.aborted) return resolve();
-      abortController.signal.addEventListener("abort", () => resolve(), { once: true });
-    });
-  }
   const q = query({
-    prompt: idleInput(),
+    prompt: createIdleAbortableInput(abortController.signal),
     options: { pathToCodebuddyCode, env, abortController, includePartialMessages: false },
   });
   try {

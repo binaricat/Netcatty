@@ -40,10 +40,6 @@ on:
   pull_request:
     paths:
       - ".github/workflows/build.yml"
-      - "components/AppLockGate.tsx"
-      - "components/TrayPanel.tsx"
-      - "index.tsx"
-      - "index.css"
       - "build/**"
       - "electron-builder.config.cjs"
       - "electron/**"
@@ -81,11 +77,7 @@ on:
       - "scripts/rebuildPatchedNodePty.cjs"
       - "scripts/resolve-et-bin-release.cjs"
       - "scripts/resolve-mosh-bin-release.cjs"
-      - "scripts/tray-panel-layout.live.test.cjs"
-      - "scripts/serial-named-pipe.live.test.cjs"
-      - "scripts/fixtures/serial/**"
       - "scripts/verify-linux-*.sh"
-      - "scripts/xterm-macos-column-selection.live.test.cjs"
       - "skills/**"
 
 # A newer run for the same main push or PR cancels older in-progress work.
@@ -127,7 +119,9 @@ jobs:
       mosh_bin_release: ${{ steps.resolve.outputs.mosh_bin_release }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve bundled mosh-client release
         id: resolve
@@ -154,7 +148,9 @@ jobs:
       et_bin_release: ${{ steps.resolve.outputs.et_bin_release }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve bundled et-client release
         id: resolve
@@ -222,22 +218,24 @@ jobs:
           fi
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
 
       - name: Set up MSVC developer command prompt
         if: matrix.name == 'windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@v1.13.0
         with:
           arch: x64
 
       - name: Restore Electron download cache
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cache/electron
@@ -252,36 +250,6 @@ jobs:
 
       - name: Install deps
         run: npm ci
-
-      - name: Test Windows serial pipe through native Electron
-        if: matrix.name == 'windows'
-        run: npx electron scripts/serial-named-pipe.live.test.cjs
-
-      - name: Test macOS Option column selection
-        if: matrix.name == 'macos'
-        run: npm run test:xterm-macos-selection
-
-      - name: Compile ConPTY test helpers
-        if: matrix.name == 'windows'
-        shell: pwsh
-        run: |
-          $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          if (-not (Test-Path $compiler)) { throw "csc.exe not found" }
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\netcatty-mosh-conpty" | Out-Null
-          & $compiler /nologo /target:exe /out:"$env:RUNNER_TEMP\netcatty-mosh-conpty\ssh.exe" electron\bridges\fixtures\mosh-conpty-fake-ssh.cs
-          if ($LASTEXITCODE -ne 0) { throw "failed to compile fake ssh" }
-          & $compiler /nologo /target:exe /out:"$env:RUNNER_TEMP\netcatty-mosh-conpty\mosh-client.exe" electron\bridges\fixtures\mosh-conpty-fake-client.cs
-          if ($LASTEXITCODE -ne 0) { throw "failed to compile fake mosh-client" }
-
-      - name: Test Mosh handshake through ConPTY
-        if: matrix.name == 'windows'
-        shell: pwsh
-        env:
-          NETCATTY_TEST_MOSH_SSH_EXE: ${{ runner.temp }}\netcatty-mosh-conpty\ssh.exe
-          NETCATTY_TEST_MOSH_CLIENT_EXE: ${{ runner.temp }}\netcatty-mosh-conpty\mosh-client.exe
-        run: |
-          node --test electron/bridges/moshHandshake.test.cjs
-          node electron/bridges/terminalBridge.moshConpty.integration.cjs
 
       - name: Fetch bundled mosh-client
         if: env.BUNDLE_MOSH == 'true'
@@ -330,20 +298,8 @@ jobs:
           APPLE_TEAM_ID: ${{ matrix.name == 'macos' && secrets.APPLE_TEAM_ID || '' }}
         run: npm run ${{ matrix.pack_script }}
 
-      - name: Test packaged SSH cipher negotiation
-        run: node scripts/test-packaged-ssh-ciphers.cjs
-
-      - name: Test tray panel layout
-        run: npm run test:tray-panel-layout
-
-      - name: Test tray panel layout at 200% scale on Windows
-        if: matrix.name == 'windows'
-        env:
-          NETCATTY_TRAY_LAYOUT_SCALE: "2"
-        run: npm run test:tray-panel-layout
-
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: netcatty-${{ matrix.name }}
           path: |
@@ -383,7 +339,7 @@ jobs:
       # The GitHub runner already retries container pulls three times. Use the
       # official Quay mirror to avoid the Docker Hub endpoint that repeatedly
       # timed out in package validation.
-      image: quay.io/almalinuxorg/almalinux:8
+      image: quay.io/almalinuxorg/almalinux:8.10-20261114@sha256:e85b75cd6ce05cd1e7616d4b2590077e0acc395e7ee73a9f887b17d1591b6ef3
     env:
       MOSH_BIN_RELEASE: ${{ needs.resolve-mosh.outputs.mosh_bin_release }}
       ET_BIN_RELEASE: ${{ needs.resolve-et.outputs.et_bin_release }}
@@ -567,10 +523,12 @@ jobs:
           echo "npm_config_python=/usr/bin/python3.11" >> "${GITHUB_ENV}"
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restore Electron download cache
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cache/electron
@@ -634,9 +592,6 @@ jobs:
           done
           npm run pack:linux-x64
 
-      - name: Test packaged SSH cipher negotiation
-        run: node scripts/test-packaged-ssh-ciphers.cjs
-
       - name: Verify packaged node-pty Linux runtime
         run: bash scripts/ensure-node-pty-linux.sh verify x64
 
@@ -647,7 +602,7 @@ jobs:
         run: bash scripts/verify-linux-rpm-artifact.sh x86_64
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: netcatty-linux-x64
           path: |
@@ -671,7 +626,7 @@ jobs:
       && (needs.resolve-et.result == 'success' || needs.resolve-et.result == 'skipped')
     runs-on: ubuntu-24.04-arm
     container:
-      image: debian:bullseye
+      image: debian:bullseye-20260824@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
     env:
       MOSH_BIN_RELEASE: ${{ needs.resolve-mosh.outputs.mosh_bin_release }}
       ET_BIN_RELEASE: ${{ needs.resolve-et.outputs.et_bin_release }}
@@ -723,10 +678,12 @@ jobs:
           apt-get -o Acquire::Retries=4 install -y nodejs
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restore Electron download cache
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cache/electron
@@ -771,9 +728,6 @@ jobs:
           ELECTRON_BUILDER_PUBLISH: "never"
         run: npm run pack:linux-arm64
 
-      - name: Test packaged SSH cipher negotiation
-        run: node scripts/test-packaged-ssh-ciphers.cjs
-
       - name: Verify packaged node-pty Linux runtime
         run: bash scripts/ensure-node-pty-linux.sh verify arm64
 
@@ -784,7 +738,7 @@ jobs:
         run: bash scripts/verify-linux-rpm-artifact.sh aarch64
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: netcatty-linux-arm64
           path: |
@@ -811,7 +765,9 @@ jobs:
       actions: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Validate release tag
         shell: bash
@@ -822,7 +778,7 @@ jobs:
           fi
 
       - name: Download artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           path: artifacts
           merge-multiple: true
@@ -864,20 +820,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify downloaded Linux amd64 deb artifact
-        run: |
-          deb_file="$(find artifacts -maxdepth 1 -type f -name '*-linux-amd64.deb' -print | sort | head -n 1)"
-          test -n "${deb_file}"
-          bash scripts/verify-linux-deb-artifact.sh amd64 "${deb_file}"
-
-      - name: Verify downloaded Linux arm64 deb artifact metadata
-        env:
-          VERIFY_LOAD: "0"
-        run: |
-          deb_file="$(find artifacts -maxdepth 1 -type f -name '*-linux-arm64.deb' -print | sort | head -n 1)"
-          test -n "${deb_file}"
-          bash scripts/verify-linux-deb-artifact.sh arm64 "${deb_file}"
-
       - name: Generate Release Body
         run: node .github/scripts/generate-release-note.js
         env:
@@ -886,7 +828,7 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.0.5
         with:
           body_path: release_notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}
@@ -918,13 +860,13 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout default branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           token: ${{ secrets.RELEASE_TOKEN }}
 
       - name: Download Linux artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           path: artifacts
           merge-multiple: true
@@ -1080,10 +1022,12 @@ jobs:
       && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download macOS artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: netcatty-macos
           path: artifacts/

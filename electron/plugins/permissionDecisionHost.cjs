@@ -20,7 +20,7 @@ class PluginPermissionDecisionHost {
 
   setReady(sender, ready) {
     if (this.closed) throw permissionDenied("Permission UI is closed");
-    const window = this.getWindows().find((candidate) => candidate?.webContents === sender);
+    const window = this.getWindows().find((candidate) => candidate && !candidate.isDestroyed?.() && candidate.webContents === sender);
     if (!window || window.isDestroyed?.() || sender.isDestroyed?.() || typeof ready !== "boolean") {
       throw permissionDenied("Permission UI sender is invalid");
     }
@@ -42,14 +42,15 @@ class PluginPermissionDecisionHost {
   }
 
   get owner() {
-    return this.getWindows().find((window) => this.owners.has(window?.webContents)
-      && !window.isDestroyed?.() && window.isFocused?.() && window.isVisible?.())?.webContents ?? null;
+    const win = this.getWindows().find((window) => window && !window.isDestroyed?.()
+      && this.owners.has(window.webContents) && window.isFocused?.() && window.isVisible?.());
+    return win ? win.webContents : null;
   }
 
   assertOwner(sender = this.owner) {
     const window = this.owners.get(sender)?.window;
-    if (this.closed || !sender || !window || !this.getWindows().includes(window) || window.webContents !== sender || sender.isDestroyed?.()
-      || window.isDestroyed?.() || !window.isFocused?.() || !window.isVisible?.() || this.isLocked()) {
+    if (this.closed || !sender || !window || window.isDestroyed?.() || !this.getWindows().includes(window) || window.webContents !== sender || sender.isDestroyed?.()
+      || !window.isFocused?.() || !window.isVisible?.() || this.isLocked()) {
       throw permissionDenied("Permission UI requires a focused unlocked app window");
     }
   }

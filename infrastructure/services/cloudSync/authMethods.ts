@@ -28,13 +28,16 @@ import {
   registerPluginProviderIdImpl,
   unregisterPluginProviderIdImpl,
 } from './stateAndSecurityMethods';
+import { deleteSyncBlobsFromIdb } from './syncBlobIdbStorage';
 
 const SYNC_REMOTE_ANCHOR_STORAGE_KEY = 'netcatty_sync_remote_anchor_v1';
 
-export function clearProviderMergeStateImpl(this: any, provider: CloudProvider): void {
-  this.removeFromStorage(this.syncBaseKey(provider));
+export function clearProviderMergeStateImpl(this: any, provider: CloudProvider): Promise<void> {
+  const baseKey = this.syncBaseKey(provider);
+  this.removeFromStorage(baseKey);
   this.removeFromStorage(this.convergentProviderBaselineKey(provider));
   this.clearSyncAnchor(provider);
+  return deleteSyncBlobsFromIdb([baseKey]);
 }
 
 export async function startProviderAuthImpl(this: any,
@@ -157,7 +160,7 @@ export async function completeGitHubAuthImpl(this: any,
       const previousId = this.loadProviderAccountId('github') ?? previousAccount?.id ?? null;
       const sameAccount = newId !== null && previousId !== null && newId === previousId;
       if (!sameAccount) {
-        clearProviderMergeStateImpl.call(this, 'github');
+        await clearProviderMergeStateImpl.call(this, 'github');
       }
       if (newId) {
         this.saveProviderAccountId('github', newId);
@@ -255,7 +258,7 @@ export async function completePKCEAuthImpl(this: any,
       const previousId = this.loadProviderAccountId(provider) ?? previousAccount?.id ?? null;
       const sameAccount = newId !== null && previousId !== null && newId === previousId;
       if (!sameAccount) {
-        clearProviderMergeStateImpl.call(this, provider);
+        await clearProviderMergeStateImpl.call(this, provider);
       }
       if (newId) {
         this.saveProviderAccountId(provider, newId);
@@ -303,7 +306,7 @@ export async function connectConfigProviderImpl(this: any,
 
       await this.saveProviderConnection(provider, this.state.providers[provider]);
       // Clear all trusted merge state when changing endpoint or bucket.
-      clearProviderMergeStateImpl.call(this, provider);
+      await clearProviderMergeStateImpl.call(this, provider);
       this.emit({
         type: 'AUTH_COMPLETED',
         provider,
@@ -436,7 +439,7 @@ export async function connectPluginProviderImpl(
       || previousConfigFp !== nextConfigFp
       || previousCredentialFp !== nextCredentialFp
     ) {
-      clearProviderMergeStateImpl.call(this, providerId);
+      await clearProviderMergeStateImpl.call(this, providerId);
     }
     this.emit({
       type: 'AUTH_COMPLETED',
@@ -537,7 +540,7 @@ export async function disconnectProviderImpl(this: any,provider: CloudProvider):
     unregisterPluginProviderIdImpl.call(this, provider);
     // Clear all trusted merge state so a later account/resource cannot reuse
     // an unrelated snapshot or convergent baseline.
-    clearProviderMergeStateImpl.call(this, provider);
+    await clearProviderMergeStateImpl.call(this, provider);
     this.removeFromStorage(this.providerAccountIdKey(provider));
     const adapter = this.adapters.get(provider);
     if (adapter) {
@@ -614,8 +617,10 @@ export async function saveSyncAnchorImpl(this: any,
 ): Promise<void> {
     const signature = await this.createSyncedFileSignature(syncedFile);
     assertCanPersist?.();
+    const validator = provider === 'webdav' ? this.adapters?.get(provider)?.remoteValidator : undefined;
     this.saveToStorage(this.syncAnchorKey(provider), {
       signature,
+      ...(validator?.signature === signature ? { webdavEtag: validator.etag } : {}),
       version: syncedFile?.meta.version ?? 0,
       updatedAt: syncedFile?.meta.updatedAt ?? 0,
       deviceId: syncedFile?.meta.deviceId,
@@ -648,15 +653,24 @@ export function clearSyncAnchorImpl(this: any,provider?: CloudProvider): void {
 export async function inspectProviderRemoteStateImpl(this: any,
   provider: CloudProvider,
   adapter: CloudAdapter,
+  allowNotModified = false,
 ): Promise<{
   remoteChanged: boolean;
   remoteFile: SyncedFile | null;
   error?: string;
 }> {
     try {
-      const remoteFile = await adapter.download();
-      const currentSignature = await this.createSyncedFileSignature(remoteFile);
       const anchor = this.loadSyncAnchor(provider);
+      // Only runtime inspections may omit the body. Upload preflight also uses
+      // unchanged remote payloads to preserve remote-only data and check schema.
+      const conditional = allowNotModified && provider === 'webdav'
+        && anchor?.signature && anchor.webdavEtag
+        && anchor.resourceId === (adapter.resourceId || this.state.providers[provider].resourceId || null)
+        && adapter.inspectRemote;
+      const result = conditional ? await adapter.inspectRemote!(anchor.webdavEtag) : null;
+      if (result?.notModified) return { remoteChanged: false, remoteFile: null };
+      const remoteFile = result ? result.remoteFile : await adapter.download();
+      const currentSignature = await this.createSyncedFileSignature(remoteFile);
       const currentResourceId = adapter.resourceId || this.state.providers[provider].resourceId || null;
 
       const decision = decideRemoteChanged({
@@ -665,6 +679,12 @@ export async function inspectProviderRemoteStateImpl(this: any,
         anchor,
         hasRemoteFile: Boolean(remoteFile),
       });
+      // Seed/refresh the ETag for existing anchors too, including upgrades from
+      // anchors without validators. This does not record a download or lastSync.
+      if (!decision.remoteChanged && provider === 'webdav'
+        && adapter.remoteValidator?.etag !== anchor?.webdavEtag) {
+        await this.saveSyncAnchor(provider, remoteFile, currentResourceId);
+      }
 
       return {
         remoteChanged: decision.remoteChanged,
@@ -712,7 +732,7 @@ export async function inspectProviderRemoteImpl(this: any,provider: CloudProvide
     }
 
     const adapter = await this.getConnectedAdapter(provider);
-    const inspection = await this.inspectProviderRemoteState(provider, adapter);
+    const inspection = await this.inspectProviderRemoteState(provider, adapter, true);
     if (inspection.error) {
       throw new Error(inspection.error);
     }

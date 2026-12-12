@@ -6,15 +6,32 @@ const test = require("node:test");
 const { startPluginHost } = require("./hostBootstrap.cjs");
 
 test("normal release constructs the browser plugin host without a developer flag", async () => {
-  let created = 0;
-  const service = { manager: { async initialize() {}, async shutdown() {} } };
+  let initialized = 0;
+  const service = {
+    manager: {
+      async initialize() { initialized += 1; },
+      async shutdown() {},
+    },
+  };
   assert.equal(startPluginHost({
     env: {},
-    createService() { created += 1; return service; },
+    createService: () => service,
     registerShutdown() {},
     logger: { error() {} },
   }), service);
-  assert.equal(created, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(initialized, 1);
+});
+
+test("explicitly disabling NETCATTY_PLUGIN_DEV=0 leaves the plugin host and stored plugin data untouched", () => {
+  const effects = [];
+  assert.equal(startPluginHost({
+    env: { NETCATTY_PLUGIN_DEV: "0" },
+    createService() { effects.push("create"); },
+    registerShutdown() { effects.push("register"); },
+    logger: { error() { effects.push("error"); } },
+  }), null);
+  assert.deepEqual(effects, []);
 });
 
 test("synchronous plugin host construction failure leaves Netcatty available", () => {

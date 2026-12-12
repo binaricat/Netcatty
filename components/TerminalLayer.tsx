@@ -19,8 +19,14 @@ import { useTerminalBackend } from '../application/state/useTerminalBackend';
 import {
   useCodingCliSessionSignals,
 } from '../application/state/codingCliSessionSignalController';
+import { createPromptHostnameSessionSignalController } from '../application/state/promptHostnameSessionSignalController';
 import { collectSessionIds } from '../domain/workspace';
 import { isPluginHostProtocol } from '../domain/pluginConnection';
+import {
+  isRemoteDesktopProtocol,
+  sanitizeRdpConfig,
+  sanitizeVncConfig,
+} from '../domain/remoteDesktop';
 import { isSameSftpHostSelection } from '../domain/sftpTerminalIdentity';
 
 import { cn, normalizeLineEndings } from '../lib/utils';
@@ -58,7 +64,7 @@ import { useI18n } from '../application/i18n/I18nProvider';
 import { SftpSidePanel } from './SftpSidePanel';
 import { ScriptsSidePanel } from './ScriptsSidePanel';
 import { HistorySidePanel } from './HistorySidePanel';
-import { NotesManager } from './notes/NotesManager';
+import { LazyNotesManager as NotesManager } from './notes/LazyNotesManager';
 import { terminalCwdStore } from '../application/state/terminalCwdStore';
 import { resolveSnippetCommand } from './SnippetExecutionProvider';
 import type { Snippet } from '../types';
@@ -112,6 +118,7 @@ import {
 import {
   DEFAULT_TERMINAL_SIDE_PANEL_AUTO_OPEN_TAB,
   resolveSessionSidePanelAutoOpen,
+  shouldAutoOpenSftpForHost,
 } from '../domain/terminalSidePanelAutoOpen';
 import { canScheduleCommandCwdProbe, shouldProbeCommandCwd } from './terminalLayer/commandCwdProbe';
 import {
@@ -130,8 +137,10 @@ import {
 } from '../domain/sidePanelLayout';
 import { useWorkspaceLayoutPresetState } from '../application/state/useWorkspaceLayoutPresetState';
 import {
-  isPaneMagnificationSelectionValid,
+  canMagnifyPaneSurface,
+  pruneMagnifiedPanesByTab,
   resolvePaneMagnificationCandidate,
+  setTabMagnifiedPane,
   type PaneMagnificationController,
   type PaneMagnificationTarget,
 } from '../domain/paneMagnification';
@@ -145,12 +154,18 @@ import {
 import { isSidePanelDockPosition } from '../domain/sidePanelLayout';
 
 import {
+  dispatchAddRemoteScreenToAI,
+  type RemoteDesktopScreenshotDraftPayload,
+} from './ai/remoteDesktopAiDraft';
+import {
   AIChatPanelsHost,
   AISidePanelStateRoot,
   AIStateMaintenanceHost,
   AIStateProvider,
   ChunkedEscapeFilter,
   clearHostTreePreviewVars,
+  enqueuePendingRemoteScreenForAI,
+  publishRemoteDesktopLayerBridge,
   TerminalPanesHost,
   clearTerminalPreviewVars,
   clearTopTabsPreviewVars,
@@ -190,6 +205,7 @@ function buildScriptSessionMeta(
 }
 
 const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
+  isVaultInitialized,
   hosts,
   portForwardingRules = [],
   customGroups,
@@ -232,6 +248,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   onUpdateSessionFontSize,
   onUpdateSessionRestoreCwd,
   onUpdateSessionDynamicTitle,
+  onUpdateSessionPromptHost,
   onUpdateSessionCodingCliProvider,
   onClearSessionFontSizeOverride,
   onCloseSession,
@@ -245,12 +262,14 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   onTerminalDataCapture,
   onCreateWorkspaceFromSessions,
   onAddSessionToWorkspace,
+  onMoveWorkspacePane,
   onRequestAddToWorkspace,
   onAppendHostToWorkspace,
   onUpdateSplitSizes,
   onSetDraggingSessionId,
   onToggleWorkspaceViewMode,
   onSetWorkspaceFocusedSession,
+  onSetWorkspaceAnchorChat,
   onReorderWorkspaceSessions,
   onReorderTabs,
   onCopySession,
@@ -258,6 +277,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   onCopySessionToNewWindow,
   onSplitSession,
   onConnectToHost,
+  onConnectRemoteDesktop,
   onCreateLocalTerminal,
   isBroadcastEnabled,
   onToggleBroadcast,
@@ -300,12 +320,11 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   onRemoveSessionFromWorkspace,
 }) => {
   const { t } = useI18n();
-  const [magnifiedPane, setMagnifiedPane] = useState<{
-    tabId: string;
-    target: PaneMagnificationTarget;
-  } | null>(null);
-  const magnifiedPaneRef = useRef(magnifiedPane);
-  magnifiedPaneRef.current = magnifiedPane;
+  const [magnifiedPanesByTab, setMagnifiedPanesByTab] = useState<
+    ReadonlyMap<string, PaneMagnificationTarget>
+  >(() => new Map());
+  const magnifiedPanesByTabRef = useRef(magnifiedPanesByTab);
+  magnifiedPanesByTabRef.current = magnifiedPanesByTab;
   const lastInteractedPaneRef = useRef<Map<string, PaneMagnificationTarget>>(new Map());
   // Side panel state must be initialized before any callbacks reference its
   // setters or refs in their dependency arrays.
@@ -327,8 +346,8 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   }, [sessions]);
 
   useEffect(() => {
-    setMagnifiedPane((current) => {
-      if (!current) return current;
+    setMagnifiedPanesByTab((current) => {
+      if (current.size === 0) return current;
       const terminalPanes = sessions.map((session) => ({
         tabId: session.workspaceId ?? session.id,
         sessionId: session.id,
@@ -336,9 +355,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       const sidePanelPanes = Array.from(sidePanelLayouts.entries()).flatMap(([tabId, layout]) => (
         collectSidePanelPanes(layout.root).map((pane) => ({ tabId, paneId: pane.id }))
       ));
-      return isPaneMagnificationSelectionValid(current, terminalPanes, sidePanelPanes)
-        ? current
-        : null;
+      return pruneMagnifiedPanesByTab(current, terminalPanes, sidePanelPanes);
     });
   }, [sessions, sidePanelLayouts]);
   const terminalRendererCwdBySessionRef = useRef<Map<string, string>>(new Map());
@@ -427,7 +444,22 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     onUpdateSessionDynamicTitle,
   });
   const handleTerminalTitleChange = codingCliSignalController.handleTerminalTitleChange;
-  const handleTerminalOutput = codingCliSignalController.handleTerminalOutput;
+  const promptHostnameSignalController = useMemo(
+    () => createPromptHostnameSessionSignalController({
+      getSession: (sessionId) => sessionsRef.current.find((session) => session.id === sessionId),
+      onChange: (sessionId, hostname, options) => {
+        onUpdateSessionPromptHost?.(sessionId, hostname, options);
+      },
+    }),
+    [onUpdateSessionPromptHost],
+  );
+  useEffect(() => {
+    promptHostnameSignalController.pruneSessions(new Set(codingCliSessionIds));
+  }, [codingCliSessionIds, promptHostnameSignalController]);
+  const handleTerminalOutput = useCallback((sessionId: string, chunk: string) => {
+    codingCliSignalController.handleTerminalOutput(sessionId, chunk);
+    promptHostnameSignalController.handleTerminalOutput(sessionId, chunk);
+  }, [codingCliSignalController, promptHostnameSignalController]);
 
   const handleTerminalBell = useCallback((sessionId: string) => {
     const session = sessionsRef.current.find((candidate) => candidate.id === sessionId);
@@ -436,13 +468,24 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     sessionActivityStore.setTabActive(sessionId, true);
   }, []);
 
+  // Terminal backend for broadcast writes and SSH session remote info
+  const terminalBackend = useTerminalBackend();
+  const sidePanelAutoOpenGenRef = useRef<Map<string, number>>(new Map());
+
   // Stable callback references for Terminal components
   const handleCloseSession = useCallback((sessionId: string) => {
-    setMagnifiedPane((current) => (
-      current?.target.kind === 'terminal' && current.target.sessionId === sessionId
-        ? null
-        : current
-    ));
+    setMagnifiedPanesByTab((current) => {
+      if (current.size === 0) return current;
+      let changed = false;
+      const next = new Map(current);
+      for (const [tabId, target] of next) {
+        if (target.kind === 'terminal' && target.sessionId === sessionId) {
+          next.delete(tabId);
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
     for (const [tabId, target] of lastInteractedPaneRef.current) {
       if (target.kind === 'terminal' && target.sessionId === sessionId) {
         lastInteractedPaneRef.current.delete(tabId);
@@ -454,10 +497,12 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       cwdProbeGenerationRef,
       cwdProbeCancelersRef,
     }, sessionId);
+    sidePanelAutoOpenGenRef.current.delete(sessionId);
     codingCliSignalController.forgetSession(sessionId);
+    promptHostnameSignalController.forgetSession(sessionId);
     sessionCapabilitiesStore.delete(sessionId);
     onCloseSession(sessionId);
-  }, [codingCliSignalController, onCloseSession]);
+  }, [codingCliSignalController, promptHostnameSignalController, onCloseSession]);
 
   const sftpAutoOpenSidebarRef = useRef(sftpAutoOpenSidebar);
   sftpAutoOpenSidebarRef.current = sftpAutoOpenSidebar;
@@ -476,13 +521,21 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   // each render, and depending on that object would recreate the preset
   // callbacks (and in turn handleStatusChange) on unrelated state updates,
   // defeating the terminal pane memoization.
-  const { resolveDefaultLayoutForSession, saveWorkspaceLayoutAsDefault: persistWorkspaceLayoutAsDefault } =
-    useWorkspaceLayoutPresetState();
+  const {
+    resolveDefaultLayoutForSession,
+    hasDefaultLayoutSftpPane,
+    saveWorkspaceLayoutAsDefault: persistWorkspaceLayoutAsDefault,
+  } = useWorkspaceLayoutPresetState();
 
-  const applyWorkspaceLayoutPresetForSession = useCallback((session: TerminalSession, tabId: string, sftpHostOverride?: Host) => {
+  const applyWorkspaceLayoutPresetForSession = useCallback((
+    session: TerminalSession,
+    tabId: string,
+    sftpHostOverride?: Host,
+    options?: { host?: Host; remoteSshVersion?: string },
+  ) => {
     // Preset persistence and resolution live in the application layer; the
     // component only mounts the resolved panes into its UI state.
-    const resolved = resolveDefaultLayoutForSession(session);
+    const resolved = resolveDefaultLayoutForSession(session, options);
     if (!resolved) return false;
     const { layout, focusedTool, protocol: proto } = resolved;
 
@@ -564,6 +617,8 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   }, [persistWorkspaceLayoutAsDefault, t]);
 
   const handleStatusChange = useCallback((sessionId: string, status: TerminalSession['status'], sftpHostOverride?: Host) => {
+    const connectGen = (sidePanelAutoOpenGenRef.current.get(sessionId) ?? 0) + 1;
+    sidePanelAutoOpenGenRef.current.set(sessionId, connectGen);
     onUpdateSessionStatus(sessionId, status);
 
     if (status !== 'connected') return;
@@ -609,75 +664,124 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
 
     if (sidePanelOpenTabsRef.current.has(tabId)) return;
 
-    const targetPanel = resolveSessionSidePanelAutoOpen({
+    const presetHost =
+      (presetSession.id === sessionId ? sftpHostOverride : undefined)
+      ?? sessionHostsMapRef.current.get(presetSession.id)
+      ?? hostsRef.current.find(h => h.id === presetSession.hostId);
+
+    const applyAutoOpen = (remoteSshVersion?: string) => {
+      if (sidePanelOpenTabsRef.current.has(tabId)) return;
+
+      const targetPanel = resolveSessionSidePanelAutoOpen({
+        session: presetSession,
+        host: presetHost,
+        remoteSshVersion,
+        terminalEnabled: terminalSidePanelAutoOpenRef.current,
+        terminalTab: terminalSidePanelAutoOpenTabRef.current,
+        localEnabled: localShellSidePanelAutoOpenRef.current,
+        localTab: localShellSidePanelAutoOpenTabRef.current,
+        legacySftpEnabled: sftpAutoOpenSidebarRef.current,
+      });
+
+      // Explicit SFTP (JumpServer deep link / host.autoOpenSftpPanel) wins over a
+      // saved default that may omit file transfer -- only when SFTP is actually
+      // available. Ordinary auto-open still yields to the saved default.
+      if (targetPanel !== "sftp") {
+        if (applyWorkspaceLayoutPresetForSession(
+          presetSession,
+          tabId,
+          presetSession.id === sessionId ? sftpHostOverride : undefined,
+          { host: presetHost, remoteSshVersion },
+        )) return;
+        if (!targetPanel) return;
+      }
+
+      lastSidePanelTabRef.current.set(tabId, targetPanel);
+
+      if (targetPanel === 'sftp') {
+        sftpPaneClosedTabIdsRef.current.delete(tabId);
+        setSftpHostSourceSessionForTab(prev => new Map(prev).set(tabId, presetSession.id));
+        const host = hostsRef.current.find(h => h.id === presetSession.hostId);
+        const hostWithOverrides: Host = host
+          ? {
+            ...host,
+            protocol: presetSession.protocol ?? host.protocol,
+            port: presetSession.port ?? host.port,
+            moshEnabled: presetSession.moshEnabled ?? host.moshEnabled,
+            etEnabled: presetSession.etEnabled ?? host.etEnabled,
+          }
+          : {
+            id: presetSession.hostId || presetSession.id,
+            hostname: presetSession.hostname,
+            username: presetSession.username,
+            port: presetSession.port ?? 22,
+            protocol: proto,
+            label: presetSession.customName || presetSession.hostLabel || presetSession.hostname,
+          } as Host;
+
+        setSftpHostForTab(prev => {
+          const next = new Map(prev);
+          next.set(tabId, presetSession.id === sessionId && sftpHostOverride ? sftpHostOverride : hostWithOverrides);
+          return next;
+        });
+      } else if (targetPanel === 'ai') {
+        setAiMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
+      } else if (targetPanel === 'scripts') {
+        setScriptsMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
+      } else if (targetPanel === 'theme') {
+        setThemeMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
+      } else if (targetPanel === 'system') {
+        setSystemMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
+      } else if (targetPanel === 'notes') {
+        setNotesMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
+      } else if (targetPanel === 'browser') {
+        setBrowserMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
+      }
+
+      selectSidePanelToolForTab(tabId, targetPanel);
+    };
+
+    const explicitSftpAutoOpen =
+      presetSession.autoOpenSidePanel === 'sftp' || presetHost?.autoOpenSftpPanel === true;
+    const initialTargetPanel = resolveSessionSidePanelAutoOpen({
       session: presetSession,
+      host: presetHost,
       terminalEnabled: terminalSidePanelAutoOpenRef.current,
       terminalTab: terminalSidePanelAutoOpenTabRef.current,
       localEnabled: localShellSidePanelAutoOpenRef.current,
       localTab: localShellSidePanelAutoOpenTabRef.current,
       legacySftpEnabled: sftpAutoOpenSidebarRef.current,
     });
+    const mayAutoOpenSftp =
+      initialTargetPanel === 'sftp'
+      || hasDefaultLayoutSftpPane();
+    const needsSshBannerCheck =
+      proto === 'ssh'
+      && !explicitSftpAutoOpen
+      && mayAutoOpenSftp
+      && shouldAutoOpenSftpForHost(presetHost)
+      && typeof terminalBackend?.getSessionRemoteInfo === 'function';
 
-    // Explicit SFTP (JumpServer deep link / host.autoOpenSftpPanel) wins over a
-    // saved default that may omit file transfer — only when SFTP is actually
-    // available. Ordinary auto-open still yields to the saved default.
-    if (targetPanel !== "sftp") {
-      if (applyWorkspaceLayoutPresetForSession(
-        presetSession,
-        tabId,
-        presetSession.id === sessionId ? sftpHostOverride : undefined,
-      )) return;
-      if (!targetPanel) return;
+    if (needsSshBannerCheck) {
+      const presetGen = sidePanelAutoOpenGenRef.current.get(presetSession.id) ?? 0;
+      const isAttemptStillCurrent = () =>
+        sidePanelAutoOpenGenRef.current.get(sessionId) === connectGen
+        && (sidePanelAutoOpenGenRef.current.get(presetSession.id) ?? 0) === presetGen
+        && sessionsRef.current.some(s => s.id === presetSession.id);
+      void terminalBackend.getSessionRemoteInfo(presetSession.id)
+        .then((info) => {
+          if (!isAttemptStillCurrent()) return;
+          applyAutoOpen(info?.remoteSshVersion);
+        })
+        .catch(() => {
+          if (!isAttemptStillCurrent()) return;
+          applyAutoOpen();
+        });
+      return;
     }
 
-    lastSidePanelTabRef.current.set(tabId, targetPanel);
-
-    if (targetPanel === 'sftp') {
-      sftpPaneClosedTabIdsRef.current.delete(tabId);
-      setSftpHostSourceSessionForTab(prev => new Map(prev).set(tabId, presetSession.id));
-      const host = hostsRef.current.find(h => h.id === presetSession.hostId);
-      const hostWithOverrides: Host = host
-        ? {
-          ...host,
-          protocol: presetSession.protocol ?? host.protocol,
-          port: presetSession.port ?? host.port,
-          moshEnabled: presetSession.moshEnabled ?? host.moshEnabled,
-          etEnabled: presetSession.etEnabled ?? host.etEnabled,
-        }
-        : {
-          id: presetSession.hostId || presetSession.id,
-          hostname: presetSession.hostname,
-          username: presetSession.username,
-          port: presetSession.port ?? 22,
-          protocol: proto,
-          label: presetSession.customName || presetSession.hostLabel || presetSession.hostname,
-        } as Host;
-
-      setSftpHostForTab(prev => {
-        const next = new Map(prev);
-        next.set(tabId, presetSession.id === sessionId && sftpHostOverride ? sftpHostOverride : hostWithOverrides);
-        return next;
-      });
-    } else if (targetPanel === 'ai') {
-      setAiMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
-    } else if (targetPanel === 'scripts') {
-      setScriptsMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
-    } else if (targetPanel === 'theme') {
-      setThemeMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
-    } else if (targetPanel === 'system') {
-      setSystemMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
-    } else if (targetPanel === 'notes') {
-      setNotesMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
-    } else if (targetPanel === 'browser') {
-      setBrowserMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
-    }
-
-    setSidePanelOpenTabs(prev => {
-      const next = new Map(prev);
-      next.set(tabId, targetPanel);
-      return next;
-    });
-  }, [applyWorkspaceLayoutPresetForSession, onUpdateSessionStatus, setSidePanelOpenTabs, sidePanelOpenTabsRef]);
+    applyAutoOpen();
+  }, [applyWorkspaceLayoutPresetForSession, hasDefaultLayoutSftpPane, onUpdateSessionStatus, selectSidePanelToolForTab, sidePanelOpenTabsRef, terminalBackend]);
 
   const handleSessionExit = useCallback((sessionId: string, evt: TerminalSessionExitEvent) => {
     const intent = resolveTerminalSessionExitIntent(
@@ -709,8 +813,6 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     return onTerminalDataCapture?.(sessionId, data);
   }, [onTerminalDataCapture]);
 
-  // Terminal backend for broadcast writes
-  const terminalBackend = useTerminalBackend();
   const snippetExecutorsRef = useRef<Map<string, SnippetExecutor>>(new Map());
   const broadcastInterruptPrioritizersRef = useRef<Map<string, () => void>>(new Map());
   const programmaticCommandLogRewriteHandlersRef = useRef<Map<string, (rewrite: ProgrammaticCommandLogRewrite) => void>>(new Map());
@@ -1093,11 +1195,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     sftpRetainedAfterCloseTabIdsRef.current.delete(tabId);
     sftpPaneClosedTabIdsRef.current.delete(tabId);
 
-    setSidePanelOpenTabs(prev => {
-      const next = new Map(prev);
-      next.set(tabId, 'sftp');
-      return next;
-    });
+    selectSidePanelToolForTab(tabId, 'sftp');
 
     setSftpHostForTab(prev => {
       const next = new Map(prev);
@@ -1162,7 +1260,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       ]);
       return next;
     });
-  }, [closeTerminalSidePanelTab, resolveSftpOpenTarget, setSidePanelOpenTabs, sidePanelLayoutsRef, sidePanelOpenTabsRef]);
+  }, [closeTerminalSidePanelTab, resolveSftpOpenTarget, selectSidePanelToolForTab, sidePanelLayoutsRef, sidePanelOpenTabsRef]);
 
   const handlePendingUploadHandled = useCallback((tabId: string, requestId: string) => {
     setSftpPendingUploadsForTab(prev => {
@@ -1226,6 +1324,38 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   const sessionHostsMap = useMemo(() => {
     const map = new Map<string, Host>();
     for (const session of sessions) {
+      if (session.remoteDesktopCompanion === true && isRemoteDesktopProtocol(session.protocol)) {
+        const vaultHost = hosts.find((candidate) => candidate.id === session.hostId);
+        if (vaultHost) {
+          const effectiveVaultHost = resolveEffectiveTerminalHost({
+            host: vaultHost,
+            groupConfigs,
+            proxyProfiles,
+            validProxyProfileIds: proxyProfileIdSet,
+            defaultLocalShell,
+          });
+          const mergedRdp = session.protocol === 'rdp'
+            ? sanitizeRdpConfig({
+                ...(effectiveVaultHost.rdpConfig ?? {}),
+                ...(session.rdpConfig ?? {}),
+                ...(session.port ? { port: session.port } : {}),
+              })
+            : undefined;
+          const mergedVnc = session.protocol === 'vnc'
+            ? sanitizeVncConfig({
+                ...(effectiveVaultHost.vncConfig ?? {}),
+                ...(session.vncConfig ?? {}),
+                ...(session.port ? { port: session.port } : {}),
+              })
+            : undefined;
+          map.set(session.id, {
+            ...effectiveVaultHost,
+            ...(mergedRdp ? { rdpConfig: mergedRdp } : {}),
+            ...(mergedVnc ? { vncConfig: mergedVnc } : {}),
+          });
+          continue;
+        }
+      }
       const hostForSession = resolveTerminalSessionHost({
         session,
         hosts,
@@ -1237,7 +1367,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       map.set(session.id, applySessionFontSizeToHost(hostForSession, session));
     }
     return map;
-  }, [sessions, hosts, groupConfigs, proxyProfiles, defaultLocalShell]);
+  }, [sessions, hosts, groupConfigs, proxyProfiles, proxyProfileIdSet, defaultLocalShell]);
   const resolvedSessionHostIds = useMemo(() => {
     const ids = new Set<string>();
     for (const session of sessions) {
@@ -1279,7 +1409,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
         && (passwordBypass || !isTerminalSensitiveInputActive(target.sessionId)));
     }
     const targetSessionIds = resolveTerminalBroadcastTargetIds({
-      sessions: sessionsRef.current,
+      sessions: sessionsRef.current.filter((session) => !isRemoteDesktopProtocol(session.protocol)),
       sourceSessionId,
       globalBroadcastEnabled: isGlobalBroadcastEnabled,
       directTargetSessionIds: options?.kittyKeyboardTargetSessionIds,
@@ -1367,6 +1497,9 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     if (!shouldProbeCommandCwd({
       restoreTerminalCwd,
       visibleSftpHost,
+      latestVisibleSftpHost: visibleSftpHost
+        ? hostsRef.current.find((host) => host.id === visibleSftpHost.id)
+        : undefined,
       sessionHost,
       globalSftpFollowTerminalCwd: sftpFollowTerminalCwdRef.current,
       restrictExtraSshChannels: hostRestrictsExtraSshChannels(sessionHost),
@@ -1649,9 +1782,9 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   const handleCloseSidePanel = useCallback(() => {
     const activeTabId = activeTabIdRef.current;
     if (!activeTabId) return;
-    setMagnifiedPane((current) => (
-      current?.tabId === activeTabId && current.target.kind === 'side-panel'
-        ? null
+    setMagnifiedPanesByTab((current) => (
+      current.get(activeTabId)?.kind === 'side-panel'
+        ? setTabMagnifiedPane(current, activeTabId, null)
         : current
     ));
     const sessionIdToRefocus = getActiveTerminalSessionId();
@@ -1782,14 +1915,27 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   const handleMagnifyTerminalPane = useCallback((tabId: string, sessionId: string) => {
     const target: PaneMagnificationTarget = { kind: 'terminal', sessionId };
     lastInteractedPaneRef.current.set(tabId, target);
-    setMagnifiedPane((current) => (
-      current?.tabId === tabId
-      && current.target.kind === 'terminal'
-      && current.target.sessionId === sessionId
-        ? null
-        : { tabId, target }
-    ));
-  }, []);
+    setMagnifiedPanesByTab((current) => {
+      const existing = current.get(tabId);
+      if (existing?.kind === 'terminal' && existing.sessionId === sessionId) {
+        return setTabMagnifiedPane(current, tabId, null);
+      }
+      const workspace = workspacesRef.current.find((candidate) => candidate.id === tabId);
+      const workspaceSessionIds = workspace ? collectSessionIds(workspace.root) : [];
+      const standaloneSession = sessionsRef.current.find((candidate) => (
+        candidate.id === tabId && !candidate.workspaceId
+      ));
+      const terminalCount = workspaceSessionIds.length > 0
+        ? workspaceSessionIds.length
+        : standaloneSession ? 1 : 0;
+      const layout = sidePanelLayoutsRef.current.get(tabId);
+      const sidePanelCount = layout ? collectSidePanelPanes(layout.root).length : 0;
+      if (!canMagnifyPaneSurface(terminalCount, sidePanelCount)) {
+        return current;
+      }
+      return setTabMagnifiedPane(current, tabId, target);
+    });
+  }, [sidePanelLayoutsRef]);
 
   const handleMagnifySidePanelPane = useCallback((paneId: string) => {
     const tabId = activeTabIdRef.current;
@@ -1805,18 +1951,19 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       tool: pane.tool,
     };
     lastInteractedPaneRef.current.set(tabId, target);
-    setMagnifiedPane((current) => (
-      current?.tabId === tabId
-      && current.target.kind === 'side-panel'
-      && current.target.paneId === paneId
-        ? null
-        : { tabId, target }
-    ));
+    setMagnifiedPanesByTab((current) => {
+      const existing = current.get(tabId);
+      if (existing?.kind === 'side-panel' && existing.paneId === paneId) {
+        return setTabMagnifiedPane(current, tabId, null);
+      }
+      return setTabMagnifiedPane(current, tabId, target);
+    });
   }, [sidePanelLayoutsRef]);
 
   const handleRestoreMagnifiedPane = useCallback(() => {
     const tabId = activeTabIdRef.current;
-    setMagnifiedPane((current) => current?.tabId === tabId ? null : current);
+    if (!tabId) return;
+    setMagnifiedPanesByTab((current) => setTabMagnifiedPane(current, tabId, null));
   }, []);
 
   useEffect(() => {
@@ -1825,7 +1972,8 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       const tabId = activeTabStore.getActiveTabId();
       if (!tabId) return null;
       const workspace = workspacesRef.current.find((candidate) => candidate.id === tabId);
-      const hasCurrentMagnification = magnifiedPaneRef.current?.tabId === tabId;
+      const currentTarget = magnifiedPanesByTabRef.current.get(tabId);
+      const hasCurrentMagnification = !!currentTarget;
       if (workspace?.viewMode === 'focus' && !hasCurrentMagnification) return null;
       const workspaceSessionIds = workspace ? collectSessionIds(workspace.root) : [];
       const standaloneSession = sessionsRef.current.find((candidate) => (
@@ -1847,7 +1995,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
           ? [focusedSidePanelPane, ...sidePanelPanes.filter((pane) => pane !== focusedSidePanelPane)]
           : sidePanelPanes,
         lastTarget: lastInteractedPaneRef.current.get(tabId),
-        current: magnifiedPaneRef.current,
+        current: currentTarget ? { tabId, target: currentTarget } : null,
       });
       return candidate ? { tabId, ...candidate } : null;
     };
@@ -1859,19 +2007,23 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       focus: () => {
         const target = getTarget();
         if (!target || target.focused) return false;
-        setMagnifiedPane({ tabId: target.tabId, target: target.target });
+        setMagnifiedPanesByTab((current) => setTabMagnifiedPane(current, target.tabId, target.target));
         return true;
       },
       restore: () => {
         const target = getTarget();
         if (!target?.focused) return false;
-        setMagnifiedPane(null);
+        setMagnifiedPanesByTab((current) => setTabMagnifiedPane(current, target.tabId, null));
         return true;
       },
       toggle: () => {
         const target = getTarget();
         if (!target) return false;
-        setMagnifiedPane(target.focused ? null : { tabId: target.tabId, target: target.target });
+        setMagnifiedPanesByTab((current) => setTabMagnifiedPane(
+          current,
+          target.tabId,
+          target.focused ? null : target.target,
+        ));
         return true;
       },
     };
@@ -1905,13 +2057,12 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     const closingPane = layout
       ? collectSidePanelPanes(layout.root).find((pane) => pane.id === paneId)
       : undefined;
-    setMagnifiedPane((current) => (
-      current?.tabId === tabId
-      && current.target.kind === 'side-panel'
-      && current.target.paneId === paneId
-        ? null
-        : current
-    ));
+    setMagnifiedPanesByTab((current) => {
+      const existing = current.get(tabId);
+      return existing?.kind === 'side-panel' && existing.paneId === paneId
+        ? setTabMagnifiedPane(current, tabId, null)
+        : current;
+    });
     const closesWholePanel = closeSidePanelPaneForTab(tabId, paneId);
     if (closesWholePanel) {
       handleCloseSidePanel();
@@ -1939,8 +2090,12 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     const layout = sidePanelLayoutsRef.current.get(tabId);
     const pane = layout && collectSidePanelPanes(layout.root).find((item) => item.id === paneId);
     if (pane?.tool !== expectedTool) return;
-    setMagnifiedPane((current) => current?.tabId === tabId && current.target.kind === 'side-panel'
-      && current.target.paneId === paneId ? null : current);
+    setMagnifiedPanesByTab((current) => {
+      const existing = current.get(tabId);
+      return existing?.kind === 'side-panel' && existing.paneId === paneId
+        ? setTabMagnifiedPane(current, tabId, null)
+        : current;
+    });
     closeSidePanelPaneForTab(tabId, paneId);
   }, [closeSidePanelPaneForTab, sidePanelLayoutsRef]);
 
@@ -1969,13 +2124,9 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
 
     markSidePanelSubTabOpened(tabId, 'scripts');
     startTransition(() => {
-      setSidePanelOpenTabs(prev => {
-        const next = new Map(prev);
-        next.set(tabId, 'scripts');
-        return next;
-      });
+      selectSidePanelToolForTab(tabId, 'scripts');
     });
-  }, [handleCloseSidePanel, markSidePanelSubTabOpened, setSidePanelOpenTabs, sidePanelOpenTabsRef]);
+  }, [handleCloseSidePanel, markSidePanelSubTabOpened, selectSidePanelToolForTab, sidePanelOpenTabsRef]);
 
   // Toggle the whole side panel (new ⌘/Ctrl+\ shortcut). Close if open; if
   // closed, reopen the tab's last sub-panel, defaulting to SFTP (when a host is
@@ -2012,6 +2163,40 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     handleSwitchSidePanelTab('ai');
   }, [handleSwitchSidePanelTab]);
 
+  // Focus an already-open terminal or workspace hosting an active AI chat and
+  // ensure its AI side panel is visible, instead of moving/interrupting it.
+  const handleFocusAIScopeTarget = useCallback((target: {
+    type: 'terminal' | 'workspace';
+    targetId: string;
+  }): boolean => {
+    let tabId: string | null = null;
+    if (target.type === 'workspace') {
+      const workspace = workspacesRef.current.find((candidate) => candidate.id === target.targetId);
+      if (!workspace) return false;
+      tabId = workspace.id;
+    } else {
+      const terminal = sessionsRef.current.find((candidate) => candidate.id === target.targetId);
+      // Reject hidden/popped-out terminals (no main-window tab) and workspace
+      // members (focused via their owning `workspace:<id>` scope so the active
+      // chat shown in the workspace matches the clicked row).
+      if (!terminal || terminal.hiddenFromTabs || terminal.workspaceId) return false;
+      tabId = terminal.id;
+    }
+    setMagnifiedPanesByTab((current) => {
+      const existing = current.get(tabId);
+      return existing && !(existing.kind === 'side-panel' && existing.tool === 'ai')
+        ? setTabMagnifiedPane(current, tabId, null)
+        : current;
+    });
+    activeTabStore.setActiveTabId(tabId);
+    if (prepareSidePanelTool(tabId, 'ai')) {
+      startTransition(() => {
+        selectSidePanelToolForTab(tabId, 'ai');
+      });
+    }
+    return true;
+  }, [prepareSidePanelTool, selectSidePanelToolForTab]);
+
   const handleOpenSystem = useCallback(() => {
     handleSwitchSidePanelTab('system');
   }, [handleSwitchSidePanelTab]);
@@ -2039,8 +2224,8 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
         .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
     }
     setBrowserMountedTabIds((previous) => addMountedSidePanelTabId(previous, tabId));
-    setSidePanelOpenTabs((previous) => new Map(previous).set(tabId, 'browser'));
-  }), [onConnectToHost, setSidePanelOpenTabs]);
+    selectSidePanelToolForTab(tabId, 'browser');
+  }), [onConnectToHost, selectSidePanelToolForTab]);
 
   useEffect(() => {
     setBrowserMountedTabIds((previous) => {
@@ -2079,12 +2264,8 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       return next;
     });
     setNotesMountedTabIds((prev) => addMountedSidePanelTabId(prev, tabId));
-    setSidePanelOpenTabs((prev) => {
-      const next = new Map(prev);
-      next.set(tabId, 'notes');
-      return next;
-    });
-  }, [setSidePanelOpenTabs]);
+    selectSidePanelToolForTab(tabId, 'notes');
+  }, [selectSidePanelToolForTab]);
 
   const handleOpenHostFromNotes = useCallback((host: Host, source?: { noteId?: string }) => {
     const sourceNoteId = source?.noteId;
@@ -2158,6 +2339,34 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     handleSwitchSidePanelTab('ai');
   }, [handleSwitchSidePanelTab]);
 
+  const handleAddRemoteScreenToAI = useCallback(
+    (sourceSessionId: string, payload: RemoteDesktopScreenshotDraftPayload | null) => {
+      const ws = activeWorkspaceRef.current;
+      if (ws && ws.focusedSessionId !== sourceSessionId) {
+        onSetWorkspaceFocusedSessionRef.current?.(ws.id, sourceSessionId);
+      }
+      if (payload) {
+        const enriched: RemoteDesktopScreenshotDraftPayload = {
+          ...payload,
+          workspaceId: payload.workspaceId ?? ws?.id,
+        };
+        enqueuePendingRemoteScreenForAI(enriched);
+        handleSwitchSidePanelTab('ai');
+        dispatchAddRemoteScreenToAI(enriched);
+        return;
+      }
+      handleSwitchSidePanelTab('ai');
+    },
+    [handleSwitchSidePanelTab],
+  );
+
+  useEffect(() => {
+    publishRemoteDesktopLayerBridge({
+      sidePanelOpenTabs,
+      onAddRemoteScreenToAI: handleAddRemoteScreenToAI,
+    });
+  }, [handleAddRemoteScreenToAI, sidePanelOpenTabs]);
+
   const handlePendingTerminalSelectionConsumed = useCallback((requestId: string) => {
     setPendingTerminalSelectionForAI((current) => (
       current?.requestId === requestId ? null : current
@@ -2170,7 +2379,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   // here dismisses the panel.
   const handleToggleAiFromTopBar = useCallback(() => {
     const tabId = activeTabIdRef.current;
-    if (!tabId) return;
+    if (!tabId || tabId === 'vault') return;
 
     const intent = resolveAiSidePanelToggleIntent(
       sidePanelOpenTabsRef.current.get(tabId) ?? null,
@@ -2490,7 +2699,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
 
     if (composeSendToAll && (broadcastPasswordBypass || !focusedSensitive)) {
       const allSessionIds = sessionsRef.current
-        .filter((session) => session.workspaceId === activeWorkspace.id)
+        .filter((session) => session.workspaceId === activeWorkspace.id && !isRemoteDesktopProtocol(session.protocol))
         .map((session) => session.id);
       for (const sid of allSessionIds) {
         const recipientSensitive = isTerminalSensitiveInputActive(sid);
@@ -2499,6 +2708,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
         if (executor) {
           pendingSends.push(Promise.resolve(executor(text, false, {
             broadcast: false,
+            preferBracketedPaste: true,
             // Preserve both prompt snapshots across an asynchronous wake: the
             // peer may clear its prompt classification before the actual write.
             ...(focusedSensitive || recipientSensitive ? { sensitive: true } : {}),
@@ -2527,7 +2737,9 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
         }
       }
     } else {
-      const workspaceSessions = sessionsRef.current.filter((session) => session.workspaceId === activeWorkspace.id);
+      const workspaceSessions = sessionsRef.current.filter(
+        (session) => session.workspaceId === activeWorkspace.id && !isRemoteDesktopProtocol(session.protocol),
+      );
       const validFocusedId = focusedSessionId && workspaceSessions.some((session) => session.id === focusedSessionId)
         ? focusedSessionId
         : undefined;
@@ -2538,7 +2750,10 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
           const sensitive = isTerminalSensitiveInputActive(targetId);
           // Explicitly local: an omitted broadcast option falls back to the
           // toolbar switch, which can still be on while compose is active-only.
-          pendingSends.push(Promise.resolve(executor(text, false, { broadcast: false })).then(
+          pendingSends.push(Promise.resolve(executor(text, false, {
+            broadcast: false,
+            preferBracketedPaste: true,
+          })).then(
             (sent) => sent && !sensitive && !isTerminalSensitiveInputActive(targetId),
           ));
         } else {
@@ -2626,6 +2841,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     handleOpenScripts,
     handleOpenTheme,
     handleOpenAI,
+    handleFocusAIScopeTarget,
     handleOpenSystem,
     handleOpenNotes,
     getActiveTerminalSessionId,
@@ -2694,13 +2910,14 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     onToggleGlobalComposeSendTarget,
     canUseGlobalBroadcast,
     isComposeBarOpen,
+    isVaultInitialized,
     keyBindings,
     keys,
     knownHosts,
     lastSidePanelTabRef,
     mountedAiTabIds: aiMountedTabIds,
     mountedSftpTabIds,
-    magnifiedPane,
+    magnifiedPanesByTab,
     notesMountedTabIds,
     browserMountedTabIds,
     notesOpenNoteByTab,
@@ -2708,7 +2925,9 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     systemMountedTabIds,
     themeMountedTabIds,
     onAddSessionToWorkspace,
+    onMoveWorkspacePane,
     onConnectToHost,
+    onConnectRemoteDesktop,
     onCreateLocalTerminal,
     onCreateWorkspaceFromSessions,
     onHotkeyAction,
@@ -2722,6 +2941,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     onSessionData,
     onSetDraggingSessionId,
     onSetWorkspaceFocusedSession,
+    onSetWorkspaceAnchorChat,
     onStartSessionRename,
     onSubmitSessionRename,
     onRemoveSessionFromWorkspace,

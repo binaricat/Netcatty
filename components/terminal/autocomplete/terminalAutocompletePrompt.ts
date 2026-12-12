@@ -301,7 +301,8 @@ export function getCommandToRecordOnEnter(
 /**
  * Keystrokes that remove the text a snippet acceptance replaces.
  * Line-start keeps the shell kill-line (Ctrl+U, or backspaces on Windows).
- * Mid-line and program read-prompts delete only the word being typed.
+ * Matching label prefixes replace the longest suffix starting at a word boundary.
+ * Otherwise, mid-line and program read-prompts delete only the word being typed.
  * POSIX word delete sends DEL, the tty erase character. Ctrl-H is literal
  * input to canonical `read` when erase is ^?, while readline still deletes
  * on DEL. Windows line editing keeps backspace.
@@ -313,18 +314,35 @@ export function computeSnippetAcceptClearSequence(options: {
   os: string;
   promptText: string;
   snippetKind?: "snippet" | "script";
+  snippetLabel?: string;
 }): string {
   const line = options.line ?? "";
   if (line.length === 0) return "";
 
+  let matchedLabelSuffix: string | undefined;
+  if (options.snippetKind !== "script" && options.snippetLabel) {
+    const label = options.snippetLabel.toLowerCase();
+    // Scan from the start so the first boundary match is the longest suffix.
+    for (let start = 0; start < line.length; start += 1) {
+      if (start > 0 && !/\s/.test(line[start - 1])) continue;
+      const suffix = line.slice(start);
+      if (label.startsWith(suffix.toLowerCase())) {
+        matchedLabelSuffix = suffix;
+        break;
+      }
+    }
+  }
+
   const { currentWord, wordIndex } = parseCommandLine(line);
-  const replaceWord = options.snippetKind !== "script"
-    && currentWord.length > 0
-    && line.endsWith(currentWord)
-    && (wordIndex > 0 || isProgramInputPromptText(options.promptText));
+  const replaceWord = matchedLabelSuffix !== undefined
+    ? matchedLabelSuffix !== line
+    : options.snippetKind !== "script"
+      && currentWord.length > 0
+      && line.endsWith(currentWord)
+      && (wordIndex > 0 || isProgramInputPromptText(options.promptText));
   if (replaceWord) {
     const eraseChar = isWindowsShellLineInput(options.os, options.promptText) ? "\b" : "\x7f";
-    return eraseChar.repeat(Array.from(currentWord).length);
+    return eraseChar.repeat(Array.from(matchedLabelSuffix ?? currentWord).length);
   }
 
   return isWindowsShellLineInput(options.os, options.promptText)

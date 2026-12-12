@@ -21,6 +21,7 @@ import {
   Pin,
   Plug,
   Plus,
+  ScreenShare,
   Search,
   Settings,
   Square,
@@ -59,7 +60,6 @@ import type {
   VaultGroupMutationState,
 } from "../domain/vaultGroupMutation";
 import type { PluginImporterCommitRequest } from "../application/state/usePluginImporterCommit";
-import { buildVaultCsvCredentialOptions } from "../application/vaultCsvExportCredentials";
 import { sanitizeCredentialValue } from "../domain/credentials";
 import {
   resolveGroupDefaults,
@@ -74,7 +74,11 @@ import {
   sanitizeHost,
   upsertHostById,
 } from "../domain/host";
-import { exportHostsToCsvWithStats } from "../domain/vaultImport";
+import {
+  applyHostDefaultConnectProtocol,
+  buildHostForProtocolOverride,
+  shouldPromptHostProtocolOnConnect,
+} from "../domain/remoteDesktop";
 import { saveWorkSurfaceHostDraft, type WorkSurfaceHostEditorTarget } from "../application/state/useWorkSurfaceHostEditor";
 import { upsertKnownHost } from "../domain/knownHosts";
 import {
@@ -110,25 +114,18 @@ import {
 import { AppLogo } from "./AppLogo";
 import { connectHostsStaggered } from "./connectHostsStaggered";
 import { DistroAvatar } from "./DistroAvatar";
-import GroupDetailsPanel from "./GroupDetailsPanel";
 import { getVaultHostGridColumnCount } from "./vault/vaultHostGridLayout";
-import HostDetailsPanel from "./HostDetailsPanel";
 import { HostTreeView } from "./HostTreeView";
-import QuickConnectWizard from "./QuickConnectWizard";
 import {
   isQuickConnectInput,
   parseQuickConnectInputWithWarnings,
 } from "../domain/quickConnect";
-import SerialConnectModal from "./SerialConnectModal";
-import SerialHostDetailsPanel from "./SerialHostDetailsPanel";
-import { NotesManager } from "./notes/NotesManager";
-import { ImportVaultDialog } from "./vault/ImportVaultDialog";
+import { LazyNotesManager as NotesManager } from "./notes/LazyNotesManager";
 import { HostTreeGroupDeleteDialog } from "./host/HostTreeGroupDeleteDialog";
 import { useHostTreeInlineGroupActions } from "./vault/useHostTreeInlineGroupActions";
 import { useHostTreeInlineHostActions } from "./vault/useHostTreeInlineHostActions";
 import { useRegisterVaultHostTreeActions } from "./vault/useRegisterVaultHostTreeActions";
 import { Button } from "./ui/button";
-import { RippleButton } from "./ui/ripple";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -162,7 +159,21 @@ import { useVaultHostCollections } from "./vault/useVaultHostCollections";
 import { useVaultImportHandlers } from "../application/state/useVaultImportHandlers";
 import { useVaultGroupDragHandlers } from "./vault/useVaultGroupDragHandlers";
 import { usePluginVaultPages } from "../application/state/usePluginVaultPages";
+import { useVaultNavConfig } from "../application/state/useVaultNavConfig";
+import {
+  getVisibleVaultNavIds,
+  resolveFallbackVaultSection,
+  type VaultNavItemId,
+} from "../domain/vaultNavConfig";
 
+const GroupDetailsPanel = lazy(() => import("./GroupDetailsPanel"));
+const HostDetailsPanel = lazy(() => import("./HostDetailsPanel"));
+const QuickConnectWizard = lazy(() => import("./QuickConnectWizard"));
+const SerialConnectModal = lazy(() => import("./SerialConnectModal"));
+const SerialHostDetailsPanel = lazy(() => import("./SerialHostDetailsPanel"));
+const ImportVaultDialog = lazy(() =>
+  import("./vault/ImportVaultDialog").then((mod) => ({ default: mod.ImportVaultDialog })),
+);
 const LazyProtocolSelectDialog = lazy(() => import("./ProtocolSelectDialog"));
 const LazyConnectionLogsManager = lazy(() => import("./ConnectionLogsManager"));
 const KeychainManager = lazy(() => import("./KeychainManager"));
@@ -172,7 +183,6 @@ const SnippetsManager = lazy(() => import("./SnippetsManager"));
 
 export type VaultSection =
   | "hosts"
-  | "monitor"
   | "keys"
   | "proxies"
   | "snippets"
@@ -243,6 +253,8 @@ interface VaultViewProps {
   ) => void;
   onDeleteHost: (id: string) => void;
   onConnect: (host: Host) => void;
+  onConnectRemoteDesktop?: (host: Host, protocol: "vnc" | "rdp") => void;
+  onOpenSystemRemoteDesktop?: (host: Host, protocol: "vnc" | "rdp") => void;
   onOpenHostFromNote?: (host: Host, source?: { noteId: string }) => void;
   onUpdateHosts: (
     hosts: Host[] | ((prev: Host[]) => Host[]),
@@ -332,6 +344,8 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   onConnectSerial,
   onDeleteHost,
   onConnect,
+  onConnectRemoteDesktop,
+  onOpenSystemRemoteDesktop,
   onOpenHostFromNote,
   onUpdateHosts,
   onReadPersistedHosts,
@@ -373,6 +387,66 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   hostsRef.current = hosts;
   const [currentSection, setCurrentSection] = useState<VaultSection>("hosts");
   const pluginVault = usePluginVaultPages({ locale, section: currentSection, select: setCurrentSection });
+  const activePluginNavIds = useMemo(
+    () => pluginVault.pages.map((page) => page.key),
+    [pluginVault.pages],
+  );
+  const pluginOwnerByNavId = useMemo(
+    () => Object.fromEntries(pluginVault.pages.map((page) => [page.key, page.pluginId])),
+    [pluginVault.pages],
+  );
+  const vaultNavConfig = useVaultNavConfig({
+    activePluginIds: activePluginNavIds,
+    pluginsLoading: pluginVault.contributions.loading,
+    pluginsAvailable: pluginVault.contributions.available,
+    installedPluginIds: pluginVault.installedPluginIds,
+    pluginOwnerByNavId,
+  });
+  const previousHiddenNavRef = useRef<ReadonlySet<VaultNavItemId>>(vaultNavConfig.hiddenSet);
+  useEffect(() => {
+    const previousHidden = previousHiddenNavRef.current;
+    previousHiddenNavRef.current = vaultNavConfig.hiddenSet;
+    if (
+      !previousHidden.has(currentSection)
+      && vaultNavConfig.hiddenSet.has(currentSection)
+    ) {
+      setCurrentSection(
+        resolveFallbackVaultSection(currentSection, vaultNavConfig.visibleIds),
+      );
+    }
+  }, [currentSection, vaultNavConfig.hiddenSet, vaultNavConfig.visibleIds]);
+
+  const handleSelectVaultNavItem = useCallback(
+    (id: VaultNavItemId) => {
+      setCurrentSection(id);
+      if (id === "hosts") {
+        setSelectedGroupPath(null);
+      }
+    },
+    [],
+  );
+
+  const handleHideVaultNavItem = useCallback(
+    (id: VaultNavItemId) => {
+      const next = vaultNavConfig.setVisible(id, false);
+      if (currentSection === id) {
+        const nextVisible = getVisibleVaultNavIds(next, activePluginNavIds);
+        setCurrentSection(resolveFallbackVaultSection(currentSection, nextVisible));
+      }
+    },
+    [activePluginNavIds, currentSection, vaultNavConfig],
+  );
+
+  const handleToggleVaultNavItemVisible = useCallback(
+    (id: VaultNavItemId) => {
+      const next = vaultNavConfig.toggleVisible(id);
+      if (currentSection === id && next.hidden.includes(id)) {
+        const nextVisible = getVisibleVaultNavIds(next, activePluginNavIds);
+        setCurrentSection(resolveFallbackVaultSection(currentSection, nextVisible));
+      }
+    },
+    [activePluginNavIds, currentSection, vaultNavConfig],
+  );
   const [search, setSearch] = useState("");
   const [selectedGroupPath, setSelectedGroupPath] = useState<string | null>(
     null,
@@ -466,6 +540,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   // Host panel state (local to hosts section)
   const [isHostPanelOpen, setIsHostPanelOpen] = useState(false);
   const [editingHost, setEditingHost] = useState<Host | null>(null);
+  const [newHostProtocol, setNewHostProtocol] = useState<"ssh" | "rdp" | "vnc">("ssh");
   const [newHostGroupPath, setNewHostGroupPath] = useState<string | null>(null);
   // Local shell (CMD) host panel state — a vault host entry with protocol 'local'
   const [isLocalShellHostPanelOpen, setIsLocalShellHostPanelOpen] = useState(false);
@@ -626,12 +701,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
             {},
             { validProxyProfileIds: proxyProfileIdSet },
           );
-      // Only prompt when Telnet is available but isn't the host's default
-      // protocol, and only for SSH hosts: local-shell and serial hosts must
-      // always launch their own transport, never an inherited group Telnet
-      // flag. Hosts without an explicit protocol are legacy SSH entries.
-      const effectiveProtocol = effective.protocol ?? "ssh";
-      if (effectiveProtocol === "ssh" && effective.telnetEnabled) {
+      if (shouldPromptHostProtocolOnConnect(effective)) {
         setProtocolSelectHost(effective);
       } else if (effective.protocol === "telnet") {
         // Telnet-as-default wins over a stray moshEnabled flag.
@@ -645,20 +715,35 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
 
   // Handle protocol selection
   const handleProtocolSelect = useCallback(
-    (protocol: HostProtocol, port: number) => {
+    (protocol: HostProtocol, port: number, rememberDefault?: boolean) => {
       if (protocolSelectHost) {
-        const hostWithProtocol: Host = {
-          ...protocolSelectHost,
-          protocol: protocol === "mosh" || protocol === "et" ? "ssh" : protocol,
-          port,
-          moshEnabled: protocol === "mosh",
-          etEnabled: protocol === "et",
-        };
-        onConnect(hostWithProtocol);
+        if (
+          rememberDefault &&
+          (protocol === "ssh" ||
+            protocol === "mosh" ||
+            protocol === "et" ||
+            protocol === "rdp" ||
+            protocol === "vnc" ||
+            protocol === "telnet")
+        ) {
+          onUpdateHosts(
+            hosts.map((h) =>
+              h.id === protocolSelectHost.id
+                ? applyHostDefaultConnectProtocol(h, protocol)
+                : h,
+            ),
+          );
+        }
+        const dispatch = buildHostForProtocolOverride(protocolSelectHost, protocol, port);
+        if (dispatch.mode === "remoteDesktop" && onConnectRemoteDesktop) {
+          onConnectRemoteDesktop(dispatch.host, dispatch.protocol);
+        } else {
+          onConnect(dispatch.host);
+        }
         setProtocolSelectHost(null);
       }
     },
-    [protocolSelectHost, onConnect],
+    [protocolSelectHost, onConnect, onConnectRemoteDesktop, onUpdateHosts, hosts],
   );
 
   // Handle quick connect
@@ -685,6 +770,29 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
     setIsGroupPanelOpen(false);
     setEditingGroupPath(null);
     setEditingHost(null);
+    setNewHostProtocol("ssh");
+    setIsLocalShellHostPanelOpen(false);
+    setEditingLocalShellHost(null);
+    setNewHostGroupPath(null);
+    setIsHostPanelOpen(true);
+  }, []);
+
+  const handleNewRdpHost = useCallback(() => {
+    setIsGroupPanelOpen(false);
+    setEditingGroupPath(null);
+    setEditingHost(null);
+    setNewHostProtocol("rdp");
+    setIsLocalShellHostPanelOpen(false);
+    setEditingLocalShellHost(null);
+    setNewHostGroupPath(null);
+    setIsHostPanelOpen(true);
+  }, []);
+
+  const handleNewVncHost = useCallback(() => {
+    setIsGroupPanelOpen(false);
+    setEditingGroupPath(null);
+    setEditingHost(null);
+    setNewHostProtocol("vnc");
     setIsLocalShellHostPanelOpen(false);
     setEditingLocalShellHost(null);
     setNewHostGroupPath(null);
@@ -794,6 +902,10 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
       return;
     }
 
+    const [{ buildVaultCsvCredentialOptions }, { exportHostsToCsvWithStats }] = await Promise.all([
+      import("../application/vaultCsvExportCredentials"),
+      import("../domain/vaultImport"),
+    ]);
     const {
       keyPathsById,
       keyPassphrasesById,
@@ -897,11 +1009,13 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
       // Only use telnet-specific port and credentials when protocol is explicitly telnet
       // Don't treat telnetEnabled as primary - that's just an optional protocol
       const isTelnet = effective.protocol === "telnet";
+      const isRdp = effective.protocol === "rdp";
+      const isVnc = effective.protocol === "vnc";
 
-      const defaultPort = isTelnet ? 23 : 22;
+      const defaultPort = isTelnet ? 23 : isRdp ? 3389 : isVnc ? 5900 : 22;
       const effectivePort = isTelnet
         ? resolveTelnetPort(effective)
-        : (effective.port ?? 22);
+        : (effective.port ?? defaultPort);
 
       // Bracket IPv6 addresses when appending non-default port
       let address: string;
@@ -1526,6 +1640,10 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           Copy,
           currentSection,
           pluginVault,
+          vaultNavConfig,
+          handleSelectVaultNavItem,
+          handleHideVaultNavItem,
+          handleToggleVaultNavItemVisible,
           customGroups,
           deleteGroupPath,
           deleteGroupPaths,
@@ -1571,6 +1689,8 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           handleHostConnect,
           handleImportFileSelected,
           handleNewHost,
+          handleNewRdpHost,
+          handleNewVncHost,
           handleNewLocalShellHost,
           handleCancelLocalShellHost,
           handleSaveLocalShellHost,
@@ -1624,10 +1744,12 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           Network,
           newFolderName,
           newHostGroupPath,
+          newHostProtocol,
           NotebookText,
           NotesManager,
           onCommitPluginImporterData,
           onConnect,
+          onConnectRemoteDesktop,
           onConnectSerial,
           onCreateLocalTerminal,
           onDeleteHost,
@@ -1635,6 +1757,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           onOpenHostFromNote,
           onOpenLogView,
           onOpenSettings,
+          onOpenSystemRemoteDesktop,
           onRunSnippet,
           onUpdateCustomGroups,
           onUpdateGroupConfigs,
@@ -1667,9 +1790,9 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           reorderGroup,
           reorderHost,
           resetImportProgress,
-          RippleButton,
           rootRef,
           sanitizeHost,
+          ScreenShare,
           search,
           Search,
           selectedGroupPath,

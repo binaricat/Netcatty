@@ -35,6 +35,7 @@ import {
 import {
     initializePreparedConvergentMigration,
     prepareConvergentSyncMigration,
+    resolvePreparedConvergentMigrationConflict,
     type PreparedConvergentMigration,
 } from '../application/convergentSyncMigration';
 import type { ShrinkFinding } from '../domain/syncGuards';
@@ -358,6 +359,15 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
         setConvergentBusy(true);
         setConvergentError(null);
         try {
+            if (preparedConvergentMigration && !sync.convergentSyncConfig.initialized) {
+                const prepared = resolvePreparedConvergentMigrationConflict(
+                    preparedConvergentMigration, addressKey, candidateDot,
+                );
+                setPreparedConvergentMigration(prepared);
+                setConvergentPreview(prepared.plan.preview);
+                toast.success(t('cloudSync.convergent.conflict.resolved'));
+                return;
+            }
             const { results } = await sync.resolveConvergentConflict(
                 addressKey,
                 candidateDot,
@@ -371,7 +381,7 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
         } finally {
             setConvergentBusy(false);
         }
-    }, [onApplyConvergentPayload, sync, t]);
+    }, [onApplyConvergentPayload, preparedConvergentMigration, sync, t]);
 
     const handleDowngradeConvergent = useCallback(async () => {
         if (!window.confirm(t('cloudSync.convergent.downgrade.confirm'))) return;
@@ -680,11 +690,15 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
             if (!ensureSyncablePayload(payload)) return;
             const result = await sync.syncToProvider(provider, payload, {
                 applyConvergentPayload: onApplyConvergentPayload,
+                // A per-provider button must sync only that provider: skip the
+                // convergent fan-out even when convergent mode is active.
+                // Auto-sync / top-bar Sync Now still use syncAllProviders.
+                forceSingleProvider: true,
             });
 
-            // Convergent sync fans out to every provider. Even if the
-            // requested provider fails, another provider can verify a newer
-            // joined replica that must be applied before reporting the error.
+            // The selected provider may still carry a newer joined replica
+            // (e.g. written by another device); apply it locally before
+            // reporting the result. This is per-provider only now.
             if (result.mergedPayload && !result.mergedPayloadApplied && onApplyPayload) {
                 const portableMerged = stripSyncPayloadEncryptedCredentials(result.mergedPayload);
                 await Promise.resolve(onApplyPayload(portableMerged));

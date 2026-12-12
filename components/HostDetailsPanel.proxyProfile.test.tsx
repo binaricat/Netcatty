@@ -4,14 +4,22 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { I18nProvider } from "../application/i18n/I18nProvider.tsx";
-import type { Host, Identity } from "../types.ts";
+import type { Host, Identity, ProxyProfile } from "../types.ts";
 import HostDetailsPanel, { parseOptionalPortInput } from "./HostDetailsPanel.tsx";
+import { applyGroupDefaults } from "../domain/groupConfig.ts";
+import { getActiveGlobalDefaultProxyProfileId, publishActiveGlobalDefaultProxyProfileId } from "../domain/globalDefaultProxy.ts";
 import {
+  mapProxySaveErrorKey,
   prepareProxyConfigForSave,
   prepareTelnetCredentialsForSave,
+  resolveDetailsTelnetPort,
   resolvePrimaryProtocolSavePort,
   resolvePrimaryProtocolSwitchPort,
   validateProxyConfigForSave,
+  nextFormAfterSelectProxyProfile,
+  nextFormAfterClearHostChain,
+  nextFormAfterRemoveHostFromChain,
+  resolveDisplayProxyProfileId,
 } from "./HostDetailsPanel.helpers.ts";
 import { TooltipProvider } from "./ui/tooltip.tsx";
 
@@ -31,7 +39,7 @@ const hostWithMissingProxyProfile: Host = {
 
 const renderHostDetails = (
   initialData: Host = hostWithMissingProxyProfile,
-  options: { identities?: Identity[] } = {},
+  options: { identities?: Identity[]; proxyProfiles?: ProxyProfile[] } = {},
 ) =>
   renderToStaticMarkup(
     React.createElement(
@@ -44,7 +52,7 @@ const renderHostDetails = (
           initialData,
           availableKeys: [],
           identities: options.identities ?? [],
-          proxyProfiles: [],
+          proxyProfiles: options.proxyProfiles ?? [],
           groups: [],
           managedSources: [],
           allTags: [],
@@ -93,6 +101,31 @@ test("HostDetailsPanel labels command proxy summaries consistently", () => {
   assert.doesNotMatch(markup, /COMMAND/);
   assert.doesNotMatch(markup, /cloudflared access ssh/);
   assert.doesNotMatch(markup, /--token secret/);
+});
+
+test("HostDetailsPanel displays the inherited global default proxy without a group proxy", () => {
+  const previous = getActiveGlobalDefaultProxyProfileId();
+  try {
+    publishActiveGlobalDefaultProxyProfileId("global-proxy");
+    const markup = renderHostDetails({ ...hostWithMissingProxyProfile, proxyProfileId: undefined }, {
+      proxyProfiles: [{
+        id: "global-proxy",
+        label: "Global Office Proxy",
+        config: { type: "http", host: "global-proxy.example.com", port: 8080 },
+        createdAt: 1,
+      }],
+    });
+
+    assert.match(markup, /Global Office Proxy/);
+    assert.match(markup, /Inherited from group/);
+    assert.doesNotMatch(markup, /Configure proxy/);
+
+    const direct = renderHostDetails({ ...hostWithMissingProxyProfile, proxyProfileId: undefined, directProxy: true });
+    assert.match(direct, /Direct \(no proxy\)/);
+    assert.doesNotMatch(direct, /Global Office Proxy|Inherited from group/);
+  } finally {
+    publishActiveGlobalDefaultProxyProfileId(previous);
+  }
 });
 
 test("HostDetailsPanel keeps explicitly cleared telnet credentials empty", () => {
@@ -240,7 +273,9 @@ test("HostDetailsPanel displays inherited telnet port before falling back to 23"
     ),
   );
 
-  assert.match(findInputByValue(markup, "2325"), /type="number"/);
+  const match = markup.match(/<input(?=[^>]*type="number")(?=[^>]*placeholder="2325")[^>]*>/);
+  assert.ok(match, "expected number input with inherited placeholder 2325");
+  assert.match(match[0], /value=""/);
 });
 
 test("HostDetailsPanel uses group telnet port instead of ssh port for optional telnet", () => {
@@ -278,9 +313,27 @@ test("HostDetailsPanel uses group telnet port instead of ssh port for optional t
     ),
   );
 
-  const telnetMarkup = markup.slice(markup.indexOf("Telnet on"));
-  assert.match(findInputByValue(telnetMarkup, "2325"), /type="number"/);
-  assert.doesNotMatch(telnetMarkup, /value="2222"/);
+  const telnetTabMarkup = markup.match(/data-primary-protocol="telnet"[\s\S]*?<\/button>/);
+  assert.ok(telnetTabMarkup);
+  // Multi-protocol SSH + Telnet host shows enabled dot on the unified Telnet tab
+  assert.match(telnetTabMarkup[0], /rounded-full/);
+  // No duplicate bottom Additional Protocols section
+  assert.doesNotMatch(markup, /Additional Protocols/);
+  // Resolved telnet port still prefers group telnetPort (2325) over host SSH port (2222)
+  assert.equal(
+    resolveDetailsTelnetPort(
+      {
+        ...hostWithMissingProxyProfile,
+        protocol: "ssh",
+        telnetEnabled: true,
+        telnetPort: undefined,
+        port: 2222,
+        group: "network",
+      },
+      { telnetPort: 2325 },
+    ),
+    2325,
+  );
 });
 
 test("HostDetailsPanel displays inherited telnet credentials", () => {
@@ -495,10 +548,11 @@ test("HostDetailsPanel does not offer to disable telnet when telnet is the prima
     telnetPort: 23,
     proxyProfileId: undefined,
   });
-  const telnetHeader = markup.match(/Telnet on[\s\S]*?Credentials/);
+  const telnetHeader = markup.match(/Telnet on[\s\S]*?Telnet Username/);
 
   assert.ok(telnetHeader);
   assert.doesNotMatch(telnetHeader[0], /hover:text-destructive/);
+  assert.doesNotMatch(markup, /Additional Protocols/);
 });
 
 test("HostDetailsPanel shows color and icon controls in the connection settings", () => {
@@ -548,4 +602,250 @@ test("HostDetailsPanel expands notes when the host already has notes", () => {
     markup.indexOf("IP or Hostname") < markup.indexOf("Notes"),
     "expected notes to render after connection settings",
   );
+});
+
+const networkSshHost: Host = {
+  ...hostWithMissingProxyProfile,
+  proxyProfileId: undefined,
+  group: "network",
+};
+
+const jumpHost: Host = {
+  id: "jump-1",
+  label: "Bastion",
+  hostname: "bastion.example.com",
+  username: "root",
+  tags: [],
+  os: "linux",
+  port: 22,
+  protocol: "ssh",
+  authMethod: "password",
+  createdAt: 1,
+};
+
+const hostOwnedJump: Host = {
+  ...jumpHost,
+  id: "jump-host",
+  label: "Edge",
+  hostname: "edge.example.com",
+};
+
+const renderHostDetailsWithGroup = (
+  initialData: Host,
+  groupConfig: Record<string, unknown>,
+  extraHosts: Host[] = [],
+) =>
+  renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { locale: "en" },
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(HostDetailsPanel, {
+          initialData,
+          availableKeys: [],
+          identities: [],
+          proxyProfiles: [],
+          groups: ["network"],
+          managedSources: [],
+          allTags: [],
+          allHosts: extraHosts,
+          terminalThemeId: "default",
+          terminalFontSize: 14,
+          groupConfigs: [{ path: "network", ...groupConfig }],
+          onSave: () => {},
+          onCancel: () => {},
+        }),
+      ),
+    ),
+  );
+
+test("HostDetailsPanel displays inherited group HTTP proxy", () => {
+  const markup = renderHostDetailsWithGroup(networkSshHost, {
+    proxyConfig: { type: "http", host: "group-proxy.example.com", port: 8080 },
+  });
+
+  assert.match(markup, /group-proxy\.example\.com/);
+  assert.match(markup, /Inherited from group/);
+});
+
+test("HostDetailsPanel host proxy override wins over the group proxy", () => {
+  const markup = renderHostDetailsWithGroup({
+    ...networkSshHost,
+    proxyConfig: { type: "http", host: "host-proxy.example.com", port: 9090 },
+  }, {
+    proxyConfig: { type: "http", host: "group-proxy.example.com", port: 8080 },
+  });
+
+  assert.match(markup, /host-proxy\.example\.com/);
+  assert.doesNotMatch(markup, /group-proxy\.example\.com/);
+  assert.doesNotMatch(markup, /Inherited from group/);
+});
+
+test("HostDetailsPanel direct proxy hides inherited group proxy", () => {
+  const markup = renderHostDetailsWithGroup({
+    ...networkSshHost,
+    directProxy: true,
+  }, {
+    proxyConfig: { type: "http", host: "group-proxy.example.com", port: 8080 },
+  });
+
+  assert.match(markup, /Direct \(no proxy\)/);
+  assert.doesNotMatch(markup, /group-proxy\.example\.com/);
+  assert.doesNotMatch(markup, /Inherited from group/);
+});
+
+test("HostDetailsPanel displays inherited group directProxy and hides global default proxy", () => {
+  const previous = getActiveGlobalDefaultProxyProfileId();
+  try {
+    publishActiveGlobalDefaultProxyProfileId("global-proxy");
+    const markup = renderHostDetailsWithGroup(networkSshHost, {
+      directProxy: true,
+    });
+
+    assert.match(markup, /Direct \(no proxy\)/);
+    assert.match(markup, /Inherited from group/);
+    assert.doesNotMatch(markup, /Configure proxy/);
+
+    const overridden = renderHostDetailsWithGroup({
+      ...networkSshHost,
+      proxyConfig: { type: "http", host: "host-proxy.example.com", port: 9090 },
+    }, {
+      directProxy: true,
+    });
+
+    assert.match(overridden, /host-proxy\.example\.com/);
+    assert.doesNotMatch(overridden, /Direct \(no proxy\)/);
+    assert.doesNotMatch(overridden, /Inherited from group/);
+  } finally {
+    publishActiveGlobalDefaultProxyProfileId(previous);
+  }
+});
+
+test("HostDetailsPanel displays inherited group jump hosts", () => {
+  const markup = renderHostDetailsWithGroup(networkSshHost, {
+    hostChain: { hostIds: ["jump-1"] },
+  }, [jumpHost]);
+
+  assert.match(markup, /bastion\.example\.com/);
+  assert.match(markup, /Inherited from group/);
+});
+
+test("HostDetailsPanel host jump-host override wins over the group chain", () => {
+  const markup = renderHostDetailsWithGroup({
+    ...networkSshHost,
+    hostChain: { hostIds: ["jump-host"] },
+  }, {
+    hostChain: { hostIds: ["jump-1"] },
+  }, [jumpHost, hostOwnedJump]);
+
+  assert.match(markup, /edge\.example\.com/);
+  assert.doesNotMatch(markup, /bastion\.example\.com/);
+  assert.doesNotMatch(markup, /Inherited from group/);
+});
+
+
+test("selecting Custom while inheriting a saved proxy keeps a custom draft instead of the profile", () => {
+  const group = { proxyProfileId: "office-proxy" };
+  const next = nextFormAfterSelectProxyProfile(networkSshHost, undefined, group);
+
+  assert.equal(next.proxyProfileId, undefined);
+  assert.equal(next.directProxy, undefined);
+  assert.deepEqual(next.proxyConfig, { type: "http", host: "", port: 8080 });
+  assert.equal(resolveDisplayProxyProfileId(next, "office-proxy"), undefined);
+  assert.equal(applyGroupDefaults(next, group).proxyProfileId, undefined);
+});
+
+test("removing the last hop of a multi-hop inherited chain keeps an empty override", () => {
+  const group = { hostChain: { hostIds: ["jump-1", "jump-host"] } };
+  const afterFirst = nextFormAfterRemoveHostFromChain(networkSshHost, 0, group);
+  assert.deepEqual(afterFirst.hostChain, { hostIds: ["jump-host"] });
+
+  const afterLast = nextFormAfterRemoveHostFromChain(afterFirst, 0, group);
+  assert.deepEqual(afterLast.hostChain, { hostIds: [] });
+  assert.deepEqual(applyGroupDefaults(afterLast, group).hostChain, { hostIds: [] });
+});
+
+test("clearing an inherited-only chain keeps an empty override instead of restoring group hops", () => {
+  const group = { hostChain: { hostIds: ["jump-1", "jump-host"] } };
+  const cleared = nextFormAfterClearHostChain(networkSshHost, group);
+  assert.deepEqual(cleared.hostChain, { hostIds: [] });
+  assert.deepEqual(applyGroupDefaults(cleared, group).hostChain, { hostIds: [] });
+});
+
+test("clearing an empty host-chain override restores group hops on the second clear", () => {
+  const group = { hostChain: { hostIds: ["jump-1", "jump-host"] } };
+  for (const hostChain of [undefined, { hostIds: ["jump-host"] }]) {
+    const cleared = nextFormAfterClearHostChain({ ...networkSshHost, hostChain }, group);
+    assert.deepEqual(cleared.hostChain, { hostIds: [] });
+
+    const restored = nextFormAfterClearHostChain(cleared, group);
+    assert.equal(restored.hostChain, undefined);
+    assert.equal(Object.hasOwn(restored, "hostChain"), false);
+    assert.deepEqual(applyGroupDefaults(restored, group).hostChain, group.hostChain);
+  }
+});
+
+test("HostDetailsPanel custom proxy draft hides the inherited saved proxy", () => {
+  const markup = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { locale: "en" },
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(HostDetailsPanel, {
+          initialData: {
+            ...networkSshHost,
+            proxyConfig: { type: "http", host: "", port: 8080 },
+          },
+          availableKeys: [],
+          identities: [],
+          proxyProfiles: [{
+            id: "office-proxy",
+            label: "Office Proxy",
+            config: { type: "http", host: "office-proxy.example.com", port: 8080 },
+            createdAt: 1,
+          }],
+          groups: ["network"],
+          managedSources: [],
+          allTags: [],
+          allHosts: [],
+          terminalThemeId: "default",
+          terminalFontSize: 14,
+          groupConfigs: [{ path: "network", proxyProfileId: "office-proxy" }],
+          onSave: () => {},
+          onCancel: () => {},
+        }),
+      ),
+    ),
+  );
+
+  assert.doesNotMatch(markup, /Office Proxy/);
+  assert.doesNotMatch(markup, /office-proxy\.example\.com/);
+  assert.doesNotMatch(markup, /Inherited from group/);
+});
+
+test("HostDetailsPanel empty jump-host override hides the inherited group chain", () => {
+  const markup = renderHostDetailsWithGroup({
+    ...networkSshHost,
+    hostChain: { hostIds: [] },
+  }, {
+    hostChain: { hostIds: ["jump-1", "jump-host"] },
+  }, [jumpHost, hostOwnedJump]);
+
+  assert.doesNotMatch(markup, /bastion\.example\.com/);
+  assert.doesNotMatch(markup, /edge\.example\.com/);
+  assert.doesNotMatch(markup, /Inherited from group/);
+  assert.match(markup, /aria-label="Use group"/);
+});
+
+test("mapProxySaveErrorKey maps every proxy save validation error to its i18n key", () => {
+  assert.equal(mapProxySaveErrorKey("required"), "hostDetails.proxyPanel.error.required");
+  assert.equal(mapProxySaveErrorKey("port"), "proxyProfiles.error.port");
+  assert.equal(mapProxySaveErrorKey("missingSaved"), "hostDetails.proxyPanel.missingSaved");
+  assert.equal(mapProxySaveErrorKey("missingIdentity"), "hostDetails.proxyPanel.missingIdentity");
+  assert.equal(mapProxySaveErrorKey("incompleteIdentity"), "hostDetails.proxyPanel.incompleteIdentity");
+  assert.equal(mapProxySaveErrorKey("unreadableIdentity"), "hostDetails.proxyPanel.unreadableIdentity");
 });

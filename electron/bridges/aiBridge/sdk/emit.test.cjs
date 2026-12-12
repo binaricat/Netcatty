@@ -127,14 +127,80 @@ test("privacy restoration restores activity fields and never emits an unfinished
   assert.match(JSON.stringify(calls), /private-original/);
 });
 
-test("privacy restoration fails closed on unknown complete tokens and incomplete final tokens", () => {
+test("privacy restoration passes through unknown complete tokens and incomplete final tokens", () => {
   const { calls, safeSend } = recordingSend();
   const emitter = createStreamEmitter({
     safeSend, sender: {}, requestId: "private", restoreValue: restoreTestValue,
   });
-  assert.throws(() => emitter.text("[NC_other_SECRET_1]"), /Unknown privacy token/);
+  assert.doesNotThrow(() => emitter.text("[NC_other_SECRET_1]"));
+  emitter.text(" after ");
   emitter.text("[NC_incomplete");
-  assert.throws(() => emitter.emitDone(), /Unknown privacy token/);
+  assert.doesNotThrow(() => emitter.emitDone());
+  assert.deepEqual(calls.map((entry) => entry.channel), [
+    "netcatty:ai:sdk-agent:event", "netcatty:ai:sdk-agent:event",
+    "netcatty:ai:sdk-agent:event", "netcatty:ai:sdk-agent:done",
+  ]);
+  assert.equal(calls.map((entry) => entry.payload.event?.textDelta || "").join(""),
+    "[NC_other_SECRET_1] after [NC_incomplete");
+});
+
+test("unknown reasoning tokens allow later text and reasoning-end events to continue", () => {
+  const { calls, safeSend } = recordingSend();
+  const emitter = createStreamEmitter({
+    safeSend, sender: {}, requestId: "private", restoreValue: restoreTestValue,
+  });
+  emitter.reasoning("Note IPs are redacted as [NC_other_");
+  assert.doesNotThrow(() => emitter.emitEvent({ type: "reasoning-delta", delta: "SECRET_1]" }));
+  emitter.text(`Answer ${PRIVATE_TOKEN}`);
+  emitter.reasoning(" then [NC_incomplete");
+  assert.doesNotThrow(() => emitter.reasoningEnd());
+  emitter.emitDone();
+  const events = calls.filter((entry) => entry.payload.event).map((entry) => entry.payload.event);
+  assert.equal(events.filter((event) => event.type === "reasoning-delta").map((event) => event.delta).join(""),
+    "Note IPs are redacted as [NC_other_SECRET_1] then [NC_incomplete");
+  assert.equal(events.find((event) => event.type === "text-delta").textDelta, "Answer private-original");
+  assert.equal(events.at(-1).type, "reasoning-end");
+  assert.equal(calls.at(-1).channel, "netcatty:ai:sdk-agent:done");
+  assert.equal(calls.some((entry) => entry.channel === "netcatty:ai:sdk-agent:error"), false);
+});
+
+test("long incomplete privacy tokens remain buffered until the final flush", () => {
+  const { calls, safeSend } = recordingSend();
+  const emitter = createStreamEmitter({
+    safeSend, sender: {}, requestId: "private", restoreValue: restoreTestValue,
+  });
+  const incomplete = `[NC_${"x".repeat(128)}`;
+  assert.doesNotThrow(() => emitter.text(`Before ${incomplete}`));
+  assert.equal(calls[0].payload.event.textDelta, "Before ");
+  assert.doesNotThrow(() => emitter.emitDone());
+  assert.equal(calls[1].payload.event.textDelta, incomplete);
+  assert.equal(calls[2].channel, "netcatty:ai:sdk-agent:done");
+});
+
+test("activity restoration failures preserve opaque values and allow the stream to finish", () => {
+  const { calls, safeSend } = recordingSend();
+  const emitter = createStreamEmitter({
+    safeSend, sender: {}, requestId: "private", restoreValue: restoreTestValue,
+  });
+  const output = { text: "[NC_other_SECRET_1]" };
+  assert.doesNotThrow(() => emitter.toolResult("tool-1", output, "tool"));
+  emitter.text("Still working");
+  emitter.reasoning("[NC_incomplete");
+  assert.doesNotThrow(() => emitter.emitDone());
+  assert.deepEqual(calls.map((entry) => entry.payload.event || entry.channel), [
+    { type: "tool-result", toolCallId: "tool-1", output, toolName: "tool" },
+    { type: "text-delta", textDelta: "Still working" },
+    { type: "reasoning-delta", delta: "[NC_incomplete" },
+    "netcatty:ai:sdk-agent:done",
+  ]);
+});
+
+test("privacy restoration failure in an error retains the generic fallback", () => {
+  const { calls, safeSend } = recordingSend();
+  const emitter = createStreamEmitter({
+    safeSend, sender: {}, requestId: "private", restoreValue: restoreTestValue,
+  });
+  emitter.text("[NC_incomplete");
   emitter.emitError("[NC_other_SECRET_1]");
   assert.equal(calls.length, 1);
   assert.match(calls[0].payload.error, /Start a new conversation/);

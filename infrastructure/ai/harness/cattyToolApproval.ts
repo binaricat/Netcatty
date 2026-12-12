@@ -1,7 +1,12 @@
 import type { ToolApprovalConfiguration } from 'ai';
+import { findHighRiskRemoteDesktopActionsFromInput } from '../../../domain/remoteDesktopActionCodec';
 import type { AIPermissionMode } from '../types';
+import type { PluginDynamicToolPolicy } from '../pluginAiSidebarTypes';
 import { requestApproval as defaultRequestApproval } from '../shared/approvalGate';
-import { resolveCapabilityId } from './permissionGrants';
+import {
+  HIGH_RISK_REMOTE_DESKTOP_CAPABILITY_ID,
+  resolveCapabilityId,
+} from './permissionGrants';
 import cattyToolSpecs from './generated/cattyToolSpecs.json';
 
 type CattyToolPolicySpec = {
@@ -21,42 +26,64 @@ const policyByToolName = new Map<string, CattyToolPolicySpec>(
 function needsUserApproval(
   toolName: string,
   permissionMode: AIPermissionMode,
+  dynamicToolPolicies?: ReadonlyMap<string, PluginDynamicToolPolicy>,
 ): boolean {
   if (permissionMode !== 'confirm') return false;
   const spec = policyByToolName.get(toolName);
-  if (!spec) return false;
-  return spec.policy.write && !spec.policy.bypassesApproval;
+  if (spec) {
+    return spec.policy.write && !spec.policy.bypassesApproval;
+  }
+  const dynamic = dynamicToolPolicies?.get(toolName);
+  return Boolean(dynamic?.write);
 }
 
 export function buildCattyToolApproval(input: {
   permissionMode: AIPermissionMode;
   chatSessionId?: string;
+  dynamicToolPolicies?: ReadonlyMap<string, PluginDynamicToolPolicy>;
   requestApproval?: typeof defaultRequestApproval;
 }): ToolApprovalConfiguration<Record<string, never>, import('./cattyRuntimeContext').CattyRuntimeContext> {
-  const { permissionMode, chatSessionId, requestApproval = defaultRequestApproval } = input;
+  const {
+    permissionMode,
+    chatSessionId,
+    dynamicToolPolicies,
+    requestApproval = defaultRequestApproval,
+  } = input;
 
   return async ({ toolCall }) => {
     const spec = policyByToolName.get(toolCall.toolName);
-    if (!spec?.policy.write) {
+    const dynamicPolicy = !spec ? dynamicToolPolicies?.get(toolCall.toolName) : undefined;
+    const isWrite = Boolean(spec?.policy.write || dynamicPolicy?.write);
+    if (!isWrite) {
       return undefined;
     }
 
-    if (permissionMode === 'observer' && !spec.policy.bypassesObserverBlock) {
+    if (permissionMode === 'observer' && !spec?.policy.bypassesObserverBlock) {
       return { type: 'denied' as const, reason: 'Observer mode blocks write operations.' };
     }
 
-    if (!needsUserApproval(toolCall.toolName, permissionMode)) {
+    const args = (toolCall.input ?? {}) as Record<string, unknown>;
+    const isRemoteDesktopAct =
+      toolCall.toolName === 'remote_desktop_act'
+      || spec?.capabilityId === 'harness.remote_desktop.act';
+    const highRiskMatches = isRemoteDesktopAct
+      ? findHighRiskRemoteDesktopActionsFromInput(args)
+      : [];
+    const requiresFreshHighRiskApproval = highRiskMatches.length > 0;
+
+    if (!requiresFreshHighRiskApproval && !needsUserApproval(toolCall.toolName, permissionMode, dynamicToolPolicies)) {
       return undefined;
     }
 
-    const args = (toolCall.input ?? {}) as Record<string, unknown>;
     const approved = await requestApproval(
       toolCall.toolCallId,
       toolCall.toolName,
       args,
       chatSessionId,
       undefined,
-      spec.capabilityId ?? resolveCapabilityId(toolCall.toolName),
+      requiresFreshHighRiskApproval
+        ? HIGH_RISK_REMOTE_DESKTOP_CAPABILITY_ID
+        : (spec?.capabilityId ?? dynamicPolicy?.capabilityId ?? resolveCapabilityId(toolCall.toolName)),
     );
 
     if (approved) {

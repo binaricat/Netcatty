@@ -17,7 +17,7 @@
 
 <p align="center">
   一个基于 Electron、React 和 xterm.js 构建的功能丰富的 SSH 工作空间。<br/>
-  🔥 内置 AI Agent · 分屏终端 · Vault 多视图 · SFTP 工作流 · 自定义主题 —— 一应俱全。
+  🔥 内置 AI Agent · 🧩 插件系统 · 分屏终端 · Vault 多视图 · SFTP 工作流 · 自定义主题 —— 一应俱全。
 </p>
 
 <p align="center">
@@ -38,15 +38,49 @@
   <a href="https://github.com/sponsors/binaricat"><img src="https://img.shields.io/badge/GitHub-Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" height="28" alt="通过 GitHub 赞助我"></a>
   &nbsp;
   <a href="https://ko-fi.com/binaricat"><img src="https://img.shields.io/badge/Ko--fi-Support-29abe0?style=for-the-badge&logo=kofi&logoColor=white" height="28" alt="在 Ko-fi 上支持我"></a>
+  &nbsp;
+  <a href="docs/assets/readme/wechat-group.jpg"><img src="https://img.shields.io/badge/%E5%BE%AE%E4%BF%A1%E7%BE%A4-%E5%AE%98%E6%96%B9%E4%BA%A4%E6%B5%81%E7%BE%A4-07C160?style=for-the-badge&logo=wechat&logoColor=white" height="28" alt="加入官方微信交流群"></a>
 </p>
 
 <p align="center">
   <a href="./README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.ja-JP.md">日本語</a>
 </p>
 
+> **说明：** 插件系统和现有的官方插件（Netcatty 数据库、Netcatty 监控）目前仍处于不稳定阶段，使用时请多加留意。如果你遇到问题，欢迎随时[提交 Issue](https://github.com/binaricat/Netcatty/issues)，我会尽快修复。详见[公告](https://github.com/binaricat/Netcatty/discussions/4554)。
+
 ---
 
 <img width="3358" height="1984" alt="image" src="docs/assets/readme/overview.webp" />
+
+---
+
+<a name="sponsors"></a>
+# ❤️ 赞助商
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">
+        <img src="docs/assets/sponsors/hualong-card.png" alt="华龙算力" width="175" />
+      </a>
+    </td>
+    <td>
+      感谢 <strong>华龙算力（HuaLongAI）</strong> 赞助本项目！<br />
+      HuaLongAI（华龙算力）是一家稳定、高效的 API 中转服务商，主营 Codex、DeepSeek 与 Claude 系列模型，100% 官方源直供、不掺假、高可用，平均 SLA 高于 99.2%；计费透明，Token 级账单可逐笔核验，支持企业合同与发票，<a href="https://netcatty.hualong-ai.com/" target="_blank">点击此处注册赠送 2$ 专属使用额度</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">
+        <img src="docs/assets/sponsors/zhenapi-card.png" alt="真API ZhenAPI" width="175" />
+      </a>
+    </td>
+    <td>
+      感谢 <strong>真API（ZhenAPI）</strong> 赞助本项目！<br />
+      真API（ZhenAPI）是一家企业级大模型 API 中转平台，一站接入 Claude、Codex/GPT、Gemini、Grok 与 DeepSeek 全系满血模型；GPT 低至 0.7 折、Claude 1.4 折起，官方价同屏对照、原版不掺水；零日志不存代码、报错零扣费、余额永不过期，支持企业合同与正规普票，<a href="https://zhenapi.ai/p/netcatty" target="_blank">点击此处注册领 ¥5 专属体验金（进群再领 ¥3）</a>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -79,9 +113,34 @@
 
 ---
 
+<a name="plugin-system"></a>
+# 🧩 插件系统 — 安全扩展你的工作台
+
+> **说明：** 插件系统和现有的官方插件（Netcatty 数据库、Netcatty 监控）目前仍处于不稳定阶段，使用时请多加留意。如果你遇到问题，欢迎随时[提交 Issue](https://github.com/binaricat/Netcatty/issues)，我会尽快修复。详见[公告](https://github.com/binaricat/Netcatty/discussions/4554)。
+
+> **在不暴露 SSH 密钥与主进程渲染器的前提下自由扩展 Netcatty。** Netcatty 的安全优先插件平台将普通插件隔离在离线沙箱中运行，并通过**宿主渲染 UI**（Closed Shadow DOM + 原生 Monaco 编辑器、虚拟化数据网格、实时监控/BI 图表与 Vault SSH 隧道代理）呈现原生手感界面。
+
+### ✨ 核心亮点
+
+- 🔒 **离线沙箱与最小权限控制** —— 插件永远无法读取 SSH 密码或私钥，所有宿主能力均受 **允许 / 询问 / 拒绝** 三态权限代理与审计保护。
+- 🖥️ **宿主原生 IDE 组件** —— 通过 `@netcatty/plugin-sdk` 使用 React 或原生 DOM 构建 Vault 页面、终端侧栏与弹窗，无缝复用宿主主题。
+- 🗄️ **官方插件开箱即用** —— 在 **设置 → 插件** 一键安装 [**Netcatty 数据库**](https://netcatty.app/zh/plugins/netcatty-database)（覆盖 113 种数据库配置、SQL IDE、Catty Agent 侧栏与 BI 看板）和 [**Netcatty 监控**](https://netcatty.app/zh/plugins/netcatty-monitor)（无 Agent 跨平台 SSH 集群监控、Monaco 实时日志与多机对比）。
+- 🚀 **多渠道分发与自动检查更新** —— 支持内置**官方插件市场**（`plugins.netcatty.app`）、**从 GitHub 安装**公开 Release、本地导入 `.ncpkg` 以及自建第三方静态市场源。
+
+### 🔗 相关链接与指南
+
+- 🛒 [**官方插件市场**](https://netcatty.app/zh/plugins) —— 浏览官方与社区插件
+- 📖 [**插件平台概览**](https://netcatty.app/zh/docs/plugins-overview) —— 隔离架构、宿主渲染 UI 与权限安全模型
+- 🛠️ [**插件开发指南**](https://netcatty.app/zh/docs/plugins-development) —— 脚手架初始化、UI 开发、权限声明与 `.ncpkg` 打包调试
+- 📤 [**插件市场发布与提交指南**](https://netcatty.app/zh/docs/plugins-marketplace) —— GitHub Release 契约与官方市场 PR 提交流程（[`binaricat/netcatty-plugins`](https://github.com/binaricat/netcatty-plugins)）
+
+---
+
 # 目录 <!-- omit in toc -->
 
+- [❤️ 赞助商](#sponsors)
 - [🔥 Catty Agent — AI 搭档](#catty-agent)
+- [🧩 插件系统](#plugin-system)
 - [Netcatty 是什么](#netcatty-是什么)
 - [为什么是 Netcatty](#为什么是-netcatty)
 - [功能特性](#功能特性)
@@ -94,6 +153,7 @@
 - [快速开始](#快速开始)
 - [构建与打包](#构建与打包)
 - [技术栈](#技术栈)
+- [社区交流](#社区交流)
 - [参与贡献](#参与贡献)
 - [贡献者](#贡献者)
 - [Star 历史](#star-历史)
@@ -141,6 +201,8 @@
 ### 📁 SFTP + 内置编辑器
 - **文件工作流** —— 拖拽上传/下载更直观
 - **就地编辑** —— 内置编辑器快速修改文件
+- **远程压缩** —— 单选或多选文件、文件夹，右键选择“压缩…”，在对话框显示的保存目录生成指定名称的 `.tar.gz` 或 `.zip` 压缩包；服务器需安装对应的 `tar`/`gzip` 或 `zip`。
+- **打包下载** —— 下载文件夹或多个项目时，将所选内容一次传回并在本地自动还原原有目录结构，服务器不留压缩包。SFTP 设置中默认开启；不支持时使用普通下载。[使用说明与兼容性](docs/features/sftp-packed-download.md)。
 
 ### 🎨 个性化
 - **自定义主题** —— 按喜好调整应用外观
@@ -321,6 +383,17 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 | SSH/SFTP | ssh2, ssh2-sftp-client |
 | PTY | node-pty |
 | 图标 | Lucide React |
+
+---
+
+<a name="社区交流"></a>
+# 💬 社区交流
+
+欢迎使用微信扫码加入 **Netcatty 官方用户交流群**，交流使用技巧、插件开发与反馈建议：
+
+<p align="center">
+  <img src="docs/assets/readme/wechat-group.jpg" alt="Netcatty 官方用户交流群二维码" width="260" />
+</p>
 
 ---
 

@@ -12,11 +12,20 @@ import {
 } from "lucide-react";
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
+import { RdpProtocolIcon, VncProtocolIcon } from "./icons/RemoteDesktopIcons";
 import { Host, TerminalSession, TerminalSettings, Workspace } from "../types";
 import { KeyBinding } from "../domain/models";
 import type { PaneMagnificationState } from "../domain/paneMagnification";
 import { isSwitcherQuickConnectInput } from "../domain/quickConnect";
-import { matchesSearchQuery } from "../lib/searchMatcher";
+import {
+  hasCompanionRdp,
+  hasCompanionVnc,
+  isRdpProtocol,
+  isVncProtocol,
+} from "../domain/remoteDesktop";
+import { matchesSearchQuery } from "../domain/searchMatcher";
+import { usePinyinMatcherVersion } from "../application/state/usePinyinMatcherVersion";
+import { getProtocolBadgeClass } from "./protocolVisuals";
 import { buildQuickSwitcherShells, useDiscoveredShells, getShellIconPath, isMonochromeShellIcon } from "../lib/useDiscoveredShells";
 import { usePluginContributions } from "../application/state/usePluginContributions";
 import { requestOpenPluginView } from "./plugins/PluginContributionHost";
@@ -150,7 +159,7 @@ export function getQuickSwitcherVisualRowHeight(row: QuickSwitcherVisualRow): nu
   return QS_ROW_HEIGHT;
 }
 
-interface QuickSwitcherProps {
+export interface QuickSwitcherProps {
   isOpen: boolean;
   query: string;
   results: Host[];
@@ -206,7 +215,9 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
     )
   ), [discoveredShells, terminalSettings?.localShell, terminalSettings?.localShellArgs]);
 
+  const pinyinMatcherVersion = usePinyinMatcherVersion();
   const filteredShells = useMemo(() => {
+    void pinyinMatcherVersion;
     const list = !query.trim()
       ? quickSwitcherShells
       : quickSwitcherShells.filter(
@@ -214,7 +225,7 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
         );
     // Default shell first
     return [...list].sort((a, b) => (a.isDefault === b.isDefault ? 0 : a.isDefault ? -1 : 1));
-  }, [quickSwitcherShells, query]);
+  }, [quickSwitcherShells, query, pinyinMatcherVersion]);
 
   // Get hotkey display strings
   const getHotkeyLabel = useCallback((actionId: string) => {
@@ -294,6 +305,7 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
     return matched;
   }, [showSftpTab, trimmedQuery]);
   const filteredOrphanSessions = useMemo(() => {
+    void pinyinMatcherVersion;
     if (!trimmedQuery) return orphanSessions;
     return orphanSessions.filter((session) =>
       matchesSearchQuery(
@@ -303,18 +315,22 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
         session.id,
       ),
     );
-  }, [orphanSessions, trimmedQuery]);
+  }, [orphanSessions, trimmedQuery, pinyinMatcherVersion]);
   const filteredWorkspaces = useMemo(() => {
+    void pinyinMatcherVersion;
     if (!trimmedQuery) return workspaces;
     return workspaces.filter((workspace) =>
       matchesSearchQuery(trimmedQuery, workspace.title, workspace.id),
     );
-  }, [trimmedQuery, workspaces]);
+  }, [trimmedQuery, workspaces, pinyinMatcherVersion]);
   const shouldShowLocalTerminalFallback = filteredShells.length === 0 && !!onCreateLocalTerminal && !trimmedQuery;
-  const pluginPaletteItems = useMemo(() => buildPluginPaletteItems(
-    pluginContributions.snapshot.plugins,
-    trimmedQuery,
-  ), [pluginContributions.snapshot.plugins, trimmedQuery]);
+  const pluginPaletteItems = useMemo(() => {
+    void pinyinMatcherVersion;
+    return buildPluginPaletteItems(
+      pluginContributions.snapshot.plugins,
+      trimmedQuery,
+    );
+  }, [pluginContributions.snapshot.plugins, trimmedQuery, pinyinMatcherVersion]);
   const paneMagnificationAction = useMemo(
     () => buildPaneMagnificationPaletteAction(paneMagnificationState, t),
     [paneMagnificationState, t],
@@ -606,21 +622,39 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
               const rowClass = `flex h-full min-h-0 items-center gap-3 overflow-hidden px-4 py-2.5 cursor-pointer transition-colors ${getQuickSwitcherRowStateClass(isSelected, isKeyboardNavigating)}`;
 
               if (item.type === "quick-connect") {
+                const lowerInput = (item.quickConnectInput || "").toLowerCase();
+                const qcProto = lowerInput.startsWith("rdp://")
+                  ? "rdp"
+                  : lowerInput.startsWith("vnc://")
+                    ? "vnc"
+                    : null;
                 return (
                   <div
                     className={rowClass}
                     onClick={() => handleItemSelect(item)}
                   >
-                    <div className="shrink-0 flex items-center justify-center bg-primary text-primary-foreground h-5 w-5 rounded-[5px]">
-                      <Zap className="h-3 w-3" fill="currentColor" />
+                    <div className="shrink-0 flex items-center justify-center bg-primary text-primary-foreground h-6 w-6 rounded-[6px]">
+                      <Zap className="h-3.5 w-3.5" fill="currentColor" />
                     </div>
                     <span className="min-w-0 truncate text-sm font-medium">{item.title}</span>
+                    {qcProto && (
+                      <span
+                        className={`ml-auto inline-flex items-center gap-1 shrink-0 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 ${getProtocolBadgeClass(qcProto)}`}
+                      >
+                        {qcProto === "rdp" ? <RdpProtocolIcon size={10} /> : <VncProtocolIcon size={10} />}
+                        {qcProto.toUpperCase()}
+                      </span>
+                    )}
                   </div>
                 );
               }
 
               if (item.type === "host") {
                 const host = item.data as Host;
+                const isStandaloneRdp = isRdpProtocol(host.protocol);
+                const isStandaloneVnc = isVncProtocol(host.protocol);
+                const companionRdp = !isStandaloneRdp && hasCompanionRdp(host);
+                const companionVnc = !isStandaloneVnc && hasCompanionVnc(host);
                 const hostRow = (
                   <div
                     className={`flex h-full min-h-0 items-center justify-between overflow-hidden px-4 py-2.5 cursor-pointer transition-colors ${getQuickSwitcherRowStateClass(isSelected, isKeyboardNavigating)}`}
@@ -630,12 +664,46 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
                       <DistroAvatar
                         host={host}
                         fallback={host.label.slice(0, 2).toUpperCase()}
-                        size="sm"
+                        size="tree"
                       />
                       <span className="truncate text-sm font-medium">{host.label}</span>
                     </div>
-                    <div className="ml-3 max-w-[12rem] shrink-0 truncate text-[11px] text-muted-foreground">
-                      {host.group ? `Personal / ${host.group}` : "Personal"}
+                    <div className="ml-3 flex shrink-0 items-center gap-2">
+                      {isStandaloneRdp && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 shrink-0 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 ${getProtocolBadgeClass("rdp")}`}
+                        >
+                          <RdpProtocolIcon size={10} />
+                          RDP
+                        </span>
+                      )}
+                      {isStandaloneVnc && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 shrink-0 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 ${getProtocolBadgeClass("vnc")}`}
+                        >
+                          <VncProtocolIcon size={10} />
+                          VNC
+                        </span>
+                      )}
+                      {companionRdp && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 shrink-0 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 ${getProtocolBadgeClass("rdp")}`}
+                        >
+                          <RdpProtocolIcon size={10} />
+                          +RDP
+                        </span>
+                      )}
+                      {companionVnc && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 shrink-0 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 ${getProtocolBadgeClass("vnc")}`}
+                        >
+                          <VncProtocolIcon size={10} />
+                          +VNC
+                        </span>
+                      )}
+                      <div className="max-w-[12rem] truncate text-[11px] text-muted-foreground">
+                        {host.group ? `Personal / ${host.group}` : "Personal"}
+                      </div>
                     </div>
                   </div>
                 );
@@ -644,7 +712,7 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
                   <ContextMenu>
                     <ContextMenuTrigger asChild>{hostRow}</ContextMenuTrigger>
                     <ContextMenuContent>
-                      <ContextMenuItem onClick={() => onSelect(host)}>
+                      <ContextMenuItem shortcut={isSelected ? "Enter" : undefined} onClick={() => onSelect(host)}>
                         {t('vault.hosts.connect')}
                       </ContextMenuItem>
                       <ContextMenuItem onClick={() => onEditHost(host)}>
@@ -676,6 +744,8 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
                   );
                 }
                 const session = item.data as TerminalSession | undefined;
+                const sessionIsRdp = isRdpProtocol(session?.protocol);
+                const sessionIsVnc = isVncProtocol(session?.protocol);
                 return (
                   <div
                     className={rowClass}
@@ -684,12 +754,42 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
                       onClose();
                     }}
                   >
-                    <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground">
-                      <TerminalSquare size={16} />
+                    <div
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
+                        sessionIsRdp
+                          ? "bg-blue-500/12 text-blue-500"
+                          : sessionIsVnc
+                            ? "bg-teal-500/12 text-teal-500"
+                            : "text-muted-foreground"
+                      }`}
+                    >
+                      {sessionIsRdp ? (
+                        <RdpProtocolIcon size={15} />
+                      ) : sessionIsVnc ? (
+                        <VncProtocolIcon size={15} />
+                      ) : (
+                        <TerminalSquare size={16} />
+                      )}
                     </div>
                     <span className="min-w-0 truncate text-sm font-medium">
                       {session?.hostLabel ?? item.id}
                     </span>
+                    {sessionIsRdp && (
+                      <span
+                        className={`ml-auto inline-flex items-center gap-0.5 shrink-0 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 ${getProtocolBadgeClass("rdp")}`}
+                      >
+                        <RdpProtocolIcon size={10} />
+                        RDP
+                      </span>
+                    )}
+                    {sessionIsVnc && (
+                      <span
+                        className={`ml-auto inline-flex items-center gap-0.5 shrink-0 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 ${getProtocolBadgeClass("vnc")}`}
+                      >
+                        <VncProtocolIcon size={10} />
+                        VNC
+                      </span>
+                    )}
                   </div>
                 );
               }

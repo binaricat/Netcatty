@@ -8,13 +8,17 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { Readable } = require("node:stream");
 const tempDirBridge = require("./tempDirBridge.cjs");
-const {
-  encodePathForSession,
-  ensureRemoteDirForSession,
-  runRemoteUploadTransaction,
-  requireSftpChannel,
-  resolveEncodingForRequest,
-} = require("./sftpBridge.cjs");
+const { registerWorkerHandle } = require("./workerIpcProxy.cjs");
+let _sftpBridge = null;
+function getSftpBridge() {
+  if (!_sftpBridge) _sftpBridge = require("./sftpBridge.cjs");
+  return _sftpBridge;
+}
+const encodePathForSession = (...args) => getSftpBridge().encodePathForSession(...args);
+const ensureRemoteDirForSession = (...args) => getSftpBridge().ensureRemoteDirForSession(...args);
+const runRemoteUploadTransaction = (...args) => getSftpBridge().runRemoteUploadTransaction(...args);
+const requireSftpChannel = (...args) => getSftpBridge().requireSftpChannel(...args);
+const resolveEncodingForRequest = (...args) => getSftpBridge().resolveEncodingForRequest(...args);
 const { isScpModeClient, getScpBackendForClient } = require("./sftpBridge/scpBackend.cjs");
 const {
   statLocal,
@@ -2339,10 +2343,12 @@ function scheduleIdleIsolatedDownloadChannel(client, sftp) {
 }
 
 function releaseIsolatedDownloadChannel(client, sftp, options = {}) {
-  const { dispose = false } = options;
+  const { dispose = false, softDispose = false } = options;
   const pool = isolatedDownloadChannelPools.get(client);
+  // softDispose: drop the channel without sftp.end(). Abrupt end mid-transfer
+  // on a transport shared with the terminal can kill the whole SSH (#4134).
   if (!pool) {
-    if (dispose) {
+    if (dispose && !softDispose) {
       try { sftp?.end?.(); } catch { }
     }
     return;
@@ -2353,7 +2359,9 @@ function releaseIsolatedDownloadChannel(client, sftp, options = {}) {
   clearIdleIsolatedDownloadErrorHandler(pool, sftp);
 
   if (dispose) {
-    try { sftp?.end?.(); } catch { }
+    if (!softDispose) {
+      try { sftp?.end?.(); } catch { }
+    }
     return;
   }
 
@@ -2647,7 +2655,9 @@ async function uploadViaFastPut(localPath, remotePath, sftp, fileSize, transfer,
         try { sftp.removeListener("error", onFastSftpError); } catch { /* ignore */ }
         onFastSftpError = null;
       }
-      if (disposeChannel) {
+      // End disposable channels only after a quiet settle — never on cancel.
+      // Abrupt end mid-transfer can tear down the shared SSH transport (#4134).
+      if (disposeChannel && !transfer.cancelled) {
         try { sftp.end(); } catch { /* ignore */ }
       }
 
@@ -2662,21 +2672,15 @@ async function uploadViaFastPut(localPath, remotePath, sftp, fileSize, transfer,
     const abortFastTransfer = () => {
       if (settled) return;
       transfer.cancelled = true;
-      if (disposeChannel) {
-        try { sftp.end(); } catch { /* ignore */ }
-        // Wait for fastPut callback when possible; force after grace period.
-        scheduleForceFinish(new Error("Transfer cancelled"));
-        return;
-      }
-      // Shared channel: wait for callback.
+      // Do NOT sftp.end() here. Ending an isolated subsystem mid-fastPut on a
+      // transport shared with the terminal shell can make Windows OpenSSH drop
+      // the whole SSH connection (#4134). Force-settle like the shared path.
+      scheduleForceFinish(new Error("Transfer cancelled"));
     };
     transfer.abort = abortFastTransfer;
     onFastSftpError = (err) => {
       pendingError = err || new Error("SFTP channel error");
-      if (disposeChannel) {
-        try { sftp.end(); } catch { /* ignore */ }
-        scheduleForceFinish(pendingError);
-      }
+      scheduleForceFinish(pendingError);
     };
     sftp.on?.("error", onFastSftpError);
 
@@ -2893,9 +2897,9 @@ async function uploadFileOnChannel(
       );
       concurrentIsolatedOk = true;
     } catch (err) {
-      // uploadFileConcurrent ends the isolated channel itself.
+      // uploadFileConcurrent ends the isolated channel itself (except cancel).
       isolated = null;
-      if (transfer.cancelled) throw err;
+      if (transfer.cancelled) throw new Error("Transfer cancelled");
       // Whole connection lost (reset/VPN drop/sshd killed): the browse channel
       // is dead too, and every fallback request on it would hang. Fail now so
       // the task shows an error and can be resumed/retried after reconnect.
@@ -2992,10 +2996,9 @@ async function uploadFileOnChannel(
       fastPutOk = true;
     } catch (err) {
       // Gate-wait / fastPut failure: end the reopened isolated channel before
-      // nulling. Rethrow paths skip the post-block else-if end, and fallthrough
-      // also clears isolated; either way we must not leak the SSH subsystem
-      // opened for this attempt (#2755 Bugbot).
-      if (isolated && typeof isolated.end === "function") {
+      // nulling — except on cancel. Ending mid-fastPut on the shared transport
+      // can drop the whole SSH session (#4134). Non-cancel failures still end.
+      if (!transfer.cancelled && isolated && typeof isolated.end === "function") {
         try { isolated.end(); } catch { /* ignore */ }
       }
       isolated = null;
@@ -3004,7 +3007,7 @@ async function uploadFileOnChannel(
       transfer.pauseUnavailableReason = transfer.resumable
         ? undefined
         : transfer.pauseUnavailableReason;
-      if (transfer.cancelled) throw err;
+      if (transfer.cancelled) throw new Error("Transfer cancelled");
       // Source-change / hard safety errors must not be retried on another path.
       if (err?.noTransferFallback || err?.sourceChanged) throw err;
       rememberPipelineError(err);
@@ -3093,8 +3096,8 @@ async function uploadFileOnChannel(
 
 /**
  * Open a remote SFTP handle while transfer.abort can reject the wait without
- * depending on sftp.end(). Isolated channels still pass abortChannel that ends
- * the subsystem; shared/sudo channels pass a no-op end path and only reject.
+ * depending on sftp.end(). Isolated and shared/sudo channels both use a no-op
+ * abortChannel for end (cancel must not sftp.end mid-flight, #4134); reject only.
  * A late OPEN handle after cancel / channel error is closed best-effort when
  * disposeChannel is false so the shared session does not leak handles.
  * Channel `error` while OPEN is pending must reject here: callers only check
@@ -5164,8 +5167,9 @@ async function runPausableConcurrentRanges({
  * Pipelined SFTP WRITE upload (same fanout as ssh2 fastPut).
  *
  * @param {{ disposeChannel?: boolean, onBytesCommitted?: (() => void) | null, generatedStagePath?: boolean }} [options]
- *   disposeChannel — when true (isolated channel), end the SFTP subsystem on
- *   cancel/finish. When false (shared browse session), never call sftp.end().
+ *   disposeChannel — when true (isolated channel), end the SFTP subsystem after
+ *   OPEN/ranges settle (including post-cancel drain). Abort itself must not call
+ *   sftp.end() mid-flight (#4134). When false (shared browse), never end.
  *   generatedStagePath — when true, cancel may best-effort unlink this path
  *   after a truncating OPEN; in-place finals must leave this false.
  */
@@ -5205,11 +5209,10 @@ async function uploadFileConcurrent(
   // Install cancel before OPEN so a stalled remote open can still settle:
   // isolated channels end the subsystem; shared/sudo reject OPEN without end().
   // (runPausableConcurrentRanges would install abort later, after OPEN.)
-  const abortChannel = () => {
-    if (disposeChannel) {
-      try { sftp.end?.(); } catch { /* ignore */ }
-    }
-  };
+  // Never sftp.end() from abort. Isolated channels share the terminal SSH
+  // transport; ending the subsystem mid-WRITE makes some servers (notably
+  // Windows OpenSSH) close the whole connection (#4134). Drain like shared.
+  const abortChannel = () => {};
   const abortEarly = () => {
     transfer.cancelled = true;
     abortChannel();
@@ -5330,7 +5333,10 @@ async function uploadFileConcurrent(
         sendProgress,
         abortChannel,
         sftp,
-        forceSettleOnError: disposeChannel,
+        // Isolated cancel must drain WRITEs like shared (#4134). Channel-loss
+        // still force-settles via the sftp "error" listener + terminalError path
+        // after a quiet abortChannel (no mid-flight sftp.end).
+        forceSettleOnError: false,
       });
       if (channelError) throw channelError;
       // Every remote WRITE has completed. In-place destinations are already
@@ -5413,6 +5419,8 @@ async function uploadFileConcurrent(
     if (!failed && !transfer.cancelled && !remoteCloseError && channelError) {
       remoteCloseError = channelError;
     }
+    // Safe to end here: abort no longer calls sftp.end() mid-flight (#4134),
+    // and this finally runs only after OPEN/ranges have settled or drained.
     if (disposeChannel) {
       try { sftp.end?.(); } catch { /* ignore */ }
     }
@@ -5435,9 +5443,9 @@ async function uploadFileConcurrent(
  * in-flight range before acknowledging it.
  *
  * @param {{ disposeChannel?: boolean }} [options]
- *   disposeChannel — when true (isolated channel), cancel/abort may call
- *   sftp.end(); the caller still returns healthy channels to the download pool.
- *   When false (shared browse / sudo session), never call sftp.end().
+ *   disposeChannel — when true (isolated channel), successful settle may end
+ *   the subsystem; cancel must not call sftp.end() mid-flight (#4134). Shared
+ *   browse / sudo never call sftp.end().
  */
 async function downloadFileResumableFast(
   remotePath,
@@ -5460,11 +5468,8 @@ async function downloadFileResumableFast(
   // Install cancel before OPEN so a stalled remote open can still settle:
   // isolated channels end the subsystem; shared/sudo reject OPEN without end().
   // (runPausableConcurrentRanges would install abort later, after OPEN.)
-  const abortChannel = () => {
-    if (disposeChannel) {
-      try { sftp.end?.(); } catch { /* ignore */ }
-    }
-  };
+  // Never sftp.end() from abort — same #4134 constraint as uploadFileConcurrent.
+  const abortChannel = () => {};
   const abortEarly = () => {
     transfer.cancelled = true;
     abortChannel();
@@ -5824,6 +5829,8 @@ async function downloadFileOnChannel(
             fastSftp.removeListener("close", onFastSftpClose);
             releaseIsolatedDownloadChannel(client, fastSftp, {
               dispose: !!err || transfer.cancelled,
+              // Cancel must not sftp.end() mid-flight on the shared transport (#4134).
+              softDispose: transfer.cancelled,
             });
 
             if (transfer.cancelled) reject(new Error("Transfer cancelled"));
@@ -5859,8 +5866,12 @@ async function downloadFileOnChannel(
       } catch (err) {
         // Always release before rethrowing cancel — otherwise the channel stays
         // in pool.busy and the per-session fast-download budget is exhausted.
-        releaseIsolatedDownloadChannel(client, fastSftp, { dispose: true });
-        if (transfer.cancelled) throw err;
+        // Soft-dispose on cancel so we do not sftp.end() mid-flight (#4134).
+        releaseIsolatedDownloadChannel(client, fastSftp, {
+          dispose: true,
+          softDispose: transfer.cancelled,
+        });
+        if (transfer.cancelled) throw new Error("Transfer cancelled");
         if (err?.noTransferFallback) throw err;
         if (err?.completedWithUnhealthyChannel) {
           await finishSuccessfulDownload();
@@ -7167,6 +7178,13 @@ async function startTransferNow(event, payload, onProgress) {
         const singleChannelCopy = srcClient.__netcattySingleChannelSsh || sshClient?.__netcattySingleChannelSsh;
         if (sshClient && typeof sshClient.exec === 'function' && !singleChannelCopy) {
           try {
+            // cp -a preserves link nodes; the SFTP fallback follows target bytes.
+            // A failed lstat also falls through to that existing route.
+            const sourceAttrs = await runCancelablePreflight(() => srcClient.lstat(
+              encodePathForSession(sourceSftpId, sourcePath, resolvedSourceEnc),
+            ));
+            if (sourceAttrs.isSymbolicLink) throw new Error("Source is a symbolic link");
+
             const dir = path.dirname(targetPath).replace(/\\/g, '/');
             try {
               await runTransferAbortableOperation(transfer, (signal) => ensureRemoteDirForSession(
@@ -7179,6 +7197,18 @@ async function startTransferNow(event, payload, onProgress) {
               if (transfer.cancelled || transfer.signal?.aborted) throw new Error("Transfer cancelled");
             }
 
+            const targetClient = sftpClients.get(targetSftpId);
+            let existingRemoteMode = null;
+            try {
+              const attrs = await runCancelablePreflight(() => targetClient.stat(
+                encodePathForSession(targetSftpId, targetPath, resolvedTargetEnc),
+              ));
+              if (Number.isFinite(attrs?.mode)) existingRemoteMode = attrs.mode & 0o7777;
+            } catch {
+              // Missing destinations or failed stats need no permission restore.
+              if (transfer.cancelled || transfer.signal?.aborted) throw new Error("Transfer cancelled");
+            }
+
             const escapedSource = sourcePath.replace(/'/g, "'\\''");
             const escapedTarget = targetPath.replace(/'/g, "'\\''");
             const command = `cp -a '${escapedSource}' '${escapedTarget}'`;
@@ -7187,6 +7217,13 @@ async function startTransferNow(event, payload, onProgress) {
             if (result.code === 0) {
               sendProgress(fileSize, fileSize);
               sameHostDone = true;
+              await restoreRemoteUploadModeBestEffort(
+                targetClient,
+                targetSftpId,
+                targetPath,
+                resolvedTargetEnc,
+                existingRemoteMode,
+              );
             } else if (result.code === 127) {
               // Exit 127 = command not found — cache to skip future attempts
               cpUnavailableSet.add(srcClient);
@@ -7527,6 +7564,7 @@ async function startTransferNow(event, payload, onProgress) {
       forgetLocalUploadAcknowledgedPrefix(transferId);
       sender.send("netcatty:transfer:cancelled", { transferId });
       broadcastGlobalTransferEvent({ type: "cancelled", transferId, endedAt: Date.now() });
+      return { transferId, error: "Transfer cancelled", cancelled: true };
     } else {
       if (transfer.stagedLocalPath && !transfer.resumable) {
         try { await fs.promises.rm(transfer.stagedLocalPath, { force: true }); } catch { }
@@ -7706,6 +7744,9 @@ async function startInternalTransfer(event, payload, onProgress) {
  */
 async function cancelTransfer(event, payload) {
   const { transferId } = payload;
+  const packedLifecycle = require("./sftpBridge/packedDownloadLifecycle.cjs").getPackedDownloadLifecycle();
+  if (packedLifecycle?.has(transferId)) return packedLifecycle.cancel(transferId);
+  if (require("./sftpBridge/packedDownload.cjs").cancelActive(transferId, event?.sender?.id)) return { success: true };
   rememberPendingCancel(transferId);
   if (cancelQueuedTransfer(transferId)) {
     // Queued cancel already settled the job; clear pending so a later retry
@@ -8196,9 +8237,26 @@ async function sameHostCopyDirectory(event, payload) {
     }
     if (cpUnavailableSet.has(client)) return { success: false };
 
+    const resolvedEncoding = resolveEncodingForRequest(sftpId, encoding);
+    if (resolvedEncoding && resolvedEncoding !== 'utf-8') {
+      return { success: false };
+    }
+
     const sshClient = client.client;
     if (!sshClient || typeof sshClient.exec !== 'function') {
       return { success: false };
+    }
+
+    // Merges must use recursive SFTP transfers to preserve destination child modes.
+    // Only a clearly missing target is safe for the remote cp optimization.
+    try {
+      await runTransferCancelablePreflight(transfer, () => client.lstat(
+        encodePathForSession(sftpId, targetPath, resolvedEncoding),
+      ));
+      return { success: false };
+    } catch (error) {
+      if (transfer.cancelled) throw new Error("Transfer cancelled");
+      if (!isMissingRemoteStageError(error)) return { success: false };
     }
 
     if (transfer.cancelled) throw new Error("Transfer cancelled");
@@ -8225,8 +8283,7 @@ async function sameHostCopyDirectory(event, payload) {
       if (transfer.cancelled) throw new Error("Transfer cancelled");
     }
 
-    // Use "source/." to copy directory *contents* into target, preserving merge
-    // semantics consistent with the recursive per-file transfer path.
+    // Use "source/." to copy directory *contents* into the newly created target.
     // Without "/.", `cp -ra source target` would create target/source/ when target exists.
     const escapedSource = sourcePath.replace(/'/g, "'\\''");
     const escapedTarget = targetPath.replace(/'/g, "'\\''");
@@ -8266,12 +8323,6 @@ async function sameHostCopyDirectory(event, payload) {
       transfer.leasedSftpIds = [];
     }
   }
-}
-
-function registerWorkerHandle(ipcMain, terminalWorkerManager, channel) {
-  ipcMain.handle(channel, (event, payload) => terminalWorkerManager.request(channel, payload, {
-    webContentsId: event?.sender?.id,
-  }));
 }
 
 /**
@@ -8359,12 +8410,17 @@ function registerHandlers(ipcMain, options = {}) {
         throw error;
       }
     });
-    ipcMain.handle("netcatty:transfer:cancel", (event, payload) => (
-      cancelQueuedTransfer(payload?.transferId)
+    ipcMain.handle("netcatty:transfer:cancel", (event, payload) => {
+      const packedLifecycle = require("./sftpBridge/packedDownloadLifecycle.cjs").getPackedDownloadLifecycle();
+      if (packedLifecycle?.has(payload?.transferId)) return packedLifecycle.cancel(payload.transferId);
+      return cancelQueuedTransfer(payload?.transferId)
         ? { success: true }
-        : withWorkerControl(payload?.transferId, "cancel", () => workerRequest(event, "netcatty:transfer:cancel", payload))
-    ));
+        : withWorkerControl(payload?.transferId, "cancel", () => workerRequest(event, "netcatty:transfer:cancel", payload));
+    });
     ipcMain.handle("netcatty:transfer:pause", async (event, payload) => {
+      if (require("./sftpBridge/packedDownloadLifecycle.cjs").getPackedDownloadLifecycle()?.has(payload?.transferId)) {
+        return { success: false, reason: "Packed downloads cannot be paused" };
+      }
       const queued = pauseQueuedTransfer(payload?.transferId);
       if (queued) return queued;
       return withWorkerControl(payload?.transferId, "pause", async (isCurrent, superseded) => {
@@ -8414,6 +8470,9 @@ function registerHandlers(ipcMain, options = {}) {
       });
     });
     ipcMain.handle("netcatty:transfer:resume", async (event, payload) => {
+      if (require("./sftpBridge/packedDownloadLifecycle.cjs").getPackedDownloadLifecycle()?.has(payload?.transferId)) {
+        return { success: false, reason: "Packed downloads cannot be resumed" };
+      }
       const queuedResume = resumeQueuedTransfer(payload?.transferId);
       if (queuedResume) return queuedResume;
       return withWorkerControl(payload?.transferId, "resume", async (isCurrent, superseded) => {
@@ -8443,9 +8502,23 @@ function registerHandlers(ipcMain, options = {}) {
       "netcatty:transfer:cleanup",
       "netcatty:transfer:same-host-copy-dir",
     ].forEach((channel) => registerWorkerHandle(ipcMain, terminalWorkerManager, channel));
+    let pendingWorkerConcurrencyLimit = null;
+    terminalWorkerManager.onWorkerStarted?.(() => {
+      if (pendingWorkerConcurrencyLimit !== null) {
+        void terminalWorkerManager.request("netcatty:transfer:set-concurrency", {
+          limit: pendingWorkerConcurrencyLimit,
+        }).catch(() => {});
+      }
+    });
     ipcMain.handle("netcatty:transfer:set-concurrency", async (_event, payload) => {
       const limit = setGlobalTransferConcurrency(payload?.limit);
-      await terminalWorkerManager.request("netcatty:transfer:set-concurrency", { limit }).catch(() => {});
+      pendingWorkerConcurrencyLimit = limit;
+      const workerRunning = typeof terminalWorkerManager.isRunning === "function"
+        ? terminalWorkerManager.isRunning()
+        : true;
+      if (workerRunning) {
+        await terminalWorkerManager.request("netcatty:transfer:set-concurrency", { limit }).catch(() => {});
+      }
       return { success: true, limit };
     });
     // With skipAdmission, cancel latches pendingCancel inside the worker process.
@@ -8457,12 +8530,13 @@ function registerHandlers(ipcMain, options = {}) {
           return { success: true };
         })
     ));
-    ipcMain.handle("netcatty:transfer:retain-sftp-session", (event, payload) => (
-      workerRequest(event, "netcatty:transfer:retain-sftp-session", payload)
-    ));
-    ipcMain.handle("netcatty:transfer:release-sftp-session", (event, payload) => (
-      workerRequest(event, "netcatty:transfer:release-sftp-session", payload)
-    ));
+    const packedLeaseOwners = require("./sftpBridge/packedDownload.cjs").createRendererLeaseHandlers({
+      retain: (event, payload) => workerRequest(event, "netcatty:transfer:retain-sftp-session", payload),
+      release: (event, payload) => workerRequest(event, "netcatty:transfer:release-sftp-session", payload),
+      cancel: (event, payload) => workerRequest(event, "netcatty:sftp:cancelPacked", { transferId: payload.leaseId }),
+    });
+    ipcMain.handle("netcatty:transfer:retain-sftp-session", packedLeaseOwners.retain);
+    ipcMain.handle("netcatty:transfer:release-sftp-session", packedLeaseOwners.release);
     return;
   }
   ipcMain.handle("netcatty:transfer:start", startTransfer);
@@ -8480,8 +8554,13 @@ function registerHandlers(ipcMain, options = {}) {
     clearPendingCancel(payload?.transferId);
     return { success: true };
   });
-  ipcMain.handle("netcatty:transfer:retain-sftp-session", retainSftpTransferSession);
-  ipcMain.handle("netcatty:transfer:release-sftp-session", releaseSftpTransferSession);
+  const packedLeaseOwners = require("./sftpBridge/packedDownload.cjs").createRendererLeaseHandlers({
+    retain: retainSftpTransferSession,
+    release: releaseSftpTransferSession,
+    cancel: (event, payload) => require("./sftpBridge/packedDownload.cjs").cancelActive(payload.leaseId, event?.sender?.id),
+  });
+  ipcMain.handle("netcatty:transfer:retain-sftp-session", packedLeaseOwners.retain);
+  ipcMain.handle("netcatty:transfer:release-sftp-session", packedLeaseOwners.release);
 }
 
 module.exports = {

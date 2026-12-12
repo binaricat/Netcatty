@@ -362,13 +362,50 @@ test("uninstall disables lazy activation before stopping and removing code", asy
       async startEnabled() {},
       async stop(id) { calls.push(`stop:${id}`); },
     },
+    contributionService: {
+      async initialize() {},
+      onPluginDisabled(id) { calls.push(`contrib-disabled:${id}`); },
+      onPluginUninstalled(id) { calls.push(`contrib-uninstalled:${id}`); },
+      async onPluginEnabled() {},
+    },
   });
   assert.equal(await manager.uninstall(pluginId), true);
   assert.deepEqual(calls, [
     `enabled:${pluginId}:false`,
+    `contrib-disabled:${pluginId}`,
     `stop:${pluginId}`,
     `uninstall:${pluginId}`,
+    `contrib-uninstalled:${pluginId}`,
   ]);
+});
+
+test("uninstall does not emit plugin-uninstalled when packageStore reports nothing removed", async () => {
+  const calls = [];
+  const pluginId = "com.example.absent";
+  const manager = new PluginManager({
+    database: {
+      close() {},
+      getActivePlugin: () => null,
+      listPlugins: () => [],
+      setEnabled() {},
+    },
+    packageStore: {
+      async initialize() {},
+      async uninstall() { return false; },
+    },
+    runtimeSupervisor: {
+      async startEnabled() {},
+      async stop() {},
+    },
+    contributionService: {
+      async initialize() {},
+      onPluginDisabled(id) { calls.push(`contrib-disabled:${id}`); },
+      onPluginUninstalled(id) { calls.push(`contrib-uninstalled:${id}`); },
+      async onPluginEnabled() {},
+    },
+  });
+  assert.equal(await manager.uninstall(pluginId), false);
+  assert.deepEqual(calls, []);
 });
 
 test("uninstall never removes package code when runtime cleanup fails", async () => {

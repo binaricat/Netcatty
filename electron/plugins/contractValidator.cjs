@@ -2,21 +2,69 @@
 
 const path = require("node:path");
 
-const Ajv2020 = require("ajv/dist/2020").default;
-const addFormats = require("ajv-formats").default;
-const schema = require("./generated/plugin-contract.schema.json");
 const { assertPluginJsonValue } = require("./jsonBoundary.cjs");
 const {
   PLUGIN_RPC_MAX_JSON_BYTES,
   PLUGIN_STREAM_MAX_FRAME_JSON_BYTES,
 } = require("./constants.cjs");
 
+let contractAjv = null;
+let cachedSchema = null;
+const compiledDefinitions = new Map();
+
+function getContractSchema() {
+  if (!cachedSchema) {
+    cachedSchema = require("./generated/plugin-contract.schema.json");
+  }
+  return cachedSchema;
+}
+
+/**
+ * One Ajv instance per process with the generated plugin contract registered
+ * once. Loading Ajv + schema is deferred until the first validation call so
+ * zero-plugin startups do not pay ~5 MiB of Ajv/schema compilation overhead.
+ */
+function getContractAjv() {
+  if (!contractAjv) {
+    const Ajv2020 = require("ajv/dist/2020").default;
+    const addFormats = require("ajv-formats").default;
+    contractAjv = new Ajv2020({ allErrors: true, strict: false, validateFormats: true });
+    addFormats(contractAjv);
+    contractAjv.addSchema(getContractSchema());
+  }
+  return contractAjv;
+}
+
+function compileDefinition(definitionName) {
+  let compiled = compiledDefinitions.get(definitionName);
+  if (!compiled) {
+    const schema = getContractSchema();
+    if (!schema.$defs?.[definitionName]) {
+      throw new Error(`Unknown plugin contract definition: ${definitionName}`);
+    }
+    compiled = getContractAjv().getSchema(`${schema.$id}#/$defs/${definitionName}`);
+    if (typeof compiled !== "function") throw new Error(`Unable to compile plugin contract definition: ${definitionName}`);
+    compiledDefinitions.set(definitionName, compiled);
+  }
+  return compiled;
+}
+
+/**
+ * Returns a validator for one contract definition. Schema loading and
+ * compilation are deferred to the first call and shared by every validator of
+ * the same definition; each returned function still exposes its own `.errors`
+ * from its latest call.
+ */
 function createDefinitionValidator(definitionName) {
-  if (!schema.$defs?.[definitionName]) throw new Error(`Unknown plugin contract definition: ${definitionName}`);
-  const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: true });
-  addFormats(ajv);
-  ajv.addSchema(schema);
-  return ajv.compile({ $ref: `${schema.$id}#/$defs/${definitionName}` });
+  let compiled = null;
+  const validate = (value) => {
+    compiled ??= compileDefinition(definitionName);
+    const valid = compiled(value);
+    validate.errors = compiled.errors ?? null;
+    return valid;
+  };
+  validate.errors = null;
+  return validate;
 }
 
 function formatValidationErrors(errors) {
@@ -108,5 +156,6 @@ module.exports = {
   assertStreamFrameSchema,
   createDefinitionValidator,
   formatValidationErrors,
+  getContractAjv,
   resolveContractRuntimePath,
 };

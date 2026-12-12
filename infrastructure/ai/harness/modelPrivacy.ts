@@ -13,14 +13,14 @@ export interface ModelPrivacyBridge {
   aiPrivacyStatus?: () => Promise<{ ok?: boolean; enabled?: boolean; error?: string }>;
   aiPrivacyTransform?: (input: {
     chatSessionId: string;
-    operation: 'redact' | 'restore';
+    operation: 'redact' | 'restore' | 'restoreStrict';
     value: unknown;
   }) => Promise<{ ok: boolean; value?: unknown; error?: string }>;
 }
 
 export interface ModelPrivacy {
   enabled: boolean;
-  transform<T>(operation: 'redact' | 'restore', value: T): Promise<T>;
+  transform<T>(operation: 'redact' | 'restore' | 'restoreStrict', value: T): Promise<T>;
 }
 
 export interface ModelPrivacyContext {
@@ -67,7 +67,7 @@ export async function initializeModelPrivacy(
   if (!bridge.aiPrivacyTransform) throw new Error(PRIVACY_ERROR);
   const privacy: ModelPrivacy = {
     enabled: status.enabled,
-    async transform<T>(operation: 'redact' | 'restore', value: T): Promise<T> {
+    async transform<T>(operation: 'redact' | 'restore' | 'restoreStrict', value: T): Promise<T> {
       let result;
       try {
         result = await bridge.aiPrivacyTransform!({ chatSessionId, operation, value });
@@ -250,7 +250,7 @@ async function restoreToolCall(
     // Let the SDK report malformed JSON. It cannot execute this tool call.
     return call;
   }
-  const restored = await privacy.transform('restore', input);
+  const restored = await privacy.transform('restoreStrict', input);
   return { ...call, input: JSON.stringify(restored) };
 }
 

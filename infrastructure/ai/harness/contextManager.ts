@@ -1,5 +1,6 @@
 import type { ModelMessage } from 'ai';
 import type { ChatMessage, AIPermissionMode } from '../types';
+import { sliceHead } from '../textBoundaries';
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   DEFAULT_PROTECT_RECENT_MESSAGES,
@@ -18,16 +19,14 @@ import {
   shouldCompactByBudget,
 } from './contextBudget';
 import { estimateModelMessagesTokensWithKind } from './tokenEstimator';
-import { pruneStaleToolContext } from './staleContextPruner';
+import { pruneStaleToolContext, SYNTHETIC_REMOTE_SCREEN_MARKER } from './staleContextPruner';
 import type { PrepareStepContextInput } from './turnDrivers/types';
 import type {
   AgentEventListener,
   CompactionTrace,
   ContextPrepareResult,
   ContextPrepareTrigger,
-  ExternalBridgeHistoryMessage,
 } from './types';
-import { buildExternalBridgeContextMessages } from './externalBridgeContext';
 import { repairToolMessageIntegrity } from './toolMessageIntegrity';
 import { pruneFirstModelMessage } from './compactionPruner';
 
@@ -41,6 +40,7 @@ export interface PrepareTurnContextInput {
   protectRecentMessages?: number;
   force?: boolean;
   compressForRequestTooLargeRetry?: boolean;
+  maxToolResultChars?: number;
   summarize?: (messagesToSummarize: ModelMessage[]) => Promise<string>;
   onEvent?: AgentEventListener;
   sessionId?: string;
@@ -234,7 +234,10 @@ export async function prepareTurnContext(
   } else {
     // Routine pre-turn pass: keep the user's attachment parts. Only the explicit
     // 413 retry above may trade them for text placeholders.
-    const typed = applyTypedMessageCompression(working, { preserveAttachments: true });
+    const typed = applyTypedMessageCompression(working, {
+      preserveAttachments: true,
+      maxToolResultChars: input.maxToolResultChars,
+    });
     if (typed.didAdjust) {
       working = typed.messages;
       didTypedCompression = true;
@@ -318,20 +321,32 @@ export async function prepareTurnContext(
   return { messages: working, didAdjust: false };
 }
 
-export function buildExternalBridgeContext(
-  messages: ChatMessage[],
-): ExternalBridgeHistoryMessage[] {
-  return buildExternalBridgeContextMessages(messages);
-}
-
 export function extractLatestUserGoal(messages: ModelMessage[] | ChatMessage[]): string | undefined {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (message.role !== 'user') continue;
-    const content = typeof message.content === 'string'
-      ? message.content.trim()
-      : '';
-    if (content && !content.startsWith('[Netcatty session context')) return content.slice(0, 500);
+    let content = '';
+    if (typeof message.content === 'string') {
+      content = message.content.trim();
+    } else if (Array.isArray(message.content)) {
+      content = (message.content as unknown[])
+        .filter((part): part is { type: 'text'; text: string } => (
+          typeof part === 'object'
+          && part !== null
+          && (part as { type?: unknown }).type === 'text'
+          && typeof (part as { text?: unknown }).text === 'string'
+        ))
+        .map((part) => part.text.trim())
+        .filter(Boolean)
+        .join('\n');
+    }
+    if (
+      content
+      && !content.startsWith('[Netcatty session context')
+      && !content.startsWith(SYNTHETIC_REMOTE_SCREEN_MARKER)
+    ) {
+      return sliceHead(content, 500);
+    }
   }
   return undefined;
 }
@@ -424,7 +439,11 @@ export async function prepareStepContext(
 
   // Step-level typed compression runs before every model call, so it must keep
   // multimodal parts: the user's image would otherwise never reach the model.
-  const typed = compressMessagesForRequestTooLargeRetry(working, { preserveAttachments: true });
+  const maxToolResultChars = input.toolOutputMaxChars ?? input.runtimeContext?.toolOutputMaxChars;
+  const typed = compressMessagesForRequestTooLargeRetry(working, {
+    preserveAttachments: true,
+    maxToolResultChars,
+  });
   working = typed.messages;
 
   const budgetGuard = applyStepBudgetGuard(working, {

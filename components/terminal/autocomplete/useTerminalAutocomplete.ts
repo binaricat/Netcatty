@@ -20,7 +20,6 @@ import type { Snippet } from "../../../domain/models";
 import { recordCommand, subscribeCommandHistoryCleared } from "../../../application/state/commandHistoryStore";
 import { seedLocalShellHistoryFromHistfiles } from "./localShellHistorySeed";
 import { shellEscape } from "./completionEngine";
-import { preloadCommonSpecs } from "./figSpecLoader";
 import {
   listDirectoryEntries,
   normalizePathTokenForLookup,
@@ -69,6 +68,8 @@ export interface AutocompleteSettings {
   shiftEnterNewlineEnabled: boolean;
   /** Which history pool suggestions draw from (current host vs all hosts). */
   historyScope: "host" | "global";
+  /** Whether matching code snippets are included in autocomplete suggestions. */
+  showSnippets: boolean;
 }
 
 export const DEFAULT_AUTOCOMPLETE_SETTINGS: AutocompleteSettings = {
@@ -83,6 +84,7 @@ export const DEFAULT_AUTOCOMPLETE_SETTINGS: AutocompleteSettings = {
   fastTypingThresholdMs: 40,
   shiftEnterNewlineEnabled: true,
   historyScope: "host",
+  showSnippets: true,
 };
 
 /** Max time to poll for shell echo after a pre-echo debounce cycle (#2813). */
@@ -303,6 +305,7 @@ export function useTerminalAutocomplete(
   const settings: AutocompleteSettings = {
     ...rawSettings,
     showGhostText: rawSettings.showPopupMenu ? false : rawSettings.showGhostText,
+    showSnippets: rawSettings.showSnippets !== false,
     livePreview: shouldWriteAutocompleteLivePreview(rawSettings.livePreview, isNetworkDevice),
   };
 
@@ -390,13 +393,9 @@ export function useTerminalAutocomplete(
    */
   const typedBufferReliableRef = useRef<boolean>(true);
 
-  // Preload common specs on first mount (only if enabled)
-  useEffect(() => {
-    if (settings.enabled) {
-      preloadCommonSpecs();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // Fig command specs are loaded on demand in completionEngine.ts via loadSpec()
+  // when a command is typed, avoiding ~25 MiB of permanent main-process ESM
+  // cache and renderer specCache overhead from eagerly importing 67 specs.
 
   // Local Terminal: seed autocomplete history from ~/.zsh_history (etc.) once
   // per stable hostId so prefix suggestions match Ghostty-style histfile recall
@@ -491,6 +490,16 @@ export function useTerminalAutocomplete(
       prev.popupVisible || prev.suggestions.length > 0 ? { ...EMPTY_STATE } : prev,
     );
   }, []);
+
+  // Drop visible snippet suggestions if the user turns showSnippets off mid-session.
+  useEffect(() => {
+    if (
+      !settings.showSnippets
+      && stateRef.current.suggestions.some((suggestion) => suggestion.source === "snippet")
+    ) {
+      clearState();
+    }
+  }, [settings.showSnippets, clearState]);
 
   /**
    * Reconcile the visible popup with the newly edited input synchronously.
@@ -1170,7 +1179,8 @@ export function useTerminalAutocomplete(
         skipPathCompletion: isNetworkDeviceRef.current,
         cwd: cwdResolution.cwd,
         cwdSource: cwdResolution.source,
-        snippets: snippetsRef.current,
+        snippets: settingsRef.current.showSnippets ? snippetsRef.current : undefined,
+        showSnippets: settingsRef.current.showSnippets,
         promptText: prompt.promptText,
         allowExternalProviders,
         signal: completionController.signal,
@@ -1193,6 +1203,9 @@ export function useTerminalAutocomplete(
       if (completionAbortRef.current === completionController) completionAbortRef.current = null;
     }
     if (completionController.signal.aborted) return;
+    if (!settingsRef.current.showSnippets) {
+      completions = completions.filter((completion) => completion.source !== "snippet");
+    }
     if (!settingsRef.current.allowLineReplacement) {
       completions = completions.filter((completion) =>
         completion.source !== "snippet" && completion.text.startsWith(input),
@@ -1345,7 +1358,7 @@ export function useTerminalAutocomplete(
     [handleCommandHistoryCleared],
   );
 
-  /** Accept a snippet: clear the matched word (or the whole line for a script
+  /** Accept a snippet: clear the matched label or word (or the whole line for a script
    *  or a shell prompt), then run it via onAcceptSnippet. */
   const acceptSnippet = useCallback((snippet: Snippet): boolean => {
     const term = termRef.current;
@@ -1363,6 +1376,7 @@ export function useTerminalAutocomplete(
           os: hostOsRef.current,
           promptText: prompt.promptText,
           snippetKind: snippet.kind,
+          snippetLabel: snippet.label,
         });
         if (clearSequence) writeToTerminal(clearSequence);
       }

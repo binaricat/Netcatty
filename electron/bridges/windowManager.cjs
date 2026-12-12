@@ -7,8 +7,9 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const { safeSend } = require("./ipcUtils.cjs");
+const perfTrace = require("../perfTrace.cjs");
 
-const V8_CACHE_OPTIONS = "bypassHeatCheck";
+const V8_CACHE_OPTIONS = "code";
 
 function getGlobalShortcutBridge() {
   return require("./globalShortcutBridge.cjs");
@@ -80,11 +81,12 @@ const DEFAULT_WINDOW_WIDTH = 1400;
 const DEFAULT_WINDOW_HEIGHT = 900;
 // Minimum window size: enough to render the expanded sidebar + a usable
 // host list + the 420px host details / new-host aside panel without overflow.
-// Small displays shrink this fit to their work area at window-creation time
-// (see resolveWindowMinimumSize in windowManager/mainWindow.cjs, #3647);
-// the minimum tracks the display the window currently occupies.
-const MIN_WINDOW_WIDTH = 1100;
-const MIN_WINDOW_HEIGHT = 640;
+// The effective minimum is capped at half the current display's work area so
+// standard half/quarter-screen tiling cells can fit the window; it tracks the
+// display the window currently occupies (see resolveWindowMinimumSize in
+// windowManager/mainWindow.cjs, #3647).
+const MIN_WINDOW_WIDTH = 960;
+const MIN_WINDOW_HEIGHT = 540;
 
 function debugLog(...args) {
   if (!DEBUG_WINDOWS) return;
@@ -763,7 +765,10 @@ function setupDeferredShow(win, { timeoutMs = 3000, waitForRendererReady = true,
       return;
     }
     try {
-      if (!win.isDestroyed()) win.show();
+      if (!win.isDestroyed()) {
+        win.show();
+        perfTrace.mark("main:window-shown");
+      }
     } catch {
       // ignore
     }
@@ -801,7 +806,12 @@ function setupDeferredShow(win, { timeoutMs = 3000, waitForRendererReady = true,
   win.on("closed", () => {
     if (timer) clearTimeout(timer);
     timer = null;
-    if (webContentsId) rendererReadyCallbacksByWebContentsId.delete(webContentsId);
+    if (webContentsId) {
+      rendererReadyCallbacksByWebContentsId.delete(webContentsId);
+      rendererReadySeenByWebContentsId.delete(webContentsId);
+      unhealthyWebContentsIds.delete(webContentsId);
+      rendererReadyWaitersByWebContentsId.delete(webContentsId);
+    }
   });
 
   return { showOnce, markRendererReady };
@@ -1115,6 +1125,7 @@ const { createTerminalPopupWindowApi } = require("./windowManager/terminalPopupW
 const terminalPopupWindowApi = createTerminalPopupWindowApi({
   get mainWindow() { return mainWindow; },
   get currentTheme() { return currentTheme; },
+  get isQuitting() { return isQuitting; },
   V8_CACHE_OPTIONS,
   __dirname,
   resolveFrontendBackgroundColor,
@@ -1242,6 +1253,20 @@ function registerWindowHandlers(ipcMain, nativeTheme) {
   ipcMain.on("netcatty:window:set-terminal-keyboard-focus", (event, payload) => {
     const win = getWindowForIpcEvent(event);
     setTerminalKeyboardFocusForWindow(win, payload?.focused === true);
+  });
+
+  ipcMain.on("netcatty:remote-desktop:set-keyboard-grab", (event, payload) => {
+    const { setRemoteDesktopKeyboardGrabForWindow } = require("./windowManager/remoteDesktopKeyboardGrab.cjs");
+    const win = getWindowForIpcEvent(event);
+    setRemoteDesktopKeyboardGrabForWindow(win, payload?.active === true);
+  });
+
+  ipcMain.handle("netcatty:remote-desktop:set-keyboard-grab", (event, payload) => {
+    const { setRemoteDesktopKeyboardGrabForWindow } = require("./windowManager/remoteDesktopKeyboardGrab.cjs");
+    const win = getWindowForIpcEvent(event);
+    const active = payload?.active === true;
+    const applied = setRemoteDesktopKeyboardGrabForWindow(win, active);
+    return { success: applied, active: applied && active };
   });
 
   ipcMain.handle("netcatty:window:setTitle", (event, title) => {
@@ -1398,6 +1423,9 @@ function registerWindowHandlers(ipcMain, nativeTheme) {
   ipcMain.on("netcatty:renderer:ready", (event) => {
     const wcId = event?.sender?.id;
     if (!wcId) return;
+    if (perfTrace.isEnabled()) {
+      perfTrace.noteRendererReady({ app: require("electron").app, webContents: event.sender });
+    }
     resolveRendererReady(wcId);
   });
 }

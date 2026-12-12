@@ -10,18 +10,47 @@ const net = require("node:net");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { PluginAgentMcpDelegations } = require("../plugins/agent/mcpDelegation.cjs");
-const pluginAgentDelegations = new PluginAgentMcpDelegations();
+let _pluginAgentDelegations = null;
+function getPluginAgentDelegations() {
+  if (!_pluginAgentDelegations) {
+    const { PluginAgentMcpDelegations } = require("../plugins/agent/mcpDelegation.cjs");
+    _pluginAgentDelegations = new PluginAgentMcpDelegations();
+  }
+  return _pluginAgentDelegations;
+}
+const pluginAgentDelegations = {
+  authenticate: (token, socket) => _pluginAgentDelegations?.authenticate(token, socket) ?? false,
+  boundChat: (socket) => _pluginAgentDelegations?.boundChat(socket) ?? null,
+  isReserved: (chatSessionId) => _pluginAgentDelegations?.isReserved(chatSessionId) ?? false,
+  isApproved: (context) => _pluginAgentDelegations?.isApproved(context) ?? false,
+  dispatch: (...args) => getPluginAgentDelegations().dispatch(...args),
+  shutdown: () => _pluginAgentDelegations?.shutdown(),
+  register: (...args) => getPluginAgentDelegations().register(...args),
+  configuration: (...args) => getPluginAgentDelegations().configuration(...args),
+  assertCaller: (...args) => getPluginAgentDelegations().assertCaller(...args),
+  onRelease: (...args) => getPluginAgentDelegations().onRelease(...args),
+  beginModelRequest: (...args) => getPluginAgentDelegations().beginModelRequest(...args),
+};
 const { existsSync } = require("node:fs");
 
-const { toUnpackedAsarPath, getFreshIdlePrompt, getVisibleIdlePrompt, formatSyntheticEcho } = require("./ai/shellUtils.cjs");
+let _shellUtils = null;
+const getShellUtils = () => (_shellUtils ??= require("./ai/shellUtils.cjs"));
+const toUnpackedAsarPath = (...args) => getShellUtils().toUnpackedAsarPath(...args);
+const getFreshIdlePrompt = (...args) => getShellUtils().getFreshIdlePrompt(...args);
+const getVisibleIdlePrompt = (...args) => getShellUtils().getVisibleIdlePrompt(...args);
+const formatSyntheticEcho = (...args) => getShellUtils().formatSyntheticEcho(...args);
 const { appendVaultAgentGuidance } = require("../shared/vaultAgentGuidance.cjs");
-const {
-  checkBlocklistForShell,
-  checkBlocklistCommonOnly,
-  resolveSessionBlocklistShellKind,
-} = require("./ai/commandSafety.cjs");
-const { execViaPty, startPtyJob, execViaChannel, execViaRawPty } = require("./ai/ptyExec.cjs");
+let _commandSafety = null;
+const getCommandSafety = () => (_commandSafety ??= require("./ai/commandSafety.cjs"));
+const checkBlocklistForShell = (...args) => getCommandSafety().checkBlocklistForShell(...args);
+const checkBlocklistCommonOnly = (...args) => getCommandSafety().checkBlocklistCommonOnly(...args);
+const resolveSessionBlocklistShellKind = (...args) => getCommandSafety().resolveSessionBlocklistShellKind(...args);
+let _ptyExec = null;
+const getPtyExec = () => (_ptyExec ??= require("./ai/ptyExec.cjs"));
+const execViaPty = (...args) => getPtyExec().execViaPty(...args);
+const startPtyJob = (...args) => getPtyExec().startPtyJob(...args);
+const execViaChannel = (...args) => getPtyExec().execViaChannel(...args);
+const execViaRawPty = (...args) => getPtyExec().execViaRawPty(...args);
 const { emitJobDiag } = require("./ai/jobStartupDiagnostics.cjs");
 const { safeSend } = require("./ipcUtils.cjs");
 const { emitTerminalSessionData } = require("./emitTerminalSessionData.cjs");
@@ -66,7 +95,11 @@ const DISCOVERY_SELF_HEAL_INTERVAL_MS = 15000;
 // Track which sockets have completed authentication
 const authenticatedSockets = new WeakSet();
 const managedPrivacyScopes = new WeakMap();
-const aiPrivacyService = require("../shared/aiPrivacyService.cjs");
+let _aiPrivacyService = null;
+function getAiPrivacyService() {
+  if (!_aiPrivacyService) _aiPrivacyService = require("../shared/aiPrivacyService.cjs");
+  return _aiPrivacyService;
+}
 const { createManagedPrivacyBoundary } = require("../shared/managedPrivacyBoundary.cjs");
 // Sockets authenticated with the External MCP token (or that used the reserved scope).
 const externalMcpSockets = new Set();
@@ -157,7 +190,7 @@ const MAX_COMMAND_TIMEOUT_SECONDS = 24 * 60 * 60;
 let commandTimeoutMs = 60000;
 
 // Max iterations for AI agent loops (default 20, synced from user settings)
-let maxIterations = 20;
+let maxIterations = 200;
 
 // Permission mode: 'observer' | 'confirm' | 'auto' (synced from user settings)
 let permissionMode = "confirm";
@@ -170,7 +203,7 @@ const activePtyExecs = new Map(); // marker → { ptyStream, cleanup }
 const cancelledChatSessions = new Set();
 const activeExecChatSessions = new Map(); // chatSessionId -> { sessionId, command, startedAt }
 const backgroundJobs = new Map(); // jobId -> job metadata
-const workerBackgroundJobs = new Map(); // jobId -> { chatSessionId, sessionId }
+const workerBackgroundJobs = new Map(); // jobId -> { chatSessionId, sessionId, completedAt }
 const pendingWorkerJobStarts = new Map(); // sessionId -> Set<{ chatSessionId, cancelled }>
 const activeSessionExecutions = new Map(); // sessionId -> { kind, startedAt, token }
 const activeSessionSftpOps = new Map(); // opId -> { chatSessionId, sessionId, cancel }
@@ -236,9 +269,12 @@ function broadcastApprovalEvent(channel, payload) {
 
 function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalContext = {}) {
   return new Promise((resolve) => {
-    debugLog("requestApprovalFromRenderer", { toolName, args, chatSessionId });
+    const { interactionKind, signal } = approvalContext;
+    debugLog("requestApprovalFromRenderer", {
+      toolName, args: interactionKind === "plan-review" ? undefined : args, chatSessionId,
+    });
     const targets = listApprovalTargetWindows();
-    if (targets.length === 0) {
+    if (targets.length === 0 || signal?.aborted) {
       // No renderer available — deny to preserve confirm mode safety guarantee
       resolve(false);
       return;
@@ -249,9 +285,11 @@ function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalCont
     const absoluteExpiresAt = Date.now() + APPROVAL_TIMEOUT_MS;
     let timerId = null;
 
-    const denyTimedOut = () => {
+    const cancel = () => {
       if (!pendingApprovals.has(approvalId)) return;
       pendingApprovals.delete(approvalId);
+      clearTimer();
+      signal?.removeEventListener("abort", cancel);
       resolve(false);
       // Notify renderer(s) to remove the stale approval card
       broadcastApprovalEvent('netcatty:ai:mcp:approval-cleared', { approvalIds: [approvalId] });
@@ -268,10 +306,10 @@ function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalCont
     const armTimer = (ms) => {
       clearTimer();
       if (ms <= 0) {
-        denyTimedOut();
+        cancel();
         return;
       }
-      timerId = setTimeout(denyTimedOut, ms);
+      timerId = setTimeout(cancel, ms);
     };
 
     // Auto-deny after timeout so SDK/MCP tool calls don't hang indefinitely.
@@ -282,6 +320,7 @@ function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalCont
     pendingApprovals.set(approvalId, {
       resolve: (approved) => {
         clearTimer();
+        signal?.removeEventListener("abort", cancel);
         resolve(approved);
       },
       clearTimer,
@@ -290,14 +329,19 @@ function requestApprovalFromRenderer(toolName, args, chatSessionId, approvalCont
       idleCancelled: false,
       chatSessionId: chatSessionId || null,
       externalSocket: approvalContext.externalSocket || null,
+      // Fan-out approvals are never widened to the whole external session.
+      requireFresh: approvalContext.requireFreshApproval === true,
     });
+    signal?.addEventListener("abort", cancel, { once: true });
     broadcastApprovalEvent('netcatty:ai:mcp:approval-request', {
       approvalId,
       toolName,
       args,
       chatSessionId: chatSessionId || undefined,
       target: approvalContext.target || undefined,
-      allowSession: chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
+      ...(interactionKind === "plan-review" ? { interactionKind } : {}),
+      allowSession: approvalContext.requireFreshApproval !== true
+        && chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
         && externalMcpSockets.has(approvalContext.externalSocket),
     });
     syncExternalApprovalAttention();
@@ -319,10 +363,13 @@ function resolveApprovalFromRenderer(approvalId, approved, scope = 'once') {
       && externalMcpActivityHook?.isEnabled?.());
   const accepted = approved === true && socketValid;
   const clearedIds = [approvalId];
-  if (accepted && scope === 'session' && externalSocket) {
+  // A fan-out approval must stay a one-off decision even if a client asks for
+  // session scope, and it must never be swept up by another approval's session grant.
+  if (accepted && scope === 'session' && externalSocket && entry.requireFresh !== true) {
     sessionApprovedExternalSockets.add(externalSocket);
     for (const [id, pending] of pendingApprovals) {
       if (pending.externalSocket !== externalSocket) continue;
+      if (pending.requireFresh === true) continue;
       pendingApprovals.delete(id);
       pending.resolve(true);
       clearedIds.push(id);
@@ -465,10 +512,14 @@ const {
 } = backgroundJobApi;
 
 let disposeWorkerSessionClosed = null;
+let drainTerminalOutputFn = null;
 
 function init(deps) {
   sessions = deps.sessions;
   terminalWorkerManager = deps.terminalWorkerManager || null;
+  drainTerminalOutputFn = typeof deps.drainTerminalOutput === "function"
+    ? deps.drainTerminalOutput
+    : null;
   fileTransferBridge = deps.transferBridge || null;
   electronModule = deps.electronModule || null;
   cliDiscoveryFilePathOverride = deps.cliDiscoveryFilePath || null;
@@ -536,6 +587,17 @@ function removeCliDiscoveryFile() {
   }
 }
 
+function parseCliDiscoveryIsCurrent(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed?.port === tcpPort
+      && parsed?.token === authToken
+      && parsed?.pid === process.pid;
+  } catch {
+    return false;
+  }
+}
+
 function isCliDiscoveryFileCurrent() {
   const cliDiscoveryFilePath = getActiveCliDiscoveryFilePath();
   if (!cliDiscoveryFilePath) return true;
@@ -545,14 +607,7 @@ function isCliDiscoveryFileCurrent() {
   } catch {
     return false;
   }
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed?.port === tcpPort
-      && parsed?.token === authToken
-      && parsed?.pid === process.pid;
-  } catch {
-    return false;
-  }
+  return parseCliDiscoveryIsCurrent(raw);
 }
 
 // Self-heal: the discovery file is a runtime pointer that can be deleted
@@ -567,14 +622,60 @@ function ensureCliDiscoveryFile() {
   writeCliDiscoveryFile();
 }
 
+let discoverySelfHealInFlight = false;
+
+async function ensureCliDiscoveryFileAsync() {
+  if (discoverySelfHealInFlight) return;
+  const cliDiscoveryFilePath = getActiveCliDiscoveryFilePath();
+  const expectedTimer = discoverySelfHealTimer;
+  const expectedPort = tcpPort;
+  const expectedToken = authToken;
+  if (!expectedPort || !expectedToken || !expectedTimer || !cliDiscoveryFilePath) return;
+  discoverySelfHealInFlight = true;
+  try {
+    let current = false;
+    try {
+      const raw = await fs.promises.readFile(cliDiscoveryFilePath, "utf8");
+      if (
+        !tcpPort
+        || !authToken
+        || !discoverySelfHealTimer
+        || discoverySelfHealTimer !== expectedTimer
+        || tcpPort !== expectedPort
+        || authToken !== expectedToken
+      ) {
+        return;
+      }
+      current = parseCliDiscoveryIsCurrent(raw);
+    } catch {
+      current = false;
+    }
+    // Re-check host liveness after async disk I/O so an in-flight tick can
+    // never rewrite a discovery file already removed by shutdownHost().
+    if (
+      !tcpPort
+      || !authToken
+      || !discoverySelfHealTimer
+      || discoverySelfHealTimer !== expectedTimer
+      || tcpPort !== expectedPort
+      || authToken !== expectedToken
+    ) {
+      return;
+    }
+    if (current) return;
+    debugLog("self-healing CLI discovery file");
+    writeCliDiscoveryFile();
+  } finally {
+    discoverySelfHealInFlight = false;
+  }
+}
+
 function startDiscoverySelfHeal() {
   stopDiscoverySelfHeal();
   discoverySelfHealTimer = setInterval(() => {
-    try {
-      ensureCliDiscoveryFile();
-    } catch {
+    void ensureCliDiscoveryFileAsync().catch(() => {
       // Self-heal is best-effort.
-    }
+    });
   }, DISCOVERY_SELF_HEAL_INTERVAL_MS);
   if (typeof discoverySelfHealTimer.unref === "function") discoverySelfHealTimer.unref();
 }
@@ -666,7 +767,7 @@ function getSessionIdleTimeoutMinutes() {
 }
 
 function setMaxIterations(value) {
-  maxIterations = Math.max(1, Math.min(100, value || 20));
+  maxIterations = Math.max(1, Math.min(1000, Math.floor(value || 200)));
 }
 
 function getMaxIterations() {
@@ -1529,6 +1630,7 @@ async function handleMessage(socket, line) {
       );
     }
     notifyExternalMcpActivity(method, callParams);
+    const aiPrivacyService = getAiPrivacyService();
     let result;
     if (isExternalScope || externalMcpSockets.has(socket)) {
       result = await dispatch(method, callParams, {
@@ -1562,20 +1664,18 @@ async function handleMessage(socket, line) {
 
 // ── RPC Dispatch ──
 
-const {
-  evaluateRpcPermission,
-  evaluatePermissionWithGrants,
-  USER_DENIED_MESSAGE,
-} = require("../capabilities/policy.cjs");
-const { CAPABILITY_SURFACES } = require("../capabilities/constants.cjs");
-const { getCapabilityByRpcMethod } = require("../capabilities/registry.cjs");
-const { listMcpTools } = require("../capabilities/codegen/toolSurfaces.cjs");
-const {
-  createCapabilityRpcDispatcher,
-  UNROUTED,
-} = require("./mcpServerBridge/capabilityRpcDispatch.cjs");
-const { buildBuiltinRpcHandlerRegistry } = require("./mcpServerBridge/builtinRpcHandlers.cjs");
-const { createSessionService } = require("../capabilities/services/sessionService.cjs");
+let _capabilitiesPolicy = null;
+const getCapabilitiesPolicy = () => (_capabilitiesPolicy ??= require("../capabilities/policy.cjs"));
+const evaluateRpcPermission = (...args) => getCapabilitiesPolicy().evaluateRpcPermission(...args);
+const evaluatePermissionWithGrants = (...args) => getCapabilitiesPolicy().evaluatePermissionWithGrants(...args);
+let _capabilitiesConstants = null;
+const getCapabilitySurfaces = () => (_capabilitiesConstants ??= require("../capabilities/constants.cjs")).CAPABILITY_SURFACES;
+const getCapabilityByRpcMethod = (...args) => require("../capabilities/registry.cjs").getCapabilityByRpcMethod(...args);
+const listMcpTools = (...args) => require("../capabilities/codegen/toolSurfaces.cjs").listMcpTools(...args);
+let _capabilityRpcDispatchMod = null;
+const getCapabilityRpcDispatchMod = () => (_capabilityRpcDispatchMod ??= require("./mcpServerBridge/capabilityRpcDispatch.cjs"));
+const buildBuiltinRpcHandlerRegistry = (...args) =>
+  require("./mcpServerBridge/builtinRpcHandlers.cjs").buildBuiltinRpcHandlerRegistry(...args);
 
 let invokeVaultAgentFn = null;
 
@@ -1597,7 +1697,7 @@ const sessionIdleManager = createSessionIdleManager({
     if (!sessionIdleManager.beginIdleClose(sessionId, activityVersion)) {
       return;
     }
-    await sessionService?.closeTracked({ chatSessionId, sessionId });
+    await getSessionService().closeTracked({ chatSessionId, sessionId });
   },
 });
 
@@ -1647,6 +1747,13 @@ async function queryWorkerShellReadiness(sessionId, status) {
     return {
       trackedShell: result.trackedShell === true,
       ready: Boolean(result.freshIdlePrompt || result.visibleIdlePrompt),
+      readiness: result.readiness === "busy" || result.readiness === "unknown"
+        ? result.readiness
+        : null,
+      generation: Number.isFinite(result.generation) ? result.generation : null,
+      bufferedBytes: Number.isFinite(result.bufferedBytes) ? Math.max(0, result.bufferedBytes) : 0,
+      unackedBytes: Number.isFinite(result.unackedBytes) ? Math.max(0, result.unackedBytes) : 0,
+      outputPaused: result.outputPaused === true,
     };
   } catch {
     return null;
@@ -1655,98 +1762,291 @@ async function queryWorkerShellReadiness(sessionId, status) {
   }
 }
 
-sessionService = createSessionService({
-  validateReconnect: (params = {}) => {
-    const scopeErr = validateSessionScope(params.sessionId, params.chatSessionId, params.scopedSessionIds);
-    if (scopeErr) return { ok: false, error: scopeErr };
-    if (isChatSessionCancelled(params.chatSessionId)) return { ok: false, error: "Chat session is cancelled." };
-    if (permissionMode === "observer") return { ok: false, error: "Recovery is unavailable in observer mode." };
-    if (sessionIdleManager.isClosing(params.sessionId)) return { ok: false, error: "Session is closing." };
-    return { ok: true };
-  },
-  inspectRecovery: async (params, timeoutMs) => {
-    if (typeof invokeVaultAgentFn !== "function") return { ok: false, error: "Session recovery bridge is unavailable." };
-    sessionIdleManager.touch(null, params.sessionId);
-    const state = await invokeVaultAgentFn("session.inspectRecovery", { sessionId: params.sessionId }, { timeoutMs });
-    if (state?.ok !== true) return state;
-    const runtime = sessions?.get(params.sessionId);
-    const meta = getSessionMeta(params.sessionId, params.chatSessionId);
-    const probe = runtime ? {
-      trackedShell: typeof runtime._promptTrackTail === "string",
-      ready: Boolean(getFreshIdlePrompt(runtime) || getVisibleIdlePrompt(runtime)),
-    } : await queryWorkerShellReadiness(params.sessionId, state.status);
-    const trackedShell = Boolean(probe?.trackedShell) && !isNetworkDeviceLikeMeta(meta);
-    // shellReady semantics: transport not connected → false; connected but
-    // the shell is untracked or the probe missed/timed out → null (unknown);
-    // a tracked shell reports its observed readiness. It is advisory for
-    // callers: recovery never writes to the PTY, so an unknown or false
-    // readiness only asks for an inspect_shell step, never blocks.
-    const shellReady = state.status !== "connected" ? false : !probe ? null : trackedShell
-      ? Boolean(probe.ready) : null;
-    return { ...state, shellReady, busy: Boolean(getSessionBusyError(params.sessionId)) };
-  },
-  invokeSessionAgent: (...args) => {
-    if (typeof invokeVaultAgentFn !== "function") {
-      return Promise.resolve({ ok: false, error: "Vault agent bridge is unavailable." });
+function extractCursorBoundedContextForSeed(visible) {
+  // Hibernated snapshots lack xterm's live `isWrapped` line-wrap metadata, so
+  // physical rows cannot safely distinguish soft-wrapped commands from prompts.
+  if (visible?.source === "snapshot") return "";
+  // Prefer the renderer's logical-line-reconstructed cursor tail when provided;
+  // an empty string is an explicit fail-closed refusal (e.g. wrapped head
+  // evicted, mid-line cursor, or non-empty rows below cursor).
+  if (typeof visible?.readinessContext === "string") {
+    return visible.readinessContext;
+  }
+  if (typeof visible?.content !== "string") return "";
+  const content = visible.content;
+  if (!content.trim()) return "";
+  const cursorLine = visible.cursorLine;
+  const startLine = visible.startLine;
+  const endLine = visible.endLine;
+  if (
+    !Number.isInteger(cursorLine)
+    || !Number.isInteger(startLine)
+    || !Number.isInteger(endLine)
+  ) {
+    return content;
+  }
+  if (cursorLine < startLine || cursorLine > endLine) {
+    return "";
+  }
+  if (visible.cursorAtLineEnd === false) {
+    return "";
+  }
+  const lines = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  const relativeCursor = cursorLine - startLine;
+  if (relativeCursor < 0 || relativeCursor >= lines.length) {
+    return "";
+  }
+  // Only drop unused physical viewport rows below the cursor when they are
+  // blank. Non-empty text below the cursor indicates a primary-screen TUI or
+  // menu rather than an idle shell prompt at the cursor.
+  for (let i = relativeCursor + 1; i < lines.length; i += 1) {
+    if (lines[i].trim().length > 0) {
+      return "";
     }
-    return invokeVaultAgentFn(...args);
-  },
-  validateClose: (params = {}) => {
-    const scopeErr = validateSessionScope(
-      params.sessionId,
-      params.chatSessionId,
-      params.scopedSessionIds,
-    );
-    if (scopeErr) return { ok: false, error: scopeErr };
-    if (sessionIdleManager.isClosing(params.sessionId)) {
-      return { ok: false, error: `Session "${params.sessionId}" is closing.` };
-    }
-    return openedSessionOwnership.validate(params.chatSessionId, params.sessionId);
-  },
-  beforeClose: async (params = {}) => {
-    sessionIdleManager.beginClose(params.sessionId);
-    beginTerminalSessionClose(params.sessionId);
-    cancelBackgroundJobsForTerminalSession(params.sessionId);
-    await cancelWorkerBackgroundJobsForTerminalSession(params.sessionId);
-    await cancelSftpOpsForTerminalSession(params.sessionId);
-  },
-  afterClose: (params = {}, outcome = {}) => {
-    endTerminalSessionClose(params.sessionId);
-    if (outcome.closed) return;
-    if (outcome.notFound) {
-      forgetClosedTerminalSession(params.sessionId);
-      return;
-    }
-    sessionIdleManager.resume(params.sessionId);
-  },
-  onClosed: async (sessionId) => {
-    await settleBackgroundJobsForTerminalSession(sessionId);
-    forgetClosedTerminalSession(sessionId);
-  },
-});
+  }
+  const boundedLines = lines.slice(0, relativeCursor + 1);
+  return boundedLines.join("\n");
+}
 
-const dispatchCapabilityRpc = createCapabilityRpcDispatcher({
-  invokeVaultAgent: (...args) => {
-    if (typeof invokeVaultAgentFn !== "function") {
-      return Promise.resolve({ ok: false, error: "Vault agent bridge is unavailable." });
+async function rehydrateWorkerPromptFromVisibleContext({
+  sessionId,
+  chatSessionId,
+  scopedSessionIds,
+  isCancelled,
+  cancelPromise,
+}) {
+  const checkPreflightAbort = () => {
+    if (isCancelled?.() || isChatSessionCancelled(chatSessionId)) {
+      return { ok: false, error: "Cancelled", cancelled: true };
     }
-    return invokeVaultAgentFn(...args);
-  },
-  evaluatePermissionWithGrants,
-  isDelegatedApproval: (context) => pluginAgentDelegations.isApproved(context),
-  get permissionMode() {
-    return permissionMode;
-  },
-  get permissionGrantsSnapshot() {
-    return permissionGrantsSnapshot;
-  },
-  isChatSessionCancelled,
-  requestApprovalFromRenderer,
-  getApprovalTarget,
-  hasSessionApproval: (socket) => Boolean(socket && sessionApprovedExternalSockets.has(socket)),
-  USER_DENIED_MESSAGE,
-  listPortForwards: () => listActivePortForwards(),
-  sessionService,
+    if (closingTerminalSessions.has(sessionId)) {
+      return { ok: false, error: `Session "${sessionId}" is closing.`, closing: true };
+    }
+    const scopeErr = validateSessionScope(sessionId, chatSessionId, scopedSessionIds);
+    if (scopeErr) {
+      return { ok: false, error: scopeErr };
+    }
+    return null;
+  };
+  const awaitCancellable = (promise) => {
+    const safePromise = Promise.resolve(promise).catch(() => null);
+    return cancelPromise ? Promise.race([safePromise, cancelPromise]) : safePromise;
+  };
+
+  const initialAbort = checkPreflightAbort();
+  if (initialAbort) return initialAbort;
+  if (!terminalWorkerManager?.request || !invokeVaultAgentFn) {
+    return { ok: true, seeded: false };
+  }
+
+  const readiness = await awaitCancellable(queryWorkerShellReadiness(sessionId, "connected"));
+  const afterProbeAbort = checkPreflightAbort();
+  if (afterProbeAbort) return afterProbeAbort;
+  if (!readiness) return { ok: true, seeded: false };
+  if (readiness.ready) return { ok: true, seeded: true };
+  if (
+    readiness.trackedShell !== true
+    || readiness.readiness !== "unknown"
+    || !Number.isFinite(readiness.generation)
+    || readiness.outputPaused
+  ) {
+    return { ok: true, seeded: false };
+  }
+
+  // Ensure the renderer has consumed all worker output tracked up through
+  // `readiness.generation` before capturing the visible buffer; otherwise a
+  // newly-started command (e.g. `cat`) whose echo is still buffered or in
+  // flight to the renderer could leave the old prompt on screen.
+  const drainFn = drainTerminalOutputFn
+    || (typeof terminalWorkerManager?.drainOutputSession === "function"
+      ? require("./terminalBridge.cjs").requestTerminalOutputDrain
+      : null);
+  let outputDrained = false;
+  if (drainFn) {
+    const drainResult = await awaitCancellable(drainFn(sessionId, terminalWorkerManager));
+    const afterDrainAbort = checkPreflightAbort();
+    if (afterDrainAbort) return afterDrainAbort;
+    if (drainResult?.success !== true) {
+      return { ok: true, seeded: false };
+    }
+    outputDrained = true;
+  } else if (readiness.bufferedBytes > 0 || readiness.unackedBytes > 0) {
+    return { ok: true, seeded: false };
+  }
+
+  const visible = await awaitCancellable(handleReadContext({
+    sessionId,
+    chatSessionId,
+    scopedSessionIds,
+    range: "tail",
+    maxLines: 120,
+  }, { includeReadinessContext: true }));
+  const afterReadAbort = checkPreflightAbort();
+  if (afterReadAbort) return afterReadAbort;
+  if (visible?.ok !== true || visible.alternateScreen === true) {
+    return { ok: true, seeded: false };
+  }
+  const seedContext = extractCursorBoundedContextForSeed(visible);
+  if (!seedContext.trim()) {
+    return { ok: true, seeded: false };
+  }
+
+  const seeded = await awaitCancellable(terminalWorkerManager.request(
+    "netcatty:ai:seedIdlePrompt",
+    {
+      sessionId,
+      context: seedContext,
+      expectedGeneration: readiness.generation,
+      outputDrained,
+    },
+    {},
+  ));
+  const afterSeedAbort = checkPreflightAbort();
+  if (afterSeedAbort) return afterSeedAbort;
+  return { ok: true, seeded: seeded?.ok === true && seeded.ready === true };
+}
+
+async function runWorkerPromptRehydrationPreflight({
+  sessionId,
+  chatSessionId,
+  scopedSessionIds,
+}) {
+  if (!chatSessionId && !Array.isArray(scopedSessionIds)) {
+    return { ok: true, seeded: false };
+  }
+  let cancelledDuringPreflight = false;
+  let resolvePreflightCancel = null;
+  let preflightMarker = null;
+  const cancelPromise = new Promise((resolve) => {
+    resolvePreflightCancel = resolve;
+  });
+  if (chatSessionId) {
+    preflightMarker = `__NCMCP_WORKER_PREFLIGHT_${crypto.randomBytes(8).toString("hex")}__`;
+    activePtyExecs.set(preflightMarker, {
+      chatSessionId,
+      cancel: () => {
+        cancelledDuringPreflight = true;
+        resolvePreflightCancel?.(null);
+      },
+    });
+  }
+  try {
+    return await rehydrateWorkerPromptFromVisibleContext({
+      sessionId,
+      chatSessionId,
+      scopedSessionIds,
+      isCancelled: () => cancelledDuringPreflight || isChatSessionCancelled(chatSessionId),
+      cancelPromise,
+    });
+  } finally {
+    if (preflightMarker) {
+      activePtyExecs.delete(preflightMarker);
+    }
+  }
+}
+
+function getSessionService() {
+  if (!sessionService) {
+    const { createSessionService } = require("../capabilities/services/sessionService.cjs");
+    sessionService = createSessionService({
+      validateReconnect: (params = {}) => {
+        const scopeErr = validateSessionScope(params.sessionId, params.chatSessionId, params.scopedSessionIds);
+        if (scopeErr) return { ok: false, error: scopeErr };
+        if (isChatSessionCancelled(params.chatSessionId)) return { ok: false, error: "Chat session is cancelled." };
+        if (permissionMode === "observer") return { ok: false, error: "Recovery is unavailable in observer mode." };
+        if (sessionIdleManager.isClosing(params.sessionId)) return { ok: false, error: "Session is closing." };
+        return { ok: true };
+      },
+      inspectRecovery: async (params, timeoutMs) => {
+        if (typeof invokeVaultAgentFn !== "function") return { ok: false, error: "Session recovery bridge is unavailable." };
+        sessionIdleManager.touch(null, params.sessionId);
+        const state = await invokeVaultAgentFn("session.inspectRecovery", { sessionId: params.sessionId }, { timeoutMs });
+        if (state?.ok !== true) return state;
+        const runtime = sessions?.get(params.sessionId);
+        const meta = getSessionMeta(params.sessionId, params.chatSessionId);
+        const probe = runtime ? {
+          trackedShell: typeof runtime._promptTrackTail === "string",
+          ready: Boolean(getFreshIdlePrompt(runtime) || getVisibleIdlePrompt(runtime)),
+        } : await queryWorkerShellReadiness(params.sessionId, state.status);
+        const trackedShell = Boolean(probe?.trackedShell) && !isNetworkDeviceLikeMeta(meta);
+        // shellReady semantics: transport not connected → false; connected but
+        // the shell is untracked or the probe missed/timed out → null (unknown);
+        // a tracked shell reports its observed readiness. It is advisory for
+        // callers: recovery never writes to the PTY, so an unknown or false
+        // readiness only asks for an inspect_shell step, never blocks.
+        const shellReady = state.status !== "connected" ? false : !probe ? null : trackedShell
+          ? Boolean(probe.ready) : null;
+        return { ...state, shellReady, busy: Boolean(getSessionBusyError(params.sessionId)) };
+      },
+      invokeSessionAgent: (...args) => {
+        if (typeof invokeVaultAgentFn !== "function") {
+          return Promise.resolve({ ok: false, error: "Vault agent bridge is unavailable." });
+        }
+        return invokeVaultAgentFn(...args);
+      },
+      validateClose: (params = {}) => {
+        const scopeErr = validateSessionScope(
+          params.sessionId,
+          params.chatSessionId,
+          params.scopedSessionIds,
+        );
+        if (scopeErr) return { ok: false, error: scopeErr };
+        if (sessionIdleManager.isClosing(params.sessionId)) {
+          return { ok: false, error: `Session "${params.sessionId}" is closing.` };
+        }
+        return openedSessionOwnership.validate(params.chatSessionId, params.sessionId);
+      },
+      beforeClose: async (params = {}) => {
+        sessionIdleManager.beginClose(params.sessionId);
+        beginTerminalSessionClose(params.sessionId);
+        cancelBackgroundJobsForTerminalSession(params.sessionId);
+        await cancelWorkerBackgroundJobsForTerminalSession(params.sessionId);
+        await cancelSftpOpsForTerminalSession(params.sessionId);
+      },
+      afterClose: (params = {}, outcome = {}) => {
+        endTerminalSessionClose(params.sessionId);
+        if (outcome.closed) return;
+        if (outcome.notFound) {
+          forgetClosedTerminalSession(params.sessionId);
+          return;
+        }
+        sessionIdleManager.resume(params.sessionId);
+      },
+      onClosed: async (sessionId) => {
+        await settleBackgroundJobsForTerminalSession(sessionId);
+        forgetClosedTerminalSession(sessionId);
+      },
+    });
+  }
+  return sessionService;
+}
+
+let _dispatchCapabilityRpc = null;
+function getDispatchCapabilityRpc() {
+  if (!_dispatchCapabilityRpc) {
+    const { createCapabilityRpcDispatcher } = getCapabilityRpcDispatchMod();
+    _dispatchCapabilityRpc = createCapabilityRpcDispatcher({
+      invokeVaultAgent: (...args) => {
+        if (typeof invokeVaultAgentFn !== "function") {
+          return Promise.resolve({ ok: false, error: "Vault agent bridge is unavailable." });
+        }
+        return invokeVaultAgentFn(...args);
+      },
+      evaluatePermissionWithGrants,
+      isDelegatedApproval: (context) => pluginAgentDelegations.isApproved(context),
+      get permissionMode() {
+        return permissionMode;
+      },
+      get permissionGrantsSnapshot() {
+        return permissionGrantsSnapshot;
+      },
+      isChatSessionCancelled,
+      requestApprovalFromRenderer,
+      getApprovalTarget,
+      hasSessionApproval: (socket) => Boolean(socket && sessionApprovedExternalSockets.has(socket)),
+      USER_DENIED_MESSAGE: getCapabilitiesPolicy().USER_DENIED_MESSAGE,
+      listPortForwards: () => listActivePortForwards(),
+      sessionService: getSessionService(),
   captureHostOpenScope: (chatSessionId) => ({
     ownershipGeneration: openedSessionOwnership.captureGeneration(chatSessionId),
     closeRevision: terminalSessionCloseRevision,
@@ -1795,7 +2095,11 @@ const dispatchCapabilityRpc = createCapabilityRpcDispatcher({
     sessionIdleManager.track(chatSessionId, sessionId);
     return true;
   },
-});
+    });
+  }
+  return _dispatchCapabilityRpc;
+}
+const dispatchCapabilityRpc = (...args) => getDispatchCapabilityRpc()(...args);
 
 /**
  * Validate that a sessionId is allowed in the current scope.
@@ -1890,7 +2194,96 @@ function buildTerminalToolGuidance(toolHints) {
   return "";
 }
 
-async function handleWorkerTerminalExec(params = {}, beforeExecute) {
+/**
+ * Command-safety check for a worker-owned session, run before anything is sent.
+ * Shared by terminal_execute and the terminal_execute_bulk preflight so both
+ * apply the same policy. Returns an error message, or null when allowed.
+ */
+function checkWorkerExecSafety(sessionId, command, chatSessionId) {
+  const meta = getSessionMeta(sessionId, chatSessionId) || {};
+  if (isNetworkDeviceLikeMeta(meta)) return null;
+  // meta.shellType is not reported for remote sessions yet; until it is,
+  // defer the shell-selected default patterns to the terminal worker, which
+  // resolves the shell kind from the live session and idle prompt.
+  const safety = meta.shellType
+    ? checkCommandSafetyForShell(command, meta.shellType)
+    : checkCommandSafetyCommonOnly(command);
+  return safety.blocked ? `Command blocked by safety policy. Pattern: ${safety.matchedPattern}` : null;
+}
+
+/**
+ * Bulk preflight for a worker-owned session. Applies the bridge-side safety check, then asks
+ * the worker to run every other deterministic check (transport, shell kind, shell-aware
+ * blocklist, unsupported local shell, busy background job) without sending anything.
+ */
+/**
+ * No-send check that handleWorkerJobStart would accept this command, for
+ * terminal_start_bulk. Same main-side safety check as a real worker start, then the
+ * worker's job-start precheck (busy, local shell, network/serial, writable PTY,
+ * shell-aware blocklist) without creating a job.
+ */
+async function preflightWorkerJobStart(params = {}, { probe = true } = {}) {
+  const { sessionId, command, chatSessionId } = params;
+  if (!terminalWorkerManager?.request) return { ok: false, error: "Session not found" };
+  const blocked = checkWorkerExecSafety(sessionId, command, chatSessionId || null);
+  if (blocked) return { ok: false, error: blocked };
+  try {
+    const result = await terminalWorkerManager.request("netcatty:ai:jobStart", {
+      sessionId,
+      command,
+      chatSessionId: chatSessionId || null,
+      commandTimeoutMs,
+      sessionMeta: getSessionMeta(sessionId, chatSessionId || null) || {},
+      commandBlocklist,
+      precheck: true,
+      // Before approval the worker must not open any channel to the host.
+      ...(probe ? {} : { probe: false }),
+    }, {});
+    return result && result.ok === false
+      ? { ok: false, error: result.error || "Session does not support background execution" }
+      : { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+async function preflightWorkerExec(params = {}, { probe = true } = {}) {
+  const { sessionId, command, chatSessionId } = params;
+  if (!terminalWorkerManager?.request) return { ok: false, error: "Session not found" };
+  const blocked = checkWorkerExecSafety(sessionId, command, chatSessionId || null);
+  if (blocked) return { ok: false, error: blocked };
+  try {
+    const result = await terminalWorkerManager.request("netcatty:ai:exec", {
+      sessionId,
+      command,
+      chatSessionId: chatSessionId || null,
+      commandTimeoutMs,
+      sessionMeta: getSessionMeta(sessionId, chatSessionId || null) || {},
+      enforceWallTimeout: true,
+      commandBlocklist,
+      precheck: true,
+      // Before approval the worker must not open any channel to the host.
+      ...(probe ? {} : { probe: false }),
+    }, {});
+    return result && result.ok === false
+      ? { ok: false, error: result.error || "Session does not support command execution" }
+      : { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+/** Cancel only the foreground execs a chat has running inside the terminal worker. */
+function cancelWorkerExecsForChat(chatSessionId) {
+  if (!chatSessionId) return;
+  try {
+    terminalWorkerManager?.send?.("netcatty:ai:exec:cancel", { chatSessionId }, {});
+  } catch {
+    // The worker may already be gone.
+  }
+}
+
+async function handleWorkerTerminalExec(params = {}, beforeExecute, options = {}) {
   const { sessionId, command } = params;
   if (!sessionId || !command) throw new Error("sessionId and command are required");
   if (typeof command !== "string" || !command.trim()) {
@@ -1901,23 +2294,25 @@ async function handleWorkerTerminalExec(params = {}, beforeExecute) {
   }
 
   const chatSessionId = params?.chatSessionId || null;
+  const scopedSessionIds = params?.scopedSessionIds;
   const meta = getSessionMeta(sessionId, chatSessionId) || {};
-  if (!isNetworkDeviceLikeMeta(meta)) {
-    // meta.shellType is not reported for remote sessions yet; until it is,
-    // defer the shell-selected default patterns to the terminal worker, which
-    // resolves the shell kind from the live session and idle prompt.
-    const safety = meta.shellType
-      ? checkCommandSafetyForShell(command, meta.shellType)
-      : checkCommandSafetyCommonOnly(command);
-    if (safety.blocked) {
-      return { ok: false, error: `Command blocked by safety policy. Pattern: ${safety.matchedPattern}` };
-    }
+  const metaProtocol = String(meta.protocol || "").toLowerCase();
+  if (metaProtocol === "vnc" || metaProtocol === "rdp") {
+    return {
+      ok: false,
+      error: `Remote desktop (${metaProtocol.toUpperCase()}) sessions do not support terminal command execution.`,
+    };
   }
+  const blockedMessage = checkWorkerExecSafety(sessionId, command, chatSessionId);
+  if (blockedMessage) return { ok: false, error: blockedMessage };
 
   const reservation = reserveSessionExecution(sessionId, "exec");
   if (!reservation.ok) return reservation;
   const sessionToken = reservation.token;
-  const executionLock = beginChatExecution(chatSessionId, sessionId, command);
+  // terminal_execute_bulk holds the per-chat lock once for the whole fan-out.
+  const executionLock = options.chatLockHeld === true
+    ? { ok: true, release() {} }
+    : beginChatExecution(chatSessionId, sessionId, command);
   if (!executionLock.ok) {
     releaseSessionExecution(sessionId, sessionToken);
     return {
@@ -1930,6 +2325,16 @@ async function handleWorkerTerminalExec(params = {}, beforeExecute) {
   }
 
   try {
+    if (!isNetworkDeviceLikeMeta(meta)) {
+      const preflight = await runWorkerPromptRehydrationPreflight({
+        sessionId,
+        chatSessionId,
+        scopedSessionIds,
+      });
+      if (!preflight.ok) {
+        return { ok: false, error: preflight.error };
+      }
+    }
     return await terminalWorkerManager.request("netcatty:ai:exec", {
       sessionId,
       command,
@@ -1961,7 +2366,15 @@ async function handleWorkerJobStart(params = {}, beforeExecute) {
   }
 
   const chatSessionId = params?.chatSessionId || null;
+  const scopedSessionIds = params?.scopedSessionIds;
   const meta = getSessionMeta(sessionId, chatSessionId) || {};
+  const metaProtocol = String(meta.protocol || "").toLowerCase();
+  if (metaProtocol === "vnc" || metaProtocol === "rdp") {
+    return {
+      ok: false,
+      error: `Remote desktop (${metaProtocol.toUpperCase()}) sessions do not support terminal command execution.`,
+    };
+  }
   if (!isNetworkDeviceLikeMeta(meta)) {
     // Same shell-aware deferral as handleWorkerTerminalExec: the terminal
     // worker re-runs the shell-selected defaults on the live session.
@@ -1973,7 +2386,15 @@ async function handleWorkerJobStart(params = {}, beforeExecute) {
     }
   }
 
-  const pendingStart = { chatSessionId, cancelled: false };
+  let resolvePreflightCancel = null;
+  const cancelPromise = new Promise((resolve) => {
+    resolvePreflightCancel = resolve;
+  });
+  const pendingStart = {
+    chatSessionId,
+    cancelled: false,
+    onCancel: () => resolvePreflightCancel?.(null),
+  };
   let pendingForSession = pendingWorkerJobStarts.get(sessionId);
   if (!pendingForSession) {
     pendingForSession = new Set();
@@ -1982,6 +2403,22 @@ async function handleWorkerJobStart(params = {}, beforeExecute) {
   pendingForSession.add(pendingStart);
 
   try {
+    if (!isNetworkDeviceLikeMeta(meta)) {
+      const preflight = await rehydrateWorkerPromptFromVisibleContext({
+        sessionId,
+        chatSessionId,
+        scopedSessionIds,
+        isCancelled: () => pendingStart.cancelled || isChatSessionCancelled(chatSessionId),
+        cancelPromise,
+      });
+      if (!preflight.ok) {
+        return {
+          ok: false,
+          error: preflight.error,
+          ...(preflight.cancelled || preflight.closing ? { status: "cancelled" } : {}),
+        };
+      }
+    }
     const result = await terminalWorkerManager.request("netcatty:ai:jobStart", {
       sessionId,
       command,
@@ -1999,9 +2436,11 @@ async function handleWorkerJobStart(params = {}, beforeExecute) {
         }, {}));
         return { ok: false, error: "Session is closing.", jobId: result.jobId, status: "cancelled" };
       }
+      pruneCompletedWorkerRoutes();
       workerBackgroundJobs.set(result.jobId, {
         chatSessionId: chatSessionId || null,
         sessionId,
+        completedAt: null,
       });
     }
     return result;
@@ -2028,6 +2467,18 @@ function deleteWorkerRoute(jobId, job, via) {
   workerBackgroundJobs.delete(jobId);
 }
 
+// Retain completed worker job routes for BACKGROUND_JOB_RETENTION_MS (matching
+// aiExec.cjs and backgroundJobs.cjs) so subsequent jobPoll/jobStop calls remain
+// idempotent and return the terminal job state rather than "not found".
+function pruneCompletedWorkerRoutes(now = Date.now()) {
+  for (const [jobId, job] of workerBackgroundJobs) {
+    const completedAt = Number(job?.completedAt) || 0;
+    if (completedAt > 0 && now - completedAt > BACKGROUND_JOB_RETENTION_MS) {
+      deleteWorkerRoute(jobId, job, "retention-expired");
+    }
+  }
+}
+
 // Why getWorkerJob/terminalWorkerManager could not serve a poll or stop:
 // the route is gone, the caller's chat scope does not own it, or the worker
 // manager is unavailable. These are different failures and must not share a label.
@@ -2051,6 +2502,7 @@ const WORKER_JOB_NOT_FOUND_ERROR = "Background job not found";
 async function handleWorkerJobPoll(params = {}, beforeExecute) {
   const { jobId, chatSessionId, scopedSessionIds } = params || {};
   if (!jobId) throw new Error("jobId is required");
+  pruneCompletedWorkerRoutes();
   const job = getWorkerJob(jobId, chatSessionId || null);
   if (!job || !terminalWorkerManager?.request) {
     emitJobDiag("job-stop-miss", { jobId, chatSessionId: chatSessionId || null, op: "poll", reason: describeWorkerRouteMiss(jobId) });
@@ -2065,8 +2517,8 @@ async function handleWorkerJobPoll(params = {}, beforeExecute) {
     // The route is still here but the worker no longer knows the job (pruned or restarted).
     emitJobDiag("job-stop-miss", { jobId, chatSessionId: chatSessionId || null, op: "poll", reason: "worker-job-missing" });
   }
-  if (result?.completed) {
-    deleteWorkerRoute(jobId, job, "poll-completed");
+  if (result?.completed && !job.completedAt) {
+    job.completedAt = Date.now();
   }
   return result;
 }
@@ -2074,6 +2526,7 @@ async function handleWorkerJobPoll(params = {}, beforeExecute) {
 async function handleWorkerJobStop(params = {}, beforeExecute) {
   const { jobId, chatSessionId, scopedSessionIds } = params || {};
   if (!jobId) throw new Error("jobId is required");
+  pruneCompletedWorkerRoutes();
   const job = getWorkerJob(jobId, chatSessionId || null);
   if (!job || !terminalWorkerManager?.request) {
     emitJobDiag("job-stop-miss", { jobId, chatSessionId: chatSessionId || null, op: "stop", reason: describeWorkerRouteMiss(jobId) });
@@ -2087,16 +2540,18 @@ async function handleWorkerJobStop(params = {}, beforeExecute) {
     // The route is still here but the worker no longer knows the job (pruned or restarted).
     emitJobDiag("job-stop-miss", { jobId, chatSessionId: chatSessionId || null, op: "stop", reason: "worker-job-missing" });
   }
-  if (result?.completed) {
-    deleteWorkerRoute(jobId, job, "stop-completed");
+  if (result?.completed && !job.completedAt) {
+    job.completedAt = Date.now();
   }
   return result;
 }
 
 async function hasActiveWorkerJobForTerminalSession(sessionId) {
+  pruneCompletedWorkerRoutes();
   const matchingJobs = Array.from(workerBackgroundJobs.entries())
     .filter(([, job]) => job?.sessionId === sessionId);
   for (const [jobId, job] of matchingJobs) {
+    if (job.completedAt) continue;
     if (!terminalWorkerManager?.request) return true;
     try {
       const result = await terminalWorkerManager.request("netcatty:ai:jobPoll", {
@@ -2122,13 +2577,21 @@ function cancelWorkerBackgroundJobsForSession(chatSessionId) {
   if (!chatSessionId) return;
   for (const pendingStarts of pendingWorkerJobStarts.values()) {
     for (const pendingStart of pendingStarts) {
-      if (pendingStart.chatSessionId === chatSessionId) pendingStart.cancelled = true;
+      if (pendingStart.chatSessionId === chatSessionId) {
+        pendingStart.cancelled = true;
+        pendingStart.onCancel?.();
+      }
     }
   }
   for (const [jobId, job] of workerBackgroundJobs) {
     if (job.chatSessionId === chatSessionId) {
       deleteWorkerRoute(jobId, job, "chat-session-cancel");
     }
+  }
+  // If the terminal worker has not been started, no worker-side background jobs
+  // exist; avoid waking a fresh utilityProcess just to send a cancel no-op.
+  if (typeof terminalWorkerManager?.isRunning === "function" && !terminalWorkerManager.isRunning()) {
+    return;
   }
   try {
     terminalWorkerManager?.send?.("netcatty:ai:catty:cancel", { chatSessionId }, {});
@@ -2152,13 +2615,14 @@ async function cancelWorkerBackgroundJobsForTerminalSession(sessionId) {
   if (!sessionId) return;
   for (const pendingStart of pendingWorkerJobStarts.get(sessionId) || []) {
     pendingStart.cancelled = true;
+    pendingStart.onCancel?.();
   }
   const matchingJobs = [];
   const pending = [];
   for (const [jobId, job] of workerBackgroundJobs) {
     if (job.sessionId !== sessionId) continue;
     matchingJobs.push([jobId, job]);
-    if (terminalWorkerManager?.request) {
+    if (!job.completedAt && terminalWorkerManager?.request) {
       pending.push(waitForWorkerCleanup(terminalWorkerManager.request("netcatty:ai:jobStop", {
         jobId,
         sessionId,
@@ -2171,7 +2635,7 @@ async function cancelWorkerBackgroundJobsForTerminalSession(sessionId) {
 }
 
 // Read via the existing renderer bridge and the sidebar's bounded reader.
-async function handleReadContext(params = {}) {
+async function handleReadContext(params = {}, options = {}) {
   const scopedIds = resolveScopedSessionIds(params.chatSessionId, params.scopedSessionIds);
   const sessionId = typeof params.sessionId === "string" && params.sessionId.trim()
     ? params.sessionId.trim()
@@ -2179,6 +2643,14 @@ async function handleReadContext(params = {}) {
   if (!sessionId) return { ok: false, error: "sessionId is required when the scope does not contain exactly one terminal." };
   const scopeError = validateSessionScope(sessionId, params.chatSessionId, params.scopedSessionIds);
   if (scopeError) return { ok: false, error: scopeError };
+  const readMeta = getSessionMeta(sessionId, params.chatSessionId) || {};
+  const readProtocol = String(sessions?.get(sessionId)?.protocol || readMeta.protocol || "").toLowerCase();
+  if (readProtocol === "vnc" || readProtocol === "rdp") {
+    return {
+      ok: false,
+      error: `Remote desktop (${readProtocol.toUpperCase()}) sessions are graphical and do not support terminal_read_context. Use remote_desktop_read_screen instead.`,
+    };
+  }
   if (!invokeVaultAgentFn) return { ok: false, error: "Terminal context reader is unavailable." };
   const ownerId = terminalWorkerManager?.getSessionOwnerWebContentsId?.(sessionId)
     ?? sessions?.get(sessionId)?.webContentsId;
@@ -2186,13 +2658,73 @@ async function handleReadContext(params = {}) {
   if (ownerId != null && (!owner || owner.isDestroyed?.())) {
     return { ok: false, error: "Terminal window is unavailable." };
   }
+  const includeReadinessContext = options?.includeReadinessContext === true;
   const result = await invokeVaultAgentFn("terminal.readContext", {
     sessionId,
     range: params.range,
     startLine: params.startLine,
     maxLines: params.maxLines,
+    ...(includeReadinessContext ? { includeReadinessContext: true } : {}),
   }, { webContents: owner });
   // Scope can change while the renderer drains pending terminal output.
+  const currentScopeError = validateSessionScope(sessionId, params.chatSessionId, params.scopedSessionIds);
+  return currentScopeError ? { ok: false, error: currentScopeError } : result;
+}
+
+function getSessionProtocol(sessionId, chatSessionId) {
+  const meta = getSessionMeta(sessionId, chatSessionId) || {};
+  return String(sessions?.get(sessionId)?.protocol || meta.protocol || "").toLowerCase();
+}
+
+async function handleReadRemoteScreen(params = {}) {
+  const scopedIds = resolveScopedSessionIds(params.chatSessionId, params.scopedSessionIds);
+  let sessionId = typeof params.sessionId === "string" && params.sessionId.trim()
+    ? params.sessionId.trim()
+    : null;
+  if (!sessionId && Array.isArray(scopedIds) && scopedIds.length > 0) {
+    const rdIds = scopedIds.filter((id) => {
+      const protocol = getSessionProtocol(id, params.chatSessionId);
+      return protocol === "vnc" || protocol === "rdp";
+    });
+    if (rdIds.length === 1) {
+      sessionId = rdIds[0];
+    } else if (scopedIds.length === 1) {
+      sessionId = scopedIds[0];
+    }
+  }
+  if (!sessionId) {
+    return {
+      ok: false,
+      error: "sessionId is required when the scope does not contain exactly one remote desktop session.",
+    };
+  }
+  const scopeError = validateSessionScope(sessionId, params.chatSessionId, params.scopedSessionIds);
+  if (scopeError) return { ok: false, error: scopeError };
+  const protocol = getSessionProtocol(sessionId, params.chatSessionId);
+  if (protocol !== "vnc" && protocol !== "rdp") {
+    return {
+      ok: false,
+      error: `Session "${sessionId}" is not a VNC or RDP remote desktop session. Use terminal_read_context for terminal sessions.`,
+    };
+  }
+  if (!invokeVaultAgentFn) {
+    return { ok: false, error: "Remote desktop screen reader is unavailable." };
+  }
+  const ownerId = terminalWorkerManager?.getSessionOwnerWebContentsId?.(sessionId)
+    ?? sessions?.get(sessionId)?.webContentsId;
+  const owner = ownerId == null ? undefined : electronModule?.webContents?.fromId?.(ownerId);
+  if (ownerId != null && (!owner || owner.isDestroyed?.())) {
+    return { ok: false, error: "Remote desktop window is unavailable." };
+  }
+  const result = await invokeVaultAgentFn("remoteDesktop.readScreen", {
+    sessionId,
+    quality: params.quality,
+    cropX: params.cropX,
+    cropY: params.cropY,
+    cropWidth: params.cropWidth,
+    cropHeight: params.cropHeight,
+  }, { webContents: owner });
+  // Scope can change while the renderer captures the canvas frame.
   const currentScopeError = validateSessionScope(sessionId, params.chatSessionId, params.scopedSessionIds);
   return currentScopeError ? { ok: false, error: currentScopeError } : result;
 }
@@ -2207,7 +2739,15 @@ function getBuiltinRpcHandlerRegistry() {
       "attachment.list": handleListAttachments,
       "attachment.read": handleReadAttachment,
       "harness.terminal.read_context": handleReadContext,
+      "harness.remote_desktop.read_screen": handleReadRemoteScreen,
       "terminal.execute": handleExec,
+      // terminal_execute_bulk is intercepted in dispatchCore (preflight, one
+      // fresh approval, fan-out). Reaching the registry means that path was
+      // bypassed, so refuse instead of running unapproved.
+      "terminal.executeBulk": () => ({
+        ok: false,
+        error: "terminal_execute_bulk must be dispatched through the bulk executor.",
+      }),
       "sftp.list": handleSftpList,
       "sftp.read": handleSftpRead,
       "sftp.write": handleSftpWrite,
@@ -2223,6 +2763,13 @@ function getBuiltinRpcHandlerRegistry() {
       "terminal.start": handleJobStart,
       "terminal.poll": handleJobPoll,
       "terminal.stop": handleJobStop,
+      // terminal_start_bulk is intercepted in dispatchCore like terminal_execute_bulk.
+      "terminal.startBulk": () => ({
+        ok: false,
+        error: "terminal_start_bulk must be dispatched through the bulk job starter.",
+      }),
+      "terminal.pollBulk": (params) => getJobBulkHandler().poll(params),
+      "terminal.stopBulk": (params) => getJobBulkHandler().stop(params),
     });
   }
   return builtinRpcHandlerRegistry;
@@ -2243,16 +2790,18 @@ async function dispatchCore(method, params, approvalContext = {}) {
 
   if (!method.startsWith("netcatty/")) {
     const capabilityResult = await dispatchCapabilityRpc(method, params || {}, approvalContext);
-    if (capabilityResult !== UNROUTED) {
+    if (capabilityResult !== getCapabilityRpcDispatchMod().UNROUTED) {
       return capabilityResult;
     }
   }
 
+  const CAPABILITY_SURFACES = getCapabilitySurfaces();
   const capability = getCapabilityByRpcMethod(method, CAPABILITY_SURFACES.BUILTIN);
   const sessionWriteLockId = (capability?.id === "terminal.execute" || capability?.id === "terminal.start")
     ? params?.sessionId
     : null;
   pruneCompletedBackgroundJobs();
+  pruneCompletedWorkerRoutes();
 
   const approvalTarget = getApprovalTarget(params);
   const permission = delegated ? { allowed: !isChatSessionCancelled(params?.chatSessionId), requiresApproval: false }
@@ -2268,6 +2817,18 @@ async function dispatchCore(method, params, approvalContext = {}) {
   }, permissionGrantsSnapshot);
   if (!permission.allowed) {
     return { ok: false, error: permission.error };
+  }
+
+  if (capability?.id === "terminal.executeBulk") {
+    // Plugin-delegated agents never get fan-out execution.
+    if (delegated) return { ok: false, error: "terminal_execute_bulk is not available to this client." };
+    return getExecBulkHandler().run(params, approvalContext, permission);
+  }
+
+  if (capability?.id === "terminal.startBulk" || capability?.id === "terminal.pollBulk" || capability?.id === "terminal.stopBulk") {
+    // Plugin-delegated agents never get fan-out execution.
+    if (delegated) return { ok: false, error: `${capability.surfaces?.builtin?.mcpTool || method} is not available to this client.` };
+    if (capability.id === "terminal.startBulk") return getJobBulkHandler().start(params, approvalContext, permission);
   }
 
   // Validate session scope *first* so out-of-scope callers cannot infer the
@@ -2327,7 +2888,7 @@ async function dispatchCore(method, params, approvalContext = {}) {
         target: approvalTarget,
       });
       if (!approved) {
-        return { ok: false, error: USER_DENIED_MESSAGE };
+        return { ok: false, error: getCapabilitiesPolicy().USER_DENIED_MESSAGE };
       }
     }
     if (
@@ -2570,66 +3131,174 @@ async function handleSetCancelled(params) {
   return applyChatSessionCancelled(chatSessionId, cancelled);
 }
 
-const { createSftpHandlerApi } = require("./mcpServerBridge/sftpHandlers.cjs");
-const sftpHandlerApi = createSftpHandlerApi({
-  get commandTimeoutMs() { return commandTimeoutMs; },
-  get sessions() { return sessions; },
-  get terminalWorkerManager() { return terminalWorkerManager; },
-  sftpBridge, registerSftpOp, setTimeout, clearTimeout, AbortController, Promise, Error,
-  createTransferId: () => require("node:crypto").randomUUID(),
-  reportTransferEvent: (payload) => broadcastApprovalEvent("netcatty:sftp:global-transfer", payload),
-  get transferBridge() { return fileTransferBridge; },
-});
-const {
-  getSessionSftpEncodingStateKey,
-  withSessionBackedSftp,
-  handleSftpList,
-  handleSftpRead,
-  handleSftpWrite,
-  handleSftpDownload,
-  handleSftpUpload,
-  handleSftpMkdir,
-  handleSftpDelete,
-  handleSftpRename,
-  handleSftpStat,
-  handleSftpChmod,
-  handleSftpHome,
-} = sftpHandlerApi;
+let _sftpHandlerApi = null;
+function getSftpHandlerApi() {
+  if (!_sftpHandlerApi) {
+    const { createSftpHandlerApi } = require("./mcpServerBridge/sftpHandlers.cjs");
+    _sftpHandlerApi = createSftpHandlerApi({
+      get commandTimeoutMs() { return commandTimeoutMs; },
+      get sessions() { return sessions; },
+      get terminalWorkerManager() { return terminalWorkerManager; },
+      sftpBridge, registerSftpOp, setTimeout, clearTimeout, AbortController, Promise, Error,
+      createTransferId: () => require("node:crypto").randomUUID(),
+      reportTransferEvent: (payload) => broadcastApprovalEvent("netcatty:sftp:global-transfer", payload),
+      get transferBridge() { return fileTransferBridge; },
+    });
+  }
+  return _sftpHandlerApi;
+}
+const getSessionSftpEncodingStateKey = (...args) => getSftpHandlerApi().getSessionSftpEncodingStateKey(...args);
+const withSessionBackedSftp = (...args) => getSftpHandlerApi().withSessionBackedSftp(...args);
+const handleSftpList = (...args) => getSftpHandlerApi().handleSftpList(...args);
+const handleSftpRead = (...args) => getSftpHandlerApi().handleSftpRead(...args);
+const handleSftpWrite = (...args) => getSftpHandlerApi().handleSftpWrite(...args);
+const handleSftpDownload = (...args) => getSftpHandlerApi().handleSftpDownload(...args);
+const handleSftpUpload = (...args) => getSftpHandlerApi().handleSftpUpload(...args);
+const handleSftpMkdir = (...args) => getSftpHandlerApi().handleSftpMkdir(...args);
+const handleSftpDelete = (...args) => getSftpHandlerApi().handleSftpDelete(...args);
+const handleSftpRename = (...args) => getSftpHandlerApi().handleSftpRename(...args);
+const handleSftpStat = (...args) => getSftpHandlerApi().handleSftpStat(...args);
+const handleSftpChmod = (...args) => getSftpHandlerApi().handleSftpChmod(...args);
+const handleSftpHome = (...args) => getSftpHandlerApi().handleSftpHome(...args);
 
 // ── Handler: exec ──
 
-const { createExecHandlerApi } = require("./mcpServerBridge/execHandlers.cjs");
-const execHandlerApi = createExecHandlerApi({
-  get sessions() { return sessions; },
-  get commandTimeoutMs() { return commandTimeoutMs; },
-  DEFAULT_BACKGROUND_JOB_TIMEOUT_MS, DEFAULT_BACKGROUND_JOB_POLL_INTERVAL_MS, MAX_BACKGROUND_JOB_OUTPUT_CHARS,
-  backgroundJobs, activePtyExecs,
-  debugLog, getSessionMeta, checkCommandSafetyForShell, resolveSessionBlocklistShellKind, reserveSessionExecution, releaseSessionExecution,
-  beginChatExecution, execViaRawPty, execViaPty, execViaChannel, startPtyJob,
-  getFreshIdlePrompt, echoCommandToSession, createBackgroundJobId, storeCompletedJobOutput,
-  serializeBackgroundJob, validateSessionScope, Date, Error,
-});
-const {
-  resolveExecContext,
-  handleExec,
-  handleJobStart,
-  getScopedJob,
-  handleJobPoll,
-  handleJobStop,
-} = execHandlerApi;
-const { createConfigAndCleanupApi } = require("./mcpServerBridge/configAndCleanup.cjs");
-const configAndCleanupApi = createConfigAndCleanupApi({
-  get authToken() { return authToken; },
-  get permissionMode() { return permissionMode; },
-  process, existsSync, path, __dirname, toUnpackedAsarPath, DEBUG_MCP,
-  getScopedSessionIds, scopedMetadata, scopedAttachments, cancelledChatSessions, cancelBackgroundJobsForSession,
-  cancelWorkerBackgroundJobsForSession,
-  cancelWorkerBackgroundJobsForTerminalSession,
-  clearPendingApprovals, cancelSftpOpsForSession, sftpBridge,
-  preserveIdleSessionCleanup: sessionIdleManager.scopeCleared,
-  clearOpenedSessionScope: openedSessionOwnership.clearScope,
-});
-const { resolveMcpServerRuntimeCommand, buildMcpServerConfig, cleanupScopedMetadata } = configAndCleanupApi;
+let _execHandlerApi = null;
+function getExecHandlerApi() {
+  if (!_execHandlerApi) {
+    const { createExecHandlerApi } = require("./mcpServerBridge/execHandlers.cjs");
+    _execHandlerApi = createExecHandlerApi({
+      get sessions() { return sessions; },
+      get commandTimeoutMs() { return commandTimeoutMs; },
+      DEFAULT_BACKGROUND_JOB_TIMEOUT_MS, DEFAULT_BACKGROUND_JOB_POLL_INTERVAL_MS, MAX_BACKGROUND_JOB_OUTPUT_CHARS,
+      backgroundJobs, activePtyExecs,
+      debugLog, getSessionMeta, checkCommandSafetyForShell, checkCommandSafetyCommonOnly, resolveSessionBlocklistShellKind, reserveSessionExecution, releaseSessionExecution,
+      beginChatExecution, execViaRawPty, execViaPty, execViaChannel, startPtyJob,
+      getFreshIdlePrompt, echoCommandToSession, createBackgroundJobId, storeCompletedJobOutput,
+      serializeBackgroundJob, validateSessionScope, Date, Error,
+    });
+  }
+  return _execHandlerApi;
+}
+const resolveExecContext = (...args) => getExecHandlerApi().resolveExecContext(...args);
+const preflightExec = (...args) => getExecHandlerApi().preflightExec(...args);
+const preflightJobStart = (...args) => getExecHandlerApi().preflightJobStart(...args);
+const handleExec = (...args) => getExecHandlerApi().handleExec(...args);
+const handleJobStart = (...args) => getExecHandlerApi().handleJobStart(...args);
+const getScopedJob = (...args) => getExecHandlerApi().getScopedJob(...args);
+const handleJobPoll = (...args) => getExecHandlerApi().handleJobPoll(...args);
+const handleJobStop = (...args) => getExecHandlerApi().handleJobStop(...args);
+
+// terminal_execute_bulk: validate every target, ask once, then fan out.
+function execOnSessionForBulk(params, executionContext) {
+  // Mirrors dispatchCore: sessions not in the main-process map live in the terminal worker.
+  if (!sessions?.get?.(params.sessionId)) {
+    return handleWorkerTerminalExec(params, executionContext.beforeExecute, { chatLockHeld: true });
+  }
+  return handleExec(params, executionContext);
+}
+let _execBulkHandler = null;
+function getExecBulkHandler() {
+  if (!_execBulkHandler) {
+    const { createExecBulkHandler } = require("./mcpServerBridge/execBulk.cjs");
+    const { USER_DENIED_MESSAGE, CHAT_SESSION_CANCELLED_MESSAGE } = getCapabilitiesPolicy();
+    _execBulkHandler = createExecBulkHandler({
+      getSessions: () => sessions,
+      getSessionMeta,
+      validateSessionScope,
+      closingTerminalSessions,
+      getSessionBusyError,
+      pendingSessionWriteApprovals,
+      getActiveChatExecution,
+      beginChatExecution,
+      isChatSessionCancelled,
+      preflightMainExec: preflightExec,
+      preflightWorkerExec,
+      execOnSession: execOnSessionForBulk,
+      requestApproval: requestApprovalFromRenderer,
+      sessionIdleManager,
+      getCommandTimeoutMs: () => commandTimeoutMs,
+      getLivePermission: (params) => evaluateRpcPermission({
+        rpcMethod: "netcatty/execBulk",
+        surface: getCapabilitySurfaces().BUILTIN,
+        permissionMode,
+        params,
+        context: { chatSessionCancelled: isChatSessionCancelled(params?.chatSessionId) },
+      }),
+      cancelExecsForChat: (chatSessionId) => {
+        cancelPtyExecsForSession(chatSessionId);
+        cancelWorkerExecsForChat(chatSessionId);
+      },
+      USER_DENIED_MESSAGE,
+      CHAT_SESSION_CANCELLED_MESSAGE,
+      debugLog,
+    });
+  }
+  return _execBulkHandler;
+}
+// terminal_start_bulk / terminal_poll_bulk / terminal_stop_bulk: background jobs on many sessions.
+let _jobBulkHandler = null;
+function getJobBulkHandler() {
+  if (!_jobBulkHandler) {
+    const { createJobBulkHandler } = require("./mcpServerBridge/jobBulk.cjs");
+    const { USER_DENIED_MESSAGE, CHAT_SESSION_CANCELLED_MESSAGE } = getCapabilitiesPolicy();
+    _jobBulkHandler = createJobBulkHandler({
+      getSessions: () => sessions,
+      getSessionMeta,
+      validateSessionScope,
+      closingTerminalSessions,
+      getSessionBusyError,
+      pendingSessionWriteApprovals,
+      isChatSessionCancelled,
+      preflightMainJobStart: preflightJobStart,
+      preflightWorkerJobStart,
+      // Mirrors dispatchCore: sessions not in the main-process map live in the terminal worker.
+      startJobOnSession: (params, beforeExecute) => (sessions?.get?.(params.sessionId)
+        ? handleJobStart(params, { beforeExecute })
+        : handleWorkerJobStart(params, beforeExecute)),
+      pollJob: (params) => (workerBackgroundJobs.has(params.jobId)
+        ? handleWorkerJobPoll(params)
+        : handleJobPoll(params)),
+      stopJob: (params) => (workerBackgroundJobs.has(params.jobId)
+        ? handleWorkerJobStop(params)
+        : handleJobStop(params)),
+      requestApproval: requestApprovalFromRenderer,
+      sessionIdleManager,
+      getLivePermission: (params) => evaluateRpcPermission({
+        rpcMethod: "netcatty/jobStartBulk",
+        surface: getCapabilitySurfaces().BUILTIN,
+        permissionMode,
+        params,
+        context: { chatSessionCancelled: isChatSessionCancelled(params?.chatSessionId) },
+      }),
+      USER_DENIED_MESSAGE,
+      CHAT_SESSION_CANCELLED_MESSAGE,
+    });
+  }
+  return _jobBulkHandler;
+}
+let _configAndCleanupApi = null;
+function getConfigAndCleanupApi() {
+  if (!_configAndCleanupApi) {
+    const { createConfigAndCleanupApi } = require("./mcpServerBridge/configAndCleanup.cjs");
+    _configAndCleanupApi = createConfigAndCleanupApi({
+      get authToken() { return authToken; },
+      get permissionMode() { return permissionMode; },
+      process, existsSync, path, __dirname, toUnpackedAsarPath, DEBUG_MCP,
+      getScopedSessionIds, scopedMetadata, scopedAttachments, cancelledChatSessions, cancelBackgroundJobsForSession,
+      cancelWorkerBackgroundJobsForSession,
+      cancelWorkerBackgroundJobsForTerminalSession,
+      clearPendingApprovals, cancelSftpOpsForSession, sftpBridge,
+      get terminalWorkerManager() { return terminalWorkerManager; },
+      preserveIdleSessionCleanup: sessionIdleManager.scopeCleared,
+      clearOpenedSessionScope: openedSessionOwnership.clearScope,
+    });
+  }
+  return _configAndCleanupApi;
+}
+const resolveMcpServerRuntimeCommand = (...args) => getConfigAndCleanupApi().resolveMcpServerRuntimeCommand(...args);
+const buildMcpServerConfig = (...args) => getConfigAndCleanupApi().buildMcpServerConfig(...args);
+const cleanupScopedMetadata = (...args) => getConfigAndCleanupApi().cleanupScopedMetadata(...args);
 
 function cleanup() {
   pluginAgentDelegations.shutdown();
@@ -2689,6 +3358,7 @@ module.exports = {
   getScopedSessionIds,
   getOrCreateHost,
   ensureCliDiscoveryFile,
+  ensureCliDiscoveryFileAsync,
   buildMcpServerConfig,
   activePtyExecs,
   cancelBackgroundJobsForSession,
@@ -2719,6 +3389,7 @@ module.exports = {
   reserveSessionExecution,
   releaseSessionExecution,
   getSessionBusyError,
+  rehydrateWorkerPromptForExec: runWorkerPromptRehydrationPreflight,
   dispatchBuiltinRpc: dispatch,
   EXTERNAL_MCP_CHAT_SESSION_ID,
 };

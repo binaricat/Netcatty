@@ -17,7 +17,7 @@
 
 <p align="center">
   Electron、React、xterm.js で構築された機能豊富な SSH ワークスペース。<br/>
-  🔥 内蔵 AI Agent · 分割ターミナル · Vault ビュー · SFTP ワークフロー · カスタムテーマ — すべてが一つに。
+  🔥 内蔵 AI Agent · 🧩 プラグインシステム · 分割ターミナル · Vault ビュー · SFTP ワークフロー · カスタムテーマ — すべてが一つに。
 </p>
 
 <p align="center">
@@ -38,15 +38,49 @@
   <a href="https://github.com/sponsors/binaricat"><img src="https://img.shields.io/badge/GitHub-Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" height="28" alt="GitHub でスポンサーになる"></a>
   &nbsp;
   <a href="https://ko-fi.com/binaricat"><img src="https://img.shields.io/badge/Ko--fi-Support-29abe0?style=for-the-badge&logo=kofi&logoColor=white" height="28" alt="Ko-fi でサポート"></a>
+  &nbsp;
+  <a href="docs/assets/readme/wechat-group.jpg"><img src="https://img.shields.io/badge/WeChat-Official%20Group-07C160?style=for-the-badge&logo=wechat&logoColor=white" height="28" alt="公式 WeChat グループに参加"></a>
 </p>
 
 <p align="center">
   <a href="./README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.ja-JP.md">日本語</a>
 </p>
 
+> **お知らせ：** プラグインシステムおよび現在の公式プラグイン（Netcatty Database、Netcatty Monitor）は、まだ不安定な段階にあります。ご利用の際はご注意ください。問題があればいつでも [Issue を作成](https://github.com/binaricat/Netcatty/issues)してください。できるだけ早く対応します。詳しくは[お知らせ](https://github.com/binaricat/Netcatty/discussions/4554)をご覧ください。
+
 ---
 
 <img width="3358" height="1984" alt="image" src="docs/assets/readme/overview.webp" />
+
+---
+
+<a name="sponsors"></a>
+# ❤️ スポンサー
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">
+        <img src="docs/assets/sponsors/hualong-card.png" alt="HuaLongAI" width="175" />
+      </a>
+    </td>
+    <td>
+      本プロジェクトをご支援いただいている <strong>HuaLongAI（華龍算力）</strong> に感謝いたします！<br />
+      HuaLongAI は Codex、DeepSeek、Claude シリーズモデルを中心に提供する安定かつ高効率な API リレーサービスです。100% 公式ソース直結・高可用性（平均 SLA 99.2% 以上）で、トークン単位の明細を 1 件ずつ検証できる透明な課金体系と法人契約・請求書発行に対応しています。<a href="https://netcatty.hualong-ai.com/" target="_blank">こちらから登録すると $2 の専用無料クレジットをプレゼント</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">
+        <img src="docs/assets/sponsors/zhenapi-card.png" alt="ZhenAPI" width="175" />
+      </a>
+    </td>
+    <td>
+      本プロジェクトをご支援いただいている <strong>ZhenAPI（真API）</strong> に感謝いたします！<br />
+      ZhenAPI（真API）は Claude、Codex/GPT、Gemini、Grok、DeepSeek の公式フルモデルに一括接続できるエンタープライズ向け AI API ゲートウェイです（GPT 最大 93% OFF、Claude 最大 86% OFF）。公式料金との並列比較、改変なしの純正モデル提供、コード・ログ保存なし、エラー時課金ゼロ、残高無期限、法人契約・請求書発行に対応しています。<a href="https://zhenapi.ai/p/netcatty" target="_blank">こちらから登録して Netcatty 限定 ¥5 無料クレジット（＋コミュニティ参加で ¥3）を受け取る</a>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -79,9 +113,34 @@ Catty Agent にサーバーの健全性チェックを依頼すると、適切�
 
 ---
 
+<a name="plugin-system"></a>
+# 🧩 プラグインシステム — Netcatty を安全に拡張
+
+> **お知らせ：** プラグインシステムおよび現在の公式プラグイン（Netcatty Database、Netcatty Monitor）は、まだ不安定な段階にあります。ご利用の際はご注意ください。問題があればいつでも [Issue を作成](https://github.com/binaricat/Netcatty/issues)してください。できるだけ早く対応します。詳しくは[お知らせ](https://github.com/binaricat/Netcatty/discussions/4554)をご覧ください。
+
+> **SSH 鍵やホストレンダラーを公開することなく機能を追加できます。** Netcatty のセキュリティ優先プラグイン基盤は、通常プラグインをオフラインのサンドボックス内で実行し、**ホストレンダリング UI**（Closed Shadow DOM + ネイティブ Monaco、DataGrid、BI/メトリクスチャート、Vault SSH トンネルプロキシ）のみで画面を描画します。
+
+### ✨ 主な特徴
+
+- 🔒 **オフラインサンドボックス & 最小権限モデル** — プラグインは SSH パスワードや秘密鍵に直接アクセスできず、すべての機能はホスト管理の **許可 / 毎回確認 / 拒否** ポリシーを経由します。
+- 🖥️ **ホストネイティブ IDE コンポーネント** — `@netcatty/plugin-sdk` を使い、React または DOM で Vault ページ、ターミナルサイドバー、モーダルを構築できます。
+- 🗄️ **公式プラグインをすぐ導入** — **設定 → プラグイン** から [**Netcatty Database**](https://netcatty.app/en/plugins/netcatty-database)（113 エンジン対応 SQL IDE・Catty Agent・BI ダッシュボード）や [**Netcatty Monitor**](https://netcatty.app/en/plugins/netcatty-monitor)（エージェントレス SSH サーバー監視・Monaco ライブ可視化ログ）をワンクリック導入できます。
+- 🚀 **柔軟な配布と自動更新チェック** — 内蔵の**公式マーケットプレイス**（`plugins.netcatty.app`）、GitHub Release からの直接インストール、ローカル `.ncpkg` インポート、自社ホスト静的ソースに対応します。
+
+### 🔗 関連リンク & ガイド
+
+- 🛒 [**公式プラグインマーケットプレイス**](https://netcatty.app/en/plugins) — 公式・コミュニティプラグインを閲覧
+- 📖 [**プラグイン基盤概要**](https://netcatty.app/en/docs/plugins-overview) — サンドボックス設計・ホストレンダリング UI・権限モデル
+- 🛠️ [**プラグイン開発ガイド**](https://netcatty.app/en/docs/plugins-development) — プロジェクト作成・UI 実装・権限宣言・`.ncpkg` パッケージング
+- 📤 [**マーケットプレイス公開・提出ガイド**](https://netcatty.app/en/docs/plugins-marketplace) — GitHub Release 規約と公式カタログ PR 手順（[`binaricat/netcatty-plugins`](https://github.com/binaricat/netcatty-plugins)）
+
+---
+
 # 目次 <!-- omit in toc -->
 
+- [❤️ スポンサー](#sponsors)
 - [🔥 Catty Agent — AI パートナー](#catty-agent)
+- [🧩 プラグインシステム](#plugin-system)
 - [Netcatty とは](#netcatty-とは)
 - [なぜ Netcatty](#なぜ-netcatty)
 - [機能](#機能)
@@ -94,6 +153,7 @@ Catty Agent にサーバーの健全性チェックを依頼すると、適切�
 - [はじめに](#はじめに)
 - [ビルドとパッケージ](#ビルドとパッケージ)
 - [技術スタック](#技術スタック)
+- [コミュニティ](#コミュニティ)
 - [コントリビューション](#コントリビューション)
 - [コントリビューター](#コントリビューター)
 - [Star 履歴](#star-履歴)
@@ -141,6 +201,7 @@ Catty Agent にサーバーの健全性チェックを依頼すると、適切�
 ### 📁 SFTP + 内蔵エディタ
 - **ファイル作業** — ドラッグ＆ドロップでアップロード/ダウンロード
 - **その場で編集** — 内蔵エディタで小さな修正を素早く
+- **リモート圧縮** — ファイルやフォルダーを1つ以上選び、右クリックの **Compress...** から、表示された保存先に名前を指定して `.tar.gz` または `.zip` アーカイブを作成できます。サーバーには選択した形式に対応する `tar`/`gzip` または `zip` が必要です。
 
 ### 🎨 パーソナライズ
 - **カスタムテーマ** — UI の見た目を好みに調整
@@ -322,6 +383,17 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 | SSH/SFTP | ssh2, ssh2-sftp-client |
 | PTY | node-pty |
 | アイコン | Lucide React |
+
+---
+
+<a name="コミュニティ"></a>
+# 💬 コミュニティ
+
+WeChat で QR コードをスキャンして **Netcatty 公式ユーザーグループ** に参加し、フィードバックやプラグインの話題を共有しましょう：
+
+<p align="center">
+  <img src="docs/assets/readme/wechat-group.jpg" alt="Netcatty 公式 WeChat グループ QR コード" width="260" />
+</p>
 
 ---
 

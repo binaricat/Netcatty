@@ -3,23 +3,19 @@ import { getCommandBasename, isPathLikeCommand } from './shared/pathLikeCommand'
 
 export { isPathLikeCommand, getCommandBasename };
 
-export type ManagedAgentKey = 'codex' | 'claude' | 'copilot' | 'cursor' | 'codebuddy' | 'opencode' | 'grok' | 'mimo';
+export type ManagedAgentKey = 'codex' | 'claude' | 'copilot' | 'agy' | 'cursor' | 'opencode' | 'grok' | 'codebuddy' | 'mimo';
 
 const MANAGED_AGENT_META: Record<ManagedAgentKey, { commandNames: string[]; sdkBackend: string }> = {
   codex: { commandNames: ['codex'], sdkBackend: 'codex' },
   claude: { commandNames: ['claude'], sdkBackend: 'claude' },
   copilot: { commandNames: ['copilot'], sdkBackend: 'copilot' },
+  agy: { commandNames: ['agy'], sdkBackend: 'agy' },
   cursor: { commandNames: ['cursor'], sdkBackend: 'cursor' },
-  codebuddy: { commandNames: ['codebuddy'], sdkBackend: 'codebuddy' },
   opencode: { commandNames: ['opencode'], sdkBackend: 'opencode' },
   grok: { commandNames: ['grok'], sdkBackend: 'grok' },
+  codebuddy: { commandNames: ['codebuddy'], sdkBackend: 'codebuddy' },
   mimo: { commandNames: ['mimo'], sdkBackend: 'mimo' },
 };
-
-function matchesPrimaryCliBasename(command: string | undefined, agentKey: ManagedAgentKey): boolean {
-  const basename = getCommandBasename(command);
-  return basename === agentKey || basename.startsWith(`${agentKey}.`);
-}
 
 export function isSettingsManagedDiscoveredAgent(
   agent: Pick<DiscoveredAgent, 'command'>,
@@ -27,6 +23,7 @@ export function isSettingsManagedDiscoveredAgent(
   return agent.command === 'codex'
     || agent.command === 'claude'
     || agent.command === 'copilot'
+    || agent.command === 'agy'
     || agent.command === 'cursor'
     || agent.command === 'codebuddy'
     || agent.command === 'opencode'
@@ -58,30 +55,6 @@ export function getExternalAgentSdkBackend(
   agent: Pick<ExternalAgentConfig, 'sdkBackend' | 'acpCommand'> | undefined,
 ): string | undefined {
   return agent?.sdkBackend || agent?.acpCommand || undefined;
-}
-
-export function getManagedAgentStoredPath(
-  agents: ExternalAgentConfig[],
-  agentKey: ManagedAgentKey,
-): string | null {
-  const managedId = `discovered_${agentKey}`;
-  const preferredAgent = agents.find(
-    (agent) =>
-      agent.id === managedId &&
-      isPathLikeCommand(agent.command) &&
-      matchesPrimaryCliBasename(agent.command, agentKey),
-  );
-  if (preferredAgent) {
-    return preferredAgent.command;
-  }
-
-  const fallbackAgent = agents.find(
-    (agent) =>
-      matchesManagedAgentConfig(agent, agentKey) &&
-      isPathLikeCommand(agent.command) &&
-      matchesPrimaryCliBasename(agent.command, agentKey),
-  );
-  return fallbackAgent?.command ?? null;
 }
 
 export function getManualAgentCommand(

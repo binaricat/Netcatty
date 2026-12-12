@@ -53,6 +53,12 @@ test("disabled plugin runtime keeps passive host integration channels quiet", as
   assert.deepEqual(await ipcMain.handlers.get(CHANNELS.terminalProviders)({}, {}), []);
   assert.deepEqual(await ipcMain.handlers.get(CHANNELS.terminalSessionEvent)({}, {}), []);
   assert.deepEqual(await ipcMain.handlers.get(CHANNELS.extensionProviders)({}, {}), []);
+  assert.equal(await ipcMain.handlers.get(CHANNELS.themeCatalog)({}), null);
+  assert.equal(await ipcMain.handlers.get(CHANNELS.interactionReady)({}, { ready: true }), false);
+  assert.equal(await ipcMain.handlers.get(CHANNELS.permissionReady)({}, { ready: true }), false);
+  assert.equal(await ipcMain.handlers.get(CHANNELS.terminalTarget)({}, { sessionId: "s1" }), null);
+  assert.equal(await ipcMain.handlers.get(CHANNELS.aiHostReady)({}, true), false);
+  assert.equal(await ipcMain.handlers.get(CHANNELS.agentHostReady)({}, true), false);
   assert.equal(await ipcMain.handlers.get(CHANNELS.credentialCatalogUpdate)({}, { entries: [] }), 0);
   assert.equal(await ipcMain.handlers.get(CHANNELS.setScopeCatalog)({}, {}), null);
   assert.deepEqual(await ipcMain.handlers.get(CHANNELS.getScopeCatalog)({}, {}), {
@@ -61,6 +67,23 @@ test("disabled plugin runtime keeps passive host integration channels quiet", as
     session: [],
     device: [{ id: "device", label: "This device" }],
   });
+
+  // Untrusted frame on permissionReady is still rejected even when disabled.
+  await assert.rejects(
+    ipcMain.handlers.get(CHANNELS.permissionReady)({ sender: { mainFrame: {} }, senderFrame: {} }, { ready: true }),
+    /Untrusted permission UI frame/,
+  );
+
+  // Untrusted senders on disabled fallback channels are still rejected.
+  const untrustedIpc = createIpcMain();
+  registerPluginBridge(untrustedIpc, {
+    manager: null,
+    env: {},
+    isTrustedSender: () => false,
+  });
+  for (const ch of [CHANNELS.interactionReady, CHANNELS.permissionReady, CHANNELS.terminalTarget, CHANNELS.aiHostReady, CHANNELS.agentHostReady]) {
+    await assert.rejects(untrustedIpc.handlers.get(ch)({}, {}), /Untrusted plugin management sender/);
+  }
 });
 
 test("plugin management bridge fails closed when the host manager is unavailable", async () => {
@@ -121,6 +144,29 @@ test("author presentation is a trusted-app-only route and forwards no invented a
   assert.deepEqual(calls, []);
   const result = await ipcMain.handlers.get(CHANNELS.author)({ senderFrame: { url: "app://netcatty/index.html" } }, payload);
   assert.equal(result.officialMaintained, false); assert.deepEqual(calls, [payload]);
+});
+
+test("catalog brand icon route is trusted-app-only and forwards id, selectionToken, and sourceId", async () => {
+  const ipcMain = createIpcMain();
+  const calls = [];
+  registerPluginBridge(ipcMain, {
+    manager: { initialize: async () => {} },
+    isTrustedSender: createTrustedPluginBridgeSender({ devServerUrl: "http://localhost:5173" }),
+    catalogService: {
+      brandIcon: async (id, selectionToken, sourceId) => {
+        calls.push({ id, selectionToken, sourceId });
+        return { light: "data:image/png;base64,YQ==", dark: "data:image/png;base64,Yg==" };
+      },
+    },
+  });
+  const payload = { id: "com.binaricat.netcatty-database", selectionToken: "a".repeat(64), sourceId: "official" };
+  for (const url of ["netcatty-plugin://plugin-runtime/index.html", "https://attacker.invalid/"]) {
+    await assert.rejects(ipcMain.handlers.get(CHANNELS.catalogBrandIcon)({ senderFrame: { url } }, payload), /Untrusted/);
+  }
+  assert.deepEqual(calls, []);
+  const result = await ipcMain.handlers.get(CHANNELS.catalogBrandIcon)({ senderFrame: { url: "app://netcatty/index.html" } }, payload);
+  assert.deepEqual(result, { light: "data:image/png;base64,YQ==", dark: "data:image/png;base64,Yg==" });
+  assert.deepEqual(calls, [payload]);
 });
 
 test("plugin Vault credential catalog updates only through the trusted host bridge", async () => {
@@ -1768,4 +1814,56 @@ test("policy edits require trusted UI and the exact source/version/policy revisi
   assert.equal(await edit({ trusted: true }, { ...payload, policyRevision: engine.getPolicyRevision(plugin) }), true);
   assert.equal(mode, "allow");
   engine.shutdown();
+});
+
+test("GitHub management IPC rejects untrusted senders before initialization or retrieval", async () => {
+  let initialized = 0;
+  const ipcMain = createIpcMain();
+  registerPluginBridge(ipcMain, {
+    manager: { initialize: async () => { initialized++; } },
+    isTrustedSender: () => false,
+  });
+  for (const channel of [CHANNELS.githubPrepare, CHANNELS.githubInstall, CHANNELS.githubDiscard]) {
+    assert.equal(typeof ipcMain.handlers.get(channel), 'function');
+    await assert.rejects(ipcMain.handlers.get(channel)({ sender: {} }, { repository: 'owner/repo', token: 'unknown' }), /Untrusted plugin management sender/);
+  }
+  assert.equal(initialized, 0);
+});
+
+test("plugin view badges IPC lists current badges passively, rejects untrusted senders, and broadcasts updates", async () => {
+  const { PluginViewBadgeService } = require("./viewBadgeService.cjs");
+  const ipcMain = createIpcMain();
+  const broadcasts = [];
+  const viewBadgeService = new PluginViewBadgeService();
+  registerPluginBridge(ipcMain, {
+    manager: { initialize: async () => {} },
+    isTrustedSender: (event) => event?.trusted === true,
+    viewBadgeService,
+    broadcast: (channel, payload) => broadcasts.push([channel, payload]),
+  });
+
+  const listHandler = ipcMain.handlers.get(CHANNELS.viewBadges);
+  assert.equal(typeof listHandler, "function");
+  await assert.rejects(listHandler({ trusted: false }), /Untrusted/);
+  assert.deepEqual(await listHandler({ trusted: true }), []);
+
+  viewBadgeService.setBadge(
+    { viewId: "com.example.monitor.workbench", count: 3, tone: "warning", tooltip: "3 alerts" },
+    {
+      pluginId: "com.example.monitor",
+      runtimeId: "rt-1",
+      manifest: {
+        id: "com.example.monitor",
+        contributes: {
+          views: [{ id: "com.example.monitor.workbench", title: "Monitor", location: "vault-page" }],
+        },
+      },
+    },
+  );
+  assert.equal(broadcasts.length, 1);
+  assert.equal(broadcasts[0][0], CHANNELS.viewBadgesChanged);
+  assert.equal(broadcasts[0][1].length, 1);
+  assert.equal(broadcasts[0][1][0].count, 3);
+  assert.equal((await listHandler({ trusted: true }))[0].tone, "warning");
+  viewBadgeService.shutdown();
 });

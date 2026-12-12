@@ -31,3 +31,13 @@ test("terminal popups wait for app-lock initialization before starting a termina
     /allowTerminalStart=\{appLock\.initialized\s*&&\s*!appLock\.locked\}/,
   );
 });
+
+test("lazy routes gated by AppLockGate report rendererReady after mounting", () => {
+  const appSource = readComponentSource("../App.tsx");
+  const settingsPage = readComponentSource("./SettingsPage.tsx");
+  const trayPanel = readComponentSource("./TrayPanel.tsx");
+
+  assert.match(appSource, /\buseReportRendererReady\s*\(\)/);
+  assert.match(settingsPage, /<ReportRendererReady\s*\/>/);
+  assert.match(trayPanel, /<ReportRendererReady\s*\/>/);
+});

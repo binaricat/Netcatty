@@ -8,19 +8,20 @@ import ru from "./ru.ts";
 import zhCN from "./zh-CN.ts";
 import zhTW from "./zh-TW.ts";
 
-// Locales that are not at full key parity with `en` yet. They are tracked here
-// so the remaining debt stays visible instead of silently rendering in English
-// through the `DEFAULT_UI_LOCALE` fallback in `I18nProvider.resolveMessage`.
-// Move a locale out of this list once it covers every `en` key.
-const LOCALES_PENDING_PARITY = ["ru", "zh-CN", "zh-TW"] as const;
-
 const hasKey = (messages: Record<string, string>, key: string) =>
   Object.hasOwn(messages, key);
 
 const interpolationTokens = (value: string) =>
-  [...value.matchAll(/\{\{\s*\w+\s*\}\}|\{\s*\w+\s*\}/g)]
+  [...value.matchAll(/\{\{\s*[^}]+\s*\}\}|\{\s*\w+\s*\}/g)]
     .map((match) => match[0].replace(/[{}]/g, "").trim())
     .sort();
+
+test("interpolationTokens reads the :default placeholder form", () => {
+  assert.deepEqual(interpolationTokens("{{name}} or {{name:default}}"), [
+    "name",
+    "name:default",
+  ]);
+});
 
 test("es defines every message key that en defines", () => {
   const missing = Object.keys(en).filter((key) => !hasKey(es, key));
@@ -42,22 +43,31 @@ test("es defines no message keys that en does not define", () => {
   );
 });
 
-test("es keeps the same interpolation placeholders as en", () => {
-  const mismatched: string[] = [];
+test("every translated locale keeps the same interpolation placeholders as en", () => {
+  const locales = [
+    { name: "es", messages: es },
+    { name: "ru", messages: ru },
+    { name: "zh-CN", messages: zhCN },
+    { name: "zh-TW", messages: zhTW },
+  ];
 
-  for (const key of Object.keys(es)) {
-    if (!hasKey(en, key)) continue;
+  for (const locale of locales) {
+    const mismatched: string[] = [];
 
-    const expected = interpolationTokens(en[key] ?? "").join(",");
-    const actual = interpolationTokens(es[key] ?? "").join(",");
-    if (expected !== actual) mismatched.push(key);
+    for (const key of Object.keys(locale.messages)) {
+      if (!hasKey(en, key)) continue;
+
+      const expected = interpolationTokens(en[key] ?? "").join(",");
+      const actual = interpolationTokens(locale.messages[key] ?? "").join(",");
+      if (expected !== actual) mismatched.push(key);
+    }
+
+    assert.deepEqual(
+      mismatched,
+      [],
+      `${locale.name} changes interpolation placeholders for ${mismatched.length} keys`,
+    );
   }
-
-  assert.deepEqual(
-    mismatched,
-    [],
-    `es changes interpolation placeholders for ${mismatched.length} keys`,
-  );
 });
 
 test("every default shortcut has a label in en and es", () => {
@@ -94,7 +104,7 @@ test("en shortcut labels stay identical to DEFAULT_KEY_BINDINGS", () => {
   }
 });
 
-test("every locale outside the pending list is at full parity with en", () => {
+test("every translated locale defines every message key from en", () => {
   const locales = [
     { name: "es", messages: es },
     { name: "ru", messages: ru },
@@ -103,10 +113,6 @@ test("every locale outside the pending list is at full parity with en", () => {
   ];
 
   for (const locale of locales) {
-    if ((LOCALES_PENDING_PARITY as readonly string[]).includes(locale.name)) {
-      continue;
-    }
-
     const missing = Object.keys(en).filter(
       (key) => !hasKey(locale.messages, key),
     );
@@ -116,5 +122,11 @@ test("every locale outside the pending list is at full parity with en", () => {
       [],
       `${locale.name} is missing ${missing.length} message keys`,
     );
+  }
+});
+
+test("every locale explains the fixed RDP dimension limits", () => {
+  for (const messages of [en, es, ru, zhCN, zhTW]) {
+    assert.match(messages["hostDetails.rdp.dimensionHint"] ?? "", /200.*8192/);
   }
 });

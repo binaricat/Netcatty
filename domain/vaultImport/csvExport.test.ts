@@ -456,6 +456,34 @@ test("CSV round-trips explicit direct proxy mode and still treats an empty Proxy
   assert.equal(literal.hosts[1]?.directProxy, undefined);
 });
 
+test("CSV export writes direct for hosts inheriting group directProxy and preserves host proxy overrides", () => {
+  const groupProxy = { type: "socks5" as const, host: "group.example.com", port: 1080 };
+  const hostProxy = { type: "http" as const, host: "host.example.com", port: 8080 };
+  const hosts: Host[] = [
+    { ...hostDefaults, id: "child-direct", label: "Child Direct", hostname: "child.example.com", group: "Corp/Local" },
+    {
+      ...hostDefaults,
+      id: "child-override",
+      label: "Child Override",
+      hostname: "override.example.com",
+      group: "Corp/Local",
+      proxyConfig: hostProxy,
+    },
+  ];
+  const { csv } = exportHostsToCsvWithStats(hosts, {
+    groupConfigs: [
+      { path: "Corp", proxyConfig: groupProxy },
+      { path: "Corp/Local", directProxy: true },
+    ],
+  });
+  const lines = csv.replace(/^\uFEFF/, "").trimEnd().split("\r\n");
+  const proxyIndex = lines[0].split(",").indexOf("Proxy");
+  const proxyCell = (line: string) => line.split(",")[proxyIndex];
+  assert.equal(proxyCell(lines[1]), "direct");
+  assert.equal(proxyCell(lines[2]), "http://host.example.com:8080");
+  assert.equal(csv.includes("group.example.com"), false);
+});
+
 test("CSV export keeps an empty Proxy cell when only the global default is set", () => {
   publishActiveGlobalDefaultProxyProfileId("global-proxy");
   try {
@@ -854,4 +882,57 @@ test("CSV export/import preserves independent SSH input compatibility choices", 
   assert.deepEqual(imported.hosts.map(host => host.sshInputCompatibility), [false, true]);
   const second = importVaultHostsFromText("csv", exportHostsToCsvWithStats(imported.hosts).csv);
   assert.deepEqual(second.hosts.map(host => host.sshInputCompatibility), [false, true]);
+});
+
+test("CSV export/import round-trips standalone RDP and VNC hosts with default ports and RDP domain", () => {
+  const hosts: Host[] = [
+    {
+      ...hostDefaults,
+      id: "rdp-1",
+      label: "Win Prod",
+      hostname: "10.0.2.10",
+      protocol: "rdp",
+      port: 3389,
+      username: "Administrator",
+      password: "win-password",
+      os: "windows",
+      rdpConfig: { port: 3389, domain: "CORP" },
+    },
+    {
+      ...hostDefaults,
+      id: "vnc-1",
+      label: "KVM Console",
+      hostname: "10.0.2.20",
+      protocol: "vnc",
+      port: 5900,
+      username: "",
+      password: "vnc-password",
+      os: "linux",
+      vncConfig: { port: 5900 },
+    },
+  ];
+
+  const exported = exportHostsToCsvWithStats(hosts);
+  assert.equal(exported.exportedCount, 2);
+  assert.equal(exported.skippedCount, 0);
+
+  const imported = importVaultHostsFromText("csv", exported.csv);
+  assert.equal(imported.hosts.length, 2);
+
+  const rdp = imported.hosts.find((h) => h.protocol === "rdp");
+  const vnc = imported.hosts.find((h) => h.protocol === "vnc");
+  assert.ok(rdp);
+  assert.ok(vnc);
+
+  assert.equal(rdp.port, 3389);
+  assert.equal(rdp.username, "Administrator");
+  assert.equal(rdp.rdpConfig?.domain, "CORP");
+  assert.equal(rdp.os, "windows");
+  assert.equal(rdp.password, "win-password");
+  assert.equal(rdp.authMethod, "password");
+
+  assert.equal(vnc.port, 5900);
+  assert.equal(vnc.username, "");
+  assert.equal(vnc.password, "vnc-password");
+  assert.equal(vnc.authMethod, "password");
 });

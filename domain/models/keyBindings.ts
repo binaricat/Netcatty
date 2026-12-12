@@ -8,10 +8,26 @@ export interface KeyBinding {
   mac: string; // e.g., '⌘+1', '⌘+⌥+arrows'
   pc: string; // e.g., 'Ctrl+1', 'Ctrl+Alt+arrows'
   category: 'tabs' | 'terminal' | 'navigation' | 'app' | 'sftp';
+  /**
+   * Set on a user-added secondary shortcut. The entry shares its action with
+   * the default binding whose id this holds, so it never renders as its own row.
+   */
+  extraOf?: string;
+}
+
+/** One user-added secondary shortcut for a default binding. */
+export interface KeyBindingExtra {
+  mac?: string;
+  pc?: string;
 }
 
 // User's custom key bindings - only stores overrides from defaults
-export type CustomKeyBindings = Record<string, { mac?: string; pc?: string }>;
+export type CustomKeyBindings = Record<string, {
+  mac?: string;
+  pc?: string;
+  /** Additional chords that trigger the same action as the default binding. */
+  extra?: KeyBindingExtra[];
+}>;
 
 // Parse a key string like "⌘ + Shift + K" or "Ctrl + Alt + T" into normalized form
 export const parseKeyCombo = (keyStr: string): { modifiers: string[]; key: string } | null => {
@@ -236,6 +252,22 @@ export const matchesKeyBinding = (e: KeyboardEvent, keyStr: string, isMac: boole
   return eventKey.toLowerCase() === parsedKey.toLowerCase();
 };
 
+/** Every binding that triggers `action`, including user-added secondary chords. */
+export const findBindingsForAction = (
+  bindings: readonly KeyBinding[],
+  action: string,
+): KeyBinding[] => bindings.filter((binding) => binding.action === action);
+
+/** True when any binding of `action` matches the event. */
+export const matchesActionKeyBinding = (
+  e: KeyboardEvent,
+  bindings: readonly KeyBinding[],
+  action: string,
+  isMac: boolean,
+): boolean => findBindingsForAction(bindings, action).some((binding) => (
+  matchesKeyBinding(e, isMac ? binding.mac : binding.pc, isMac)
+));
+
 export const DEFAULT_KEY_BINDINGS: KeyBinding[] = [
   // Tab Management
   { id: 'switch-tab-1-9', action: 'switchToTab', label: 'Switch to Tab [1...9]', mac: '⌘ + [1...9]', pc: 'Ctrl + [1...9]', category: 'tabs' },
@@ -244,6 +276,7 @@ export const DEFAULT_KEY_BINDINGS: KeyBinding[] = [
   { id: 'close-tab', action: 'closeTab', label: 'Close Tab', mac: '⌘ + W', pc: 'Ctrl + W', category: 'tabs' },
   { id: 'close-session', action: 'closeSession', label: 'Close Session Pane', mac: '⌘ + Shift + W', pc: 'Ctrl + Shift + W', category: 'tabs' },
   { id: 'new-tab', action: 'newTab', label: 'New Local Tab', mac: '⌘ + T', pc: 'Ctrl + T', category: 'tabs' },
+  { id: 'reopen-closed-tab', action: 'reopenClosedTab', label: 'Reopen Closed Tab', mac: '⌘ + Shift + T', pc: 'Ctrl + Shift + T', category: 'tabs' },
 
   // Terminal Operations
   { id: 'copy', action: 'copy', label: 'Copy from Terminal', mac: '⌘ + C', pc: 'Ctrl + Shift + C', category: 'terminal' },
@@ -270,6 +303,7 @@ export const DEFAULT_KEY_BINDINGS: KeyBinding[] = [
   { id: 'command-palette', action: 'commandPalette', label: 'Open Command Palette', mac: '⌘ + K', pc: 'Ctrl + K', category: 'app' },
   { id: 'quick-switch', action: 'quickSwitch', label: 'Quick Switch', mac: '⌘ + J', pc: 'Ctrl + J', category: 'app' },
   { id: 'new-workspace', action: 'newWorkspace', label: 'New Workspace', mac: '⌘ + Shift + J', pc: 'Ctrl + Shift + J', category: 'app' },
+  { id: 'add-session-to-workspace', action: 'addSessionToWorkspace', label: 'Add Session to Workspace', mac: '⌘ + N', pc: 'Ctrl + N', category: 'app' },
   { id: 'snippets', action: 'snippets', label: 'Open Snippets', mac: '⌘ + Shift + S', pc: 'Ctrl + Shift + S', category: 'app' },
   { id: 'broadcast', action: 'broadcast', label: 'Switch the Broadcast Mode', mac: '⌘ + B', pc: 'Ctrl + B', category: 'app' },
   { id: 'toggle-side-panel', action: 'toggleSidePanel', label: 'Toggle Side Panel', mac: '⌘ + \\', pc: 'Ctrl + \\', category: 'app' },

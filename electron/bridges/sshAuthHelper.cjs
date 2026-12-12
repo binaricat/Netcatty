@@ -813,43 +813,19 @@ function getSshAgentSocket(identityAgent, context = {}) {
   }
 }
 
-/**
- * Get ssh-agent socket path with async validation (checks Windows service status)
- * @returns {Promise<string|null>}
- */
-async function getAvailableAgentSocket(identityAgent, injected = {}) {
-  const configuredSocket = resolveIdentityAgentPath(identityAgent, injected);
-  if (identityAgent && !configuredSocket) return null;
-  const platform = injected.platform || process.platform;
-  if (platform === "win32") {
-    const socketPath = configuredSocket || WIN_SSH_AGENT_PIPE;
-    const running = isWindowsNamedPipe(socketPath)
-      ? await (injected.windowsPipeConnectable || windowsPipeConnectable)(socketPath)
-      : socketPath === "pageant"
-        ? await (injected.ssh2AgentConnectable || ssh2AgentConnectable)(socketPath)
-        : await (injected.cygwinAgentConnectable || cygwinAgentConnectable)(socketPath);
-    return running ? socketPath : null;
-  }
+async function getAvailableUnixAgentSocket(configuredSocket, injected = {}) {
   const socketPath = getSshAgentSocket(configuredSocket, injected);
   if (!socketPath) return null;
   const running = await (injected.socketAgentConnectable || socketAgentConnectable)(socketPath);
   return running ? socketPath : null;
 }
 
-async function getAvailableForwardingAgentSocket(identityAgent, injected = {}) {
-  const resolveAvailable = injected.getAvailableAgentSocketImpl || getAvailableAgentSocket;
-  const platform = injected.platform || process.platform;
-  const forwardingIdentityAgent = typeof identityAgent === "string"
-    && identityAgent.trim().replace(/^["']|["']$/g, "").trim().toLowerCase() === "none"
-    ? undefined
-    : identityAgent;
-  if (forwardingIdentityAgent || platform !== "darwin") {
-    return resolveAvailable(forwardingIdentityAgent, injected);
-  }
-
+async function discoverDarwinAgentSocket(resolveAvailable, injected = {}) {
   const env = injected.localEnv || process.env;
   const home = injected.homedir || os.homedir();
-  const inheritedCandidates = [env.SSH_AUTH_SOCK, env.SSH_AUTH_SOCKET].filter(Boolean);
+  const inheritedCandidates = [env.SSH_AUTH_SOCK, env.SSH_AUTH_SOCKET]
+    .map((candidate) => (typeof candidate === "string" ? candidate.trim() : ""))
+    .filter(Boolean);
   const candidates = [...new Set([
     ...inheritedCandidates,
     path.join(home, ".bitwarden-ssh-agent.sock"),
@@ -872,6 +848,45 @@ async function getAvailableForwardingAgentSocket(identityAgent, injected = {}) {
   }
 
   return fallbackSocket;
+}
+
+/**
+ * Get ssh-agent socket path with async validation (checks Windows service status)
+ * @returns {Promise<string|null>}
+ */
+async function getAvailableAgentSocket(identityAgent, injected = {}) {
+  const hasIdentityAgent = typeof identityAgent === "string" && identityAgent.trim() !== "";
+  const configuredSocket = resolveIdentityAgentPath(identityAgent, injected);
+  if (hasIdentityAgent && !configuredSocket) return null;
+  const platform = injected.platform || process.platform;
+  if (platform === "win32") {
+    const socketPath = configuredSocket || WIN_SSH_AGENT_PIPE;
+    const running = isWindowsNamedPipe(socketPath)
+      ? await (injected.windowsPipeConnectable || windowsPipeConnectable)(socketPath)
+      : socketPath === "pageant"
+        ? await (injected.ssh2AgentConnectable || ssh2AgentConnectable)(socketPath)
+        : await (injected.cygwinAgentConnectable || cygwinAgentConnectable)(socketPath);
+    return running ? socketPath : null;
+  }
+  if (!hasIdentityAgent && platform === "darwin") {
+    const resolveAvailable = injected.getAvailableAgentSocketImpl || getAvailableUnixAgentSocket;
+    return discoverDarwinAgentSocket(resolveAvailable, injected);
+  }
+  return getAvailableUnixAgentSocket(configuredSocket, injected);
+}
+
+async function getAvailableForwardingAgentSocket(identityAgent, injected = {}) {
+  const resolveAvailable = injected.getAvailableAgentSocketImpl || getAvailableAgentSocket;
+  const platform = injected.platform || process.platform;
+  const trimmedIdentityAgent = typeof identityAgent === "string" ? identityAgent.trim() : "";
+  const forwardingIdentityAgent = trimmedIdentityAgent.replace(/^["']|["']$/g, "").trim().toLowerCase() === "none"
+    ? undefined
+    : (trimmedIdentityAgent || undefined);
+  if (forwardingIdentityAgent || platform !== "darwin") {
+    return resolveAvailable(forwardingIdentityAgent, injected);
+  }
+
+  return discoverDarwinAgentSocket(resolveAvailable, injected);
 }
 
 async function getNativeOpenSshAgentSocket(identityAgent, injected = {}) {
@@ -1658,9 +1673,11 @@ function buildAuthHandler(options) {
       asObjects: true,
     });
   } else if (isAutomatic) {
-    // Automatic normally mirrors the familiar OpenSSH-style order. With MFA
-    // enabled and no saved password, prompt before probing discovered keys so
-    // repeated key attempts cannot exhaust a server's authentication limit.
+    // Automatic normally mirrors the familiar OpenSSH-style order, except a
+    // saved password is tried before discovered default ~/.ssh keys so key
+    // probing cannot exhaust MaxAuthTries first (#4478). With MFA enabled and
+    // no saved password, prompt before probing discovered keys for the same
+    // reason.
     if (requiresMfa && !hasExplicitPassword) {
       authMethods.push({ type: "keyboard-interactive", id: "keyboard-interactive" });
     }
@@ -1675,6 +1692,12 @@ function buildAuthHandler(options) {
         id: "publickey-user"
       });
     }
+    appendPasswordAuthMethods(authMethods, {
+      hasPassword: !!password,
+      skipPasswordMethod,
+      preferKeyboardInteractive: requiresMfa && hasExplicitPassword,
+      asObjects: true,
+    });
     for (const keyInfo of fallbackKeys) {
       authMethods.push({
         type: "publickey",
@@ -1682,12 +1705,6 @@ function buildAuthHandler(options) {
         id: `publickey-default-${keyInfo.keyName}`
       });
     }
-    appendPasswordAuthMethods(authMethods, {
-      hasPassword: !!password,
-      skipPasswordMethod,
-      preferKeyboardInteractive: requiresMfa && hasExplicitPassword,
-      asObjects: true,
-    });
   } else if (isKeyOnly) {
     // Key-only: user key first, then password (if any), then agent/default keys as fallback
 

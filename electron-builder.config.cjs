@@ -1,5 +1,19 @@
 const { moshExtraResources } = require('./scripts/mosh-extra-resources.cjs');
 const { etExtraResources } = require('./scripts/et-extra-resources.cjs');
+const nodeProcess = require('node:process');
+const processEnv = nodeProcess.env;
+const includeWindowsHelloHelper = processEnv.NETCATTY_SKIP_WINDOWS_HELLO_HELPER !== '1';
+
+// IronRDP WASM and the AudioWorklet script are bundled into dist/ by Vite, so
+// exclude source/package copies from app.asar.
+const REMOTE_DESKTOP_DUPLICATE_EXCLUSIONS = [
+    '!node_modules/@netcatty/ironrdp-wasm/**/*',
+    '!node_modules/ironrdp-wasm/**/*',
+    '!packages/netcatty-ironrdp-wasm/**/*',
+    '!scripts/ironrdp-web-patches/**/*',
+    '!scripts/build-ironrdp-wasm.sh',
+    '!public/audio/**/*',
+];
 
 /**
  * @type {import('electron-builder').Configuration}
@@ -55,12 +69,34 @@ module.exports = {
         'dist/**/*',
         'electron/**/*',
         // The Windows Hello helper is shipped once through win.extraResources.
-        // Exclude local per-arch build output from app.asar on every platform.
+        // Exclude both its C++ source and local per-arch build output from app.asar.
         '!electron/bridges/windowsHelloHelper/build/**/*',
-        // Runtime smoke fixtures are built test packages, not host resources.
-        // Keep them out of production ASARs so no example plugin can be
-        // mistaken for an installed or host-trusted package.
+        '!electron/bridges/windowsHelloHelper/NetcattyWindowsHello.cpp',
+        // Packaged builds always run `prebuild` -> `build:preload`, producing
+        // `electron/preload.bundle.cjs` (preferred by preloadPath.cjs). Keep
+        // the unbundled preload sources out of app.asar.
+        '!electron/preload.cjs',
+        '!electron/preload/**/*',
+        // Build-time macOS entitlements plist, dev launcher, and internal docs
+        // are not runtime app files.
+        '!electron/entitlements.mac.plist',
+        '!electron/launch.cjs',
+        '!electron/plugins/distribution/README.md',
+        // Test fixtures, test-only helpers, and dev/CI schema snapshots are not
+        // runtime resources. Keep them out of production ASARs (including plugin
+        // smoke fixtures so no example plugin can be mistaken for an installed package).
         '!electron/plugins/fixtures/**/*',
+        '!electron/**/fixtures/**/*',
+        '!electron/bridges/testSupport/**/*',
+        '!electron/bridges/cliDiscoveryTestIsolation.cjs',
+        '!electron/bridges/sshBridge/serverStatsTestHelpers.cjs',
+        '!electron/bridges/terminalBridge.moshConpty.integration.cjs',
+        '!electron/bridges/aiBridge/codexAppServer/protocol.schema.json',
+        // Build-time vector sources copied from public/ into dist/.
+        '!dist/icon.svg',
+        '!dist/tray-iconTemplate.svg',
+        // macOS-only icon variants are opted back in via mac.files.
+        '!dist/icons/variants/macos/**/*',
         // Main-process terminal flow control reads shared thresholds from here
         // (terminalFlowAck.cjs). Must ship beside electron/ in app.asar.
         'infrastructure/config/terminalFlowConstants.cjs',
@@ -68,7 +104,14 @@ module.exports = {
         // Renderer and Mosh's main-process bootstrap share the same
         // fail-closed prompt classifier at runtime.
         'domain/terminalPromptSecurity.shared.cjs',
+        'domain/terminalInterruptParsing.shared.cjs',
+        'domain/terminalGitChanges.cjs',
+        'domain/programmaticCommandLog.shared.cjs',
+        'domain/terminalLogSanitizer.shared.cjs',
+        'domain/terminalWidthData.shared.cjs',
+        'domain/sdkSessionIdentity.shared.cjs',
         'domain/pluginRuntimePolicy.cjs',
+        'domain/pluginGitHubRepository.cjs',
         'domain/pluginPermissionDescriptions.cjs',
         'domain/pluginThemePack.cjs',
         'domain/pluginRemoteTreePolicy.cjs',
@@ -77,12 +120,13 @@ module.exports = {
         // TypeScript under domain/ is excluded below, so the .cjs must be listed.
         'domain/systemManager/containerRuntime.shared.cjs',
         'domain/singleChannelSshBanner.shared.cjs',
-        'domain/singleChannelSshBanner.shared.mjs',
         'domain/sshServerVendor.mjs',
+        'domain/chatTextFile.shared.mjs',
         // sshAuthHelper.cjs requires this at load. TypeScript under domain/
         // is excluded below, so the shared TOTP runtime must be listed.
         'domain/totp.shared.cjs',
         'domain/totpPrompt.shared.cjs',
+        'domain/sshPublicKey.shared.cjs',
         'lib/**/*.cjs',
         'lib/**/*.json',
         'skills/**/*',
@@ -137,6 +181,52 @@ module.exports = {
         '!node_modules/katex/**/*',
         '!node_modules/shiki/**/*',
         '!node_modules/@shiki/**/*',
+        // @remote-dom/core is bundled into dist/ by Vite for renderer and into
+        // plugin packages at plugin build time; main process never requires it.
+        // Must still be explicitly excluded because workspace @netcatty/plugin-sdk
+        // declares it in dependencies.
+        '!node_modules/@remote-dom/**/*',
+        // IronRDP WASM is bundled for the renderer into dist/ by Vite; exclude
+        // both node_modules and workspace source/build copies so the WASM binary
+        // is not shipped twice in app.asar.
+        ...REMOTE_DESKTOP_DUPLICATE_EXCLUSIONS,
+        // web-streams-polyfill is only a Node < 16.5 fallback inside fetch-blob;
+        // Netcatty requires Node >= 22 / Electron 42 with native Web Streams.
+        '!node_modules/web-streams-polyfill/**/*',
+        // tar-stream and events-universal declare bare-* packages only for the
+        // Holepunch/Bare runtime ("bare" import/export condition). Node/Electron
+        // always resolves default Node.js built-ins and never loads bare-* or
+        // their cross-platform iOS/Android/desktop .bare prebuilds.
+        '!node_modules/bare-fs/**/*',
+        '!node_modules/bare-url/**/*',
+        '!node_modules/bare-path/**/*',
+        '!node_modules/bare-events/**/*',
+        '!node_modules/bare-stream/**/*',
+        // Main process only CJS-requires css-tree (cjs/index.cjs) and mdn-data's
+        // css/{at-rules,properties,syntaxes}.json; skip browser/ESM/l10n/schema copies.
+        '!node_modules/css-tree/dist/**/*',
+        '!node_modules/css-tree/lib/**/*',
+        '!node_modules/mdn-data/l10n/**/*',
+        '!node_modules/mdn-data/api/**/*',
+        '!node_modules/mdn-data/css/*.schema.json',
+        // Browser/CDN/schema/unused builds inside Node runtime packages.
+        '!node_modules/@statsig/js-client/build/**/*',
+        '!node_modules/@agentclientprotocol/sdk/schema/**/*',
+        '!node_modules/yaml/browser/**/*',
+        '!node_modules/webdav/dist/web/**/*',
+        '!node_modules/webdav/dist/react-native/**/*',
+        '!node_modules/@withfig/autocomplete/icons/**/*',
+        '!node_modules/js-yaml/dist/js-yaml.js',
+        '!node_modules/js-yaml/dist/js-yaml.min.js',
+        // Build caches and non-license markdown/README docs inside node_modules.
+        // Preserve all LICENSE*/LICENCE*/NOTICE*/COPYING*/PATENTS* files and
+        // @anthropic-ai/claude-agent-sdk/README.md (whose package.json declares
+        // "license": "SEE LICENSE IN README.md").
+        '!node_modules/**/tsconfig*.tsbuildinfo',
+        '!node_modules/**/!(LICENSE*|license*|LICENCE*|licence*|NOTICE*|notice*|COPYING*|copying*|PATENTS*|patents*|README*|readme*).{md,MD}',
+        '!node_modules/!(@anthropic-ai)/**/{README,readme}*',
+        '!node_modules/@anthropic-ai/!(claude-agent-sdk)/**/{README,readme}*',
+        '!node_modules/**/HISTORY.md',
         // Heavy cloud completion specs are intentionally not bundled. The main
         // process filters the same prefixes so dev and packaged builds behave
         // consistently.
@@ -163,6 +253,15 @@ module.exports = {
         // per-platform prebuilds); netcatty uses the user's copilot via cliPath,
         // so it is excluded entirely.
         '!**/@anthropic-ai/claude-agent-sdk-*/**/*',
+        // claudeDriver.cjs only imports the default "@anthropic-ai/claude-agent-sdk"
+        // entrypoint (sdk.mjs). Exclude unused sibling entrypoints and manifests
+        // while keeping sdk.mjs, LICENSE.md, and README.md.
+        '!node_modules/@anthropic-ai/claude-agent-sdk/assistant.mjs',
+        '!node_modules/@anthropic-ai/claude-agent-sdk/bridge.mjs',
+        '!node_modules/@anthropic-ai/claude-agent-sdk/browser-sdk.js',
+        '!node_modules/@anthropic-ai/claude-agent-sdk/extractFromBunfs.js',
+        '!node_modules/@anthropic-ai/claude-agent-sdk/manifest.json',
+        '!node_modules/@anthropic-ai/claude-agent-sdk/manifest.zst.json',
         '!node_modules/@anthropic-ai/claude-code-*/**/*',
         '!node_modules/@openai/codex-{darwin,linux,linuxmusl,win32}-*/**/*',
         '!node_modules/@github/copilot-{darwin,linux,linuxmusl,win32}-*/**/*',
@@ -180,8 +279,22 @@ module.exports = {
         '!node_modules/@cursor/sdk/dist/**/*.d.ts',
         '!node_modules/@cursor/sdk/dist/**/*.d.ts.map',
         // sqlite3 rebuilds a native module for Electron; its upstream source
-        // tarball is build-time payload only.
+        // tarball, C++ sources, and install-only prebuild-install/tar helpers
+        // are not needed at runtime (sqlite3-binding.js only requires bindings).
         '!node_modules/sqlite3/deps/**/*',
+        '!node_modules/sqlite3/src/**/*',
+        '!node_modules/prebuild-install/**/*',
+        '!node_modules/tar/**/*',
+        // Native module C/C++ sources, build scripts, and node-pty's third_party
+        // ConPTY staging copies are build-time only; runtime loads compiled
+        // binaries from build/Release or prebuilds.
+        '!node_modules/node-pty/third_party/**/*',
+        '!node_modules/node-pty/deps/**/*',
+        '!node_modules/node-pty/src/**/*',
+        '!node_modules/node-pty/scripts/**/*',
+        '!node_modules/node-pty/node-addon-api/**/*',
+        '!node_modules/node-pty/typings/**/*',
+        '!node_modules/@serialport/bindings-cpp/src/**/*',
         // Native compilation helpers are needed during install/rebuild only.
         // Match nested copies too; keep the actual native loaders and binaries.
         '!node_modules/**/node-gyp/**/*',
@@ -220,6 +333,7 @@ module.exports = {
         'electron/capabilities/**/*',
         'electron/shared/**/*',
         'electron/mcp/**/*',
+        'electron/bridges/windowsCredentialManager.ps1',
         'skills/**/*'
     ],
     mac: {
@@ -228,6 +342,14 @@ module.exports = {
         // iconutil-generated bundle instead so Finder and app switchers do not
         // render those representations as colored noise.
         icon: 'build/icon.icns',
+        // Include a positive pattern so electron-builder's platform FileMatcher
+        // never sees an ignore-only list and prepends "**/*" (which would bypass
+        // top-level `files` exclusions and pack the entire repository).
+        files: [
+            'dist/icons/variants/macos/**/*',
+            '!node_modules/@vscode/windows-process-tree/**/*',
+            '!electron/bridges/windowsCredentialManager.ps1',
+        ],
         target: [
             {
                 target: 'dmg',
@@ -284,11 +406,11 @@ module.exports = {
         extraResources: [
             ...moshExtraResources('win32'),
             ...etExtraResources('win32'),
-            {
+            ...(includeWindowsHelloHelper ? [{
                 from: 'electron/bridges/windowsHelloHelper/build/${arch}/NetcattyWindowsHello.exe',
                 to: 'windowsHello/NetcattyWindowsHello.exe',
                 filter: ['**/*']
-            }
+            }] : [])
         ]
     },
     portable: {
@@ -300,7 +422,9 @@ module.exports = {
         perMachine: false,
         allowElevation: true,
         allowToChangeInstallationDirectory: true,
-        createDesktopShortcut: true,
+        // Handled by build/installer.nsh so users can toggle desktop shortcut creation on the finish page
+        // and updates never recreate a shortcut the user deleted or opted out of.
+        createDesktopShortcut: false,
         createStartMenuShortcut: true,
         shortcutName: 'Netcatty'
     },
@@ -312,6 +436,13 @@ module.exports = {
         // installs only hicolor/1024x1024 and launchers miss the icon (#274,
         // #1340). Do NOT set linux.icon to a single 1024px PNG either.
         icon: 'icons',
+        // Include a positive pattern (`package.json`, already packed) so this
+        // platform FileMatcher never becomes ignore-only and prepends "**/*".
+        files: [
+            'package.json',
+            '!node_modules/@vscode/windows-process-tree/**/*',
+            '!electron/bridges/windowsCredentialManager.ps1',
+        ],
         target: ['AppImage', 'deb', 'rpm', 'pacman'],
         category: 'Development',
         extraResources: [...moshExtraResources('linux'), ...etExtraResources('linux')]

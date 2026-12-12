@@ -16,7 +16,10 @@ export const checkAppShortcut = (
   return null;
 };
 
-// Get list of key bindings that should be handled at app level (not by terminal)
+// Get list of key bindings that should be handled at app level (not by terminal).
+// Conditional shortcuts that pass through to the terminal when unavailable
+// (like toggleHostTree and addSessionToWorkspace) stay out so an unconsumed
+// chord still gets full Kitty/Win32/broadcast handling in xterm.
 export const getAppLevelActions = (): Set<string> => {
   return new Set([
     'switchToTab',
@@ -25,6 +28,7 @@ export const getAppLevelActions = (): Set<string> => {
     'closeTab',
     'closeSession',
     'newTab',
+    'reopenClosedTab',
     'openHosts',
     'openSftp',
     'quickSwitch',

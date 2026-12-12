@@ -132,6 +132,7 @@ declare global {
     // Cross-window settings sync
     notifySettingsChanged?(payload: { key: string; value: unknown }): void;
     onSettingsChanged?(cb: (payload: { key: string; value: unknown }) => void): () => void;
+    onSystemThemeChanged?(cb: (payload: { isDark: boolean }) => void): () => void;
     getAppLockRuntimeState?(): Promise<AppLockRuntimeState>;
     getAppLockSettings?(): Promise<AppLockSettings>;
     setAppLockTimeoutMinutes?(timeoutMinutes: number): Promise<AppLockSettings>;
@@ -166,8 +167,12 @@ declare global {
     cloudSyncWebdavUpload?(
       config: WebDAVConfig,
       syncedFile: SyncedFile
-    ): Promise<{ resourceId: string }>;
-    cloudSyncWebdavDownload?(config: WebDAVConfig): Promise<{ syncedFile: SyncedFile | null }>;
+    ): Promise<{ resourceId: string; etag?: string }>;
+    cloudSyncWebdavDownload?(config: WebDAVConfig, etag?: string): Promise<{
+      syncedFile: SyncedFile | null;
+      etag?: string;
+      notModified?: boolean;
+    }>;
     cloudSyncWebdavDelete?(config: WebDAVConfig): Promise<{ ok: true }>;
 
     cloudSyncS3Initialize?(config: S3Config): Promise<{ resourceId: string | null }>;
@@ -298,14 +303,16 @@ declare global {
     // Quit guard: subscribe to main-process quit requests that query for dirty editors.
     // Each response must echo the request ID, including pending-transfer acknowledgements.
     onCheckDirtyEditors?(listener: (request: { requestId: string; deadline: number }) => void): () => void;
+    onFinalizeSessionLogs?(listener: () => Promise<void>): () => void;
     // Report the dirty-check result back to the main process.
     reportDirtyEditorsResult?(hasDirty: boolean, reason?: "editors" | "transfers", options?: { requestId?: string; pending?: boolean }): void;
 
     onLanguageChanged?(cb: (language: string) => void): () => void;
 
     // Chain progress listener for jump host connections
-    // Callback receives: (sessionId: string, currentHop: number, totalHops: number, hostLabel: string, status: string, error?: string)
-    onChainProgress?(cb: (sessionId: string, hop: number, total: number, label: string, status: string, error?: string) => void): () => void;
+    // Callback receives: (sessionId: string, currentHop: number, totalHops: number, hostLabel: string, status: string, error?: string, address?: string)
+    // `address` is the current hop's host:port, so the UI can show the hop being connected.
+    onChainProgress?(cb: (sessionId: string, hop: number, total: number, label: string, status: string, error?: string, address?: string) => void): () => void;
 
     // Fired when a requested SSH connection reuse cannot be honored and the
     // session falls back to a regular fresh connection.

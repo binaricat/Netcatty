@@ -7,10 +7,34 @@ const os = require("node:os");
 const path = require("node:path");
 const { PluginCatalogService, validateCatalog, fetchBounded } = require("./catalogService.cjs");
 const { assertCatalogManifest } = require("./catalogPolicy.cjs");
+const { OFFICIAL_SOURCE, LOCAL_SOURCE, thirdPartySource, githubSource, isOfficialMaintained } = require("./sourceIdentity.cjs");
 const entries = require("./catalog.json");
 
 test("curated catalog uses pinned public first-party source and rejects advanced manifests", () => {
   assert.equal(validateCatalog(entries).length, 2);
+  const database = entries.find((item) => item.id === "com.binaricat.netcatty-database");
+  assert.ok(database, "catalog should include official com.binaricat.netcatty-database");
+  assert.equal(database.version, "0.3.2");
+  assert.equal(isOfficialMaintained(database, OFFICIAL_SOURCE), true);
+  const monitor = entries.find((item) => item.id === "com.binaricat.netcatty-monitor");
+  assert.ok(monitor, "catalog should include official com.binaricat.netcatty-monitor");
+  assert.equal(monitor.version, "0.2.2");
+  assert.equal(isOfficialMaintained(monitor, OFFICIAL_SOURCE), true);
+
+  // Future binaricat official plugins are auto-recognized from the official source without an app release.
+  const futureOfficial = {
+    id: "com.binaricat.netcatty-docker",
+    repository: "binaricat/netcatty-docker-plugin",
+    manifest: { publisher: "binaricat" },
+  };
+  assert.equal(isOfficialMaintained(futureOfficial, OFFICIAL_SOURCE), true);
+  assert.equal(isOfficialMaintained({ ...futureOfficial, id: "com.netcatty.k8s", manifest: { publisher: "netcatty" } }, OFFICIAL_SOURCE), true);
+  assert.equal(isOfficialMaintained(futureOfficial, LOCAL_SOURCE), false);
+  assert.equal(isOfficialMaintained(futureOfficial, thirdPartySource("Mirror", "https://mirror.example.com")), false);
+  assert.equal(isOfficialMaintained(futureOfficial, githubSource("binaricat/netcatty-docker-plugin")), false);
+  assert.equal(isOfficialMaintained({ ...futureOfficial, repository: "other/netcatty-docker-plugin" }, OFFICIAL_SOURCE), false);
+  assert.equal(isOfficialMaintained({ ...futureOfficial, id: "com.other.netcatty-docker" }, OFFICIAL_SOURCE), false);
+  assert.equal(isOfficialMaintained({ ...futureOfficial, manifest: { publisher: "other" } }, OFFICIAL_SOURCE), false);
   for (const main of [{ node: "index.js" }, { browser: "index.js", node: "node.js" }]) {
     const entry = structuredClone(entries[0]); entry.manifest.main = main;
     assert.throws(() => validateCatalog([entry]), /browser-only packages/);

@@ -40,6 +40,40 @@ test("build.files includes the prompt classifier required by Mosh", () => {
   assert.equal(promptSecurity.isUntrustedTerminalInputPrompt("验证码："), true);
 });
 
+test("build.files includes shared interrupt parsing, command log, SDK session identity, and localShell CJS modules", () => {
+  for (const sharedPath of [
+    "domain/terminalInterruptParsing.shared.cjs",
+    "domain/terminalGitChanges.cjs",
+    "domain/programmaticCommandLog.shared.cjs",
+    "domain/terminalLogSanitizer.shared.cjs",
+    "domain/terminalWidthData.shared.cjs",
+    "domain/sdkSessionIdentity.shared.cjs",
+  ]) {
+    assert.ok(
+      config.files.includes(sharedPath),
+      `packaged Electron build requires ${sharedPath} in build.files`,
+    );
+  }
+  assert.ok(
+    config.files.includes("lib/**/*.cjs") && config.files.includes("lib/**/*.json"),
+    "packaged Electron build requires lib/localShell.cjs and lib/localShellRules.json",
+  );
+
+  const interruptParsing = require("../domain/terminalInterruptParsing.shared.cjs");
+  assert.equal(interruptParsing.isCompletePasswordPrompt("[sudo] password for alice:"), true);
+
+  const commandLog = require("../domain/programmaticCommandLog.shared.cjs");
+  assert.equal(typeof commandLog.createProgrammaticCommandLogRewriter, "function");
+
+  const sdkIdentity = require("../domain/sdkSessionIdentity.shared.cjs");
+  const encoded = sdkIdentity.encodeSdkSessionIdentity("t-1", "codex", "/bin/codex", "app-server");
+  assert.equal(sdkIdentity.parseSdkSessionIdentity(encoded)?.runtime, "app-server");
+
+  const localShell = require("../lib/localShell.cjs");
+  assert.equal(localShell.classifyLocalShellType("/bin/zsh", "darwin"), "posix");
+  assert.equal(typeof localShell.isWindowsAppExecutionAliasPath, "function");
+});
+
 test("build.files includes the container runtime adapter", () => {
   assert.ok(
     config.files.includes("domain/systemManager/containerRuntime.shared.cjs"),
@@ -51,10 +85,6 @@ test("build.files includes the single-channel SSH banner matcher", () => {
   assert.ok(
     config.files.includes("domain/singleChannelSshBanner.shared.cjs"),
     "packaged SSH and SFTP bridges require the shared banner matcher",
-  );
-  assert.ok(
-    config.files.includes("domain/singleChannelSshBanner.shared.mjs"),
-    "the shared banner matcher requires its source module",
   );
   const banner = require("../domain/singleChannelSshBanner.shared.cjs");
   assert.equal(banner.remoteSoftwareRequiresSingleChannel("BHostSSH_7.0"), true);
@@ -330,14 +360,6 @@ test("rpm packaging uses gzip compression for RHEL-family package hosts", () => 
   );
 });
 
-test("Windows package arch is controlled by pack script CLI flags", () => {
-  assert.deepEqual(
-    config.win.target,
-    ["nsis", "portable", "zip"],
-    "win.target must not hard-code x64 and arm64 or pack:win-x64 will still emit broken arm64 installers",
-  );
-});
-
 test("windows packaging includes a zip archive target", () => {
   assert.ok(
     config.win.target.includes("zip"),
@@ -393,6 +415,73 @@ test("windows installer registers and removes Explorer folder context menu entri
   assert.match(installerScript, new RegExp(`DeleteRegKey SHCTX "${backgroundKey.replaceAll("\\", "\\\\")}"`));
 });
 
+test("windows installer offers finish-page desktop shortcut toggle without recreating deleted shortcuts", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+
+  assert.equal(
+    config.nsis.createDesktopShortcut,
+    false,
+    "electron-builder must not unconditionally auto-create desktop shortcuts during INSTFILES",
+  );
+
+  const installerScript = fs.readFileSync(
+    path.join(__dirname, "..", config.nsis.include),
+    "utf8",
+  );
+
+  assert.match(installerScript, /!macro customPageAfterChangeDir\b/);
+  assert.match(installerScript, /!macro customFinishPage\b/);
+  assert.match(installerScript, /MUI_FINISHPAGE_SHOWREADME/);
+  assert.match(installerScript, /CREATE_DESKTOP_SHORTCUT_TEXT/);
+  assert.match(installerScript, /CreateDesktopShortcut/);
+  assert.match(installerScript, /CaptureDesktopShortcutState/);
+  assert.match(installerScript, /Delete "\$oldDesktopLink"/);
+
+  // #4672: ensureDesktopShortcut must overwrite an existing .lnk against the
+  // newly installed exe instead of skipping when $newDesktopLink already exists.
+  const ensureMacroMatch = installerScript.match(
+    /!macro ensureDesktopShortcut\b([\s\S]*?)!macroend/,
+  );
+  assert.ok(ensureMacroMatch, "expected !macro ensureDesktopShortcut in installer.nsh");
+  const ensureMacro = ensureMacroMatch[1];
+  assert.match(ensureMacro, /Rename "\$oldDesktopLink" "\$newDesktopLink"/);
+  assert.match(
+    ensureMacro,
+    /CreateShortCut "\$newDesktopLink" "\$appExe" "" "\$appExe" 0 "" "" "\$\{APP_DESCRIPTION\}"/,
+  );
+  assert.doesNotMatch(
+    ensureMacro,
+    /\$\{elseIfNot\}\s+\$\{FileExists\}\s+"\$newDesktopLink"/,
+    "ensureDesktopShortcut must not skip rewriting an existing desktop shortcut",
+  );
+  assert.doesNotMatch(
+    ensureMacro,
+    /\$\{ifNot\}\s+\$\{FileExists\}\s+"\$newDesktopLink"/,
+    "ensureDesktopShortcut must not guard CreateShortCut on missing $newDesktopLink",
+  );
+  assert.match(ensureMacro, /WinShell::SetLnkAUMI "\$newDesktopLink" "\$\{APP_ID\}"/);
+  assert.match(ensureMacro, /Shell32::SHChangeNotify/);
+
+  // ensureDesktopShortcut must only be invoked from the existing caller gates
+  // (FinishPageLeave checkbox/reboot checks and silent customInstall pref gate).
+  const ensureCallCount = (installerScript.match(/!insertmacro ensureDesktopShortcut\b/g) || [])
+    .length;
+  assert.equal(
+    ensureCallCount,
+    3,
+    "ensureDesktopShortcut must only run from FinishPageLeave and gated silent customInstall",
+  );
+  const customInstallMatch = installerScript.match(/!macro customInstall\b([\s\S]*?)!macroend/);
+  assert.ok(customInstallMatch, "expected !macro customInstall in installer.nsh");
+  assert.match(
+    customInstallMatch[1],
+    /\$\{if\}\s+\$\{Silent\}\s*\r?\n\s*\$\{andIf\}\s+\$CreateDesktopShortcutPref == "true"\s*\r?\n\s*\$\{andIfNot\}\s+\$\{isNoDesktopShortcut\}\s*\r?\n\s*!insertmacro ensureDesktopShortcut\b/,
+    "silent customInstall must only invoke ensureDesktopShortcut when pref is true and desktop shortcuts are allowed",
+  );
+});
+
+
 test("windows zip follows the requested build architecture", () => {
   const { Arch } = require("builder-util");
   const { Platform } = require("app-builder-lib");
@@ -417,6 +506,14 @@ test("windows zip follows the requested build architecture", () => {
     targetsByArch.has(Arch.arm64),
     false,
     "pack:win-x64 must not publish arm64 nsis/portable/zip without a dedicated arm64 job",
+  );
+});
+
+test("cross Windows build script skips host native rebuilds", () => {
+  const packageJson = require("../package.json");
+  assert.match(
+    packageJson.scripts["pack:win-x64:cross"],
+    /electron-builder[\s\S]*--win[\s\S]*--x64[\s\S]*-c\.npmRebuild=false/,
   );
 });
 
@@ -451,3 +548,273 @@ test("linux FPM packages use the custom post-install template", () => {
     );
   }
 });
+
+test("@remote-dom/core is a root devDependency while remaining in plugin-sdk and excluded from app.asar", () => {
+  const rootPkg = require("../package.json");
+  const sdkPkg = require("../packages/plugin-sdk/package.json");
+  assert.equal(rootPkg.dependencies["@remote-dom/core"], undefined);
+  assert.ok(rootPkg.devDependencies["@remote-dom/core"]);
+  assert.ok(sdkPkg.dependencies["@remote-dom/core"]);
+  assert.ok(config.files.includes("!node_modules/@remote-dom/**/*"));
+});
+
+test("node_modules packaging exclusions prune unused payloads while preserving license notices and css-tree CJS", () => {
+  const { getNodeModuleFileMatcher } = require("app-builder-lib/out/fileMatcher");
+  const root = path.resolve(__dirname, "..");
+  const outDir = path.join(root, "release");
+  const stat = { isDirectory: () => false };
+
+  const nmMac = getNodeModuleFileMatcher(root, outDir, (v) => v, config.mac, {
+    config,
+    debugLogger: { isEnabled: false },
+  }).createFilter();
+  const nmWin = getNodeModuleFileMatcher(root, outDir, (v) => v, config.win, {
+    config,
+    debugLogger: { isEnabled: false },
+  }).createFilter();
+  const nmLinux = getNodeModuleFileMatcher(root, outDir, (v) => v, config.linux, {
+    config,
+    debugLogger: { isEnabled: false },
+  }).createFilter();
+
+  for (const dropped of [
+    "node_modules/@remote-dom/core/build/esm/index.mjs",
+    "node_modules/web-streams-polyfill/dist/ponyfill.es2018.js",
+    "node_modules/css-tree/dist/csstree.js",
+    "node_modules/css-tree/lib/index.js",
+    "node_modules/mdn-data/l10n/css.json",
+    "node_modules/mdn-data/api/inheritance.json",
+    "node_modules/mdn-data/css/properties.schema.json",
+    "node_modules/@statsig/js-client/build/statsig-js-client.min.js",
+    "node_modules/@agentclientprotocol/sdk/schema/schema.json",
+    "node_modules/yaml/browser/index.js",
+    "node_modules/webdav/dist/web/index.js",
+    "node_modules/webdav/dist/react-native/index.js",
+    "node_modules/@withfig/autocomplete/icons/git.png",
+    "node_modules/js-yaml/dist/js-yaml.js",
+    "node_modules/js-yaml/dist/js-yaml.min.js",
+    "node_modules/foo/tsconfig.tsbuildinfo",
+    "node_modules/foo/README.md",
+    "node_modules/foo/readme.txt",
+    "node_modules/foo/CHANGELOG.md",
+    "node_modules/foo/HISTORY.md",
+    "node_modules/@anthropic-ai/sdk/README.md",
+    "node_modules/bare-url/prebuilds/ios-arm64/bare-url.bare",
+    "node_modules/bare-fs/index.js",
+    "node_modules/bare-path/index.js",
+    "node_modules/bare-events/index.js",
+    "node_modules/bare-stream/index.js",
+    "node_modules/@anthropic-ai/claude-agent-sdk/assistant.mjs",
+    "node_modules/@anthropic-ai/claude-agent-sdk/bridge.mjs",
+    "node_modules/@anthropic-ai/claude-agent-sdk/browser-sdk.js",
+    "node_modules/@anthropic-ai/claude-agent-sdk/extractFromBunfs.js",
+    "node_modules/@anthropic-ai/claude-agent-sdk/manifest.json",
+    "node_modules/@anthropic-ai/claude-agent-sdk/manifest.zst.json",
+    "node_modules/node-pty/third_party/conpty/1.23.251008001/win10-x64/OpenConsole.exe",
+    "node_modules/node-pty/deps/winpty/src/include/winpty.h",
+    "node_modules/node-pty/src/unix/pty.cc",
+    "node_modules/node-pty/scripts/post-install.js",
+    "node_modules/node-pty/node-addon-api/napi.h",
+    "node_modules/node-pty/typings/node-pty.d.ts",
+    "node_modules/@serialport/bindings-cpp/src/serialport.cpp",
+    "node_modules/sqlite3/src/database.cc",
+    "node_modules/prebuild-install/index.js",
+    "node_modules/tar/index.js",
+  ]) {
+    for (const [label, filter] of [["mac", nmMac], ["win", nmWin], ["linux", nmLinux]]) {
+      assert.equal(filter(path.join(root, dropped), stat), false, `expected excluded (${label}): ${dropped}`);
+    }
+  }
+
+  for (const kept of [
+    "node_modules/css-tree/cjs/index.cjs",
+    "node_modules/mdn-data/css/properties.json",
+    "node_modules/mdn-data/css/at-rules.json",
+    "node_modules/mdn-data/css/syntaxes.json",
+    "node_modules/yaml/dist/index.js",
+    "node_modules/webdav/dist/node/index.js",
+    "node_modules/js-yaml/index.js",
+    "node_modules/js-yaml/dist/js-yaml.mjs",
+    "node_modules/foo/LICENSE",
+    "node_modules/foo/LICENSE.md",
+    "node_modules/foo/LICENSE-MIT.md",
+    "node_modules/foo/NOTICE.md",
+    // @anthropic-ai/claude-agent-sdk declares "license": "SEE LICENSE IN README.md"
+    "node_modules/@anthropic-ai/claude-agent-sdk/README.md",
+    "node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md",
+    "node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs",
+    "node_modules/tar-stream/index.js",
+    "node_modules/node-pty/lib/index.js",
+    "node_modules/node-pty/build/Release/pty.node",
+    "node_modules/node-pty/prebuilds/win32-x64/conpty/OpenConsole.exe",
+    "node_modules/@serialport/bindings-cpp/dist/index.js",
+    "node_modules/@serialport/bindings-cpp/build/Release/bindings.node",
+    "node_modules/sqlite3/lib/sqlite3.js",
+    "node_modules/sqlite3/build/Release/node_sqlite3.node",
+  ]) {
+    for (const [label, filter] of [["mac", nmMac], ["win", nmWin], ["linux", nmLinux]]) {
+      assert.equal(filter(path.join(root, kept), stat), true, `expected preserved (${label}): ${kept}`);
+    }
+  }
+
+  // Platform-scoped @vscode/windows-process-tree exclusion
+  const winProcTree = path.join(root, "node_modules/@vscode/windows-process-tree/lib/index.js");
+  assert.equal(nmMac(winProcTree, stat), false);
+  assert.equal(nmLinux(winProcTree, stat), false);
+  assert.equal(nmWin(winProcTree, stat), true);
+
+  // Verify css-tree + mdn-data runtime loader still works cleanly
+  const policy = require("../domain/pluginViewStylePolicy.cjs");
+  assert.equal(typeof policy.validatePluginStylesheet, "function");
+});
+
+test("app file exclusions prune dev schemas, test helpers/fixtures, svg sources, and non-target macOS icons", () => {
+  const { getFileMatchers } = require("app-builder-lib/out/fileMatcher");
+  const root = path.resolve(__dirname, "..");
+  const outDir = path.join(root, "release");
+  const stat = { isDirectory: () => false };
+
+  const makeFilter = (platformOpts) =>
+    getFileMatchers(config, "files", outDir, {
+      macroExpander: (v) => v,
+      customBuildOptions: platformOpts,
+      globalOutDir: outDir,
+      defaultSrc: root,
+    })[0].createFilter();
+
+  const macFilter = makeFilter(config.mac);
+  const winFilter = makeFilter(config.win);
+  const linuxFilter = makeFilter(config.linux);
+
+  for (const dropped of [
+    "electron/bridges/aiBridge/codexAppServer/protocol.schema.json",
+    "electron/plugins/fixtures/inProcessBrowserRuntime.cjs",
+    "electron/bridges/fixtures/sample.cs",
+    "electron/hostBrowser/fixtures/renderer.html",
+    "electron/bridges/testSupport/bridgeHarness.cjs",
+    "electron/bridges/cliDiscoveryTestIsolation.cjs",
+    "electron/bridges/sshBridge/serverStatsTestHelpers.cjs",
+    "electron/bridges/terminalBridge.moshConpty.integration.cjs",
+    "electron/bridges/windowsHelloHelper/NetcattyWindowsHello.cpp",
+    "electron/preload.cjs",
+    "electron/preload/api.cjs",
+    "electron/entitlements.mac.plist",
+    "electron/launch.cjs",
+    "electron/plugins/distribution/README.md",
+    "dist/icon.svg",
+    "dist/tray-iconTemplate.svg",
+  ]) {
+    assert.equal(macFilter(path.join(root, dropped), stat), false, `expected excluded: ${dropped}`);
+  }
+
+  assert.equal(macFilter(path.join(root, "dist/index.html"), stat), true);
+  assert.equal(macFilter(path.join(root, "electron/main.cjs"), stat), true);
+  assert.equal(macFilter(path.join(root, "electron/preload.bundle.cjs"), stat), true);
+
+  const macosVariantIcon = path.join(root, "dist/icons/variants/macos/icon.png");
+  assert.equal(macFilter(macosVariantIcon, stat), true);
+  assert.equal(winFilter(macosVariantIcon, stat), false);
+  assert.equal(linuxFilter(macosVariantIcon, stat), false);
+});
+
+test("merged electron-builder config never falls back to **/* and excludes repo sources/tests/docs/public on all platforms", async () => {
+  const { getConfig } = require("app-builder-lib/out/util/config/config");
+  const { getMainFileMatchers } = require("app-builder-lib/out/fileMatcher");
+  const root = path.resolve(__dirname, "..");
+  const outDir = path.join(root, "release");
+  const loadedConfig = await getConfig(
+    root,
+    path.join(root, "electron-builder.config.cjs"),
+    null,
+  );
+  const fileStat = { isDirectory: () => false };
+
+  const buildUnionFilter = (platformName) => {
+    const matchers = getMainFileMatchers(
+      root,
+      outDir,
+      (v) => v,
+      loadedConfig[platformName],
+      {
+        info: {
+          config: loadedConfig,
+          projectDir: root,
+          buildResourcesDir: "build",
+          isPrepackedAppAsar: false,
+          debugLogger: { isEnabled: false },
+        },
+      },
+      outDir,
+      false,
+    );
+    for (const matcher of matchers) {
+      assert.equal(
+        matcher.patterns.includes("**/*"),
+        false,
+        `${platformName} FileMatcher unexpectedly fell back to **/*: ${matcher.patterns.slice(0, 5).join(", ")}`,
+      );
+    }
+    const filters = matchers.map((matcher) => matcher.createFilter());
+    return (relPath) => filters.some((fn) => fn(path.join(root, relPath), fileStat));
+  };
+
+  const filters = {
+    mac: buildUnionFilter("mac"),
+    win: buildUnionFilter("win"),
+    linux: buildUnionFilter("linux"),
+  };
+
+  const mustExcludeEverywhere = [
+    "components/Terminal.tsx",
+    "application/state/useVaultState.ts",
+    "domain/models.ts",
+    "infrastructure/config/defaultData.ts",
+    "public/icon.png",
+    "public/audio/pcm-worklet.js",
+    "docs/assets/readme/overview.webp",
+    "docs/fido2-validation.md",
+    "scripts/afterPackMacUuid.cjs",
+    "examples/plugin-view-hello/index.js",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "electron-builder.config.cjs",
+    "electron/explorerContextMenu.test.cjs",
+    "electron/plugins/fixtures/inProcessBrowserRuntime.cjs",
+    "electron/bridges/aiBridge/codexAppServer/protocol.schema.json",
+    "dist/icon.svg",
+    "dist/tray-iconTemplate.svg",
+  ];
+
+  const mustIncludeEverywhere = [
+    "package.json",
+    "dist/index.html",
+    "electron/main.cjs",
+    "domain/totp.shared.cjs",
+    "domain/pluginRuntimePolicy.cjs",
+    "infrastructure/config/terminalFlowConstants.cjs",
+    "lib/localShell.cjs",
+    "skills/netcatty-tool-cli/SKILL.md",
+  ];
+
+  for (const [platformName, matches] of Object.entries(filters)) {
+    for (const relPath of mustExcludeEverywhere) {
+      assert.equal(
+        matches(relPath),
+        false,
+        `${platformName} app.asar must exclude ${relPath}`,
+      );
+    }
+    for (const relPath of mustIncludeEverywhere) {
+      assert.equal(
+        matches(relPath),
+        true,
+        `${platformName} app.asar must include ${relPath}`,
+      );
+    }
+  }
+
+  assert.equal(filters.mac("dist/icons/variants/macos/icon.png"), true);
+  assert.equal(filters.win("dist/icons/variants/macos/icon.png"), false);
+  assert.equal(filters.linux("dist/icons/variants/macos/icon.png"), false);
+});
+

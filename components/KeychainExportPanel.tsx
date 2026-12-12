@@ -2,6 +2,11 @@ import React from "react";
 import { ChevronRight, Info } from "lucide-react";
 import { applyGroupDefaults, resolveGroupDefaults } from "../domain/groupConfig";
 import { sanitizeCredentialValue } from "../domain/credentials";
+import {
+  getExportablePublicKey,
+  hasExportablePublicKey,
+  isKeychainExportDisabled,
+} from "../domain/keychainExport";
 import { hasBridgeSshCredentials, resolveBridgeKeyAuth, resolveBridgeSshAgentAuth, resolveHostAuth } from "../domain/sshAuth";
 import { resolveHostSshConnectionTimeouts } from "../domain/sshConnectionTimeouts";
 import { connectionTotpFields } from "../domain/totpConfig";
@@ -41,6 +46,15 @@ export const KeychainExportPanel: React.FC<KeychainExportPanelProps> = ({
   onSaveHost,
   closePanel,
 }) => {
+  const hasPublicKey = hasExportablePublicKey(panel.key?.publicKey);
+  const exportDisabled = isKeychainExportDisabled({
+    exportHost,
+    exportLocation,
+    exportFilename,
+    publicKey: panel.key?.publicKey,
+    isExporting,
+  });
+
   return (
               <>
                 {/* Key info card */}
@@ -159,17 +173,32 @@ export const KeychainExportPanel: React.FC<KeychainExportPanelProps> = ({
                   </CollapsibleContent>
                 </Collapsible>
 
+                {!hasPublicKey && (
+                  <div className="flex items-start gap-2 p-3 bg-muted/50 border border-border/60 rounded-lg">
+                    <Info
+                      size={14}
+                      className="mt-0.5 text-muted-foreground shrink-0"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      {t("keychain.export.missingPublicKeyNote")}
+                    </p>
+                  </div>
+                )}
+
                 {/* Export button */}
                 <Button
                   className="w-full h-11"
-                  disabled={
-                    !exportHost ||
-                    !exportLocation ||
-                    !exportFilename ||
-                    isExporting
-                  }
+                  disabled={exportDisabled}
                   onClick={async () => {
-                    if (!exportHost || !panel.key.publicKey) return;
+                    if (!exportHost) return;
+                    const publicKey = getExportablePublicKey(panel.key?.publicKey);
+                    if (!publicKey) {
+                      toast.error(
+                        t("keychain.export.missingPublicKey"),
+                        t("keychain.export.failedTitle"),
+                      );
+                      return;
+                    }
 
                     setIsExporting(true);
 
@@ -216,7 +245,7 @@ export const KeychainExportPanel: React.FC<KeychainExportPanelProps> = ({
                       }
 
                       // Escape the public key for shell (single quotes, escape existing quotes)
-                      const escapedPublicKey = panel.key.publicKey.replace(
+                      const escapedPublicKey = publicKey.replace(
                         /'/g,
                         "'\\''",
                       );

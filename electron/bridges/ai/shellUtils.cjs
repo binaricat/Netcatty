@@ -9,11 +9,23 @@
 const { execFile, execFileSync } = require("node:child_process");
 const { existsSync, readFileSync, statSync } = require("node:fs");
 const path = require("node:path");
+const {
+  extractTerminalPromptHostname,
+} = require("../../../domain/terminalPromptSecurity.shared.cjs");
 
 // ── ANSI / URL regexes ──
 
 const ANSI_ESCAPE_REGEX = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 const ANSI_OSC_REGEX = /\u001B\][^\u0007]*?(?:\u0007|\u001B\\)/g;
+// DCS/SOS/PM/APC strings are removed whole so their payload never reads as
+// visible text. Only ST ends them (BEL is OSC-only), and the payload stops at
+// the next ESC so runs of unterminated introducers stay linear; an
+// unterminated one keeps its ESC like an incomplete OSC.
+const ANSI_CONTROL_STRING_REGEX = /\u001B[PX^_][^\u001B]*\u001B\\/g;
+// Non-CSI/OSC escapes: zle paints `ESC =` (keypad mode) right after the prompt;
+// also `ESC 7`/`ESC 8`, `ESC M`, and charset designators like `ESC ( B`.
+// `[`, `]` and the control-string introducers `P X ^ _` stay excluded.
+const ANSI_SHORT_ESCAPE_REGEX = /\u001B(?:[ -/]+[0-~]|[0-OQ-WYZ\\`-~])/g;
 const URL_CANDIDATE_REGEX = /https?:\/\/[^\s]+/g;
 const WINDOWS_RUNNABLE_EXTENSIONS = [".exe", ".cmd", ".bat", ".com"];
 const MAX_PROMPT_TRACK_TAIL = 4096;
@@ -35,7 +47,11 @@ function execFileAsync(command, args, options) {
 // ── ANSI stripping ──
 
 function stripAnsi(input) {
-  return String(input || "").replace(ANSI_OSC_REGEX, "").replace(ANSI_ESCAPE_REGEX, "");
+  return String(input || "")
+    .replace(ANSI_OSC_REGEX, "")
+    .replace(ANSI_CONTROL_STRING_REGEX, "")
+    .replace(ANSI_ESCAPE_REGEX, "")
+    .replace(ANSI_SHORT_ESCAPE_REGEX, "");
 }
 
 // ── Synthetic command echo ──
@@ -50,11 +66,12 @@ function formatSyntheticEcho(command) {
 }
 
 // Default PowerShell prompt (e.g. `PS C:\Users\alice>`, `PS>`,
-// `PS /home/alice>`). Anchored so command output that merely starts with
-// `PS` (e.g. `PSO>`) doesn't match. The `\S` after `\s+` rejects literal
+// `PS /home/alice>`), with optional Enter-PSSession / remoting `[host]: `
+// and debug `[DBG]: ` prefixes. Anchored so command output that merely
+// starts with `PS` (e.g. `PSO>`) doesn't match. The `\S` after `\s+` rejects literal
 // `"PS >"` (which the default prompt never emits) so a script that prints
 // such a line can't trick prompt-driven shell-kind selection.
-const POWERSHELL_PROMPT_PATTERN = /^PS(?:\s+\S.*)?>$/;
+const POWERSHELL_PROMPT_PATTERN = /^(?:\[[^\]\r\n]+\]: )*PS(?:\s+\S.*)?>$/;
 
 // Default cmd.exe prompt (e.g. `C:\>`, `C:\Users\alice>`, `D:\data>`).
 // Drive letter + optional path + `>`. Rejects `C: >` (space before `>`) and
@@ -69,12 +86,21 @@ const CMD_PROMPT_PATTERN = /^[A-Za-z]:(?:\\[^<>"|]*)?>$/;
 //     the final `]` before `$`/`#` is the delimiter.
 const POSIX_PROMPT_PATTERN = /^(?:[^\s@]+@[^\s:]+(?::[^\n\r]*)?|\[[^\s@\]]+@[^\s\]:]+(?:\s+[^\n\r]+)?\])[#$]$/;
 
+// Bracket PS1 without @host, with bash `\t` time: `[\u \t \w]$` -> `[root 12:04:23 ~]$` (#4276).
+// Require HH:MM:SS so loose `[word]$` output cannot count as idle.
+const BRACKET_TIME_POSIX_PROMPT_PATTERN = /^\[[^\s@\]]+\s+\d{2}:\d{2}:\d{2}(?:\s+[^\n\r\]]+)?\][#$]$/;
+
+// Home Assistant / bash `[\h \W]$` or `[\u \W]$` prompts (#4527).
+// Require a path field, not a time field, to keep loose `[word]$` rejected as in #4276.
+const BRACKET_PATH_POSIX_PROMPT_PATTERN = /^\[[^\s@\]]+\s+[^\n\r\]]+\][#$]$/;
+
+// Space-separated bash PS1 `\u@\h \w $ ` renders as `user@host ~ $`.
 // macOS ships zsh with `%n@%m %1~ %#`, which renders as
 // `user@host ~ %` / `user@host My Project %`; privileged shells end in `#`.
 // Allow spaces in the path, but keep prompt delimiters excluded so a prompt
 // followed by input (`user@host ~ % echo %`) cannot count as idle. Requiring
 // whitespace before the marker also rejects output such as `user@host 100%`.
-const ZSH_PROMPT_PATTERN = /^[^\s@]+@[^\s:]+ [^\s%#$][^%#$\r\n]* [%#]$/;
+const ZSH_PROMPT_PATTERN = /^[^\s@]+@[^\s:]+ [^\s%#$][^%#$\r\n]* [#$%]$/;
 
 // SteamOS/Deck-style prompt: `(user@host path)$`. Allow markers and balanced
 // single-level parentheses in the path, but not an early closing delimiter:
@@ -94,10 +120,65 @@ const POSIX_PROMPT_HOST_LINE_PATTERN = /^[^\s@]+@[^\s:]+(?::[^\n\r]*)?$/;
 // a bare `$`/`#` still does not match.
 const OH_MY_ZSH_YS_HOST_LINE_PATTERN = /^#\s+[^\s@]+\s+@\s+[^\s]+(?:\s+[^\n\r]+)?$/;
 
+// Kali Linux default two-line bash/zsh prompt:
+//   ┌──(root㉿kali)-[~]
+//   └─#
+// Also handles non-root `└─$` and ASCII `@`. Chroot/venv groups precede the
+// user group: zsh joins them with `─`, bash with `──` (chroot) or nothing (venv).
+const KALI_PROMPT_HOST_LINE_PATTERN =
+  /^┌──(?:\([^()\r\n]+\)─{0,2})*\([^\s@㉿()]+[@㉿][^\s()]+\)-\[[^\r\n]+\]$/;
+// Kali's zsh RPROMPT appends ` <code> ⨯` after a failed command and
+// ` <jobs> ⚙` with background jobs; anything else is pending input.
+const KALI_PROMPT_MARKER_LINE_PATTERN = /^└─[$#](?:\s+\d+\s+[⨯⚙])*$/;
+
+// Shell-kind resolution only sees the last line, which for Kali is a bare
+// `└─$`; check the paired host line so nested Kali (e.g. WSL) reads as POSIX.
+function isKaliTwoLinePrompt(prompt) {
+  const lines = stripAnsi(String(prompt || ""))
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+$/, ""))
+    .filter(Boolean);
+  let index = lines.length - 1;
+  if (index < 1 || !KALI_PROMPT_MARKER_LINE_PATTERN.test(lines[index])) return false;
+  while (index >= 0 && KALI_PROMPT_MARKER_LINE_PATTERN.test(lines[index])) index -= 1;
+  return index >= 0 && KALI_PROMPT_HOST_LINE_PATTERN.test(lines[index]);
+}
+
 // Alpine's default ash PS1 omits the username: `\h:\w\$ ` -> `localhost:~# `.
 // Require a hostname and a home/absolute path, excluding prompt delimiters
 // within the path so partially entered commands do not count as idle prompts.
 const ALPINE_PROMPT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:~(?:\/[^#$\n\r]*)?|\/[^#$\n\r]*)[#$]$/;
+
+// macOS / bash root prompt after `sudo -i`: PS1 `\h:\W \u\$` renders as
+// `host:dir user#` (e.g. `ChrisdeMacBook-Air:~ root#`, `host:/var/root root#`).
+// It has NO `@`, so POSIX / ZSH / PAREN (all `user@host`-shaped) miss it, and
+// ALPINE only covers `host:~#` with NO ` user` segment. Pure-shape only:
+// `host:` + path + whitespace + username + trailing `[#$]`, no `@`; the path
+// segment excludes whitespace (incl. CR/LF), `:`, `#`, `$` so partially typed
+// commands cannot match. See issue #4195.
+// The path segment ALSO excludes `\` and `>` (Windows path / cmd prompt
+// markers). Without this, a cmd.exe line with pending input such as
+// `C:\Users\alice>echo hello#` or `C:\> dir#` is misread as host `C` + `:` +
+// path `\Users\alice>echo` / `\>`, then ` hello` / ` dir` as the username and
+// the trailing `#` as the prompt marker — opening the readiness gate on a
+// prompt that still has unfinished input. That is exactly the #4048 objection
+// (treating prompt-with-input as idle-ready risks typing into unfinished
+// input), so drive-letter / `>` forms are rejected outright. The username
+// whitelist `[A-Za-z0-9_.-]+` already cannot contain `\`, `>` or `:`.
+// `PS C:\>` stays owned by POWERSHELL_PROMPT_PATTERN (checked before this
+// whitelist) and `C:\>` by CMD_PROMPT_PATTERN; no collision.
+// Deliberately NO shellKind gate: `sudo -i` does not refresh shellKind tracking
+// (`detectShellKind` runs at connect time in terminalBridge.cjs; `_loginShellKind`
+// comes from sessionShellKind.cjs), so the live root sh/bash is still tracked as
+// `zsh`. A `shellKind ∈ {posix, bash}` gate would reject exactly this session;
+// every whitelist entry here is pure-shape for the same reason, and a shellKind
+// gate cannot be the sole fix for this bug for the same staleness reason.
+// Residual false-ready risk: any program printing `host:dir user#` as its last
+// line could be mistaken for an idle prompt. That is the same risk class shared
+// by every whitelist pattern (POSIX / ZSH / ALPINE / ...); this adds no new
+// mitigation and does not change existing recognition semantics.
+const MACOS_ROOT_PROMPT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:~|\/|[^\s:#$>\\]+)\s+[A-Za-z0-9_.-]+[#$]$/;
 
 // Powerlevel10k / similar Unicode prompt-ending ❯ (U+276F). Common idle forms:
 // `~ ❯`, `~/path ❯`, `/tmp ❯`, short-dir `proj ❯`, optional `user@host `
@@ -107,6 +188,14 @@ const ALPINE_PROMPT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:~(?:\/[^#$\n\r]*)
 // (same rationale as bare `$`/`#`). Do not attempt two-line bare-❯ here.
 const POWERLEVEL10K_PROMPT_PATTERN =
   /^(?:[^\s@]+@[^\s:]+\s+)?[^\s❯][^❯\r\n]*\s+❯$/;
+
+// Starship's SSH username, hostname and directory modules above its character.
+// Match the two adjacent rendered rows so a lone arrow cannot establish readiness.
+const STARSHIP_SSH_PROMPT_PATTERN =
+  /(?:^|\n)([\w.-]+ in 🌐 [\w.-]+ in (?:~(?:\/[^\r\n]*)?|\/[^\r\n]*)\n❯ )$/u;
+
+const POWERLINE_PROMPT_PATTERN =
+  /^\s*(?:[\uE0B0-\uE0B7]\s*)*(?:[^\s@\uE0B0-\uE0B7]+@[^\s:\uE0B0-\uE0B7]+|(?:[\uE000-\uE0AF\uE0B8-\uF8FF]{1,4}\s*)?[A-Za-z0-9_.-]+\s*(?:[\uE0B0-\uE0B7]\s*)+[~/]|[~/])[^\r\n]*[\uE0B0-\uE0B7]$/;
 
 // Oh My Zsh default theme (robbyrussell): leading ➜ (U+279C) then cwd (%c),
 // optionally ` git:(branch)` and a dirty/clean marker. Idle forms look like
@@ -127,20 +216,36 @@ function isDefaultCmdPromptLine(line) {
   return CMD_PROMPT_PATTERN.test(String(line || "").replace(/\s+$/, ""));
 }
 
+function stripLeadingDecorativeToken(line) {
+  // Optional short decorative tokens, stripped only for recognition (#4354).
+  return line.replace(/^\s*[^\s\w\p{L}\p{N}@:#$\\\/>\[\]().]{1,4}\s+/u, "");
+}
+
 function isDefaultPosixPromptLine(line) {
   const normalized = String(line || "").replace(/\s+$/, "");
   // Optional virtualenv / conda / BT-panel style env name prefix: "(name) "
   // before the shell prompt. Recognition only; callers still return the full
   // prompt line so suffix matching sees the visible prefix (#3947).
-  const withoutEnvPrefix = normalized.replace(/^\([^()\n\r]+\)\s+/, "");
-  return (
-    POSIX_PROMPT_PATTERN.test(withoutEnvPrefix) ||
-    PAREN_POSIX_PROMPT_PATTERN.test(withoutEnvPrefix) ||
-    ALPINE_PROMPT_PATTERN.test(withoutEnvPrefix) ||
-    ZSH_PROMPT_PATTERN.test(withoutEnvPrefix) ||
-    POWERLEVEL10K_PROMPT_PATTERN.test(withoutEnvPrefix) ||
-    OH_MY_ZSH_ROBBYRUSSELL_PROMPT_PATTERN.test(withoutEnvPrefix)
-  );
+  let prompt = normalized.replace(/^\([^()\n\r]+\)\s+/, "");
+  // Check each candidate before stripping again: a glyph such as the
+  // robbyrussell arrow may be part of the prompt itself (#4354).
+  while (true) {
+    if (
+      POSIX_PROMPT_PATTERN.test(prompt) ||
+      BRACKET_TIME_POSIX_PROMPT_PATTERN.test(prompt) ||
+      BRACKET_PATH_POSIX_PROMPT_PATTERN.test(prompt) ||
+      PAREN_POSIX_PROMPT_PATTERN.test(prompt) ||
+      ALPINE_PROMPT_PATTERN.test(prompt) ||
+      MACOS_ROOT_PROMPT_PATTERN.test(prompt) ||
+      ZSH_PROMPT_PATTERN.test(prompt) ||
+      POWERLEVEL10K_PROMPT_PATTERN.test(prompt) ||
+      POWERLINE_PROMPT_PATTERN.test(prompt) ||
+      OH_MY_ZSH_ROBBYRUSSELL_PROMPT_PATTERN.test(prompt)
+    ) return true;
+    const stripped = stripLeadingDecorativeToken(prompt);
+    if (stripped === prompt) return false;
+    prompt = stripped;
+  }
 }
 
 function extractTrailingIdlePrompt(output) {
@@ -149,22 +254,30 @@ function extractTrailingIdlePrompt(output) {
   // want only the redrawn line to be considered, not the concatenation
   // of every overwritten frame.
   const normalized = stripAnsi(output).replace(/\r/g, "\n");
-  if (!normalized || normalized.endsWith("\n")) return "";
+  if (!normalized) return "";
+  // A shell may paint its PS1 with a newline suffix. Only the two-line
+  // host-plus-bare-marker branch below accepts that shape; single-line prompt
+  // text followed by output must remain unready.
+  const trailingLineBreaks = normalized.match(/\n+$/)?.[0] || "";
+  const promptOutput = trailingLineBreaks
+    ? normalized.slice(0, -trailingLineBreaks.length)
+    : normalized;
+  if (!promptOutput) return "";
 
-  const lines = normalized.split("\n");
+  const lines = promptOutput.split("\n");
   const lastLine = lines.pop() || "";
   const rightTrimmed = lastLine.replace(/\s+$/, "");
   if (!rightTrimmed) return "";
 
-  if (isDefaultPowerShellPromptLine(rightTrimmed)) {
+  if (!trailingLineBreaks && isDefaultPowerShellPromptLine(rightTrimmed)) {
     return lastLine;
   }
 
-  if (isDefaultPosixPromptLine(rightTrimmed)) {
+  if (!trailingLineBreaks && isDefaultPosixPromptLine(rightTrimmed)) {
     return lastLine;
   }
 
-  if (isDefaultCmdPromptLine(rightTrimmed)) {
+  if (!trailingLineBreaks && isDefaultCmdPromptLine(rightTrimmed)) {
     return lastLine;
   }
 
@@ -176,22 +289,40 @@ function extractTrailingIdlePrompt(output) {
   // getFreshIdlePrompt uses the same normalize, and hasExpectedPromptSuffix
   // compares this CR-as-LF form against live PTY bytes. A lone `$`/`#` must
   // not satisfy endsWith; the previous non-empty line has to be a recognized
-  // host line (classic `user@host[:path]` or Oh My Zsh `ys`).
-  if (rightTrimmed === "$" || rightTrimmed === "#") {
+  // host line (classic `user@host[:path]`, Oh My Zsh `ys`, or Kali `┌──(...)`
+  // paired only with a Kali `└─$`/`└─#` marker).
+  const isBareMarker = rightTrimmed === "$" || rightTrimmed === "#";
+  const isKaliMarker = KALI_PROMPT_MARKER_LINE_PATTERN.test(rightTrimmed);
+  if (isBareMarker || isKaliMarker) {
     let hostIndex = lines.length - 1;
-    while (hostIndex >= 0 && lines[hostIndex].replace(/\s+$/, "") === "") {
-      hostIndex -= 1;
+    while (hostIndex >= 0) {
+      const candidate = lines[hostIndex].replace(/\s+$/, "");
+      // Some Prompts redraw the same bare marker multiple times with CR + EL.
+      // Those intermediate marker lines are still part of the idle prompt.
+      if (
+        candidate === ""
+        || candidate === rightTrimmed
+        || (isKaliMarker && KALI_PROMPT_MARKER_LINE_PATTERN.test(candidate))
+      ) {
+        hostIndex -= 1;
+      } else {
+        break;
+      }
     }
     const previousLine = hostIndex >= 0 ? lines[hostIndex] : "";
     const previousRightTrimmed = previousLine.replace(/\s+$/, "");
     // Same optional "(name) " env prefix as isDefaultPosixPromptLine (#3947).
     // Recognition only; the returned prompt keeps the visible prefix.
     const previousHostLine = previousRightTrimmed.replace(/^\([^()\n\r]+\)\s+/, "");
-    if (
-      POSIX_PROMPT_HOST_LINE_PATTERN.test(previousHostLine)
-      || OH_MY_ZSH_YS_HOST_LINE_PATTERN.test(previousHostLine)
-    ) {
-      return `${lines.slice(hostIndex).join("\n")}\n${lastLine}`;
+    const matched = isKaliMarker
+      ? KALI_PROMPT_HOST_LINE_PATTERN.test(previousHostLine)
+      : (
+        POSIX_PROMPT_HOST_LINE_PATTERN.test(previousHostLine)
+        || OH_MY_ZSH_YS_HOST_LINE_PATTERN.test(previousHostLine)
+        || extractTerminalPromptHostname(`${previousRightTrimmed}\n${rightTrimmed}`)
+      );
+    if (matched) {
+      return `${lines.slice(hostIndex).join("\n")}\n${lastLine}${trailingLineBreaks}`;
     }
   }
 
@@ -224,11 +355,126 @@ function looksLikeIdleAutoLogout(outputTail) {
   return false;
 }
 
+// ── OSC 133 (shell-integration) readiness ──
+//
+// A starts a prompt; B ends its rendering and starts command input; C starts
+// execution/output; D finishes execution. A alone does not prove empty input.
+// Keep lifecycle state beyond rolling-tail eviction, and accept custom prompts
+// only while the B-marked cursor line is unchanged and no continuation arrived.
+// A-only integrations retain the existing whitelist checks.
+const OSC133_MARKER_PATTERN = /\u001B\]133;([ABCD])(?:;([^\u0007\u001B]*))?(?:\u0007|\u001B\\)/g;
+
+function isOsc133PrimaryPrompt(marker) {
+  // Kitty's k=s marks PS2, which is unfinished command input, not a fresh PS1.
+  return marker[1] === "A" && !marker[2]?.split(";").includes("k=s");
+}
+
+function computeOsc133ReadyState(tail) {
+  if (typeof tail !== "string" || !tail) return null;
+  let ready = null;
+  for (const marker of tail.matchAll(OSC133_MARKER_PATTERN)) {
+    if (marker[1] !== "B") ready = isOsc133PrimaryPrompt(marker);
+  }
+  return ready;
+}
+
+function promptTrackingView(session) {
+  const tail = session?._promptTrackTail;
+  if (typeof tail !== "string" || !tail) return { tail: "", alternateScreenActive: false };
+  if (session.osc133Ready === true) {
+    const start = session._osc133PromptStart;
+    return {
+      // Never revive text from before A, or a prompt whose start was evicted.
+      tail: typeof start === "number" && start >= 0 ? tail.slice(start) : "",
+      alternateScreenActive: session._osc133PromptAltScreenAtStart === true,
+    };
+  }
+  return { tail, alternateScreenActive: session._promptTrackAltScreenAtTailStart === true };
+}
+
+function matchesOsc133EmptyPrompt(session, view) {
+  if (session._osc133PromptRedrawPending) return false;
+  if (session._osc133PromptLine == null) return true;
+  if (session._osc133PromptContinued) return false;
+  const { terminalCursorState } = require("../terminalLogSanitizer.cjs");
+  const cursor = terminalCursorState(view.tail, view);
+  // Readline deletion and vi replacement can emit identical BS-space-BS
+  // bytes. Preserve every displayed blank; output cannot certify its removal.
+  return cursor.column === session._osc133PromptColumn
+    && cursor.line === session._osc133PromptLine;
+}
+
+let nextSessionReadinessGeneration = 1;
+
+function getSessionReadinessGeneration(session) {
+  if (!session || typeof session !== "object") return 0;
+  if (typeof session._readinessGeneration !== "number") {
+    session._readinessGeneration = nextSessionReadinessGeneration++;
+  }
+  return session._readinessGeneration;
+}
+
+function bumpSessionReadinessGeneration(session) {
+  if (!session || typeof session !== "object") return 0;
+  session._readinessGeneration = nextSessionReadinessGeneration++;
+  return session._readinessGeneration;
+}
+
 function trackSessionIdlePrompt(session, chunk) {
   if (!session || typeof chunk !== "string" || !chunk) return "";
+  bumpSessionReadinessGeneration(session);
 
   const previousTail = session._promptTrackTail || "";
   const combined = `${previousTail}${chunk}`;
+  session.osc133Ready ??= null;
+  for (const marker of combined.matchAll(OSC133_MARKER_PATTERN)) {
+    const end = marker.index + marker[0].length;
+    // Replaying old markers would erase pending-input state on every chunk.
+    // A marker split across chunks is consumed when its terminator arrives.
+    if (end <= previousTail.length) continue;
+    if (isOsc133PrimaryPrompt(marker)) {
+      const { alternateScreenActiveAfter } = require("../terminalLogSanitizer.cjs");
+      const beforeMarker = combined.slice(0, marker.index);
+      const priorSession = { ...session, _promptTrackTail: beforeMarker };
+      // A/B also occur during redraw, including multiline PS1 and packets
+      // ending before pending input is re-echoed. Neither A nor a newline
+      // proves cancellation. Keep uncertain input gated until C/D establishes
+      // a new command lifecycle; a redraw cannot clear this latch.
+      session._osc133PromptRedrawPending ||= session.osc133Ready === true
+        && session._osc133PromptLine != null
+        && !matchesOsc133EmptyPrompt(priorSession, promptTrackingView(priorSession));
+      session.osc133Ready = true;
+      session._osc133PromptStart = end;
+      session._osc133PromptAltScreenAtStart = alternateScreenActiveAfter(
+        combined.slice(0, end), session._promptTrackAltScreenAtTailStart === true,
+      );
+      session._osc133PromptLine = null;
+      session._osc133PromptEnd = -1;
+      session._osc133PromptContinued = false;
+    } else if (marker[1] === "B") {
+      if (session.osc133Ready === true && session._osc133PromptStart >= 0) {
+        const { terminalCursorState } = require("../terminalLogSanitizer.cjs");
+        const cursor = terminalCursorState(
+          combined.slice(session._osc133PromptStart, end),
+          { alternateScreenActive: session._osc133PromptAltScreenAtStart === true },
+        );
+        session._osc133PromptLine = cursor.line;
+        session._osc133PromptColumn = cursor.column;
+        session._osc133PromptEnd = end;
+      }
+    } else {
+      // Secondary prompts continue input; only C/D establish a new lifecycle.
+      session._osc133PromptRedrawPending = marker[1] === "A";
+      session.osc133Ready = false;
+      session._osc133PromptLine = null;
+      session._osc133PromptStart = -1;
+      session._osc133PromptEnd = -1;
+    }
+  }
+  if (session._osc133PromptLine != null) {
+    const inputStart = Math.max(previousTail.length, session._osc133PromptEnd);
+    if (combined.slice(inputStart).includes("\n")) session._osc133PromptContinued = true;
+  }
   const overflow = combined.length - MAX_PROMPT_TRACK_TAIL;
   if (overflow > 0) {
     // The kept tail no longer starts where the previous tail started. Replay
@@ -239,11 +485,14 @@ function trackSessionIdlePrompt(session, chunk) {
       combined.slice(0, overflow),
       session._promptTrackAltScreenAtTailStart === true,
     );
+    for (const key of ["_osc133PromptStart", "_osc133PromptEnd"]) {
+      if (typeof session[key] === "number") session[key] = Math.max(-1, session[key] - overflow);
+    }
   }
   const nextTail = overflow > 0 ? combined.slice(overflow) : combined;
   session._promptTrackTail = nextTail;
 
-  const prompt = extractTrailingIdlePrompt(nextTail);
+  const prompt = extractTrailingIdlePrompt(promptTrackingView(session).tail);
   if (prompt) {
     session.lastIdlePrompt = prompt;
     session.lastIdlePromptAt = Date.now();
@@ -269,17 +518,47 @@ function trackSessionIdlePrompt(session, chunk) {
 // back to `shellKind` alone.
 function getFreshIdlePrompt(session) {
   if (!session) return "";
+
+  // C/D gate text-shaped output. A never bypasses cache freshness or input
+  // checks: an earlier prompt remains marked A while a user edits a command.
+  if (session.osc133Ready === false) return "";
+
   const cached = session.lastIdlePrompt;
   if (!cached) return "";
 
-  const tail = session._promptTrackTail;
+  const view = promptTrackingView(session);
+  const tail = view.tail;
   if (typeof tail !== "string" || !tail) return "";
+  if (!matchesOsc133EmptyPrompt(session, view)) return "";
 
   const normalizedTail = stripAnsi(tail).replace(/\r/g, "\n");
   const normalizedCached = stripAnsi(cached).replace(/\r/g, "\n");
   if (!normalizedCached) return "";
 
   return normalizedTail.endsWith(normalizedCached) ? cached : "";
+}
+
+// A one-line Powerlevel10k prompt with user@host and a directory on the left.
+const POWERLINE_HOST_DIR = /^ *[\w.-]+@[\w.-]+ +\uE0B0 +[~/][^\uE0B0-\uE0B7\r\n]* +\uE0B0 $/u;
+const POWERLINE_STATUS_CLOCK = /^(?:\uE0B2 *)?(?:[✔✓]|[1-9]\d{0,2} ↵) +(?:[\uE0B2\uE0B3] *)?(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d *$/u;
+
+// zle clears from the input cursor, moves right, paints RPROMPT and moves
+// back before enabling bracketed paste. Plain output or a clock-like buffer
+// to the right of an editing cursor does not establish that boundary.
+function getZlePowerlineIdlePrompt(tail, view) {
+  if (!tail.endsWith("\x1b[?2004h")) return "";
+  const unstyled = tail.replace(/\u001B\[[0-9;:]*m/g, "");
+  const paint = /\u001B\[K\u001B\[([1-9]\d*)C([^\u001B\r\n]{1,80})\u001B\[([1-9]\d*)D\u001B\[\?2004h$/.exec(unstyled);
+  if (!paint) return "";
+  const [, advance, status, retreat] = paint;
+  // All allowed status characters occupy a single terminal cell.
+  if (!POWERLINE_STATUS_CLOCK.test(status) || Number(retreat) !== Number(advance) + status.length) return "";
+
+  const { renderCursorBoundScreenText } = require("../terminalLogSanitizer.cjs");
+  const beforeRightPrompt = unstyled.slice(0, paint.index) + "\x1b[K";
+  const screen = renderCursorBoundScreenText(beforeRightPrompt, view);
+  const left = screen?.rawText.split("\n").pop() || "";
+  return POWERLINE_HOST_DIR.test(left) ? left : "";
 }
 
 // Readiness companion to getFreshIdlePrompt. PSReadLine echoes keys (including
@@ -289,21 +568,42 @@ function getFreshIdlePrompt(session) {
 // screen is still an idle default prompt (#3927). Collapse those cursor and
 // erase operations, then accept only the line the cursor is actually on.
 function getVisibleIdlePrompt(session) {
-  const tail = session?._promptTrackTail;
+  const view = promptTrackingView(session);
+  const tail = view.tail;
   if (typeof tail !== "string" || !tail) return "";
 
-  const { terminalCursorLine } = require("../terminalLogSanitizer.cjs");
-  const cursorLine = terminalCursorLine(tail, {
-    alternateScreenActive: session._promptTrackAltScreenAtTailStart === true,
-  });
+  // Mirror getFreshIdlePrompt: C/D gate output, B confirms an empty input line.
+  if (session.osc133Ready === false) return "";
+  if (!matchesOsc133EmptyPrompt(session, view)) return "";
+
+  const { terminalCursorLine, renderCursorBoundScreenText } = require("../terminalLogSanitizer.cjs");
+  const visibleTail = tail.replace(ANSI_CONTROL_STRING_REGEX, "");
+  const cursorLine = terminalCursorLine(visibleTail, view);
   const rightTrimmed = cursorLine.replace(/\s+$/, "");
   if (!rightTrimmed) return "";
+  if (session.osc133Ready === true && session._osc133PromptLine != null) {
+    // A complete B gives the custom prompt boundary; its unchanged cursor line
+    // and lack of continuation are checked above before bypassing shape checks.
+    return /\s$/.test(cursorLine) ? `${rightTrimmed} ` : rightTrimmed;
+  }
+  if (rightTrimmed === "❯") {
+    if (session.busy || session.waitingForInput) return "";
+    const screen = renderCursorBoundScreenText(visibleTail, view);
+    return screen?.trimmedAboveText.match(STARSHIP_SSH_PROMPT_PATTERN)?.[1] || "";
+  }
+  if (KALI_PROMPT_MARKER_LINE_PATTERN.test(rightTrimmed)) {
+    // After readline or zle erases input, verify the host and marker on the
+    // current screen together. The bare marker alone cannot establish readiness.
+    const screen = renderCursorBoundScreenText(visibleTail, view);
+    return screen ? extractTrailingIdlePrompt(screen.trimmedAboveText) : "";
+  }
   if (
     !isDefaultPowerShellPromptLine(rightTrimmed)
     && !isDefaultPosixPromptLine(rightTrimmed)
     && !isDefaultCmdPromptLine(rightTrimmed)
   ) {
-    return "";
+    if (session.busy || session.waitingForInput) return "";
+    return getZlePowerlineIdlePrompt(visibleTail, view);
   }
   // Keep one trailing space when the visible prompt has one. Erase-to-end
   // padding must not become part of the expected prompt.
@@ -1250,10 +1550,14 @@ module.exports = {
   extractTrailingIdlePrompt,
   getFreshIdlePrompt,
   getVisibleIdlePrompt,
+  computeOsc133ReadyState,
   isDefaultPowerShellPromptLine,
   isDefaultCmdPromptLine,
   isDefaultPosixPromptLine,
+  isKaliTwoLinePrompt,
   trackSessionIdlePrompt,
+  getSessionReadinessGeneration,
+  bumpSessionReadinessGeneration,
   looksLikeIdleAutoLogout,
   isLocalhostHostname,
   extractFirstNonLocalhostUrl,

@@ -5,21 +5,30 @@ import {
   useAnySessionActivity,
   useSessionActivity,
 } from '../../application/state/sessionActivityStore';
-import { usePresentedSession } from '../../application/state/sessionPresentationStore';
+import {
+  applySessionPresentation,
+  usePresentedSession,
+  useSessionPresentationVersion,
+} from '../../application/state/sessionPresentationStore';
 import {
   useEditorTabDirty,
   type EditorTabChrome,
 } from '../../application/state/editorTabStore';
 import type { LogView } from '../../application/state/logViewState';
 import { useWindowControls } from '../../application/state/useWindowControls';
+import { useShortcutModifierHeldValue } from '../../application/state/useShortcutModifierHeld';
 import { terminalReconnectRegistry } from '../../application/state/terminalReconnectRegistry';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { getEffectiveHostDistro } from '../../domain/host';
+import { isPluginHostProtocol } from '../../domain/pluginConnection';
 import { resolveHostIconAppearance, resolveHostIconColorAppearance } from '../../domain/hostIcon';
 import { resolveSessionCodingCliProvider } from '../../domain/codingCliProviderMatch';
 import type { CodingCliProvider } from '../../domain/codingCliProviders';
 import { resolveCodingCliActivityPhase, type CodingCliActivityPhase } from '../../domain/codingCliTitleParse';
-import { resolveSessionTabTitle, resolveWorkspaceTabLabel } from '../../domain/sessionTabTitle';
+import {
+  resolveSessionTabTitle,
+  resolveWorkspaceTabLabel,
+} from '../../domain/sessionTabTitle';
 import type { DynamicTabTitleMode, TerminalTabDoubleClickBehavior } from '../../domain/models';
 import { CodingCliProviderIcon } from '../icons/CodingCliProviderIcon';
 import { cn } from '../../lib/utils';
@@ -27,6 +36,7 @@ import { Host, TerminalSession, Workspace } from '../../types';
 import { DISTRO_LOGOS, DISTRO_COLORS } from '../DistroAvatar';
 import { getShellIconPath, isMonochromeShellIcon } from '../../lib/useDiscoveredShells';
 import { handleTabCloseButtonMouseDown, handleTabDragThresholdDrag, handleTabDragThresholdDragStart, handleTabDragThresholdMouseDown, handleTabDragThresholdRelease, handleTabMiddleClickClose } from '../../lib/tabInteractions';
+import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '../ui/context-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { SessionTabContextMenuContent } from './SessionTabContextMenuContent';
@@ -241,17 +251,42 @@ export const formatSessionTopTabTooltip = (
 export const formatSessionTopTabLabel = (
   session: Pick<
     TerminalSession,
-    'customName' | 'hostLabel' | 'dynamicTitle' | 'codingCliProviderId' | 'protocol' | 'hostname' | 'moshEnabled' | 'etEnabled'
+    | 'customName'
+    | 'hostLabel'
+    | 'promptHostname'
+    | 'promptHostnameFromJumpServer'
+    | 'dynamicTitle'
+    | 'codingCliProviderId'
+    | 'protocol'
+    | 'hostname'
+    | 'moshEnabled'
+    | 'etEnabled'
   >,
   dynamicTabTitleMode?: DynamicTabTitleMode,
 ): string => {
   return resolveSessionTabTitle(session, dynamicTabTitleMode);
 };
 
+type WorkspaceTopTabLabelWorkspace = Pick<
+  Workspace,
+  'title' | 'focusedSessionId' | 'autoTitle' | 'generatedTitle'
+>;
+
+export const resolveWorkspaceTopTabLabel = (
+  workspace: WorkspaceTopTabLabelWorkspace,
+  sessions: readonly TerminalSession[],
+  dynamicTabTitleMode?: DynamicTabTitleMode,
+): string => {
+  return resolveWorkspaceTabLabel(workspace, sessions.map(applySessionPresentation), dynamicTabTitleMode);
+};
+
 export const createTopTabCopyDoubleClickHandler = (
   onCopy: (id: string) => void,
   id: string,
-): React.MouseEventHandler<HTMLDivElement> => () => onCopy(id);
+  behavior: TerminalTabDoubleClickBehavior,
+): React.MouseEventHandler<HTMLDivElement> => () => {
+  if (behavior !== 'disabled') onCopy(id);
+};
 
 export const createTopTabSessionDoubleClickHandler = ({
   behavior,
@@ -346,7 +381,7 @@ type RenderBulkCloseItems = (anchorId: string) => React.ReactNode;
 /** 1-9 badge aligned with Cmd/Ctrl+[1...9] tab switching. */
 export const TabShortcutNumberBadge: React.FC<{ number: number }> = memo(({ number }) => (
   <span
-    className="inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+    className="absolute inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
     style={{
       color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))',
       backgroundColor: 'color-mix(in srgb, var(--top-tabs-fg, hsl(var(--foreground))) 12%, transparent)',
@@ -357,6 +392,26 @@ export const TabShortcutNumberBadge: React.FC<{ number: number }> = memo(({ numb
   </span>
 ));
 TabShortcutNumberBadge.displayName = 'TabShortcutNumberBadge';
+
+/**
+ * A tab's icon, swapped for its [1...9] shortcut number while the switch
+ * modifier is held. Only this slot subscribes to the modifier store.
+ */
+export const TabIconSlot: React.FC<{ shortcutNumber?: number; children: React.ReactNode }> = ({
+  shortcutNumber,
+  children,
+}) => {
+  const held = useShortcutModifierHeldValue();
+  if (shortcutNumber == null) return <>{children}</>;
+
+  return (
+    <div className="relative inline-flex shrink-0 items-center justify-center">
+      {/* The original icon sets the slot size even while the badge covers it. */}
+      <div className={cn('flex', held && 'invisible')}>{children}</div>
+      {held && <TabShortcutNumberBadge number={shortcutNumber} />}
+    </div>
+  );
+};
 
 const TOP_TAB_COMFORT_EDGE_RATIO = 0.22;
 const TOP_TAB_COMFORT_EDGE_MIN = 72;
@@ -469,7 +524,7 @@ export const RootTopTab: React.FC<RootTopTabProps> = memo(({ tabId, label, icon,
         if (!isActive) clearInactiveTopTabHover(e.currentTarget);
       }}
     >
-      {shortcutNumber != null ? <TabShortcutNumberBadge number={shortcutNumber} /> : icon}
+      <TabIconSlot shortcutNumber={shortcutNumber}>{icon}</TabIconSlot>
       <span className={cn('top-tab-root-label', compact && 'top-tab-root-label-compact')}>
         {label}
       </span>
@@ -564,9 +619,7 @@ export const PluginViewTopTab: React.FC<PluginViewTopTabProps> = memo(({
           {showDropIndicatorBefore && isDraggingForReorder && <div className="absolute -left-0.5 bottom-1 top-1 w-0.5 rounded-full bg-primary" />}
           {showDropIndicatorAfter && isDraggingForReorder && <div className="absolute -right-0.5 bottom-1 top-1 w-0.5 rounded-full bg-primary" />}
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            {shortcutNumber != null
-              ? <TabShortcutNumberBadge number={shortcutNumber} />
-              : <PluginContributionIcon pluginId={tab.pluginId} icon={tab.icon} className="shrink-0" />}
+            <TabIconSlot shortcutNumber={shortcutNumber}><PluginContributionIcon pluginId={tab.pluginId} icon={tab.icon} className="shrink-0" /></TabIconSlot>
             <span className="truncate leading-5">{tab.title}</span>
           </div>
           <button onMouseDown={handleTabCloseButtonMouseDown} onClick={close} className="flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-muted" aria-label={t('tabs.closePluginViewAria', { title: tab.title })}><X size={12} /></button>
@@ -581,7 +634,10 @@ export const PluginViewTopTab: React.FC<PluginViewTopTabProps> = memo(({
         <TooltipContent>{tab.pluginName}</TooltipContent>
       </Tooltip>
       <ContextMenuContent>
-        <ContextMenuItem onClick={() => onClose(tab.id)}>{t('common.close')}</ContextMenuItem>
+        <ContextMenuItem onClick={() => onClose(tab.id)}>
+          {t('common.close')}
+          {isActive && <BoundMenuShortcut action="closeTab" />}
+        </ContextMenuItem>
         {renderBulkCloseItems(tab.id)}
       </ContextMenuContent>
     </ContextMenu>
@@ -712,15 +768,13 @@ export const EditorTopTab: React.FC<EditorTopTabProps> = memo(({
             />
           )}
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            {shortcutNumber != null ? (
-              <TabShortcutNumberBadge number={shortcutNumber} />
-            ) : (
+            <TabIconSlot shortcutNumber={shortcutNumber}>
               <FileIcon
                 size={14}
                 className="shrink-0"
                 style={{ color: isActive ? 'var(--top-tabs-accent, hsl(var(--accent)))' : 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
               />
-            )}
+            </TabIconSlot>
             <span className="flex items-center gap-0.5 truncate leading-5">
               {dirty && <span className="mr-0.5 text-primary">●</span>}
               {editorTab.fileName}
@@ -757,6 +811,7 @@ export const EditorTopTab: React.FC<EditorTopTabProps> = memo(({
       <ContextMenuItem onClick={() => onRequestCloseEditorTab(editorTab.id)}>
         <X size={14} className="mr-2" />
         {t('sftp.editor.close')}
+        {isActive && !isDetached && <BoundMenuShortcut action="closeTab" />}
       </ContextMenuItem>
     </ContextMenuContent>
     </ContextMenu>
@@ -782,6 +837,8 @@ interface SessionTopTabProps {
   onCopySession: (sessionId: string) => void;
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string) => void;
+  onMoveSessionToNewWindow?: (sessionId: string) => void;
   onEditHost?: (host: Host) => void;
   renderBulkCloseItems: RenderBulkCloseItems;
   dynamicTabTitleMode?: DynamicTabTitleMode;
@@ -809,6 +866,8 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
   onCopySession,
   onDuplicateSession,
   onCopySessionToNewWindow,
+  onMoveSessionToNewWindow,
+  onConvertSessionToWorkspace,
   onEditHost,
   renderBulkCloseItems,
   dynamicTabTitleMode,
@@ -900,9 +959,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
         />
       )}
       <div className="flex items-center gap-2 min-w-0 flex-1">
-        {shortcutNumber != null ? (
-          <TabShortcutNumberBadge number={shortcutNumber} />
-        ) : (
+        <TabIconSlot shortcutNumber={shortcutNumber}>
           <SessionTabIcon
             host={host}
             session={session}
@@ -911,7 +968,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
             shellIcon={session.localShellIcon}
             dynamicTabTitleMode={dynamicTabTitleMode}
           />
-        )}
+        </TabIconSlot>
         <span className="truncate leading-5">{tabTitle}</span>
         <div className="flex-shrink-0">{sessionStatusDot(session.status, hasActivity)}</div>
       </div>
@@ -949,11 +1006,18 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
     <ContextMenu>
       {tabTrigger}
       <SessionTabContextMenuContent
+        closeShortcutAction={isActive ? 'closeTab' : undefined}
         sessionId={session.id}
         onCloseSession={onCloseSession}
         onCopySession={onCopySession}
         onDuplicateSession={onDuplicateSession}
         onCopySessionToNewWindow={onCopySessionToNewWindow}
+        onConvertSessionToWorkspace={onConvertSessionToWorkspace}
+        onMoveSessionToNewWindow={
+          (isPluginHostProtocol(session.protocol) || session.protocol?.startsWith('plugin:'))
+            ? undefined
+            : onMoveSessionToNewWindow
+        }
         onReconnectSession={terminalReconnectRegistry.request}
         sessionStatus={session.status}
         reconnectActive={reconnectActive}
@@ -970,6 +1034,7 @@ SessionTopTab.displayName = 'SessionTopTab';
 
 interface WorkspaceTopTabProps {
   workspace: Workspace;
+  tabDoubleClickBehavior: TerminalTabDoubleClickBehavior;
   paneCount: number;
   workspaceSessionIds: readonly string[];
   isBeingDragged: boolean;
@@ -985,6 +1050,7 @@ interface WorkspaceTopTabProps {
   onTabDrop: (e: React.DragEvent, targetTabId: string) => void;
   onRenameWorkspace: (workspaceId: string) => void;
   onCopyWorkspace: (workspaceId: string) => void;
+  onRequestAddToWorkspace?: (workspaceId: string) => void;
   onCloseWorkspace: (workspaceId: string) => void;
   onDetachSessionFromWorkspace?: (workspaceId: string, sessionId: string) => void;
   /** Sessions for Detach menu; each menu item applies live presentation itself. */
@@ -1019,6 +1085,7 @@ WorkspaceDetachSessionMenuItem.displayName = 'WorkspaceDetachSessionMenuItem';
 
 export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
   workspace,
+  tabDoubleClickBehavior,
   paneCount,
   workspaceSessionIds,
   workspaceSessions,
@@ -1036,6 +1103,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
   onTabDrop,
   onRenameWorkspace,
   onCopyWorkspace,
+  onRequestAddToWorkspace,
   onCloseWorkspace,
   onDetachSessionFromWorkspace,
   renderBulkCloseItems,
@@ -1045,15 +1113,16 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
 }) => {
   const isActive = useIsTabActive(workspace.id);
   const hasActivity = useAnySessionActivity(workspaceSessionIds);
+  useSessionPresentationVersion();
   const handleClick = useCallback(() => {
     activeTabStore.setActiveTabId(workspace.id);
   }, [workspace.id]);
   const handleDoubleClick = useMemo(
-    () => createTopTabCopyDoubleClickHandler(onCopyWorkspace, workspace.id),
-    [onCopyWorkspace, workspace.id],
+    () => createTopTabCopyDoubleClickHandler(onCopyWorkspace, workspace.id, tabDoubleClickBehavior),
+    [onCopyWorkspace, workspace.id, tabDoubleClickBehavior],
   );
   const detachSessions = workspaceSessions ?? [];
-  const tabLabel = resolveWorkspaceTabLabel(workspace, detachSessions);
+  const tabLabel = resolveWorkspaceTopTabLabel(workspace, detachSessions, dynamicTabTitleMode);
 
   return (
     <ContextMenu>
@@ -1117,15 +1186,13 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
             />
           )}
           <div className="flex items-center gap-2 truncate">
-            {shortcutNumber != null ? (
-              <TabShortcutNumberBadge number={shortcutNumber} />
-            ) : (
+            <TabIconSlot shortcutNumber={shortcutNumber}>
               <LayoutGrid
                 size={14}
                 className="shrink-0"
                 style={{ color: isActive ? 'var(--top-tabs-accent, hsl(var(--accent)))' : 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
               />
-            )}
+            </TabIconSlot>
             <span className="truncate leading-5" title={tabLabel}>{tabLabel}</span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -1149,6 +1216,12 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         <ContextMenuItem onClick={() => onCopyWorkspace(workspace.id)}>
           {t('tabs.copyTab')}
         </ContextMenuItem>
+        {onRequestAddToWorkspace && (
+          <ContextMenuItem onClick={() => onRequestAddToWorkspace(workspace.id)}>
+            {t('tabs.addSessionToWorkspace')}
+            {isActive && <BoundMenuShortcut action="addSessionToWorkspace" />}
+          </ContextMenuItem>
+        )}
         {onDetachSessionFromWorkspace && detachSessions.map((session) => (
           <WorkspaceDetachSessionMenuItem
             key={session.id}
@@ -1164,6 +1237,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         )}
         <ContextMenuItem className="text-destructive" onClick={() => onCloseWorkspace(workspace.id)}>
           {t('common.close')}
+          {isActive && <BoundMenuShortcut action="closeTab" />}
         </ContextMenuItem>
         {renderBulkCloseItems(workspace.id)}
       </ContextMenuContent>
@@ -1274,15 +1348,13 @@ export const LogViewTopTab: React.FC<LogViewTopTabProps> = memo(({
         />
       )}
       <div className="flex items-center gap-2 min-w-0 flex-1">
-        {shortcutNumber != null ? (
-          <TabShortcutNumberBadge number={shortcutNumber} />
-        ) : (
+        <TabIconSlot shortcutNumber={shortcutNumber}>
           <FileText
             size={14}
             className="shrink-0"
             style={{ color: isActive ? 'var(--top-tabs-accent, hsl(var(--accent)))' : 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
           />
-        )}
+        </TabIconSlot>
         <span className="truncate leading-5">
           {t('tabs.logPrefix')} {isLocal ? t('tabs.logLocal') : logView.log.hostname}
         </span>

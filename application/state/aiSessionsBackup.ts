@@ -18,28 +18,34 @@ export interface AiSessionsBackupBridge {
   aiSessionsBackupImport?: () => Promise<{ success: boolean; json?: string }>;
 }
 
+/**
+ * Parse the live sessions store once, returning both whether it is usable and
+ * its sessions. The history is often several MB; the helpers below used to
+ * parse it twice per call, and mount ran them back to back (five parses).
+ */
+export function parseSessionsStore(raw: string | null | undefined): { valid: boolean; sessions: AISession[] } {
+  if (raw == null || raw === '') return { valid: false, sessions: [] };
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? { valid: true, sessions: parsed as AISession[] }
+      : { valid: false, sessions: [] };
+  } catch {
+    return { valid: false, sessions: [] };
+  }
+}
+
 /** Restore only when the live store is missing or malformed. A valid empty
  * array represents an intentional deletion and must remain authoritative. */
 export function isMissingOrCorruptSessionsStore(raw: string | null | undefined): boolean {
-  if (raw == null || raw === '') return true;
-  try {
-    return !Array.isArray(JSON.parse(raw));
-  } catch {
-    return true;
-  }
+  return !parseSessionsStore(raw).valid;
 }
 
 /** Read the live sessions array from a raw localStorage string. Returns [] when
  * missing/corrupt (including parseable non-arrays such as `{}`), so callers never
  * treat a non-array as AISession[]. */
 export function readLiveSessionsArray(raw: string | null | undefined): AISession[] {
-  if (isMissingOrCorruptSessionsStore(raw)) return [];
-  try {
-    const parsed = JSON.parse(raw as string);
-    return Array.isArray(parsed) ? parsed as AISession[] : [];
-  } catch {
-    return [];
-  }
+  return parseSessionsStore(raw).sessions;
 }
 
 /**
@@ -113,28 +119,37 @@ export function mergeImportedSessions(current: AISession[], imported: AISession[
   return Array.from(byId.values()).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
+export type BackupMirrorInput = string | (() => string);
+
 /**
  * Debounced mirror scheduler. One rolling timer per process: the last
  * mutation batch wins, and the write happens `debounceMs` after the batch
  * settles (at most once per batch, per the durability spec).
+ * Accepts either a pre-serialized JSON string or a lazy serializer invoked
+ * only when the debounce timer or `flushNow()` actually runs.
  */
 export class DebouncedBackupMirror {
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private pendingJson: string | null = null;
+  private pendingInput: BackupMirrorInput | null = null;
 
   constructor(
     private readonly write: (json: string) => void,
     private readonly debounceMs: number = AI_SESSIONS_BACKUP_DEBOUNCE_MS,
   ) {}
 
-  schedule(json: string) {
-    this.pendingJson = json;
+  private emit(input: BackupMirrorInput) {
+    const json = typeof input === 'function' ? input() : input;
+    this.write(json);
+  }
+
+  schedule(input: BackupMirrorInput) {
+    this.pendingInput = input;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      const json = this.pendingJson;
-      this.pendingJson = null;
-      if (json != null) this.write(json);
+      const pending = this.pendingInput;
+      this.pendingInput = null;
+      if (pending != null) this.emit(pending);
     }, this.debounceMs);
   }
 
@@ -143,14 +158,14 @@ export class DebouncedBackupMirror {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    const json = this.pendingJson;
-    this.pendingJson = null;
-    if (json != null) this.write(json);
+    const pending = this.pendingInput;
+    this.pendingInput = null;
+    if (pending != null) this.emit(pending);
   }
 
   reset() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.pendingJson = null;
+    this.pendingInput = null;
   }
 }

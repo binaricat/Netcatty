@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppWindow, Archive, ArrowDown, ArrowRight, ArrowUp, ChevronDown, ClipboardCopy, Copy, Download, Edit2, ExternalLink, FilePlus, Folder, FolderPlus, Loader2, Pencil, RefreshCw, Shield, Trash2, Unplug, Upload } from "lucide-react";
+import { AppWindow, Archive, ArrowDown, ArrowRight, ArrowUp, ChevronDown, ClipboardCopy, Code2, Copy, CopyPlus, Download, Edit2, ExternalLink, FilePlus, Folder, FolderPlus, Loader2, Pencil, RefreshCw, Shield, Terminal, TerminalSquare, Trash2, Unplug, Upload } from "lucide-react";
 import { Button } from "../ui/button";
+import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -61,16 +62,22 @@ interface SftpPaneFileListProps {
   handleRowDragLeave: () => void;
   handleEntryDrop: (entry: SftpFileEntry, e: React.DragEvent) => void;
   onCopyToOtherPane: (files: SftpTransferSource[]) => void;
+  onDuplicateEntries?: (files: SftpTransferSource[]) => void;
   onMoveEntriesToPath: (sourcePaths: string[], targetPath: string) => Promise<void>;
   onOpenFileWithSystemDefault?: (entry: SftpFileEntry) => void;
   onOpenFileWith?: (entry: SftpFileEntry) => void;
+  onOpenInExternalEditor?: (entry: SftpFileEntry) => void;
+  externalEditorLabel?: string;
   onEditFile?: (entry: SftpFileEntry) => void;
   onDownloadFile?: (entry: SftpFileEntry) => void;
   onDownloadFiles?: (entries: SftpFileEntry[]) => void;
   onExtractArchive?: (entry: SftpFileEntry) => void;
+  onCreateArchive?: (sourcePaths: string[]) => void;
   onEditPermissions?: (entry: SftpFileEntry) => void;
   onUploadExternalFileList?: (fileList: FileList, targetPath?: string) => Promise<void> | void;
   onUploadExternalFolder?: (targetPath?: string) => Promise<void> | void;
+  onInsertPathToTerminal?: (path: string) => void;
+  onCdInTerminal?: (dirPath: string) => void;
   // Whether this pane is rendering a local filesystem. Upload menu items only
   // make sense for remote (SFTP) panes, so they are suppressed when isLocal.
   isLocal?: boolean;
@@ -151,16 +158,22 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
   handleRowDragLeave,
   handleEntryDrop,
   onCopyToOtherPane,
+  onDuplicateEntries,
   onMoveEntriesToPath,
   onOpenFileWithSystemDefault,
   onOpenFileWith,
+  onOpenInExternalEditor,
+  externalEditorLabel,
   onEditFile,
   onDownloadFile,
   onDownloadFiles,
   onExtractArchive,
+  onCreateArchive,
   onEditPermissions,
   onUploadExternalFileList,
   onUploadExternalFolder,
+  onInsertPathToTerminal,
+  onCdInTerminal,
   isLocal = false,
   openRenameDialog,
   openDeleteConfirm,
@@ -288,14 +301,33 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
     void onUploadExternalFileList(files, targetPath);
   }, [onUploadExternalFileList]);
 
+  const getSelectedTransferSources = useCallback((entry: SftpFileEntry): SftpTransferSource[] => {
+    const currentSelected = selectedFilesRef.current;
+    const names = currentSelected.has(entry.name)
+      ? Array.from(currentSelected)
+      : [entry.name];
+    return names.map((name) => {
+      const fileName = String(name);
+      const file = filesByName.get(fileName);
+      return {
+        name: fileName,
+        isDirectory: file ? isNavigableDirectory(file) : false,
+        sourceConnectionId: pane.connection?.id,
+        sourcePath: pane.connection?.currentPath,
+      };
+    });
+  }, [filesByName, pane.connection?.id, pane.connection?.currentPath]);
+
   const renderRow = useCallback(
-    (entry: SftpFileEntry, index: number) => (
-      <ContextMenu>
+    (entry: SftpFileEntry, index: number) => {
+      const selected = pane.selectedFiles.has(entry.name);
+      const keyboardTargetsEntry = isPaneFocused && selected && pane.selectedFiles.size === 1;
+      return <ContextMenu>
         <ContextMenuTrigger>
           <SftpFileRow
             entry={entry}
             index={index}
-            isSelected={pane.selectedFiles.has(entry.name)}
+            isSelected={selected}
             showSelectionHighlight={isPaneFocused}
             isDragOver={dragOverEntry === entry.name}
             columnWidths={columnWidths}
@@ -316,6 +348,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
               {isNavigableDirectory(entry) ? (
                 <>
                   <Folder size={14} className="mr-2" /> {t("sftp.context.open")}
+                  {keyboardTargetsEntry && <BoundMenuShortcut action="sftpOpen" whenDisabled="Enter" />}
                 </>
               ) : (
                 <>
@@ -327,6 +360,13 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
             {isNavigableDirectory(entry) && (
               <ContextMenuItem onClick={() => onNavigateTo(joinPath(pane.connection.currentPath, entry.name))}>
                 <ArrowRight size={14} className="mr-2" /> {t("sftp.context.navigateTo")}
+                {keyboardTargetsEntry && <BoundMenuShortcut action="sftpNavigateTo" />}
+              </ContextMenuItem>
+            )}
+            {!isLocal && onOpenInExternalEditor && (
+              <ContextMenuItem onClick={() => onOpenInExternalEditor(entry)}>
+                <Code2 size={14} className="mr-2" />{" "}
+                {t("sftp.context.openInExternalEditor", { editor: externalEditorLabel || "Zed" })}
               </ContextMenuItem>
             )}
             {!isNavigableDirectory(entry) && onOpenFileWithSystemDefault && (
@@ -376,29 +416,32 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
                 {t("sftp.context.extract")}
               </ContextMenuItem>
             )}
+            {!isLocal && onCreateArchive && (
+              <ContextMenuItem onClick={() => {
+                const selected = selectedFilesRef.current;
+                const names = selected.has(entry.name) ? Array.from(selected) : [entry.name];
+                onCreateArchive(names.filter((name) => name !== "..").map((name) =>
+                  joinPath(pane.connection.currentPath, name),
+                ));
+              }}>
+                <Archive size={14} className="mr-2" />{t("sftp.archive.action")}
+              </ContextMenuItem>
+            )}
             <ContextMenuSeparator />
             <ContextMenuItem
-              onClick={() => {
-                const currentSelected = selectedFilesRef.current;
-                const files = currentSelected.has(entry.name)
-                  ? Array.from(currentSelected)
-                  : [entry.name];
-                const fileData = files.map((name) => {
-                  const fileName = String(name);
-                  const file = filesByName.get(fileName);
-                  return {
-                    name: fileName,
-                    isDirectory: file ? isNavigableDirectory(file) : false,
-                    sourceConnectionId: pane.connection?.id,
-                    sourcePath: pane.connection?.currentPath,
-                  };
-                });
-                onCopyToOtherPane(fileData);
-              }}
+              onClick={() => onCopyToOtherPane(getSelectedTransferSources(entry))}
             >
               <Copy size={14} className="mr-2" />{" "}
               {t("sftp.context.copyToOtherPane")}
             </ContextMenuItem>
+            {onDuplicateEntries && (
+              <ContextMenuItem
+                onClick={() => onDuplicateEntries(getSelectedTransferSources(entry))}
+              >
+                <CopyPlus size={14} className="mr-2" />{" "}
+                {t("sftp.context.duplicate")}
+              </ContextMenuItem>
+            )}
             <ContextMenuItem
               onClick={() => {
                 navigator.clipboard.writeText(joinPath(pane.connection.currentPath, entry.name));
@@ -407,6 +450,26 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
               <ClipboardCopy size={14} className="mr-2" />{" "}
               {t("sftp.context.copyPath")}
             </ContextMenuItem>
+            {onInsertPathToTerminal && (
+              <ContextMenuItem
+                onClick={() => {
+                  onInsertPathToTerminal(joinPath(pane.connection.currentPath, entry.name));
+                }}
+              >
+                <TerminalSquare size={14} className="mr-2" />{" "}
+                {t("sftp.context.insertPathToTerminal")}
+              </ContextMenuItem>
+            )}
+            {onCdInTerminal && isNavigableDirectory(entry) && (
+              <ContextMenuItem
+                onClick={() => {
+                  onCdInTerminal(joinPath(pane.connection.currentPath, entry.name));
+                }}
+              >
+                <Terminal size={14} className="mr-2" />{" "}
+                {t("sftp.context.cdInTerminal")}
+              </ContextMenuItem>
+            )}
             <ContextMenuSeparator />
             {(() => {
               const sourceParent = getParentPath(joinPath(pane.connection?.currentPath ?? "", entry.name));
@@ -430,6 +493,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
             })()}
             <ContextMenuItem onClick={() => openRenameDialog(joinPath(pane.connection?.currentPath ?? "", entry.name))}>
               <Pencil size={14} className="mr-2" /> {t("common.rename")}
+              {keyboardTargetsEntry && <BoundMenuShortcut action="sftpRename" />}
             </ContextMenuItem>
             {onEditPermissions && pane.connection && !pane.connection.isLocal && (
               <ContextMenuItem onClick={() => onEditPermissions(entry)}>
@@ -448,13 +512,16 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
               }}
             >
               <Trash2 size={14} className="mr-2" /> {t("action.delete")}
+              {isPaneFocused && selected && <BoundMenuShortcut action="sftpDelete" />}
             </ContextMenuItem>
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onRefresh}>
               <RefreshCw size={14} className="mr-2" /> {t("common.refresh")}
+              {isPaneFocused && <BoundMenuShortcut action="sftpRefresh" />}
             </ContextMenuItem>
             <ContextMenuItem onClick={() => setShowNewFolderDialog(true)}>
               <FolderPlus size={14} className="mr-2" /> {t("sftp.newFolder")}
+              {isPaneFocused && <BoundMenuShortcut action="sftpNewFolder" />}
             </ContextMenuItem>
             <ContextMenuItem onClick={() => setShowNewFileDialog(true)}>
               <FilePlus size={14} className="mr-2" /> {t("sftp.newFile")}
@@ -483,8 +550,8 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
             )}
           </ContextMenuContent>
         )}
-      </ContextMenu>
-    ),
+      </ContextMenu>;
+    },
     [
       columnWidths,
       visibleColumns,
@@ -497,20 +564,28 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
       handleRowSelect,
       dragOverEntry,
       isPaneFocused,
+      isLocal,
       onCopyToOtherPane,
+      onDuplicateEntries,
+      getSelectedTransferSources,
       onMoveEntriesToPath,
       onDownloadFile,
       onDownloadFiles,
       onExtractArchive,
+      onCreateArchive,
       onDragEnd,
       onEditFile,
       onEditPermissions,
       onNavigateTo,
       onOpenFileWithSystemDefault,
       onOpenFileWith,
+      onOpenInExternalEditor,
+      externalEditorLabel,
       onRefresh,
       onUploadExternalFileList,
       onUploadExternalFolder,
+      onInsertPathToTerminal,
+      onCdInTerminal,
       uploadEnabled,
       folderUploadEnabled,
       openDeleteConfirm,
@@ -752,9 +827,11 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
       <ContextMenuContent>
         <ContextMenuItem onClick={onRefresh}>
           <RefreshCw size={14} className="mr-2" />{t("sftp.context.refresh")}
+          {isPaneFocused && <BoundMenuShortcut action="sftpRefresh" />}
         </ContextMenuItem>
         <ContextMenuItem onClick={() => setShowNewFolderDialog(true)}>
           <FolderPlus size={14} className="mr-2" />{t("sftp.newFolder")}
+          {isPaneFocused && <BoundMenuShortcut action="sftpNewFolder" />}
         </ContextMenuItem>
         <ContextMenuItem onClick={() => {
           const defaultName = getNextUntitledName(pane.files.map(f => f.name));
@@ -773,6 +850,14 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
           <ContextMenuItem onClick={() => void onUploadExternalFolder(undefined)}>
             <Upload size={14} className="mr-2" />{t("sftp.context.uploadFolder")}
           </ContextMenuItem>
+        )}
+        {onCdInTerminal && pane.connection?.currentPath && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={() => onCdInTerminal(pane.connection.currentPath)}>
+              <Terminal size={14} className="mr-2" />{t("sftp.context.cdInTerminal")}
+            </ContextMenuItem>
+          </>
         )}
       </ContextMenuContent>
     </ContextMenu>

@@ -173,7 +173,9 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
             toast.success(t('cloudSync.localBackups.restoreSuccess'));
         } catch (error) {
             toast.error(
-                error instanceof Error ? error.message : t('common.unknownError'),
+                error instanceof Error && error.message.includes('VAULT_BACKUP_DECRYPT_FAILED')
+                    ? t('cloudSync.localBackups.decryptFailed')
+                    : error instanceof Error ? error.message : t('common.unknownError'),
                 t('cloudSync.localBackups.restoreFailedTitle'),
             );
         } finally {
@@ -294,6 +296,10 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                     </div>
                 </div>
 
+                <p className="text-xs text-muted-foreground">
+                    {t('cloudSync.localBackups.folderWarning')}
+                </p>
+
                 {backups.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-border/60 p-4 text-sm text-muted-foreground">
                         {t('cloudSync.localBackups.empty')}
@@ -331,13 +337,26 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                                             </>
                                         )}
                                     </div>
-                                    <div className="text-xs text-muted-foreground mt-1">
-                                        {t('cloudSync.localBackups.counts', {
-                                            hosts: String(backup.preview.hostCount),
-                                            keys: String(backup.preview.keyCount),
-                                            snippets: String(backup.preview.snippetCount),
-                                            notes: String(backup.preview.noteCount ?? 0),
-                                        })}
+                                    <div className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-1.5">
+                                        <span>
+                                            {t('cloudSync.localBackups.counts', {
+                                                hosts: String(backup.preview.hostCount),
+                                                keys: String(backup.preview.keyCount),
+                                                snippets: String(backup.preview.snippetCount),
+                                                notes: String(backup.preview.noteCount ?? 0),
+                                            })}
+                                        </span>
+                                        {(backup.preview.aiSessionCount || backup.preview.settingCount) ? (
+                                            <>
+                                                <span aria-hidden="true">·</span>
+                                                <span>
+                                                    {t('cloudSync.localBackups.aiCounts', {
+                                                        sessions: String(backup.preview.aiSessionCount ?? 0),
+                                                        settings: String(backup.preview.settingCount ?? 0),
+                                                    })}
+                                                </span>
+                                            </>
+                                        ) : null}
                                     </div>
                                 </div>
                                 {restoreAllowed && (
@@ -429,13 +448,26 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                                     </>
                                 )}
                             </div>
-                            <div className="text-muted-foreground">
-                                {t('cloudSync.localBackups.counts', {
-                                    hosts: String(pendingRestoreBackup.preview.hostCount),
-                                    keys: String(pendingRestoreBackup.preview.keyCount),
-                                    snippets: String(pendingRestoreBackup.preview.snippetCount),
-                                    notes: String(pendingRestoreBackup.preview.noteCount ?? 0),
-                                })}
+                            <div className="text-muted-foreground flex flex-wrap items-center gap-x-1.5">
+                                <span>
+                                    {t('cloudSync.localBackups.counts', {
+                                        hosts: String(pendingRestoreBackup.preview.hostCount),
+                                        keys: String(pendingRestoreBackup.preview.keyCount),
+                                        snippets: String(pendingRestoreBackup.preview.snippetCount),
+                                        notes: String(pendingRestoreBackup.preview.noteCount ?? 0),
+                                    })}
+                                </span>
+                                {(pendingRestoreBackup.preview.aiSessionCount || pendingRestoreBackup.preview.settingCount) ? (
+                                    <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>
+                                            {t('cloudSync.localBackups.aiCounts', {
+                                                sessions: String(pendingRestoreBackup.preview.aiSessionCount ?? 0),
+                                                settings: String(pendingRestoreBackup.preview.settingCount ?? 0),
+                                            })}
+                                        </span>
+                                    </>
+                                ) : null}
                             </div>
                         </div>
                     )}

@@ -2,7 +2,12 @@
 
 const { randomBytes } = require("node:crypto");
 const { BlockList, isIP } = require("node:net");
-const { RE2JS } = require("re2js");
+
+let _RE2JS = null;
+function getRE2JS() {
+  if (!_RE2JS) ({ RE2JS: _RE2JS } = require("re2js"));
+  return _RE2JS;
+}
 
 const CONFIG_ERROR = "Invalid External MCP redaction configuration";
 const VALUE_ERROR = "External MCP redaction could not safely process this value";
@@ -14,6 +19,7 @@ const MAX_NODES = 100000;
 const MAX_DEPTH = 100;
 const CONFIG_KEYS = new Set(["enabled", "redactPrivateIps", "cidrs", "patterns"]);
 const RESERVED_TOKEN = /\[NC_[^\]\r\n]*(?:\]|(?=[\r\n]|$))/g;
+const PLACEHOLDER_TOKEN = /^\[NC_[a-f0-9]{12}_(?:IP|HOST|SECRET)_\d+\]$/;
 
 function plainObject(value) {
   return value !== null && typeof value === "object"
@@ -53,9 +59,12 @@ function normalizeRedactionConfig(input) {
     }
     config.cidrs.forEach(parseCidr);
     // RE2 rejects backreferences/lookaround and has bounded execution time.
-    config.patterns.forEach((pattern) => {
-      if (RE2JS.compile(pattern).matcher("").find()) throw new Error(CONFIG_ERROR);
-    });
+    if (config.patterns.length > 0) {
+      const RE2JS = getRE2JS();
+      config.patterns.forEach((pattern) => {
+        if (RE2JS.compile(pattern).matcher("").find()) throw new Error(CONFIG_ERROR);
+      });
+    }
     return { ...config, cidrs: [...config.cidrs], patterns: [...config.patterns] };
   } catch {
     throw new Error(CONFIG_ERROR);
@@ -83,6 +92,18 @@ function hostname(value) {
     ));
 }
 
+function dottedPortLength(value, dotIndex, { requireSingleDigitDelimiter = false } = {}) {
+  if (value[dotIndex] !== ".") return 0;
+  const match = /^\.(0|[1-9]\d{0,4})(?![A-Za-z0-9_.])/.exec(value.slice(dotIndex, dotIndex + 7));
+  if (!match || Number(match[1]) > 65535) return 0;
+  // Require a tcpdump-like delimiter after single-digit ports on IPv4 so 5-part IDs (e.g. 1.2.3.4.5) stay intact.
+  if (requireSingleDigitDelimiter && match[1].length === 1
+    && !/[\s>:]/.test(value[dotIndex + match[0].length] || "")) {
+    return 0;
+  }
+  return match[0].length;
+}
+
 function addSubnet(block, cidr) {
   const { address, prefix, family } = parseCidr(cidr);
   block.addSubnet(address, prefix, family);
@@ -104,7 +125,7 @@ function escapedLiteral(value) {
  * Session-local reversible pseudonyms. No reverse map leaves this closure.
  * Operate on parsed JSON, never on an RPC envelope or an encoded attachment.
  */
-function createRedactionSession(input) {
+function createRedactionSession(input, { passthroughUnknownTokens = false } = {}) {
   const config = normalizeRedactionConfig(input);
   if (!config.enabled) return Object.freeze({ redact: (value) => value, restore: (value) => value });
 
@@ -118,7 +139,9 @@ function createRedactionSession(input) {
   let exhausted = false;
   const customRanges = new BlockList();
   config.cidrs.forEach((cidr) => addSubnet(customRanges, cidr));
-  const patterns = config.patterns.map((pattern) => RE2JS.compile(pattern));
+  const patterns = config.patterns.length > 0
+    ? config.patterns.map((pattern) => getRE2JS().compile(pattern))
+    : [];
 
   function issue(value, namespace) {
     // The first classification names a value; later contexts reuse its token.
@@ -156,7 +179,11 @@ function createRedactionSession(input) {
     const aliases = [];
     if (acceptExistingTokens) {
       value = source.replace(RESERVED_TOKEN, (token, start) => {
-        if (!originals.has(token)) throw new Error(TOKEN_ERROR);
+        if (!originals.has(token)) {
+          if (!passthroughUnknownTokens) throw new Error(TOKEN_ERROR);
+          // Loose or unclosed reserved text must still be scanned for secrets.
+          if (!PLACEHOLDER_TOKEN.test(token)) return token;
+        }
         if (++budget.ranges > MAX_NODES) throw new Error(VALUE_ERROR);
         aliases.push({ start, end: start + token.length, token });
         // Keep offsets and credential context around aliases. In particular,
@@ -200,8 +227,10 @@ function createRedactionSession(input) {
 
     // Source text that resembles a token must survive a one-pass round trip.
     // Do not remember these literals as credentials or scan replacement tokens.
-    for (const match of value.matchAll(RESERVED_TOKEN)) {
-      add(match.index, match.index + match[0].length, "SECRET", false);
+    if (!acceptExistingTokens) {
+      for (const match of value.matchAll(RESERVED_TOKEN)) {
+        add(match.index, match.index + match[0].length, "SECRET", false);
+      }
     }
     if (value && (inheritedSecret || secretKey(key))) add(0, value.length);
     matches(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?-----END \1-----/gd, () => 0);
@@ -232,8 +261,9 @@ function createRedactionSession(input) {
     for (const match of value.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g)) {
       const start = match.index;
       const end = start + match[0].length;
-      if (!/[A-Za-z0-9_.]/.test(value[start - 1] || "")
-        && !/[A-Za-z0-9_.]/.test(value[end] || "") && shouldMaskIp(match[0])) {
+      const validTrailing = !/[A-Za-z0-9_.]/.test(value[end] || "")
+        || dottedPortLength(value, end, { requireSingleDigitDelimiter: true }) > 0;
+      if (!/[A-Za-z0-9_.]/.test(value[start - 1] || "") && validTrailing && shouldMaskIp(match[0])) {
         add(start, end, "IP");
       }
     }
@@ -242,6 +272,13 @@ function createRedactionSession(input) {
       if (!address.includes(":")) continue;
       // Full stops/colons can be sentence punctuation following an address.
       while (address && !isIP(address) && /[.:]$/.test(address)) address = address.slice(0, -1);
+      if (isIP(address) !== 6) {
+        const dot = address.lastIndexOf(".");
+        if (dot > 0 && dot + dottedPortLength(value, match.index + dot) === address.length) {
+          const candidate = address.slice(0, dot);
+          if (isIP(candidate) === 6) address = candidate;
+        }
+      }
       if (isIP(address) === 6 && shouldMaskIp(address)) {
         add(match.index, match.index + address.length, "IP");
       }
@@ -381,11 +418,18 @@ function createRedactionSession(input) {
     ), "", false, state(preserveRootKeys));
   }
 
-  function restore(value) {
+  function restore(value, { strict = false } = {}) {
     return walk(value, (text) => {
       if (originals.has(text)) return originals.get(text);
       return text.replace(RESERVED_TOKEN, (token) => {
-        if (!originals.has(token)) throw new Error(TOKEN_ERROR);
+        if (!originals.has(token)) {
+          if (passthroughUnknownTokens && !strict) {
+            // A malformed prefix can swallow an issued alias up to its closing bracket.
+            return token.replace(/\[NC_[a-f0-9]{12}_(?:IP|HOST|SECRET)_\d+\]/g,
+              (alias) => originals.has(alias) ? String(originals.get(alias)) : alias);
+          }
+          throw new Error(TOKEN_ERROR);
+        }
         // A replacement is not scanned again, including a source token literal.
         return String(originals.get(token));
       });
@@ -404,7 +448,7 @@ function createRedactionSession(input) {
   }
   return Object.freeze({
     redact: (value, options) => safeTransform(redact, value, options),
-    restore: (value) => safeTransform(restore, value),
+    restore: (value, options) => safeTransform(restore, value, options),
   });
 }
 

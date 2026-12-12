@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
+import { loadLocaleMessages } from '../../application/i18n/messages.ts';
 
 test('split menu keeps custom shortcuts aligned with the matching split actions', async () => {
+  await loadLocaleMessages('zh-CN');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     pretendToBeVisual: true,
     url: 'http://localhost',
@@ -112,7 +114,7 @@ test('split menu keeps custom shortcuts aligned with the matching split actions'
 
     await openMenu();
     const horizontalItem = findMenuItem('水平分屏');
-    assert.match(horizontalItem.textContent ?? '', /水平分屏\s*⌘ H/);
+    assert.match(horizontalItem.textContent ?? '', /水平分屏\s*⌘H/);
     const horizontalDivider = horizontalItem.querySelector('svg line');
     assert.ok(horizontalDivider);
     assert.equal(horizontalDivider.getAttribute('y1'), horizontalDivider.getAttribute('y2'));
@@ -121,7 +123,7 @@ test('split menu keeps custom shortcuts aligned with the matching split actions'
 
     await openMenu();
     const verticalItem = findMenuItem('垂直分屏');
-    assert.match(verticalItem.textContent ?? '', /垂直分屏\s*⌘ V/);
+    assert.match(verticalItem.textContent ?? '', /垂直分屏\s*⌘V/);
     const verticalDivider = verticalItem.querySelector('svg line');
     assert.ok(verticalDivider);
     assert.equal(verticalDivider.getAttribute('x1'), verticalDivider.getAttribute('x2'));

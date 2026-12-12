@@ -394,3 +394,121 @@ test("fallback log restart guard wraps all six starts only when main explicitly 
   terminalBridge.registerHandlers(proxyHandlers, { terminalWorkerManager, manageSessionLogRestart: true });
   assert.equal(wrappers.size, 0, "worker proxies must not also apply the main fallback guard");
 });
+
+test("Local session directory requests follow the active output window and discard results after a handoff", async () => {
+  const channel = "netcatty:local:sessionDirectory";
+  const unavailable = { success: false, error: "unavailable" };
+  const listing = { success: true, files: [{ name: "child", type: "directory" }] };
+  const home = { sender: { id: 42 } };
+  const popup = { sender: { id: 43 } };
+  const payload = { sessionId: "posix-shell", operation: "list", path: "/home/example" };
+  let outputOwner = home.sender.id;
+  let finish;
+  const sessions = new Map([["posix-shell", {
+    webContentsId: home.sender.id,
+    directoryIntegration: {
+      readPath: () => new Promise(resolve => { finish = resolve; }),
+    },
+  }]]);
+  const main = createFakeIpcMain();
+  const worker = createFakeIpcMain();
+  const fallback = createFakeIpcMain();
+  terminalBridge.init({ sessions });
+  terminalBridge.registerHandlers(worker, { workerRuntime: true });
+  terminalBridge.registerHandlers(fallback);
+  terminalBridge.registerHandlers(main, {
+    terminalWorkerManager: {
+      getSessionOwnerWebContentsId: id => id === "posix-shell" ? outputOwner : null,
+      request: (name, data, { webContentsId }) =>
+        worker.handlers.get(name)({ sender: { id: webContentsId } }, data),
+    },
+  });
+  const read = main.handlers.get(channel);
+  const beforeHandoff = read(home, payload);
+  outputOwner = popup.sender.id;
+  finish(listing);
+  assert.deepEqual(await beforeHandoff, unavailable);
+  assert.deepEqual(await read(home, payload), unavailable);
+  assert.deepEqual(await fallback.handlers.get(channel)(popup, payload), unavailable);
+
+  const afterHandoff = read(popup, payload);
+  finish(listing);
+  assert.deepEqual(await afterHandoff, listing);
+
+  const beforeClose = read(popup, payload);
+  sessions.delete("posix-shell");
+  finish(listing);
+  assert.deepEqual(await beforeClose, unavailable);
+});
+
+test("terminal worker mode handles stateless local shell and path queries in main without waking worker", async () => {
+  const ipcMain = createFakeIpcMain();
+  const terminalWorkerManager = createFakeWorkerManager();
+
+  terminalBridge.registerHandlers(ipcMain, { terminalWorkerManager });
+
+  const shells = await ipcMain.handlers.get("netcatty:shells:discover")(fakeEvent);
+  assert.ok(Array.isArray(shells), "discoverShells should return an array");
+
+  const defaultShell = await ipcMain.handlers.get("netcatty:local:defaultShell")(fakeEvent);
+  assert.ok(
+    (typeof defaultShell === "string" && defaultShell.length > 0)
+      || (defaultShell && typeof defaultShell === "object"),
+    "defaultShell should return a non-empty shell descriptor",
+  );
+
+  const validation = await ipcMain.handlers.get("netcatty:local:validatePath")(fakeEvent, {
+    path: process.cwd(),
+    type: "directory",
+  });
+  assert.equal(validation?.exists, true, "validatePath should report an existing path");
+  assert.equal(validation?.isDirectory, true, "validatePath should identify a directory");
+
+  assert.equal(
+    terminalWorkerManager.requests.length,
+    0,
+    "stateless local queries must not wake the terminal utility worker",
+  );
+  assert.equal(terminalWorkerManager.sends.length, 0);
+});
+
+
+test('Git Changes routes through the current terminal owner and rejects a stale cwd', {
+  skip: process.platform !== 'darwin' && process.platform !== 'linux',
+}, async t => {
+  const cwdModule = require('./localSessionCwd.cjs');
+  const changesModule = require('./localGitChanges.cjs');
+  const { realpathSync } = require('node:fs');
+  const cwd = realpathSync(process.cwd());
+  const channel = 'netcatty:local:gitChanges';
+  const unavailable = { kind: 'unavailable' };
+  const payload = { sessionId: 'local', cwd, worktreeRoot: cwd, refresh: true };
+  const sessions = new Map([['local', { type: 'local', webContentsId: 42 }]]);
+  const main = createFakeIpcMain();
+  const worker = createFakeIpcMain();
+  t.mock.method(cwdModule, 'readLocalSessionCwd', async () => ({ success: true, cwd }));
+  let finish;
+  let started;
+  const reading = new Promise(resolve => { started = resolve; });
+  t.mock.method(changesModule, 'localGitChanges', (...args) => {
+    assert.deepEqual(args, [cwd, undefined, cwd, true]);
+    return new Promise(resolve => { finish = resolve; started(); });
+  });
+  terminalBridge.init({ sessions });
+  terminalBridge.registerHandlers(worker, { workerRuntime: true });
+  let owner = 42;
+  terminalBridge.registerHandlers(main, { terminalWorkerManager: {
+    getSessionOwnerWebContentsId: () => owner,
+    request: (name, data, { webContentsId }) => worker.handlers.get(name)({ sender: { id: webContentsId } }, data),
+  } });
+  const read = main.handlers.get(channel);
+  assert.deepEqual(await read({ sender: { id: 43 } }, payload), unavailable);
+  assert.deepEqual(await read(fakeEvent, { ...payload, cwd: '/' }), unavailable);
+  assert.equal(changesModule.localGitChanges.mock.callCount(), 0);
+  assert.equal(cwdModule.readLocalSessionCwd.mock.callCount(), 1);
+  const pending = read(fakeEvent, payload);
+  await reading;
+  owner = 43;
+  finish({ kind: 'summary', files: 1, additions: 1, deletions: 0 });
+  assert.deepEqual(await pending, unavailable);
+});

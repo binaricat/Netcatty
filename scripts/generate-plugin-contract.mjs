@@ -22,7 +22,7 @@ const electronBundlePath = path.join(
 );
 const checkOnly = process.argv.includes("--check");
 const typescriptTypeOverrides = new Map([
-  ["PermissionDeclaration", 'Exclude<PluginPermission, "network.stream"> | PermissionResourceDeclaration'],
+  ["PermissionDeclaration", "PluginPermission | PermissionResourceDeclaration"],
   [
     "ActivationEvent",
     '"onStartupFinished" | `onCommand:${ContributionId}` | `onView:${ContributionId}` | `onProvider:${ContributionId}`',
@@ -308,11 +308,15 @@ function schemaTypeToTs(node, level = 0) {
 
 const hostInteractionLimits = schema.$defs.HostInteractionLimits?.const;
 const byteStreamLimits = schema.$defs.ByteStreamLimits?.const;
+const viewOpenLimits = schema.$defs.ViewOpenLimits?.const;
 if (!byteStreamLimits || Object.values(byteStreamLimits).some((value) => !Number.isSafeInteger(value) || value < 1)) {
   throw new Error("ByteStreamLimits must contain positive bounded integers");
 }
 if (!hostInteractionLimits || Object.values(hostInteractionLimits).some((value) => !Number.isSafeInteger(value) || value < 1)) {
   throw new Error("HostInteractionLimits must contain positive bounded integers");
+}
+if (!Number.isSafeInteger(viewOpenLimits?.maxParamsBytes) || viewOpenLimits.maxParamsBytes < 1) {
+  throw new Error("ViewOpenLimits.maxParamsBytes must be a positive safe integer");
 }
 
 const definitionNames = Object.keys(schema.$defs).sort((left, right) =>
@@ -356,6 +360,7 @@ const generatedLimits = [
   `export const PLUGIN_SYNC_MAX_OBJECT_KEY_LENGTH = ${syncLimits.maxObjectKeyLength} as const;`,
   `export const PLUGIN_SYNC_MAX_REVISION_LENGTH = ${syncLimits.maxRevisionLength} as const;`,
   `export const PLUGIN_SYNC_INLINE_OBJECT_BYTES = ${syncLimits.inlineObjectBytes} as const;`,
+  `export const PLUGIN_VIEW_OPEN_MAX_PARAMS_BYTES = ${viewOpenLimits.maxParamsBytes} as const;`,
   "",
 ].join("\n");
 const normalizedSchema = `${JSON.stringify(schema, null, 2)}\n`;

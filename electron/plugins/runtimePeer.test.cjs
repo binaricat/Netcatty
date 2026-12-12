@@ -228,6 +228,7 @@ test("runtime peer exposes contribution APIs and routes host UI events", async (
         return null;
       },
       "views.postMessage": async ({ viewId, message }) => { calls.push(["view-message", viewId, message]); },
+      "views.setBadge": async (params) => { calls.push(["view-badge", params]); return null; },
     },
   });
   port1.on("message", (message) => host.accept(message));
@@ -285,6 +286,12 @@ test("runtime peer exposes contribution APIs and routes host UI events", async (
             });
             await context.views.setState("com.example.ui.view", "window-1", { selected: 2 });
             context.views.postMessage("com.example.ui.view", { ready: true });
+            await context.views.setBadge({ viewId: "com.example.ui.view", count: 3, tone: "warning", tooltip: "3 alerts" });
+            await context.views.setBadge("com.example.ui.view", null);
+            assert.throws(
+              () => context.views.setBadge({ viewId: "com.other.ui.view", count: 1 }),
+              (error) => error?.code === "invalid_argument",
+            );
           },
         },
       };
@@ -343,6 +350,8 @@ test("runtime peer exposes contribution APIs and routes host UI events", async (
     ["context", "com.example.ui.ready", true],
     ["view-state", "com.example.ui.view", "window-1", { selected: 2 }],
     ["view-message", "com.example.ui.view", { ready: true }],
+    ["view-badge", { viewId: "com.example.ui.view", count: 3, tone: "warning", tooltip: "3 alerts" }],
+    ["view-badge", { viewId: "com.example.ui.view", count: null, text: null, dot: false, tooltip: null }],
   ]);
   await peer.dispose();
   host.close();
@@ -635,4 +644,315 @@ test("actual SDK directory call rejects an unnegotiated feature without sending 
   await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: [] });
   await host.request("plugin.activate", {});
   assert.equal(requests, 0);
+});
+
+test("runtime peer views.open enforces view feature gating, ownership, and payload bounds", async (context) => {
+  const { startPluginRuntime } = await import("./runtime/runtimePeer.mjs");
+
+  // 1. Rejects when no view location feature is enabled without sending host RPC
+  {
+    const { port1, port2 } = new MessageChannel();
+    let rpcCalls = 0;
+    const host = new PluginRpcRouter({
+      pluginId: "com.example.db",
+      send: (message) => port1.postMessage(message),
+      handlers: {
+        "views.open": async () => { rpcCalls += 1; return { opened: true, focused: true, location: "vault-page" }; },
+      },
+    });
+    port1.on("message", (message) => host.accept(message));
+    const peer = await startPluginRuntime({
+      port: port2,
+      config: { pluginId: "com.example.db", pluginVersion: "1.0.0", netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", enabledFeatures: [] },
+      async loadPlugin() {
+        return {
+          default: {
+            async activate(pluginContext) {
+              await assert.rejects(
+                () => pluginContext.views.open({ viewId: "com.example.db.workbench" }),
+                (error) => error?.code === "unsupported" && /views\./.test(error.message),
+              );
+            },
+          },
+        };
+      },
+    });
+    context.after(async () => { await peer.dispose(); host.close(); port1.close(); port2.close(); });
+    await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: [] });
+    await host.request("plugin.activate", {});
+    assert.equal(rpcCalls, 0);
+  }
+
+  // 2. Happy path forwards params, rejects foreign view ids and oversize payloads
+  {
+    const { port1, port2 } = new MessageChannel();
+    const received = [];
+    const host = new PluginRpcRouter({
+      pluginId: "com.example.db",
+      send: (message) => port1.postMessage(message),
+      handlers: {
+        "views.open": async (params) => {
+          received.push(params);
+          return { opened: true, focused: true, location: "vault-page" };
+        },
+      },
+    });
+    port1.on("message", (message) => host.accept(message));
+    const peer = await startPluginRuntime({
+      port: port2,
+      config: {
+        pluginId: "com.example.db",
+        pluginVersion: "1.0.0",
+        netcattyVersion: "1.0.0",
+        apiVersion: "0.1.0-internal",
+        enabledFeatures: ["views.vault-pages"],
+      },
+      async loadPlugin() {
+        return {
+          default: {
+            async activate(pluginContext) {
+              const result = await pluginContext.views.open({
+                viewId: "com.example.db.workbench",
+                params: { connectionId: "conn-42", autoConnect: true },
+              });
+              assert.deepEqual(result, { opened: true, focused: true, location: "vault-page" });
+              assert.equal(Object.isFrozen(result), true);
+
+              await assert.rejects(
+                () => pluginContext.views.open({ viewId: "com.other.db.workbench" }),
+                (error) => error?.code === "invalid_argument",
+              );
+              await assert.rejects(
+                () => pluginContext.views.open({ viewId: "com.example.db.workbench", params: { blob: "x".repeat(17_000) } }),
+                (error) => error?.code === "invalid_argument",
+              );
+              await assert.rejects(
+                () => pluginContext.views.open({ viewId: "com.example.db.workbench", unknownKey: 1 }),
+                (error) => error?.code === "invalid_argument",
+              );
+            },
+          },
+        };
+      },
+    });
+    context.after(async () => { await peer.dispose(); host.close(); port1.close(); port2.close(); });
+    await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: ["views.vault-pages"] });
+    await host.request("plugin.activate", {});
+    assert.deepEqual(received, [{
+      viewId: "com.example.db.workbench",
+      params: { connectionId: "conn-42", autoConnect: true },
+    }]);
+  }
+});
+
+test("runtime peer strips undefined properties over MessagePort instead of triggering host protocol errors", async (context) => {
+  const { startPluginRuntime } = await import("./runtime/runtimePeer.mjs");
+  const { port1, port2 } = new MessageChannel();
+  const stored = new Map();
+  const protocolErrors = [];
+  const logWrites = [];
+  const host = new PluginRpcRouter({
+    pluginId: "com.example.monitor",
+    send(message) { port1.postMessage(message); },
+    onProtocolError(error) { protocolErrors.push(error); },
+    handlers: {
+      "storage.set": async ({ key, value }) => { stored.set(key, value); return null; },
+      "views.getState": async ({ viewId, scopeId }) => ({ state: { viewId, hasScope: scopeId !== undefined } }),
+      "views.setState": async ({ viewId, state }) => { stored.set(`state:${viewId}`, state); return null; },
+      "views.postMessage": async ({ viewId, message }) => { stored.set(`msg:${viewId}`, message); },
+      "views.setBadge": async (params) => { stored.set("badge", params); return null; },
+      "credentials.createLease": async (params) => ({
+        kind: "secret-lease",
+        id: "l".repeat(32),
+        operationId: params.operationId ?? "default-op",
+        expiresAt: 10_000,
+      }),
+      "log.write": async (params) => { logWrites.push(params); },
+    },
+  });
+  port1.on("message", (message) => host.accept(message));
+
+  let rejectedCycle = null;
+  let rejectedUndefinedValue = null;
+  let leaseResult = null;
+  const peer = await startPluginRuntime({
+    port: port2,
+    config: {
+      pluginId: "com.example.monitor",
+      pluginVersion: "0.2.2",
+      netcattyVersion: "1.0.0",
+      apiVersion: "0.1.0-internal",
+      enabledFeatures: [],
+    },
+    async loadPlugin() {
+      return {
+        default: {
+          async activate(pluginContext) {
+            pluginContext.commands.registerCommand("com.example.monitor.ping", () => ({
+              ok: true,
+              optionalField: undefined,
+            }));
+
+            // Regression for binaricat/netcatty-monitor-plugin#1:
+            // storage.set with explicit undefined keys on host records (port, os, notes)
+            await pluginContext.storage.set("monitor:hosts", {
+              hb_1: {
+                hostId: "hb_1",
+                label: "win11-host",
+                hostname: "10.0.0.5",
+                port: undefined,
+                username: "admin",
+                protocol: "ssh",
+                group: "",
+                tags: [],
+                notes: undefined,
+                os: undefined,
+                metrics: [1, undefined, Number.NaN],
+              },
+            });
+
+            // Also cover views.*, credentials.createLease, and logger.* with undefined/non-JSON fields
+            const stateWithoutScope = await pluginContext.views.getState("com.example.monitor.view");
+            assert.deepEqual(stateWithoutScope, { viewId: "com.example.monitor.view", hasScope: false });
+            await pluginContext.views.setState("com.example.monitor.view", undefined, { filter: undefined, tab: "overview" });
+            pluginContext.views.postMessage("com.example.monitor.view", { kind: "ping", extra: undefined });
+            await pluginContext.views.setBadge({ viewId: "com.example.monitor.view", count: 2, tooltip: undefined });
+
+            leaseResult = await pluginContext.credentials.createLease({
+              kind: "credential",
+              id: "c".repeat(32),
+            });
+
+            pluginContext.logger.warn("recoverable warning", { err: new Error("boom"), optional: undefined });
+
+            try {
+              const cyclic = {};
+              cyclic.self = cyclic;
+              await pluginContext.storage.set("bad-cycle", cyclic);
+            } catch (error) {
+              rejectedCycle = error;
+            }
+
+            try {
+              await pluginContext.storage.set("undefined-root", undefined);
+            } catch (error) {
+              rejectedUndefinedValue = error;
+            }
+          },
+        },
+      };
+    },
+  });
+  context.after(async () => { await peer.dispose(); host.close(); port1.close(); port2.close(); });
+
+  await host.request("plugin.initialize", {
+    netcattyVersion: "1.0.0",
+    apiVersion: "0.1.0-internal",
+    supportedFeatures: [],
+  });
+  await host.request("plugin.activate", {});
+
+  const commandResult = await host.request("plugin.command.execute", {
+    command: "com.example.monitor.ping",
+  });
+
+  assert.equal(protocolErrors.length, 0);
+  assert.equal(host.closed, false);
+  assert.deepEqual(stored.get("monitor:hosts"), {
+    hb_1: {
+      hostId: "hb_1",
+      label: "win11-host",
+      hostname: "10.0.0.5",
+      username: "admin",
+      protocol: "ssh",
+      group: "",
+      tags: [],
+      metrics: [1, null, null],
+    },
+  });
+  assert.deepEqual(stored.get("state:com.example.monitor.view"), { tab: "overview" });
+  assert.deepEqual(stored.get("msg:com.example.monitor.view"), { kind: "ping" });
+  assert.deepEqual(stored.get("badge"), { viewId: "com.example.monitor.view", count: 2 });
+  assert.equal(leaseResult.operationId, "default-op");
+  assert.equal(logWrites.length, 1);
+  assert.equal(rejectedCycle?.code, "invalid_argument");
+  assert.equal(rejectedUndefinedValue, null);
+  assert.deepEqual(commandResult, { ok: true });
+});
+
+test("runtime peer ui file binding RPCs support inline, streamed chunking, and revocation", async (context) => {
+  const { startPluginRuntime } = await import("./runtime/runtimePeer.mjs");
+  const { port1, port2 } = new MessageChannel();
+  const large = Buffer.alloc(3 * 1024 * 1024 + 17, 0x4b);
+  const calls = [];
+  const host = new PluginRpcRouter({
+    pluginId: "com.example.files",
+    send: (message) => port1.postMessage(message),
+    handlers: {
+      "ui.bindFileHandle": async ({ handleId }) => {
+        calls.push(["bind", handleId]);
+        return { bindingToken: "fb_test_token_1234567890", name: "orders.db" };
+      },
+      "ui.reopenFileHandle": async ({ bindingToken }) => {
+        calls.push(["reopen", bindingToken]);
+        if (bindingToken === "fb_missing") return { found: false };
+        if (bindingToken === "fb_streamed") {
+          return { found: true, name: "big.db", size: large.byteLength, handleId: "00000000-0000-4000-8000-000000000099", streamed: true, encoding: "base64" };
+        }
+        return {
+          found: true,
+          name: "orders.db",
+          size: 5,
+          handleId: "00000000-0000-4000-8000-000000000002",
+          streamed: false,
+          encoding: "base64",
+          data: Buffer.from("hello").toString("base64"),
+        };
+      },
+      "ui.readFileHandle": async ({ offset, length }) => {
+        const end = Math.min(offset + length, large.byteLength);
+        const slice = large.subarray(offset, end);
+        return { data: slice.toString("base64"), encoding: "base64", bytesRead: slice.byteLength, totalSize: large.byteLength, eof: end >= large.byteLength };
+      },
+      "ui.revokeFileBinding": async ({ bindingToken }) => {
+        calls.push(["revoke", bindingToken]);
+        return { revoked: true };
+      },
+      "log.write": async () => null,
+    },
+  });
+  port1.on("message", (message) => host.accept(message));
+  const peer = await startPluginRuntime({
+    port: port2,
+    config: { pluginId: "com.example.files", pluginVersion: "1.0.0", netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", enabledFeatures: [] },
+    async loadPlugin() {
+      return {
+        default: {
+          async activate(pluginContext) {
+            const bound = await pluginContext.ui.bindFileHandle("00000000-0000-4000-8000-000000000001");
+            assert.deepEqual(bound, { bindingToken: "fb_test_token_1234567890", name: "orders.db" });
+            const inline = await pluginContext.ui.reopenFileHandle(bound.bindingToken, { readAs: "utf8" });
+            assert.equal(inline.found, true);
+            if (inline.found) assert.equal(inline.data, "hello");
+            const missing = await pluginContext.ui.reopenFileHandle("fb_missing");
+            assert.deepEqual(missing, { found: false });
+            const streamed = await pluginContext.ui.reopenFileHandle("fb_streamed", { readAs: "bytes" });
+            assert.equal(streamed.found, true);
+            if (streamed.found) assert.equal(Buffer.compare(Buffer.from(streamed.data), large), 0);
+            await pluginContext.ui.revokeFileBinding(bound.bindingToken);
+          },
+        },
+      };
+    },
+  });
+  context.after(async () => { await peer.dispose(); host.close(); port1.close(); port2.close(); });
+  await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: [] });
+  await host.request("plugin.activate", {});
+  assert.deepEqual(calls, [
+    ["bind", "00000000-0000-4000-8000-000000000001"],
+    ["reopen", "fb_test_token_1234567890"],
+    ["reopen", "fb_missing"],
+    ["reopen", "fb_streamed"],
+    ["revoke", "fb_test_token_1234567890"],
+  ]);
 });

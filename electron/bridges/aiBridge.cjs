@@ -133,6 +133,7 @@ function getSkillsCliInvocation() {
 }
 
 function buildExternalAgentSystemContext({ mode, chatSessionId, defaultTargetSession, userSkillsContext }) {
+  const chatTextFileOfferGuidance = 'For a requested downloadable text file whose contents you already know or may read with existing permissions, you may emit a netcatty-file fenced block with a single JSON line containing name and content. Use only a basename ending in .txt, .md, .csv, .tsv or .json and at most 256 KiB of UTF-8 content, then close the fence. The user chooses whether to save it. Never share credentials or pretend an inaccessible path is an attachment. ';
   const userSkillsPreamble = userSkillsContext ? `${userSkillsContext}\n\n` : "";
   if (mode === "skills") {
     const { commandPrefix: cliCommandPrefix, launcherPath, usesLauncher } = getSkillsCliInvocation();
@@ -198,6 +199,7 @@ function buildExternalAgentSystemContext({ mode, chatSessionId, defaultTargetSes
       `Do not spend time narrating intent before every CLI call for routine read-only checks. Execute the minimal command sequence and then report the result. ` +
       `Only after that confirmation step should you call \`${cliCommandPrefix} exec --session <id> --json -- <command>\` for command execution. ` +
       `If the user stops the run or asks to abort outstanding Netcatty work, use \`${cliCommandPrefix} cancel --json\`, and use \`resume\` to re-enable execs for that scope if needed. ` +
+      `${chatTextFileOfferGuidance}` +
       `For serial/raw sessions and network device sessions (deviceType: network), commands are sent as-is without shell wrapping and exit codes are unavailable. Use vendor CLI commands directly.]`
     );
   }
@@ -212,6 +214,7 @@ function buildExternalAgentSystemContext({ mode, chatSessionId, defaultTargetSes
     `Use terminal_execute only for commands likely to finish within about 60 seconds. ` +
     `For long-running commands such as builds, scans, follow/log streaming, watch commands, or anything likely to exceed 60 seconds on PTY-backed shell sessions, use terminal_start, then terminal_poll until completed is true. Reuse the returned nextOffset for the next poll. If terminal_poll reports outputTruncated=true, only the retained tail starting at outputBaseOffset is still available. Do not poll aggressively: wait at least about 30 seconds between polls, and increase the interval further when there is no new output, to avoid wasting tokens. As soon as completed is true, stop polling and analyze the result immediately. ` +
     `Use terminal_stop if you need to interrupt a started long-running command. Note: terminal_start requires a PTY-backed session; for sessions that only support exec-channel execution (no writable PTY), use terminal_execute instead. ` +
+    `${chatTextFileOfferGuidance}` +
     `For serial/raw sessions and network device sessions (deviceType: network), commands are sent as-is without shell wrapping and exit codes are unavailable. Use vendor CLI commands directly.]`,
   );
 }
@@ -226,7 +229,7 @@ function buildExternalAgentContextualPrompt({ mode, prompt, chatSessionId, defau
   return `${systemContext}\n\n${prompt}`;
 }
 
-const { execViaPty } = require("./ai/ptyExec.cjs");
+const execViaPty = (...args) => require("./ai/ptyExec.cjs").execViaPty(...args);
 
 let externalMcpController = null;
 let userDataDir = null;
@@ -888,7 +891,6 @@ async function streamRequest(url, options, event, requestId, skipTLS) {
 function createHandlerContext(ipcMain) {
   return {
     ipcMain,
-    require,
     https,
     http,
     path,
@@ -1065,10 +1067,18 @@ function cleanup() {
     registeredContext.sdkActiveStreams.clear();
   }
   try {
-    registeredContext?.codexAppServerRuntime?.close?.();
+    if (typeof registeredContext?.closeCodexAppServerRuntimeIfLoaded === "function") {
+      registeredContext.closeCodexAppServerRuntimeIfLoaded();
+    } else {
+      registeredContext?.codexAppServerRuntime?.close?.();
+    }
   } catch {}
   try {
-    registeredContext?.codebuddySessionManager?.closeAll?.();
+    if (typeof registeredContext?.closeCodebuddySessionsIfLoaded === "function") {
+      registeredContext.closeCodebuddySessionsIfLoaded();
+    } else {
+      registeredContext?.codebuddySessionManager?.closeAll?.();
+    }
   } catch {}
 
   for (const [id, session] of codexLoginSessions) {
@@ -1078,6 +1088,20 @@ function cleanup() {
   }
   codexLoginSessions.clear();
   invalidateCodexValidationCache();
+  try {
+    // Only reset the OpenCode list-server pool if the driver module was already
+    // loaded in this process; never cold-load opencodeDriver.cjs during quit.
+    const opencodeDriverPath = require.resolve("./aiBridge/sdk/opencodeDriver.cjs");
+    const cachedOpencodeDriver = require.cache[opencodeDriverPath];
+    if (cachedOpencodeDriver?.exports?.resetOpenCodeListServerPool) {
+      cachedOpencodeDriver.exports.resetOpenCodeListServerPool();
+    } else {
+      const opencodeV2Path = require.resolve("./aiBridge/sdk/opencodeV2.cjs");
+      require.cache[opencodeV2Path]?.exports?.resetOpenCodeV2ListServerPool?.();
+    }
+  } catch {
+    // Ignore OpenCode list-server pool cleanup failures during shutdown.
+  }
   try {
     externalMcpController?.cleanup?.();
   } catch {

@@ -7,11 +7,17 @@ const test = require("node:test");
 const { setRendererFlowPaused, clearSessionFlowState } = require("../bridges/terminalFlowAck.cjs");
 
 const {
+  collapseCarriageReturns,
+  createWorkerAiJobPollHandler,
   createWorkerAiJobStartHandler,
   registerWorkerAiExecHandlers,
 } = require("./aiExec.cjs");
 const { PROBE_OUTPUT_MARKER } = require("../bridges/ai/sessionShellKind.cjs");
-const { trackSessionIdlePrompt } = require("../bridges/ai/shellUtils.cjs");
+const {
+  trackSessionIdlePrompt,
+  getSessionReadinessGeneration,
+  bumpSessionReadinessGeneration,
+} = require("../bridges/ai/shellUtils.cjs");
 
 test("worker SSH exec waits for a slow interactive shell prompt before any PTY write", async () => {
   const pty = new FakePty();
@@ -42,9 +48,229 @@ test("worker shell readiness route reports prompt state read-only", () => {
     trackedShell: true,
     freshIdlePrompt: 'root@host:~# ',
     visibleIdlePrompt: 'root@host:~# ',
+    readiness: 'unknown',
+    generation: getSessionReadinessGeneration(session),
+    bufferedBytes: 0,
+    unackedBytes: 0,
+    outputPaused: false,
   });
   assert.deepEqual(session.stream.writes, [], "readiness probe must never write to the PTY");
   assert.deepEqual(handler(createFakeEvent(), { sessionId: 'gone' }), { ok: true, found: false });
+});
+
+test("worker can rehydrate idle readiness from the visible terminal context", () => {
+  const session = { protocol: 'ssh', stream: new FakePty(), shellKind: 'posix', _promptTrackTail: '', lastIdlePrompt: '' };
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, { sessions: new Map([['ssh-1', session]]) });
+  const probe = ipcMain.handlers.get('netcatty:ai:shellReadiness')(createFakeEvent(), { sessionId: 'ssh-1' });
+  const result = ipcMain.handlers.get('netcatty:ai:seedIdlePrompt')(createFakeEvent(), {
+    sessionId: 'ssh-1',
+    context: "Last login\r\n[root@k8s-10-1-64-1 ~] br0 = 10.1.64.1\n#",
+    expectedGeneration: probe.generation,
+  });
+  assert.deepEqual(result, {
+    ok: true,
+    found: true,
+    ready: true,
+    prompt: '[root@k8s-10-1-64-1 ~] br0 = 10.1.64.1\n#',
+    readiness: 'unknown',
+    generation: getSessionReadinessGeneration(session),
+  });
+  assert.ok(result.generation > probe.generation);
+  assert.deepEqual(session.stream.writes, [], "seeding readiness must never write to the PTY");
+});
+
+test("cancelling during live-shell probe after seeding multiline JumpServer prompt finishes on CR+EL redraw", async () => {
+  const pty = new FakePty();
+  const session = { protocol: 'ssh', stream: pty, shellKind: 'posix', _promptTrackTail: '', lastIdlePrompt: '' };
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, { sessions: new Map([['jump-ssh', session]]) });
+
+  const probe = ipcMain.handlers.get('netcatty:ai:shellReadiness')(createFakeEvent(), { sessionId: 'jump-ssh' });
+  const seeded = ipcMain.handlers.get('netcatty:ai:seedIdlePrompt')(createFakeEvent(), {
+    sessionId: 'jump-ssh',
+    context: "Last login\n[root@k8s-10-1-64-1 ~] br0 = 10.1.64.1\n# ",
+    expectedGeneration: probe.generation,
+  });
+  assert.equal(seeded.ready, true);
+  assert.equal(seeded.prompt, "[root@k8s-10-1-64-1 ~] br0 = 10.1.64.1\n# ");
+
+  const startedAt = Date.now();
+  const execPromise = ipcMain.handlers.get('netcatty:ai:exec')(createFakeEvent(), {
+    sessionId: 'jump-ssh',
+    chatSessionId: 'chat-jump-cancel',
+    command: 'pwd',
+    commandTimeoutMs: 5000,
+  });
+
+  // Wait until the live-shell probe write hits the PTY.
+  await extractMarker(pty.writes);
+
+  // Cancel while the live-shell probe is still awaiting a reply.
+  ipcMain.listeners.get('netcatty:ai:exec:cancel')(createFakeEvent(), { chatSessionId: 'chat-jump-cancel' });
+  // Simulate the remote JumpServer target redrawing its multiline prompt with CR+EL after Ctrl+C.
+  pty.emit('data', "^C\r\n[root@k8s-10-1-64-1 ~] br0 = 10.1.64.1\r\r\n# \r\x1b[K# ");
+
+  const result = await execPromise;
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "Cancelled");
+  assert.ok(Date.now() - startedAt < 2000, "cancel should finish immediately on redrawn prompt, not wait for forced cancel");
+});
+
+test("worker rejects stale readiness snapshots after PTY output or user input", () => {
+  const outputSession = { protocol: 'ssh', stream: new FakePty(), shellKind: 'posix', _promptTrackTail: '', lastIdlePrompt: '' };
+  const inputSession = { protocol: 'ssh', stream: new FakePty(), shellKind: 'posix', _promptTrackTail: '', lastIdlePrompt: '' };
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, {
+    sessions: new Map([['ssh-output', outputSession], ['ssh-input', inputSession]]),
+  });
+  const probeHandler = ipcMain.handlers.get('netcatty:ai:shellReadiness');
+  const seedHandler = ipcMain.handlers.get('netcatty:ai:seedIdlePrompt');
+
+  // PTY output arrives after probe (e.g., silent command started) -> seed must be rejected.
+  const probe1 = probeHandler(createFakeEvent(), { sessionId: 'ssh-output' });
+  trackSessionIdlePrompt(outputSession, 'sleep 60\r\n');
+  const tailAfterOutput = outputSession._promptTrackTail;
+  const staleOutput = seedHandler(createFakeEvent(), {
+    sessionId: 'ssh-output',
+    context: '[root@target ~]# ',
+    expectedGeneration: probe1.generation,
+  });
+  assert.equal(staleOutput.stale, true);
+  assert.equal(staleOutput.ready, false);
+  assert.equal(outputSession._promptTrackTail, tailAfterOutput);
+
+  // User input arrives after probe (even before echo) -> seed must be rejected.
+  const probe2 = probeHandler(createFakeEvent(), { sessionId: 'ssh-input' });
+  bumpSessionReadinessGeneration(inputSession);
+  const staleInput = seedHandler(createFakeEvent(), {
+    sessionId: 'ssh-input',
+    context: '[root@target ~]# ',
+    expectedGeneration: probe2.generation,
+  });
+  assert.equal(staleInput.stale, true);
+  assert.equal(staleInput.ready, false);
+  assert.equal(inputSession._promptTrackTail, '');
+
+  // Missing expectedGeneration is rejected fail-closed.
+  const missingGen = seedHandler(createFakeEvent(), {
+    sessionId: 'ssh-input',
+    context: '[root@target ~]# ',
+  });
+  assert.equal(missingGen.stale, true);
+  assert.equal(missingGen.ready, false);
+});
+
+test("worker rejects seeding while tracked output is buffered, paused, or unacked without drain", () => {
+  const session = {
+    protocol: 'ssh',
+    stream: new FakePty(),
+    shellKind: 'posix',
+    _promptTrackTail: 'cat\r\n',
+    lastIdlePrompt: '',
+    flowState: { bufferedBytes: 5, unackedBytes: 0, outputPaused: false, rendererPaused: false },
+  };
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, { sessions: new Map([['ssh-flow', session]]) });
+  const probeHandler = ipcMain.handlers.get('netcatty:ai:shellReadiness');
+  const seedHandler = ipcMain.handlers.get('netcatty:ai:seedIdlePrompt');
+
+  // Buffered output not yet emitted to renderer -> rejected even with matching generation.
+  const probe1 = probeHandler(createFakeEvent(), { sessionId: 'ssh-flow' });
+  assert.equal(probe1.bufferedBytes, 5);
+  const bufferedReject = seedHandler(createFakeEvent(), {
+    sessionId: 'ssh-flow',
+    context: '[root@target ~]# ',
+    expectedGeneration: probe1.generation,
+    outputDrained: true,
+  });
+  assert.equal(bufferedReject.stale, true);
+  assert.equal(bufferedReject.ready, false);
+  assert.equal(session._promptTrackTail, 'cat\r\n');
+
+  // Emitted but unacked without an ordered drain barrier -> rejected.
+  session.flowState.bufferedBytes = 0;
+  session.flowState.unackedBytes = 5;
+  const unackedReject = seedHandler(createFakeEvent(), {
+    sessionId: 'ssh-flow',
+    context: '[root@target ~]# ',
+    expectedGeneration: probe1.generation,
+    outputDrained: false,
+  });
+  assert.equal(unackedReject.stale, true);
+  assert.equal(unackedReject.ready, false);
+
+  // Renderer paused -> rejected even with outputDrained:true.
+  session.flowState.rendererPaused = true;
+  const pausedReject = seedHandler(createFakeEvent(), {
+    sessionId: 'ssh-flow',
+    context: '[root@target ~]# ',
+    expectedGeneration: probe1.generation,
+    outputDrained: true,
+  });
+  assert.equal(pausedReject.stale, true);
+  assert.equal(pausedReject.ready, false);
+
+  // Once unpaused, bufferedBytes===0, and ordered drain completed -> accepted.
+  session.flowState.rendererPaused = false;
+  const drainedAccept = seedHandler(createFakeEvent(), {
+    sessionId: 'ssh-flow',
+    context: '[root@target ~]# ',
+    expectedGeneration: probe1.generation,
+    outputDrained: true,
+  });
+  assert.equal(drainedAccept.ready, true);
+  assert.equal(drainedAccept.prompt, '[root@target ~]# ');
+});
+
+test("worker seedIdlePrompt ignores busy sessions, untracked shells, non-prompts, and spoofed OSC 133", () => {
+  const busySession = { protocol: 'ssh', stream: new FakePty(), shellKind: 'posix', _promptTrackTail: '', lastIdlePrompt: '', osc133Ready: false };
+  const untrackedSession = { protocol: 'ssh', stream: new FakePty(), shellKind: 'posix' };
+  const cleanSession = { protocol: 'ssh', stream: new FakePty(), shellKind: 'posix', _promptTrackTail: 'banner\r\n', lastIdlePrompt: '' };
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, {
+    sessions: new Map([['busy', busySession], ['untracked', untrackedSession], ['clean', cleanSession]]),
+  });
+  const probeHandler = ipcMain.handlers.get('netcatty:ai:shellReadiness');
+  const seedHandler = ipcMain.handlers.get('netcatty:ai:seedIdlePrompt');
+
+  const busyProbe = probeHandler(createFakeEvent(), { sessionId: 'busy' });
+  assert.equal(busyProbe.readiness, 'busy');
+  const busySeed = seedHandler(createFakeEvent(), {
+    sessionId: 'busy',
+    context: '[root@target ~]# ',
+    expectedGeneration: busyProbe.generation,
+  });
+  assert.equal(busySeed.ready, false);
+  assert.equal(busySession._promptTrackTail, '');
+
+  const untrackedProbe = probeHandler(createFakeEvent(), { sessionId: 'untracked' });
+  assert.equal(untrackedProbe.trackedShell, false);
+  const untrackedSeed = seedHandler(createFakeEvent(), {
+    sessionId: 'untracked',
+    context: '[root@target ~]# ',
+    expectedGeneration: untrackedProbe.generation,
+  });
+  assert.equal(untrackedSeed.ready, false);
+  assert.equal(untrackedSession._promptTrackTail, undefined);
+
+  // Password prompt, JumpServer menu, plain output, and spoofed OSC 133 must not mutate _promptTrackTail.
+  for (const badContext of [
+    'Password:',
+    'Welcome\r\nOpt> ',
+    'listening on :3000',
+    '\x1b]133;A\x07custom λ \x1b]133;B\x07',
+  ]) {
+    const cleanProbe = probeHandler(createFakeEvent(), { sessionId: 'clean' });
+    const seedResult = seedHandler(createFakeEvent(), {
+      sessionId: 'clean',
+      context: badContext,
+      expectedGeneration: cleanProbe.generation,
+    });
+    assert.equal(seedResult.ready, false, JSON.stringify(badContext));
+    assert.equal(cleanSession._promptTrackTail, 'banner\r\n', JSON.stringify(badContext));
+    assert.equal(cleanSession.osc133Ready, undefined);
+  }
 });
 
 class FakePty extends EventEmitter {
@@ -678,7 +904,9 @@ test("worker background readiness timeout survives job polling without PTY write
   });
   assert.equal(polled.status, "failed");
   assert.equal(polled.completed, true);
-  assert.equal(polled.code, "SHELL_NOT_READY");
+  // #4195: a live shell whose prompt was never recognized is an actionable
+  // unknown, not a terminal SHELL_NOT_READY. The command is still never sent.
+  assert.equal(polled.code, "SHELL_READINESS_UNKNOWN");
   assert.deepEqual(pty.writes, []);
   trackSessionIdlePrompt(session, "user@host:~$ ");
   t.mock.timers.tick(1000);
@@ -714,3 +942,195 @@ for (const channel of ['netcatty:ai:exec', 'netcatty:ai:jobStart']) {
     assert.match(result.error, /start a new chat/);
   });
 }
+
+test("worker exec precheck runs the deterministic checks and never touches the terminal", async () => {
+  const pty = new FakePty();
+  const sessions = new Map([
+    ["ssh", { protocol: "ssh", stream: pty, shellKind: "posix", _promptTrackTail: "", lastIdlePrompt: "" }],
+    ["local-unknown", { protocol: "local", type: "local", stream: new FakePty(), shellKind: "unknown" }],
+    ["no-channel", { protocol: "ssh", shellKind: "posix" }],
+  ]);
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, { sessions });
+  const exec = ipcMain.handlers.get("netcatty:ai:exec");
+  const precheck = (sessionId, command, extra = {}) => exec(createFakeEvent(), {
+    sessionId, command, chatSessionId: "chat", commandTimeoutMs: 2000, precheck: true, ...extra,
+  });
+
+  // Passes even though the shell prompt is not ready: readiness is a send-time state.
+  assert.deepEqual(await precheck("ssh", "uptime"), { ok: true });
+  assert.match(
+    (await precheck("ssh", "echo forbidden-word", { commandBlocklist: ["forbidden-word"] })).error,
+    /^Command blocked by safety policy\. Pattern: /,
+  );
+  assert.match((await precheck("local-unknown", "uptime")).error, /AI execution is not supported/);
+  assert.match((await precheck("no-channel", "uptime")).error, /No terminal stream or SSH client available/);
+  assert.deepEqual(await precheck("ghost", "uptime"), { ok: false, error: "Session not found" });
+  assert.deepEqual(pty.writes, [], "a precheck never types into the terminal");
+});
+
+test("worker exec:cancel stops only the chat's foreground execs", async () => {
+  const pty = new FakePty();
+  const session = { protocol: "ssh", stream: pty, shellKind: "posix", _promptTrackTail: "", lastIdlePrompt: "" };
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, { sessions: new Map([["ssh", session]]) });
+  const pending = ipcMain.handlers.get("netcatty:ai:exec")(createFakeEvent(), {
+    sessionId: "ssh", chatSessionId: "chat-a", command: "echo hi", commandTimeoutMs: 5000,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const cancel = ipcMain.listeners?.get?.("netcatty:ai:exec:cancel") || ipcMain.handlers.get("netcatty:ai:exec:cancel");
+  assert.equal(typeof cancel, "function", "exec:cancel is registered");
+  cancel(createFakeEvent(), { chatSessionId: "other-chat" });
+  let settled = false;
+  pending.then(() => { settled = true; });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(settled, false, "another chat's cancel is ignored");
+  cancel(createFakeEvent(), { chatSessionId: "chat-a" });
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.match(result.error, /cancel/i);
+  assert.deepEqual(pty.writes, []);
+});
+
+test("worker precheck with probe:false opens no channel to the host; the full precheck still probes", async () => {
+  const make = () => {
+    const calls = { probe: 0 };
+    const session = {
+      protocol: "ssh", shellKind: "", stream: new FakePty(), _promptTrackTail: "", lastIdlePrompt: "",
+      _shellKindExecProbe: async () => { calls.probe += 1; return "/bin/bash\n"; },
+    };
+    const ipcMain = createFakeIpcMain();
+    registerWorkerAiExecHandlers(ipcMain, { sessions: new Map([["ssh", session]]) });
+    return { calls, session, exec: (extra) => ipcMain.handlers.get("netcatty:ai:exec")(createFakeEvent(), {
+      sessionId: "ssh", command: "uptime", chatSessionId: "chat", commandTimeoutMs: 2000, precheck: true, ...extra,
+    }) };
+  };
+
+  const light = make();
+  assert.deepEqual(await light.exec({ probe: false }), { ok: true });
+  assert.equal(light.calls.probe, 0, "no remote command before approval");
+  assert.match(
+    (await light.exec({ probe: false, command: "echo forbidden-word", commandBlocklist: ["forbidden-word"] })).error,
+    /^Command blocked by safety policy\. Pattern: /,
+    "user patterns still apply without probing",
+  );
+  assert.equal(light.calls.probe, 0);
+  assert.deepEqual(light.session.stream.writes, []);
+
+  const full = make();
+  assert.deepEqual(await full.exec({}), { ok: true });
+  const probesAfterFirst = full.calls.probe;
+  assert.ok(probesAfterFirst >= 1, "after approval the shell kind is probed as for any exec");
+  assert.deepEqual(await full.exec({}), { ok: true });
+  assert.equal(full.calls.probe, probesAfterFirst, "the result is cached for the real exec");
+});
+
+test("worker collapseCarriageReturns preserves CR/CRLF/trailing-CR semantics and scales linearly on 256KB output", () => {
+  const cases = [
+    ["", ""],
+    ["plain\nline", "plain\nline"],
+    ["\r", ""],
+    ["\r\n", "\n"],
+    ["hello\r\nworld\r", "hello\nworld"],
+    ["10%\r50%\r100%\r\nnext\r", "100%\nnext"],
+    ["a\r\r\r\nb\rc\r", "a\nc"],
+    ["\r\ra\n\rb", "a\nb"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(collapseCarriageReturns(input), expected, `mismatch for ${JSON.stringify(input)}`);
+  }
+
+  const frameCount = 5000;
+  const frames = [];
+  for (let i = 0; i < frameCount; i += 1) {
+    frames.push(`Transfer [${"=".repeat(32)}] ${String(i).padStart(4, "0")}/${frameCount}`);
+  }
+  const stdout = `start\r\n${frames.join("\r")}\r`;
+  assert.ok(stdout.length > 256 * 1024);
+
+  const backgroundJobs = new Map([
+    ["job-cr", {
+      id: "job-cr",
+      sessionId: "ssh-1",
+      chatSessionId: "chat-cr",
+      command: "rsync -P src dst",
+      status: "completed",
+      startedAt: 1,
+      updatedAt: 2,
+      exitCode: 0,
+      error: null,
+      stdout,
+      outputBaseOffset: 0,
+      totalOutputChars: stdout.length,
+      outputTruncated: false,
+    }],
+  ]);
+  const poll = createWorkerAiJobPollHandler({ backgroundJobs });
+  const startedAt = Date.now();
+  const polled = poll(createFakeEvent(), { jobId: "job-cr", chatSessionId: "chat-cr", offset: 0 });
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(polled.ok, true);
+  assert.equal(polled.output, `start\n${frames[frameCount - 1]}`);
+  assert.ok(elapsedMs < 500, `expected linear worker jobPoll CR collapse on 256KB+ output, took ${elapsedMs}ms`);
+});
+
+test("worker job-start precheck runs the job refusals and never creates a job or touches the terminal", async () => {
+  const pty = new FakePty();
+  const sessions = new Map([
+    ["ssh", { protocol: "ssh", stream: pty, shellKind: "posix", _promptTrackTail: "", lastIdlePrompt: "" }],
+    ["local-unknown", { protocol: "local", type: "local", stream: new FakePty(), shellKind: "unknown" }],
+    ["no-pty", { protocol: "ssh", shellKind: "posix" }],
+    ["serial", { protocol: "serial", stream: new FakePty(), shellKind: "posix" }],
+    ["busy", { protocol: "ssh", stream: new FakePty(), shellKind: "posix", _promptTrackTail: "", lastIdlePrompt: "" }],
+  ]);
+  const backgroundJobs = new Map();
+  const activeSessionJobs = new Map([["busy", "job-existing"]]);
+  const start = createWorkerAiJobStartHandler({ sessions, backgroundJobs, activeSessionJobs });
+  const precheck = (sessionId, command, extra = {}) => start(createFakeEvent(), {
+    sessionId, command, chatSessionId: "chat", commandTimeoutMs: 2000, precheck: true, ...extra,
+  });
+
+  assert.deepEqual(await precheck("ssh", "apt-get -y upgrade"), { ok: true });
+  assert.match(
+    (await precheck("ssh", "echo forbidden-word", { commandBlocklist: ["forbidden-word"] })).error,
+    /^Command blocked by safety policy\. Pattern: /,
+  );
+  assert.match((await precheck("local-unknown", "uptime")).error, /AI execution is not supported/);
+  assert.match((await precheck("no-pty", "uptime")).error, /requires a writable PTY-backed terminal session/);
+  assert.match((await precheck("serial", "uptime")).error, /supports shell-backed PTY sessions only/);
+  assert.equal((await precheck("busy", "uptime")).ok, false);
+  assert.deepEqual(await precheck("ghost", "uptime"), { ok: false, error: "Session not found" });
+  assert.deepEqual(pty.writes, [], "a precheck never types into the terminal");
+  assert.equal(backgroundJobs.size, 0, "a precheck never creates a job");
+  assert.deepEqual([...activeSessionJobs.keys()], ["busy"], "a precheck never reserves a session");
+});
+
+test("worker job-start precheck with probe:false opens no channel to the host; the full precheck still probes", async () => {
+  const make = () => {
+    const calls = { probe: 0 };
+    const session = {
+      protocol: "ssh", shellKind: "", stream: new FakePty(), _promptTrackTail: "", lastIdlePrompt: "",
+      _shellKindExecProbe: async () => { calls.probe += 1; return "/bin/bash\n"; },
+    };
+    const start = createWorkerAiJobStartHandler({ sessions: new Map([["ssh", session]]) });
+    return { calls, session, precheck: (extra) => start(createFakeEvent(), {
+      sessionId: "ssh", command: "uptime", chatSessionId: "chat", commandTimeoutMs: 2000, precheck: true, ...extra,
+    }) };
+  };
+
+  const light = make();
+  assert.deepEqual(await light.precheck({ probe: false }), { ok: true });
+  assert.equal(light.calls.probe, 0, "no remote command before approval");
+  assert.match(
+    (await light.precheck({ probe: false, command: "echo forbidden-word", commandBlocklist: ["forbidden-word"] })).error,
+    /^Command blocked by safety policy\. Pattern: /,
+    "user patterns still apply without probing",
+  );
+  assert.equal(light.calls.probe, 0);
+  assert.deepEqual(light.session.stream.writes, []);
+
+  const full = make();
+  assert.deepEqual(await full.precheck({}), { ok: true });
+  assert.ok(full.calls.probe >= 1, "after approval the shell kind is probed as for a real start");
+});

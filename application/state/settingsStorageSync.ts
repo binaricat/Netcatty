@@ -4,6 +4,7 @@ import { parseCustomKeyBindingsStorageRecord } from '../../domain/customKeyBindi
 import { resolveSupportedLocale } from '../../infrastructure/config/i18n';
 import {
   STORAGE_KEY_AUTO_UPDATE_ENABLED,
+  STORAGE_KEY_COLOR,
   STORAGE_KEY_CUSTOM_CSS,
   STORAGE_KEY_CUSTOM_KEY_BINDINGS,
   STORAGE_KEY_EDITOR_WORD_WRAP,
@@ -35,6 +36,7 @@ import {
   STORAGE_KEY_HOST_CLICK_BEHAVIOR,
   STORAGE_KEY_SHOW_SFTP_TAB,
   STORAGE_KEY_SHOW_HOST_TREE_SIDEBAR,
+  STORAGE_KEY_REMOVE_TOP_TABS_DRAG_AREA,
   STORAGE_KEY_TERMINAL_SIDE_PANEL_AUTO_OPEN,
   STORAGE_KEY_TERMINAL_SIDE_PANEL_AUTO_OPEN_TAB,
   STORAGE_KEY_LOCAL_SHELL_SIDE_PANEL_AUTO_OPEN,
@@ -55,9 +57,15 @@ import {
   STORAGE_KEY_WINDOW_OPACITY,
   STORAGE_KEY_WINDOW_BACKGROUND_BLUR,
   STORAGE_KEY_APP_ICON_VARIANT,
+  STORAGE_KEY_REMOTE_DESKTOP_AUTO_RECORD,
+  STORAGE_KEY_REMOTE_DESKTOP_RECORDING_FPS,
+  STORAGE_KEY_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO,
+  STORAGE_KEY_REMOTE_DESKTOP_RECORDING_MAX_MB,
+  STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS,
 } from '../../infrastructure/config/storageKeys';
+import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { resolveAppIconVariant, type AppIconVariant } from '../../domain/appIconVariant';
-import { resolveAppearanceStorageEvent } from './appearanceSync';
+import { isStaleStorageEventValue, resolveAppearanceStorageEvent } from './appearanceSync';
 import {
   isValidUiFontId,
   migrateIncomingTerminalFontId,
@@ -65,6 +73,42 @@ import {
 import { isTerminalSidePanelAutoOpenTab, type TerminalSidePanelAutoOpenTab } from '../../domain/terminalSidePanelAutoOpen';
 import { isHostClickBehavior, type HostClickBehavior } from '../../domain/hostClickBehavior';
 import { isStartupLanding, type StartupLanding } from '../../domain/startupLanding';
+
+export type JumpServerRdpLaunchMode = 'builtin' | 'system';
+
+export const STORAGE_KEY_JUMPSERVER_RDP_LAUNCH_MODE = 'netcatty_jumpserver_rdp_launch_mode_v1';
+
+export const DEFAULT_JUMPSERVER_RDP_LAUNCH_MODE: JumpServerRdpLaunchMode = 'builtin';
+
+export const isJumpServerRdpLaunchMode = (value: unknown): value is JumpServerRdpLaunchMode => (
+  value === 'builtin' || value === 'system'
+);
+
+export type RemoteDesktopRecordingFps = 5 | 10 | 15;
+
+export const DEFAULT_REMOTE_DESKTOP_AUTO_RECORD = false;
+export const DEFAULT_REMOTE_DESKTOP_RECORDING_FPS: RemoteDesktopRecordingFps = 10;
+export const DEFAULT_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO = true;
+export const DEFAULT_REMOTE_DESKTOP_RECORDING_MAX_MB = 1024;
+export const DEFAULT_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS = 30;
+
+export const normalizeRemoteDesktopRecordingFps = (value: unknown): RemoteDesktopRecordingFps => {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (num === 5 || num === 10 || num === 15) return num;
+  return DEFAULT_REMOTE_DESKTOP_RECORDING_FPS;
+};
+
+export const normalizeRemoteDesktopRecordingMaxMb = (value: unknown): number => {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (Number.isFinite(num) && num >= 64 && num <= 102400) return Math.round(num);
+  return DEFAULT_REMOTE_DESKTOP_RECORDING_MAX_MB;
+};
+
+export const normalizeRemoteDesktopRecordingRetentionDays = (value: unknown): number => {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (Number.isFinite(num) && num >= 0 && num <= 3650) return Math.round(num);
+  return DEFAULT_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS;
+};
 
 interface UseSettingsStorageSyncParams {
   enabled?: boolean;
@@ -95,6 +139,7 @@ interface UseSettingsStorageSyncParams {
   showOnlyUngroupedHostsInRoot: boolean;
   showSftpTab: boolean;
   showHostTreeSidebar: boolean;
+  removeTopTabsDragArea: boolean;
   terminalSidePanelAutoOpen: boolean;
   terminalSidePanelAutoOpenTab: TerminalSidePanelAutoOpenTab;
   localShellSidePanelAutoOpen: boolean;
@@ -110,29 +155,35 @@ interface UseSettingsStorageSyncParams {
   sessionLogsDir: string;
   sessionLogsFormat: SessionLogFormat;
   sessionLogsTimestampsEnabled: boolean;
+  remoteDesktopAutoRecord: boolean;
+  remoteDesktopRecordingFps: RemoteDesktopRecordingFps;
+  remoteDesktopRecordingIncludeAudio: boolean;
+  remoteDesktopRecordingMaxMb: number;
+  remoteDesktopRecordingRetentionDays: number;
   sshDebugLogsEnabled: boolean;
   sshDeepLinkEnabled: boolean;
   jmsDeepLinkEnabled: boolean;
+  jumpServerRdpLaunchMode: JumpServerRdpLaunchMode;
   explorerContextMenuEnabled: boolean;
   globalHotkeyEnabled: boolean;
   autoUpdateEnabled: boolean;
   windowOpacity: number;
   windowBackgroundBlur: boolean;
   appIconVariant: AppIconVariant;
-  setTheme: Dispatch<SetStateAction<'dark' | 'light' | 'system'>>;
-  setLightUiThemeId: Dispatch<SetStateAction<string>>;
-  setDarkUiThemeId: Dispatch<SetStateAction<string>>;
-  setAccentMode: Dispatch<SetStateAction<'theme' | 'custom'>>;
+  setTheme: (theme: 'dark' | 'light' | 'system') => void;
+  setLightUiThemeId: (themeId: string) => void;
+  setDarkUiThemeId: (themeId: string) => void;
+  setAccentMode: (mode: 'theme' | 'custom') => void;
   applyIncomingCustomAccent: (raw: unknown) => void;
-  setCustomCSS: Dispatch<SetStateAction<string>>;
-  setUiFontFamilyId: Dispatch<SetStateAction<string>>;
+  setCustomCSS: (css: string) => void;
+  setUiFontFamilyId: (fontId: string) => void;
   setHotkeyScheme: Dispatch<SetStateAction<HotkeyScheme>>;
-  setUiLanguage: Dispatch<SetStateAction<UILanguage>>;
-  setTerminalThemeId: Dispatch<SetStateAction<string>>;
-  setTerminalThemeDarkId: Dispatch<SetStateAction<string>>;
-  setTerminalThemeLightId: Dispatch<SetStateAction<string>>;
-  setFollowAppTerminalThemeState: Dispatch<SetStateAction<boolean>>;
-  setTerminalFontFamilyId: Dispatch<SetStateAction<string>>;
+  setUiLanguage: (lang: UILanguage) => void;
+  setTerminalThemeId: (themeId: string) => void;
+  setTerminalThemeDarkId: (themeId: string) => void;
+  setTerminalThemeLightId: (themeId: string) => void;
+  setFollowAppTerminalThemeState: (enabled: boolean) => void;
+  setTerminalFontFamilyId: (fontFamilyId: string) => void;
   setTerminalFontSize: (raw: unknown) => void;
   setSftpDoubleClickBehavior: Dispatch<SetStateAction<'open' | 'transfer'>>;
   setSftpAutoSync: Dispatch<SetStateAction<boolean>>;
@@ -147,6 +198,7 @@ interface UseSettingsStorageSyncParams {
   setShowOnlyUngroupedHostsInRootState: Dispatch<SetStateAction<boolean>>;
   setShowSftpTabState: Dispatch<SetStateAction<boolean>>;
   setShowHostTreeSidebarState: Dispatch<SetStateAction<boolean>>;
+  setRemoveTopTabsDragAreaState: Dispatch<SetStateAction<boolean>>;
   setTerminalSidePanelAutoOpenState: Dispatch<SetStateAction<boolean>>;
   setTerminalSidePanelAutoOpenTabState: Dispatch<SetStateAction<TerminalSidePanelAutoOpenTab>>;
   setLocalShellSidePanelAutoOpenState: Dispatch<SetStateAction<boolean>>;
@@ -162,9 +214,15 @@ interface UseSettingsStorageSyncParams {
   setSessionLogsDir: Dispatch<SetStateAction<string>>;
   setSessionLogsFormat: Dispatch<SetStateAction<SessionLogFormat>>;
   setSessionLogsTimestampsEnabled: Dispatch<SetStateAction<boolean>>;
+  setRemoteDesktopAutoRecordState: Dispatch<SetStateAction<boolean>>;
+  setRemoteDesktopRecordingFpsState: Dispatch<SetStateAction<RemoteDesktopRecordingFps>>;
+  setRemoteDesktopRecordingIncludeAudioState: Dispatch<SetStateAction<boolean>>;
+  setRemoteDesktopRecordingMaxMbState: Dispatch<SetStateAction<number>>;
+  setRemoteDesktopRecordingRetentionDaysState: Dispatch<SetStateAction<number>>;
   setSshDebugLogsEnabled: Dispatch<SetStateAction<boolean>>;
   setSshDeepLinkEnabledState: (enabled: boolean) => void;
   setJmsDeepLinkEnabledState: (enabled: boolean) => void;
+  setJumpServerRdpLaunchModeState: Dispatch<SetStateAction<JumpServerRdpLaunchMode>>;
   setExplorerContextMenuEnabledState: (enabled: boolean) => void;
   setGlobalHotkeyEnabled: Dispatch<SetStateAction<boolean>>;
   setWindowOpacity: (raw: unknown) => void;
@@ -185,8 +243,10 @@ export function useSettingsStorageSync({
   terminalThemeId, followAppTerminalTheme, terminalFontFamilyId, terminalFontSize,
   sftpDoubleClickBehavior, sftpAutoSync, sftpShowHiddenFiles,
   sftpUseCompressedUpload, sftpSkipUnchanged, sftpAutoOpenSidebar, sftpFollowTerminalCwd, sftpDefaultViewMode,
-  showRecentHosts, hostClickBehavior, showOnlyUngroupedHostsInRoot, showSftpTab, showHostTreeSidebar, terminalSidePanelAutoOpen, terminalSidePanelAutoOpenTab, localShellSidePanelAutoOpen, localShellSidePanelAutoOpenTab, shellOnlyTabNumberShortcuts, showTabNumberBadges, disableTerminalFontZoom, restorePreviousSession, restoreTerminalCwd, startupLanding,
-  editorWordWrap, sessionLogsEnabled, sessionLogsDir, sessionLogsFormat, sessionLogsTimestampsEnabled, sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, explorerContextMenuEnabled,
+  showRecentHosts, hostClickBehavior, showOnlyUngroupedHostsInRoot, showSftpTab, showHostTreeSidebar, removeTopTabsDragArea, terminalSidePanelAutoOpen, terminalSidePanelAutoOpenTab, localShellSidePanelAutoOpen, localShellSidePanelAutoOpenTab, shellOnlyTabNumberShortcuts, showTabNumberBadges, disableTerminalFontZoom, restorePreviousSession, restoreTerminalCwd, startupLanding,
+  editorWordWrap, sessionLogsEnabled, sessionLogsDir, sessionLogsFormat, sessionLogsTimestampsEnabled,
+  remoteDesktopAutoRecord, remoteDesktopRecordingFps, remoteDesktopRecordingIncludeAudio, remoteDesktopRecordingMaxMb, remoteDesktopRecordingRetentionDays,
+  sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, jumpServerRdpLaunchMode, explorerContextMenuEnabled,
   globalHotkeyEnabled, autoUpdateEnabled, windowOpacity, windowBackgroundBlur, appIconVariant,
   setTheme, setLightUiThemeId, setDarkUiThemeId, setAccentMode, applyIncomingCustomAccent,
   setCustomCSS, setUiFontFamilyId, setHotkeyScheme, setUiLanguage,
@@ -194,8 +254,10 @@ export function useSettingsStorageSync({
   setFollowAppTerminalThemeState, setTerminalFontFamilyId, setTerminalFontSize,
   setSftpDoubleClickBehavior, setSftpAutoSync, setSftpShowHiddenFiles,
   setSftpUseCompressedUpload, setSftpSkipUnchanged, setSftpAutoOpenSidebar, setSftpFollowTerminalCwd, setSftpDefaultViewMode,
-  setShowRecentHostsState, setHostClickBehaviorState, setShowOnlyUngroupedHostsInRootState, setShowSftpTabState, setShowHostTreeSidebarState, setTerminalSidePanelAutoOpenState, setTerminalSidePanelAutoOpenTabState, setLocalShellSidePanelAutoOpenState, setLocalShellSidePanelAutoOpenTabState, setShellOnlyTabNumberShortcutsState, setShowTabNumberBadgesState, setDisableTerminalFontZoomState, setRestorePreviousSessionState, setRestoreTerminalCwdState, setStartupLandingState,
-  setEditorWordWrapState, setSessionLogsEnabled, setSessionLogsDir, setSessionLogsFormat, setSessionLogsTimestampsEnabled, setSshDebugLogsEnabled, setSshDeepLinkEnabledState, setJmsDeepLinkEnabledState, setExplorerContextMenuEnabledState,
+  setShowRecentHostsState, setHostClickBehaviorState, setShowOnlyUngroupedHostsInRootState, setShowSftpTabState, setShowHostTreeSidebarState, setRemoveTopTabsDragAreaState, setTerminalSidePanelAutoOpenState, setTerminalSidePanelAutoOpenTabState, setLocalShellSidePanelAutoOpenState, setLocalShellSidePanelAutoOpenTabState, setShellOnlyTabNumberShortcutsState, setShowTabNumberBadgesState, setDisableTerminalFontZoomState, setRestorePreviousSessionState, setRestoreTerminalCwdState, setStartupLandingState,
+  setEditorWordWrapState, setSessionLogsEnabled, setSessionLogsDir, setSessionLogsFormat, setSessionLogsTimestampsEnabled,
+  setRemoteDesktopAutoRecordState, setRemoteDesktopRecordingFpsState, setRemoteDesktopRecordingIncludeAudioState, setRemoteDesktopRecordingMaxMbState, setRemoteDesktopRecordingRetentionDaysState,
+  setSshDebugLogsEnabled, setSshDeepLinkEnabledState, setJmsDeepLinkEnabledState, setJumpServerRdpLaunchModeState, setExplorerContextMenuEnabledState,
   setGlobalHotkeyEnabled, setWindowOpacity, setWindowBackgroundBlur, setAppIconVariant, setAutoUpdateEnabled, setWorkspaceFocusStyleState,
   setSftpTransferConcurrencyState, setSshTransportIdleTtlMsState,
   applyIncomingCustomKeyBindings, mergeIncomingTerminalSettings,
@@ -209,8 +271,10 @@ export function useSettingsStorageSync({
     terminalThemeId, followAppTerminalTheme, terminalFontFamilyId, terminalFontSize,
     sftpDoubleClickBehavior, sftpAutoSync, sftpShowHiddenFiles,
     sftpUseCompressedUpload, sftpSkipUnchanged, sftpAutoOpenSidebar, sftpFollowTerminalCwd, sftpDefaultViewMode,
-    showRecentHosts, hostClickBehavior, showOnlyUngroupedHostsInRoot, showSftpTab, showHostTreeSidebar, terminalSidePanelAutoOpen, terminalSidePanelAutoOpenTab, localShellSidePanelAutoOpen, localShellSidePanelAutoOpenTab, shellOnlyTabNumberShortcuts, showTabNumberBadges, disableTerminalFontZoom, restorePreviousSession, restoreTerminalCwd, startupLanding,
-    editorWordWrap, sessionLogsEnabled, sessionLogsDir, sessionLogsFormat, sessionLogsTimestampsEnabled, sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, explorerContextMenuEnabled,
+    showRecentHosts, hostClickBehavior, showOnlyUngroupedHostsInRoot, showSftpTab, showHostTreeSidebar, removeTopTabsDragArea, terminalSidePanelAutoOpen, terminalSidePanelAutoOpenTab, localShellSidePanelAutoOpen, localShellSidePanelAutoOpenTab, shellOnlyTabNumberShortcuts, showTabNumberBadges, disableTerminalFontZoom, restorePreviousSession, restoreTerminalCwd, startupLanding,
+    editorWordWrap, sessionLogsEnabled, sessionLogsDir, sessionLogsFormat, sessionLogsTimestampsEnabled,
+    remoteDesktopAutoRecord, remoteDesktopRecordingFps, remoteDesktopRecordingIncludeAudio, remoteDesktopRecordingMaxMb, remoteDesktopRecordingRetentionDays,
+    sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, jumpServerRdpLaunchMode, explorerContextMenuEnabled,
     globalHotkeyEnabled, autoUpdateEnabled, windowOpacity, windowBackgroundBlur, appIconVariant,
   });
   settingsSnapshotRef.current = {
@@ -219,8 +283,10 @@ export function useSettingsStorageSync({
     terminalThemeId, followAppTerminalTheme, terminalFontFamilyId, terminalFontSize,
     sftpDoubleClickBehavior, sftpAutoSync, sftpShowHiddenFiles,
     sftpUseCompressedUpload, sftpSkipUnchanged, sftpAutoOpenSidebar, sftpFollowTerminalCwd, sftpDefaultViewMode,
-    showRecentHosts, hostClickBehavior, showOnlyUngroupedHostsInRoot, showSftpTab, showHostTreeSidebar, terminalSidePanelAutoOpen, terminalSidePanelAutoOpenTab, localShellSidePanelAutoOpen, localShellSidePanelAutoOpenTab, shellOnlyTabNumberShortcuts, showTabNumberBadges, disableTerminalFontZoom, restorePreviousSession, restoreTerminalCwd, startupLanding,
-    editorWordWrap, sessionLogsEnabled, sessionLogsDir, sessionLogsFormat, sessionLogsTimestampsEnabled, sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, explorerContextMenuEnabled,
+    showRecentHosts, hostClickBehavior, showOnlyUngroupedHostsInRoot, showSftpTab, showHostTreeSidebar, removeTopTabsDragArea, terminalSidePanelAutoOpen, terminalSidePanelAutoOpenTab, localShellSidePanelAutoOpen, localShellSidePanelAutoOpenTab, shellOnlyTabNumberShortcuts, showTabNumberBadges, disableTerminalFontZoom, restorePreviousSession, restoreTerminalCwd, startupLanding,
+    editorWordWrap, sessionLogsEnabled, sessionLogsDir, sessionLogsFormat, sessionLogsTimestampsEnabled,
+    remoteDesktopAutoRecord, remoteDesktopRecordingFps, remoteDesktopRecordingIncludeAudio, remoteDesktopRecordingMaxMb, remoteDesktopRecordingRetentionDays,
+    sshDebugLogsEnabled, sshDeepLinkEnabled, jmsDeepLinkEnabled, jumpServerRdpLaunchMode, explorerContextMenuEnabled,
     globalHotkeyEnabled, autoUpdateEnabled, windowOpacity, windowBackgroundBlur, appIconVariant,
   };
 
@@ -231,6 +297,13 @@ export function useSettingsStorageSync({
       const s = settingsSnapshotRef.current;
       const appearance = resolveAppearanceStorageEvent(s, e.key, e.newValue);
       if (appearance.handled) {
+        if (
+          e.key !== STORAGE_KEY_COLOR
+          && e.key !== null
+          && isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))
+        ) {
+          return;
+        }
         if (appearance.next.theme !== s.theme) setTheme(appearance.next.theme);
         if (appearance.next.lightUiThemeId !== s.lightUiThemeId) setLightUiThemeId(appearance.next.lightUiThemeId);
         if (appearance.next.darkUiThemeId !== s.darkUiThemeId) setDarkUiThemeId(appearance.next.darkUiThemeId);
@@ -247,12 +320,19 @@ export function useSettingsStorageSync({
         return;
       }
       if (e.key === STORAGE_KEY_CUSTOM_CSS && e.newValue !== null) {
-        if (e.newValue !== s.customCSS) {
+        if (
+          !isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))
+          && e.newValue !== s.customCSS
+        ) {
           setCustomCSS(e.newValue);
         }
       }
       if (e.key === STORAGE_KEY_UI_FONT_FAMILY && e.newValue) {
-        if (isValidUiFontId(e.newValue) && e.newValue !== s.uiFontFamilyId) {
+        if (
+          !isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))
+          && isValidUiFontId(e.newValue)
+          && e.newValue !== s.uiFontFamilyId
+        ) {
           setUiFontFamilyId(e.newValue);
         }
       }
@@ -263,9 +343,11 @@ export function useSettingsStorageSync({
         }
       }
       if (e.key === STORAGE_KEY_UI_LANGUAGE && e.newValue) {
-        const next = resolveSupportedLocale(e.newValue);
-        if (next !== s.uiLanguage) {
-          setUiLanguage(next as UILanguage);
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          const next = resolveSupportedLocale(e.newValue);
+          if (next !== s.uiLanguage) {
+            setUiLanguage(next as UILanguage);
+          }
         }
       }
       if (e.key === STORAGE_KEY_CUSTOM_KEY_BINDINGS && e.newValue) {
@@ -285,31 +367,40 @@ export function useSettingsStorageSync({
       }
       // Sync terminal theme from other windows
       if (e.key === STORAGE_KEY_TERM_THEME && e.newValue) {
-        if (e.newValue !== s.terminalThemeId) {
+        if (
+          !isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))
+          && e.newValue !== s.terminalThemeId
+        ) {
           setTerminalThemeId(e.newValue);
         }
       }
       // Sync per-mode follow terminal themes from other windows
       if (e.key === STORAGE_KEY_TERM_THEME_DARK && e.newValue) {
-        const next = e.newValue;
-        setTerminalThemeDarkId((prev) => (prev === next ? prev : next));
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          setTerminalThemeDarkId(e.newValue);
+        }
       }
       if (e.key === STORAGE_KEY_TERM_THEME_LIGHT && e.newValue) {
-        const next = e.newValue;
-        setTerminalThemeLightId((prev) => (prev === next ? prev : next));
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          setTerminalThemeLightId(e.newValue);
+        }
       }
       // Sync follow-app-theme toggle from other windows
       if (e.key === STORAGE_KEY_TERM_FOLLOW_APP_THEME && e.newValue) {
-        const next = e.newValue === 'true';
-        if (next !== s.followAppTerminalTheme) {
-          setFollowAppTerminalThemeState(next);
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          const next = e.newValue === 'true';
+          if (next !== s.followAppTerminalTheme) {
+            setFollowAppTerminalThemeState(next);
+          }
         }
       }
       // Sync terminal font family from other windows
       if (e.key === STORAGE_KEY_TERM_FONT_FAMILY && e.newValue) {
-        const migrated = migrateIncomingTerminalFontId(e.newValue);
-        if (migrated && migrated !== s.terminalFontFamilyId) {
-          setTerminalFontFamilyId(migrated);
+        if (!isStaleStorageEventValue(e.newValue, localStorageAdapter.readString(e.key))) {
+          const migrated = migrateIncomingTerminalFontId(e.newValue);
+          if (migrated && migrated !== s.terminalFontFamilyId) {
+            setTerminalFontFamilyId(migrated);
+          }
         }
       }
       // Sync terminal font size from other windows
@@ -367,6 +458,36 @@ export function useSettingsStorageSync({
           setSessionLogsTimestampsEnabled(newValue);
         }
       }
+      if (e.key === STORAGE_KEY_REMOTE_DESKTOP_AUTO_RECORD && e.newValue !== null) {
+        const newValue = e.newValue === 'true';
+        if (newValue !== s.remoteDesktopAutoRecord) {
+          setRemoteDesktopAutoRecordState(newValue);
+        }
+      }
+      if (e.key === STORAGE_KEY_REMOTE_DESKTOP_RECORDING_FPS && e.newValue !== null) {
+        const next = normalizeRemoteDesktopRecordingFps(e.newValue);
+        if (next !== s.remoteDesktopRecordingFps) {
+          setRemoteDesktopRecordingFpsState(next);
+        }
+      }
+      if (e.key === STORAGE_KEY_REMOTE_DESKTOP_RECORDING_INCLUDE_AUDIO && e.newValue !== null) {
+        const newValue = e.newValue === 'true';
+        if (newValue !== s.remoteDesktopRecordingIncludeAudio) {
+          setRemoteDesktopRecordingIncludeAudioState(newValue);
+        }
+      }
+      if (e.key === STORAGE_KEY_REMOTE_DESKTOP_RECORDING_MAX_MB && e.newValue !== null) {
+        const next = normalizeRemoteDesktopRecordingMaxMb(e.newValue);
+        if (next !== s.remoteDesktopRecordingMaxMb) {
+          setRemoteDesktopRecordingMaxMbState(next);
+        }
+      }
+      if (e.key === STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS && e.newValue !== null) {
+        const next = normalizeRemoteDesktopRecordingRetentionDays(e.newValue);
+        if (next !== s.remoteDesktopRecordingRetentionDays) {
+          setRemoteDesktopRecordingRetentionDaysState(next);
+        }
+      }
       if (e.key === STORAGE_KEY_SSH_DEBUG_LOGS_ENABLED && e.newValue !== null) {
         const newValue = e.newValue === 'true';
         if (newValue !== s.sshDebugLogsEnabled) {
@@ -383,6 +504,11 @@ export function useSettingsStorageSync({
         const newValue = e.newValue === 'true';
         if (newValue !== s.jmsDeepLinkEnabled) {
           setJmsDeepLinkEnabledState(newValue);
+        }
+      }
+      if (e.key === STORAGE_KEY_JUMPSERVER_RDP_LAUNCH_MODE && e.newValue !== null) {
+        if (isJumpServerRdpLaunchMode(e.newValue) && e.newValue !== s.jumpServerRdpLaunchMode) {
+          setJumpServerRdpLaunchModeState(e.newValue);
         }
       }
       if (e.key === STORAGE_KEY_EXPLORER_CONTEXT_MENU_ENABLED && e.newValue !== null) {
@@ -450,6 +576,12 @@ export function useSettingsStorageSync({
         const newValue = e.newValue === 'true';
         if (newValue !== s.showHostTreeSidebar) {
           setShowHostTreeSidebarState(newValue);
+        }
+      }
+      if (e.key === STORAGE_KEY_REMOVE_TOP_TABS_DRAG_AREA && e.newValue !== null) {
+        const newValue = e.newValue === 'true';
+        if (newValue !== s.removeTopTabsDragArea) {
+          setRemoveTopTabsDragAreaState(newValue);
         }
       }
       if (e.key === STORAGE_KEY_TERMINAL_SIDE_PANEL_AUTO_OPEN && e.newValue !== null) {
@@ -583,8 +715,14 @@ export function useSettingsStorageSync({
     setSessionLogsEnabled,
     setSessionLogsFormat,
     setSessionLogsTimestampsEnabled,
+    setRemoteDesktopAutoRecordState,
+    setRemoteDesktopRecordingFpsState,
+    setRemoteDesktopRecordingIncludeAudioState,
+    setRemoteDesktopRecordingMaxMbState,
+    setRemoteDesktopRecordingRetentionDaysState,
     setSshDeepLinkEnabledState,
     setJmsDeepLinkEnabledState,
+    setJumpServerRdpLaunchModeState,
     setExplorerContextMenuEnabledState,
     setSshDebugLogsEnabled,
     setSftpAutoOpenSidebar,
@@ -599,6 +737,7 @@ export function useSettingsStorageSync({
     setSftpSkipUnchanged,
     setShowOnlyUngroupedHostsInRootState,
     setShowHostTreeSidebarState,
+    setRemoveTopTabsDragAreaState,
     setTerminalSidePanelAutoOpenState,
     setTerminalSidePanelAutoOpenTabState,
     setLocalShellSidePanelAutoOpenState,
