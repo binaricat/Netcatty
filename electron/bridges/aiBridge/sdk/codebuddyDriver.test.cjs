@@ -12,6 +12,8 @@ const {
   translateCodebuddyMessage,
   buildCodebuddyHooks,
   buildCodebuddyElicitation,
+  getCodebuddyAccountInfo,
+  getCodebuddyMcpStatus,
   toSdkMcpServers,
 } = require("./codebuddyDriver.cjs");
 
@@ -557,6 +559,7 @@ test("listCodebuddyModels uses the simple V2 catalog when the raw request fails"
 
 test("listCodebuddyModels falls back to legacy when V2 returns no usable models", async () => {
   let closed = false;
+  let queryCleanedUp = false;
   const models = await listCodebuddyModels({
     createSessionFn: () => ({
       async getAvailableModelsRaw() { return []; },
@@ -565,11 +568,28 @@ test("listCodebuddyModels falls back to legacy when V2 returns no usable models"
     }),
     queryFn: () => ({
       async supportedModels() { return [{ value: "model-legacy", displayName: "Legacy" }]; },
-      async return() {},
+      cleanup() { queryCleanedUp = true; },
+      async return() { assert.fail("return would leave the idle CLI running"); },
     }),
   });
   assert.equal(models[0].id, "model-legacy");
   assert.equal(closed, true);
+  assert.equal(queryCleanedUp, true);
+});
+
+test("CodeBuddy releases idle metadata queries on success and on unsupported requests", async () => {
+  let cleanups = 0;
+  const queryFn = ({ options }) => ({
+    async accountInfo() { return { subscriptionType: "test" }; },
+    async mcpServerStatus() { throw new Error("Unknown control request subtype: mcp_status"); },
+    cleanup() {
+      assert.equal(options.abortController.signal.aborted, true);
+      cleanups += 1;
+    },
+  });
+  assert.deepEqual(await getCodebuddyAccountInfo({ queryFn }), { subscriptionType: "test" });
+  assert.deepEqual(await getCodebuddyMcpStatus({ queryFn }), []);
+  assert.equal(cleanups, 2);
 });
 
 test("runCodebuddyTurn does not claim an empty response proves an authentication failure", async () => {

@@ -41,12 +41,25 @@ test('Claude presets advertise effort levels separately from the model id', () =
   assert.equal(resolveAgentModelSelection(CLAUDE_MODEL_PRESETS[0]!), 'default/medium');
 });
 
-test('getAgentModelPresets returns CodeBuddy fallback models for command paths', () => {
+test('getAgentModelPresets returns the CodeBuddy fallback for command paths and SDK backend', () => {
   assert.deepEqual(
     getAgentModelPresets('/opt/homebrew/bin/codebuddy'),
     CODEBUDDY_MODEL_PRESETS,
   );
-  assert.ok(CODEBUDDY_MODEL_PRESETS.some((model) => model.id === 'deepseek-v4-pro'));
+  assert.deepEqual(getAgentModelPresets(undefined, 'codebuddy'), CODEBUDDY_MODEL_PRESETS);
+  assert.equal(CODEBUDDY_MODEL_PRESETS[0]?.id, 'deepseek-v4-pro');
+  const byId = new Map(CODEBUDDY_MODEL_PRESETS.map((model) => [model.id, model]));
+  assert.equal(byId.size, 17);
+  assert.equal(byId.size, CODEBUDDY_MODEL_PRESETS.length);
+  assert.ok(byId.has('deepseek-v4.1-flash'));
+  assert.ok(byId.has('kimi-k3-2'));
+  assert.ok(!byId.has('deepseek-v4-flash'));
+  assert.ok(!byId.has('hy3-preview'));
+  assert.deepEqual(byId.get('hy4-preview')?.thinkingLevels, ['high']);
+  const flash = byId.get('glm-5.3-flash')!;
+  assert.deepEqual(flash.thinkingLevels, ['low', 'high', 'max']);
+  assert.equal(flash.defaultThinkingLevel, 'high');
+  assert.equal(resolveAgentModelSelection(flash), 'glm-5.3-flash');
 });
 
 test('getAgentModelPresets returns Cursor presets for cursor-agent paths and sdkBackend', () => {
@@ -58,10 +71,6 @@ test('getAgentModelPresets returns Cursor presets for cursor-agent paths and sdk
   assert.deepEqual(
     getAgentModelPresets(undefined, 'cursor').find((model) => model.id === 'gpt-5.5')?.thinkingLevels,
     ['low', 'medium', 'high'],
-  );
-  assert.deepEqual(
-    getAgentModelPresets(undefined, 'codebuddy')[0]?.thinkingLevels,
-    ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
   );
 });
 

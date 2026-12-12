@@ -10,7 +10,6 @@
  * Benefits over query()-per-turn:
  * - CLI process stays warm across turns (faster subsequent responses)
  * - True multi-turn context without replaying history
- * - Supports steer (mid-turn追加消息) via session.send()
  */
 
 const {
@@ -37,6 +36,7 @@ function computeOptionsFingerprint(sessionOptions) {
     env: sessionOptions.env,
     pathToCodebuddyCode: sessionOptions.pathToCodebuddyCode,
     mcpServers: sessionOptions.mcpServers,
+    strictMcpConfig: sessionOptions.strictMcpConfig,
     permissionMode: sessionOptions.permissionMode,
     extraArgs: sessionOptions.extraArgs,
     systemPrompt: sessionOptions.systemPrompt,
@@ -345,7 +345,7 @@ class CodebuddySessionManager {
    * Report mid-turn steer as unsupported for the current V2 Session API.
    */
   async steer() {
-    // SDK 0.3.258 Session.send() starts a new turn by resetting the shared
+    // Session.send() starts a new turn by resetting the shared
     // message iterator and discarding pending messages. Calling it while
     // runTurn() owns session.stream() can strand that active consumer.
     // Keep this disabled until the SDK exposes a dedicated mid-turn steer API.

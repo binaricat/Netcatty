@@ -799,6 +799,7 @@ async function listCodebuddyModels({
     queryOptions: { pathToCodebuddyCode, env },
     externalSignal,
     mapModels: mapCodebuddyModels,
+    closeQuery: closeCodebuddyIdleQuery,
   });
 }
 
@@ -1002,6 +1003,13 @@ function buildCodebuddyElicitation(emitter, pendingMap, { chatSessionId } = {}) 
 // MCP server status & account info (SDK 0.3.258)
 // ---------------------------------------------------------------------------
 
+function closeCodebuddyIdleQuery(query) {
+  // In SDK 0.3.312, return() only interrupts. A control-only query never
+  // enters the iterator whose finally block closes the CLI transport.
+  if (typeof query.cleanup === "function") return query.cleanup();
+  return query.return?.(undefined);
+}
+
 /**
  * Query MCP server connection status via the SDK control channel.
  * Returns [] on failure.
@@ -1024,7 +1032,7 @@ async function getCodebuddyMcpStatus({ pathToCodebuddyCode, env, queryFn }) {
     return [];
   } finally {
     abortController.abort();
-    try { await q.return?.(undefined); } catch { /* best effort */ }
+    try { await closeCodebuddyIdleQuery(q); } catch { /* best effort */ }
   }
 }
 
@@ -1050,7 +1058,7 @@ async function getCodebuddyAccountInfo({ pathToCodebuddyCode, env, queryFn }) {
     return null;
   } finally {
     abortController.abort();
-    try { await q.return?.(undefined); } catch { /* best effort */ }
+    try { await closeCodebuddyIdleQuery(q); } catch { /* best effort */ }
   }
 }
 

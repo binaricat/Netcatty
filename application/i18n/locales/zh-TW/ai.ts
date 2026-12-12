@@ -287,7 +287,7 @@ export const zhTWAiMessages: Messages = {
   'ai.codebuddy.envVars': '環境變數',
   'ai.codebuddy.envVars.placeholder': 'CODEBUDDY_API_KEY=...\nCODEBUDDY_AUTH_TOKEN=...\nOTHER_VAR=...',
   'ai.codebuddy.envVars.hint': '每行一個 KEY=VALUE，傳給 CodeBuddy agent。可在此設定 CODEBUDDY_API_KEY 或 CODEBUDDY_AUTH_TOKEN 完成認證。明文存在本機。',
-  'ai.codebuddy.advancedSection': '進階選項（SDK 0.3.258）',
+  'ai.codebuddy.advancedSection': '進階選項',
   'ai.codebuddy.effort': '推理力度',
   'ai.codebuddy.effort.default': '預設',
   'ai.codebuddy.effort.minimal': 'Minimal',
