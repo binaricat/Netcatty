@@ -360,12 +360,17 @@ test('AppHostTreeLayer does not re-render closed TerminalHostTreeSidebar when sw
     // Opening the host tree lazily mounts the sidebar directly with the live host theme (theme-b).
     await act(async () => {
       terminalHostTreeStore.setIsOpen(true);
-      await import('./TerminalHostTreeSidebar');
     });
-    await act(async () => {
-      env.drainFrames();
-    });
-    const sidebar = document.querySelector('[data-section="terminal-host-tree-sidebar"]') as HTMLElement;
+    // A separate import can finish before React commits the lazy component.
+    const deadline = Date.now() + 5000;
+    let sidebar: HTMLElement | null;
+    do {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        env.drainFrames();
+      });
+      sidebar = document.querySelector<HTMLElement>('[data-section="terminal-host-tree-sidebar"]');
+    } while (!sidebar && Date.now() < deadline);
     assert.ok(sidebar);
     assert.notEqual(sidebar.style.backgroundColor, 'rgb(16, 16, 16)');
     assert.equal(sidebar.style.backgroundColor, 'rgb(32, 32, 32)');
