@@ -1805,6 +1805,14 @@ function createPreloadApi(ctx) {
     ipcRenderer.invoke("netcatty:selectDirectory", { title, defaultPath, directoryOptions }),
   selectFile: (title, defaultPath, filters) =>
     ipcRenderer.invoke("netcatty:selectFile", { title, defaultPath, filters }),
+  terminalBackgroundSelectImage: (title) =>
+    ipcRenderer.invoke("netcatty:terminalBackground:select", { title }),
+  terminalBackgroundSaveImage: (payload) =>
+    ipcRenderer.invoke("netcatty:terminalBackground:save", payload),
+  terminalBackgroundLoadImage: (fileName) =>
+    ipcRenderer.invoke("netcatty:terminalBackground:load", { fileName }),
+  terminalBackgroundClearImage: (fileName) =>
+    ipcRenderer.invoke("netcatty:terminalBackground:clear", { fileName }),
 
   // File watcher for auto-sync feature
   startFileWatch: (localPath, remotePath, sftpId, encoding) =>

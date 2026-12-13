@@ -5,28 +5,41 @@ import { forceSyncRenderAfterResize } from './terminalHelpers';
 type PendingUpdate = {
   theme: TerminalTheme;
   getTerminal: () => Terminal | null;
+  options?: TerminalThemeApplyOptions;
+};
+
+type TerminalThemeApplyOptions = {
+  /** Let the terminal canvas show the background image layer underneath. */
+  transparentBackground?: boolean;
+  /** Restore the user's contrast setting when the image is not active. */
+  minimumContrastRatio?: number;
 };
 
 const pendingBySession = new Map<string, PendingUpdate>();
 let flushScheduled = false;
 
-function themeFingerprint(theme: TerminalTheme): string {
-  return `${theme.id}:${theme.colors.background}:${theme.colors.foreground}:${theme.colors.cursor}`;
-}
-
-function applyThemeToTerminal(term: Terminal, theme: TerminalTheme): void {
+export function applyTerminalThemeSync(
+  term: Terminal,
+  theme: TerminalTheme,
+  options?: TerminalThemeApplyOptions,
+): void {
+  const transparentBackground = options?.transparentBackground ?? false;
   term.options.theme = {
     ...theme.colors,
+    background: transparentBackground
+      ? 'rgba(0, 0, 0, 0)'
+      : theme.colors.background,
     selectionBackground: theme.colors.selection,
     scrollbarSliderBackground: theme.colors.foreground + '33',
     scrollbarSliderHoverBackground: theme.colors.foreground + '66',
     scrollbarSliderActiveBackground: theme.colors.foreground + '80',
   };
+  if (typeof options?.minimumContrastRatio === 'number') {
+    term.options.minimumContrastRatio = transparentBackground
+      ? 1
+      : options.minimumContrastRatio;
+  }
   forceSyncRenderAfterResize(term);
-}
-
-export function applyTerminalThemeSync(term: Terminal, theme: TerminalTheme): void {
-  applyThemeToTerminal(term, theme);
 }
 
 function flushPendingUpdates(): void {
@@ -37,7 +50,7 @@ function flushPendingUpdates(): void {
   for (const [, update] of entries) {
     const term = update.getTerminal();
     if (!term) continue;
-    applyThemeToTerminal(term, update.theme);
+    applyTerminalThemeSync(term, update.theme, update.options);
   }
 }
 
@@ -50,19 +63,13 @@ export function scheduleTerminalThemeUpdate(
   theme: TerminalTheme,
   _options: { visible: boolean; focused: boolean },
   getTerminal: () => Terminal | null,
+  applyOptions?: TerminalThemeApplyOptions,
 ): void {
-  const existing = pendingBySession.get(sessionId);
-  if (existing && themeFingerprint(existing.theme) === themeFingerprint(theme)) {
-    pendingBySession.set(sessionId, {
-      theme,
-      getTerminal,
-    });
-  } else {
-    pendingBySession.set(sessionId, {
-      theme,
-      getTerminal,
-    });
-  }
+  pendingBySession.set(sessionId, {
+    theme,
+    getTerminal,
+    options: applyOptions,
+  });
 
   if (flushScheduled) return;
   flushScheduled = true;

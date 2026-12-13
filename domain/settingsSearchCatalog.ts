@@ -257,6 +257,22 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     sectionKey: "settings.terminal.section.theme",
   },
   {
+    id: "terminal-background-image-enabled",
+    tab: "terminal",
+    labelKey: "settings.terminal.backgroundImage.enabled",
+    descriptionKey: "settings.terminal.backgroundImage.enabled.desc",
+    sectionKey: "settings.terminal.section.backgroundImage",
+    keywords: ["background", "wallpaper", "image", "背景", "壁纸"],
+  },
+  {
+    id: "terminal-background-image-fit-mode",
+    tab: "terminal",
+    labelKey: "settings.terminal.backgroundImage.fitMode",
+    descriptionKey: "settings.terminal.backgroundImage.fitMode.desc",
+    sectionKey: "settings.terminal.section.backgroundImage",
+    keywords: ["fill", "fit", "crop", "letterbox", "background", "image"],
+  },
+  {
     id: "terminal-font-family",
     tab: "terminal",
     labelKey: "settings.terminal.font.family",

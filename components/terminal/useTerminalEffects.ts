@@ -2,6 +2,11 @@ import { refreshObservedTerminalDirectory } from '../../application/state/termin
 /* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/exhaustive-deps */
 import { useRef } from 'react';
 import { publishTerminalSelectionTarget } from '../../infrastructure/plugins/terminalSelectionRegistry';
+import {
+  getTerminalBackgroundImageState,
+  useTerminalBackgroundImage,
+} from '../../application/state/terminalBackgroundImageStore';
+import { isTerminalBackgroundImageConfigured } from '../../domain/terminalBackgroundImage';
 import type { TerminalSettings } from '../../types';
 import { publishPluginTerminalRuntimeLifecycleEvent } from '../../application/state/pluginTerminalRuntimeLifecycle';
 import { markTerminalCommandCompletionPending } from './runtime/promptLineBreak';
@@ -214,6 +219,7 @@ export function resolveSelectionOverlayPosition(term: any, container: HTMLElemen
 
 export function useTerminalEffects(ctx: TerminalEffectsContext) {
   const { CONNECTION_TIMEOUT, Error, XTERM_PERFORMANCE_CONFIG, applyUserCursorPreference, applyUserCursorWidthPreference, shouldApplyUserCursorPreference, auth, autocompleteCloseRef, autocompleteInputRef, autocompleteKeyEventRef, autocompleteRepositionRef, captureTerminalLogData, chainHosts, chainProgress, clearTerminalCwd, commandBufferRef, connectionLogBufferRef, containerRef, createPromptLineBreakState, createReplaySafeTerminalLogSanitizer, createXTermRuntime, deferTerminalResizeRef, disableTerminalFontZoomRef, effectiveFontSize, effectiveFontWeight, effectiveTheme, error, executeSnippetCommand, finalizeTerminalLogData, fitAddonRef, fontFamilyId, fontSize, fontWeightFixupDoneRef, forceCloseHibernatedSession, forceSyncRenderAfterResize, handleOsc52ReadRequest, handleOscExternalEditorRequest, handleTerminalDataCaptureOnce, hasConnectedRef, hasRuntimeRef, host, hotkeySchemeRef, hibernatedRef, identities, inWorkspace, isBootActiveRef, bootEpochRef, isBroadcastEnabledRef, broadcastPasswordBypassRef, isComposeBarOpen, isConnectionAwaitingUserInput, isConnectionPastTcpDial, isWaitingForAutoReconnect, isFocusMode, isFocused, isLocalConnection, isNetworkDevice, isResizing, isRestoringSelectionRef, isSearchOpen, isSerialConnection, isVisible, isVisibleRef, keyBindingsRef, keys, kittyKeyboardProtocolEnabledForSession, knownCwdRef, lastFittedSizeRef, lastToastedErrorRef, logger, mouseTrackingRef, needsHostKeyVerification, onBroadcastInputRef, onBroadcastInterruptPriorityChange, onCommandExecuted, onCommandSubmitted, onHotkeyActionRef, onOpenExternalError, onOutputTriggerUserInputRef, onPluginRuntimeCwdChange, onSnippetExecutorChange, onTerminalCwdChange, onTerminalTitleChange, onTerminalBell, onTerminalFontSizeChange, paneLayoutKey, passwordPromptActiveRef, pendingAuthRef, pendingOutputScrollRef, pluginDecorationRules, pluginTerminalLifecycle, pluginTerminalProviderRevision, isPluginTerminalProviderAvailable, requestPluginTerminalProviders, prepareRestoredReconnect, prepareInitialCwdIntent, prevIsResizingRef, promptLineBreakStateRef, resizeSession, resolveHostAuth, resolvedFontFamily, safeFit, scriptRecorderRef, searchAddonRef, serialConfig, serialLineBufferRef, serializeAddonRef, sessionId, sessionRef, sessionStarters, setError, setHasMouseTracking, setIsCancelling, setIsDisconnectedDialogDismissed, requestSearchFocus, setNeedsHostKeyVerification, setPendingHostKeyInfo, setPendingHostKeyRequestId, setProgressLogs, setProgressValue, setShowLogs, setStatus, setConnectionDeadlineAt, shouldEnableNativeUserInputAutoScroll, shouldProbeSessionCwd, shouldStartTerminalBackend, attachExistingSession, attachAuthorization, attachHomeWebContentsIdRef, onSnippetShortkeyRef, snippetsRef, splitResizeActive, status, statusRef, sudoAutofillRef, t, teardown, telnetLocalEchoRef, termRef, terminalAltKeyOptions, terminalBackend, terminalContextActionsRef, terminalCwdTracker, terminalDataCapturedRef, terminalLogSanitizerRef, terminalOutputHistory, terminalSettings, terminalSettingsRef, terminalTitleRef, toHostKeyInfo, toast, updateStatus, useEffect, useLayoutEffect, xtermRuntimeRef, zmodem, zmodemToastedRef, restoreState, vaultInitialized } = ctx;
+  const terminalBackgroundImage = useTerminalBackgroundImage();
   const archiveHostRef = useRef(host);
   archiveHostRef.current = host;
   const effectiveTerminalProtocol = resolveEffectiveTerminalProtocol(host);
@@ -538,6 +544,7 @@ export function useTerminalEffects(ctx: TerminalEffectsContext) {
           resolvedFontFamily,
           fontSize,
           terminalTheme: effectiveTheme,
+          terminalBackgroundImage: getTerminalBackgroundImageState(),
           terminalSettingsRef,
           kittyKeyboardProtocolEnabled: kittyKeyboardProtocolEnabledForSession,
           terminalBackend,
@@ -1169,15 +1176,27 @@ export function useTerminalEffects(ctx: TerminalEffectsContext) {
 
 
   const effectiveThemeKey = `${effectiveTheme.id}:${effectiveTheme.colors.background}:${effectiveTheme.colors.foreground}:${effectiveTheme.colors.foregroundIntense ?? ""}:${effectiveTheme.colors.cursor}`;
+  const backgroundImageConfigured = isTerminalBackgroundImageConfigured(terminalBackgroundImage);
 
   // Sync xterm theme before browser paint; apply synchronously on visible panes.
   useLayoutEffect(() => {
     const term = termRef.current;
     if (!term) return;
 
+    // xterm accepts allowTransparency changes after open and reconfigures the
+    // renderer, so enabling the image does not require reopening terminals.
+    if (term.options.allowTransparency !== backgroundImageConfigured) {
+      term.options.allowTransparency = backgroundImageConfigured;
+    }
+
+    const themeOptions = {
+      transparentBackground: backgroundImageConfigured,
+      minimumContrastRatio: terminalSettings?.minimumContrastRatio ?? 1,
+    };
+
     if (isRendererActiveRef.current || isFocused) {
       cancelTerminalThemeUpdate(sessionId);
-      applyTerminalThemeSync(term, effectiveTheme);
+      applyTerminalThemeSync(term, effectiveTheme, themeOptions);
       injectTerminalPaneAppearanceVars(sessionId, effectiveTheme);
       return;
     }
@@ -1187,8 +1206,17 @@ export function useTerminalEffects(ctx: TerminalEffectsContext) {
       effectiveTheme,
       { visible: false, focused: false },
       () => termRef.current,
+      themeOptions,
     );
-  }, [effectiveThemeKey, isFocused, isVisible, sessionId, effectiveTheme]);
+  }, [
+    effectiveThemeKey,
+    isFocused,
+    isVisible,
+    sessionId,
+    effectiveTheme,
+    backgroundImageConfigured,
+    terminalSettings?.minimumContrastRatio,
+  ]);
 
 
   // Keep font-size sync separate from terminalSettings so unrelated setting
@@ -1251,7 +1279,7 @@ export function useTerminalEffects(ctx: TerminalEffectsContext) {
       termRef.current.options.drawBoldTextInBrightColors =
         terminalSettings.drawBoldInBrightColors;
       termRef.current.options.minimumContrastRatio =
-        terminalSettings.minimumContrastRatio;
+        backgroundImageConfigured ? 1 : terminalSettings.minimumContrastRatio;
       termRef.current.options.smoothScrollDuration =
         terminalSettings.smoothScrolling
           ? XTERM_PERFORMANCE_CONFIG.rendering.smoothScrollDuration

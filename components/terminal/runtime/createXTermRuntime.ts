@@ -53,6 +53,10 @@ import {
 } from "../../../domain/terminalScroll";
 import { resolveTerminalInlineImageAddonOptions } from "../../../domain/terminalInlineImages";
 import {
+  isTerminalBackgroundImageConfigured,
+  type TerminalBackgroundImageSettings,
+} from "../../../domain/terminalBackgroundImage";
+import {
   resolveHostTerminalFontFamilyId,
   resolveHostTerminalFontSize,
   resolveHostTerminalFontWeight,
@@ -420,6 +424,8 @@ export type CreateXTermRuntimeContext = {
   resolvedFontFamily: string;
   fontSize: number;
   terminalTheme: TerminalTheme;
+  /** Global terminal background image metadata; the image itself is rendered by TerminalView. */
+  terminalBackgroundImage?: Pick<TerminalBackgroundImageSettings, "enabled" | "fileName">;
   terminalSettingsRef: RefObject<TerminalSettings | undefined>;
   kittyKeyboardProtocolEnabled?: boolean;
   kittyKeyboardModeState?: KittyKeyboardModeState;
@@ -656,6 +662,12 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   const fontWeightBold = settings?.fontWeightBold ?? 700;
   const lineHeight = 1 + (settings?.linePadding ?? 0) / 10;
   const minimumContrastRatio = settings?.minimumContrastRatio ?? 1;
+  const terminalBackgroundImageConfigured = ctx.terminalBackgroundImage
+    ? isTerminalBackgroundImageConfigured(ctx.terminalBackgroundImage)
+    : false;
+  const effectiveMinimumContrastRatio = terminalBackgroundImageConfigured
+    ? 1
+    : minimumContrastRatio;
   const scrollOnUserInput = shouldEnableNativeUserInputAutoScroll(settings);
   const smoothScrollDuration = settings?.smoothScrolling
     ? performanceConfig.options.smoothScrollDuration
@@ -714,6 +726,10 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
 
   const term = new XTerm({
     ...performanceConfig.options,
+    // The background image layer sits behind the terminal canvas. Enable
+    // transparency at creation when an image is configured; the effect layer
+    // can still toggle it at runtime and xterm reconfigures the renderer.
+    allowTransparency: terminalBackgroundImageConfigured,
     ...(windowsPty ? { windowsPty } : {}),
     // ConPTY asks the frontend for Win32 INPUT_RECORD encoding with DECSET
     // 9001. Preserve browser key modifiers for native Windows applications
@@ -763,7 +779,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     // Cursor-line rendering and Unicode width handling use proposed APIs.
     allowProposedApi: true,
     drawBoldTextInBrightColors,
-    minimumContrastRatio,
+    minimumContrastRatio: effectiveMinimumContrastRatio,
     smoothScrollDuration,
     scrollOnUserInput,
     macOptionClickForcesSelection: true,
@@ -774,6 +790,9 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     wordSeparator,
     theme: {
       ...ctx.terminalTheme.colors,
+      background: terminalBackgroundImageConfigured
+        ? "rgba(0, 0, 0, 0)"
+        : ctx.terminalTheme.colors.background,
       selectionBackground: ctx.terminalTheme.colors.selection,
       // Scrollbar theming (xterm 6.0) — derive from foreground color
       scrollbarSliderBackground: ctx.terminalTheme.colors.foreground + '33', // 20% opacity

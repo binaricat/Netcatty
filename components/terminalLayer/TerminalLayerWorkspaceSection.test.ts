@@ -125,6 +125,18 @@ test("workspace focus border CSS uses 1px deterministic state, suppresses on mag
   assert.match(css, /border-bottom-right-radius: var\(--workspace-corner-br-radius, 0px\);/);
 });
 
+test("terminal workspace column can shrink when a side panel takes width", () => {
+  const source = readFileSync(new URL("./TerminalLayerWorkspaceSection.tsx", import.meta.url), "utf8");
+  assert.match(
+    source,
+    /data-section="terminal-workspace-column" className="flex-1 min-h-0 min-w-0 flex flex-col"/,
+  );
+  assert.match(
+    source,
+    /ref=\{workspaceInnerRef\} className="flex-1 min-h-0 min-w-0 overflow-hidden relative"/,
+  );
+});
+
 test("closing a magnified terminal restores its pane instead of ending the session", () => {
   const terminalSource = readFileSync(new URL("../Terminal.tsx", import.meta.url), "utf8");
   const viewSource = readFileSync(new URL("../terminal/TerminalView.tsx", import.meta.url), "utf8");
