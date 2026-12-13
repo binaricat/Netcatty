@@ -377,6 +377,65 @@ test("extracts an Alpine idle prompt while preserving its trailing whitespace", 
   assert.equal(extractTrailingIdlePrompt("localhost:~# \r\n"), "");
 });
 
+test("isDefaultPosixPromptLine matches Android colon-path idle prompts", () => {
+  for (const prompt of [
+    ":/data/ssh/root #",
+    ":/data/ssh/root # ",
+    ":/ #",
+    ":/ $",
+    ":/data/local/tmp $ ",
+    "(venv) :/data/ssh/root # ",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(prompt), true, prompt);
+  }
+});
+
+test("Android colon-path prompt recognition rejects non-prompts and pending input", () => {
+  for (const line of [
+    ":~#",
+    ":~ #",
+    ":/data/ssh/root # ls",
+    ":/data/ssh/root # echo #",
+    ":/data/ssh/root $ echo $",
+    ":/data/ssh/root#",
+    ":/data/ssh/root$",
+    ":/#",
+    ":/$",
+    "status: ready#",
+    ":/data/my dir #",
+    ":/data#1 #",
+    ":/data$1 $",
+    ":/data/ssh/root\n#",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(line), false, line);
+    assert.equal(extractTrailingIdlePrompt(`welcome\r\n${line}`), "", line);
+  }
+});
+
+test("extracts and tracks Android colon-path idle prompts while preserving trailing whitespace", () => {
+  assert.equal(extractTrailingIdlePrompt(":/data/ssh/root # "), ":/data/ssh/root # ");
+  assert.equal(
+    extractTrailingIdlePrompt(":/data/ssh/root # \r\n:/data/ssh/root # \r\n:/data/ssh/root # "),
+    ":/data/ssh/root # ",
+  );
+  assert.equal(
+    extractTrailingIdlePrompt("welcome\r\n\x1b[32m:/ # \x1b[0m"),
+    ":/ # ",
+  );
+  assert.equal(extractTrailingIdlePrompt(":/ $"), ":/ $");
+  assert.equal(extractTrailingIdlePrompt(":/data/ssh/root # \r\n"), "");
+
+  const session = {};
+  trackSessionIdlePrompt(session, ":/data/ssh/root # \r\n:/data/ssh/root # ");
+  assert.equal(session.lastIdlePrompt, ":/data/ssh/root # ");
+  assert.equal(getFreshIdlePrompt(session), ":/data/ssh/root # ");
+  assert.equal(getVisibleIdlePrompt(session), ":/data/ssh/root # ");
+
+  trackSessionIdlePrompt(session, "ls");
+  assert.equal(getFreshIdlePrompt(session), "");
+  assert.equal(getVisibleIdlePrompt(session), "");
+});
+
 test("isDefaultPosixPromptLine matches Powerlevel10k ❯ idle prompts", () => {
   for (const prompt of [
     "~ ❯",
