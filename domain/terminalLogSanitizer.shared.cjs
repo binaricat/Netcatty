@@ -528,6 +528,26 @@ class TerminalTextRenderer {
       case "X":
         this.#eraseChars(n);
         break;
+      case "@":
+      case "P": {
+        // CSI Ps SP @ is scroll-left, not insert-character.
+        if (!/^\d*$/.test(params)) break;
+        const line = this.lines[this.row];
+        if (!line || this.col >= line.length) break;
+        if (line[this.col]?.continuation) this.#clearWideCellAt(line, this.col);
+        if (final === "P") {
+          if (line[this.col + n]?.continuation) this.#clearWideCellAt(line, this.col + n);
+          this.bufferedCells -= line.splice(this.col, n).length;
+        } else {
+          // No viewport width is available in a log. Bound expansion from a single control.
+          const count = Math.min(n, 4096, this.maxBufferedCells);
+          line.splice(this.col, 0, ...Array.from({ length: count }, () => createCell(" ", this.style)));
+          this.bufferedCells += count;
+        }
+        if (this.timestamp !== undefined) line.timestamp = this.timestamp;
+        if (this.getBufferedCellCount() > this.maxBufferedCells) this.#enforceCellLimit(this.maxBufferedCells);
+        break;
+      }
       case "m":
         this.#applySgr(values);
         break;
