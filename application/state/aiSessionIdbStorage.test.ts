@@ -459,7 +459,8 @@ test('legacy cleanup never resurrects a chat deleted while reading the next key'
         base64Data: 'A'.repeat(Math.ceil((MAX_AI_CHAT_ATTACHMENT_BYTES + 12) / 3) * 4) }],
     }];
     await idbPutSessions(db, [first, makeSession('second', 2)]);
-    await idbGetAllSessions(db);
+    const loaded = await idbGetAllSessions(db);
+    assert.deepEqual(loaded.map(session => session.id), ['second']);
     assert.deepEqual((idb.db.dumpStore('sessions') as AISession[]).map(s => s.id), ['second']);
   } finally {
     idb.restore();

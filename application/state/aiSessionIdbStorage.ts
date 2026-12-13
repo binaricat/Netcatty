@@ -279,6 +279,9 @@ export async function idbGetAllSessions(db?: IDBDatabase): Promise<AISession[]> 
       console.warn(
         `[AIState] Stripped ${strippedAttachmentsTotal} oversized legacy attachment(s) across ${sanitizedCount} AI session(s).`,
       );
+      // Hydration can persist its snapshot again. Exclude chats deleted during the scan.
+      const remainingIds = new Set(await idbGetAllSessionKeys(database));
+      return sessions.filter(session => remainingIds.has(session.id));
     }
 
     return sessions;
