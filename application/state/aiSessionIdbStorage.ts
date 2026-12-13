@@ -216,10 +216,14 @@ async function readSingleSessionGuarded(
   database: IDBDatabase,
   id: string,
   recoveryRef: { state: AiSessionsIdbRecoveryState },
-): Promise<{ ok: true; session: AISession | undefined } | { ok: false }> {
+  mode: 'readonly' | 'readwrite' = 'readonly',
+): Promise<{ ok: true; session: AISession | undefined; store: IDBObjectStore; done: Promise<void> } | { ok: false }> {
   // Open the transaction before recording the crash breadcrumb so a closed-DB
   // InvalidStateError is never misclassified as an unreadable record.
-  const transaction = database.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readonly');
+  const transaction = database.transaction(AI_SESSIONS_IDB_SESSION_STORE, mode);
+  const done = transactionDone(transaction).catch((error) => {
+    console.warn('[AIState] Session transaction failed:', error);
+  });
   const store = transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE);
 
   recoveryRef.state = beginPendingSessionRead(recoveryRef.state, id);
@@ -229,7 +233,7 @@ async function readSingleSessionGuarded(
     const record = await requestToPromise(store.get(id) as IDBRequest<AISession | undefined>);
     recoveryRef.state = clearPendingSessionRead(recoveryRef.state, id);
     writeAiSessionsIdbRecoveryState(recoveryRef.state);
-    return { ok: true, session: record };
+    return { ok: true, session: record, store, done };
   } catch (error) {
     recoveryRef.state = quarantineSessionId(recoveryRef.state, id);
     writeAiSessionsIdbRecoveryState(recoveryRef.state);
@@ -245,12 +249,12 @@ export async function idbGetAllSessions(db?: IDBDatabase): Promise<AISession[]> 
     const { recoveryRef, quarantinedSet } = prepareRecoveryForKeys(keys);
 
     const sessions: AISession[] = [];
-    const sanitizedToPersist: AISession[] = [];
+    let sanitizedCount = 0;
     let strippedAttachmentsTotal = 0;
 
     for (const id of keys) {
       if (quarantinedSet.has(id)) continue;
-      const result = await readSingleSessionGuarded(database, id, recoveryRef);
+      const result = await readSingleSessionGuarded(database, id, recoveryRef, 'readwrite');
       if (!result.ok) {
         quarantinedSet.add(id);
         continue;
@@ -259,18 +263,25 @@ export async function idbGetAllSessions(db?: IDBDatabase): Promise<AISession[]> 
       const sanitized = sanitizeOversizedSessionAttachments(result.session);
       sessions.push(sanitized.session);
       if (sanitized.changed) {
-        sanitizedToPersist.push(sanitized.session);
+        // Keep the write in the same transaction as the read so a later edit or deletion wins.
+        try {
+          result.store.put(sanitized.session);
+          await result.done;
+        } catch (error) {
+          console.warn('[AIState] Failed to persist sanitized AI session:', error);
+        }
+        sanitizedCount++;
         strippedAttachmentsTotal += sanitized.strippedAttachmentCount;
       }
     }
 
-    if (sanitizedToPersist.length > 0) {
+    if (sanitizedCount > 0) {
       console.warn(
-        `[AIState] Stripped ${strippedAttachmentsTotal} oversized legacy attachment(s) across ${sanitizedToPersist.length} AI session(s).`,
+        `[AIState] Stripped ${strippedAttachmentsTotal} oversized legacy attachment(s) across ${sanitizedCount} AI session(s).`,
       );
-      await idbPutSessions(database, sanitizedToPersist).catch((error) => {
-        console.warn('[AIState] Failed to persist sanitized AI sessions:', error);
-      });
+      // Hydration can persist its snapshot again. Exclude chats deleted during the scan.
+      const remainingIds = new Set(await idbGetAllSessionKeys(database));
+      return sessions.filter(session => remainingIds.has(session.id));
     }
 
     return sessions;

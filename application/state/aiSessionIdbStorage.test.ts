@@ -441,6 +441,34 @@ test('a JS error during single-key store.get(id) quarantines that record and sti
   }
 });
 
+test('legacy cleanup never resurrects a chat deleted while reading the next key', async () => {
+  const env = installLocalStorageDom();
+  const idb = installFakeIndexedDb({
+    onGet(store, key) {
+      if (store === 'sessions' && key === 'second') {
+        idb.db.getOrCreateStore(store).delete('first');
+      }
+    },
+  });
+  try {
+    const db = await openAiSessionsIdb();
+    const first = makeSession('first', 1);
+    first.messages = [{
+      id: 'msg', role: 'user', content: 'legacy', timestamp: 1,
+      attachments: [{ mediaType: 'application/zip', filename: 'large.zip',
+        base64Data: 'A'.repeat(Math.ceil((MAX_AI_CHAT_ATTACHMENT_BYTES + 12) / 3) * 4) }],
+    }];
+    await idbPutSessions(db, [first, makeSession('second', 2)]);
+    const loaded = await idbGetAllSessions(db);
+    assert.deepEqual(loaded.map(session => session.id), ['second']);
+    assert.deepEqual((idb.db.dumpStore('sessions') as AISession[]).map(s => s.id), ['second']);
+  } finally {
+    idb.restore();
+    resetAiSessionsIdbForTests();
+    env.restore();
+  }
+});
+
 test('readable legacy sessions with >20 MiB attachments are sanitized and written back cleanly on read', async () => {
   const env = installLocalStorageDom();
   const idb = installFakeIndexedDb();
