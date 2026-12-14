@@ -29,9 +29,11 @@ test("terminal background image follows the configured fill mode", () => {
   const source = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
   assert.match(
     source,
-    /resolveTerminalBackgroundImageLayout\(\s*terminalBackgroundImage\.fitMode,\s*terminalBackgroundImage\.blurPx,\s*\)/,
+    /isTerminalBackgroundImageActiveFor\(terminalBackgroundImage, 'terminal'\)/,
   );
-  assert.match(source, /\.\.\.backgroundImageLayout/);
+  assert.match(source, /<BackgroundImageLayer/);
+  assert.match(source, /fitMode=\{terminalBackgroundImage\.fitMode\}/);
+  assert.match(source, /blurPx=\{terminalBackgroundImage\.blurPx\}/);
 });
 
 test("terminal disconnected notice keeps the reason and reconnect hint on one compact row", () => {

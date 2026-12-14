@@ -124,6 +124,35 @@ export function TerminalBackgroundImageSettings() {
       </SettingRow>
 
       <SettingRow
+        anchorId="terminal-background-image-apply-to"
+        label={t('settings.terminal.backgroundImage.applyTo')}
+        description={t('settings.terminal.backgroundImage.applyTo.desc')}
+      >
+        <Select
+          value={backgroundImage.applyTo}
+          options={[
+            {
+              value: 'terminal',
+              label: t('settings.terminal.backgroundImage.applyTo.terminal'),
+            },
+            {
+              value: 'vaults',
+              label: t('settings.terminal.backgroundImage.applyTo.vaults'),
+            },
+            {
+              value: 'both',
+              label: t('settings.terminal.backgroundImage.applyTo.both'),
+            },
+          ]}
+          onChange={(value) => terminalBackgroundImageStore.setApplyTo(
+            value === 'vaults' ? 'vaults' : value === 'both' ? 'both' : 'terminal',
+          )}
+          disabled={!hasPreview || busy}
+          className="w-48"
+        />
+      </SettingRow>
+
+      <SettingRow
         anchorId="terminal-background-image-fit-mode"
         label={t('settings.terminal.backgroundImage.fitMode')}
         description={t('settings.terminal.backgroundImage.fitMode.desc')}

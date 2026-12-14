@@ -5,6 +5,7 @@ import {
   normalizeTerminalBackgroundImageBlur,
   normalizeTerminalBackgroundImageOpacity,
   normalizeTerminalBackgroundImageSettings,
+  type TerminalBackgroundImageTarget,
   type TerminalBackgroundImageFitMode,
   type TerminalBackgroundImageSettings,
 } from '../../domain/terminalBackgroundImage';
@@ -118,7 +119,7 @@ const prepareImage = async (
   };
 };
 
-class TerminalBackgroundImageStore {
+export class TerminalBackgroundImageStore {
   private state: TerminalBackgroundImageState = {
     ...DEFAULT_TERMINAL_BACKGROUND_IMAGE_SETTINGS,
     dataUrl: null,
@@ -232,11 +233,23 @@ class TerminalBackgroundImageStore {
       }
 
       const prepared = await prepareImage(selection);
+      const previousFileName = this.state.fileName;
       const saved = await bridge.terminalBackgroundSaveImage({
         dataUrl: prepared.dataUrl,
-        previousFileName: this.state.fileName,
+        previousFileName: null,
       });
       if (!saved) throw new Error('save_failed');
+
+      const persisted = this.persistSettings({
+        ...this.getPersistedSettings(),
+        enabled: true,
+        fileName: saved.fileName,
+      });
+      if (!persisted) {
+        const clearImage = bridge.terminalBackgroundClearImage;
+        if (clearImage) await clearImage(saved.fileName).catch(() => {});
+        throw new Error('save_failed');
+      }
 
       this.commitSettings({
         enabled: true,
@@ -245,6 +258,10 @@ class TerminalBackgroundImageStore {
         status: 'ready',
         error: undefined,
       });
+      const clearImage = bridge.terminalBackgroundClearImage;
+      if (clearImage && previousFileName && previousFileName !== saved.fileName) {
+        void clearImage(previousFileName).catch(() => {});
+      }
       return { ok: true };
     } catch (error) {
       const code = toErrorCode(error);
@@ -304,6 +321,11 @@ class TerminalBackgroundImageStore {
     this.commitSettings({ fitMode });
   };
 
+  setApplyTo = (applyTo: TerminalBackgroundImageTarget): void => {
+    if (this.state.applyTo === applyTo) return;
+    this.commitSettings({ applyTo });
+  };
+
   private setState = (patch: Partial<TerminalBackgroundImageState>): void => {
     this.state = { ...this.state, ...patch };
     this.notify();
@@ -326,14 +348,18 @@ class TerminalBackgroundImageStore {
     opacity: this.state.opacity,
     blurPx: this.state.blurPx,
     fitMode: this.state.fitMode,
+    applyTo: this.state.applyTo,
   });
 
-  private persist = (): void => {
-    if (!hasLocalStorage()) return;
-    localStorageAdapter.write(
-      STORAGE_KEY_TERM_BACKGROUND_IMAGE,
-      this.getPersistedSettings(),
-    );
+  private persist = (): boolean => this.persistSettings(this.getPersistedSettings());
+
+  private persistSettings = (settings: TerminalBackgroundImageSettings): boolean => {
+    if (!hasLocalStorage()) return true;
+    try {
+      return localStorageAdapter.write(STORAGE_KEY_TERM_BACKGROUND_IMAGE, settings);
+    } catch {
+      return false;
+    }
   };
 
   private broadcastSoon = (): void => {

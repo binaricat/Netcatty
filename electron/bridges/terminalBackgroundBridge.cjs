@@ -122,15 +122,52 @@ async function selectImage(title) {
   return fileToSelection(result.filePaths[0]);
 }
 
+function getStagingPath(fileName) {
+  const tempDirBridge = deps?.tempDirBridge;
+  if (!tempDirBridge || typeof tempDirBridge.getTempFilePath !== "function") {
+    throw new Error("temporary staging directory is unavailable");
+  }
+  return tempDirBridge.getTempFilePath(fileName);
+}
+
+async function publishImage({ bytes, targetPath, fileName }) {
+  const stagingPath = getStagingPath(fileName);
+  let ownsStagingFile = false;
+  try {
+    const handle = await fs.promises.open(stagingPath, "wx");
+    ownsStagingFile = true;
+    try {
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close().catch(() => {});
+    }
+    try {
+      await fs.promises.rename(stagingPath, targetPath);
+      ownsStagingFile = false;
+    } catch (error) {
+      // A custom managed temp directory may live on another volume than userData.
+      if (error?.code !== "EXDEV") throw error;
+      try {
+        await fs.promises.copyFile(stagingPath, targetPath);
+      } catch (copyError) {
+        await fs.promises.unlink(targetPath).catch(() => {});
+        throw copyError;
+      }
+    }
+  } finally {
+    if (ownsStagingFile) {
+      await fs.promises.unlink(stagingPath).catch(() => {});
+    }
+  }
+}
+
 async function saveImage(payload) {
   const { bytes, extension } = parseDataUrl(payload?.dataUrl);
   const dir = await ensureBackgroundDir();
   const fileName = `background-${Date.now()}-${crypto.randomBytes(4).toString("hex")}.${extension}`;
   const targetPath = path.join(dir, fileName);
-  const tempPath = `${targetPath}.tmp`;
 
-  await fs.promises.writeFile(tempPath, bytes);
-  await fs.promises.rename(tempPath, targetPath);
+  await publishImage({ bytes, targetPath, fileName });
 
   const previousFileName = payload?.previousFileName;
   if (isSafeFileName(previousFileName) && previousFileName !== fileName) {

@@ -6,7 +6,7 @@ import {
   getTerminalBackgroundImageState,
   useTerminalBackgroundImage,
 } from '../../application/state/terminalBackgroundImageStore';
-import { isTerminalBackgroundImageConfigured } from '../../domain/terminalBackgroundImage';
+import { isTerminalBackgroundImageActiveFor } from '../../domain/terminalBackgroundImage';
 import type { TerminalSettings } from '../../types';
 import { publishPluginTerminalRuntimeLifecycleEvent } from '../../application/state/pluginTerminalRuntimeLifecycle';
 import { markTerminalCommandCompletionPending } from './runtime/promptLineBreak';
@@ -1176,7 +1176,7 @@ export function useTerminalEffects(ctx: TerminalEffectsContext) {
 
 
   const effectiveThemeKey = `${effectiveTheme.id}:${effectiveTheme.colors.background}:${effectiveTheme.colors.foreground}:${effectiveTheme.colors.foregroundIntense ?? ""}:${effectiveTheme.colors.cursor}`;
-  const backgroundImageConfigured = isTerminalBackgroundImageConfigured(terminalBackgroundImage);
+  const backgroundImageConfigured = isTerminalBackgroundImageActiveFor(terminalBackgroundImage, 'terminal');
 
   // Sync xterm theme before browser paint; apply synchronously on visible panes.
   useLayoutEffect(() => {

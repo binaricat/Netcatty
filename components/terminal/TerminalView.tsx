@@ -11,7 +11,8 @@ import type { HostInfoBarTitleMode } from '../../domain/models';
 import { terminalReconnectRegistry } from '../../application/state/terminalReconnectRegistry';
 import { useNetworkDeviceModeSuggestion } from '../../application/state/useNetworkDeviceModeSuggestion';
 import { useTerminalBackgroundImage } from '../../application/state/terminalBackgroundImageStore';
-import { resolveTerminalBackgroundImageLayout } from './terminalBackgroundImageLayout';
+import { isTerminalBackgroundImageActiveFor } from '../../domain/terminalBackgroundImage';
+import { BackgroundImageLayer } from '../BackgroundImageLayer';
 import { isPluginHostProtocol } from '../../domain/pluginConnection';
 import { OSC7_SETUP_TARGETS } from './osc7Setup';
 import PasswordCredentialPicker from './PasswordCredentialPicker';
@@ -498,14 +499,10 @@ function terminalViewCtxEqual(
 function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalViewContext; isPaneMagnified?: boolean }) {
   const { Activity, Button, Clock3, Copy, Maximize2, Radio, RefreshCcw, SquareArrowOutUpRight, TerminalAutocomplete, TerminalComposeBar, TerminalConnectionDialog, TerminalContextMenu, TerminalSearchBar, Tooltip, TooltipContent, TooltipTrigger, Unplug, ZmodemOverwriteDialog, ZmodemProgressIndicator, auth, autocompleteAcceptTextRef, autocompleteCloseRef, autocompleteHostOs, autocompleteInputRef, autocompleteKeyEventRef, autocompleteRepositionRef, autocompleteSettings, canUpdateHost, chainProgress, cn, compactToolbar, lineTimestampsAvailable, containerRef, effectiveFontSize, effectiveFontWeight, effectiveTerminalProtocol, effectiveTheme, error, executeSnippet, executeSnippetCommand, handleAddSelectionToAI, handleCancelConnect, handleCloseDisconnectedSession, handleCloseSearch, handleDisconnect, handleDismissDisconnectedDialog, handleDragEnter, handleDragLeave, handleDragOver, handleDrop, handleFindNext, handleFindPrevious, handleHostKeyAddAndContinue, handleHostKeyClose, handleHostKeyContinue, handleOsc52ReadResponse, handleExternalEditorPromptResponse, handleOsc7SetupConfirm, handleOsc7SetupOpenChange, handleReceiveYmodem, handleRetry, handleSearch, handleSendYmodem, handleTopOverlayMouseDownCapture, hasMouseTracking, host, hotkeyScheme, inWorkspace, isBroadcastEnabled, composeSendToAll, onToggleComposeSendTarget, isCancelling, isComposeBarOpen, isConnectionAwaitingUserInput, isDraggingOver, isFocusMode, isFocusedPane, isLocalConnection, remoteDragDropUsesZmodem, isPluginTerminalProviderAvailable, isReconnectActive, isSerialConnection, isSearchOpen, isSupportedOs, isSystemSidebarEligible, isVisible, keyBindings, keys, identities, knownCwdRef, needsHostKeyVerification, onCloseSession, onDetach, onDetachPointerDown, onExpandToFocus, onTogglePaneMagnification, onOpenSystem, onRename, onSplitHorizontal, onSplitVertical, onToggleBroadcast, onUpdateHost, osc52ReadPromptVisible, pendingExternalEditorRequest, osc7SetupOpen, osc7SetupRunning, passwordPromptActiveRef, pendingHostKeyInfo, progressLogs, progressValue, renderControls, resolvedFontFamily, restoreState, scriptExecutionOverlay, searchMatchCount, searchFocusToken, sessionDisplayName, sessionId, workspaceId, sessionRef, setIsComposeBarOpen, setShowLogs, shouldShowConnectionDialog, showDisconnectedTerminalNotice, showConnectionControls, showLogs, showSelectionAIAction, isRestoringSelectionRef, snippets, status, sudoHintRef, sudoHintText, passwordPickerState, onPasswordPickerSelect, passwordPickerTitle, passwordPickerEmptyText, t, termRef, terminalContextActions, terminalCwdTracker, terminalPreviewVars, terminalSettings, terminalReconnectAvailable, reconnectNoticeMessage, connectionDeadlineAt, connectionTimeoutSeconds, toast, zmodem } = ctx;
   const terminalBackgroundImage = useTerminalBackgroundImage();
-  const backgroundImageDataUrl = terminalBackgroundImage.enabled
+  const backgroundImageDataUrl = isTerminalBackgroundImageActiveFor(terminalBackgroundImage, 'terminal')
     ? terminalBackgroundImage.dataUrl
     : null;
   const showBackgroundImage = Boolean(backgroundImageDataUrl);
-  const backgroundImageLayout = resolveTerminalBackgroundImageLayout(
-    terminalBackgroundImage.fitMode,
-    terminalBackgroundImage.blurPx,
-  );
   // Context menu only needs a snapshot at open; avoid selection state lifting into Terminal.
   const [contextMenuHasSelection, setContextMenuHasSelection] = useState(false);
   const isNetworkDevice = host.deviceType === 'network'
@@ -1169,26 +1166,14 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
           )}
           style={{ backgroundColor: 'var(--terminal-ui-bg)' }}
         >
-          {showBackgroundImage && (
-            <div
-              className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
-              aria-hidden="true"
+          {showBackgroundImage && backgroundImageDataUrl && (
+            <BackgroundImageLayer
+              dataUrl={backgroundImageDataUrl}
+              fitMode={terminalBackgroundImage.fitMode}
+              blurPx={terminalBackgroundImage.blurPx}
+              opacity={terminalBackgroundImage.opacity}
               style={{ opacity: isFocusedPane ? 1 : 0.82 }}
-            >
-              <img
-                src={backgroundImageDataUrl ?? undefined}
-                alt=""
-                draggable={false}
-                className="pointer-events-none absolute left-0"
-                style={{
-                  ...backgroundImageLayout,
-                  opacity: terminalBackgroundImage.opacity,
-                  filter: terminalBackgroundImage.blurPx > 0
-                    ? `blur(${terminalBackgroundImage.blurPx}px)`
-                    : undefined,
-                }}
-              />
-            </div>
+            />
           )}
           {showNetworkDeviceTip && (
             <div

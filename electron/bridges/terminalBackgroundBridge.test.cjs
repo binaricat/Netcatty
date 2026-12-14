@@ -64,7 +64,12 @@ test("terminal background files can be saved, reloaded, replaced, and removed", 
   t.after(async () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
-  _setDepsForTests({ userDataDir: root });
+  const managedTempDir = path.join(root, "managed-temp");
+  await fs.promises.mkdir(managedTempDir, { recursive: true });
+  _setDepsForTests({
+    userDataDir: root,
+    tempDirBridge: { getTempFilePath: (name) => path.join(managedTempDir, name) },
+  });
 
   const first = await _saveImageForTests({
     dataUrl: ONE_PIXEL_PNG,
@@ -90,4 +95,72 @@ test("terminal background files can be saved, reloaded, replaced, and removed", 
   const cleared = await _clearImageForTests({ fileName: second.fileName });
   assert.equal(cleared.success, true);
   assert.deepEqual(await _loadImageForTests({ fileName: second.fileName }), { status: "missing" });
+  assert.deepEqual(await fs.promises.readdir(managedTempDir), []);
+  assert.deepEqual(
+    (await fs.promises.readdir(path.join(root, "terminal-backgrounds")))
+      .filter((name) => name.endsWith(".tmp")),
+    [],
+  );
+});
+
+async function createBridgeFixture(t) {
+  const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-terminal-background-"));
+  t.after(async () => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const managedTempDir = path.join(root, "managed-temp");
+  await fs.promises.mkdir(managedTempDir, { recursive: true });
+  _setDepsForTests({
+    userDataDir: root,
+    tempDirBridge: { getTempFilePath: (name) => path.join(managedTempDir, name) },
+  });
+  return {
+    root,
+    managedTempDir,
+    backgroundDir: path.join(root, "terminal-backgrounds"),
+  };
+}
+
+test("terminal background save cleans up the managed staging file when publishing fails", async (t) => {
+  const fixture = await createBridgeFixture(t);
+  const first = await _saveImageForTests({ dataUrl: ONE_PIXEL_PNG, previousFileName: null });
+  const originalRename = fs.promises.rename;
+  fs.promises.rename = async () => {
+    const error = new Error("simulated rename failure");
+    error.code = "EACCES";
+    throw error;
+  };
+  t.after(() => {
+    fs.promises.rename = originalRename;
+  });
+
+  await assert.rejects(
+    () => _saveImageForTests({ dataUrl: ONE_PIXEL_PNG, previousFileName: first.fileName }),
+    /simulated rename failure/,
+  );
+  assert.deepEqual(await fs.promises.readdir(fixture.managedTempDir), []);
+  assert.deepEqual(
+    await fs.promises.readdir(fixture.backgroundDir),
+    [first.fileName],
+  );
+});
+
+test("terminal background save falls back to copying across volumes", async (t) => {
+  const fixture = await createBridgeFixture(t);
+  const originalRename = fs.promises.rename;
+  fs.promises.rename = async () => {
+    const error = new Error("cross-device link not permitted");
+    error.code = "EXDEV";
+    throw error;
+  };
+  t.after(() => {
+    fs.promises.rename = originalRename;
+  });
+
+  const saved = await _saveImageForTests({ dataUrl: ONE_PIXEL_PNG, previousFileName: null });
+  const loaded = await _loadImageForTests({ fileName: saved.fileName });
+  assert.equal(loaded.status, "ready");
+  assert.equal(loaded.dataUrl, ONE_PIXEL_PNG);
+  assert.deepEqual(await fs.promises.readdir(fixture.managedTempDir), []);
+  assert.deepEqual(await fs.promises.readdir(fixture.backgroundDir), [saved.fileName]);
 });

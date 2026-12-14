@@ -265,6 +265,14 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     keywords: ["background", "wallpaper", "image", "背景", "壁纸"],
   },
   {
+    id: "terminal-background-image-apply-to",
+    tab: "terminal",
+    labelKey: "settings.terminal.backgroundImage.applyTo",
+    descriptionKey: "settings.terminal.backgroundImage.applyTo.desc",
+    sectionKey: "settings.terminal.section.backgroundImage",
+    keywords: ["apply", "target", "scope", "terminal", "vault", "vaults", "background", "image"],
+  },
+  {
     id: "terminal-background-image-fit-mode",
     tab: "terminal",
     labelKey: "settings.terminal.backgroundImage.fitMode",

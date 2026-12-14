@@ -4,11 +4,13 @@ import test from "node:test";
 import {
   DEFAULT_TERMINAL_BACKGROUND_IMAGE_SETTINGS,
   isTerminalBackgroundImageConfigured,
+  isTerminalBackgroundImageActiveFor,
   normalizeTerminalBackgroundImageBlur,
   normalizeTerminalBackgroundImageFileName,
   normalizeTerminalBackgroundImageFitMode,
   normalizeTerminalBackgroundImageOpacity,
   normalizeTerminalBackgroundImageSettings,
+  normalizeTerminalBackgroundImageTarget,
 } from "./terminalBackgroundImage.ts";
 
 test("background image defaults stay conservative", () => {
@@ -18,6 +20,7 @@ test("background image defaults stay conservative", () => {
     opacity: 0.2,
     blurPx: 4,
     fitMode: "cover",
+    applyTo: "terminal",
   });
 });
 
@@ -45,6 +48,14 @@ test("background image fit mode only accepts cover or contain", () => {
   assert.equal(normalizeTerminalBackgroundImageFitMode(undefined), "cover");
 });
 
+test("background image target accepts terminal, vaults, or both", () => {
+  assert.equal(normalizeTerminalBackgroundImageTarget("terminal"), "terminal");
+  assert.equal(normalizeTerminalBackgroundImageTarget("vaults"), "vaults");
+  assert.equal(normalizeTerminalBackgroundImageTarget("both"), "both");
+  assert.equal(normalizeTerminalBackgroundImageTarget("desktop"), "terminal");
+  assert.equal(normalizeTerminalBackgroundImageTarget(undefined), "terminal");
+});
+
 test("stored settings only enable the image when a valid filename exists", () => {
   const normalized = normalizeTerminalBackgroundImageSettings({
     enabled: true,
@@ -52,6 +63,7 @@ test("stored settings only enable the image when a valid filename exists", () =>
     opacity: 0.4,
     blurPx: 2,
     fitMode: "contain",
+    applyTo: "both",
   });
   assert.deepEqual(normalized, {
     enabled: true,
@@ -59,6 +71,7 @@ test("stored settings only enable the image when a valid filename exists", () =>
     opacity: 0.4,
     blurPx: 2,
     fitMode: "contain",
+    applyTo: "both",
   });
   assert.equal(isTerminalBackgroundImageConfigured(normalized), true);
 
@@ -68,5 +81,34 @@ test("stored settings only enable the image when a valid filename exists", () =>
   });
   assert.equal(invalid.enabled, false);
   assert.equal(invalid.fileName, null);
+  assert.equal(invalid.applyTo, "terminal");
   assert.equal(isTerminalBackgroundImageConfigured(invalid), false);
+});
+
+test("background image applies only to the surfaces selected by applyTo", () => {
+  const base = {
+    enabled: true,
+    fileName: "wallpaper.webp",
+    applyTo: "terminal" as const,
+  };
+  assert.equal(isTerminalBackgroundImageActiveFor(base, "terminal"), true);
+  assert.equal(isTerminalBackgroundImageActiveFor(base, "vaults"), false);
+  assert.equal(
+    isTerminalBackgroundImageActiveFor({ ...base, applyTo: "vaults" }, "terminal"),
+    false,
+  );
+  assert.equal(
+    isTerminalBackgroundImageActiveFor({ ...base, applyTo: "vaults" }, "vaults"),
+    true,
+  );
+  assert.equal(isTerminalBackgroundImageActiveFor({ ...base, applyTo: "both" }, "terminal"), true);
+  assert.equal(isTerminalBackgroundImageActiveFor({ ...base, applyTo: "both" }, "vaults"), true);
+  assert.equal(
+    isTerminalBackgroundImageActiveFor({ ...base, enabled: false, applyTo: "both" }, "vaults"),
+    false,
+  );
+  assert.equal(
+    isTerminalBackgroundImageActiveFor({ ...base, fileName: null, applyTo: "both" }, "terminal"),
+    false,
+  );
 });

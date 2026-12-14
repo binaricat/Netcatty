@@ -1,4 +1,6 @@
 export type TerminalBackgroundImageFitMode = 'cover' | 'contain';
+export type TerminalBackgroundImageTarget = 'terminal' | 'vaults' | 'both';
+export type TerminalBackgroundImageSurface = 'terminal' | 'vaults';
 
 export interface TerminalBackgroundImageSettings {
   enabled: boolean;
@@ -6,6 +8,7 @@ export interface TerminalBackgroundImageSettings {
   opacity: number;
   blurPx: number;
   fitMode: TerminalBackgroundImageFitMode;
+  applyTo: TerminalBackgroundImageTarget;
 }
 
 export const TERMINAL_BACKGROUND_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -21,6 +24,7 @@ export const DEFAULT_TERMINAL_BACKGROUND_IMAGE_SETTINGS: TerminalBackgroundImage
   opacity: 0.2,
   blurPx: 4,
   fitMode: 'cover',
+  applyTo: 'terminal',
 };
 
 const clampNumber = (value: number, min: number, max: number): number =>
@@ -48,6 +52,14 @@ export const normalizeTerminalBackgroundImageFitMode = (
   value === 'contain' ? 'contain' : DEFAULT_TERMINAL_BACKGROUND_IMAGE_SETTINGS.fitMode
 );
 
+export const normalizeTerminalBackgroundImageTarget = (
+  value: unknown,
+): TerminalBackgroundImageTarget => (
+  value === 'vaults' || value === 'both'
+    ? value
+    : DEFAULT_TERMINAL_BACKGROUND_IMAGE_SETTINGS.applyTo
+);
+
 export const normalizeTerminalBackgroundImageFileName = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const fileName = value.trim();
@@ -70,9 +82,18 @@ export const normalizeTerminalBackgroundImageSettings = (
     opacity: normalizeTerminalBackgroundImageOpacity(record?.opacity),
     blurPx: normalizeTerminalBackgroundImageBlur(record?.blurPx),
     fitMode: normalizeTerminalBackgroundImageFitMode(record?.fitMode),
+    applyTo: normalizeTerminalBackgroundImageTarget(record?.applyTo),
   };
 };
 
 export const isTerminalBackgroundImageConfigured = (
   settings: Pick<TerminalBackgroundImageSettings, 'enabled' | 'fileName'>,
 ): boolean => settings.enabled && Boolean(settings.fileName);
+
+export const isTerminalBackgroundImageActiveFor = (
+  settings: Pick<TerminalBackgroundImageSettings, 'enabled' | 'fileName' | 'applyTo'>,
+  surface: TerminalBackgroundImageSurface,
+): boolean => (
+  isTerminalBackgroundImageConfigured(settings)
+  && (settings.applyTo === 'both' || settings.applyTo === surface)
+);

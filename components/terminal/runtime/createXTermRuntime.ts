@@ -53,7 +53,7 @@ import {
 } from "../../../domain/terminalScroll";
 import { resolveTerminalInlineImageAddonOptions } from "../../../domain/terminalInlineImages";
 import {
-  isTerminalBackgroundImageConfigured,
+  isTerminalBackgroundImageActiveFor,
   type TerminalBackgroundImageSettings,
 } from "../../../domain/terminalBackgroundImage";
 import {
@@ -425,7 +425,7 @@ export type CreateXTermRuntimeContext = {
   fontSize: number;
   terminalTheme: TerminalTheme;
   /** Global terminal background image metadata; the image itself is rendered by TerminalView. */
-  terminalBackgroundImage?: Pick<TerminalBackgroundImageSettings, "enabled" | "fileName">;
+  terminalBackgroundImage?: Pick<TerminalBackgroundImageSettings, "enabled" | "fileName" | "applyTo">;
   terminalSettingsRef: RefObject<TerminalSettings | undefined>;
   kittyKeyboardProtocolEnabled?: boolean;
   kittyKeyboardModeState?: KittyKeyboardModeState;
@@ -663,7 +663,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   const lineHeight = 1 + (settings?.linePadding ?? 0) / 10;
   const minimumContrastRatio = settings?.minimumContrastRatio ?? 1;
   const terminalBackgroundImageConfigured = ctx.terminalBackgroundImage
-    ? isTerminalBackgroundImageConfigured(ctx.terminalBackgroundImage)
+    ? isTerminalBackgroundImageActiveFor(ctx.terminalBackgroundImage, "terminal")
     : false;
   const effectiveMinimumContrastRatio = terminalBackgroundImageConfigured
     ? 1
