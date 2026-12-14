@@ -354,6 +354,8 @@ declare global {
           percent: number;            // Usage percentage
           filesystemType?: string;    // Filesystem type reported by df
         }>;
+        fdUsed?: number | null;       // System-wide allocated file descriptors (Linux)
+        fdMax?: number | null;        // System-wide file descriptor limit (Linux)
         netRxSpeed: number;           // Total network receive speed (bytes/sec)
         netTxSpeed: number;           // Total network transmit speed (bytes/sec)
         latencyMs: number | null;     // SSH transport ping on the existing session, not a second TCP dial
