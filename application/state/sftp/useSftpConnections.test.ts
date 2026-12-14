@@ -747,6 +747,44 @@ test("a reconnecting tab moved to the other pane still schedules recovery", () =
   }), { side: "right", tabId: "tab-a" });
 });
 
+test("resolveSftpReconnectSchedule skips panes already connecting or loading (#4783)", () => {
+  const connectingPane = {
+    id: "tab-a",
+    reconnecting: true,
+    loading: true,
+    connection: {
+      id: "connection-a",
+      hostId: "host-a",
+      hostLabel: "A",
+      isLocal: false,
+      status: "connecting",
+      currentPath: "/home/alice",
+    },
+  } as SftpPane;
+
+  assert.equal(resolveSftpReconnectSchedule({
+    requestedSide: "left",
+    pane: connectingPane,
+    leftTabs: [connectingPane],
+    rightTabs: [],
+  }), null);
+
+  const loadingOnlyPane = {
+    ...connectingPane,
+    connection: {
+      ...connectingPane.connection!,
+      status: "connected",
+    },
+  } as SftpPane;
+
+  assert.equal(resolveSftpReconnectSchedule({
+    requestedSide: "left",
+    pane: loadingOnlyPane,
+    leftTabs: [loadingOnlyPane],
+    rightTabs: [],
+  }), null);
+});
+
 test("automatic reconnect retries the source session then allows a fresh open", () => {
   const pane = {
     id: "tab-a",
