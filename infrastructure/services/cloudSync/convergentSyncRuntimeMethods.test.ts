@@ -1780,3 +1780,55 @@ test('syncAllProvidersConvergentlyImpl scopes both success and lock-error paths 
     encryption.restore();
   }
 });
+
+test('downgrade cancelled during baseline load skips local apply and uploads', async () => {
+  const encryption = installEncryptionDouble();
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        locks: {
+          request: async (_name: string, _options: unknown, callback: (lock: object) => unknown) => callback({}),
+        },
+      },
+    });
+    const basePayload = payload('base');
+    const base = createConvergentSyncStateFromPayload(basePayload, 'seed', NOW);
+    const remote = remoteState(base, basePayload, payload('remote-edit'), 'remote-device', NOW + 1);
+    const remoteEnvelope: SyncPayload = {
+      ...withConvergentSyncEnvelope(remote, { syncedAt: NOW + 1 }),
+      pluginSidecars: { version: 1, entries: [] },
+    };
+    const github = adapter(encryption.register(remoteEnvelope, 4, 'remote-device'));
+    const abortController = new AbortController();
+    const subject = manager(base, { github });
+    subject.activeSyncAbortSignal = abortController.signal;
+    subject.loadConvergentProviderBaseline = async () => {
+      abortController.abort();
+      return null;
+    };
+    let applied = false;
+
+    const results = await downgradeConvergentSyncImpl.call(
+      subject,
+      true,
+      async () => basePayload,
+      async (_incoming: SyncPayload, commitReplica: () => Promise<void>) => {
+        applied = true;
+        await commitReplica();
+      },
+    );
+
+    assert.equal(results.get('github')?.cancelled, true);
+    assert.equal(applied, false);
+    assert.equal(subject.persisted.length, 0);
+    assert.equal(github.uploads, 0);
+    assert.deepEqual(subject.completedDowngrades, []);
+    assert.equal(subject.state.syncState, 'IDLE');
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+    encryption.restore();
+  }
+});

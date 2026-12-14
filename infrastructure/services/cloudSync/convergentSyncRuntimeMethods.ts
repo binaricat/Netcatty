@@ -1130,7 +1130,7 @@ export async function resolveConvergentConflictAndSyncImpl(
         { applyPayload },
       );
     } catch (error) {
-      if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+      if (isSyncCancelledError(error) || Boolean(runSignal?.aborted)) {
         const cancelledResults = new Map<CloudProvider, SyncResult>();
         for (const provider of connectedProviders(this)) {
           cancelledResults.set(provider, {
@@ -1294,6 +1294,9 @@ export async function downgradeConvergentSyncImpl(
 
     const outgoing = materializedPayload(canonical, now, downgradeSidecars, downgradeAiSessions);
     assertSyncSecurityGeneration(this, syncSecurityGeneration);
+    if (runSignal?.aborted) {
+      throw createSyncCancelledError();
+    }
     let committed = false;
     try {
       await applyPayload(outgoing, async () => {
@@ -1374,7 +1377,7 @@ export async function downgradeConvergentSyncImpl(
         });
         this.updateProviderStatus(provider, 'connected');
       } catch (error) {
-        if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+        if (isSyncCancelledError(error) || Boolean(runSignal?.aborted)) {
           downgradeCancelled = true;
           return;
         }
@@ -1382,7 +1385,7 @@ export async function downgradeConvergentSyncImpl(
         results.set(provider, failedResult(provider, message));
       }
     }));
-    if (downgradeCancelled || this.activeSyncAbortSignal?.aborted) {
+    if (downgradeCancelled || runSignal?.aborted) {
       throw createSyncCancelledError();
     }
     let failed = [...results.values()].find((result) => !result.success);
@@ -1411,7 +1414,7 @@ export async function downgradeConvergentSyncImpl(
     this.notifyStateChange();
     return results;
     } catch (error) {
-      if (isSyncCancelledError(error) || Boolean(this.activeSyncAbortSignal?.aborted)) {
+      if (isSyncCancelledError(error) || Boolean(runSignal?.aborted)) {
         const cancelledResults = new Map<CloudProvider, SyncResult>();
         for (const provider of connectedProviders(this)) {
           cancelledResults.set(provider, {
