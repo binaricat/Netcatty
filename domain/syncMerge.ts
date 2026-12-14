@@ -561,6 +561,17 @@ function mergeAiSessionPair<T extends { id: string; updatedAt?: number; messages
     contextCompaction?: { compactedMessageCount: number };
     workspaceNameSnapshot?: string;
   };
+  // A chat's activity timestamp does not describe when its user-controlled
+  // title changed. Keep a later turn and a deliberately chosen title together.
+  type TitleFields = { title?: string; userTitleUpdatedAt?: number };
+  const protectedTitles = [a as T & TitleFields, b as T & TitleFields]
+    .filter(item => typeof item.title === 'string' && Number.isFinite(item.userTitleUpdatedAt));
+  const [protectedTitle] = protectedTitles.sort((left, right) =>
+    right.userTitleUpdatedAt! - left.userTitleUpdatedAt!
+    || (left.title! < right.title! ? -1 : left.title === right.title ? 0 : 1));
+  if (protectedTitle) Object.assign(merged, {
+    title: protectedTitle.title, userTitleUpdatedAt: protectedTitle.userTitleUpdatedAt,
+  });
   // Cloud payloads strip workspaceNameSnapshot because workspace titles are
   // device-local. Keep the receiver's captured snapshot when the newer incoming
   // update preserves the same workspace binding; drop it on rebind.
