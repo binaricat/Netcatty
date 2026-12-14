@@ -246,7 +246,17 @@ function createFileOpsApi(ctx) {
       const sftp = await requireSftpChannel(client);
 
       const runReaddir = (targetPath) => new Promise((resolve, reject) => {
-        if (sftp.readable === false || sftp.destroyed === true || sftp.outgoing?.state === "closed") {
+        const isChannelClosed = () =>
+          sftp.readable === false
+          || sftp.destroyed === true
+          || (Boolean(sftp.outgoing?.state) && sftp.outgoing.state !== "open");
+        const detachIfCurrent = () => {
+          if (client.sftp === sftp) {
+            client.sftp = null;
+          }
+        };
+        if (isChannelClosed()) {
+          detachIfCurrent();
           reject(new Error("SFTP channel closed"));
           return;
         }
@@ -263,7 +273,10 @@ function createFileOpsApi(ctx) {
           if (err) return reject(err);
           resolve(items || []);
         };
-        const onClosed = () => finish(new Error("SFTP channel closed"));
+        const onClosed = () => {
+          detachIfCurrent();
+          finish(new Error("SFTP channel closed"));
+        };
         const onError = (err) => finish(err || new Error("SFTP channel closed"));
         sftp.once?.("close", onClosed);
         sftp.once?.("end", onClosed);

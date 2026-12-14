@@ -207,9 +207,6 @@ const getResolvedFilenameEncoding = (sftpId, requestedEncoding) => {
 
 const hasSftpChannelApi = (value) =>
   !!value &&
-  value.readable !== false &&
-  value.destroyed !== true &&
-  value.outgoing?.state !== "closed" &&
   typeof value.readdir === "function" &&
   typeof value.stat === "function" &&
   typeof value.mkdir === "function" &&
@@ -253,9 +250,6 @@ const getSftpChannel = async (client, options = {}) => {
 
   if (hasSftpChannelApi(client.sftp)) {
     return client.sftp;
-  }
-  if (client.sftp) {
-    client.sftp = null;
   }
 
   // sudo sessions must keep using the sudo-bootstrapped SFTP wrapper.
