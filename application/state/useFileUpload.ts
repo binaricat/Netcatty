@@ -5,15 +5,14 @@
  * Ported from 1code's use-agents-file-upload.ts
  */
 import type { UploadedFile } from '../../infrastructure/ai/types';
+import { MAX_AI_CHAT_ATTACHMENT_BYTES } from '../../domain/aiSessionAttachmentSanitizer';
 import { getPathForFile } from '../../lib/sftpFileUtils';
 
 export type { UploadedFile } from '../../infrastructure/ai/types';
+export { MAX_AI_CHAT_ATTACHMENT_BYTES } from '../../domain/aiSessionAttachmentSanitizer';
 
 /** Reject only known binary blobs that AI models can't process */
 const REJECTED_MIME_PREFIXES = ['video/', 'audio/'];
-
-/** Maximum size for an AI chat attachment read into renderer memory (20 MiB). */
-export const MAX_AI_CHAT_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 export interface RejectedUploadFile {
   filename: string;

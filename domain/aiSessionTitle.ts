@@ -52,10 +52,12 @@ export function buildFallbackTitle(text: string): string {
 }
 
 /** Whether a session currently carries no user/LLM title and is eligible for auto-titling. */
+export type UserTitleApproval = Pick<AISession, 'title'> & { userTitleUpdatedAt: number };
+
 export function canAutoTitleSession(
-  session: Pick<AISession, 'title'> | null | undefined,
+  session: Pick<AISession, 'title' | 'userTitleUpdatedAt'> | null | undefined,
 ): boolean {
-  if (!session) return false;
+  if (!session || session.userTitleUpdatedAt !== undefined) return false;
   return !session.title || session.title === SESSION_TITLE_PLACEHOLDER;
 }
 
@@ -67,17 +69,22 @@ export function canAutoTitleSession(
  * - When `expectedTitle` is provided, applies `nextTitle` only if the session
  *   still exists and its current title equals `expectedTitle` strictly.
  */
-export function applySessionTitleIfCurrent<T extends Pick<AISession, 'id' | 'title' | 'updatedAt'>>(
+export function applySessionTitleIfCurrent<T extends Pick<AISession, 'id' | 'title' | 'updatedAt' | 'userTitleUpdatedAt'>>(
   sessions: readonly T[],
   sessionId: string,
   nextTitle: string,
   expectedTitle?: string,
   now: number = Date.now(),
+  approval?: UserTitleApproval,
 ): { sessions: T[]; updated: boolean } {
   const index = sessions.findIndex((session) => session.id === sessionId);
   if (index === -1) return { sessions: sessions as T[], updated: false };
 
   const current = sessions[index];
+  if (current.userTitleUpdatedAt !== undefined
+    && (!approval || approval.userTitleUpdatedAt !== current.userTitleUpdatedAt || approval.title !== current.title)) {
+    return { sessions: sessions as T[], updated: false };
+  }
   if (expectedTitle === undefined) {
     if (!canAutoTitleSession(current)) {
       return { sessions: sessions as T[], updated: false };
@@ -95,6 +102,9 @@ export function applySessionTitleIfCurrent<T extends Pick<AISession, 'id' | 'tit
     ...current,
     title: nextTitle,
     updatedAt: now,
+    ...(current.userTitleUpdatedAt !== undefined
+      ? { userTitleUpdatedAt: Math.max(now, current.userTitleUpdatedAt + 1) }
+      : {}),
   };
   return { sessions: next, updated: true };
 }

@@ -14,7 +14,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_RDP_CONFIG,
   DEFAULT_RDP_PORT,
@@ -48,6 +48,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Switch } from "../ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { HostDetailsSettingRow } from "./HostDetailsSection";
+import { parseVncPortWhileTyping } from "../HostDetailsPanel.helpers";
 import { IdentitySuggestInput } from "./IdentitySuggestInput";
 import { RdpResolutionFields, type RdpResolutionDraftProps } from "./RdpResolutionFields";
 
@@ -92,25 +93,34 @@ export const CompanionRemoteDesktopInlineFields: React.FC<CompanionRemoteDesktop
   t,
 }) => {
   const [vncPortInput, setVncPortInput] = useState<string>(() =>
-    form.vncConfig?.port !== undefined
-      ? String(form.vncConfig.port)
-      : groupDefaults?.vncConfig?.port !== undefined
-        ? ""
-        : String(DEFAULT_VNC_PORT),
+    form.vncConfig?.port !== undefined ? String(form.vncConfig.port) : "",
   );
   const [showManualPassword, setShowManualPassword] = useState(false);
+  const lastVncPortSyncRef = useRef<{
+    hostId: string | undefined;
+    protocol: "vnc" | "rdp";
+    port: number | undefined;
+  }>({
+    hostId: form.id,
+    protocol,
+    port: form.vncConfig?.port,
+  });
 
   useEffect(() => {
-    if (protocol === "vnc") {
+    const prev = lastVncPortSyncRef.current;
+    const identityChanged = prev.hostId !== form.id || prev.protocol !== protocol;
+    const portChangedExternally = prev.port !== form.vncConfig?.port;
+    lastVncPortSyncRef.current = {
+      hostId: form.id,
+      protocol,
+      port: form.vncConfig?.port,
+    };
+    if (protocol === "vnc" && (identityChanged || portChangedExternally)) {
       setVncPortInput(
-        form.vncConfig?.port !== undefined
-          ? String(form.vncConfig.port)
-          : groupDefaults?.vncConfig?.port !== undefined
-            ? ""
-            : String(DEFAULT_VNC_PORT),
+        form.vncConfig?.port !== undefined ? String(form.vncConfig.port) : "",
       );
     }
-  }, [form.id, protocol, form.vncConfig?.port, groupDefaults?.vncConfig?.port]);
+  }, [form.id, protocol, form.vncConfig?.port]);
 
   const passwordCompatibleIdentities = useMemo(
     () =>
@@ -181,22 +191,39 @@ export const CompanionRemoteDesktopInlineFields: React.FC<CompanionRemoteDesktop
                 const raw = e.target.value;
                 setVncPortInput(raw);
                 if (!raw.trim()) {
+                  lastVncPortSyncRef.current = {
+                    ...lastVncPortSyncRef.current,
+                    port: undefined,
+                  };
                   updateVncConfig({ port: undefined });
                   return;
                 }
-                const parsed = parseVncPortOrDisplay(raw);
+                const parsed = parseVncPortWhileTyping(raw);
                 if (parsed !== null) {
+                  lastVncPortSyncRef.current = {
+                    ...lastVncPortSyncRef.current,
+                    port: parsed,
+                  };
                   updateVncConfig({ port: parsed });
                 }
               }}
               onBlur={() => {
-                if (!vncPortInput.trim() && groupVnc?.port !== undefined) {
+                if (!vncPortInput.trim()) {
+                  setVncPortInput("");
+                  lastVncPortSyncRef.current = {
+                    ...lastVncPortSyncRef.current,
+                    port: undefined,
+                  };
                   updateVncConfig({ port: undefined });
                   return;
                 }
                 const parsed = parseVncPortOrDisplay(vncPortInput);
                 const resolved = parsed ?? (groupVnc?.port !== undefined ? undefined : DEFAULT_VNC_PORT);
                 setVncPortInput(resolved !== undefined ? String(resolved) : "");
+                lastVncPortSyncRef.current = {
+                  ...lastVncPortSyncRef.current,
+                  port: resolved,
+                };
                 updateVncConfig({ port: resolved });
               }}
               placeholder={groupVnc?.port ? String(groupVnc.port) : t("hostDetails.vnc.displayPlaceholder")}
@@ -422,7 +449,7 @@ export const CompanionRemoteDesktopInlineFields: React.FC<CompanionRemoteDesktop
           type="number"
           min={1}
           max={65535}
-          value={form.rdpConfig?.port ?? (groupRdp?.port !== undefined ? "" : DEFAULT_RDP_PORT)}
+          value={form.rdpConfig?.port ?? ""}
           onChange={(e) => {
             const n = Number.parseInt(e.target.value, 10);
             updateRdpConfig({ port: Number.isFinite(n) ? n : undefined });

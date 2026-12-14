@@ -44,3 +44,17 @@ test('RemoteDesktopPane uses the same root for fullscreen ownership and the port
   assert.match(source, /document.removeEventListener\('fullscreenchange', handleFsChange\)/);
   assert.match(source, /const root = paneRootRef.current;[\s\S]*root.requestFullscreen\(\)/);
 });
+
+test('RemoteDesktopPane locks Escape in HTML5 fullscreen and Electron main allows keyboardLock for app origins (#4803)', () => {
+  assert.match(source, /import \{[\s\S]*acquireFullscreenEscapeLock[\s\S]*\} from '\.\/fullscreenKeyboardLock'/);
+  assert.match(
+    source,
+    /useEffect\(\(\) => \{\s*if \(!isFullscreen\) return undefined;[\s\S]*return acquireFullscreenEscapeLock\(nav\?\.keyboard\);\s*\}, \[isFullscreen\]\)/,
+  );
+
+  const mainSource = readFileSync(new URL('../../electron/main.cjs', import.meta.url), 'utf8');
+  const allowedMatch = mainSource.match(/const APP_ALLOWED_PERMISSIONS = new Set\(\[([\s\S]*?)\]\);/);
+  assert.ok(allowedMatch, 'electron/main.cjs must define APP_ALLOWED_PERMISSIONS');
+  assert.match(allowedMatch[1], /"fullscreen"/);
+  assert.match(allowedMatch[1], /"keyboardLock"/);
+});

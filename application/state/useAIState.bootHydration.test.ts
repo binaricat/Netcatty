@@ -16,6 +16,7 @@ import {
   STORAGE_KEY_AI_ACTIVE_SESSION_MAP,
   STORAGE_KEY_AI_SESSIONS,
   STORAGE_KEY_AI_SESSIONS_DISK_OVERFLOW,
+  STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY,
   STORAGE_KEY_AI_SESSIONS_OVERFLOW,
 } from '../../infrastructure/config/storageKeys';
 import { useAIState } from './useAIState';
@@ -552,3 +553,86 @@ for (const hasExplicitEmptyLocalMap of [false, true]) {
     }
   });
 }
+
+test('issue #4765: boot hydration with a quarantined oversized record loads healthy chats and never deletes the quarantined record on normal saves', async () => {
+  const dom = installDom();
+  const readKeys: string[] = [];
+  const idb = installFakeIndexedDb({
+    onGet: (storeName, key) => {
+      if (storeName === 'sessions') readKeys.push(key);
+    },
+  });
+  const healthy = makeSession('healthy-chat', 2);
+  const huge = makeSession('huge-288mb-chat', 1);
+  const db = await openAiSessionsIdb();
+  await idbPutSessions(db, [healthy, huge]);
+  // Simulate Boot #1 crashing mid-read on huge-288mb-chat
+  dom.window.localStorage.setItem(
+    STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY,
+    JSON.stringify({ pendingReadId: huge.id, quarantinedIds: [] }),
+  );
+  resetAiSessionsIdbForTests();
+
+  const mounted = await mountAiState();
+  try {
+    await __flushIdbWritesForTests();
+    assert.deepEqual(getAISessionsSnapshot().sessions, [healthy]);
+    assert.deepEqual(readKeys, [healthy.id]);
+
+    // Normal edit + persist must NOT delete or overwrite the quarantined record in IndexedDB
+    await act(async () => {
+      mounted.ai.addMessageToSession(healthy.id, {
+        id: 'm1',
+        role: 'user',
+        content: 'New message after recovery',
+        timestamp: 3,
+      });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await __flushIdbWritesForTests();
+
+    const storedIds = idb.db.dumpStore('sessions').map((s) => (s as AISession).id).sort();
+    assert.deepEqual(storedIds, [healthy.id, huge.id]);
+    const savedRecovery = JSON.parse(dom.window.localStorage.getItem(STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY)!);
+    assert.deepEqual(savedRecovery, { pendingReadId: null, quarantinedIds: [huge.id] });
+  } finally {
+    await unmount(mounted, dom);
+    idb.restore();
+    resetAiSessionsIdbForTests();
+  }
+});
+
+test('issue #4765: boot hydration with only a quarantined oversized record does not restore disk backup over it', async () => {
+  const dom = installDom();
+  const idb = installFakeIndexedDb();
+  const huge = makeSession('only-huge-chat', 1);
+  const db = await openAiSessionsIdb();
+  await idbPutSessions(db, [huge]);
+  dom.window.localStorage.setItem(
+    STORAGE_KEY_AI_SESSIONS_IDB_RECOVERY,
+    JSON.stringify({ pendingReadId: huge.id, quarantinedIds: [] }),
+  );
+  resetAiSessionsIdbForTests();
+
+  let backupReads = 0;
+  Object.assign(dom.window, {
+    netcatty: {
+      aiSessionsBackupReadLatest: async () => {
+        backupReads += 1;
+        return { ok: true, json: JSON.stringify([huge]) };
+      },
+    },
+  });
+
+  const mounted = await mountAiState();
+  try {
+    await __flushIdbWritesForTests();
+    assert.equal(backupReads, 0);
+    assert.deepEqual(getAISessionsSnapshot().sessions, []);
+    assert.deepEqual(idb.db.dumpStore('sessions').map((s) => (s as AISession).id), [huge.id]);
+  } finally {
+    await unmount(mounted, dom);
+    idb.restore();
+    resetAiSessionsIdbForTests();
+  }
+});

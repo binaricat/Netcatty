@@ -273,7 +273,9 @@ test("HostDetailsPanel displays inherited telnet port before falling back to 23"
     ),
   );
 
-  assert.match(findInputByValue(markup, "2325"), /type="number"/);
+  const match = markup.match(/<input(?=[^>]*type="number")(?=[^>]*placeholder="2325")[^>]*>/);
+  assert.ok(match, "expected number input with inherited placeholder 2325");
+  assert.match(match[0], /value=""/);
 });
 
 test("HostDetailsPanel uses group telnet port instead of ssh port for optional telnet", () => {

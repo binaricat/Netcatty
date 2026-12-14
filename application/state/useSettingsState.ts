@@ -1289,7 +1289,13 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
 
     // Language
     const storedLang = readStoredString(STORAGE_KEY_UI_LANGUAGE);
-    if (storedLang) applyIncomingUiLanguage(storedLang as UILanguage);
+    if (storedLang) {
+      applyIncomingUiLanguage(storedLang as UILanguage);
+      // Restores bypass the local write path; ordinary IPC listeners must not echo this.
+      if (document.documentElement.lang !== storedLang) {
+        netcattyBridge.get()?.setLanguage?.(storedLang as UILanguage);
+      }
+    }
 
     void netcattyBridge.get()?.getAppLockSettings?.().then((next) => {
       if (next) setAppLockSettingsState(next);

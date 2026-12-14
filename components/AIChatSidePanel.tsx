@@ -17,6 +17,7 @@ import type { VaultNote } from '../domain/models';
 import {
   buildFallbackTitle,
   canAutoTitleSession,
+  type UserTitleApproval,
   resolveCattyEffectiveModel,
 } from '../domain/aiSessionTitle';
 import type { ExecutorContext } from '../infrastructure/ai/cattyAgent/executor';
@@ -2024,7 +2025,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       } else {
         const current = sessionsRef.current.find((s) => s.id === sessionId);
         if (canAutoTitleSession(current)) {
-          updateSessionTitle(sessionId, buildFallbackTitle(titleText));
+          updateSessionTitle(sessionId, buildFallbackTitle(titleText), 'automatic');
         }
       }
     } finally {
@@ -2457,9 +2458,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
   // Regeneration lives in useAIState so it can reuse the maintainer's
   // title-model resolution and atomic title-write helpers.
-  const handleManagerRegenerateTitle = useCallback(async (sessionId: string) => {
+  const handleManagerRegenerateTitle = useCallback(async (sessionId: string, approval?: UserTitleApproval) => {
     if (!regenerateSessionTitle) return;
-    const result = await regenerateSessionTitle(sessionId);
+    const result = await regenerateSessionTitle(sessionId, approval?.title, approval);
     if (!result) return;
     if (result.status === 'updated') {
       toast.success(t('ai.chat.managerRegenerateTitleUpdated'));
@@ -2471,17 +2472,20 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       toast.info(t('ai.chat.managerRegenerateTitleEmpty'));
     } else if (result.status === 'busy') {
       toast.info(t('ai.chat.managerRegenerateTitleBusy'));
+    } else if (result.status === 'protected') {
+      toast.info(t('ai.chat.managerRegenerateTitleProtected'));
     } else if (result.status === 'error') {
       toast.error(t('ai.chat.managerRegenerateTitleFailed').replace('{error}', result.error));
     }
   }, [regenerateSessionTitle, t]);
 
-  const handleManagerRegenerateTitles = useCallback(async (sessionIds: string[]) => {
+  const handleManagerRegenerateTitles = useCallback(async (sessionIds: string[], approvals?: ReadonlyMap<string, UserTitleApproval>) => {
     if (!regenerateSessionTitle || sessionIds.length === 0) return;
     let updated = 0;
     let unchanged = 0;
     let noModel = 0;
     let failed = 0;
+    let protectedCount = 0;
     let lastError = '';
     const expectedTitles = new Map(sessionsRef.current.map(session => [session.id, session.title]));
     const concurrency = 2;
@@ -2492,11 +2496,13 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         cursor += 1;
         const expectedTitle = expectedTitles.get(currentId);
         if (expectedTitle === undefined) continue;
-        const result = await regenerateSessionTitle(currentId, expectedTitle);
+        const approval = approvals?.get(currentId);
+        const result = await regenerateSessionTitle(currentId, approval?.title ?? expectedTitle, approval);
         if (!result) continue;
         if (result.status === 'updated') updated += 1;
         else if (result.status === 'unchanged') unchanged += 1;
         else if (result.status === 'no-model') noModel += 1;
+        else if (result.status === 'protected') protectedCount += 1;
         else if (result.status === 'error') {
           failed += 1;
           lastError = result.error;
@@ -2504,6 +2510,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       }
     });
     await Promise.all(workers);
+    if (protectedCount) toast.info(t('ai.chat.managerRegenerateTitleProtected'));
 
     if (noModel === sessionIds.length) {
       toast.warning(t('ai.chat.managerRegenerateTitleNoModel'));
@@ -2570,8 +2577,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             onRename={handleRenameSession}
             onDelete={(sessionId) => { void handleManagerDelete(sessionId); }}
             onDeleteMany={(ids) => { void handleManagerDeleteMany(ids); }}
-            onRegenerateTitle={(sessionId) => handleManagerRegenerateTitle(sessionId)}
-            onRegenerateTitles={(ids) => handleManagerRegenerateTitles(ids)}
+            onRegenerateTitle={handleManagerRegenerateTitle}
+            onRegenerateTitles={handleManagerRegenerateTitles}
             onExport={handleManagerExport}
           />
         )

@@ -150,6 +150,12 @@ function isKaliTwoLinePrompt(prompt) {
 // within the path so partially entered commands do not count as idle prompts.
 const ALPINE_PROMPT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:~(?:\/[^#$\n\r]*)?|\/[^#$\n\r]*)[#$]$/;
 
+// Android / container mksh PS1 when HOSTNAME is empty: `:/data/ssh/root # `.
+// Require a leading `:/`, an absolute path with no whitespace or prompt
+// delimiters, and horizontal whitespace before `#`/`$` so `:~#`, glued
+// `:/path#`, and pending commands stay rejected (#4799).
+const ANDROID_PROMPT_PATTERN = /^:\/[^\s#$]*[ \t]+[#$]$/;
+
 // macOS / bash root prompt after `sudo -i`: PS1 `\h:\W \u\$` renders as
 // `host:dir user#` (e.g. `ChrisdeMacBook-Air:~ root#`, `host:/var/root root#`).
 // It has NO `@`, so POSIX / ZSH / PAREN (all `user@host`-shaped) miss it, and
@@ -236,6 +242,7 @@ function isDefaultPosixPromptLine(line) {
       BRACKET_PATH_POSIX_PROMPT_PATTERN.test(prompt) ||
       PAREN_POSIX_PROMPT_PATTERN.test(prompt) ||
       ALPINE_PROMPT_PATTERN.test(prompt) ||
+      ANDROID_PROMPT_PATTERN.test(prompt) ||
       MACOS_ROOT_PROMPT_PATTERN.test(prompt) ||
       ZSH_PROMPT_PATTERN.test(prompt) ||
       POWERLEVEL10K_PROMPT_PATTERN.test(prompt) ||
