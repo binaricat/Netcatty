@@ -542,6 +542,65 @@ test("listSftp includes owner from longname and falls back to uid", async () => 
   assert.equal(entries[1].owner, "1000");
 });
 
+test("listSftp rejects immediately when the SFTP channel is already closed (#4783)", async () => {
+  let readdirCalled = false;
+  const channel = {
+    readable: false,
+    outgoing: { state: "closed" },
+    readdir() {
+      readdirCalled = true;
+    },
+  };
+  const api = createFileOpsApi({
+    sftpClients: new Map([["sftp-closed", { sftp: channel }]]),
+    path: require("node:path"),
+    normalizeEncoding: (value) => value || "utf-8",
+    resolveEncodingForRequest: () => "utf-8",
+    encodePath: (remotePath) => remotePath,
+    requireSftpChannel: async () => channel,
+    detectEncodingFromList: () => "utf-8",
+    updateResolvedEncoding: (_id, _req, detected) => detected,
+    decodeName: (raw) => (raw ? Buffer.from(raw).toString("utf8") : ""),
+    isAsciiString: () => true,
+    sftpEncodingState: new Map(),
+  });
+
+  await assert.rejects(
+    api.listSftp(null, { sftpId: "sftp-closed", path: "/home" }),
+    /SFTP channel closed/,
+  );
+  assert.equal(readdirCalled, false);
+});
+
+test("listSftp rejects and cleans up listeners when the SFTP channel closes mid-readdir (#4783)", async () => {
+  const { EventEmitter } = require("node:events");
+  const channel = new EventEmitter();
+  channel.readable = true;
+  channel.readdir = () => {
+    // Simulate ssh2 dropping the callback after transport closure.
+  };
+  const api = createFileOpsApi({
+    sftpClients: new Map([["sftp-mid-close", { sftp: channel }]]),
+    path: require("node:path"),
+    normalizeEncoding: (value) => value || "utf-8",
+    resolveEncodingForRequest: () => "utf-8",
+    encodePath: (remotePath) => remotePath,
+    requireSftpChannel: async () => channel,
+    detectEncodingFromList: () => "utf-8",
+    updateResolvedEncoding: (_id, _req, detected) => detected,
+    decodeName: (raw) => (raw ? Buffer.from(raw).toString("utf8") : ""),
+    isAsciiString: () => true,
+    sftpEncodingState: new Map(),
+  });
+
+  const pending = api.listSftp(null, { sftpId: "sftp-mid-close", path: "/home" });
+  setImmediate(() => channel.emit("close"));
+  await assert.rejects(pending, /SFTP channel closed/);
+  assert.equal(channel.listenerCount("close"), 0);
+  assert.equal(channel.listenerCount("end"), 0);
+  assert.equal(channel.listenerCount("error"), 0);
+});
+
 test("statSftp maps an unknown SCP stat size to 0 at the renderer boundary", async () => {
   // A stat-less SCP host reports size: undefined internally so backend
   // size-sensitive checks can skip it, but SftpStatResult.size must stay a

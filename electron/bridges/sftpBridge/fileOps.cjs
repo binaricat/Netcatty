@@ -244,15 +244,40 @@ function createFileOpsApi(ctx) {
       const encodedPath = encodePath(basePath, pathEncoding);
     
       const sftp = await requireSftpChannel(client);
-    
+
+      const runReaddir = (targetPath) => new Promise((resolve, reject) => {
+        if (sftp.readable === false || sftp.destroyed === true || sftp.outgoing?.state === "closed") {
+          reject(new Error("SFTP channel closed"));
+          return;
+        }
+        let settled = false;
+        const cleanup = () => {
+          sftp.removeListener?.("close", onClosed);
+          sftp.removeListener?.("end", onClosed);
+          sftp.removeListener?.("error", onError);
+        };
+        const finish = (err, items) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (err) return reject(err);
+          resolve(items || []);
+        };
+        const onClosed = () => finish(new Error("SFTP channel closed"));
+        const onError = (err) => finish(err || new Error("SFTP channel closed"));
+        sftp.once?.("close", onClosed);
+        sftp.once?.("end", onClosed);
+        sftp.once?.("error", onError);
+        try {
+          sftp.readdir(targetPath, (err, items) => finish(err, items));
+        } catch (err) {
+          finish(err);
+        }
+      });
+
       let list;
       try {
-        list = await new Promise((resolve, reject) => {
-          sftp.readdir(encodedPath, (err, items) => {
-            if (err) return reject(err);
-            resolve(items || []);
-          });
-        });
+        list = await runReaddir(encodedPath);
       } catch (err) {
         // Retry with string path when ASCII-only and a Buffer path caused issues
         if (Buffer.isBuffer(encodedPath) && isAsciiString(basePath)) {
@@ -260,12 +285,7 @@ function createFileOpsApi(ctx) {
             basePath,
             error: err?.message || String(err),
           });
-          list = await new Promise((resolve, reject) => {
-            sftp.readdir(basePath, (retryErr, items) => {
-              if (retryErr) return reject(retryErr);
-              resolve(items || []);
-            });
-          });
+          list = await runReaddir(basePath);
         } else {
           throw err;
         }

@@ -207,10 +207,24 @@ const getResolvedFilenameEncoding = (sftpId, requestedEncoding) => {
 
 const hasSftpChannelApi = (value) =>
   !!value &&
+  value.readable !== false &&
+  value.destroyed !== true &&
+  value.outgoing?.state !== "closed" &&
   typeof value.readdir === "function" &&
   typeof value.stat === "function" &&
   typeof value.mkdir === "function" &&
   typeof value.unlink === "function";
+
+function bindSftpChannelCleanup(client, channel) {
+  if (!client || !channel || typeof channel.once !== "function") return;
+  const clearIfCurrent = () => {
+    if (client.sftp === channel) {
+      client.sftp = null;
+    }
+  };
+  channel.once("close", clearIfCurrent);
+  channel.once("end", clearIfCurrent);
+}
 
 function createAbortError(signal, fallbackMessage = "The operation was aborted.") {
   const reason = signal?.reason;
@@ -240,6 +254,9 @@ const getSftpChannel = async (client, options = {}) => {
   if (hasSftpChannelApi(client.sftp)) {
     return client.sftp;
   }
+  if (client.sftp) {
+    client.sftp = null;
+  }
 
   // sudo sessions must keep using the sudo-bootstrapped SFTP wrapper.
   // Reopening with sshClient.sftp() would silently downgrade permissions.
@@ -256,6 +273,11 @@ const getSftpChannel = async (client, options = {}) => {
   // Do not treat ssh2's "client.sftp" method as a channel object.
   // Re-open a fresh channel when the cached channel is stale.
   if (!client.client || typeof client.client.sftp !== "function") {
+    return null;
+  }
+
+  // Fail fast when the underlying SSH TCP socket is already torn down.
+  if (client.client._sock?.destroyed === true) {
     return null;
   }
 
@@ -276,6 +298,7 @@ const getSftpChannel = async (client, options = {}) => {
           return null;
         }
         client.sftp = reopened;
+        bindSftpChannelCleanup(client, reopened);
         return reopened;
       }
     } catch (err) {
@@ -2142,6 +2165,7 @@ async function openSftpForSession(_event, payload) {
       });
       if (!hasSftpChannelApi(channel)) throw new Error("SFTP channel unavailable");
       client.sftp = channel;
+      bindSftpChannelCleanup(client, channel);
       client.__netcattyFileProtocol = "sftp";
     } catch (sftpErr) {
       if (fileProtocol === "sftp") throw sftpErr;
