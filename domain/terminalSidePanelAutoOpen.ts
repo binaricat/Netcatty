@@ -124,3 +124,25 @@ export function resolveSessionSidePanelAutoOpen({
     browserAvailable: sftpTransportAvailable,
   }) ?? (legacySftpEnabled && !isLocal && sftpAutoOpenAvailable ? "sftp" : null);
 }
+
+/**
+ * Determine whether a saved default workspace side-panel layout preset should
+ * be applied when a session connects. Respects the user's side-panel auto-open
+ * toggle for the session kind (local shell vs remote terminal), while letting
+ * resolved SFTP auto-open (including explicit per-host/deep-link SFTP) win.
+ */
+export function shouldApplyWorkspaceLayoutPresetOnAutoOpen({
+  protocol,
+  terminalEnabled,
+  localEnabled,
+  resolvedTargetPanel,
+}: {
+  protocol?: string | null;
+  terminalEnabled: boolean;
+  localEnabled: boolean;
+  resolvedTargetPanel: TerminalSidePanelAutoOpenTab | null;
+}): boolean {
+  if (resolvedTargetPanel === "sftp") return false;
+  const isLocal = (protocol ?? "ssh") === "local";
+  return isLocal ? localEnabled : terminalEnabled;
+}
