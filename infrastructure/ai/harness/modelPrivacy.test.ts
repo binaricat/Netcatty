@@ -144,6 +144,38 @@ test('signed private reasoning is rejected instead of being modified or leaked',
   }, privacy), /Start a new chat/);
 });
 
+test('HTTP Server headers in tool results do not alias common names or break signed reasoning (#4781)', async (t) => {
+  const { privacy } = await fixture(t);
+  const openaiOpaque = { openai: { itemId: 'rs_1', reasoningEncryptedContent: 'opaque-enc' } };
+  const params: LanguageModelV4CallOptions = {
+    prompt: [
+      { role: 'user', content: [{ type: 'text', text: 'Check nginx response headers' }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'reasoning', text: 'Let me check nginx status and response headers.', providerOptions: openaiOpaque },
+          { type: 'tool-call', toolCallId: 'call-1', toolName: 'terminal_execute', input: { command: 'curl -I http://127.0.0.1' } },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [{
+          type: 'tool-result',
+          toolCallId: 'call-1',
+          toolName: 'terminal_execute',
+          output: { type: 'text', value: 'HTTP/1.1 200 OK\nServer: nginx/1.24.0\nContent-Type: text/html' },
+        }],
+      },
+    ],
+  };
+  const result = await redactModelPrompt(params, privacy);
+  const reasoningPart = result.prompt[1].content[0] as { text: string; providerOptions?: unknown };
+  assert.equal(reasoningPart.text, 'Let me check nginx status and response headers.');
+  assert.equal(reasoningPart.providerOptions, openaiOpaque);
+  const toolResultPart = result.prompt[2].content[0] as { output: { value: string } };
+  assert.equal(toolResultPart.output.value, 'HTTP/1.1 200 OK\nServer: nginx/1.24.0\nContent-Type: text/html');
+});
+
 test('UTF-8 text attachments are redacted and binary attachments fail closed', async (t) => {
   const { privacy } = await fixture(t);
   const result = await redactModelPrompt({

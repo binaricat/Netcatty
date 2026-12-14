@@ -118,6 +118,7 @@ import {
 import {
   DEFAULT_TERMINAL_SIDE_PANEL_AUTO_OPEN_TAB,
   resolveSessionSidePanelAutoOpen,
+  shouldApplyWorkspaceLayoutPresetOnAutoOpen,
   shouldAutoOpenSftpForHost,
 } from '../domain/terminalSidePanelAutoOpen';
 import { canScheduleCommandCwdProbe, shouldProbeCommandCwd } from './terminalLayer/commandCwdProbe';
@@ -685,16 +686,22 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
 
       // Explicit SFTP (JumpServer deep link / host.autoOpenSftpPanel) wins over a
       // saved default that may omit file transfer -- only when SFTP is actually
-      // available. Ordinary auto-open still yields to the saved default.
-      if (targetPanel !== "sftp") {
+      // available. Ordinary auto-open still yields to the saved default, but a
+      // saved default must not bypass the side-panel auto-open toggle when off.
+      if (shouldApplyWorkspaceLayoutPresetOnAutoOpen({
+        protocol: proto,
+        terminalEnabled: terminalSidePanelAutoOpenRef.current,
+        localEnabled: localShellSidePanelAutoOpenRef.current,
+        resolvedTargetPanel: targetPanel,
+      })) {
         if (applyWorkspaceLayoutPresetForSession(
           presetSession,
           tabId,
           presetSession.id === sessionId ? sftpHostOverride : undefined,
           { host: presetHost, remoteSshVersion },
         )) return;
-        if (!targetPanel) return;
       }
+      if (!targetPanel) return;
 
       lastSidePanelTabRef.current.set(tabId, targetPanel);
 
@@ -754,7 +761,15 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     });
     const mayAutoOpenSftp =
       initialTargetPanel === 'sftp'
-      || hasDefaultLayoutSftpPane();
+      || (
+        shouldApplyWorkspaceLayoutPresetOnAutoOpen({
+          protocol: proto,
+          terminalEnabled: terminalSidePanelAutoOpenRef.current,
+          localEnabled: localShellSidePanelAutoOpenRef.current,
+          resolvedTargetPanel: initialTargetPanel,
+        })
+        && hasDefaultLayoutSftpPane()
+      );
     const needsSshBannerCheck =
       proto === 'ssh'
       && !explicitSftpAutoOpen

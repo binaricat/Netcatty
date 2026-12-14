@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { UserTitleApproval } from "../../domain/aiSessionTitle";
 import test from "node:test";
 import React from "react";
 
@@ -53,7 +54,7 @@ function baseProps() {
     onRename: undefined as ((_sessionId: string, _title: string) => void) | undefined,
     onDelete: (_sessionId: string) => {},
     onDeleteMany: undefined as ((_ids: string[]) => void) | undefined,
-    onRegenerateTitle: undefined as ((_sessionId: string) => void) | undefined,
+    onRegenerateTitle: undefined as ((_sessionId: string, _approval?: UserTitleApproval) => void) | undefined,
     onExport: (_sessionId: string) => {},
   };
 }
@@ -578,14 +579,18 @@ test("selection mode is triggered from the drawer overflow menu, confirms bulk d
 
     const props = baseProps();
     props.sessions = [
-      makeSession({ id: "s-a", title: "A" }),
+      makeSession({ id: "s-a", title: "A", userTitleUpdatedAt: 42 }),
       makeSession({ id: "s-b", title: "B" }),
     ];
     const deletedMany: string[][] = [];
     const regenerated: string[] = [];
+    const approvals = new Map<string, UserTitleApproval>();
     const activated: string[] = [];
     props.onDeleteMany = (ids) => deletedMany.push(ids);
-    props.onRegenerateTitle = (id) => regenerated.push(id);
+    props.onRegenerateTitle = (id, approval) => {
+      regenerated.push(id);
+      if (approval) approvals.set(id, approval);
+    };
     props.onSelect = (id) => activated.push(id);
 
     await renderer.render(
@@ -701,7 +706,19 @@ test("selection mode is triggered from the drawer overflow menu, confirms bulk d
     ).find((b) => b.textContent?.includes(t("ai.chat.managerRegenerateTitle")));
     assert.ok(bulkRegen, "bulk regenerate button present");
     await dispatchDomEvent(bulkRegen, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(regenerated, [], "a selected user title blocks the batch until confirmation");
+    const titleDialogButton = (label: string) => [...dom.document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(button => button.textContent?.trim() === label);
+    const cancelTitle = titleDialogButton(t("common.cancel"));
+    assert.ok(cancelTitle);
+    await dispatchDomEvent(cancelTitle, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(regenerated, [], "cancelling never reaches the model");
+    await dispatchDomEvent(bulkRegen, new dom.window.MouseEvent("click", { bubbles: true }));
+    const confirmTitle = titleDialogButton(t("ai.chat.managerConfirmProtectedProceed"));
+    assert.ok(confirmTitle);
+    await dispatchDomEvent(confirmTitle, new dom.window.MouseEvent("click", { bubbles: true }));
     assert.deepEqual(regenerated.sort(), ["s-a", "s-b"]);
+    assert.deepEqual([...approvals], [["s-a", { title: "A", userTitleUpdatedAt: 42 }]]);
 
     // Bulk delete is confirm-gated.
     const bulkDelete = Array.from(

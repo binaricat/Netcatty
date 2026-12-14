@@ -16,7 +16,7 @@ test("page tabs accept invalid TLS certificates and suppress only accepted navig
   const record = { tabs: new Map(), navigations: new Map(), pageSession: {}, chromeContents, route: "connected" };
   const loads = [];
   const addTab = vm.runInNewContext(`${source.slice(start, end)};addTab;`, {
-    MAX_TABS: 32, randomUUID: require("node:crypto").randomUUID,
+    MAX_TABS: 32, randomUUID: require("node:crypto").randomUUID, setImmediate,
     displayTab() {},
     WebContentsView: class {
       constructor({ webPreferences }) {
@@ -24,6 +24,8 @@ test("page tabs accept invalid TLS certificates and suppress only accepted navig
         assert.equal(webPreferences.webSecurity, true);
         const contents = this.webContents = new EventEmitter();
         contents.id = record.tabs.size + 1;
+        contents.destroyed = false;
+        contents.isDestroyed = () => contents.destroyed;
         contents.setWebRTCIPHandlingPolicy = () => {};
         contents.setWindowOpenHandler = () => {};
         contents.loadURL = async (url) => {
@@ -31,6 +33,8 @@ test("page tabs accept invalid TLS certificates and suppress only accepted navig
             const calls = [];
             contents.emit("certificate-error", { preventDefault: () => calls.push("preventDefault") },
               url, error, {}, (allowed) => calls.push(allowed));
+            assert.deepEqual(calls, ["preventDefault"]);
+            await new Promise((resolve) => setImmediate(resolve));
             assert.deepEqual(calls, ["preventDefault", true]);
           }
         };
@@ -70,6 +74,15 @@ test("page tabs accept invalid TLS certificates and suppress only accepted navig
   };
   await assert.rejects(runCommand({}, command), (error) => error === networkError);
   assert.equal(record.navigations.size, 0);
+
+  const destroyedContents = addTab(record).view.webContents;
+  const destroyedCalls = [];
+  destroyedContents.emit("certificate-error", { preventDefault: () => destroyedCalls.push("preventDefault") },
+    "https://device.test/", "net::ERR_CERT_AUTHORITY_INVALID", {}, (allowed) => destroyedCalls.push(allowed));
+  assert.deepEqual(destroyedCalls, ["preventDefault"]);
+  destroyedContents.destroyed = true;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(destroyedCalls, ["preventDefault"]);
 });
 
 test("PDF navigations download before the preview can buffer the response", () => {

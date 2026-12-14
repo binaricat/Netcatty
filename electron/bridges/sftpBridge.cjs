@@ -212,6 +212,17 @@ const hasSftpChannelApi = (value) =>
   typeof value.mkdir === "function" &&
   typeof value.unlink === "function";
 
+function bindSftpChannelCleanup(client, channel) {
+  if (!client || !channel || typeof channel.once !== "function") return;
+  const clearIfCurrent = () => {
+    if (client.sftp === channel) {
+      client.sftp = null;
+    }
+  };
+  channel.once("close", clearIfCurrent);
+  channel.once("end", clearIfCurrent);
+}
+
 function createAbortError(signal, fallbackMessage = "The operation was aborted.") {
   const reason = signal?.reason;
   if (reason instanceof Error) {
@@ -259,6 +270,11 @@ const getSftpChannel = async (client, options = {}) => {
     return null;
   }
 
+  // Fail fast when the underlying SSH TCP socket is already torn down.
+  if (client.client._sock?.destroyed === true) {
+    return null;
+  }
+
   // Deduplicate per-client: avoid concurrent channel re-open attempts
   if (client._reopeningPromise) {
     return waitForSharedSftpReopen(client._reopeningPromise, options.signal || null);
@@ -276,6 +292,7 @@ const getSftpChannel = async (client, options = {}) => {
           return null;
         }
         client.sftp = reopened;
+        bindSftpChannelCleanup(client, reopened);
         return reopened;
       }
     } catch (err) {
@@ -2142,6 +2159,7 @@ async function openSftpForSession(_event, payload) {
       });
       if (!hasSftpChannelApi(channel)) throw new Error("SFTP channel unavailable");
       client.sftp = channel;
+      bindSftpChannelCleanup(client, channel);
       client.__netcattyFileProtocol = "sftp";
     } catch (sftpErr) {
       if (fileProtocol === "sftp") throw sftpErr;

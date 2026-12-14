@@ -271,6 +271,7 @@ export function resolveSftpReconnectSchedule(params: {
   rightTabs: ReadonlyArray<{ id: string }>;
 }): { side: "left" | "right"; tabId: string } | null {
   if (!params.pane?.reconnecting) return null;
+  if (params.pane.loading || params.pane.connection?.status === "connecting") return null;
   try {
     return {
       side: resolvePinnedReconnectSide(
