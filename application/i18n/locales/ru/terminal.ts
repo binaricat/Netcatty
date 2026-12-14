@@ -186,6 +186,7 @@ export const ruTerminalMessages: Messages = {
   'terminal.serverStats.gpuDevices': 'Использование видеокарт',
   'terminal.serverStats.gpuIndex': 'GPU {{index}}',
   'terminal.serverStats.memory': 'Использование памяти',
+  'terminal.serverStats.fileDescriptors': 'Файловые дескрипторы',
   'terminal.serverStats.memoryDetails': 'Сведения о памяти',
   'terminal.serverStats.memUsed': 'Использовано',
   'terminal.serverStats.memBuffers': 'Буферы',

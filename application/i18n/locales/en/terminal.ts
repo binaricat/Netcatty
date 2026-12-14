@@ -166,6 +166,7 @@ export const enTerminalMessages: Messages = {
   'terminal.serverStats.gpuDevices': 'GPU Device Usage',
   'terminal.serverStats.gpuIndex': 'GPU {{index}}',
   'terminal.serverStats.memory': 'Memory Usage',
+  'terminal.serverStats.fileDescriptors': 'File Descriptors',
   'terminal.serverStats.memoryDetails': 'Memory Details',
   'terminal.serverStats.memUsed': 'Used',
   'terminal.serverStats.memBuffers': 'Buffers',

@@ -62,6 +62,8 @@ export interface ServerStats {
   diskUsed: number | null;      // Disk used in GB
   diskTotal: number | null;     // Total disk in GB
   disks: DiskInfo[];            // All mounted disks
+  fdUsed?: number | null;       // System-wide allocated file descriptors (Linux)
+  fdMax?: number | null;        // System-wide file descriptor limit (Linux)
   netRxSpeed: number;           // Total network receive speed (bytes/sec)
   netTxSpeed: number;           // Total network transmit speed (bytes/sec)
   latencyMs: number | null;     // SSH transport ping round-trip to the SSH endpoint
@@ -177,6 +179,8 @@ function createEmptyServerStats(): ServerStats {
     diskUsed: null,
     diskTotal: null,
     disks: [],
+    fdUsed: null,
+    fdMax: null,
     netRxSpeed: 0,
     netTxSpeed: 0,
     latencyMs: null,
@@ -282,6 +286,8 @@ function normalizeServerStats(stats: Partial<ServerStats>): ServerStats {
     diskReadSpeed: stats.diskReadSpeed ?? null,
     diskWriteSpeed: stats.diskWriteSpeed ?? null,
     disks: stats.disks || [],
+    fdUsed: Number.isFinite(stats.fdUsed) ? Number(stats.fdUsed) : null,
+    fdMax: Number.isFinite(stats.fdMax) ? Number(stats.fdMax) : null,
     netRxSpeed: stats.netRxSpeed || 0,
     netTxSpeed: stats.netTxSpeed || 0,
     latencyMs: Number.isFinite(stats.latencyMs) ? Number(stats.latencyMs) : null,
