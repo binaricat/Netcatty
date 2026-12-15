@@ -791,8 +791,11 @@ async function uploadEntries(
     let localFilePath = getDropEntryLocalPath(entry);
     let ownedTempPath: string | undefined;
 
-    if (!localFilePath && entry.file && !(await canReadFileContent(entry.file))) {
-      return { error: unreadableFileError(entry.file.name) };
+    if (!localFilePath && entry.file) {
+      const readable = await canReadFileContent(entry.file);
+      // Nothing is registered for cancellation during the check, so look again before staging.
+      if (controller?.isCancelled(standaloneTransferId)) return { cancelled: true };
+      if (!readable) return { error: unreadableFileError(entry.file.name) };
     }
 
     if (

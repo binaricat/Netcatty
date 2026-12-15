@@ -497,6 +497,53 @@ test("cancelling while a pathless file is being staged aborts before stream tran
   assert.equal(results.some((result) => result.cancelled), true);
 });
 
+test("cancelling while a pathless file's content is being checked does not stage it", async () => {
+  const controller = new UploadController();
+  let readStarted: () => void = () => {};
+  const reading = new Promise<void>((resolve) => { readStarted = resolve; });
+  let finishRead: () => void = () => {};
+  const file = new File(["large payload"], "large.bin");
+  file.slice = () => ({
+    arrayBuffer: () => {
+      readStarted();
+      return new Promise<ArrayBuffer>((resolve) => { finishRead = () => resolve(new ArrayBuffer(1)); });
+    },
+  }) as Blob;
+  let stagedFiles = 0;
+  let streamTransfers = 0;
+  const uploading = uploadEntriesDirect(
+    [{ file, relativePath: "large.bin", isDirectory: false }],
+    {
+      targetPath: "/target",
+      sftpId: "sftp-1",
+      isLocal: false,
+      bridge: {
+        mkdirSftp: async () => {},
+        stageUploadFile: async () => {
+          stagedFiles += 1;
+          return "/netcatty-temp/large.bin";
+        },
+        cancelStagedUploadFile: async () => {},
+        deleteTempFile: async () => {},
+        cancelTransfer: async () => {},
+        startStreamTransfer: async (payload) => {
+          streamTransfers += 1;
+          return { transferId: payload.transferId };
+        },
+      },
+      joinPath: (base, name) => `${base}/${name}`,
+    },
+    controller,
+  );
+  await reading;
+  await controller.cancel();
+  finishRead();
+  const results = await uploading;
+  assert.equal(stagedFiles, 0);
+  assert.equal(streamTransfers, 0);
+  assert.equal(results.some((result) => result.cancelled), true);
+});
+
 function installGetPathForFile(t: TestContext, getPathForFile: (file: File) => string | undefined) {
   const previousWindow = globalThis.window;
   const previousNetcatty = previousWindow?.netcatty;
