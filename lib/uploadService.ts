@@ -54,6 +54,24 @@ const getRootDropLocalPath = (rootName: string, entries: DropEntry[]): string | 
 const isUploadableFileEntry = (entry: DropEntry): boolean =>
   !entry.isDirectory && (!!entry.file || !!getDropEntryLocalPath(entry));
 
+/**
+ * Check that a File without a local path can be read before staging it, so an
+ * unreadable one never becomes an empty upload. Reads one byte, or an empty
+ * file as a whole: empty files that can be read still upload.
+ */
+const canReadFileContent = async (file: File): Promise<boolean> => {
+  try {
+    await (file.size > 0 ? file.slice(0, 1) : file).arrayBuffer();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const unreadableFileError = (fileName: string): string => (
+  `Cannot read "${fileName}". If it was dragged directly out of an archive, extract it first and upload the extracted file.`
+);
+
 export interface UploadScanningTask {
   taskId: string;
   complete: () => void;
@@ -772,6 +790,10 @@ async function uploadEntries(
     if (controller?.isCancelled(standaloneTransferId)) return { cancelled: true };
     let localFilePath = getDropEntryLocalPath(entry);
     let ownedTempPath: string | undefined;
+
+    if (!localFilePath && entry.file && !(await canReadFileContent(entry.file))) {
+      return { error: unreadableFileError(entry.file.name) };
+    }
 
     if (
       !localFilePath
