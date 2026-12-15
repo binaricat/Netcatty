@@ -514,6 +514,16 @@ test('resolveTitleGenerationRequestOptions keeps the low-effort budget for uncla
   });
   assert.equal(noDefault.providerOptions, undefined);
   assert.equal(noDefault.maxOutputTokens, 64);
+
+  // Anthropic-style relays disable thinking by omission, so `off` must not be retried.
+  const anthropicRelay = resolveTitleGenerationRequestOptions({
+    providerId: 'custom',
+    style: 'anthropic',
+    defaultModel: 'claude-sonnet-4-5',
+    advancedParams: { reasoningEffort: 'high' },
+  });
+  assert.equal(anthropicRelay.providerOptions, undefined);
+  assert.equal(anthropicRelay.maxOutputTokens, 64);
 });
 
 test('generateSessionLlmTitle passes reasoning budget and providerOptions for deepseek-reasoner while capping visible title', async () => {
