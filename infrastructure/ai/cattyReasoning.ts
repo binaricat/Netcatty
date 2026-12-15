@@ -1,5 +1,5 @@
 import type { ProviderStyle } from './types';
-import { resolveOpenAIApi, resolveProviderStyle, type ProviderConfig } from './types';
+import { PROVIDER_PRESETS, resolveOpenAIApi, resolveProviderStyle, type ProviderConfig } from './types';
 import { CATTY_REASONING_LEVELS } from './composerPicker';
 
 const ANTHROPIC_THINKING_BUDGET: Record<'low' | 'medium' | 'high', number> = {
@@ -132,8 +132,24 @@ export function applyResponsesApiStatelessStoreOption(
   };
 }
 
+/**
+ * An explicit default effort is the user's own assertion that an unclassifiable
+ * model takes reasoning_effort. It counts for `custom` providers and for
+ * built-in providers pointed at a non-default endpoint (local or relay);
+ * built-ins on their stock endpoint keep their capability checks.
+ */
+function providerAssertsReasoning(
+  provider: Pick<ProviderConfig, 'providerId' | 'baseURL' | 'advancedParams'>,
+): boolean {
+  if (!isProviderReasoningEffort(provider.advancedParams?.reasoningEffort)) return false;
+  if (provider.providerId === 'custom') return true;
+  const base = provider.baseURL?.trim().replace(/\/+$/, '');
+  const stock = PROVIDER_PRESETS[provider.providerId]?.defaultBaseURL?.replace(/\/+$/, '');
+  return !!base && base !== stock;
+}
+
 export function buildCattyReasoningProviderOptions(
-  provider: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi'> | null | undefined,
+  provider: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi' | 'baseURL'> | null | undefined,
   effort: string | null | undefined,
   modelId?: string,
 ): CattyReasoningProviderOptions | undefined {
@@ -150,8 +166,9 @@ export function buildCattyReasoningProviderOptions(
   if (style === 'openai') {
     if (modelId && openaiModelKnownUnsupportedReasoning(modelId)) return undefined;
     const explicitDefault = isProviderReasoningEffort(provider.advancedParams?.reasoningEffort);
+    const assertsReasoning = providerAssertsReasoning(provider);
     const unrecognizedModel = !!modelId && !openaiModelLikelySupportsReasoning(modelId);
-    if (unrecognizedModel && !(provider.providerId === 'custom' && explicitDefault)) return undefined;
+    if (unrecognizedModel && !assertsReasoning) return undefined;
     if (resolved === 'off') {
       if (modelId && openaiModelSupportsNoneReasoning(modelId)) {
         return { openai: { reasoningEffort: 'none' } };
@@ -344,7 +361,7 @@ export function openaiModelLikelySupportsReasoning(modelId: string): boolean {
 
 /** Levels shown on the Catty thinking chip, or empty when the model cannot take them. */
 export function cattyReasoningLevelsForSelection(
-  provider: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi'> | null | undefined,
+  provider: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi' | 'baseURL'> | null | undefined,
   modelId?: string,
 ): readonly string[] {
   if (!provider) return [];
@@ -362,13 +379,13 @@ export function cattyReasoningLevelsForSelection(
   if (style === 'openai') {
     if (!modelId || openaiModelKnownUnsupportedReasoning(modelId)) return [];
     if (!openaiModelLikelySupportsReasoning(modelId)) {
-      // A custom provider with an explicit default is the escape hatch for
+      // A provider with an explicit default effort is the escape hatch for
       // relay aliases we cannot classify. Advertising only the legacy three
       // levels would let resolveVisibleCattyThinkingLevel downgrade a
       // configured `xhigh`/`max` to `high`, so the user's own assertion about
       // the alias becomes the capability signal instead.
-      return provider.providerId === 'custom' && isProviderReasoningEffort(provider.advancedParams?.reasoningEffort)
-        ? LEVELS_LOW_MEDIUM_HIGH_XHIGH_MAX
+      return providerAssertsReasoning(provider)
+        ? LEVELS_OFF_LOW_MEDIUM_HIGH_XHIGH_MAX
         : [];
     }
     // DeepSeek grades `reasoning_effort` continuously and `none` is not part of
