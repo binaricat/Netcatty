@@ -486,6 +486,36 @@ test('resolveTitleGenerationRequestOptions budgets reasoning tokens and minimize
   assert.equal(standard.temperature, 0);
 });
 
+test('resolveTitleGenerationRequestOptions keeps the low-effort budget for unclassified models on custom endpoints', () => {
+  // A custom relay alias with an explicit default effort cannot be told to stop thinking.
+  const custom = resolveTitleGenerationRequestOptions({
+    providerId: 'custom',
+    defaultModel: 'relay-model',
+    advancedParams: { reasoningEffort: 'high' },
+  });
+  assert.deepEqual(custom.providerOptions, { openai: { reasoningEffort: 'low' } });
+  assert.equal(custom.maxOutputTokens, 1536);
+  assert.equal(custom.temperature, undefined);
+
+  // A built-in provider pointed at a non-stock endpoint behaves the same way.
+  const localQwen = resolveTitleGenerationRequestOptions({
+    providerId: 'qwen',
+    baseURL: 'http://127.0.0.1:8080/v1',
+    defaultModel: 'relay-model',
+    advancedParams: { reasoningEffort: 'high' },
+  });
+  assert.deepEqual(localQwen.providerOptions, { openai: { reasoningEffort: 'low' } });
+  assert.equal(localQwen.maxOutputTokens, 1536);
+
+  // Without an explicit default effort nothing is asserted, so the small budget stays.
+  const noDefault = resolveTitleGenerationRequestOptions({
+    providerId: 'custom',
+    defaultModel: 'relay-model',
+  });
+  assert.equal(noDefault.providerOptions, undefined);
+  assert.equal(noDefault.maxOutputTokens, 64);
+});
+
 test('generateSessionLlmTitle passes reasoning budget and providerOptions for deepseek-reasoner while capping visible title', async () => {
   let capturedCall: Record<string, unknown> | null = null;
   const generateTextImpl = (async (args: Record<string, unknown>) => {

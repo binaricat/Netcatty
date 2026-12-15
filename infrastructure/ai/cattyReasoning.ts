@@ -138,7 +138,7 @@ export function applyResponsesApiStatelessStoreOption(
  * built-in providers pointed at a non-default endpoint (local or relay);
  * built-ins on their stock endpoint keep their capability checks.
  */
-function providerAssertsReasoning(
+export function providerAssertsReasoning(
   provider: Pick<ProviderConfig, 'providerId' | 'baseURL' | 'advancedParams'>,
 ): boolean {
   if (!isProviderReasoningEffort(provider.advancedParams?.reasoningEffort)) return false;

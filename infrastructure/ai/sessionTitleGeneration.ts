@@ -21,6 +21,7 @@ import {
   applyResponsesApiStatelessStoreOption,
   buildCattyReasoningProviderOptions,
   estimateReasoningOutputReserve,
+  providerAssertsReasoning,
   type CattyReasoningProviderOptions,
 } from './cattyReasoning';
 import {
@@ -179,10 +180,16 @@ function isLikelyAlwaysThinkingModelId(modelId: string): boolean {
  * Visible title length is still capped separately by `normalizeGeneratedTitle`.
  */
 export function resolveTitleGenerationRequestOptions(
-  config: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi' | 'defaultModel'>,
+  config: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi' | 'defaultModel' | 'baseURL'>,
 ): TitleGenerationRequestOptions {
   const modelId = config.defaultModel;
-  const reasoningOptions = buildCattyReasoningProviderOptions(config, 'off', modelId);
+  let reasoningOptions = buildCattyReasoningProviderOptions(config, 'off', modelId);
+  // An unclassified model on a custom endpoint cannot be told to stop thinking,
+  // so `off` yields no options. Keep the minimum effort and its token budget
+  // instead of squeezing a possibly always-reasoning model into 64 tokens.
+  if (!reasoningOptions && providerAssertsReasoning(config)) {
+    reasoningOptions = buildCattyReasoningProviderOptions(config, 'low', modelId);
+  }
   const providerOptions = applyResponsesApiStatelessStoreOption(config, reasoningOptions, modelId);
   const explicitlyDisabled = isThinkingExplicitlyDisabled(reasoningOptions);
   const reasoningActive = hasActiveReasoningOptions(reasoningOptions)
