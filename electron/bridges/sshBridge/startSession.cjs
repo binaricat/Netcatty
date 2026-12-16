@@ -15,6 +15,7 @@ const {
 } = require("../terminalInterruptDiagnostics.cjs");
 const { runWhenProxyConnectionReady } = require("../proxyUtils.cjs");
 const { getAttachHomeWebContentsId } = require("../terminalAttachRestore.cjs");
+const { shouldIntegrateShell } = require("./shellIntegration.cjs");
 const { openBoundedSshShellCallback } = require("../boundedSshChannelOpen.cjs");
 const { optionsForPeerSingleChannel } = require("../../../domain/singleChannelSshBanner.shared.cjs");
 const { listInteractiveShellPids: listInteractiveShellPidsShared } = require("../sshInteractiveShells.cjs");
@@ -1244,6 +1245,7 @@ function createStartSessionApi(ctx) {
               ...(options.sourceSessionId
                 ? { rateLimitRetryTimeoutMs: COPY_TAB_RATE_LIMIT_RETRY_TIMEOUT_MS }
                 : {}),
+              sshShellIntegration: shouldIntegrateShell(options, conn),
               signal: retryAbortController.signal,
               // Cancelling one pending Copy Tab must not destroy the source
               // tab's shared authenticated transport.
@@ -2587,7 +2589,8 @@ function createStartSessionApi(ctx) {
 
                 settled = true;
                 resolve({ sessionId });
-              }
+              },
+              { sshShellIntegration: shouldIntegrateShell(shellSessionOptions, conn) },
             );
           });
 

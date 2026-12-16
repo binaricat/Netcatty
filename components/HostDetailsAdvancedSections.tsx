@@ -587,6 +587,14 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
           )}
           {isSshView && !effectiveMoshEnabled && !effectiveEtEnabled && (
             <>
+              {effectiveDeviceType !== "network" && (
+                <ToggleRow
+                  label={t("hostDetails.sshShellIntegration")}
+                  hint={t("hostDetails.sshShellIntegration.desc")}
+                  enabled={form.sshShellIntegration === true}
+                  onToggle={() => update("sshShellIntegration", !form.sshShellIntegration)}
+                />
+              )}
               <ToggleRow
                 label={t("hostDetails.sshInputCompatibility")}
                 hint={t("hostDetails.sshInputCompatibility.desc")}

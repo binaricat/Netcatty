@@ -62,7 +62,11 @@ function loadBridgeWithMockedSsh2(t, {
     }
     end() { this.ended += 1; }
     destroy() {}
-    exec(_command, callback) {
+    exec(_command, callback, onOpen) {
+      if (callback?.pty) {
+        this.integratedOpens = (this.integratedOpens || 0) + 1;
+        return this.shell(callback.pty, callback, onOpen);
+      }
       if (!trackShellPids) {
         callback?.(new Error("exec unavailable"));
         return;
@@ -2502,3 +2506,28 @@ for (const exitCode of [0, 7]) {
     assert.equal(exits[0].remoteClosedWithoutExitStatus, undefined);
   });
 }
+
+test("SSH integration is opt-in on fresh and copied channels, never on restricted peers", async (t) => {
+  for (const [remoteVer, skipShellPidDiscovery, enabled] of [
+    ["OpenSSH_9.6", false, true], ["OpenSSH_9.6", true, false],
+    ["OpenSSH_for_Windows_9.5", false, false], ["JumpServer", false, false],
+    ["BHostSSH_7.0", false, false],
+  ]) {
+    resetSshTransportRegistryForTests({ defaultIdleTtlMs: 0 });
+    const { bridge, getClients } = loadBridgeWithMockedSsh2(t, { connectReady: true, remoteVer });
+    const sessions = new Map();
+    const start = registerStartHandler(bridge, sessions);
+    const options = {
+      hostname: "shell.example", username: "alice", authMethod: "password", password: "test",
+      useSshAgent: false, verifyHostKeys: false, sshShellIntegration: true, skipShellPidDiscovery,
+    };
+    await start({ sender: makeSender() }, { ...options, sessionId: "first" });
+    const client = getClients()[0];
+    assert.equal(client.integratedOpens || 0, enabled ? 1 : 0, remoteVer);
+    if (!enabled) continue;
+    await start({ sender: makeSender() }, { ...options, sessionId: "copy", sourceSessionId: "first" });
+    assert.equal(client.integratedOpens, 2);
+    await start({ sender: makeSender() }, { ...options, sessionId: "plain", sourceSessionId: "first", sshShellIntegration: false });
+    assert.equal(client.integratedOpens, 2);
+  }
+});

@@ -931,6 +931,8 @@ export const enVaultMessages: Messages = {
   'hostDetails.sshTimeouts.tcpConnect.desc': 'Seconds to wait for the network connection to this host.',
   'hostDetails.sshTimeouts.authReady': 'SSH auth timeout',
   'hostDetails.sshTimeouts.authReady.desc': 'Seconds to wait after connecting for SSH negotiation and authentication to finish.',
+  'hostDetails.sshShellIntegration': 'Shell integration',
+  'hostDetails.sshShellIntegration.desc': 'Help AI recognize custom and multiline prompts. Launch Zsh, Bash or Fish via SSH exec for this session without changing remote configuration files.',
   'hostDetails.sshInputCompatibility': 'Input compatibility: send character by character',
   'hostDetails.sshInputCompatibility.desc': 'Try enabling this if Chinese input or short pastes lose characters.',
   'hostDetails.sshInputCompatibility.reconnect': 'Saved changes take effect after reconnecting.',
