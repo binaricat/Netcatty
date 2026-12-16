@@ -512,6 +512,9 @@ export async function syncConvergentProvidersUnlockedImpl(
   updateConflictState(this, durableBeforeVerification);
 
   const applyPreservedSurvivors = async (state: ConvergentSyncStateV2) => {
+    if (runSignal?.aborted) {
+      throw createSyncCancelledError();
+    }
     if (!options.applyPayload) throw new Error('Preserving convergent survivors requires a protected payload applier');
     let committed = false;
     await options.applyPayload(materializedPayload(state, now()), async () => {

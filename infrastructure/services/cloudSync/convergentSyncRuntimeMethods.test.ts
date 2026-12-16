@@ -1832,3 +1832,51 @@ test('downgrade cancelled during baseline load skips local apply and uploads', a
     encryption.restore();
   }
 });
+
+test('smartMergePreserve cancelled during initial persistReplica skips applyPreservedSurvivors', async () => {
+  const encryption = installEncryptionDouble();
+  try {
+    const basePayload = payload('base');
+    const base = createConvergentSyncStateFromPayload(basePayload, 'seed', NOW);
+    // Remote deletes host-1 while adding a field edit on another host so
+    // smartMergePreserve triggers preservedSurvivors.
+    const remoteDeletedPayload: SyncPayload = { ...basePayload, hosts: [] };
+    const remoteDeleted = remoteState(base, basePayload, remoteDeletedPayload, 'remote-device', NOW + 1);
+    const github = adapter(encryption.register(
+      withConvergentSyncEnvelope(remoteDeleted, { syncedAt: NOW + 1 }),
+      2,
+      'remote-device',
+    ));
+    const abortController = new AbortController();
+    const subject = manager(base, { github });
+    subject.state.syncStrategy = 'smartMergePreserve';
+    subject.activeSyncAbortSignal = abortController.signal;
+    const origSaveReplica = subject.saveConvergentReplica;
+    subject.saveConvergentReplica = async (record: unknown) => {
+      await origSaveReplica(record);
+      abortController.abort();
+    };
+    let applied = false;
+
+    await assert.rejects(
+      () => syncConvergentProvidersUnlockedImpl.call(
+        subject,
+        basePayload,
+        {
+          jitter: async () => {},
+          now: () => NOW + 10,
+          applyPayload: async (_incoming: SyncPayload, commitReplica: () => Promise<void>) => {
+            applied = true;
+            await commitReplica();
+          },
+        },
+      ),
+      (error: unknown) => (error as { code?: string })?.code === 'SYNC_CANCELLED',
+    );
+
+    assert.equal(applied, false);
+    assert.equal(github.uploads, 0);
+  } finally {
+    encryption.restore();
+  }
+});
