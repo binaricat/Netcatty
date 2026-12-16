@@ -56,6 +56,88 @@ test('macOS default zsh prompt is recognized as an idle prompt', async () => {
   assert.equal(pty.writes.length, 1);
 });
 
+// Reduced from interactive zsh with Powerlevel10k. ZLE reserves the next
+// row, moves back up, prints PS1, then paints RPROMPT from the input cursor.
+const zleStart = '\r\x1b[0m\x1b[J\r\n\x1b[A';
+const zleEnd = '\x1b[K\x1b[?2004h';
+const rightFrame = '\x1b[K\x1b[93C\x1b[90m─╯\x1b[39m\x1b[95D\x1b[?2004h';
+const lean = zleStart + ' ~   main\r\n\x1b[32m❯\x1b[0m ' + zleEnd;
+const classic = zleStart + '╭─  ~     12:14:07 ─╮\r\n╰─\x1b[32m❯\x1b[0m ' + rightFrame;
+const framed = zleStart + '╭─  ~     ✔ ─╮\r\n╰─ ' + rightFrame;
+
+test('ZLE multiline prompts accept empty input with and without a right frame', async () => {
+  for (const [output, expected] of [
+    [lean, ' ~   main\n❯ '],
+    [classic, '╭─  ~     12:14:07 ─╮\n╰─❯ '],
+    [framed, '╭─  ~     ✔ ─╮\n╰─ '],
+    [zleStart + 'build ~/项目\r\n└─$ ' + zleEnd, 'build ~/项目\n└─$ '],
+  ]) {
+    const session = {};
+    for (const ch of output) trackSessionIdlePrompt(session, ch);
+    assert.equal(readyPrompt(session), expected);
+    const pty = new TestPty();
+    const result = await startPtyJob(pty, 'echo OK', {
+      shellKind: 'posix', getReadyPrompt: () => readyPrompt(session), promptWaitTimeoutMs: 5, timeoutMs: 500,
+    }).resultPromise;
+    assert.equal(result.ok, true);
+    assert.equal(pty.writes.length, 1);
+  }
+});
+
+test('ZLE Ctrl-L only restores an empty prompt, never a partially re-echoed draft', () => {
+  for (const osc of [false, true]) {
+    const open = osc ? '\x1b]133;A\x07' : '';
+    const close = osc ? '\x1b]133;B\x07' : '';
+    const body = open + '\r\n\x1b[A╭─  ~     ✔ ─╮\r\n╰─ ' + close;
+    const initial = '\r\x1b[J' + body + rightFrame;
+    const redraw = '\x1b[?25l\x1b[H\x1b[2J\r\r\x1b[A\x1b[0m\x1b[J' + body;
+    const finish = rightFrame.replace('?2004h', '?25h');
+    const empty = {};
+    trackSessionIdlePrompt(empty, initial);
+    trackSessionIdlePrompt(empty, redraw + finish);
+    assert.equal(readyPrompt(empty), osc ? '╰─ ' : '╭─  ~     ✔ ─╮\n╰─ ');
+    const edited = {};
+    trackSessionIdlePrompt(edited, initial + 'draft');
+    for (const ch of redraw + 'draft' + finish) {
+      trackSessionIdlePrompt(edited, ch);
+      assert.equal(readyPrompt(edited), '');
+    }
+  }
+});
+
+test('an unfinished ZLE header cannot match a one-line prompt while it is being painted', () => {
+  for (const marker of ['', '\x1b]133;A\x07']) {
+    const session = {};
+    const header = '\r\x1b[J\x1b[39m' + marker + '\r\n\x1b[A╭─  ~  ';
+    trackSessionIdlePrompt(session, header);
+    assert.equal(readyPrompt(session), '');
+  }
+});
+
+test('partial, edited and non-shell ZLE lookalikes never authorize a write', async () => {
+  for (const output of [
+    lean.slice(zleStart.length), lean.slice(0, -1), lean + ' ', lean + 'ls\b\b',
+    lean + '\x1b[?2004l\r\r\n\r\x1b[Jdquote> ' + zleEnd,
+    classic.replace('95D', '94D'), classic.replace(rightFrame, 'x' + rightFrame),
+    framed.replace(rightFrame, zleEnd), framed.replace('╭─', '  '),
+    classic + 'echo pending\x1b[12D', classic + '\r\nPassword: ',
+    '\x1b[?1049h' + classic, '\x1b]133;C\x07' + lean, '\x1b]133;A;k=s\x07' + classic,
+    zleStart + 'Please enter password:\r\n❯ ' + zleEnd,
+  ]) {
+    const session = {};
+    trackSessionIdlePrompt(session, output);
+    const pty = new TestPty();
+    await startPtyJob(pty, 'echo OK', {
+      shellKind: 'posix', getReadyPrompt: () => readyPrompt(session), promptWaitTimeoutMs: 5, timeoutMs: 500,
+    }).resultPromise;
+    assert.deepEqual(pty.writes, [], JSON.stringify(output));
+  }
+  for (const session of [{ busy: true }, { waitingForInput: true }]) {
+    trackSessionIdlePrompt(session, classic);
+    assert.equal(readyPrompt(session), '');
+  }
+});
+
 test('decorated two-line host prompt is ready for command execution', async () => {
   const pty = new TestPty();
   const session = { _promptTrackTail: '', lastIdlePrompt: '' };
