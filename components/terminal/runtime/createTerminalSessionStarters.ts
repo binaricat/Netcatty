@@ -818,6 +818,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
             ? undefined
             : sftpReuseOptions,
           privateKey: resolveBridgePrivateKeyMaterial(attempt.key),
+          hashicorpVault: ctx.host.hashicorpVault?.enabled ? ctx.host.hashicorpVault : undefined,
           certificate: attempt.key?.certificate,
           publicKey: attempt.key?.publicKey,
           keyId: attempt.key?.id,

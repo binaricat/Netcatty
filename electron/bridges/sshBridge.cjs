@@ -39,6 +39,7 @@ const createProxySocket = (...args) => getProxyUtils().createProxySocket(...args
 const runWhenProxyConnectionReady = (...args) => getProxyUtils().runWhenProxyConnectionReady(...args);
 const attachX11Forwarding = (...args) => require("./x11Forwarding.cjs").attachX11Forwarding(...args);
 const { createPtyOutputBuffer } = require("./ptyOutputBuffer.cjs");
+const hashicorpVault = require("./hashicorpVaultBridge.cjs");
 
 const PREFERRED_KEY_NAMES = ["id_ed25519", "id_ecdsa", "id_rsa", "id_dsa"];
 const SSH_KEY_PATTERN = /^id_[a-z0-9_-]+$/i;
@@ -1125,6 +1126,17 @@ function sendFinalStartFailureExit(event, options, err) {
 }
 
 async function startSSHSessionWithRetries(event, options, pendingDialState) {
+  // HashiCorp Vault key source: the key is fetched in memory per connect and
+  // overrides any locally selected key.
+  if (options.hashicorpVault?.enabled && !options._hashicorpVaultResolved) {
+    const privateKey = await hashicorpVault.fetchPrivateKey(
+      options.hashicorpVault,
+      options.hostname,
+      options.username,
+    );
+    options = { ...options, privateKey, passphrase: undefined, _hashicorpVaultResolved: true };
+  }
+
   let retryableEncryptedKeys = [];
   let loadedRetryableEncryptedKeys = false;
   let shouldSuppressInitialAuthExit = false;
@@ -1159,6 +1171,33 @@ async function startSSHSessionWithRetries(event, options, pendingDialState) {
     });
   } catch (err) {
     const isAuthError = isStartAuthError(err);
+
+    // Keys can rotate in Vault. On a target-side publickey rejection, renew the
+    // token, re-read the key, and retry once.
+    if (
+      isAuthError
+      && options.hashicorpVault?.enabled
+      && !options._hashicorpVaultRefreshed
+      && !err?.isJumpHostAuthError
+    ) {
+      try {
+        const privateKey = await hashicorpVault.refreshPrivateKey(
+          options.hashicorpVault,
+          options.hostname,
+          options.username,
+        );
+        log("Vault key refreshed after auth failure; retrying", { hostname: options.hostname });
+        return await startSSHSessionWithRetries(event, {
+          ...options,
+          privateKey,
+          passphrase: undefined,
+          _hashicorpVaultRefreshed: true,
+        }, pendingDialState);
+      } catch (refreshErr) {
+        console.warn("[SSH] Vault key refresh failed:", refreshErr?.message);
+        throw refreshErr;
+      }
+    }
 
     if (isAuthError) {
       let authErrorSource = err;

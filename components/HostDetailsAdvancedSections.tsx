@@ -383,6 +383,57 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
           )}
         </HostDetailsSection>
 
+        {/* HashiCorp Vault key source */}
+        <HostDetailsSection
+          icon={<KeyRound size={14} className="text-muted-foreground" />}
+          title={t("hostDetails.section.hashicorpVault")}
+        >
+          <ToggleRow
+            label={t("hostDetails.hashicorpVault")}
+            hint={t("hostDetails.hashicorpVault.desc")}
+            enabled={!!form.hashicorpVault?.enabled}
+            onToggle={() => setForm((previous: typeof form) => ({
+              ...previous,
+              hashicorpVault: {
+                ...previous.hashicorpVault,
+                enabled: !previous.hashicorpVault?.enabled,
+              },
+            }))}
+          />
+          {form.hashicorpVault?.enabled && (
+            <>
+              <HostDetailsSettingRow
+                label={t("hostDetails.hashicorpVault.address")}
+                hint={t("hostDetails.hashicorpVault.address.desc")}
+              >
+                <Input
+                  className="h-8 w-56 font-mono text-xs"
+                  placeholder="https://vault.example.com"
+                  value={form.hashicorpVault?.address ?? ""}
+                  onChange={(event) => setForm((previous: typeof form) => ({
+                    ...previous,
+                    hashicorpVault: { ...previous.hashicorpVault, enabled: true, address: event.target.value || undefined },
+                  }))}
+                />
+              </HostDetailsSettingRow>
+              <HostDetailsSettingRow
+                label={t("hostDetails.hashicorpVault.secretPath")}
+                hint={t("hostDetails.hashicorpVault.secretPath.desc")}
+              >
+                <Input
+                  className="h-8 w-56 font-mono text-xs"
+                  placeholder="ics-identity/ssh/<host>/<user>"
+                  value={form.hashicorpVault?.secretPath ?? ""}
+                  onChange={(event) => setForm((previous: typeof form) => ({
+                    ...previous,
+                    hashicorpVault: { ...previous.hashicorpVault, enabled: true, secretPath: event.target.value || undefined },
+                  }))}
+                />
+              </HostDetailsSettingRow>
+            </>
+          )}
+        </HostDetailsSection>
+
         {/* Agent Forwarding */}
         <HostDetailsSection
           icon={<Forward size={14} className="text-muted-foreground" />}

@@ -91,6 +91,13 @@ declare global {
     algorithmOverrides?: import("./domain/models").HostAlgorithmOverrides;
   }
 
+  interface HashicorpVaultConfig {
+    enabled: boolean;
+    address?: string;
+    oidcPath?: string;
+    secretPrefix?: string;
+  }
+
   interface NetcattySSHOptions {
     keyLabel?: string;
     sessionId?: string;
@@ -104,6 +111,7 @@ declare global {
     password?: string;
     totp?: NetcattyTotpConfig;
     privateKey?: string;
+    hashicorpVault?: HashicorpVaultConfig;
     // Optional OpenSSH user certificate
     certificate?: string;
     publicKey?: string; // OpenSSH public key line
