@@ -224,6 +224,34 @@ test('chat rename and same-message completion merge independently with mixed-ver
   assert.equal(mergeAiSessionLists([versionedPartial], [versioned])[0].title, 'Renamed');
 });
 
+test('a newer clocked shorter reply is not overwritten by an older unversioned longer prefix copy', () => {
+  const newerLocal = session('chat', 300, [
+    { ...msg('reply', 1), role: 'assistant' as const, content: 'Ready', updatedAt: 300 },
+  ]);
+  const olderLegacy = session('chat', 200, [
+    { ...msg('reply', 1), role: 'assistant' as const, content: 'Ready to continue...' },
+  ]);
+  for (const [a, b] of [[newerLocal, olderLegacy], [olderLegacy, newerLocal]]) {
+    const [merged] = mergeAiSessionLists([a], [b]);
+    assert.equal(merged.messages[0].content, 'Ready');
+    assert.equal(merged.messages[0].updatedAt, 300);
+  }
+
+  // Symmetric case: clocked message on the older-session side whose message revision
+  // is still strictly newer than the legacy session timestamp.
+  const newerClockedOnOlderSession = session('chat', 200, [
+    { ...msg('reply', 1), role: 'assistant' as const, content: 'Ready', updatedAt: 350 },
+  ]);
+  const olderLegacyNewerSession = session('chat', 300, [
+    { ...msg('reply', 1), role: 'assistant' as const, content: 'Ready to continue...' },
+  ]);
+  for (const [a, b] of [[newerClockedOnOlderSession, olderLegacyNewerSession], [olderLegacyNewerSession, newerClockedOnOlderSession]]) {
+    const [merged] = mergeAiSessionLists([a], [b]);
+    assert.equal(merged.messages[0].content, 'Ready');
+    assert.equal(merged.messages[0].updatedAt, 350);
+  }
+});
+
 test('an explicit backup replacement does not re-import turns from the older generation', () => {
   const old = session('chat', 800, [msg('before-backup', 1), msg('after-backup', 2)]);
   const restored = { ...session('chat', 100, [msg('before-backup', 1)]), historyReset: { at: 900, id: 'restore' } };

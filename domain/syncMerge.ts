@@ -630,6 +630,7 @@ function mergeAiMessage(
   earlier: MergeableAiMessage,
   later: MergeableAiMessage,
   base?: MergeableAiMessage,
+  olderUpdatedAt = 0,
   newerUpdatedAt = 0,
   sessionTimestampsEqual = false,
 ): MergeableAiMessage {
@@ -640,11 +641,17 @@ function mergeAiMessage(
     preferred = earlierRevision > laterRevision ? earlier : later;
   } else if (earlier.content !== later.content) {
     // Legacy replicas did not version messages. A title edit on that replica
-    // must not make its unfinished copy of a reply win.
+    // must not make its unfinished copy of a reply win, but a known message
+    // revision that is strictly newer than the legacy session's timestamp
+    // takes precedence over the prefix-length completion heuristic.
     const earlierText = earlier.content ?? '';
     const laterText = later.content ?? '';
     if (base && (base.content === earlier.content || base.content === later.content)) {
       preferred = base.content === later.content ? earlier : later;
+    } else if (earlierRevision === undefined && laterRevision !== undefined && laterRevision > olderUpdatedAt) {
+      preferred = later;
+    } else if (laterRevision === undefined && earlierRevision !== undefined && earlierRevision > newerUpdatedAt) {
+      preferred = earlier;
     } else if (earlierText.startsWith(laterText) || laterText.startsWith(earlierText)) {
       preferred = earlierText.length > laterText.length ? earlier : later;
     } else if (earlierRevision !== laterRevision) {
@@ -695,7 +702,14 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
       const existing = seen.get(key);
       const attachmentSource = attachmentSources?.get(key);
       seen.set(key, existing
-        ? mergeAiMessage(existing, message, baseMessages.get(key), newer.updatedAt ?? 0, sessionTimestampsEqual)
+        ? mergeAiMessage(
+          existing,
+          message,
+          baseMessages.get(key),
+          older.updatedAt ?? 0,
+          newer.updatedAt ?? 0,
+          sessionTimestampsEqual,
+        )
         : attachmentSource ? retainAvailableAttachments(message, attachmentSource) : message);
     }
   }
