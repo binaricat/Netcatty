@@ -185,3 +185,102 @@ test("syncAllProvidersImpl rolls back preferCloud peer fan-out base and anchor w
     EncryptionService.encryptPayload = originalEncrypt;
   }
 });
+
+test("syncToProviderImpl fails closed when cancellation rollback ownership read fails and recovers before next sync", async () => {
+  const originalDecrypt = EncryptionService.decryptPayload;
+  const originalEncrypt = EncryptionService.encryptPayload;
+  const remote = payload("remote-only");
+  const preMergeBase = payload("base");
+  EncryptionService.decryptPayload = async () => remote;
+  EncryptionService.encryptPayload = async () => remoteFile("github", 4, 400);
+  const controller = new AbortController();
+  let storedBase: SyncPayload | null = preMergeBase;
+  let storageReadable = true;
+  let conflictChecks = 0;
+  const clearedAnchors: string[] = [];
+  const kvStore = new Map<string, unknown>();
+  try {
+    const subject = {
+      masterPassword: "pw",
+      adapters: new Map(),
+      providerDecryptSeq: { github: 0 },
+      activeSyncAbortSignal: controller.signal,
+      state: {
+        securityState: "UNLOCKED",
+        providers: { github: { provider: "github", status: "connected" } },
+        syncStrategy: "smartMerge",
+        syncState: "IDLE",
+        lastError: null as string | null,
+        localVersion: 3,
+        deviceId: "local",
+        deviceName: "Local",
+        currentConflict: null,
+      },
+      getConnectedAdapter: async () => ({}),
+      checkProviderConflict: async () => {
+        conflictChecks += 1;
+        return { conflict: true, remoteFile: remoteFile("github", 3, 300) };
+      },
+      loadSyncBase: async () => {
+        if (!storageReadable) throw new Error("IndexedDB unavailable");
+        return storedBase;
+      },
+      saveSyncBase: async (incoming: SyncPayload) => {
+        if (!storageReadable) throw new Error("IndexedDB unavailable");
+        storedBase = incoming;
+      },
+      saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+      loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+      removeFromStorage: (key: string) => { kvStore.delete(key); },
+      clearSyncAnchor: (provider: string) => { clearedAnchors.push(provider); },
+      loadProviderConnection: () => undefined,
+      syncBaseKey: (provider: string) => "base:" + provider,
+      convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+      updateProviderStatus: (provider: CloudProvider, status: string, error?: string) => {
+        subject.state.providers[provider] = { ...subject.state.providers[provider], status, error } as never;
+      },
+      notifyStateChange: () => {},
+      emit: () => {},
+      exitBlockedState: () => {},
+      addSyncHistoryEntry: () => {},
+      uploadToProvider: async (_provider: CloudProvider, _adapter: unknown, _file: SyncedFile, payloadForBase: SyncPayload) => {
+        storedBase = payloadForBase;
+        // Simulate IDB becoming unreadable right as Stop cancels the run.
+        storageReadable = false;
+        controller.abort(createSyncCancelledError());
+        return { success: true, provider: "github", action: "upload" };
+      },
+    };
+
+    // Run 1: Stop lands while IDB ownership read fails -> must fail closed.
+    const first = await syncToProviderImpl.call(subject as never, "github", payload("local"));
+    assert.equal(first.cancelled, true);
+    assert.match(first.error ?? "", /rollback failed/i);
+    assert.equal(subject.state.syncState, "ERROR");
+
+    // Run 2: Retry while IDB is still unavailable -> blocked before conflict check.
+    subject.activeSyncAbortSignal = new AbortController().signal;
+    const blocked = await syncToProviderImpl.call(subject as never, "github", payload("local"));
+    assert.equal(blocked.success, false);
+    assert.match(blocked.error ?? "", /rollback failed/i);
+    assert.equal(conflictChecks, 1, "must not inspect or merge while pending rollback cannot recover");
+
+    // Run 3: IDB recovers -> pending rollback restores preMergeBase and clears anchor before sync proceeds.
+    storageReadable = true;
+    subject.uploadToProvider = async () => ({ success: true, provider: "github", action: "upload" });
+    let baseSeenByMerge: SyncPayload | null = null;
+    const origLoad = subject.loadSyncBase;
+    subject.loadSyncBase = async () => {
+      const value = await origLoad();
+      baseSeenByMerge = value;
+      return value;
+    };
+    const recovered = await syncToProviderImpl.call(subject as never, "github", payload("local"));
+    assert.equal(recovered.success, true);
+    assert.equal(baseSeenByMerge, preMergeBase, "recovered sync must merge against restored preMergeBase");
+    assert.deepEqual(clearedAnchors, ["github"]);
+  } finally {
+    EncryptionService.decryptPayload = originalDecrypt;
+    EncryptionService.encryptPayload = originalEncrypt;
+  }
+});

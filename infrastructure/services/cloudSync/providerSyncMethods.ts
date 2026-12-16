@@ -8,7 +8,7 @@ import { stripSyncPayloadEncryptedCredentials, healPoisonedSecretsForMerge } fro
 import { summarizeSyncChanges, withSyncReliabilityMeta } from '../../../domain/syncReliability';
 import { detectSuspiciousShrink, type ShrinkFinding } from '../../../domain/syncGuards';
 import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction } from '../../../domain/syncStrategy';
-import { assertConvergentSyncWriteCompatible, cloudSyncPayloadsEqual } from '../../../domain/convergentSync';
+import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
 import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
@@ -25,11 +25,11 @@ import type {
 } from '../../../domain/sync';
 import { isConditionalWriteConflictError } from '../adapters/encryptedObjectStorageBridge';
 import {
-  isSameProviderForRollback,
   providerConnectionIdentity,
+  reconcilePendingCancellationRollbackImpl,
+  rollbackCancelledProviderBaseImpl,
   tryAcceptIdenticalRemoteImpl,
 } from './syncAllStorageMethods';
-import { clearProviderMergeStateImpl } from './authMethods';
 
 function getSyncSecurityGeneration(manager: any): number | undefined {
   return typeof manager.getSyncSecurityGeneration === 'function'
@@ -486,6 +486,7 @@ export async function syncToProviderImpl(this: any,
     let mergeWrittenBaseForRollback: SyncPayload | null = null;
 
     try {
+      await reconcilePendingCancellationRollbackImpl.call(this, provider);
       // 1. Check for conflict. `checkProviderConflict` throws on
       // inspect failure, which the outer try/catch routes to the
       // SYNC_ERROR path — so we never reach the upload branch with an
@@ -740,58 +741,35 @@ export async function syncToProviderImpl(this: any,
         // before Stop lands. Settings skips the local apply for a cancelled
         // run, so restore the pre-merge state: otherwise the retained base
         // makes remote-only records look deleted locally on the next retry.
-        const matchesRollback = () => isSameProviderForRollback(
-          this.state.providers[provider],
-          initialConnection,
-          adapter.resourceId,
-        );
+        let rollbackError: string | null = null;
         if (
           mergeBaseForRollback !== undefined
           && mergeWrittenBaseForRollback !== null
-          && matchesRollback()
         ) {
-          const currentBase = await this.loadSyncBase(provider);
-          const isOwnedByCancelledRun = Boolean(
-            currentBase
-            && currentBase.syncedAt === mergeWrittenBaseForRollback.syncedAt
-            && cloudSyncPayloadsEqual(currentBase, mergeWrittenBaseForRollback),
-          );
-          if (isOwnedByCancelledRun) {
-            const assertSameConnection = () => {
-              if (!matchesRollback()) {
-                throw new Error('Provider connection changed during cancellation rollback');
-              }
-            };
-            try {
-              if (mergeBaseForRollback) {
-                await this.saveSyncBase(mergeBaseForRollback, provider, assertSameConnection);
-                assertSameConnection();
-                this.clearSyncAnchor?.(provider);
-              } else {
-                assertSameConnection();
-                await clearProviderMergeStateImpl.call(this, provider);
-              }
-            } catch {
-              // If restoring the old base failed (e.g. quota/IndexedDB error),
-              // invalidate the unapplied merged base ONLY if it is still the
-              // exact base written by THIS cancelled run. If a peer window
-              // committed a newer baseline (e.g. causing saveSyncBase CAS to
-              // reject), preserve the peer's newer baseline untouched.
-              if (matchesRollback()) {
-                const latestBase = await this.loadSyncBase(provider).catch(() => null);
-                const stillOwnedByCancelledRun = Boolean(
-                  latestBase
-                  && latestBase.syncedAt === mergeWrittenBaseForRollback.syncedAt
-                  && cloudSyncPayloadsEqual(latestBase, mergeWrittenBaseForRollback),
-                );
-                if (stillOwnedByCancelledRun) {
-                  await clearProviderMergeStateImpl.call(this, provider).catch(() => {
-                    this.clearSyncAnchor?.(provider);
-                  });
-                }
-              }
-            }
+          const rollbackOutcome = await rollbackCancelledProviderBaseImpl.call(this, {
+            provider,
+            prevBase: mergeBaseForRollback,
+            writtenBase: mergeWrittenBaseForRollback,
+            initialConnection,
+            resourceId: adapter.resourceId,
+          });
+          if (!rollbackOutcome.ok) {
+            rollbackError = rollbackOutcome.error;
           }
+        }
+        if (rollbackError) {
+          this.state.syncState = 'ERROR';
+          this.state.lastError = rollbackError;
+          this.updateProviderStatus(provider, 'error', rollbackError);
+          this.emit({ type: 'SYNC_ERROR', provider, error: rollbackError });
+          this.notifyStateChange();
+          return {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+            error: rollbackError,
+          };
         }
         this.state.syncState = 'IDLE';
         this.state.lastError = null;
