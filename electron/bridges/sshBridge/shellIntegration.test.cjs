@@ -18,11 +18,13 @@ function exercisePty(pty, binary, home, env) {
     const session = {};
     let output = "";
     let sent = false;
+    let finished = false;
     const timer = setTimeout(() => {
       reject(new Error("Shell integration timed out: " + JSON.stringify(output.slice(-800))));
       terminal.kill();
     }, 6000);
     terminal.onData(chunk => {
+      if (finished) return;
       output += chunk;
       trackSessionIdlePrompt(session, chunk);
       // Respond to fish's initial terminal capability query.
@@ -33,13 +35,14 @@ function exercisePty(pty, binary, home, env) {
         sent = true;
         terminal.write("echo result'-ok'\r");
       } else {
-        clearTimeout(timer);
-        resolve(output);
+        finished = true;
         terminal.kill();
       }
     });
     terminal.onExit(() => {
       clearTimeout(timer);
+      // Wait for the shell to finish writing history before removing HOME.
+      if (finished) return resolve(output);
       reject(new Error("Shell exited before returning to an idle prompt: " + JSON.stringify(output.slice(-800))));
     });
   });
@@ -47,6 +50,14 @@ function exercisePty(pty, binary, home, env) {
 
 for (const [shell, profile, config, extra] of [
   ["zsh", ".zshrc", "PROMPT=$'custom header\\ncustom λ '\n"],
+  ["zsh", ".zshrc", [
+    "autoload -Uz add-zle-hook-widget",
+    "user_line_init() { printf '\\033]0;user-line-init\\a' }",
+    "add-zle-hook-widget line-init user_line_init",
+    "render_prompt() { PROMPT=$'custom header\\ncustom λ ' }",
+    "precmd_functions+=(render_prompt)",
+    "",
+  ].join("\n"), "dynamic precmd prompt"],
   ["zsh", "other dir/.zshrc", "PROMPT='custom λ '\n", "ZDOTDIR"],
   ["bash", ".bash_profile", "PS1='custom λ '\n"],
   ["fish", ".config/fish/config.fish", "function fish_prompt; printf 'custom λ '; end\n"],
@@ -69,6 +80,11 @@ for (const [shell, profile, config, extra] of [
     assert.equal(readFileSync(file, "utf8"), config);
     assert.ok(!readdirSync(home).some(name => name.startsWith("netcatty-")));
     assert.equal(output.match(/\x1b\]133;B/g)?.length, 2, JSON.stringify(output));
+    if (extra === "dynamic precmd prompt") {
+      assert.match(output, /user-line-init\x07\x1b\]133;B/);
+      assert.deepEqual(Array.from(output.matchAll(/\x1b\]133;([ABCD])/g), m => m[1]),
+        ["D", "A", "B", "C", "D", "A", "B"]);
+    }
     assert.match(output, /\x1b\]133;D/);
     // PS0 is only expanded by Bash 4.4 and newer.
     if (shell !== "bash") assert.match(output, /\x1b\]133;C/);

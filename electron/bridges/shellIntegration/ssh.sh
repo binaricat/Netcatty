@@ -19,6 +19,13 @@ if [[ -r ${ZDOTDIR-$HOME}/.zshenv ]]; then
 fi
 
 __netcatty_preexec() { builtin printf '\033]133;C\a' }
+__netcatty_line_init() {
+  add-zle-hook-widget -d line-init __netcatty_line_init
+  if [[ $CONTEXT == start && -z $BUFFER ]]; then
+    builtin printf '\033]133;B\a'
+  fi
+  return 0
+}
 __netcatty_precmd() {
   local rc=$?
   # Powerlevel10k owns transient prompts and asynchronous redraws.
@@ -29,6 +36,18 @@ __netcatty_precmd() {
     return 0
   fi
   builtin printf '\033]133;D;%d\a' "$rc"
+  if [[ ${precmd_functions[-1]} != __netcatty_precmd ]]; then
+    # Hooks added by .zshrc may replace PROMPT. Move behind them for
+    # subsequent prompts. Zsh already took a snapshot for this iteration,
+    # so mark the first input boundary when ZLE finishes drawing it.
+    precmd_functions=("${(@)precmd_functions:#__netcatty_precmd}" __netcatty_precmd)
+    if [[ -o zle && $PROMPT != *']133;A'* ]] &&
+       autoload -Uz add-zle-hook-widget &&
+       add-zle-hook-widget line-init __netcatty_line_init 2>/dev/null; then
+      builtin printf '\033]133;A\a'
+      return 0
+    fi
+  fi
   if [[ $PROMPT != *']133;A'* ]]; then
     PROMPT=$'%{\033]133;A\a%}'"$PROMPT"$'%{\033]133;B\a%}'
   fi
