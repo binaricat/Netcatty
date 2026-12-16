@@ -60,12 +60,7 @@ import { draftsByScopeEqualIgnoringComposerText, selectDraftForAgentSwitch } fro
 import { MAX_AI_CHAT_ATTACHMENT_BYTES } from '../application/state/useFileUpload';
 import { latestAIActiveSessionMapSnapshot, latestAISessionsSnapshot } from '../application/state/aiStateSnapshots';
 import { sanitizeContextWindow } from '../infrastructure/ai/contextCompaction';
-import {
-  buildHandoffVaultNote,
-  formatHandoffDraftPrompt,
-  generateSessionHandoffSummary,
-} from '../infrastructure/ai/sessionHandoff';
-import { getNotesActions, getNotesSnapshot } from '../application/state/notesStore';
+import { useSessionHandoff, type HandoffExecutionOutcome } from '../application/state/useSessionHandoff';
 import {
   buildPromptWithTerminalSelectionAttachments,
   isInlineTextAttachment,
@@ -373,7 +368,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const scopeKey = `${scopeType}:${scopeTargetId ?? ''}`;
 
   const [showHistory, setShowHistory] = useState(false);
-  const [isGeneratingHandoff, setIsGeneratingHandoff] = useState(false);
   // Inline system-style note above the composer (e.g. `/chats` listing).
   // Panel-command output, never agent content.
   const [panelCommandNote, setPanelCommandNote] = useState<string | null>(null);
@@ -1101,14 +1095,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     && !isStreaming
     && Boolean(effectiveActiveProvider)
     && Boolean(effectiveActiveModelId.trim());
-
-  const canHandoff = Boolean(
-    activeSession
-    && activeSession.messages.length > 0
-    && !isStreaming
-    && !isSending
-    && !isGeneratingHandoff,
-  );
 
   // Undo last turn: offered only at a safe boundary (never inside a compacted
   // prefix, never between an assistant tool call and its result).
@@ -2152,130 +2138,77 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     webSearchConfig,
   ]);
 
-  const handleHandoff = useCallback(async (mode: 'new-chat' | 'save-note' = 'new-chat') => {
-    const session = activeSessionRef.current;
-    if (!session || session.messages.length === 0 || isStreaming || isSending || isGeneratingHandoff) {
+  const applyHandoffDraft = useCallback((draft: AIDraft) => {
+    clearScopeDraft();
+    pendingComposerTextRef.current = draft.text;
+    currentDraftRef.current = draft;
+    updateScopeDraft(draft.agentId, () => draft);
+    showScopeDraftView();
+    setShowHistory(false);
+    setComposerValueRevision((rev) => rev + 1);
+  }, [clearScopeDraft, showScopeDraftView, updateScopeDraft]);
+
+  const handleHandoffOutcome = useCallback((outcome: HandoffExecutionOutcome) => {
+    if (outcome.status === 'note-unavailable') {
+      toast.warning(t('ai.chat.handoffNoteUnavailable'));
       return;
     }
-
-    const sourceEpoch = sendEpochRef.current;
-    setIsGeneratingHandoff(true);
-    try {
-      const summaryProvider = effectiveActiveProvider && effectiveActiveModelId.trim()
-        ? { ...effectiveActiveProvider, defaultModel: effectiveActiveModelId.trim() }
-        : providers.find((provider) => provider.enabled && provider.defaultModel?.trim()) ?? null;
-
-      const generated = await generateSessionHandoffSummary(session, {
-        config: summaryProvider,
-        language: resolvedLocale,
-      });
-      const now = Date.now();
-      let linkedNoteId = session.handoffSummary?.noteId;
-      let linkedNoteTitle: string | undefined;
-
-      if (mode === 'save-note') {
-        const notesActions = getNotesActions();
-        if (!notesActions) {
-          toast.warning(t('ai.chat.handoffNoteUnavailable'));
-          return;
-        }
-        const existingNotes = [...getNotesSnapshot().notes];
-        const existingNote = linkedNoteId
-          ? existingNotes.find((note) => note.id === linkedNoteId)
-          : undefined;
-        const savedNote = buildHandoffVaultNote({
-          session,
-          summary: generated.content,
-          existingNote,
-          now,
-        });
-        const nextNotes = existingNote
-          ? existingNotes.map((note) => (note.id === existingNote.id ? savedNote : note))
-          : [savedNote, ...existingNotes];
-        notesActions.updateNotes(nextNotes);
-        linkedNoteId = savedNote.id;
-        linkedNoteTitle = savedNote.title;
-      } else if (linkedNoteId) {
-        linkedNoteTitle = getNotesSnapshot().notes.find((note) => note.id === linkedNoteId)?.title;
-      }
-
-      updateSessionHandoffSummary?.(session.id, {
-        content: generated.content,
-        createdAt: now,
-        source: generated.source,
-        ...(linkedNoteId ? { noteId: linkedNoteId } : {}),
-      });
-
-      if (mode === 'save-note') {
-        toast.success(
-          t('ai.chat.handoffNoteSaved').replace('{title}', linkedNoteTitle || session.title || t('ai.chat.untitled')),
-        );
-        return;
-      }
-
-      // If the user switched away from this session/scope while the summary
-      // was generating, keep the summary persisted on the source session
-      // without clobbering the newly focused composer.
-      if (sendEpochRef.current !== sourceEpoch || activeSessionRef.current?.id !== session.id) {
-        return;
-      }
-
-      const handoffPrompt = formatHandoffDraftPrompt({
-        sourceSessionTitle: session.title,
-        sourceSessionId: session.id,
-        summary: generated.content,
-        noteTitle: linkedNoteTitle,
-      });
-
-      clearScopeDraft();
-      pendingComposerTextRef.current = handoffPrompt;
-      currentDraftRef.current = {
-        text: handoffPrompt,
-        agentId: currentAgentId,
-        attachments: [],
-        selectedUserSkillSlugs: [],
-        handoffFromSessionId: session.id,
-        handoffFromSessionTitle: session.title,
-        updatedAt: now,
-      };
-      updateScopeDraft(currentAgentId, () => ({
-        text: handoffPrompt,
-        agentId: currentAgentId,
-        attachments: [],
-        selectedUserSkillSlugs: [],
-        handoffFromSessionId: session.id,
-        handoffFromSessionTitle: session.title,
-        updatedAt: now,
-      }));
-      showScopeDraftView();
-      setShowHistory(false);
-      setComposerValueRevision((rev) => rev + 1);
+    if (outcome.status === 'note-write-failed') {
+      toast.error(t('ai.chat.handoffNoteSaveFailed'));
+      return;
+    }
+    if (outcome.status === 'note-saved') {
       toast.success(
-        generated.source === 'llm'
+        t('ai.chat.handoffNoteSaved').replace('{title}', outcome.noteTitle || t('ai.chat.untitled')),
+      );
+      return;
+    }
+    if (outcome.status === 'preserved-composer') {
+      toast.info(t('ai.chat.handoffPreservedComposer'));
+      return;
+    }
+    if (outcome.status === 'draft-ready') {
+      toast.success(
+        outcome.source === 'llm'
           ? t('ai.chat.handoffReadyLlm')
           : t('ai.chat.handoffReadyLocal'),
       );
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') return;
-      toast.error(t('ai.chat.handoffFailed'));
-    } finally {
-      setIsGeneratingHandoff(false);
     }
-  }, [
-    clearScopeDraft,
+  }, [t]);
+
+  const handleHandoffError = useCallback(() => {
+    toast.error(t('ai.chat.handoffFailed'));
+  }, [t]);
+
+  const getHandoffComposerText = useCallback(
+    () => pendingComposerTextRef.current ?? currentDraftRef.current?.text ?? '',
+    [],
+  );
+
+  const { isGeneratingHandoff, handleHandoff } = useSessionHandoff({
+    activeSessionRef,
+    sendEpochRef,
+    getComposerText: getHandoffComposerText,
     currentAgentId,
-    effectiveActiveModelId,
     effectiveActiveProvider,
-    isGeneratingHandoff,
-    isSending,
-    isStreaming,
+    effectiveActiveModelId,
     providers,
     resolvedLocale,
-    showScopeDraftView,
-    t,
-    updateScopeDraft,
+    isStreaming,
+    isSending,
     updateSessionHandoffSummary,
-  ]);
+    applyHandoffDraft,
+    onOutcome: handleHandoffOutcome,
+    onError: handleHandoffError,
+  });
+
+  const canHandoff = Boolean(
+    activeSession
+    && activeSession.messages.length > 0
+    && !isStreaming
+    && !isSending
+    && !isGeneratingHandoff,
+  );
 
   const handleSteer = useCallback(async () => {
     const sessionId = activeSessionRef.current?.id;

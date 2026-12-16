@@ -69,27 +69,48 @@ function cleanMessageContent(message: Pick<ChatMessage, 'content'>): string {
   return redactSecretsForModel(markdown).trim();
 }
 
+const DENIED_TOOL_RESULT_RE = /\b(?:denied|rejected|declined|blocked|not allowed|observer mode|permission denied)\b/i;
+
 function extractToolActionSummary(message: ChatMessage): string[] {
   const items: string[] = [];
+  const resultsByCallId = new Map<string, NonNullable<ChatMessage['toolResults']>[number]>();
+  for (const result of message.toolResults ?? []) {
+    if (result?.toolCallId) {
+      resultsByCallId.set(result.toolCallId, result);
+    }
+  }
   for (const call of message.toolCalls ?? []) {
     const name = call?.name || 'tool';
     const args = call?.arguments ?? {};
     const cmd = typeof args.command === 'string' ? args.command.trim() : '';
     const path = typeof args.path === 'string' ? args.path.trim() : '';
-    if (cmd) {
-      items.push(`\`${truncateText(cmd.replace(/\s+/g, ' '), 120)}\``);
-    } else if (path) {
-      items.push(`${name}: \`${truncateText(path, 120)}\``);
-    } else {
-      items.push(name);
+    const result = call?.id ? resultsByCallId.get(call.id) : undefined;
+    const resultContent = typeof result?.content === 'string' ? result.content : '';
+    let outcomePrefix = '';
+    if (result && (DENIED_TOOL_RESULT_RE.test(resultContent))) {
+      outcomePrefix = '[denied] ';
+    } else if (result?.isError) {
+      outcomePrefix = '[failed] ';
     }
+    let rawEntry: string;
+    if (cmd) {
+      rawEntry = `${outcomePrefix}\`${truncateText(cmd.replace(/\s+/g, ' '), 120)}\``;
+    } else if (path) {
+      rawEntry = `${outcomePrefix}${name}: \`${truncateText(path, 120)}\``;
+    } else {
+      rawEntry = `${outcomePrefix}${name}`;
+    }
+    items.push(redactSecretsForModel(rawEntry));
   }
   for (const activity of message.agentActivities ?? []) {
     const label = typeof activity?.label === 'string' ? activity.label.trim() : '';
     const detail = typeof activity?.detail === 'string' ? activity.detail.trim() : '';
+    const statusPrefix = activity?.status === 'error' || activity?.status === 'cancelled'
+      ? `[${activity.status}] `
+      : '';
     const combined = detail ? `${label}: ${detail}` : label;
     if (combined) {
-      items.push(truncateText(combined.replace(/\s+/g, ' '), 120));
+      items.push(redactSecretsForModel(`${statusPrefix}${truncateText(combined.replace(/\s+/g, ' '), 120)}`));
     }
   }
   return items;
@@ -153,7 +174,7 @@ export function buildLocalHandoffSummary(
 
   if (toolActions.length > 0) {
     const capped = toolActions.slice(-MAX_LOCAL_COMMANDS);
-    sections.push(`### Key Tools / Commands Executed\n${capped.map((entry) => `- ${entry}`).join('\n')}`);
+    sections.push(`### Key Tools / Commands\n${capped.map((entry) => `- ${entry}`).join('\n')}`);
   }
 
   sections.push('### Next Steps\n- Review the context above and continue from the latest state.');

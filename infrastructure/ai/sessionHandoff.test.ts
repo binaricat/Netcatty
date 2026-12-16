@@ -53,8 +53,69 @@ test('buildLocalHandoffSummary extracts goal, recent requests, findings, and too
   assert.match(summary, /incremental shard uploads/);
   assert.match(summary, /### Latest Findings & Progress/);
   assert.match(summary, /Range probe avoids full readback/);
-  assert.match(summary, /### Key Tools \/ Commands Executed/);
+  assert.match(summary, /### Key Tools \/ Commands/);
   assert.match(summary, /tail -n 50 \/var\/log\/webdav\.log/);
+});
+
+test('buildLocalHandoffSummary and LLM transcript redact tool secrets and mark denied/failed tools', async () => {
+  const secretToken = 'sk-proj-1234567890abcdef1234567890abcdef';
+  const session = makeSession({
+    messages: [
+      {
+        id: 'm1',
+        role: 'user',
+        content: 'Check API endpoint and clean up logs.',
+        timestamp: 1_000,
+      },
+      {
+        id: 'm2',
+        role: 'assistant',
+        content: 'Attempted API check and cleanup.',
+        toolCalls: [
+          {
+            id: 'tc-secret',
+            name: 'terminal_execute',
+            arguments: { command: `curl -H "Authorization: Bearer ${secretToken}" https://api.example.com` },
+          },
+          {
+            id: 'tc-denied',
+            name: 'terminal_execute',
+            arguments: { command: 'rm -rf /tmp/old-logs' },
+          },
+        ],
+        toolResults: [
+          { toolCallId: 'tc-secret', content: '200 OK', isError: false },
+          { toolCallId: 'tc-denied', content: 'Command denied by user in Confirm mode', isError: true },
+        ],
+        timestamp: 2_000,
+      },
+    ],
+  });
+
+  const localSummary = buildLocalHandoffSummary(session);
+  assert.doesNotMatch(localSummary, new RegExp(secretToken));
+  assert.match(localSummary, /\[denied\] `rm -rf \/tmp\/old-logs`/);
+
+  const config: ProviderConfig = {
+    id: 'p1',
+    providerId: 'openai',
+    name: 'OpenAI',
+    apiKey: 'sk-test',
+    defaultModel: 'gpt-4o-mini',
+    enabled: true,
+  };
+  let capturedPrompt = '';
+  await generateSessionHandoffSummary(session, {
+    config,
+    createModelImpl: () => ({} as never),
+    generateTextImpl: (async (args: { prompt?: string }) => {
+      capturedPrompt = args.prompt ?? '';
+      return { text: '### Goal\nChecked API.' };
+    }) as never,
+    privacyBridge: undefined,
+  });
+  assert.doesNotMatch(capturedPrompt, new RegExp(secretToken));
+  assert.match(capturedPrompt, /\[denied\] `rm -rf \/tmp\/old-logs`/);
 });
 
 test('generateSessionHandoffSummary falls back to local extraction when no provider is configured', async () => {

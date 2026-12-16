@@ -1,0 +1,245 @@
+import { useCallback, useState, type MutableRefObject } from 'react';
+import type {
+  AIDraft,
+  AISession,
+  AISessionHandoffSummary,
+  ProviderConfig,
+} from '../../infrastructure/ai/types';
+import {
+  buildHandoffVaultNote,
+  formatHandoffDraftPrompt,
+  generateSessionHandoffSummary,
+} from '../../infrastructure/ai/sessionHandoff';
+import { getNotesActions, getNotesSnapshot } from './notesStore';
+
+export type HandoffActionMode = 'new-chat' | 'save-note';
+
+export type HandoffExecutionOutcome =
+  | { status: 'skipped' }
+  | { status: 'aborted' }
+  | { status: 'note-unavailable' }
+  | { status: 'note-write-failed' }
+  | { status: 'note-saved'; noteId: string; noteTitle: string; source: 'llm' | 'local' }
+  | { status: 'preserved-composer'; source: 'llm' | 'local' }
+  | { status: 'draft-ready'; source: 'llm' | 'local' };
+
+export interface RunSessionHandoffDeps {
+  session: AISession;
+  mode: HandoffActionMode;
+  currentAgentId: string;
+  effectiveActiveProvider?: ProviderConfig | null;
+  effectiveActiveModelId: string;
+  providers: readonly ProviderConfig[];
+  resolvedLocale?: string;
+  getComposerText: () => string;
+  isStillOnSourceSession: () => boolean;
+  updateSessionHandoffSummary?: (sessionId: string, summary: AISessionHandoffSummary) => void;
+  applyHandoffDraft: (draft: AIDraft) => void;
+  generateSummaryImpl?: typeof generateSessionHandoffSummary;
+  getNotesActionsImpl?: typeof getNotesActions;
+  getNotesSnapshotImpl?: typeof getNotesSnapshot;
+  now?: () => number;
+}
+
+/**
+ * Pure-dependency orchestrator for generating a handoff summary, optionally
+ * persisting a linked Vault Note (honoring write failures), and seeding a new
+ * chat draft without clobbering concurrent composer edits or tab switches.
+ */
+export async function runSessionHandoff(
+  deps: RunSessionHandoffDeps,
+): Promise<HandoffExecutionOutcome> {
+  const {
+    session,
+    mode,
+    currentAgentId,
+    effectiveActiveProvider,
+    effectiveActiveModelId,
+    providers,
+    resolvedLocale,
+    getComposerText,
+    isStillOnSourceSession,
+    updateSessionHandoffSummary,
+    applyHandoffDraft,
+    generateSummaryImpl = generateSessionHandoffSummary,
+    getNotesActionsImpl = getNotesActions,
+    getNotesSnapshotImpl = getNotesSnapshot,
+    now = Date.now,
+  } = deps;
+
+  if (!session || session.messages.length === 0) {
+    return { status: 'skipped' };
+  }
+
+  const initialComposerText = getComposerText();
+  const summaryProvider = effectiveActiveProvider && effectiveActiveModelId.trim()
+    ? { ...effectiveActiveProvider, defaultModel: effectiveActiveModelId.trim() }
+    : providers.find((provider) => provider.enabled && provider.defaultModel?.trim()) ?? null;
+
+  const generated = await generateSummaryImpl(session, {
+    config: summaryProvider,
+    language: resolvedLocale,
+  });
+  const timestamp = now();
+  let linkedNoteId = session.handoffSummary?.noteId;
+  let linkedNoteTitle: string | undefined;
+
+  if (mode === 'save-note') {
+    const notesActions = getNotesActionsImpl();
+    if (!notesActions) {
+      return { status: 'note-unavailable' };
+    }
+    const existingNotes = [...getNotesSnapshotImpl().notes];
+    const existingNote = linkedNoteId
+      ? existingNotes.find((note) => note.id === linkedNoteId)
+      : undefined;
+    const savedNote = buildHandoffVaultNote({
+      session,
+      summary: generated.content,
+      existingNote,
+      now: timestamp,
+    });
+    const nextNotes = existingNote
+      ? existingNotes.map((note) => (note.id === existingNote.id ? savedNote : note))
+      : [savedNote, ...existingNotes];
+    const writeResult = notesActions.updateNotes(nextNotes);
+    if (writeResult === false) {
+      return { status: 'note-write-failed' };
+    }
+    linkedNoteId = savedNote.id;
+    linkedNoteTitle = savedNote.title;
+  } else if (linkedNoteId) {
+    linkedNoteTitle = getNotesSnapshotImpl().notes.find((note) => note.id === linkedNoteId)?.title;
+  }
+
+  updateSessionHandoffSummary?.(session.id, {
+    content: generated.content,
+    createdAt: timestamp,
+    source: generated.source,
+    ...(linkedNoteId ? { noteId: linkedNoteId } : {}),
+  });
+
+  if (mode === 'save-note') {
+    return {
+      status: 'note-saved',
+      noteId: linkedNoteId!,
+      noteTitle: linkedNoteTitle || session.title,
+      source: generated.source,
+    };
+  }
+
+  if (!isStillOnSourceSession() || getComposerText() !== initialComposerText) {
+    return { status: 'preserved-composer', source: generated.source };
+  }
+
+  const handoffPrompt = formatHandoffDraftPrompt({
+    sourceSessionTitle: session.title,
+    sourceSessionId: session.id,
+    summary: generated.content,
+    noteTitle: linkedNoteTitle,
+  });
+
+  applyHandoffDraft({
+    text: handoffPrompt,
+    agentId: currentAgentId,
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    handoffFromSessionId: session.id,
+    handoffFromSessionTitle: session.title,
+    updatedAt: timestamp,
+  });
+
+  return { status: 'draft-ready', source: generated.source };
+}
+
+export interface UseSessionHandoffOptions {
+  activeSessionRef: MutableRefObject<AISession | null>;
+  sendEpochRef: MutableRefObject<number>;
+  getComposerText: () => string;
+  currentAgentId: string;
+  effectiveActiveProvider?: ProviderConfig | null;
+  effectiveActiveModelId: string;
+  providers: readonly ProviderConfig[];
+  resolvedLocale?: string;
+  isStreaming: boolean;
+  isSending: boolean;
+  updateSessionHandoffSummary?: (sessionId: string, summary: AISessionHandoffSummary) => void;
+  applyHandoffDraft: (draft: AIDraft) => void;
+  onOutcome?: (outcome: HandoffExecutionOutcome) => void;
+  onError?: (error: unknown) => void;
+}
+
+export function useSessionHandoff(options: UseSessionHandoffOptions) {
+  const {
+    activeSessionRef,
+    sendEpochRef,
+    getComposerText,
+    currentAgentId,
+    effectiveActiveProvider,
+    effectiveActiveModelId,
+    providers,
+    resolvedLocale,
+    isStreaming,
+    isSending,
+    updateSessionHandoffSummary,
+    applyHandoffDraft,
+    onOutcome,
+    onError,
+  } = options;
+
+  const [isGeneratingHandoff, setIsGeneratingHandoff] = useState(false);
+
+  const handleHandoff = useCallback(async (mode: HandoffActionMode = 'new-chat') => {
+    const session = activeSessionRef.current;
+    if (!session || session.messages.length === 0 || isStreaming || isSending || isGeneratingHandoff) {
+      return;
+    }
+
+    const sourceEpoch = sendEpochRef.current;
+    setIsGeneratingHandoff(true);
+    try {
+      const outcome = await runSessionHandoff({
+        session,
+        mode,
+        currentAgentId,
+        effectiveActiveProvider,
+        effectiveActiveModelId,
+        providers,
+        resolvedLocale,
+        getComposerText,
+        isStillOnSourceSession: () => (
+          sendEpochRef.current === sourceEpoch && activeSessionRef.current?.id === session.id
+        ),
+        updateSessionHandoffSummary,
+        applyHandoffDraft,
+      });
+      onOutcome?.(outcome);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      onError?.(error);
+    } finally {
+      setIsGeneratingHandoff(false);
+    }
+  }, [
+    activeSessionRef,
+    applyHandoffDraft,
+    currentAgentId,
+    effectiveActiveModelId,
+    effectiveActiveProvider,
+    getComposerText,
+    isGeneratingHandoff,
+    isSending,
+    isStreaming,
+    onError,
+    onOutcome,
+    providers,
+    resolvedLocale,
+    sendEpochRef,
+    updateSessionHandoffSummary,
+  ]);
+
+  return {
+    isGeneratingHandoff,
+    handleHandoff,
+  };
+}
