@@ -592,12 +592,12 @@ function chooseAiTitle<T extends MergeableAiSession>(
   const newerLegacyRename = Boolean(
     base?.title !== undefined
     && newer.title !== base.title
-    && (newer.titleUpdatedAt ?? 0) <= baseRevision,
+    && (newer.titleUpdatedAt ?? 0) === baseRevision,
   );
   const olderLegacyRename = Boolean(
     base?.title !== undefined
     && older.title !== base.title
-    && (older.titleUpdatedAt ?? 0) <= baseRevision,
+    && (older.titleUpdatedAt ?? 0) === baseRevision,
   );
   const newerRevision = newerLegacyRename ? (newer.updatedAt ?? 0) : (newer.titleUpdatedAt ?? 0);
   const olderRevision = olderLegacyRename ? (older.updatedAt ?? 0) : (older.titleUpdatedAt ?? 0);

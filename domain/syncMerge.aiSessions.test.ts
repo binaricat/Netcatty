@@ -224,6 +224,30 @@ test('chat rename and same-message completion merge independently with mixed-ver
   assert.equal(mergeAiSessionLists([versionedPartial], [versioned])[0].title, 'Renamed');
 });
 
+test('a stale pre-base title on a replica with newer turn activity does not overwrite a newer title', () => {
+  const baseSession = {
+    ...session('chat', 200, [msg('m1', 100)]),
+    title: 'Deploy',
+    titleUpdatedAt: 200,
+  };
+  const localSession = {
+    ...baseSession,
+    updatedAt: 500,
+  };
+  const staleRemoteSession = {
+    ...session('chat', 300, [msg('m1', 100), msg('m2', 300)]),
+    title: 'New Chat',
+    titleUpdatedAt: 100,
+  };
+  const merged = mergeSyncPayloads(
+    payload({ aiSessions: [baseSession] }),
+    payload({ aiSessions: [localSession] }),
+    payload({ aiSessions: [staleRemoteSession] }),
+  ).payload.aiSessions![0];
+  assert.equal(merged.title, 'Deploy');
+  assert.equal(merged.titleUpdatedAt, 200);
+});
+
 test('a newer clocked shorter reply is not overwritten by an older unversioned longer prefix copy', () => {
   const newerLocal = session('chat', 300, [
     { ...msg('reply', 1), role: 'assistant' as const, content: 'Ready', updatedAt: 300 },
