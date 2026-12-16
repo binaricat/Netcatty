@@ -71,6 +71,8 @@ declare global {
     identitiesOnly?: boolean;
     addKeysToAgent?: string;
     useKeychain?: boolean;
+    // HashiCorp Vault key source for this hop (resolved with global defaults).
+    hashicorpVault?: HashicorpVaultConfig;
     // ET server port on this hop, used only when ET tunnels through it as a
     // jump host (--jport). Defaults to 2022 in the bridge when omitted.
     etPort?: number;

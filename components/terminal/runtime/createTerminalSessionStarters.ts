@@ -591,6 +591,9 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
           : undefined,
         identityFilePaths: jumpIdentityFilePaths,
         ...jumpAgentAuth,
+        hashicorpVault: jumpHost.hashicorpVault?.enabled
+          ? resolveHashicorpVaultConfig(jumpHost.hashicorpVault, readHashicorpVaultGlobalSettings())
+          : undefined,
         keepaliveInterval: hopKeepalive.interval,
         keepaliveCountMax: hopKeepalive.countMax,
         sshTcpConnectTimeoutMs: hopConnectionTimeouts.tcpConnectTimeoutSeconds * 1000,

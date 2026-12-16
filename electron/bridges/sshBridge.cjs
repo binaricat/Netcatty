@@ -432,7 +432,7 @@ async function connectThroughChain(event, options, jumpHosts, targetHost, target
 
     // Connect through each jump host
     for (let i = 0; i < jumpHosts.length; i++) {
-      const jump = jumpHosts[i];
+      const jump = await resolveJumpHashicorpVaultKey(jumpHosts[i]);
       const isFirst = i === 0;
       const isLast = i === jumpHosts.length - 1;
       const hopLabel = jump.label || formatChainHopAddress(jump.hostname, jump.port);
@@ -1053,6 +1053,14 @@ function isStartAuthError(err) {
     isAuthFailureMessage(err?.message);
 }
 
+// Jump hops with HashiCorp Vault enabled get their key fetched in memory
+// before auth, the same way the target host does in startSSHSessionWithRetries.
+async function resolveJumpHashicorpVaultKey(jump) {
+  if (!jump?.hashicorpVault?.enabled) return jump;
+  const privateKey = await hashicorpVault.fetchPrivateKey(jump.hashicorpVault, jump.hostname, jump.username);
+  return { ...jump, privateKey, passphrase: undefined };
+}
+
 function isChainAuthError(err) {
   return err?.level === 'client-authentication' ||
     isAuthFailureMessage(err?.message);
@@ -1195,6 +1203,37 @@ async function startSSHSessionWithRetries(event, options, pendingDialState) {
         }, pendingDialState);
       } catch (refreshErr) {
         console.warn("[SSH] Vault key refresh failed:", refreshErr?.message);
+        throw refreshErr;
+      }
+    }
+
+    // A Vault-backed jump hop may have rotated its key. Renew only that hop,
+    // once, then retry the whole connect with the refreshed key.
+    const failedJumpIndex = err?.jumpHostIndex;
+    const refreshedJumpIndexes = options._hashicorpVaultRefreshedJumpIndexes || [];
+    const failedJump = err?.isJumpHostAuthError ? options.jumpHosts?.[failedJumpIndex] : null;
+    if (
+      isAuthError
+      && failedJump?.hashicorpVault?.enabled
+      && !refreshedJumpIndexes.includes(failedJumpIndex)
+    ) {
+      try {
+        const privateKey = await hashicorpVault.refreshPrivateKey(
+          failedJump.hashicorpVault,
+          failedJump.hostname,
+          failedJump.username,
+        );
+        log("Jump host Vault key refreshed after auth failure; retrying", { hostname: failedJump.hostname });
+        const jumpHosts = options.jumpHosts.map((jump, index) => (
+          index === failedJumpIndex ? { ...jump, privateKey, passphrase: undefined } : jump
+        ));
+        return await startSSHSessionWithRetries(event, {
+          ...options,
+          jumpHosts,
+          _hashicorpVaultRefreshedJumpIndexes: [...refreshedJumpIndexes, failedJumpIndex],
+        }, pendingDialState);
+      } catch (refreshErr) {
+        console.warn("[SSH] Jump host Vault key refresh failed:", refreshErr?.message);
         throw refreshErr;
       }
     }
