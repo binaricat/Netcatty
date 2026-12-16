@@ -43,7 +43,7 @@ const {
 const { chooseGrokSessionMode } = require("./grokSessionMode.cjs");
 
 const GROK_ACP_ABORT_GRACE_MS = 1_500;
-const MAX_GROK_ACP_LINE_BYTES = 10 * 1024 * 1024;
+const MAX_GROK_ACP_LINE_BYTES = 32 * 1024 * 1024;
 const MAX_GROK_ACP_STDERR_CHARS = 64 * 1024;
 const GROK_MCP_AUTH_HINT =
   "A remote MCP server requested authorization. Check the MCP servers configured for this Grok session. If the prompt stalls, stop the turn, authenticate or disable the server in Grok, then retry.";
