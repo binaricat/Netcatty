@@ -180,6 +180,7 @@ export const enCoreMessages: Messages = {
   'settings.tab.shortcuts': 'Shortcuts',
   'settings.tab.ai': 'AI',
   'settings.tab.syncCloud': 'Sync & Cloud',
+  'settings.tab.hashicorpVault': 'HashiCorp Vault',
   'settings.tab.system': 'System',
   'settings.search.open': 'Search settings',
   'settings.search.placeholder': 'Search settings…',

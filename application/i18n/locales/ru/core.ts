@@ -179,6 +179,7 @@ export const ruCoreMessages: Messages = {
   'settings.tab.shortcuts': 'Горячие клавиши',
   'settings.tab.ai': 'ИИ',
   'settings.tab.syncCloud': 'Синхронизация и облако',
+  'settings.tab.hashicorpVault': 'HashiCorp Vault',
   'settings.tab.system': 'Система',
   'settings.search.open': 'Поиск настроек',
   'settings.search.placeholder': 'Искать настройки…',

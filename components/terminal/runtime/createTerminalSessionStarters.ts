@@ -39,6 +39,8 @@ import {
 } from "../../../domain/credentials";
 import { resolveBridgeSshAgentAuth, resolveHostAuth } from "../../../domain/sshAuth";
 import { connectionTotpFields } from "../../../domain/totpConfig";
+import { resolveHashicorpVaultConfig } from "../../../domain/hashicorpVault";
+import { readHashicorpVaultGlobalSettings } from "../../../infrastructure/services/hashicorpVaultGlobalSettings";
 import { requiresFidoSshAgentAuth } from "../../../domain/fidoSsh";
 import {
   formatHostPort,
@@ -818,7 +820,9 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
             ? undefined
             : sftpReuseOptions,
           privateKey: resolveBridgePrivateKeyMaterial(attempt.key),
-          hashicorpVault: ctx.host.hashicorpVault?.enabled ? ctx.host.hashicorpVault : undefined,
+          hashicorpVault: ctx.host.hashicorpVault?.enabled
+            ? resolveHashicorpVaultConfig(ctx.host.hashicorpVault, readHashicorpVaultGlobalSettings())
+            : undefined,
           certificate: attempt.key?.certificate,
           publicKey: attempt.key?.publicKey,
           keyId: attempt.key?.id,

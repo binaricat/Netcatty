@@ -180,6 +180,7 @@ export const esCoreMessages: Messages = {
   'settings.tab.shortcuts': 'Atajos',
   'settings.tab.ai': 'IA',
   'settings.tab.syncCloud': 'Sincronización y nube',
+  'settings.tab.hashicorpVault': 'HashiCorp Vault',
   'settings.tab.system': 'Sistema',
   'settings.search.open': 'Buscar configuración',
   'settings.search.placeholder': 'Buscar configuración…',

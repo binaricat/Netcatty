@@ -167,6 +167,7 @@ export const zhTWCoreMessages: Messages = {
   'settings.tab.shortcuts': '快速鍵',
   'settings.tab.ai': 'AI',
   'settings.tab.syncCloud': '同步與雲',
+  'settings.tab.hashicorpVault': 'HashiCorp Vault',
   'settings.tab.system': '系統',
   'settings.search.open': '搜尋設定',
   'settings.search.placeholder': '搜尋設定項…',

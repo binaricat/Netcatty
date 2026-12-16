@@ -11,6 +11,7 @@ export const SETTINGS_TAB_IDS = [
   "file-associations",
   "ai",
   "sync",
+  "hashicorp-vault",
   "system",
   "plugins",
 ] as const;

@@ -167,6 +167,7 @@ export const zhCNCoreMessages: Messages = {
   'settings.tab.shortcuts': '快捷键',
   'settings.tab.ai': 'AI',
   'settings.tab.syncCloud': '同步与云',
+  'settings.tab.hashicorpVault': 'HashiCorp Vault',
   'settings.tab.system': '系统',
   'settings.search.open': '搜索设置',
   'settings.search.placeholder': '搜索设置项…',

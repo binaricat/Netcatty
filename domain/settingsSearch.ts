@@ -26,6 +26,7 @@ const TAB_LABEL_KEYS: Record<SettingsTabId, string> = {
   "file-associations": "settings.tab.sftpFileAssociations",
   ai: "settings.tab.ai",
   sync: "settings.tab.syncCloud",
+  "hashicorp-vault": "settings.tab.hashicorpVault",
   system: "settings.tab.system",
   plugins: "settings.tab.plugins",
 };

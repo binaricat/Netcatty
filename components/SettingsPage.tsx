@@ -4,7 +4,7 @@ import { selectPluginThemeTokens } from "../application/state/pluginContribution
  * Settings Page - Standalone settings window content
  * This component is rendered in a separate Electron window
  */
-import { AppWindow, Cloud, FileType, HardDrive, Keyboard, Palette, Puzzle, Sparkles, TerminalSquare, X } from "lucide-react";
+import { AppWindow, Cloud, FileType, HardDrive, KeyRound, Keyboard, Palette, Puzzle, Sparkles, TerminalSquare, X } from "lucide-react";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useAISettingsState } from "../application/state/useAISettingsState";
 import { useAvailableFonts } from "../application/state/fontStore";
@@ -37,6 +37,7 @@ const LazySettingsFileAssociationsTab = lazy(() => import("./settings/tabs/Setti
 const LazySettingsShortcutsTab = lazy(() => import("./settings/tabs/SettingsShortcutsTab"));
 const LazySettingsAITab = lazy(() => import("./settings/tabs/SettingsAITab"));
 const LazySettingsSyncTab = lazy(() => import("./settings/tabs/SettingsSyncTab"));
+const LazySettingsHashicorpVaultTab = lazy(() => import("./settings/tabs/SettingsHashicorpVaultTab"));
 const LazySettingsTerminalTab = lazy(() => import("./settings/tabs/SettingsTerminalTab"));
 const LazySettingsSystemTab = lazy(() => import("./settings/tabs/SettingsSystemTab"));
 const LazySettingsPluginsTab = lazy(() => import("./settings/tabs/SettingsPluginsTab"));
@@ -521,6 +522,13 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                             <span className={settingsTabLabelClassName}>{t("settings.tab.syncCloud")}</span>
                         </TabsTrigger>
                         <TabsTrigger
+                            value="hashicorp-vault"
+                            className={settingsTabTriggerClassName}
+                        >
+                            <KeyRound size={14} className={settingsTabIconClassName} />
+                            <span className={settingsTabLabelClassName}>{t("settings.tab.hashicorpVault")}</span>
+                        </TabsTrigger>
+                        <TabsTrigger
                             value="system"
                             className={settingsTabTriggerClassName}
                         >
@@ -662,6 +670,12 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                     {mountedTabs.has("sync") && (
                         <SettingsLazyTab value="sync">
                             <SettingsSyncTabWithVault onSettingsApplied={settings.rehydrateAllFromStorage} />
+                        </SettingsLazyTab>
+                    )}
+
+                    {mountedTabs.has("hashicorp-vault") && (
+                        <SettingsLazyTab value="hashicorp-vault">
+                            <LazySettingsHashicorpVaultTab />
                         </SettingsLazyTab>
                     )}
 
