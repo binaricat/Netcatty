@@ -364,3 +364,84 @@ test("parseJmsDeepLinkResult returns ok with target for valid ssh, sftp, and tel
     );
   }
 });
+
+test("parseJmsDeepLinkResult decodes percent-encoded JumpServer RDP labels while keeping rawRdpFileName", () => {
+  const rawRdpContent = [
+    "full address:s:razor.example.com:3389",
+    "username:s:ambiguity|70ba9be7-9dd1-49f0-ba66-abf84248bdc1",
+  ].join("\r\n");
+
+  const fromName = parseJmsDeepLinkResult(encodePayload({
+    version: 2,
+    protocol: "rdp",
+    name: "administrator%40win-%E6%B5%8B%E8%AF%95%5B2026-12-04_17%3A05%3A05%5D",
+    token: { id: "tok-1", value: "one-time-secret" },
+    file: {
+      name: "ambiguity-win-%E6%B5%8B%E8%AF%95.rdp",
+      content: rawRdpContent,
+    },
+  }));
+  assert.equal(fromName.ok, true);
+  if (!fromName.ok) return;
+  assert.equal(fromName.target.label, "administrator@win-\u6d4b\u8bd5[2026-12-04_17:05:05]");
+  assert.equal(fromName.target.rawRdpFileName, "ambiguity-win-%E6%B5%8B%E8%AF%95.rdp");
+
+  // Falls back to decoded fileBaseName when payload.name is absent or decodes to whitespace.
+  const fromFileName = parseJmsDeepLinkResult(encodePayload({
+    version: 2,
+    protocol: "rdp",
+    name: "%20%20",
+    file: {
+      name: "administrator%40server%5Bprod%5D%2Erdp",
+      content: rawRdpContent,
+    },
+  }));
+  assert.equal(fromFileName.ok, true);
+  if (!fromFileName.ok) return;
+  assert.equal(fromFileName.target.label, "administrator@server[prod]");
+  assert.equal(fromFileName.target.rawRdpFileName, "administrator%40server%5Bprod%5D%2Erdp");
+});
+
+test("parseJmsDeepLinkResult decodes percent-encoded non-RDP payload.name and handles malformed % gracefully", () => {
+  const decodedSsh = parseJmsDeepLinkResult(encodePayload({
+    ...validPayload,
+    asset: undefined,
+    name: "root%40prod-box%5B2026-12-08_15%3A26%3A33%5D",
+  }));
+  assert.equal(decodedSsh.ok, true);
+  if (decodedSsh.ok) {
+    assert.equal(decodedSsh.target.label, "root@prod-box[2026-12-08_15:26:33]");
+  }
+
+  // Raw asset.name is not percent-encoded by JumpServer and must remain intact.
+  const rawAsset = parseJmsDeepLinkResult(encodePayload({
+    ...validPayload,
+    asset: { name: "50%20CPU%Node" },
+  }));
+  assert.equal(rawAsset.ok, true);
+  if (rawAsset.ok) {
+    assert.equal(rawAsset.target.label, "50%20CPU%Node");
+  }
+
+  // Malformed percent sequences never throw and preserve invalid tokens while decoding valid runs.
+  const malformedMixed = parseJmsDeepLinkResult(encodePayload({
+    ...validPayload,
+    asset: undefined,
+    name: "admin%40host_100%_bad%ZZ_%E0%A4",
+  }));
+  assert.equal(malformedMixed.ok, true);
+  if (malformedMixed.ok) {
+    assert.equal(malformedMixed.target.label, "admin@host_100%_bad%ZZ_%E0%A4");
+  }
+
+  const trailingPercent = parseJmsDeepLinkResult(encodePayload({
+    ...validPayload,
+    asset: undefined,
+    name: "host%",
+  }));
+  assert.equal(trailingPercent.ok, true);
+  if (trailingPercent.ok) {
+    assert.equal(trailingPercent.target.label, "host%");
+  }
+});
+

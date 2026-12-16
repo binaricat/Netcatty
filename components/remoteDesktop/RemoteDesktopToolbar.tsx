@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -82,6 +82,13 @@ import { Button } from '../ui/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Switch } from '../ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import {
+  evaluateFullscreenToolbarPointerMove,
+  FULLSCREEN_TOOLBAR_HIDE_DELAY_MS,
+  FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS,
+  hasOpenToolbarPopover,
+  isEventTargetInsideToolbarOrPopover,
+} from './fullscreenToolbarReveal';
 import {
   formatTransferBytes,
   tr,
@@ -711,9 +718,15 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   const [barDensity, setBarDensity] = useState<ToolbarBarDensity>('wide');
   const [customWidthInput, setCustomWidthInput] = useState(() => String(fixedResolution?.width || resolution?.width || 1920));
   const [customHeightInput, setCustomHeightInput] = useState(() => String(fixedResolution?.height || resolution?.height || 1080));
+  const fullscreenWrapperRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
+  const hoverRevealRef = useRef(hoverReveal);
+  hoverRevealRef.current = hoverReveal;
+  const hoverDwellTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hoverHideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const isPointerOverPillRef = useRef(false);
+  const hasEnteredPillSinceRevealRef = useRef(false);
   const isRdp = protocol === 'rdp';
 
   const canPickResolution = Boolean(onSelectResolutionPreset && (isRdp || supportsDynamicResize));
@@ -730,7 +743,168 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     onSelectResolutionPreset(clampedW, clampedH);
   };
 
-  useEffect(() => () => clearTimeout(hoverHideTimerRef.current), [isFullscreen]);
+  const cancelHoverDwellTimer = useCallback(() => {
+    if (hoverDwellTimerRef.current !== undefined) {
+      clearTimeout(hoverDwellTimerRef.current);
+      hoverDwellTimerRef.current = undefined;
+    }
+  }, []);
+
+  const cancelHoverHideTimer = useCallback(() => {
+    if (hoverHideTimerRef.current !== undefined) {
+      clearTimeout(hoverHideTimerRef.current);
+      hoverHideTimerRef.current = undefined;
+    }
+  }, []);
+
+  const scheduleHoverHide = useCallback(() => {
+    if (hoverHideTimerRef.current !== undefined) return;
+    hoverHideTimerRef.current = setTimeout(() => {
+      hoverHideTimerRef.current = undefined;
+      if (isPointerOverPillRef.current || hasOpenToolbarPopover(barRef.current)) {
+        return;
+      }
+      hasEnteredPillSinceRevealRef.current = false;
+      hoverRevealRef.current = false;
+      setHoverReveal(false);
+    }, FULLSCREEN_TOOLBAR_HIDE_DELAY_MS);
+  }, []);
+
+  const handlePillMouseEnter = useCallback(() => {
+    isPointerOverPillRef.current = true;
+    hasEnteredPillSinceRevealRef.current = true;
+    cancelHoverDwellTimer();
+    cancelHoverHideTimer();
+  }, [cancelHoverDwellTimer, cancelHoverHideTimer]);
+
+  const handlePillMouseLeave = useCallback(() => {
+    isPointerOverPillRef.current = false;
+    if (!pinnedFullscreen && hoverRevealRef.current && !hasOpenToolbarPopover(barRef.current)) {
+      scheduleHoverHide();
+    }
+  }, [pinnedFullscreen, scheduleHoverHide]);
+
+  const handleTogglePinFullscreen = useCallback(() => {
+    if (pinnedFullscreen) {
+      setPinnedFullscreen(false);
+      if (isPointerOverPillRef.current) {
+        hasEnteredPillSinceRevealRef.current = true;
+        hoverRevealRef.current = true;
+        setHoverReveal(true);
+      }
+    } else {
+      cancelHoverDwellTimer();
+      cancelHoverHideTimer();
+      hoverRevealRef.current = false;
+      setHoverReveal(false);
+      setPinnedFullscreen(true);
+    }
+  }, [cancelHoverDwellTimer, cancelHoverHideTimer, pinnedFullscreen]);
+
+  // Passive top-edge dwell reveal in fullscreen mode: avoids placing any pointer-events-auto
+  // strip over the top edge of the remote canvas so remote tabs/titlebars remain clickable
+  // and keep the remote cursor until the pointer intentionally dwells at the very top edge.
+  useEffect(() => {
+    if (!isFullscreen) {
+      cancelHoverDwellTimer();
+      cancelHoverHideTimer();
+      isPointerOverPillRef.current = false;
+      hasEnteredPillSinceRevealRef.current = false;
+      hoverRevealRef.current = false;
+      setHoverReveal(false);
+      return undefined;
+    }
+
+    if (pinnedFullscreen) {
+      cancelHoverDwellTimer();
+      cancelHoverHideTimer();
+      return undefined;
+    }
+
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return undefined;
+    }
+
+    const handleMouseMove = (event: MouseEvent) => {
+      const wrapperRect = fullscreenWrapperRef.current?.getBoundingClientRect() ?? null;
+      const action = evaluateFullscreenToolbarPointerMove(
+        {
+          clientX: event.clientX,
+          clientY: event.clientY,
+          buttons: event.buttons,
+        },
+        wrapperRect,
+        {
+          revealed: hoverRevealRef.current,
+          pointerOverPill: isPointerOverPillRef.current,
+          hasEnteredPillSinceReveal: hasEnteredPillSinceRevealRef.current,
+          popoverOpen: hasOpenToolbarPopover(barRef.current),
+          dwellPending: hoverDwellTimerRef.current !== undefined,
+        },
+      );
+
+      switch (action) {
+        case 'start-dwell':
+          hoverDwellTimerRef.current = setTimeout(() => {
+            hoverDwellTimerRef.current = undefined;
+            hasEnteredPillSinceRevealRef.current = isPointerOverPillRef.current;
+            hoverRevealRef.current = true;
+            setHoverReveal(true);
+          }, FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS);
+          break;
+        case 'cancel-dwell':
+          cancelHoverDwellTimer();
+          break;
+        case 'keep-open':
+          cancelHoverHideTimer();
+          break;
+        case 'schedule-hide':
+          scheduleHoverHide();
+          break;
+        case 'keep-dwell':
+        case 'noop':
+          break;
+      }
+    };
+
+    const handlePointerInteraction = (event: Event) => {
+      cancelHoverDwellTimer();
+      if (!hoverRevealRef.current) return;
+      if (isEventTargetInsideToolbarOrPopover(event.target, barRef.current)) {
+        cancelHoverHideTimer();
+        return;
+      }
+      cancelHoverHideTimer();
+      isPointerOverPillRef.current = false;
+      hasEnteredPillSinceRevealRef.current = false;
+      hoverRevealRef.current = false;
+      setHoverReveal(false);
+    };
+
+    const handleLeaveOrBlur = () => {
+      cancelHoverDwellTimer();
+      if (!hoverRevealRef.current) return;
+      if (hasOpenToolbarPopover(barRef.current)) return;
+      isPointerOverPillRef.current = false;
+      scheduleHoverHide();
+    };
+
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    window.addEventListener('pointerdown', handlePointerInteraction, { capture: true, passive: true });
+    window.addEventListener('mousedown', handlePointerInteraction, { capture: true, passive: true });
+    window.addEventListener('blur', handleLeaveOrBlur);
+    document.addEventListener('mouseleave', handleLeaveOrBlur);
+
+    return () => {
+      cancelHoverDwellTimer();
+      cancelHoverHideTimer();
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('pointerdown', handlePointerInteraction, { capture: true });
+      window.removeEventListener('mousedown', handlePointerInteraction, { capture: true });
+      window.removeEventListener('blur', handleLeaveOrBlur);
+      document.removeEventListener('mouseleave', handleLeaveOrBlur);
+    };
+  }, [cancelHoverDwellTimer, cancelHoverHideTimer, isFullscreen, pinnedFullscreen, scheduleHoverHide]);
 
   useEffect(() => {
     const el = barRef.current;
@@ -2281,13 +2455,15 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
             type="button"
             variant="ghost"
             size="icon"
+            data-testid="remote-desktop-fullscreen-pin-btn"
             className={cn(
               'h-7 w-7 shrink-0 rounded-md',
               pinnedFullscreen
                 ? 'bg-primary/12 text-primary'
                 : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
             )}
-            onClick={() => setPinnedFullscreen((p) => !p)}
+            onClick={handleTogglePinFullscreen}
+            aria-label={pinnedFullscreen ? tr(t, 'remoteDesktop.toolbar.unpin', 'Unpin toolbar') : tr(t, 'remoteDesktop.toolbar.pin', 'Pin toolbar')}
             title={pinnedFullscreen ? tr(t, 'remoteDesktop.toolbar.unpin', 'Unpin toolbar') : tr(t, 'remoteDesktop.toolbar.pin', 'Pin toolbar')}
           >
             {pinnedFullscreen ? <PinOff size={13} /> : <Pin size={13} />}
@@ -2344,25 +2520,21 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
 
   return (
     <div
+      ref={fullscreenWrapperRef}
+      data-testid="remote-desktop-fullscreen-toolbar-wrapper"
       className="pointer-events-none absolute left-0 right-0 top-0 z-30 flex justify-center pt-1.5"
-      onMouseEnter={() => {
-        clearTimeout(hoverHideTimerRef.current);
-        setHoverReveal(true);
-      }}
-      onMouseLeave={() => {
-        // Allow travel from the trigger strip onto the animating pill.
-        hoverHideTimerRef.current = setTimeout(() => setHoverReveal(false), 150);
-      }}
     >
-      {/* Top-edge hover trigger strip */}
-      <div className="pointer-events-auto absolute inset-x-0 top-0 h-3" />
       <div
+        data-testid="remote-desktop-fullscreen-toolbar-pill"
+        data-revealed={pinnedFullscreen || hoverReveal ? 'true' : 'false'}
         className={cn(
           'transition-all duration-150',
           pinnedFullscreen || hoverReveal
             ? 'translate-y-0 opacity-100 pointer-events-auto'
             : '-translate-y-full opacity-0 pointer-events-none',
         )}
+        onMouseEnter={handlePillMouseEnter}
+        onMouseLeave={handlePillMouseLeave}
       >
         {barContent}
       </div>

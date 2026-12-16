@@ -69,6 +69,17 @@
       HuaLongAI は Codex、DeepSeek、Claude シリーズモデルを中心に提供する安定かつ高効率な API リレーサービスです。100% 公式ソース直結・高可用性（平均 SLA 99.2% 以上）で、トークン単位の明細を 1 件ずつ検証できる透明な課金体系と法人契約・請求書発行に対応しています。<a href="https://netcatty.hualong-ai.com/" target="_blank">こちらから登録すると $2 の専用無料クレジットをプレゼント</a>
     </td>
   </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">
+        <img src="docs/assets/sponsors/zhenapi-card.png" alt="ZhenAPI" width="175" />
+      </a>
+    </td>
+    <td>
+      本プロジェクトをご支援いただいている <strong>ZhenAPI（真API）</strong> に感謝いたします！<br />
+      ZhenAPI（真API）は Claude、Codex/GPT、Gemini、Grok、DeepSeek の公式フルモデルに一括接続できるエンタープライズ向け AI API ゲートウェイです（GPT 最大 93% OFF、Claude 最大 86% OFF）。公式料金との並列比較、改変なしの純正モデル提供、コード・ログ保存なし、エラー時課金ゼロ、残高無期限、法人契約・請求書発行に対応しています。<a href="https://zhenapi.ai/p/netcatty" target="_blank">こちらから登録して Netcatty 限定 ¥5 無料クレジット（＋コミュニティ参加で ¥3）を受け取る</a>
+    </td>
+  </tr>
 </table>
 
 ---

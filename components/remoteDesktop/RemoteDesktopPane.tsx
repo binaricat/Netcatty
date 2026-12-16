@@ -82,6 +82,10 @@ import { Button } from '../ui/button';
 import { PortalContainerProvider } from '../ui/portal-container';
 import { toast } from '../ui/toast';
 import {
+  acquireFullscreenEscapeLock,
+  type NavigatorKeyboardLike,
+} from './fullscreenKeyboardLock';
+import {
   trustKnownRemoteDesktopCert,
   verifyKnownRemoteDesktopCert,
 } from './knownRemoteDesktopCerts';
@@ -941,6 +945,17 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
+  // Lock Escape while in HTML5 fullscreen so single-tap Escape reaches the
+  // remote desktop instead of exiting fullscreen (#4803). Chromium preserves
+  // press-and-hold Escape and the toolbar provides an Exit Fullscreen button.
+  useEffect(() => {
+    if (!isFullscreen) return undefined;
+    const nav = typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { keyboard?: NavigatorKeyboardLike })
+      : undefined;
+    return acquireFullscreenEscapeLock(nav?.keyboard);
+  }, [isFullscreen]);
+
   // Listen for backend status + TOFU certificate verification events for this session
   useEffect(() => {
     const rdBridge = getRemoteDesktopBridge();
@@ -1299,9 +1314,6 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const handleToggleKeyboardGrab = useCallback(() => {
     const next = !keyboardGrabActive;
     applyKeyboardGrab(next);
-    if (next) {
-      canvasHandleRef.current?.focusInput?.();
-    }
   }, [applyKeyboardGrab, keyboardGrabActive]);
 
   const handleSendSpecialKey = useCallback((id: RemoteDesktopSpecialKeyId) => {

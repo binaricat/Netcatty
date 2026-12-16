@@ -14,6 +14,8 @@ import type { AIQuickMessage } from '../infrastructure/ai/quickMessages';
 import type { ExecutorContext } from '../infrastructure/ai/cattyAgent/executor';
 import type { Host, Snippet, VaultNote } from '../types';
 import type { RegenerateSessionTitleResult } from '../application/state/useAIState';
+import type { ConvertFilesResult } from '../application/state/useFileUpload';
+import type { UserTitleApproval } from '../domain/aiSessionTitle';
 
 // -------------------------------------------------------------------
 // Props
@@ -35,7 +37,7 @@ export interface AIChatSidePanelProps {
   showDraftView: (scopeKey: string) => void;
   showSessionView: (scopeKey: string, sessionId: string) => void;
   clearDraftForScope: (scopeKey: string) => void;
-  addDraftFiles: (scopeKey: string, fallbackAgentId: string, inputFiles: File[]) => Promise<void>;
+  addDraftFiles: (scopeKey: string, fallbackAgentId: string, inputFiles: File[]) => Promise<ConvertFilesResult>;
   removeDraftFile: (scopeKey: string, fallbackAgentId: string, fileId: string) => void;
   createSession: (scope: AISessionScope, agentId?: string, workspaceNameSnapshot?: string, scopeLabel?: string) => AISession;
   /** Non-destructively branch before the last user turn; returns the branch id + restored composer content. */
@@ -44,10 +46,10 @@ export interface AIChatSidePanelProps {
     viewingScope?: Pick<AISessionScope, 'type' | 'targetId'>,
   ) => Promise<{ sessionId: string; restored: { text: string; attachments: import('../infrastructure/ai/types').UploadedFile[]; selectedUserSkillSlugs: string[] } } | null>;
   deleteSession: (sessionId: string, scopeKey?: string) => void;
-  updateSessionTitle: (sessionId: string, title: string) => void;
+  updateSessionTitle: (sessionId: string, title: string, origin?: 'user' | 'automatic') => void;
   autoTitleSession?: (sessionId: string, text: string, signal?: AbortSignal) => void | Promise<void>;
   /** Explicitly regenerate an existing chat title with the configured LLM. */
-  regenerateSessionTitle?: (sessionId: string, expectedTitle?: string) => void | Promise<RegenerateSessionTitleResult | void>;
+  regenerateSessionTitle?: (sessionId: string, expectedTitle?: string, approval?: UserTitleApproval) => void | Promise<RegenerateSessionTitleResult | void>;
   /** Issue #4015 R2: rebind a dangling chat to this panel's scope (panel action, never agent content). */
   rebindSessionScope?: (sessionId: string, scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] }) => void;
   /** Manual durability escape hatch: export the store to a JSON file (returns the path, '' when fixed-path). With `sessionIds`, exports only those chats. */

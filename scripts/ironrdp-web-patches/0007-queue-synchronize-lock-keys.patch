@@ -1,0 +1,139 @@
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index f05a56e..5d9e83c 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -1062,6 +1062,32 @@ pub(crate) struct Session {
+     printer: RefCell<Option<Option<WasmPrinter>>>,
+ }
+ 
++fn enqueue_fastpath_inputs(
++    input_events_tx: &mpsc::UnboundedSender<RdpInputEvent>,
++    inputs: smallvec::SmallVec<[FastPathInputEvent; 2]>,
++) -> Result<(), IronError> {
++    if !inputs.is_empty() {
++        trace!("Inputs: {inputs:?}");
++
++        input_events_tx
++            .unbounded_send(RdpInputEvent::FastPath(inputs))
++            .context("Send input events to writer task")?;
++    }
++
++    Ok(())
++}
++
++fn enqueue_lock_key_sync(
++    input_events_tx: &mpsc::UnboundedSender<RdpInputEvent>,
++    scroll_lock: bool,
++    num_lock: bool,
++    caps_lock: bool,
++    kana_lock: bool,
++) -> Result<(), IronError> {
++    let event = ironrdp::input::synchronize_event(scroll_lock, num_lock, caps_lock, kana_lock);
++    enqueue_fastpath_inputs(input_events_tx, smallvec::smallvec![event])
++}
++
+ impl Session {
+     /// The camera's frame sink, when the `camera` extension turned the camera on.
+     fn camera(&self) -> Result<&crate::camera::CameraSink, IronError> {
+@@ -1090,15 +1116,7 @@ impl Session {
+     }
+ 
+     fn h_send_inputs(&self, inputs: smallvec::SmallVec<[FastPathInputEvent; 2]>) -> Result<(), IronError> {
+-        if !inputs.is_empty() {
+-            trace!("Inputs: {inputs:?}");
+-
+-            self.input_events_tx
+-                .unbounded_send(RdpInputEvent::FastPath(inputs))
+-                .context("Send input events to writer task")?;
+-        }
+-
+-        Ok(())
++        enqueue_fastpath_inputs(&self.input_events_tx, inputs)
+     }
+ 
+     fn set_cursor_style(&self, style: CursorStyle) -> Result<(), IronError> {
+@@ -1927,18 +1945,10 @@ impl iron_remote_desktop::Session for Session {
+         caps_lock: bool,
+         kana_lock: bool,
+     ) -> Result<(), Self::Error> {
+-        use ironrdp::pdu::input::fast_path::FastPathInput;
+-
+-        let event = ironrdp::input::synchronize_event(scroll_lock, num_lock, caps_lock, kana_lock);
+-        let fastpath_input = FastPathInput::single(event);
+-
+-        let frame = ironrdp::core::encode_vec(&fastpath_input).context("FastPathInput encoding")?;
+-
+-        self.writer_tx
+-            .unbounded_send(frame)
+-            .context("Send frame to writer task")?;
+-
+-        Ok(())
++        // Route Synchronize PDUs through `input_events_tx` alongside scancodes so
++        // lock-state updates preserve FIFO ordering with queued `apply_inputs`
++        // transactions across cooperative yields and reactivation.
++        enqueue_lock_key_sync(&self.input_events_tx, scroll_lock, num_lock, caps_lock, kana_lock)
+     }
+ 
+     fn shutdown(&self) -> Result<(), Self::Error> {
+@@ -4215,6 +4225,61 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn lock_key_sync_preserves_fifo_order_with_queued_keystrokes_when_consumer_is_suspended() {
++        use ironrdp::input::{Database, Operation, Scancode};
++        use ironrdp::pdu::input::fast_path::{FastPathInput, KeyboardFlags, SynchronizeFlags};
++
++        let (input_events_tx, mut input_events_rx) = mpsc::unbounded();
++        let mut input_db = Database::new();
++
++        // Simulate Session::run() suspended (e.g. cooperative yield or reactivation)
++        // while the user types `a`, toggles Caps Lock ON, and then types `B`.
++        let key_a_down = input_db.apply([Operation::KeyPressed(Scancode::from_u16(0x001e))]);
++        assert!(enqueue_fastpath_inputs(&input_events_tx, key_a_down).is_ok());
++
++        let key_a_up = input_db.apply([Operation::KeyReleased(Scancode::from_u16(0x001e))]);
++        assert!(enqueue_fastpath_inputs(&input_events_tx, key_a_up).is_ok());
++
++        assert!(enqueue_lock_key_sync(&input_events_tx, false, true, true, false).is_ok());
++
++        let key_b_down = input_db.apply([Operation::KeyPressed(Scancode::from_u16(0x0030))]);
++        assert!(enqueue_fastpath_inputs(&input_events_tx, key_b_down).is_ok());
++
++        let key_b_up = input_db.apply([Operation::KeyReleased(Scancode::from_u16(0x0030))]);
++        assert!(enqueue_fastpath_inputs(&input_events_tx, key_b_up).is_ok());
++
++        assert!(enqueue_lock_key_sync(&input_events_tx, false, true, false, false).is_ok());
++
++        let mut drained = Vec::new();
++        while let Ok(ev) = input_events_rx.try_recv() {
++            match ev {
++                RdpInputEvent::FastPath(events) => drained.extend(events),
++                other => panic!("unexpected queued event: {other:?}"),
++            }
++        }
++
++        assert_eq!(
++            drained,
++            vec![
++                FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x1e),
++                FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x1e),
++                FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK | SynchronizeFlags::CAPS_LOCK),
++                FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x30),
++                FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x30),
++                FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK),
++            ]
++        );
++
++        // Verify the queued SyncEvent encodes cleanly as a FastPathInput frame.
++        let encoded = ironrdp::core::encode_vec(&FastPathInput::single(drained[2])).expect("encode SyncEvent");
++        assert!(!encoded.is_empty());
++
++        // Dropping the receiver (session closed) causes lock-key sync to return an error.
++        drop(input_events_rx);
++        assert!(enqueue_lock_key_sync(&input_events_tx, false, false, true, false).is_err());
++    }
++
+     #[cfg(target_arch = "wasm32")]
+     #[wasm_bindgen_test::wasm_bindgen_test]
+     fn the_camera_h264_extension_sets_the_flag() {

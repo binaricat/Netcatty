@@ -71,6 +71,18 @@
       <a href="https://netcatty.hualong-ai.com/" target="_blank">Sign up here for an exclusive $2 free credit</a>
     </td>
   </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">
+        <img src="docs/assets/sponsors/zhenapi-card.png" alt="ZhenAPI" width="175" />
+      </a>
+    </td>
+    <td>
+      Thanks to <strong>ZhenAPI</strong> for sponsoring this project!<br />
+      ZhenAPI is an enterprise-grade AI API gateway offering one-stop access to full-strength official Claude, Codex/GPT, Gemini, Grok, and DeepSeek models (up to 93% off GPT and 86% off Claude). It features side-by-side official rate comparison, authentic unmodified responses, zero code/prompt logging, ¥0 charge on errors, non-expiring balance, and corporate invoicing.
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">Sign up here for an exclusive ¥5 free credit (+¥3 community bonus)</a>
+    </td>
+  </tr>
 </table>
 
 ---

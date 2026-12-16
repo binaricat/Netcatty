@@ -715,6 +715,17 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
   if (titleSource.title !== undefined) merged.title = titleSource.title;
   if (titleUpdatedAt !== undefined) merged.titleUpdatedAt = titleUpdatedAt;
   else delete merged.titleUpdatedAt;
+  // A chat's activity timestamp does not describe when its user-controlled
+  // title changed. Keep a later turn and a deliberately chosen title together.
+  type TitleFields = { title?: string; userTitleUpdatedAt?: number };
+  const protectedTitles = [a as T & TitleFields, b as T & TitleFields]
+    .filter(item => typeof item.title === 'string' && Number.isFinite(item.userTitleUpdatedAt));
+  const [protectedTitle] = protectedTitles.sort((left, right) =>
+    right.userTitleUpdatedAt! - left.userTitleUpdatedAt!
+    || (left.title! < right.title! ? -1 : left.title === right.title ? 0 : 1));
+  if (protectedTitle) Object.assign(merged, {
+    title: protectedTitle.title, userTitleUpdatedAt: protectedTitle.userTitleUpdatedAt,
+  });
   if (newer.scopeLabel ?? older.scopeLabel) merged.scopeLabel = newer.scopeLabel ?? older.scopeLabel;
   const compactionSource = (historySource ?? newer) as typeof merged;
   if (historySource) {

@@ -34,7 +34,10 @@
       "0003-rdpdr-drives-and-multimonitor.patch",
       "0004-standard-rdp-security.patch",
       "0005-license-request-fallback-public-key.patch",
-      "0006-tolerate-late-font-map.patch"
+      "0006-tolerate-late-font-map.patch",
+      "0007-queue-synchronize-lock-keys.patch",
+      "0008-preserve-connect-leftover-and-early-fastpath.patch",
+      "0009-preserve-non-io-channel-pdus-during-activation.patch"
     ]
   }
 }

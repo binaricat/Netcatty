@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { mergeSyncPayloads } from "./syncMerge.ts";
+import { mergeAiSessionLists, mergeSyncPayloads } from "./syncMerge.ts";
 import { withSyncReliabilityMeta } from "./syncReliability.ts";
 import type { SyncPayload } from "./sync.ts";
 
@@ -9,6 +9,19 @@ const bookmark = (id: string, title = id) => ({
   id, title, url: `https://${id}.example.com/`, scope: 'host' as const,
   hostId: 'host-1', icon: 'A', color: '#247969', order: 0,
   createdAt: 1, updatedAt: 1,
+});
+
+test('a protected title survives newer chat activity and follows its own revision', () => {
+  const local = { id: 'chat', title: 'Chosen title', userTitleUpdatedAt: 10, updatedAt: 10, messages: [{ id: 'old' }] };
+  const remote = { id: 'chat', title: 'Stale title', updatedAt: 20, messages: [{ id: 'old' }, { id: 'new' }] };
+  for (const [a, b] of [[local, remote], [remote, local]]) {
+    const [merged] = mergeAiSessionLists([a], [b]);
+    assert.equal(merged.title, 'Chosen title');
+    assert.equal(merged.userTitleUpdatedAt, 10);
+    assert.deepEqual(merged.messages.map(message => message.id), ['old', 'new']);
+  }
+  const [latest] = mergeAiSessionLists([local], [{ ...remote, title: 'Approved replacement', userTitleUpdatedAt: 11 }]);
+  assert.equal(latest.title, 'Approved replacement');
 });
 
 test('browser bookmark additions from two devices merge by ID', () => {

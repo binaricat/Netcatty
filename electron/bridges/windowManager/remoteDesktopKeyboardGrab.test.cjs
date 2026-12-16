@@ -94,4 +94,43 @@ describe("attachRemoteDesktopKeyboardGrab", () => {
     popup.win.emit("blur");
     assert.equal(hasRemoteDesktopKeyboardGrab(popup.win), false);
   });
+
+  it("is idempotent on repeat attach and cleans up listeners on detach", () => {
+    const { win, wc, ignoreCalls, sentEvents } = createFakeWindow();
+
+    const detach1 = attachRemoteDesktopKeyboardGrab(win);
+    const detach2 = attachRemoteDesktopKeyboardGrab(win);
+    assert.equal(detach1, detach2);
+    assert.equal(win.listenerCount("blur"), 1);
+    assert.equal(wc.listenerCount("before-input-event"), 1);
+
+    assert.equal(setRemoteDesktopKeyboardGrabForWindow(win, true), true);
+    assert.equal(hasRemoteDesktopKeyboardGrab(win), true);
+
+    detach1();
+    detach1();
+    assert.equal(hasRemoteDesktopKeyboardGrab(win), false);
+    assert.equal(win.listenerCount("blur"), 0);
+    assert.equal(win.listenerCount("hide"), 0);
+    assert.equal(win.listenerCount("minimize"), 0);
+    assert.equal(wc.listenerCount("render-process-gone"), 0);
+    assert.equal(wc.listenerCount("did-start-navigation"), 0);
+    assert.equal(wc.listenerCount("before-input-event"), 0);
+
+    // Subsequent lifecycle events after detach do not send grab-changed or toggle shortcuts
+    const ignoreCountBefore = ignoreCalls.length;
+    const sentCountBefore = sentEvents.length;
+    win.emit("blur");
+    wc.emit("before-input-event", {}, { type: "keyDown", key: "w", meta: true });
+    assert.equal(ignoreCalls.length, ignoreCountBefore);
+    assert.equal(sentEvents.length, sentCountBefore);
+
+    // Can be re-attached cleanly after detach
+    const detach3 = attachRemoteDesktopKeyboardGrab(win);
+    assert.notEqual(detach3, detach1);
+    assert.equal(setRemoteDesktopKeyboardGrabForWindow(win, true), true);
+    win.emit("blur");
+    assert.equal(hasRemoteDesktopKeyboardGrab(win), false);
+    detach3();
+  });
 });

@@ -7,6 +7,7 @@ export type { AgentActivity, AgentUsage } from '../../domain/agentActivity';
 
 export type AIProviderId =
   | 'hualong'
+  | 'zhenapi'
   | 'openai'
   | 'anthropic'
   | 'google'
@@ -258,6 +259,8 @@ export interface AISession {
   id: string;
   title: string;
   titleUpdatedAt?: number;
+  /** Version of a user-chosen title, including an approved AI replacement. */
+  userTitleUpdatedAt?: number;
   agentId: string;
   scope: AISessionScope;
   /** Historical name captured when the conversation was created. */
@@ -522,6 +525,13 @@ export const PROVIDER_PRESETS: Record<AIProviderId, ProviderPreset> = {
     modelsEndpoint: '/models',
     defaultModels: ['deepseek-v4.1-flash'],
     sponsorUrl: 'https://netcatty.hualong-ai.com/',
+  },
+  zhenapi: {
+    name: 'ZhenAPI',
+    defaultBaseURL: 'https://api.zhenapi.ai/v1',
+    modelsEndpoint: '/models',
+    defaultModels: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'deepseek-flash'],
+    sponsorUrl: 'https://zhenapi.ai/p/netcatty',
   },
   openai: { name: 'OpenAI', defaultBaseURL: 'https://api.openai.com/v1', modelsEndpoint: '/models' },
   anthropic: { name: 'Anthropic', defaultBaseURL: 'https://api.anthropic.com', modelsEndpoint: '/v1/models' },

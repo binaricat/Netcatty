@@ -1539,11 +1539,13 @@ if (!gotLock) {
         //   - clipboard-read / clipboard-sanitized-write: terminal & SFTP
         //     copy-paste flows (navigator.clipboard.{read,write}Text)
         //   - fullscreen: remote desktop (RDP/VNC) true native fullscreen
+        //   - keyboardLock: keep Escape inside fullscreen remote desktop sessions
         const APP_ALLOWED_PERMISSIONS = new Set([
           "local-fonts",
           "clipboard-read",
           "clipboard-sanitized-write",
           "fullscreen",
+          "keyboardLock",
         ]);
 
         defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {

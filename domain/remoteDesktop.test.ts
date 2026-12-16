@@ -502,22 +502,36 @@ test('RDP auto-fallback steps NLA -> TLS -> Standard RDP safely without downgrad
     'rdp',
   );
 
-  // Explicit modes and non-negotiation errors must never fallback
+  // IronRDP ConnectionInitiationWaitConfirm returns ConnectorErrorKind::Reason
+  // (IronErrorKind::General -> isNegotiationFailure: false) when a server like xrdp
+  // selects PROTOCOL_RDP (STANDARD_RDP_SECURITY) in X.224 Connection Confirm.
   assert.equal(
     resolveNextRdpAutoFallback({
-      configuredMode: 'nla',
+      configuredMode: 'auto',
       currentStage: 'none',
-      isNegotiationFailure: true,
-      errorMessage: 'server only supports Standard RDP Security',
+      isNegotiationFailure: false,
+      errorMessage:
+        '[Initiation] reason: client advertised SSL | HYBRID | HYBRID_EX, but server selected STANDARD_RDP_SECURITY',
     }),
-    null,
+    'rdp',
   );
   assert.equal(
     resolveNextRdpAutoFallback({
-      configuredMode: 'tls',
-      currentStage: 'none',
-      isNegotiationFailure: true,
-      errorMessage: 'server only supports Standard RDP Security',
+      configuredMode: 'auto',
+      currentStage: 'tls',
+      isNegotiationFailure: false,
+      errorMessage:
+        '[Initiation] reason: client advertised SSL, but server selected STANDARD_RDP_SECURITY',
+    }),
+    'rdp',
+  );
+  assert.equal(
+    resolveNextRdpAutoFallback({
+      configuredMode: 'auto',
+      currentStage: 'rdp',
+      isNegotiationFailure: false,
+      errorMessage:
+        '[Initiation] reason: client advertised SSL | HYBRID | HYBRID_EX, but server selected STANDARD_RDP_SECURITY',
     }),
     null,
   );
@@ -525,11 +539,68 @@ test('RDP auto-fallback steps NLA -> TLS -> Standard RDP safely without downgrad
     resolveNextRdpAutoFallback({
       configuredMode: 'auto',
       currentStage: 'none',
+      isNegotiationFailure: true,
+      errorMessage:
+        '[Initiation] reason: client advertised SSL | HYBRID | HYBRID_EX, but server selected STANDARD_RDP_SECURITY',
+    }),
+    'rdp',
+  );
+
+  // Explicit modes must never auto-downgrade even on STANDARD_RDP_SECURITY mismatch
+  for (const explicitMode of ['nla', 'tls', 'rdp'] as const) {
+    assert.equal(
+      resolveNextRdpAutoFallback({
+        configuredMode: explicitMode,
+        currentStage: 'none',
+        isNegotiationFailure: true,
+        errorMessage: 'server only supports Standard RDP Security',
+      }),
+      null,
+      `explicit ${explicitMode} must not fallback on NegotiationFailure`,
+    );
+    assert.equal(
+      resolveNextRdpAutoFallback({
+        configuredMode: explicitMode,
+        currentStage: 'none',
+        isNegotiationFailure: false,
+        errorMessage:
+          '[Initiation] reason: client advertised SSL | HYBRID | HYBRID_EX, but server selected STANDARD_RDP_SECURITY',
+      }),
+      null,
+      `explicit ${explicitMode} must not fallback on initiation mismatch`,
+    );
+  }
+
+  // Auth errors and non-negotiation general errors must never fallback
+  assert.equal(
+    resolveNextRdpAutoFallback({
+      configuredMode: 'auto',
+      currentStage: 'none',
       isNegotiationFailure: false,
-      errorMessage: 'wrong password',
+      isAuthError: true,
+      errorMessage:
+        '[Initiation] reason: client advertised SSL | HYBRID | HYBRID_EX, but server selected STANDARD_RDP_SECURITY',
     }),
     null,
   );
+  for (const nonNegotiationMessage of [
+    'wrong password',
+    'TLS certificate rejected',
+    'network timeout',
+    'read frame: [TPKT version] unsupported version (251) at offset 1',
+    '[Initiation] reason: client advertised HYBRID, but server selected SSL',
+  ]) {
+    assert.equal(
+      resolveNextRdpAutoFallback({
+        configuredMode: 'auto',
+        currentStage: 'none',
+        isNegotiationFailure: false,
+        errorMessage: nonNegotiationMessage,
+      }),
+      null,
+      `must not fallback on non-negotiation error: ${nonNegotiationMessage}`,
+    );
+  }
 });
 
 test('formatStandardRdpSecurityBadge formats RC4/FIPS/Unencrypted labels and hides TLS', () => {

@@ -4,6 +4,7 @@ const childProcess = require("node:child_process");
 const path = require("node:path");
 
 const CRED_TYPE_GENERIC = 1;
+const CRED_TYPE_DOMAIN_PASSWORD = 2;
 const CRED_PERSIST_SESSION = 1;
 const DEFAULT_RDP_PORT = 3389;
 const DEFAULT_HELPER_TIMEOUT_MS = 15_000;
@@ -185,8 +186,12 @@ function createWindowsCredentialManager(options = {}) {
         password,
       });
     },
-    delete(target) {
-      return invokeHelper({ op: "delete", target });
+    delete(target, options = {}) {
+      const request = { op: "delete", target };
+      if (options && options.domainOnly === true) {
+        request.domainOnly = true;
+      }
+      return invokeHelper(request);
     },
   };
 }
@@ -195,6 +200,7 @@ const defaultWindowsCredentialManager = createWindowsCredentialManager();
 
 module.exports = {
   CRED_TYPE_GENERIC,
+  CRED_TYPE_DOMAIN_PASSWORD,
   CRED_PERSIST_SESSION,
   DEFAULT_RDP_PORT,
   buildTermsRVTarget,
