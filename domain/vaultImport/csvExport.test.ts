@@ -635,6 +635,41 @@ test("CSV round-trips local-shell vault host settings", () => {
   assert.equal(roundTrippedDefault.localStartDir, undefined);
 });
 
+test("CSV round-trips HashiCorp Vault host settings", () => {
+  const vaultHost: Host = {
+    ...hostDefaults,
+    id: "vault-host",
+    label: "Vault host",
+    hostname: "app.example.com",
+    hashicorpVault: { enabled: true, address: "https://vault.example.com", oidcPath: "RHSSO", secretPrefix: "ssh", secretPath: "team/app/root" },
+  };
+  const { csv } = exportHostsToCsvWithStats([vaultHost, { ...hostDefaults, id: "plain", label: "Plain", hostname: "plain.example.com" }]);
+
+  const imported = importVaultHostsFromText("csv", csv);
+  assert.equal(imported.hashicorpVaultColumns, true);
+  assert.deepEqual(imported.hosts[0].hashicorpVault, vaultHost.hashicorpVault);
+  assert.equal(imported.hosts[1].hashicorpVault, undefined);
+});
+
+test("CSV update mode changes only Vault settings of matched hosts and adds unmatched rows", () => {
+  const existing: Host = { ...hostDefaults, id: "existing", label: "App", hostname: "app.example.com", port: 22, protocol: "ssh", group: "Prod" };
+  const updated: Host = { ...existing, id: "other-id", hashicorpVault: { enabled: true, secretPath: "team/app/new" } };
+  const unmatched: Host = { ...hostDefaults, id: "unmatched", label: "Other", hostname: "other.example.com" };
+  const { csv } = exportHostsToCsvWithStats([updated, unmatched]);
+
+  const imported = importVaultHostsFromText("csv", csv);
+  const merged = applyVaultHostImport([existing], [], imported, { vaultUpdatesOnly: true });
+
+  assert.equal(merged.updatedExistingCount, 1);
+  assert.equal(merged.addedCount, 1);
+  assert.equal(merged.addedHosts[0].hostname, "other.example.com");
+  assert.equal(merged.hosts.length, 2);
+  assert.equal(merged.hosts[0].id, "existing");
+  assert.equal(merged.hosts[0].label, "App");
+  assert.equal(merged.hosts[0].group, "Prod");
+  assert.deepEqual(merged.hosts[0].hashicorpVault, { enabled: true, secretPath: "team/app/new" });
+});
+
 const proxyJumpCell = (csv: string, hostname: string): string => {
   const rows = parseCsv(csv.replace(/^\uFEFF/, "")).filter((row) => row.some((cell) => cell.trim() !== ""));
   const header = rows[0] ?? [];

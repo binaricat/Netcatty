@@ -175,7 +175,18 @@ export interface VaultImportResult {
   stats: VaultImportStats;
   keyPassphrases?: VaultHostKeyPassphrase[];
   keyPassphraseCandidates?: VaultHostKeyPassphrase[];
+  /** CSV only: true when the file has VaultEnabled/VaultSecretPath/... columns. */
+  hashicorpVaultColumns?: boolean;
 }
+
+type HashicorpVaultCsvConfig = NonNullable<Host["hashicorpVault"]>;
+
+const parseCsvBoolean = (value: string): boolean | undefined => {
+  const normalized = value.trim().toLowerCase();
+  if (["true", "yes", "1"].includes(normalized)) return true;
+  if (["false", "no", "0"].includes(normalized)) return false;
+  return undefined;
+};
 
 export type VaultImportDestination =
   | { mode: "preserve" }
@@ -694,6 +705,27 @@ const importFromCsv = (
   const proxyJumpIdx = findExactHeaderIndex(header, ["proxyjump"]);
   const localShellIdx = findExactHeaderIndex(header, ["localshell"]);
   const inputCompatibilityIdx = findExactHeaderIndex(header, ["sshinputcompatibility"]);
+  const vaultEnabledIdx = findExactHeaderIndex(header, ["vaultenabled"]);
+  const vaultAddressIdx = findExactHeaderIndex(header, ["vaultaddress"]);
+  const vaultOidcPathIdx = findExactHeaderIndex(header, ["vaultoidcpath"]);
+  const vaultSecretPrefixIdx = findExactHeaderIndex(header, ["vaultsecretprefix"]);
+  const vaultSecretPathIdx = findExactHeaderIndex(header, ["vaultsecretpath"]);
+  const hasVaultColumns = [vaultEnabledIdx, vaultAddressIdx, vaultOidcPathIdx, vaultSecretPrefixIdx, vaultSecretPathIdx].some((idx) => idx >= 0);
+  const readVaultConfig = (row: string[]): HashicorpVaultCsvConfig | undefined => {
+    const cell = (idx: number) => (idx >= 0 ? (row[idx] ?? "").trim() : "");
+    const config: HashicorpVaultCsvConfig = {};
+    const enabled = parseCsvBoolean(cell(vaultEnabledIdx));
+    if (enabled !== undefined) config.enabled = enabled;
+    const address = cell(vaultAddressIdx);
+    if (address) config.address = address;
+    const oidcPath = cell(vaultOidcPathIdx);
+    if (oidcPath) config.oidcPath = oidcPath;
+    const secretPrefix = cell(vaultSecretPrefixIdx);
+    if (secretPrefix) config.secretPrefix = secretPrefix;
+    const secretPath = cell(vaultSecretPathIdx);
+    if (secretPath) config.secretPath = secretPath;
+    return Object.keys(config).length > 0 ? config : undefined;
+  };
   const passphraseIdx = keyPathIdx >= 0 ? explicitPassphraseIdx : -1;
   const exactPasswordIdx = findExactHeaderIndex(header, ["password", "pass", "passwd"]);
   const fuzzyNamedPasswordIdx = findHeaderIndex(header, ["password", "passwd"]);
@@ -845,6 +877,8 @@ const importFromCsv = (
     }
     if (proxyConfig) host.proxyConfig = proxyConfig;
     if (directProxy) host.directProxy = true;
+    const hashicorpVault = readVaultConfig(row);
+    if (hashicorpVault) host.hashicorpVault = hashicorpVault;
     if (localShellSpec && protocol === "local") {
       if (localShellSpec.shell) host.localShell = localShellSpec.shell;
       if (localShellSpec.shellArgs) host.localShellArgs = localShellSpec.shellArgs;
@@ -913,6 +947,7 @@ const importFromCsv = (
     issues,
     keyPassphrases,
     keyPassphraseCandidates: allKeyPassphraseCandidates,
+    hashicorpVaultColumns: hasVaultColumns,
     stats: {
       parsed,
       imported: hosts.length,
@@ -1905,14 +1940,52 @@ export function applyVaultHostImport(
   existingHosts: Host[],
   existingGroups: string[],
   importResult: VaultImportResult,
-  options?: { skipDuplicates?: boolean },
+  options?: { skipDuplicates?: boolean; vaultUpdatesOnly?: boolean },
 ): {
   hosts: Host[];
   customGroups: string[];
   addedCount: number;
   skippedExistingCount: number;
   addedHosts: Host[];
+  updatedExistingCount: number;
 } {
+  if (options?.vaultUpdatesOnly) {
+    // Matched rows only refresh the Vault config; unmatched rows are added as new hosts.
+    const importedByKey = new Map(importResult.hosts.map((host) => [buildVaultHostMergeKey(host), host]));
+    const existingKeys = new Set<string>();
+    let updatedExistingCount = 0;
+    const updatedHosts = existingHosts.map((existing) => {
+      const key = buildVaultHostMergeKey(existing);
+      existingKeys.add(key);
+      const imported = importedByKey.get(key);
+      if (!imported) return existing;
+      const next = imported.hashicorpVault;
+      const current = existing.hashicorpVault;
+      if (JSON.stringify(next ?? null) === JSON.stringify(current ?? null)) return existing;
+      updatedExistingCount++;
+      const updated = { ...existing };
+      if (next) updated.hashicorpVault = next;
+      else delete updated.hashicorpVault;
+      return updated;
+    });
+    const addedHosts = importResult.hosts.filter((host) => !existingKeys.has(buildVaultHostMergeKey(host)));
+    const customGroups = Array.from(
+      new Set([
+        ...existingGroups,
+        ...importResult.groups,
+        ...addedHosts.map((host) => host.group).filter(Boolean),
+      ]),
+    ) as string[];
+    return {
+      hosts: [...updatedHosts, ...addedHosts].map(sanitizeHost),
+      customGroups,
+      addedCount: addedHosts.length,
+      skippedExistingCount: 0,
+      addedHosts,
+      updatedExistingCount,
+    };
+  }
+
   const skipDuplicates = options?.skipDuplicates !== false;
   const existingByKey = new Map(existingHosts.map((host) => [buildVaultHostMergeKey(host), host]));
   const droppedIdToExistingId = new Map<string, string>();
@@ -1965,6 +2038,7 @@ export function applyVaultHostImport(
     addedCount: newHosts.length,
     skippedExistingCount,
     addedHosts: newHosts,
+    updatedExistingCount: 0,
   };
 }
 

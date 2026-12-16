@@ -117,6 +117,7 @@ type ImportDialogStep =
   | "format"
   | "destination"
   | "ssh-mode"
+  | "csv-mode"
   | "moba-encoding"
   | "securecrt-source"
   | "finalshell-source";
@@ -505,6 +506,8 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
     (opt: ImportOption) => {
       if (opt.format === "ssh_config") {
         setStep("ssh-mode");
+      } else if (opt.format === "csv") {
+        setStep("csv-mode");
       } else if (opt.format === "mobaxterm") {
         setStep("moba-encoding");
       } else if (opt.format === "securecrt") {
@@ -522,6 +525,14 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
     (managed: boolean) => {
       setStep("format");
       pickFile("ssh_config", "*", { managed });
+    },
+    [pickFile],
+  );
+
+  const handleCsvModeChoice = useCallback(
+    (updateExistingOnly: boolean) => {
+      setStep("format");
+      pickFile("csv", ".csv,.txt", { updateExistingOnly });
     },
     [pickFile],
   );
@@ -627,9 +638,11 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
                 <DialogDescription className="mx-auto max-w-xl">
                   {step === "ssh-mode"
                     ? t("vault.import.sshConfig.chooseMode")
-                    : step === "moba-encoding"
-                      ? t("vault.import.mobaxterm.chooseEncoding")
-                      : t("vault.import.desc")}
+                    : step === "csv-mode"
+                      ? t("vault.import.csvMode.chooseMode")
+                      : step === "moba-encoding"
+                        ? t("vault.import.mobaxterm.chooseEncoding")
+                        : t("vault.import.desc")}
                 </DialogDescription>
               )}
             </DialogHeader>
@@ -764,6 +777,59 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
                     </Button>
                   </div>
                 </div>
+              ) : step === "csv-mode" ? (
+                <>
+                  <div className="text-sm font-medium text-center text-muted-foreground">
+                    {t("vault.import.csvMode.modeQuestion")}
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <button
+                      type="button"
+                      className={cn(
+                        "group rounded-2xl border border-border/60 bg-background",
+                        "px-4 py-6 hover:bg-muted/30 hover:border-border transition-colors",
+                        "flex flex-col items-center gap-3",
+                      )}
+                      onClick={() => handleCsvModeChoice(false)}
+                    >
+                      <div className="h-12 w-12 rounded-xl bg-muted/60 flex items-center justify-center">
+                        <Import className="h-6 w-6 text-muted-foreground" />
+                      </div>
+                      <div className="text-sm font-medium text-foreground">
+                        {t("vault.import.csvMode.importNew")}
+                      </div>
+                      <div className="text-xs text-muted-foreground text-center">
+                        {t("vault.import.csvMode.importNewDesc")}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className={cn(
+                        "group rounded-2xl border border-primary/60 bg-primary/5",
+                        "px-4 py-6 hover:bg-primary/10 hover:border-primary transition-colors",
+                        "flex flex-col items-center gap-3",
+                      )}
+                      onClick={() => handleCsvModeChoice(true)}
+                    >
+                      <div className="h-12 w-12 rounded-xl bg-primary/10 flex items-center justify-center">
+                        <FileSymlink className="h-6 w-6 text-primary" />
+                      </div>
+                      <div className="text-sm font-medium text-foreground">
+                        {t("vault.import.csvMode.updateExisting")}
+                      </div>
+                      <div className="text-xs text-muted-foreground text-center">
+                        {t("vault.import.csvMode.updateExistingDesc")}
+                      </div>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setStep("format")}
+                    className="text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    {t("common.back")}
+                  </button>
+                </>
               ) : step === "ssh-mode" ? (
                 <>
                   <div className="text-sm font-medium text-center text-muted-foreground">

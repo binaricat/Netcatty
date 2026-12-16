@@ -186,7 +186,17 @@ export function useVaultImportHandlers({
           });
           throwIfCancelled();
           const isManaged = format === "ssh_config" && options?.managed === true;
-          if (!isManaged) {
+          // CSV "update Vault settings" mode: only the hashicorpVault field of matched hosts changes.
+          const vaultUpdatesOnly = format === "csv" && options?.updateExistingOnly === true;
+          if (vaultUpdatesOnly) {
+            if (!result.hashicorpVaultColumns) {
+              const message = t("vault.import.csvMode.noVaultColumns");
+              updateProgress({ status: "error", stage: "failed", error: message });
+              notify.error(message, t("vault.import.toast.failedTitle"));
+              return;
+            }
+            result = { ...result, keyPassphrases: [], keyPassphraseCandidates: [] };
+          } else if (!isManaged) {
             result = applyVaultImportDestination(
               result,
               options?.destination ?? { mode: "preserve" },
@@ -328,9 +338,12 @@ export function useVaultImportHandlers({
 
           const existingKeys = new Set(currentHosts.map(makeKey));
           // Filter out duplicates for both managed and non-managed imports
-          let newHosts = preserveProfiles
-            ? result.hosts
-            : result.hosts.filter((h) => !existingKeys.has(makeKey(h)));
+          let newHosts = vaultUpdatesOnly
+            ? []
+            : preserveProfiles
+              ? result.hosts
+              : result.hosts.filter((h) => !existingKeys.has(makeKey(h)));
+          let updatedExistingCount = 0;
 
           // For managed imports, also update existing hosts to be managed
           let updatedExistingHosts: Host[] = [];
@@ -480,7 +493,7 @@ export function useVaultImportHandlers({
               hostsRef.current = await onReadPersistedHosts();
             }
             }
-          } else if (newHosts.length > 0) {
+          } else if (vaultUpdatesOnly || newHosts.length > 0) {
             let addedHostIds = new Set<string>();
             let addedHostKeyPaths = new Map<string, string>();
             while (true) {
@@ -493,15 +506,16 @@ export function useVaultImportHandlers({
               importBaselineHosts,
               importBaselineGroups,
               result,
-              { skipDuplicates: !preserveProfiles },
+              { skipDuplicates: !preserveProfiles, vaultUpdatesOnly },
             );
             newHosts = merged.addedHosts;
+            updatedExistingCount = merged.updatedExistingCount;
             addedHostIds = new Set(merged.addedHosts.map((host) => host.id));
             addedHostKeyPaths = new Map(merged.addedHosts.flatMap((host) => {
               const keyPath = host.identityFilePaths?.find((path) => path.trim())?.trim();
               return keyPath ? [[host.id, keyPath] as const] : [];
             }));
-            if (newHosts.length === 0) return;
+            if (newHosts.length === 0 && updatedExistingCount === 0) return;
             const hostPersisted = await persistHosts(merged.hosts, {
               baselineHosts: importBaselineHosts,
               persistAttempt: async (hostsToCommit, baselineHosts) => {
@@ -592,14 +606,14 @@ export function useVaultImportHandlers({
           }
   
           // Count total hosts affected (new + converted to managed)
-          const totalAffected = newHosts.length + (isManaged ? updatedExistingHosts.length : 0);
+          const totalAffected = newHosts.length + updatedExistingCount + (isManaged ? updatedExistingHosts.length : 0);
   
           const skipped = result.stats.skipped;
           const duplicates = countVaultImportDuplicates({
             importedHostCount: result.hosts.length,
             newHostCount: newHosts.length,
             fileDuplicateCount: result.stats.duplicates,
-            managed: isManaged,
+            managed: isManaged || vaultUpdatesOnly,
           });
           const hasWarnings = skipped > 0 || duplicates > 0 || result.issues.length > 0;
   
