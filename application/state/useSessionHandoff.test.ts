@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runSessionHandoff } from './useSessionHandoff';
+import {
+  captureHandoffSourceRevision,
+  isHandoffSourceSessionUnchanged,
+  runSessionHandoff,
+} from './useSessionHandoff';
+import { buildUndoLastTurnBranch } from '../../domain/aiUndoLastTurn';
 import type { AIDraft, AISession, AISessionHandoffSummary } from '../../infrastructure/ai/types';
+import type { VaultNote } from '../../domain/models';
 
 function makeSession(): AISession {
   return {
@@ -76,4 +82,85 @@ test('runSessionHandoff preserves concurrent composer edits while still persisti
   assert.equal(persistedSummaries.length, 1);
   assert.equal(persistedSummaries[0].sessionId, 'ai_1');
   assert.equal(appliedDrafts.length, 0);
+});
+
+test('undo branches do not inherit handoff note links and save-note refuses to overwrite another session note', async () => {
+  const original = {
+    ...makeSession(),
+    handoffSummary: {
+      content: 'Original summary',
+      createdAt: 2_500,
+      source: 'local' as const,
+      noteId: 'note-orig',
+    },
+  };
+  const branched = buildUndoLastTurnBranch(original, { newId: 'ai_branch', now: 3_000 });
+  assert.ok(branched);
+  assert.equal(branched.session.handoffSummary, undefined);
+
+  // Even if a legacy/branched session somehow still carries another session's noteId,
+  // saving a handoff note must create a new note rather than overwriting the original note.
+  const originalNote: VaultNote = {
+    id: 'note-orig',
+    title: 'Handoff: Debug S3 sync',
+    content: '# Handoff: Debug S3 sync\n\n- Source Session ID: `ai_1`\n\nOriginal body',
+    createdAt: 2_500,
+    updatedAt: 2_500,
+  };
+  let savedNotes: VaultNote[] = [originalNote];
+  const outcome = await runSessionHandoff({
+    session: { ...makeSession(), id: 'ai_branch', handoffSummary: original.handoffSummary },
+    mode: 'save-note',
+    currentAgentId: 'codex',
+    effectiveActiveModelId: '',
+    providers: [],
+    getComposerText: () => '',
+    isStillOnSourceSession: () => true,
+    applyHandoffDraft: () => {},
+    generateSummaryImpl: async () => ({ content: 'Branch summary', source: 'local' }),
+    getNotesActionsImpl: () => ({
+      updateNotes: (next) => {
+        savedNotes = next;
+        return true;
+      },
+      updateNoteGroups: () => {},
+    }),
+    getNotesSnapshotImpl: () => ({ notes: savedNotes, noteGroups: [] }),
+  });
+
+  assert.equal(outcome.status, 'note-saved');
+  assert.equal(savedNotes.length, 2);
+  assert.equal(savedNotes.find((n) => n.id === 'note-orig')?.content, originalNote.content);
+  assert.notEqual(outcome.status === 'note-saved' ? outcome.noteId : '', 'note-orig');
+});
+
+test('isHandoffSourceSessionUnchanged invalidates draft application when a follow-up turn starts', () => {
+  const initial = makeSession();
+  const snapshot = captureHandoffSourceRevision(initial);
+
+  assert.equal(
+    isHandoffSourceSessionUnchanged(snapshot, initial, { isStreaming: false, isSending: false }),
+    true,
+  );
+  // Follow-up turn appended to messages (even if composer was cleared back to empty).
+  const withFollowUp: AISession = {
+    ...initial,
+    messages: [
+      ...initial.messages,
+      { id: 'm3', role: 'user', content: 'Follow-up question', timestamp: 3_000 },
+    ],
+  };
+  assert.equal(
+    isHandoffSourceSessionUnchanged(snapshot, withFollowUp, { isStreaming: false, isSending: false }),
+    false,
+  );
+  // Active sending or streaming also invalidates switching to the stale draft.
+  assert.equal(
+    isHandoffSourceSessionUnchanged(snapshot, initial, { isStreaming: true, isSending: false }),
+    false,
+  );
+  assert.equal(
+    isHandoffSourceSessionUnchanged(snapshot, initial, { isStreaming: false, isSending: true }),
+    false,
+  );
 });

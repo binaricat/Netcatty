@@ -1,4 +1,4 @@
-import { useCallback, useState, type MutableRefObject } from 'react';
+import { useCallback, useRef, useState, type MutableRefObject } from 'react';
 import type {
   AIDraft,
   AISession,
@@ -39,6 +39,46 @@ export interface RunSessionHandoffDeps {
   getNotesActionsImpl?: typeof getNotesActions;
   getNotesSnapshotImpl?: typeof getNotesSnapshot;
   now?: () => number;
+}
+
+export interface HandoffSourceRevision {
+  sessionId: string;
+  messageCount: number;
+  lastMessageId?: string;
+  lastMessageContent?: string;
+  lastMessageUpdatedAt?: number;
+}
+
+export function captureHandoffSourceRevision(session: AISession): HandoffSourceRevision {
+  const lastMessage = session.messages[session.messages.length - 1];
+  return {
+    sessionId: session.id,
+    messageCount: session.messages.length,
+    lastMessageId: lastMessage?.id,
+    lastMessageContent: lastMessage?.content,
+    lastMessageUpdatedAt: lastMessage?.updatedAt,
+  };
+}
+
+export function isHandoffSourceSessionUnchanged(
+  snapshot: HandoffSourceRevision,
+  current: AISession | null | undefined,
+  runState: { isStreaming: boolean; isSending: boolean },
+): boolean {
+  if (!current || current.id !== snapshot.sessionId) return false;
+  if (runState.isStreaming || runState.isSending) return false;
+  if (current.messages.length !== snapshot.messageCount) return false;
+  const lastMessage = current.messages[current.messages.length - 1];
+  return (
+    lastMessage?.id === snapshot.lastMessageId
+    && lastMessage?.content === snapshot.lastMessageContent
+    && lastMessage?.updatedAt === snapshot.lastMessageUpdatedAt
+  );
+}
+
+function isHandoffNoteOwnedByOtherSession(noteContent: string, sessionId: string): boolean {
+  const match = /Source Session ID:\s*`([^`]+)`/.exec(noteContent);
+  return Boolean(match && match[1] !== sessionId);
 }
 
 /**
@@ -90,8 +130,11 @@ export async function runSessionHandoff(
       return { status: 'note-unavailable' };
     }
     const existingNotes = [...getNotesSnapshotImpl().notes];
-    const existingNote = linkedNoteId
+    const candidateNote = linkedNoteId
       ? existingNotes.find((note) => note.id === linkedNoteId)
+      : undefined;
+    const existingNote = candidateNote && !isHandoffNoteOwnedByOtherSession(candidateNote.content, session.id)
+      ? candidateNote
       : undefined;
     const savedNote = buildHandoffVaultNote({
       session,
@@ -188,6 +231,8 @@ export function useSessionHandoff(options: UseSessionHandoffOptions) {
   } = options;
 
   const [isGeneratingHandoff, setIsGeneratingHandoff] = useState(false);
+  const latestRunStateRef = useRef({ isStreaming, isSending });
+  latestRunStateRef.current = { isStreaming, isSending };
 
   const handleHandoff = useCallback(async (mode: HandoffActionMode = 'new-chat') => {
     const session = activeSessionRef.current;
@@ -196,6 +241,7 @@ export function useSessionHandoff(options: UseSessionHandoffOptions) {
     }
 
     const sourceEpoch = sendEpochRef.current;
+    const sourceRevision = captureHandoffSourceRevision(session);
     setIsGeneratingHandoff(true);
     try {
       const outcome = await runSessionHandoff({
@@ -208,7 +254,12 @@ export function useSessionHandoff(options: UseSessionHandoffOptions) {
         resolvedLocale,
         getComposerText,
         isStillOnSourceSession: () => (
-          sendEpochRef.current === sourceEpoch && activeSessionRef.current?.id === session.id
+          sendEpochRef.current === sourceEpoch
+          && isHandoffSourceSessionUnchanged(
+            sourceRevision,
+            activeSessionRef.current,
+            latestRunStateRef.current,
+          )
         ),
         updateSessionHandoffSummary,
         applyHandoffDraft,
