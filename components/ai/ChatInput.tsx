@@ -829,7 +829,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
           closeAllMenus();
           return;
         }
+        // Clear the slash query before invoking handoff so concurrent-edit
+        // detection captures the post-clear composer state.
+        commitComposerText('');
+        closeAllMenus();
         onHandoff?.('new-chat');
+        return;
       }
       if (command === 'stop') onStop?.();
       if (command === 'chats') onListChats?.();
@@ -1056,8 +1061,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
         if (systemCommand === 'handoff') {
           if (!canHandoff) return;
           const arg = getHandoffSlashCommandArg(submittedText);
-          onHandoff?.(arg === 'save' || arg === 'note' ? 'save-note' : 'new-chat');
           commitComposerText('');
+          onHandoff?.(arg === 'save' || arg === 'note' ? 'save-note' : 'new-chat');
           return;
         }
         if (systemCommand === 'stop') {

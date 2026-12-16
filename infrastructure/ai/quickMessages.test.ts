@@ -122,7 +122,7 @@ test('buildSlashCommandItems reserves system slugs over quick messages and skill
   const emptyQuery = buildSlashCommandItems([], [], '', true);
   assert.deepEqual(
     emptyQuery.filter((item) => item.kind === 'system').map((item) => item.kind === 'system' ? item.command.slug : ''),
-    ['compact', 'stop', 'rename', 'chats', 'rebind'],
+    ['compact', 'handoff', 'stop', 'rename', 'chats', 'rebind'],
   );
 
   const withCollision = buildSlashCommandItems(
@@ -137,7 +137,7 @@ test('buildSlashCommandItems reserves system slugs over quick messages and skill
         : item.kind === 'quickMessage' ? `qm:${item.message.slug}`
           : `sk:${item.skill.slug}`
     )),
-    ['sys:compact', 'sys:stop', 'sys:rename', 'sys:chats', 'sys:rebind'],
+    ['sys:compact', 'sys:handoff', 'sys:stop', 'sys:rename', 'sys:chats', 'sys:rebind'],
   );
 });
 

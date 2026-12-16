@@ -289,7 +289,12 @@ export async function generateSessionHandoffSummary(
   try {
     const createModel = options.createModelImpl ?? createModelFromConfig;
     const runGenerateText = options.generateTextImpl ?? generateText;
-    const rawModel = createModel(config);
+    const rawModel = createModel(config, {
+      requireBridge: true,
+      chatSessionId: session.id,
+      requestIdPrefix: `session-handoff_${session.id}_`,
+      streamIdleTimeoutMs: 30_000,
+    });
     const bridge = options.privacyBridge ?? getDefaultPrivacyBridge();
     privacy = await initializeModelPrivacy({
       bridge,
@@ -299,13 +304,13 @@ export async function generateSessionHandoffSummary(
     setReversibleModelPrivacy(privacy);
 
     const model = privacy ? protectModel(rawModel, privacy) : rawModel;
-    const reasoningOptions = buildCattyReasoningProviderOptions(config, modelId);
+    const reasoningOptions = buildCattyReasoningProviderOptions(config, 'off', modelId);
     const providerOptions = applyResponsesApiStatelessStoreOption(
-      config.providerId,
+      config,
       reasoningOptions,
-      config.baseURL,
+      modelId,
     );
-    const reasoningReserve = estimateReasoningOutputReserve(config, modelId);
+    const reasoningReserve = estimateReasoningOutputReserve(reasoningOptions);
     const maxOutputTokens = reasoningReserve > 0
       ? Math.max(
         HANDOFF_REASONING_MIN_OUTPUT_TOKENS,

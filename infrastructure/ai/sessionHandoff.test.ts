@@ -130,17 +130,23 @@ test('generateSessionHandoffSummary uses LLM when configured and falls back clea
     providerId: 'openai',
     name: 'OpenAI',
     apiKey: 'sk-test',
-    defaultModel: 'gpt-4o-mini',
+    defaultModel: 'gpt-5.1',
     enabled: true,
   };
 
   let capturedSystem = '';
+  let capturedRequestContext: { chatSessionId?: string } | undefined;
+  let capturedProviderOptions: Record<string, unknown> | undefined;
   const llmResult = await generateSessionHandoffSummary(makeSession(), {
     config,
     language: 'zh-CN',
-    createModelImpl: () => ({} as never),
-    generateTextImpl: (async (args: { system?: string }) => {
+    createModelImpl: ((_cfg: ProviderConfig, ctx?: { chatSessionId?: string }) => {
+      capturedRequestContext = ctx;
+      return {} as never;
+    }) as never,
+    generateTextImpl: (async (args: { system?: string; providerOptions?: Record<string, unknown> }) => {
       capturedSystem = args.system ?? '';
+      capturedProviderOptions = args.providerOptions;
       return { text: '### Goal\nDiagnose WebDAV sync.' };
     }) as never,
     privacyBridge: undefined,
@@ -148,6 +154,9 @@ test('generateSessionHandoffSummary uses LLM when configured and falls back clea
   assert.equal(llmResult.source, 'llm');
   assert.match(llmResult.content, /Diagnose WebDAV sync/);
   assert.match(capturedSystem, /Simplified Chinese/);
+  assert.equal(capturedRequestContext?.chatSessionId, 'ai_source_1');
+  const openaiOpts = capturedProviderOptions?.openai as { reasoningEffort?: string } | undefined;
+  assert.notEqual(openaiOpts?.reasoningEffort, 'gpt-5.1');
 
   const fallbackResult = await generateSessionHandoffSummary(makeSession(), {
     config,
