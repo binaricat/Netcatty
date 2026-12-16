@@ -103,14 +103,18 @@ function registerHandlers(ipcMain, electronModule) {
     controller.abort();
   });
 
-  ipcMain.handle("netcatty:github:gistRawContent", async (_event, payload) => {
+  ipcMain.handle("netcatty:github:gistRawContent", async (event, payload) => {
     const accessToken = payload?.accessToken;
     if (typeof accessToken !== "string" || !accessToken) {
       throw new Error("Missing GitHub access token");
     }
     const rawUrl = normalizeGistRawUrl(payload?.rawUrl);
     const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       const res = await fetchImpl(rawUrl, {
         headers: {

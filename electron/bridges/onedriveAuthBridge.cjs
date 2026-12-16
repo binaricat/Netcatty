@@ -89,7 +89,7 @@ function registerHandlers(ipcMain, electronModule) {
     };
   });
 
-  ipcMain.handle("netcatty:onedrive:oauth:refresh", async (_event, payload) => {
+  ipcMain.handle("netcatty:onedrive:oauth:refresh", async (event, payload) => {
     const clientId = payload?.clientId;
     const refreshToken = payload?.refreshToken;
     const scope = isNonEmptyString(payload?.scope) ? payload.scope : DEFAULT_SCOPE;
@@ -105,7 +105,11 @@ function registerHandlers(ipcMain, electronModule) {
     });
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       const data = await postOAuthForm(fetchImpl, ONEDRIVE_TOKEN_URL, body, {
         label: "OneDrive token refresh",
@@ -184,13 +188,17 @@ function registerHandlers(ipcMain, electronModule) {
     };
   });
 
-  ipcMain.handle("netcatty:onedrive:drive:findSyncFile", async (_event, payload) => {
+  ipcMain.handle("netcatty:onedrive:drive:findSyncFile", async (event, payload) => {
     const accessToken = payload?.accessToken;
     const fileName = isNonEmptyString(payload?.fileName) ? payload.fileName : DEFAULT_SYNC_FILE_NAME;
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       const url = `${ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${encodeURIComponent(fileName)}`;
       const res = await fetchImpl(url, {
@@ -217,7 +225,7 @@ function registerHandlers(ipcMain, electronModule) {
     }
   });
 
-  ipcMain.handle("netcatty:onedrive:drive:uploadSyncFile", async (_event, payload) => {
+  ipcMain.handle("netcatty:onedrive:drive:uploadSyncFile", async (event, payload) => {
     const accessToken = payload?.accessToken;
     const fileName = isNonEmptyString(payload?.fileName) ? payload.fileName : DEFAULT_SYNC_FILE_NAME;
     const syncedFile = payload?.syncedFile;
@@ -225,7 +233,11 @@ function registerHandlers(ipcMain, electronModule) {
     if (!syncedFile) throw new Error("Missing syncedFile");
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       const url = `${ONEDRIVE_GRAPH_API}/me${APP_FOLDER_PATH}:/${encodeURIComponent(fileName)}:/content`;
       const res = await fetchImpl(url, {
@@ -254,14 +266,18 @@ function registerHandlers(ipcMain, electronModule) {
     }
   });
 
-  ipcMain.handle("netcatty:onedrive:drive:downloadSyncFile", async (_event, payload) => {
+  ipcMain.handle("netcatty:onedrive:drive:downloadSyncFile", async (event, payload) => {
     const accessToken = payload?.accessToken;
     const fileId = payload?.fileId;
     const fileName = isNonEmptyString(payload?.fileName) ? payload.fileName : DEFAULT_SYNC_FILE_NAME;
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       const itemUrl = fileId
         ? `${ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}`
@@ -314,14 +330,18 @@ function registerHandlers(ipcMain, electronModule) {
     }
   });
 
-  ipcMain.handle("netcatty:onedrive:drive:deleteSyncFile", async (_event, payload) => {
+  ipcMain.handle("netcatty:onedrive:drive:deleteSyncFile", async (event, payload) => {
     const accessToken = payload?.accessToken;
     const fileId = payload?.fileId;
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
     if (!isNonEmptyString(fileId)) throw new Error("Missing fileId");
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       const url = `${ONEDRIVE_GRAPH_API}/me/drive/items/${fileId}`;
       const res = await fetchImpl(url, {

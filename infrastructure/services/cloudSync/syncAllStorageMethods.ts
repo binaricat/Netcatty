@@ -502,6 +502,7 @@ export async function syncAllProvidersImpl(this: any,
     const results = new Map<CloudProvider, SyncResult>();
     let payload = inputPayload;
     let wasMerged = false;
+    let hasDownloadedPayload = false;
 
     const convergentConfig = getConvergentSyncLocalConfig();
     if (convergentConfig.initialized && inputPayload) {
@@ -716,7 +717,10 @@ export async function syncAllProvidersImpl(this: any,
           );
           const sourceProvider = newestConflict.provider as CloudProvider;
           results.set(sourceProvider, remoteResult);
-          payload = remoteResult.mergedPayload ?? payload;
+          if (remoteResult.mergedPayload) {
+            payload = remoteResult.mergedPayload;
+            hasDownloadedPayload = true;
+          }
 
           for (const r of checkResults) {
             const provider = r.provider as CloudProvider;
@@ -1043,7 +1047,8 @@ export async function syncAllProvidersImpl(this: any,
       adapter: CloudAdapter;
       writtenBase: SyncPayload | null;
     }>();
-    if (wasMerged) {
+    const requiresLocalApplyRollback = wasMerged || hasDownloadedPayload;
+    if (requiresLocalApplyRollback) {
       for (const { provider, adapter } of validUploads) {
         const currentConn = this.state.providers[provider];
         preUploadBases.set(provider, {
@@ -1188,7 +1193,7 @@ export async function syncAllProvidersImpl(this: any,
       // sibling provider before Stop, restore that provider's pre-upload base
       // and clear its anchor so the next retry re-inspects remote instead of
       // interpreting unapplied remote-only items as local deletions.
-      if (wasMerged) {
+      if (requiresLocalApplyRollback) {
         for (const [provider, snapshot] of preUploadBases) {
           const { base: prevBase, initialConnection, adapter, writtenBase } = snapshot;
           if (!writtenBase) continue;

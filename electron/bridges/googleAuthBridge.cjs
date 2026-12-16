@@ -80,7 +80,7 @@ function registerHandlers(ipcMain, electronModule) {
     };
   });
 
-  ipcMain.handle("netcatty:google:oauth:refresh", async (_event, payload) => {
+  ipcMain.handle("netcatty:google:oauth:refresh", async (event, payload) => {
     const clientId = payload?.clientId;
     const clientSecret = payload?.clientSecret;
     const refreshToken = payload?.refreshToken;
@@ -98,7 +98,11 @@ function registerHandlers(ipcMain, electronModule) {
     }
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       const data = await postOAuthForm(fetchImpl, GOOGLE_TOKEN_URL, body, {
         label: "Google token refresh",
@@ -152,13 +156,17 @@ function registerHandlers(ipcMain, electronModule) {
   });
 
   // Google Drive API (appDataFolder) - proxied to avoid CORS/COEP issues in renderer
-  ipcMain.handle("netcatty:google:drive:findSyncFile", async (_event, payload) => {
+  ipcMain.handle("netcatty:google:drive:findSyncFile", async (event, payload) => {
     const accessToken = payload?.accessToken;
     const fileName = isNonEmptyString(payload?.fileName) ? payload.fileName : DEFAULT_SYNC_FILE_NAME;
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       const params = new URLSearchParams({
         spaces: "appDataFolder",
@@ -202,7 +210,7 @@ function registerHandlers(ipcMain, electronModule) {
     }
   });
 
-  ipcMain.handle("netcatty:google:drive:createSyncFile", async (_event, payload) => {
+  ipcMain.handle("netcatty:google:drive:createSyncFile", async (event, payload) => {
     const accessToken = payload?.accessToken;
     const fileName = isNonEmptyString(payload?.fileName) ? payload.fileName : DEFAULT_SYNC_FILE_NAME;
     const syncedFile = payload?.syncedFile;
@@ -210,7 +218,11 @@ function registerHandlers(ipcMain, electronModule) {
     if (!syncedFile) throw new Error("Missing syncedFile");
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       const boundary = `----netcatty_${randomUUID()}`;
       const metadata = JSON.stringify({
@@ -271,7 +283,7 @@ function registerHandlers(ipcMain, electronModule) {
     }
   });
 
-  ipcMain.handle("netcatty:google:drive:updateSyncFile", async (_event, payload) => {
+  ipcMain.handle("netcatty:google:drive:updateSyncFile", async (event, payload) => {
     const accessToken = payload?.accessToken;
     const fileId = payload?.fileId;
     const syncedFile = payload?.syncedFile;
@@ -280,7 +292,11 @@ function registerHandlers(ipcMain, electronModule) {
     if (!syncedFile) throw new Error("Missing syncedFile");
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       let res;
       try {
@@ -319,14 +335,18 @@ function registerHandlers(ipcMain, electronModule) {
     }
   });
 
-  ipcMain.handle("netcatty:google:drive:downloadSyncFile", async (_event, payload) => {
+  ipcMain.handle("netcatty:google:drive:downloadSyncFile", async (event, payload) => {
     const accessToken = payload?.accessToken;
     const fileId = payload?.fileId;
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
     if (!isNonEmptyString(fileId)) throw new Error("Missing fileId");
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_TRANSFER_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       let res;
       try {
@@ -365,14 +385,18 @@ function registerHandlers(ipcMain, electronModule) {
     }
   });
 
-  ipcMain.handle("netcatty:google:drive:deleteSyncFile", async (_event, payload) => {
+  ipcMain.handle("netcatty:google:drive:deleteSyncFile", async (event, payload) => {
     const accessToken = payload?.accessToken;
     const fileId = payload?.fileId;
     if (!isNonEmptyString(accessToken)) throw new Error("Missing accessToken");
     if (!isNonEmptyString(fileId)) throw new Error("Missing fileId");
 
     const timeoutMs = payload?.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS;
-    const abortCtx = createRequestAbortContext({ requestId: payload?.requestId, timeoutMs });
+    const abortCtx = createRequestAbortContext({
+      requestId: payload?.requestId,
+      timeoutMs,
+      senderId: event?.sender?.id,
+    });
     try {
       let res;
       try {

@@ -9,6 +9,9 @@ const {
   cancelCloudSyncRequest,
   buildS3Client,
 } = require("./cloudSyncBridge.cjs");
+const googleAuthBridge = require("./googleAuthBridge.cjs");
+const onedriveAuthBridge = require("./onedriveAuthBridge.cjs");
+const githubAuthBridge = require("./githubAuthBridge.cjs");
 
 const sampleSyncedFile = {
   meta: {
@@ -425,4 +428,68 @@ test("buildS3Client always configures NodeHttpHandler with connectionTimeout and
   const handlerConfig = await client.config.requestHandler.configProvider;
   assert.ok(handlerConfig.connectionTimeout > 0, "expected connectionTimeout > 0");
   assert.equal(handlerConfig.requestTimeout, 45_000);
+});
+
+test("OAuth bridge requests scope cancellation to the originating renderer senderId", async () => {
+  const handlers = new Map();
+  const mockIpcMain = {
+    handle: (channel, fn) => {
+      handlers.set(channel, fn);
+    },
+  };
+  const hangingFetch = (_url, opts = {}) =>
+    new Promise((_resolve, reject) => {
+      const onAbort = () => {
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        reject(err);
+      };
+      if (opts.signal?.aborted) {
+        onAbort();
+        return;
+      }
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+
+  googleAuthBridge.registerHandlers(mockIpcMain, { fetch: hangingFetch });
+  onedriveAuthBridge.registerHandlers(mockIpcMain, { fetch: hangingFetch });
+  githubAuthBridge.registerHandlers(mockIpcMain, { fetch: hangingFetch });
+
+  const cases = [
+    {
+      channel: "netcatty:google:drive:findSyncFile",
+      payload: { accessToken: "tok", requestId: "oauth-google-1", timeoutMs: 30_000 },
+    },
+    {
+      channel: "netcatty:onedrive:drive:findSyncFile",
+      payload: { accessToken: "tok", requestId: "oauth-onedrive-1", timeoutMs: 30_000 },
+    },
+    {
+      channel: "netcatty:github:gistRawContent",
+      payload: {
+        accessToken: "tok",
+        rawUrl: "https://gist.githubusercontent.com/user/123/raw/file.json",
+        requestId: "oauth-github-1",
+        timeoutMs: 30_000,
+      },
+    },
+  ];
+
+  for (const { channel, payload } of cases) {
+    const fn = handlers.get(channel);
+    assert.ok(fn, `expected handler for ${channel}`);
+    const reqPromise = fn({ sender: { id: 101 } }, payload);
+    // A different renderer's cancel-all or targeted cancel must not abort sender 101's request.
+    assert.equal(cancelCloudSyncRequest(undefined, 202).cancelled, 0);
+    assert.equal(cancelCloudSyncRequest(payload.requestId, 202).cancelled, 0);
+    // Originating renderer can cancel its own request.
+    assert.equal(cancelCloudSyncRequest(undefined, 101).cancelled, 1);
+    await assert.rejects(
+      () => reqPromise,
+      (err) => {
+        assert.equal(err.code, "SYNC_CANCELLED");
+        return true;
+      }
+    );
+  }
 });
