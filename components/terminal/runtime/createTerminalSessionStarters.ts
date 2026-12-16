@@ -685,6 +685,12 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
           case 'tcp-connected':
             logLine = `${prefix}${label} - ${tr("terminal.progress.tcpConnected", "TCP connected")}`;
             break;
+          case 'vault-login':
+            logLine = `${prefix}${label} - ${tr("terminal.progress.vaultLogin", "Waiting for Vault login...")}`;
+            break;
+          case 'vault-login-done':
+            logLine = `${prefix}${label} - ${tr("terminal.progress.vaultLoginDone", "Vault login complete")}`;
+            break;
           case 'authenticating':
             logLine = `${prefix}${label} - ${tr("terminal.progress.keyExchangeComplete", "Key exchange complete")}`;
             break;
@@ -724,6 +730,10 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
         if (status === 'auth-attempt' && error === 'waiting for user input...') {
           ctx.setIsConnectionAwaitingUserInput?.(true);
         } else if (status === 'auth-attempt' && error === 'user responded') {
+          ctx.setIsConnectionAwaitingUserInput?.(false);
+        } else if (status === 'vault-login') {
+          ctx.setIsConnectionAwaitingUserInput?.(true);
+        } else if (status === 'vault-login-done') {
           ctx.setIsConnectionAwaitingUserInput?.(false);
         } else if (status === 'authenticated' || status === 'connected' || status === 'shell' || status === 'error') {
           ctx.setIsConnectionAwaitingUserInput?.(false);

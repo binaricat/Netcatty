@@ -49,14 +49,23 @@ function resolveSecretPath(config, hostname, username) {
   return `${secretPrefix}/${hostname}/${username}`;
 }
 
-async function loginWithOidc(cfg) {
-  const result = await runVault(
-    ["login", "-no-print", "-method=oidc", `-path=${cfg.oidcPath}`],
-    cfg.address,
-    LOGIN_TIMEOUT_MS,
-  );
-  if (!result.ok) {
-    throw new Error(`Vault OIDC login failed: ${result.stderr.trim() || "unknown error"}`);
+/**
+ * `hooks.onLoginStart` / `hooks.onLoginEnd` fire around the OIDC login, which
+ * usually opens a browser and waits for the user, so callers can show it.
+ */
+async function loginWithOidc(cfg, hooks = {}) {
+  hooks.onLoginStart?.();
+  try {
+    const result = await runVault(
+      ["login", "-no-print", "-method=oidc", `-path=${cfg.oidcPath}`],
+      cfg.address,
+      LOGIN_TIMEOUT_MS,
+    );
+    if (!result.ok) {
+      throw new Error(`Vault OIDC login failed: ${result.stderr.trim() || "unknown error"}`);
+    }
+  } finally {
+    hooks.onLoginEnd?.();
   }
 }
 
@@ -69,9 +78,9 @@ async function renewToken(cfg) {
   return (await runVault(["token", "renew"], cfg.address)).ok;
 }
 
-async function ensureLoggedIn(cfg) {
+async function ensureLoggedIn(cfg, hooks) {
   if (!(await isTokenValid(cfg))) {
-    await loginWithOidc(cfg);
+    await loginWithOidc(cfg, hooks);
   }
 }
 
@@ -106,14 +115,14 @@ async function readPrivateKeyOnce(cfg, secretPath) {
  * Reads a host's private key from Vault. Logs in (OIDC) if the token is
  * missing or invalid, and re-authenticates once if the read is rejected.
  */
-async function fetchPrivateKey(vaultConfig, hostname, username) {
+async function fetchPrivateKey(vaultConfig, hostname, username, hooks) {
   const cfg = normalizeConfig(vaultConfig);
   const secretPath = resolveSecretPath(vaultConfig, hostname, username);
 
-  await ensureLoggedIn(cfg);
+  await ensureLoggedIn(cfg, hooks);
   let read = await readPrivateKeyOnce(cfg, secretPath);
   if (!read.ok && read.tokenInvalid) {
-    await loginWithOidc(cfg);
+    await loginWithOidc(cfg, hooks);
     read = await readPrivateKeyOnce(cfg, secretPath);
   }
   if (!read.ok) {
@@ -126,16 +135,16 @@ async function fetchPrivateKey(vaultConfig, hostname, username) {
  * Called after SSH publickey rejection. Keys may have been rotated, so renew
  * the token silently first, then re-read. If renewal fails, fall back to OIDC.
  */
-async function refreshPrivateKey(vaultConfig, hostname, username) {
+async function refreshPrivateKey(vaultConfig, hostname, username, hooks) {
   const cfg = normalizeConfig(vaultConfig);
   const secretPath = resolveSecretPath(vaultConfig, hostname, username);
 
   if (!(await renewToken(cfg))) {
-    await ensureLoggedIn(cfg);
+    await ensureLoggedIn(cfg, hooks);
   }
   let read = await readPrivateKeyOnce(cfg, secretPath);
   if (!read.ok) {
-    await loginWithOidc(cfg);
+    await loginWithOidc(cfg, hooks);
     read = await readPrivateKeyOnce(cfg, secretPath);
   }
   if (!read.ok) {
