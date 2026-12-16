@@ -175,8 +175,6 @@ export interface VaultImportResult {
   stats: VaultImportStats;
   keyPassphrases?: VaultHostKeyPassphrase[];
   keyPassphraseCandidates?: VaultHostKeyPassphrase[];
-  /** CSV only: true when the file has VaultEnabled/VaultSecretPath/... columns. */
-  hashicorpVaultColumns?: boolean;
 }
 
 type HashicorpVaultCsvConfig = NonNullable<Host["hashicorpVault"]>;
@@ -710,7 +708,6 @@ const importFromCsv = (
   const vaultOidcPathIdx = findExactHeaderIndex(header, ["vaultoidcpath"]);
   const vaultSecretPrefixIdx = findExactHeaderIndex(header, ["vaultsecretprefix"]);
   const vaultSecretPathIdx = findExactHeaderIndex(header, ["vaultsecretpath"]);
-  const hasVaultColumns = [vaultEnabledIdx, vaultAddressIdx, vaultOidcPathIdx, vaultSecretPrefixIdx, vaultSecretPathIdx].some((idx) => idx >= 0);
   const readVaultConfig = (row: string[]): HashicorpVaultCsvConfig | undefined => {
     const cell = (idx: number) => (idx >= 0 ? (row[idx] ?? "").trim() : "");
     const config: HashicorpVaultCsvConfig = {};
@@ -947,7 +944,6 @@ const importFromCsv = (
     issues,
     keyPassphrases,
     keyPassphraseCandidates: allKeyPassphraseCandidates,
-    hashicorpVaultColumns: hasVaultColumns,
     stats: {
       parsed,
       imported: hosts.length,
@@ -1940,52 +1936,14 @@ export function applyVaultHostImport(
   existingHosts: Host[],
   existingGroups: string[],
   importResult: VaultImportResult,
-  options?: { skipDuplicates?: boolean; vaultUpdatesOnly?: boolean },
+  options?: { skipDuplicates?: boolean },
 ): {
   hosts: Host[];
   customGroups: string[];
   addedCount: number;
   skippedExistingCount: number;
   addedHosts: Host[];
-  updatedExistingCount: number;
 } {
-  if (options?.vaultUpdatesOnly) {
-    // Matched rows only refresh the Vault config; unmatched rows are added as new hosts.
-    const importedByKey = new Map(importResult.hosts.map((host) => [buildVaultHostMergeKey(host), host]));
-    const existingKeys = new Set<string>();
-    let updatedExistingCount = 0;
-    const updatedHosts = existingHosts.map((existing) => {
-      const key = buildVaultHostMergeKey(existing);
-      existingKeys.add(key);
-      const imported = importedByKey.get(key);
-      if (!imported) return existing;
-      const next = imported.hashicorpVault;
-      const current = existing.hashicorpVault;
-      if (JSON.stringify(next ?? null) === JSON.stringify(current ?? null)) return existing;
-      updatedExistingCount++;
-      const updated = { ...existing };
-      if (next) updated.hashicorpVault = next;
-      else delete updated.hashicorpVault;
-      return updated;
-    });
-    const addedHosts = importResult.hosts.filter((host) => !existingKeys.has(buildVaultHostMergeKey(host)));
-    const customGroups = Array.from(
-      new Set([
-        ...existingGroups,
-        ...importResult.groups,
-        ...addedHosts.map((host) => host.group).filter(Boolean),
-      ]),
-    ) as string[];
-    return {
-      hosts: [...updatedHosts, ...addedHosts].map(sanitizeHost),
-      customGroups,
-      addedCount: addedHosts.length,
-      skippedExistingCount: 0,
-      addedHosts,
-      updatedExistingCount,
-    };
-  }
-
   const skipDuplicates = options?.skipDuplicates !== false;
   const existingByKey = new Map(existingHosts.map((host) => [buildVaultHostMergeKey(host), host]));
   const droppedIdToExistingId = new Map<string, string>();
@@ -2038,7 +1996,6 @@ export function applyVaultHostImport(
     addedCount: newHosts.length,
     skippedExistingCount,
     addedHosts: newHosts,
-    updatedExistingCount: 0,
   };
 }
 

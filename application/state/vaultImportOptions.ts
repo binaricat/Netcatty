@@ -4,8 +4,6 @@ import type { VaultImportFileEncoding } from "./vaultImportFile";
 /** Options for a vault host-file import (kept out of UI modules). */
 export type VaultImportOptions = {
   managed?: boolean;
-  /** CSV only: update the HashicorpVault settings of existing hosts; never add hosts. */
-  updateExistingOnly?: boolean;
   filePath?: string;
   encoding?: VaultImportFileEncoding;
   masterPassword?: string;
