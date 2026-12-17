@@ -21,6 +21,8 @@ import {
   applyResponsesApiStatelessStoreOption,
   buildCattyReasoningProviderOptions,
   estimateReasoningOutputReserve,
+  openaiModelLikelySupportsReasoning,
+  providerAssertsReasoning,
   type CattyReasoningProviderOptions,
 } from './cattyReasoning';
 import {
@@ -31,7 +33,7 @@ import {
 } from './harness/modelPrivacy';
 import { redactSecretsForModel, setReversibleModelPrivacy } from './harness/modelSecretRedaction';
 import { createModelFromConfig } from './sdk/providers';
-import type { ChatMessage, ProviderConfig } from './types';
+import { resolveProviderStyle, type ChatMessage, type ProviderConfig } from './types';
 
 export { buildFallbackTitle, SESSION_TITLE_MAX_CHARS, SESSION_TITLE_PLACEHOLDER };
 const TITLE_INPUT_MAX_CHARS = 600;
@@ -179,10 +181,24 @@ function isLikelyAlwaysThinkingModelId(modelId: string): boolean {
  * Visible title length is still capped separately by `normalizeGeneratedTitle`.
  */
 export function resolveTitleGenerationRequestOptions(
-  config: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi' | 'defaultModel'>,
+  config: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi' | 'defaultModel' | 'baseURL'>,
 ): TitleGenerationRequestOptions {
   const modelId = config.defaultModel;
-  const reasoningOptions = buildCattyReasoningProviderOptions(config, 'off', modelId);
+  let reasoningOptions = buildCattyReasoningProviderOptions(config, 'off', modelId);
+  // An unclassified OpenAI-compatible model on a custom endpoint cannot be told
+  // to stop thinking, so `off` yields no options. Keep the minimum effort and its
+  // token budget instead of squeezing a possibly always-reasoning model into 64
+  // tokens. Other styles return no options for `off` on purpose (thinking is
+  // disabled by omission), so they must not be retried.
+  if (
+    !reasoningOptions
+    && providerAssertsReasoning(config)
+    && resolveProviderStyle(config, modelId) === 'openai'
+    && !!modelId
+    && !openaiModelLikelySupportsReasoning(modelId)
+  ) {
+    reasoningOptions = buildCattyReasoningProviderOptions(config, 'low', modelId);
+  }
   const providerOptions = applyResponsesApiStatelessStoreOption(config, reasoningOptions, modelId);
   const explicitlyDisabled = isThinkingExplicitlyDisabled(reasoningOptions);
   const reasoningActive = hasActiveReasoningOptions(reasoningOptions)

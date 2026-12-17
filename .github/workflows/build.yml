@@ -1,9 +1,8 @@
 name: build-packages
 
 # Trigger philosophy
-#  - Main pushes always run the package matrix. Pull requests run it only
-#    when packaging, native runtimes, or installer inputs change. Ordinary
-#    app changes are covered by the required test workflow's production build.
+#  - Main pushes and every pull request run the package matrix, so each PR
+#    gets Windows/Linux/macOS build artifacts.
 #    Artifacts upload as workflow artifacts only; *no* release is published.
 #  - Tag push matching `v<MAJOR>.<MINOR>.<PATCH>` (with optional
 #    pre-release suffix like `v1.2.3-rc.1`) -> run the matrix and
@@ -38,47 +37,6 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-[0-9A-Za-z]*"
   pull_request:
-    paths:
-      - ".github/workflows/build.yml"
-      - "build/**"
-      - "electron-builder.config.cjs"
-      - "electron/**"
-      - "!electron/**/*.test.*"
-      - "!electron/**/*.spec.*"
-      - "!electron/**/__tests__/**"
-      - "!electron/**/test/**"
-      - "!electron/**/tests/**"
-      - "!electron/**/example/**"
-      - "!electron/**/examples/**"
-      - "!electron/plugins/fixtures/**"
-      - "infrastructure/config/terminalFlowConstants.*"
-      - "lib/**/*.cjs"
-      - "lib/**/*.json"
-      - "package.json"
-      - "package-lock.json"
-      - "packages/plugin-*/**"
-      - "patches/**"
-      - "public/icon*"
-      - "resources/**"
-      - "scripts/afterPackMacUuid.cjs"
-      - "scripts/beforePackCursorSdk.cjs"
-      - "scripts/build-et/**"
-      - "scripts/build-mosh/**"
-      - "scripts/ensure-node-pty-linux.sh"
-      - "scripts/et-extra-resources.cjs"
-      - "scripts/fetch-et-binaries.cjs"
-      - "scripts/fetch-mosh-binaries.cjs"
-      - "scripts/linux/**"
-      - "scripts/mosh-extra-resources.cjs"
-      - "scripts/nodePtyConptyPatch.cjs"
-      - "scripts/patch-xterm-macos-column-selection.cjs"
-      - "scripts/patch-xterm-foreground-intense.cjs"
-      - "scripts/patch-xterm-webgl-atlas.cjs"
-      - "scripts/rebuildPatchedNodePty.cjs"
-      - "scripts/resolve-et-bin-release.cjs"
-      - "scripts/resolve-mosh-bin-release.cjs"
-      - "scripts/verify-linux-*.sh"
-      - "skills/**"
 
 # A newer run for the same main push or PR cancels older in-progress work.
 # Publishing tag runs share a release group across push and manual dispatch;
