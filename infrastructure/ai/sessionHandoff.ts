@@ -35,6 +35,7 @@ const MAX_LOCAL_SUMMARY_CHARS = 6_000;
 const MAX_HANDOFF_OUTPUT_TOKENS = 1_200;
 const HANDOFF_REASONING_MIN_OUTPUT_TOKENS = 2_048;
 const HANDOFF_REASONING_BUFFER_TOKENS = 1_200;
+const MAX_ATTACHMENT_EXCERPT_CHARS = 600;
 const MAX_LOCAL_USER_TURNS = 5;
 const MAX_LOCAL_ASSISTANT_TURNS = 3;
 const MAX_LOCAL_COMMANDS = 12;
@@ -62,11 +63,86 @@ function truncateText(text: string, maxChars: number): string {
   return `${normalized.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
-function cleanMessageContent(message: Pick<ChatMessage, 'content'>): string {
+function stripSourceOutputHandles(value: string): string {
+  return value
+    .replace(/\bhandleId=tool-output-[A-Za-z0-9-]+/g, '[saved output remains in the original chat]')
+    .replace(/"handleId"\s*:\s*"tool-output-[A-Za-z0-9-]+"/g, '"handleId":null,"note":"Saved output remains in the original chat"')
+    .replace(/\btool-output-[A-Za-z0-9-]+/g, '[saved output remains in the original chat]');
+}
+
+function decodeAttachmentText(base64Data: string | undefined): string {
+  if (!base64Data) return '';
+  try {
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(base64Data, 'base64').toString('utf8');
+    }
+    const binary = atob(base64Data);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  } catch {
+    return '';
+  }
+}
+
+function summarizeMessageAttachments(
+  message: Pick<ChatMessage, 'attachments' | 'images'>,
+): string[] {
+  const list = message.attachments ?? message.images ?? [];
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const entries: string[] = [];
+  for (const attachment of list) {
+    if (!attachment) continue;
+    if (attachment.vaultNoteId || attachment.vaultNoteTitle) {
+      const title = (attachment.vaultNoteTitle || attachment.filename || 'Untitled Note').trim();
+      const idSuffix = attachment.vaultNoteId ? ` (id: ${attachment.vaultNoteId})` : '';
+      entries.push(`[Vault Note: "${title}"${idSuffix}]`);
+      continue;
+    }
+    const isTextLike = Boolean(attachment.terminalSelection)
+      || (typeof attachment.mediaType === 'string' && attachment.mediaType.startsWith('text/'));
+    if (isTextLike) {
+      const rawText = (typeof attachment.previewText === 'string' && attachment.previewText.trim())
+        ? attachment.previewText
+        : (!attachment.contentUnavailable ? decodeAttachmentText(attachment.base64Data) : '');
+      const label = attachment.terminalSelection
+        ? 'Terminal selection'
+        : `Attached ${attachment.filename || 'text'}`;
+      if (rawText.trim()) {
+        const cleaned = truncateText(
+          stripSourceOutputHandles(redactSecretsForModel(rawText)),
+          MAX_ATTACHMENT_EXCERPT_CHARS,
+        );
+        entries.push(`[${label}:\n${cleaned}\n]`);
+      } else {
+        entries.push(`[${label}]`);
+      }
+      continue;
+    }
+    if (attachment.filename) {
+      entries.push(`[Attached file: ${attachment.filename}]`);
+    }
+  }
+  return entries;
+}
+
+function cleanMessageContent(
+  message: Pick<ChatMessage, 'content' | 'attachments' | 'images'>,
+): string {
   const raw = typeof message.content === 'string' ? message.content : '';
-  if (!raw.trim()) return '';
-  const { markdown } = splitChatTextFileOffers(raw, { omitFileBlocks: true });
-  return redactSecretsForModel(markdown).trim();
+  const body = raw.trim()
+    ? stripSourceOutputHandles(
+        redactSecretsForModel(splitChatTextFileOffers(raw, { omitFileBlocks: true }).markdown),
+      ).trim()
+    : '';
+  const attachmentSummaries = summarizeMessageAttachments(message)
+    .map((entry) => stripSourceOutputHandles(redactSecretsForModel(entry)));
+  if (!body && attachmentSummaries.length === 0) return '';
+  if (attachmentSummaries.length === 0) return body;
+  if (!body) return attachmentSummaries.join('\n');
+  return `${body}\n${attachmentSummaries.join('\n')}`;
 }
 
 const DENIED_TOOL_RESULT_RE = /\b(?:denied|rejected|declined|blocked|not allowed|observer mode|permission denied)\b/i;
@@ -154,7 +230,7 @@ export function buildLocalHandoffSummary(
 
   if (session.contextCompaction?.summary?.trim()) {
     sections.push(
-      `### Earlier Context\n${truncateText(redactSecretsForModel(session.contextCompaction.summary), 1_400)}`,
+      `### Earlier Context\n${truncateText(stripSourceOutputHandles(redactSecretsForModel(session.contextCompaction.summary)), 1_400)}`,
     );
   }
 
@@ -191,7 +267,7 @@ function buildTranscriptForHandoffLlm(
   }
   if (session.contextCompaction?.summary?.trim()) {
     parts.push(
-      `[Earlier compacted summary]\n${truncateText(redactSecretsForModel(session.contextCompaction.summary), 2_400)}`,
+      `[Earlier compacted summary]\n${truncateText(stripSourceOutputHandles(redactSecretsForModel(session.contextCompaction.summary)), 2_400)}`,
     );
   }
 

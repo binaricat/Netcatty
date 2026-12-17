@@ -224,3 +224,75 @@ test('handoff slash command parser recognizes /handoff and /handoff save', () =>
   assert.equal(getHandoffSlashCommandArg('/handoff'), '');
   assert.equal(getHandoffSlashCommandArg('/handoff save'), 'save');
 });
+
+test('handoff summaries include redacted terminal/note attachments and strip source archive handles', async () => {
+  const session: AISession = {
+    ...makeSession(),
+    contextCompaction: {
+      summary: 'Earlier output saved at handleId=tool-output-src-999; check tool-output-old-123.',
+      compactedMessageCount: 1,
+    },
+    messages: [
+      {
+        id: 'm_att',
+        role: 'user',
+        content: 'Fix the attached error and check the note',
+        timestamp: 1_000,
+        attachments: [
+          {
+            base64Data: Buffer.from('ECONNRESET with Authorization: Bearer sk-secret-attach-1234567890').toString('base64'),
+            mediaType: 'text/plain',
+            filename: 'terminal-selection.txt',
+            terminalSelection: true,
+          },
+          {
+            base64Data: '',
+            mediaType: 'text/markdown',
+            filename: 'deploy-runbook.md',
+            vaultNoteId: 'note-runbook-7',
+            vaultNoteTitle: 'Deploy Runbook',
+          },
+        ],
+      },
+      {
+        id: 'm_reply',
+        role: 'assistant',
+        content: 'Archived full output in handleId=tool-output-abc-42.',
+        timestamp: 2_000,
+      },
+    ],
+  };
+
+  const localSummary = buildLocalHandoffSummary(session);
+  assert.match(localSummary, /ECONNRESET/);
+  assert.match(localSummary, /Deploy Runbook/);
+  assert.match(localSummary, /note-runbook-7/);
+  assert.doesNotMatch(localSummary, /sk-secret-attach-1234567890/);
+  assert.doesNotMatch(localSummary, /tool-output-src-999/);
+  assert.doesNotMatch(localSummary, /tool-output-old-123/);
+  assert.doesNotMatch(localSummary, /tool-output-abc-42/);
+
+  let capturedPrompt = '';
+  const provider: ProviderConfig = {
+    id: 'p1',
+    providerId: 'openai',
+    name: 'OpenAI',
+    apiKey: 'test-key',
+    defaultModel: 'gpt-4o-mini',
+    enabled: true,
+  };
+  await generateSessionHandoffSummary(session, {
+    config: provider,
+    createModelImpl: () => ({} as never),
+    generateTextImpl: (async (opts: { prompt?: string }) => {
+      capturedPrompt = String(opts.prompt ?? '');
+      return { text: '### Goal\nFixed' };
+    }) as never,
+  });
+
+  assert.match(capturedPrompt, /ECONNRESET/);
+  assert.match(capturedPrompt, /Deploy Runbook/);
+  assert.doesNotMatch(capturedPrompt, /sk-secret-attach-1234567890/);
+  assert.doesNotMatch(capturedPrompt, /tool-output-src-999/);
+  assert.doesNotMatch(capturedPrompt, /tool-output-abc-42/);
+});
