@@ -331,3 +331,48 @@ test('buildLocalHandoffSummary prioritizes latest reply and tools when earlier s
   assert.match(summary, /### Key Tools \/ Commands/);
   assert.match(summary, /### Next Steps/);
 });
+
+test('handoff summaries include redacted persisted turn errorInfo even when message content is empty', async () => {
+  const session: AISession = {
+    ...makeSession(),
+    messages: [
+      { id: 'u1', role: 'user', content: 'Deploy the staging release', timestamp: 1_000 },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '',
+        timestamp: 2_000,
+        errorInfo: {
+          message: 'Upstream 502 while calling API with Authorization: Bearer sk-err-secret-9876543210',
+        },
+      },
+    ],
+  };
+
+  const localSummary = buildLocalHandoffSummary(session);
+  assert.match(localSummary, /\[Turn error:/);
+  assert.match(localSummary, /Upstream 502/);
+  assert.doesNotMatch(localSummary, /sk-err-secret-9876543210/);
+
+  let capturedPrompt = '';
+  const provider: ProviderConfig = {
+    id: 'p1',
+    providerId: 'openai',
+    name: 'OpenAI',
+    apiKey: 'test-key',
+    defaultModel: 'gpt-4o-mini',
+    enabled: true,
+  };
+  await generateSessionHandoffSummary(session, {
+    config: provider,
+    createModelImpl: () => ({} as never),
+    generateTextImpl: (async (opts: { prompt?: string }) => {
+      capturedPrompt = String(opts.prompt ?? '');
+      return { text: '### Goal\nRecover deploy' };
+    }) as never,
+  });
+
+  assert.match(capturedPrompt, /\[Turn error:/);
+  assert.match(capturedPrompt, /Upstream 502/);
+  assert.doesNotMatch(capturedPrompt, /sk-err-secret-9876543210/);
+});

@@ -129,7 +129,7 @@ function summarizeMessageAttachments(
 }
 
 function cleanMessageContent(
-  message: Pick<ChatMessage, 'content' | 'attachments' | 'images'>,
+  message: Pick<ChatMessage, 'content' | 'attachments' | 'images' | 'errorInfo'>,
 ): string {
   const raw = typeof message.content === 'string' ? message.content : '';
   const body = raw.trim()
@@ -139,10 +139,14 @@ function cleanMessageContent(
     : '';
   const attachmentSummaries = summarizeMessageAttachments(message)
     .map((entry) => stripSourceOutputHandles(redactSecretsForModel(entry)));
-  if (!body && attachmentSummaries.length === 0) return '';
-  if (attachmentSummaries.length === 0) return body;
-  if (!body) return attachmentSummaries.join('\n');
-  return `${body}\n${attachmentSummaries.join('\n')}`;
+  const rawError = typeof message.errorInfo?.message === 'string'
+    ? message.errorInfo.message.trim()
+    : '';
+  const errorExcerpt = rawError
+    ? `[Turn error: ${truncateText(stripSourceOutputHandles(redactSecretsForModel(rawError)), 400)}]`
+    : '';
+  const parts = [body, ...attachmentSummaries, errorExcerpt].filter(Boolean);
+  return parts.join('\n');
 }
 
 const DENIED_TOOL_RESULT_RE = /\b(?:denied|rejected|declined|blocked|not allowed|observer mode|permission denied)\b/i;
