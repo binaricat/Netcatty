@@ -438,3 +438,65 @@ test("encryptedObjectStorageAsCloudAdapter forwards abort to connect/getCapabili
   assert.equal(adapter.isAuthenticated, false, "late getCapabilities completion must not re-authenticate signed-out adapter");
   assert.equal(adapter.accountInfo, null, "late getCapabilities completion must not restore accountInfo");
 });
+
+test("syncAllProvidersImpl fails closed before starting uploads when pre-upload rollback snapshot read throws", async () => {
+  const originalDecrypt = EncryptionService.decryptPayload;
+  const originalEncrypt = EncryptionService.encryptPayload;
+  const remote = payload("remote-only");
+  const existingBase = payload("existing-base");
+  EncryptionService.decryptPayload = async () => remote;
+  EncryptionService.encryptPayload = async () => remoteFile("github", 4, 400);
+  let loadCount = 0;
+  let uploadCalls = 0;
+  try {
+    const subject = {
+      masterPassword: "pw",
+      adapters: new Map(),
+      providerDecryptSeq: { github: 0 },
+      activeSyncAbortSignal: new AbortController().signal,
+      state: {
+        securityState: "UNLOCKED",
+        providers: {
+          github: { provider: "github", status: "connected", resourceId: "gist-1" },
+        },
+        syncStrategy: "smartMerge",
+        syncState: "IDLE",
+        lastError: null as string | null,
+        localVersion: 3,
+        deviceId: "local",
+        deviceName: "Local",
+        currentConflict: null,
+      },
+      getConnectedAdapter: async () => ({ resourceId: "gist-1" }),
+      checkProviderConflict: async () => ({ conflict: true, remoteFile: remoteFile("github", 3, 300) }),
+      loadSyncBase: async () => {
+        loadCount += 1;
+        // Succeed during three-way merge & shrink-guard, then fail transiently on pre-upload snapshot.
+        if (loadCount >= 3) {
+          throw new Error("Transient IndexedDB snapshot read failure");
+        }
+        return existingBase;
+      },
+      loadProviderConnection: () => undefined,
+      syncBaseKey: (provider: string) => "base:" + provider,
+      convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+      updateProviderStatus: () => {},
+      notifyStateChange: () => {},
+      emit: () => {},
+      exitBlockedState: () => {},
+      uploadToProvider: async () => {
+        uploadCalls += 1;
+        return { success: true, provider: "github", action: "upload" };
+      },
+    };
+
+    const results = await syncAllProvidersImpl.call(subject as never, payload("local"));
+    assert.equal(uploadCalls, 0, "must not start uploads when pre-upload rollback snapshot fails");
+    assert.equal(subject.state.syncState, "ERROR");
+    assert.equal(results.get("github")?.success, false);
+    assert.match(results.get("github")?.error ?? "", /baseline snapshot/i);
+  } finally {
+    EncryptionService.decryptPayload = originalDecrypt;
+    EncryptionService.encryptPayload = originalEncrypt;
+  }
+});

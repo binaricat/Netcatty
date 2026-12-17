@@ -21,7 +21,6 @@ import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentS
 import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
-import { clearProviderMergeStateImpl } from './authMethods';
 import {
   coalesceStoredSyncPreferences,
   hasSyncPreferenceFields,
@@ -47,6 +46,7 @@ import {
   commitSyncBaseline,
   type SyncBlobReplacement,
   deleteSyncBlobsFromIdb,
+  idbDeleteSyncBlobs,
   idbGetSyncBlob,
   idbPutSyncBlob,
   idbPutSyncBlobIfAbsent,
@@ -152,6 +152,32 @@ function clearPendingRollback(manager: any, provider: CloudProvider): void {
 }
 
 /**
+ * Strictly clear a provider's persisted merge baseline and anchor without
+ * swallowing IndexedDB deletion failures. Used by cancellation rollback and
+ * pending-rollback reconciliation so a failed IDB delete never clears the
+ * pending recovery guard.
+ */
+async function clearProviderMergeStateStrict(
+  manager: any,
+  provider: CloudProvider,
+): Promise<void> {
+  const keys: string[] = [];
+  if (typeof manager.syncBaseKey === 'function') {
+    keys.push(manager.syncBaseKey(provider));
+  }
+  if (typeof manager.convergentProviderBaselineKey === 'function') {
+    keys.push(manager.convergentProviderBaselineKey(provider));
+  }
+  if (keys.length > 0 && isSyncBlobIdbAvailable()) {
+    await idbDeleteSyncBlobs(keys);
+  }
+  for (const key of keys) {
+    manager.removeFromStorage?.(key);
+  }
+  manager.clearSyncAnchor?.(provider);
+}
+
+/**
  * Strictly read the persisted sync base without swallowing IndexedDB or
  * decryption errors. Returns `null` only when the base is confirmed absent.
  */
@@ -244,7 +270,7 @@ export async function rollbackCancelledProviderBaseImpl(
       this.clearSyncAnchor?.(provider);
     } else {
       assertSameConnection();
-      await clearProviderMergeStateImpl.call(this, provider);
+      await clearProviderMergeStateStrict(this, provider);
     }
     clearPendingRollback(this, provider);
     return { ok: true };
@@ -264,7 +290,7 @@ export async function rollbackCancelledProviderBaseImpl(
         clearPendingRollback(this, provider);
         return { ok: true };
       }
-      await clearProviderMergeStateImpl.call(this, provider);
+      await clearProviderMergeStateStrict(this, provider);
       clearPendingRollback(this, provider);
       return { ok: true };
     } catch (recoveryError) {
@@ -326,7 +352,7 @@ export async function reconcilePendingCancellationRollbackImpl(
     throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
   }
   if (currentBase && currentBase.syncedAt === persistedMarker.writtenSyncedAt) {
-    await clearProviderMergeStateImpl.call(this, provider);
+    await clearProviderMergeStateStrict(this, provider);
   }
   clearPendingRollback(this, provider);
 }
@@ -1291,9 +1317,42 @@ export async function syncAllProvidersImpl(this: any,
     const requiresLocalApplyRollback = wasMerged || hasDownloadedPayload;
     if (requiresLocalApplyRollback) {
       for (const { provider, adapter } of validUploads) {
+        let snapshotBase: SyncPayload | null;
+        try {
+          snapshotBase = await readSyncBaseStrict(this, provider);
+        } catch (snapshotError) {
+          const detail = snapshotError instanceof Error ? snapshotError.message : String(snapshotError);
+          const msg = `Unable to read local sync baseline snapshot before upload: ${detail}`;
+          this.state.syncState = 'ERROR';
+          this.state.lastError = msg;
+          this.updateProviderStatus(provider, 'error', msg);
+          this.emit({ type: 'SYNC_ERROR', provider, error: msg });
+          for (const connected of connectedProviders) {
+            if (connected === provider) {
+              results.set(connected, {
+                success: false,
+                provider: connected,
+                action: 'none',
+                error: msg,
+              });
+            } else {
+              if (this.state.providers[connected]?.status === 'syncing') {
+                this.updateProviderStatus(connected, 'connected');
+              }
+              results.set(connected, {
+                success: false,
+                provider: connected,
+                action: 'none',
+                error: 'Sync aborted: unable to snapshot peer baseline before upload',
+              });
+            }
+          }
+          this.notifyStateChange();
+          return results;
+        }
         const currentConn = this.state.providers[provider];
         preUploadBases.set(provider, {
-          base: await this.loadSyncBase(provider),
+          base: snapshotBase,
           initialConnection: currentConn ? { ...currentConn } : undefined,
           adapter,
           writtenBase: null,
