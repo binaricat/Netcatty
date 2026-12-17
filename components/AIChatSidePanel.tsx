@@ -515,7 +515,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const isStreaming = activeSessionId ? streamingSessionIds.has(activeSessionId) : false;
   const isSteering = activeSessionId != null && steeringSessionId === activeSessionId;
   const currentAgentId = activeSession?.agentId ?? currentDraft?.agentId ?? defaultAgentId;
-  const observedContextUsage = useAgentContextUsage(activeSessionId);
   const inputValue = pendingComposerTextRef.current ?? currentDraft?.text ?? '';
   const files = currentDraft?.attachments ?? [];
   const panelViewRef = useRef(normalizedPanelView);
@@ -1083,7 +1082,11 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
   // Hide the ring until a real context_snapshot arrives. A synthetic 0% fallback
   // misleads users when reopening long sessions (looks empty until the next turn).
-  const contextUsage = currentAgentId === 'catty' ? observedContextUsage : null;
+  const contextUsage = useAgentContextUsage(
+    currentAgentId === 'catty' ? activeSessionId : null,
+    cattyAgentProvider,
+    cattyAgentModelId,
+  );
 
   // Catty-only manual compact. External agents own their own compaction.
   // No minimum message count: short sessions may still run /compact (even if

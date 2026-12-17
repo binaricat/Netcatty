@@ -27,6 +27,8 @@ export const enAiMessages: Messages = {
   'ai.chat.compactionBanner': 'Context compacted: {before}K → {after}K tokens',
   'ai.chat.contextCompacted': 'Context compacted',
   'ai.chat.contextUsage': 'Context usage: {used} / {max} tokens',
+  'ai.chat.lastRequestInput': 'Last request input: {used} / {max} tokens',
+  'ai.chat.assumedContextWindow': '(assuming the default window size)',
   'ai.chat.activity.title': 'Agent activity',
   'ai.chat.activity.plan': 'Plan',
   'ai.chat.activity.webSearch': 'Web search',

@@ -191,6 +191,12 @@ export interface PrepareStepContextInput {
   modelId?: string | null;
   contextWindow?: number;
   reservedTokens?: number;
+  incrementalReservedTokens?: number;
+  previousRequest?: {
+    messages: ModelMessage[];
+    inputTokens: number;
+    reservedTokens?: number;
+  };
   maxOutputTokens?: number;
   protectRecentMessages?: number;
   toolOutputStore?: ToolOutputStore;

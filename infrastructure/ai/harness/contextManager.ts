@@ -171,6 +171,8 @@ function isContextUnderBudgetPressure(input: {
   maxOutputTokens: number;
   providerId?: string | null;
   reservedTokens?: number;
+  incrementalReservedTokens?: number;
+  previousRequest?: { messages: ModelMessage[]; inputTokens: number; reservedTokens?: number };
   force?: boolean;
   trigger?: ContextPrepareTrigger;
 }): boolean {
@@ -183,6 +185,8 @@ function isContextUnderBudgetPressure(input: {
     maxOutputTokens: input.maxOutputTokens,
     providerId: input.providerId,
     reservedTokens: input.reservedTokens,
+    incrementalReservedTokens: input.incrementalReservedTokens,
+    previousRequest: input.previousRequest,
   });
 }
 
@@ -356,6 +360,8 @@ function applyStepBudgetGuard(
   input: {
     contextWindow: number;
     reservedTokens: number;
+    incrementalReservedTokens?: number;
+    previousRequest?: { messages: ModelMessage[]; inputTokens: number; reservedTokens?: number };
     maxOutputTokens: number;
     providerId?: string | null;
     protectRecentMessages: number;
@@ -369,6 +375,8 @@ function applyStepBudgetGuard(
     messages,
     providerId: input.providerId,
     reservedTokens: input.reservedTokens,
+    incrementalReservedTokens: input.incrementalReservedTokens,
+    previousRequest: input.previousRequest,
   });
   if (total < threshold) {
     return { messages, didAdjust: false, didTypedCompression: false };
@@ -385,6 +393,8 @@ function applyStepBudgetGuard(
     messages: next,
     providerId: input.providerId,
     reservedTokens: input.reservedTokens,
+    incrementalReservedTokens: input.incrementalReservedTokens,
+    previousRequest: input.previousRequest,
   });
   if (afterTotal >= threshold && splitAt > 0) {
     next = keepRecentContextMessages(next, input.protectRecentMessages);
@@ -393,6 +403,8 @@ function applyStepBudgetGuard(
       messages: next,
       providerId: input.providerId,
       reservedTokens: input.reservedTokens,
+      incrementalReservedTokens: input.incrementalReservedTokens,
+      previousRequest: input.previousRequest,
     });
   }
   while (afterTotal >= threshold && next.length > 2) {
@@ -404,6 +416,8 @@ function applyStepBudgetGuard(
       messages: next,
       providerId: input.providerId,
       reservedTokens: input.reservedTokens,
+      incrementalReservedTokens: input.incrementalReservedTokens,
+      previousRequest: input.previousRequest,
     });
   }
 
@@ -430,6 +444,8 @@ export async function prepareStepContext(
     maxOutputTokens,
     providerId: input.providerId,
     reservedTokens: input.reservedTokens,
+    incrementalReservedTokens: input.incrementalReservedTokens,
+    previousRequest: input.previousRequest,
   });
   const stale = pruneStaleToolContext(integrity.messages, {
     underBudgetPressure,
@@ -449,6 +465,8 @@ export async function prepareStepContext(
   const budgetGuard = applyStepBudgetGuard(working, {
     contextWindow,
     reservedTokens: input.reservedTokens ?? 0,
+    incrementalReservedTokens: input.incrementalReservedTokens,
+    previousRequest: input.previousRequest,
     maxOutputTokens,
     providerId: input.providerId,
     protectRecentMessages: protectRecent,
@@ -477,6 +495,8 @@ export async function prepareStepContext(
     const finalGuard = applyStepBudgetGuard(working, {
       contextWindow,
       reservedTokens: (input.reservedTokens ?? 0) + noticeTokens,
+      previousRequest: undefined,
+      incrementalReservedTokens: undefined,
       maxOutputTokens,
       providerId: input.providerId,
       protectRecentMessages: protectRecent,

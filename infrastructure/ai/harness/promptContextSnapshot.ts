@@ -24,6 +24,11 @@ export interface PromptContextSnapshot {
   /** Dynamic request estimate used by the Catty context meter. */
   contextWindow?: number;
   estimatedInputTokens?: number;
+  reportedInputTokens?: number;
+  contextWindowSource?: 'manual' | 'discovered' | 'default';
+  providerConfigId?: string;
+  stepNumber?: number;
+  callId?: string;
   builtAt: number;
 }
 

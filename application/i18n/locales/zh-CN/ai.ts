@@ -27,6 +27,8 @@ export const zhCNAiMessages: Messages = {
   'ai.chat.compactionBanner': '上下文已压缩：{before}K → {after}K tokens',
   'ai.chat.contextCompacted': '上下文已压缩',
   'ai.chat.contextUsage': '上下文使用：{used} / {max} tokens',
+  'ai.chat.lastRequestInput': '上次请求输入：{used} / {max} tokens',
+  'ai.chat.assumedContextWindow': '（窗口大小未知，按默认值计算）',
   'ai.chat.activity.title': 'Agent 活动',
   'ai.chat.activity.plan': '计划',
   'ai.chat.activity.webSearch': '网页搜索',
