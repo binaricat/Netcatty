@@ -1174,3 +1174,14 @@ html.window-background-blur #root {
 .rd-ai-ripple-core {
   animation: rd-click-core-pop 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+/* In-chat dialogue search highlights (CSS Custom Highlight API) */
+::highlight(netcatty-chat-search) {
+  background-color: rgba(250, 204, 21, 0.34);
+  color: inherit;
+}
+
+::highlight(netcatty-chat-search-active) {
+  background-color: rgba(249, 115, 22, 0.78);
+  color: #ffffff;
+}
