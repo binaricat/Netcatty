@@ -124,3 +124,21 @@ test('resolveActiveChatSearchIndex preserves the focused match across list updat
   assert.equal(resolveActiveChatSearchIndex(2, focused, updated), 3);
   assert.equal(resolveActiveChatSearchIndex(0, focused, []), -1);
 });
+
+test('findChatDialogueMatches normalizes assistant Markdown so counts match visible text', () => {
+  const messages: ChatMessage[] = [
+    makeMsg({
+      id: 'a1',
+      role: 'assistant',
+      content: 'See [nginx](https://nginx.org) and **nginx** config in `nginx.conf`.',
+    }),
+  ];
+
+  // Link URL `https://nginx.org` must not create a phantom extra match.
+  const nginxMatches = findChatDialogueMatches(messages, 'nginx');
+  assert.equal(nginxMatches.matches.length, 3);
+
+  // Query spanning inline bold formatting matches visible text.
+  const phraseMatches = findChatDialogueMatches(messages, 'nginx config');
+  assert.equal(phraseMatches.matches.length, 1);
+});

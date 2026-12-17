@@ -10,6 +10,7 @@
 
 export const CHAT_SEARCH_HIGHLIGHT_NAME = 'netcatty-chat-search';
 export const CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME = 'netcatty-chat-search-active';
+export const MAX_CHAT_SEARCH_DOM_RANGES = 2_000;
 
 interface TextSegment {
   node: Text;
@@ -28,10 +29,22 @@ function getCssHighlights(): HighlightRegistryLike | null {
   return registry ?? null;
 }
 
-function createCssHighlight(ranges: Range[]): unknown | null {
-  const HighlightCtor = (globalThis as unknown as { Highlight?: new (...items: Range[]) => unknown }).Highlight;
+interface HighlightInstanceLike {
+  add(range: Range): unknown;
+}
+
+function createCssHighlight(ranges: readonly Range[]): unknown | null {
+  const HighlightCtor = (globalThis as unknown as {
+    Highlight?: new () => HighlightInstanceLike;
+  }).Highlight;
   if (typeof HighlightCtor !== 'function') return null;
-  return new HighlightCtor(...ranges);
+  // Populate incrementally via `.add()` instead of variadic `new Highlight(...ranges)`
+  // so large match sets never overflow V8's argument stack limit.
+  const highlight = new HighlightCtor();
+  for (const range of ranges) {
+    highlight.add(range);
+  }
+  return highlight;
 }
 
 function findSegmentIndex(segments: readonly TextSegment[], offset: number): number {
@@ -59,6 +72,7 @@ export function collectBodyTextRanges(
   bodyEl: HTMLElement,
   query: string,
   caseSensitive: boolean,
+  maxRanges = MAX_CHAT_SEARCH_DOM_RANGES,
 ): Range[] {
   if (!query || !query.trim()) return [];
   const doc = bodyEl.ownerDocument;
@@ -98,7 +112,7 @@ export function collectBodyTextRanges(
   const ranges: Range[] = [];
   let searchFrom = 0;
 
-  while (searchFrom <= haystack.length - needleLen) {
+  while (searchFrom <= haystack.length - needleLen && ranges.length < maxRanges) {
     const matchStart = haystack.indexOf(needle, searchFrom);
     if (matchStart === -1) break;
     const matchEnd = matchStart + needleLen;
@@ -149,10 +163,17 @@ export function applyChatSearchHighlights(
 
   for (const bodyEl of bodyNodes) {
     const messageId = bodyEl.dataset.chatSearchMessageId ?? '';
-    const ranges = collectBodyTextRanges(bodyEl, query, caseSensitive);
+    const isActiveMessage = Boolean(activeMatch && messageId === activeMatch.messageId);
+    const remainingBudget = MAX_CHAT_SEARCH_DOM_RANGES - otherRanges.length;
+    if (!isActiveMessage && remainingBudget <= 0) continue;
+
+    const perBodyLimit = isActiveMessage
+      ? Math.max(remainingBudget + 1, (activeMatch?.occurrenceInMessage ?? 0) + 1)
+      : remainingBudget;
+    const ranges = collectBodyTextRanges(bodyEl, query, caseSensitive, perBodyLimit);
     if (ranges.length === 0) continue;
 
-    if (activeMatch && messageId === activeMatch.messageId) {
+    if (isActiveMessage && activeMatch) {
       const activeIdx = Math.min(
         Math.max(0, activeMatch.occurrenceInMessage),
         ranges.length - 1,
@@ -160,12 +181,15 @@ export function applyChatSearchHighlights(
       ranges.forEach((range, idx) => {
         if (idx === activeIdx) {
           activeRange = range;
-        } else {
+        } else if (otherRanges.length < MAX_CHAT_SEARCH_DOM_RANGES) {
           otherRanges.push(range);
         }
       });
     } else {
-      otherRanges.push(...ranges);
+      for (const range of ranges) {
+        if (otherRanges.length >= MAX_CHAT_SEARCH_DOM_RANGES) break;
+        otherRanges.push(range);
+      }
     }
   }
 
@@ -198,7 +222,12 @@ export function scrollToChatSearchTarget(
   messageEl: HTMLElement | null,
   activeRange: Range | null,
 ): void {
-  if (activeRange && scrollContainer && typeof activeRange.getBoundingClientRect === 'function') {
+  if (
+    activeRange
+    && scrollContainer
+    && scrollContainer.scrollHeight > scrollContainer.clientHeight
+    && typeof activeRange.getBoundingClientRect === 'function'
+  ) {
     const rangeRect = activeRange.getBoundingClientRect();
     const containerRect = scrollContainer.getBoundingClientRect();
     if ((rangeRect.width > 0 || rangeRect.height > 0) && containerRect.height > 0) {

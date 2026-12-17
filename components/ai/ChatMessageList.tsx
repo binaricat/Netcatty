@@ -18,6 +18,7 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from '../ai-elements/conversation';
+import { useStickToBottomContext } from 'use-stick-to-bottom';
 import { ChatFileReply } from './ChatFileReply';
 import { Message, MessageContent } from '../ai-elements/messageShell';
 import { warmAiMarkdownRenderer } from './aiMarkdownWarmup';
@@ -100,6 +101,21 @@ export interface ChatMessageSearchState {
   activeMatch: ChatSearchMatch | null;
   scrollToken: number;
 }
+
+const ConversationSearchViewportBridge: React.FC<{
+  scrollElRef: React.MutableRefObject<HTMLElement | null>;
+}> = ({ scrollElRef }) => {
+  const { scrollRef } = useStickToBottomContext();
+  useEffect(() => {
+    scrollElRef.current = scrollRef.current;
+    return () => {
+      if (scrollElRef.current === scrollRef.current) {
+        scrollElRef.current = null;
+      }
+    };
+  });
+  return null;
+};
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -473,6 +489,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   }, []);
 
   const messageListRootRef = useRef<HTMLDivElement>(null);
+  const conversationScrollElRef = useRef<HTMLElement | null>(null);
   const lastSearchScrollTokenRef = useRef<number>(-1);
 
   useEffect(() => {
@@ -488,21 +505,41 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
       return;
     }
 
+    const rootEl = messageListRootRef.current;
     const activeMatch = searchState.activeMatch;
-    const activeRange = applyChatSearchHighlights(messageListRootRef.current, {
-      query: searchState.query,
-      caseSensitive: searchState.caseSensitive,
-      activeMatch,
-    });
+    const applyAndOptionallyScroll = (allowScroll: boolean) => {
+      const activeRange = applyChatSearchHighlights(rootEl, {
+        query: searchState.query,
+        caseSensitive: searchState.caseSensitive,
+        activeMatch,
+      });
 
-    if (activeMatch && searchState.scrollToken !== lastSearchScrollTokenRef.current) {
-      const messageEl = document.getElementById(chatMessageDomId(activeMatch.messageId));
-      if (messageEl) {
-        lastSearchScrollTokenRef.current = searchState.scrollToken;
-        const scrollContainer = messageEl.closest<HTMLElement>('[role="log"]');
-        scrollToChatSearchTarget(scrollContainer, messageEl, activeRange);
+      if (allowScroll && activeMatch && searchState.scrollToken !== lastSearchScrollTokenRef.current) {
+        const messageEl = document.getElementById(chatMessageDomId(activeMatch.messageId));
+        if (messageEl) {
+          lastSearchScrollTokenRef.current = searchState.scrollToken;
+          scrollToChatSearchTarget(conversationScrollElRef.current, messageEl, activeRange);
+        }
       }
-    }
+    };
+
+    applyAndOptionallyScroll(true);
+
+    // Reapply ranges when lazy Markdown / syntax highlighting replaces text nodes asynchronously.
+    if (!rootEl || typeof MutationObserver === 'undefined') return;
+    let rafId: number | null = null;
+    const observer = new MutationObserver(() => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        applyAndOptionallyScroll(false);
+      });
+    });
+    observer.observe(rootEl, { childList: true, subtree: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [displayedMessages, searchState]);
 
   useEffect(() => () => {
@@ -632,6 +669,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     <>
     <div ref={messageListRootRef} className="flex-1 min-h-0 flex flex-col">
     <Conversation className="flex-1">
+      <ConversationSearchViewportBridge scrollElRef={conversationScrollElRef} />
       <ConversationContent className="gap-1.5 px-4 py-2">
         {hiddenMessageCount > 0 && (
           <button

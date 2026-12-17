@@ -30,6 +30,36 @@ const EMPTY_RESULT: ChatSearchResult = {
 };
 
 /**
+ * Normalize assistant Markdown into the visible plain text rendered in the
+ * message body so indexed occurrence counts match DOM text-node ranges
+ * (e.g. `[nginx](https://nginx.org)` -> `nginx`, `**nginx** config` -> `nginx config`).
+ */
+export function normalizeMarkdownForSearch(markdown: string): string {
+  if (!markdown) return '';
+  return markdown
+    // Strip fenced code block markers (```lang / ~~~lang) while preserving code body.
+    .replace(/^[ \t]*(?:```|~~~)[^\r\n]*$/gm, '')
+    // Images: ![alt](url) -> alt
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    // Links: [label](url) -> label
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    // Reference-style links: [label][ref] -> label
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
+    // Inline code: `code` -> code
+    .replace(/`([^`\r\n]+)`/g, '$1')
+    // Bold / italic / strikethrough markers
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+    .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1')
+    .replace(/(^|[^\w*])\*(?=\S)([^*\r\n]+?)(?<=\S)\*(?!\w)/g, '$1$2')
+    .replace(/(^|[^\w_])_(?=\S)([^_\r\n]+?)(?<=\S)_(?!\w)/g, '$1$2')
+    // Leading ATX headings (# Heading) and blockquotes (> quote)
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]{0,3}>[ \t]?/gm, '')
+    // Unescape Markdown backslash escapes
+    .replace(/\\([\\`*_{}[\]()#+\-.!~|])/g, '$1');
+}
+
+/**
  * Extract only the direct user/assistant dialogue text for in-chat search.
  * Intentionally excludes tool calls/results, thinking blocks, agent activities,
  * attachments, and embedded file-offer blocks so search stays focused on the
@@ -42,7 +72,8 @@ export function extractSearchableDialogueText(
   if (message.role !== 'user' && message.role !== 'assistant') return '';
   if (typeof message.content !== 'string' || message.content.length === 0) return '';
   if (message.role === 'user') return message.content;
-  return splitChatTextFileOffers(message.content, { omitFileBlocks: true }).markdown;
+  const { markdown } = splitChatTextFileOffers(message.content, { omitFileBlocks: true });
+  return normalizeMarkdownForSearch(markdown);
 }
 
 /**
