@@ -150,6 +150,7 @@ export const PluginVaultAISidebar: React.FC<PluginVaultAISidebarProps> = ({
               updateLastMessage={aiConfig.updateLastMessage}
               updateMessageById={aiConfig.updateMessageById}
               persistContextCompaction={aiConfig.persistContextCompaction}
+              updateSessionHandoffSummary={aiConfig.updateSessionHandoffSummary}
               forkSessionFromMessage={aiConfig.forkSessionFromMessage}
               providers={aiConfig.providers}
               activeProviderId={aiConfig.activeProviderId}
