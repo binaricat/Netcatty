@@ -26,6 +26,17 @@ const ENV_ALLOWLIST = [
   "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
 ];
 
+// Errors go back to the renderer and into the chat, so they never carry the CLI's stderr or the
+// error message: both can echo the query or provider responses.
+const ERROR_MISSING_UV = "WebRouter needs uv (uvx): install it from https://docs.astral.sh/uv/";
+const ERROR_TIMEOUT = "WebRouter search timed out.";
+const ERROR_FAILED = "WebRouter search failed. Check that uv can download webrouter and that the network is reachable.";
+const ERROR_INVALID_OUTPUT = "WebRouter returned invalid output.";
+
+function isTrustedMainFrame(event) {
+  return !!event?.senderFrame && event.senderFrame === event.sender?.mainFrame;
+}
+
 function webRouterEnv(source) {
   const env = {};
   for (const name of ENV_ALLOWLIST) {
@@ -63,20 +74,19 @@ function runWebRouterSearch({ query, maxResults, env, execFile = defaultExecFile
       webRouterArgs(query, maxResults),
       // Run from the temp directory, not the app or a project, so the child never starts next to a .env file.
       { cwd: os.tmpdir(), env: webRouterEnv(env), timeout: WEBROUTER_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
-      (error, stdout, stderr) => {
+      (error, stdout) => {
         if (error) {
           if (error.code === "ENOENT") {
-            resolve({ ok: false, error: "WebRouter needs uv (uvx): install it from https://docs.astral.sh/uv/" });
+            resolve({ ok: false, error: ERROR_MISSING_UV });
             return;
           }
-          const detail = String(stderr || error.message || "").trim().slice(0, 300);
-          resolve({ ok: false, error: `WebRouter search failed: ${detail}` });
+          resolve({ ok: false, error: error.killed ? ERROR_TIMEOUT : ERROR_FAILED });
           return;
         }
         try {
           resolve({ ok: true, results: parseWebRouterOutput(stdout) });
-        } catch (err) {
-          resolve({ ok: false, error: `WebRouter returned invalid output: ${err?.message || String(err)}` });
+        } catch {
+          resolve({ ok: false, error: ERROR_INVALID_OUTPUT });
         }
       },
     );
@@ -85,7 +95,8 @@ function runWebRouterSearch({ query, maxResults, env, execFile = defaultExecFile
 
 function registerWebRouterHandlers({ ipcMain, validateSender, getShellEnv, execFile }) {
   ipcMain.handle("netcatty:ai:webrouter:search", async (event, request = {}) => {
-    if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
+    // validateSender checks the window; the frame check also refuses iframes inside it.
+    if (!validateSender(event) || !isTrustedMainFrame(event)) return { ok: false, error: "Unauthorized IPC sender" };
     const query = typeof request.query === "string" ? request.query.trim() : "";
     if (!query || query.length > MAX_QUERY_LENGTH) {
       return { ok: false, error: `Search query must contain 1 to ${MAX_QUERY_LENGTH} characters.` };
@@ -105,6 +116,7 @@ function registerWebRouterHandlers({ ipcMain, validateSender, getShellEnv, execF
 
 module.exports = {
   registerWebRouterHandlers,
+  isTrustedMainFrame,
   runWebRouterSearch,
   webRouterArgs,
   webRouterEnv,

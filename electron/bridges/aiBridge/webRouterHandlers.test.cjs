@@ -75,11 +75,47 @@ test("runWebRouterSearch reports a missing uv and CLI failures", async () => {
   });
   assert.equal(missing.ok, false);
   assert.match(missing.error, /needs uv/);
-  const failed = await runWebRouterSearch({
-    query: "q", maxResults: 1, env: {},
-    execFile: (_c, _a, _o, cb) => cb(new Error("exit 1"), "", "all providers failed"),
+});
+
+test("runWebRouterSearch never returns stderr, the error message or the query", async () => {
+  const secretQuery = "private customer hostname db-7.internal";
+  const run = (error, stdout = "", stderr = "") =>
+    runWebRouterSearch({ query: secretQuery, maxResults: 1, env: {}, execFile: (_c, _a, _o, cb) => cb(error, stdout, stderr) });
+
+  const failed = await run(new Error(`Command failed: uvx webrouter search -- ${secretQuery}`), "", `error: no results for ${secretQuery}`);
+  assert.deepEqual(failed, { ok: false, error: "WebRouter search failed. Check that uv can download webrouter and that the network is reachable." });
+
+  const timedOut = await run(Object.assign(new Error(`Command failed: ${secretQuery}`), { killed: true, signal: "SIGTERM" }));
+  assert.deepEqual(timedOut, { ok: false, error: "WebRouter search timed out." });
+
+  const invalid = await run(null, `not json ${secretQuery}`);
+  assert.deepEqual(invalid, { ok: false, error: "WebRouter returned invalid output." });
+
+  for (const result of [failed, timedOut, invalid]) assert.ok(!result.error.includes("db-7"));
+});
+
+function frameEvent(trusted, fromChildFrame = false) {
+  const mainFrame = { name: "main" };
+  return { trusted, sender: { mainFrame }, senderFrame: fromChildFrame ? { name: "child" } : mainFrame };
+}
+
+test("the IPC handler refuses a child frame of a trusted window", async () => {
+  const ipcMain = createIpc();
+  const calls = [];
+  registerWebRouterHandlers({
+    ipcMain,
+    validateSender: (event) => event.trusted === true,
+    getShellEnv: async () => ({ PATH: "/bin" }),
+    execFile: (_c, _a, _o, cb) => {
+      calls.push(1);
+      cb(null, '{"results":[]}', "");
+    },
   });
-  assert.deepEqual(failed, { ok: false, error: "WebRouter search failed: all providers failed" });
+  const handler = ipcMain.handlers.get("netcatty:ai:webrouter:search");
+  assert.deepEqual(await handler(frameEvent(true, true), { query: "q" }), { ok: false, error: "Unauthorized IPC sender" });
+  assert.deepEqual(await handler({ trusted: true, sender: { mainFrame: {} } }, { query: "q" }), { ok: false, error: "Unauthorized IPC sender" });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await handler(frameEvent(true), { query: "q" }), { ok: true, results: [] });
 });
 
 test("the IPC handler checks the sender, validates input and uses the shell env", async () => {
@@ -95,11 +131,11 @@ test("the IPC handler checks the sender, validates input and uses the shell env"
     },
   });
   const handler = ipcMain.handlers.get("netcatty:ai:webrouter:search");
-  assert.deepEqual(await handler({ trusted: false }, { query: "q" }), { ok: false, error: "Unauthorized IPC sender" });
-  assert.equal((await handler({ trusted: true }, { query: "   " })).ok, false);
-  assert.equal((await handler({ trusted: true }, { query: "x".repeat(2001) })).ok, false);
+  assert.deepEqual(await handler(frameEvent(false), { query: "q" }), { ok: false, error: "Unauthorized IPC sender" });
+  assert.equal((await handler(frameEvent(true), { query: "   " })).ok, false);
+  assert.equal((await handler(frameEvent(true), { query: "x".repeat(2001) })).ok, false);
   assert.equal(calls.length, 0);
-  assert.deepEqual(await handler({ trusted: true }, { query: " q ", maxResults: 500 }), { ok: true, results: [] });
+  assert.deepEqual(await handler(frameEvent(true), { query: " q ", maxResults: 500 }), { ok: true, results: [] });
   assert.deepEqual(calls[0].options.env, { PATH: "/login/bin" });
   assert.equal(calls[0].args[calls[0].args.indexOf("-n") + 1], "20");
   assert.deepEqual(calls[0].args.slice(-2), ["--", "q"]);
