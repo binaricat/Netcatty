@@ -222,6 +222,11 @@ function isDefaultCmdPromptLine(line) {
   return CMD_PROMPT_PATTERN.test(String(line || "").replace(/\s+$/, ""));
 }
 
+// Optional bare leading 24-hour clock prefix (e.g. bash `\t ` -> `HH:MM:SS `),
+// stripped only for recognition so cached/returned prompts retain the visible
+// timestamp for freshness and pending-input checks (#4837).
+const LEADING_CLOCK_PREFIX_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d[ \t]+/;
+
 function stripLeadingDecorativeToken(line) {
   // Optional short decorative tokens, stripped only for recognition (#4354).
   return line.replace(/^\s*[^\s\w\p{L}\p{N}@:#$\\\/>\[\]().]{1,4}\s+/u, "");
@@ -232,7 +237,9 @@ function isDefaultPosixPromptLine(line) {
   // Optional virtualenv / conda / BT-panel style env name prefix: "(name) "
   // before the shell prompt. Recognition only; callers still return the full
   // prompt line so suffix matching sees the visible prefix (#3947).
-  let prompt = normalized.replace(/^\([^()\n\r]+\)\s+/, "");
+  let prompt = normalized
+    .replace(/^\([^()\n\r]+\)\s+/, "")
+    .replace(LEADING_CLOCK_PREFIX_PATTERN, "");
   // Check each candidate before stripping again: a glyph such as the
   // robbyrussell arrow may be part of the prompt itself (#4354).
   while (true) {
