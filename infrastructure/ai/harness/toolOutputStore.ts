@@ -272,8 +272,8 @@ export class ToolOutputStore {
 
   listPendingHandles(chatSessionId: string): ToolOutputHandle[] {
     this.pruneExpired();
-    // Compaction records are recovery data, not unfinished tool calls. The
-    // summary or failure notice already points to the relevant archive.
+    // Compaction owns the current archive reference. Neither archives nor
+    // diagnostics are unfinished tool calls.
     return [...(this.bySession.get(chatSessionId)?.values() ?? [])].filter(
       handle => handle.capabilityId !== 'conversation.archive' && handle.capabilityId !== 'compaction.artifact',
     );

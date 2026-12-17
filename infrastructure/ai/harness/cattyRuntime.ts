@@ -85,6 +85,10 @@ export async function compactCattyMessages(
   let twoPassCacheHit = false;
   let twoPassPrefixMessages: number | undefined;
   let compactionSummary: string | undefined;
+  // The diagnostic artifact can evict the archive from a bounded store.
+  const getCurrentArchive = () => archiveHandleId && input.chatSessionId
+    ? input.toolOutputStore?.get(archiveHandleId, input.chatSessionId)
+    : undefined;
   const reservedTokens = input.reservedTokens?.() ?? 0;
   const threshold = computeCompactionThreshold({ contextWindow, maxOutputTokens });
   const estimatedInput = computeTotalInputTokens({
@@ -194,8 +198,9 @@ export async function compactCattyMessages(
         },
       ).id;
     }
-    const archiveNotice = archiveHandleId
-      ? `\n\n[${archiveSourceTruncated ? 'Bounded conversation snapshot (source exceeded the local archive cap)' : 'Exact conversation snapshot'} archived locally: handleId=${archiveHandleId}. Use tool_output_read search/range only when the summary lacks a needed exact detail.]`
+    const currentArchive = getCurrentArchive();
+    const archiveNotice = currentArchive
+      ? `\n\n[${currentArchive.sourceTruncated ? 'Bounded conversation snapshot (source exceeded the local archive cap)' : 'Exact conversation snapshot'} archived locally: handleId=${currentArchive.id}. Use tool_output_read search/range only when the summary lacks a needed exact detail.]`
       : '';
     compactionSummary = `${result.text}${archiveNotice}`;
     return compactionSummary;
@@ -216,6 +221,11 @@ export async function compactCattyMessages(
       maxToolResultChars: input.maxToolResultChars,
       protectRecentMessages: input.protectRecentMessages ?? DEFAULT_PROTECT_RECENT_MESSAGES,
       summarize,
+      getArchiveReference: () => {
+        const archive = getCurrentArchive();
+        if (!archive) return undefined;
+        return `Conversation archive${archive.sourceTruncated ? ' (bounded)' : ''}: tool_output_read handleId=${archive.id}`;
+      },
       sessionId: input.sessionId,
       chatSessionId: input.chatSessionId,
       onEvent: undefined,
