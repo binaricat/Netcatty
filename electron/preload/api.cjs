@@ -2137,6 +2137,9 @@ function createPreloadApi(ctx) {
   aiSyncWebSearch: async (apiHost, apiKey) => {
     return ipcRenderer.invoke("netcatty:ai:sync-web-search", { apiHost, apiKey });
   },
+  aiWebRouterSearch: async (query, maxResults) => {
+    return ipcRenderer.invoke("netcatty:ai:webrouter:search", { query, maxResults });
+  },
   aiChatStream: async (requestId, url, headers, body, providerId, idleTimeoutMs) => {
     return ipcRenderer.invoke("netcatty:ai:chat:stream", {
       requestId,

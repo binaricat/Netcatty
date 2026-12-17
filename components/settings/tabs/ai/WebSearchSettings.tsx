@@ -13,6 +13,7 @@ const SEARCH_ICON_PATHS: Record<WebSearchProviderId, string> = {
   deepseek: "/ai/providers/deepseek.svg",
   zhipu: "/ai/search/zhipu.png",
   searxng: "/ai/search/searxng.svg",
+  webrouter: "/ai/search/webrouter.svg",
 };
 
 const SearchProviderIcon: React.FC<{ providerId: WebSearchProviderId }> = ({ providerId }) => (
@@ -170,7 +171,8 @@ export const WebSearchSettings: React.FC<{
           </SettingRow>
         )}
 
-        {/* API Host */}
+        {/* API Host (not used by WebRouter, which runs locally through uvx) */}
+        {config.providerId !== "webrouter" && (
         <SettingRow
           anchorId="ai-web-search-api-host"
           label={t("ai.webSearch.apiHost")}
@@ -188,6 +190,7 @@ export const WebSearchSettings: React.FC<{
             className="w-64 h-9 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
         </SettingRow>
+        )}
 
         {/* Max Results */}
         <SettingRow

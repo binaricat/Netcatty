@@ -212,6 +212,25 @@ async function searchSearxng(
 }
 
 // ---------------------------------------------------------------------------
+// WebRouter (keyless; runs the WebRouter CLI in the main process via uvx)
+// ---------------------------------------------------------------------------
+
+async function searchWebRouter(
+  bridge: NetcattyBridge,
+  _config: WebSearchConfig,
+  query: string,
+  maxResults: number,
+): Promise<WebSearchResult[]> {
+  const search = (bridge as unknown as {
+    aiWebRouterSearch?: (query: string, maxResults: number) => Promise<{ ok: boolean; results?: WebSearchResult[]; error?: string }>;
+  }).aiWebRouterSearch;
+  if (!search) throw new Error('WebRouter search is not available on the bridge');
+  const resp = await search(query, maxResults);
+  if (!resp.ok) throw new Error(resp.error || 'WebRouter search failed');
+  return resp.results || [];
+}
+
+// ---------------------------------------------------------------------------
 // Dispatcher
 // ---------------------------------------------------------------------------
 
@@ -222,6 +241,7 @@ const PROVIDER_SEARCH_FNS: Record<string, typeof searchTavily> = {
   deepseek: searchDeepSeek,
   zhipu: searchZhipu,
   searxng: searchSearxng,
+  webrouter: searchWebRouter,
 };
 
 /**

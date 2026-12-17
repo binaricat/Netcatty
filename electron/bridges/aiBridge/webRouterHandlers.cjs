@@ -1,0 +1,112 @@
+"use strict";
+
+/**
+ * Keyless web search through WebRouter (https://github.com/Nimbleway/webrouter).
+ *
+ * The renderer can't start processes, so the search runs here: the WebRouter
+ * CLI is run through uvx with a fixed argument list. The child process gets
+ * only an allowlist of environment variables, so no API key from the user's
+ * environment reaches it. Queries go to Nimble first, then to the next
+ * keyless backend in WebRouter's order when one fails or returns nothing.
+ */
+
+const { execFile: defaultExecFile } = require("node:child_process");
+const os = require("node:os");
+
+const WEBROUTER_PACKAGE = "webrouter>=0.19,<0.20";
+const UVX_COMMAND = "uvx";
+const WEBROUTER_TIMEOUT_MS = 60_000;
+const MAX_QUERY_LENGTH = 2000;
+const MAX_RESULTS_LIMIT = 20;
+const ENV_ALLOWLIST = [
+  "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT",
+  // Windows: uv looks up its cache and managed Python here.
+  "LOCALAPPDATA", "APPDATA", "USERPROFILE",
+  "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+  "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
+];
+
+function webRouterEnv(source) {
+  const env = {};
+  for (const name of ENV_ALLOWLIST) {
+    if (source && source[name] !== undefined) env[name] = source[name];
+  }
+  return env;
+}
+
+function webRouterArgs(query, maxResults) {
+  return [
+    "--python", ">=3.11", "--from", WEBROUTER_PACKAGE,
+    "webrouter", "search",
+    "-n", String(maxResults), "--no-data-apis",
+    "--timeout", String(Math.floor(WEBROUTER_TIMEOUT_MS / 1000) - 5),
+    "--", query,
+  ];
+}
+
+function parseWebRouterOutput(stdout) {
+  const data = JSON.parse(stdout);
+  if (!data || !Array.isArray(data.results)) throw new Error("Invalid WebRouter output");
+  return data.results
+    .filter((r) => r && typeof r.url === "string" && /^https?:\/\//.test(r.url))
+    .map((r) => ({
+      title: typeof r.title === "string" ? r.title : "",
+      url: r.url,
+      content: (typeof r.description === "string" && r.description) || (typeof r.content === "string" && r.content) || "",
+    }));
+}
+
+function runWebRouterSearch({ query, maxResults, env, execFile = defaultExecFile }) {
+  return new Promise((resolve) => {
+    execFile(
+      UVX_COMMAND,
+      webRouterArgs(query, maxResults),
+      // Run from the temp directory, not the app or a project, so the child never starts next to a .env file.
+      { cwd: os.tmpdir(), env: webRouterEnv(env), timeout: WEBROUTER_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+      (error, stdout, stderr) => {
+        if (error) {
+          if (error.code === "ENOENT") {
+            resolve({ ok: false, error: "WebRouter needs uv (uvx): install it from https://docs.astral.sh/uv/" });
+            return;
+          }
+          const detail = String(stderr || error.message || "").trim().slice(0, 300);
+          resolve({ ok: false, error: `WebRouter search failed: ${detail}` });
+          return;
+        }
+        try {
+          resolve({ ok: true, results: parseWebRouterOutput(stdout) });
+        } catch (err) {
+          resolve({ ok: false, error: `WebRouter returned invalid output: ${err?.message || String(err)}` });
+        }
+      },
+    );
+  });
+}
+
+function registerWebRouterHandlers({ ipcMain, validateSender, getShellEnv, execFile }) {
+  ipcMain.handle("netcatty:ai:webrouter:search", async (event, request = {}) => {
+    if (!validateSender(event)) return { ok: false, error: "Unauthorized IPC sender" };
+    const query = typeof request.query === "string" ? request.query.trim() : "";
+    if (!query || query.length > MAX_QUERY_LENGTH) {
+      return { ok: false, error: `Search query must contain 1 to ${MAX_QUERY_LENGTH} characters.` };
+    }
+    const requested = Math.trunc(Number(request.maxResults));
+    const maxResults = Number.isFinite(requested) ? Math.min(Math.max(requested, 1), MAX_RESULTS_LIMIT) : 5;
+    // Apps started from the Dock don't inherit the shell PATH, so use the login-shell env when available.
+    let env = process.env;
+    try {
+      env = (await getShellEnv?.()) || process.env;
+    } catch {
+      env = process.env;
+    }
+    return runWebRouterSearch({ query, maxResults, env, execFile });
+  });
+}
+
+module.exports = {
+  registerWebRouterHandlers,
+  runWebRouterSearch,
+  webRouterArgs,
+  webRouterEnv,
+  parseWebRouterOutput,
+};
