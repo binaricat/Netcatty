@@ -223,28 +223,61 @@ export function encryptedObjectStorageAsCloudAdapter(
   };
 
   let capabilities: EncryptedObjectStorageCapabilities | null = null;
+  let sessionGeneration = 0;
+  const activeConnectControllers = new Set<AbortController>();
 
   const ensureConnected = async (signal?: AbortSignal): Promise<void> => {
     if (sessionConnected && !options.rebindSession) return;
     // rebindSession: always re-run connect so a replaced plugin runtime gets a
     // fresh client. Connect is expected to be idempotent when still healthy.
+    const generation = sessionGeneration;
+    const connectAbortController = new AbortController();
+    activeConnectControllers.add(connectAbortController);
+    const onExternalAbort = () => {
+      if (!connectAbortController.signal.aborted) {
+        connectAbortController.abort(signal?.reason);
+      }
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onExternalAbort();
+      } else {
+        signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+
     const connectWork = (async () => {
-      const result = await storage.connect();
+      const result = await storage.connect(undefined, { signal: connectAbortController.signal });
+      if (generation !== sessionGeneration || connectAbortController.signal.aborted) return;
+      const nextCapabilities = await storage.getCapabilities({ signal: connectAbortController.signal });
+      if (generation !== sessionGeneration || connectAbortController.signal.aborted) return;
       account = result.account;
-      capabilities = await storage.getCapabilities();
+      capabilities = nextCapabilities;
       authenticated = true;
       sessionConnected = true;
       refreshResourceId(objectKey);
     })();
-    if (signal) {
-      await raceWithTimeoutAndSignal(connectWork, {
-        signal,
-        timeoutMs: SYNC_METADATA_TIMEOUT_MS,
-        provider: storage.providerId,
-        operation: 'connect',
-      });
-    } else {
-      await connectWork;
+    try {
+      if (signal) {
+        await raceWithTimeoutAndSignal(connectWork, {
+          signal,
+          timeoutMs: SYNC_METADATA_TIMEOUT_MS,
+          provider: storage.providerId,
+          operation: 'connect',
+        });
+      } else {
+        await connectWork;
+      }
+    } catch (error) {
+      if (!connectAbortController.signal.aborted) {
+        connectAbortController.abort(error);
+      }
+      throw error;
+    } finally {
+      activeConnectControllers.delete(connectAbortController);
+      if (signal) {
+        signal.removeEventListener('abort', onExternalAbort);
+      }
     }
   };
 
@@ -268,6 +301,13 @@ export function encryptedObjectStorageAsCloudAdapter(
     },
     inspectRemote: options.remoteInspection?.inspectRemote?.bind(options.remoteInspection),
     signOut() {
+      sessionGeneration += 1;
+      for (const controller of activeConnectControllers) {
+        if (!controller.signal.aborted) {
+          controller.abort(new Error('Provider signed out'));
+        }
+      }
+      activeConnectControllers.clear();
       authenticated = false;
       sessionConnected = false;
       lastRevision = undefined;

@@ -1137,6 +1137,23 @@ export async function syncAllProvidersImpl(this: any,
         shrinkSuspectByProvider.push({ provider, finding });
       }
     }
+    if (runSignal?.aborted) {
+      for (const provider of connectedProviders) {
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        results.set(provider, {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        });
+      }
+      this.state.syncState = 'IDLE';
+      this.state.lastError = null;
+      this.notifyStateChange();
+      return results;
+    }
     const shouldBlockAll = shrinkSuspectByProvider.length > 0 && !overrideShrinkRequested;
     const shouldForceAll = shrinkSuspectByProvider.length > 0 && overrideShrinkRequested;
 

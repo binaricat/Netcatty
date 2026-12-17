@@ -4,6 +4,8 @@ import { EncryptionService } from "../EncryptionService.ts";
 import { createSyncCancelledError } from "../adapters/adapterAbort.ts";
 import { syncToProviderImpl } from "./providerSyncMethods.ts";
 import { loadSyncBaseImpl, rollbackCancelledProviderBaseImpl, syncAllProvidersImpl } from "./syncAllStorageMethods.ts";
+import { encryptedObjectStorageAsCloudAdapter } from "../adapters/encryptedObjectStorageBridge.ts";
+import type { EncryptedObjectStorage } from "../../../domain/encryptedObjectStorage.ts";
 import type { CloudProvider, SyncedFile, SyncPayload } from "../../../domain/sync.ts";
 
 function payload(hostId: string): SyncPayload {
@@ -316,4 +318,123 @@ test("rollbackCancelledProviderBaseImpl fails closed when vault locks with wrapp
   assert.equal(outcome.ok, false);
   assert.match(outcome.ok ? "" : outcome.error, /encryption key is unavailable/i);
   assert.ok(kvStore.has("netcatty.sync.pendingCancelRollback.github"), "pending recovery marker must be retained while locked");
+});
+
+test("syncAllProvidersImpl propagates Stop instead of returning shrinkBlocked with uncancelled download", async () => {
+  const originalDecrypt = EncryptionService.decryptPayload;
+  const smallCloudPayload = payload("cloud-only");
+  const largeS3Base = {
+    ...payload("h1"),
+    hosts: ["h1", "h2", "h3", "h4"].map((id) => payload(id).hosts[0]),
+  } as unknown as SyncPayload;
+  EncryptionService.decryptPayload = async () => smallCloudPayload;
+  const controller = new AbortController();
+  try {
+    const subject = {
+      masterPassword: "pw",
+      adapters: new Map(),
+      providerDecryptSeq: { github: 0, s3: 0 },
+      activeSyncAbortSignal: controller.signal,
+      state: {
+        securityState: "UNLOCKED",
+        providers: {
+          github: { provider: "github", status: "connected", resourceId: "gist-1" },
+          s3: { provider: "s3", status: "connected", resourceId: "bucket/key" },
+        },
+        syncStrategy: "preferCloud",
+        syncState: "IDLE",
+        lastError: null,
+        localVersion: 3,
+        deviceId: "local",
+        deviceName: "Local",
+        currentConflict: null,
+      },
+      getConnectedAdapter: async (provider: CloudProvider) => ({
+        resourceId: provider === "github" ? "gist-1" : "bucket/key",
+      }),
+      checkProviderConflict: async (provider: CloudProvider) => {
+        if (provider === "github") {
+          return { conflict: true, remoteFile: remoteFile("github", 4, 400) };
+        }
+        return { conflict: false, remoteFile: remoteFile("s3", 3, 300) };
+      },
+      loadSyncBase: async (provider: CloudProvider) => {
+        if (provider === "s3") {
+          // Stop lands while peer shrink-guard loadSyncBase is in flight.
+          controller.abort(createSyncCancelledError());
+          return largeS3Base;
+        }
+        return largeS3Base;
+      },
+      loadProviderConnection: () => undefined,
+      syncBaseKey: (provider: string) => "base:" + provider,
+      convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+      updateProviderStatus: () => {},
+      notifyStateChange: () => {},
+      emit: () => {},
+      exitBlockedState: () => {},
+    };
+
+    const results = await syncAllProvidersImpl.call(subject as never, largeS3Base);
+    assert.equal(results.get("github")?.cancelled, true);
+    assert.equal(results.get("github")?.action, "none");
+    assert.equal(results.get("s3")?.cancelled, true);
+    assert.equal(results.get("s3")?.shrinkBlocked, undefined);
+    assert.equal(subject.state.syncState, "IDLE");
+  } finally {
+    EncryptionService.decryptPayload = originalDecrypt;
+  }
+});
+
+test("encryptedObjectStorageAsCloudAdapter forwards abort to connect/getCapabilities and ignores late signOut completions", async () => {
+  let connectSignal: AbortSignal | undefined;
+  let capabilitiesSignal: AbortSignal | undefined;
+  let resolveCapabilities!: (caps: { revisions: boolean; conditionalWrites: boolean; atomicReplacement: boolean }) => void;
+
+  const storage: EncryptedObjectStorage = {
+    providerId: "plugin:test",
+    async connect(_cfg, opts) {
+      connectSignal = opts?.signal;
+      return { account: { id: "acct-1", name: "User" } };
+    },
+    async disconnect() {},
+    async getAccount() { return null; },
+    async getCapabilities(opts) {
+      capabilitiesSignal = opts?.signal;
+      return new Promise((resolve) => {
+        resolveCapabilities = resolve;
+      });
+    },
+    async readObject() {
+      return { found: false, key: "netcatty-vault.json", bytes: null };
+    },
+    async writeObject() {
+      return { created: true };
+    },
+    async deleteObject() {
+      return { deleted: true };
+    },
+  };
+
+  const adapter = encryptedObjectStorageAsCloudAdapter(storage);
+  const controller = new AbortController();
+  const downloadPromise = adapter.download({ signal: controller.signal });
+
+  // Wait a microtask so connect() finishes and getCapabilities() is pending.
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(connectSignal, "storage.connect must receive an AbortSignal");
+  assert.ok(capabilitiesSignal, "storage.getCapabilities must receive an AbortSignal");
+
+  controller.abort(createSyncCancelledError());
+  await assert.rejects(() => downloadPromise, /cancelled/i);
+  assert.equal(capabilitiesSignal.aborted, true, "getCapabilities signal must be aborted on cancel");
+
+  adapter.signOut();
+  // Simulate late completion after cancel + signOut.
+  resolveCapabilities({ revisions: true, conditionalWrites: true, atomicReplacement: true });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(adapter.isAuthenticated, false, "late getCapabilities completion must not re-authenticate signed-out adapter");
+  assert.equal(adapter.accountInfo, null, "late getCapabilities completion must not restore accountInfo");
 });
