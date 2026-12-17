@@ -5,6 +5,8 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { ToolOutputStore } from './toolOutputStore';
 import { storeCompactionArchive, storeCompactionArtifact } from './compactionArtifacts';
 import { buildCompactionFailureArchiveNotice, compactCattyMessages } from './cattyRuntime';
+import { prepareStepContext } from './contextManager';
+import { createInitialCattyRuntimeContext } from './cattyRuntimeContext';
 
 test('compaction artifacts retain exact searchable history and summary output', () => {
   const store = new ToolOutputStore();
@@ -27,6 +29,26 @@ test('compaction failure notice keeps the newly created archive discoverable', (
     /tool-output-archive/,
   );
   assert.equal(buildCompactionFailureArchiveNotice(undefined, false), undefined);
+});
+
+test('compaction records are not advertised as pending tool output on later turns or steps', async () => {
+  const store = new ToolOutputStore();
+  const chatSessionId = 'chat-continued';
+  const archive = storeCompactionArchive(store, chatSessionId, 'earlier conversation');
+  storeCompactionArtifact(store, chatSessionId, {
+    trigger: 'pre-turn', archiveHandleId: archive.id, formattedHistory: 'earlier conversation', summary: 'goal',
+  });
+  const messages: ModelMessage[] = [{ role: 'user', content: 'continue' }];
+  const step = await prepareStepContext({
+    messages, stepNumber: 1, sessionId: chatSessionId, chatSessionId, toolOutputStore: store,
+    runtimeContext: createInitialCattyRuntimeContext({
+      chatSessionId, turnId: 'turn-2', permissionMode: 'confirm', scopeType: 'global',
+    }),
+  });
+  assert.deepEqual(step.messages, messages);
+
+  const output = store.store({ chatSessionId, capabilityId: 'vault.notes.get', content: 'note body' });
+  assert.deepEqual(store.listPendingHandles(chatSessionId), [output]);
 });
 
 test('compaction archive preserves tool evidence from before stale-result pruning', async () => {

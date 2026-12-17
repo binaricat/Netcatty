@@ -283,13 +283,30 @@ export async function prepareTurnContext(
       messages: reinjection,
       providerId: input.providerId,
     }).tokens;
-    const finalGuard = applyStepBudgetGuard(working, {
+    const guard = {
       contextWindow,
       reservedTokens: (input.reservedTokens ?? 0) + reinjectionTokens,
       maxOutputTokens,
       providerId: input.providerId,
       protectRecentMessages: protectRecent,
-    });
+    };
+    if (didLlmSummarize && shouldCompactByBudget({ ...guard, messages: working })) {
+      // The head is now the summary and its acknowledgement, not old history.
+      // Resume only at a user boundary, never in the middle of a tool loop.
+      // If the summary and latest request cannot fit, use the normal guard.
+      const splitAt = findSafeCompactionSplitIndex(working, protectRecent);
+      const summary = working.slice(0, splitAt);
+      for (let start = splitAt + 1; start < working.length; start++) {
+        if (working[start].role !== 'user') continue;
+        const candidate = [...summary, ...working.slice(start)];
+        if (!shouldCompactByBudget({ ...guard, messages: candidate })) {
+          retainedTailCount = working.length - start;
+          working = candidate;
+          break;
+        }
+      }
+    }
+    const finalGuard = applyStepBudgetGuard(working, guard);
     working = [...reinjection, ...finalGuard.messages];
     didAdjust = didAdjust || finalGuard.didAdjust;
   }
