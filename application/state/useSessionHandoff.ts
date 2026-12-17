@@ -32,6 +32,7 @@ export interface RunSessionHandoffDeps {
   providers: readonly ProviderConfig[];
   resolvedLocale?: string;
   getComposerText: () => string;
+  getComposerDraftTokens?: () => readonly string[];
   isStillOnSourceSession: () => boolean;
   updateSessionHandoffSummary?: (sessionId: string, summary: AISessionHandoffSummary) => void;
   applyHandoffDraft: (draft: AIDraft) => void;
@@ -76,6 +77,17 @@ export function isHandoffSourceSessionUnchanged(
   );
 }
 
+function haveSameStringSequence(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function isHandoffNoteOwnedByOtherSession(noteContent: string, sessionId: string): boolean {
   const match = /Source Session ID:\s*`([^`]+)`/.exec(noteContent);
   return Boolean(match && match[1] !== sessionId);
@@ -98,6 +110,7 @@ export async function runSessionHandoff(
     providers,
     resolvedLocale,
     getComposerText,
+    getComposerDraftTokens = () => [],
     isStillOnSourceSession,
     updateSessionHandoffSummary,
     applyHandoffDraft,
@@ -112,6 +125,7 @@ export async function runSessionHandoff(
   }
 
   const initialComposerText = getComposerText();
+  const initialDraftTokens = [...getComposerDraftTokens()];
   const summaryProvider = effectiveActiveProvider && effectiveActiveModelId.trim()
     ? { ...effectiveActiveProvider, defaultModel: effectiveActiveModelId.trim() }
     : providers.find((provider) => provider.enabled && provider.defaultModel?.trim()) ?? null;
@@ -171,7 +185,11 @@ export async function runSessionHandoff(
     };
   }
 
-  if (!isStillOnSourceSession() || getComposerText() !== initialComposerText) {
+  if (
+    !isStillOnSourceSession()
+    || getComposerText() !== initialComposerText
+    || !haveSameStringSequence(getComposerDraftTokens(), initialDraftTokens)
+  ) {
     return { status: 'preserved-composer', source: generated.source };
   }
 
@@ -199,6 +217,7 @@ export interface UseSessionHandoffOptions {
   activeSessionRef: MutableRefObject<AISession | null>;
   sendEpochRef: MutableRefObject<number>;
   getComposerText: () => string;
+  getComposerDraftTokens?: () => readonly string[];
   currentAgentId: string;
   effectiveActiveProvider?: ProviderConfig | null;
   effectiveActiveModelId: string;
@@ -217,6 +236,7 @@ export function useSessionHandoff(options: UseSessionHandoffOptions) {
     activeSessionRef,
     sendEpochRef,
     getComposerText,
+    getComposerDraftTokens,
     currentAgentId,
     effectiveActiveProvider,
     effectiveActiveModelId,
@@ -253,6 +273,7 @@ export function useSessionHandoff(options: UseSessionHandoffOptions) {
         providers,
         resolvedLocale,
         getComposerText,
+        getComposerDraftTokens,
         isStillOnSourceSession: () => (
           sendEpochRef.current === sourceEpoch
           && isHandoffSourceSessionUnchanged(
@@ -277,6 +298,7 @@ export function useSessionHandoff(options: UseSessionHandoffOptions) {
     currentAgentId,
     effectiveActiveModelId,
     effectiveActiveProvider,
+    getComposerDraftTokens,
     getComposerText,
     isGeneratingHandoff,
     isSending,

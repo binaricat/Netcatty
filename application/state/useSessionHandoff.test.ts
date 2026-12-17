@@ -164,3 +164,34 @@ test('isHandoffSourceSessionUnchanged invalidates draft application when a follo
     false,
   );
 });
+
+test('runSessionHandoff preserves concurrent attachment additions when composer text is unchanged', async () => {
+  const persistedSummaries: Array<{ sessionId: string; summary: AISessionHandoffSummary }> = [];
+  const appliedDrafts: AIDraft[] = [];
+  let draftTokens: string[] = [];
+
+  const outcome = await runSessionHandoff({
+    session: makeSession(),
+    mode: 'new-chat',
+    currentAgentId: 'codex',
+    effectiveActiveModelId: '',
+    providers: [],
+    getComposerText: () => '',
+    getComposerDraftTokens: () => draftTokens,
+    isStillOnSourceSession: () => true,
+    updateSessionHandoffSummary: (sessionId, summary) => {
+      persistedSummaries.push({ sessionId, summary });
+    },
+    applyHandoffDraft: (draft) => appliedDrafts.push(draft),
+    generateSummaryImpl: async () => {
+      // User attaches a file or Vault Note while summary generation is pending.
+      draftTokens = ['att:file-1:note-42:architecture.md'];
+      return { content: '### Goal\nSummary', source: 'llm' };
+    },
+    getNotesSnapshotImpl: () => ({ notes: [], noteGroups: [] }),
+  });
+
+  assert.deepEqual(outcome, { status: 'preserved-composer', source: 'llm' });
+  assert.equal(persistedSummaries.length, 1);
+  assert.equal(appliedDrafts.length, 0);
+});

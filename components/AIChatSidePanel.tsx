@@ -2185,10 +2185,23 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     [],
   );
 
+  const getHandoffComposerDraftTokens = useCallback(
+    () => {
+      const draft = currentDraftRef.current;
+      const attachments = (draft?.attachments ?? []).map(
+        (file) => `att:${file.id}:${file.vaultNoteId ?? ''}:${file.filename}`,
+      );
+      const skills = (draft?.selectedUserSkillSlugs ?? []).map((slug) => `skill:${slug}`);
+      return [...attachments, ...skills];
+    },
+    [],
+  );
+
   const { isGeneratingHandoff, handleHandoff } = useSessionHandoff({
     activeSessionRef,
     sendEpochRef,
     getComposerText: getHandoffComposerText,
+    getComposerDraftTokens: getHandoffComposerDraftTokens,
     currentAgentId,
     effectiveActiveProvider,
     effectiveActiveModelId,
