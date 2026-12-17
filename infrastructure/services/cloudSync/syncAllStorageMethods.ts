@@ -165,7 +165,11 @@ async function readSyncBaseStrict(
     if (base.encoded === null) return null;
     return await decryptLocalStorageValue<SyncPayload>(base.encoded, key);
   }
-  if (manager.loadSyncBase === loadSyncBaseImpl) {
+  if (
+    manager.state?.securityState !== 'UNLOCKED'
+    || Object.prototype.hasOwnProperty.call(manager.state ?? {}, 'unlockedKey')
+    || manager.loadSyncBase === loadSyncBaseImpl
+  ) {
     throw new Error('Sync base encryption key is unavailable');
   }
   if (typeof manager.loadSyncBase === 'function') {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { EncryptionService } from "../EncryptionService.ts";
 import { createSyncCancelledError } from "../adapters/adapterAbort.ts";
 import { syncToProviderImpl } from "./providerSyncMethods.ts";
-import { syncAllProvidersImpl } from "./syncAllStorageMethods.ts";
+import { loadSyncBaseImpl, rollbackCancelledProviderBaseImpl, syncAllProvidersImpl } from "./syncAllStorageMethods.ts";
 import type { CloudProvider, SyncedFile, SyncPayload } from "../../../domain/sync.ts";
 
 function payload(hostId: string): SyncPayload {
@@ -283,4 +283,37 @@ test("syncToProviderImpl fails closed when cancellation rollback ownership read 
     EncryptionService.decryptPayload = originalDecrypt;
     EncryptionService.encryptPayload = originalEncrypt;
   }
+});
+
+test("rollbackCancelledProviderBaseImpl fails closed when vault locks with wrapped loadSyncBase", async () => {
+  const preMergeBase = payload("base");
+  const writtenBase = payload("merged");
+  const kvStore = new Map<string, unknown>();
+  const subject = {
+    state: {
+      securityState: "LOCKED",
+      unlockedKey: null as { derivedKey: CryptoKey } | null,
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    // Production CloudSyncManager wraps loadSyncBaseImpl in a prototype method.
+    loadSyncBase(provider?: CloudProvider) {
+      return loadSyncBaseImpl.call(this, provider);
+    },
+    syncBaseKey: (provider?: CloudProvider) => `base:${provider ?? ""}`,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+  };
+
+  const outcome = await rollbackCancelledProviderBaseImpl.call(subject as never, {
+    provider: "github",
+    prevBase: preMergeBase,
+    writtenBase,
+    initialConnection: { provider: "github", status: "connected", resourceId: "gist-1" } as never,
+    resourceId: "gist-1",
+  });
+
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.ok ? "" : outcome.error, /encryption key is unavailable/i);
+  assert.ok(kvStore.has("netcatty.sync.pendingCancelRollback.github"), "pending recovery marker must be retained while locked");
 });
