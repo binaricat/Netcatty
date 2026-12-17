@@ -136,6 +136,8 @@ function recordPendingRollback(
   try {
     manager.saveToStorage?.(pendingRollbackStorageKey(provider), {
       writtenSyncedAt: entry.writtenBase.syncedAt,
+      hasPrevBase: entry.prevBase !== null,
+      prevSyncedAt: entry.prevBase?.syncedAt ?? null,
     });
   } catch {
     // Best-effort persistence across restarts; in-memory guard remains active.
@@ -337,7 +339,7 @@ export async function reconcilePendingCancellationRollbackImpl(
   }
 
   const persistedMarker = this.loadFromStorage?.(pendingRollbackStorageKey(provider)) as
-    | { writtenSyncedAt?: number }
+    | { writtenSyncedAt?: number; hasPrevBase?: boolean; prevSyncedAt?: number | null }
     | null
     | undefined;
   if (!persistedMarker || typeof persistedMarker !== 'object' || typeof persistedMarker.writtenSyncedAt !== 'number') {
@@ -352,7 +354,30 @@ export async function reconcilePendingCancellationRollbackImpl(
     throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
   }
   if (currentBase && currentBase.syncedAt === persistedMarker.writtenSyncedAt) {
-    await clearProviderMergeStateStrict(this, provider);
+    if (persistedMarker.hasPrevBase === false) {
+      await clearProviderMergeStateStrict(this, provider);
+    } else {
+      // Preserve the pre-merge ancestral baseline across restarts by restoring
+      // it from the encrypted snapshot history written by saveSyncBaseImpl.
+      // Never delete the baseline and fall back to a no-base merge that could
+      // overwrite unapplied remote field edits with local values.
+      const snapshots = typeof this.loadSyncSnapshots === 'function'
+        ? await this.loadSyncSnapshots(provider)
+        : [];
+      const matchingSnapshot = Array.isArray(snapshots)
+        ? snapshots.find((entry: SyncSnapshotEntry) => (
+            entry?.payload
+            && (persistedMarker.prevSyncedAt == null || entry.payload.syncedAt === persistedMarker.prevSyncedAt)
+          ))
+        : undefined;
+      if (!matchingSnapshot?.payload) {
+        throw new Error(
+          'Cannot sync until interrupted cancellation rollback recovers: previous baseline snapshot is unavailable',
+        );
+      }
+      await this.saveSyncBase(matchingSnapshot.payload, provider);
+      this.clearSyncAnchor?.(provider);
+    }
   }
   clearPendingRollback(this, provider);
 }

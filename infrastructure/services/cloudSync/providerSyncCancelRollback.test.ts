@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { EncryptionService } from "../EncryptionService.ts";
 import { createSyncCancelledError } from "../adapters/adapterAbort.ts";
 import { syncToProviderImpl } from "./providerSyncMethods.ts";
-import { loadSyncBaseImpl, rollbackCancelledProviderBaseImpl, syncAllProvidersImpl } from "./syncAllStorageMethods.ts";
+import {
+  loadSyncBaseImpl,
+  reconcilePendingCancellationRollbackImpl,
+  rollbackCancelledProviderBaseImpl,
+  syncAllProvidersImpl,
+} from "./syncAllStorageMethods.ts";
 import { encryptedObjectStorageAsCloudAdapter } from "../adapters/encryptedObjectStorageBridge.ts";
 import type { EncryptedObjectStorage } from "../../../domain/encryptedObjectStorage.ts";
 import type { CloudProvider, SyncedFile, SyncPayload } from "../../../domain/sync.ts";
@@ -499,4 +504,38 @@ test("syncAllProvidersImpl fails closed before starting uploads when pre-upload 
     EncryptionService.decryptPayload = originalDecrypt;
     EncryptionService.encryptPayload = originalEncrypt;
   }
+});
+
+test("reconcilePendingCancellationRollbackImpl restores pre-merge baseline from snapshot history after restart", async () => {
+  const preMergeBase = { ...payload("ancestral-base"), syncedAt: 100 };
+  const writtenBase = { ...payload("unapplied-merged"), syncedAt: 200 };
+  let storedBase: SyncPayload | null = writtenBase;
+  const clearedAnchors: string[] = [];
+  const kvStore = new Map<string, unknown>([
+    ["netcatty.sync.pendingCancelRollback.github", {
+      writtenSyncedAt: 200,
+      hasPrevBase: true,
+      prevSyncedAt: 100,
+    }],
+  ]);
+
+  const restartedManager = {
+    state: {
+      securityState: "UNLOCKED",
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    loadSyncBase: async () => storedBase,
+    saveSyncBase: async (incoming: SyncPayload) => { storedBase = incoming; },
+    loadSyncSnapshots: async () => [{ id: "snap-1", timestamp: 150, payload: preMergeBase }],
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    clearSyncAnchor: (provider: string) => { clearedAnchors.push(provider); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  await reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github");
+  assert.equal(storedBase, preMergeBase, "must restore ancestral pre-merge baseline from snapshot history");
+  assert.deepEqual(clearedAnchors, ["github"]);
+  assert.equal(kvStore.has("netcatty.sync.pendingCancelRollback.github"), false);
 });

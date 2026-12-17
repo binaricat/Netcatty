@@ -100,6 +100,7 @@ import {
   saveSyncBaseImpl,
   loadSyncBaseImpl,
   loadSyncSnapshotsImpl,
+  reconcilePendingCancellationRollbackImpl,
   clearSyncBaseImpl,
   addSyncHistoryEntryImpl,
   resetLocalVersionImpl,
@@ -1003,6 +1004,10 @@ export class CloudSyncManager {
 
   async loadSyncBase(provider?: CloudProvider): Promise<SyncPayload | null> {
     return loadSyncBaseImpl.call(this, provider);
+  }
+
+  async reconcilePendingCancellationRollback(provider: CloudProvider): Promise<void> {
+    return reconcilePendingCancellationRollbackImpl.call(this, provider);
   }
 
   async loadSyncSnapshots(provider?: CloudProvider): Promise<SyncSnapshotEntry[]> {

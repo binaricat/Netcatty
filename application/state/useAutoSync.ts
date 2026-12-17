@@ -759,6 +759,11 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         return;
       }
 
+      // Reconcile any deferred cancellation rollback before reading the
+      // baseline or inspecting remote so an unapplied merged baseline cannot
+      // be mistaken for an ancestor during startup/periodic remote checks.
+      await manager.reconcilePendingCancellationRollback?.(connectedProvider);
+
       // Load base BEFORE observing the remote payload (commitRemoteInspection overwrites the base).
       const base = await manager.loadSyncBase(connectedProvider);
       const inspection = await manager.inspectProviderRemote(connectedProvider);
