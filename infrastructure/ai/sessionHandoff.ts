@@ -223,37 +223,100 @@ export function buildLocalHandoffSummary(
     }
   }
 
-  const sections: string[] = [];
   const title = (session.title || '').trim();
-  const goal = userTexts[0] ? truncateText(userTexts[0], 500) : (title || 'Continue previous task');
-  sections.push(`### Goal\n${goal}`);
+  const goalText = userTexts[0] ? truncateText(userTexts[0], 500) : (title || 'Continue previous task');
+  const goalSection = `### Goal\n${goalText}`;
+  const nextStepsSection = '### Next Steps\n- Review the context above and continue from the latest state.';
 
-  if (session.contextCompaction?.summary?.trim()) {
-    sections.push(
-      `### Earlier Context\n${truncateText(stripSourceOutputHandles(redactSecretsForModel(session.contextCompaction.summary)), 1_400)}`,
-    );
-  }
+  // Budget sections before joining so earlier context can never crowd out the
+  // latest assistant progress, current blockers, or key tool commands.
+  const SEPARATOR_LEN = 2; // '\n\n'
+  let remainingBudget = MAX_LOCAL_SUMMARY_CHARS - goalSection.length - nextStepsSection.length - SEPARATOR_LEN * 2;
 
-  if (userTexts.length > 1) {
-    const recentUsers = userTexts.slice(1).slice(-MAX_LOCAL_USER_TURNS);
-    sections.push(
-      `### Recent User Requests\n${recentUsers.map((entry) => `- ${truncateText(entry.replace(/\n+/g, ' '), 320)}`).join('\n')}`,
-    );
-  }
-
-  if (assistantTexts.length > 0) {
+  // 1. Reserve space for the latest assistant reply (highest priority) + additional recent replies.
+  let assistantSection = '';
+  if (assistantTexts.length > 0 && remainingBudget > 40) {
+    const header = '### Latest Findings & Progress\n';
     const recentAssistants = assistantTexts.slice(-MAX_LOCAL_ASSISTANT_TURNS);
-    sections.push(
-      `### Latest Findings & Progress\n${recentAssistants.map((entry) => `- ${truncateText(entry, 900)}`).join('\n\n')}`,
-    );
+    const chosen: string[] = [];
+    let bodyBudget = remainingBudget - header.length - SEPARATOR_LEN;
+    // Walk newest -> oldest so the latest reply always claims budget first.
+    for (let i = recentAssistants.length - 1; i >= 0 && bodyBudget > 20; i -= 1) {
+      const sep = chosen.length > 0 ? 2 : 0;
+      const itemMax = Math.min(900, bodyBudget - sep - 2);
+      if (itemMax < 20) break;
+      const item = `- ${truncateText(recentAssistants[i], itemMax)}`;
+      chosen.unshift(item);
+      bodyBudget -= item.length + sep;
+    }
+    if (chosen.length > 0) {
+      assistantSection = `${header}${chosen.join('\n\n')}`;
+      remainingBudget -= assistantSection.length + SEPARATOR_LEN;
+    }
   }
 
-  if (toolActions.length > 0) {
+  // 2. Reserve space for key tools/commands (newest first, up to 1,200 chars).
+  let toolsSection = '';
+  if (toolActions.length > 0 && remainingBudget > 40) {
+    const header = '### Key Tools / Commands\n';
     const capped = toolActions.slice(-MAX_LOCAL_COMMANDS);
-    sections.push(`### Key Tools / Commands\n${capped.map((entry) => `- ${entry}`).join('\n')}`);
+    const chosen: string[] = [];
+    let bodyBudget = Math.min(1_200, remainingBudget - header.length - SEPARATOR_LEN);
+    for (let i = capped.length - 1; i >= 0 && bodyBudget > 10; i -= 1) {
+      const sep = chosen.length > 0 ? 1 : 0;
+      const item = `- ${capped[i]}`;
+      if (item.length + sep > bodyBudget) break;
+      chosen.unshift(item);
+      bodyBudget -= item.length + sep;
+    }
+    if (chosen.length > 0) {
+      toolsSection = `${header}${chosen.join('\n')}`;
+      remainingBudget -= toolsSection.length + SEPARATOR_LEN;
+    }
   }
 
-  sections.push('### Next Steps\n- Review the context above and continue from the latest state.');
+  // 3. Allocate remaining budget to recent user follow-ups (newest first).
+  let recentUsersSection = '';
+  if (userTexts.length > 1 && remainingBudget > 40) {
+    const header = '### Recent User Requests\n';
+    const recentUsers = userTexts.slice(1).slice(-MAX_LOCAL_USER_TURNS);
+    const chosen: string[] = [];
+    let bodyBudget = remainingBudget - header.length - SEPARATOR_LEN;
+    for (let i = recentUsers.length - 1; i >= 0 && bodyBudget > 20; i -= 1) {
+      const sep = chosen.length > 0 ? 1 : 0;
+      const itemMax = Math.min(320, bodyBudget - sep - 2);
+      if (itemMax < 20) break;
+      const item = `- ${truncateText(recentUsers[i].replace(/\n+/g, ' '), itemMax)}`;
+      chosen.unshift(item);
+      bodyBudget -= item.length + sep;
+    }
+    if (chosen.length > 0) {
+      recentUsersSection = `${header}${chosen.join('\n')}`;
+      remainingBudget -= recentUsersSection.length + SEPARATOR_LEN;
+    }
+  }
+
+  // 4. Fill any leftover budget with earlier compacted context.
+  let earlierContextSection = '';
+  if (session.contextCompaction?.summary?.trim() && remainingBudget > 40) {
+    const header = '### Earlier Context\n';
+    const maxEarlier = Math.min(1_400, remainingBudget - header.length - SEPARATOR_LEN);
+    if (maxEarlier >= 20) {
+      const cleanedEarlier = stripSourceOutputHandles(
+        redactSecretsForModel(session.contextCompaction.summary),
+      );
+      earlierContextSection = `${header}${truncateText(cleanedEarlier, maxEarlier)}`;
+    }
+  }
+
+  const sections = [
+    goalSection,
+    earlierContextSection,
+    recentUsersSection,
+    assistantSection,
+    toolsSection,
+    nextStepsSection,
+  ].filter(Boolean);
 
   return truncateText(sections.join('\n\n'), MAX_LOCAL_SUMMARY_CHARS);
 }

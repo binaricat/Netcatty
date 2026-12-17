@@ -296,3 +296,38 @@ test('handoff summaries include redacted terminal/note attachments and strip sou
   assert.doesNotMatch(capturedPrompt, /tool-output-src-999/);
   assert.doesNotMatch(capturedPrompt, /tool-output-abc-42/);
 });
+
+test('buildLocalHandoffSummary prioritizes latest reply and tools when earlier sections exceed total budget', () => {
+  const longText = (prefix: string, len: number) => `${prefix} ${'x'.repeat(len)}`;
+  const session: AISession = {
+    ...makeSession(),
+    contextCompaction: {
+      summary: longText('COMPACTED_HISTORY', 2_000),
+      compactedMessageCount: 10,
+    },
+    messages: [
+      { id: 'u0', role: 'user', content: longText('OPENING_GOAL', 600), timestamp: 1 },
+      { id: 'u1', role: 'user', content: longText('FOLLOWUP_1', 400), timestamp: 2 },
+      { id: 'u2', role: 'user', content: longText('FOLLOWUP_2', 400), timestamp: 3 },
+      { id: 'u3', role: 'user', content: longText('FOLLOWUP_3', 400), timestamp: 4 },
+      { id: 'u4', role: 'user', content: longText('FOLLOWUP_4', 400), timestamp: 5 },
+      { id: 'u5', role: 'user', content: longText('FOLLOWUP_5', 400), timestamp: 6 },
+      { id: 'a1', role: 'assistant', content: longText('OLDER_REPLY_1', 1_000), timestamp: 7 },
+      { id: 'a2', role: 'assistant', content: longText('OLDER_REPLY_2', 1_000), timestamp: 8 },
+      {
+        id: 'a3',
+        role: 'assistant',
+        content: 'CURRENT_BLOCKER: TLS cert expired on edge-prod-02; renew before deploy.',
+        timestamp: 9,
+        toolCalls: [{ id: 'tc1', name: 'terminal_execute', arguments: { command: 'certbot renew --dry-run' } }],
+      },
+    ],
+  };
+
+  const summary = buildLocalHandoffSummary(session);
+  assert.ok(summary.length <= 6_000);
+  assert.match(summary, /CURRENT_BLOCKER: TLS cert expired on edge-prod-02/);
+  assert.match(summary, /certbot renew --dry-run/);
+  assert.match(summary, /### Key Tools \/ Commands/);
+  assert.match(summary, /### Next Steps/);
+});
