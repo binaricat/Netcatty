@@ -104,7 +104,24 @@ export function collectBodyTextRanges(
 
   if (segments.length === 0) return [];
 
-  const haystack = caseSensitive ? combined : combined.toLowerCase();
+  let haystack = combined;
+  let foldedToOrig: number[] | null = null;
+  if (!caseSensitive) {
+    // Map each case-folded UTF-16 code unit back to its original index so
+    // length-expanding characters (e.g. 'İ' -> 'i\u0307') never shift DOM ranges.
+    const foldedChars: string[] = [];
+    const indexMap: number[] = [];
+    for (let i = 0; i < combined.length; i += 1) {
+      const folded = combined[i].toLowerCase();
+      for (let j = 0; j < folded.length; j += 1) {
+        foldedChars.push(folded[j]);
+        indexMap.push(i);
+      }
+    }
+    haystack = foldedChars.join('');
+    foldedToOrig = indexMap;
+  }
+
   const needle = caseSensitive ? query : query.toLowerCase();
   const needleLen = needle.length;
   if (needleLen === 0) return [];
@@ -116,14 +133,16 @@ export function collectBodyTextRanges(
     const matchStart = haystack.indexOf(needle, searchFrom);
     if (matchStart === -1) break;
     const matchEnd = matchStart + needleLen;
-    const startSegIdx = findSegmentIndex(segments, matchStart);
-    const endSegIdx = findSegmentIndex(segments, matchEnd - 1);
+    const origStart = foldedToOrig ? foldedToOrig[matchStart] : matchStart;
+    const origEnd = foldedToOrig ? foldedToOrig[matchEnd - 1] + 1 : matchEnd;
+    const startSegIdx = findSegmentIndex(segments, origStart);
+    const endSegIdx = findSegmentIndex(segments, origEnd - 1);
     if (startSegIdx !== -1 && endSegIdx !== -1) {
       const startSeg = segments[startSegIdx];
       const endSeg = segments[endSegIdx];
       const range = doc.createRange();
-      range.setStart(startSeg.node, matchStart - startSeg.start);
-      range.setEnd(endSeg.node, matchEnd - endSeg.start);
+      range.setStart(startSeg.node, origStart - startSeg.start);
+      range.setEnd(endSeg.node, origEnd - endSeg.start);
       ranges.push(range);
     }
     searchFrom = matchEnd;
@@ -213,9 +232,41 @@ export function applyChatSearchHighlights(
   return activeRange;
 }
 
+function revealRangeInHorizontalScrollers(
+  activeRange: Range,
+  stopAt: HTMLElement | null,
+): void {
+  const startNode = activeRange.startContainer;
+  let el: HTMLElement | null =
+    startNode.nodeType === 1
+      ? (startNode as HTMLElement)
+      : startNode.parentElement;
+
+  while (el && el !== stopAt) {
+    if (el.scrollWidth > el.clientWidth + 1) {
+      const rangeRect = activeRange.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      if (rangeRect.left < elRect.left || rangeRect.right > elRect.right) {
+        const relativeLeft = rangeRect.left - elRect.left + el.scrollLeft;
+        const targetLeft = Math.max(
+          0,
+          relativeLeft - elRect.width / 2 + rangeRect.width / 2,
+        );
+        if (typeof el.scrollTo === 'function') {
+          el.scrollTo({ left: targetLeft, behavior: 'smooth' });
+        } else {
+          el.scrollLeft = targetLeft;
+        }
+      }
+    }
+    el = el.parentElement;
+  }
+}
+
 /**
  * Scroll the chat viewport so the active match range (or its parent message as
- * fallback) sits comfortably centered inside the scroll container.
+ * fallback) sits comfortably centered inside the scroll container, and also
+ * reveal matches clipped inside horizontally scrollable code blocks.
  */
 export function scrollToChatSearchTarget(
   scrollContainer: HTMLElement | null,
@@ -228,6 +279,7 @@ export function scrollToChatSearchTarget(
     && scrollContainer.scrollHeight > scrollContainer.clientHeight
     && typeof activeRange.getBoundingClientRect === 'function'
   ) {
+    revealRangeInHorizontalScrollers(activeRange, scrollContainer);
     const rangeRect = activeRange.getBoundingClientRect();
     const containerRect = scrollContainer.getBoundingClientRect();
     if ((rangeRect.width > 0 || rangeRect.height > 0) && containerRect.height > 0) {
@@ -239,6 +291,9 @@ export function scrollToChatSearchTarget(
       scrollContainer.scrollTo({ top: targetTop, behavior: 'smooth' });
       return;
     }
+  }
+  if (activeRange && typeof activeRange.getBoundingClientRect === 'function') {
+    revealRangeInHorizontalScrollers(activeRange, scrollContainer);
   }
   messageEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }

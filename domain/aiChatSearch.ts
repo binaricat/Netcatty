@@ -30,28 +30,98 @@ const EMPTY_RESULT: ChatSearchResult = {
 };
 
 /**
+ * Linear-time Markdown link/image label extractor (`[label](url)`,
+ * `![alt](url)`, `[label][ref]`) that avoids quadratic regex backtracking on
+ * unclosed `[` characters.
+ */
+function stripMarkdownLinksLinear(input: string): string {
+  if (!input.includes('[')) return input;
+  const len = input.length;
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < len) {
+    const isImage = input[i] === '!' && i + 1 < len && input[i + 1] === '[';
+    if (!isImage && input[i] !== '[') {
+      out.push(input[i]);
+      i += 1;
+      continue;
+    }
+
+    const openBracket = isImage ? i + 1 : i;
+    // Scan forward once for the matching `]` without crossing another unescaped `[` or newline.
+    let closeBracket = -1;
+    for (let j = openBracket + 1; j < len; j += 1) {
+      const ch = input[j];
+      if (ch === '\\' && j + 1 < len) {
+        j += 1;
+        continue;
+      }
+      if (ch === '[' || ch === '\n' || ch === '\r') break;
+      if (ch === ']') {
+        closeBracket = j;
+        break;
+      }
+    }
+
+    if (closeBracket === -1 || closeBracket + 1 >= len) {
+      out.push(input[i]);
+      i += 1;
+      continue;
+    }
+
+    const nextCh = input[closeBracket + 1];
+    if (nextCh === '(' || nextCh === '[') {
+      const closingChar = nextCh === '(' ? ')' : ']';
+      let closeTarget = -1;
+      for (let k = closeBracket + 2; k < len; k += 1) {
+        const ch = input[k];
+        if (ch === '\\' && k + 1 < len) {
+          k += 1;
+          continue;
+        }
+        if (ch === '\n' || ch === '\r') break;
+        if (ch === closingChar) {
+          closeTarget = k;
+          break;
+        }
+      }
+      if (closeTarget !== -1) {
+        const label = input.slice(openBracket + 1, closeBracket);
+        if (isImage || label.length > 0) {
+          out.push(label);
+          i = closeTarget + 1;
+          continue;
+        }
+      }
+    }
+
+    out.push(input[i]);
+    i += 1;
+  }
+
+  return out.join('');
+}
+
+/**
  * Normalize assistant Markdown into the visible plain text rendered in the
  * message body so indexed occurrence counts match DOM text-node ranges
  * (e.g. `[nginx](https://nginx.org)` -> `nginx`, `**nginx** config` -> `nginx config`).
  */
 export function normalizeMarkdownForSearch(markdown: string): string {
   if (!markdown) return '';
-  return markdown
+  const withoutLinks = stripMarkdownLinksLinear(markdown);
+  return withoutLinks
     // Strip fenced code block markers (```lang / ~~~lang) while preserving code body.
     .replace(/^[ \t]*(?:```|~~~)[^\r\n]*$/gm, '')
-    // Images: ![alt](url) -> alt
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    // Links: [label](url) -> label
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    // Reference-style links: [label][ref] -> label
-    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
     // Inline code: `code` -> code
     .replace(/`([^`\r\n]+)`/g, '$1')
-    // Bold / italic / strikethrough markers
-    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
-    .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, '$1')
-    .replace(/(^|[^\w*])\*(?=\S)([^*\r\n]+?)(?<=\S)\*(?!\w)/g, '$1$2')
-    .replace(/(^|[^\w_])_(?=\S)([^_\r\n]+?)(?<=\S)_(?!\w)/g, '$1$2')
+    // Bold / italic / strikethrough markers (single-line bounded)
+    .replace(/\*\*([^*\r\n]+)\*\*/g, '$1')
+    .replace(/__([^_\r\n]+)__/g, '$1')
+    .replace(/~~([^~\r\n]+)~~/g, '$1')
+    .replace(/(^|[^\w*])\*([^*\r\n]+)\*(?!\w)/g, '$1$2')
+    .replace(/(^|[^\w_])_([^_\r\n]+)_(?!\w)/g, '$1$2')
     // Leading ATX headings (# Heading) and blockquotes (> quote)
     .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
     .replace(/^[ \t]{0,3}>[ \t]?/gm, '')

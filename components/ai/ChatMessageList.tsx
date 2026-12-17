@@ -107,9 +107,10 @@ const ConversationSearchViewportBridge: React.FC<{
 }> = ({ scrollElRef }) => {
   const { scrollRef } = useStickToBottomContext();
   useEffect(() => {
-    scrollElRef.current = scrollRef.current;
+    const el = scrollRef.current;
+    scrollElRef.current = el;
     return () => {
-      if (scrollElRef.current === scrollRef.current) {
+      if (scrollElRef.current === el) {
         scrollElRef.current = null;
       }
     };

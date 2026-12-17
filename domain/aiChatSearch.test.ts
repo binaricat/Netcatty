@@ -142,3 +142,15 @@ test('findChatDialogueMatches normalizes assistant Markdown so counts match visi
   const phraseMatches = findChatDialogueMatches(messages, 'nginx config');
   assert.equal(phraseMatches.matches.length, 1);
 });
+
+test('findChatDialogueMatches handles pathological unclosed brackets in linear time', () => {
+  const pathological = '['.repeat(32_000) + ' needle';
+  const start = performance.now();
+  const result = findChatDialogueMatches(
+    [makeMsg({ id: 'a1', role: 'assistant', content: pathological })],
+    'needle',
+  );
+  const elapsedMs = performance.now() - start;
+  assert.equal(result.matches.length, 1);
+  assert.ok(elapsedMs < 250, `Expected linear-time normalization (<250ms), got ${elapsedMs.toFixed(1)}ms`);
+});
