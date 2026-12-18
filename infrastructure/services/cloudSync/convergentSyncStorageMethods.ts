@@ -181,9 +181,29 @@ async function readConvergentRecordWithMerge<T>(
       }
     }
 
-    const legacy = await readLegacy();
-    const idbValue = idbEncoded !== null ? await decode(idbEncoded, encryptionKey) : null;
-    if (idbValue === null && legacy === null) return null;
+    let legacy: { encoded: string; value: T } | null = null;
+    let legacyError: unknown = null;
+    try {
+      legacy = await readLegacy();
+    } catch (error) {
+      legacyError = error;
+    }
+
+    let idbValue: T | null = null;
+    let idbDecodeError: unknown = null;
+    if (idbEncoded !== null) {
+      try {
+        idbValue = await decode(idbEncoded, encryptionKey);
+      } catch (error) {
+        idbDecodeError = error;
+      }
+    }
+
+    if (idbValue === null && legacy === null) {
+      if (idbDecodeError) throw idbDecodeError;
+      if (legacyError) throw legacyError;
+      return null;
+    }
 
     if (idbValue !== null && options.validateIdbValue) {
       let trusted = false;
@@ -203,6 +223,34 @@ async function readConvergentRecordWithMerge<T>(
 
     if (idbValue === null) {
       if (idbReadable && legacy !== null) {
+        if (idbDecodeError !== null && idbEncoded !== null) {
+          console.warn(
+            `[CloudSyncManager] Failed to decode IndexedDB copy of ${storageKey}; recovering readable legacy localStorage copy`,
+            idbDecodeError,
+          );
+          try {
+            await options.beforePersistLegacy?.();
+            await commitSyncBaseline(
+              [{ key: storageKey, expected: idbEncoded, value: legacy.encoded }],
+              () => undefined,
+            );
+            if (options.keepLegacyCopy) {
+              writeLegacyCopy(manager, storageKey, legacy.encoded);
+            } else {
+              removeLegacyIfUnchanged(manager, storageKey, legacy.encoded);
+            }
+          } catch (recoverError) {
+            // Re-read if another writer updated IndexedDB concurrently; if
+            // persistence keeps failing, the post-loop fallback still returns
+            // the readable legacy value.
+            console.warn(
+              `[CloudSyncManager] Failed to replace unreadable IndexedDB copy of ${storageKey}; retrying`,
+              recoverError,
+            );
+            continue;
+          }
+          return legacy.value;
+        }
         try {
           await options.beforePersistLegacy?.();
           const migrated = await idbPutSyncBlobIfAbsent(
@@ -232,7 +280,22 @@ async function readConvergentRecordWithMerge<T>(
     }
 
     if (legacy === null) {
-      if (options.keepLegacyCopy) writeLegacyCopy(manager, storageKey, idbEncoded as string);
+      if (legacyError !== null) {
+        console.warn(
+          `[CloudSyncManager] Failed to decode legacy localStorage copy of ${storageKey}; keeping readable IndexedDB copy`,
+          legacyError,
+        );
+        if (options.keepLegacyCopy) {
+          writeLegacyCopy(manager, storageKey, idbEncoded as string);
+        } else {
+          const rawLegacy = manager.loadFromStorage(storageKey) as unknown;
+          if (typeof rawLegacy === 'string') {
+            removeLegacyIfUnchanged(manager, storageKey, rawLegacy);
+          }
+        }
+      } else if (options.keepLegacyCopy) {
+        writeLegacyCopy(manager, storageKey, idbEncoded as string);
+      }
       return idbValue;
     }
 
@@ -423,11 +486,14 @@ export async function loadConvergentProviderBaselineImpl(
   return readConvergentRecordWithMerge<ConvergentProviderBaselineV2>(this, {
     storageKey,
     decode: decodeConvergentBaseline(provider),
-    isLegacyNewer: (candidate, current) => (
-      candidate.remoteUpdatedAt !== current.remoteUpdatedAt
-        ? candidate.remoteUpdatedAt > current.remoteUpdatedAt
-        : candidate.remoteVersion > current.remoteVersion
-    ),
+    isLegacyNewer: (candidate, current) => {
+      const candidateVersion = Number.isFinite(candidate.remoteVersion) ? candidate.remoteVersion : -1;
+      const currentVersion = Number.isFinite(current.remoteVersion) ? current.remoteVersion : -1;
+      if (candidateVersion !== currentVersion) {
+        return candidateVersion > currentVersion;
+      }
+      return candidate.remoteUpdatedAt > current.remoteUpdatedAt;
+    },
     invalidLegacyMessage: `Convergent baseline for ${provider} is invalid`,
     keepLegacyCopy: false,
     validateIdbValue: async () => {

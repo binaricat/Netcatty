@@ -412,3 +412,93 @@ test('migrating a legacy baseline stamps the current connection identity', async
     assert.equal(await loadConvergentProviderBaselineImpl.call(subject, 's3'), null);
   });
 });
+
+test('recovers current-key legacy replica and baseline when IndexedDB holds old-key ciphertext', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const oldKey = await key();
+    const newKey = await key();
+    const subject = manager(storage, oldKey);
+    withProvider(subject, { bucket: 'A' });
+    const oldState = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const rotatedState = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW + 100);
+    const replicaKey = SYNC_STORAGE_KEYS.CONVERGENT_REPLICA;
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+
+    // Save under the old key so both IndexedDB and localStorage are populated.
+    await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state: oldState, updatedAt: NOW });
+    await saveConvergentProviderBaselineImpl.call(subject, baselineRecord(oldState, NOW, 7));
+
+    // Simulate a downgraded client rotating the master key: only localStorage is re-encrypted.
+    storage.set(
+      replicaKey,
+      await encryptLocalStorageValue({ schemaVersion: 2, state: rotatedState, updatedAt: NOW + 100 }, newKey),
+    );
+    storage.set(
+      baselineKey,
+      await encryptLocalStorageValue(baselineRecord(rotatedState, NOW + 100, 8), newKey),
+    );
+
+    // Return to this version with the rotated key: both loads must recover and heal IndexedDB.
+    subject.state.unlockedKey.derivedKey = newKey;
+    const loadedReplica = await loadConvergentReplicaImpl.call(subject);
+    assert.equal(loadedReplica?.updatedAt, NOW + 100);
+    assert.equal(
+      (await decryptLocalStorageValue<{ updatedAt: number }>(await idbGetSyncBlob(replicaKey) as string, newKey)).updatedAt,
+      NOW + 100,
+    );
+
+    const loadedBaseline = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+    assert.equal(loadedBaseline?.remoteVersion, 8);
+    assert.equal(
+      (await decryptLocalStorageValue<{ remoteVersion: number }>(await idbGetSyncBlob(baselineKey) as string, newKey)).remoteVersion,
+      8,
+    );
+    assert.equal(storage.has(baselineKey), false);
+  });
+});
+
+test('orders migrated provider baselines by remoteVersion even when a newer revision has an earlier timestamp', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    withProvider(subject, { bucket: 'A' });
+    const stateV7 = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW + 5000);
+    const stateV8 = createConvergentSyncStateFromPayload(payload(), 'device-b', NOW - 5000);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+
+    // IndexedDB has version 7 written by a device with a fast clock.
+    await saveConvergentProviderBaselineImpl.call(subject, baselineRecord(stateV7, NOW + 5000, 7));
+    // Legacy localStorage has version 8 written by a device with a slower clock.
+    storage.set(
+      baselineKey,
+      await encryptLocalStorageValue(baselineRecord(stateV8, NOW - 5000, 8), encryptionKey),
+    );
+
+    const loaded = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+    assert.equal(loaded?.remoteVersion, 8);
+    assert.equal(loaded?.remoteUpdatedAt, NOW - 5000);
+    assert.equal(storage.has(baselineKey), false);
+    assert.equal(
+      (await decryptLocalStorageValue<{ remoteVersion: number }>(await idbGetSyncBlob(baselineKey) as string, encryptionKey)).remoteVersion,
+      8,
+    );
+  });
+});
+
+test('throws when both IndexedDB and legacy copies cannot be decrypted under the current key', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const oldKey = await key();
+    const wrongKey = await key();
+    const subject = manager(storage, oldKey);
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+
+    await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state, updatedAt: NOW });
+    subject.state.unlockedKey.derivedKey = wrongKey;
+
+    await assert.rejects(() => loadConvergentReplicaImpl.call(subject));
+  });
+});
+
