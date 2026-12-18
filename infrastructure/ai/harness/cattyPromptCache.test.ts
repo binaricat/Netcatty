@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CattyTurnDriver } from './turnDrivers/cattyTurnDriver';
+import { computeCompactionThreshold } from './contextBudget';
 import { ToolOutputStore } from './toolOutputStore';
 import { ToolResultDedup } from './toolResultDedup';
 import { SessionStateStore } from './sessionState';
@@ -14,12 +15,18 @@ interface WireMessage {
 }
 
 interface WireRequest {
+  model: string;
   messages: WireMessage[];
   tools?: unknown[];
   system?: Array<{ type: string; text: string; cache_control?: unknown }>;
 }
 
-type Reply = { tool: 'terminal_execute' | 'sftp_read_file' } | { text: string };
+type Reply = ({ tool: 'terminal_execute' | 'sftp_read_file' } | { text: string }) & {
+  reasoningContent?: string;
+  openAIUsage?: 'missing' | 'zero';
+  openAIInputTokens?: number;
+  openAICachedInputTokens?: number;
+};
 
 function fixture(
   t: test.TestContext,
@@ -42,6 +49,8 @@ function fixture(
   const requests: WireRequest[] = [];
   const urls: string[] = [];
   const events: AgentEvent[] = [];
+  const latestSnapshot = () => events.filter(event => event.type === 'context_snapshot').at(-1)?.snapshot;
+  const snapshotsAtSend: Array<ReturnType<typeof latestSnapshot>> = [];
   const messages: ChatMessage[] = [];
   const data = new Map<string, (value: string) => void>();
   const end = new Map<string, () => void>();
@@ -66,7 +75,9 @@ function fixture(
     aiChatCancel: async () => true,
     aiChatStream: async (id: string, url: string, _headers: Record<string, string>, body: string) => {
       urls.push(url);
-      requests.push(JSON.parse(body) as WireRequest);
+      const request = JSON.parse(body) as WireRequest;
+      requests.push(request);
+      snapshotsAtSend.push(structuredClone(latestSnapshot()));
       const reply = replies[requests.length - 1];
       assert.ok(reply, 'unexpected model request');
       const send = (chunk: unknown) => data.get(id)?.(JSON.stringify(chunk));
@@ -85,6 +96,7 @@ function fixture(
         const toolReply = 'tool' in reply;
         const delta = toolReply ? {
           role: 'assistant',
+          ...(reply.reasoningContent ? { reasoning_content: reply.reasoningContent } : {}),
           tool_calls: [{ index: 0, id: `call-${requests.length}`, type: 'function', function: {
             name: reply.tool,
             arguments: JSON.stringify(reply.tool === 'terminal_execute'
@@ -92,13 +104,23 @@ function fixture(
               : { sessionId: 'terminal-1', path: `/fixture/log-${requests.length}` }),
           } }],
         } : { role: 'assistant', content: reply.text };
-        send({ id: 'response', object: 'chat.completion.chunk', created: 0, model: 'test-model',
-          choices: [{ index: 0, delta, finish_reason: null }] });
-        send({ id: 'response', object: 'chat.completion.chunk', created: 0, model: 'test-model',
+        const chunk = { id: 'response', object: 'chat.completion.chunk', created: 0, model: request.model };
+        send({ ...chunk, choices: [{ index: 0, delta, finish_reason: null }] });
+        send({ ...chunk,
           choices: [{ index: 0, delta: {}, finish_reason: toolReply ? 'tool_calls' : 'stop' }] });
-        send({ id: 'response', object: 'chat.completion.chunk', created: 0, model: 'test-model', choices: [],
-          usage: { prompt_tokens: 1000, completion_tokens: 1, total_tokens: 1001,
-            prompt_cache_hit_tokens: 900, prompt_cache_miss_tokens: 100 } });
+        if (reply.openAIUsage !== 'missing') {
+          const usage = reply.openAIUsage === 'zero'
+            ? { prompt_tokens: 0, completion_tokens: 1, total_tokens: 1 }
+            : {
+              prompt_tokens: reply.openAIInputTokens ?? 1000,
+              completion_tokens: 1,
+              total_tokens: (reply.openAIInputTokens ?? 1000) + 1,
+              prompt_cache_hit_tokens: reply.openAICachedInputTokens ?? 900,
+              prompt_cache_miss_tokens: (reply.openAIInputTokens ?? 1000)
+                - (reply.openAICachedInputTokens ?? 900),
+            };
+          send({ ...chunk, choices: [], usage });
+        }
         data.get(id)?.('[DONE]');
       }
       end.get(id)?.();
@@ -116,8 +138,8 @@ function fixture(
   };
   let turnNumber = 0;
   return {
-    requests, urls, events, messages, provider,
-    async turn(maxIterations = 1) {
+    requests, urls, events, messages, provider, snapshotsAtSend, latestSnapshot,
+    async turn(maxIterations = 1, pluginContext?: CattyTurnInput['context']['pluginContext']) {
       turnNumber += 1;
       const history = structuredClone(messages);
       const userText = `Audit round ${turnNumber}`;
@@ -136,6 +158,7 @@ function fixture(
           activeProvider: provider, activeModelId: provider.defaultModel!, scopeType: 'terminal', scopeLabel: 'Fixture',
           globalPermissionMode: 'auto', commandBlocklist: [], autoTitleSession: () => undefined,
           toolOutputMaxChars,
+          pluginContext,
           terminalSessions: [{ sessionId: 'terminal-1', hostname: 'fixture.example.test', label: 'Fixture', connected: true }],
         },
         ui: {
@@ -174,6 +197,52 @@ test('Catty preserves the request prefix across six ordinary turns', async t => 
   for (let i = 1; i < f.requests.length; i += 1) assertRequestPrefix(f.requests[i - 1], f.requests[i]);
 });
 
+test('Catty retains short turns when fixed request overhead exceeds the 10k window compaction threshold', async t => {
+  const f = fixture(t, [{ text: 'OK' }, { text: 'OK' }, { text: 'OK' }]);
+  f.provider.contextWindow = 10_000;
+  for (let i = 0; i < 3; i += 1) await f.turn();
+
+  const first = f.snapshotsAtSend[0];
+  const threshold = computeCompactionThreshold({ contextWindow: f.provider.contextWindow });
+  assert.equal(first?.contextWindow, f.provider.contextWindow);
+  assert.ok(first?.estimatedInputTokens && first.estimatedInputTokens > threshold);
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[2].messages.filter(m => m.role !== 'system').map(m => m.content),
+    ['Audit round 1', 'OK', 'Audit round 2', 'OK', 'Audit round 3']);
+});
+
+test('Catty retains a short exchange when the next turn just crosses the compaction threshold', async t => {
+  const f = fixture(t, [{ text: 'OK' }, { text: 'OK' }]);
+  await f.turn();
+  const estimate = f.snapshotsAtSend[0]?.estimatedInputTokens;
+  assert.ok(estimate);
+  // Position the threshold at the first request even as the tool catalog changes.
+  let contextWindow = estimate;
+  while (computeCompactionThreshold({ contextWindow }) < estimate) contextWindow += 1;
+  f.provider.contextWindow = contextWindow;
+  await f.turn();
+
+  assert.deepEqual(f.requests[1].messages.filter(m => m.role !== 'system').map(m => m.content),
+    ['Audit round 1', 'OK', 'Audit round 2']);
+});
+
+test('Catty keeps the task through two short tool calls above the 10k window soft threshold', async t => {
+  const f = fixture(t, [
+    { tool: 'terminal_execute', openAIInputTokens: 5_000 },
+    { tool: 'terminal_execute', openAIInputTokens: 5_100 },
+    { text: 'OK' },
+  ]);
+  f.provider.contextWindow = 10_000;
+  await f.turn(3);
+
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[2].messages.filter(m => m.role === 'user').map(m => m.content), ['Audit round 1']);
+  assert.equal(f.requests[2].messages.filter(m => m.role === 'tool').length, 2);
+  const [, second, third] = f.snapshotsAtSend;
+  assert.ok(second?.estimatedInputTokens && second.estimatedInputTokens > 5_000);
+  assert.equal(third?.estimatedInputTokens, second.estimatedInputTokens + 100);
+});
+
 test('Catty replays completed small commands without rewriting their results', async t => {
   const f = fixture(t, Array.from({ length: 6 }, () => [
     { tool: 'terminal_execute' as const }, { text: 'OK' },
@@ -183,6 +252,142 @@ test('Catty replays completed small commands without rewriting their results', a
   for (let i = 1; i < f.requests.length; i += 1) assertRequestPrefix(f.requests[i - 1], f.requests[i]);
   assert.equal(f.messages.at(-1)?.usage?.cachedInputTokens, 1800, 'usage includes both model steps');
   assert.doesNotMatch(JSON.stringify(f.requests), /cache_control/, 'OpenAI-compatible requests use implicit caching');
+});
+
+test('Catty estimates the next tool step from the last reported input and keeps turn usage separate', async t => {
+  const f = fixture(t, [{ tool: 'terminal_execute' }, { text: 'OK' }]);
+  await f.turn(2);
+
+  const [first, second] = f.snapshotsAtSend;
+  assert.ok(first?.estimatedInputTokens && second?.estimatedInputTokens);
+  assert.equal(first?.contextWindow, 128_000);
+  assert.equal(first.contextWindowSource, 'default');
+  assert.equal(first.providerConfigId, f.provider.id);
+  assert.equal(first.reportedInputTokens, undefined);
+  assert.match(JSON.stringify(f.requests[1].messages), /small output/);
+  const steps = f.events.filter(event => event.type === 'step_end');
+  assert.equal(steps.length, 2);
+  for (const [index, step] of steps.entries()) {
+    const before = f.snapshotsAtSend[index];
+    assert.equal(before?.stepNumber, step.stepNumber);
+    assert.equal(step.cachedPromptTokens, 900);
+    const after = f.events.slice(f.events.indexOf(step) + 1).find(event => event.type === 'context_snapshot');
+    assert.equal(after?.snapshot.callId, step.callId);
+    assert.equal(after?.snapshot.stepNumber, step.stepNumber);
+    assert.equal(after?.snapshot.estimatedInputTokens, before?.estimatedInputTokens);
+    assert.equal(after?.snapshot.reportedInputTokens, 1000);
+  }
+  const firstMeasured = f.events.slice(f.events.indexOf(steps[0]) + 1)
+    .find(event => event.type === 'context_snapshot')?.snapshot;
+  assert.equal(firstMeasured?.reportedInputTokens, 1000);
+  assert.ok(second.estimatedInputTokens > firstMeasured.reportedInputTokens,
+    'estimate the new tool call and result on top of the prior input receipt');
+  assert.equal(f.latestSnapshot()?.reportedInputTokens, 1000);
+  assert.equal(f.events.find(event => event.type === 'usage')?.promptTokens, 2000);
+  assert.equal(f.messages.at(-1)?.usage?.inputTokens, 2000);
+  assert.equal(f.messages.at(-1)?.usage?.cachedInputTokens, 1800);
+});
+
+test('Catty shifts the next estimate by the exact change in reported input for equal-sized tool steps', async t => {
+  const f = fixture(t, [
+    { tool: 'terminal_execute', openAIInputTokens: 1_000 }, { text: 'OK' },
+    { tool: 'terminal_execute', openAIInputTokens: 5_000 }, { text: 'OK' },
+  ]);
+  await f.turn(2);
+  await f.turn(2);
+
+  const first = f.snapshotsAtSend[1]?.estimatedInputTokens;
+  const second = f.snapshotsAtSend[3]?.estimatedInputTokens;
+  assert.ok(first && second && first > 1_000 && first < 2_000, 'only the small tool exchange should be added');
+  assert.equal(second - first, 4_000, 'each estimate should include the latest receipt plus the same tool delta');
+});
+
+test('Catty includes OpenAI Chat continuation fields captured outside request messages', async t => {
+  const f = fixture(t, [
+    { tool: 'terminal_execute' }, { text: 'OK' },
+    { tool: 'terminal_execute', reasoningContent: 'private reasoning '.repeat(500) },
+    { text: 'OK' },
+  ]);
+  await f.turn(2);
+  await f.turn(2);
+
+  const shortEstimate = f.snapshotsAtSend[1]?.estimatedInputTokens;
+  const longEstimate = f.snapshotsAtSend[3]?.estimatedInputTokens;
+  assert.match(JSON.stringify(f.requests[3]), /reasoning_content/);
+  assert.ok(shortEstimate && longEstimate && longEstimate > shortEstimate + 1_000,
+    'provider-specific continuation content should be added to the next request estimate');
+});
+
+for (const openAIUsage of ['missing', 'zero'] as const) {
+  test(`Catty keeps the latest estimate when the provider returns ${openAIUsage} input usage`, async t => {
+    const f = fixture(t, [{ tool: 'terminal_execute' }, { text: 'OK', openAIUsage }]);
+    await f.turn(2);
+    const estimate = f.snapshotsAtSend[1]?.estimatedInputTokens;
+    assert.ok(estimate && estimate > 1000);
+    assert.equal(f.latestSnapshot()?.estimatedInputTokens, estimate);
+    assert.equal(f.latestSnapshot()?.reportedInputTokens, undefined);
+  });
+}
+
+test('Catty refreshes context estimates when the model, window or provider configuration changes', async t => {
+  const f = fixture(t, Array.from({ length: 4 }, () => ({ text: 'OK' })));
+  f.provider.modelContextWindows = { 'test-model': 96_000, 'other-model': 96_000 };
+  await f.turn();
+  f.provider.defaultModel = 'other-model';
+  await f.turn();
+  f.provider.contextWindow = 64_000;
+  await f.turn();
+  f.provider.id = 'other-config';
+  await f.turn();
+
+  const [original, model, manual, config] = f.snapshotsAtSend;
+  assert.ok(original?.estimatedInputTokens);
+  assert.equal(original?.providerConfigId, 'fixture');
+  assert.equal(original.contextWindowSource, 'discovered');
+  assert.equal(original.contextWindow, 96_000);
+  assert.equal(model?.modelId, 'other-model');
+  assert.equal(model?.contextWindowSource, 'discovered');
+  assert.equal(model?.contextWindow, 96_000);
+  assert.equal(model?.reportedInputTokens, undefined, 'a model switch must not carry the prior model receipt');
+  assert.equal(manual?.providerConfigId, 'fixture');
+  assert.equal(manual?.contextWindowSource, 'manual');
+  assert.equal(manual?.contextWindow, 64_000);
+  assert.equal(config?.providerConfigId, 'other-config');
+  assert.equal(config?.reportedInputTokens, undefined, 'a provider configuration switch must start with a fresh estimate');
+  for (const snapshot of [model, manual, config]) {
+    assert.equal(snapshot?.reportedInputTokens, undefined);
+    assert.ok(snapshot?.estimatedInputTokens, 'each updated configuration needs a request estimate');
+  }
+});
+
+test('Catty recalculates the estimate when a plugin schema changes but tool names and system prompt stay the same', async t => {
+  const f = fixture(t, [
+    { text: 'OK', openAIInputTokens: 10_000 },
+    { text: 'OK', openAIInputTokens: 8_000 },
+  ]);
+  const plugin = { pluginId: 'audit', pluginName: 'Audit', viewId: 'items' };
+  const context = (description: string) => ({
+    ...plugin,
+    tools: [{
+      ...plugin,
+      name: 'find', qualifiedName: 'audit_find', risk: 'read' as const, description: 'Find items',
+      inputSchema: { type: 'object', properties: { query: { type: 'string', description } } },
+    }],
+  });
+  await f.turn(1, context('Search terms. '.repeat(500)));
+  await f.turn(1, context('Search terms.'));
+
+  const [large, small] = f.snapshotsAtSend;
+  assert.ok(large?.estimatedInputTokens && small?.estimatedInputTokens);
+  assert.ok(large.toolNames.includes('audit_find'));
+  assert.deepEqual(large.toolNames, small.toolNames);
+  assert.equal(large.systemPromptHash, small.systemPromptHash);
+  assert.notDeepEqual(f.requests[0].tools, f.requests[1].tools);
+  assert.ok(large.estimatedInputTokens > small.estimatedInputTokens + 1_000,
+    'the smaller schema should reduce the estimate even with more history');
+  assert.equal(f.latestSnapshot()?.reportedInputTokens, 8_000);
+  assert.equal(small.reportedInputTokens, undefined,
+    'a measured input from the previous turn must not be carried into the new estimate');
 });
 
 test('Catty keeps large-output handles without replacing the conversation prefix', async t => {
@@ -233,6 +438,10 @@ test('Catty marks a stable Claude system block and the conversation tail for cac
   const event = f.events.find(event => event.type === 'usage');
   assert.ok(event?.type === 'usage');
   assert.equal(event.cachedPromptTokens, 900);
+  const step = f.events.find(event => event.type === 'step_end');
+  assert.ok(step?.type === 'step_end');
+  assert.equal(step.promptTokens, 1_000, 'cached input is already included in the SDK total');
+  assert.equal(f.latestSnapshot()?.reportedInputTokens, step.promptTokens, 'the per-call snapshot matches the SDK usage');
   assert.equal(f.messages.at(-1)?.usage?.cachedInputTokens, 900);
 });
 

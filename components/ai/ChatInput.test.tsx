@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import ChatInput, { replaceSlashQueryWithCommand, replaceSlashQueryWithRename } from './ChatInput';
+import { I18nProvider } from '../../application/i18n/I18nProvider';
 import {
   CHAT_INPUT_MAX_HEIGHT,
   CHAT_INPUT_MIN_HEIGHT,
@@ -199,20 +200,22 @@ test('allows terminal-selection-only steering submissions', () => {
 
 test('renders the Catty context usage ring after the model chip', () => {
   const html = renderToStaticMarkup(
-    <TooltipProvider>
-      <ChatInput
-        value=""
-        onChange={() => {}}
-        onSend={() => {}}
-        agentName="Catty Agent"
-        contextUsage={{
-          sessionId: 'session-1',
-          inputTokens: 64_000,
-          contextWindow: 128_000,
-          estimated: true,
-        }}
-      />
-    </TooltipProvider>,
+    <I18nProvider locale="en">
+      <TooltipProvider>
+        <ChatInput
+          value=""
+          onChange={() => {}}
+          onSend={() => {}}
+          agentName="Catty Agent"
+          contextUsage={{
+            sessionId: 'session-1',
+            inputTokens: 64_000,
+            contextWindow: 128_000,
+            estimated: true,
+          }}
+        />
+      </TooltipProvider>
+    </I18nProvider>,
   );
 
   assert.match(html, /role="progressbar"/);
@@ -221,6 +224,55 @@ test('renders the Catty context usage ring after the model chip', () => {
   assert.match(html, /class="h-4 w-4"/);
   assert.doesNotMatch(html, /text-\[7px\]/);
   assert.match(html, /aria-valuenow="50"/);
+  assert.match(html, /aria-label="Context usage: ~64,000 \/ 128,000 tokens"/);
+});
+
+test('shows provider-reported input separately from the estimated prefix', () => {
+  const html = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <TooltipProvider>
+        <ChatInput
+          value=""
+          onChange={() => {}}
+          onSend={() => {}}
+          agentName="Catty Agent"
+          contextUsage={{
+            sessionId: 'session-1',
+            inputTokens: 64_000,
+            contextWindow: 128_000,
+            estimated: false,
+          }}
+        />
+      </TooltipProvider>
+    </I18nProvider>,
+  );
+
+  assert.match(html, /aria-label="Last request input: 64,000 \/ 128,000 tokens"/);
+  assert.doesNotMatch(html, /aria-label="Last request input: ~64,000/);
+});
+
+test('labels the default context window as an assumption', () => {
+  const html = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <TooltipProvider>
+        <ChatInput
+          value=""
+          onChange={() => {}}
+          onSend={() => {}}
+          agentName="Catty Agent"
+          contextUsage={{
+            sessionId: 'session-1',
+            inputTokens: 1_200,
+            contextWindow: 128_000,
+            estimated: false,
+            assumedWindow: true,
+          }}
+        />
+      </TooltipProvider>
+    </I18nProvider>,
+  );
+
+  assert.match(html, /assuming the default window size/);
 });
 
 test('selecting rename completes a partial slash query without sending', () => {

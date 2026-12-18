@@ -16,6 +16,7 @@ import {
   computeCompactionThreshold,
   computeTotalInputTokens,
   DEFAULT_MAX_OUTPUT_TOKENS,
+  type MeasuredRequest,
   shouldCompactByBudget,
 } from './contextBudget';
 import { estimateModelMessagesTokensWithKind } from './tokenEstimator';
@@ -171,19 +172,14 @@ function isContextUnderBudgetPressure(input: {
   maxOutputTokens: number;
   providerId?: string | null;
   reservedTokens?: number;
+  previousRequest?: MeasuredRequest;
   force?: boolean;
   trigger?: ContextPrepareTrigger;
 }): boolean {
   if (input.force || input.trigger === '413-retry' || input.trigger === 'force') {
     return true;
   }
-  return shouldCompactByBudget({
-    messages: input.messages,
-    contextWindow: input.contextWindow,
-    maxOutputTokens: input.maxOutputTokens,
-    providerId: input.providerId,
-    reservedTokens: input.reservedTokens,
-  });
+  return shouldCompactByBudget(input);
 }
 
 export async function prepareTurnContext(
@@ -356,6 +352,7 @@ function applyStepBudgetGuard(
   input: {
     contextWindow: number;
     reservedTokens: number;
+    previousRequest?: MeasuredRequest;
     maxOutputTokens: number;
     providerId?: string | null;
     protectRecentMessages: number;
@@ -365,11 +362,8 @@ function applyStepBudgetGuard(
     contextWindow: input.contextWindow,
     maxOutputTokens: input.maxOutputTokens,
   });
-  const total = computeTotalInputTokens({
-    messages,
-    providerId: input.providerId,
-    reservedTokens: input.reservedTokens,
-  });
+  const totalFor = (current: ModelMessage[]) => computeTotalInputTokens({ ...input, messages: current });
+  const total = totalFor(messages);
   if (total < threshold) {
     return { messages, didAdjust: false, didTypedCompression: false };
   }
@@ -381,30 +375,18 @@ function applyStepBudgetGuard(
   let next = [...compressedHead.messages, ...tail];
   let didAdjust = compressedHead.didAdjust;
 
-  let afterTotal = computeTotalInputTokens({
-    messages: next,
-    providerId: input.providerId,
-    reservedTokens: input.reservedTokens,
-  });
+  let afterTotal = totalFor(next);
   if (afterTotal >= threshold && splitAt > 0) {
     next = keepRecentContextMessages(next, input.protectRecentMessages);
     didAdjust = true;
-    afterTotal = computeTotalInputTokens({
-      messages: next,
-      providerId: input.providerId,
-      reservedTokens: input.reservedTokens,
-    });
+    afterTotal = totalFor(next);
   }
   while (afterTotal >= threshold && next.length > 2) {
     const pruned = pruneFirstModelMessage(next);
     if (pruned.length === next.length) break;
     next = pruned;
     didAdjust = true;
-    afterTotal = computeTotalInputTokens({
-      messages: next,
-      providerId: input.providerId,
-      reservedTokens: input.reservedTokens,
-    });
+    afterTotal = totalFor(next);
   }
 
   return {
@@ -430,6 +412,7 @@ export async function prepareStepContext(
     maxOutputTokens,
     providerId: input.providerId,
     reservedTokens: input.reservedTokens,
+    previousRequest: input.previousRequest,
   });
   const stale = pruneStaleToolContext(integrity.messages, {
     underBudgetPressure,
@@ -449,6 +432,7 @@ export async function prepareStepContext(
   const budgetGuard = applyStepBudgetGuard(working, {
     contextWindow,
     reservedTokens: input.reservedTokens ?? 0,
+    previousRequest: input.previousRequest,
     maxOutputTokens,
     providerId: input.providerId,
     protectRecentMessages: protectRecent,
@@ -477,6 +461,10 @@ export async function prepareStepContext(
     const finalGuard = applyStepBudgetGuard(working, {
       contextWindow,
       reservedTokens: (input.reservedTokens ?? 0) + noticeTokens,
+      previousRequest: input.previousRequest && {
+        ...input.previousRequest,
+        additionalTokens: (input.previousRequest.additionalTokens ?? 0) + noticeTokens,
+      },
       maxOutputTokens,
       providerId: input.providerId,
       protectRecentMessages: protectRecent,

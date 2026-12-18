@@ -74,13 +74,26 @@ export function resolveContextWindow({
   modelId,
   defaultContextWindow = DEFAULT_CONTEXT_WINDOW_TOKENS,
 }: ResolveContextWindowInput): number {
+  return resolveContextWindowWithSource({ provider, modelId, defaultContextWindow }).contextWindow;
+}
+
+export interface ResolvedContextWindow {
+  contextWindow: number;
+  source: 'manual' | 'discovered' | 'default';
+}
+
+export function resolveContextWindowWithSource({
+  provider,
+  modelId,
+  defaultContextWindow = DEFAULT_CONTEXT_WINDOW_TOKENS,
+}: ResolveContextWindowInput): ResolvedContextWindow {
   const manual = sanitizeContextWindow(provider?.contextWindow);
-  if (manual != null) return manual;
+  if (manual != null) return { contextWindow: manual, source: 'manual' };
 
   const discovered = modelId ? sanitizeContextWindow(provider?.modelContextWindows?.[modelId]) : null;
-  if (discovered != null) return discovered;
+  if (discovered != null) return { contextWindow: discovered, source: 'discovered' };
 
-  return defaultContextWindow;
+  return { contextWindow: defaultContextWindow, source: 'default' };
 }
 
 export function sanitizeContextWindow(value: unknown): number | undefined {

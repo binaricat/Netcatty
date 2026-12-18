@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { resolveContextWindowWithSource } from '../../infrastructure/ai/contextCompaction';
+import type { ProviderConfig } from '../../infrastructure/ai/types';
 import type { ContextPrepareTrigger } from '../../infrastructure/ai/harness/types';
 import { getAgentRuntime } from '../../infrastructure/ai/harness/globalAgentRuntime';
 import { CATTY_COMPACTION_STATUS_KEYS } from '../../infrastructure/ai/harness/compactionStatusKeys';
@@ -13,6 +15,7 @@ export interface AgentContextUsage {
   inputTokens: number;
   contextWindow: number;
   estimated: boolean;
+  assumedWindow?: boolean;
 }
 
 function statusKeyForTrigger(trigger: ContextPrepareTrigger): string {
@@ -62,34 +65,46 @@ export function resolveCompactionStatusText(
   return statusText;
 }
 
-export function useAgentContextUsage(sessionId: string | null | undefined): AgentContextUsage | null {
-  const [usage, setUsage] = useState<AgentContextUsage | null>(null);
+export function useAgentContextUsage(
+  sessionId: string | null | undefined,
+  provider: ProviderConfig | null | undefined,
+  modelId: string,
+): AgentContextUsage | null {
+  const providerConfigId = provider?.id;
+  const providerId = provider?.providerId;
+  const { contextWindow, source } = resolveContextWindowWithSource({ provider, modelId });
+  // A new selection invalidates the old reading immediately, even on A -> B -> A.
+  const selection = useMemo(
+    () => ({ sessionId, providerConfigId, providerId, modelId, contextWindow, source }),
+    [sessionId, providerConfigId, providerId, modelId, contextWindow, source],
+  );
+  const [reading, setReading] = useState<{ selection: typeof selection; usage: AgentContextUsage } | null>(null);
 
   useEffect(() => {
-    if (!sessionId) {
-      setUsage(null);
-      return undefined;
-    }
-
-    const unsubscribe = getAgentRuntime().subscribe((event) => {
+    const { sessionId, providerConfigId, providerId, modelId, contextWindow, source } = selection;
+    setReading(null);
+    if (!sessionId || !providerConfigId || !modelId) return;
+    return getAgentRuntime().subscribe((event) => {
       const eventSessionId = event.chatSessionId ?? event.sessionId;
-      if (eventSessionId !== sessionId || event.type !== 'context_snapshot') return;
+      if (eventSessionId !== sessionId || event.backend !== 'catty' || event.type !== 'context_snapshot') return;
       const snapshot = event.snapshot;
       if (
-        typeof snapshot.contextWindow !== 'number'
-        || typeof snapshot.estimatedInputTokens !== 'number'
-      ) {
-        return;
-      }
-      setUsage({
-        sessionId,
-        inputTokens: Math.max(0, snapshot.estimatedInputTokens),
-        contextWindow: Math.max(1, snapshot.contextWindow),
-        estimated: true,
+        (snapshot.contextWindow != null && snapshot.contextWindow !== contextWindow)
+        || (snapshot.contextWindowSource != null && snapshot.contextWindowSource !== source)
+        || (snapshot.providerConfigId != null && snapshot.providerConfigId !== providerConfigId)
+        || (snapshot.providerId != null && snapshot.providerId !== providerId)
+        || (snapshot.modelId != null && snapshot.modelId !== modelId)
+      ) return;
+      const reported = snapshot.reportedInputTokens;
+      const estimated = reported == null || !Number.isSafeInteger(reported) || reported <= 0;
+      const inputTokens = estimated ? snapshot.estimatedInputTokens : reported;
+      if (inputTokens == null || !Number.isSafeInteger(inputTokens) || inputTokens < 0) return;
+      setReading({
+        selection,
+        usage: { sessionId, inputTokens, contextWindow, estimated, assumedWindow: source === 'default' },
       });
     });
-    return unsubscribe;
-  }, [sessionId]);
+  }, [selection]);
 
-  return usage?.sessionId === sessionId ? usage : null;
+  return reading?.selection === selection ? reading.usage : null;
 }

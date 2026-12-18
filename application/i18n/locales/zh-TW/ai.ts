@@ -27,6 +27,8 @@ export const zhTWAiMessages: Messages = {
   'ai.chat.compactionBanner': '上下文已壓縮：{before}K → {after}K tokens',
   'ai.chat.contextCompacted': '上下文已壓縮',
   'ai.chat.contextUsage': '上下文使用：{used} / {max} tokens',
+  'ai.chat.lastRequestInput': '上次請求輸入：{used} / {max} tokens',
+  'ai.chat.assumedContextWindow': '（視窗大小未知，依預設值計算）',
   'ai.chat.activity.title': 'Agent 活動',
   'ai.chat.activity.plan': '計畫',
   'ai.chat.activity.webSearch': '網頁搜尋',

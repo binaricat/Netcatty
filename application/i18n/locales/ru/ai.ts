@@ -17,6 +17,8 @@ export const ruAiMessages: Messages = {
   'ai.chat.deliveredTextFile.unavailable': 'Сохранение недоступно в этом окне.',
   'ai.chat.deliveredTextFile.previewPartial': 'Предпросмотр сокращён. Файл сохранится полностью.',
   'ai.chat.contextUsage': 'Контекст: {used} / {max} токенов',
+  'ai.chat.lastRequestInput': 'Ввод последнего запроса: {used} / {max} токенов',
+  'ai.chat.assumedContextWindow': '(используется размер окна по умолчанию)',
   // AI Settings
   'ai.agentSettings': 'Настройки агента',
   'ai.chat.preparing': 'Подготовка…',
