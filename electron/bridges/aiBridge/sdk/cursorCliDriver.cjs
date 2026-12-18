@@ -27,7 +27,7 @@ const NETCATTY_MCP_NAME = "netcatty-remote-hosts";
 const CURSOR_CLI_ABORT_GRACE_MS = 1_500;
 const MAX_CURSOR_CLI_STDERR_CHARS = 64 * 1024;
 const MAX_CURSOR_CLI_MODEL_STDOUT_CHARS = 1024 * 1024;
-const MAX_CURSOR_CLI_LINE_BYTES = 10 * 1024 * 1024;
+const MAX_CURSOR_CLI_LINE_BYTES = 32 * 1024 * 1024;
 
 function stripCursorApiKeyFromEnv(env) {
   const out = { ...(env || {}) };

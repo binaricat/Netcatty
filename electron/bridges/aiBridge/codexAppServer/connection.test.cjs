@@ -221,3 +221,32 @@ test("prompt guard runs after the connection's own startup await and prevents th
   assert.equal(connection.pending.size, 0);
   connection.close();
 });
+
+test("App Server default JSONL line limit is 64 MiB and overflow reports actionable MESSAGE_TOO_LARGE error", async () => {
+  const { MAX_JSONL_LINE_BYTES } = require("./connection.cjs");
+  assert.equal(MAX_JSONL_LINE_BYTES, 64 * 1024 * 1024);
+
+  const child = createFakeChild();
+  let fatalError = null;
+  const connection = new CodexAppServerConnection({
+    binPath: "/usr/bin/codex",
+    env: {},
+    maxJsonlLineBytes: 128,
+    onFatal: (error) => { fatalError = error; },
+    spawnImpl: () => child,
+  });
+  const startPromise = connection.start();
+  const initialize = await readJsonLine(child.stdin);
+  child.stdout.write(`${JSON.stringify({ id: initialize.id, result: {} })}\n`);
+  await startPromise;
+  await readJsonLine(child.stdin);
+
+  child.stdout.write("x".repeat(200));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.ok(fatalError instanceof Error);
+  assert.equal(fatalError.code, "MESSAGE_TOO_LARGE");
+  assert.match(fatalError.message, /Codex App Server message exceeded 128 bytes/);
+  assert.match(fatalError.message, /Start a new chat or fork/i);
+  connection.close();
+});
