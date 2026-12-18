@@ -30,8 +30,10 @@ function syncGlobalCssHighlights(): void {
       highlightsByContainer.delete(container);
       continue;
     }
+    // Each container enforces MAX_CHAT_SEARCH_DOM_RANGES independently inside
+    // applyChatSearchHighlights so a saturated hidden container can never
+    // starve the foreground chat's non-active highlights.
     for (const range of entry.otherRanges) {
-      if (allOther.length >= MAX_CHAT_SEARCH_DOM_RANGES) break;
       allOther.push(range);
     }
     if (entry.activeRange) {
