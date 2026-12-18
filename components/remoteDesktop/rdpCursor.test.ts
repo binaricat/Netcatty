@@ -28,7 +28,37 @@ function installMockDom(t: TestContext, dpr: number) {
     }
   }
 
-  g.window = { devicePixelRatio: dpr };
+  let currentDpr = dpr;
+  const mediaListeners = new Map<string, Set<() => void>>();
+  const resizeListeners = new Set<() => void>();
+
+  g.window = {
+    get devicePixelRatio() {
+      return currentDpr;
+    },
+    matchMedia(query: string) {
+      let listeners = mediaListeners.get(query);
+      if (!listeners) {
+        listeners = new Set();
+        mediaListeners.set(query, listeners);
+      }
+      return {
+        media: query,
+        addEventListener(event: string, listener: () => void) {
+          if (event === 'change') listeners!.add(listener);
+        },
+        removeEventListener(event: string, listener: () => void) {
+          if (event === 'change') listeners!.delete(listener);
+        },
+      };
+    },
+    addEventListener(event: string, listener: () => void) {
+      if (event === 'resize') resizeListeners.add(listener);
+    },
+    removeEventListener(event: string, listener: () => void) {
+      if (event === 'resize') resizeListeners.delete(listener);
+    },
+  };
   g.Image = MockImage;
   g.document = {
     createElement: () => {
@@ -56,7 +86,27 @@ function installMockDom(t: TestContext, dpr: number) {
     }
   });
 
-  return { pending, drawCalls };
+  const setDpr = (nextDpr: number, trigger: 'media' | 'resize' = 'media') => {
+    const prevQuery = `(resolution: ${currentDpr}dppx)`;
+    currentDpr = nextDpr;
+    if (trigger === 'media') {
+      for (const listener of [...(mediaListeners.get(prevQuery) ?? [])]) {
+        listener();
+      }
+    } else {
+      for (const listener of [...resizeListeners]) {
+        listener();
+      }
+    }
+  };
+
+  const activeListenerCount = () => {
+    let mediaCount = 0;
+    for (const set of mediaListeners.values()) mediaCount += set.size;
+    return { mediaCount, resizeCount: resizeListeners.size };
+  };
+
+  return { pending, drawCalls, setDpr, activeListenerCount };
 }
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -159,6 +209,62 @@ test('createRdpCursorStyleHandler ignores stale async updates and stops after di
 
   assert.deepEqual(applied, [
     'url("data:image/png;base64,SCALED:SECOND") 0 0, auto',
+    'none',
+    'default',
+  ]);
+});
+
+test('createRdpCursorStyleHandler recomputes cursor CSS when devicePixelRatio changes between monitors', async (t) => {
+  const { pending, drawCalls, setDpr, activeListenerCount } = installMockDom(t, 2);
+  const applied: string[] = [];
+  const handler = createRdpCursorStyleHandler((css) => applied.push(css));
+
+  // Initial HiDPI cursor at DPR 2 -> 16x16 with hotspot (4, 8)
+  handler.handleCursorStyle('url', 'data:image/png;base64,ARROW', 8, 16);
+  pending[0].resolve(32, 32);
+  await flush();
+
+  // Move to DPR 1 monitor -> restores original unscaled cursor and hotspot
+  setDpr(1, 'media');
+  assert.equal(pending.length, 1);
+
+  // Move back to DPR 1.5 monitor via resize fallback -> rescales from original bitmap
+  setDpr(1.5, 'resize');
+  pending[1].resolve(32, 32);
+  await flush();
+
+  // Move to DPR 2 while DPR 2 decode is still pending, then immediately drop to DPR 1
+  setDpr(2, 'media');
+  setDpr(1, 'media');
+  pending[2].resolve(32, 32);
+  await flush();
+
+  // Hidden / default clears retained cursor so subsequent DPR change does not resurrect it
+  handler.handleCursorStyle('hidden');
+  setDpr(2, 'media');
+  assert.equal(pending.length, 3);
+
+  handler.handleCursorStyle('url', 'data:image/png;base64,IBEAM', 6, 12);
+  handler.handleCursorStyle('default');
+  setDpr(1, 'media');
+  pending[3].resolve(32, 32);
+  await flush();
+
+  assert.deepEqual(activeListenerCount(), { mediaCount: 1, resizeCount: 1 });
+  handler.dispose();
+  assert.deepEqual(activeListenerCount(), { mediaCount: 0, resizeCount: 0 });
+
+  assert.deepEqual(drawCalls, [
+    { src: 'data:image/png;base64,ARROW', width: 16, height: 16 },
+    { src: 'data:image/png;base64,ARROW', width: 21, height: 21 },
+    { src: 'data:image/png;base64,ARROW', width: 16, height: 16 },
+    { src: 'data:image/png;base64,IBEAM', width: 16, height: 16 },
+  ]);
+  assert.deepEqual(applied, [
+    'url("data:image/png;base64,SCALED:ARROW") 4 8, auto',
+    'url("data:image/png;base64,ARROW") 8 16, auto',
+    'url("data:image/png;base64,SCALED:ARROW") 5 11, auto',
+    'url("data:image/png;base64,ARROW") 8 16, auto',
     'none',
     'default',
   ]);
