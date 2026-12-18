@@ -104,18 +104,80 @@ function stripMarkdownLinksLinear(input: string): string {
 }
 
 /**
- * Normalize assistant Markdown into the visible plain text rendered in the
- * message body so indexed occurrence counts match DOM text-node ranges
- * (e.g. `[nginx](https://nginx.org)` -> `nginx`, `**nginx** config` -> `nginx config`).
+ * Normalize a prose segment (outside fenced code blocks) while preserving
+ * inline code spans verbatim so code literals like `` `__init__` `` or
+ * `` `[a](b)` `` are never altered by emphasis or link stripping.
  */
-export function normalizeMarkdownForSearch(markdown: string): string {
-  if (!markdown) return '';
-  const withoutLinks = stripMarkdownLinksLinear(markdown);
-  return withoutLinks
-    // Strip fenced code block markers (```lang / ~~~lang) while preserving code body.
-    .replace(/^[ \t]*(?:```|~~~)[^\r\n]*$/gm, '')
-    // Inline code: `code` -> code
-    .replace(/`([^`\r\n]+)`/g, '$1')
+function normalizeMarkdownProse(prose: string): string {
+  if (!prose) return '';
+  let sentinel = '\uE000';
+  while (prose.includes(sentinel)) {
+    sentinel += '\uE000';
+  }
+  const endSentinel = '\uE001';
+  const codeSpans: string[] = [];
+
+  // Extract CommonMark inline code spans linearly (`code`, ``code``, etc.).
+  const maskedParts: string[] = [];
+  let i = 0;
+  const len = prose.length;
+  while (i < len) {
+    if (prose[i] === '\\' && i + 1 < len && prose[i + 1] === '`') {
+      maskedParts.push(prose[i], prose[i + 1]);
+      i += 2;
+      continue;
+    }
+    if (prose[i] === '`') {
+      let tickCount = 0;
+      while (i + tickCount < len && prose[i + tickCount] === '`') {
+        tickCount += 1;
+      }
+      const contentStart = i + tickCount;
+      let closePos = -1;
+      let j = contentStart;
+      while (j < len) {
+        if (prose[j] === '`') {
+          let run = 0;
+          while (j + run < len && prose[j + run] === '`') {
+            run += 1;
+          }
+          if (run === tickCount) {
+            closePos = j;
+            break;
+          }
+          j += run;
+          continue;
+        }
+        j += 1;
+      }
+      if (closePos !== -1) {
+        let code = prose.slice(contentStart, closePos);
+        // CommonMark: strip one leading & trailing space if both present and
+        // the span is not entirely spaces.
+        if (
+          code.length >= 2
+          && code.startsWith(' ')
+          && code.endsWith(' ')
+          && /[^ ]/.test(code)
+        ) {
+          code = code.slice(1, -1);
+        }
+        const idx = codeSpans.length;
+        codeSpans.push(code);
+        maskedParts.push(`${sentinel}${idx}${endSentinel}`);
+        i = closePos + tickCount;
+        continue;
+      }
+      maskedParts.push(prose.slice(i, contentStart));
+      i = contentStart;
+      continue;
+    }
+    maskedParts.push(prose[i]);
+    i += 1;
+  }
+
+  const masked = maskedParts.join('');
+  const normalized = stripMarkdownLinksLinear(masked)
     // Bold / italic / strikethrough markers (single-line bounded)
     .replace(/\*\*([^*\r\n]+)\*\*/g, '$1')
     .replace(/__([^_\r\n]+)__/g, '$1')
@@ -127,6 +189,87 @@ export function normalizeMarkdownForSearch(markdown: string): string {
     .replace(/^[ \t]{0,3}>[ \t]?/gm, '')
     // Unescape Markdown backslash escapes
     .replace(/\\([\\`*_{}[\]()#+\-.!~|])/g, '$1');
+
+  if (codeSpans.length === 0) return normalized;
+
+  // Restore inline code literals verbatim in a single linear pass.
+  const out: string[] = [];
+  let cursor = 0;
+  while (cursor < normalized.length) {
+    const start = normalized.indexOf(sentinel, cursor);
+    if (start === -1) {
+      out.push(normalized.slice(cursor));
+      break;
+    }
+    if (start > cursor) {
+      out.push(normalized.slice(cursor, start));
+    }
+    const end = normalized.indexOf(endSentinel, start + sentinel.length);
+    if (end === -1) {
+      out.push(normalized.slice(start));
+      break;
+    }
+    const idx = Number(normalized.slice(start + sentinel.length, end));
+    out.push(Number.isInteger(idx) && idx >= 0 && idx < codeSpans.length
+      ? codeSpans[idx]
+      : normalized.slice(start, end + endSentinel.length));
+    cursor = end + endSentinel.length;
+  }
+  return out.join('');
+}
+
+/**
+ * Normalize assistant Markdown into the visible plain text rendered in the
+ * message body so indexed occurrence counts match DOM text-node ranges
+ * (e.g. `[nginx](https://nginx.org)` -> `nginx`, `**nginx** config` -> `nginx config`),
+ * while preserving fenced and inline code literals verbatim (e.g. `__init__`).
+ */
+export function normalizeMarkdownForSearch(markdown: string): string {
+  if (!markdown) return '';
+  const lines = markdown.split(/\r?\n/);
+  const outputLines: string[] = [];
+  let proseBuffer: string[] = [];
+  let activeFence: { char: '`' | '~'; length: number } | null = null;
+
+  const flushProse = () => {
+    if (proseBuffer.length === 0) return;
+    outputLines.push(normalizeMarkdownProse(proseBuffer.join('\n')));
+    proseBuffer = [];
+  };
+
+  for (const line of lines) {
+    if (!activeFence) {
+      const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch) {
+        const fenceChar = openMatch[1][0] as '`' | '~';
+        const info = openMatch[2];
+        // CommonMark: backtick fence info strings cannot contain backticks.
+        if (fenceChar === '~' || !info.includes('`')) {
+          flushProse();
+          activeFence = { char: fenceChar, length: openMatch[1].length };
+          outputLines.push('');
+          continue;
+        }
+      }
+      proseBuffer.push(line);
+    } else {
+      const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch
+        && closeMatch[1][0] === activeFence.char
+        && closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null;
+        outputLines.push('');
+        continue;
+      }
+      // Preserve fenced code body verbatim without stripping emphasis/headings/links.
+      outputLines.push(line);
+    }
+  }
+
+  flushProse();
+  return outputLines.join('\n');
 }
 
 /**

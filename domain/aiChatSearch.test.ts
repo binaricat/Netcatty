@@ -154,3 +154,26 @@ test('findChatDialogueMatches handles pathological unclosed brackets in linear t
   assert.equal(result.matches.length, 1);
   assert.ok(elapsedMs < 250, `Expected linear-time normalization (<250ms), got ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('findChatDialogueMatches preserves inline and fenced code literals during Markdown normalization', () => {
+  const messages: ChatMessage[] = [
+    makeMsg({
+      id: 'a1',
+      role: 'assistant',
+      content: [
+        'Override `__init__` or see [`__init__`](https://docs.python.org) and `[a](b)`.',
+        '```python',
+        'class App:',
+        '    # keep comment and **kwargs verbatim',
+        '    def __init__(self, **kwargs):',
+        '        pass',
+        '```',
+      ].join('\n'),
+    }),
+  ];
+
+  assert.equal(findChatDialogueMatches(messages, '__init__').matches.length, 3);
+  assert.equal(findChatDialogueMatches(messages, '**kwargs').matches.length, 2);
+  assert.equal(findChatDialogueMatches(messages, '[a](b)').matches.length, 1);
+  assert.equal(findChatDialogueMatches(messages, '# keep comment').matches.length, 1);
+});
