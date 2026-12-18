@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CattyTurnDriver } from './turnDrivers/cattyTurnDriver';
+import { computeCompactionThreshold } from './contextBudget';
 import { ToolOutputStore } from './toolOutputStore';
 import { ToolResultDedup } from './toolResultDedup';
 import { SessionStateStore } from './sessionState';
@@ -196,6 +197,52 @@ test('Catty preserves the request prefix across six ordinary turns', async t => 
   for (let i = 1; i < f.requests.length; i += 1) assertRequestPrefix(f.requests[i - 1], f.requests[i]);
 });
 
+test('Catty retains short turns when fixed request overhead exceeds the 10k window compaction threshold', async t => {
+  const f = fixture(t, [{ text: 'OK' }, { text: 'OK' }, { text: 'OK' }]);
+  f.provider.contextWindow = 10_000;
+  for (let i = 0; i < 3; i += 1) await f.turn();
+
+  const first = f.snapshotsAtSend[0];
+  const threshold = computeCompactionThreshold({ contextWindow: f.provider.contextWindow });
+  assert.equal(first?.contextWindow, f.provider.contextWindow);
+  assert.ok(first?.estimatedInputTokens && first.estimatedInputTokens > threshold);
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[2].messages.filter(m => m.role !== 'system').map(m => m.content),
+    ['Audit round 1', 'OK', 'Audit round 2', 'OK', 'Audit round 3']);
+});
+
+test('Catty retains a short exchange when the next turn just crosses the compaction threshold', async t => {
+  const f = fixture(t, [{ text: 'OK' }, { text: 'OK' }]);
+  await f.turn();
+  const estimate = f.snapshotsAtSend[0]?.estimatedInputTokens;
+  assert.ok(estimate);
+  // Position the threshold at the first request even as the tool catalog changes.
+  let contextWindow = estimate;
+  while (computeCompactionThreshold({ contextWindow }) < estimate) contextWindow += 1;
+  f.provider.contextWindow = contextWindow;
+  await f.turn();
+
+  assert.deepEqual(f.requests[1].messages.filter(m => m.role !== 'system').map(m => m.content),
+    ['Audit round 1', 'OK', 'Audit round 2']);
+});
+
+test('Catty keeps the task through two short tool calls above the 10k window soft threshold', async t => {
+  const f = fixture(t, [
+    { tool: 'terminal_execute', openAIInputTokens: 5_000 },
+    { tool: 'terminal_execute', openAIInputTokens: 5_100 },
+    { text: 'OK' },
+  ]);
+  f.provider.contextWindow = 10_000;
+  await f.turn(3);
+
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[2].messages.filter(m => m.role === 'user').map(m => m.content), ['Audit round 1']);
+  assert.equal(f.requests[2].messages.filter(m => m.role === 'tool').length, 2);
+  const [, second, third] = f.snapshotsAtSend;
+  assert.ok(second?.estimatedInputTokens && second.estimatedInputTokens > 5_000);
+  assert.equal(third?.estimatedInputTokens, second.estimatedInputTokens + 100);
+});
+
 test('Catty replays completed small commands without rewriting their results', async t => {
   const f = fixture(t, Array.from({ length: 6 }, () => [
     { tool: 'terminal_execute' as const }, { text: 'OK' },
@@ -241,19 +288,33 @@ test('Catty estimates the next tool step from the last reported input and keeps 
   assert.equal(f.messages.at(-1)?.usage?.cachedInputTokens, 1800);
 });
 
+test('Catty shifts the next estimate by the exact change in reported input for equal-sized tool steps', async t => {
+  const f = fixture(t, [
+    { tool: 'terminal_execute', openAIInputTokens: 1_000 }, { text: 'OK' },
+    { tool: 'terminal_execute', openAIInputTokens: 5_000 }, { text: 'OK' },
+  ]);
+  await f.turn(2);
+  await f.turn(2);
+
+  const first = f.snapshotsAtSend[1]?.estimatedInputTokens;
+  const second = f.snapshotsAtSend[3]?.estimatedInputTokens;
+  assert.ok(first && second && first > 1_000 && first < 2_000, 'only the small tool exchange should be added');
+  assert.equal(second - first, 4_000, 'each estimate should include the latest receipt plus the same tool delta');
+});
+
 test('Catty includes OpenAI Chat continuation fields captured outside request messages', async t => {
-  const shortFixture = fixture(t, [{ tool: 'terminal_execute' }, { text: 'OK' }]);
-  await shortFixture.turn(2);
-  const longFixture = fixture(t, [
+  const f = fixture(t, [
+    { tool: 'terminal_execute' }, { text: 'OK' },
     { tool: 'terminal_execute', reasoningContent: 'private reasoning '.repeat(500) },
     { text: 'OK' },
   ]);
-  await longFixture.turn(2);
+  await f.turn(2);
+  await f.turn(2);
 
-  const shortEstimate = shortFixture.snapshotsAtSend[1]?.estimatedInputTokens ?? 0;
-  const longEstimate = longFixture.snapshotsAtSend[1]?.estimatedInputTokens ?? 0;
-  assert.match(JSON.stringify(longFixture.requests[1]), /reasoning_content/);
-  assert.ok(longEstimate > shortEstimate + 1_000,
+  const shortEstimate = f.snapshotsAtSend[1]?.estimatedInputTokens;
+  const longEstimate = f.snapshotsAtSend[3]?.estimatedInputTokens;
+  assert.match(JSON.stringify(f.requests[3]), /reasoning_content/);
+  assert.ok(shortEstimate && longEstimate && longEstimate > shortEstimate + 1_000,
     'provider-specific continuation content should be added to the next request estimate');
 });
 
@@ -299,31 +360,7 @@ test('Catty refreshes context estimates when the model, window or provider confi
   }
 });
 
-test('Catty counts plugin input schemas even when the tool name and system prompt stay the same', async t => {
-  const plugin = { pluginId: 'audit', pluginName: 'Audit', viewId: 'items' };
-  const context = (description: string) => ({
-    ...plugin,
-    tools: [{
-      ...plugin,
-      name: 'find', qualifiedName: 'audit_find', risk: 'read' as const, description: 'Find items',
-      inputSchema: { type: 'object', properties: { query: { type: 'string', description } } },
-    }],
-  });
-  const largeFixture = fixture(t, [{ text: 'OK' }]);
-  await largeFixture.turn(1, context('Search terms. '.repeat(500)));
-  const smallFixture = fixture(t, [{ text: 'OK' }]);
-  await smallFixture.turn(1, context('Search terms.'));
-  const large = largeFixture.snapshotsAtSend[0];
-  const small = smallFixture.snapshotsAtSend[0];
-  assert.ok(large?.estimatedInputTokens && small?.estimatedInputTokens);
-  assert.deepEqual(large.toolNames, small.toolNames);
-  assert.equal(large.systemPromptHash, small.systemPromptHash);
-  assert.ok(JSON.stringify(largeFixture.requests[0].tools) !== JSON.stringify(smallFixture.requests[0].tools));
-  assert.ok(large.estimatedInputTokens > small.estimatedInputTokens + 1000,
-    'the larger schema should increase the first estimate even with less conversation history');
-});
-
-test('Catty adjusts the next request when a conversation tool schema changes', async t => {
+test('Catty recalculates the estimate when a plugin schema changes but tool names and system prompt stay the same', async t => {
   const f = fixture(t, [
     { text: 'OK', openAIInputTokens: 10_000 },
     { text: 'OK', openAIInputTokens: 8_000 },
@@ -340,14 +377,16 @@ test('Catty adjusts the next request when a conversation tool schema changes', a
   await f.turn(1, context('Search terms. '.repeat(500)));
   await f.turn(1, context('Search terms.'));
 
-  assert.equal(f.snapshotsAtSend[0]?.toolNames.includes('audit_find'), true);
-  assert.deepEqual(f.snapshotsAtSend[0]?.toolNames, f.snapshotsAtSend[1]?.toolNames);
-  assert.equal(f.snapshotsAtSend[0]?.systemPromptHash, f.snapshotsAtSend[1]?.systemPromptHash);
-  assert.ok(JSON.stringify(f.requests[0].tools) !== JSON.stringify(f.requests[1].tools));
-  assert.equal(f.latestSnapshot()?.reportedInputTokens, 8000);
-  assert.ok(f.snapshotsAtSend[1]?.estimatedInputTokens,
-    'the changed schema should produce a fresh estimate for the next turn');
-  assert.equal(f.snapshotsAtSend[1]?.reportedInputTokens, undefined,
+  const [large, small] = f.snapshotsAtSend;
+  assert.ok(large?.estimatedInputTokens && small?.estimatedInputTokens);
+  assert.ok(large.toolNames.includes('audit_find'));
+  assert.deepEqual(large.toolNames, small.toolNames);
+  assert.equal(large.systemPromptHash, small.systemPromptHash);
+  assert.notDeepEqual(f.requests[0].tools, f.requests[1].tools);
+  assert.ok(large.estimatedInputTokens > small.estimatedInputTokens + 1_000,
+    'the smaller schema should reduce the estimate even with more history');
+  assert.equal(f.latestSnapshot()?.reportedInputTokens, 8_000);
+  assert.equal(small.reportedInputTokens, undefined,
     'a measured input from the previous turn must not be carried into the new estimate');
 });
 
@@ -401,6 +440,7 @@ test('Catty marks a stable Claude system block and the conversation tail for cac
   assert.equal(event.cachedPromptTokens, 900);
   const step = f.events.find(event => event.type === 'step_end');
   assert.ok(step?.type === 'step_end');
+  assert.equal(step.promptTokens, 1_000, 'cached input is already included in the SDK total');
   assert.equal(f.latestSnapshot()?.reportedInputTokens, step.promptTokens, 'the per-call snapshot matches the SDK usage');
   assert.equal(f.messages.at(-1)?.usage?.cachedInputTokens, 900);
 });

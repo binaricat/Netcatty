@@ -34,7 +34,7 @@ import {
   compactCattyMessages,
   prepareCattyMessagesForStream,
 } from '../cattyRuntime';
-import { computeTotalInputTokens, DEFAULT_MAX_OUTPUT_TOKENS } from '../contextBudget';
+import { computeHistoryBudget, computeTotalInputTokens, DEFAULT_MAX_OUTPUT_TOKENS } from '../contextBudget';
 import { resolveToolDefinitionsForBudget } from '../toolDefinitionBudget';
 import { clearChatSessionCancelled } from '../agentStop';
 import { isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError } from '../../errorClassifier';
@@ -247,7 +247,6 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     },
   );
   const { tools } = toolsBundle;
-  const toolDefinitions = await resolveToolDefinitionsForBudget(tools);
 
   const systemPrompt = buildSystemPrompt({
     scopeType: context.scopeType,
@@ -389,27 +388,14 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     // would count the same 10k/20k twice.
     const compactionMaxOutputTokens = maxOutputTokens + reasoningReserveTokens;
     const providerId = context.activeProvider.providerId;
-    const getStaticRequestReserveTokens = () => estimateUnknownTokens({
-      systemPrompt,
-      tools: toolDefinitions,
-    }, providerId);
-    const getContinuationRequestReserveTokens = () => estimateUnknownTokens({
-      // The continuation context contains both replayed message fields and
-      // provider fields captured directly from the prior response body.
-      openAIChatAssistantFields: continuationContext.openAIChatAssistantFields,
-    }, providerId);
-    const getRequestReserveTokens = () =>
-      getStaticRequestReserveTokens() + getContinuationRequestReserveTokens();
-    let previousMeasuredRequest: {
-      messages: ModelMessage[];
-      inputTokens: number;
-      reservedTokens: number;
-    } | undefined;
-    let pendingContextEstimate: {
-      stepNumber: number;
-      estimatedInputTokens: number;
-      reservedTokens: number;
-    } | undefined;
+    const fixedTokens = computeTotalInputTokens({
+      messages: [], providerId, systemPrompt,
+      toolDefinitions: await resolveToolDefinitionsForBudget(tools),
+    });
+    const budget = { contextWindow, maxOutputTokens: compactionMaxOutputTokens, providerId, fixedTokens };
+    const { reservedTokens: fixedHistoryReserve } = computeHistoryBudget(budget);
+    const continuationTokens = (fields: Array<OpenAIChatAssistantFields | undefined>) =>
+      estimateUnknownTokens(fields.filter(Boolean), providerId);
 
     const prepareMessagesForStream = (messages: ModelMessage[]): ModelMessage[] => {
       const pruned = prepareCattyMessagesForStream(messages, {
@@ -438,7 +424,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         chatSessionId: sessionId,
         provider: context.activeProvider,
         modelId: activeModelId || context.activeProvider?.defaultModel,
-        reservedTokens: getRequestReserveTokens,
+        reservedTokens: () => fixedHistoryReserve + continuationTokens(
+          collectOpenAIChatAssistantFieldsForMessages(messages, openAIChatAssistantFieldsByMessage),
+        ),
         maxOutputTokens: compactionMaxOutputTokens,
         model,
         toolOutputStore: ctx.toolOutputStore,
@@ -500,7 +488,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           estimatedInputTokens: metadata?.estimatedInputTokens ?? computeTotalInputTokens({
             messages,
             providerId,
-            reservedTokens: getRequestReserveTokens(),
+            reservedTokens: fixedTokens + continuationTokens(continuationContext.openAIChatAssistantFields),
           }),
           ...(metadata?.reportedInputTokens != null
             ? { reportedInputTokens: metadata.reportedInputTokens }
@@ -579,6 +567,16 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         : undefined;
 
     const runStream = async (streamMessages: ModelMessage[], streamAssistantMsgId: string) => {
+      // SDK 7 omits request.messages by default. Retain only the prepared
+      // prefix for this stream, never a copy of the conversation in the trace.
+      let pending: {
+        stepNumber: number;
+        messages: ModelMessage[];
+        estimatedInputTokens: number;
+        continuationTokens: number;
+      } | undefined;
+      let measured: { messages: ModelMessage[]; inputTokens: number; continuationTokens: number } | undefined;
+
       await processCattyStream({
         streamSessionId: sessionId,
         model,
@@ -596,43 +594,31 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         commandTimeoutMs,
         responseIdleTimeoutMs,
         runtimeContext,
-        onAgentEvent: (event) => ctx.emit(event),
-        onContextUsage: ({ stepNumber, callId, messages, reportedInputTokens }) => {
-          const estimatedInputTokens = pendingContextEstimate?.stepNumber === stepNumber
-            ? pendingContextEstimate.estimatedInputTokens
-            : computeTotalInputTokens({
-              messages,
-              providerId,
-              reservedTokens: getRequestReserveTokens(),
-              previousRequest: previousMeasuredRequest,
-              incrementalReservedTokens: previousMeasuredRequest
-                ? getRequestReserveTokens() - previousMeasuredRequest.reservedTokens
-                : undefined,
-            });
+        onAgentEvent: (event) => {
+          ctx.emit(event);
+          if (event.type !== 'step_end' || pending?.stepNumber !== event.stepNumber) return;
+          const { messages, estimatedInputTokens, continuationTokens } = pending;
+          pending = undefined;
+          const { stepNumber, callId, promptTokens } = event;
+          // Per-step promptTokens already includes cached input. Turn totals
+          // count shared prefixes repeatedly and belong only in usage stats.
+          measured = Number.isSafeInteger(promptTokens) && promptTokens > 0
+            ? { messages, inputTokens: promptTokens, continuationTokens }
+            : undefined;
           emitContextSnapshot(messages, {
-            stepNumber,
-            callId,
-            reportedInputTokens,
-            estimatedInputTokens,
+            stepNumber, callId, estimatedInputTokens, reportedInputTokens: measured?.inputTokens,
           });
-          if (reportedInputTokens != null && messages.length > 0) {
-            previousMeasuredRequest = {
-              messages,
-              inputTokens: reportedInputTokens,
-              reservedTokens: pendingContextEstimate?.stepNumber === stepNumber
-                ? pendingContextEstimate.reservedTokens
-                : getRequestReserveTokens(),
-            };
-          } else {
-            previousMeasuredRequest = undefined;
-          }
         },
         prepareStep: async ({ stepNumber, messages, runtimeContext: stepRuntimeContext }) => {
-          const reservedTokens = getRequestReserveTokens();
-          const previousRequest = previousMeasuredRequest;
-          const incrementalReservedTokens = previousRequest
-            ? reservedTokens - previousRequest.reservedTokens
-            : undefined;
+          const fieldTokens = continuationTokens(continuationContext.openAIChatAssistantFields);
+          const previousRequest = measured && {
+            messages: measured.messages,
+            inputTokens: measured.inputTokens,
+            additionalTokens: Math.max(0, fieldTokens - measured.continuationTokens),
+          };
+          const historyBudget = computeHistoryBudget({
+            ...budget, previousRequest, previousContinuationTokens: measured?.continuationTokens,
+          });
           const drainedScreens = drainPendingRemoteScreenImagesIntoMessages(
             messages,
             toolsBundle.pendingScreenImages,
@@ -645,9 +631,8 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             providerId: context.activeProvider?.providerId,
             modelId: activeModelId,
             contextWindow,
-            reservedTokens,
-            incrementalReservedTokens,
-            previousRequest,
+            reservedTokens: historyBudget.reservedTokens + fieldTokens,
+            previousRequest: historyBudget.previousRequest,
             maxOutputTokens: compactionMaxOutputTokens,
             toolOutputStore: ctx.toolOutputStore,
             toolOutputMaxChars,
@@ -674,11 +659,10 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           const estimatedInputTokens = computeTotalInputTokens({
             messages: stepMessages,
             providerId,
-            reservedTokens,
+            reservedTokens: fixedTokens + fieldTokens,
             previousRequest,
-            incrementalReservedTokens,
           });
-          pendingContextEstimate = { stepNumber, estimatedInputTokens, reservedTokens };
+          pending = { stepNumber, messages: stepMessages, estimatedInputTokens, continuationTokens: fieldTokens };
           emitContextSnapshot(stepMessages, { stepNumber, estimatedInputTokens });
           return {
             messages: stepMessages,

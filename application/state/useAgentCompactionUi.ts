@@ -87,11 +87,7 @@ export function useAgentContextUsage(
     return getAgentRuntime().subscribe((event) => {
       const eventSessionId = event.chatSessionId ?? event.sessionId;
       if (eventSessionId !== sessionId || event.backend !== 'catty' || event.type !== 'context_snapshot') return;
-      const snapshot = event.snapshot as typeof event.snapshot & {
-        reportedInputTokens?: number;
-        contextWindowSource?: 'manual' | 'discovered' | 'default';
-        providerConfigId?: string;
-      };
+      const snapshot = event.snapshot;
       if (
         (snapshot.contextWindow != null && snapshot.contextWindow !== contextWindow)
         || (snapshot.contextWindowSource != null && snapshot.contextWindowSource !== source)
@@ -100,7 +96,7 @@ export function useAgentContextUsage(
         || (snapshot.modelId != null && snapshot.modelId !== modelId)
       ) return;
       const reported = snapshot.reportedInputTokens;
-      const estimated = reported == null || !Number.isSafeInteger(reported) || reported < 0;
+      const estimated = reported == null || !Number.isSafeInteger(reported) || reported <= 0;
       const inputTokens = estimated ? snapshot.estimatedInputTokens : reported;
       if (inputTokens == null || !Number.isSafeInteger(inputTokens) || inputTokens < 0) return;
       setReading({

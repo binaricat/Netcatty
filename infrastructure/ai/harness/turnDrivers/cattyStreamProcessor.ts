@@ -70,13 +70,6 @@ export interface ProcessCattyStreamInput {
   responseIdleTimeoutMs?: number;
   runtimeContext: CattyRuntimeContext;
   onAgentEvent?: (event: AgentEvent) => void;
-  onContextUsage?: (input: {
-    stepNumber: number;
-    callId: string;
-    modelId: string;
-    messages: ModelMessage[];
-    reportedInputTokens?: number;
-  }) => void;
   prepareStep?: (args: {
     stepNumber: number;
     messages: ModelMessage[];
@@ -173,7 +166,6 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
     responseIdleTimeoutMs,
     runtimeContext: initialRuntimeContext,
     onAgentEvent,
-    onContextUsage,
     prepareStep,
     ui,
   } = input;
@@ -239,7 +231,6 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
     },
     onStepEnd: (step) => {
       const usage = step.usage;
-      const reportedInputTokens = usage.inputTokens;
       onAgentEvent?.({
         id: `step-end-${step.callId}-${step.stepNumber}`,
         type: 'step_end',
@@ -257,17 +248,6 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
         completionTokens: usage.outputTokens ?? 0,
         totalTokens: (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0),
       } as AgentEvent);
-      onContextUsage?.({
-        stepNumber: step.stepNumber,
-        callId: step.callId,
-        modelId: step.model.modelId,
-        messages: step.request.messages ?? [],
-        ...(typeof reportedInputTokens === 'number'
-          && Number.isSafeInteger(reportedInputTokens)
-          && reportedInputTokens > 0
-          ? { reportedInputTokens }
-          : {}),
-      });
     },
     onEnd: ({ callId, usage, runtimeContext: endContext }) => {
       if (usage) {

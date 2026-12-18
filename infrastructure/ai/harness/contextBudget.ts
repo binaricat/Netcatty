@@ -50,6 +50,47 @@ export function computeCompactionThreshold(input: ComputeCompactionThresholdInpu
   return Math.max(1, threshold);
 }
 
+/** Valid only for the same stream, with unchanged instructions, tools and model. */
+export interface MeasuredRequest {
+  messages: ModelMessage[];
+  inputTokens: number;
+  /** New provider fields appended outside the SDK message list. */
+  additionalTokens?: number;
+}
+
+/**
+ * Only history can be pruned. A large tool catalog may consume the whole
+ * soft threshold by itself. Keep one compaction buffer of room for
+ * messages, without reducing the displayed token count.
+ */
+export function computeHistoryBudget(input: ComputeCompactionThresholdInput & {
+  fixedTokens: number;
+  providerId?: string | null;
+  previousRequest?: MeasuredRequest;
+  previousContinuationTokens?: number;
+}) {
+  const output = resolveEffectiveMaxOutputTokens(input.contextWindow, input.maxOutputTokens);
+  const buffer = computeCompactionBuffer(input.contextWindow, output);
+  const limit = Math.max(0, computeCompactionThreshold(input) - buffer);
+  const reservedTokens = Math.min(input.fixedTokens, limit);
+  const previous = input.previousRequest;
+  if (!previous || input.fixedTokens <= limit || previous.inputTokens <= limit) {
+    return { reservedTokens, previousRequest: previous };
+  }
+
+  // The receipt includes both fixed and variable input. Never discount
+  // history or borrow more than the soft buffer from a measured request.
+  const history = estimateModelMessagesTokensWithKind({
+    messages: previous.messages, providerId: input.providerId,
+  }).tokens + (input.previousContinuationTokens ?? 0);
+  const fixed = Math.min(input.fixedTokens, previous.inputTokens - history);
+  const discount = Math.min(buffer, Math.max(0, fixed - limit));
+  return {
+    reservedTokens,
+    previousRequest: { ...previous, inputTokens: previous.inputTokens - discount },
+  };
+}
+
 export interface ComputeTotalInputTokensInput {
   messages: ModelMessage[];
   providerId?: string | null;
@@ -57,99 +98,57 @@ export interface ComputeTotalInputTokensInput {
   toolNames?: string[];
   toolDefinitions?: unknown[];
   reservedTokens?: number;
-  incrementalReservedTokens?: number;
-  previousRequest?: {
-    messages: ModelMessage[];
-    inputTokens: number;
-    reservedTokens?: number;
-  };
+  previousRequest?: MeasuredRequest;
 }
 
 export function computeTotalInputTokens(input: ComputeTotalInputTokensInput): number {
-  if (input.previousRequest && isRequestMessagePrefix(input.previousRequest.messages, input.messages)) {
-    const deltaMessages = input.messages.slice(input.previousRequest.messages.length);
-    return Math.max(0, Math.ceil(input.previousRequest.inputTokens
-      + estimateModelMessagesTokensWithKind({
-        messages: deltaMessages,
-        providerId: input.providerId,
-      }).tokens
-      + (input.incrementalReservedTokens ?? 0)));
+  const previous = input.previousRequest;
+  if (previous && Number.isSafeInteger(previous.inputTokens) && previous.inputTokens > 0
+    && isRequestMessagePrefix(previous.messages, input.messages)) {
+    const delta = estimateModelMessagesTokensWithKind({
+      messages: input.messages.slice(previous.messages.length),
+      providerId: input.providerId,
+    });
+    return previous.inputTokens + delta.tokens + (previous.additionalTokens ?? 0);
   }
 
-  const messageTokens = estimateModelMessagesTokensWithKind({
-    messages: input.messages,
-    providerId: input.providerId,
-  }).tokens;
+  const messageTokens = estimateModelMessagesTokensWithKind(input).tokens;
   const systemTokens = input.systemPrompt
     ? estimateTextTokens(input.systemPrompt, input.providerId)
     : 0;
-  const toolTokens = input.toolDefinitions?.length || input.toolNames?.length
-    ? estimateUnknownTokens({ tools: input.toolDefinitions ?? input.toolNames }, input.providerId)
-    : 0;
-  const reserved = Math.max(0, Math.ceil(input.reservedTokens ?? 0));
-  return messageTokens + systemTokens + toolTokens + reserved;
+  const tools = input.toolDefinitions ?? input.toolNames;
+  const toolTokens = tools?.length ? estimateUnknownTokens({ tools }, input.providerId) : 0;
+  return messageTokens + systemTokens + toolTokens + Math.max(0, Math.ceil(input.reservedTokens ?? 0));
 }
 
+// The SDK carries prepared messages forward by reference. Catty's Anthropic
+// cache breakpoints can wrap them in a new object without changing the payload.
+// Fall back conservatively for rebuilt content, including binary attachments.
 function isRequestMessagePrefix(prefix: ModelMessage[], messages: ModelMessage[]): boolean {
-  if (prefix.length === 0 || prefix.length > messages.length) return false;
-  for (let index = 0; index < prefix.length; index += 1) {
-    if (!isRequestValueEqual(prefix[index], messages[index])) return false;
-  }
-  return true;
+  return prefix.length > 0 && prefix.length <= messages.length && prefix.every((before, index) => {
+    const after = messages[index];
+    return before === after || (
+      before.role === after.role
+      && before.content === after.content
+      && requestOptions(before) === requestOptions(after)
+    );
+  });
 }
 
-function isRequestValueEqual(left: unknown, right: unknown, path: string[] = []): boolean {
-  if (Object.is(left, right)) return true;
-  if (typeof left !== typeof right || left === null || right === null) return false;
-  if (typeof left !== 'object' || typeof right !== 'object') return false;
-
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
-    return left.every((entry, index) => isRequestValueEqual(entry, right[index], path));
-  }
-
-  const leftRecord = left as Record<string, unknown>;
-  const rightRecord = right as Record<string, unknown>;
-  const ignoredCacheMarker = path.length === 2
-    && path[0] === 'providerOptions'
-    && path[1] === 'anthropic';
-  const leftKeys = Object.keys(leftRecord).filter(key => !(
-    ignoredCacheMarker && (key === 'cacheControl' || key === 'cache_control')
-  ));
-  const rightKeys = Object.keys(rightRecord).filter(key => !(
-    ignoredCacheMarker && (key === 'cacheControl' || key === 'cache_control')
-  ));
-  if (leftKeys.length !== rightKeys.length) return false;
-  for (const key of leftKeys) {
-    if (!Object.prototype.hasOwnProperty.call(rightRecord, key)) return false;
-    if (!isRequestValueEqual(leftRecord[key], rightRecord[key], [...path, key])) return false;
-  }
-  return true;
+function requestOptions(message: ModelMessage): string {
+  const { anthropic, ...options } = message.providerOptions ?? {};
+  const fields = { ...anthropic };
+  delete fields.cacheControl;
+  delete fields.cache_control;
+  return JSON.stringify({ ...options, anthropic: fields });
 }
 
-export function shouldCompactByBudget(input: {
-  messages: ModelMessage[];
+export function shouldCompactByBudget(input: ComputeTotalInputTokensInput & {
   contextWindow: number;
   maxOutputTokens?: number;
-  providerId?: string | null;
-  systemPrompt?: string;
-  toolNames?: string[];
-  toolDefinitions?: unknown[];
-  reservedTokens?: number;
-  incrementalReservedTokens?: number;
-  previousRequest?: ComputeTotalInputTokensInput['previousRequest'];
   forceThreshold?: number;
 }): boolean {
-  const total = computeTotalInputTokens({
-    messages: input.messages,
-    providerId: input.providerId,
-    systemPrompt: input.systemPrompt,
-    toolNames: input.toolNames,
-    toolDefinitions: input.toolDefinitions,
-    reservedTokens: input.reservedTokens,
-    incrementalReservedTokens: input.incrementalReservedTokens,
-    previousRequest: input.previousRequest,
-  });
+  const total = computeTotalInputTokens(input);
   const threshold = input.forceThreshold ?? computeCompactionThreshold({
     contextWindow: input.contextWindow,
     maxOutputTokens: input.maxOutputTokens,

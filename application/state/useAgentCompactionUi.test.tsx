@@ -142,8 +142,8 @@ test('context usage prefers a matching provider receipt and accepts older snapsh
         contextWindow: 128_000,
       }));
     });
-    assert.equal(observed?.inputTokens, 0);
-    assert.equal(observed?.estimated, false);
+    assert.equal(observed?.inputTokens, 160);
+    assert.equal(observed?.estimated, true);
   } finally {
     await act(async () => { renderer?.unmount(); });
     subscribe.mock.restore();

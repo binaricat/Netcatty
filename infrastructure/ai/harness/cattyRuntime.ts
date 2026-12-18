@@ -14,10 +14,8 @@ import {
 import type { CompactionTrace } from './types';
 import { buildCattyCompactionTimeout } from './streamTimeouts';
 import {
-  COMPACTION_PROMPT_RESERVE,
   COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
   DEFAULT_MAX_OUTPUT_TOKENS,
-  resolveEffectiveMaxOutputTokens,
   computeCompactionThreshold,
   computeTotalInputTokens,
 } from './contextBudget';
@@ -130,18 +128,11 @@ export async function compactCattyMessages(
         ? 'force'
         : 'pre-turn';
     input.onCompactionStart?.(summarizeTrigger);
-    const reserved = input.reservedTokens?.() ?? 0;
-    const compactionOutputTokens = resolveEffectiveMaxOutputTokens(
-      contextWindow,
-      COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-    );
-    const availableForInput = Math.max(
-      1,
-      contextWindow - compactionOutputTokens - COMPACTION_PROMPT_RESERVE - reserved,
-    );
+    // Reserve the output requested by generateText below. This text-only call
+    // omits Catty tools, and the pruner already reserves summary instructions.
     const pruned = pruneUntilFitsCompaction({
       messages: messagesToSummarize,
-      availableForInput: Math.max(1, availableForInput),
+      availableForInput: Math.max(1, contextWindow - COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS),
       providerId,
     });
     const cached = input.chatSessionId && input.modelId
@@ -208,7 +199,7 @@ export async function compactCattyMessages(
       messages: input.messages,
       backend: 'catty',
       contextWindow,
-      reservedTokens: input.reservedTokens?.() ?? 0,
+      reservedTokens,
       maxOutputTokens,
       trigger,
       force: input.force,

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   computeCompactionBuffer,
   computeCompactionThreshold,
+  computeHistoryBudget,
   computeTotalInputTokens,
   DEFAULT_MAX_OUTPUT_TOKENS,
   shouldCompactByBudget,
@@ -75,8 +76,7 @@ test('computeTotalInputTokens projects from reported input and adjusts changed r
     messages: currentMessages,
     providerId: 'openai',
     reservedTokens: 900,
-    previousRequest: { messages: previousMessages, inputTokens: 1_200, reservedTokens: 700 },
-    incrementalReservedTokens: 200,
+    previousRequest: { messages: previousMessages, inputTokens: 1_200, additionalTokens: 200 },
   });
 
   assert.equal(estimated, 1_200 + deltaTokens + 200);
@@ -91,8 +91,7 @@ test('computeTotalInputTokens falls back to full estimation after a prefix edit'
     systemPrompt: 'system',
     toolDefinitions: [{ name: 'tool', parameters: { type: 'object' } }],
     reservedTokens: 25,
-    previousRequest: { messages: previousMessages, inputTokens: 8_000 },
-    incrementalReservedTokens: 500,
+    previousRequest: { messages: previousMessages, inputTokens: 8_000, additionalTokens: 500 },
   });
   const directEstimate = computeTotalInputTokens({
     messages: editedMessages,
@@ -105,6 +104,31 @@ test('computeTotalInputTokens falls back to full estimation after a prefix edit'
   assert.equal(fullEstimate, directEstimate);
 });
 
+test('invalid input receipts fall back to the complete request estimate', () => {
+  const messages: ModelMessage[] = [{ role: 'user', content: 'task' }];
+  const input = { messages, reservedTokens: 500 };
+  for (const inputTokens of [0, -1, NaN, Infinity, 0.5]) {
+    assert.equal(computeTotalInputTokens({
+      ...input, previousRequest: { messages, inputTokens },
+    }), computeTotalInputTokens(input));
+  }
+});
+
+test('a large fixed estimate cannot hide pressure from history or exhaust the output reserve', () => {
+  const budget = { contextWindow: 10_000, maxOutputTokens: 2_500, fixedTokens: 14_000 };
+  const messages: ModelMessage[] = [{ role: 'user', content: 'task' }];
+  const pressure = (inputTokens: number, extraText = '') => shouldCompactByBudget({
+    ...budget,
+    ...computeHistoryBudget({ ...budget, previousRequest: { messages, inputTokens } }),
+    messages: [...messages, { role: 'assistant', content: extraText }],
+  });
+  assert.equal(pressure(5_000), false);
+  assert.equal(pressure(5_000, 'x'.repeat(10_000)), true);
+  assert.equal(pressure(7_500), true);
+  const normal = { ...budget, contextWindow: 128_000 };
+  assert.equal(computeHistoryBudget(normal).reservedTokens, normal.fixedTokens);
+});
+
 test('computeTotalInputTokens tolerates provider cache metadata changes in an otherwise stable prefix', () => {
   const previousMessages: ModelMessage[] = [{
     role: 'user',
@@ -112,7 +136,7 @@ test('computeTotalInputTokens tolerates provider cache metadata changes in an ot
     providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
   }];
   const currentMessages: ModelMessage[] = [
-    { role: 'user', content: 'cached prompt', providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } } },
+    { role: 'user', content: 'cached prompt' },
     { role: 'assistant', content: 'new response' },
   ];
   const delta = currentMessages.slice(1);
