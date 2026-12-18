@@ -8,6 +8,7 @@ import type { AISessionScope } from '../types';
  */
 export interface AgentRuntimeCleanup {
   clearChatSession(chatSessionId: string): void;
+  clearChatTranscriptContext?(chatSessionId: string): void;
   clearTerminalSession(terminalSessionId: string): void;
   getActiveScope?(chatSessionId: string): AISessionScope | undefined;
 }
