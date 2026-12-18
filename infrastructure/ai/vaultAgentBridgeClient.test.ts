@@ -744,13 +744,14 @@ describe('handleVaultAgentOp vault hosts', () => {
     const deps = createDeps({ hosts: [saved, temporary, serial] });
 
     await handleVaultAgentOp('host.open', { hostId: saved.id, chatSessionId: '__external_mcp__' }, deps);
-    await handleVaultAgentOp('host.open', { hostId: temporary.id, chatSessionId: '__external_mcp__' }, deps);
-    await handleVaultAgentOp('host.open', { hostId: serial.id, chatSessionId: '__external_mcp__' }, deps);
+    await handleVaultAgentOp('host.open', { hostId: saved.id, chatSessionId: 'chat-1' }, deps);
+    await handleVaultAgentOp('host.open', { hostId: temporary.id, chatSessionId: 'chat-1' }, deps);
+    await handleVaultAgentOp('host.open', { hostId: serial.id, chatSessionId: 'chat-1' }, deps);
 
     assert.deepEqual(merged.map(({ sessions, scope }) => ({ savedHostId: sessions[0]?.savedHostId, scope })), [
-      { savedHostId: saved.id, scope: '__external_mcp__' },
-      { savedHostId: undefined, scope: '__external_mcp__' },
-      { savedHostId: undefined, scope: '__external_mcp__' },
+      { savedHostId: saved.id, scope: 'chat-1' },
+      { savedHostId: undefined, scope: 'chat-1' },
+      { savedHostId: undefined, scope: 'chat-1' },
     ]);
   });
 
@@ -795,11 +796,7 @@ describe('handleVaultAgentOp vault hosts', () => {
     assert.equal((result as { reused?: boolean }).reused, true);
     assert.equal((result as { status?: string }).status, 'reconnecting');
     assert.equal(openHostCalls, 0, 'must not open a duplicate tab');
-    // The reused session is re-registered in the MCP scope with its live
-    // reconnecting state so terminal_execute can target it immediately.
-    assert.deepEqual(merged.map(({ sessions, scope }) => ({ scope, connected: sessions[0]?.connected })), [
-      { scope: '__external_mcp__', connected: false },
-    ]);
+    assert.deepEqual(merged, []);
   });
 
   it('host.open reuse reports a connected session as connected', async () => {

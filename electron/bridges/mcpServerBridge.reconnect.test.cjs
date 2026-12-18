@@ -153,15 +153,15 @@ test("external context preserves reconnecting metadata beside another live trans
   const scope = bridge.EXTERNAL_MCP_CHAT_SESSION_ID;
   bridge.setExternalMcpHooks({ isEnabled: () => true });
   bridge.updateSessionMetadata([
-    { sessionId: "online", hostname: "online", connected: true },
-    { sessionId: "retrying", hostname: "retrying", connected: false },
+    { sessionId: "online", hostname: "online", connected: true, externalMcpOwned: true },
+    { sessionId: "retrying", hostname: "retrying", connected: false, externalMcpOwned: true },
   ], scope);
   const context = await bridge.dispatchBuiltinRpc("netcatty/getContext", { chatSessionId: scope });
   assert.equal(context.hostCount, 2);
   assert.equal(context.hosts.find(host => host.sessionId === "retrying")?.connected, false);
   assert.equal(context.hosts.find(host => host.sessionId === "online")?.connected, true);
   // A renderer-authoritative removal must still remove the closed tab.
-  bridge.updateSessionMetadata([{ sessionId: "online", connected: true }], scope);
+  bridge.updateSessionMetadata([{ sessionId: "online", connected: true, externalMcpOwned: true }], scope);
   const afterClose = await bridge.dispatchBuiltinRpc("netcatty/getContext", { chatSessionId: scope });
   assert.deepEqual(afterClose.hosts.map(host => host.sessionId), ["online"]);
 });
