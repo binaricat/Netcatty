@@ -12,6 +12,8 @@ import {
 import { encryptedObjectStorageAsCloudAdapter } from "../adapters/encryptedObjectStorageBridge.ts";
 import type { EncryptedObjectStorage } from "../../../domain/encryptedObjectStorage.ts";
 import type { CloudProvider, SyncedFile, SyncPayload } from "../../../domain/sync.ts";
+import { installFakeIndexedDb } from "../../../application/state/testSupport/fakeIndexedDb.ts";
+import { idbGetSyncBlob, idbPutSyncBlob, resetSyncBlobIdbForTests } from "./syncBlobIdbStorage.ts";
 
 function payload(hostId: string): SyncPayload {
   return {
@@ -612,4 +614,57 @@ test("reconcilePendingCancellationRollbackImpl preserves peer baseline committed
   assert.equal(storedBase, peerNewerBase, "peer window's newer baseline must be preserved untouched");
   assert.deepEqual(clearedAnchors, [], "peer window's newer anchor must not be cleared");
   assert.equal(kvStore.has("netcatty.sync.pendingCancelRollback.github"), false);
+});
+
+test("reconcilePendingCancellationRollbackImpl reconciles newer localStorage marker even when IndexedDB holds an older marker", async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const markerKey = "netcatty.sync.pendingCancelRollback.github";
+  // Simulate an older marker left in IndexedDB (200) while a newer marker (300)
+  // was persisted in localStorage alongside the unapplied baseline (300).
+  await idbPutSyncBlob(markerKey, JSON.stringify({
+    writtenSyncedAt: 200,
+    hasPrevBase: false,
+    prevSyncedAt: null,
+  }));
+
+  const unappliedBase = { ...payload("unapplied-300"), syncedAt: 300 };
+  let storedBase: SyncPayload | null = unappliedBase;
+  const clearedAnchors: string[] = [];
+  const kvStore = new Map<string, unknown>([
+    [markerKey, {
+      writtenSyncedAt: 300,
+      hasPrevBase: false,
+      prevSyncedAt: null,
+    }],
+    ["base:github", "encoded-base-300"],
+  ]);
+
+  const restartedManager = {
+    state: {
+      securityState: "UNLOCKED",
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    loadSyncBase: async () => storedBase,
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    removeFromStorage: (key: string) => {
+      kvStore.delete(key);
+      if (key === "base:github") {
+        storedBase = null;
+      }
+    },
+    clearSyncAnchor: (provider: string) => { clearedAnchors.push(provider); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  await reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github");
+  assert.equal(storedBase, null, "must reconcile and clear the unapplied 300 baseline");
+  assert.deepEqual(clearedAnchors, ["github"]);
+  assert.equal(kvStore.has(markerKey), false, "newer localStorage marker must be cleared after recovery");
+  assert.equal(await idbGetSyncBlob(markerKey), null, "stale IndexedDB marker must also be cleared");
 });
