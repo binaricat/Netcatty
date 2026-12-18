@@ -1,4 +1,4 @@
-import React, { useState, type Dispatch, type SetStateAction } from 'react';
+import React, { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { History, Plus, Search, Sparkles, Undo2, Wrench, X } from 'lucide-react';
 import type { AIPermissionMode, AISession, ChatMessage, DiscoveredAgent, ExternalAgentConfig, AgentModelPreset, ProviderConfig, UploadedFile } from '../infrastructure/ai/types';
 import type {
@@ -245,12 +245,56 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   borderlessChrome = false,
 }) => {
   const [showPluginTools, setShowPluginTools] = useState(false);
+  const panelContainerRef = useRef<HTMLDivElement>(null);
+  const preSearchFocusRef = useRef<HTMLElement | null>(null);
+  const wasSearchOpenRef = useRef(false);
   const chatSearch = useChatDialogueSearch({
     messages,
     activeSessionId,
     parked,
     showHistory,
   });
+
+  // Capture the focused in-panel element before search opens, and restore it
+  // (or fall back to the composer / panel container) when search closes so
+  // typing and subsequent Ctrl/Cmd+F shortcuts continue to work.
+  useEffect(() => {
+    const wasOpen = wasSearchOpenRef.current;
+    wasSearchOpenRef.current = chatSearch.isOpen;
+    if (!wasOpen && chatSearch.isOpen) {
+      const panelEl = panelContainerRef.current;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (
+        panelEl
+        && activeEl instanceof HTMLElement
+        && panelEl.contains(activeEl)
+        && !activeEl.hasAttribute('data-chat-search-input')
+      ) {
+        preSearchFocusRef.current = activeEl;
+      }
+    } else if (wasOpen && !chatSearch.isOpen && !parked) {
+      const panelEl = panelContainerRef.current;
+      const previousEl = preSearchFocusRef.current;
+      preSearchFocusRef.current = null;
+      if (previousEl && previousEl.isConnected && panelEl?.contains(previousEl)) {
+        previousEl.focus();
+      } else {
+        const composerEl = panelEl?.querySelector<HTMLElement>('textarea');
+        (composerEl ?? panelEl)?.focus();
+      }
+    }
+  }, [chatSearch.isOpen, parked]);
+
+  const handlePanelKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!chatSearch.isOpen) {
+      const panelEl = panelContainerRef.current;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (panelEl && activeEl instanceof HTMLElement && panelEl.contains(activeEl)) {
+        preSearchFocusRef.current = activeEl;
+      }
+    }
+    chatSearch.handlePanelKeyDown(e);
+  }, [chatSearch]);
 
   const handleContinue = React.useCallback(() => handleSend(t('ai.chat.continue')), [handleSend, t]);
   const mentionHosts = React.useMemo(
@@ -291,9 +335,11 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
 
   return (
     <div
-      className="flex flex-col h-full bg-background"
+      ref={panelContainerRef}
+      tabIndex={-1}
+      className="flex flex-col h-full bg-background focus:outline-none"
       data-section="ai-chat-panel"
-      onKeyDown={chatSearch.handlePanelKeyDown}
+      onKeyDown={handlePanelKeyDown}
     >
       {/* ── Header ── */}
       {!hideHeader && (
