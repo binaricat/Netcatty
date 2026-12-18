@@ -277,6 +277,51 @@ export function idbDeleteSyncBlobs(keys: readonly string[]): Promise<void> {
 }
 
 /**
+ * Conditionally delete `key` from IndexedDB only if its current stored value
+ * still matches `expected` and `assertCanDelete()` passes. Used by restart
+ * cancellation recovery so a peer window's newer baseline is never deleted.
+ */
+export function deleteSyncBlobIfExpected(
+  key: string,
+  expected: string | null,
+  assertCanDelete: () => void,
+): Promise<void> {
+  return enqueueIdbOp(async () => {
+    const db = await openSyncBlobIdb();
+    const tx = db.transaction(SYNC_BLOB_IDB_STORE_NAME, 'readwrite');
+    const done = transactionDone(tx);
+    const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
+    let failure: Error | undefined;
+    const read = store.get(key) as IDBRequest<SyncBlobRecord | undefined>;
+    read.onsuccess = () => {
+      const current = read.result === undefined ? null : read.result.value;
+      if (current !== expected) {
+        failure = new Error('Sync baseline changed during conditional delete. Retry sync.');
+        return;
+      }
+      try {
+        assertCanDelete();
+      } catch (error) {
+        failure = error instanceof Error ? error : new Error(String(error));
+        return;
+      }
+      try {
+        store.delete(key);
+      } catch (error) {
+        failure = error instanceof Error ? error : new Error(String(error));
+        tx.abort();
+      }
+    };
+    try {
+      await done;
+    } catch (error) {
+      throw failure ?? formatPersistError('sync baseline', error);
+    }
+    if (failure) throw failure;
+  });
+}
+
+/**
  * Best-effort deletion for fire-and-forget clear paths (e.g. resetLocalVersion,
  * disconnect, cross-window credential change). Returns a Promise that never
  * rejects so unawaited calls cannot cause unhandled rejections, while async

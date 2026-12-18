@@ -45,6 +45,7 @@ import {
 import {
   commitSyncBaseline,
   type SyncBlobReplacement,
+  deleteSyncBlobIfExpected,
   deleteSyncBlobsFromIdb,
   idbDeleteSyncBlobs,
   idbGetSyncBlob,
@@ -127,30 +128,91 @@ function getPendingRollbackMap(manager: any): Map<CloudProvider, PendingCancella
   return manager.pendingCancellationRollbacks;
 }
 
-function recordPendingRollback(
+async function recordPendingRollback(
   manager: any,
   provider: CloudProvider,
   entry: PendingCancellationRollback,
-): void {
+): Promise<void> {
   getPendingRollbackMap(manager).set(provider, entry);
+  const storageKey = pendingRollbackStorageKey(provider);
+  const marker = {
+    writtenSyncedAt: entry.writtenBase.syncedAt,
+    hasPrevBase: entry.prevBase !== null,
+    prevSyncedAt: entry.prevBase?.syncedAt ?? null,
+  };
+  let savedToLocalStorage = false;
   try {
-    manager.saveToStorage?.(pendingRollbackStorageKey(provider), {
-      writtenSyncedAt: entry.writtenBase.syncedAt,
-      hasPrevBase: entry.prevBase !== null,
-      prevSyncedAt: entry.prevBase?.syncedAt ?? null,
-    });
+    savedToLocalStorage = manager.saveToStorage?.(storageKey, marker) !== false;
   } catch {
-    // Best-effort persistence across restarts; in-memory guard remains active.
+    savedToLocalStorage = false;
+  }
+  // Persist durably in IndexedDB alongside the baseline so a full localStorage
+  // (where saveToStorage returns false without throwing) cannot lose restart
+  // recovery intent.
+  if (isSyncBlobIdbAvailable()) {
+    try {
+      await idbPutSyncBlob(storageKey, JSON.stringify(marker), {
+        errorLabel: 'pending cancellation rollback marker',
+      });
+    } catch {
+      if (!savedToLocalStorage) {
+        console.warn(`[CloudSyncManager] Failed to persist pending rollback marker for ${provider}`);
+      }
+    }
   }
 }
 
-function clearPendingRollback(manager: any, provider: CloudProvider): void {
+async function clearPendingRollback(manager: any, provider: CloudProvider): Promise<void> {
   manager.pendingCancellationRollbacks?.delete(provider);
+  const storageKey = pendingRollbackStorageKey(provider);
   try {
-    manager.removeFromStorage?.(pendingRollbackStorageKey(provider));
+    manager.removeFromStorage?.(storageKey);
   } catch {
     // Ignore cleanup errors.
   }
+  if (isSyncBlobIdbAvailable()) {
+    await deleteSyncBlobsFromIdb([storageKey]);
+  }
+}
+
+async function readPersistedPendingRollbackMarker(
+  manager: any,
+  provider: CloudProvider,
+): Promise<{ writtenSyncedAt: number; hasPrevBase?: boolean; prevSyncedAt?: number | null } | null> {
+  const storageKey = pendingRollbackStorageKey(provider);
+  if (isSyncBlobIdbAvailable()) {
+    try {
+      const encoded = await idbGetSyncBlob(storageKey);
+      if (typeof encoded === 'string') {
+        const parsed = JSON.parse(encoded) as {
+          writtenSyncedAt?: number;
+          hasPrevBase?: boolean;
+          prevSyncedAt?: number | null;
+        };
+        if (parsed && typeof parsed === 'object' && typeof parsed.writtenSyncedAt === 'number') {
+          return {
+            writtenSyncedAt: parsed.writtenSyncedAt,
+            hasPrevBase: parsed.hasPrevBase,
+            prevSyncedAt: parsed.prevSyncedAt,
+          };
+        }
+      }
+    } catch {
+      // Fall through to legacy localStorage copy.
+    }
+  }
+  const legacy = manager.loadFromStorage?.(storageKey) as
+    | { writtenSyncedAt?: number; hasPrevBase?: boolean; prevSyncedAt?: number | null }
+    | null
+    | undefined;
+  if (legacy && typeof legacy === 'object' && typeof legacy.writtenSyncedAt === 'number') {
+    return {
+      writtenSyncedAt: legacy.writtenSyncedAt,
+      hasPrevBase: legacy.hasPrevBase,
+      prevSyncedAt: legacy.prevSyncedAt,
+    };
+  }
+  return null;
 }
 
 /**
@@ -229,7 +291,7 @@ export async function rollbackCancelledProviderBaseImpl(
     resourceId,
   );
   if (!matchesRollback()) {
-    clearPendingRollback(this, provider);
+    await clearPendingRollback(this, provider);
     return { ok: true };
   }
 
@@ -237,7 +299,7 @@ export async function rollbackCancelledProviderBaseImpl(
   try {
     currentBase = await readSyncBaseStrict(this, provider);
   } catch (readError) {
-    recordPendingRollback(this, provider, {
+    await recordPendingRollback(this, provider, {
       prevBase,
       writtenBase,
       initialConnection,
@@ -256,7 +318,7 @@ export async function rollbackCancelledProviderBaseImpl(
     && cloudSyncPayloadsEqual(currentBase, writtenBase),
   );
   if (!isOwnedByCancelledRun) {
-    clearPendingRollback(this, provider);
+    await clearPendingRollback(this, provider);
     return { ok: true };
   }
 
@@ -274,11 +336,11 @@ export async function rollbackCancelledProviderBaseImpl(
       assertSameConnection();
       await clearProviderMergeStateStrict(this, provider);
     }
-    clearPendingRollback(this, provider);
+    await clearPendingRollback(this, provider);
     return { ok: true };
   } catch (restoreError) {
     if (!matchesRollback()) {
-      clearPendingRollback(this, provider);
+      await clearPendingRollback(this, provider);
       return { ok: true };
     }
     try {
@@ -289,7 +351,7 @@ export async function rollbackCancelledProviderBaseImpl(
         && cloudSyncPayloadsEqual(latestBase, writtenBase),
       );
       if (!stillOwnedByCancelledRun) {
-        clearPendingRollback(this, provider);
+        await clearPendingRollback(this, provider);
         return { ok: true };
       }
       if (prevBase) {
@@ -300,10 +362,10 @@ export async function rollbackCancelledProviderBaseImpl(
         throw restoreError;
       }
       await clearProviderMergeStateStrict(this, provider);
-      clearPendingRollback(this, provider);
+      await clearPendingRollback(this, provider);
       return { ok: true };
     } catch (recoveryError) {
-      recordPendingRollback(this, provider, {
+      await recordPendingRollback(this, provider, {
         prevBase,
         writtenBase,
         initialConnection,
@@ -345,11 +407,8 @@ export async function reconcilePendingCancellationRollbackImpl(
     return;
   }
 
-  const persistedMarker = this.loadFromStorage?.(pendingRollbackStorageKey(provider)) as
-    | { writtenSyncedAt?: number; hasPrevBase?: boolean; prevSyncedAt?: number | null }
-    | null
-    | undefined;
-  if (!persistedMarker || typeof persistedMarker !== 'object' || typeof persistedMarker.writtenSyncedAt !== 'number') {
+  const persistedMarker = await readPersistedPendingRollbackMarker(this, provider);
+  if (!persistedMarker) {
     return;
   }
 
@@ -371,7 +430,46 @@ export async function reconcilePendingCancellationRollbackImpl(
   }
   if (currentBase && currentBase.syncedAt === persistedMarker.writtenSyncedAt) {
     if (persistedMarker.hasPrevBase === false) {
-      await clearProviderMergeStateStrict(this, provider);
+      if (key && inspectedRaw) {
+        // Guard no-ancestor deletion via CAS against the exact inspected raw
+        // record so a peer window's newer baseline committed during decryption
+        // is never deleted.
+        try {
+          await deleteSyncBlobIfExpected(inspectedRaw.storageKey, inspectedRaw.idb, () => {
+            if (this.state?.unlockedKey?.derivedKey !== key) {
+              throw new Error('Sync base encryption key changed during restart recovery');
+            }
+            if ((this.loadFromStorage?.(inspectedRaw!.storageKey) ?? null) !== inspectedRaw!.legacy) {
+              throw new Error('Legacy sync baseline changed during restart recovery');
+            }
+          });
+          if (inspectedRaw.legacy !== null && (this.loadFromStorage?.(inspectedRaw.storageKey) ?? null) === inspectedRaw.legacy) {
+            this.removeFromStorage?.(inspectedRaw.storageKey);
+          }
+          if (typeof this.convergentProviderBaselineKey === 'function') {
+            const convKey = this.convergentProviderBaselineKey(provider);
+            if (isSyncBlobIdbAvailable()) {
+              await idbDeleteSyncBlobs([convKey]);
+            }
+            this.removeFromStorage?.(convKey);
+          }
+          this.clearSyncAnchor?.(provider);
+        } catch (casError) {
+          const latestBase = await readSyncBaseStrict(this, provider);
+          if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+            await clearPendingRollback(this, provider);
+            return;
+          }
+          throw casError;
+        }
+      } else {
+        const latestBase = await readSyncBaseStrict(this, provider);
+        if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+          await clearPendingRollback(this, provider);
+          return;
+        }
+        await clearProviderMergeStateStrict(this, provider);
+      }
     } else {
       // Preserve the pre-merge ancestral baseline across restarts by restoring
       // it from the encrypted snapshot history written by saveSyncBaseImpl.
@@ -427,7 +525,7 @@ export async function reconcilePendingCancellationRollbackImpl(
           if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
             // Peer window committed a newer baseline while we loaded snapshots;
             // preserve its newer baseline and anchor untouched.
-            clearPendingRollback(this, provider);
+            await clearPendingRollback(this, provider);
             return;
           }
           throw casError;
@@ -435,7 +533,7 @@ export async function reconcilePendingCancellationRollbackImpl(
       } else {
         const latestBase = await readSyncBaseStrict(this, provider);
         if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
-          clearPendingRollback(this, provider);
+          await clearPendingRollback(this, provider);
           return;
         }
         await this.saveSyncBase(matchingSnapshot.payload, provider);
@@ -443,7 +541,7 @@ export async function reconcilePendingCancellationRollbackImpl(
       }
     }
   }
-  clearPendingRollback(this, provider);
+  await clearPendingRollback(this, provider);
 }
 
 class ProviderConnectionChangedDuringSyncError extends Error {}
