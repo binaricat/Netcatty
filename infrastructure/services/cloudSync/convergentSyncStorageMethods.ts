@@ -53,6 +53,22 @@ export function convergentProviderBaselineIdentityKey(provider: CloudProvider): 
   return `${SYNC_STORAGE_KEYS.CONVERGENT_PROVIDER_BASELINE}_${provider}:identity`;
 }
 
+function canonicalizeIdentityValue(input: unknown): unknown {
+  if (Array.isArray(input)) return input.map(canonicalizeIdentityValue);
+  if (input && typeof input === 'object') {
+    const record = input as Record<string, unknown>;
+    const normalized: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      const value = record[key];
+      if (value !== undefined) {
+        normalized[key] = canonicalizeIdentityValue(value);
+      }
+    }
+    return normalized;
+  }
+  return input;
+}
+
 function currentProviderIdentity(
   manager: any,
   provider: CloudProvider,
@@ -62,9 +78,9 @@ function currentProviderIdentity(
   if (!connection) return null;
   return JSON.stringify({
     accountId: connection.account?.id ?? null,
-    config: connection.config,
-    credential: connection.credential,
-    resourceId: resourceIdOverride || connection.resourceId,
+    config: canonicalizeIdentityValue(connection.config ?? null),
+    credential: canonicalizeIdentityValue(connection.credential ?? null),
+    resourceId: (resourceIdOverride || connection.resourceId) ?? null,
   });
 }
 

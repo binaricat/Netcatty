@@ -794,3 +794,21 @@ test('stamps newly created upload resourceId on baseline before connection persi
     assert.equal(loaded?.remoteVersion, 1);
   });
 });
+
+test('keeps provider baseline trusted when configuration keys are reordered on reconnect', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    withProvider(subject, { bucket: 'same', region: 'same', nested: { a: 1, b: 2 } });
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+
+    await saveConvergentProviderBaselineImpl.call(subject, baselineRecord(state, NOW, 6));
+
+    // Reconnect with identical configuration in a different key order.
+    withProvider(subject, { region: 'same', nested: { b: 2, a: 1 }, bucket: 'same' });
+
+    const loaded = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+    assert.equal(loaded?.remoteVersion, 6);
+  });
+});
