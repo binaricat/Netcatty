@@ -761,3 +761,36 @@ test('keeps provider baseline trusted when OAuth profile metadata changes for th
     assert.equal(otherAccountLoaded, null);
   });
 });
+
+test('stamps newly created upload resourceId on baseline before connection persists it', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    subject.state.providers = {
+      github: {
+        provider: 'github',
+        status: 'connected',
+        account: { id: 'gh-user-42' },
+        // Before the first upload completes, resourceId is still undefined on the connection.
+        resourceId: undefined,
+      },
+    };
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+
+    await saveConvergentProviderBaselineImpl.call(
+      subject,
+      { ...baselineRecord(state, NOW, 1), provider: 'github' as const },
+      { resourceId: 'gist-new-99' },
+    );
+
+    // persistProviderVerification then copies runtime.resourceId onto the connection.
+    subject.state.providers.github = {
+      ...subject.state.providers.github,
+      resourceId: 'gist-new-99',
+    };
+
+    const loaded = await loadConvergentProviderBaselineImpl.call(subject, 'github');
+    assert.equal(loaded?.remoteVersion, 1);
+  });
+});

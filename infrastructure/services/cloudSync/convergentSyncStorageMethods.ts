@@ -53,19 +53,27 @@ export function convergentProviderBaselineIdentityKey(provider: CloudProvider): 
   return `${SYNC_STORAGE_KEYS.CONVERGENT_PROVIDER_BASELINE}_${provider}:identity`;
 }
 
-function currentProviderIdentity(manager: any, provider: CloudProvider): string | null {
+function currentProviderIdentity(
+  manager: any,
+  provider: CloudProvider,
+  resourceIdOverride?: string | null,
+): string | null {
   const connection = manager?.state?.providers?.[provider];
   if (!connection) return null;
   return JSON.stringify({
     accountId: connection.account?.id ?? null,
     config: connection.config,
     credential: connection.credential,
-    resourceId: connection.resourceId,
+    resourceId: resourceIdOverride || connection.resourceId,
   });
 }
 
-async function providerIdentityHash(manager: any, provider: CloudProvider): Promise<string | null> {
-  const identity = currentProviderIdentity(manager, provider);
+async function providerIdentityHash(
+  manager: any,
+  provider: CloudProvider,
+  resourceIdOverride?: string | null,
+): Promise<string | null> {
+  const identity = currentProviderIdentity(manager, provider, resourceIdOverride);
   if (identity === null) return null;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -475,6 +483,7 @@ function decodeConvergentBaseline(
 export async function saveConvergentProviderBaselineImpl(
   this: any,
   baseline: ConvergentProviderBaselineV2,
+  options?: { resourceId?: string | null },
 ): Promise<void> {
   if (baseline.schemaVersion !== 2) throw new Error('Unsupported convergent baseline schema');
   assertValidConvergentSyncState(baseline.state);
@@ -484,7 +493,7 @@ export async function saveConvergentProviderBaselineImpl(
     state: canonicalizeConvergentSyncState(baseline.state),
   };
   if (isSyncBlobIdbAvailable()) {
-    const identity = await providerIdentityHash(this, baseline.provider);
+    const identity = await providerIdentityHash(this, baseline.provider, options?.resourceId);
     if (identity) {
       // Stamp the connection before the baseline so a later bucket/account
       // change can invalidate this trust anchor even if the released client

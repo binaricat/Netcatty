@@ -946,8 +946,11 @@ export class CloudSyncManager {
     this.notifyStateChange();
   }
 
-  async saveConvergentProviderBaseline(baseline: ConvergentProviderBaselineV2): Promise<void> {
-    return saveConvergentProviderBaselineImpl.call(this, baseline);
+  async saveConvergentProviderBaseline(
+    baseline: ConvergentProviderBaselineV2,
+    options?: { resourceId?: string | null },
+  ): Promise<void> {
+    return saveConvergentProviderBaselineImpl.call(this, baseline, options);
   }
 
   async loadConvergentProviderBaseline(
