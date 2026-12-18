@@ -73,10 +73,15 @@ function formatSyntheticEcho(command) {
 // such a line can't trick prompt-driven shell-kind selection.
 const POWERSHELL_PROMPT_PATTERN = /^(?:\[[^\]\r\n]+\]: )*PS(?:\s+\S.*)?>$/;
 
-// Default cmd.exe prompt (e.g. `C:\>`, `C:\Users\alice>`, `D:\data>`).
-// Drive letter + optional path + `>`. Rejects `C: >` (space before `>`) and
-// PowerShell's `PS C:\...>` (handled by POWERSHELL_PROMPT_PATTERN first).
-const CMD_PROMPT_PATTERN = /^[A-Za-z]:(?:\\[^<>"|]*)?>$/;
+// Default cmd.exe prompt (e.g. `C:\>`, `C:\Users\alice>`, `D:\data>`),
+// including Windows OpenSSH Server's default `[DOMAIN\]user@host ` prefix
+// (e.g. `administrator@HOST C:\Users\Administrator>`,
+// `CORP\alice@WIN-SRV01 D:\work>`) (#4850). Uses horizontal whitespace `[ \t]+`
+// between `user@host` and the drive letter so embedded newlines never match.
+// Rejects `C: >` (space before `>`), pending input after `>`, and PowerShell's
+// `PS C:\...>` (handled by POWERSHELL_PROMPT_PATTERN first).
+const CMD_PROMPT_PATTERN =
+  /^(?:(?:[^\s@\\/:<>|"]+\\)?[^\s@\\/:<>|"]+@[^\s@:\\/<>|"]+[ \t]+)?[A-Za-z]:(?:\\[^<>"|\r\n]*)?>$/;
 
 // Default login prompts, kept narrow so custom / fish / starship prompts do
 // not flip a Windows DefaultShell soft hint:
@@ -235,6 +240,11 @@ function isDefaultCmdPromptLine(line) {
   return CMD_PROMPT_PATTERN.test(String(line || "").replace(/\s+$/, ""));
 }
 
+// Optional bare leading 24-hour clock prefix (e.g. bash `\t ` -> `HH:MM:SS `),
+// stripped only for recognition so cached/returned prompts retain the visible
+// timestamp for freshness and pending-input checks (#4837).
+const LEADING_CLOCK_PREFIX_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d[ \t]+/;
+
 function stripLeadingDecorativeToken(line) {
   // Optional short decorative tokens, stripped only for recognition (#4354).
   return line.replace(/^\s*[^\s\w\p{L}\p{N}@:#$\\\/>\[\]().]{1,4}\s+/u, "");
@@ -245,7 +255,9 @@ function isDefaultPosixPromptLine(line) {
   // Optional virtualenv / conda / BT-panel style env name prefix: "(name) "
   // before the shell prompt. Recognition only; callers still return the full
   // prompt line so suffix matching sees the visible prefix (#3947).
-  let prompt = normalized.replace(/^\([^()\n\r]+\)\s+/, "");
+  let prompt = normalized
+    .replace(/^\([^()\n\r]+\)\s+/, "")
+    .replace(LEADING_CLOCK_PREFIX_PATTERN, "");
   // Check each candidate before stripping again: a glyph such as the
   // robbyrussell arrow may be part of the prompt itself (#4354).
   while (true) {
