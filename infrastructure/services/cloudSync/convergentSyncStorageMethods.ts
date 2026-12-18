@@ -57,7 +57,7 @@ function currentProviderIdentity(manager: any, provider: CloudProvider): string 
   const connection = manager?.state?.providers?.[provider];
   if (!connection) return null;
   return JSON.stringify({
-    account: connection.account,
+    accountId: connection.account?.id ?? null,
     config: connection.config,
     credential: connection.credential,
     resourceId: connection.resourceId,

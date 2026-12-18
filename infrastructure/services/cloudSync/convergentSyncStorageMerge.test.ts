@@ -708,3 +708,56 @@ test('fails key rotation when IndexedDB ciphertext is unreadable and no readable
     await assert.rejects(() => reencryptSyncStorageImpl.call(subject, currentKey, nextKey, newConfig));
   });
 });
+
+test('keeps provider baseline trusted when OAuth profile metadata changes for the same account ID', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    subject.state.providers = {
+      github: {
+        provider: 'github',
+        status: 'connected',
+        account: {
+          id: 'gh-user-42',
+          name: 'Original Name',
+          email: 'old@example.com',
+          avatarUrl: 'https://example.com/old.png',
+        },
+        resourceId: 'gist-123',
+      },
+    };
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+
+    await saveConvergentProviderBaselineImpl.call(subject, {
+      ...baselineRecord(state, NOW, 5),
+      provider: 'github' as const,
+    });
+
+    // Same account re-authenticates with updated profile metadata.
+    subject.state.providers.github = {
+      ...subject.state.providers.github,
+      account: {
+        id: 'gh-user-42',
+        name: 'Updated Name',
+        email: 'new@example.com',
+        avatarUrl: 'https://example.com/new.png',
+      },
+    };
+
+    const sameAccountLoaded = await loadConvergentProviderBaselineImpl.call(subject, 'github');
+    assert.equal(sameAccountLoaded?.remoteVersion, 5);
+
+    // Switching to a different account ID must still invalidate the baseline.
+    subject.state.providers.github = {
+      ...subject.state.providers.github,
+      account: {
+        id: 'gh-user-99',
+        name: 'Updated Name',
+      },
+    };
+
+    const otherAccountLoaded = await loadConvergentProviderBaselineImpl.call(subject, 'github');
+    assert.equal(otherAccountLoaded, null);
+  });
+});
