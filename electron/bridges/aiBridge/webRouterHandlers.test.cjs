@@ -60,11 +60,12 @@ test("runWebRouterSearch runs uvx with the allowlisted env and maps results", as
     maxResults: 2,
     env: { PATH: "/bin", OPENAI_API_KEY: "sk-test" },
     execFile,
+    getTempDir: () => "/netcatty-temp",
   });
   assert.deepEqual(result, { ok: true, results: [{ title: "A", url: "https://a.example", content: "a" }] });
   assert.equal(calls[0].cmd, "uvx");
   assert.deepEqual(calls[0].options.env, { PATH: "/bin" });
-  assert.equal(calls[0].options.cwd, require("node:os").tmpdir());
+  assert.equal(calls[0].options.cwd, "/netcatty-temp");
   assert.ok(calls[0].options.timeout > 0);
 });
 
@@ -139,4 +140,16 @@ test("the IPC handler checks the sender, validates input and uses the shell env"
   assert.deepEqual(calls[0].options.env, { PATH: "/login/bin" });
   assert.equal(calls[0].args[calls[0].args.indexOf("-n") + 1], "20");
   assert.deepEqual(calls[0].args.slice(-2), ["--", "q"]);
+});
+
+test("runWebRouterSearch fails closed when Netcatty's temp directory is unavailable", async () => {
+  let ran = false;
+  const result = await runWebRouterSearch({
+    query: "q", maxResults: 1, env: {},
+    execFile: () => { ran = true; },
+    getTempDir: () => { throw new Error("temp dir not owned by user /private/secret"); },
+  });
+  assert.equal(ran, false);
+  assert.equal(result.ok, false);
+  assert.doesNotMatch(result.error, /secret/);
 });

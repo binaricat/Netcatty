@@ -11,7 +11,7 @@
  */
 
 const { execFile: defaultExecFile } = require("node:child_process");
-const os = require("node:os");
+const tempDirBridge = require("../tempDirBridge.cjs");
 
 const WEBROUTER_PACKAGE = "webrouter>=0.19,<0.20";
 const UVX_COMMAND = "uvx";
@@ -67,13 +67,20 @@ function parseWebRouterOutput(stdout) {
     }));
 }
 
-function runWebRouterSearch({ query, maxResults, env, execFile = defaultExecFile }) {
+function runWebRouterSearch({ query, maxResults, env, execFile = defaultExecFile, getTempDir = tempDirBridge.getTempDir }) {
   return new Promise((resolve) => {
+    // Run from Netcatty's temp directory, not the app or a project, so the child never starts next to a .env file.
+    let cwd;
+    try {
+      cwd = getTempDir();
+    } catch {
+      resolve({ ok: false, error: ERROR_FAILED });
+      return;
+    }
     execFile(
       UVX_COMMAND,
       webRouterArgs(query, maxResults),
-      // Run from the temp directory, not the app or a project, so the child never starts next to a .env file.
-      { cwd: os.tmpdir(), env: webRouterEnv(env), timeout: WEBROUTER_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+      { cwd, env: webRouterEnv(env), timeout: WEBROUTER_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
       (error, stdout) => {
         if (error) {
           if (error.code === "ENOENT") {
