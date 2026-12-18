@@ -668,3 +668,136 @@ test("reconcilePendingCancellationRollbackImpl reconciles newer localStorage mar
   assert.equal(kvStore.has(markerKey), false, "newer localStorage marker must be cleared after recovery");
   assert.equal(await idbGetSyncBlob(markerKey), null, "stale IndexedDB marker must also be cleared");
 });
+
+test("rollbackCancelledProviderBaseImpl preserves lower-timestamp cancellation marker alongside older higher-timestamp marker", async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const markerKey = "netcatty.sync.pendingCancelRollback.github";
+  // Existing older marker with higher payload syncedAt (300)
+  await idbPutSyncBlob(markerKey, JSON.stringify({
+    writtenSyncedAt: 300,
+    hasPrevBase: false,
+    prevSyncedAt: null,
+  }));
+
+  const lowerTsBase = { ...payload("remote-200"), syncedAt: 200 };
+  let storedBase: SyncPayload | null = lowerTsBase;
+  const kvStore = new Map<string, unknown>([
+    [markerKey, { writtenSyncedAt: 300, hasPrevBase: false, prevSyncedAt: null }],
+    ["base:github", "encoded-base-200"],
+  ]);
+
+  // Simulate rollback failure on the newer cancellation that wrote baseline 200
+  const failingManager = {
+    state: {
+      securityState: "UNLOCKED",
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    loadSyncBase: async () => storedBase,
+    saveSyncBase: async () => { throw new Error("IDB busy"); },
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    removeFromStorage: (key: string) => {
+      if (key === "base:github") {
+        throw new Error("Simulated rollback clear failure");
+      }
+      kvStore.delete(key);
+    },
+    clearSyncAnchor: () => {},
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  const outcome = await rollbackCancelledProviderBaseImpl.call(failingManager as never, {
+    provider: "github",
+    prevBase: null,
+    writtenBase: lowerTsBase,
+    initialConnection: { provider: "github", status: "connected", resourceId: "gist-1" } as never,
+    resourceId: "gist-1",
+  });
+  assert.equal(outcome.ok, false);
+
+  // After restart, recovery must reconcile baseline 200 and prune stale 300
+  const clearedAnchors: string[] = [];
+  const restartedManager = {
+    state: {
+      securityState: "UNLOCKED",
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    loadSyncBase: async () => storedBase,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    removeFromStorage: (key: string) => {
+      kvStore.delete(key);
+      if (key === "base:github") storedBase = null;
+    },
+    clearSyncAnchor: (provider: string) => { clearedAnchors.push(provider); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  await reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github");
+  assert.equal(storedBase, null, "must reconcile lower-timestamp baseline 200 rather than letting 300 shadow it");
+  assert.deepEqual(clearedAnchors, ["github"]);
+  assert.equal(kvStore.has(markerKey), false);
+  assert.equal(await idbGetSyncBlob(markerKey), null);
+});
+
+test("reconcilePendingCancellationRollbackImpl re-reads and reconciles a new marker recorded during snapshot load conflict", async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const markerKey = "netcatty.sync.pendingCancelRollback.github";
+  const preMergeBase = { ...payload("ancestral-100"), syncedAt: 100 };
+  const initialCancelled = { ...payload("cancelled-200"), syncedAt: 200 };
+  const peerNewCancelled = { ...payload("peer-cancelled-300"), syncedAt: 300 };
+  let storedBase: SyncPayload | null = initialCancelled;
+  const clearedAnchors: string[] = [];
+  const kvStore = new Map<string, unknown>([
+    [markerKey, { writtenSyncedAt: 200, hasPrevBase: true, prevSyncedAt: 100 }],
+    ["base:github", "encoded-base-200"],
+  ]);
+
+  const restartedManager = {
+    state: {
+      securityState: "UNLOCKED",
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    loadSyncBase: async () => storedBase,
+    saveSyncBase: async (incoming: SyncPayload) => { storedBase = incoming; },
+    loadSyncSnapshots: async () => {
+      // Simulate a peer window recovering 200, writing a new cancelled baseline
+      // 300, and recording marker 300 while we awaited loadSyncSnapshots().
+      storedBase = peerNewCancelled;
+      kvStore.set("base:github", "encoded-base-300");
+      kvStore.set(markerKey, {
+        markers: [
+          { writtenSyncedAt: 200, hasPrevBase: true, prevSyncedAt: 100 },
+          { writtenSyncedAt: 300, hasPrevBase: false, prevSyncedAt: null },
+        ],
+      });
+      return [{ id: "snap-1", timestamp: 150, payload: preMergeBase }];
+    },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    removeFromStorage: (key: string) => {
+      kvStore.delete(key);
+      if (key === "base:github") storedBase = null;
+    },
+    clearSyncAnchor: (provider: string) => { clearedAnchors.push(provider); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  await reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github");
+  assert.equal(storedBase, null, "must re-read and reconcile peer window's newly recorded marker 300");
+  assert.deepEqual(clearedAnchors, ["github"]);
+  assert.equal(kvStore.has(markerKey), false);
+});

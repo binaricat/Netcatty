@@ -128,45 +128,93 @@ function getPendingRollbackMap(manager: any): Map<CloudProvider, PendingCancella
   return manager.pendingCancellationRollbacks;
 }
 
+const MAX_PENDING_ROLLBACK_MARKERS = 8;
+
+interface PersistedPendingRollbackMarker {
+  writtenSyncedAt: number;
+  hasPrevBase?: boolean;
+  prevSyncedAt?: number | null;
+}
+
+function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMarker[] {
+  let value = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!value || typeof value !== 'object') return [];
+  const record = value as {
+    writtenSyncedAt?: unknown;
+    hasPrevBase?: unknown;
+    prevSyncedAt?: unknown;
+    markers?: unknown;
+  };
+  const candidates = Array.isArray(record.markers) ? record.markers : [record];
+  const bySyncedAt = new Map<number, PersistedPendingRollbackMarker>();
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as {
+      writtenSyncedAt?: unknown;
+      hasPrevBase?: unknown;
+      prevSyncedAt?: unknown;
+    };
+    if (typeof entry.writtenSyncedAt !== 'number') continue;
+    bySyncedAt.set(entry.writtenSyncedAt, {
+      writtenSyncedAt: entry.writtenSyncedAt,
+      hasPrevBase: typeof entry.hasPrevBase === 'boolean' ? entry.hasPrevBase : undefined,
+      prevSyncedAt: typeof entry.prevSyncedAt === 'number' || entry.prevSyncedAt === null ? entry.prevSyncedAt : undefined,
+    });
+  }
+  return Array.from(bySyncedAt.values());
+}
+
+function mergePendingRollbackMarker(
+  existing: readonly PersistedPendingRollbackMarker[],
+  incoming: PersistedPendingRollbackMarker,
+): PersistedPendingRollbackMarker[] {
+  const merged = existing.filter((m) => m.writtenSyncedAt !== incoming.writtenSyncedAt);
+  merged.push(incoming);
+  if (merged.length > MAX_PENDING_ROLLBACK_MARKERS) {
+    return merged.slice(merged.length - MAX_PENDING_ROLLBACK_MARKERS);
+  }
+  return merged;
+}
+
+function serializePendingRollbackMarkers(
+  markers: readonly PersistedPendingRollbackMarker[],
+): { markers: PersistedPendingRollbackMarker[] } {
+  return { markers: [...markers] };
+}
+
 async function recordPendingRollback(
   manager: any,
   provider: CloudProvider,
   entry: PendingCancellationRollback,
 ): Promise<void> {
-  const existingInMemory = manager.pendingCancellationRollbacks instanceof Map
-    ? (manager.pendingCancellationRollbacks.get(provider) as PendingCancellationRollback | undefined)
-    : undefined;
-  if (!existingInMemory || existingInMemory.writtenBase.syncedAt <= entry.writtenBase.syncedAt) {
-    getPendingRollbackMap(manager).set(provider, entry);
-  }
+  getPendingRollbackMap(manager).set(provider, entry);
   const storageKey = pendingRollbackStorageKey(provider);
-  const marker = {
+  const marker: PersistedPendingRollbackMarker = {
     writtenSyncedAt: entry.writtenBase.syncedAt,
     hasPrevBase: entry.prevBase !== null,
     prevSyncedAt: entry.prevBase?.syncedAt ?? null,
   };
   let savedToLocalStorage = false;
   try {
-    const existingLegacy = manager.loadFromStorage?.(storageKey) as { writtenSyncedAt?: number } | null | undefined;
-    if (
-      existingLegacy
-      && typeof existingLegacy === 'object'
-      && typeof existingLegacy.writtenSyncedAt === 'number'
-      && existingLegacy.writtenSyncedAt > marker.writtenSyncedAt
-    ) {
-      // Preserve a newer recovery marker recorded by a peer window.
-      savedToLocalStorage = true;
-    } else {
-      savedToLocalStorage = manager.saveToStorage?.(storageKey, marker) !== false;
-    }
+    const existingLegacy = parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey));
+    const nextLegacy = mergePendingRollbackMarker(existingLegacy, marker);
+    savedToLocalStorage = manager.saveToStorage?.(
+      storageKey,
+      serializePendingRollbackMarkers(nextLegacy),
+    ) !== false;
   } catch {
     savedToLocalStorage = false;
   }
-  // Persist durably in IndexedDB alongside the baseline using monotonic CAS
-  // with bounded retry so a full localStorage cannot lose restart recovery
-  // intent, an older rollback can never overwrite a newer peer window's
-  // marker, and a newer marker still wins if an older marker lands between
-  // pre-read and CAS write.
+  // Persist durably in IndexedDB alongside the baseline using CAS-merged sets
+  // so overlapping cancellations (even with decreasing remote payload
+  // timestamps) never discard each other's recovery intent.
   if (isSyncBlobIdbAvailable()) {
     const MAX_CAS_ATTEMPTS = 4;
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
@@ -179,27 +227,14 @@ async function recordPendingRollback(
         }
         break;
       }
-      if (typeof existingEncoded === 'string') {
-        try {
-          const parsed = JSON.parse(existingEncoded) as { writtenSyncedAt?: number };
-          if (
-            parsed
-            && typeof parsed === 'object'
-            && typeof parsed.writtenSyncedAt === 'number'
-            && parsed.writtenSyncedAt >= marker.writtenSyncedAt
-          ) {
-            return;
-          }
-        } catch {
-          // Malformed existing marker can be replaced.
-        }
-      }
+      const existingMarkers = parsePendingRollbackMarkers(existingEncoded);
+      const nextMarkers = mergePendingRollbackMarker(existingMarkers, marker);
       try {
         await commitSyncBaseline(
           [{
             key: storageKey,
             expected: existingEncoded,
-            value: JSON.stringify(marker),
+            value: JSON.stringify(serializePendingRollbackMarkers(nextMarkers)),
           }],
           () => {},
         );
@@ -229,12 +264,18 @@ async function clearPendingRollback(
   }
   const storageKey = pendingRollbackStorageKey(provider);
   try {
-    const legacy = manager.loadFromStorage?.(storageKey) as { writtenSyncedAt?: number } | null | undefined;
-    if (
-      expectedWrittenSyncedAt === undefined
-      || (legacy && typeof legacy === 'object' && legacy.writtenSyncedAt === expectedWrittenSyncedAt)
-    ) {
+    if (expectedWrittenSyncedAt === undefined) {
       manager.removeFromStorage?.(storageKey);
+    } else {
+      const existingLegacy = parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey));
+      if (existingLegacy.some((m) => m.writtenSyncedAt === expectedWrittenSyncedAt)) {
+        const remaining = existingLegacy.filter((m) => m.writtenSyncedAt !== expectedWrittenSyncedAt);
+        if (remaining.length === 0) {
+          manager.removeFromStorage?.(storageKey);
+        } else {
+          manager.saveToStorage?.(storageKey, serializePendingRollbackMarkers(remaining));
+        }
+      }
     }
   } catch {
     // Ignore cleanup errors.
@@ -243,31 +284,42 @@ async function clearPendingRollback(
     if (expectedWrittenSyncedAt === undefined) {
       await deleteSyncBlobsFromIdb([storageKey]);
     } else {
-      try {
-        const encoded = await idbGetSyncBlob(storageKey);
-        if (typeof encoded === 'string') {
-          const parsed = JSON.parse(encoded) as { writtenSyncedAt?: number };
-          if (parsed && typeof parsed === 'object' && parsed.writtenSyncedAt === expectedWrittenSyncedAt) {
-            await deleteSyncBlobIfExpected(storageKey, encoded, () => {});
+      const MAX_CAS_ATTEMPTS = 4;
+      for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
+        try {
+          const encoded = await idbGetSyncBlob(storageKey);
+          if (typeof encoded !== 'string') break;
+          const existingMarkers = parsePendingRollbackMarkers(encoded);
+          if (!existingMarkers.some((m) => m.writtenSyncedAt === expectedWrittenSyncedAt)) {
+            break;
           }
+          const remaining = existingMarkers.filter((m) => m.writtenSyncedAt !== expectedWrittenSyncedAt);
+          if (remaining.length === 0) {
+            await deleteSyncBlobIfExpected(storageKey, encoded, () => {});
+          } else {
+            await commitSyncBaseline(
+              [{
+                key: storageKey,
+                expected: encoded,
+                value: JSON.stringify(serializePendingRollbackMarkers(remaining)),
+              }],
+              () => {},
+            );
+          }
+          break;
+        } catch {
+          // Retry on CAS mismatch; ignore transient cleanup errors so a peer's
+          // concurrently added marker is never clobbered.
         }
-      } catch {
-        // Ignore CAS mismatch or transient cleanup error; never delete a newer marker.
       }
     }
   }
 }
 
-interface PersistedPendingRollbackMarker {
-  writtenSyncedAt: number;
-  hasPrevBase?: boolean;
-  prevSyncedAt?: number | null;
-}
-
 /**
  * Read pending rollback markers from BOTH IndexedDB and localStorage,
- * returning all distinct valid markers sorted newest-first so a stale marker
- * in one store can never shadow a newer recovery intent in the other.
+ * returning the deduplicated union of all valid markers so neither store can
+ * shadow recovery intent recorded in the other.
  */
 async function readPersistedPendingRollbackMarkers(
   manager: any,
@@ -281,41 +333,18 @@ async function readPersistedPendingRollbackMarkers(
     // durable marker exists only in IndexedDB, so an unreadable IDB must fail
     // closed rather than reporting confirmed absence.
     const encoded = await idbGetSyncBlob(storageKey);
-    if (typeof encoded === 'string') {
-      try {
-        const parsed = JSON.parse(encoded) as {
-          writtenSyncedAt?: number;
-          hasPrevBase?: boolean;
-          prevSyncedAt?: number | null;
-        };
-        if (parsed && typeof parsed === 'object' && typeof parsed.writtenSyncedAt === 'number') {
-          bySyncedAt.set(parsed.writtenSyncedAt, {
-            writtenSyncedAt: parsed.writtenSyncedAt,
-            hasPrevBase: parsed.hasPrevBase,
-            prevSyncedAt: parsed.prevSyncedAt,
-          });
-        }
-      } catch {
-        // Malformed marker falls through to legacy check.
-      }
+    for (const marker of parsePendingRollbackMarkers(encoded)) {
+      bySyncedAt.set(marker.writtenSyncedAt, marker);
     }
   }
 
-  const legacy = manager.loadFromStorage?.(storageKey) as
-    | { writtenSyncedAt?: number; hasPrevBase?: boolean; prevSyncedAt?: number | null }
-    | null
-    | undefined;
-  if (legacy && typeof legacy === 'object' && typeof legacy.writtenSyncedAt === 'number') {
-    if (!bySyncedAt.has(legacy.writtenSyncedAt)) {
-      bySyncedAt.set(legacy.writtenSyncedAt, {
-        writtenSyncedAt: legacy.writtenSyncedAt,
-        hasPrevBase: legacy.hasPrevBase,
-        prevSyncedAt: legacy.prevSyncedAt,
-      });
+  for (const marker of parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey))) {
+    if (!bySyncedAt.has(marker.writtenSyncedAt)) {
+      bySyncedAt.set(marker.writtenSyncedAt, marker);
     }
   }
 
-  return Array.from(bySyncedAt.values()).sort((a, b) => b.writtenSyncedAt - a.writtenSyncedAt);
+  return Array.from(bySyncedAt.values());
 }
 
 /**
@@ -511,18 +540,19 @@ export async function reconcilePendingCancellationRollbackImpl(
     // newer deferred cancellation rollback after superseding our in-memory one.
   }
 
-  let persistedMarkers: PersistedPendingRollbackMarker[];
-  try {
-    persistedMarkers = await readPersistedPendingRollbackMarkers(this, provider);
-  } catch (markerError) {
-    const detail = markerError instanceof Error ? markerError.message : String(markerError);
-    throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
-  }
-  if (persistedMarkers.length === 0) {
-    return;
-  }
+  const MAX_RECONCILE_ROUNDS = 8;
+  for (let round = 0; round < MAX_RECONCILE_ROUNDS; round += 1) {
+    let persistedMarkers: PersistedPendingRollbackMarker[];
+    try {
+      persistedMarkers = await readPersistedPendingRollbackMarkers(this, provider);
+    } catch (markerError) {
+      const detail = markerError instanceof Error ? markerError.message : String(markerError);
+      throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
+    }
+    if (persistedMarkers.length === 0) {
+      return;
+    }
 
-  for (const persistedMarker of persistedMarkers) {
     const key = this.state?.unlockedKey?.derivedKey;
     let currentBase: SyncPayload | null;
     let inspectedRaw: { storageKey: string; idb: string | null; legacy: unknown; encoded: string | null } | null = null;
@@ -539,121 +569,140 @@ export async function reconcilePendingCancellationRollbackImpl(
       const detail = readError instanceof Error ? readError.message : String(readError);
       throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
     }
-    if (currentBase && currentBase.syncedAt === persistedMarker.writtenSyncedAt) {
-      if (persistedMarker.hasPrevBase === false) {
-        if (key && inspectedRaw) {
-          // Guard no-ancestor deletion via CAS against the exact inspected raw
-          // record so a peer window's newer baseline committed during decryption
-          // is never deleted.
-          try {
-            await deleteSyncBlobIfExpected(inspectedRaw.storageKey, inspectedRaw.idb, () => {
+
+    const persistedMarker = currentBase
+      ? persistedMarkers.find((m) => m.writtenSyncedAt === currentBase!.syncedAt)
+      : undefined;
+
+    if (!persistedMarker) {
+      for (const stale of persistedMarkers) {
+        await clearPendingRollback(this, provider, stale.writtenSyncedAt);
+      }
+      // Loop to re-read both stores in case a peer window recorded a new
+      // recovery marker concurrently while we checked the baseline.
+      continue;
+    }
+
+    if (persistedMarker.hasPrevBase === false) {
+      if (key && inspectedRaw) {
+        // Guard no-ancestor deletion via CAS against the exact inspected raw
+        // record so a peer window's newer baseline committed during decryption
+        // is never deleted.
+        try {
+          await deleteSyncBlobIfExpected(inspectedRaw.storageKey, inspectedRaw.idb, () => {
+            if (this.state?.unlockedKey?.derivedKey !== key) {
+              throw new Error('Sync base encryption key changed during restart recovery');
+            }
+            if ((this.loadFromStorage?.(inspectedRaw!.storageKey) ?? null) !== inspectedRaw!.legacy) {
+              throw new Error('Legacy sync baseline changed during restart recovery');
+            }
+          });
+          if (inspectedRaw.legacy !== null && (this.loadFromStorage?.(inspectedRaw.storageKey) ?? null) === inspectedRaw.legacy) {
+            this.removeFromStorage?.(inspectedRaw.storageKey);
+          }
+          if (typeof this.convergentProviderBaselineKey === 'function') {
+            const convKey = this.convergentProviderBaselineKey(provider);
+            if (isSyncBlobIdbAvailable()) {
+              await idbDeleteSyncBlobs([convKey]);
+            }
+            this.removeFromStorage?.(convKey);
+          }
+          this.clearSyncAnchor?.(provider);
+        } catch (casError) {
+          const latestBase = await readSyncBaseStrict(this, provider);
+          if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
+            // Re-read both stores on next round to catch any new marker recorded
+            // alongside the peer window's baseline change.
+            continue;
+          }
+          throw casError;
+        }
+      } else {
+        const latestBase = await readSyncBaseStrict(this, provider);
+        if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+          await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
+          continue;
+        }
+        await clearProviderMergeStateStrict(this, provider);
+      }
+    } else {
+      // Preserve the pre-merge ancestral baseline across restarts by restoring
+      // it from the encrypted snapshot history written by saveSyncBaseImpl.
+      // Never delete the baseline and fall back to a no-base merge that could
+      // overwrite unapplied remote field edits with local values.
+      const snapshots = typeof this.loadSyncSnapshots === 'function'
+        ? await this.loadSyncSnapshots(provider)
+        : [];
+      const matchingSnapshot = Array.isArray(snapshots)
+        ? snapshots.find((entry: SyncSnapshotEntry) => (
+            entry?.payload
+            && (persistedMarker.prevSyncedAt == null || entry.payload.syncedAt === persistedMarker.prevSyncedAt)
+          ))
+        : undefined;
+      if (!matchingSnapshot?.payload) {
+        throw new Error(
+          'Cannot sync until interrupted cancellation rollback recovers: previous baseline snapshot is unavailable',
+        );
+      }
+      if (key && inspectedRaw) {
+        // Bind restoration via CAS to the exact baseline inspected before
+        // awaiting loadSyncSnapshots so a newer baseline committed by a peer
+        // window during the await is never overwritten.
+        try {
+          const encryptedPrev = await encryptLocalStorageValue(matchingSnapshot.payload, key);
+          await commitSyncBaseline(
+            [{
+              key: inspectedRaw.storageKey,
+              expected: inspectedRaw.idb,
+              value: encryptedPrev,
+            }],
+            () => {
               if (this.state?.unlockedKey?.derivedKey !== key) {
                 throw new Error('Sync base encryption key changed during restart recovery');
               }
               if ((this.loadFromStorage?.(inspectedRaw!.storageKey) ?? null) !== inspectedRaw!.legacy) {
                 throw new Error('Legacy sync baseline changed during restart recovery');
               }
-            });
-            if (inspectedRaw.legacy !== null && (this.loadFromStorage?.(inspectedRaw.storageKey) ?? null) === inspectedRaw.legacy) {
-              this.removeFromStorage?.(inspectedRaw.storageKey);
-            }
-            if (typeof this.convergentProviderBaselineKey === 'function') {
-              const convKey = this.convergentProviderBaselineKey(provider);
-              if (isSyncBlobIdbAvailable()) {
-                await idbDeleteSyncBlobs([convKey]);
+            },
+          );
+          if (inspectedRaw.legacy !== null && inspectedRaw.legacy === inspectedRaw.encoded) {
+            try {
+              if (this.loadFromStorage?.(inspectedRaw.storageKey) === inspectedRaw.legacy) {
+                this.removeFromStorage?.(inspectedRaw.storageKey);
               }
-              this.removeFromStorage?.(convKey);
+            } catch {
+              // Ignore legacy cleanup errors after IDB CAS commit succeeded.
             }
-            this.clearSyncAnchor?.(provider);
-          } catch (casError) {
-            const latestBase = await readSyncBaseStrict(this, provider);
-            if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
-              await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
-              continue;
-            }
-            throw casError;
           }
-        } else {
+          this.clearSyncAnchor?.(provider);
+        } catch (casError) {
           const latestBase = await readSyncBaseStrict(this, provider);
           if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+            // Peer window committed a different baseline while we loaded
+            // snapshots; prune this superseded marker and re-read both stores
+            // on the next round so any newly recorded marker is reconciled.
             await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
             continue;
           }
-          await clearProviderMergeStateStrict(this, provider);
+          throw casError;
         }
       } else {
-        // Preserve the pre-merge ancestral baseline across restarts by restoring
-        // it from the encrypted snapshot history written by saveSyncBaseImpl.
-        // Never delete the baseline and fall back to a no-base merge that could
-        // overwrite unapplied remote field edits with local values.
-        const snapshots = typeof this.loadSyncSnapshots === 'function'
-          ? await this.loadSyncSnapshots(provider)
-          : [];
-        const matchingSnapshot = Array.isArray(snapshots)
-          ? snapshots.find((entry: SyncSnapshotEntry) => (
-              entry?.payload
-              && (persistedMarker.prevSyncedAt == null || entry.payload.syncedAt === persistedMarker.prevSyncedAt)
-            ))
-          : undefined;
-        if (!matchingSnapshot?.payload) {
-          throw new Error(
-            'Cannot sync until interrupted cancellation rollback recovers: previous baseline snapshot is unavailable',
-          );
+        const latestBase = await readSyncBaseStrict(this, provider);
+        if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+          await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
+          continue;
         }
-        if (key && inspectedRaw) {
-          // Bind restoration via CAS to the exact baseline inspected before
-          // awaiting loadSyncSnapshots so a newer baseline committed by a peer
-          // window during the await is never overwritten.
-          try {
-            const encryptedPrev = await encryptLocalStorageValue(matchingSnapshot.payload, key);
-            await commitSyncBaseline(
-              [{
-                key: inspectedRaw.storageKey,
-                expected: inspectedRaw.idb,
-                value: encryptedPrev,
-              }],
-              () => {
-                if (this.state?.unlockedKey?.derivedKey !== key) {
-                  throw new Error('Sync base encryption key changed during restart recovery');
-                }
-                if ((this.loadFromStorage?.(inspectedRaw!.storageKey) ?? null) !== inspectedRaw!.legacy) {
-                  throw new Error('Legacy sync baseline changed during restart recovery');
-                }
-              },
-            );
-            if (inspectedRaw.legacy !== null && inspectedRaw.legacy === inspectedRaw.encoded) {
-              try {
-                if (this.loadFromStorage?.(inspectedRaw.storageKey) === inspectedRaw.legacy) {
-                  this.removeFromStorage?.(inspectedRaw.storageKey);
-                }
-              } catch {
-                // Ignore legacy cleanup errors after IDB CAS commit succeeded.
-              }
-            }
-            this.clearSyncAnchor?.(provider);
-          } catch (casError) {
-            const latestBase = await readSyncBaseStrict(this, provider);
-            if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
-              // Peer window committed a newer baseline while we loaded snapshots;
-              // preserve its newer baseline and anchor untouched.
-              await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
-              continue;
-            }
-            throw casError;
-          }
-        } else {
-          const latestBase = await readSyncBaseStrict(this, provider);
-          if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
-            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
-            continue;
-          }
-          await this.saveSyncBase(matchingSnapshot.payload, provider);
-          this.clearSyncAnchor?.(provider);
-        }
+        await this.saveSyncBase(matchingSnapshot.payload, provider);
+        this.clearSyncAnchor?.(provider);
       }
     }
     await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
   }
+
+  throw new Error(
+    'Cannot sync until interrupted cancellation rollback recovers: concurrent recovery contention',
+  );
 }
 
 class ProviderConnectionChangedDuringSyncError extends Error {}
