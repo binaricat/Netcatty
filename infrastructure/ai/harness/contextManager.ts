@@ -43,6 +43,8 @@ export interface PrepareTurnContextInput {
   compressForRequestTooLargeRetry?: boolean;
   maxToolResultChars?: number;
   summarize?: (messagesToSummarize: ModelMessage[]) => Promise<string>;
+  /** The current archive is created during summarization, and may already have been evicted. */
+  getArchiveReference?: () => string | undefined;
   onEvent?: AgentEventListener;
   sessionId?: string;
   chatSessionId?: string;
@@ -111,7 +113,7 @@ function applyTypedMessageCompression(
   return { messages: compressed.messages, didAdjust: compressed.didAdjust };
 }
 
-function buildReinjectionMessages(reinjection?: PostCompactReinjection): ModelMessage[] {
+function buildReinjectionMessages(reinjection?: PostCompactReinjection, archiveReference?: string): ModelMessage[] {
   if (!reinjection) return [];
   const lines: string[] = ['[Netcatty session context — preserved after compaction]'];
   if (reinjection.permissionMode) {
@@ -129,6 +131,7 @@ function buildReinjectionMessages(reinjection?: PostCompactReinjection): ModelMe
   if (reinjection.pendingToolHandleIds?.length) {
     lines.push(`Unresolved tool output handles: ${reinjection.pendingToolHandleIds.join(', ')}`);
   }
+  if (archiveReference) lines.push(archiveReference);
   if (lines.length <= 1) return [];
   return [{
     role: 'user',
@@ -279,15 +282,38 @@ export async function prepareTurnContext(
       messages: reinjection,
       providerId: input.providerId,
     }).tokens;
-    const finalGuard = applyStepBudgetGuard(working, {
+    const budget = {
       contextWindow,
-      reservedTokens: (input.reservedTokens ?? 0) + reinjectionTokens,
+      reservedTokens: input.reservedTokens ?? 0,
       maxOutputTokens,
       providerId: input.providerId,
+    };
+    const guard = {
+      ...budget,
+      reservedTokens: budget.reservedTokens + reinjectionTokens,
       protectRecentMessages: protectRecent,
-    });
-    working = [...reinjection, ...finalGuard.messages];
-    didAdjust = didAdjust || finalGuard.didAdjust;
+    };
+    let fitted: ModelMessage[] | undefined;
+    if (didLlmSummarize && shouldCompactByBudget({ ...guard, messages: working })) {
+      const splitAt = findSafeCompactionSplitIndex(working, protectRecent);
+      // Try the summary and acknowledgement first, then just the current
+      // archive reference. Never resume halfway through a tool loop.
+      const fitPrefix = (prefix: ModelMessage[]) => {
+        for (let start = splitAt; start < working.length; start++) {
+          if (working[start].role !== 'user') continue;
+          const candidate = [...prefix, ...working.slice(start)];
+          if (shouldCompactByBudget({ ...budget, messages: candidate })) continue;
+          retainedTailCount = working.length - start;
+          return candidate;
+        }
+      };
+      fitted = fitPrefix([...reinjection, ...working.slice(0, splitAt)]);
+      if (!fitted) {
+        const reference = input.getArchiveReference?.();
+        if (reference) fitted = fitPrefix(buildReinjectionMessages(input.reinjection, reference));
+      }
+    }
+    working = fitted ?? [...reinjection, ...applyStepBudgetGuard(working, guard).messages];
   }
 
   const tokensAfter = estimateModelMessagesTokensWithKind({
