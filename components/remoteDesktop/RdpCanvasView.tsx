@@ -39,6 +39,7 @@ import {
 import { cn } from '../../lib/utils';
 import { toast } from '../ui/toast';
 import { RdpAudioPlayer, type RdpAudioMessage } from './rdpAudioPlayer';
+import { createRdpCursorStyleHandler } from './rdpCursor';
 import {
   createRdpLockKeySynchronizer,
   dispatchRdpKeyboardInput,
@@ -1100,6 +1101,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     // Connect IronRDP WASM session
     useEffect(() => {
       let disposed = false;
+      const cursorStyleHandler = createRdpCursorStyleHandler(setCursorCss);
       const pendingDownloads = pendingDownloadsRef.current;
       const uploadedHighWater = uploadedHighWaterByIndexRef.current;
       const audioPlayer = rdpConfig.audioEnabled
@@ -1195,16 +1197,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             hotspotY?: number,
           ) => {
             if (disposed) return;
-            if (cursorKind === 'hidden') {
-              setCursorCss('none');
-            } else if (cursorKind === 'url' && cursorData) {
-              const hx = Number.isFinite(hotspotX) ? Math.round(hotspotX!) : 0;
-              const hy = Number.isFinite(hotspotY) ? Math.round(hotspotY!) : 0;
-              const wrapped = cursorData.startsWith('url(') ? cursorData : `url("${cursorData}")`;
-              setCursorCss(`${wrapped} ${hx} ${hy}, auto`);
-            } else {
-              setCursorCss('default');
-            }
+            cursorStyleHandler.handleCursorStyle(cursorKind, cursorData, hotspotX, hotspotY);
           });
 
         if (cleanDomain) {
@@ -1754,6 +1747,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
       return () => {
         disposed = true;
+        cursorStyleHandler.dispose();
         window.clearTimeout(startTimer);
         const session = sessionRef.current;
         sessionRef.current = null;
