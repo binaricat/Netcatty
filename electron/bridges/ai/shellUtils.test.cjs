@@ -2224,3 +2224,80 @@ test("Kali visible readiness recovers after bash and zsh erase the last characte
   assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "text\r\n└─$ a\b\x1b[K" }), "");
   assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "busy\r\n\x1bPuser@host:~$ \x1b\\" }), "");
 });
+
+test("leading HH:MM:SS clock prompts with ANSI and OSC title are recognized and preserve timestamp (#4837)", () => {
+  const renderClockPrompt = (clock, suffix = "") =>
+    `\x1b[96m${clock}\x1b[0m \x1b]0;box@hostname: ~\x07`
+    + `\x1b[01;32mbox@hostname\x1b[00m\x1b[01;33m(main)\x1b[00m:`
+    + `\x1b[01;34m~\x1b[00m$${suffix}`;
+
+  const rawPrompt = renderClockPrompt("16:39:45");
+  const visiblePrompt = "16:39:45 box@hostname(main):~$";
+  assert.equal(stripAnsi(rawPrompt), visiblePrompt);
+  assert.equal(isDefaultPosixPromptLine(visiblePrompt), true);
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${rawPrompt}`), visiblePrompt);
+
+  const session = {};
+  trackSessionIdlePrompt(session, `welcome\r\n${rawPrompt}`);
+  assert.equal(session.lastIdlePrompt, visiblePrompt);
+  assert.equal(getFreshIdlePrompt(session), visiblePrompt);
+  assert.equal(getVisibleIdlePrompt(session), visiblePrompt);
+
+  // Changing clock after command execution is recognized and caches the new timestamp.
+  const nextRawPrompt = renderClockPrompt("16:40:12", " ");
+  const nextVisiblePrompt = "16:40:12 box@hostname(main):~$ ";
+  trackSessionIdlePrompt(session, `pwd\r\n/home/box\r\n${nextRawPrompt}`);
+  assert.equal(session.lastIdlePrompt, nextVisiblePrompt);
+  assert.equal(getFreshIdlePrompt(session), nextVisiblePrompt);
+  assert.equal(getVisibleIdlePrompt(session), nextVisiblePrompt);
+
+  // Freshness compares the full visible line including the timestamp.
+  assert.equal(
+    getFreshIdlePrompt({
+      lastIdlePrompt: "16:39:45 box@hostname(main):~$ ",
+      _promptTrackTail: nextRawPrompt,
+    }),
+    "",
+  );
+
+  // Pending input after the timestamped prompt is NOT idle.
+  trackSessionIdlePrompt(session, "ls");
+  assert.equal(getFreshIdlePrompt(session), "");
+  assert.equal(getVisibleIdlePrompt(session), "");
+});
+
+test("leading HH:MM:SS clock recognition stays bounded and keeps ordinary prompts unchanged (#4837)", () => {
+  for (const prompt of [
+    "00:00:00 user@host:~$",
+    "23:59:59\tuser@host(main):~$ ",
+    "(venv) 16:39:45 box@hostname(main):~$ ",
+    "box@hostname(main):~$",
+    "user@host:~$ ",
+    "[opc@host ~]$ ",
+    "localhost:~# ",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(prompt), true, prompt);
+    assert.equal(extractTrailingIdlePrompt(`ok\r\n${prompt}`), prompt, prompt);
+  }
+
+  for (const line of [
+    "16:39:45 box@hostname(main):~$ ls",
+    "16:39:45 box@hostname(main):~$ echo hi",
+    "box@hostname(main):~$ ls",
+    "24:00:00 box@hostname(main):~$",
+    "16:60:00 box@hostname(main):~$",
+    "16:39:60 box@hostname(main):~$",
+    "16:39 box@hostname(main):~$",
+    "16:39:45 16:39:46 box@hostname(main):~$",
+    "prefix box@hostname(main):~$",
+    "prefix 16:39:45 box@hostname(main):~$",
+    "16:39:45 Password:",
+    "Password:",
+    "16:39:45 $",
+    "16:39:45 ❯",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(line), false, JSON.stringify(line));
+    assert.equal(extractTrailingIdlePrompt(`ok\r\n${line}`), "", JSON.stringify(line));
+  }
+  assert.equal(isDefaultPosixPromptLine("16:39:45\nbox@hostname(main):~$"), false);
+});
