@@ -75,6 +75,7 @@ import {
   installEraseInDisplayHandlers,
 } from "../clearTerminalViewport";
 import { pulseCopyOnSelectUserCommand } from "../copyOnSelect";
+import { writeClipboardTextWithFallback } from "../../../application/state/useClipboardBackend";
 import { getTerminalSelectionForClipboard } from "../../../domain/terminalSelection";
 import {
   createKittyKeyboardSessionStateStore,
@@ -940,8 +941,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (event.clipboardData) {
       event.clipboardData.setData("text/plain", previewSelection);
     } else {
-      void navigator.clipboard.writeText(previewSelection).catch((err) => {
-        logger.warn("[XTerm] History preview copy failed:", err);
+      void writeClipboardTextWithFallback(previewSelection).then((ok) => {
+        if (!ok) logger.warn("[XTerm] History preview copy failed");
       });
     }
     event.preventDefault();
@@ -966,8 +967,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (event.clipboardData) {
       event.clipboardData.setData("text/plain", selection);
     } else {
-      void navigator.clipboard.writeText(selection).catch((err) => {
-        logger.warn("[XTerm] Normalized native copy failed:", err);
+      void writeClipboardTextWithFallback(selection).then((ok) => {
+        if (!ok) logger.warn("[XTerm] Normalized native copy failed");
       });
     }
     event.preventDefault();
@@ -1282,8 +1283,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (ctx.isRestoringSelectionRef?.current) return;
     const selection = getHistoryPreviewSelectionFromRoot(ctx.container);
     if (selection) {
-      void navigator.clipboard.writeText(selection).catch((err) => {
-        logger.warn("[XTerm] History preview copy-on-select failed:", err);
+      void writeClipboardTextWithFallback(selection).then((ok) => {
+        if (!ok) logger.warn("[XTerm] History preview copy-on-select failed");
       });
     }
   };
@@ -2643,7 +2644,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
                 term,
                 ctx.terminalSettingsRef.current?.normalizeTextOnCopy ?? true,
               );
-              if (selection) navigator.clipboard.writeText(selection);
+              if (selection) void writeClipboardTextWithFallback(selection);
               break;
             }
             case "paste": {
@@ -3628,8 +3629,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       const binary = atob(payload);
       const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
       const text = new TextDecoder().decode(bytes);
-      navigator.clipboard.writeText(text).catch((err) => {
-        logger.warn('[XTerm] OSC 52 clipboard write failed:', err);
+      void writeClipboardTextWithFallback(text).then((ok) => {
+        if (!ok) logger.warn('[XTerm] OSC 52 clipboard write failed');
       });
       logger.debug('[XTerm] OSC 52 clipboard write', { length: text.length });
     } catch (err) {
