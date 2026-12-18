@@ -133,7 +133,12 @@ async function recordPendingRollback(
   provider: CloudProvider,
   entry: PendingCancellationRollback,
 ): Promise<void> {
-  getPendingRollbackMap(manager).set(provider, entry);
+  const existingInMemory = manager.pendingCancellationRollbacks instanceof Map
+    ? (manager.pendingCancellationRollbacks.get(provider) as PendingCancellationRollback | undefined)
+    : undefined;
+  if (!existingInMemory || existingInMemory.writtenBase.syncedAt <= entry.writtenBase.syncedAt) {
+    getPendingRollbackMap(manager).set(provider, entry);
+  }
   const storageKey = pendingRollbackStorageKey(provider);
   const marker = {
     writtenSyncedAt: entry.writtenBase.syncedAt,
@@ -142,18 +147,50 @@ async function recordPendingRollback(
   };
   let savedToLocalStorage = false;
   try {
-    savedToLocalStorage = manager.saveToStorage?.(storageKey, marker) !== false;
+    const existingLegacy = manager.loadFromStorage?.(storageKey) as { writtenSyncedAt?: number } | null | undefined;
+    if (
+      existingLegacy
+      && typeof existingLegacy === 'object'
+      && typeof existingLegacy.writtenSyncedAt === 'number'
+      && existingLegacy.writtenSyncedAt > marker.writtenSyncedAt
+    ) {
+      // Preserve a newer recovery marker recorded by a peer window.
+      savedToLocalStorage = true;
+    } else {
+      savedToLocalStorage = manager.saveToStorage?.(storageKey, marker) !== false;
+    }
   } catch {
     savedToLocalStorage = false;
   }
-  // Persist durably in IndexedDB alongside the baseline so a full localStorage
-  // (where saveToStorage returns false without throwing) cannot lose restart
-  // recovery intent.
+  // Persist durably in IndexedDB alongside the baseline using CAS so a full
+  // localStorage cannot lose restart recovery intent and an older rollback can
+  // never overwrite a newer peer window's marker.
   if (isSyncBlobIdbAvailable()) {
     try {
-      await idbPutSyncBlob(storageKey, JSON.stringify(marker), {
-        errorLabel: 'pending cancellation rollback marker',
-      });
+      const existingEncoded = await idbGetSyncBlob(storageKey);
+      if (typeof existingEncoded === 'string') {
+        try {
+          const parsed = JSON.parse(existingEncoded) as { writtenSyncedAt?: number };
+          if (
+            parsed
+            && typeof parsed === 'object'
+            && typeof parsed.writtenSyncedAt === 'number'
+            && parsed.writtenSyncedAt > marker.writtenSyncedAt
+          ) {
+            return;
+          }
+        } catch {
+          // Malformed existing marker can be replaced.
+        }
+      }
+      await commitSyncBaseline(
+        [{
+          key: storageKey,
+          expected: existingEncoded,
+          value: JSON.stringify(marker),
+        }],
+        () => {},
+      );
     } catch {
       if (!savedToLocalStorage) {
         console.warn(`[CloudSyncManager] Failed to persist pending rollback marker for ${provider}`);
