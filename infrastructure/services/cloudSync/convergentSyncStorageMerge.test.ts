@@ -502,3 +502,92 @@ test('throws when both IndexedDB and legacy copies cannot be decrypted under the
   });
 });
 
+test('preserves and migrates bucket B legacy baseline when bucket A IndexedDB baseline fails identity check', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    withProvider(subject, { bucket: 'A' });
+    const stateA = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const stateB = createConvergentSyncStateFromPayload(payload(), 'device-b', NOW + 100);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+    const identityKey = convergentProviderBaselineIdentityKey('s3');
+
+    await saveConvergentProviderBaselineImpl.call(subject, baselineRecord(stateA, NOW, 7));
+    const bucketAIdentity = await idbGetSyncBlob(identityKey);
+    assert.equal(typeof bucketAIdentity, 'string');
+
+    // Roll back, switch to bucket B, and sync on the downgraded client (writing bucket B's baseline to localStorage).
+    withProvider(subject, { bucket: 'B' });
+    storage.set(
+      baselineKey,
+      await encryptLocalStorageValue(baselineRecord(stateB, NOW + 100, 3), encryptionKey),
+    );
+
+    const loaded = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+    assert.equal(loaded?.remoteVersion, 3);
+    assert.equal(loaded?.remoteUpdatedAt, NOW + 100);
+    assert.equal(storage.has(baselineKey), false);
+    assert.notEqual(await idbGetSyncBlob(identityKey), bucketAIdentity);
+    assert.equal(
+      (await decryptLocalStorageValue<{ remoteVersion: number }>(await idbGetSyncBlob(baselineKey) as string, encryptionKey)).remoteVersion,
+      3,
+    );
+  });
+});
+
+test('stamps provider identity when master key rotation migrates a localStorage-only baseline', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const oldKey = await key();
+    const newKey = await key();
+    const subject = manager(storage, oldKey);
+    withProvider(subject, { bucket: 'A' });
+    const oldConfig: MasterKeyConfig = {
+      verificationHash: 'old',
+      salt: 'old-salt',
+      kdf: 'PBKDF2',
+      createdAt: NOW,
+    };
+    const newConfig: MasterKeyConfig = { ...oldConfig, verificationHash: 'new', salt: 'new-salt' };
+    storage.set(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, oldConfig);
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+    const identityKey = convergentProviderBaselineIdentityKey('s3');
+
+    // LocalStorage-only baseline before first upgrade load.
+    storage.set(baselineKey, await encryptLocalStorageValue(baselineRecord(state, NOW, 9), oldKey));
+
+    await reencryptSyncStorageImpl.call(subject, oldKey, newKey, newConfig);
+
+    assert.equal(storage.has(baselineKey), false);
+    assert.equal(typeof await idbGetSyncBlob(identityKey), 'string');
+    subject.state.unlockedKey.derivedKey = newKey;
+    const loaded = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+    assert.equal(loaded?.remoteVersion, 9);
+  });
+});
+
+test('does not lose replica saves when the system clock moves backward between saves', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const encryptionKey = await key();
+    const subject = manager(storage, encryptionKey);
+    const firstState = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const secondPayload: SyncPayload = {
+      ...payload(),
+      customGroups: ['after-clock-jump'],
+    };
+    const secondState = createConvergentSyncStateFromPayload(secondPayload, 'device-a', NOW - 60_000);
+
+    await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state: firstState, updatedAt: NOW });
+    // System clock jumps backward before the next save.
+    await saveConvergentReplicaImpl.call(subject, { schemaVersion: 2, state: secondState, updatedAt: NOW - 60_000 });
+
+    const loaded = await loadConvergentReplicaImpl.call(subject);
+    assert.ok((loaded?.updatedAt ?? 0) > NOW);
+    assert.match(JSON.stringify(loaded?.state), /after-clock-jump/);
+  });
+});
+
+

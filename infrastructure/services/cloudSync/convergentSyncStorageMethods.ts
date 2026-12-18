@@ -216,8 +216,13 @@ async function readConvergentRecordWithMerge<T>(
         );
       }
       if (!trusted) {
-        if (legacy !== null) removeLegacyIfUnchanged(manager, storageKey, legacy.encoded);
-        return null;
+        // The IndexedDB copy belonged to a previous connection and was dropped
+        // by validateIdbValue. Preserve any readable legacy record (for example
+        // written by a downgraded client for the new connection) and let the
+        // migration path below persist it with the current identity.
+        idbValue = null;
+        idbEncoded = null;
+        idbDecodeError = null;
       }
     }
 
@@ -374,12 +379,13 @@ async function mirrorReplicaIfNotNewer(
   encrypted: string,
   updatedAt: number,
   key: CryptoKey,
+  previousIdbEncoded: string | null = null,
 ): Promise<void> {
   const legacyRaw = manager.loadFromStorage(storageKey) as unknown;
-  if (typeof legacyRaw === 'string') {
+  if (typeof legacyRaw === 'string' && legacyRaw !== previousIdbEncoded) {
     try {
       const legacy = await decodeConvergentReplica(legacyRaw, key);
-      // Preserve a newer write made by a downgraded client.
+      // Preserve an independent newer write made by a downgraded client.
       if (legacy.updatedAt > updatedAt) return;
     } catch {
       // Never overwrite a local copy we cannot evaluate.
@@ -395,19 +401,43 @@ export async function saveConvergentReplicaImpl(
 ): Promise<void> {
   if (record.schemaVersion !== 2) throw new Error('Unsupported convergent replica schema');
   assertValidConvergentSyncState(record.state);
+  const storageKey = SYNC_STORAGE_KEYS.CONVERGENT_REPLICA;
+  const encryptionKey = requireLocalEncryptionKey(this);
+  const idbAvailable = isSyncBlobIdbAvailable();
+  let previousIdbEncoded: string | null = null;
+  let monotonicUpdatedAt = record.updatedAt;
+  if (idbAvailable) {
+    try {
+      previousIdbEncoded = await idbGetSyncBlob(storageKey);
+      if (previousIdbEncoded !== null) {
+        const previousIdb = await decodeConvergentReplica(previousIdbEncoded, encryptionKey);
+        if (previousIdb.updatedAt >= monotonicUpdatedAt) {
+          monotonicUpdatedAt = previousIdb.updatedAt + 1;
+        }
+      }
+    } catch {
+      // Ignore unreadable prior IndexedDB copies; we are replacing them with
+      // the freshly persisted replica.
+    }
+  }
   const normalized: ConvergentReplicaRecordV2 = {
     schemaVersion: 2,
     state: canonicalizeConvergentSyncState(record.state),
-    updatedAt: record.updatedAt,
+    updatedAt: monotonicUpdatedAt,
   };
-  const storageKey = SYNC_STORAGE_KEYS.CONVERGENT_REPLICA;
-  const encryptionKey = requireLocalEncryptionKey(this);
   const encrypted = await encryptLocalStorageValue(normalized, encryptionKey);
-  if (isSyncBlobIdbAvailable()) {
+  if (idbAvailable) {
     await idbPutSyncBlob(storageKey, encrypted, { errorLabel: 'convergent sync replica' });
     // Older clients can only read localStorage, so keep the small replica
     // mirrored there unless they wrote something newer.
-    await mirrorReplicaIfNotNewer(this, storageKey, encrypted, normalized.updatedAt, encryptionKey);
+    await mirrorReplicaIfNotNewer(
+      this,
+      storageKey,
+      encrypted,
+      normalized.updatedAt,
+      encryptionKey,
+      previousIdbEncoded,
+    );
     return;
   }
   if (this.saveToStorage(storageKey, encrypted) === false) {
@@ -626,6 +656,13 @@ export async function reencryptSyncStorageImpl(
   const idbReplacements = new Map<string, string>();
   const legacyKeysToRemove: string[] = [];
 
+  const baselineProviderByKey = new Map<string, CloudProvider>();
+  if (typeof this.convergentProviderBaselineKey === 'function') {
+    for (const provider of convergentProviders(this)) {
+      baselineProviderByKey.set(this.convergentProviderBaselineKey(provider), provider);
+    }
+  }
+
   for (const key of idbBlobKeys) {
     const legacyEncoded = this.loadFromStorage(key) as unknown;
     const idbEncoded = idbAvailable ? await idbGetSyncBlob(key) : null;
@@ -653,6 +690,18 @@ export async function reencryptSyncStorageImpl(
     const reencrypted = await encryptLocalStorageValue(value, newKey);
     if (idbAvailable) {
       idbReplacements.set(key, reencrypted);
+      const baselineProvider = baselineProviderByKey.get(key);
+      if (baselineProvider) {
+        // Stamp the connection identity alongside baselines migrated during
+        // key rotation so the next load trusts them instead of dropping them
+        // as an unverified connection mismatch.
+        const identity = await providerIdentityHash(this, baselineProvider);
+        if (identity) {
+          const identityKey = convergentProviderBaselineIdentityKey(baselineProvider);
+          idbOriginals.set(identityKey, await idbGetSyncBlob(identityKey));
+          idbReplacements.set(identityKey, identity);
+        }
+      }
       legacyKeysToRemove.push(key);
     } else {
       localReplacements.set(key, reencrypted);
