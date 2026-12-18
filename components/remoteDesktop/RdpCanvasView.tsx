@@ -1221,7 +1221,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
               negotiatedSecurityInfo = info;
             }),
           )
-          .extension(new mod.Extension('client_name', 'Netcatty'));
+          .extension(new mod.Extension('client_name', 'Netcatty'))
+          // IronRDP defaults PerformanceFlags to DISABLE_FULLWINDOWDRAG, which makes
+          // the RDP server draw only a wireframe while dragging windows and move the
+          // window on release. Clear that bit (keep menu-animation suppression and
+          // font smoothing) so the server streams the window live, like mstsc does.
+          .extension(new mod.Extension('performance_flags', 0x84));
 
         // RDPDR sandboxed local drive redirection (always attach callback so live hotplug works)
         if (bridgeForRdpdr?.rdpdrOp && rdpdrSessionId) {
