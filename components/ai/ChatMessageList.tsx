@@ -518,8 +518,13 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
       if (allowScroll && activeMatch && searchState.scrollToken !== lastSearchScrollTokenRef.current) {
         const messageEl = document.getElementById(chatMessageDomId(activeMatch.messageId));
         if (messageEl) {
-          lastSearchScrollTokenRef.current = searchState.scrollToken;
           scrollToChatSearchTarget(conversationScrollElRef.current, messageEl, activeRange);
+          // Only consume the scroll token once a real DOM range exists; if
+          // lazy Markdown is still in plaintext fallback, keep the jump pending
+          // so the MutationObserver finishes centering the rendered match.
+          if (activeRange) {
+            lastSearchScrollTokenRef.current = searchState.scrollToken;
+          }
         }
       }
     };
@@ -533,7 +538,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
       if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
-        applyAndOptionallyScroll(false);
+        applyAndOptionallyScroll(true);
       });
     });
     observer.observe(rootEl, { childList: true, subtree: true, characterData: true });

@@ -139,6 +139,7 @@ export function useChatDialogueSearch({
 
   const handlePanelKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (parked || showHistory) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       e.stopPropagation();

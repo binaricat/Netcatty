@@ -47,6 +47,9 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   }, [isOpen, focusToken]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();

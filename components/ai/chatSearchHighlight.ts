@@ -105,21 +105,32 @@ export function collectBodyTextRanges(
   if (segments.length === 0) return [];
 
   let haystack = combined;
-  let foldedToOrig: number[] | null = null;
+  let foldedToOrigStart: number[] | null = null;
+  let foldedToOrigEnd: number[] | null = null;
   if (!caseSensitive) {
-    // Map each case-folded UTF-16 code unit back to its original index so
-    // length-expanding characters (e.g. 'İ' -> 'i\u0307') never shift DOM ranges.
-    const foldedChars: string[] = [];
-    const indexMap: number[] = [];
-    for (let i = 0; i < combined.length; i += 1) {
-      const folded = combined[i].toLowerCase();
-      for (let j = 0; j < folded.length; j += 1) {
-        foldedChars.push(folded[j]);
-        indexMap.push(i);
+    // Use whole-string `.toLowerCase()` so contextual casing (e.g. Greek final
+    // sigma `ΟΣ` -> `ος`) and surrogate pairs match `findChatDialogueMatches`
+    // identically. Only build an explicit code-point map when folding changes
+    // UTF-16 string length (e.g. `İ` -> `i\u0307`).
+    haystack = combined.toLowerCase();
+    if (haystack.length !== combined.length) {
+      const startMap: number[] = [];
+      const endMap: number[] = [];
+      let origIdx = 0;
+      while (origIdx < combined.length) {
+        const cp = combined.codePointAt(origIdx)!;
+        const cpLen = cp > 0xffff ? 2 : 1;
+        const ch = combined.slice(origIdx, origIdx + cpLen);
+        const foldedLen = ch.toLowerCase().length;
+        for (let j = 0; j < foldedLen; j += 1) {
+          startMap.push(origIdx);
+          endMap.push(origIdx + cpLen);
+        }
+        origIdx += cpLen;
       }
+      foldedToOrigStart = startMap;
+      foldedToOrigEnd = endMap;
     }
-    haystack = foldedChars.join('');
-    foldedToOrig = indexMap;
   }
 
   const needle = caseSensitive ? query : query.toLowerCase();
@@ -133,8 +144,8 @@ export function collectBodyTextRanges(
     const matchStart = haystack.indexOf(needle, searchFrom);
     if (matchStart === -1) break;
     const matchEnd = matchStart + needleLen;
-    const origStart = foldedToOrig ? foldedToOrig[matchStart] : matchStart;
-    const origEnd = foldedToOrig ? foldedToOrig[matchEnd - 1] + 1 : matchEnd;
+    const origStart = foldedToOrigStart ? foldedToOrigStart[matchStart] : matchStart;
+    const origEnd = foldedToOrigEnd ? foldedToOrigEnd[matchEnd - 1] : matchEnd;
     const startSegIdx = findSegmentIndex(segments, origStart);
     const endSegIdx = findSegmentIndex(segments, origEnd - 1);
     if (startSegIdx !== -1 && endSegIdx !== -1) {
