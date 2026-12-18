@@ -73,10 +73,15 @@ function formatSyntheticEcho(command) {
 // such a line can't trick prompt-driven shell-kind selection.
 const POWERSHELL_PROMPT_PATTERN = /^(?:\[[^\]\r\n]+\]: )*PS(?:\s+\S.*)?>$/;
 
-// Default cmd.exe prompt (e.g. `C:\>`, `C:\Users\alice>`, `D:\data>`).
-// Drive letter + optional path + `>`. Rejects `C: >` (space before `>`) and
-// PowerShell's `PS C:\...>` (handled by POWERSHELL_PROMPT_PATTERN first).
-const CMD_PROMPT_PATTERN = /^[A-Za-z]:(?:\\[^<>"|]*)?>$/;
+// Default cmd.exe prompt (e.g. `C:\>`, `C:\Users\alice>`, `D:\data>`),
+// including Windows OpenSSH Server's default `[DOMAIN\]user@host ` prefix
+// (e.g. `administrator@HOST C:\Users\Administrator>`,
+// `CORP\alice@WIN-SRV01 D:\work>`) (#4850). Uses horizontal whitespace `[ \t]+`
+// between `user@host` and the drive letter so embedded newlines never match.
+// Rejects `C: >` (space before `>`), pending input after `>`, and PowerShell's
+// `PS C:\...>` (handled by POWERSHELL_PROMPT_PATTERN first).
+const CMD_PROMPT_PATTERN =
+  /^(?:(?:[^\s@\\/:<>|"]+\\)?[^\s@\\/:<>|"]+@[^\s@:\\/<>|"]+[ \t]+)?[A-Za-z]:(?:\\[^<>"|\r\n]*)?>$/;
 
 // Default login prompts, kept narrow so custom / fish / starship prompts do
 // not flip a Windows DefaultShell soft hint:
