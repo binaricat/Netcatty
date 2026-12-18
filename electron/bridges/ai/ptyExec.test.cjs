@@ -247,6 +247,19 @@ test("uses cmd wrapping when a session with no confirmed shell sees a cmd.exe pr
     "cmd",
   );
   assert.equal(resolveEffectiveShellKind("unknown", "C:\\>"), "cmd");
+  // Win32-OpenSSH prefixes the default cmd prompt with user@HOST (#4850).
+  assert.equal(
+    resolveEffectiveShellKind(undefined, "administrator@DESKTOP-TDO20SE C:\\Users\\Administrator>"),
+    "cmd",
+  );
+  assert.equal(
+    resolveEffectiveShellKind("unknown", "DOMAIN\\user@HOST D:\\data>", { loginShellHint: "powershell" }),
+    "cmd",
+  );
+  assert.equal(
+    resolveEffectiveShellKind(undefined, "administrator@DESKTOP-TDO20SE C:\\Users\\Administrator> systeminfo"),
+    "posix",
+  );
 });
 
 test("uses PowerShell wrapping when shellKind is 'unknown'", () => {

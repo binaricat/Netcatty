@@ -76,6 +76,23 @@ test("resolveSessionBlocklistShellKind mirrors the PTY wrapper inputs", () => {
     }),
     "posix",
   );
+  assert.equal(
+    resolveSessionBlocklistShellKind({
+      shellKind: "",
+      lastIdlePrompt: "administrator@DESKTOP-TDO20SE C:\\Users\\Administrator>",
+      _promptTrackTail: "Microsoft Windows...\r\nadministrator@DESKTOP-TDO20SE C:\\Users\\Administrator>",
+    }),
+    "cmd",
+  );
+  assert.equal(
+    resolveSessionBlocklistShellKind({
+      shellKind: "",
+      _loginShellKind: "powershell",
+      lastIdlePrompt: "DOMAIN\\user@HOST D:\\data>",
+      _promptTrackTail: "welcome\r\nDOMAIN\\user@HOST D:\\data>",
+    }),
+    "cmd",
+  );
   assert.equal(resolveSessionBlocklistShellKind({}), "");
   assert.equal(resolveSessionBlocklistShellKind(null), "");
 });

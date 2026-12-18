@@ -173,6 +173,62 @@ test("isDefaultCmdPromptLine matches drive-letter cmd prompts only", () => {
   assert.equal(isDefaultCmdPromptLine(""), false);
 });
 
+test("isDefaultCmdPromptLine recognizes Win32-OpenSSH user@host cmd prompts (#4850)", () => {
+  for (const prompt of [
+    "administrator@DESKTOP-TDO20SE C:\\Users\\Administrator>",
+    "administrator@DESKTOP-TDO20SE C:\\Users\\Administrator> ",
+    "DOMAIN\\user@HOST D:\\data>",
+    "MY-DOMAIN\\user.name@HOST-1 D:\\data\\proj>",
+    "administrator@DESKTOP-TDO20SE C:\\>",
+    "administrator@DESKTOP-TDO20SE C:>",
+    "alice@HOST C:\\Program Files\\Tools>",
+  ]) {
+    assert.equal(isDefaultCmdPromptLine(prompt), true, prompt);
+  }
+
+  for (const line of [
+    "PS C:\\Users\\alice>",
+    "[host]: PS C:\\Users\\alice>",
+    "[SERVER01]: PS C:\\Users\\alice>",
+    "alice@host:~$",
+    "C: >",
+    "administrator@HOST C: >",
+    "administrator@DESKTOP-TDO20SE C:\\Users\\Administrator> systeminfo",
+    "administrator@DESKTOP-TDO20SE C:\\Users\\Administrator>systeminfo",
+    "echo C:\\Users\\alice>",
+    "echo administrator@HOST C:\\Users\\alice>",
+    "not a prompt administrator@HOST C:\\Users\\alice>",
+    "",
+  ]) {
+    assert.equal(isDefaultCmdPromptLine(line), false, String(line));
+  }
+});
+
+test("extractTrailingIdlePrompt keeps the full Win32-OpenSSH cmd prompt (#4850)", () => {
+  const prompt = "administrator@DESKTOP-TDO20SE C:\\Users\\Administrator>";
+  assert.equal(
+    extractTrailingIdlePrompt(`Microsoft Windows...\r\n${prompt}`),
+    prompt,
+  );
+  const spaced = `${prompt} `;
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${spaced}`), spaced);
+  const domain = "DOMAIN\\user@HOST D:\\data>";
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${domain}`), domain);
+
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${prompt} systeminfo`), "");
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${prompt}\r\n`), "");
+  assert.equal(extractTrailingIdlePrompt("welcome\r\necho C:\\Users\\alice>"), "");
+  assert.equal(isDefaultPosixPromptLine(prompt), false);
+  assert.equal(isDefaultPowerShellPromptLine(prompt), false);
+  assert.equal(isDefaultPosixPromptLine("DOMAIN\\user@HOST D:\\data>"), false);
+
+  const session = {};
+  trackSessionIdlePrompt(session, `Microsoft Windows...\r\n${prompt}`);
+  assert.equal(session.lastIdlePrompt, prompt);
+  assert.equal(getFreshIdlePrompt(session), prompt);
+  assert.equal(getVisibleIdlePrompt(session), prompt);
+});
+
 test("isDefaultPosixPromptLine matches classic user@host prompts", () => {
   assert.equal(isDefaultPosixPromptLine("alice@host:~$"), true);
   assert.equal(isDefaultPosixPromptLine("user@host:~$"), true);

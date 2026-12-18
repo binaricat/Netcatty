@@ -74,9 +74,14 @@ function formatSyntheticEcho(command) {
 const POWERSHELL_PROMPT_PATTERN = /^(?:\[[^\]\r\n]+\]: )*PS(?:\s+\S.*)?>$/;
 
 // Default cmd.exe prompt (e.g. `C:\>`, `C:\Users\alice>`, `D:\data>`).
-// Drive letter + optional path + `>`. Rejects `C: >` (space before `>`) and
-// PowerShell's `PS C:\...>` (handled by POWERSHELL_PROMPT_PATTERN first).
-const CMD_PROMPT_PATTERN = /^[A-Za-z]:(?:\\[^<>"|]*)?>$/;
+// Drive letter + optional path + `>`. Win32-OpenSSH sets PROMPT to
+// `user@COMPUTERNAME $P$G` when it is unset, so the visible idle line is
+// `user@HOST C:\path>` or `DOMAIN\user@HOST D:\data>` (#4850). The optional
+// prefix must be exactly that `user@host` token (one space, no extra words)
+// so `echo C:\Users\alice>` and a prompt with pending input stay rejected.
+// Rejects `C: >` / `user@HOST C: >` (space before `>`) and PowerShell's
+// `PS C:\...>` (handled by POWERSHELL_PROMPT_PATTERN first).
+const CMD_PROMPT_PATTERN = /^(?:(?:[A-Za-z0-9_.-]+\\)?[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+ )?[A-Za-z]:(?:\\[^<>"|]*)?>$/;
 
 // Default login prompts, kept narrow so custom / fish / starship prompts do
 // not flip a Windows DefaultShell soft hint:
