@@ -292,6 +292,13 @@ export async function rollbackCancelledProviderBaseImpl(
         clearPendingRollback(this, provider);
         return { ok: true };
       }
+      if (prevBase) {
+        // An ancestral baseline existed before this cancelled run: never delete
+        // it and clear recovery, or the next sync would fall back to a no-base
+        // merge where local wins over unapplied remote field edits. Keep
+        // recovery pending until saveSyncBase(prevBase) succeeds.
+        throw restoreError;
+      }
       await clearProviderMergeStateStrict(this, provider);
       clearPendingRollback(this, provider);
       return { ok: true };
@@ -346,9 +353,18 @@ export async function reconcilePendingCancellationRollbackImpl(
     return;
   }
 
+  const key = this.state?.unlockedKey?.derivedKey;
   let currentBase: SyncPayload | null;
+  let inspectedRaw: { storageKey: string; idb: string | null; legacy: unknown; encoded: string | null } | null = null;
   try {
-    currentBase = await readSyncBaseStrict(this, provider);
+    if (key && typeof this.syncBaseKey === 'function') {
+      inspectedRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+      currentBase = inspectedRaw.encoded === null
+        ? null
+        : await decryptLocalStorageValue<SyncPayload>(inspectedRaw.encoded, key);
+    } else {
+      currentBase = await readSyncBaseStrict(this, provider);
+    }
   } catch (readError) {
     const detail = readError instanceof Error ? readError.message : String(readError);
     throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
@@ -375,8 +391,56 @@ export async function reconcilePendingCancellationRollbackImpl(
           'Cannot sync until interrupted cancellation rollback recovers: previous baseline snapshot is unavailable',
         );
       }
-      await this.saveSyncBase(matchingSnapshot.payload, provider);
-      this.clearSyncAnchor?.(provider);
+      if (key && inspectedRaw) {
+        // Bind restoration via CAS to the exact baseline inspected before
+        // awaiting loadSyncSnapshots so a newer baseline committed by a peer
+        // window during the await is never overwritten.
+        try {
+          const encryptedPrev = await encryptLocalStorageValue(matchingSnapshot.payload, key);
+          await commitSyncBaseline(
+            [{
+              key: inspectedRaw.storageKey,
+              expected: inspectedRaw.idb,
+              value: encryptedPrev,
+            }],
+            () => {
+              if (this.state?.unlockedKey?.derivedKey !== key) {
+                throw new Error('Sync base encryption key changed during restart recovery');
+              }
+              if ((this.loadFromStorage?.(inspectedRaw!.storageKey) ?? null) !== inspectedRaw!.legacy) {
+                throw new Error('Legacy sync baseline changed during restart recovery');
+              }
+            },
+          );
+          if (inspectedRaw.legacy !== null && inspectedRaw.legacy === inspectedRaw.encoded) {
+            try {
+              if (this.loadFromStorage?.(inspectedRaw.storageKey) === inspectedRaw.legacy) {
+                this.removeFromStorage?.(inspectedRaw.storageKey);
+              }
+            } catch {
+              // Ignore legacy cleanup errors after IDB CAS commit succeeded.
+            }
+          }
+          this.clearSyncAnchor?.(provider);
+        } catch (casError) {
+          const latestBase = await readSyncBaseStrict(this, provider);
+          if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+            // Peer window committed a newer baseline while we loaded snapshots;
+            // preserve its newer baseline and anchor untouched.
+            clearPendingRollback(this, provider);
+            return;
+          }
+          throw casError;
+        }
+      } else {
+        const latestBase = await readSyncBaseStrict(this, provider);
+        if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+          clearPendingRollback(this, provider);
+          return;
+        }
+        await this.saveSyncBase(matchingSnapshot.payload, provider);
+        this.clearSyncAnchor?.(provider);
+      }
     }
   }
   clearPendingRollback(this, provider);

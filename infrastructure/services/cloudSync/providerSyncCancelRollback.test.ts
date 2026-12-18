@@ -539,3 +539,77 @@ test("reconcilePendingCancellationRollbackImpl restores pre-merge baseline from 
   assert.deepEqual(clearedAnchors, ["github"]);
   assert.equal(kvStore.has("netcatty.sync.pendingCancelRollback.github"), false);
 });
+
+test("rollbackCancelledProviderBaseImpl keeps recovery pending when restoring an existing ancestor fails", async () => {
+  const preMergeBase = { ...payload("ancestral-base"), syncedAt: 100 };
+  const writtenBase = { ...payload("unapplied-merged"), syncedAt: 200 };
+  let storedBase: SyncPayload | null = writtenBase;
+  const kvStore = new Map<string, unknown>();
+  const subject = {
+    state: {
+      securityState: "UNLOCKED",
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    loadSyncBase: async () => storedBase,
+    saveSyncBase: async () => {
+      throw new Error("Transient IndexedDB write failure");
+    },
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    clearSyncAnchor: () => {},
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  const outcome = await rollbackCancelledProviderBaseImpl.call(subject as never, {
+    provider: "github",
+    prevBase: preMergeBase,
+    writtenBase,
+    initialConnection: { provider: "github", status: "connected", resourceId: "gist-1" } as never,
+    resourceId: "gist-1",
+  });
+
+  assert.equal(outcome.ok, false, "must keep recovery pending instead of deleting ancestor");
+  assert.equal(storedBase, writtenBase, "baseline must not be deleted when an ancestor existed");
+  assert.ok(kvStore.has("netcatty.sync.pendingCancelRollback.github"));
+});
+
+test("reconcilePendingCancellationRollbackImpl preserves peer baseline committed while loading snapshots", async () => {
+  const preMergeBase = { ...payload("ancestral-base"), syncedAt: 100 };
+  const writtenBase = { ...payload("unapplied-merged"), syncedAt: 200 };
+  const peerNewerBase = { ...payload("peer-newer"), syncedAt: 300 };
+  let storedBase: SyncPayload | null = writtenBase;
+  const clearedAnchors: string[] = [];
+  const kvStore = new Map<string, unknown>([
+    ["netcatty.sync.pendingCancelRollback.github", {
+      writtenSyncedAt: 200,
+      hasPrevBase: true,
+      prevSyncedAt: 100,
+    }],
+  ]);
+
+  const restartedManager = {
+    state: {
+      securityState: "UNLOCKED",
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    loadSyncBase: async () => storedBase,
+    saveSyncBase: async (incoming: SyncPayload) => { storedBase = incoming; },
+    loadSyncSnapshots: async () => {
+      // Simulate another window committing a newer baseline while snapshots load.
+      storedBase = peerNewerBase;
+      return [{ id: "snap-1", timestamp: 150, payload: preMergeBase }];
+    },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    clearSyncAnchor: (provider: string) => { clearedAnchors.push(provider); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  await reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github");
+  assert.equal(storedBase, peerNewerBase, "peer window's newer baseline must be preserved untouched");
+  assert.deepEqual(clearedAnchors, [], "peer window's newer anchor must not be cleared");
+  assert.equal(kvStore.has("netcatty.sync.pendingCancelRollback.github"), false);
+});
