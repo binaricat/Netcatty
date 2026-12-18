@@ -48,6 +48,18 @@ function formatBoundedToolOutput(value, totalLength = String(value || "").length
   return `${kept}\n[output truncated: ${Math.max(totalLength, text.length)} characters total]`;
 }
 
+function isUnsupportedExcludeTurnsError(error) {
+  if (!error || typeof error !== "object") return false;
+  if (error.code !== -32602) return false;
+  let dataText = "";
+  if (typeof error.data === "string") {
+    dataText = error.data;
+  } else if (error.data !== undefined) {
+    try { dataText = JSON.stringify(error.data); } catch {}
+  }
+  return /excludeTurns/i.test(`${error.message || ""} ${dataText}`);
+}
+
 function resolveCodexPermissionConfig(permissionMode) {
   if (permissionMode === "observer") {
     return {
@@ -287,9 +299,32 @@ class CodexAppServerRuntime {
 
     assertSessionValid?.();
     const requestOptions = { beforeSend: assertSessionValid };
-    const threadResult = resumeThreadId
-      ? await connection.request("thread/resume", { threadId: resumeThreadId, ...threadParams }, undefined, requestOptions)
-      : await connection.request("thread/start", threadParams, undefined, requestOptions);
+    // Request metadata-only resume when supported: Netcatty only needs
+    // thread.id, and full thread.turns payloads can grow past tens of MB on
+    // long-lived or repeatedly compacted threads.
+    let threadResult;
+    if (resumeThreadId) {
+      try {
+        threadResult = await connection.request(
+          "thread/resume",
+          { threadId: resumeThreadId, excludeTurns: true, ...threadParams },
+          undefined,
+          requestOptions,
+        );
+      } catch (error) {
+        if (!isUnsupportedExcludeTurnsError(error)) throw error;
+        assertSessionValid?.();
+        throwIfAborted();
+        threadResult = await connection.request(
+          "thread/resume",
+          { threadId: resumeThreadId, ...threadParams },
+          undefined,
+          requestOptions,
+        );
+      }
+    } else {
+      threadResult = await connection.request("thread/start", threadParams, undefined, requestOptions);
+    }
     throwIfAborted();
     const threadId = threadResult?.thread?.id || resumeThreadId;
     if (!threadId) throw new Error("Codex App Server did not return a thread id");
