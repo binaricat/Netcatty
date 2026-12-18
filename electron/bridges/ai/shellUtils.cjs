@@ -150,11 +150,24 @@ function isKaliTwoLinePrompt(prompt) {
 // within the path so partially entered commands do not count as idle prompts.
 const ALPINE_PROMPT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:~(?:\/[^#$\n\r]*)?|\/[^#$\n\r]*)[#$]$/;
 
-// Android / container mksh PS1 when HOSTNAME is empty: `:/data/ssh/root # `.
-// Require a leading `:/`, an absolute path with no whitespace or prompt
-// delimiters, and horizontal whitespace before `#`/`$` so `:~#`, glued
-// `:/path#`, and pending commands stay rejected (#4799).
+// Android / container mksh PS1 when HOSTNAME is empty and the directory has
+// no spaces: `:/data/ssh/root # `. Require a leading `:/` and horizontal
+// whitespace before `#`/`$`. Home, spaced paths, and a glued marker are
+// ANDROID_MKSH_PROMPT_PATTERN.
 const ANDROID_PROMPT_PATTERN = /^:\/[^\s#$]*[ \t]+[#$]$/;
+
+// Android mksh / embedded BusyBox ash when HOSTNAME is empty. PS1 `\h:\w\$ `
+// (and the glued `\h:\w\$` form) has no hostname token, so the line starts
+// with a colon: `:/data/ssh/root # `, `:/ # `, `:/sdcard $ `, `:~ $ `,
+// `:~/dir # `, `:/data/My Folder # `. Same home-or-absolute path as
+// ALPINE_PROMPT_PATTERN, including spaces. One space before `#`/`$` is
+// optional, so both `:/path #` and `:/path#` match. Bare `#`/`$`, an empty
+// path (`:#`, `: #`), a space after the colon, and pending input stay
+// rejected. A typed command that itself ends in `#`/`$` and contains no
+// earlier delimiter can still match; that is the same residual class as
+// ALPINE_PROMPT_PATTERN.
+const ANDROID_MKSH_PROMPT_PATTERN =
+  /^:(?:~(?:\/[^#$\n\r]*)?|\/[^#$\n\r]*)[ \t]?[#$]$/;
 
 // macOS / bash root prompt after `sudo -i`: PS1 `\h:\W \u\$` renders as
 // `host:dir user#` (e.g. `ChrisdeMacBook-Air:~ root#`, `host:/var/root root#`).
@@ -243,6 +256,7 @@ function isDefaultPosixPromptLine(line) {
       PAREN_POSIX_PROMPT_PATTERN.test(prompt) ||
       ALPINE_PROMPT_PATTERN.test(prompt) ||
       ANDROID_PROMPT_PATTERN.test(prompt) ||
+      ANDROID_MKSH_PROMPT_PATTERN.test(prompt) ||
       MACOS_ROOT_PROMPT_PATTERN.test(prompt) ||
       ZSH_PROMPT_PATTERN.test(prompt) ||
       POWERLEVEL10K_PROMPT_PATTERN.test(prompt) ||

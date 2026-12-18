@@ -355,7 +355,6 @@ test("Alpine prompt recognition rejects output and partially entered commands", 
     "$",
     "status: ready#",
     "progress:100%$",
-    ":~#",
     "alpine:#",
     "alpine:relative$",
     "alpine:~user$",
@@ -392,17 +391,10 @@ test("isDefaultPosixPromptLine matches Android colon-path idle prompts", () => {
 
 test("Android colon-path prompt recognition rejects non-prompts and pending input", () => {
   for (const line of [
-    ":~#",
-    ":~ #",
     ":/data/ssh/root # ls",
     ":/data/ssh/root # echo #",
     ":/data/ssh/root $ echo $",
-    ":/data/ssh/root#",
-    ":/data/ssh/root$",
-    ":/#",
-    ":/$",
     "status: ready#",
-    ":/data/my dir #",
     ":/data#1 #",
     ":/data$1 $",
     ":/data/ssh/root\n#",
@@ -2223,4 +2215,72 @@ test("Kali visible readiness recovers after bash and zsh erase the last characte
   }
   assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "text\r\n└─$ a\b\x1b[K" }), "");
   assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "busy\r\n\x1bPuser@host:~$ \x1b\\" }), "");
+});
+
+test("isDefaultPosixPromptLine matches empty-hostname Android mksh and BusyBox prompts", () => {
+  for (const prompt of [
+    ":/data/ssh/root # ",
+    ":/data/ssh/root #",
+    ":/ # ",
+    ":/#",
+    ":/$",
+    ":/data/ssh/root#",
+    ":/data/ssh/root$",
+    ":/sdcard $ ",
+    ":~ $ ",
+    ":~$",
+    ":~#",
+    ":~ # ",
+    ":~/dir # ",
+    ":/data/My Folder # ",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(prompt), true, JSON.stringify(prompt));
+    assert.equal(
+      extractTrailingIdlePrompt(`welcome\r\n${prompt}`),
+      prompt,
+      JSON.stringify(prompt),
+    );
+  }
+});
+
+test("extractTrailingIdlePrompt matches ANSI-colored and CR-redrawn empty-hostname prompts", () => {
+  const colored = "\x1b[32m:/data/ssh/root # \x1b[0m";
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${colored}`), ":/data/ssh/root # ");
+  assert.equal(isDefaultPosixPromptLine(stripAnsi(colored)), true);
+
+  const coloredHome = "\x1b[1;32m:~ $ \x1b[0m";
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${coloredHome}`), ":~ $ ");
+  assert.equal(isDefaultPosixPromptLine(stripAnsi(coloredHome)), true);
+
+  const coloredGlued = "\x1b[36m:/#\x1b[0m";
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${coloredGlued}`), ":/#");
+  assert.equal(isDefaultPosixPromptLine(stripAnsi(coloredGlued)), true);
+
+  assert.equal(
+    extractTrailingIdlePrompt("old prompt\r:/data/ssh/root # "),
+    ":/data/ssh/root # ",
+  );
+  assert.equal(
+    extractTrailingIdlePrompt(":/sdcard $\r:/sdcard $ "),
+    ":/sdcard $ ",
+  );
+  assert.equal(isDefaultPosixPromptLine(":/data/ssh/root #"), true);
+  assert.equal(isDefaultPosixPromptLine(":/sdcard $"), true);
+});
+
+test("empty-hostname Android mksh prompts reject pending input and bare markers", () => {
+  for (const line of [
+    ":/data/ssh/root # echo hi",
+    ":/data/ssh/root # echo #",
+    ":/sdcard $ echo $HOME$",
+    ": /data/ssh/root #",
+    ": #",
+    ":#",
+    "#",
+    "$",
+    ":/data/ssh/root\n#",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(line), false, JSON.stringify(line));
+    assert.equal(extractTrailingIdlePrompt(`welcome\r\n${line}`), "", JSON.stringify(line));
+  }
 });
