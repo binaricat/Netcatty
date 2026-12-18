@@ -12,7 +12,47 @@ export const CHAT_SEARCH_HIGHLIGHT_NAME = 'netcatty-chat-search';
 export const CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME = 'netcatty-chat-search-active';
 export const MAX_CHAT_SEARCH_DOM_RANGES = 2_000;
 
-let activeHighlightOwner: HTMLElement | null = null;
+interface ContainerHighlightEntry {
+  otherRanges: Range[];
+  activeRange: Range | null;
+}
+
+const highlightsByContainer = new Map<HTMLElement, ContainerHighlightEntry>();
+
+function syncGlobalCssHighlights(): void {
+  const registry = getCssHighlights();
+  if (!registry) return;
+
+  const allOther: Range[] = [];
+  const allActive: Range[] = [];
+  for (const [container, entry] of highlightsByContainer) {
+    if (!container.isConnected) {
+      highlightsByContainer.delete(container);
+      continue;
+    }
+    for (const range of entry.otherRanges) {
+      if (allOther.length >= MAX_CHAT_SEARCH_DOM_RANGES) break;
+      allOther.push(range);
+    }
+    if (entry.activeRange) {
+      allActive.push(entry.activeRange);
+    }
+  }
+
+  if (allOther.length > 0) {
+    const highlight = createCssHighlight(allOther);
+    if (highlight) registry.set(CHAT_SEARCH_HIGHLIGHT_NAME, highlight);
+  } else {
+    registry.delete(CHAT_SEARCH_HIGHLIGHT_NAME);
+  }
+
+  if (allActive.length > 0) {
+    const activeHighlight = createCssHighlight(allActive);
+    if (activeHighlight) registry.set(CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME, activeHighlight);
+  } else {
+    registry.delete(CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME);
+  }
+}
 
 interface TextSegment {
   node: Text;
@@ -165,17 +205,12 @@ export function collectBodyTextRanges(
 }
 
 export function clearChatSearchHighlights(ownerEl?: HTMLElement | null): void {
-  if (ownerEl && activeHighlightOwner !== null && activeHighlightOwner !== ownerEl) {
-    return;
+  if (ownerEl) {
+    if (!highlightsByContainer.delete(ownerEl)) return;
+  } else {
+    highlightsByContainer.clear();
   }
-  const registry = getCssHighlights();
-  if (registry) {
-    registry.delete(CHAT_SEARCH_HIGHLIGHT_NAME);
-    registry.delete(CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME);
-  }
-  if (!ownerEl || activeHighlightOwner === ownerEl) {
-    activeHighlightOwner = null;
-  }
+  syncGlobalCssHighlights();
 }
 
 /**
@@ -232,23 +267,12 @@ export function applyChatSearchHighlights(
     }
   }
 
-  const registry = getCssHighlights();
-  if (registry) {
-    activeHighlightOwner = containerEl;
-    if (otherRanges.length > 0) {
-      const highlight = createCssHighlight(otherRanges);
-      if (highlight) registry.set(CHAT_SEARCH_HIGHLIGHT_NAME, highlight);
-    } else {
-      registry.delete(CHAT_SEARCH_HIGHLIGHT_NAME);
-    }
-
-    if (activeRange) {
-      const activeHighlight = createCssHighlight([activeRange]);
-      if (activeHighlight) registry.set(CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME, activeHighlight);
-    } else {
-      registry.delete(CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME);
-    }
+  if (otherRanges.length > 0 || activeRange) {
+    highlightsByContainer.set(containerEl, { otherRanges, activeRange });
+  } else {
+    highlightsByContainer.delete(containerEl);
   }
+  syncGlobalCssHighlights();
 
   return activeRange;
 }
