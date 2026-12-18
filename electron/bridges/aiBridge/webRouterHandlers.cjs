@@ -37,10 +37,26 @@ function isTrustedMainFrame(event) {
   return !!event?.senderFrame && event.senderFrame === event.sender?.mainFrame;
 }
 
-function webRouterEnv(source) {
+function webRouterEnv(source, platform = process.platform) {
   const env = {};
+  if (!source) return env;
+  if (platform === "win32") {
+    // Windows variable names are case-insensitive, and getShellEnv() returns a plain object that keeps
+    // their casing (SystemRoot, Path). Match names case-insensitively so SYSTEMROOT and PATH aren't lost:
+    // Python can fail to start without SystemRoot.
+    // An exact match wins: getShellEnv() adds a merged PATH next to the original Path.
+    for (const name of ENV_ALLOWLIST) {
+      if (source[name] !== undefined) env[name] = source[name];
+    }
+    const allowed = new Map(ENV_ALLOWLIST.map((name) => [name.toUpperCase(), name]));
+    for (const [key, value] of Object.entries(source)) {
+      const name = allowed.get(key.toUpperCase());
+      if (name && value !== undefined && env[name] === undefined) env[name] = value;
+    }
+    return env;
+  }
   for (const name of ENV_ALLOWLIST) {
-    if (source && source[name] !== undefined) env[name] = source[name];
+    if (source[name] !== undefined) env[name] = source[name];
   }
   return env;
 }

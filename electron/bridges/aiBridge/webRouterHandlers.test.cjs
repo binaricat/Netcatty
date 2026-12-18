@@ -153,3 +153,24 @@ test("runWebRouterSearch fails closed when Netcatty's temp directory is unavaila
   assert.equal(result.ok, false);
   assert.doesNotMatch(result.error, /secret/);
 });
+
+test("webRouterEnv matches Windows variable names case-insensitively", () => {
+  const env = webRouterEnv({
+    SystemRoot: "C:\\Windows",
+    Path: "C:\\Windows\\system32",
+    LocalAppData: "C:\\Users\\u\\AppData\\Local",
+    OpenAI_Api_Key: "sk-test",
+  }, "win32");
+  assert.deepEqual(env, {
+    SYSTEMROOT: "C:\\Windows",
+    PATH: "C:\\Windows\\system32",
+    LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local",
+  });
+});
+
+test("webRouterEnv keeps the merged PATH from getShellEnv on Windows", () => {
+  const env = webRouterEnv({ Path: "C:\\old", PATH: "C:\\merged", SystemRoot: "C:\\Windows" }, "win32");
+  assert.equal(env.PATH, "C:\\merged");
+  assert.equal(env.SYSTEMROOT, "C:\\Windows");
+  assert.equal(Object.keys(env).filter((k) => k.toUpperCase() === "PATH").length, 1);
+});
