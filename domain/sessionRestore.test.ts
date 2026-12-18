@@ -1116,3 +1116,62 @@ test("sessionRestore preserves vnc and rdp sessions with sanitized configs and c
     false,
   );
 });
+
+test("buildSessionRestorePayload preserves workspace identity and anchorChatId when omitting only external MCP panes", () => {
+  const payload = buildSessionRestorePayload({
+    sessions: [
+      { ...session("ai-1", "ws-anchor"), externalMcpOwned: true },
+      session("user-1", "ws-mixed"),
+      { ...session("ai-2", "ws-mixed"), externalMcpOwned: true },
+    ],
+    workspaces: [
+      {
+        id: "ws-anchor",
+        title: "Pinned Workspace",
+        autoTitle: false,
+        anchorChatId: "chat-anchor-1",
+        focusedSessionId: "ai-1",
+        focusSessionOrder: ["ai-1"],
+        root: { id: "pane-ai-1", type: "pane", sessionId: "ai-1" },
+      },
+      {
+        id: "ws-mixed",
+        title: "Mixed Workspace",
+        focusedSessionId: "ai-2",
+        focusSessionOrder: ["user-1", "ai-2"],
+        root: {
+          id: "split-mixed",
+          type: "split",
+          direction: "vertical",
+          children: [
+            { id: "pane-u1", type: "pane", sessionId: "user-1" },
+            { id: "pane-a2", type: "pane", sessionId: "ai-2" },
+          ],
+          sizes: [0.5, 0.5],
+        },
+      },
+    ],
+    tabOrder: ["ws-anchor", "ws-mixed"],
+    activeTabId: "ws-anchor",
+    now: 600,
+  });
+
+  assert.deepEqual(payload.sessions.map((s) => s.id), ["user-1"]);
+  assert.deepEqual(payload.workspaces.map((w) => w.id), ["ws-anchor", "ws-mixed"]);
+  const preserved = payload.workspaces[0];
+  assert.equal(preserved.title, "Pinned Workspace");
+  assert.equal(preserved.autoTitle, false);
+  assert.equal(preserved.anchorChatId, "chat-anchor-1");
+  assert.equal(preserved.root.type, "split");
+  assert.deepEqual(preserved.root.children, []);
+  assert.equal(preserved.focusedSessionId, undefined);
+  assert.deepEqual(preserved.focusSessionOrder, []);
+  assert.deepEqual(payload.tabOrder, ["ws-anchor", "ws-mixed"]);
+  assert.equal(payload.activeTabId, "ws-anchor");
+
+  const mixed = payload.workspaces[1];
+  assert.equal(mixed.root.type, "pane");
+  assert.equal(mixed.root.sessionId, "user-1");
+  assert.equal(mixed.focusedSessionId, "user-1");
+});
+

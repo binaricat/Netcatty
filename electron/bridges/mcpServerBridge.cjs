@@ -2062,6 +2062,49 @@ function getDispatchCapabilityRpc() {
     sessionIdleManager.track(chatSessionId, sessionId);
     return true;
   },
+  validateScriptRunScope: async (params, vaultService) => {
+    if (params?.chatSessionId !== EXTERNAL_MCP_CHAT_SESSION_ID) return null;
+    const runId = typeof params?.runId === "string" ? params.runId : "";
+    if (!runId) return null;
+    syncLiveSessionsToExternalScope(params.chatSessionId);
+    const resolvedScopedIds = resolveScopedSessionIds(params.chatSessionId, params.scopedSessionIds);
+    if (!Array.isArray(resolvedScopedIds) || resolvedScopedIds.length === 0) {
+      return `Script run "${runId}" is not in the current scope.`;
+    }
+    let owningSessionId = null;
+    try {
+      const scriptBridge = require("./scriptBridge.cjs");
+      owningSessionId = scriptBridge.getRunSessionId?.(runId) || null;
+    } catch {
+      owningSessionId = null;
+    }
+    if (!owningSessionId && typeof vaultService?.listScriptRuns === "function") {
+      try {
+        const listed = await vaultService.listScriptRuns({});
+        const runsList = Array.isArray(listed?.runs) ? listed.runs : [];
+        const matched = runsList.find((run) => run && (run.runId === runId || run.id === runId));
+        if (typeof matched?.sessionId === "string" && matched.sessionId.trim()) {
+          owningSessionId = matched.sessionId.trim();
+        }
+      } catch {
+        owningSessionId = null;
+      }
+    }
+    if (!owningSessionId) {
+      return `Script run "${runId}" is not in the current scope.`;
+    }
+    return validateSessionScope(owningSessionId, params.chatSessionId, params.scopedSessionIds);
+  },
+  filterScriptRunsByScope: (result, params) => {
+    if (params?.chatSessionId !== EXTERNAL_MCP_CHAT_SESSION_ID) return result;
+    if (!result || result.ok === false || !Array.isArray(result.runs)) return result;
+    syncLiveSessionsToExternalScope(params.chatSessionId);
+    const allowedIds = new Set(resolveScopedSessionIds(params.chatSessionId, params.scopedSessionIds) || []);
+    return {
+      ...result,
+      runs: result.runs.filter((run) => typeof run?.sessionId === "string" && allowedIds.has(run.sessionId)),
+    };
+  },
     });
   }
   return _dispatchCapabilityRpc;

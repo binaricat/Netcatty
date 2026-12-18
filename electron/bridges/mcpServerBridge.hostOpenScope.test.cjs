@@ -831,3 +831,95 @@ test("failed compensating close keeps the late-created session tracked for retry
     true,
   );
 });
+
+test("外部 MCP 无法列出或控制用户手动终端里的脚本运行，仅限作用域内的专用终端", async (t) => {
+  const bridge = loadFreshBridge();
+  t.after(() => bridge.cleanup());
+  bridge.init({ sessions: new Map(), electronModule: null });
+  bridge.setExternalMcpHooks({ isEnabled: () => true });
+  bridge.setPermissionMode("auto");
+
+  const controlCalls = [];
+  const allRuns = [
+    { runId: "run-user", sessionId: "manual-session", status: "running", logs: ["secret user log"] },
+    { runId: "run-ai", sessionId: "ai-session", status: "running", logs: ["ai log"] },
+  ];
+  bridge.setVaultAgentInvoker(async (op, params) => {
+    if (op === "scripts.runs.list") {
+      const filtered = params?.sessionId
+        ? allRuns.filter((run) => run.sessionId === params.sessionId)
+        : allRuns;
+      return { ok: true, runs: filtered };
+    }
+    if (op === "scripts.run.stop" || op === "scripts.run.pause" || op === "scripts.run.resume") {
+      controlCalls.push({ op, runId: params?.runId });
+      return { ok: true, runId: params?.runId };
+    }
+    return { ok: true };
+  });
+
+  const scope = bridge.EXTERNAL_MCP_CHAT_SESSION_ID;
+  bridge.updateLiveSessionMetadata([{ sessionId: "manual-session", connected: true }]);
+
+  // Empty external MCP scope: listing without sessionId returns no runs, and runId controls are blocked.
+  const emptyList = await bridge.dispatchBuiltinRpc("public/vault/scripts/runs/list", { chatSessionId: scope });
+  assert.equal(emptyList.ok, true);
+  assert.deepEqual(emptyList.runs, []);
+
+  for (const method of [
+    "public/vault/scripts/run/stop",
+    "public/vault/scripts/run/pause",
+    "public/vault/scripts/run/resume",
+    "vault/scripts/run/stop",
+  ]) {
+    const blocked = await bridge.dispatchBuiltinRpc(method, { chatSessionId: scope, runId: "run-user" });
+    assert.equal(blocked.ok, false, `expected ${method} to be blocked for out-of-scope run`);
+  }
+  assert.deepEqual(controlCalls, []);
+
+  // With a dedicated AI session in scope: list returns only the AI run, user run controls stay blocked, AI run controls succeed.
+  bridge.updateLiveSessionMetadata([
+    { sessionId: "manual-session", connected: true },
+    { sessionId: "ai-session", externalMcpOwned: true, connected: true },
+  ]);
+
+  const scopedList = await bridge.dispatchBuiltinRpc("public/vault/scripts/runs/list", { chatSessionId: scope });
+  assert.equal(scopedList.ok, true);
+  assert.deepEqual(scopedList.runs.map((run) => run.runId), ["run-ai"]);
+
+  const blockedUserStop = await bridge.dispatchBuiltinRpc("public/vault/scripts/run/stop", {
+    chatSessionId: scope,
+    runId: "run-user",
+  });
+  assert.equal(blockedUserStop.ok, false);
+  assert.deepEqual(controlCalls, []);
+
+  const blockedUnknownStop = await bridge.dispatchBuiltinRpc("public/vault/scripts/run/stop", {
+    chatSessionId: scope,
+    runId: "run-unknown",
+  });
+  assert.equal(blockedUnknownStop.ok, false);
+  assert.deepEqual(controlCalls, []);
+
+  const allowedPause = await bridge.dispatchBuiltinRpc("public/vault/scripts/run/pause", {
+    chatSessionId: scope,
+    runId: "run-ai",
+  });
+  assert.equal(allowedPause.ok, true);
+  const allowedResume = await bridge.dispatchBuiltinRpc("public/vault/scripts/run/resume", {
+    chatSessionId: scope,
+    runId: "run-ai",
+  });
+  assert.equal(allowedResume.ok, true);
+  const allowedStop = await bridge.dispatchBuiltinRpc("public/vault/scripts/run/stop", {
+    chatSessionId: scope,
+    runId: "run-ai",
+  });
+  assert.equal(allowedStop.ok, true);
+  assert.deepEqual(controlCalls, [
+    { op: "scripts.run.pause", runId: "run-ai" },
+    { op: "scripts.run.resume", runId: "run-ai" },
+    { op: "scripts.run.stop", runId: "run-ai" },
+  ]);
+});
+
