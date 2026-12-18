@@ -723,6 +723,7 @@ export const ruAiMessages: Messages = {
   'ai.chat.titleFeedback.noModel': 'Модель для заголовков не настроена',
   'ai.chat.titleFeedback.empty': 'Нет текста беседы',
   'ai.chat.titleFeedback.busy': 'Другой запрос уже выполняется',
+  'ai.chat.titleFeedback.protected': 'Пользовательский заголовок защищён',
   'ai.chat.titleFeedback.rateLimited': 'Превышен лимит запросов провайдера',
   'ai.chat.titleFeedback.timedOut': 'Истекло время ожидания запроса',
   'ai.chat.titleFeedback.authentication': 'Проверьте учётные данные или права провайдера',

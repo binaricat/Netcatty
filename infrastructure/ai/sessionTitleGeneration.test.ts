@@ -708,3 +708,71 @@ test('a small context window with many short turns still requests a title', asyn
   assert.equal(title, 'Short turns');
 });
 
+test('history mode caps reasoning output reservation to leave input budget on a 2048-token window', async () => {
+  let capturedMaxOutputTokens: number | undefined;
+  let reportedError: unknown = null;
+  const title = await generateSessionLlmTitle(
+    { messages: [{ role: 'user', content: 'Restart nginx after updating the TLS cert' }] },
+    {
+      config: {
+        providerId: 'ollama',
+        defaultModel: 'qwen3:8b',
+        contextWindow: 2048,
+      },
+      chatSessionId: 'ollama-qwen3-2048',
+      mode: 'history',
+      fallbackOnFailure: false,
+      onError: (err) => { reportedError = err; },
+      generateTextImpl: (async (args: { maxOutputTokens?: number }) => {
+        capturedMaxOutputTokens = args.maxOutputTokens;
+        return { text: 'Restart nginx TLS cert' };
+      }) as never,
+      createModelImpl: () => createFakeLanguageModel(() => 'unused'),
+    },
+  );
+  assert.equal(reportedError, null);
+  assert.equal(title, 'Restart nginx TLS cert');
+  assert.equal(capturedMaxOutputTokens, 1536);
+});
+
+test('history mode shrinks bounded sample below 4 messages on tight budgets and reports window error rather than no-input', async () => {
+  const messages = Array.from({ length: 10 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+    content: index === 0 ? 'Check disk usage on db-1' : `Reply ${index}`,
+  }));
+  let requests = 0;
+  const phases: string[] = [];
+  const title = await generateSessionLlmTitle({ messages }, {
+    config,
+    chatSessionId: 'tight-budget-fallback',
+    mode: 'history',
+    historyInputBudget: 480,
+    fallbackOnFailure: false,
+    createModelImpl: () => createFakeLanguageModel(() => {
+      requests += 1;
+      return 'Check db-1 disk usage';
+    }),
+    observe: (value: { phase: string }) => { phases.push(value.phase); },
+  });
+  assert.equal(requests, 1);
+  assert.ok(!phases.includes('no-input'));
+  assert.equal(title, 'Check db-1 disk usage');
+
+  // When even a single message cannot fit, report a context-window error instead of no-input.
+  const tinyPhases: string[] = [];
+  let tinyError: unknown = null;
+  const tinyTitle = await generateSessionLlmTitle({ messages }, {
+    config,
+    chatSessionId: 'too-tiny-budget',
+    mode: 'history',
+    historyInputBudget: 465,
+    fallbackOnFailure: false,
+    onError: (err) => { tinyError = err; },
+    createModelImpl: () => createFakeLanguageModel(() => 'unused'),
+    observe: (value: { phase: string }) => { tinyPhases.push(value.phase); },
+  });
+  assert.equal(tinyTitle, '');
+  assert.ok(!tinyPhases.includes('no-input'));
+  assert.match(String(tinyError), /context window is too small/i);
+});
+

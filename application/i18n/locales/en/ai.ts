@@ -724,6 +724,7 @@ export const enAiMessages: Messages = {
   'ai.chat.titleFeedback.noModel': 'No title model configured',
   'ai.chat.titleFeedback.empty': 'No conversation text',
   'ai.chat.titleFeedback.busy': 'Another title request is active',
+  'ai.chat.titleFeedback.protected': 'User-chosen title kept until confirmed',
   'ai.chat.titleFeedback.rateLimited': 'Provider rate limit',
   'ai.chat.titleFeedback.timedOut': 'Request timed out',
   'ai.chat.titleFeedback.authentication': 'Check the provider credentials or permissions',

@@ -723,6 +723,7 @@ export const zhTWAiMessages: Messages = {
   'ai.chat.titleFeedback.noModel': '未設定標題模型',
   'ai.chat.titleFeedback.empty': '沒有可用的對話文字',
   'ai.chat.titleFeedback.busy': '這個對話已有標題請求',
+  'ai.chat.titleFeedback.protected': '使用者命名的標題需確認後取代',
   'ai.chat.titleFeedback.rateLimited': '模型供應商限制請求頻率',
   'ai.chat.titleFeedback.timedOut': '請求逾時',
   'ai.chat.titleFeedback.authentication': '請檢查供應商憑證或權限',

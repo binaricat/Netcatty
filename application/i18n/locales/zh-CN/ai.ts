@@ -724,6 +724,7 @@ export const zhCNAiMessages: Messages = {
   'ai.chat.titleFeedback.noModel': '未配置标题模型',
   'ai.chat.titleFeedback.empty': '没有可用对话文本',
   'ai.chat.titleFeedback.busy': '此会话已有标题任务',
+  'ai.chat.titleFeedback.protected': '用户命名的标题需确认后替换',
   'ai.chat.titleFeedback.rateLimited': '模型提供商限流',
   'ai.chat.titleFeedback.timedOut': '请求超时',
   'ai.chat.titleFeedback.authentication': '请检查提供商凭据或权限',

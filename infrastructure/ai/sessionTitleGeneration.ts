@@ -46,6 +46,7 @@ const HISTORY_SAMPLE_LIMIT = 12;
 const HISTORY_FALLBACK_SAMPLE_MESSAGES = 4;
 const HISTORY_MAX_RAW_MESSAGE_CHARS = 128_000;
 const HISTORY_INPUT_BUDGET = 8192;
+const HISTORY_MIN_INPUT_RESERVE_TOKENS = 512;
 const HISTORY_REQUEST_OVERHEAD_TOKENS = 256;
 const TITLE_MAX_OUTPUT_TOKENS = 64;
 const TITLE_REASONING_MIN_OUTPUT_TOKENS = 1536;
@@ -501,9 +502,20 @@ export async function generateSessionLlmTitle(
   const contextWindow = mode === 'history' && config
     ? sanitizeContextWindow(config.contextWindow) ?? sanitizeContextWindow(config.modelContextWindows?.[config.defaultModel ?? ''])
     : undefined;
+  const reservedOutputTokens = requestOptions
+    ? (contextWindow !== undefined
+      ? Math.min(
+          requestOptions.maxOutputTokens,
+          Math.max(
+            TITLE_MAX_OUTPUT_TOKENS,
+            contextWindow - Math.min(HISTORY_MIN_INPUT_RESERVE_TOKENS, Math.floor(contextWindow / 2)),
+          ),
+        )
+      : requestOptions.maxOutputTokens)
+    : 0;
   const inputBudget = Math.min(
     options.historyInputBudget ?? HISTORY_INPUT_BUDGET,
-    contextWindow === undefined ? Infinity : contextWindow - (requestOptions?.maxOutputTokens ?? 0),
+    contextWindow === undefined ? Infinity : Math.max(0, contextWindow - reservedOutputTokens),
   );
   const selectedSource: SessionTitleSource = {
     messages: selectTitleMessages(source, mode, inputBudget - HISTORY_REQUEST_OVERHEAD_TOKENS, config?.providerId).map(({ role, content, attachments }) => ({
@@ -563,21 +575,35 @@ export async function generateSessionLlmTitle(
     const preamble = style ? `Custom naming template: ${JSON.stringify(style)}\n\nConversation excerpts:\n` : '';
     const estimate = (text: string) => estimateTitleTokens(text, config.providerId);
     const reservedInput = estimate(instructions) + estimate(preamble) + HISTORY_REQUEST_OVERHEAD_TOKENS;
+    const remainingHistoryBudget = inputBudget - reservedInput;
     let prompt = mode === 'history'
-      ? formatHistoryTitlePrompt(promptSource.messages, inputBudget - reservedInput, config.providerId)
+      ? formatHistoryTitlePrompt(promptSource.messages, remainingHistoryBudget, config.providerId)
       : formatTitlePrompt(promptSource.messages, mode);
     if (!prompt && mode === 'history') {
       // Per-message overhead can exhaust a small context window even though
-      // the transcript has text; retry with a bounded sample instead of
-      // classifying a non-empty history as "no conversation text".
-      prompt = formatHistoryTitlePrompt(
+      // the transcript has text; retry with progressively smaller bounded
+      // samples before giving up.
+      const fallbackCandidates: SessionTitleSource['messages'][] = [
         boundedHistorySample(promptSource.messages),
-        inputBudget - reservedInput,
-        config.providerId,
-      );
+      ];
+      if (promptSource.messages.length > 2) {
+        const opening = promptSource.messages.find((message) => message?.role === 'user') ?? promptSource.messages[0];
+        const latest = promptSource.messages[promptSource.messages.length - 1];
+        fallbackCandidates.push(opening === latest ? [opening] : [opening, latest]);
+      }
+      if (promptSource.messages.length > 1) {
+        const opening = promptSource.messages.find((message) => message?.role === 'user') ?? promptSource.messages[0];
+        fallbackCandidates.push([opening]);
+      }
+      for (const candidate of fallbackCandidates) {
+        prompt = formatHistoryTitlePrompt(candidate, remainingHistoryBudget, config.providerId);
+        if (prompt) break;
+      }
     }
     if (!prompt) {
-      if (mode === 'history' && inputBudget <= reservedInput + 12) {
+      const hasHistoryText = mode === 'history'
+        && promptSource.messages.some((message) => stripControlChars(message.content ?? '').trim().length > 0);
+      if (mode === 'history' && (hasHistoryText || inputBudget <= reservedInput + 12)) {
         options.onError?.(new Error('The configured model context window is too small for title generation'));
       } else {
         options.observe?.({ phase: 'no-input' });
@@ -600,7 +626,7 @@ export async function generateSessionLlmTitle(
     const modelStarted = performance.now();
     const prepareMs = Math.round(modelStarted - preparedAt);
     const deadline = modelStarted + TITLE_REQUEST_TIMEOUT_MS;
-    let maxOutputTokens = requestOptions.maxOutputTokens;
+    let maxOutputTokens = reservedOutputTokens;
     for (let attempt = 1; attempt <= 2; attempt++) {
       const totalMs = Math.floor(deadline - performance.now());
       if (totalMs <= 0 || options.signal?.aborted) return failureResult;

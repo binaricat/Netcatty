@@ -3,7 +3,7 @@ const path = require("node:path");
 
 const phases = new Set(["provider-sync", "prepare", "no-input", "model", "response", "apply"]);
 const finishReasons = new Set(["stop", "length", "content-filter", "tool-calls", "error", "other", "unknown"]);
-const skipReasons = new Set(["missing", "changed", "cancelled", "noModel", "empty", "busy"]);
+const skipReasons = new Set(["missing", "changed", "cancelled", "noModel", "empty", "busy", "protected"]);
 const failReasons = new Set(["rateLimited", "timedOut", "authentication", "emptyResponse", "requestFailed"]);
 const isInt = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 const isDuration = (value) => isInt(value, 0, 604_800_000);

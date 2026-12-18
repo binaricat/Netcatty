@@ -9,7 +9,7 @@ export function recordTitleDiagnostic(event: TitleDiagnosticEvent) {
 }
 
 type FailureReason = 'rateLimited' | 'timedOut' | 'authentication' | 'emptyResponse' | 'requestFailed';
-type SkipReason = 'missing' | 'changed' | 'cancelled' | 'noModel' | 'empty' | 'busy';
+type SkipReason = 'missing' | 'changed' | 'cancelled' | 'noModel' | 'empty' | 'busy' | 'protected';
 
 type TitleRegenerationOutcome =
   | { state: 'updated' | 'unchanged' }
@@ -37,7 +37,7 @@ function classifyResult(result: RegenerateSessionTitleResult | void): TitleRegen
   if (!result) return { state: 'failed', reason: 'requestFailed' };
   switch (result.status) {
     case 'updated': case 'unchanged': return { state: result.status };
-    case 'changed': case 'empty': case 'busy': case 'cancelled': return { state: 'skipped', reason: result.status };
+    case 'changed': case 'empty': case 'busy': case 'cancelled': case 'protected': return { state: 'skipped', reason: result.status };
     case 'no-model': return { state: 'skipped', reason: 'noModel' };
     case 'error': return { state: 'failed', reason: failureReason(result.error, result.statusCode) };
     default: return { state: 'failed', reason: 'requestFailed' };

@@ -724,6 +724,7 @@ export const esAiMessages: Messages = {
   'ai.chat.titleFeedback.noModel': 'No se ha configurado un modelo para títulos',
   'ai.chat.titleFeedback.empty': 'No hay texto de conversación',
   'ai.chat.titleFeedback.busy': 'Ya hay una solicitud activa',
+  'ai.chat.titleFeedback.protected': 'Título elegido por el usuario protegido',
   'ai.chat.titleFeedback.rateLimited': 'Límite de solicitudes del proveedor',
   'ai.chat.titleFeedback.timedOut': 'La solicitud agotó el tiempo de espera',
   'ai.chat.titleFeedback.authentication': 'Revisa las credenciales o los permisos del proveedor',
