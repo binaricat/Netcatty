@@ -500,13 +500,13 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   }, [searchTargetMessageId, visibleMessages]);
 
   useEffect(() => {
+    const rootEl = messageListRootRef.current;
     if (!searchState || !searchState.query.trim()) {
-      clearChatSearchHighlights();
+      clearChatSearchHighlights(rootEl);
       lastSearchScrollTokenRef.current = -1;
       return;
     }
 
-    const rootEl = messageListRootRef.current;
     const activeMatch = searchState.activeMatch;
     const applyAndOptionallyScroll = (allowScroll: boolean) => {
       const activeRange = applyChatSearchHighlights(rootEl, {
@@ -548,8 +548,11 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     };
   }, [displayedMessages, searchState]);
 
-  useEffect(() => () => {
-    clearChatSearchHighlights();
+  useEffect(() => {
+    const rootEl = messageListRootRef.current;
+    return () => {
+      clearChatSearchHighlights(rootEl);
+    };
   }, []);
 
   useEffect(() => {

@@ -12,6 +12,8 @@ export const CHAT_SEARCH_HIGHLIGHT_NAME = 'netcatty-chat-search';
 export const CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME = 'netcatty-chat-search-active';
 export const MAX_CHAT_SEARCH_DOM_RANGES = 2_000;
 
+let activeHighlightOwner: HTMLElement | null = null;
+
 interface TextSegment {
   node: Text;
   start: number;
@@ -162,11 +164,18 @@ export function collectBodyTextRanges(
   return ranges;
 }
 
-export function clearChatSearchHighlights(): void {
+export function clearChatSearchHighlights(ownerEl?: HTMLElement | null): void {
+  if (ownerEl && activeHighlightOwner !== null && activeHighlightOwner !== ownerEl) {
+    return;
+  }
   const registry = getCssHighlights();
-  if (!registry) return;
-  registry.delete(CHAT_SEARCH_HIGHLIGHT_NAME);
-  registry.delete(CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME);
+  if (registry) {
+    registry.delete(CHAT_SEARCH_HIGHLIGHT_NAME);
+    registry.delete(CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME);
+  }
+  if (!ownerEl || activeHighlightOwner === ownerEl) {
+    activeHighlightOwner = null;
+  }
 }
 
 /**
@@ -183,7 +192,7 @@ export function applyChatSearchHighlights(
 ): Range | null {
   const { query, caseSensitive, activeMatch } = params;
   if (!containerEl || !query || !query.trim()) {
-    clearChatSearchHighlights();
+    clearChatSearchHighlights(containerEl);
     return null;
   }
 
@@ -225,6 +234,7 @@ export function applyChatSearchHighlights(
 
   const registry = getCssHighlights();
   if (registry) {
+    activeHighlightOwner = containerEl;
     if (otherRanges.length > 0) {
       const highlight = createCssHighlight(otherRanges);
       if (highlight) registry.set(CHAT_SEARCH_HIGHLIGHT_NAME, highlight);
