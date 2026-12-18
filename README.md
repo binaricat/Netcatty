@@ -101,6 +101,8 @@
 
 To search the web with DeepSeek, open **Settings → AI → Web Search**, enable web search, select **DeepSeek**, and enter your DeepSeek API key. You can use it with your current chat model. [DeepSeek Search API and pricing](https://api-docs.deepseek.com/guides/search/)
 
+To search the web without an API key, select **WebRouter (keyless)** instead. It runs the open source [WebRouter](https://github.com/Nimbleway/webrouter) CLI locally through [uv](https://docs.astral.sh/uv/) (`uvx`), so uv must be installed. When selected, queries go to Nimble first, then to the next keyless backend in WebRouter's order.
+
 ### 🎬 AI in Action
 
 #### 🔥 Single Host — Intelligent Server Diagnostics
