@@ -1651,6 +1651,15 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
     // back. Stop accepting cancellation before the final size verification so
     // a late request cannot report the completed overwrite as cancelled.
     commitPromotion();
+    // Restore ownership before mode bits: on Linux/OpenSSH, chown can clear
+    // setuid/setgid bits even when uid/gid are unchanged. Ownership is
+    // best-effort: bytes are already published and a non-root client cannot
+    // chown to another owner, so a failure must not fail the upload.
+    await restoreRemoteOwner(client, encodedPath, plan.existingUid, plan.existingGid, {
+      bestEffort: true,
+      remotePath,
+      encoding,
+    });
     // Some servers recreate the inode on OPEN|CREAT|TRUNC. Restore captured
     // permission bits after an in-place overwrite (incl. stage→in-place
     // fallback) so executable/setuid bits are not left at umask defaults.
@@ -1664,13 +1673,6 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
         encoding,
       });
     }
-    // Ownership is best-effort: bytes are already published and a non-root
-    // client cannot chown to another owner, so a failure must not fail the upload.
-    await restoreRemoteOwner(client, encodedPath, plan.existingUid, plan.existingGid, {
-      bestEffort: true,
-      remotePath,
-      encoding,
-    });
     // SCP stat reports the link node itself. After an in-place symlink upload,
     // it cannot reliably verify the followed target's byte count.
     if (Number.isFinite(expectedSize) && expectedSize >= 0 && !(scpMode && plan.writeInPlace)) {
@@ -1773,17 +1775,39 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
           signal,
         ));
       assertCanPromote();
+      const hasOwnerRestore =
+        (Number.isInteger(plan.existingUid) && plan.existingUid >= 0)
+        || (Number.isInteger(plan.existingGid) && plan.existingGid >= 0);
+      const hasModeRestore = Number.isFinite(plan.existingMode);
+      if (hasOwnerRestore) {
+        // Ownership survives the stage→final rename (same inode), so apply it to
+        // the stage before restoring mode bits (chown can clear setuid/setgid
+        // bits). Best-effort: a non-root client cannot chown to another owner.
+        await runCancelablePreflight(() => restoreRemoteOwner(
+          client,
+          encodedStagedPath,
+          plan.existingUid,
+          plan.existingGid,
+          {
+            bestEffort: true,
+            remotePath,
+            encoding,
+          },
+        ));
+        assertCanPromote();
+      }
       // Mode restore is a remote chmod on the stage. Recheck the destination
-      // only after that round trip. A non-finite existingMode (new files, and
-      // targets whose mode could not be captured) makes restore a no-op, so a
-      // second lstat would be a serial RTT on every such upload.
-      if (Number.isFinite(plan.existingMode)) {
+      // only after metadata round trips. When neither owner nor mode needs to
+      // be restored (e.g. new files), avoid an extra serial lstat RTT.
+      if (hasModeRestore) {
         // Apply the old mode to the stage before promotion. A failed chmod must not
         // replace an executable final with a non-executable file and report success.
-        await restoreRemoteMode(client, encodedStagedPath, plan.existingMode, {
+        await runCancelablePreflight(() => restoreRemoteMode(client, encodedStagedPath, plan.existingMode, {
           bestEffort: false,
-        });
+        }));
         assertCanPromote();
+      }
+      if (hasOwnerRestore || hasModeRestore) {
         await runCancelablePreflight(() => assertStagedPromotionTargetSafe(
             client,
             encodedPath,
@@ -1794,13 +1818,6 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
           ));
         assertCanPromote();
       }
-      // Ownership survives the stage→final rename (same inode), so apply it to
-      // the stage now. Best-effort: a non-root client cannot chown to another owner.
-      await restoreRemoteOwner(client, encodedStagedPath, plan.existingUid, plan.existingGid, {
-        bestEffort: true,
-        remotePath,
-        encoding,
-      });
       commitPromotion();
       backupCleanupWarning = await renameRemotePath(client, encodedStagedPath, encodedPath, encodedBackupPath, {
         stagePath: stagedLogical,
