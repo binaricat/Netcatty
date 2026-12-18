@@ -655,6 +655,7 @@ export async function reencryptSyncStorageImpl(
   const idbOriginals = new Map<string, string | null>();
   const idbReplacements = new Map<string, string>();
   const legacyKeysToRemove: string[] = [];
+  let bestEffortReplicaMirror: string | null = null;
 
   const baselineProviderByKey = new Map<string, CloudProvider>();
   if (typeof this.convergentProviderBaselineKey === 'function') {
@@ -671,15 +672,66 @@ export async function reencryptSyncStorageImpl(
       idbOriginals.set(key, idbEncoded);
     }
 
+    const stampBaselineIdentityForMigration = async (): Promise<void> => {
+      const baselineProvider = baselineProviderByKey.get(key);
+      if (!baselineProvider) return;
+      // Stamp the connection identity alongside baselines migrated during
+      // key rotation so the next load trusts them instead of dropping them
+      // as an unverified connection mismatch.
+      const identity = await providerIdentityHash(this, baselineProvider);
+      if (!identity) return;
+      const identityKey = convergentProviderBaselineIdentityKey(baselineProvider);
+      idbOriginals.set(identityKey, await idbGetSyncBlob(identityKey));
+      idbReplacements.set(identityKey, identity);
+    };
+
     if (idbEncoded !== null) {
-      const value = await decryptLocalStorageValue<unknown>(idbEncoded, oldKey);
-      idbReplacements.set(key, await encryptLocalStorageValue(value, newKey));
-      if (typeof legacyEncoded === 'string') {
-        // Keep any legacy copy re-encrypted as well. An older client may have
-        // written a newer record there; the next load compares freshness and
-        // reclaims it only when it is stale.
-        const legacyValue = await decryptLocalStorageValue<unknown>(legacyEncoded, oldKey);
-        localReplacements.set(key, await encryptLocalStorageValue(legacyValue, newKey));
+      let idbDecoded: { value: unknown } | null = null;
+      let idbError: unknown = null;
+      try {
+        idbDecoded = { value: await decryptLocalStorageValue<unknown>(idbEncoded, oldKey) };
+      } catch (error) {
+        idbError = error;
+      }
+
+      if (idbDecoded !== null) {
+        const reencryptedIdb = await encryptLocalStorageValue(idbDecoded.value, newKey);
+        idbReplacements.set(key, reencryptedIdb);
+        if (typeof legacyEncoded === 'string') {
+          try {
+            // Keep any readable legacy copy re-encrypted as well. An older
+            // client may have written a newer record there; the next load
+            // compares freshness and reclaims it only when it is stale.
+            const legacyValue = await decryptLocalStorageValue<unknown>(legacyEncoded, oldKey);
+            localReplacements.set(key, await encryptLocalStorageValue(legacyValue, newKey));
+          } catch {
+            // Unreadable legacy copy (e.g., encrypted with an obsolete key)
+            // cannot be merged on load. Drop it after commit and best-effort
+            // refresh the replica mirror from the valid IDB record.
+            legacyKeysToRemove.push(key);
+            if (key === SYNC_STORAGE_KEYS.CONVERGENT_REPLICA) {
+              bestEffortReplicaMirror = reencryptedIdb;
+            }
+          }
+        }
+        continue;
+      }
+
+      // IndexedDB ciphertext failed to decrypt with oldKey (for example after
+      // upgrading, rolling back and rotating password on an older client, then
+      // upgrading again). Recover a readable current-key legacy record if one
+      // exists instead of failing the password change.
+      if (typeof legacyEncoded !== 'string') {
+        throw idbError;
+      }
+      const legacyValue = await decryptLocalStorageValue<unknown>(legacyEncoded, oldKey);
+      const reencryptedLegacy = await encryptLocalStorageValue(legacyValue, newKey);
+      idbReplacements.set(key, reencryptedLegacy);
+      await stampBaselineIdentityForMigration();
+      if (key === SYNC_STORAGE_KEYS.CONVERGENT_REPLICA) {
+        localReplacements.set(key, reencryptedLegacy);
+      } else {
+        legacyKeysToRemove.push(key);
       }
       continue;
     }
@@ -690,19 +742,14 @@ export async function reencryptSyncStorageImpl(
     const reencrypted = await encryptLocalStorageValue(value, newKey);
     if (idbAvailable) {
       idbReplacements.set(key, reencrypted);
-      const baselineProvider = baselineProviderByKey.get(key);
-      if (baselineProvider) {
-        // Stamp the connection identity alongside baselines migrated during
-        // key rotation so the next load trusts them instead of dropping them
-        // as an unverified connection mismatch.
-        const identity = await providerIdentityHash(this, baselineProvider);
-        if (identity) {
-          const identityKey = convergentProviderBaselineIdentityKey(baselineProvider);
-          idbOriginals.set(identityKey, await idbGetSyncBlob(identityKey));
-          idbReplacements.set(identityKey, identity);
-        }
+      await stampBaselineIdentityForMigration();
+      if (key === SYNC_STORAGE_KEYS.CONVERGENT_REPLICA) {
+        // Keep the localStorage replica mirror during migration so older
+        // clients rolling back before another sync can still read it.
+        localReplacements.set(key, reencrypted);
+      } else {
+        legacyKeysToRemove.push(key);
       }
-      legacyKeysToRemove.push(key);
     } else {
       localReplacements.set(key, reencrypted);
     }
@@ -776,5 +823,8 @@ export async function reencryptSyncStorageImpl(
     } catch (removeError) {
       console.warn(`[CloudSyncManager] Failed to remove migrated legacy sync record ${key}`, removeError);
     }
+  }
+  if (bestEffortReplicaMirror !== null) {
+    writeLegacyCopy(this, SYNC_STORAGE_KEYS.CONVERGENT_REPLICA, bestEffortReplicaMirror);
   }
 }

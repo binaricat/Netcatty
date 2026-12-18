@@ -18,6 +18,7 @@ import {
 } from './encryptedLocalStorage.ts';
 import {
   idbGetSyncBlob,
+  idbPutSyncBlob,
   resetSyncBlobIdbForTests,
 } from './syncBlobIdbStorage.ts';
 import { installFakeIndexedDb } from '../../../application/state/testSupport/fakeIndexedDb.ts';
@@ -590,4 +591,120 @@ test('does not lose replica saves when the system clock moves backward between s
   });
 });
 
+test('preserves the localStorage replica mirror when key rotation migrates a localStorage-only replica', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const oldKey = await key();
+    const newKey = await key();
+    const subject = manager(storage, oldKey);
+    const oldConfig: MasterKeyConfig = {
+      verificationHash: 'old',
+      salt: 'old-salt',
+      kdf: 'PBKDF2',
+      createdAt: NOW,
+    };
+    const newConfig: MasterKeyConfig = { ...oldConfig, verificationHash: 'new', salt: 'new-salt' };
+    storage.set(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, oldConfig);
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
 
+    storage.set(
+      SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
+      await encryptLocalStorageValue({ schemaVersion: 2, state, updatedAt: NOW }, oldKey),
+    );
+
+    await reencryptSyncStorageImpl.call(subject, oldKey, newKey, newConfig);
+
+    const idbRaw = await idbGetSyncBlob(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA);
+    const legacyRaw = storage.get(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA);
+    assert.equal(typeof idbRaw, 'string');
+    assert.equal(typeof legacyRaw, 'string');
+    const decodedLegacy = await decryptLocalStorageValue<{ updatedAt: number }>(legacyRaw as string, newKey);
+    const decodedIdb = await decryptLocalStorageValue<{ updatedAt: number }>(idbRaw as string, newKey);
+    assert.equal(decodedLegacy.updatedAt, NOW);
+    assert.equal(decodedIdb.updatedAt, NOW);
+  });
+});
+
+test('recovers readable legacy replica and baseline when IndexedDB holds pre-rollback ciphertext during key rotation', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const preRollbackKey = await key();
+    const currentKey = await key();
+    const nextKey = await key();
+    const subject = manager(storage, currentKey);
+    withProvider(subject, { bucket: 'A' });
+    const oldConfig: MasterKeyConfig = {
+      verificationHash: 'current',
+      salt: 'current-salt',
+      kdf: 'PBKDF2',
+      createdAt: NOW,
+    };
+    const newConfig: MasterKeyConfig = { ...oldConfig, verificationHash: 'next', salt: 'next-salt' };
+    storage.set(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, oldConfig);
+
+    const staleState = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+    const currentPayload: SyncPayload = { ...payload(), customGroups: ['recovered-on-rotate'] };
+    const currentState = createConvergentSyncStateFromPayload(currentPayload, 'device-a', NOW + 100);
+    const baselineKey = subject.convergentProviderBaselineKey('s3');
+    const identityKey = convergentProviderBaselineIdentityKey('s3');
+
+    // IndexedDB still holds pre-rollback ciphertext, while localStorage has the current-key records.
+    await idbPutSyncBlob(
+      SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
+      await encryptLocalStorageValue({ schemaVersion: 2, state: staleState, updatedAt: NOW }, preRollbackKey),
+    );
+    storage.set(
+      SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
+      await encryptLocalStorageValue({ schemaVersion: 2, state: currentState, updatedAt: NOW + 100 }, currentKey),
+    );
+    await idbPutSyncBlob(
+      baselineKey,
+      await encryptLocalStorageValue(baselineRecord(staleState, NOW, 1), preRollbackKey),
+    );
+    storage.set(
+      baselineKey,
+      await encryptLocalStorageValue(baselineRecord(currentState, NOW + 100, 4), currentKey),
+    );
+
+    await reencryptSyncStorageImpl.call(subject, currentKey, nextKey, newConfig);
+
+    subject.state.unlockedKey.derivedKey = nextKey;
+    const loadedReplica = await loadConvergentReplicaImpl.call(subject);
+    assert.match(JSON.stringify(loadedReplica?.state), /recovered-on-rotate/);
+    const legacyReplicaRaw = storage.get(SYNC_STORAGE_KEYS.CONVERGENT_REPLICA);
+    assert.equal(typeof legacyReplicaRaw, 'string');
+    const decodedLegacyReplica = await decryptLocalStorageValue<{ updatedAt: number }>(legacyReplicaRaw as string, nextKey);
+    assert.equal(decodedLegacyReplica.updatedAt, NOW + 100);
+
+    const loadedBaseline = await loadConvergentProviderBaselineImpl.call(subject, 's3');
+    assert.equal(loadedBaseline?.remoteVersion, 4);
+    assert.equal(storage.has(baselineKey), false);
+    assert.equal(typeof await idbGetSyncBlob(identityKey), 'string');
+  });
+});
+
+test('fails key rotation when IndexedDB ciphertext is unreadable and no readable legacy copy exists', async () => {
+  await withFakeIndexedDb(async () => {
+    const storage = new Map<string, unknown>();
+    const wrongKey = await key();
+    const currentKey = await key();
+    const nextKey = await key();
+    const subject = manager(storage, currentKey);
+    const oldConfig: MasterKeyConfig = {
+      verificationHash: 'current',
+      salt: 'current-salt',
+      kdf: 'PBKDF2',
+      createdAt: NOW,
+    };
+    const newConfig: MasterKeyConfig = { ...oldConfig, verificationHash: 'next', salt: 'next-salt' };
+    storage.set(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, oldConfig);
+    const state = createConvergentSyncStateFromPayload(payload(), 'device-a', NOW);
+
+    await idbPutSyncBlob(
+      SYNC_STORAGE_KEYS.CONVERGENT_REPLICA,
+      await encryptLocalStorageValue({ schemaVersion: 2, state, updatedAt: NOW }, wrongKey),
+    );
+
+    await assert.rejects(() => reencryptSyncStorageImpl.call(subject, currentKey, nextKey, newConfig));
+  });
+});
