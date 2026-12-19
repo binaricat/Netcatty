@@ -26,6 +26,7 @@ import type {
 import { isConditionalWriteConflictError } from '../adapters/encryptedObjectStorageBridge';
 import {
   providerConnectionIdentity,
+  readSyncBaseStrict,
   reconcilePendingCancellationRollbackImpl,
   rollbackCancelledProviderBaseImpl,
   tryAcceptIdenticalRemoteImpl,
@@ -573,7 +574,27 @@ export async function syncToProviderImpl(this: any,
             throw new Error(`Decryption failed (master password may differ between devices): ${decryptError instanceof Error ? decryptError.message : String(decryptError)}`);
           }
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
-          const base = await this.loadSyncBase(provider);
+          let base: SyncPayload | null;
+          try {
+            base = await readSyncBaseStrict(this, provider);
+          } catch (snapshotError) {
+            assertSyncSecurityGeneration(this, syncSecurityGeneration);
+            if (runSignal?.aborted) {
+              throw runSignal.reason ?? createSyncCancelledError();
+            }
+            const detail = snapshotError instanceof Error ? snapshotError.message : String(snapshotError);
+            const msg = `Unable to read local sync baseline snapshot before merge: ${detail}`;
+            this.state.syncState = 'ERROR';
+            this.state.lastError = msg;
+            this.updateProviderStatus(provider, 'error', msg);
+            this.emit({ type: 'SYNC_ERROR', provider, error: msg });
+            return {
+              success: false,
+              provider,
+              action: 'none',
+              error: msg,
+            };
+          }
           baseForConflict = base;
           mergeBaseForRollback = base;
           const localHealed = healPoisonedSecretsForMerge(payload, remotePayload, base);

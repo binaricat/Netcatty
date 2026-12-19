@@ -1018,5 +1018,159 @@ test("reconcilePendingCancellationRollbackImpl preserves anchorCleanupPending wh
   assert.equal(await idbGetSyncBlob(markerKey), null);
 });
 
+for (const prevBase of [{ ...payload("ancestral-100"), syncedAt: 100 }, null]) {
+  test(`rollbackCancelledProviderBaseImpl preserves peer baseline committed during decryption (${prevBase ? "restore" : "no-ancestor"})`, async (t) => {
+    const { encryptLocalStorageValue } = await import("./encryptedLocalStorage.ts");
+    const fakeIdb = installFakeIndexedDb();
+    const originalDecrypt = globalThis.crypto.subtle.decrypt.bind(globalThis.crypto.subtle);
+    t.after(() => {
+      globalThis.crypto.subtle.decrypt = originalDecrypt;
+      resetSyncBlobIdbForTests();
+      fakeIdb.restore();
+    });
+
+    const derivedKey = await globalThis.crypto.subtle.generateKey(
+      { name: "AES-GCM", length: 256 },
+      true,
+      ["encrypt", "decrypt"],
+    );
+    const writtenBase = { ...payload("cancelled-200"), syncedAt: 200 };
+    const peerBase = { ...payload("peer-300"), syncedAt: 300 };
+    const baseKey = "base:github";
+    const peerCiphertext = await encryptLocalStorageValue(peerBase, derivedKey);
+
+    await idbPutSyncBlob(baseKey, await encryptLocalStorageValue(writtenBase, derivedKey));
+
+    let injectedPeerCommit = false;
+    globalThis.crypto.subtle.decrypt = (async (...args: Parameters<typeof originalDecrypt>) => {
+      const plaintext = await originalDecrypt(...args);
+      if (!injectedPeerCommit) {
+        injectedPeerCommit = true;
+        // Simulate another window committing a newer baseline while live
+        // rollback awaited decryption of the inspected record.
+        await idbPutSyncBlob(baseKey, peerCiphertext);
+      }
+      return plaintext;
+    }) as typeof globalThis.crypto.subtle.decrypt;
+
+    let anchorCleared = false;
+    const kvStore = new Map<string, unknown>();
+    const manager = {
+      state: {
+        securityState: "UNLOCKED",
+        unlockedKey: { derivedKey },
+        providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+      },
+      clearSyncAnchor: () => { anchorCleared = true; },
+      loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+      saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+      removeFromStorage: (key: string) => { kvStore.delete(key); },
+      syncBaseKey: (provider: string) => "base:" + provider,
+      convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+    };
+
+    const outcome = await rollbackCancelledProviderBaseImpl.call(manager as never, {
+      provider: "github",
+      prevBase,
+      writtenBase,
+      initialConnection: manager.state.providers.github as never,
+      resourceId: "gist-1",
+    });
+
+    assert.deepEqual(outcome, { ok: true });
+    assert.equal(
+      await idbGetSyncBlob(baseKey),
+      peerCiphertext,
+      "CAS-bound live rollback must not overwrite or delete a peer baseline committed during decryption",
+    );
+    assert.equal(anchorCleared, false);
+  });
+}
+
+test("syncToProviderImpl fails before merge persistence when strict rollback snapshot read fails", async (t) => {
+  const { encryptLocalStorageValue } = await import("./encryptedLocalStorage.ts");
+  const { FakeObjectStore } = await import("../../../application/state/testSupport/fakeIndexedDb.ts");
+  const fakeIdb = installFakeIndexedDb();
+  const originalGet = FakeObjectStore.prototype.get;
+  const originalDecryptPayload = EncryptionService.decryptPayload;
+  t.after(() => {
+    FakeObjectStore.prototype.get = originalGet;
+    EncryptionService.decryptPayload = originalDecryptPayload;
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const ancestralBase = { ...payload("ancestral"), syncedAt: 100 };
+  const baseKey = "base:github";
+  const ancestralCiphertext = await encryptLocalStorageValue(ancestralBase, derivedKey);
+  await idbPutSyncBlob(baseKey, ancestralCiphertext);
+
+  EncryptionService.decryptPayload = async () => payload("remote-only");
+
+  let failBaseReadOnce = true;
+  FakeObjectStore.prototype.get = function (key: IDBValidKey) {
+    if (String(key) === baseKey && failBaseReadOnce) {
+      failBaseReadOnce = false;
+      throw new Error("transient idb read failure");
+    }
+    return originalGet.call(this, key);
+  };
+
+  let saveBaseCalled = false;
+  let uploadCalled = false;
+  const kvStore = new Map<string, unknown>();
+  const subject = {
+    masterPassword: "pw",
+    adapters: new Map(),
+    providerDecryptSeq: { github: 0 },
+    state: {
+      securityState: "UNLOCKED",
+      unlockedKey: { derivedKey },
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+      syncStrategy: "smartMerge",
+      syncState: "IDLE",
+      lastError: null,
+      localVersion: 1,
+      deviceId: "local",
+      deviceName: "Local",
+      currentConflict: null,
+    },
+    getConnectedAdapter: async () => ({
+      upload: async () => {
+        uploadCalled = true;
+        return "gist-1";
+      },
+    }),
+    checkProviderConflict: async () => ({ conflict: true, remoteFile: remoteFile("github", 2, 200) }),
+    loadSyncBase: async () => {
+      throw new Error("should not call lossy loadSyncBase");
+    },
+    saveSyncBase: async () => { saveBaseCalled = true; },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+    updateProviderStatus: () => {},
+    emit: () => {},
+    notifyStateChange: () => {},
+    addSyncHistoryEntry: () => {},
+    exitBlockedState: () => {},
+  };
+
+  const result = await syncToProviderImpl.call(subject as never, "github", payload("local"));
+  assert.equal(result.success, false);
+  assert.match(result.error ?? "", /Unable to read local sync baseline snapshot before merge/i);
+  assert.equal(saveBaseCalled, false);
+  assert.equal(uploadCalled, false);
+  assert.equal(await idbGetSyncBlob(baseKey), ancestralCiphertext);
+});
+
+
 
 

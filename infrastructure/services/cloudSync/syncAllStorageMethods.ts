@@ -409,7 +409,7 @@ async function clearProviderMergeStateStrict(
  * Strictly read the persisted sync base without swallowing IndexedDB or
  * decryption errors. Returns `null` only when the base is confirmed absent.
  */
-async function readSyncBaseStrict(
+export async function readSyncBaseStrict(
   manager: any,
   provider: CloudProvider,
 ): Promise<SyncPayload | null> {
@@ -499,9 +499,18 @@ export async function rollbackCancelledProviderBaseImpl(
     }
   }
 
+  const key = this.state?.unlockedKey?.derivedKey;
   let currentBase: SyncPayload | null;
+  let inspectedRaw: { storageKey: string; idb: string | null; legacy: unknown; encoded: string | null } | null = null;
   try {
-    currentBase = await readSyncBaseStrict(this, provider);
+    if (key && typeof this.syncBaseKey === 'function') {
+      inspectedRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+      currentBase = inspectedRaw.encoded === null
+        ? null
+        : await decryptLocalStorageValue<SyncPayload>(inspectedRaw.encoded, key);
+    } else {
+      currentBase = await readSyncBaseStrict(this, provider);
+    }
   } catch (readError) {
     await recordPendingRollback(this, provider, {
       prevBase,
@@ -533,7 +542,63 @@ export async function rollbackCancelledProviderBaseImpl(
   };
   let baselineUpdated = false;
   try {
-    if (prevBase) {
+    if (key && inspectedRaw) {
+      const assertInspectedUnchanged = () => {
+        assertSameConnection();
+        if (this.state?.unlockedKey?.derivedKey !== key) {
+          throw new Error('Sync base encryption key changed during cancellation rollback');
+        }
+        if ((this.loadFromStorage?.(inspectedRaw!.storageKey) ?? null) !== inspectedRaw!.legacy) {
+          throw new Error('Legacy sync baseline changed during cancellation rollback');
+        }
+      };
+      if (prevBase) {
+        // Bind live restoration via CAS to the exact raw baseline inspected
+        // during ownership verification so a peer window's newer commit during
+        // decryption is never overwritten.
+        const encryptedPrev = await encryptLocalStorageValue(prevBase, key);
+        await commitSyncBaseline(
+          [{
+            key: inspectedRaw.storageKey,
+            expected: inspectedRaw.idb,
+            value: encryptedPrev,
+          }],
+          assertInspectedUnchanged,
+        );
+        baselineUpdated = true;
+        if (inspectedRaw.legacy !== null && inspectedRaw.legacy === inspectedRaw.encoded) {
+          try {
+            if (this.loadFromStorage?.(inspectedRaw.storageKey) === inspectedRaw.legacy) {
+              this.removeFromStorage?.(inspectedRaw.storageKey);
+            }
+          } catch {
+            // Ignore legacy cleanup errors after IDB CAS commit succeeded.
+          }
+        }
+        assertSameConnection();
+        this.clearSyncAnchor?.(provider);
+      } else {
+        // Bind live no-ancestor deletion via CAS to the exact inspected record.
+        await deleteSyncBlobIfExpected(
+          inspectedRaw.storageKey,
+          inspectedRaw.idb,
+          assertInspectedUnchanged,
+        );
+        if (inspectedRaw.legacy !== null && (this.loadFromStorage?.(inspectedRaw.storageKey) ?? null) === inspectedRaw.legacy) {
+          this.removeFromStorage?.(inspectedRaw.storageKey);
+        }
+        baselineUpdated = true;
+        if (typeof this.convergentProviderBaselineKey === 'function') {
+          const convKey = this.convergentProviderBaselineKey(provider);
+          if (isSyncBlobIdbAvailable()) {
+            await idbDeleteSyncBlobs([convKey]);
+          }
+          this.removeFromStorage?.(convKey);
+        }
+        assertSameConnection();
+        this.clearSyncAnchor?.(provider);
+      }
+    } else if (prevBase) {
       await this.saveSyncBase(prevBase, provider, assertSameConnection);
       baselineUpdated = true;
       assertSameConnection();
@@ -580,11 +645,10 @@ export async function rollbackCancelledProviderBaseImpl(
         await clearPendingRollback(this, provider, writtenBase.syncedAt);
         return { ok: true };
       }
-      if (prevBase) {
-        // An ancestral baseline existed before this cancelled run: never delete
-        // it and clear recovery, or the next sync would fall back to a no-base
-        // merge where local wins over unapplied remote field edits. Keep
-        // recovery pending until saveSyncBase(prevBase) succeeds.
+      if (prevBase || (key && inspectedRaw)) {
+        // An ancestral baseline existed (or we are on the CAS-guarded encrypted
+        // path): never fall back to an unconditional delete that could bypass
+        // CAS or discard an ancestor. Keep recovery pending for guarded retry.
         throw restoreError;
       }
       await clearProviderMergeStateStrict(this, provider, () => {
