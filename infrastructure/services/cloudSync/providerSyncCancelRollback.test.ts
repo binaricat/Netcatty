@@ -949,4 +949,74 @@ test("rollbackCancelledProviderBaseImpl keeps recovery pending when clearSyncAnc
   assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
 });
 
+test("reconcilePendingCancellationRollbackImpl preserves anchorCleanupPending when post-CAS convergent IDB delete fails", async (t) => {
+  const { encryptLocalStorageValue } = await import("./encryptedLocalStorage.ts");
+  const { FakeObjectStore } = await import("../../../application/state/testSupport/fakeIndexedDb.ts");
+  const fakeIdb = installFakeIndexedDb();
+  const originalDelete = FakeObjectStore.prototype.delete;
+  t.after(() => {
+    FakeObjectStore.prototype.delete = originalDelete;
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const writtenBase = { ...payload("cancelled-no-ancestor"), syncedAt: 250 };
+  const baseKey = "base:github";
+  const convKey = "baseline:github";
+  const markerKey = "netcatty.sync.pendingCancelRollback.github";
+
+  await idbPutSyncBlob(baseKey, await encryptLocalStorageValue(writtenBase, derivedKey));
+  await idbPutSyncBlob(convKey, "stale-convergent-baseline");
+  await idbPutSyncBlob(markerKey, JSON.stringify({
+    markers: [{ writtenSyncedAt: 250, hasPrevBase: false, prevSyncedAt: null }],
+  }));
+
+  let failConvDeleteOnce = true;
+  FakeObjectStore.prototype.delete = function (key: IDBValidKey) {
+    if (String(key) === convKey && failConvDeleteOnce) {
+      failConvDeleteOnce = false;
+      throw new Error("transient idb delete failure");
+    }
+    return originalDelete.call(this, key);
+  };
+
+  let anchorCleared = false;
+  const kvStore = new Map<string, unknown>();
+  const restartedManager = {
+    state: {
+      securityState: "UNLOCKED",
+      unlockedKey: { derivedKey },
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    clearSyncAnchor: () => { anchorCleared = true; },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  await assert.rejects(
+    () => reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github"),
+    /transient idb delete failure/,
+  );
+
+  assert.equal(await idbGetSyncBlob(baseKey), null, "CAS already deleted the legacy baseline");
+  assert.equal(await idbGetSyncBlob(convKey), "stale-convergent-baseline");
+  assert.equal(anchorCleared, false);
+
+  // Retry after baseKey is already gone must NOT prune the marker as stale:
+  // it must finish deleting convKey and invalidating the sync anchor.
+  await reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github");
+  assert.equal(await idbGetSyncBlob(convKey), null);
+  assert.equal(anchorCleared, true);
+  assert.equal(await idbGetSyncBlob(markerKey), null);
+});
+
+
 

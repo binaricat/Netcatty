@@ -469,6 +469,13 @@ export async function rollbackCancelledProviderBaseImpl(
 
   if (anchorCleanupPending === true) {
     try {
+      if (!prevBase && typeof this.convergentProviderBaselineKey === 'function') {
+        const convKey = this.convergentProviderBaselineKey(provider);
+        if (isSyncBlobIdbAvailable()) {
+          await idbDeleteSyncBlobs([convKey]);
+        }
+        this.removeFromStorage?.(convKey);
+      }
       this.clearSyncAnchor?.(provider);
       await clearPendingRollback(this, provider, writtenBase.syncedAt);
       return { ok: true };
@@ -645,6 +652,16 @@ export async function reconcilePendingCancellationRollbackImpl(
 
     const anchorCleanupMarkers = persistedMarkers.filter((m) => m.anchorCleanupPending === true);
     if (anchorCleanupMarkers.length > 0) {
+      if (
+        anchorCleanupMarkers.some((m) => m.hasPrevBase === false)
+        && typeof this.convergentProviderBaselineKey === 'function'
+      ) {
+        const convKey = this.convergentProviderBaselineKey(provider);
+        if (isSyncBlobIdbAvailable()) {
+          await idbDeleteSyncBlobs([convKey]);
+        }
+        this.removeFromStorage?.(convKey);
+      }
       this.clearSyncAnchor?.(provider);
       for (const marker of anchorCleanupMarkers) {
         await clearPendingRollback(this, provider, marker.writtenSyncedAt);
@@ -721,22 +738,22 @@ export async function reconcilePendingCancellationRollbackImpl(
         if (inspectedRaw.legacy !== null && (this.loadFromStorage?.(inspectedRaw.storageKey) ?? null) === inspectedRaw.legacy) {
           this.removeFromStorage?.(inspectedRaw.storageKey);
         }
-        if (typeof this.convergentProviderBaselineKey === 'function') {
-          const convKey = this.convergentProviderBaselineKey(provider);
-          if (isSyncBlobIdbAvailable()) {
-            await idbDeleteSyncBlobs([convKey]);
-          }
-          try {
+        try {
+          if (typeof this.convergentProviderBaselineKey === 'function') {
+            const convKey = this.convergentProviderBaselineKey(provider);
+            if (isSyncBlobIdbAvailable()) {
+              await idbDeleteSyncBlobs([convKey]);
+            }
             this.removeFromStorage?.(convKey);
-          } catch (cleanupError) {
-            await persistPendingRollbackMarker(this, provider, {
-              ...persistedMarker,
-              anchorCleanupPending: true,
-            });
-            throw cleanupError;
           }
+          this.clearSyncAnchor?.(provider);
+        } catch (postCasError) {
+          await persistPendingRollbackMarker(this, provider, {
+            ...persistedMarker,
+            anchorCleanupPending: true,
+          });
+          throw postCasError;
         }
-        await finalizeAnchorInvalidation();
       } else {
         const latestBase = await readSyncBaseStrict(this, provider);
         if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
