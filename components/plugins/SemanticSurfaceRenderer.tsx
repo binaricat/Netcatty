@@ -60,7 +60,7 @@ function PackageImage({ src, load, ...props }: React.ImgHTMLAttributes<HTMLImage
   return <img {...props} src={url} />;
 }
 
-function Field({ node, surface, style }: { node: ElementNode; surface: Surface; style: CSSProperties }) {
+function Field({ node, surface, style, sharp }: { node: ElementNode; surface: Surface; style: CSSProperties; sharp: boolean }) {
   const p = node.props as Props['Input'] & Props['Textarea'];
   const [draft, setDraft] = useState(p.value ?? '');
   const composing = useRef(false);
@@ -68,8 +68,11 @@ function Field({ node, surface, style }: { node: ElementNode; surface: Surface; 
   useLayoutEffect(() => {
     if (surface.settled && !composing.current) setDraft(p.value ?? '');
   }, [surface.settled, p.value, node]);
+  const fieldStyle: CSSProperties = sharp && p.layout?.radius === undefined
+    ? { ...style, borderRadius: 0 }
+    : style;
   const attrs = {
-    style, disabled: p.disabled, readOnly: p.readOnly || !node.events?.includes('change'),
+    style: fieldStyle, disabled: p.disabled, readOnly: p.readOnly || !node.events?.includes('change'),
     placeholder: p.placeholder, value: draft,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       setDraft(e.currentTarget.value);
@@ -89,9 +92,10 @@ function Field({ node, surface, style }: { node: ElementNode; surface: Surface; 
     },
   };
   const inputSize = p.size === 'xs' ? 'h-6 px-2 text-xs' : p.size === 'md' ? 'h-9 px-3 text-sm' : 'h-7 px-2.5 text-xs';
+  const sharpClass = sharp && p.layout?.radius === undefined ? 'rounded-none' : '';
   return node.kind === 'Textarea'
-    ? <Textarea {...attrs} rows={p.rows} className="text-xs leading-relaxed border-border/60" />
-    : <Input {...attrs} type={p.type ?? 'text'} className={inputSize + ' border-border/60'} />;
+    ? <Textarea {...attrs} rows={p.rows} className={['text-xs leading-relaxed border-border/60', sharpClass].filter(Boolean).join(' ')} />
+    : <Input {...attrs} type={p.type ?? 'text'} className={[inputSize, 'border-border/60', sharpClass].filter(Boolean).join(' ')} />;
 }
 
 function icon(name?: string) {
@@ -101,9 +105,14 @@ function icon(name?: string) {
 const widgets = { CodeEditor: 'code-editor', DataGrid: 'data-grid', ErCanvas: 'er-canvas',
   MetricChart: 'metric-chart', BiChart: 'bi-chart' } as const;
 
-function NodeView({ node, surface }: { node: ElementNode; surface: Surface }) {
-  const style = layout(node.props.layout);
-  const children = node.children?.map(child => render(child, surface));
+function NodeView({ node, surface, sharp }: { node: ElementNode; surface: Surface; sharp: boolean }) {
+  const ownRadius = node.kind === 'Box' ? (node.props.radius ?? node.props.layout?.radius) : node.props.layout?.radius;
+  const childSharp = sharp || ownRadius === 'none';
+  const sharpSelf = childSharp && ownRadius === undefined;
+  const baseStyle = layout(node.props.layout);
+  const style: CSSProperties = sharpSelf ? { ...baseStyle, borderRadius: 0 } : baseStyle;
+  const sharpRootVars = !sharp && childSharp ? ({ '--radius': '0px' } as CSSProperties) : undefined;
+  const children = node.children?.map(child => render(child, surface, childSharp));
   const emit = (type: HostDrawnViewEvent['type'], data: Partial<HostDrawnViewEvent> = {}) =>
     surface.onEvent({ nodeId: node.id, type, ...data });
   const widget = (widgetEvent: string, detail?: Record<string, unknown>) => {
@@ -114,11 +123,11 @@ function NodeView({ node, surface }: { node: ElementNode; surface: Surface }) {
   switch (node.kind) {
     case 'Box': {
       const { anchorId, overflow, layout: base, ...visual } = node.props;
-      return <div data-semantic-anchor={anchorId} style={{ ...layout({ ...base, ...visual }), overflow }}>{children}</div>;
+      return <div data-semantic-anchor={anchorId} style={{ ...sharpRootVars, ...layout({ ...base, ...visual }), overflow }}>{children}</div>;
     }
     case 'Stack': {
       const p = node.props;
-      return <div style={{ ...style, display: 'flex', flexDirection: p.direction === 'row' ? 'row' : 'column',
+      return <div style={{ ...sharpRootVars, ...style, display: 'flex', flexDirection: p.direction === 'row' ? 'row' : 'column',
         flexWrap: p.wrap ? 'wrap' : 'nowrap', gap: p.gap ?? style.gap, alignItems: p.align,
         justifyContent: p.justify && ['between','around','evenly'].includes(p.justify) ? 'space-' + p.justify : p.justify }}>{children}</div>;
     }
@@ -213,7 +222,7 @@ function NodeView({ node, surface }: { node: ElementNode; surface: Surface }) {
         aria-busy={p.loading} aria-pressed={p.active || undefined} onClick={click}>{p.loading ? '…' : icon(p.icon)}{children}</Button>;
     }
     case 'Input': case 'Textarea':
-      return <Field node={node} style={style} surface={surface} />;
+      return <Field node={node} style={style} surface={surface} sharp={childSharp} />;
     case 'Select': {
       const p = node.props;
       const selectSize = p.size === 'xs' ? 'h-6 px-2 text-[11px]' : p.size === 'md' ? 'h-9 px-3 text-sm' : 'h-7 px-2.5 text-xs';
@@ -229,18 +238,20 @@ function NodeView({ node, surface }: { node: ElementNode; surface: Surface }) {
         {node.kind === 'Switch' ? <Switch checked={!!p.checked} disabled={p.disabled} onCheckedChange={check} /> :
           <input type="checkbox" disabled={p.disabled} checked={!!p.checked} onChange={e => check(e.currentTarget.checked)} />}{p.label}</label>;
     }
-    case 'Tabs':
+    case 'Tabs': {
+      const sharpTabs = ownRadius === 'none' || sharpSelf;
       return <div role="tablist"
         className={node.props.variant === 'pill'
-          ? 'inline-flex items-center gap-1 rounded-md bg-muted/45 p-0.5 border border-border/45'
+          ? ['inline-flex items-center gap-1 bg-muted/45 p-0.5 border border-border/45', sharpTabs ? 'rounded-none' : 'rounded-md'].join(' ')
           : 'flex items-center gap-1 border-b border-border/55'}
         style={style}>{node.props.items.map(item =>
         <button key={item.id} type="button" disabled={item.disabled} role="tab" aria-selected={item.id === node.props.value}
           className={node.props.variant === 'pill'
-            ? 'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-xs disabled:opacity-40'
+            ? ['inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-xs disabled:opacity-40', sharpTabs ? 'rounded-none' : 'rounded'].join(' ')
             : 'inline-flex items-center gap-1.5 border-b-2 border-transparent px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-selected:border-primary aria-selected:text-foreground disabled:opacity-40'}
           onClick={() => choose(item.id)}>{icon(item.icon)}{item.label}
-          {item.badge !== undefined && <span className="rounded bg-muted/80 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">{item.badge}</span>}</button>)}</div>;
+          {item.badge !== undefined && <span className={[sharpTabs ? 'rounded-none' : 'rounded', 'bg-muted/80 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground'].join(' ')}>{item.badge}</span>}</button>)}</div>;
+    }
     case 'Collapsible':
       return <div style={style} className="rounded-md border border-border/50 bg-card/50">
         <button type="button" aria-expanded={!!node.props.open}
@@ -262,10 +273,10 @@ function NodeView({ node, surface }: { node: ElementNode; surface: Surface }) {
   }
 }
 
-function render(node: SemanticNode, surface: Surface): React.ReactNode {
+function render(node: SemanticNode, surface: Surface, sharp = false): React.ReactNode {
   if (node.kind === 'text') return node.text;
   // The main process validates each element against the schema for its kind.
-  return <NodeView key={node.id} node={node as ElementNode} surface={surface} />;
+  return <NodeView key={node.id} node={node as ElementNode} surface={surface} sharp={sharp} />;
 }
 
 export function SemanticSurfaceRenderer(surface: Surface) {
