@@ -23,6 +23,8 @@ export const STORAGE_KEY_TERM_THEME_LIGHT = 'netcatty_term_theme_light_v1';
 export const STORAGE_KEY_TERM_FONT_FAMILY = 'netcatty_term_font_family_v1';
 export const STORAGE_KEY_TERM_FONT_SIZE = 'netcatty_term_font_size_v1';
 export const STORAGE_KEY_TERM_SETTINGS = 'netcatty_term_settings_v1';
+/** Local-only terminal background image metadata; the image itself lives in userData. */
+export const STORAGE_KEY_TERM_BACKGROUND_IMAGE = 'netcatty_term_background_image_v1';
 /** One-time marker: pre-#3619 builds materialized autoCloseOnExit: true into saved settings. */
 export const STORAGE_KEY_TERM_AUTO_CLOSE_EXIT_MIGRATED = 'netcatty_term_auto_close_exit_migrated_v1';
 /** One-time marker: pre-#3770 builds materialized shiftEnterNewlineText "\\n" into saved settings. */

@@ -137,3 +137,24 @@ test("detached windows receive live hotkey scheme and binding changes", (context
   }
   assert.deepEqual(messages, payloads.map((payload) => ["netcatty:settings:changed", payload]));
 });
+
+test("detached windows receive live terminal background image changes", (context) => {
+  delete require.cache[require.resolve("../windowManager.cjs")];
+  const windowManager = require("../windowManager.cjs");
+  const detached = windowStub(501);
+  const messages = [];
+  detached.webContents.send = (...args) => messages.push(args);
+  windowManager.registerAppContentWindow(detached);
+  context.after(() => windowManager.unregisterAppContentWindow(detached));
+  const handlers = new Map();
+  windowManager.registerWindowHandlers({
+    handle: (channel, handler) => handlers.set(channel, handler),
+    on: (channel, handler) => handlers.set(channel, handler),
+  }, {});
+  const payload = {
+    key: "netcatty_term_background_image_v1",
+    value: { enabled: true, fileName: "background-1.png", opacity: 0.2, blurPx: 4, fitMode: "cover" },
+  };
+  handlers.get("netcatty:settings:changed")({ sender: { id: 0 } }, payload);
+  assert.deepEqual(messages, [["netcatty:settings:changed", payload]]);
+});

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -23,6 +24,17 @@ import {
   TerminalDisconnectedNotice,
   resolveTerminalDisconnectedNoticeMessage,
 } from "./TerminalView.tsx";
+
+test("terminal background image follows the configured fill mode", () => {
+  const source = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+  assert.match(
+    source,
+    /isTerminalBackgroundImageActiveFor\(terminalBackgroundImage, 'terminal'\)/,
+  );
+  assert.match(source, /<BackgroundImageLayer/);
+  assert.match(source, /fitMode=\{terminalBackgroundImage\.fitMode\}/);
+  assert.match(source, /blurPx=\{terminalBackgroundImage\.blurPx\}/);
+});
 
 test("terminal disconnected notice keeps the reason and reconnect hint on one compact row", () => {
   const markup = renderToStaticMarkup(React.createElement(TerminalDisconnectedNotice, {

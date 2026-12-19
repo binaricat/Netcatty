@@ -73,7 +73,10 @@ test("timestamp gutter typography follows terminal typography", () => {
 test("timestamp gutter uses the terminal background", () => {
   const source = readFileSync(new URL("./TerminalTimestampGutter.tsx", import.meta.url), "utf8");
 
-  assert.match(source, /backgroundColor: "var\(--terminal-ui-bg\)"/);
+  assert.match(
+    source,
+    /backgroundColor: backgroundTransparent \? "transparent" : "var\(--terminal-ui-bg\)"/,
+  );
   assert.doesNotMatch(source, /bg-black\/10/);
   assert.match(source, /boxShadow: "inset -0\.5px 0 0 color-mix\(in srgb, var\(--terminal-ui-fg\) 8%, transparent\)"/);
   assert.doesNotMatch(source, /border-r/);

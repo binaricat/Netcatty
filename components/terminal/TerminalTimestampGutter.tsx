@@ -31,6 +31,7 @@ type TerminalTimestampGutterProps = {
   fontSize: number;
   fontWeight: string | number;
   width: number;
+  backgroundTransparent?: boolean;
   onWidthChange?: (width: number) => void;
 };
 
@@ -221,6 +222,7 @@ export function TerminalTimestampGutter({
   fontSize,
   fontWeight,
   width,
+  backgroundTransparent = false,
   onWidthChange,
 }: TerminalTimestampGutterProps) {
   const gutterRef = useRef<HTMLDivElement>(null);
@@ -468,7 +470,7 @@ export function TerminalTimestampGutter({
         bottom,
         left,
         width,
-        backgroundColor: "var(--terminal-ui-bg)",
+        backgroundColor: backgroundTransparent ? "transparent" : "var(--terminal-ui-bg)",
         boxShadow: "inset -0.5px 0 0 color-mix(in srgb, var(--terminal-ui-fg) 8%, transparent)",
       }}
       data-section="terminal-timestamp-gutter"
