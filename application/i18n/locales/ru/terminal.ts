@@ -368,6 +368,8 @@ export const ruTerminalMessages: Messages = {
   'cloudSync.gate.title': 'Синхронизация с end-to-end шифрованием',
   'cloudSync.gate.desc':
     'Ваши данные шифруются локально перед синхронизацией. Облачные провайдеры никогда не видят ваши данные в открытом виде. Задайте мастер-ключ, чтобы включить безопасную синхронизацию.',
+  'cloudSync.gate.start': 'Настроить мастер-ключ',
+  'cloudSync.gate.intro': 'Защитите хосты, ключи и скрипты перед синхронизацией между устройствами.',
   'cloudSync.gate.masterKey': 'Мастер-ключ',
   'cloudSync.gate.confirmMasterKey': 'Подтвердите мастер-ключ',
   'cloudSync.gate.placeholder': 'Введите надёжный пароль',
@@ -503,7 +505,7 @@ export const ruTerminalMessages: Messages = {
   'cloudSync.localBackups.desc': 'Netcatty сохраняет локальные точки восстановления перед сменой версии приложения и перед восстановлением хранилища.',
   'cloudSync.localBackups.folderWarning': 'Эта папка сама по себе не является полной переносимой резервной копией. Удаление или очистка профиля приложения (userData) может сделать эти точки восстановления нечитаемыми.',
   'cloudSync.localBackups.retentionTitle': 'Хранение резервных копий',
-  'cloudSync.localBackups.retentionDesc': 'Выберите, сколько локальных резервных копий должен хранить Netcatty.',
+  'cloudSync.localBackups.retentionDesc': 'Укажите, сколько последних копий хранить. При сохранении старые копии сверх лимита будут удалены.',
   'cloudSync.localBackups.maxSaved': 'Хранение резервных копий: {count}',
   'cloudSync.localBackups.maxInvalid': 'Введите число от 1 до 100.',
   'cloudSync.localBackups.empty': 'Локальных резервных копий пока нет.',
