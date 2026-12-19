@@ -1245,6 +1245,146 @@ test("reconcilePendingCancellationRollbackImpl preserves peer anchorCleanupPendi
   assert.equal(sharedKv.has(markerKey), false);
 });
 
+test("rollbackCancelledProviderBaseImpl does not overwrite a peer window's valid re-commit of the same payload and syncedAt", async (t) => {
+  const { loadSyncSnapshotsImpl, saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const prevBase = { ...payload("ancestral-100"), syncedAt: 100 };
+  const sameRevisionPayload = { ...payload("cloud-rev-200"), syncedAt: 200 };
+  const baseKey = "base:github";
+  const connection = { provider: "github", status: "connected", resourceId: "gist-1" };
+  const sharedKv = new Map<string, unknown>();
+
+  const makeWindow = (unlocked: boolean) => ({
+    state: {
+      securityState: unlocked ? "UNLOCKED" : "LOCKED",
+      unlockedKey: unlocked ? { derivedKey } : null,
+      providers: { github: connection },
+    },
+    clearSyncAnchor: () => {},
+    loadSyncSnapshots(provider?: CloudProvider) {
+      return loadSyncSnapshotsImpl.call(this, provider);
+    },
+    loadFromStorage: (key: string) => sharedKv.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { sharedKv.set(key, value); },
+    removeFromStorage: (key: string) => { sharedKv.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    syncSnapshotsKey: (provider: string) => "snaps:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  });
+
+  // 1. Seed ancestral baseline, then Window A writes sameRevisionPayload and
+  //    defers rollback because its vault locks before ownership verification.
+  const windowA = makeWindow(true);
+  await saveSyncBaseImpl.call(windowA as never, prevBase, "github");
+  await saveSyncBaseImpl.call(windowA as never, sameRevisionPayload, "github");
+  windowA.state.securityState = "LOCKED";
+  windowA.state.unlockedKey = null;
+  const deferredOutcome = await rollbackCancelledProviderBaseImpl.call(windowA as never, {
+    provider: "github",
+    prevBase,
+    writtenBase: sameRevisionPayload,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
+  assert.equal(deferredOutcome.ok, false);
+
+  // 2. Window B recovers Window A's deferred rollback, then later applies and
+  //    commits the exact same remote revision (new AES-GCM IV / ciphertext).
+  const windowB = makeWindow(true);
+  await reconcilePendingCancellationRollbackImpl.call(windowB as never, "github");
+  const peerCommitPayload = { ...payload("cloud-rev-200"), syncedAt: 200 };
+  await saveSyncBaseImpl.call(windowB as never, peerCommitPayload, "github");
+  const peerCiphertext = await idbGetSyncBlob(baseKey);
+  assert.ok(peerCiphertext);
+
+  // 3. Window A unlocks and runs reconciliation: its stale in-memory rollback
+  //    MUST see the write-tag mismatch and leave Window B's valid base intact.
+  windowA.state.securityState = "UNLOCKED";
+  windowA.state.unlockedKey = { derivedKey };
+  await reconcilePendingCancellationRollbackImpl.call(windowA as never, "github");
+  assert.equal(
+    await idbGetSyncBlob(baseKey),
+    peerCiphertext,
+    "Window A must not overwrite Window B's valid re-commit of the same payload/syncedAt",
+  );
+});
+
+test("rollbackCancelledProviderBaseImpl still reconciles after same-account OAuth re-auth updates display profile", async (t) => {
+  const { saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const prevBase = { ...payload("ancestral-100"), syncedAt: 100 };
+  const writtenBase = { ...payload("cancelled-200"), syncedAt: 200 };
+  const initialConnection = {
+    provider: "github",
+    status: "connected",
+    resourceId: "gist-1",
+    account: { id: "gh-user-42", name: "Old Name", avatarUrl: "https://example.com/old.png" },
+  };
+  const refreshedConnection = {
+    provider: "github",
+    status: "connected",
+    resourceId: "gist-1",
+    account: { id: "gh-user-42", name: "New Name", avatarUrl: "https://example.com/new.png" },
+  };
+  const kvStore = new Map<string, unknown>();
+  let anchorCleared = false;
+
+  const manager = {
+    state: {
+      securityState: "UNLOCKED",
+      unlockedKey: { derivedKey },
+      providers: { github: initialConnection },
+    },
+    clearSyncAnchor: () => { anchorCleared = true; },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    syncSnapshotsKey: (provider: string) => "snaps:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  await saveSyncBaseImpl.call(manager as never, prevBase, "github");
+  await saveSyncBaseImpl.call(manager as never, writtenBase, "github");
+
+  // Simulate same-account OAuth re-auth refreshing name/avatar before rollback runs.
+  manager.state.providers.github = refreshedConnection;
+  const outcome = await rollbackCancelledProviderBaseImpl.call(manager as never, {
+    provider: "github",
+    prevBase,
+    writtenBase,
+    initialConnection: initialConnection as never,
+    resourceId: "gist-1",
+  });
+
+  assert.deepEqual(outcome, { ok: true });
+  assert.equal(anchorCleared, true);
+  const restored = await loadSyncBaseImpl.call(manager as never, "github");
+  assert.equal(restored?.syncedAt, 100);
+  assert.deepEqual(restored?.hosts, prevBase.hosts);
+});
+
+
 
 
 

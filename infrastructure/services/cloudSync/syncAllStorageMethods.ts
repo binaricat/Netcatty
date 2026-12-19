@@ -113,9 +113,40 @@ const PENDING_CANCEL_ROLLBACK_KEY_PREFIX = 'netcatty.sync.pendingCancelRollback.
 interface PendingCancellationRollback {
   prevBase: SyncPayload | null;
   writtenBase: SyncPayload;
+  writtenWriteTag?: string;
   initialConnection: ProviderConnection | undefined;
   resourceId: string | undefined;
   anchorCleanupPending?: boolean;
+}
+
+const writtenSyncBaseTags = new WeakMap<SyncPayload, Map<string, string>>();
+
+function syncBaseWriteTag(encoded: string | null | undefined): string | undefined {
+  if (typeof encoded !== 'string' || encoded.length === 0) return undefined;
+  if (encoded.length <= 64) return `${encoded.length}:${encoded}`;
+  return `${encoded.length}:${encoded.slice(0, 32)}:${encoded.slice(-32)}`;
+}
+
+function recordWrittenSyncBaseTag(
+  payload: SyncPayload,
+  provider: CloudProvider | undefined,
+  encoded: string,
+): void {
+  const tag = syncBaseWriteTag(encoded);
+  if (!tag) return;
+  let byProvider = writtenSyncBaseTags.get(payload);
+  if (!byProvider) {
+    byProvider = new Map<string, string>();
+    writtenSyncBaseTags.set(payload, byProvider);
+  }
+  byProvider.set(provider ?? '', tag);
+}
+
+function getWrittenSyncBaseTag(
+  payload: SyncPayload,
+  provider: CloudProvider | undefined,
+): string | undefined {
+  return writtenSyncBaseTags.get(payload)?.get(provider ?? '');
 }
 
 function pendingRollbackStorageKey(provider: CloudProvider): string {
@@ -133,6 +164,7 @@ const MAX_PENDING_ROLLBACK_MARKERS = 8;
 
 interface PersistedPendingRollbackMarker {
   writtenSyncedAt: number;
+  writtenWriteTag?: string;
   hasPrevBase?: boolean;
   prevSyncedAt?: number | null;
   anchorCleanupPending?: boolean;
@@ -150,6 +182,7 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
   if (!value || typeof value !== 'object') return [];
   const record = value as {
     writtenSyncedAt?: unknown;
+    writtenWriteTag?: unknown;
     hasPrevBase?: unknown;
     prevSyncedAt?: unknown;
     anchorCleanupPending?: unknown;
@@ -161,6 +194,7 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
     if (!item || typeof item !== 'object') continue;
     const entry = item as {
       writtenSyncedAt?: unknown;
+      writtenWriteTag?: unknown;
       hasPrevBase?: unknown;
       prevSyncedAt?: unknown;
       anchorCleanupPending?: unknown;
@@ -168,6 +202,9 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
     if (typeof entry.writtenSyncedAt !== 'number') continue;
     bySyncedAt.set(entry.writtenSyncedAt, {
       writtenSyncedAt: entry.writtenSyncedAt,
+      ...(typeof entry.writtenWriteTag === 'string' && entry.writtenWriteTag.length > 0
+        ? { writtenWriteTag: entry.writtenWriteTag }
+        : {}),
       hasPrevBase: typeof entry.hasPrevBase === 'boolean' ? entry.hasPrevBase : undefined,
       prevSyncedAt: typeof entry.prevSyncedAt === 'number' || entry.prevSyncedAt === null ? entry.prevSyncedAt : undefined,
       ...(entry.anchorCleanupPending === true ? { anchorCleanupPending: true } : {}),
@@ -181,10 +218,15 @@ function mergePendingRollbackMarker(
   incoming: PersistedPendingRollbackMarker,
 ): PersistedPendingRollbackMarker[] {
   const prior = existing.find((m) => m.writtenSyncedAt === incoming.writtenSyncedAt);
-  const nextEntry: PersistedPendingRollbackMarker = prior?.anchorCleanupPending === true
-    && incoming.anchorCleanupPending !== true
-    ? { ...incoming, anchorCleanupPending: true }
-    : incoming;
+  const nextEntry: PersistedPendingRollbackMarker = {
+    ...incoming,
+    ...(prior?.writtenWriteTag && !incoming.writtenWriteTag
+      ? { writtenWriteTag: prior.writtenWriteTag }
+      : {}),
+    ...(prior?.anchorCleanupPending === true && incoming.anchorCleanupPending !== true
+      ? { anchorCleanupPending: true }
+      : {}),
+  };
   const merged = existing.filter((m) => m.writtenSyncedAt !== incoming.writtenSyncedAt);
   merged.push(nextEntry);
   if (merged.length > MAX_PENDING_ROLLBACK_MARKERS) {
@@ -260,6 +302,7 @@ async function recordPendingRollback(
   getPendingRollbackMap(manager).set(provider, entry);
   await persistPendingRollbackMarker(manager, provider, {
     writtenSyncedAt: entry.writtenBase.syncedAt,
+    ...(entry.writtenWriteTag ? { writtenWriteTag: entry.writtenWriteTag } : {}),
     hasPrevBase: entry.prevBase !== null,
     prevSyncedAt: entry.prevBase?.syncedAt ?? null,
     ...(entry.anchorCleanupPending === true ? { anchorCleanupPending: true } : {}),
@@ -366,8 +409,17 @@ async function readPersistedPendingRollbackMarkers(
     const existing = bySyncedAt.get(marker.writtenSyncedAt);
     if (!existing) {
       bySyncedAt.set(marker.writtenSyncedAt, marker);
-    } else if (marker.anchorCleanupPending === true && existing.anchorCleanupPending !== true) {
-      bySyncedAt.set(marker.writtenSyncedAt, { ...existing, anchorCleanupPending: true });
+    } else {
+      const merged: PersistedPendingRollbackMarker = {
+        ...existing,
+        ...(marker.writtenWriteTag && !existing.writtenWriteTag
+          ? { writtenWriteTag: marker.writtenWriteTag }
+          : {}),
+        ...(marker.anchorCleanupPending === true && existing.anchorCleanupPending !== true
+          ? { anchorCleanupPending: true }
+          : {}),
+      };
+      bySyncedAt.set(marker.writtenSyncedAt, merged);
     }
   }
 
@@ -455,6 +507,7 @@ export async function rollbackCancelledProviderBaseImpl(
     provider: CloudProvider;
     prevBase: SyncPayload | null;
     writtenBase: SyncPayload;
+    writtenWriteTag?: string;
     initialConnection: ProviderConnection | undefined;
     resourceId: string | undefined;
     anchorCleanupPending?: boolean;
@@ -468,6 +521,7 @@ export async function rollbackCancelledProviderBaseImpl(
     resourceId,
     anchorCleanupPending,
   } = params;
+  const writtenWriteTag = params.writtenWriteTag ?? getWrittenSyncBaseTag(writtenBase, provider);
   const matchesRollback = () => isSameProviderForRollback(
     this.state.providers[provider],
     initialConnection,
@@ -498,6 +552,7 @@ export async function rollbackCancelledProviderBaseImpl(
       await recordPendingRollback(this, provider, {
         prevBase,
         writtenBase,
+        ...(writtenWriteTag ? { writtenWriteTag } : {}),
         initialConnection,
         resourceId,
         anchorCleanupPending: true,
@@ -526,6 +581,7 @@ export async function rollbackCancelledProviderBaseImpl(
     await recordPendingRollback(this, provider, {
       prevBase,
       writtenBase,
+      ...(writtenWriteTag ? { writtenWriteTag } : {}),
       initialConnection,
       resourceId,
     });
@@ -536,11 +592,20 @@ export async function rollbackCancelledProviderBaseImpl(
     };
   }
 
-  const isOwnedByCancelledRun = Boolean(
-    currentBase
-    && currentBase.syncedAt === writtenBase.syncedAt
-    && cloudSyncPayloadsEqual(currentBase, writtenBase),
-  );
+  const matchesWrittenIdentity = (
+    base: SyncPayload | null,
+    raw: { encoded: string | null } | null,
+  ): boolean => {
+    if (!base || base.syncedAt !== writtenBase.syncedAt || !cloudSyncPayloadsEqual(base, writtenBase)) {
+      return false;
+    }
+    if (writtenWriteTag && raw) {
+      return syncBaseWriteTag(raw.encoded) === writtenWriteTag;
+    }
+    return true;
+  };
+
+  const isOwnedByCancelledRun = matchesWrittenIdentity(currentBase, inspectedRaw);
   if (!isOwnedByCancelledRun) {
     await clearPendingRollback(this, provider, writtenBase.syncedAt);
     return { ok: true };
@@ -635,6 +700,7 @@ export async function rollbackCancelledProviderBaseImpl(
       await recordPendingRollback(this, provider, {
         prevBase,
         writtenBase,
+        ...(writtenWriteTag ? { writtenWriteTag } : {}),
         initialConnection,
         resourceId,
         anchorCleanupPending: true,
@@ -646,12 +712,17 @@ export async function rollbackCancelledProviderBaseImpl(
       };
     }
     try {
-      const latestBase = await readSyncBaseStrict(this, provider);
-      const stillOwnedByCancelledRun = Boolean(
-        latestBase
-        && latestBase.syncedAt === writtenBase.syncedAt
-        && cloudSyncPayloadsEqual(latestBase, writtenBase),
-      );
+      let latestRaw: { encoded: string | null } | null = null;
+      let latestBase: SyncPayload | null;
+      if (key && typeof this.syncBaseKey === 'function') {
+        latestRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+        latestBase = latestRaw.encoded === null
+          ? null
+          : await decryptLocalStorageValue<SyncPayload>(latestRaw.encoded, key);
+      } else {
+        latestBase = await readSyncBaseStrict(this, provider);
+      }
+      const stillOwnedByCancelledRun = matchesWrittenIdentity(latestBase, latestRaw);
       if (!stillOwnedByCancelledRun) {
         await clearPendingRollback(this, provider, writtenBase.syncedAt);
         return { ok: true };
@@ -671,6 +742,7 @@ export async function rollbackCancelledProviderBaseImpl(
       await recordPendingRollback(this, provider, {
         prevBase,
         writtenBase,
+        ...(writtenWriteTag ? { writtenWriteTag } : {}),
         initialConnection,
         resourceId,
         ...(baselineUpdated ? { anchorCleanupPending: true } : {}),
@@ -761,8 +833,12 @@ export async function reconcilePendingCancellationRollbackImpl(
       throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
     }
 
+    const currentWriteTag = inspectedRaw ? syncBaseWriteTag(inspectedRaw.encoded) : undefined;
     const persistedMarker = currentBase
-      ? persistedMarkers.find((m) => m.writtenSyncedAt === currentBase!.syncedAt)
+      ? persistedMarkers.find((m) => (
+          m.writtenSyncedAt === currentBase!.syncedAt
+          && (!m.writtenWriteTag || !currentWriteTag || m.writtenWriteTag === currentWriteTag)
+        ))
       : undefined;
 
     if (!persistedMarker) {
@@ -786,6 +862,23 @@ export async function reconcilePendingCancellationRollbackImpl(
       }
     };
 
+    const isPersistedMarkerStillCurrent = async (): Promise<boolean> => {
+      if (key && typeof this.syncBaseKey === 'function') {
+        const latestRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+        if (latestRaw.encoded === null) return false;
+        if (
+          persistedMarker.writtenWriteTag
+          && syncBaseWriteTag(latestRaw.encoded) !== persistedMarker.writtenWriteTag
+        ) {
+          return false;
+        }
+        const latestBase = await decryptLocalStorageValue<SyncPayload>(latestRaw.encoded, key);
+        return latestBase.syncedAt === persistedMarker.writtenSyncedAt;
+      }
+      const latestBase = await readSyncBaseStrict(this, provider);
+      return Boolean(latestBase && latestBase.syncedAt === persistedMarker.writtenSyncedAt);
+    };
+
     if (persistedMarker.hasPrevBase === false) {
       if (key && inspectedRaw) {
         // Guard no-ancestor deletion via CAS against the exact inspected raw
@@ -801,8 +894,7 @@ export async function reconcilePendingCancellationRollbackImpl(
             }
           });
         } catch (casError) {
-          const latestBase = await readSyncBaseStrict(this, provider);
-          if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+          if (!(await isPersistedMarkerStillCurrent())) {
             await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
             // Re-read both stores on next round to catch any new marker recorded
             // alongside the peer window's baseline change.
@@ -900,8 +992,7 @@ export async function reconcilePendingCancellationRollbackImpl(
             }
           }
         } catch (casError) {
-          const latestBase = await readSyncBaseStrict(this, provider);
-          if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+          if (!(await isPersistedMarkerStillCurrent())) {
             // Peer window committed a different baseline while we loaded
             // snapshots; prune this superseded marker and re-read both stores
             // on the next round so any newly recorded marker is reconciled.
@@ -952,7 +1043,7 @@ export function isSameProviderForRollback(
 ): boolean {
   if (!current || !initial) return current === initial;
   const baseKey = (conn: ProviderConnection) => JSON.stringify({
-    account: conn.account,
+    accountId: conn.account?.id ?? conn.account?.email ?? null,
     config: conn.config,
     credential: conn.credential,
   });
@@ -2362,10 +2453,11 @@ export async function saveSyncBaseImpl(this: any,
     }
     const base = await readSyncBlobForSave(this, this.syncBaseKey(provider));
     const sources = [base];
+    const encryptedBase = await encryptLocalStorageValue(payload, key);
     const replacements: SyncBlobReplacement[] = [{
       key: base.storageKey,
       expected: base.idb,
-      value: await encryptLocalStorageValue(payload, key),
+      value: encryptedBase,
     }];
     if (base.encoded !== null && typeof this.syncSnapshotsKey === 'function') {
       const history = await readSyncBlobForSave(this, this.syncSnapshotsKey(provider));
@@ -2397,6 +2489,7 @@ export async function saveSyncBaseImpl(this: any,
         }
       }
     });
+    recordWrittenSyncBaseTag(payload, provider, encryptedBase);
     for (const source of sources) {
       // Only reclaim the exact legacy copy incorporated into this commit.
       if (source.legacy === null || source.legacy !== source.encoded) continue;
