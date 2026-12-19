@@ -11,6 +11,7 @@ import { AlertCircle, UploadCloud } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
 import { buildRdpClipboardItemData, nextRdpClipboardGuardState, selectRdpClipboardData, shouldPushLocalClipboardToRdp } from '../../domain/rdpClipboard';
+import type { RdpServerRedirectionEvent } from '../../domain/rdpRedirection';
 import {
   computeMonitorVirtualBounds,
   mapViewportToVirtualDesktopCoords,
@@ -211,6 +212,9 @@ export interface RdpCanvasViewProps {
   onClipboardFileTransferStatus?: (status: string | null) => void;
   onClipboardTransferChange?: (transfer: RemoteDesktopClipboardTransferState | null) => void;
   onNegotiationFallbackNeeded?: (nextStage: Exclude<RdpAutoFallbackStage, 'none'>) => void;
+  redirectedSessionId?: number;
+  redirectionPasswordCookie?: Uint8Array;
+  onServerRedirection?: (event: RdpServerRedirectionEvent) => void;
   onError: (error: { message: string; isAuthError?: boolean; kind?: number }) => void;
   onDisconnected: (reason?: string) => void;
 }
@@ -258,6 +262,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       onClipboardFileTransferStatus,
       onClipboardTransferChange,
       onNegotiationFallbackNeeded,
+      redirectedSessionId,
+      redirectionPasswordCookie,
+      onServerRedirection,
       onError,
       onDisconnected,
     },
@@ -323,6 +330,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       onClipboardFileTransferStatus,
       onClipboardTransferChange,
       onNegotiationFallbackNeeded,
+      onServerRedirection,
       onDisplayControlCaps,
       onFpsChange,
       onError,
@@ -336,6 +344,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       onClipboardFileTransferStatus,
       onClipboardTransferChange,
       onNegotiationFallbackNeeded,
+      onServerRedirection,
       onDisplayControlCaps,
       onFpsChange,
       onError,
@@ -1268,6 +1277,23 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             );
         }
 
+        let redirected = false;
+        if (callbacksRef.current.onServerRedirection) {
+          builder.extension(
+            new mod.Extension('server_redirection_callback', (info: RdpServerRedirectionEvent) => {
+              if (disposed || redirected) return;
+              redirected = true;
+              callbacksRef.current.onServerRedirection?.(info);
+            }),
+          );
+        }
+        if (typeof redirectedSessionId === 'number' && Number.isFinite(redirectedSessionId) && redirectedSessionId > 0) {
+          builder.extension(new mod.Extension('redirected_session_id', redirectedSessionId));
+        }
+        if (redirectionPasswordCookie && redirectionPasswordCookie.byteLength > 0) {
+          builder.extension(new mod.Extension('redirection_password_cookie', redirectionPasswordCookie));
+        }
+
         if (rdpConfig.loadBalanceInfo) {
           builder.extension(new mod.Extension('load_balance_info', rdpConfig.loadBalanceInfo));
         }
@@ -1662,7 +1688,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         try {
           session = await builder.connect();
         } catch (err) {
-          if (disposed) return;
+          if (disposed || redirected) return;
           const outcome = classifyRdpConnectFailure(
             err,
             mod.IronErrorKind,
@@ -1684,7 +1710,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           try { builder.free(); } catch { /* ignore */ }
         }
 
-        if (disposed) {
+        if (disposed || redirected) {
           try { session.shutdown(); } catch { /* ignore */ }
           try { session.free(); } catch { /* ignore */ }
           return;
@@ -1707,12 +1733,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
         try {
           const termInfo = await session.run();
-          if (!disposed) {
+          if (!disposed && !redirected) {
             callbacksRef.current.onDisconnected(termInfo?.reason?.() || undefined);
           }
           try { termInfo?.free?.(); } catch { /* ignore */ }
         } catch (runErr) {
-          if (disposed) return;
+          if (disposed || redirected) return;
           const ironErr = runErr as { kind?: () => number; backtrace?: () => string };
           const kind = typeof ironErr?.kind === 'function' ? ironErr.kind() : undefined;
           const msg = typeof ironErr?.backtrace === 'function'

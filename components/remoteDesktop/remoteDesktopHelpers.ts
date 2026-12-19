@@ -385,6 +385,7 @@ export function buildRemoteDesktopStartPayload(args: {
   viewOnly?: boolean;
   securityMode?: RemoteDesktopStartOptions['securityMode'];
   ignoreCertErrors?: boolean;
+  extraKnownCertFingerprints?: readonly string[];
 }): RemoteDesktopStartOptions {
   const {
     sessionId,
@@ -399,13 +400,23 @@ export function buildRemoteDesktopStartPayload(args: {
     viewOnly,
     securityMode,
     ignoreCertErrors,
+    extraKnownCertFingerprints,
   } = args;
 
-  const knownCertFingerprints = getKnownRemoteDesktopFingerprints(
+  const baseFingerprints = getKnownRemoteDesktopFingerprints(
     spec.protocol,
     spec.hostHostname,
     spec.port,
   );
+  const fingerprintSet = new Set<string>(baseFingerprints.map((fp) => fp.trim().toUpperCase()).filter(Boolean));
+  if (extraKnownCertFingerprints) {
+    for (const fp of extraKnownCertFingerprints) {
+      if (typeof fp === 'string' && fp.trim()) {
+        fingerprintSet.add(fp.trim().toUpperCase());
+      }
+    }
+  }
+  const knownCertFingerprints = Array.from(fingerprintSet);
   const jumpHosts = buildSshJumpHostConfigs(chainHosts, keys, identities);
   const proxy = toBridgeProxy(host, identities);
 
@@ -428,7 +439,7 @@ export function buildRemoteDesktopStartPayload(args: {
     securityMode: securityMode ?? spec.rdpConfig?.securityMode ?? 'auto',
     ignoreCertErrors: ignoreCertErrors ?? spec.rdpConfig?.ignoreCertErrors ?? false,
     knownCertFingerprints,
-    expectedCertFingerprint: knownCertFingerprints[0],
+    expectedCertFingerprint: baseFingerprints[0],
     proxy,
     jumpHosts: jumpHosts.length > 0 ? jumpHosts : undefined,
     tunnelViaHostSsh: spec.tunnelViaHostSsh,

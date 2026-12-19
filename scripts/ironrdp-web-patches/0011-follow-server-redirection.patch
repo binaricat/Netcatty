@@ -1,0 +1,663 @@
+diff --git a/crates/ironrdp-pdu/src/rdp/headers.rs b/crates/ironrdp-pdu/src/rdp/headers.rs
+index b72604b..e534888 100644
+--- a/crates/ironrdp-pdu/src/rdp/headers.rs
++++ b/crates/ironrdp-pdu/src/rdp/headers.rs
+@@ -357,10 +357,16 @@ impl<'de> Decode<'de> for ShareControlHeader {
+             .ok_or_else(|| invalid_field_err!("pdu_type", "invalid pdu type", in: src))?;
+         let pdu_version = pdu_type_with_version & !SHARE_CONTROL_HEADER_MASK;
+         // The Enhanced Security Server Redirection PDU sets PDUVersion to zero and carries no shareId
+-        // (MS-RDPBCGR 2.2.13.3.1).
++        // (MS-RDPBCGR 2.2.13.3.1). FreeRDP-based servers (including GNOME Remote Desktop) always set
++        // PROTOCOL_VERSION (0x0010) in `rdp_write_share_control_header`, so accept both 0 and
++        // PROTOCOL_VERSION for ServerRedirect.
+         let is_redirection = pdu_type == ShareControlPduType::ServerRedirect;
+-        let expected_version = if is_redirection { 0 } else { PROTOCOL_VERSION };
+-        if pdu_version != expected_version {
++        let version_valid = if is_redirection {
++            pdu_version == 0 || pdu_version == PROTOCOL_VERSION
++        } else {
++            pdu_version == PROTOCOL_VERSION
++        };
++        if !version_valid {
+             return Err(invalid_field_err!("pdu_version", "invalid PDU version", in: src));
+         }
+ 
+diff --git a/crates/ironrdp-testsuite-core/tests/pdu/server_redirection.rs b/crates/ironrdp-testsuite-core/tests/pdu/server_redirection.rs
+index 34d268d..9574397 100644
+--- a/crates/ironrdp-testsuite-core/tests/pdu/server_redirection.rs
++++ b/crates/ironrdp-testsuite-core/tests/pdu/server_redirection.rs
+@@ -53,6 +53,26 @@ fn decodes_the_annotated_enhanced_security_server_redirection_pdu() {
+     assert_eq!(redirection.target_certificate, None);
+ }
+ 
++// FreeRDP's `rdp_write_share_control_header` unconditionally ORs `PROTOCOL_VERSION` (0x0010) into
++// `pduType` even for `PDU_TYPE_SERVER_REDIRECTION` (0x000A -> 0x001A), which GNOME Remote Desktop
++// uses during session handover.
++#[test]
++fn decodes_enhanced_security_server_redirection_with_protocol_version_set() {
++    let mut user_data = ANNOTATED_PDU[USER_DATA_OFFSET..].to_vec();
++    let pdu_type_with_version = u16::from_le_bytes([user_data[2], user_data[3]]);
++    assert_eq!(pdu_type_with_version, 0x000A);
++    user_data[2..4].copy_from_slice(&(pdu_type_with_version | 0x0010).to_le_bytes());
++
++    let decoded = decode_server_redirection(&user_data)
++        .expect("FreeRDP ServerRedirect with PROTOCOL_VERSION must decode")
++        .expect("a Server Redirection PDU");
++    assert_eq!(decoded, annotated_redirection());
++
++    // Unsupported version bits (e.g. 0x0020) must still be rejected.
++    user_data[2..4].copy_from_slice(&(pdu_type_with_version | 0x0020).to_le_bytes());
++    assert!(decode_server_redirection(&user_data).is_err());
++}
++
+ // oracle: spec MS-RDPBCGR §4.6
+ // The padding fields, whose values "MUST be ignored", are expected as zeros.
+ #[test]
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 0cacb99..2465b76 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -139,6 +139,9 @@ struct SessionBuilderInner {
+     monitor_layout: Option<MonitorLayout>,
+     monitor_layout_callback: Option<js_sys::Function>,
+     keyboard_layout: u32,
++    server_redirection_callback: Option<js_sys::Function>,
++    redirected_session_id: Option<u32>,
++    redirection_password_cookie: Option<Vec<u8>>,
+ }
+ 
+ impl Default for SessionBuilderInner {
+@@ -204,6 +207,9 @@ impl Default for SessionBuilderInner {
+             monitor_layout: None,
+             monitor_layout_callback: None,
+             keyboard_layout: 0,
++            server_redirection_callback: None,
++            redirected_session_id: None,
++            redirection_password_cookie: None,
+         }
+     }
+ }
+@@ -552,6 +558,33 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             |rdpdr_request_callback: JsValue| {
+                 self.0.borrow_mut().rdpdr_request_callback = rdpdr_request_callback.dyn_into::<js_sys::Function>().ok();
+             };
++            |server_redirection_callback: JsValue| {
++                self.0.borrow_mut().server_redirection_callback = server_redirection_callback.dyn_into::<js_sys::Function>().ok();
++            };
++            |redirected_session_id: f64| {
++                if redirected_session_id.fract() == 0.0
++                    && (0.0..=f64::from(u32::MAX)).contains(&redirected_session_id)
++                {
++                    #[expect(
++                        clippy::as_conversions,
++                        clippy::cast_possible_truncation,
++                        clippy::cast_sign_loss,
++                        reason = "the integral session ID is validated in the u32 range"
++                    )]
++                    let session_id = redirected_session_id as u32;
++                    self.0.borrow_mut().redirected_session_id = Some(session_id);
++                } else {
++                    warn!(redirected_session_id, "Invalid redirected_session_id; ignored");
++                }
++            };
++            |redirection_password_cookie: JsValue| {
++                if let Ok(array) = redirection_password_cookie.dyn_into::<js_sys::Uint8Array>() {
++                    let bytes = array.to_vec();
++                    self.0.borrow_mut().redirection_password_cookie = if bytes.is_empty() { None } else { Some(bytes) };
++                } else {
++                    warn!("Invalid redirection_password_cookie; expected Uint8Array");
++                }
++            };
+         }
+ 
+         self.clone()
+@@ -816,6 +849,10 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             })
+             .transpose()?;
+ 
++        let server_redirection_callback = self.0.borrow().server_redirection_callback.clone();
++        let redirected_session_id = self.0.borrow().redirected_session_id;
++        let redirection_password_cookie = self.0.borrow().redirection_password_cookie.clone();
++
+         let (mut connection_result, ws, rdp_leftover) = connect(ConnectParams {
+             ws,
+             config,
+@@ -825,6 +862,9 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             vmconnect,
+             kdc_proxy_url,
+             load_balance_info: opaque_load_balance_info,
++            server_redirection_callback: server_redirection_callback.clone(),
++            redirected_session_id,
++            redirection_password_cookie,
+             entra_assertion_callback,
+             clipboard_backend: clipboard.as_ref().map(|clip| clip.backend()),
+             printer_backend,
+@@ -886,6 +926,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             monitor_layout_callback,
+             display_control_caps_callback,
+             rdpdr_request_callback,
++            server_redirection_callback,
+ 
+             input_events_rx: RefCell::new(Some(input_events_rx)),
+             rdp_reader: RefCell::new(Some(rdp_reader)),
+@@ -1054,6 +1095,7 @@ pub(crate) struct Session {
+     monitor_layout_callback: Option<js_sys::Function>,
+     display_control_caps_callback: Option<js_sys::Function>,
+     rdpdr_request_callback: Option<js_sys::Function>,
++    server_redirection_callback: Option<js_sys::Function>,
+ 
+     // Consumed when `run` is called
+     input_events_rx: RefCell<Option<mpsc::UnboundedReceiver<RdpInputEvent>>>,
+@@ -1917,40 +1959,53 @@ impl iron_remote_desktop::Session for Session {
+                                     .context("Send frame to writer task")?;
+                             }
+ 
+-                            if let ConnectionActivationState::Finalized {
+-                                desktop_size,
+-                                share_id,
+-                                input_flags: _,
+-                                enable_server_pointer,
+-                                pointer_software_rendering,
+-                                static_channel_chunk_size,
+-                                window_support_level,
+-                                ..
+-                            } = connection_activation.connection_activation_state()
+-                            {
+-                                debug!("Deactivation-Reactivation Sequence completed");
+-                                if let Some(layout) = connection_activation.monitor_layout() {
+-                                    self.report_monitor_layout(&layout.monitors);
+-                                }
+-                                // Release the previous framebuffer first so the probe and the new allocation do not
+-                                // compete with it for linear memory.
+-                                drop(image);
+-                                ensure_framebuffer_allocatable(desktop_size)?;
+-                                image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
+-                                pending_dirty = None;
+-                                sync_canvas(&mut gui, &image, &mut framebuffer_size)?;
+-                                if !active_stage.reactivate(
+-                                    connection_activation.io_channel_id(),
+-                                    connection_activation.user_channel_id(),
++                            match connection_activation.connection_activation_state() {
++                                ConnectionActivationState::Finalized {
++                                    desktop_size,
+                                     share_id,
++                                    input_flags: _,
+                                     enable_server_pointer,
+                                     pointer_software_rendering,
+                                     static_channel_chunk_size,
+-                                ) {
+-                                    return Err(IronError::from(anyhow::anyhow!("invalid static channel chunk size")));
++                                    window_support_level,
++                                    ..
++                                } => {
++                                    debug!("Deactivation-Reactivation Sequence completed");
++                                    if let Some(layout) = connection_activation.monitor_layout() {
++                                        self.report_monitor_layout(&layout.monitors);
++                                    }
++                                    // Release the previous framebuffer first so the probe and the new allocation do not
++                                    // compete with it for linear memory.
++                                    drop(image);
++                                    ensure_framebuffer_allocatable(desktop_size)?;
++                                    image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
++                                    pending_dirty = None;
++                                    sync_canvas(&mut gui, &image, &mut framebuffer_size)?;
++                                    if !active_stage.reactivate(
++                                        connection_activation.io_channel_id(),
++                                        connection_activation.user_channel_id(),
++                                        share_id,
++                                        enable_server_pointer,
++                                        pointer_software_rendering,
++                                        static_channel_chunk_size,
++                                    ) {
++                                        return Err(IronError::from(anyhow::anyhow!("invalid static channel chunk size")));
++                                    }
++                                    active_stage.set_window_support_level(window_support_level);
++                                    break 'activation_seq;
+                                 }
+-                                active_stage.set_window_support_level(window_support_level);
+-                                break 'activation_seq;
++                                ConnectionActivationState::Redirected { redirection } => {
++                                    if let Some(callback) = self.server_redirection_callback.as_ref() {
++                                        info!(session_id = redirection.session_id, "Server requested redirection during reactivation");
++                                        report_server_redirection(callback, &redirection);
++                                        break 'outer GracefulDisconnectReason::ServerInitiated;
++                                    }
++                                    return Err(anyhow::Error::msg(
++                                        "server redirection is not supported by the web client",
++                                    )
++                                    .into());
++                                }
++                                _ => {}
+                             }
+                         }
+                     }
+@@ -1973,7 +2028,12 @@ impl iron_remote_desktop::Session for Session {
+                     ActiveStageOutput::AutoReconnectFailed => {
+                         return Err(anyhow::Error::msg("automatic reconnect rejected by server").into());
+                     }
+-                    ActiveStageOutput::ServerRedirection(_) => {
++                    ActiveStageOutput::ServerRedirection(redirection) => {
++                        if let Some(callback) = self.server_redirection_callback.as_ref() {
++                            info!(session_id = redirection.session_id, "Server requested redirection");
++                            report_server_redirection(callback, &redirection);
++                            break 'outer GracefulDisconnectReason::ServerInitiated;
++                        }
+                         return Err(anyhow::Error::msg("server redirection is not supported by the web client").into());
+                     }
+                     ActiveStageOutput::SaveSessionInfo { logon_complete: true } => {
+@@ -2735,6 +2795,186 @@ fn report_security_info(
+     }
+ }
+ 
++fn build_client_cluster_data(redirected_session_id: Option<u32>) -> ironrdp::pdu::gcc::ClientClusterData {
++    let mut flags = ironrdp::pdu::gcc::RedirectionFlags::REDIRECTION_SUPPORTED;
++    let session_id = match redirected_session_id {
++        Some(id) if id != 0 => {
++            flags |= ironrdp::pdu::gcc::RedirectionFlags::REDIRECTED_SESSION_FIELD_VALID;
++            id
++        }
++        _ => 0,
++    };
++    ironrdp::pdu::gcc::ClientClusterData {
++        flags,
++        redirection_version: ironrdp::pdu::gcc::RedirectionVersion::V5,
++        redirected_session_id: session_id,
++    }
++}
++
++/// Decodes a UTF-16LE plaintext redirection password (such as the one-time handover password
++/// sent by GNOME Remote Desktop) while rejecting binary or opaque RDS password cookies.
++fn decode_redirection_password_utf16le(bytes: &[u8]) -> Option<String> {
++    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
++        return None;
++    }
++    let mut units: Vec<u16> = bytes
++        .chunks_exact(2)
++        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
++        .collect();
++    if units.last() == Some(&0) {
++        units.pop();
++    }
++    if units.is_empty() || units.contains(&0) {
++        return None;
++    }
++    let text = String::from_utf16(&units).ok()?;
++    if text.chars().any(|ch| ch.is_control()) {
++        return None;
++    }
++    Some(text)
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++struct ServerRedirectionPayload {
++    session_id: u32,
++    password_is_pk_encrypted: bool,
++    dont_store_username: bool,
++    load_balance_info: Option<String>,
++    username: Option<String>,
++    domain: Option<String>,
++    password_text: Option<String>,
++    password_cookie: Option<Vec<u8>>,
++    target_net_address: Option<String>,
++    target_fqdn: Option<String>,
++    target_netbios_name: Option<String>,
++    target_net_addresses: Option<Vec<String>>,
++    target_certificate_der: Option<Vec<u8>>,
++}
++
++fn extract_server_redirection_payload(
++    pdu: &ironrdp::pdu::rdp::server_redirection::ServerRedirectionPdu,
++) -> ServerRedirectionPayload {
++    use ironrdp::pdu::rdp::server_redirection::ServerRedirectionFlags;
++
++    let load_balance_info = pdu
++        .load_balance_info
++        .as_deref()
++        .filter(|bytes| !bytes.is_empty())
++        .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
++    let password_cookie = pdu.password.clone().filter(|bytes| !bytes.is_empty());
++    let password_text = password_cookie
++        .as_deref()
++        .and_then(decode_redirection_password_utf16le);
++    let target_certificate_der = pdu
++        .target_certificate
++        .as_ref()
++        .and_then(|container| container.certificate_der())
++        .filter(|der| !der.is_empty())
++        .map(<[u8]>::to_vec);
++
++    ServerRedirectionPayload {
++        session_id: pdu.session_id,
++        password_is_pk_encrypted: pdu.flags.contains(ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED),
++        dont_store_username: pdu.flags.contains(ServerRedirectionFlags::DONT_STORE_USERNAME),
++        load_balance_info,
++        username: pdu.username.clone().filter(|s| !s.is_empty()),
++        domain: pdu.domain.clone().filter(|s| !s.is_empty()),
++        password_text,
++        password_cookie,
++        target_net_address: pdu.target_net_address.clone().filter(|s| !s.is_empty()),
++        target_fqdn: pdu.target_fqdn.clone().filter(|s| !s.is_empty()),
++        target_netbios_name: pdu.target_netbios_name.clone().filter(|s| !s.is_empty()),
++        target_net_addresses: pdu
++            .target_net_addresses
++            .as_ref()
++            .map(|addrs| addrs.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>())
++            .filter(|addrs| !addrs.is_empty()),
++        target_certificate_der,
++    }
++}
++
++fn report_server_redirection(
++    callback: &js_sys::Function,
++    pdu: &ironrdp::pdu::rdp::server_redirection::ServerRedirectionPdu,
++) {
++    let payload = extract_server_redirection_payload(pdu);
++    let obj = js_sys::Object::new();
++    let _ = js_sys::Reflect::set(
++        &obj,
++        &JsValue::from_str("sessionId"),
++        &JsValue::from_f64(f64::from(payload.session_id)),
++    );
++    let _ = js_sys::Reflect::set(
++        &obj,
++        &JsValue::from_str("passwordIsPkEncrypted"),
++        &JsValue::from_bool(payload.password_is_pk_encrypted),
++    );
++    let _ = js_sys::Reflect::set(
++        &obj,
++        &JsValue::from_str("dontStoreUsername"),
++        &JsValue::from_bool(payload.dont_store_username),
++    );
++    if let Some(load_balance_info) = payload.load_balance_info.as_deref() {
++        let _ = js_sys::Reflect::set(
++            &obj,
++            &JsValue::from_str("loadBalanceInfo"),
++            &JsValue::from_str(load_balance_info),
++        );
++    }
++    if let Some(username) = payload.username.as_deref() {
++        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("username"), &JsValue::from_str(username));
++    }
++    if let Some(domain) = payload.domain.as_deref() {
++        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("domain"), &JsValue::from_str(domain));
++    }
++    if let Some(password_text) = payload.password_text.as_deref() {
++        let _ = js_sys::Reflect::set(
++            &obj,
++            &JsValue::from_str("passwordText"),
++            &JsValue::from_str(password_text),
++        );
++    }
++    if let Some(password_cookie) = payload.password_cookie.as_deref() {
++        let array = js_sys::Uint8Array::from(password_cookie);
++        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("passwordCookie"), &array);
++    }
++    if let Some(target_net_address) = payload.target_net_address.as_deref() {
++        let _ = js_sys::Reflect::set(
++            &obj,
++            &JsValue::from_str("targetNetAddress"),
++            &JsValue::from_str(target_net_address),
++        );
++    }
++    if let Some(target_fqdn) = payload.target_fqdn.as_deref() {
++        let _ = js_sys::Reflect::set(
++            &obj,
++            &JsValue::from_str("targetFqdn"),
++            &JsValue::from_str(target_fqdn),
++        );
++    }
++    if let Some(target_netbios_name) = payload.target_netbios_name.as_deref() {
++        let _ = js_sys::Reflect::set(
++            &obj,
++            &JsValue::from_str("targetNetbiosName"),
++            &JsValue::from_str(target_netbios_name),
++        );
++    }
++    if let Some(addresses) = payload.target_net_addresses.as_deref() {
++        let array = js_sys::Array::new();
++        for addr in addresses {
++            array.push(&JsValue::from_str(addr));
++        }
++        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("targetNetAddresses"), &array);
++    }
++    if let Some(cert_der) = payload.target_certificate_der.as_deref() {
++        let array = js_sys::Uint8Array::from(cert_der);
++        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("targetCertificateDer"), &array);
++    }
++    if let Err(error) = callback.call1(&JsValue::NULL, &obj) {
++        warn!(?error, "Server redirection callback failed");
++    }
++}
++
+ async fn writer_task(
+     rx: mpsc::UnboundedReceiver<Vec<u8>>,
+     rdp_writer: WriteHalf<WebSocket>,
+@@ -2791,6 +3031,9 @@ struct ConnectParams {
+     vmconnect: Option<String>,
+     kdc_proxy_url: Option<String>,
+     load_balance_info: Option<String>,
++    server_redirection_callback: Option<js_sys::Function>,
++    redirected_session_id: Option<u32>,
++    redirection_password_cookie: Option<Vec<u8>>,
+     entra_assertion_callback: Option<js_sys::Function>,
+     clipboard_backend: Option<WasmClipboardBackend>,
+     printer_backend: Option<WasmPrinterBackend>,
+@@ -2940,6 +3183,9 @@ async fn connect(
+         vmconnect,
+         kdc_proxy_url,
+         load_balance_info,
++        server_redirection_callback,
++        redirected_session_id,
++        redirection_password_cookie,
+         entra_assertion_callback,
+         clipboard_backend,
+         printer_backend,
+@@ -2967,6 +3213,14 @@ async fn connect(
+         connector = connector.with_load_balance_info(load_balance_info);
+     }
+ 
++    if server_redirection_callback.is_some() || redirected_session_id.is_some() {
++        connector = connector.with_cluster_data(build_client_cluster_data(redirected_session_id));
++    }
++
++    if let Some(password_cookie) = redirection_password_cookie {
++        connector = connector.with_redirection_password_cookie(password_cookie);
++    }
++
+     if entra_assertion_callback.is_some() {
+         connector = connector.with_entra_auth();
+     }
+@@ -3037,7 +3291,7 @@ async fn connect(
+         crate::entra::perform_entra_auth(&mut framed, &mut connector, sign_assertion).await?;
+     }
+ 
+-    let connection_result = ironrdp_futures::connect_finalize(
++    let connection_result = match ironrdp_futures::connect_finalize(
+         upgraded,
+         connector,
+         &mut framed,
+@@ -3047,7 +3301,22 @@ async fn connect(
+         kerberos_config,
+     )
+     .await?
+-    .into_connected()?;
++    {
++        connector::ConnectionOutcome::Connected(result) => result,
++        connector::ConnectionOutcome::Redirected(redirection) => {
++            if let Some(callback) = server_redirection_callback.as_ref() {
++                info!(session_id = redirection.session_id, "Server requested redirection during connection activation");
++                report_server_redirection(callback, &redirection);
++                return Err(IronError::from(anyhow::Error::msg(
++                    "server requested a redirection",
++                )));
++            }
++            return Err(connector::ConnectionOutcome::Redirected(redirection)
++                .into_connected()
++                .unwrap_err()
++                .into());
++        }
++    };
+ 
+     // Preserve any bytes already read into `framed`'s buffer behind Font Map (for
+     // example, initial desktop updates pipelined by xrdp in the same TCP burst)
+@@ -4671,6 +4940,160 @@ mod tests {
+         assert!(deferred.is_empty());
+     }
+ 
++    #[test]
++    fn build_client_cluster_data_sets_flags_and_session_id() {
++        use ironrdp::pdu::gcc::{RedirectionFlags, RedirectionVersion};
++
++        let initial = build_client_cluster_data(None);
++        assert_eq!(initial.flags, RedirectionFlags::REDIRECTION_SUPPORTED);
++        assert_eq!(initial.redirection_version, RedirectionVersion::V5);
++        assert_eq!(initial.redirected_session_id, 0);
++
++        let zero = build_client_cluster_data(Some(0));
++        assert_eq!(zero.flags, RedirectionFlags::REDIRECTION_SUPPORTED);
++        assert_eq!(zero.redirected_session_id, 0);
++
++        let redirected = build_client_cluster_data(Some(42));
++        assert_eq!(
++            redirected.flags,
++            RedirectionFlags::REDIRECTION_SUPPORTED | RedirectionFlags::REDIRECTED_SESSION_FIELD_VALID
++        );
++        assert_eq!(redirected.redirection_version, RedirectionVersion::V5);
++        assert_eq!(redirected.redirected_session_id, 42);
++    }
++
++    #[test]
++    fn extract_server_redirection_payload_decodes_grd_handover_fields() {
++        use ironrdp::pdu::rdp::server_redirection::{
++            ServerRedirectionFlags, ServerRedirectionPdu, TargetCertificateContainer,
++        };
++
++        let mut utf16_password: Vec<u8> = "one-time-pass!".encode_utf16().flat_map(u16::to_le_bytes).collect();
++        utf16_password.extend_from_slice(&0u16.to_le_bytes());
++        let cert_der = vec![0x30, 0x82, 0x01, 0x0a, 0x02, 0x01, 0x01];
++
++        let pdu = ServerRedirectionPdu {
++            session_id: 0,
++            flags: ServerRedirectionFlags::LOAD_BALANCE_INFO
++                | ServerRedirectionFlags::USERNAME
++                | ServerRedirectionFlags::PASSWORD
++                | ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED
++                | ServerRedirectionFlags::TARGET_CERTIFICATE,
++            load_balance_info: Some(b"Cookie: msts=1970635492\r\n".to_vec()),
++            username: Some("grd-handover-user".to_owned()),
++            password: Some(utf16_password.clone()),
++            target_certificate: Some(TargetCertificateContainer::from_certificate_der(cert_der.clone())),
++            ..ServerRedirectionPdu::default()
++        };
++
++        let payload = extract_server_redirection_payload(&pdu);
++        assert_eq!(payload.session_id, 0);
++        assert!(payload.password_is_pk_encrypted);
++        assert_eq!(payload.load_balance_info.as_deref(), Some("Cookie: msts=1970635492\r\n"));
++        assert_eq!(payload.username.as_deref(), Some("grd-handover-user"));
++        assert_eq!(payload.password_text.as_deref(), Some("one-time-pass!"));
++        assert_eq!(payload.password_cookie, Some(utf16_password));
++        assert_eq!(payload.target_certificate_der, Some(cert_der));
++    }
++
++    #[test]
++    fn extract_server_redirection_payload_preserves_binary_password_cookie_without_text() {
++        use ironrdp::pdu::rdp::server_redirection::ServerRedirectionPdu;
++
++        // Unpaired UTF-16 surrogate + embedded NUL cannot be treated as plaintext password.
++        let opaque_cookie = vec![0x02, 0x00, 0x00, 0x80, 0x00, 0xD8, 0x42, 0x00, 0x00, 0x00];
++        let pdu = ServerRedirectionPdu {
++            session_id: 7,
++            password: Some(opaque_cookie.clone()),
++            ..ServerRedirectionPdu::default()
++        };
++
++        let payload = extract_server_redirection_payload(&pdu);
++        assert_eq!(payload.session_id, 7);
++        assert_eq!(payload.password_text, None);
++        assert_eq!(payload.password_cookie, Some(opaque_cookie));
++    }
++
++    #[test]
++    fn reactivation_handles_freerdp_server_redirection_pdu_with_protocol_version() {
++        use iron_remote_desktop::IronError as _;
++        use ironrdp::connector::State as _;
++        use ironrdp::connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
++        use ironrdp::pdu::mcs::SendDataIndication;
++        use ironrdp::pdu::rdp::headers::{ShareControlHeader, ShareControlPdu};
++        use ironrdp::pdu::rdp::server_redirection::ServerRedirectionPdu;
++        use ironrdp::pdu::x224::X224;
++
++        const USER_CHANNEL_ID: u16 = 1002;
++        const IO_CHANNEL_ID: u16 = 1003;
++
++        let redirection = ServerRedirectionPdu {
++            session_id: 0,
++            load_balance_info: Some(b"Cookie: msts=1970635492\r\n".to_vec()),
++            username: Some("grd-user".to_owned()),
++            ..ServerRedirectionPdu::default()
++        };
++        let mut user_data = ironrdp_core::encode_vec(&ShareControlHeader {
++            share_control_pdu: ShareControlPdu::ServerRedirect(redirection.clone()),
++            pdu_source: 1002,
++            share_id: 0,
++        })
++        .expect("encode ServerRedirect");
++        // Simulate FreeRDP / GNOME Remote Desktop setting PROTOCOL_VERSION (0x0010) on ServerRedirect (0x000A -> 0x001A).
++        let pdu_type_with_version = u16::from_le_bytes([user_data[2], user_data[3]]) | 0x0010;
++        user_data[2..4].copy_from_slice(&pdu_type_with_version.to_le_bytes());
++
++        let frame = ironrdp_core::encode_vec(&X224(SendDataIndication {
++            initiator_id: USER_CHANNEL_ID,
++            channel_id: IO_CHANNEL_ID,
++            user_data: Cow::Owned(user_data),
++        }))
++        .expect("encode SendDataIndication");
++
++        let config = build_config(
++            String::new(),
++            String::new(),
++            None,
++            "ironrdp-web-test".to_owned(),
++            DesktopSize {
++                width: 1280,
++                height: 720,
++            },
++            false,
++            SecurityConfig {
++                enable_credssp: true,
++                enable_standard_rdp_security: false,
++            },
++        );
++        let factory = ConnectionActivationFactory::new(config, IO_CHANNEL_ID, USER_CHANNEL_ID);
++        let mut activation = factory.create();
++        let mut framed = ironrdp_futures::LocalFuturesFramed::new(Cursor::new(frame));
++        let mut decryptor = None;
++        let mut deferred = VecDeque::new();
++        let mut buf = WriteBuf::new();
++
++        if let Err(err) = run_ready_future(step_reactivation(
++            &mut framed,
++            &mut activation,
++            &mut decryptor,
++            &mut deferred,
++            &mut buf,
++        )) {
++            panic!(
++                "FreeRDP ServerRedirect during reactivation must succeed: {}",
++                err.backtrace()
++            );
++        }
++
++        match activation.connection_activation_state() {
++            ConnectionActivationState::Redirected { redirection: got } => {
++                assert_eq!(got.load_balance_info, redirection.load_balance_info);
++                assert_eq!(got.username, redirection.username);
++            }
++            other => panic!("expected ConnectionActivationState::Redirected, got: {:?}", other.name()),
++        }
++    }
++
+     #[cfg(target_arch = "wasm32")]
+     #[wasm_bindgen_test::wasm_bindgen_test]
+     fn the_camera_h264_extension_sets_the_flag() {
