@@ -99,13 +99,11 @@ test('context usage prefers a matching provider receipt and accepts older snapsh
     });
     assert.deepEqual(observed, {
       sessionId: 'session-a',
-      inputTokens: 80,
+      usedTokens: 80,
       contextWindow: 128_000,
-      estimated: false,
-      assumedWindow: true,
     });
 
-    // Legacy snapshots can still update estimates when their model/window match.
+    // Legacy snapshots can still update estimates when their model matches.
     await act(async () => {
       listeners.at(-1)?.(makeContextSnapshot({
         sessionId: 'session-a',
@@ -115,9 +113,7 @@ test('context usage prefers a matching provider receipt and accepts older snapsh
         contextWindow: 128_000,
       }));
     });
-    assert.equal(observed?.inputTokens, 140);
-    assert.equal(observed?.estimated, true);
-    assert.equal(observed?.assumedWindow, true);
+    assert.equal(observed?.usedTokens, 140);
 
     await act(async () => {
       listeners.at(-1)?.(makeContextSnapshot({
@@ -129,8 +125,7 @@ test('context usage prefers a matching provider receipt and accepts older snapsh
         contextWindow: 128_000,
       }));
     });
-    assert.equal(observed?.inputTokens, 150);
-    assert.equal(observed?.estimated, true);
+    assert.equal(observed?.usedTokens, 150);
 
     await act(async () => {
       listeners.at(-1)?.(makeContextSnapshot({
@@ -142,8 +137,7 @@ test('context usage prefers a matching provider receipt and accepts older snapsh
         contextWindow: 128_000,
       }));
     });
-    assert.equal(observed?.inputTokens, 160);
-    assert.equal(observed?.estimated, true);
+    assert.equal(observed?.usedTokens, 160);
   } finally {
     await act(async () => { renderer?.unmount(); });
     subscribe.mock.restore();
@@ -177,7 +171,7 @@ test('context usage clears on selection changes and ignores stale and external s
         contextWindowSource: 'manual', providerConfigId: providerA.id,
       }));
     });
-    assert.equal(observed?.inputTokens, 800);
+    assert.equal(observed?.usedTokens, 800);
 
     await act(async () => { provider = providerB; renderer?.update(<Probe />); });
     assert.equal(observed, null);
@@ -203,7 +197,7 @@ test('context usage clears on selection changes and ignores stale and external s
         contextWindowSource: 'manual', providerConfigId: providerB.id,
       }));
     });
-    assert.equal(observed?.inputTokens, 1_100);
+    assert.equal(observed?.usedTokens, 1_100);
 
     await act(async () => { modelId = 'model-b'; renderer?.update(<Probe />); });
     assert.equal(observed, null);

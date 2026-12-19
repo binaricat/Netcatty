@@ -117,6 +117,7 @@ interface AIChatPanelContentProps {
   effectiveActiveProvider?: ProviderConfig;
   effectiveActiveModelId?: string;
   handleAgentProviderModelSelect: (providerId: string, modelId: string, contextWindow?: number) => void;
+  handleModelContextWindow?: (providerId: string, modelId: string, contextWindow: number) => void;
   selectedCattyThinking?: string;
   handleCattyThinkingSelect?: (level: string) => void;
   files: UploadedFile[];
@@ -216,6 +217,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   effectiveActiveProvider,
   effectiveActiveModelId,
   handleAgentProviderModelSelect,
+  handleModelContextWindow,
   selectedCattyThinking,
   handleCattyThinkingSelect,
   files,
@@ -262,6 +264,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
             selectedProviderId: effectiveActiveProvider?.id,
             selectedModelId: effectiveActiveModelId || undefined,
             onSelect: handleAgentProviderModelSelect,
+            onContextWindow: handleModelContextWindow,
           }
         : undefined
     ),
@@ -271,6 +274,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
       effectiveActiveModelId,
       effectiveActiveProvider?.id,
       handleAgentProviderModelSelect,
+      handleModelContextWindow,
     ],
   );
   const hiddenParts = getAIPanelDiagnosticHiddenParts();
