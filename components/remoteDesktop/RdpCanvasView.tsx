@@ -201,6 +201,7 @@ export interface RdpCanvasViewProps {
   onDisplayControlCaps?: (caps: RdpDisplayControlCaps) => void;
   onFpsChange?: (fps: number) => void;
   onRequestReleaseGrab: () => void;
+  onRequestKeyboardGrab?: () => void;
   onConnected: (info: {
     width: number;
     height: number;
@@ -256,6 +257,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       onDisplayControlCaps,
       onFpsChange,
       onRequestReleaseGrab,
+      onRequestKeyboardGrab,
       onConnected,
       onDesktopResize,
       onRemoteClipboardFilesChange,
@@ -336,6 +338,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       onError,
       onDisconnected,
       onRequestReleaseGrab,
+      onRequestKeyboardGrab,
     });
     callbacksRef.current = {
       onConnected,
@@ -350,6 +353,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       onError,
       onDisconnected,
       onRequestReleaseGrab,
+      onRequestKeyboardGrab,
     };
 
     const propsRef = useRef({
@@ -1953,6 +1957,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         focusInput();
         audioPlayerRef.current?.resume();
         if (propsRef.current.viewOnly) return;
+        // Clicking into the remote content means the user is working in it:
+        // switch the shortcut mode from Local to Remote automatically.
+        callbacksRef.current.onRequestKeyboardGrab?.();
         lockKeySync.syncFromEvent(sessionRef.current, e, {
           viewOnly: propsRef.current.viewOnly,
           force: true,

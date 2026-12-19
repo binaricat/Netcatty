@@ -69,3 +69,11 @@ test('RemoteDesktopPane wires ephemeral RDP server redirection into RdpCanvasVie
   assert.match(source, /const handleReconnect = useCallback\(\(\) => \{\s*clearActiveRedirection\(\);/);
   assert.match(source, /const handleDisconnect = useCallback\(\(\) => \{\s*clearActiveRedirection\(\);/);
 });
+
+test('RemoteDesktopPane switches to Remote shortcuts when the connected remote canvas is clicked', () => {
+  assert.match(
+    source,
+    /const handleRequestKeyboardGrab = useCallback\(\(\) => \{\s*if \(status !== 'connected' \|\| viewOnly \|\| !isVisible \|\| keyboardGrabActive\) return;\s*applyKeyboardGrab\(true\);\s*\}, \[applyKeyboardGrab, isVisible, keyboardGrabActive, status, viewOnly\]\);/,
+  );
+  assert.equal((source.match(/onRequestKeyboardGrab=\{handleRequestKeyboardGrab\}/g) || []).length, 2);
+});
