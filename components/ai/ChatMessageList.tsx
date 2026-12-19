@@ -18,6 +18,7 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from '../ai-elements/conversation';
+import { useStickToBottomContext } from 'use-stick-to-bottom';
 import { ChatFileReply } from './ChatFileReply';
 import { Message, MessageContent } from '../ai-elements/messageShell';
 import { warmAiMarkdownRenderer } from './aiMarkdownWarmup';
@@ -86,7 +87,36 @@ import {
   chatMessageDomId,
   resolveTailCountForJumpTarget,
 } from '../../domain/chatJumpNav';
+import type { ChatSearchMatch } from '../../domain/aiChatSearch';
+import {
+  applyChatSearchHighlights,
+  clearChatSearchHighlights,
+  scrollToChatSearchTarget,
+} from './chatSearchHighlight';
 import ChatJumpNav from './ChatJumpNav';
+
+export interface ChatMessageSearchState {
+  query: string;
+  caseSensitive: boolean;
+  activeMatch: ChatSearchMatch | null;
+  scrollToken: number;
+}
+
+const ConversationSearchViewportBridge: React.FC<{
+  scrollElRef: React.MutableRefObject<HTMLElement | null>;
+}> = ({ scrollElRef }) => {
+  const { scrollRef } = useStickToBottomContext();
+  useEffect(() => {
+    const el = scrollRef.current;
+    scrollElRef.current = el;
+    return () => {
+      if (scrollElRef.current === el) {
+        scrollElRef.current = null;
+      }
+    };
+  });
+  return null;
+};
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -106,6 +136,7 @@ interface ChatMessageListProps {
   onOpenVaultHost?: (hostId: string) => void;
   onOpenVaultSnippet?: (snippetId: string) => void;
   onOpenVaultSection?: (section: VaultArtifactNavSection) => void;
+  searchState?: ChatMessageSearchState | null;
 }
 
 interface VaultArtifactNavigationCallbackOptions {
@@ -199,6 +230,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onOpenVaultHost,
   onOpenVaultSnippet,
   onOpenVaultSection,
+  searchState = null,
 }) => {
   // Track pending approvals from the approval gate
   const [pendingApprovals, setPendingApprovals] = useState<Map<string, ApprovalRequest>>(new Map());
@@ -422,9 +454,13 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
   // While a jump target is active, re-resolve the tail against the current list
   // so streaming appends cannot slide the window past the selected message.
-  const effectiveTailCount = activeJumpMessageId
+  const baseEffectiveTailCount = activeJumpMessageId
     ? resolveTailCountForJumpTarget(visibleMessages, activeJumpMessageId, renderedTailCount)
     : renderedTailCount;
+  const searchTargetMessageId = searchState?.activeMatch?.messageId ?? null;
+  const effectiveTailCount = searchTargetMessageId
+    ? resolveTailCountForJumpTarget(visibleMessages, searchTargetMessageId, baseEffectiveTailCount)
+    : baseEffectiveTailCount;
 
   const hiddenMessageCount = Math.max(0, visibleMessages.length - effectiveTailCount);
   const displayedMessages = hiddenMessageCount > 0
@@ -451,6 +487,72 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   const handleReleaseJumpPin = useCallback(() => {
     setActiveJumpMessageId(null);
     setPendingJumpMessageId(null);
+  }, []);
+
+  const messageListRootRef = useRef<HTMLDivElement>(null);
+  const conversationScrollElRef = useRef<HTMLElement | null>(null);
+  const lastSearchScrollTokenRef = useRef<number>(-1);
+
+  useEffect(() => {
+    if (!searchTargetMessageId) return;
+    setRenderedTailCount((count) =>
+      resolveTailCountForJumpTarget(visibleMessages, searchTargetMessageId, count));
+  }, [searchTargetMessageId, visibleMessages]);
+
+  useEffect(() => {
+    const rootEl = messageListRootRef.current;
+    if (!searchState || !searchState.query.trim()) {
+      clearChatSearchHighlights(rootEl);
+      lastSearchScrollTokenRef.current = -1;
+      return;
+    }
+
+    const activeMatch = searchState.activeMatch;
+    const applyAndOptionallyScroll = (allowScroll: boolean) => {
+      const activeRange = applyChatSearchHighlights(rootEl, {
+        query: searchState.query,
+        caseSensitive: searchState.caseSensitive,
+        activeMatch,
+      });
+
+      if (allowScroll && activeMatch && searchState.scrollToken !== lastSearchScrollTokenRef.current) {
+        const messageEl = document.getElementById(chatMessageDomId(activeMatch.messageId));
+        if (messageEl) {
+          scrollToChatSearchTarget(conversationScrollElRef.current, messageEl, activeRange);
+          // Only consume the scroll token once a real DOM range exists; if
+          // lazy Markdown is still in plaintext fallback, keep the jump pending
+          // so the MutationObserver finishes centering the rendered match.
+          if (activeRange) {
+            lastSearchScrollTokenRef.current = searchState.scrollToken;
+          }
+        }
+      }
+    };
+
+    applyAndOptionallyScroll(true);
+
+    // Reapply ranges when lazy Markdown / syntax highlighting replaces text nodes asynchronously.
+    if (!rootEl || typeof MutationObserver === 'undefined') return;
+    let rafId: number | null = null;
+    const observer = new MutationObserver(() => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        applyAndOptionallyScroll(true);
+      });
+    });
+    observer.observe(rootEl, { childList: true, subtree: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [displayedMessages, searchState]);
+
+  useEffect(() => {
+    const rootEl = messageListRootRef.current;
+    return () => {
+      clearChatSearchHighlights(rootEl);
+    };
   }, []);
 
   useEffect(() => {
@@ -574,7 +676,9 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
   const conversation = (
     <>
+    <div ref={messageListRootRef} className="flex-1 min-h-0 flex flex-col">
     <Conversation className="flex-1">
+      <ConversationSearchViewportBridge scrollElRef={conversationScrollElRef} />
       <ConversationContent className="gap-1.5 px-4 py-2">
         {hiddenMessageCount > 0 && (
           <button
@@ -820,19 +924,33 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
                 {message.content && (
                   isUser
-                    ? <div className={ASSISTANT_PLAIN_TEXT_CLASS}>{message.content}</div>
+                    ? (
+                        <div
+                          className={ASSISTANT_PLAIN_TEXT_CLASS}
+                          data-chat-search-body="true"
+                          data-chat-search-message-id={message.id}
+                        >
+                          {message.content}
+                        </div>
+                      )
                     : shouldRenderAssistantAsPlainText({ hideMarkdown })
                       ? (
                           <div
                             className={ASSISTANT_PLAIN_TEXT_CLASS}
                             data-ai-content="plain"
+                            data-chat-search-body="true"
+                            data-chat-search-message-id={message.id}
                           >
                             {message.content}
                           </div>
                         )
                       : (
                           <React.Profiler {...getAIPanelProfilerProps('AIChatPanel.Markdown')}>
-                            <div data-ai-content="markdown">
+                            <div
+                              data-ai-content="markdown"
+                              data-chat-search-body="true"
+                              data-chat-search-message-id={message.id}
+                            >
                               <ChatFileReply content={message.content} isAnimating={!!isThisStreaming} />
                             </div>
                           </React.Profiler>
@@ -1070,6 +1188,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
       />
       <ConversationScrollButton onClick={handleReleaseJumpPin} />
     </Conversation>
+    </div>
 
     {/* Image preview lightbox */}
     <Dialog open={!!preview} onOpenChange={(open) => { if (!open) setPreview(null); }}>
@@ -1186,6 +1305,7 @@ function areMessagesEqual(prev: ChatMessageListProps, next: ChatMessageListProps
   if (prev.onOpenVaultSection !== next.onOpenVaultSection) return false;
   if (prev.onForkFromMessage !== next.onForkFromMessage) return false;
   if (prev.contextCompaction !== next.contextCompaction) return false;
+  if (prev.searchState !== next.searchState) return false;
   if (prev.messages.length !== next.messages.length) return false;
   if (prev.messages === next.messages) return true;
 
