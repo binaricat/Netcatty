@@ -81,6 +81,10 @@ export async function prepareConvergentSyncMigration(
   const inputs: ConvergentMigrationProviderInput[] = await Promise.all(
     providers.map(async (provider): Promise<ConvergentMigrationProviderInput> => {
       try {
+        // Reconcile any deferred cancellation rollback before reading the
+        // provider baseline so an unapplied cancelled-merge baseline cannot be
+        // trusted during convergent migration preview or initialization.
+        await manager.reconcilePendingCancellationRollback?.(provider);
         const convergentBaseline = await manager.loadConvergentProviderBaseline(provider);
         const baseline = convergentBaseline?.materializedPayload
           ?? await manager.loadSyncBase(provider);

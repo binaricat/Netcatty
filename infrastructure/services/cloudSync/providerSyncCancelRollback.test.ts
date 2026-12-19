@@ -801,3 +801,70 @@ test("reconcilePendingCancellationRollbackImpl re-reads and reconciles a new mar
   assert.deepEqual(clearedAnchors, ["github"]);
   assert.equal(kvStore.has(markerKey), false);
 });
+
+test("uploadToProviderImpl preserves cancellation when Stop aborts conditional-write conflict recovery download", async () => {
+  const { uploadToProviderImpl } = await import("./providerSyncMethods.ts");
+  const controller = new AbortController();
+  const emittedEvents: Array<{ type: string }> = [];
+  const historyEntries: unknown[] = [];
+  let downloadCalled = false;
+
+  const adapter = {
+    upload: async () => {
+      const conflictError = new Error("Conditional write failed (412 Precondition Failed)");
+      (conflictError as Error & { code?: string }).code = "conditional_write_conflict";
+      throw conflictError;
+    },
+    download: async ({ signal }: { signal?: AbortSignal } = {}) => {
+      downloadCalled = true;
+      controller.abort();
+      assert.equal(signal?.aborted, true);
+      throw createSyncCancelledError();
+    },
+  };
+  const subject = {
+    masterPassword: "pw",
+    activeSyncAbortSignal: controller.signal,
+    state: {
+      securityState: "UNLOCKED",
+      providers: { webdav: { provider: "webdav", status: "syncing" } },
+      syncState: "SYNCING",
+      lastError: null,
+      localVersion: 1,
+      localUpdatedAt: 100,
+      deviceId: "local",
+      deviceName: "Local",
+      currentConflict: null,
+    },
+    updateProviderStatus: (_provider: string, status: string) => {
+      (subject.state.providers.webdav as { status: string }).status = status;
+    },
+    emit: (event: { type: string }) => {
+      emittedEvents.push(event);
+    },
+    addSyncHistoryEntry: (entry: unknown) => {
+      historyEntries.push(entry);
+    },
+  };
+
+  const result = await uploadToProviderImpl.call(
+    subject as never,
+    "webdav",
+    adapter as never,
+    remoteFile("webdav", 2, 200),
+    payload("local"),
+  );
+  assert.equal(downloadCalled, true);
+  assert.deepEqual(result, {
+    success: false,
+    provider: "webdav",
+    action: "none",
+    cancelled: true,
+  });
+  assert.equal(emittedEvents.some((e) => e.type === "SYNC_ERROR"), false);
+  assert.equal(emittedEvents.some((e) => e.type === "CONFLICT_DETECTED"), false);
+  assert.equal(subject.state.providers.webdav.status, "connected");
+  assert.equal(subject.state.lastError, null);
+  assert.equal(historyEntries.length, 0);
+});
+

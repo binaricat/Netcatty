@@ -269,7 +269,7 @@ export async function uploadToProviderImpl(this: any,
       this.emit({ type: 'SYNC_COMPLETED', provider, result });
       return result;
     } catch (error) {
-      if (isSyncCancelledError(error) || signal?.aborted) {
+      const returnCancelled = (): SyncResult => {
         // Leave global syncState finalization to the enclosing run so a
         // multi-provider sync stays SYNCING until every worker has settled
         // (preventing an overlapping retry from replacing activeSyncAbortSignal
@@ -283,6 +283,10 @@ export async function uploadToProviderImpl(this: any,
           action: 'none',
           cancelled: true,
         };
+      };
+
+      if (isSyncCancelledError(error) || signal?.aborted) {
+        return returnCancelled();
       }
 
       // Conditional write rejected: surface as conflict so the user can pick
@@ -292,6 +296,9 @@ export async function uploadToProviderImpl(this: any,
           const remoteFile = await adapter.download({
             signal,
           });
+          if (signal?.aborted) {
+            return returnCancelled();
+          }
           if (remoteFile) {
             this.state.syncState = 'CONFLICT';
             this.state.currentConflict = {
@@ -327,7 +334,10 @@ export async function uploadToProviderImpl(this: any,
               error: String(error),
             };
           }
-        } catch {
+        } catch (recoveryError) {
+          if (isSyncCancelledError(recoveryError) || signal?.aborted) {
+            return returnCancelled();
+          }
           // Fall through to generic ERROR if we cannot load remote for the UI.
         }
       }
