@@ -26,6 +26,7 @@ import {
   KnownHost,
   ManagedSource,
   ProxyProfile,
+  VpnProfile,
   ShellHistoryEntry,
   Snippet,
   SSHKey,
@@ -50,6 +51,7 @@ import {
   STORAGE_KEY_NOTE_GROUPS,
   STORAGE_KEY_NOTES,
   STORAGE_KEY_PROXY_PROFILES,
+  STORAGE_KEY_VPN_PROFILES,
   STORAGE_KEY_SHELL_HISTORY,
   STORAGE_KEY_SNIPPET_PACKAGES,
   STORAGE_KEY_SNIPPETS,
@@ -113,11 +115,13 @@ import {
   decryptIdentities,
   decryptKeys,
   decryptProxyProfiles,
+  decryptVpnProfiles,
   encryptGroupConfigs,
   encryptHosts,
   encryptIdentities,
   encryptKeys,
   encryptProxyProfiles,
+  encryptVpnProfiles,
   notifyKeysEncryptedWritePending,
 } from "../../infrastructure/persistence/secureFieldAdapter";
 import { pluginExtensionBridge } from "./pluginExtensionBridge";
@@ -148,6 +152,7 @@ type ExportableVaultData = {
   keys: SSHKey[];
   identities?: Identity[];
   proxyProfiles?: ProxyProfile[];
+  vpnProfiles?: VpnProfile[];
   snippets: Snippet[];
   customGroups: string[];
   snippetPackages?: string[];
@@ -314,6 +319,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
   const [keys, setKeys] = useState<SSHKey[]>([]);
   const [identities, setIdentities] = useState<Identity[]>([]);
   const [proxyProfiles, setProxyProfiles] = useState<ProxyProfile[]>([]);
+  const [vpnProfiles, setVpnProfiles] = useState<VpnProfile[]>([]);
   const [snippets, setSnippets] = useState<Snippet[]>([]);
   const [customGroups, setCustomGroups] = useState<string[]>([]);
   const [snippetPackages, setSnippetPackages] = useState<string[]>([]);
@@ -354,6 +360,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
   const keysWriteVersion = useRef(0);
   const identitiesWriteVersion = useRef(0);
   const proxyProfilesWriteVersion = useRef(0);
+  const vpnProfilesWriteVersion = useRef(0);
   const snippetsWriteVersion = useRef(0);
   const managedSourcesWriteVersion = useRef(0);
   // Tracks the latest local updateSnippets schedule. Storage events also bump
@@ -434,6 +441,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
   const keysReadSeq = useRef(0);
   const identitiesReadSeq = useRef(0);
   const proxyProfilesReadSeq = useRef(0);
+  const vpnProfilesReadSeq = useRef(0);
   const groupConfigsReadSeq = useRef(0);
   const connectionLogsRef = useRef<ConnectionLog[]>([]);
   const connectionLogWriteGenerationRef = useRef(0);
@@ -899,6 +907,16 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
     return encryptProxyProfiles(cleaned).then((enc) => {
       if (ver === proxyProfilesWriteVersion.current)
         localStorageAdapter.write(STORAGE_KEY_PROXY_PROFILES, enc);
+    });
+  }, []);
+
+  const updateVpnProfiles = useCallback((data: VpnProfile[]) => {
+    const cleaned = normalizeVaultOrder(data);
+    setVpnProfiles(cleaned);
+    const ver = ++vpnProfilesWriteVersion.current;
+    return encryptVpnProfiles(cleaned).then((enc) => {
+      if (ver === vpnProfilesWriteVersion.current)
+        localStorageAdapter.write(STORAGE_KEY_VPN_PROFILES, enc);
     });
   }, []);
 
@@ -1429,6 +1447,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
     updateKeys([]);
     updateIdentities([]);
     updateProxyProfiles([]);
+    updateVpnProfiles([]);
     updateSnippets([], { replace: true });
     updateSnippetPackages([]);
     updateNotes([], { replace: true });
@@ -1443,6 +1462,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
     updateKeys,
     updateIdentities,
     updateProxyProfiles,
+    updateVpnProfiles,
     updateSnippets,
     updateSnippetPackages,
     updateNotes,
@@ -1803,6 +1823,22 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
           }
         }
 
+        const savedVpnProfiles =
+          localStorageAdapter.read<VpnProfile[]>(STORAGE_KEY_VPN_PROFILES);
+        if (savedVpnProfiles) {
+          const vpnVer = ++vpnProfilesWriteVersion.current;
+          const decryptedVpns = await decryptVpnProfiles(savedVpnProfiles);
+          if (cancelled) return;
+          if (vpnVer === vpnProfilesWriteVersion.current) {
+            const orderedVpns = normalizeVaultOrder(decryptedVpns);
+            setVpnProfiles(orderedVpns);
+            encryptVpnProfiles(orderedVpns).then((enc) => {
+              if (vpnVer === vpnProfilesWriteVersion.current)
+                localStorageAdapter.write(STORAGE_KEY_VPN_PROFILES, enc);
+            });
+          }
+        }
+
         if (cancelled) return;
 
         // Read remaining non-encrypted data fresh after all async gaps above
@@ -2135,6 +2171,18 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
         return;
       }
 
+      if (key === STORAGE_KEY_VPN_PROFILES) {
+        const next = safeParse<VpnProfile[]>(event.newValue) ?? [];
+        ++vpnProfilesWriteVersion.current;
+        const seq = ++vpnProfilesReadSeq.current;
+        const writeAtStart = vpnProfilesWriteVersion.current;
+        decryptVpnProfiles(next).then((dec) => {
+          if (seq === vpnProfilesReadSeq.current && writeAtStart === vpnProfilesWriteVersion.current)
+            setVpnProfiles(normalizeVaultOrder(dec));
+        });
+        return;
+      }
+
       if (key === STORAGE_KEY_SNIPPETS) {
         // StorageEvent.newValue is the value at fire time. A peer write can be
         // delivered only after this window's replace already committed and
@@ -2372,6 +2420,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
       keys,
       identities,
       proxyProfiles,
+      vpnProfiles,
       snippets,
       customGroups,
       snippetPackages,
@@ -2380,7 +2429,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
       knownHosts,
       groupConfigs,
     }),
-    [hosts, keys, identities, proxyProfiles, snippets, customGroups, snippetPackages, notes, noteGroups, knownHosts, groupConfigs],
+    [hosts, keys, identities, proxyProfiles, vpnProfiles, snippets, customGroups, snippetPackages, notes, noteGroups, knownHosts, groupConfigs],
   );
 
   const importData = useCallback(
@@ -2403,6 +2452,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
       if (payload.keys) encryptedWrites.push(updateKeys(payload.keys));
       if (payload.identities) encryptedWrites.push(updateIdentities(payload.identities));
       if (Array.isArray(payload.proxyProfiles)) encryptedWrites.push(updateProxyProfiles(payload.proxyProfiles));
+      if (Array.isArray(payload.vpnProfiles)) encryptedWrites.push(updateVpnProfiles(payload.vpnProfiles));
       if (payload.snippets) {
         // Full-snapshot restore/import must replace, not additive-rebase; otherwise
         // a concurrent disk-only snippet survives and the restore looks incomplete.
@@ -2423,6 +2473,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
       updateKeys,
       updateIdentities,
       updateProxyProfiles,
+    updateVpnProfiles,
       updateSnippets,
       updateCustomGroups,
       updateSnippetPackages,
@@ -2589,6 +2640,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
     keys,
     identities,
     proxyProfiles,
+    vpnProfiles,
     snippets,
     customGroups,
     snippetPackages,
@@ -2606,6 +2658,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
     importOrReuseKey,
     updateIdentities,
     updateProxyProfiles,
+    updateVpnProfiles,
     updateSnippets,
     deleteSelectedSnippets,
     updateSnippetPackages,

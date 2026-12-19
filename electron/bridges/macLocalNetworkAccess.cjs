@@ -143,7 +143,8 @@ function looksLikeLocalNetworkName(hostname) {
 }
 
 /**
- * First TCP hop the local process will open for this SSH dial.
+ * First network endpoint the local process will dial for this connection.
+ * A VPN routes all subsequent hops, including the HTTP/SOCKS proxy if set.
  * Prefer the first jump's HTTP/SOCKS proxy when set (sshBridge hop wiring),
  * else the session-level proxy, else the first jump host, else the target.
  * An active ProxyCommand is terminal: Electron never dials the TCP host
@@ -172,6 +173,14 @@ function resolveFirstTcpEndpoint(options = {}) {
   const jumpHosts = Array.isArray(options.jumpHosts) ? options.jumpHosts : [];
   const firstJump = jumpHosts.length > 0 ? (jumpHosts[0] || {}) : null;
   const jumpProxy = firstJump ? (firstJump.proxy || firstJump.proxyConfig || null) : null;
+  const vpn = firstJump?.vpnConfig || options.vpnConfig;
+  if (vpn || jumpHosts.some((hop) => hop?.vpnConfig)) {
+    const { parseOvpnConfig } = require("../../domain/ovpnParser.shared.cjs");
+    const config = vpn && parseOvpnConfig(vpn.ovpnContent);
+    const remote = config?.errors.length === 0 ? config.remotes[0] : null;
+    if (remote) return { hostname: remote.host, port: remote.port };
+    return { hostname: "", port: 0, skipProbe: true, reason: "vpn" };
+  }
   const jumpCommandSkip = commandProxySkip(jumpProxy);
   if (jumpCommandSkip) return jumpCommandSkip;
   const jumpProxyEndpoint = endpointFromProxy(jumpProxy);

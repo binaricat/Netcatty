@@ -2,9 +2,12 @@ import { getHostOsSelection, HOST_OS_SELECTIONS, resolveHostOs } from '../domain
 import { applyGroupDefaults } from "../domain/groupConfig";
 import { isRemoteDesktopProtocol } from "../domain/remoteDesktop";
 import React from "react";
-import { AlertTriangle, ChevronDown, Forward, Globe, HeartPulse, KeyRound, Link2, Palette, Plus, Router, ShieldAlert, TerminalSquare, Timer, Wifi, X, Variable } from "lucide-react";
+import { AlertTriangle, ChevronDown, Forward, Globe, HeartPulse, KeyRound, Link2, Palette, Plus, Router, Shield, ShieldAlert, TerminalSquare, Timer, Wifi, X, Variable } from "lucide-react";
 import { customThemeStore } from "../application/state/customThemeStore";
 import { useExternalEditorSettings } from "../application/state/useExternalEditorSettings";
+import { useVaultSnapshot } from "../application/state/vaultSnapshotStore";
+import { resolveEffectiveVpnProfileId } from "../domain/vpn";
+import { VpnSelector } from "./host-details/VpnPanel";
 import { clearHostFontSizeOverride, clearHostThemeOverride } from "../domain/terminalAppearance";
 import { resolveSshAgentToggleUpdate } from "../domain/sshAuth";
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from "../infrastructure/config/fonts";
@@ -69,6 +72,14 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
   clearProxyConfig,
 }) => {
   const { settings: externalEditorSettings } = useExternalEditorSettings();
+  const { vpnProfiles, groupConfigs } = useVaultSnapshot();
+  const inheritedVpnResolution = resolveEffectiveVpnProfileId(
+    { group: form.group },
+    [...groupConfigs],
+  );
+  const inheritedVpnProfile = inheritedVpnResolution.vpnProfileId
+    ? vpnProfiles.find((p) => p.id === inheritedVpnResolution.vpnProfileId)
+    : undefined;
   const inheritedDeviceType = effectiveGroupDefaults?.deviceType;
   const effectiveDeviceType = form.deviceType ?? inheritedDeviceType;
   const effectiveMoshEnabled = form.moshEnabled ?? effectiveGroupDefaults?.moshEnabled;
@@ -895,6 +906,34 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
               {t("hostDetails.proxy.configure")}
             </Button>
           )}
+        </HostDetailsSection>
+        )}
+
+        {/* VPN Configuration */}
+        {showTabSections && (
+        <HostDetailsSection
+          icon={<Shield size={14} className="text-muted-foreground" />}
+          title={t("hostDetails.vpn.title")}
+          className="overflow-hidden"
+        >
+          <VpnSelector
+            vpnProfiles={vpnProfiles}
+            selectedVpnProfileId={form.vpnProfileId}
+            directVpn={Boolean(form.directVpn)}
+            inheritedVpnProfile={inheritedVpnProfile}
+            inheritedFromGroup={inheritedVpnResolution.sourceGroup}
+            allowInherit={Boolean(form.group)}
+            onChange={({ vpnProfileId, directVpn }) => {
+              setForm((prev: Record<string, unknown>) => {
+                const next = { ...prev };
+                if (vpnProfileId) next.vpnProfileId = vpnProfileId;
+                else delete next.vpnProfileId;
+                if (directVpn) next.directVpn = true;
+                else delete next.directVpn;
+                return next;
+              });
+            }}
+          />
         </HostDetailsSection>
         )}
 

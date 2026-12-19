@@ -165,6 +165,7 @@ export interface SyncableVaultData {
   keys: SSHKey[];
   identities: Identity[];
   proxyProfiles?: ProxyProfile[];
+  vpnProfiles?: import('../domain/models').VpnProfile[];
   snippets: Snippet[];
   customGroups: string[];
   snippetPackages?: string[];
@@ -1128,6 +1129,7 @@ function buildVaultSyncPayload(
     keys: vault.keys,
     identities: vault.identities,
     proxyProfiles: vault.proxyProfiles,
+    vpnProfiles: vault.vpnProfiles,
     snippets: vault.snippets,
     customGroups: vault.customGroups,
     snippetPackages: vault.snippetPackages,
@@ -1217,6 +1219,7 @@ export async function buildCloudSyncPayload(
     keys: vault.keys,
     identities: vault.identities,
     proxyProfiles: vault.proxyProfiles,
+    vpnProfiles: vault.vpnProfiles,
     snippets: vault.snippets,
     customGroups: vault.customGroups,
     snippetPackages: vault.snippetPackages,
@@ -1463,6 +1466,7 @@ async function preparePayloadApply(
     keys: sanitizedPayload.keys,
     identities: sanitizedPayload.identities,
     proxyProfiles: sanitizedPayload.proxyProfiles,
+    ...(sanitizedPayload.vpnProfiles !== undefined ? { vpnProfiles: sanitizedPayload.vpnProfiles } : {}),
     snippets: sanitizedPayload.snippets,
     customGroups: sanitizedPayload.customGroups,
   };

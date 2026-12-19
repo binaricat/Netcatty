@@ -5,6 +5,7 @@ import { I18nProvider, useI18n } from '../application/i18n/I18nProvider';
 import { MultilinePasteConfirmHost } from './terminal/MultilinePasteConfirmDialog';
 import { useTerminalPopupWindow } from '../application/state/useTerminalPopupWindow';
 import { useVaultState } from '../application/state/useVaultState';
+import { publishVaultSnapshot } from '../application/state/vaultSnapshotStore';
 import { useWindowControls } from '../application/state/useWindowControls';
 import {
   shouldCloseTerminalPopupOnExit,
@@ -367,11 +368,44 @@ function TerminalPopupPageInner({
     snippets,
     snippetPackages,
     groupConfigs,
+    vpnProfiles,
+    customGroups,
+    managedSources,
     addConnectionLog,
     updateConnectionLog,
     updateKnownHosts,
     deleteSelectedSnippets,
   } = useVaultState({ syncConnectionLogTerminalData: false });
+
+  useEffect(() => {
+    publishVaultSnapshot({
+      isVaultInitialized: vaultInitialized,
+      hosts,
+      keys,
+      identities,
+      proxyProfiles,
+      vpnProfiles,
+      snippets,
+      snippetPackages,
+      customGroups,
+      knownHosts,
+      managedSources,
+      groupConfigs,
+    });
+  }, [
+    customGroups,
+    groupConfigs,
+    hosts,
+    identities,
+    keys,
+    knownHosts,
+    managedSources,
+    proxyProfiles,
+    snippetPackages,
+    snippets,
+    vaultInitialized,
+    vpnProfiles,
+  ]);
   const [config, setConfig] = useState<TerminalPopupPayload | null>(null);
   const [terminalReady, setTerminalReady] = useState(false);
   const [startupError, setStartupError] = useState<string | null>(null);

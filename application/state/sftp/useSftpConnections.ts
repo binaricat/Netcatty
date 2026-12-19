@@ -7,7 +7,7 @@ import type { SftpHostKeyInfo, SftpHostKeyVerificationState, SftpPane } from "./
 import { unwrapSftpIpcError } from "./errors";
 import { useSftpDirectoryListing } from "./useSftpDirectoryListing";
 import { useSftpHostCredentials } from "./useSftpHostCredentials";
-import { buildCacheKey, getSharedRemoteHostCache, setSharedRemoteHostCache } from "./sharedRemoteHostCache";
+import { buildCacheKey, getSharedRemoteHostCache, setSharedRemoteHostCache, sftpHostVpnKey } from "./sharedRemoteHostCache";
 import { resolveRemoteSftpStartState } from "./sftpConnectStartPath";
 import { isSameSftpPath, normalizeSftpPaneNavigationPath } from "./utils";
 import { createNavHistory, resolveSftpConnectNavHistory } from "../../../domain/sftpNavHistory";
@@ -334,6 +334,7 @@ export function resolveSftpPaneEndpointKey(params: {
     connectedHost.sftpSudo,
     connectedHost.username,
     connectedHost.sftpFileProtocol,
+    sftpHostVpnKey(connectedHost),
   );
 }
 
@@ -781,6 +782,7 @@ export const useSftpConnections = ({
           host.sftpSudo,
           host.username,
           host.sftpFileProtocol,
+          sftpHostVpnKey(host),
         );
       // Reconnect state belongs to the exact tab, not the side it occupies.
       const isReconnectAttempt = resolveSftpReconnectAttempt({
@@ -899,7 +901,7 @@ export const useSftpConnections = ({
       if (host !== "local") {
         connectionCacheKeyMapRef.current.set(
           connectionId,
-          buildCacheKey(host.id, host.hostname, host.port, host.protocol, host.sftpSudo, host.username, host.sftpFileProtocol),
+          buildCacheKey(host.id, host.hostname, host.port, host.protocol, host.sftpSudo, host.username, host.sftpFileProtocol, sftpHostVpnKey(host)),
         );
       }
 
@@ -1000,7 +1002,7 @@ export const useSftpConnections = ({
           }));
         }
       } else {
-        const hostCacheKey = buildCacheKey(host.id, host.hostname, host.port, host.protocol, host.sftpSudo, host.username, host.sftpFileProtocol);
+        const hostCacheKey = buildCacheKey(host.id, host.hostname, host.port, host.protocol, host.sftpSudo, host.username, host.sftpFileProtocol, sftpHostVpnKey(host));
         const sharedHostCacheCandidate = options?.ignoreSharedCache
           ? null
           : getSharedRemoteHostCache(hostCacheKey);

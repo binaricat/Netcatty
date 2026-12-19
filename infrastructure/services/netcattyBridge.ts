@@ -1,3 +1,5 @@
+import type { VpnTunnelStatus } from "../../domain/models";
+
 export type RemoteDesktopProtocol = "vnc" | "rdp";
 
 export type RemoteDesktopCertDecisionValue = "accept-once" | "accept-always" | "reject";
@@ -32,6 +34,7 @@ export interface RemoteDesktopStartOptions {
     password?: string;
     command?: string;
   };
+  vpnConfig?: import("../../domain/vpn").ResolvedVpnRuntimeConfig;
   jumpHosts?: Array<Record<string, unknown>>;
   tunnelViaHostSsh?: boolean;
   tunnelTargetHost?: string;
@@ -288,6 +291,7 @@ export interface RemoteDesktopOpenSystemClientOptions {
   audioEnabled?: boolean;
   clipboardSync?: boolean;
   proxy?: RemoteDesktopStartOptions["proxy"];
+  vpnConfig?: RemoteDesktopStartOptions["vpnConfig"];
   jumpHosts?: Array<Record<string, unknown>>;
   tunnelViaHostSsh?: boolean;
   tunnelTargetHost?: string;
@@ -483,6 +487,48 @@ export interface ExternalEditorBridgeApi {
   openRemote(payload: ExternalEditorOpenRemotePayload): Promise<ExternalEditorOpenRemoteResult>;
 }
 
+export interface VpnImportOvpnResult {
+  canceled: boolean;
+  fileName?: string;
+  label?: string;
+  ovpnContent?: string;
+  inlinedFiles?: Array<{ directive: string; filePath: string }>;
+  missingFiles?: Array<{ directive: string; filePath: string }>;
+  error?: string;
+}
+
+export interface VpnPickKeyFileResult {
+  canceled: boolean;
+  fileName?: string;
+  content?: string;
+  error?: string;
+}
+
+export interface VpnTestConnectionResult {
+  ok: boolean;
+  canceled?: boolean;
+  latencyMs?: number;
+  assignedIp?: string;
+  remoteEndpoint?: string;
+  cipher?: string;
+  alreadyConnected?: boolean;
+  error?: string;
+}
+
+export interface VpnBridgeApi {
+  importOvpnFile(): Promise<VpnImportOvpnResult>;
+  pickKeyFile(payload?: { title?: string }): Promise<VpnPickKeyFileResult>;
+  connect(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig): Promise<VpnTunnelStatus>;
+  disconnect(profileId: string): Promise<VpnTunnelStatus | null>;
+  disconnectAll(): Promise<boolean>;
+  listStatuses(): Promise<VpnTunnelStatus[]>;
+  testConnection(vpnConfig: import("../../domain/vpn").ResolvedVpnRuntimeConfig, testId?: string): Promise<VpnTestConnectionResult>;
+  cancelTestConnection(testId?: string): Promise<boolean>;
+  subscribe(): Promise<VpnTunnelStatus[]>;
+  unsubscribe(): Promise<boolean>;
+  onStatus(cb: (update: VpnTunnelStatus | VpnTunnelStatus[]) => void): () => void;
+}
+
 declare global {
   interface NetcattyBridge {
     startRemoteDesktopSession?: RemoteDesktopBridgeApi["start"];
@@ -506,6 +552,7 @@ declare global {
     remoteDesktop?: RemoteDesktopBridgeApi;
     remoteDesktopRecordings?: RemoteDesktopRecordingsBridgeApi;
     externalEditor?: ExternalEditorBridgeApi;
+    vpn?: VpnBridgeApi;
   }
 }
 

@@ -103,6 +103,23 @@ test("resolveFirstTcpEndpoint prefers proxy, then jump host, then target", () =>
   );
 });
 
+test("VPN-backed LAN preflight resolves the VPN server instead of the inner hop", () => {
+  const vpnConfig = { ovpnContent: "remote vpn.example.com 443 tcp-client\n<ca>\nCA\n</ca>" };
+  const options = {
+    hostname: "host.private.example",
+    proxy: { type: "socks5", host: "proxy.private.example" },
+    jumpHosts: [{ hostname: "jump.private.example" }],
+  };
+  assert.deepEqual(resolveFirstTcpEndpoint({ ...options, vpnConfig }), {
+    hostname: "vpn.example.com", port: 443,
+  });
+  assert.deepEqual(resolveFirstTcpEndpoint({
+    ...options,
+    jumpHosts: [{ ...options.jumpHosts[0], vpnConfig }],
+  }), { hostname: "vpn.example.com", port: 443 });
+  assert.equal(resolveFirstTcpEndpoint({ ...options, vpnConfig: {} }).skipProbe, true);
+});
+
 test("resolveFirstTcpEndpoint prefers the first jump proxy over session proxy and jump host", () => {
   assert.deepEqual(
     resolveFirstTcpEndpoint({

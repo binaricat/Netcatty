@@ -54,6 +54,7 @@ test('normalizeVaultNavConfig handles null, corrupted, duplicate, legacy monitor
     DB_PLUGIN,
     'keys',
     'proxies',
+    'vpns',
     'port',
     'snippets',
     'notes',
@@ -90,7 +91,7 @@ test('cold start keeps saved plugin preferences while loading, and prunes uninst
 test('newly installed plugin appears automatically even when a custom order is saved', () => {
   const saved = normalizeVaultNavConfig(
     {
-      order: ['hosts', 'notes', 'keys', 'proxies', 'port', 'snippets', 'knownhosts', 'logs'],
+      order: ['hosts', 'notes', 'keys', 'proxies', 'vpns', 'port', 'snippets', 'knownhosts', 'logs'],
       hidden: ['logs'],
     },
     [],
@@ -102,6 +103,7 @@ test('newly installed plugin appears automatically even when a custom order is s
     'notes',
     'keys',
     'proxies',
+    'vpns',
     'port',
     'snippets',
     'knownhosts',

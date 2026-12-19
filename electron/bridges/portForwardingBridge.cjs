@@ -44,6 +44,10 @@ function getProxyUtils() {
   if (!_proxyUtilsMod) _proxyUtilsMod = require("./proxyUtils.cjs");
   return _proxyUtilsMod;
 }
+// True in the main process when the terminal worker owns the VPN tunnel pool.
+// Main-process-only callers (such as plugin host byte-stream/exec transports)
+// must never open a duplicate main-process VPN pool while worker mode is active.
+let workerOwnedVpnPoolActive = false;
 let _sshAuthHelperMod = null;
 function getSshAuthHelper() {
   if (!_sshAuthHelperMod) _sshAuthHelperMod = require("./sshAuthHelper.cjs");
@@ -1197,6 +1201,7 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
     knownHosts,
     verifyHostKeys,
     proxy,
+    vpnConfig,
     jumpHosts = [],
     identityFilePaths,
     useSshAgent,
@@ -1263,6 +1268,16 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
   const sender = event.sender;
   const hasJumpHosts = jumpHosts.length > 0;
   const hasProxy = !!proxy;
+  const hasAnyVpn =
+    Boolean(vpnConfig) ||
+    (Array.isArray(jumpHosts) && jumpHosts.some((hop) => Boolean(hop?.vpnConfig)));
+  if (workerOwnedVpnPoolActive && hasAnyVpn) {
+    return {
+      tunnelId,
+      success: false,
+      error: "VPN-backed hosts are not supported from main-process plugin transports while the worker VPN pool is active.",
+    };
+  }
   let chainConnections = [];
   let connectionSocket = null;
   const passphraseAbortController = new AbortController();
@@ -1608,6 +1623,7 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
           addKeysToAgent,
           useKeychain,
           proxy,
+          vpnConfig,
           knownHosts,
           verifyHostKeys,
           jumpHosts,
@@ -1642,13 +1658,17 @@ async function startPortForward(event, payload, { bindChannels = bindPortForward
       connectOpts.sock = connectionSocket;
       delete connectOpts.host;
       delete connectOpts.port;
-    } else if (hasProxy) {
-      connectionSocket = await createProxySocket(proxy, hostname, port, {
+    } else if (hasProxy || vpnConfig) {
+      const dialOpts = {
         timeoutMs: connectionTimeouts.tcpConnectTimeoutMs,
+        vpnConfig,
         onSocket: (socket) => {
           tunnelState.pendingConn = socket;
         },
-      });
+      };
+      connectionSocket = hasProxy
+        ? await createProxySocket(proxy, hostname, port, dialOpts)
+        : await getProxyUtils().createVpnSocket(vpnConfig, hostname, port, dialOpts);
       if (isTunnelCancelled(tunnelState)) {
         try { releasePreparedFidoAgent?.(); } catch { /* ignore */ }
         try { connectionSocket?.end?.(); } catch { /* ignore */ }
@@ -2028,6 +2048,7 @@ async function stopPortForwardByRuleId(_event, { ruleId }) {
  */
 function registerHandlers(ipcMain, options = {}) {
   const terminalWorkerManager = options.terminalWorkerManager || null;
+  workerOwnedVpnPoolActive = Boolean(terminalWorkerManager);
   if (terminalWorkerManager) {
     const subscriptionsBySender = new Map();
     const trackedTunnelIds = new Set();
@@ -2266,8 +2287,84 @@ function registerHandlers(ipcMain, options = {}) {
   ipcMain.handle("netcatty:portforward:unsubscribeSender", unsubscribePortForwardSender);
 }
 
+function createWorkerPortForwardingAdapter(terminalWorkerManager) {
+  const listeners = new Set();
+  const activeTunnelIds = new Set();
+
+  const emitStatus = (event) => {
+    for (const listener of [...listeners]) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.warn("[PortForward] Worker tunnel status listener failed:", err);
+      }
+    }
+  };
+
+  terminalWorkerManager.onWorkerRendererEvent?.((message) => {
+    if (message?.channel !== "netcatty:portforward:status") return;
+    const payload = message.payload;
+    if (!payload?.tunnelId || !activeTunnelIds.has(payload.tunnelId)) return;
+    if (payload.status === "inactive" || payload.status === "error") {
+      activeTunnelIds.delete(payload.tunnelId);
+    }
+    emitStatus({
+      tunnelId: payload.tunnelId,
+      status: payload.status,
+      error: payload.error || null,
+    });
+  });
+
+  terminalWorkerManager.onWorkerExit?.((error) => {
+    const message = error?.message || "Terminal worker exited";
+    const staleIds = [...activeTunnelIds];
+    activeTunnelIds.clear();
+    for (const tunnelId of staleIds) {
+      emitStatus({ tunnelId, status: "error", error: message });
+    }
+  });
+
+  return {
+    async startPortForward(event, payload) {
+      const tunnelId = payload?.tunnelId;
+      if (tunnelId) activeTunnelIds.add(tunnelId);
+      try {
+        const result = await terminalWorkerManager.request(
+          "netcatty:portforward:start",
+          payload,
+          { webContentsId: event?.sender?.id },
+        );
+        if (!result?.success && tunnelId) {
+          activeTunnelIds.delete(tunnelId);
+        }
+        return result;
+      } catch (err) {
+        if (tunnelId) activeTunnelIds.delete(tunnelId);
+        throw err;
+      }
+    },
+    async stopPortForward(event, payload) {
+      const tunnelId = payload?.tunnelId;
+      if (tunnelId) activeTunnelIds.delete(tunnelId);
+      if (typeof terminalWorkerManager.isRunning === "function" && !terminalWorkerManager.isRunning()) {
+        return { tunnelId, success: false, error: "Tunnel not found" };
+      }
+      return terminalWorkerManager.request(
+        "netcatty:portforward:stop",
+        payload,
+        { webContentsId: event?.sender?.id },
+      );
+    },
+    onTunnelStatus(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
 module.exports = {
   onTunnelStatus,
+  createWorkerPortForwardingAdapter,
   registerHandlers,
   startPortForward,
   stopPortForward,

@@ -107,8 +107,11 @@ const proxyIdentity = (p: Host["proxyConfig"]): string =>
 // must be part of the identity: buildSftpHostCredentials forwards it as the
 // hop's proxy transport, so two hops sharing id/hostname/port/username can
 // still dial through different proxies after an edit.
+const vpnIdentity = (h: Pick<Host, "vpnProfileId" | "directVpn"> | undefined): string =>
+  h && !h.directVpn && h.vpnProfileId ? h.vpnProfileId : "";
+
 const chainIdentity = (chain: Host[] | undefined): string =>
-  (chain ?? []).map(h => `${h.id}@${h.hostname}:${h.port ?? ""}:${h.username}:${proxyIdentity(h.proxyConfig)}`).join("→");
+  (chain ?? []).map(h => `${h.id}@${h.hostname}:${h.port ?? ""}:${h.username}:${proxyIdentity(h.proxyConfig)}:${vpnIdentity(h)}`).join("→");
 
 // Only pin a concrete endpoint while the pane's live connection still belongs
 // to it. connect() records the incoming tab host before it awaits closure of
@@ -918,7 +921,8 @@ export const useSftpTransfers = ({
     // pinned top-level proxy identities too; undefined on both sides means
     // both dial directly, which is equal.
     const sameHostPinnedProxies = proxyIdentity(connectHosts.source?.proxyConfig) === proxyIdentity(connectHosts.target?.proxyConfig);
-    const sameHost = sameHostEndpoints && sameHostPinnedChains && sameHostPinnedProxies && !!sourceSftpId && !!targetSftpId;
+    const sameHostPinnedVpns = vpnIdentity(connectHosts.source) === vpnIdentity(connectHosts.target);
+    const sameHost = sameHostEndpoints && sameHostPinnedChains && sameHostPinnedProxies && sameHostPinnedVpns && !!sourceSftpId && !!targetSftpId;
 
     // Returns the discovered stat so callers that need the size (e.g. the
     // overwrite conflict dialog) can await this instead of reading stale
@@ -1494,10 +1498,11 @@ export const useSftpTransfers = ({
       // cross-host transfers instead of being marked non-pausable same-host cp.
       const sameHostPinnedChains = chainIdentity(connectHosts.sourceChain) === chainIdentity(connectHosts.targetChain);
       const sameHostPinnedProxies = proxyIdentity(connectHosts.source?.proxyConfig) === proxyIdentity(connectHosts.target?.proxyConfig);
+      const sameHostPinnedVpns = vpnIdentity(connectHosts.source) === vpnIdentity(connectHosts.target);
       const useSameHostCopy = !usesLegacyScp
         && !sourcePane.connection.isLocal && !targetPane.connection.isLocal
         && !!sourceCacheKey && sourceCacheKey === targetCacheKey
-        && sameHostPinnedChains && sameHostPinnedProxies
+        && sameHostPinnedChains && sameHostPinnedProxies && sameHostPinnedVpns
         && encodingSafeForExec;
 
       const newTasks: TransferTask[] = [];

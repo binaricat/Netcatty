@@ -134,6 +134,7 @@ export const PREBUNDLED_LOCAL_CJS_ENTRIES = [
   // Keep the renderer alias pre-bundled so dev serves ESM instead of raw CommonJS.
   '@/domain/systemManager/containerRuntime.shared.cjs',
   '@/domain/sshPublicKey.shared.cjs',
+  '@/domain/ovpnParser.shared.cjs',
   '@/domain/singleChannelSshBanner.shared.cjs',
   '@/domain/terminalPromptSecurity.shared.cjs',
   '@/domain/terminalInterruptParsing.shared.cjs',
@@ -202,7 +203,7 @@ export default defineConfig(() => {
           include: [
             /node_modules/,
             /lib\/localShell\.cjs$/,
-            /domain\/(?:sshPublicKey|singleChannelSshBanner|terminalPromptSecurity|totpPrompt|terminalLogSanitizer|terminalWidthData)\.shared\.cjs$/,
+            /domain\/(?:ovpnParser|sshPublicKey|singleChannelSshBanner|terminalPromptSecurity|totpPrompt|terminalLogSanitizer|terminalWidthData)\.shared\.cjs$/,
             /domain\/systemManager\/containerRuntime\.shared\.cjs$/,
             /domain\/plugin(?:RuntimePolicy|PermissionDescriptions|ThemePack|RemoteTreePolicy|ViewStylePolicy|GitHubRepository)\.cjs$/,
           ],
