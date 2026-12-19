@@ -166,6 +166,7 @@ export const esTerminalMessages: Messages = {
   'terminal.serverStats.gpuDevices': 'Uso de cada GPU',
   'terminal.serverStats.gpuIndex': 'GPU {{index}}',
   'terminal.serverStats.memory': 'Uso de memoria',
+  'terminal.serverStats.fileDescriptors': 'Descriptores de archivo',
   'terminal.serverStats.memoryDetails': 'Detalles de memoria',
   'terminal.serverStats.memUsed': 'Usada',
   'terminal.serverStats.memBuffers': 'Búfers',

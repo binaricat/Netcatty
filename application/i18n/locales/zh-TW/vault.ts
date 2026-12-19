@@ -543,6 +543,7 @@ export const zhTWVaultMessages: Messages = {
   'terminal.serverStats.gpuDevices': 'GPU 裝置使用率',
   'terminal.serverStats.gpuIndex': 'GPU {{index}}',
   'terminal.serverStats.memory': '記憶體使用',
+  'terminal.serverStats.fileDescriptors': '檔案描述符',
   'terminal.serverStats.memoryDetails': '記憶體詳情',
   'terminal.serverStats.memUsed': '已用',
   'terminal.serverStats.memBuffers': '緩衝區',
