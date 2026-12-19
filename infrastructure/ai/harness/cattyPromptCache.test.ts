@@ -260,7 +260,7 @@ test('Catty estimates the next tool step from the last reported input and keeps 
 
   const [first, second] = f.snapshotsAtSend;
   assert.ok(first?.estimatedInputTokens && second?.estimatedInputTokens);
-  assert.equal(first?.contextWindow, 1_000_000);
+  assert.equal(first?.contextWindow, 128_000);
   assert.equal(first.contextWindowSource, 'default');
   assert.equal(first.providerConfigId, f.provider.id);
   assert.equal(first.reportedInputTokens, undefined);

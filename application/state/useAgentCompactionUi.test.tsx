@@ -92,7 +92,7 @@ test('context usage prefers a matching provider receipt and accepts older snapsh
         modelId: 'model-a',
         estimatedInputTokens: 120,
         reportedInputTokens: 80,
-        contextWindow: 1_000_000,
+        contextWindow: 128_000,
         contextWindowSource: 'default',
         providerConfigId: providers[0].id,
       }));
@@ -100,7 +100,7 @@ test('context usage prefers a matching provider receipt and accepts older snapsh
     assert.deepEqual(observed, {
       sessionId: 'session-a',
       usedTokens: 80,
-      contextWindow: 1_000_000,
+      contextWindow: 128_000,
     });
 
     // Legacy snapshots can still update estimates when their model matches.
