@@ -6,6 +6,8 @@ const { redactLogValue } = require("./pluginLogger.cjs");
 const { describePluginRuntime } = require("../../domain/pluginRuntimePolicy.cjs");
 const { validatePluginMutationBatch } = require("../../domain/pluginRemoteTreePolicy.cjs");
 const { validatePluginStylesheet } = require("../../domain/pluginViewStylePolicy.cjs");
+const { createSemanticTree } = require("../../domain/pluginSemanticTree.cjs");
+const validateNode = createDefinitionValidator("SemanticNode");
 const validateMessage = createDefinitionValidator("HostDrawnViewMessage");
 const validateOpen = createDefinitionValidator("HostDrawnViewOpenRequest");
 const validateEvent = createDefinitionValidator("HostDrawnViewEvent");
@@ -149,8 +151,10 @@ class HostDrawnViewHost {
   receive(event) {
     if (!event) return;
     const message = event.message;
-    if (!validateMessage(message) || message.kind !== "host-ui.update") {
-      if (message && typeof message === "object" && message.kind === "host-ui.update") {
+    const semantic = message?.kind === "host-ui.v2.update";
+    if (!semantic && message?.kind !== "host-ui.update") return;
+    if (!validateMessage(message)) {
+      if (message) {
         const summary = `Dropped schema-invalid update for ${event.viewId ?? "unknown"} (${event.pluginId ?? "unknown"})`;
         this.logger?.warn?.(`[HostDrawnViewHost] ${summary}`);
         const knownInstanceId = typeof message.instanceId === "string"
@@ -175,6 +179,20 @@ class HostDrawnViewHost {
       const now = Date.now();
       if (now - instance.rateStart >= 1000) { instance.rateStart = now; instance.rateCount = 0; }
       if (++instance.rateCount > 120) throw new Error("Plugin view update rate exceeded");
+      if (instance.sequence && semantic !== Boolean(instance.semantic)) throw new Error("Unexpected UI protocol change");
+      if (semantic) {
+        const ack = message.acknowledgedEvent ?? 0;
+        if (ack < (instance.ack ?? 0) || ack > (instance.lastEvent ?? 0)) throw new Error("Invalid event receipt");
+        if (Buffer.byteLength(JSON.stringify(message)) > 1048576) throw new Error("Plugin view payload exceeds limits");
+        instance.semantic ??= createSemanticTree(validateNode);
+        instance.semantic(message.ops);
+        instance.sequence = message.sequence;
+        instance.ack = ack;
+        if (!instance.sender.isDestroyed?.()) {
+          instance.sender.send("netcatty:plugins:host-ui-update", { viewId: instance.viewId, ...message });
+        }
+        return;
+      }
       validatePluginMutationBatch(message.mutations);
       const cssOmitted = message.css === undefined;
       const cssUnchanged = instance.lastRawCss !== null && (cssOmitted || message.css === instance.lastRawCss);
@@ -273,6 +291,7 @@ class HostDrawnViewHost {
       if (detailBytes > 256 * 1024) throw new TypeError("Plugin view event detail exceeds limits");
     }
     this.contributions.assertViewActivationCurrent(instance.activation, { context: instance.context });
+    if (event.eventId !== undefined) instance.lastEvent = event.eventId;
     await this.contributions.runtimeSupervisor.notify(instance.pluginId, "plugin.view.message", { viewId: instance.viewId,
       message: { kind: "host-ui.event", instanceId: id, event } }, { expectedIdentity: instance.identity });
   }

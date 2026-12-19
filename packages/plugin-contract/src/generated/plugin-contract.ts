@@ -325,7 +325,7 @@ export type HostDrawnViewMessage = ({
   kind: "host-ui.activate";
   instanceId: string;
   params?: JsonValue;
-});
+}) | (HostUiUpdateV2);
 
 export type HostDrawnViewOpenRequest = {
   viewId: string;
@@ -491,6 +491,34 @@ export type HostTerminalSelectionReadRequest = {
 };
 
 export type HostTerminalTarget = (unknown);
+
+export type HostUiOpV2 = ({
+  op: "insert";
+  parentId: (string) | ("~");
+  index: number;
+  node: SemanticNode;
+}) | ({
+  op: "remove";
+  parentId: (string) | ("~");
+  index: number;
+}) | ({
+  op: "replaceProps";
+  nodeId: string;
+  props: { [key: string]: JsonValue };
+  events?: Array<string>;
+}) | ({
+  op: "setText";
+  nodeId: string;
+  text: string;
+});
+
+export type HostUiUpdateV2 = {
+  kind: "host-ui.v2.update";
+  instanceId: string;
+  sequence: number;
+  acknowledgedEvent?: number;
+  ops: Array<HostUiOpV2>;
+};
 
 export type HostVaultExecFeature = "vault.host-exec";
 
@@ -672,6 +700,34 @@ export type KeybindingContribution = {
   windows?: string;
   when?: ContextKeyExpression;
   args?: JsonValue;
+};
+
+export type LayoutProps = {
+  width?: (number) | (string);
+  minWidth?: (number) | (string);
+  maxWidth?: (number) | (string);
+  height?: (number) | (string);
+  minHeight?: (number) | (string);
+  maxHeight?: (number) | (string);
+  flex?: number;
+  flexGrow?: number;
+  flexShrink?: number;
+  p?: number;
+  px?: number;
+  py?: number;
+  pt?: number;
+  pr?: number;
+  pb?: number;
+  pl?: number;
+  m?: number;
+  mx?: number;
+  my?: number;
+  gap?: number;
+  surface?: "transparent" | "background" | "card" | "muted" | "subtle" | "accent" | "primary" | "success" | "warning" | "danger" | "primary-soft" | "danger-soft" | "warning-soft" | "success-soft";
+  border?: "none" | "all" | "top" | "bottom" | "left" | "right";
+  radius?: "none" | "sm" | "md" | "lg" | "full";
+  opacity?: number;
+  cursor?: "default" | "pointer";
 };
 
 export type LocalizedText = (string) | ({ [key: string]: string });
@@ -1613,6 +1669,315 @@ export type SecretRef = {
   kind: "secret";
   id: string;
   key: string;
+};
+
+export type SemanticBadgeProps = {
+  layout?: LayoutProps;
+  tone?: "default" | "muted" | "primary" | "success" | "warning" | "danger";
+  variant?: "solid" | "soft" | "outline";
+  size?: "xs" | "sm" | "md";
+};
+
+export type SemanticBiChartProps = {
+  layout?: LayoutProps;
+  series: Array<JsonValue>;
+  height?: number;
+  showGrid?: boolean;
+  showLegend?: boolean;
+  emptyText?: string;
+  ariaLabel?: string;
+  type: "bar" | "horizontal-bar" | "stacked-bar" | "line" | "area" | "pie" | "donut" | "scatter" | "funnel" | "combo";
+  title?: string;
+  subtitle?: string;
+  categories?: Array<string>;
+  palette?: "default" | "categorical" | "cool" | "warm" | "monochrome";
+  xAxisLabel?: string;
+  yAxisLabel?: string;
+  yAxisRightLabel?: string;
+  currency?: string;
+  valueFormat?: "number" | "compact" | "currency" | "percent" | "bytes" | "ms";
+  showDataLabels?: boolean;
+  smooth?: boolean;
+  donutInnerRatio?: number;
+  exportable?: boolean;
+  activeFilter?: JsonValue;
+};
+
+export type SemanticBoxProps = {
+  layout?: LayoutProps;
+  surface?: "transparent" | "background" | "card" | "muted" | "subtle" | "accent" | "primary" | "success" | "warning" | "danger" | "primary-soft" | "danger-soft" | "warning-soft" | "success-soft";
+  border?: "none" | "all" | "top" | "bottom" | "left" | "right";
+  radius?: "none" | "sm" | "md" | "lg" | "full";
+  overflow?: "visible" | "hidden";
+  anchorId?: string;
+};
+
+export type SemanticButtonProps = {
+  layout?: LayoutProps;
+  variant?: "primary" | "secondary" | "ghost" | "outline" | "destructive";
+  size?: "xs" | "sm" | "md";
+  disabled?: boolean;
+  loading?: boolean;
+  icon?: string;
+  title?: string;
+  anchorId?: string;
+  active?: boolean;
+};
+
+export type SemanticCardProps = {
+  layout?: LayoutProps;
+  padding?: number;
+  interactive?: boolean;
+  selected?: boolean;
+  tone?: "default" | "muted" | "primary" | "success" | "warning" | "danger";
+};
+
+export type SemanticCheckboxProps = {
+  layout?: LayoutProps;
+  checked?: boolean;
+  label?: string;
+  disabled?: boolean;
+};
+
+export type SemanticCodeEditorProps = {
+  layout?: LayoutProps;
+  value: string;
+  language?: "sql" | "pgsql" | "mysql" | "json" | "plaintext";
+  readOnly?: boolean;
+  placeholder?: string;
+  lineNumbers?: "on" | "off" | "relative";
+  minimap?: boolean;
+  wordWrap?: "on" | "off" | "wordWrapColumn" | "bounded";
+  completionSchema?: JsonValue;
+  diagnostics?: Array<JsonValue>;
+  height?: (number) | (string);
+};
+
+export type SemanticCollapsibleProps = {
+  layout?: LayoutProps;
+  title: string;
+  summary?: string;
+  open?: boolean;
+};
+
+export type SemanticDataGridProps = {
+  layout?: LayoutProps;
+  columns: Array<JsonValue>;
+  rows: Array<JsonValue>;
+  hiddenColumns?: Array<string>;
+  rowKeyField?: string;
+  dirtyCells?: JsonValue;
+  deletedRowIndices?: Array<number>;
+  insertedRows?: Array<JsonValue>;
+  selectedRowIndices?: Array<number>;
+  sort?: JsonValue;
+  editable?: boolean;
+  loading?: boolean;
+  emptyMessage?: string;
+};
+
+export type SemanticDividerProps = {
+  layout?: LayoutProps;
+  orientation?: "horizontal" | "vertical";
+};
+
+export type SemanticEmptyStateProps = {
+  layout?: LayoutProps;
+  icon?: string;
+  title: string;
+  description?: string;
+  action?: string;
+};
+
+export type SemanticErCanvasProps = {
+  layout?: LayoutProps;
+  tables: Array<JsonValue>;
+  relations: Array<JsonValue>;
+};
+
+export type SemanticGridProps = {
+  layout?: LayoutProps;
+  columns: (number) | (Array<number>);
+  gap?: number;
+};
+
+export type SemanticImageProps = {
+  layout?: LayoutProps;
+  src: string;
+  alt?: string;
+  width?: number;
+  height?: number;
+  fit?: "contain" | "cover" | "fill";
+};
+
+export type SemanticInputProps = {
+  layout?: LayoutProps;
+  value?: string;
+  placeholder?: string;
+  disabled?: boolean;
+  readOnly?: boolean;
+  type?: "text" | "password" | "number" | "search";
+  size?: "xs" | "sm" | "md";
+};
+
+export type SemanticMetricChartProps = {
+  layout?: LayoutProps;
+  series: Array<JsonValue>;
+  height?: number;
+  showGrid?: boolean;
+  showLegend?: boolean;
+  emptyText?: string;
+  ariaLabel?: string;
+  variant?: "area" | "line" | "sparkline" | "bar";
+  rangeMs?: number;
+  intervalMs?: number;
+  endAt?: number;
+  min?: number;
+  max?: (number) | ("auto");
+  thresholds?: Array<JsonValue>;
+  showAxes?: boolean;
+  interactive?: boolean;
+};
+
+export type SemanticNode = ({
+  id: string;
+  kind: "text";
+  text: string;
+}) | ({
+  id: string;
+  kind: SemanticPrimitiveKind;
+  props: { [key: string]: JsonValue };
+  events?: Array<string>;
+  children?: Array<SemanticNode>;
+});
+
+export type SemanticPopoverProps = {
+  layout?: LayoutProps;
+  anchor?: string;
+  anchorX?: number;
+  anchorY?: number;
+  width?: number;
+  maxHeight?: number;
+  open: boolean;
+};
+
+export type SemanticPrimitiveKind = "Box" | "Stack" | "Grid" | "ScrollArea" | "Divider" | "Text" | "Badge" | "Card" | "Image" | "EmptyState" | "Table" | "Button" | "Input" | "Textarea" | "Select" | "Checkbox" | "Switch" | "Tabs" | "Collapsible" | "Popover" | "CodeEditor" | "DataGrid" | "SplitPane" | "ErCanvas" | "MetricChart" | "BiChart";
+
+export type SemanticPropsByKind = {
+  Box?: SemanticBoxProps;
+  Stack?: SemanticStackProps;
+  Grid?: SemanticGridProps;
+  ScrollArea?: SemanticScrollAreaProps;
+  Divider?: SemanticDividerProps;
+  Text?: SemanticTextProps;
+  Badge?: SemanticBadgeProps;
+  Card?: SemanticCardProps;
+  Image?: SemanticImageProps;
+  EmptyState?: SemanticEmptyStateProps;
+  Table?: SemanticTableProps;
+  Button?: SemanticButtonProps;
+  Input?: SemanticInputProps;
+  Textarea?: SemanticTextareaProps;
+  Select?: SemanticSelectProps;
+  Checkbox?: SemanticCheckboxProps;
+  Switch?: SemanticSwitchProps;
+  Tabs?: SemanticTabsProps;
+  Collapsible?: SemanticCollapsibleProps;
+  Popover?: SemanticPopoverProps;
+  CodeEditor?: SemanticCodeEditorProps;
+  DataGrid?: SemanticDataGridProps;
+  SplitPane?: SemanticSplitPaneProps;
+  ErCanvas?: SemanticErCanvasProps;
+  MetricChart?: SemanticMetricChartProps;
+  BiChart?: SemanticBiChartProps;
+};
+
+export type SemanticScrollAreaProps = {
+  layout?: LayoutProps;
+  axis?: "x" | "y" | "both";
+};
+
+export type SemanticSelectProps = {
+  layout?: LayoutProps;
+  value?: string;
+  options: Array<{
+    value: string;
+    label: string;
+    disabled?: boolean;
+    group?: string;
+  }>;
+  placeholder?: string;
+  disabled?: boolean;
+  size?: "xs" | "sm" | "md";
+};
+
+export type SemanticSplitPaneProps = {
+  layout?: LayoutProps;
+  direction?: "horizontal" | "vertical";
+  initialSize?: number;
+  minSize?: number;
+  maxSize?: number;
+  collapsible?: boolean;
+  collapsed?: boolean;
+};
+
+export type SemanticStackProps = {
+  layout?: LayoutProps;
+  direction?: "row" | "col";
+  gap?: number;
+  align?: "start" | "center" | "end" | "stretch" | "baseline";
+  justify?: "start" | "center" | "end" | "between" | "around" | "evenly";
+  wrap?: boolean;
+};
+
+export type SemanticSwitchProps = {
+  layout?: LayoutProps;
+  checked?: boolean;
+  label?: string;
+  disabled?: boolean;
+};
+
+export type SemanticTableProps = {
+  layout?: LayoutProps;
+  columns: Array<{
+    key: string;
+    label: string;
+  }>;
+  rows: Array<{ [key: string]: JsonPrimitive }>;
+  compact?: boolean;
+  striped?: boolean;
+};
+
+export type SemanticTabsProps = {
+  layout?: LayoutProps;
+  value?: string;
+  items: Array<{
+    id: string;
+    label: string;
+    icon?: string;
+    badge?: (string) | (number);
+    disabled?: boolean;
+  }>;
+  variant?: "underline" | "pill";
+};
+
+export type SemanticTextareaProps = {
+  layout?: LayoutProps;
+  value?: string;
+  placeholder?: string;
+  disabled?: boolean;
+  readOnly?: boolean;
+  rows?: number;
+};
+
+export type SemanticTextProps = {
+  layout?: LayoutProps;
+  variant?: "h1" | "h2" | "h3" | "body" | "caption" | "mono" | "code";
+  tone?: "default" | "muted" | "primary" | "success" | "warning" | "danger";
+  weight?: "normal" | "medium" | "semibold" | "bold";
+  truncate?: boolean;
+  selectable?: boolean;
+  size?: "xs" | "sm" | "md" | "lg" | "xl";
 };
 
 export type SemanticVersion = string;
