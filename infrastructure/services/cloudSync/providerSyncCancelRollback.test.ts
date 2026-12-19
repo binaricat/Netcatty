@@ -1467,6 +1467,76 @@ test("reconcilePendingCancellationRollbackImpl preserves and reconciles Window B
   assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
 });
 
+test("rollbackCancelledProviderBaseImpl still reconciles after reconnecting plugin provider with reordered config keys", async (t) => {
+  const { saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const prevBase = { ...payload("ancestral-100"), syncedAt: 100 };
+  const writtenBase = { ...payload("cancelled-200"), syncedAt: 200 };
+  const providerId = "plugin:demo:sync" as CloudProvider;
+  const initialConnection = {
+    provider: providerId,
+    status: "connected",
+    resourceId: "res-1",
+    account: { id: "acct-1", name: "Old" },
+    config: { endpoint: "https://sync.example", nested: { a: 1, b: 2 }, bucket: "vault" },
+    credential: { kind: "secret", id: "cred-1", key: "token" },
+  };
+  const reconnectedConnection = {
+    provider: providerId,
+    status: "connected",
+    resourceId: "res-1",
+    account: { id: "acct-1", name: "Refreshed" },
+    config: { bucket: "vault", nested: { b: 2, a: 1 }, endpoint: "https://sync.example", extra: undefined },
+    credential: { key: "token", kind: "secret", id: "cred-1" },
+  };
+  const kvStore = new Map<string, unknown>();
+  let anchorCleared = false;
+
+  const manager = {
+    state: {
+      securityState: "UNLOCKED",
+      unlockedKey: { derivedKey },
+      providers: { [providerId]: initialConnection },
+    },
+    clearSyncAnchor: () => { anchorCleared = true; },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    syncSnapshotsKey: (provider: string) => "snaps:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  await saveSyncBaseImpl.call(manager as never, prevBase, providerId);
+  await saveSyncBaseImpl.call(manager as never, writtenBase, providerId);
+
+  manager.state.providers[providerId] = reconnectedConnection;
+  const outcome = await rollbackCancelledProviderBaseImpl.call(manager as never, {
+    provider: providerId,
+    prevBase,
+    writtenBase,
+    initialConnection: initialConnection as never,
+    resourceId: "res-1",
+  });
+
+  assert.deepEqual(outcome, { ok: true });
+  assert.equal(anchorCleared, true);
+  const restored = await loadSyncBaseImpl.call(manager as never, providerId);
+  assert.equal(restored?.syncedAt, 100);
+  assert.deepEqual(restored?.hosts, prevBase.hosts);
+});
+
+
 
 
 

@@ -1081,6 +1081,19 @@ export function providerConnectionIdentity(connection: ProviderConnection | unde
   });
 }
 
+function normalizeStableIdentityValue(input: unknown): unknown {
+  if (Array.isArray(input)) return input.map(normalizeStableIdentityValue);
+  if (input && typeof input === 'object') {
+    return Object.fromEntries(
+      Object.keys(input as Record<string, unknown>)
+        .sort()
+        .filter((key) => (input as Record<string, unknown>)[key] !== undefined)
+        .map((key) => [key, normalizeStableIdentityValue((input as Record<string, unknown>)[key])]),
+    );
+  }
+  return input;
+}
+
 /**
  * Check whether `current` still refers to the same provider account/config as
  * `initial` for cancellation-rollback ownership, allowing a previously unset
@@ -1094,8 +1107,10 @@ export function isSameProviderForRollback(
   if (!current || !initial) return current === initial;
   const baseKey = (conn: ProviderConnection) => JSON.stringify({
     accountId: conn.account?.id ?? conn.account?.email ?? null,
-    config: conn.config,
-    credential: conn.credential,
+    config: normalizeStableIdentityValue(conn.config ?? null),
+    credential: conn.credential
+      ? `${conn.credential.kind ?? ''}\0${conn.credential.id ?? ''}\0${conn.credential.key ?? ''}`
+      : null,
   });
   if (baseKey(current) !== baseKey(initial)) return false;
   const currentId = current.resourceId ?? null;
