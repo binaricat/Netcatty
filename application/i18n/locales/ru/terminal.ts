@@ -505,7 +505,7 @@ export const ruTerminalMessages: Messages = {
   'cloudSync.localBackups.desc': 'Netcatty сохраняет локальные точки восстановления перед сменой версии приложения и перед восстановлением хранилища.',
   'cloudSync.localBackups.folderWarning': 'Эта папка сама по себе не является полной переносимой резервной копией. Удаление или очистка профиля приложения (userData) может сделать эти точки восстановления нечитаемыми.',
   'cloudSync.localBackups.retentionTitle': 'Хранение резервных копий',
-  'cloudSync.localBackups.retentionDesc': 'Выберите, сколько локальных резервных копий должен хранить Netcatty.',
+  'cloudSync.localBackups.retentionDesc': 'Укажите, сколько последних копий хранить. При сохранении старые копии сверх лимита будут удалены.',
   'cloudSync.localBackups.maxSaved': 'Хранение резервных копий: {count}',
   'cloudSync.localBackups.maxInvalid': 'Введите число от 1 до 100.',
   'cloudSync.localBackups.empty': 'Локальных резервных копий пока нет.',

@@ -22,7 +22,6 @@ import {
     Loader2,
     RefreshCw,
     Settings,
-    ChevronDown,
     FolderLock,
     KeyRound,
     Lock,
@@ -38,6 +37,7 @@ import { useCloudSync } from '../../application/state/useCloudSync';
 import { type CloudProvider, type ConflictInfo, type SyncChangeEntityKey, type SyncEntityChangeCounts, formatLastSync } from '../../domain/sync';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
+import { Dialog, DialogTrigger } from '../ui/dialog';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -128,36 +128,34 @@ interface GatekeeperScreenProps {
 export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ children }) => {
     const { t } = useI18n();
     const [settingUp, setSettingUp] = useState(false);
-    const [showBackups, setShowBackups] = useState(false);
+    const [historyOpen, setHistoryOpen] = useState(false);
 
     // Unmount the form on cancel so drafts and password visibility are discarded.
     if (settingUp) return <MasterKeyForm onCancel={() => setSettingUp(false)} />;
 
     return (
-        <div className="space-y-6">
-            <div className="flex flex-col items-center px-4 py-11 text-center">
-                <div className="relative mb-5 flex size-20 items-center justify-center rounded-full bg-primary/10 text-primary">
-                    <Cloud size={44} strokeWidth={1.7} />
-                    <span className="absolute bottom-0 right-0 flex size-8 items-center justify-center rounded-xl border-2 border-background bg-primary text-primary-foreground">
-                        <Lock size={16} />
-                    </span>
-                </div>
-                <h2 className="mb-2 text-xl font-semibold">{t('cloudSync.gate.title')}</h2>
-                <p className="mb-6 max-w-[400px] text-sm text-muted-foreground">{t('cloudSync.gate.intro')}</p>
-                <Button className="gap-2" onClick={() => setSettingUp(true)}>
-                    <KeyRound size={16} />
-                    {t('cloudSync.gate.start')}
-                </Button>
+        <div className="flex flex-col items-center px-4 py-11 text-center">
+            <div className="relative mb-5 flex size-20 items-center justify-center rounded-full bg-primary/10 text-primary">
+                <Cloud size={44} strokeWidth={1.7} />
+                <span className="absolute bottom-0 right-0 flex size-8 items-center justify-center rounded-xl border-2 border-background bg-primary text-primary-foreground">
+                    <Lock size={16} />
+                </span>
             </div>
-            <div className="space-y-3">
-                <Button variant="outline" className="w-full gap-2" aria-expanded={showBackups}
-                    onClick={() => setShowBackups(open => !open)}>
-                    <FolderLock size={17} className="text-primary" />
-                    {t('cloudSync.localBackups.title')}
-                    <ChevronDown size={16} className={cn('transition-transform', !showBackups && '-rotate-90')} />
-                </Button>
-                {showBackups && children}
-            </div>
+            <h2 className="mb-2 text-xl font-semibold">{t('cloudSync.gate.title')}</h2>
+            <p className="mb-6 max-w-md text-balance text-sm text-muted-foreground">{t('cloudSync.gate.intro')}</p>
+            <Button className="gap-2" onClick={() => setSettingUp(true)}>
+                <KeyRound size={16} />
+                {t('cloudSync.gate.start')}
+            </Button>
+            <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+                <DialogTrigger asChild>
+                    <Button variant="ghost" size="sm" className="mt-2 gap-2 text-muted-foreground">
+                        <FolderLock size={16} />
+                        {t('cloudSync.localBackups.title')}
+                    </Button>
+                </DialogTrigger>
+                {historyOpen && children}
+            </Dialog>
         </div>
     );
 };

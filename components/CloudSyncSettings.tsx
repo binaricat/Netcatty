@@ -1099,6 +1099,7 @@ export const CloudSyncSettings: React.FC<CloudSyncSettingsProps> = (props) => {
                     vault encryption layer can't re-protect the restored
                     credentials until the user finishes master-key setup (I3). */}
                 <LocalBackupsPanel
+                    inDialog
                     onApplyPayload={props.onApplyPayload}
                     restoreDisabledReason="no-master-key"
                 />
