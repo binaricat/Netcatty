@@ -178,6 +178,7 @@ export function encryptedObjectStorageAsCloudAdapter(
      */
     assumeVerifiedWrites?: boolean;
     remoteInspection?: Pick<CloudAdapter, 'inspectRemote' | 'remoteValidator'>;
+    shardStorage?: Pick<CloudAdapter, 'shardExists' | 'putShard' | 'getShard'>;
   } = {},
 ): CloudAdapter {
   const objectKey = options.objectKey ?? DEFAULT_ENCRYPTED_SYNC_OBJECT_KEY;
@@ -240,6 +241,9 @@ export function encryptedObjectStorageAsCloudAdapter(
       return options.remoteInspection?.remoteValidator;
     },
     inspectRemote: options.remoteInspection?.inspectRemote?.bind(options.remoteInspection),
+    shardExists: options.shardStorage?.shardExists?.bind(options.shardStorage),
+    putShard: options.shardStorage?.putShard?.bind(options.shardStorage),
+    getShard: options.shardStorage?.getShard?.bind(options.shardStorage),
     signOut() {
       authenticated = false;
       sessionConnected = false;

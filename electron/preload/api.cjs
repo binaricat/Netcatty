@@ -1499,6 +1499,12 @@ function createPreloadApi(ctx) {
     ipcRenderer.invoke("netcatty:cloudSync:webdav:download", { config, etag }),
   cloudSyncWebdavDelete: (config) =>
     ipcRenderer.invoke("netcatty:cloudSync:webdav:delete", { config }),
+  cloudSyncWebdavShardExists: (config, hash) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:shardExists", { config, hash }),
+  cloudSyncWebdavPutShard: (config, hash, syncedFile) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:putShard", { config, hash, syncedFile }),
+  cloudSyncWebdavGetShard: (config, hash) =>
+    ipcRenderer.invoke("netcatty:cloudSync:webdav:getShard", { config, hash }),
 
   cloudSyncS3Initialize: (config) =>
     ipcRenderer.invoke("netcatty:cloudSync:s3:initialize", { config }),
@@ -1508,6 +1514,12 @@ function createPreloadApi(ctx) {
     ipcRenderer.invoke("netcatty:cloudSync:s3:download", { config }),
   cloudSyncS3Delete: (config) =>
     ipcRenderer.invoke("netcatty:cloudSync:s3:delete", { config }),
+  cloudSyncS3ShardExists: (config, hash) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:shardExists", { config, hash }),
+  cloudSyncS3PutShard: (config, hash, syncedFile) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:putShard", { config, hash, syncedFile }),
+  cloudSyncS3GetShard: (config, hash) =>
+    ipcRenderer.invoke("netcatty:cloudSync:s3:getShard", { config, hash }),
   
   // Open URL in default browser
   openExternal: (url) => ipcRenderer.invoke("netcatty:openExternal", url),

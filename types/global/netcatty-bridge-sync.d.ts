@@ -174,6 +174,16 @@ declare global {
       notModified?: boolean;
     }>;
     cloudSyncWebdavDelete?(config: WebDAVConfig): Promise<{ ok: true }>;
+    cloudSyncWebdavShardExists?(config: WebDAVConfig, hash: string): Promise<{ exists: boolean }>;
+    cloudSyncWebdavPutShard?(
+      config: WebDAVConfig,
+      hash: string,
+      syncedFile: SyncedFile
+    ): Promise<{ ok: true }>;
+    cloudSyncWebdavGetShard?(
+      config: WebDAVConfig,
+      hash: string
+    ): Promise<{ syncedFile: SyncedFile | null }>;
 
     cloudSyncS3Initialize?(config: S3Config): Promise<{ resourceId: string | null }>;
     cloudSyncS3Upload?(
@@ -182,6 +192,16 @@ declare global {
     ): Promise<{ resourceId: string }>;
     cloudSyncS3Download?(config: S3Config): Promise<{ syncedFile: SyncedFile | null }>;
     cloudSyncS3Delete?(config: S3Config): Promise<{ ok: true }>;
+    cloudSyncS3ShardExists?(config: S3Config, hash: string): Promise<{ exists: boolean }>;
+    cloudSyncS3PutShard?(
+      config: S3Config,
+      hash: string,
+      syncedFile: SyncedFile
+    ): Promise<{ ok: true }>;
+    cloudSyncS3GetShard?(
+      config: S3Config,
+      hash: string
+    ): Promise<{ syncedFile: SyncedFile | null }>;
 
     // Port Forwarding
     startPortForward?(options: PortForwardOptions): Promise<PortForwardResult>;

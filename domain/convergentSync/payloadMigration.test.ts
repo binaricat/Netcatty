@@ -285,7 +285,7 @@ test('schema validation fails closed for missing, mismatched, future, and damage
   );
   assert.throws(
     () => validateConvergentSyncPayload(
-      { ...meta(), syncSchemaVersion: 3 } as unknown as SyncFileMeta,
+      { ...meta(), syncSchemaVersion: 99 } as unknown as SyncFileMeta,
       payload(),
     ),
     /Unsupported sync schema version/,
@@ -312,7 +312,7 @@ test('legacy writers cannot silently overwrite convergent or future cloud schema
   );
   assert.throws(
     () => assertConvergentSyncWriteCompatible(
-      { syncSchemaVersion: 3 } as unknown as SyncFileMeta,
+      { syncSchemaVersion: 99 } as unknown as SyncFileMeta,
       v2,
     ),
     /unsupported sync schema/,
@@ -652,7 +652,7 @@ test('migration blocks unresolved v1 conflicts and future provider schemas', () 
     providers: [{
       provider: 'github',
       status: 'ready',
-      meta: { ...meta(), syncSchemaVersion: 3 } as unknown as SyncFileMeta,
+      meta: { ...meta(), syncSchemaVersion: 99 } as unknown as SyncFileMeta,
       payload: baseline,
       trustedBaseline: null,
     }],

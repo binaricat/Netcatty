@@ -29,6 +29,11 @@ export interface CloudAdapter {
   readonly remoteValidator?: { signature: string; etag: string };
   inspectRemote?(etag: string): Promise<{ remoteFile: SyncedFile | null; notModified?: boolean }>;
   
+  /** Optional immutable content-addressed shard operations (S3 & WebDAV). */
+  shardExists?(hash: string): Promise<boolean>;
+  putShard?(hash: string, syncedFile: SyncedFile): Promise<void>;
+  getShard?(hash: string): Promise<SyncedFile | null>;
+
   signOut(): void;
   initializeSync(): Promise<string | null>;
   upload(syncedFile: SyncedFile, options?: { signal?: AbortSignal }): Promise<string>;
@@ -86,6 +91,7 @@ export const createAdapter = async (
         // shared bridge's second full re-read to avoid write amplification.
         assumeVerifiedWrites: true,
         remoteInspection: raw,
+        shardStorage: raw,
       });
     }
     case 's3': {

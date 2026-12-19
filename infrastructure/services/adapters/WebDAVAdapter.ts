@@ -131,6 +131,37 @@ export class WebDAVAdapter {
     });
   }
 
+  async shardExists(hash: string): Promise<boolean> {
+    return this.withWebdavErrorContext('shardExists', async () => {
+      if (!this.config) throw new Error('Missing WebDAV config');
+      const bridge = netcattyBridge.get();
+      if (!bridge?.cloudSyncWebdavShardExists) return false;
+      const res = await bridge.cloudSyncWebdavShardExists(this.config, hash);
+      return Boolean(res?.exists);
+    });
+  }
+
+  async putShard(hash: string, syncedFile: SyncedFile): Promise<void> {
+    return this.withWebdavErrorContext('putShard', async () => {
+      if (!this.config) throw new Error('Missing WebDAV config');
+      const bridge = netcattyBridge.get();
+      if (!bridge?.cloudSyncWebdavPutShard) {
+        throw new Error('WebDAV shard sync requires the Netcatty desktop sync bridge');
+      }
+      await bridge.cloudSyncWebdavPutShard(this.config, hash, syncedFile);
+    });
+  }
+
+  async getShard(hash: string): Promise<SyncedFile | null> {
+    return this.withWebdavErrorContext('getShard', async () => {
+      if (!this.config) throw new Error('Missing WebDAV config');
+      const bridge = netcattyBridge.get();
+      if (!bridge?.cloudSyncWebdavGetShard) return null;
+      const res = await bridge.cloudSyncWebdavGetShard(this.config, hash);
+      return (res?.syncedFile ?? null) as SyncedFile | null;
+    });
+  }
+
   getTokens(): OAuthTokens | null {
     return null;
   }
