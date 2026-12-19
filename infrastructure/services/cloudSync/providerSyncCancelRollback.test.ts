@@ -1171,6 +1171,81 @@ test("syncToProviderImpl fails before merge persistence when strict rollback sna
   assert.equal(await idbGetSyncBlob(baseKey), ancestralCiphertext);
 });
 
+test("reconcilePendingCancellationRollbackImpl preserves peer anchorCleanupPending when retiring a stale in-memory rollback with the same writtenSyncedAt", async (t) => {
+  const { encryptLocalStorageValue } = await import("./encryptedLocalStorage.ts");
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const prevBase = { ...payload("ancestral-100"), syncedAt: 100 };
+  const writtenBase = { ...payload("cancelled-200"), syncedAt: 200 };
+  const baseKey = "base:github";
+  const markerKey = "netcatty.sync.pendingCancelRollback.github";
+
+  // Window B already restored prevBase to IDB, failed clearSyncAnchor, and
+  // upgraded the persisted marker to anchorCleanupPending: true under the
+  // same writtenSyncedAt = 200.
+  await idbPutSyncBlob(baseKey, await encryptLocalStorageValue(prevBase, derivedKey));
+  const upgradedMarker = {
+    markers: [{ writtenSyncedAt: 200, hasPrevBase: true, prevSyncedAt: 100, anchorCleanupPending: true }],
+  };
+  await idbPutSyncBlob(markerKey, JSON.stringify(upgradedMarker));
+  const sharedKv = new Map<string, unknown>([[markerKey, upgradedMarker]]);
+
+  let failAnchor = true;
+  let anchorCleared = false;
+  const connection = { provider: "github", status: "connected", resourceId: "gist-1" };
+
+  // Window A still retains the pre-upgrade in-memory pending rollback for 200.
+  const windowA = {
+    pendingCancellationRollbacks: new Map([
+      ["github", { prevBase, writtenBase, initialConnection: connection, resourceId: "gist-1" }],
+    ]),
+    state: {
+      securityState: "UNLOCKED",
+      unlockedKey: { derivedKey },
+      providers: { github: connection },
+    },
+    clearSyncAnchor: () => {
+      if (failAnchor) {
+        throw new Error("anchor removal still failing");
+      }
+      anchorCleared = true;
+    },
+    loadFromStorage: (key: string) => sharedKv.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { sharedKv.set(key, value); },
+    removeFromStorage: (key: string) => { sharedKv.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  // Window A retires its stale in-memory entry (seeing prevBase instead of
+  // writtenBase), MUST keep Window B's persisted anchorCleanupPending marker,
+  // and MUST attempt clearSyncAnchor (blocking sync while it fails).
+  await assert.rejects(
+    () => reconcilePendingCancellationRollbackImpl.call(windowA as never, "github"),
+    /anchor removal still failing/,
+  );
+  assert.equal(anchorCleared, false);
+  assert.ok(await idbGetSyncBlob(markerKey), "IDB anchorCleanupPending marker must be preserved");
+  assert.ok(sharedKv.has(markerKey), "localStorage anchorCleanupPending marker must be preserved");
+
+  // Once anchor removal succeeds, reconciliation clears the anchor and marker.
+  failAnchor = false;
+  await reconcilePendingCancellationRollbackImpl.call(windowA as never, "github");
+  assert.equal(anchorCleared, true);
+  assert.equal(await idbGetSyncBlob(markerKey), null);
+  assert.equal(sharedKv.has(markerKey), false);
+});
+
+
 
 
 
