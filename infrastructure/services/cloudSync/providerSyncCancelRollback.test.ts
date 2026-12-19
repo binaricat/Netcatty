@@ -868,3 +868,85 @@ test("uploadToProviderImpl preserves cancellation when Stop aborts conditional-w
   assert.equal(historyEntries.length, 0);
 });
 
+test("rollbackCancelledProviderBaseImpl keeps recovery pending when clearSyncAnchor fails after restoring prevBase", async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const prevBase = { ...payload("ancestral"), syncedAt: 100 };
+  const writtenBase = { ...payload("cancelled-merged"), syncedAt: 200 };
+  let storedBase: SyncPayload | null = writtenBase;
+  let anchorCleared = false;
+  let failAnchor = true;
+  let saveCalls = 0;
+  const kvStore = new Map<string, unknown>();
+
+  const manager = {
+    state: {
+      securityState: "UNLOCKED",
+      providers: { github: { provider: "github", status: "connected", resourceId: "gist-1" } },
+    },
+    loadSyncBase: async () => storedBase,
+    saveSyncBase: async (incoming: SyncPayload) => {
+      saveCalls += 1;
+      storedBase = incoming;
+    },
+    clearSyncAnchor: () => {
+      if (failAnchor) {
+        throw new Error("localStorage.removeItem failed");
+      }
+      anchorCleared = true;
+    },
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: () => {
+      // Simulate localStorage also failing alongside clearSyncAnchor so
+      // durable marker recovery must survive via IndexedDB.
+      throw new Error("localStorage.setItem failed");
+    },
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  };
+
+  const firstOutcome = await rollbackCancelledProviderBaseImpl.call(manager as never, {
+    provider: "github",
+    prevBase,
+    writtenBase,
+    initialConnection: manager.state.providers.github as never,
+    resourceId: "gist-1",
+  });
+
+  assert.equal(firstOutcome.ok, false, "must fail closed instead of mistaking restored prevBase for peer replacement");
+  assert.deepEqual(storedBase, prevBase);
+  assert.equal(anchorCleared, false);
+  assert.equal(saveCalls, 1);
+
+  // Retry while clearSyncAnchor still fails must remain blocked without rewriting prevBase.
+  await assert.rejects(
+    () => reconcilePendingCancellationRollbackImpl.call(manager as never, "github"),
+    /unable to invalidate sync anchor/i,
+  );
+  assert.equal(saveCalls, 1);
+  assert.equal(anchorCleared, false);
+
+  // Simulate app restart (in-memory pendingCancellationRollbacks cleared, IDB marker intact).
+  const restartedManager = {
+    ...manager,
+    pendingCancellationRollbacks: new Map(),
+  };
+  await assert.rejects(
+    () => reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github"),
+    /localStorage\.removeItem failed/,
+  );
+  assert.equal(anchorCleared, false);
+
+  // Once anchor invalidation succeeds, recovery clears the anchor and unblocks sync.
+  failAnchor = false;
+  await reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github");
+  assert.equal(anchorCleared, true);
+  assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
+});
+
+
