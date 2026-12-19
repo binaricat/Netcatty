@@ -77,5 +77,5 @@ test("formatFdCount abbreviates large counts", () => {
   assert.equal(formatFdCount(1500), "1.5K");
   assert.equal(formatFdCount(52000), "52K");
   assert.equal(formatFdCount(9_200_000), "9.2M");
-  assert.equal(formatFdCount(9223372036854775807), "∞");
+  assert.equal(formatFdCount(Number("9223372036854775807")), "∞");
 });

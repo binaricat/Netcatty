@@ -351,7 +351,7 @@ export const TerminalServerStats: React.FC<TerminalServerStatsProps> = ({
                   </HoverCardContent>
                 </HoverCard>
                 {/* File descriptors (Linux system-wide, hidden when unavailable) */}
-                {serverStats.fdUsed != null && serverStats.fdMax != null && (
+                {serverStats.fdUsed != null && serverStats.fdMax != null && serverStats.fdMax > 0 && (
                   <div
                     className="flex items-center gap-0.5 opacity-80 min-w-0 shrink"
                     title={`${t("terminal.serverStats.fileDescriptors")}: ${serverStats.fdUsed}/${formatFdCount(serverStats.fdMax)} (${((serverStats.fdUsed / serverStats.fdMax) * 100).toFixed(2)}%)`}
