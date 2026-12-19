@@ -12,6 +12,7 @@ export const SUPPORTED_UI_LOCALES: LocaleOption[] = [
   { id: 'ru', label: 'Русский' },
   { id: 'zh-CN', label: '简体中文' },
   { id: 'zh-TW', label: '繁體中文' },
+  { id: 'ar', label: 'العربية' },
 ];
 
 const TRADITIONAL_CHINESE_REGIONS = new Set(['tw', 'hk', 'mo']);
@@ -102,3 +103,20 @@ export const resolveDefaultUiLocale = (
   return DEFAULT_UI_LOCALE;
 };
 
+// Primary subtags of supported locales that are written right to left.
+const RTL_PRIMARY_SUBTAGS = new Set(['ar']);
+
+export type UiTextDirection = 'ltr' | 'rtl';
+
+export const getLocaleDirection = (locale: string | null | undefined): UiTextDirection => {
+  if (typeof locale !== 'string') return 'ltr';
+  const primary = locale.trim().split(/[-_]/)[0]?.toLowerCase() ?? '';
+  return RTL_PRIMARY_SUBTAGS.has(primary) ? 'rtl' : 'ltr';
+};
+
+// Keep <html lang> and <html dir> in step so RTL locales mirror the layout and
+// switching back to an LTR locale restores it.
+export const applyDocumentLocale = (root: HTMLElement, locale: string): void => {
+  root.lang = locale;
+  root.dir = getLocaleDirection(locale);
+};

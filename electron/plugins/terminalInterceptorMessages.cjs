@@ -35,6 +35,14 @@ const MESSAGES = Object.freeze({
     warningMessage: "Перехватчик терминала был отключён для этого сеанса.",
     warningDetail: "Плагин завершился с ошибкой или превысил бюджет канала данных.",
   }),
+  ar: Object.freeze({
+    noInterceptor: "بدون معترِض",
+    selectTitle: (direction) => `معترِض ${direction === "input" ? "إدخال" : "إخراج"} الطرفية`,
+    selectMessage: (direction) => `يمكن لعدة إضافات اعتراض بيانات ${direction === "input" ? "الإدخال" : "الإخراج"} في الطرفية. اختر واحدة منها لهذه الجلسة.`,
+    warningTitle: "تم تعطيل معترِض الطرفية",
+    warningMessage: "تم تعطيل أحد معترِضات الطرفية لهذه الجلسة.",
+    warningDetail: "فشلت الإضافة أو تجاوزت الحد المخصص لها في مسار البيانات.",
+  }),
 });
 
 function terminalInterceptorMessages(locale) {

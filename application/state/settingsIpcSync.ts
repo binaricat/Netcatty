@@ -1,7 +1,7 @@
 import { useEffect, type Dispatch, type SetStateAction } from 'react';
 import type { CustomKeyBindings, HotkeyScheme, SessionLogFormat, TerminalSettings, UILanguage } from '../../domain/models';
 import { parseCustomKeyBindingsStorageRecord } from '../../domain/customKeyBindings';
-import { resolveSupportedLocale } from '../../infrastructure/config/i18n';
+import { applyDocumentLocale, resolveSupportedLocale } from '../../infrastructure/config/i18n';
 import {
   STORAGE_KEY_ACCENT_MODE,
   STORAGE_KEY_AUTO_LAUNCH_ENABLED,
@@ -199,7 +199,7 @@ export function useSettingsIpcSync({
       if (key === STORAGE_KEY_UI_LANGUAGE && typeof value === 'string') {
         const next = resolveSupportedLocale(value);
         setUiLanguage(next as UILanguage);
-        document.documentElement.lang = next;
+        applyDocumentLocale(document.documentElement, next);
       }
       if (key === STORAGE_KEY_CUSTOM_CSS && typeof value === 'string') {
         syncCustomCssFromStorage();
