@@ -209,7 +209,7 @@ class PluginContributionService {
       const isHostUiUpdate = params?.message
         && typeof params.message === "object"
         && !Array.isArray(params.message)
-        && params.message.kind === "host-ui.update";
+        && (params.message.kind === "host-ui.update" || params.message.kind === "host-ui.v2.update");
       assertJsonValue(
         params?.message,
         "view message",

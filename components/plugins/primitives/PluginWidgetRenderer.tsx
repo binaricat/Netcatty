@@ -32,13 +32,15 @@ export function parseWidgetPropsJson<T extends object>(raw: string | undefined):
 export function PluginSlottedWidget({
   kind,
   rawProps,
+  props,
   onWidgetEvent,
 }: {
   kind: SlottedWidgetKind;
-  rawProps: string | undefined;
+  rawProps?: string;
+  props?: Record<string, unknown>;
   onWidgetEvent: PluginWidgetEventCallback;
 }) {
-  const parsedProps = useMemo(() => parseWidgetPropsJson<Record<string, unknown>>(rawProps), [rawProps]);
+  const parsedProps = useMemo(() => props ?? parseWidgetPropsJson<Record<string, unknown>>(rawProps), [props, rawProps]);
 
   return (
     <LazyLoadBoundary

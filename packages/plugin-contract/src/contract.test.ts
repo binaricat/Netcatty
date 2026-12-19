@@ -1582,3 +1582,25 @@ test("ViewOpenParams, ViewOpenResult, and HostDrawnViewMessage host-ui.activate 
     assert.equal(validateViewMessage(invalid), false, JSON.stringify(invalid));
   }
 });
+
+test("host-ui.v2.update admits semantic operations only", () => {
+  const validate = validator("HostDrawnViewMessage");
+  const node = { id: "a", kind: "Button", props: { variant: "ghost", layout: { width: "50%" } },
+    events: ["click"], children: [{ id: "b", kind: "text", text: "OK" }] };
+  const insert = { op: "insert", parentId: "~", index: 0, node };
+  const batch = { kind: "host-ui.v2.update", instanceId: "view", sequence: 1, ops: [insert,
+    { op: "setText", nodeId: "b", text: "OK!" },
+    { op: "replaceProps", nodeId: "a", props: { disabled: true } },
+    { op: "remove", parentId: "~", index: 0 }] };
+  assert.equal(validate(batch), true, JSON.stringify(validate.errors));
+  for (const invalid of [
+    { ...batch, css: "body{}" }, { ...batch, sequence: 0 },
+    { ...batch, ops: Array(4097).fill(batch.ops[3]) },
+    ...[{ kind: "div" }, { props: { style: "color:red" } }, { props: { layout: { width: "100.1%" } } },
+      { props: { layout: { margin: "auto" } } }, { props: { layout: { opacity: 1.01 } } },
+      { events: ["input"] }, { events: ["click", "click"] },
+      { kind: "Image", props: { src: "asset:img/../test.png" }, events: [] },
+      { kind: "Image", props: { src: "https://example.com/" }, events: [] },
+    ].map(extra => ({ ...batch, ops: [{ ...insert, node: { ...node, ...extra } }] })),
+  ]) assert.equal(validate(invalid), false);
+});

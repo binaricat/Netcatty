@@ -1,12 +1,13 @@
 import { createPluginRemoteTree, isDuplicatePluginViewNodeError } from './pluginRemoteTree';
 import { registerLoadedPluginViewSessions } from './pluginViewSessionRegistry';
 import { validatePluginStylesheet } from '@/domain/pluginViewStylePolicy.cjs';
-import type { HostDrawnViewEvent } from '@netcatty/plugin-contract';
+import { createSemanticTree } from '@/domain/pluginSemanticTree.cjs';
+import type { HostDrawnViewEvent, SemanticNode } from '@netcatty/plugin-contract';
 
 type NetcattyBridgeApi = NonNullable<ReturnType<typeof import('../../infrastructure/services/netcattyBridge').netcattyBridge.get>>;
 type Bridge = Pick<NetcattyBridgeApi, 'openHostDrawnPluginView' | 'closeHostDrawnPluginView' | 'onHostDrawnPluginViewUpdate' | 'onPluginViewClosed' | 'sendHostDrawnPluginViewEvent' | 'getPluginViewResource'>
   & Partial<Pick<NetcattyBridgeApi, 'logDiagnostic'>>;
-export type PluginViewSnapshot = { tree: ReturnType<ReturnType<typeof createPluginRemoteTree>['snapshot']>; css: string; loading: boolean; error: boolean; settled: boolean };
+export type PluginViewSnapshot = { semantic?: SemanticNode[]; tree: ReturnType<ReturnType<typeof createPluginRemoteTree>['snapshot']>; css: string; loading: boolean; error: boolean; settled: boolean };
 const empty = (): PluginViewSnapshot => ({ tree: { children: [] }, css: '', loading: true, error: false, settled: true });
 const EMPTY_FIRST_FRAME_GRACE_MS = 60;
 
@@ -26,7 +27,8 @@ export class PluginViewSessions {
   constructor(private readonly capacity = 16, private readonly idleMs = 300_000) {}
   private create(key: string, bridge: Bridge, request: Omit<import('@netcatty/plugin-contract').HostDrawnViewOpenRequest, 'instanceId'>) {
     const id = crypto.randomUUID();
-    const tree = createPluginRemoteTree();
+    let tree: ReturnType<typeof createPluginRemoteTree> | undefined;
+    let semantic: ((ops: import("@netcatty/plugin-contract").HostUiOpV2[]) => SemanticNode[]) | undefined;
     let state = empty(); let sequence = 1; let eventId = 0; let disposed = false; let users = 0;
     let loggedDuplicateNode = false;
     let lastRawCss: string | null = null;
@@ -46,11 +48,20 @@ export class PluginViewSessions {
     };
     if (!bridge.openHostDrawnPluginView || !bridge.onHostDrawnPluginViewUpdate || !bridge.onPluginViewClosed) throw new Error('Plugin views unavailable');
     cleanup.push(bridge.onHostDrawnPluginViewUpdate((update) => {
-      if (disposed || update.kind !== 'host-ui.update' || update.instanceId !== id || update.viewId !== request.viewId) return;
+      if (disposed || (update.kind !== 'host-ui.update' && update.kind !== 'host-ui.v2.update') || update.instanceId !== id || update.viewId !== request.viewId) return;
       let stagedCss: string | null = null;
       let stagedRawCss: string | null = null;
       try {
         if (update.sequence !== sequence++) throw new Error('Invalid plugin update order');
+        if (update.kind === 'host-ui.v2.update') {
+          if (tree || (update.acknowledgedEvent ?? 0) > eventId) throw new Error('Invalid semantic update');
+          semantic ??= createSemanticTree();
+          const nodes = semantic(update.ops);
+          publish({ ...empty(), semantic: nodes, loading: false, settled: (update.acknowledgedEvent ?? 0) === eventId });
+          return;
+        }
+        if (semantic) throw new Error('Unexpected UI protocol change');
+        tree ??= createPluginRemoteTree();
         if (update.cssUnchanged || update.css === undefined) {
           // keep pending CSS, if any, for the nextCss fallback below
         } else if (lastRawCss !== null && update.css === lastRawCss) {
@@ -98,7 +109,7 @@ export class PluginViewSessions {
               kind: duplicateNode ? 'duplicate-node-update' : 'apply-update-failed',
               viewId: request.viewId,
               sequence: update.sequence,
-              mutationCount: Array.isArray(update.mutations) ? update.mutations.length : null,
+              mutationCount: update.kind === 'host-ui.v2.update' ? update.ops.length : update.mutations.length,
             },
           }).catch(() => {});
         }
