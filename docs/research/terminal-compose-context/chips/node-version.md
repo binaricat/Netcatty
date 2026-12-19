@@ -9,4 +9,4 @@
 - **只读 PR**。读取当前交互 shell 使用的 Node 版本，确定项目内外的显示规则以及 cwd、PATH 变化后的刷新方式。
 - **切换 PR**。先验证 nvm 的发现、版本列表和原 shell 中的切换命令，执行后重读实际版本。fnm、Volta、asdf、mise 及安装入口分别评估。
 
-[PR 开发顺序](../pr-roadmap.md) · [Warp 版本切换参考](https://docs.warp.dev/changelog/2025/)
+[Chip 兼容矩阵](../README.md#chip-兼容矩阵) · [PR 开发顺序](../pr-roadmap.md) · [Warp 版本切换参考](https://docs.warp.dev/changelog/2025/)

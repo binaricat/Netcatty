@@ -81,4 +81,4 @@ async function localGitBranches(cwd, pathOverride, expectedRoot) {
   }
 }
 
-module.exports = { createGitRunner, readWorktree, readLocalGitHead, localGitBranches };
+module.exports = { createGitRunner, readWorktree, readHead, readLocalGitHead, localGitBranches };

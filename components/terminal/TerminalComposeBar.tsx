@@ -1,5 +1,6 @@
 import { ComposeGitBranchChip } from './ComposeGitBranchChip';
 import { ComposeGitChangesChip } from './ComposeGitChangesChip';
+import { ComposePullRequestChip } from './ComposePullRequestChip';
 import { ComposeDirectoryPicker } from './ComposeDirectoryPicker';
 /**
  * Terminal Compose Bar
@@ -39,6 +40,7 @@ function ComposeGitChips({ sessionId, ...props }: Omit<React.ComponentProps<type
   return <>
     <ComposeGitBranchChip model={model} {...props} />
     <ComposeGitChangesChip scope={model.scope} worktreeRoot={model.head?.worktreeRoot} theme={props.theme} />
+    <ComposePullRequestChip scope={model.scope} head={model.head} theme={props.theme} />
   </>;
 }
 

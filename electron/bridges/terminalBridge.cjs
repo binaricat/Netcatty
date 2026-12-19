@@ -2669,6 +2669,8 @@ function registerWorkerSend(ipcMain, terminalWorkerManager, channel) {
 const LOCAL_GIT_HEAD_CHANNEL = "netcatty:local:gitHead";
 const LOCAL_GIT_BRANCH_CHANNEL = "netcatty:local:gitBranch";
 const LOCAL_GIT_CHANGES_CHANNEL = "netcatty:local:gitChanges";
+const LOCAL_GIT_PULL_REQUEST_CHANNEL = "netcatty:local:gitPullRequest";
+const LOCAL_GIT_PULL_REQUEST_CONTEXT_CHANNEL = "netcatty:local:gitPullRequestContext";
 const gitHeadUnavailable = Object.freeze({ kind: "unavailable" });
 const SESSION_DIRECTORY_CHANNEL = "netcatty:local:sessionDirectory";
 const sessionDirectoryUnavailable = Object.freeze({ success: false, error: "unavailable" });
@@ -2712,6 +2714,12 @@ async function readSessionGitWorktree(event, { sessionId, cwd, worktreeRoot, ref
   } catch {
     return gitHeadUnavailable;
   }
+}
+
+function readSessionGitPullRequestContext(event, payload, workerRuntime) {
+  const { readLocalGitPullRequestContext } = require('./localGitPullRequest.cjs');
+  return readSessionGitWorktree(event, payload, workerRuntime, (cwd, pathOverride, root) =>
+    readLocalGitPullRequestContext(cwd, pathOverride, root, payload?.branch));
 }
 
 function registerHandlers(ipcMain, options = {}) {
@@ -2862,6 +2870,33 @@ function registerHandlers(ipcMain, options = {}) {
     terminalFlowPauseArbiter.clearSession(sessionId);
     fanoutSessionLifecycleEvent(sessionId, primaryWebContentsId, "netcatty:exit", payload);
   });
+
+  if (options.workerRuntime === true) {
+    ipcMain.handle(LOCAL_GIT_PULL_REQUEST_CONTEXT_CHANNEL, (event, payload) =>
+      readSessionGitPullRequestContext(event, payload, true));
+  } else {
+    ipcMain.handle(LOCAL_GIT_PULL_REQUEST_CHANNEL, async (event, payload) => {
+      const { id: webContentsId } = event.sender;
+      const sessionId = payload?.sessionId;
+      const session = sessions?.get(sessionId);
+      const ownsOutput = () => terminalWorkerManager
+        ? terminalWorkerManager.getSessionOwnerWebContentsId(sessionId) === webContentsId
+        : session && !session.closed && sessions.get(sessionId) === session && session.webContentsId === webContentsId;
+      if (!ownsOutput()) return gitHeadUnavailable;
+      try {
+        const context = terminalWorkerManager
+          ? await terminalWorkerManager.request(LOCAL_GIT_PULL_REQUEST_CONTEXT_CHANNEL, payload, { webContentsId })
+          : await readSessionGitPullRequestContext(event, payload, false);
+        if (!ownsOutput()) return gitHeadUnavailable;
+        if (context.kind !== 'github') return context;
+        const { lookupGitHubPullRequest } = require('./githubPullRequests.cjs');
+        const result = await lookupGitHubPullRequest(context);
+        return ownsOutput() ? result : gitHeadUnavailable;
+      } catch {
+        return gitHeadUnavailable;
+      }
+    });
+  }
 
   if (terminalWorkerManager) {
     terminalWorkerManager.onSessionClosed?.(({ sessionId }) => {
