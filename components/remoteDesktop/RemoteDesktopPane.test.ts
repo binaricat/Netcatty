@@ -58,3 +58,14 @@ test('RemoteDesktopPane locks Escape in HTML5 fullscreen and Electron main allow
   assert.match(allowedMatch[1], /"fullscreen"/);
   assert.match(allowedMatch[1], /"keyboardLock"/);
 });
+
+test('RemoteDesktopPane wires ephemeral RDP server redirection into RdpCanvasView and clears it on manual reconnect/disconnect (#4514)', () => {
+  assert.match(source, /onServerRedirection=\{handleServerRedirection\}/);
+  assert.match(source, /redirectedSessionId=\{activeRedirection\?\.sessionId\}/);
+  assert.match(source, /redirectionPasswordCookie=\{activeRedirection\?\.passwordCookie\}/);
+  assert.match(source, /extraKnownCertFingerprints: currentRedirection\?\.targetCertFingerprint/);
+  assert.match(source, /originalHostname: resolveAllowedRdpRedirectHosts\(spec\)/);
+  assert.match(source, /const currentCreds = activeRedirectionRef\.current/);
+  assert.match(source, /const handleReconnect = useCallback\(\(\) => \{\s*clearActiveRedirection\(\);/);
+  assert.match(source, /const handleDisconnect = useCallback\(\(\) => \{\s*clearActiveRedirection\(\);/);
+});
