@@ -45,6 +45,8 @@ export interface ApprovalRequest {
   approvalType?: 'command' | 'file-change' | 'permissions';
   itemId?: string;
   allowSession?: boolean;
+  /** Fresh-only approval (bulk fan-out, terminal_send_keys): no always/host/session grants. */
+  requireFresh?: boolean;
   interactionKind?: 'plan-review';
   target?: { sessionId: string; hostId: string; label: string; hostname: string };
 }
@@ -479,6 +481,7 @@ export function setupMcpApprovalBridge(): () => void {
         chatSessionId?: string;
         target?: ApprovalRequest['target'];
         allowSession?: boolean;
+        requireFresh?: boolean;
         interactionKind?: ApprovalRequest['interactionKind'];
       }) => void) => () => void;
       onMcpApprovalCleared?: (cb: (payload: {
@@ -498,6 +501,7 @@ export function setupMcpApprovalBridge(): () => void {
       source: 'mcp',
       target: payload.target,
       allowSession: payload.allowSession,
+      ...(payload.requireFresh === true ? { requireFresh: true } : {}),
       interactionKind: payload.interactionKind,
     };
 

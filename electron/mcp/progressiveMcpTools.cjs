@@ -2,7 +2,7 @@
 
 const { z } = require("zod");
 const { listMcpTools } = require("../capabilities/codegen/toolSurfaces.cjs");
-const { registerMcpTools } = require("../capabilities/codegen/mcpToolRegistry.cjs");
+const { registerMcpTool, registerMcpTools } = require("../capabilities/codegen/mcpToolRegistry.cjs");
 
 const MCP_TOOL_LOADER_NAME = "load_netcatty_tools";
 
@@ -23,6 +23,14 @@ const CORE_MCP_TOOL_NAMES = Object.freeze([
   "vault_hosts_list",
   "host_open",
   "terminal_read_context",
+]);
+
+// Core tools that exist only while a Safety setting enables them. They are
+// never part of a deferred toolset, so load_netcatty_tools cannot reveal them.
+// deps.isOptionalToolEnabled(name) decides visibility; refreshOptionalTools()
+// re-evaluates it for long-lived (external) servers.
+const OPTIONAL_CORE_MCP_TOOL_NAMES = Object.freeze([
+  "terminal_send_keys",
 ]);
 
 const DEFERRED_MCP_TOOLSETS = Object.freeze({
@@ -115,7 +123,7 @@ const LOADABLE_MCP_TOOLSET_NAMES = Object.freeze([...DEFERRED_MCP_TOOLSET_NAMES,
 
 function buildProgressiveMcpCatalog(toolDefs = listMcpTools()) {
   const toolsByName = new Map(toolDefs.map(tool => [tool.mcpTool, tool]));
-  const assignedNames = [...CORE_MCP_TOOL_NAMES];
+  const assignedNames = [...CORE_MCP_TOOL_NAMES, ...OPTIONAL_CORE_MCP_TOOL_NAMES];
   for (const toolset of DEFERRED_MCP_TOOLSET_NAMES) {
     assignedNames.push(...DEFERRED_MCP_TOOLSETS[toolset]);
   }
@@ -138,7 +146,8 @@ function buildProgressiveMcpCatalog(toolDefs = listMcpTools()) {
   return {
     toolsByName,
     coreTools: CORE_MCP_TOOL_NAMES.map(name => toolsByName.get(name)),
-    deferredToolNames: assignedNames.slice(CORE_MCP_TOOL_NAMES.length),
+    optionalTools: OPTIONAL_CORE_MCP_TOOL_NAMES.map(name => toolsByName.get(name)),
+    deferredToolNames: assignedNames.slice(CORE_MCP_TOOL_NAMES.length + OPTIONAL_CORE_MCP_TOOL_NAMES.length),
   };
 }
 
@@ -147,12 +156,14 @@ function parseLoaderResult(result) {
 }
 
 /**
- * Register the 15-tool initial MCP surface and add catalog tools on demand.
+ * Register the 15-tool initial MCP surface (plus enabled setting-gated core
+ * tools) and add catalog tools on demand.
  * This loader is transport control, not a Netcatty product capability, so it
  * intentionally lives outside the capability catalog.
  */
 function registerProgressiveMcpTools(server, deps, toolDefs = listMcpTools()) {
-  const { toolsByName, coreTools, deferredToolNames } = buildProgressiveMcpCatalog(toolDefs);
+  const { toolsByName, coreTools, optionalTools, deferredToolNames } = buildProgressiveMcpCatalog(toolDefs);
+  const catalogToolCount = toolDefs.length - optionalTools.length;
   const loadedNames = new Set(CORE_MCP_TOOL_NAMES);
 
   server.tool(
@@ -187,7 +198,7 @@ function registerProgressiveMcpTools(server, deps, toolDefs = listMcpTools()) {
             availableToolsets: LOADABLE_MCP_TOOLSET_NAMES,
             loadedCatalogToolCount: loadedNames.size,
             visibleToolCount: loadedNames.size + 1,
-            remainingCatalogToolCount: toolDefs.length - loadedNames.size,
+            remainingCatalogToolCount: catalogToolCount - loadedNames.size,
           }),
         }],
       };
@@ -195,14 +206,46 @@ function registerProgressiveMcpTools(server, deps, toolDefs = listMcpTools()) {
   );
 
   registerMcpTools(server, deps, coreTools);
+
+  // Optional tools: registered while enabled, removed while disabled. The SDK
+  // emits notifications/tools/list_changed on register/remove once connected.
+  const optionalHandles = new Map();
+  const isOptionalToolEnabled = (name) => {
+    try {
+      return typeof deps.isOptionalToolEnabled === "function" && deps.isOptionalToolEnabled(name) === true;
+    } catch {
+      return false;
+    }
+  };
+  function refreshOptionalTools() {
+    let changed = false;
+    for (const toolDef of optionalTools) {
+      const name = toolDef.mcpTool;
+      const enabled = isOptionalToolEnabled(name);
+      const handle = optionalHandles.get(name);
+      if (enabled && !handle) {
+        optionalHandles.set(name, registerMcpTool(server, deps, toolDef));
+        changed = true;
+      } else if (!enabled && handle) {
+        optionalHandles.delete(name);
+        try { handle.remove(); } catch { /* already gone */ }
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  refreshOptionalTools();
+
   return {
-    initialToolCount: coreTools.length + 1,
+    initialToolCount: coreTools.length + optionalHandles.size + 1,
     loadedNames,
+    refreshOptionalTools,
   };
 }
 
 module.exports = {
   CORE_MCP_TOOL_NAMES,
+  OPTIONAL_CORE_MCP_TOOL_NAMES,
   DEFERRED_MCP_TOOLSETS,
   DEFERRED_MCP_TOOLSET_NAMES,
   LOADABLE_MCP_TOOLSET_NAMES,

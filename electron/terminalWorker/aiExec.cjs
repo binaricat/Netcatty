@@ -683,6 +683,8 @@ function registerWorkerAiExecHandlers(ipcMain, { sessions }) {
       bufferedBytes,
       unackedBytes,
       outputPaused,
+      // terminal_send_keys refuses while input is blocked by a file transfer.
+      transferActive: Boolean(session.ymodemActive || session.zmodemSentry?.isActive?.()),
     };
   });
   ipcMain.handle("netcatty:ai:seedIdlePrompt", (_event, payload = {}) => {

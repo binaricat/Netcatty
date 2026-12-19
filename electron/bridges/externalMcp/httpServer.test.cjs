@@ -251,6 +251,36 @@ describe("external MCP streamable HTTP server", () => {
     }
   });
 
+  it("shows terminal_send_keys only while the Safety setting allows it", async () => {
+    let sendKeysEnabled = false;
+    active = await startServer({ getSendKeysEnabled: () => sendKeysEnabled });
+    const client = new Client({ name: "send-keys-test", version: "1.0.0" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(active.url), {
+        requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } },
+      }));
+      const names = async () => (await client.listTools()).tools.map((tool) => tool.name);
+      assert.equal((await names()).includes("terminal_send_keys"), false);
+
+      sendKeysEnabled = true;
+      active.server.refreshOptionalTools();
+      assert.equal((await names()).includes("terminal_send_keys"), true);
+      const actions = [{ type: "key", key: "Down", repeat: 2 }, { type: "type", text: "q" }];
+      await client.callTool({ name: "terminal_send_keys", arguments: { sessionId: "sess-1", actions, quietMs: 1000 } });
+      const call = active.calls.find((entry) => entry.method === "netcatty/sendKeys");
+      assert.ok(call, "terminal_send_keys did not reach dispatchRpc");
+      assert.deepEqual(call.params.actions, actions);
+      assert.equal(call.params.quietMs, 1000);
+      assert.equal(call.params.chatSessionId, EXTERNAL_MCP_CHAT_SESSION_ID);
+
+      sendKeysEnabled = false;
+      active.server.refreshOptionalTools();
+      assert.equal((await names()).includes("terminal_send_keys"), false);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("isolates reversible masking per HTTP session and covers the environment resource", async () => {
     const writes = [];
     active = await startServer({

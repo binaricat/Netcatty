@@ -249,6 +249,8 @@ const SettingsAITabContainer: React.FC = () => {
                 setMaxIterations={aiState.setMaxIterations}
                 toolOutputMaxChars={aiState.toolOutputMaxChars}
                 setToolOutputMaxChars={aiState.setToolOutputMaxChars}
+                allowSendKeys={aiState.allowSendKeys}
+                setAllowSendKeys={aiState.setAllowSendKeys}
                 aiSessionMessageCap={aiState.aiSessionMessageCap}
                 setAiSessionMessageCap={aiState.setAiSessionMessageCap}
                 webSearchConfig={aiState.webSearchConfig}

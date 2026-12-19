@@ -10,6 +10,7 @@ const { ToolListChangedNotificationSchema } = require("@modelcontextprotocol/sdk
 const { listMcpTools } = require("../capabilities/codegen/toolSurfaces.cjs");
 const {
   CORE_MCP_TOOL_NAMES,
+  OPTIONAL_CORE_MCP_TOOL_NAMES,
   DEFERRED_MCP_TOOLSETS,
   LOADABLE_MCP_TOOLSET_NAMES,
   MCP_TOOL_LOADER_NAME,
@@ -28,7 +29,13 @@ function createFakeServer() {
       const handler = typeof schemaOrHandler === "function" ? schemaOrHandler : maybeHandler;
       registrations.push(name);
       handlers.set(name, handler);
-      return { enabled: true };
+      return {
+        enabled: true,
+        remove() {
+          handlers.delete(name);
+          registrations.splice(registrations.indexOf(name), 1);
+        },
+      };
     },
   };
 }
@@ -67,8 +74,9 @@ test("progressive MCP catalog assigns every non-core catalog tool exactly once",
     "terminal_read_context",
   ]);
   assert.equal(new Set(deferredNames).size, deferredNames.length);
+  assert.deepEqual(OPTIONAL_CORE_MCP_TOOL_NAMES, ["terminal_send_keys"]);
   assert.deepEqual(
-    new Set([...CORE_MCP_TOOL_NAMES, ...deferredNames]),
+    new Set([...CORE_MCP_TOOL_NAMES, ...OPTIONAL_CORE_MCP_TOOL_NAMES, ...deferredNames]),
     new Set(allNames),
   );
   assert.doesNotThrow(() => buildProgressiveMcpCatalog());
@@ -115,7 +123,10 @@ test("loading all makes every catalog MCP tool available", async () => {
 
   await loadTools({ toolset: "vault_notes" });
   const result = readTextResult(await loadTools({ toolset: "all" }));
-  const catalogNames = listMcpTools().map(tool => tool.mcpTool);
+  // Setting-gated tools never load through the loader.
+  const catalogNames = listMcpTools()
+    .map(tool => tool.mcpTool)
+    .filter(name => !OPTIONAL_CORE_MCP_TOOL_NAMES.includes(name));
 
   assert.deepEqual(result.alreadyLoaded, DEFERRED_MCP_TOOLSETS.vault_notes);
   assert.equal(result.loadedCatalogToolCount, catalogNames.length);
@@ -175,4 +186,115 @@ test("the loader description names every toolset", () => {
   for (const toolset of LOADABLE_MCP_TOOLSET_NAMES) {
     assert.match(description, new RegExp(`\\b${toolset}\\b`), toolset);
   }
+});
+
+test("terminal_send_keys is absent unless the Safety setting enables it", async () => {
+  const server = createFakeServer();
+  const result = registerProgressiveMcpTools(server, createDeps());
+  assert.equal(result.initialToolCount, 15);
+  assert.equal(server.handlers.has("terminal_send_keys"), false);
+
+  // The loader can never reveal a setting-gated tool.
+  await server.handlers.get(MCP_TOOL_LOADER_NAME)({ toolset: "all" });
+  assert.equal(server.handlers.has("terminal_send_keys"), false);
+});
+
+test("terminal_send_keys is a core tool while enabled", () => {
+  const server = createFakeServer();
+  const result = registerProgressiveMcpTools(server, {
+    ...createDeps(),
+    isOptionalToolEnabled: (name) => name === "terminal_send_keys",
+  });
+  assert.equal(result.initialToolCount, 16);
+  assert.equal(server.handlers.has("terminal_send_keys"), true);
+});
+
+test("refreshOptionalTools adds and removes terminal_send_keys as the setting changes", () => {
+  let enabled = false;
+  const server = createFakeServer();
+  const result = registerProgressiveMcpTools(server, {
+    ...createDeps(),
+    isOptionalToolEnabled: () => enabled,
+  });
+  assert.equal(result.refreshOptionalTools(), false);
+
+  enabled = true;
+  assert.equal(result.refreshOptionalTools(), true);
+  assert.equal(server.handlers.has("terminal_send_keys"), true);
+  assert.equal(result.refreshOptionalTools(), false);
+
+  enabled = false;
+  assert.equal(result.refreshOptionalTools(), true);
+  assert.equal(server.handlers.has("terminal_send_keys"), false);
+});
+
+test("connected MCP clients are told when terminal_send_keys appears and disappears", async () => {
+  let enabled = false;
+  const server = new McpServer({ name: "optional-test", version: "1.0.0" });
+  const progressive = registerProgressiveMcpTools(server, {
+    ...createDeps(),
+    isOptionalToolEnabled: () => enabled,
+  });
+  const client = new Client({ name: "optional-test-client", version: "1.0.0" });
+  let listChanged = 0;
+  client.setNotificationHandler(ToolListChangedNotificationSchema, () => { listChanged += 1; });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    const names = async () => (await client.listTools()).tools.map(tool => tool.name);
+    assert.equal((await names()).includes("terminal_send_keys"), false);
+
+    enabled = true;
+    progressive.refreshOptionalTools();
+    assert.equal((await names()).includes("terminal_send_keys"), true);
+
+    enabled = false;
+    progressive.refreshOptionalTools();
+    assert.equal((await names()).includes("terminal_send_keys"), false);
+    assert.ok(listChanged >= 2);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("terminal_send_keys handler refuses when the setting is off and formats the screen when on", async () => {
+  let enabled = false;
+  const calls = [];
+  const server = createFakeServer();
+  registerProgressiveMcpTools(server, {
+    ...createDeps(),
+    rpcCall: async (method, params) => {
+      calls.push({ method, params });
+      return {
+        ok: true,
+        sessionId: "s-1",
+        sent: 2,
+        echo: "\"y\" Enter",
+        wait: "matched",
+        matched: "[Y/n]",
+        screen: { ok: true, content: "Do you want to continue? [Y/n] y", alternateScreen: false },
+      };
+    },
+    isSendKeysEnabled: () => enabled,
+    isOptionalToolEnabled: () => true,
+  });
+  const handler = server.handlers.get("terminal_send_keys");
+  assert.ok(handler, "terminal_send_keys is registered while enabled");
+
+  const actions = [{ type: "type", text: "y" }, { type: "key", key: "Enter" }];
+  const denied = await handler({ sessionId: "s-1", actions });
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /disabled/);
+  assert.equal(calls.length, 0);
+
+  enabled = true;
+  const ok = await handler({ sessionId: "s-1", actions, waitFor: ["[Y/n]"] });
+  assert.equal(ok.isError, undefined);
+  assert.equal(calls[0].method, "netcatty/sendKeys");
+  assert.deepEqual(calls[0].params.actions, actions);
+  assert.deepEqual(calls[0].params.waitFor, ["[Y/n]"]);
+  assert.match(ok.content[0].text, /^Sent: "y" Enter\nWait: matched "\[Y\/n\]"\nScreen:\n/);
+  assert.match(ok.content[0].text, /\[Y\/n\] y/);
 });

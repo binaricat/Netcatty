@@ -108,6 +108,8 @@ const CATTY_CAPABILITY_DENYLIST = new Set([
   "terminal.startBulk",
   "terminal.pollBulk",
   "terminal.stopBulk",
+  // Keystroke injection is MCP-only and gated by its own Safety setting.
+  "terminal.sendKeys",
 ]);
 
 function isCattyOnlyCapability(capability) {

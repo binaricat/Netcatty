@@ -88,6 +88,24 @@ function readPermissionMode() {
   return process.env.NETCATTY_MCP_PERMISSION_MODE || "confirm";
 }
 
+// Settings → AI → Safety → "Allow AI to send keystrokes". Managed children get
+// a spawn-time snapshot in env; external clients re-read discovery so toggling
+// the setting adds/removes terminal_send_keys without restarting the client.
+// The main process enforces the live value on every call regardless.
+function readSendKeysEnabled() {
+  if (process.env.NETCATTY_MCP_DELEGATED_TOOLS !== undefined) return false;
+  const discoveryPath = process.env.NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE;
+  if (discoveryPath) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(discoveryPath, "utf8"));
+      return parsed?.sendKeysEnabled === true;
+    } catch {
+      return false;
+    }
+  }
+  return process.env.NETCATTY_MCP_SEND_KEYS === "1";
+}
+
 // Default command blocklist (defense-in-depth, TCP bridge also checks)
 const DEFAULT_COMMAND_BLOCKLIST = require("../../lib/commandBlocklist.cjs");
 
@@ -390,7 +408,12 @@ const toolDependencies = {
   scopeParams,
   guardWriteOperation,
   catalogDescription,
+  isSendKeysEnabled: readSendKeysEnabled,
+  isOptionalToolEnabled: (name) => name === "terminal_send_keys" && readSendKeysEnabled(),
 };
+// External stdio clients outlive Settings changes; poll discovery for them.
+const OPTIONAL_TOOL_REFRESH_MS = 2000;
+let optionalToolRefreshTimer = null;
 if (process.env.NETCATTY_MCP_DELEGATED_TOOLS !== undefined) {
   const { listMcpTools } = require("../capabilities/codegen/toolSurfaces.cjs");
   const { registerMcpTools } = require("../capabilities/codegen/mcpToolRegistry.cjs");
@@ -398,11 +421,24 @@ if (process.env.NETCATTY_MCP_DELEGATED_TOOLS !== undefined) {
   if (!Array.isArray(names) || names.length > 128 || names.some((name) => typeof name !== "string")) throw Error("Invalid delegated tool profile");
   const allowed = new Set(names);
   registerMcpTools(server, toolDependencies, listMcpTools().filter((tool) => allowed.has(tool.mcpTool)));
-} else registerProgressiveMcpTools(server, toolDependencies);
+} else {
+  const progressive = registerProgressiveMcpTools(server, toolDependencies);
+  if (externalDiscoveryPath) {
+    optionalToolRefreshTimer = setInterval(() => {
+      try {
+        progressive.refreshOptionalTools();
+      } catch (err) {
+        debugLog("optional tool refresh failed", { message: err?.message || String(err) });
+      }
+    }, OPTIONAL_TOOL_REFRESH_MS);
+    optionalToolRefreshTimer.unref?.();
+  }
+}
 
 const lifecycle = createMcpStdioLifecycle({
   onLog: debugLog,
   onShutdown: async () => {
+    if (optionalToolRefreshTimer) clearInterval(optionalToolRefreshTimer);
     dropActiveSocket();
     rejectAllPending("MCP server shutting down");
     await server.close().catch(() => {});

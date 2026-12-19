@@ -43,6 +43,7 @@ test("builtin write methods match legacy mcpServerBridge write set", () => {
     "netcatty/jobStop",
     "netcatty/jobStartBulk",
     "netcatty/jobStopBulk",
+    "netcatty/sendKeys",
   ];
   assert.deepEqual(new Set(legacyWriteMethods), BUILTIN_WRITE_RPC_METHODS);
 });
