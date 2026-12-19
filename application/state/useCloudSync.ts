@@ -133,6 +133,7 @@ export interface CloudSyncHook {
 
   // Sync Actions
   syncNow: (payload: SyncPayload, opts?: CloudSyncRunOptions) => Promise<Map<CloudProvider, SyncResult>>;
+  cancelSync: () => boolean;
   syncToProvider: (
     provider: CloudProvider,
     payload: SyncPayload,
@@ -796,6 +797,10 @@ export const useCloudSync = (): CloudSyncHook => {
     throw new Error('Vault is locked');
   }, []);
 
+  const cancelSync = useCallback(() => {
+    return manager.cancelActiveSync();
+  }, []);
+
   const syncNowWithUnlock = useCallback(async (payload: SyncPayload, opts?: CloudSyncRunOptions) => {
     await ensureUnlocked();
     const controller = new AbortController();
@@ -981,6 +986,7 @@ export const useCloudSync = (): CloudSyncHook => {
 
     // Sync Actions
     syncNow: syncNowWithUnlock,
+    cancelSync,
     syncToProvider: syncToProviderWithUnlock,
     downloadFromProvider: downloadFromProviderWithUnlock,
     commitRemoteInspection: commitRemoteInspectionWithUnlock,

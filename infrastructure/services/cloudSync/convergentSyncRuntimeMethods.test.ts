@@ -319,6 +319,36 @@ test('chat-only convergent changes merge both transcripts, apply them, and remai
   } finally { encryption.restore(); }
 });
 
+test('an unapplied convergent download never advances the provider baseline', async () => {
+  const encryption = installEncryptionDouble();
+  try {
+    const local = payload('base');
+    const base = createConvergentSyncStateFromPayload(local, 'seed', NOW);
+    const remote = remoteState(base, local, payload('remote-only'), 'remote-device', NOW + 1);
+    const github = adapter(encryption.register(withConvergentSyncEnvelope(remote, { syncedAt: NOW + 1 })));
+    const baselines: Partial<Record<CloudProvider, ConvergentProviderBaselineV2>> = {};
+    const subject = manager(base, { github }, baselines);
+    await assert.rejects(
+      syncConvergentProvidersUnlockedImpl.call(subject, local, {
+        now: () => NOW + 10, jitter: async () => {},
+        applyPayload: async () => { throw new Error('stopped before local commit'); },
+      }),
+      /stopped before local commit/,
+    );
+    assert.equal(baselines.github, undefined);
+    const results = await syncConvergentProvidersUnlockedImpl.call(subject, local, {
+      now: () => NOW + 20, jitter: async () => {},
+      applyPayload: async (incoming, commit) => {
+        assert.equal(incoming.hosts[0]?.label, 'remote-only');
+        assert.equal(baselines.github, undefined);
+        await commit();
+      },
+    });
+    assert.equal(results.get('github')?.success, true);
+    assert.equal(baselines.github?.materializedPayload.hosts[0]?.label, 'remote-only');
+  } finally { encryption.restore(); }
+});
+
 test('convergent verification rejects an upload whose chat history was dropped', async () => {
   const encryption = installEncryptionDouble();
   try {
@@ -1747,6 +1777,106 @@ test('syncAllProvidersConvergentlyImpl scopes both success and lock-error paths 
   } finally {
     if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
     else Reflect.deleteProperty(globalThis, 'navigator');
+    encryption.restore();
+  }
+});
+
+test('downgrade cancelled during baseline load skips local apply and uploads', async () => {
+  const encryption = installEncryptionDouble();
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        locks: {
+          request: async (_name: string, _options: unknown, callback: (lock: object) => unknown) => callback({}),
+        },
+      },
+    });
+    const basePayload = payload('base');
+    const base = createConvergentSyncStateFromPayload(basePayload, 'seed', NOW);
+    const remote = remoteState(base, basePayload, payload('remote-edit'), 'remote-device', NOW + 1);
+    const remoteEnvelope: SyncPayload = {
+      ...withConvergentSyncEnvelope(remote, { syncedAt: NOW + 1 }),
+      pluginSidecars: { version: 1, entries: [] },
+    };
+    const github = adapter(encryption.register(remoteEnvelope, 4, 'remote-device'));
+    const abortController = new AbortController();
+    const subject = manager(base, { github });
+    subject.activeSyncAbortSignal = abortController.signal;
+    subject.loadConvergentProviderBaseline = async () => {
+      abortController.abort();
+      return null;
+    };
+    let applied = false;
+
+    const results = await downgradeConvergentSyncImpl.call(
+      subject,
+      true,
+      async () => basePayload,
+      async (_incoming: SyncPayload, commitReplica: () => Promise<void>) => {
+        applied = true;
+        await commitReplica();
+      },
+    );
+
+    assert.equal(results.get('github')?.cancelled, true);
+    assert.equal(applied, false);
+    assert.equal(subject.persisted.length, 0);
+    assert.equal(github.uploads, 0);
+    assert.deepEqual(subject.completedDowngrades, []);
+    assert.equal(subject.state.syncState, 'IDLE');
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+    encryption.restore();
+  }
+});
+
+test('smartMergePreserve cancelled during initial persistReplica skips applyPreservedSurvivors', async () => {
+  const encryption = installEncryptionDouble();
+  try {
+    const basePayload = payload('base');
+    const base = createConvergentSyncStateFromPayload(basePayload, 'seed', NOW);
+    // Remote deletes host-1 while adding a field edit on another host so
+    // smartMergePreserve triggers preservedSurvivors.
+    const remoteDeletedPayload: SyncPayload = { ...basePayload, hosts: [] };
+    const remoteDeleted = remoteState(base, basePayload, remoteDeletedPayload, 'remote-device', NOW + 1);
+    const github = adapter(encryption.register(
+      withConvergentSyncEnvelope(remoteDeleted, { syncedAt: NOW + 1 }),
+      2,
+      'remote-device',
+    ));
+    const abortController = new AbortController();
+    const subject = manager(base, { github });
+    subject.state.syncStrategy = 'smartMergePreserve';
+    subject.activeSyncAbortSignal = abortController.signal;
+    const origSaveReplica = subject.saveConvergentReplica;
+    subject.saveConvergentReplica = async (record: unknown) => {
+      await origSaveReplica(record);
+      abortController.abort();
+    };
+    let applied = false;
+
+    await assert.rejects(
+      () => syncConvergentProvidersUnlockedImpl.call(
+        subject,
+        basePayload,
+        {
+          jitter: async () => {},
+          now: () => NOW + 10,
+          applyPayload: async (_incoming: SyncPayload, commitReplica: () => Promise<void>) => {
+            applied = true;
+            await commitReplica();
+          },
+        },
+      ),
+      (error: unknown) => (error as { code?: string })?.code === 'SYNC_CANCELLED',
+    );
+
+    assert.equal(applied, false);
+    assert.equal(github.uploads, 0);
+  } finally {
     encryption.restore();
   }
 });

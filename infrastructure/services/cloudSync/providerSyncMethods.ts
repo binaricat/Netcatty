@@ -9,6 +9,7 @@ import { summarizeSyncChanges, withSyncReliabilityMeta } from '../../../domain/s
 import { detectSuspiciousShrink, type ShrinkFinding } from '../../../domain/syncGuards';
 import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction } from '../../../domain/syncStrategy';
 import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
+import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
 import type { CloudAdapter } from '../adapters';
@@ -23,7 +24,13 @@ import type {
   SyncResult,
 } from '../../../domain/sync';
 import { isConditionalWriteConflictError } from '../adapters/encryptedObjectStorageBridge';
-import { providerConnectionIdentity, tryAcceptIdenticalRemoteImpl } from './syncAllStorageMethods';
+import {
+  providerConnectionIdentity,
+  readSyncBaseStrict,
+  reconcilePendingCancellationRollbackImpl,
+  rollbackCancelledProviderBaseImpl,
+  tryAcceptIdenticalRemoteImpl,
+} from './syncAllStorageMethods';
 
 function getSyncSecurityGeneration(manager: any): number | undefined {
   return typeof manager.getSyncSecurityGeneration === 'function'
@@ -61,6 +68,7 @@ async function uploadLocalPayloadImpl(this: any,
   baseVersion: number,
   remoteFile?: SyncedFile | null,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<SyncResult> {
   assertConvergentSyncWriteCompatible(remoteFile?.meta, payload);
   const overrideShrinkRequested = opts.overrideShrink === true;
@@ -119,12 +127,23 @@ async function uploadLocalPayloadImpl(this: any,
   );
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
 
-  const result = await this.uploadToProvider(provider, adapter, syncedFile, payloadForUpload, syncSecurityGeneration);
+  const result = await this.uploadToProvider(
+    provider,
+    adapter,
+    syncedFile,
+    payloadForUpload,
+    syncSecurityGeneration,
+    syncSignal,
+  );
 
   if (result.success) {
     this.exitBlockedState();
     this.state.syncState = 'IDLE';
     this.state.lastShrinkFinding = undefined;
+  } else if (result.cancelled) {
+    this.state.syncState = 'IDLE';
+    this.state.lastError = null;
+    this.notifyStateChange();
   } else if (result.conflictDetected) {
     // Conflict UI / CONFLICT state already set by uploadToProvider.
   } else {
@@ -140,9 +159,13 @@ async function downloadRemoteConflictPayloadImpl(this: any,
   provider: CloudProvider,
   remoteFile: SyncedFile,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<SyncResult> {
   let remotePayload: SyncPayload;
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
   try {
     remotePayload = await EncryptionService.decryptPayload(
       remoteFile,
@@ -152,6 +175,9 @@ async function downloadRemoteConflictPayloadImpl(this: any,
     throw new Error(`Decryption failed (master password may differ between devices): ${decryptError instanceof Error ? decryptError.message : String(decryptError)}`);
   }
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
 
   this.exitBlockedState();
   this.state.syncState = 'IDLE';
@@ -176,11 +202,16 @@ export async function uploadToProviderImpl(this: any,
   syncedFile: SyncedFile,
   payloadForBase?: SyncPayload,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<SyncResult> {
+    const signal = syncSignal ?? this.activeSyncAbortSignal;
     try {
       assertSyncSecurityGeneration(this, syncSecurityGeneration);
+      if (signal?.aborted) {
+        throw signal.reason ?? createSyncCancelledError();
+      }
       const resourceId = await adapter.upload(syncedFile, {
-        signal: this.activeSyncAbortSignal,
+        signal,
       });
       assertSyncSecurityGeneration(this, syncSecurityGeneration);
       this.state.lastError = null;
@@ -239,13 +270,36 @@ export async function uploadToProviderImpl(this: any,
       this.emit({ type: 'SYNC_COMPLETED', provider, result });
       return result;
     } catch (error) {
+      const returnCancelled = (): SyncResult => {
+        // Leave global syncState finalization to the enclosing run so a
+        // multi-provider sync stays SYNCING until every worker has settled
+        // (preventing an overlapping retry from replacing activeSyncAbortSignal
+        // while another worker is still encrypting a cancelled snapshot).
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        return {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        };
+      };
+
+      if (isSyncCancelledError(error) || signal?.aborted) {
+        return returnCancelled();
+      }
+
       // Conditional write rejected: surface as conflict so the user can pick
       // local vs remote instead of a generic sync failure.
       if (isConditionalWriteConflictError(error)) {
         try {
           const remoteFile = await adapter.download({
-            signal: this.activeSyncAbortSignal,
+            signal,
           });
+          if (signal?.aborted) {
+            return returnCancelled();
+          }
           if (remoteFile) {
             this.state.syncState = 'CONFLICT';
             this.state.currentConflict = {
@@ -281,7 +335,10 @@ export async function uploadToProviderImpl(this: any,
               error: String(error),
             };
           }
-        } catch {
+        } catch (recoveryError) {
+          if (isSyncCancelledError(recoveryError) || signal?.aborted) {
+            return returnCancelled();
+          }
           // Fall through to generic ERROR if we cannot load remote for the UI.
         }
       }
@@ -409,6 +466,7 @@ export async function syncToProviderImpl(this: any,
 
     const overrideShrinkRequested = opts.overrideShrink === true;
     const syncSecurityGeneration = getSyncSecurityGeneration(this);
+    const runSignal: AbortSignal | undefined = this.activeSyncAbortSignal;
 
     let adapter: CloudAdapter;
     try {
@@ -422,6 +480,9 @@ export async function syncToProviderImpl(this: any,
       };
     }
     assertSyncSecurityGeneration(this, syncSecurityGeneration);
+    const initialConnection = this.state.providers[provider]
+      ? { ...this.state.providers[provider] }
+      : undefined;
     const providerIdentity = providerConnectionIdentity(this.state.providers[provider]);
 
     this.updateProviderStatus(provider, 'syncing');
@@ -429,12 +490,19 @@ export async function syncToProviderImpl(this: any,
     this.state.syncState = 'SYNCING';
     this.emit({ type: 'SYNC_STARTED', provider });
 
+    // Undefined until the merge path loads a base; null means "no base existed".
+    // On cancellation we restore it so a merged base/anchor persisted before
+    // Stop cannot make unapplied remote-only records look like local deletions.
+    let mergeBaseForRollback: SyncPayload | null | undefined = undefined;
+    let mergeWrittenBaseForRollback: SyncPayload | null = null;
+
     try {
+      await reconcilePendingCancellationRollbackImpl.call(this, provider);
       // 1. Check for conflict. `checkProviderConflict` throws on
       // inspect failure, which the outer try/catch routes to the
       // SYNC_ERROR path — so we never reach the upload branch with an
       // unknown remote state.
-      const checkResult = await this.checkProviderConflict(provider, adapter);
+      const checkResult = await this.checkProviderConflict(provider, adapter, runSignal);
       assertSyncSecurityGeneration(this, syncSecurityGeneration);
       assertConvergentSyncWriteCompatible(checkResult.remoteFile?.meta, payload);
       // Opting out means this device has no chat changes to publish. Retain
@@ -448,7 +516,7 @@ export async function syncToProviderImpl(this: any,
       }
       const unchanged = await tryAcceptIdenticalRemoteImpl.call(
         this, provider, adapter, payload, checkResult.remoteFile,
-        syncSecurityGeneration, providerIdentity,
+        syncSecurityGeneration, providerIdentity, runSignal,
       );
       if (unchanged) {
         this.exitBlockedState();
@@ -471,6 +539,7 @@ export async function syncToProviderImpl(this: any,
             provider,
             checkResult.remoteFile,
             syncSecurityGeneration,
+            runSignal,
           );
         }
 
@@ -484,6 +553,7 @@ export async function syncToProviderImpl(this: any,
             checkResult.remoteFile.meta.version,
             checkResult.remoteFile,
             syncSecurityGeneration,
+            runSignal,
           );
         }
 
@@ -504,8 +574,29 @@ export async function syncToProviderImpl(this: any,
             throw new Error(`Decryption failed (master password may differ between devices): ${decryptError instanceof Error ? decryptError.message : String(decryptError)}`);
           }
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
-          const base = await this.loadSyncBase(provider);
+          let base: SyncPayload | null;
+          try {
+            base = await readSyncBaseStrict(this, provider);
+          } catch (snapshotError) {
+            assertSyncSecurityGeneration(this, syncSecurityGeneration);
+            if (runSignal?.aborted) {
+              throw runSignal.reason ?? createSyncCancelledError();
+            }
+            const detail = snapshotError instanceof Error ? snapshotError.message : String(snapshotError);
+            const msg = `Unable to read local sync baseline snapshot before merge: ${detail}`;
+            this.state.syncState = 'ERROR';
+            this.state.lastError = msg;
+            this.updateProviderStatus(provider, 'error', msg);
+            this.emit({ type: 'SYNC_ERROR', provider, error: msg });
+            return {
+              success: false,
+              provider,
+              action: 'none',
+              error: msg,
+            };
+          }
           baseForConflict = base;
+          mergeBaseForRollback = base;
           const localHealed = healPoisonedSecretsForMerge(payload, remotePayload, base);
           remotePayload = healPoisonedSecretsForMerge(remotePayload, payload, base);
           remotePayloadForConflict = remotePayload;
@@ -551,7 +642,10 @@ export async function syncToProviderImpl(this: any,
           acceptingIdenticalRemote = true;
           const unchangedMerge = await tryAcceptIdenticalRemoteImpl.call(
             this, provider, adapter, mergedPayload, checkResult.remoteFile,
-            syncSecurityGeneration, providerIdentity,
+            syncSecurityGeneration, providerIdentity, runSignal,
+            (written) => {
+              mergeWrittenBaseForRollback = written;
+            },
           );
           acceptingIdenticalRemote = false;
           if (unchangedMerge) {
@@ -572,13 +666,19 @@ export async function syncToProviderImpl(this: any,
           );
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
 
+          mergeWrittenBaseForRollback = mergedPayload;
           const uploadResult = await this.uploadToProvider(
             provider,
             adapter,
             mergedSyncedFile,
             mergedPayload,
             syncSecurityGeneration,
+            runSignal,
           );
+
+          if (uploadResult.cancelled || runSignal?.aborted) {
+            throw createSyncCancelledError();
+          }
 
           if (uploadResult.success) {
             // Base was persisted inside uploadToProvider before the
@@ -604,6 +704,13 @@ export async function syncToProviderImpl(this: any,
             };
           }
 
+          if (uploadResult.cancelled) {
+            this.state.syncState = 'IDLE';
+            this.state.lastError = null;
+            this.notifyStateChange();
+            return uploadResult;
+          }
+
           // Upload after merge failed — preserve CONFLICT when conditional write
           // already surfaced a conflict; otherwise mark ERROR so we leave SYNCING.
           if (!uploadResult.conflictDetected) {
@@ -612,7 +719,9 @@ export async function syncToProviderImpl(this: any,
           }
           return uploadResult;
         } catch (mergeError) {
-          if (acceptingIdenticalRemote) throw mergeError;
+          if (acceptingIdenticalRemote || isSyncCancelledError(mergeError) || runSignal?.aborted) {
+            throw mergeError;
+          }
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           // Merge failed — fall back to conflict UI
           console.error('[CloudSyncManager] Merge failed, falling back to conflict UI', mergeError);
@@ -654,9 +763,59 @@ export async function syncToProviderImpl(this: any,
         this.state.localVersion,
         checkResult.remoteFile,
         syncSecurityGeneration,
+        runSignal,
       );
 
     } catch (error) {
+      if (isSyncCancelledError(error) || runSignal?.aborted) {
+        // The merge path can persist a merged base and advance the anchor
+        // before Stop lands. Settings skips the local apply for a cancelled
+        // run, so restore the pre-merge state: otherwise the retained base
+        // makes remote-only records look deleted locally on the next retry.
+        let rollbackError: string | null = null;
+        if (
+          mergeBaseForRollback !== undefined
+          && mergeWrittenBaseForRollback !== null
+        ) {
+          const rollbackOutcome = await rollbackCancelledProviderBaseImpl.call(this, {
+            provider,
+            prevBase: mergeBaseForRollback,
+            writtenBase: mergeWrittenBaseForRollback,
+            initialConnection,
+            resourceId: adapter.resourceId,
+          });
+          if (!rollbackOutcome.ok) {
+            rollbackError = rollbackOutcome.error;
+          }
+        }
+        if (rollbackError) {
+          this.state.syncState = 'ERROR';
+          this.state.lastError = rollbackError;
+          this.updateProviderStatus(provider, 'error', rollbackError);
+          this.emit({ type: 'SYNC_ERROR', provider, error: rollbackError });
+          this.notifyStateChange();
+          return {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+            error: rollbackError,
+          };
+        }
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        this.notifyStateChange();
+        return {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        };
+      }
+
       this.state.syncState = 'ERROR';
       this.state.lastError = String(error);
       // A dead OneDrive refresh token clears its own credentials and sets a

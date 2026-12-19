@@ -281,6 +281,7 @@ interface ProviderCardProps {
     onCancelConnect?: () => void;
     onDisconnect: () => void | Promise<void>;
     onSync: () => void;
+    onCancelSync?: () => void;
     extraActions?: React.ReactNode;
 }
 
@@ -300,6 +301,7 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
     onCancelConnect,
     onDisconnect,
     onSync,
+    onCancelSync,
     extraActions,
 }) => {
     const { t } = useI18n();
@@ -382,20 +384,32 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
             <div className="flex items-center gap-2">
                 {isConnected ? (
                     <>
-                        <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={onSync}
-                            disabled={isSyncing}
-                            className="gap-1"
-                        >
-                            {isSyncing ? (
-                                <Loader2 size={14} className="animate-spin" />
-                            ) : (
-                                <RefreshCw size={14} />
-                            )}
-                            {t('cloudSync.provider.sync')}
-                        </Button>
+                        {isSyncing && onCancelSync ? (
+                            <Button
+                                size="sm"
+                                variant="destructive"
+                                onClick={onCancelSync}
+                                className="gap-1"
+                            >
+                                <X size={14} />
+                                {t('sync.stopSync')}
+                            </Button>
+                        ) : (
+                            <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={onSync}
+                                disabled={isSyncing}
+                                className="gap-1"
+                            >
+                                {isSyncing ? (
+                                    <Loader2 size={14} className="animate-spin" />
+                                ) : (
+                                    <RefreshCw size={14} />
+                                )}
+                                {t('cloudSync.provider.sync')}
+                            </Button>
+                        )}
                         {extraActions}
                         {onEdit && (
                             <Button

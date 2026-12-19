@@ -21,6 +21,7 @@ import type {
   SyncedFile,
 } from '../../../domain/sync';
 import type { CloudAdapter } from './index';
+import { SYNC_METADATA_TIMEOUT_MS, raceWithTimeoutAndSignal } from './adapterAbort';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -100,11 +101,14 @@ export function cloudAdapterAsEncryptedObjectStorage(
     async getCapabilities(): Promise<EncryptedObjectStorageCapabilities> {
       return { ...capabilities };
     },
-    async readObject(key: string): Promise<EncryptedObjectReadResult> {
+    async readObject(
+      key: string,
+      readOptions?: { signal?: AbortSignal },
+    ): Promise<EncryptedObjectReadResult> {
       if (key !== objectKey) {
         return { found: false, key, bytes: null };
       }
-      const file = await adapter.download();
+      const file = await adapter.download(readOptions?.signal ? { signal: readOptions.signal } : undefined);
       if (!file) return { found: false, key, bytes: null };
       const bytes = syncedFileToBytes(file);
       return {
@@ -115,26 +119,37 @@ export function cloudAdapterAsEncryptedObjectStorage(
         contentType: 'application/json',
       };
     },
-    async writeObject(key: string, bytes: Uint8Array): Promise<EncryptedObjectWriteResult> {
+    async writeObject(
+      key: string,
+      bytes: Uint8Array,
+      writeOptions?: { expectedRevision?: string | null; signal?: AbortSignal },
+    ): Promise<EncryptedObjectWriteResult> {
       if (key !== objectKey) {
         throw new Error(`Cloud adapter ${providerId} only supports object key ${objectKey}`);
       }
       const syncedFile = bytesToSyncedFile(bytes);
       // Skip a pre-upload GET for `created`. The single-object vault path does not
       // consume that flag, and WebDAV already pays for pad+verify inside upload.
-      await adapter.upload(syncedFile);
+      await adapter.upload(
+        syncedFile,
+        writeOptions?.signal ? { signal: writeOptions.signal } : undefined,
+      );
       return {
         created: false,
         revision: syncedFile.meta?.version != null ? String(syncedFile.meta.version) : undefined,
       };
     },
-    async deleteObject(key: string): Promise<EncryptedObjectDeleteResult> {
+    async deleteObject(
+      key: string,
+      deleteOptions?: { expectedRevision?: string | null; signal?: AbortSignal },
+    ): Promise<EncryptedObjectDeleteResult> {
       if (key !== objectKey) {
         return { deleted: false };
       }
-      const existing = await adapter.download();
+      const reqOpts = deleteOptions?.signal ? { signal: deleteOptions.signal } : undefined;
+      const existing = await adapter.download(reqOpts);
       if (!existing) return { deleted: false };
-      await adapter.deleteSync();
+      await adapter.deleteSync(reqOpts);
       return { deleted: true };
     },
   };
@@ -208,17 +223,62 @@ export function encryptedObjectStorageAsCloudAdapter(
   };
 
   let capabilities: EncryptedObjectStorageCapabilities | null = null;
+  let sessionGeneration = 0;
+  const activeConnectControllers = new Set<AbortController>();
 
-  const ensureConnected = async (): Promise<void> => {
+  const ensureConnected = async (signal?: AbortSignal): Promise<void> => {
     if (sessionConnected && !options.rebindSession) return;
     // rebindSession: always re-run connect so a replaced plugin runtime gets a
     // fresh client. Connect is expected to be idempotent when still healthy.
-    const result = await storage.connect();
-    account = result.account;
-    capabilities = await storage.getCapabilities();
-    authenticated = true;
-    sessionConnected = true;
-    refreshResourceId(objectKey);
+    const generation = sessionGeneration;
+    const connectAbortController = new AbortController();
+    activeConnectControllers.add(connectAbortController);
+    const onExternalAbort = () => {
+      if (!connectAbortController.signal.aborted) {
+        connectAbortController.abort(signal?.reason);
+      }
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onExternalAbort();
+      } else {
+        signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+
+    const connectWork = (async () => {
+      const result = await storage.connect(undefined, { signal: connectAbortController.signal });
+      if (generation !== sessionGeneration || connectAbortController.signal.aborted) return;
+      const nextCapabilities = await storage.getCapabilities({ signal: connectAbortController.signal });
+      if (generation !== sessionGeneration || connectAbortController.signal.aborted) return;
+      account = result.account;
+      capabilities = nextCapabilities;
+      authenticated = true;
+      sessionConnected = true;
+      refreshResourceId(objectKey);
+    })();
+    try {
+      if (signal) {
+        await raceWithTimeoutAndSignal(connectWork, {
+          signal,
+          timeoutMs: SYNC_METADATA_TIMEOUT_MS,
+          provider: storage.providerId,
+          operation: 'connect',
+        });
+      } else {
+        await connectWork;
+      }
+    } catch (error) {
+      if (!connectAbortController.signal.aborted) {
+        connectAbortController.abort(error);
+      }
+      throw error;
+    } finally {
+      activeConnectControllers.delete(connectAbortController);
+      if (signal) {
+        signal.removeEventListener('abort', onExternalAbort);
+      }
+    }
   };
 
   /** After I/O failure, force the next ensureConnected to re-issue connect(). */
@@ -241,6 +301,13 @@ export function encryptedObjectStorageAsCloudAdapter(
     },
     inspectRemote: options.remoteInspection?.inspectRemote?.bind(options.remoteInspection),
     signOut() {
+      sessionGeneration += 1;
+      for (const controller of activeConnectControllers) {
+        if (!controller.signal.aborted) {
+          controller.abort(new Error('Provider signed out'));
+        }
+      }
+      activeConnectControllers.clear();
       authenticated = false;
       sessionConnected = false;
       lastRevision = undefined;
@@ -265,7 +332,7 @@ export function encryptedObjectStorageAsCloudAdapter(
     },
     async upload(syncedFile: SyncedFile, uploadOptions?: { signal?: AbortSignal }): Promise<string> {
       try {
-        await ensureConnected();
+        await ensureConnected(uploadOptions?.signal);
         const bytes = syncedFileToBytes(syncedFile);
         if (
           capabilities?.maxObjectBytes != null
@@ -338,7 +405,7 @@ export function encryptedObjectStorageAsCloudAdapter(
     },
     async download(downloadOptions?: { signal?: AbortSignal }): Promise<SyncedFile | null> {
       try {
-        await ensureConnected();
+        await ensureConnected(downloadOptions?.signal);
         const result = await storage.readObject(objectKey, { signal: downloadOptions?.signal });
         if (!result.found || !result.bytes) {
           // Confirmed absence: next conditional write must use expectedRevision null.
@@ -358,7 +425,7 @@ export function encryptedObjectStorageAsCloudAdapter(
     },
     async deleteSync(deleteOptions?: { signal?: AbortSignal }): Promise<void> {
       try {
-        await ensureConnected();
+        await ensureConnected(deleteOptions?.signal);
         await storage.deleteObject(objectKey, {
           ...(typeof lastRevision === 'string' ? { expectedRevision: lastRevision } : {}),
           signal: deleteOptions?.signal,

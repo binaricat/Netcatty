@@ -490,9 +490,12 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         },
       );
 
-      // Apply merged payloads first (before checking for failures) so local
-      // state gets updated even when some providers failed
       const resultList = Array.from(results.values());
+      // Cancellation applies to the entire run, even if another provider
+      // completed its download before Stop was clicked.
+      if (resultList.some((result) => result.cancelled)) return false;
+
+      // Ordinary partial failures still allow safe downloaded data to apply.
       const allProvidersSynced = resultList.length > 0
         && resultList.every((result) => result.success);
 
@@ -761,6 +764,11 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         await syncNowRef.current({ notifyOnFailure, allowEmptyConvergentSync });
         return;
       }
+
+      // Reconcile any deferred cancellation rollback before reading the
+      // baseline or inspecting remote so an unapplied merged baseline cannot
+      // be mistaken for an ancestor during startup/periodic remote checks.
+      await manager.reconcilePendingCancellationRollback?.(connectedProvider);
 
       // Load base BEFORE observing the remote payload (commitRemoteInspection overwrites the base).
       const base = await manager.loadSyncBase(connectedProvider);

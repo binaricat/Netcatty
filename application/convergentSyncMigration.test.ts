@@ -451,3 +451,93 @@ for (const failDuringPublish of [false, true]) {
     assert.equal(snapshots, failDuringPublish ? 1 : 0);
   });
 }
+
+test('prepareConvergentSyncMigration reconciles deferred cancellation rollback before reading baselines', async () => {
+  const host = (label: string) => ({
+    id: 'host-1',
+    label,
+    hostname: 'app.example.com',
+    port: 22,
+    username: 'root',
+    tags: [],
+    os: 'linux',
+  });
+  const preMergeBase: SyncPayload = { ...payload(), hosts: [host('Original')], syncedAt: 100 };
+  const unappliedMergedBase: SyncPayload = { ...payload(), hosts: [host('Cloud edit')], syncedAt: 200 };
+  const localPayload: SyncPayload = { ...payload(), hosts: [host('Original')], syncedAt: 100 };
+  const remotePayload: SyncPayload = { ...payload(), hosts: [host('Cloud edit')], syncedAt: 200 };
+
+  let storedBase: SyncPayload | null = unappliedMergedBase;
+  const order: string[] = [];
+  const manager = {
+    isUnlocked: () => true,
+    getState: () => ({ deviceId: 'local-device', syncStrategy: 'smartMerge' }),
+    getAllProviders: () => ({
+      github: { provider: 'github', status: 'connected' },
+    }),
+    reconcilePendingCancellationRollback: async (provider: string) => {
+      order.push(`reconcile:${provider}`);
+      storedBase = preMergeBase;
+    },
+    loadConvergentProviderBaseline: async (provider: string) => {
+      order.push(`loadConvergent:${provider}`);
+      return null;
+    },
+    loadSyncBase: async (provider: string) => {
+      order.push(`loadBase:${provider}`);
+      return storedBase;
+    },
+    downloadFromProvider: async () => ({
+      provider: 'github',
+      payload: remotePayload,
+      remoteFile: {
+        meta: {
+          version: 2,
+          updatedAt: NOW + 10,
+          deviceId: 'remote-device',
+          deviceName: 'Remote',
+          appVersion: '1.0.0',
+          iv: '',
+          salt: '',
+          algorithm: 'AES-256-GCM',
+          kdf: 'PBKDF2',
+          kdfIterations: 1,
+        },
+        payload: 'ciphertext',
+      },
+    }),
+  } as unknown as CloudSyncManager;
+
+  const prepared = await prepareConvergentSyncMigration(localPayload, manager, NOW + 20);
+  assert.deepEqual(order, ['reconcile:github', 'loadConvergent:github', 'loadBase:github']);
+  assert.equal(prepared.plan.preview.canInitialize, true);
+  assert.equal(prepared.plan.payload?.hosts[0]?.label, 'Cloud edit');
+});
+
+test('prepareConvergentSyncMigration blocks initialization when deferred cancellation rollback fails', async () => {
+  const manager = {
+    isUnlocked: () => true,
+    getState: () => ({ deviceId: 'local-device', syncStrategy: 'smartMerge' }),
+    getAllProviders: () => ({
+      github: { provider: 'github', status: 'connected' },
+    }),
+    reconcilePendingCancellationRollback: async () => {
+      throw new Error('Cannot sync until interrupted cancellation rollback recovers');
+    },
+    loadConvergentProviderBaseline: async () => {
+      throw new Error('Should not load convergent baseline after failed reconciliation');
+    },
+    loadSyncBase: async () => {
+      throw new Error('Should not load sync base after failed reconciliation');
+    },
+    downloadFromProvider: async () => {
+      throw new Error('Should not download after failed reconciliation');
+    },
+  } as unknown as CloudSyncManager;
+
+  const prepared = await prepareConvergentSyncMigration(payload(), manager, NOW + 20);
+  assert.equal(prepared.plan.preview.canInitialize, false);
+  assert.equal(prepared.plan.preview.providers[0]?.status, 'unavailable');
+  assert.match(prepared.plan.preview.providers[0]?.message ?? '', /interrupted cancellation rollback/i);
+});
+

@@ -18,6 +18,7 @@ import {
 import { detectSuspiciousShrink, type ShrinkFinding } from '../../../domain/syncGuards';
 import { isPreserveDeletionsStrategy, resolveCloudSyncConflictAction, type CloudSyncConflictAction, type CloudSyncStrategy } from '../../../domain/syncStrategy';
 import { assertConvergentSyncWriteCompatible } from '../../../domain/convergentSync';
+import { createSyncCancelledError, isSyncCancelledError } from '../adapters/adapterAbort';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { syncAllProvidersConvergentlyImpl } from './convergentSyncRuntimeMethods';
 import {
@@ -44,7 +45,9 @@ import {
 import {
   commitSyncBaseline,
   type SyncBlobReplacement,
+  deleteSyncBlobIfExpected,
   deleteSyncBlobsFromIdb,
+  idbDeleteSyncBlobs,
   idbGetSyncBlob,
   idbPutSyncBlob,
   idbPutSyncBlobIfAbsent,
@@ -77,12 +80,19 @@ async function downloadRemoteForSyncAllImpl(this: any,
   provider: CloudProvider,
   remoteFile: SyncedFile,
   syncSecurityGeneration?: number,
+  syncSignal?: AbortSignal,
 ): Promise<SyncResult> {
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
   const payload = stripSyncPayloadEncryptedCredentials(
     await EncryptionService.decryptPayload(remoteFile, this.masterPassword),
   );
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  if (syncSignal?.aborted) {
+    throw syncSignal.reason ?? createSyncCancelledError();
+  }
   this.updateProviderStatus(provider, 'connected');
 
   const result: SyncResult = {
@@ -99,6 +109,967 @@ async function downloadRemoteForSyncAllImpl(this: any,
 
 const SYNC_HISTORY_STORAGE_KEY = 'netcatty_sync_history_v1';
 const SYNC_SNAPSHOTS_STORAGE_KEY = 'netcatty_sync_snapshots_v1';
+const PENDING_CANCEL_ROLLBACK_KEY_PREFIX = 'netcatty.sync.pendingCancelRollback.';
+
+interface PendingCancellationRollback {
+  prevBase: SyncPayload | null;
+  writtenBase: SyncPayload;
+  writtenWriteTag?: string;
+  initialConnection: ProviderConnection | undefined;
+  resourceId: string | undefined;
+  anchorCleanupPending?: boolean;
+}
+
+const writtenSyncBaseTags = new WeakMap<SyncPayload, Map<string, string>>();
+
+function syncBaseWriteTag(encoded: string | null | undefined): string | undefined {
+  if (typeof encoded !== 'string' || encoded.length === 0) return undefined;
+  if (encoded.length <= 64) return `${encoded.length}:${encoded}`;
+  return `${encoded.length}:${encoded.slice(0, 32)}:${encoded.slice(-32)}`;
+}
+
+function recordWrittenSyncBaseTag(
+  payload: SyncPayload,
+  provider: CloudProvider | undefined,
+  encoded: string,
+): void {
+  const tag = syncBaseWriteTag(encoded);
+  if (!tag) return;
+  let byProvider = writtenSyncBaseTags.get(payload);
+  if (!byProvider) {
+    byProvider = new Map<string, string>();
+    writtenSyncBaseTags.set(payload, byProvider);
+  }
+  byProvider.set(provider ?? '', tag);
+}
+
+function getWrittenSyncBaseTag(
+  payload: SyncPayload,
+  provider: CloudProvider | undefined,
+): string | undefined {
+  return writtenSyncBaseTags.get(payload)?.get(provider ?? '');
+}
+
+function pendingRollbackStorageKey(provider: CloudProvider): string {
+  return `${PENDING_CANCEL_ROLLBACK_KEY_PREFIX}${provider}`;
+}
+
+function getPendingRollbackMap(manager: any): Map<CloudProvider, PendingCancellationRollback> {
+  if (!(manager.pendingCancellationRollbacks instanceof Map)) {
+    manager.pendingCancellationRollbacks = new Map<CloudProvider, PendingCancellationRollback>();
+  }
+  return manager.pendingCancellationRollbacks;
+}
+
+const MAX_PENDING_ROLLBACK_MARKERS = 8;
+
+interface PersistedPendingRollbackMarker {
+  writtenSyncedAt: number;
+  writtenWriteTag?: string;
+  hasPrevBase?: boolean;
+  prevSyncedAt?: number | null;
+  anchorCleanupPending?: boolean;
+}
+
+function pendingRollbackMarkerKey(
+  marker: { writtenSyncedAt: number; writtenWriteTag?: string },
+): string {
+  return marker.writtenWriteTag
+    ? `${marker.writtenSyncedAt}:${marker.writtenWriteTag}`
+    : String(marker.writtenSyncedAt);
+}
+
+function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMarker[] {
+  let value = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!value || typeof value !== 'object') return [];
+  const record = value as {
+    writtenSyncedAt?: unknown;
+    writtenWriteTag?: unknown;
+    hasPrevBase?: unknown;
+    prevSyncedAt?: unknown;
+    anchorCleanupPending?: unknown;
+    markers?: unknown;
+  };
+  const candidates = Array.isArray(record.markers) ? record.markers : [record];
+  const byKey = new Map<string, PersistedPendingRollbackMarker>();
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as {
+      writtenSyncedAt?: unknown;
+      writtenWriteTag?: unknown;
+      hasPrevBase?: unknown;
+      prevSyncedAt?: unknown;
+      anchorCleanupPending?: unknown;
+    };
+    if (typeof entry.writtenSyncedAt !== 'number') continue;
+    const parsed: PersistedPendingRollbackMarker = {
+      writtenSyncedAt: entry.writtenSyncedAt,
+      ...(typeof entry.writtenWriteTag === 'string' && entry.writtenWriteTag.length > 0
+        ? { writtenWriteTag: entry.writtenWriteTag }
+        : {}),
+      hasPrevBase: typeof entry.hasPrevBase === 'boolean' ? entry.hasPrevBase : undefined,
+      prevSyncedAt: typeof entry.prevSyncedAt === 'number' || entry.prevSyncedAt === null ? entry.prevSyncedAt : undefined,
+      ...(entry.anchorCleanupPending === true ? { anchorCleanupPending: true } : {}),
+    };
+    byKey.set(pendingRollbackMarkerKey(parsed), parsed);
+  }
+  return Array.from(byKey.values());
+}
+
+function mergePendingRollbackMarker(
+  existing: readonly PersistedPendingRollbackMarker[],
+  incoming: PersistedPendingRollbackMarker,
+): PersistedPendingRollbackMarker[] {
+  const incomingKey = pendingRollbackMarkerKey(incoming);
+  const prior = existing.find((m) => pendingRollbackMarkerKey(m) === incomingKey);
+  const nextEntry: PersistedPendingRollbackMarker = {
+    ...incoming,
+    ...(prior?.anchorCleanupPending === true && incoming.anchorCleanupPending !== true
+      ? { anchorCleanupPending: true }
+      : {}),
+  };
+  const merged = existing.filter((m) => pendingRollbackMarkerKey(m) !== incomingKey);
+  merged.push(nextEntry);
+  if (merged.length > MAX_PENDING_ROLLBACK_MARKERS) {
+    return merged.slice(merged.length - MAX_PENDING_ROLLBACK_MARKERS);
+  }
+  return merged;
+}
+
+function serializePendingRollbackMarkers(
+  markers: readonly PersistedPendingRollbackMarker[],
+): { markers: PersistedPendingRollbackMarker[] } {
+  return { markers: [...markers] };
+}
+
+async function persistPendingRollbackMarker(
+  manager: any,
+  provider: CloudProvider,
+  marker: PersistedPendingRollbackMarker,
+): Promise<void> {
+  const storageKey = pendingRollbackStorageKey(provider);
+  let savedToLocalStorage = false;
+  try {
+    const existingLegacy = parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey));
+    const nextLegacy = mergePendingRollbackMarker(existingLegacy, marker);
+    savedToLocalStorage = manager.saveToStorage?.(
+      storageKey,
+      serializePendingRollbackMarkers(nextLegacy),
+    ) !== false;
+  } catch {
+    savedToLocalStorage = false;
+  }
+  // Persist durably in IndexedDB alongside the baseline using CAS-merged sets
+  // so overlapping cancellations (even with decreasing remote payload
+  // timestamps) never discard each other's recovery intent.
+  if (isSyncBlobIdbAvailable()) {
+    const MAX_CAS_ATTEMPTS = 4;
+    for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
+      let existingEncoded: string | null;
+      try {
+        existingEncoded = await idbGetSyncBlob(storageKey);
+      } catch {
+        if (!savedToLocalStorage) {
+          console.warn(`[CloudSyncManager] Failed to persist pending rollback marker for ${provider}`);
+        }
+        break;
+      }
+      const existingMarkers = parsePendingRollbackMarkers(existingEncoded);
+      const nextMarkers = mergePendingRollbackMarker(existingMarkers, marker);
+      try {
+        await commitSyncBaseline(
+          [{
+            key: storageKey,
+            expected: existingEncoded,
+            value: JSON.stringify(serializePendingRollbackMarkers(nextMarkers)),
+          }],
+          () => {},
+        );
+        return;
+      } catch {
+        if (attempt + 1 >= MAX_CAS_ATTEMPTS && !savedToLocalStorage) {
+          console.warn(`[CloudSyncManager] Failed to persist pending rollback marker for ${provider}`);
+        }
+      }
+    }
+  }
+}
+
+async function recordPendingRollback(
+  manager: any,
+  provider: CloudProvider,
+  entry: PendingCancellationRollback,
+): Promise<void> {
+  getPendingRollbackMap(manager).set(provider, entry);
+  await persistPendingRollbackMarker(manager, provider, {
+    writtenSyncedAt: entry.writtenBase.syncedAt,
+    ...(entry.writtenWriteTag ? { writtenWriteTag: entry.writtenWriteTag } : {}),
+    hasPrevBase: entry.prevBase !== null,
+    prevSyncedAt: entry.prevBase?.syncedAt ?? null,
+    ...(entry.anchorCleanupPending === true ? { anchorCleanupPending: true } : {}),
+  });
+}
+
+async function clearPendingRollback(
+  manager: any,
+  provider: CloudProvider,
+  expectedWrittenSyncedAt?: number,
+  options?: { clearAnchorPending?: boolean; expectedWriteTag?: string },
+): Promise<void> {
+  const clearAnchorPending = options?.clearAnchorPending === true;
+  const expectedWriteTag = options?.expectedWriteTag;
+  const matchesWriteIdentity = (marker: { writtenSyncedAt: number; writtenWriteTag?: string }): boolean => {
+    if (marker.writtenSyncedAt !== expectedWrittenSyncedAt) return false;
+    return expectedWriteTag
+      ? marker.writtenWriteTag === expectedWriteTag
+      : !marker.writtenWriteTag;
+  };
+  const shouldRemovePersisted = (marker: PersistedPendingRollbackMarker): boolean => (
+    matchesWriteIdentity(marker)
+    && (clearAnchorPending || marker.anchorCleanupPending !== true)
+  );
+  const currentPending = manager.pendingCancellationRollbacks instanceof Map
+    ? (manager.pendingCancellationRollbacks.get(provider) as PendingCancellationRollback | undefined)
+    : undefined;
+  if (
+    expectedWrittenSyncedAt === undefined
+    || (
+      currentPending
+      && matchesWriteIdentity({
+        writtenSyncedAt: currentPending.writtenBase.syncedAt,
+        writtenWriteTag: currentPending.writtenWriteTag ?? getWrittenSyncBaseTag(currentPending.writtenBase, provider),
+      })
+    )
+  ) {
+    manager.pendingCancellationRollbacks?.delete(provider);
+  }
+  const storageKey = pendingRollbackStorageKey(provider);
+  try {
+    if (expectedWrittenSyncedAt === undefined) {
+      manager.removeFromStorage?.(storageKey);
+    } else {
+      const existingLegacy = parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey));
+      if (existingLegacy.some(shouldRemovePersisted)) {
+        const remaining = existingLegacy.filter((m) => !shouldRemovePersisted(m));
+        if (remaining.length === 0) {
+          manager.removeFromStorage?.(storageKey);
+        } else {
+          manager.saveToStorage?.(storageKey, serializePendingRollbackMarkers(remaining));
+        }
+      }
+    }
+  } catch {
+    // Ignore cleanup errors.
+  }
+  if (isSyncBlobIdbAvailable()) {
+    if (expectedWrittenSyncedAt === undefined) {
+      await deleteSyncBlobsFromIdb([storageKey]);
+    } else {
+      const MAX_CAS_ATTEMPTS = 4;
+      for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
+        try {
+          const encoded = await idbGetSyncBlob(storageKey);
+          if (typeof encoded !== 'string') break;
+          const existingMarkers = parsePendingRollbackMarkers(encoded);
+          if (!existingMarkers.some(shouldRemovePersisted)) {
+            break;
+          }
+          const remaining = existingMarkers.filter((m) => !shouldRemovePersisted(m));
+          if (remaining.length === 0) {
+            await deleteSyncBlobIfExpected(storageKey, encoded, () => {});
+          } else {
+            await commitSyncBaseline(
+              [{
+                key: storageKey,
+                expected: encoded,
+                value: JSON.stringify(serializePendingRollbackMarkers(remaining)),
+              }],
+              () => {},
+            );
+          }
+          break;
+        } catch {
+          // Retry on CAS mismatch; ignore transient cleanup errors so a peer's
+          // concurrently added or upgraded marker is never clobbered.
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Read pending rollback markers from BOTH IndexedDB and localStorage,
+ * returning the deduplicated union of all valid markers so neither store can
+ * shadow recovery intent recorded in the other.
+ */
+async function readPersistedPendingRollbackMarkers(
+  manager: any,
+  provider: CloudProvider,
+): Promise<PersistedPendingRollbackMarker[]> {
+  const storageKey = pendingRollbackStorageKey(provider);
+  const byKey = new Map<string, PersistedPendingRollbackMarker>();
+
+  if (isSyncBlobIdbAvailable()) {
+    // Do NOT swallow IndexedDB read failures: if localStorage was full, the
+    // durable marker exists only in IndexedDB, so an unreadable IDB must fail
+    // closed rather than reporting confirmed absence.
+    const encoded = await idbGetSyncBlob(storageKey);
+    for (const marker of parsePendingRollbackMarkers(encoded)) {
+      byKey.set(pendingRollbackMarkerKey(marker), marker);
+    }
+  }
+
+  for (const marker of parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey))) {
+    const key = pendingRollbackMarkerKey(marker);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, marker);
+    } else if (marker.anchorCleanupPending === true && existing.anchorCleanupPending !== true) {
+      byKey.set(key, { ...existing, anchorCleanupPending: true });
+    }
+  }
+
+  return Array.from(byKey.values());
+}
+
+/**
+ * Strictly clear a provider's persisted merge baseline and anchor without
+ * swallowing IndexedDB deletion failures. Used by cancellation rollback and
+ * pending-rollback reconciliation so a failed IDB delete never clears the
+ * pending recovery guard.
+ */
+async function clearProviderMergeStateStrict(
+  manager: any,
+  provider: CloudProvider,
+  onBaselineCleared?: () => void,
+): Promise<void> {
+  const syncBaseKey = typeof manager.syncBaseKey === 'function'
+    ? manager.syncBaseKey(provider)
+    : null;
+  const keys: string[] = [];
+  if (syncBaseKey) {
+    keys.push(syncBaseKey);
+  }
+  if (typeof manager.convergentProviderBaselineKey === 'function') {
+    keys.push(manager.convergentProviderBaselineKey(provider));
+  }
+  const clearedIdb = keys.length > 0 && isSyncBlobIdbAvailable();
+  if (clearedIdb) {
+    await idbDeleteSyncBlobs(keys);
+  }
+  for (const key of keys) {
+    try {
+      manager.removeFromStorage?.(key);
+    } catch (removeError) {
+      if (
+        (key !== syncBaseKey)
+        || (clearedIdb && (typeof manager.loadFromStorage !== 'function' || manager.loadFromStorage(key) == null))
+      ) {
+        onBaselineCleared?.();
+      }
+      throw removeError;
+    }
+  }
+  onBaselineCleared?.();
+  manager.clearSyncAnchor?.(provider);
+}
+
+/**
+ * Strictly read the persisted sync base without swallowing IndexedDB or
+ * decryption errors. Returns `null` only when the base is confirmed absent.
+ */
+export async function readSyncBaseStrict(
+  manager: any,
+  provider: CloudProvider,
+): Promise<SyncPayload | null> {
+  const key = manager.state?.unlockedKey?.derivedKey;
+  if (key && typeof manager.syncBaseKey === 'function') {
+    const base = await readSyncBlobForSave(manager, manager.syncBaseKey(provider));
+    if (base.encoded === null) return null;
+    return await decryptLocalStorageValue<SyncPayload>(base.encoded, key);
+  }
+  if (
+    manager.state?.securityState !== 'UNLOCKED'
+    || Object.prototype.hasOwnProperty.call(manager.state ?? {}, 'unlockedKey')
+    || manager.loadSyncBase === loadSyncBaseImpl
+  ) {
+    throw new Error('Sync base encryption key is unavailable');
+  }
+  if (typeof manager.loadSyncBase === 'function') {
+    return await manager.loadSyncBase(provider);
+  }
+  throw new Error('Sync base loader is unavailable');
+}
+
+/**
+ * Roll back an unapplied sync base persisted by a cancelled run.
+ * Distinguishes an unreadable ownership check from a confirmed missing or
+ * peer-replaced base, failing closed and recording a guarded recovery entry
+ * when ownership cannot be verified or restoration fails.
+ */
+export async function rollbackCancelledProviderBaseImpl(
+  this: any,
+  params: {
+    provider: CloudProvider;
+    prevBase: SyncPayload | null;
+    writtenBase: SyncPayload;
+    writtenWriteTag?: string;
+    initialConnection: ProviderConnection | undefined;
+    resourceId: string | undefined;
+    anchorCleanupPending?: boolean;
+  },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const {
+    provider,
+    prevBase,
+    writtenBase,
+    initialConnection,
+    resourceId,
+    anchorCleanupPending,
+  } = params;
+  const writtenWriteTag = params.writtenWriteTag ?? getWrittenSyncBaseTag(writtenBase, provider);
+  const matchesRollback = () => isSameProviderForRollback(
+    this.state.providers[provider],
+    initialConnection,
+    resourceId,
+  );
+  if (!matchesRollback()) {
+    await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+      clearAnchorPending: true,
+      expectedWriteTag: writtenWriteTag,
+    });
+    return { ok: true };
+  }
+
+  if (anchorCleanupPending === true) {
+    try {
+      if (!prevBase && typeof this.convergentProviderBaselineKey === 'function') {
+        const convKey = this.convergentProviderBaselineKey(provider);
+        if (isSyncBlobIdbAvailable()) {
+          await idbDeleteSyncBlobs([convKey]);
+        }
+        this.removeFromStorage?.(convKey);
+      }
+      this.clearSyncAnchor?.(provider);
+      await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+        clearAnchorPending: true,
+        expectedWriteTag: writtenWriteTag,
+      });
+      return { ok: true };
+    } catch (anchorError) {
+      if (!matchesRollback()) {
+        await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+          clearAnchorPending: true,
+          expectedWriteTag: writtenWriteTag,
+        });
+        return { ok: true };
+      }
+      await recordPendingRollback(this, provider, {
+        prevBase,
+        writtenBase,
+        ...(writtenWriteTag ? { writtenWriteTag } : {}),
+        initialConnection,
+        resourceId,
+        anchorCleanupPending: true,
+      });
+      const detail = anchorError instanceof Error ? anchorError.message : String(anchorError);
+      return {
+        ok: false,
+        error: `Sync cancellation rollback failed: unable to invalidate sync anchor (${detail})`,
+      };
+    }
+  }
+
+  const key = this.state?.unlockedKey?.derivedKey;
+  let currentBase: SyncPayload | null;
+  let inspectedRaw: { storageKey: string; idb: string | null; legacy: unknown; encoded: string | null } | null = null;
+  try {
+    if (key && typeof this.syncBaseKey === 'function') {
+      inspectedRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+      currentBase = inspectedRaw.encoded === null
+        ? null
+        : await decryptLocalStorageValue<SyncPayload>(inspectedRaw.encoded, key);
+    } else {
+      currentBase = await readSyncBaseStrict(this, provider);
+    }
+  } catch (readError) {
+    await recordPendingRollback(this, provider, {
+      prevBase,
+      writtenBase,
+      ...(writtenWriteTag ? { writtenWriteTag } : {}),
+      initialConnection,
+      resourceId,
+    });
+    const detail = readError instanceof Error ? readError.message : String(readError);
+    return {
+      ok: false,
+      error: `Sync cancellation rollback failed: unable to verify local sync baseline (${detail})`,
+    };
+  }
+
+  const matchesWrittenIdentity = (
+    base: SyncPayload | null,
+    raw: { encoded: string | null } | null,
+  ): boolean => {
+    if (!base || base.syncedAt !== writtenBase.syncedAt || !cloudSyncPayloadsEqual(base, writtenBase)) {
+      return false;
+    }
+    if (writtenWriteTag && raw) {
+      return syncBaseWriteTag(raw.encoded) === writtenWriteTag;
+    }
+    return true;
+  };
+
+  const isOwnedByCancelledRun = matchesWrittenIdentity(currentBase, inspectedRaw);
+  if (!isOwnedByCancelledRun) {
+    await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+      expectedWriteTag: writtenWriteTag,
+    });
+    return { ok: true };
+  }
+
+  const assertSameConnection = () => {
+    if (!matchesRollback()) {
+      throw new Error('Provider connection changed during cancellation rollback');
+    }
+  };
+  let baselineUpdated = false;
+  try {
+    if (key && inspectedRaw) {
+      const assertInspectedUnchanged = () => {
+        assertSameConnection();
+        if (this.state?.unlockedKey?.derivedKey !== key) {
+          throw new Error('Sync base encryption key changed during cancellation rollback');
+        }
+        if ((this.loadFromStorage?.(inspectedRaw!.storageKey) ?? null) !== inspectedRaw!.legacy) {
+          throw new Error('Legacy sync baseline changed during cancellation rollback');
+        }
+      };
+      if (prevBase) {
+        // Bind live restoration via CAS to the exact raw baseline inspected
+        // during ownership verification so a peer window's newer commit during
+        // decryption is never overwritten.
+        const encryptedPrev = await encryptLocalStorageValue(prevBase, key);
+        await commitSyncBaseline(
+          [{
+            key: inspectedRaw.storageKey,
+            expected: inspectedRaw.idb,
+            value: encryptedPrev,
+          }],
+          assertInspectedUnchanged,
+        );
+        baselineUpdated = true;
+        if (inspectedRaw.legacy !== null && inspectedRaw.legacy === inspectedRaw.encoded) {
+          try {
+            if (this.loadFromStorage?.(inspectedRaw.storageKey) === inspectedRaw.legacy) {
+              this.removeFromStorage?.(inspectedRaw.storageKey);
+            }
+          } catch {
+            // Ignore legacy cleanup errors after IDB CAS commit succeeded.
+          }
+        }
+        assertSameConnection();
+        this.clearSyncAnchor?.(provider);
+      } else {
+        // Bind live no-ancestor deletion via CAS to the exact inspected record.
+        await deleteSyncBlobIfExpected(
+          inspectedRaw.storageKey,
+          inspectedRaw.idb,
+          assertInspectedUnchanged,
+        );
+        if (inspectedRaw.legacy !== null && (this.loadFromStorage?.(inspectedRaw.storageKey) ?? null) === inspectedRaw.legacy) {
+          this.removeFromStorage?.(inspectedRaw.storageKey);
+        }
+        baselineUpdated = true;
+        if (typeof this.convergentProviderBaselineKey === 'function') {
+          const convKey = this.convergentProviderBaselineKey(provider);
+          if (isSyncBlobIdbAvailable()) {
+            await idbDeleteSyncBlobs([convKey]);
+          }
+          this.removeFromStorage?.(convKey);
+        }
+        assertSameConnection();
+        this.clearSyncAnchor?.(provider);
+      }
+    } else if (prevBase) {
+      await this.saveSyncBase(prevBase, provider, assertSameConnection);
+      baselineUpdated = true;
+      assertSameConnection();
+      this.clearSyncAnchor?.(provider);
+    } else {
+      assertSameConnection();
+      await clearProviderMergeStateStrict(this, provider, () => {
+        baselineUpdated = true;
+      });
+    }
+    await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+      clearAnchorPending: true,
+      expectedWriteTag: writtenWriteTag,
+    });
+    return { ok: true };
+  } catch (restoreError) {
+    if (!matchesRollback()) {
+      await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+        clearAnchorPending: true,
+        expectedWriteTag: writtenWriteTag,
+      });
+      return { ok: true };
+    }
+    if (baselineUpdated) {
+      // This rollback already restored or cleared the baseline, and the
+      // follow-up anchor invalidation failed. Do not inspect latestBase and
+      // mistake our own restored baseline for a peer-owned replacement: keep
+      // recovery pending until clearSyncAnchor succeeds.
+      await recordPendingRollback(this, provider, {
+        prevBase,
+        writtenBase,
+        ...(writtenWriteTag ? { writtenWriteTag } : {}),
+        initialConnection,
+        resourceId,
+        anchorCleanupPending: true,
+      });
+      const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
+      return {
+        ok: false,
+        error: `Sync cancellation rollback failed: unable to invalidate sync anchor (${detail})`,
+      };
+    }
+    try {
+      let latestRaw: { encoded: string | null } | null = null;
+      let latestBase: SyncPayload | null;
+      if (key && typeof this.syncBaseKey === 'function') {
+        latestRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+        latestBase = latestRaw.encoded === null
+          ? null
+          : await decryptLocalStorageValue<SyncPayload>(latestRaw.encoded, key);
+      } else {
+        latestBase = await readSyncBaseStrict(this, provider);
+      }
+      const stillOwnedByCancelledRun = matchesWrittenIdentity(latestBase, latestRaw);
+      if (!stillOwnedByCancelledRun) {
+        await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+          expectedWriteTag: writtenWriteTag,
+        });
+        return { ok: true };
+      }
+      if (prevBase || (key && inspectedRaw)) {
+        // An ancestral baseline existed (or we are on the CAS-guarded encrypted
+        // path): never fall back to an unconditional delete that could bypass
+        // CAS or discard an ancestor. Keep recovery pending for guarded retry.
+        throw restoreError;
+      }
+      await clearProviderMergeStateStrict(this, provider, () => {
+        baselineUpdated = true;
+      });
+      await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+        clearAnchorPending: true,
+        expectedWriteTag: writtenWriteTag,
+      });
+      return { ok: true };
+    } catch (recoveryError) {
+      await recordPendingRollback(this, provider, {
+        prevBase,
+        writtenBase,
+        ...(writtenWriteTag ? { writtenWriteTag } : {}),
+        initialConnection,
+        resourceId,
+        ...(baselineUpdated ? { anchorCleanupPending: true } : {}),
+      });
+      const detail = recoveryError instanceof Error
+        ? recoveryError.message
+        : restoreError instanceof Error
+          ? restoreError.message
+          : String(restoreError);
+      return {
+        ok: false,
+        error: `Sync cancellation rollback failed: unable to restore or clear local sync baseline (${detail})`,
+      };
+    }
+  }
+}
+
+/**
+ * Guarded pre-sync recovery for a provider whose previous cancellation
+ * rollback failed closed. Throws (blocking further sync) until the unapplied
+ * baseline is verified/restored or confirmed replaced.
+ */
+export async function reconcilePendingCancellationRollbackImpl(
+  this: any,
+  provider: CloudProvider,
+): Promise<void> {
+  const pending = this.pendingCancellationRollbacks instanceof Map
+    ? (this.pendingCancellationRollbacks.get(provider) as PendingCancellationRollback | undefined)
+    : undefined;
+  if (pending) {
+    const outcome = await rollbackCancelledProviderBaseImpl.call(this, {
+      provider,
+      ...pending,
+    });
+    if (!outcome.ok) {
+      throw new Error(outcome.error);
+    }
+    // Fall through to check persisted markers in case a peer window recorded a
+    // newer deferred cancellation rollback after superseding our in-memory one.
+  }
+
+  const MAX_RECONCILE_ROUNDS = 8;
+  for (let round = 0; round < MAX_RECONCILE_ROUNDS; round += 1) {
+    let persistedMarkers: PersistedPendingRollbackMarker[];
+    try {
+      persistedMarkers = await readPersistedPendingRollbackMarkers(this, provider);
+    } catch (markerError) {
+      const detail = markerError instanceof Error ? markerError.message : String(markerError);
+      throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
+    }
+    if (persistedMarkers.length === 0) {
+      return;
+    }
+
+    const anchorCleanupMarkers = persistedMarkers.filter((m) => m.anchorCleanupPending === true);
+    if (anchorCleanupMarkers.length > 0) {
+      if (
+        anchorCleanupMarkers.some((m) => m.hasPrevBase === false)
+        && typeof this.convergentProviderBaselineKey === 'function'
+      ) {
+        const convKey = this.convergentProviderBaselineKey(provider);
+        if (isSyncBlobIdbAvailable()) {
+          await idbDeleteSyncBlobs([convKey]);
+        }
+        this.removeFromStorage?.(convKey);
+      }
+      this.clearSyncAnchor?.(provider);
+      for (const marker of anchorCleanupMarkers) {
+        await clearPendingRollback(this, provider, marker.writtenSyncedAt, {
+          clearAnchorPending: true,
+          expectedWriteTag: marker.writtenWriteTag,
+        });
+      }
+      continue;
+    }
+
+    const key = this.state?.unlockedKey?.derivedKey;
+    let currentBase: SyncPayload | null;
+    let inspectedRaw: { storageKey: string; idb: string | null; legacy: unknown; encoded: string | null } | null = null;
+    try {
+      if (key && typeof this.syncBaseKey === 'function') {
+        inspectedRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+        currentBase = inspectedRaw.encoded === null
+          ? null
+          : await decryptLocalStorageValue<SyncPayload>(inspectedRaw.encoded, key);
+      } else {
+        currentBase = await readSyncBaseStrict(this, provider);
+      }
+    } catch (readError) {
+      const detail = readError instanceof Error ? readError.message : String(readError);
+      throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
+    }
+
+    const currentWriteTag = inspectedRaw ? syncBaseWriteTag(inspectedRaw.encoded) : undefined;
+    const persistedMarker = currentBase
+      ? persistedMarkers.find((m) => (
+          m.writtenSyncedAt === currentBase!.syncedAt
+          && (!m.writtenWriteTag || !currentWriteTag || m.writtenWriteTag === currentWriteTag)
+        ))
+      : undefined;
+
+    if (!persistedMarker) {
+      for (const stale of persistedMarkers) {
+        await clearPendingRollback(this, provider, stale.writtenSyncedAt, {
+          expectedWriteTag: stale.writtenWriteTag,
+        });
+      }
+      // Loop to re-read both stores in case a peer window recorded a new
+      // recovery marker concurrently while we checked the baseline.
+      continue;
+    }
+
+    const finalizeAnchorInvalidation = async () => {
+      try {
+        this.clearSyncAnchor?.(provider);
+      } catch (anchorError) {
+        await persistPendingRollbackMarker(this, provider, {
+          ...persistedMarker,
+          anchorCleanupPending: true,
+        });
+        throw anchorError;
+      }
+    };
+
+    const isPersistedMarkerStillCurrent = async (): Promise<boolean> => {
+      if (key && typeof this.syncBaseKey === 'function') {
+        const latestRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+        if (latestRaw.encoded === null) return false;
+        if (
+          persistedMarker.writtenWriteTag
+          && syncBaseWriteTag(latestRaw.encoded) !== persistedMarker.writtenWriteTag
+        ) {
+          return false;
+        }
+        const latestBase = await decryptLocalStorageValue<SyncPayload>(latestRaw.encoded, key);
+        return latestBase.syncedAt === persistedMarker.writtenSyncedAt;
+      }
+      const latestBase = await readSyncBaseStrict(this, provider);
+      return Boolean(latestBase && latestBase.syncedAt === persistedMarker.writtenSyncedAt);
+    };
+
+    if (persistedMarker.hasPrevBase === false) {
+      if (key && inspectedRaw) {
+        // Guard no-ancestor deletion via CAS against the exact inspected raw
+        // record so a peer window's newer baseline committed during decryption
+        // is never deleted.
+        try {
+          await deleteSyncBlobIfExpected(inspectedRaw.storageKey, inspectedRaw.idb, () => {
+            if (this.state?.unlockedKey?.derivedKey !== key) {
+              throw new Error('Sync base encryption key changed during restart recovery');
+            }
+            if ((this.loadFromStorage?.(inspectedRaw!.storageKey) ?? null) !== inspectedRaw!.legacy) {
+              throw new Error('Legacy sync baseline changed during restart recovery');
+            }
+          });
+        } catch (casError) {
+          if (!(await isPersistedMarkerStillCurrent())) {
+            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+              expectedWriteTag: persistedMarker.writtenWriteTag,
+            });
+            // Re-read both stores on next round to catch any new marker recorded
+            // alongside the peer window's baseline change.
+            continue;
+          }
+          throw casError;
+        }
+        if (inspectedRaw.legacy !== null && (this.loadFromStorage?.(inspectedRaw.storageKey) ?? null) === inspectedRaw.legacy) {
+          this.removeFromStorage?.(inspectedRaw.storageKey);
+        }
+        try {
+          if (typeof this.convergentProviderBaselineKey === 'function') {
+            const convKey = this.convergentProviderBaselineKey(provider);
+            if (isSyncBlobIdbAvailable()) {
+              await idbDeleteSyncBlobs([convKey]);
+            }
+            this.removeFromStorage?.(convKey);
+          }
+          this.clearSyncAnchor?.(provider);
+        } catch (postCasError) {
+          await persistPendingRollbackMarker(this, provider, {
+            ...persistedMarker,
+            anchorCleanupPending: true,
+          });
+          throw postCasError;
+        }
+      } else {
+        const latestBase = await readSyncBaseStrict(this, provider);
+        if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+          await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+            expectedWriteTag: persistedMarker.writtenWriteTag,
+          });
+          continue;
+        }
+        let baselineCleared = false;
+        try {
+          await clearProviderMergeStateStrict(this, provider, () => {
+            baselineCleared = true;
+          });
+        } catch (clearError) {
+          if (baselineCleared) {
+            await persistPendingRollbackMarker(this, provider, {
+              ...persistedMarker,
+              anchorCleanupPending: true,
+            });
+          }
+          throw clearError;
+        }
+      }
+    } else {
+      // Preserve the pre-merge ancestral baseline across restarts by restoring
+      // it from the encrypted snapshot history written by saveSyncBaseImpl.
+      // Never delete the baseline and fall back to a no-base merge that could
+      // overwrite unapplied remote field edits with local values.
+      const snapshots = typeof this.loadSyncSnapshots === 'function'
+        ? await this.loadSyncSnapshots(provider)
+        : [];
+      const matchingSnapshot = Array.isArray(snapshots)
+        ? snapshots.find((entry: SyncSnapshotEntry) => (
+            entry?.payload
+            && (persistedMarker.prevSyncedAt == null || entry.payload.syncedAt === persistedMarker.prevSyncedAt)
+          ))
+        : undefined;
+      if (!matchingSnapshot?.payload) {
+        throw new Error(
+          'Cannot sync until interrupted cancellation rollback recovers: previous baseline snapshot is unavailable',
+        );
+      }
+      if (key && inspectedRaw) {
+        // Bind restoration via CAS to the exact baseline inspected before
+        // awaiting loadSyncSnapshots so a newer baseline committed by a peer
+        // window during the await is never overwritten.
+        try {
+          const encryptedPrev = await encryptLocalStorageValue(matchingSnapshot.payload, key);
+          await commitSyncBaseline(
+            [{
+              key: inspectedRaw.storageKey,
+              expected: inspectedRaw.idb,
+              value: encryptedPrev,
+            }],
+            () => {
+              if (this.state?.unlockedKey?.derivedKey !== key) {
+                throw new Error('Sync base encryption key changed during restart recovery');
+              }
+              if ((this.loadFromStorage?.(inspectedRaw!.storageKey) ?? null) !== inspectedRaw!.legacy) {
+                throw new Error('Legacy sync baseline changed during restart recovery');
+              }
+            },
+          );
+          if (inspectedRaw.legacy !== null && inspectedRaw.legacy === inspectedRaw.encoded) {
+            try {
+              if (this.loadFromStorage?.(inspectedRaw.storageKey) === inspectedRaw.legacy) {
+                this.removeFromStorage?.(inspectedRaw.storageKey);
+              }
+            } catch {
+              // Ignore legacy cleanup errors after IDB CAS commit succeeded.
+            }
+          }
+        } catch (casError) {
+          if (!(await isPersistedMarkerStillCurrent())) {
+            // Peer window committed a different baseline while we loaded
+            // snapshots; prune this superseded marker and re-read both stores
+            // on the next round so any newly recorded marker is reconciled.
+            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+              expectedWriteTag: persistedMarker.writtenWriteTag,
+            });
+            continue;
+          }
+          throw casError;
+        }
+        await finalizeAnchorInvalidation();
+      } else {
+        const latestBase = await readSyncBaseStrict(this, provider);
+        if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
+          await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+            expectedWriteTag: persistedMarker.writtenWriteTag,
+          });
+          continue;
+        }
+        await this.saveSyncBase(matchingSnapshot.payload, provider);
+        await finalizeAnchorInvalidation();
+      }
+    }
+    await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+      clearAnchorPending: true,
+      expectedWriteTag: persistedMarker.writtenWriteTag,
+    });
+  }
+
+  throw new Error(
+    'Cannot sync until interrupted cancellation rollback recovers: concurrent recovery contention',
+  );
+}
 
 class ProviderConnectionChangedDuringSyncError extends Error {}
 
@@ -109,6 +1080,44 @@ export function providerConnectionIdentity(connection: ProviderConnection | unde
     credential: connection?.credential,
     resourceId: connection?.resourceId,
   });
+}
+
+function normalizeStableIdentityValue(input: unknown): unknown {
+  if (Array.isArray(input)) return input.map(normalizeStableIdentityValue);
+  if (input && typeof input === 'object') {
+    return Object.fromEntries(
+      Object.keys(input as Record<string, unknown>)
+        .sort()
+        .filter((key) => (input as Record<string, unknown>)[key] !== undefined)
+        .map((key) => [key, normalizeStableIdentityValue((input as Record<string, unknown>)[key])]),
+    );
+  }
+  return input;
+}
+
+/**
+ * Check whether `current` still refers to the same provider account/config as
+ * `initial` for cancellation-rollback ownership, allowing a previously unset
+ * `resourceId` that this sync run itself lazily discovered or created.
+ */
+export function isSameProviderForRollback(
+  current: ProviderConnection | undefined,
+  initial: ProviderConnection | undefined,
+  resolvedResourceId?: string | null,
+): boolean {
+  if (!current || !initial) return current === initial;
+  const baseKey = (conn: ProviderConnection) => JSON.stringify({
+    accountId: conn.account?.id ?? conn.account?.email ?? null,
+    config: normalizeStableIdentityValue(conn.config ?? null),
+    credential: conn.credential
+      ? `${conn.credential.kind ?? ''}\0${conn.credential.id ?? ''}\0${conn.credential.key ?? ''}`
+      : null,
+  });
+  if (baseKey(current) !== baseKey(initial)) return false;
+  const currentId = current.resourceId ?? null;
+  const initialId = initial.resourceId ?? null;
+  if (currentId === initialId) return true;
+  return initialId === null && Boolean(resolvedResourceId) && currentId === resolvedResourceId;
 }
 
 function persistedProviderIdentity(provider: CloudProvider, connection: ProviderConnection): string {
@@ -231,7 +1240,16 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
   checkedRemoteFile: SyncedFile | undefined,
   syncSecurityGeneration: number | undefined,
   expectedProviderIdentity: string,
+  syncSignal?: AbortSignal,
+  onBaseWritten?: (written: SyncPayload) => void,
 ): Promise<SyncResult | null> {
+  const signal = syncSignal ?? this.activeSyncAbortSignal;
+  const assertNotCancelled = () => {
+    if (signal?.aborted) {
+      throw signal.reason ?? createSyncCancelledError();
+    }
+  };
+  assertNotCancelled();
   // A first-party OAuth refresh starts an asynchronous connection save
   // during the remote check. Let that write settle before snapshotting
   // the sequence, so it is not mistaken for a competing account switch.
@@ -335,10 +1353,14 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
           || !remoteCoversSyncDeletions(checkedRemotePayload, providerBase)
         ) {
           const assertCanPersist = () => {
+            assertNotCancelled();
             assertSyncSecurityGeneration(this, syncSecurityGeneration);
             assertProviderConnectionUnchanged();
           };
+          assertCanPersist();
           await this.saveSyncBase(checkedRemotePayload, provider, assertCanPersist);
+          onBaseWritten?.(checkedRemotePayload);
+          assertNotCancelled();
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           assertProviderConnectionUnchanged();
         }
@@ -352,10 +1374,13 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
           || this.state.providers[provider]?.resourceId
           || null;
         const assertCanPersistAnchor = () => {
+          assertNotCancelled();
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           assertProviderConnectionUnchanged();
         };
+        assertCanPersistAnchor();
         await this.saveSyncAnchor(provider, checkedRemoteFile, resolvedResourceId, assertCanPersistAnchor);
+        assertNotCancelled();
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         assertProviderConnectionUnchanged();
         // Invalidate pending decrypts before taking the state snapshot.
@@ -371,14 +1396,17 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
           lastSyncVersion: checkedRemoteFile.meta.version,
         };
         const assertCanPersistConnection = () => {
+          assertNotCancelled();
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           assertProviderConnectionUnchanged(
             originalProviderWriteSeq == null ? undefined : originalProviderWriteSeq + 1,
           );
         };
+        assertNotCancelled();
         await this.saveProviderConnection(
           provider, connection, undefined, assertCanPersistConnection, true,
         );
+        assertNotCancelled();
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         if (
           originalProviderWriteSeq != null
@@ -452,6 +1480,7 @@ export async function syncAllProvidersImpl(this: any,
     const results = new Map<CloudProvider, SyncResult>();
     let payload = inputPayload;
     let wasMerged = false;
+    let hasDownloadedPayload = false;
 
     const convergentConfig = getConvergentSyncLocalConfig();
     if (convergentConfig.initialized && inputPayload) {
@@ -478,6 +1507,7 @@ export async function syncAllProvidersImpl(this: any,
 
     const overrideShrinkRequested = opts.overrideShrink === true;
     const syncSecurityGeneration = getSyncSecurityGeneration(this);
+    const runSignal: AbortSignal | undefined = this.activeSyncAbortSignal;
 
     if (!payload) {
       // Caller should provide payload from app state
@@ -519,22 +1549,49 @@ export async function syncAllProvidersImpl(this: any,
     // 1. Parallel Checks
     const checkTasks = connectedProviders.map(async (provider) => {
       try {
+        if (runSignal?.aborted) {
+          return { provider, cancelled: true as const };
+        }
         // We handle connection error here to prevent one provider blocking others
+        await reconcilePendingCancellationRollbackImpl.call(this, provider);
         const adapter = await this.getConnectedAdapter(provider);
         const providerIdentity = providerConnectionIdentity(this.state.providers[provider]);
         this.updateProviderStatus(provider, 'syncing');
         this.emit({ type: 'SYNC_STARTED', provider });
 
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        const check = await this.checkProviderConflict(provider, adapter);
+        const check = await this.checkProviderConflict(provider, adapter, runSignal);
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         return { provider, adapter, check, providerIdentity };
       } catch (error) {
+        if (isSyncCancelledError(error) || runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          return { provider, cancelled: true as const };
+        }
         return { provider, error: String(error) };
       }
     });
 
     const checkResults = await Promise.all(checkTasks);
+    if (runSignal?.aborted) {
+      for (const provider of connectedProviders) {
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        results.set(provider, {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        });
+      }
+      this.state.syncState = 'IDLE';
+      this.state.lastError = null;
+      this.notifyStateChange();
+      return results;
+    }
 
     if (payload.aiSessions === undefined) {
       let remoteSessions: SyncPayload['aiSessions'];
@@ -635,10 +1692,14 @@ export async function syncAllProvidersImpl(this: any,
             newestConflict.provider as CloudProvider,
             newestConflict.check!.remoteFile!,
             syncSecurityGeneration,
+            runSignal,
           );
           const sourceProvider = newestConflict.provider as CloudProvider;
           results.set(sourceProvider, remoteResult);
-          payload = remoteResult.mergedPayload ?? payload;
+          if (remoteResult.mergedPayload) {
+            payload = remoteResult.mergedPayload;
+            hasDownloadedPayload = true;
+          }
 
           for (const r of checkResults) {
             const provider = r.provider as CloudProvider;
@@ -648,6 +1709,23 @@ export async function syncAllProvidersImpl(this: any,
             }
           }
         } catch (error) {
+          if (isSyncCancelledError(error) || runSignal?.aborted) {
+            for (const provider of connectedProviders) {
+              if (this.state.providers[provider]?.status === 'syncing') {
+                this.updateProviderStatus(provider, 'connected');
+              }
+              results.set(provider, {
+                success: false,
+                provider,
+                action: 'none',
+                cancelled: true,
+              });
+            }
+            this.state.syncState = 'IDLE';
+            this.state.lastError = null;
+            this.notifyStateChange();
+            return results;
+          }
           const msg = String(error);
           this.state.syncState = 'ERROR';
           this.state.lastError = msg;
@@ -814,6 +1892,23 @@ export async function syncAllProvidersImpl(this: any,
         shrinkSuspectByProvider.push({ provider, finding });
       }
     }
+    if (runSignal?.aborted) {
+      for (const provider of connectedProviders) {
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        results.set(provider, {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        });
+      }
+      this.state.syncState = 'IDLE';
+      this.state.lastError = null;
+      this.notifyStateChange();
+      return results;
+    }
     const shouldBlockAll = shrinkSuspectByProvider.length > 0 && !overrideShrinkRequested;
     const shouldForceAll = shrinkSuspectByProvider.length > 0 && overrideShrinkRequested;
 
@@ -937,13 +2032,86 @@ export async function syncAllProvidersImpl(this: any,
     // Ordering matters: a crash between the two writes must leave the
     // stale anchor re-triggering inspection on next startup, not a
     // fresh anchor paired with a stale base.
+    // Snapshot pre-upload bases before parallel uploads so that if this merged
+    // run is cancelled after one provider succeeds (suppressing the local
+    // apply in useAutoSync), we can restore that provider's base and clear its
+    // anchor instead of letting the next sync treat remote-only items as local
+    // deletions.
+    const preUploadBases = new Map<CloudProvider, {
+      base: SyncPayload | null;
+      initialConnection: ProviderConnection | undefined;
+      adapter: CloudAdapter;
+      writtenBase: SyncPayload | null;
+    }>();
+    const requiresLocalApplyRollback = wasMerged || hasDownloadedPayload;
+    if (requiresLocalApplyRollback) {
+      for (const { provider, adapter } of validUploads) {
+        let snapshotBase: SyncPayload | null;
+        try {
+          snapshotBase = await readSyncBaseStrict(this, provider);
+        } catch (snapshotError) {
+          const detail = snapshotError instanceof Error ? snapshotError.message : String(snapshotError);
+          const msg = `Unable to read local sync baseline snapshot before upload: ${detail}`;
+          this.state.syncState = 'ERROR';
+          this.state.lastError = msg;
+          this.updateProviderStatus(provider, 'error', msg);
+          this.emit({ type: 'SYNC_ERROR', provider, error: msg });
+          for (const connected of connectedProviders) {
+            if (connected === provider) {
+              results.set(connected, {
+                success: false,
+                provider: connected,
+                action: 'none',
+                error: msg,
+              });
+            } else {
+              if (this.state.providers[connected]?.status === 'syncing') {
+                this.updateProviderStatus(connected, 'connected');
+              }
+              results.set(connected, {
+                success: false,
+                provider: connected,
+                action: 'none',
+                error: 'Sync aborted: unable to snapshot peer baseline before upload',
+              });
+            }
+          }
+          this.notifyStateChange();
+          return results;
+        }
+        const currentConn = this.state.providers[provider];
+        preUploadBases.set(provider, {
+          base: snapshotBase,
+          initialConnection: currentConn ? { ...currentConn } : undefined,
+          adapter,
+          writtenBase: null,
+        });
+      }
+    }
+
     const uploadTasks = validUploads.map(async ({ provider, adapter }) => {
       try {
+        if (runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          return;
+        }
         const entry = checkResults.find((result) => result.provider === provider);
         const checkedRemoteFile = entry?.check?.remoteFile;
+        const rollbackSnapshot = preUploadBases.get(provider);
         const noOpResult = await tryAcceptIdenticalRemoteImpl.call(
           this, provider, adapter, payload, checkedRemoteFile,
-          syncSecurityGeneration, entry?.providerIdentity ?? '',
+          syncSecurityGeneration, entry?.providerIdentity ?? '', runSignal,
+          (written) => {
+            if (rollbackSnapshot) rollbackSnapshot.writtenBase = written;
+          },
         );
         if (noOpResult) {
           results.set(provider, noOpResult);
@@ -967,6 +2135,18 @@ export async function syncAllProvidersImpl(this: any,
             assertSyncSecurityGeneration(this, syncSecurityGeneration);
           }
         }
+        if (runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          return;
+        }
         const providerPayload = withSyncReliabilityMeta(payload, providerBase ?? providerRemoteRef, {
           deviceId: this.state.deviceId,
           now: Date.now(),
@@ -980,9 +2160,29 @@ export async function syncAllProvidersImpl(this: any,
           baseVersion
         );
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
-        const result = await this.uploadToProvider(provider, adapter, syncedFile, providerPayload, syncSecurityGeneration);
+        if (rollbackSnapshot) rollbackSnapshot.writtenBase = providerPayload;
+        const result = await this.uploadToProvider(
+          provider,
+          adapter,
+          syncedFile,
+          providerPayload,
+          syncSecurityGeneration,
+          runSignal,
+        );
         results.set(provider, result);
       } catch (error) {
+        if (isSyncCancelledError(error) || runSignal?.aborted) {
+          if (this.state.providers[provider]?.status === 'syncing') {
+            this.updateProviderStatus(provider, 'connected');
+          }
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+          });
+          return;
+        }
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const msg = String(error);
         this.state.lastError = msg;
@@ -1015,7 +2215,63 @@ export async function syncAllProvidersImpl(this: any,
     const resultList = Array.from(results.values());
     const hasSuccess = resultList.some((r) => r.success);
     const hasConflict = resultList.some((r) => r.conflictDetected);
-    if (hasConflict) {
+    const hasCancelled = resultList.some((r) => r.cancelled) || Boolean(runSignal?.aborted);
+    if (hasCancelled) {
+      // Cancellation suppresses the local apply in callers like useAutoSync.
+      // If a merged upload already persisted its merged base/anchor on a
+      // sibling provider before Stop, restore that provider's pre-upload base
+      // and clear its anchor so the next retry re-inspects remote instead of
+      // interpreting unapplied remote-only items as local deletions.
+      const rollbackErrors = new Map<CloudProvider, string>();
+      if (requiresLocalApplyRollback) {
+        for (const [provider, snapshot] of preUploadBases) {
+          const { base: prevBase, initialConnection, adapter, writtenBase } = snapshot;
+          if (!writtenBase) continue;
+          const rollbackOutcome = await rollbackCancelledProviderBaseImpl.call(this, {
+            provider,
+            prevBase,
+            writtenBase,
+            initialConnection,
+            resourceId: adapter.resourceId,
+          });
+          if (!rollbackOutcome.ok) {
+            rollbackErrors.set(provider, rollbackOutcome.error);
+          }
+        }
+      }
+      for (const provider of connectedProviders) {
+        const rollbackError = rollbackErrors.get(provider);
+        if (rollbackError) {
+          this.updateProviderStatus(provider, 'error', rollbackError);
+          this.emit({ type: 'SYNC_ERROR', provider, error: rollbackError });
+          results.set(provider, {
+            success: false,
+            provider,
+            action: 'none',
+            cancelled: true,
+            error: rollbackError,
+          });
+          continue;
+        }
+        if (this.state.providers[provider]?.status === 'syncing') {
+          this.updateProviderStatus(provider, 'connected');
+        }
+        results.set(provider, {
+          success: false,
+          provider,
+          action: 'none',
+          cancelled: true,
+        });
+      }
+      if (rollbackErrors.size > 0) {
+        const firstRollbackError = rollbackErrors.values().next().value as string;
+        this.state.syncState = 'ERROR';
+        this.state.lastError = firstRollbackError;
+      } else {
+        this.state.syncState = 'IDLE';
+        this.state.lastError = null;
+      }
+    } else if (hasConflict) {
       // Prefer CONFLICT over IDLE even when another provider succeeded, so the
       // conflict UI from uploadToProvider is not wiped by a mixed multi-provider run.
       this.state.syncState = 'CONFLICT';
@@ -1047,18 +2303,20 @@ export async function syncAllProvidersImpl(this: any,
     this.notifyStateChange(); // Notify UI that sync is complete
 
     // Process errors from initial checks (if any)
-    checkResults.forEach((r) => {
-      if (r.error) {
-        results.set(r.provider as CloudProvider, {
-          success: false,
-          provider: r.provider as CloudProvider,
-          action: 'none',
-          error: r.error,
-        });
-        this.updateProviderStatus(r.provider as CloudProvider, 'error', r.error);
-        this.emit({ type: 'SYNC_ERROR', provider: r.provider as CloudProvider, error: r.error });
-      }
-    });
+    if (!hasCancelled) {
+      checkResults.forEach((r) => {
+        if (r.error) {
+          results.set(r.provider as CloudProvider, {
+            success: false,
+            provider: r.provider as CloudProvider,
+            action: 'none',
+            error: r.error,
+          });
+          this.updateProviderStatus(r.provider as CloudProvider, 'error', r.error);
+          this.emit({ type: 'SYNC_ERROR', provider: r.provider as CloudProvider, error: r.error });
+        }
+      });
+    }
 
     return results;
   }
@@ -1261,10 +2519,11 @@ export async function saveSyncBaseImpl(this: any,
     }
     const base = await readSyncBlobForSave(this, this.syncBaseKey(provider));
     const sources = [base];
+    const encryptedBase = await encryptLocalStorageValue(payload, key);
     const replacements: SyncBlobReplacement[] = [{
       key: base.storageKey,
       expected: base.idb,
-      value: await encryptLocalStorageValue(payload, key),
+      value: encryptedBase,
     }];
     if (base.encoded !== null && typeof this.syncSnapshotsKey === 'function') {
       const history = await readSyncBlobForSave(this, this.syncSnapshotsKey(provider));
@@ -1296,6 +2555,7 @@ export async function saveSyncBaseImpl(this: any,
         }
       }
     });
+    recordWrittenSyncBaseTag(payload, provider, encryptedBase);
     for (const source of sources) {
       // Only reclaim the exact legacy copy incorporated into this commit.
       if (source.legacy === null || source.legacy !== source.encoded) continue;
