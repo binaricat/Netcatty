@@ -31,5 +31,5 @@ jobs:
         with:
           # Fails under 85 points out of 100. Settings are in .plumber.yaml.
           min-points: 85
-          # Fork pull requests get a read-only token, so they skip the code scanning upload
-          upload-sarif: ${{ github.event.pull_request.head.repo.fork != true }}
+          # Fork and Dependabot pull requests get a read-only token, so they skip the code scanning upload
+          upload-sarif: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}
