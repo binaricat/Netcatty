@@ -182,6 +182,7 @@ export interface StepEndEvent extends AgentEventBase {
   promptTokens: number;
   cachedPromptTokens?: number;
   completionTokens: number;
+  contextDeltaTokens?: number;
   totalTokens: number;
 }
 

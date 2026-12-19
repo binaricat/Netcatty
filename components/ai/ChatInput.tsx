@@ -100,6 +100,12 @@ export function replaceSlashQueryWithRename(text: string, range: { start: number
   return replaceSlashQueryWithCommand(text, range, 'rename');
 }
 
+function formatContextTokens(tokens: number): string {
+  if (tokens < 1_000) return String(Math.max(0, Math.round(tokens)));
+  const thousands = Math.round(tokens / 100) / 10;
+  return thousands < 1_000 ? `${thousands}K` : `${Math.round(tokens / 10_000) / 100}M`;
+}
+
 /**
  * Provider picker payload used by Catty Agent. When set, the model chip
  * opens a single-column model list. The current provider sits on a
@@ -116,6 +122,7 @@ export interface ProviderSwitcherConfig {
   selectedModelId?: string;
   /** Fires when the user picks a (providerId, modelId) pair. */
   onSelect: (providerId: string, modelId: string, contextWindow?: number) => void;
+  onContextWindow?: (providerId: string, modelId: string, contextWindow: number) => void;
 }
 
 type ComposerHasTextStore = {
@@ -357,7 +364,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   onListChats,
   onRebindChat,
 }) => {
-  const { t, resolvedLocale } = useI18n();
+  const { t } = useI18n();
   const hasImageAttachment = files.some((file) => file.mediaType.startsWith('image/'));
   const hasRemoteScreenAttachment = files.some((file) => isRemoteDesktopScreenshotFile(file));
   const hasTerminalSelectionAttachment = files.some(
@@ -1192,7 +1199,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     onSend(promptText);
   }, [commitComposerText, composerDisabled, isStreaming, onSend, onSendQuickPrompt]);
   const contextUsagePercent = contextUsage
-    ? Math.min(100, Math.max(0, (contextUsage.inputTokens / contextUsage.contextWindow) * 100))
+    ? Math.min(100, Math.max(0, (contextUsage.usedTokens / contextUsage.contextWindow) * 100))
     : 0;
   const contextUsageRingColor = contextUsagePercent >= 80
     ? 'stroke-red-400'
@@ -1202,10 +1209,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const contextUsageRingOffset = CONTEXT_USAGE_RING_CIRCUMFERENCE
     * (1 - contextUsagePercent / 100);
   const contextUsageLabel = contextUsage
-    ? t(contextUsage.estimated ? 'ai.chat.contextUsage' : 'ai.chat.lastRequestInput', {
-      used: `${contextUsage.estimated ? '~' : ''}${contextUsage.inputTokens.toLocaleString(resolvedLocale)}`,
-      max: contextUsage.contextWindow.toLocaleString(resolvedLocale),
-    }) + (contextUsage.assumedWindow ? ` ${t('ai.chat.assumedContextWindow')}` : '')
+    ? t('ai.chat.contextUsage', {
+      usage: `${formatContextTokens(contextUsage.usedTokens)} / ${formatContextTokens(contextUsage.contextWindow)}`,
+    })
     : '';
   const chipClassName =
     'inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[10.5px] text-foreground/72';
@@ -1813,6 +1819,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     onRefreshCatalog={!hasProviderSwitcher ? onRefreshModelCatalog : undefined}
                     allowCustomEntry={allowCustomModelEntry}
                     prefs={modelPrefs}
+                    onContextWindow={providerSwitcher?.onContextWindow}
                     onSelectProviderModel={(providerId, modelId, contextWindow) => {
                       providerSwitcher?.onSelect(providerId, modelId, contextWindow);
                       setModelPrefs(rememberComposerRecentModel(pickerScope, { providerId, modelId }));
@@ -1998,10 +2005,8 @@ function contextUsageEqual(
   if (!prev || !next) return false;
   return (
     prev.sessionId === next.sessionId
-    && prev.inputTokens === next.inputTokens
+    && prev.usedTokens === next.usedTokens
     && prev.contextWindow === next.contextWindow
-    && prev.estimated === next.estimated
-    && prev.assumedWindow === next.assumedWindow
   );
 }
 
