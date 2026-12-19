@@ -195,7 +195,7 @@ interface TopTabsProps {
   onCopySession: (sessionId: string) => void;
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow: (sessionId: string) => void;
-  onConvertSessionToWorkspace?: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string, mode?: 'workspace' | 'layout-only') => void;
   onMoveSessionToNewWindow?: (sessionId: string) => void;
   onEditHost?: (host: Host) => void;
   onRenameWorkspace: (workspaceId: string) => void;

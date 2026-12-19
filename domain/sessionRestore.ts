@@ -412,6 +412,7 @@ const restoreWorkspace = (workspace: Workspace, root: WorkspaceNode, sessionIds:
     title: workspace.title,
     root,
     ...(workspace.viewMode === "focus" || workspace.viewMode === "split" ? { viewMode: workspace.viewMode } : {}),
+    ...(workspace.layoutOnly === true ? { layoutOnly: true } : {}),
     ...(workspace.focusedSessionId && sessionIdSet.has(workspace.focusedSessionId)
       ? { focusedSessionId: workspace.focusedSessionId }
       : sessionIds.length > 0
@@ -421,7 +422,7 @@ const restoreWorkspace = (workspace: Workspace, root: WorkspaceNode, sessionIds:
     // Issue #4098 phase 2: the anchor chat id survives restart so the restored
     // workspace re-links its AI chats by id. It cannot be validated here (AI
     // sessions live in a separate store); consumers re-check liveness.
-    ...(typeof workspace.anchorChatId === "string" && workspace.anchorChatId.length > 0
+    ...(workspace.layoutOnly !== true && typeof workspace.anchorChatId === "string" && workspace.anchorChatId.length > 0
       ? { anchorChatId: workspace.anchorChatId }
       : {}),
     ...(workspace.snippetId ? { snippetId: workspace.snippetId } : {}),

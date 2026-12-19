@@ -112,6 +112,25 @@ test('useSessionState issue #4249 scenario 1: repeated close focuses C -> B -> A
   assert.equal(activeTabStore.getActiveTabId(), 'vault');
 });
 
+test('layout-only conversion keeps terminal identities while panes can be added and closed individually', async (t) => {
+  const getState = await mountSessionState(t);
+  let source = '';
+  await act(async () => { source = getState().createLocalTerminal({ shellName: 'Original shell' }); });
+  await act(async () => { getState().convertSessionToWorkspace(source, 'layout-only'); });
+  const [split] = getState().workspaces;
+  assert.equal(split.layoutOnly, true);
+  assert.equal(split.viewMode, 'split');
+  assert.equal(split.focusedSessionId, source);
+  await act(async () => { getState().appendLocalTerminalToWorkspace(split.id, { shellName: 'Second shell' }); });
+  const added = getState().sessions.find(session => session.id !== source)!;
+  assert.ok(added);
+  assert.notEqual(added.id, source);
+  assert.equal(added.workspaceId, split.id);
+  await act(async () => { getState().closeSession(added.id); });
+  assert.deepEqual(getState().sessions.map(session => session.id), [source]);
+  assert.equal(getState().workspaces[0].layoutOnly, true);
+});
+
 for (const rootView of ['vault', 'sftp'] as const) {
   test(`useSessionState issue #4249 scenario 2 (${rootView}): clicking ${rootView} then closing C -> B -> A stays on terminals until last tab`, async (t) => {
     const getState = await mountSessionState(t);
