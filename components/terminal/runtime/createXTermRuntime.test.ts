@@ -1112,3 +1112,19 @@ test("Shift+Enter send-text fallback snapshots prompt sensitivity before the loc
     /broadcastKittyInput\(\s*\{\s*kind: "key",\s*event: kittyEvent,\s*fallbackToLegacy: true,\s*\},\s*false,\s*undefined,\s*sourceSensitivePrompt \? \{ sourceSensitive: true \} : undefined\)/,
   );
 });
+
+test("Win32 synthetic dummy key guard runs at the top of attachCustomKeyEventHandler (#4861)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("./createXTermRuntime.ts", import.meta.url), "utf8");
+
+  const handlerIdx = source.indexOf("term.attachCustomKeyEventHandler((e: KeyboardEvent) => {");
+  assert.ok(handlerIdx >= 0);
+  const head = source.slice(handlerIdx, handlerIdx + 700);
+  assert.match(
+    head,
+    /if \(term\.modes\.win32InputMode && isWin32SyntheticDummyKeyEvent\(e\)\) \{\s*return false;\s*\}/,
+  );
+  const guardIdx = head.indexOf("isWin32SyntheticDummyKeyEvent(e)");
+  const keyUpIdx = source.indexOf('if (e.type === "keyup") {', handlerIdx) - handlerIdx;
+  assert.ok(guardIdx > 0 && guardIdx < keyUpIdx, "dummy key guard must precede both keyup and keydown paths");
+});
