@@ -5,6 +5,7 @@ import {
   formatCertDerFingerprintSha256,
   MAX_RDP_REDIRECTION_HOPS,
   normalizeRdpHostToken,
+  resolveAllowedRdpRedirectHosts,
   resolveRdpRedirectionTransition,
 } from './rdpRedirection';
 
@@ -145,4 +146,94 @@ test('resolveRdpRedirectionTransition enforces hop limit, same-host guard, and n
     currentCredentials: baseCreds,
   });
   assert.equal(empty.ok, false);
+});
+
+test('resolveAllowedRdpRedirectHosts validates against tunnelTargetHost for SSH-tunneled targets and sshHost+loopback for self-tunneled companions', () => {
+  // Direct connection: uses configured RDP hostname.
+  assert.deepEqual(
+    resolveAllowedRdpRedirectHosts({
+      hostname: 'rdp.example.com',
+      hostHostname: 'rdp.example.com',
+      tunnelViaHostSsh: false,
+    }),
+    ['rdp.example.com'],
+  );
+
+  // Tunneled to distinct internal RDP host behind SSH bastion: allows rdp.internal, rejects ssh-gateway.
+  const behindBastion = resolveAllowedRdpRedirectHosts({
+    hostname: 'rdp.internal',
+    hostHostname: 'ssh-gateway.example.com',
+    tunnelViaHostSsh: true,
+  });
+  assert.deepEqual(behindBastion, ['rdp.internal']);
+  assert.deepEqual(
+    checkSameRdpRedirectTarget(behindBastion, { targetFqdn: 'rdp.internal' }),
+    { allowed: true },
+  );
+  assert.deepEqual(
+    checkSameRdpRedirectTarget(behindBastion, { targetFqdn: 'ssh-gateway.example.com' }),
+    { allowed: false, targetLabel: 'ssh-gateway.example.com' },
+  );
+
+  // Tunneled to loopback on the SSH host itself: allows both the SSH host name and loopback.
+  const selfTunneled = resolveAllowedRdpRedirectHosts({
+    hostname: '127.0.0.1',
+    hostHostname: 'ubuntu-desktop.local',
+    tunnelViaHostSsh: true,
+  });
+  assert.deepEqual(selfTunneled, ['ubuntu-desktop.local', '127.0.0.1']);
+  assert.deepEqual(
+    checkSameRdpRedirectTarget(selfTunneled, { targetFqdn: 'ubuntu-desktop.local' }),
+    { allowed: true },
+  );
+  assert.deepEqual(
+    checkSameRdpRedirectTarget(selfTunneled, { targetNetAddress: '127.0.0.1' }),
+    { allowed: true },
+  );
+  assert.deepEqual(
+    checkSameRdpRedirectTarget(selfTunneled, { targetNetAddress: '10.9.9.9' }),
+    { allowed: false, targetLabel: '10.9.9.9' },
+  );
+});
+
+test('chained redirection preserves active handover credentials when subsequent hop only updates sessionId or routing token', () => {
+  const hop1 = resolveRdpRedirectionTransition({
+    event: {
+      sessionId: 0,
+      loadBalanceInfo: 'Cookie: msts=111111\r\n',
+      username: 'grd-handover-user',
+      passwordText: 'otp-secret',
+    },
+    currentHopCount: 0,
+    originalHostname: '192.168.242.142',
+    currentCredentials: {
+      username: 'alice',
+      password: 'original-password',
+      domain: 'CORP',
+    },
+  });
+  assert.equal(hop1.ok, true);
+  if ('error' in hop1) return;
+
+  const hop2 = resolveRdpRedirectionTransition({
+    event: {
+      sessionId: 7,
+      loadBalanceInfo: 'Cookie: msts=222222\r\n',
+    },
+    currentHopCount: hop1.redirection.hopCount,
+    originalHostname: '192.168.242.142',
+    currentCredentials: {
+      username: hop1.redirection.username,
+      password: hop1.redirection.password,
+      domain: hop1.redirection.domain,
+    },
+  });
+  assert.equal(hop2.ok, true);
+  if ('error' in hop2) return;
+  assert.equal(hop2.redirection.hopCount, 2);
+  assert.equal(hop2.redirection.sessionId, 7);
+  assert.equal(hop2.redirection.loadBalanceInfo, 'Cookie: msts=222222\r\n');
+  assert.equal(hop2.redirection.username, 'grd-handover-user');
+  assert.equal(hop2.redirection.password, 'otp-secret');
+  assert.equal(hop2.redirection.domain, '');
 });

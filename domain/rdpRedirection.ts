@@ -65,8 +65,45 @@ export function normalizeRdpHostToken(raw: string): string {
   return value.toLowerCase().replace(/\.$/, '');
 }
 
+function isLoopbackHost(normalized: string): boolean {
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
+}
+
+/**
+ * Resolves the allowed same-target hostnames for RDP server redirection checks.
+ *
+ * - Direct connections compare against the configured RDP target (`spec.hostname`).
+ * - SSH-tunneled companion sessions targeting a distinct host behind the bastion
+ *   (`tunnelTargetHost` != loopback) compare against that RDP target (`spec.hostname`),
+ *   not the SSH bastion (`spec.hostHostname`).
+ * - SSH-tunneled companion sessions targeting loopback on the SSH host itself
+ *   allow matching either the SSH host (`spec.hostHostname`) or the loopback target.
+ */
+export function resolveAllowedRdpRedirectHosts(spec: {
+  hostname: string;
+  hostHostname?: string;
+  tunnelViaHostSsh?: boolean;
+}): string[] {
+  const target = spec.hostname?.trim() || '';
+  const sshHost = spec.hostHostname?.trim() || '';
+  if (!spec.tunnelViaHostSsh) {
+    const primary = target || sshHost;
+    return primary ? [primary] : [];
+  }
+  const normalizedTarget = normalizeRdpHostToken(target);
+  if (normalizedTarget && !isLoopbackHost(normalizedTarget)) {
+    return [target];
+  }
+  const hosts: string[] = [];
+  if (sshHost) hosts.push(sshHost);
+  if (target && normalizeRdpHostToken(target) !== normalizeRdpHostToken(sshHost)) {
+    hosts.push(target);
+  }
+  return hosts;
+}
+
 export function checkSameRdpRedirectTarget(
-  originalHostname: string,
+  originalHostname: string | readonly string[],
   event: Pick<
     RdpServerRedirectionEvent,
     'targetNetAddress' | 'targetFqdn' | 'targetNetbiosName' | 'targetNetAddresses'
@@ -90,23 +127,28 @@ export function checkSameRdpRedirectTarget(
     return { allowed: true };
   }
 
-  const normalizedOriginal = normalizeRdpHostToken(originalHostname);
-  if (!normalizedOriginal) {
+  const rawOriginals = Array.isArray(originalHostname) ? originalHostname : [originalHostname];
+  const normalizedOriginals = rawOriginals
+    .map((h) => normalizeRdpHostToken(h))
+    .filter(Boolean);
+  if (normalizedOriginals.length === 0) {
     return { allowed: false, targetLabel: candidates[0] };
   }
 
   for (const candidate of candidates) {
     const normalizedCandidate = normalizeRdpHostToken(candidate);
     if (!normalizedCandidate) continue;
-    if (normalizedCandidate === normalizedOriginal) {
-      return { allowed: true };
-    }
-    // Match short NetBIOS name against an FQDN original host (e.g. "server" vs "server.corp.local").
-    if (
-      !normalizedCandidate.includes('.')
-      && normalizedOriginal.startsWith(`${normalizedCandidate}.`)
-    ) {
-      return { allowed: true };
+    for (const normalizedOriginal of normalizedOriginals) {
+      if (normalizedCandidate === normalizedOriginal) {
+        return { allowed: true };
+      }
+      // Match short NetBIOS name against an FQDN original host (e.g. "server" vs "server.corp.local").
+      if (
+        !normalizedCandidate.includes('.')
+        && normalizedOriginal.startsWith(`${normalizedCandidate}.`)
+      ) {
+        return { allowed: true };
+      }
     }
   }
 
@@ -116,7 +158,7 @@ export function checkSameRdpRedirectTarget(
 export function resolveRdpRedirectionTransition(args: {
   event: RdpServerRedirectionEvent;
   currentHopCount: number;
-  originalHostname: string;
+  originalHostname: string | readonly string[];
   currentCredentials: { username: string; password: string; domain: string };
   targetCertFingerprint?: string;
 }): RdpRedirectionTransitionResult {

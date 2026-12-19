@@ -64,6 +64,8 @@ test('RemoteDesktopPane wires ephemeral RDP server redirection into RdpCanvasVie
   assert.match(source, /redirectedSessionId=\{activeRedirection\?\.sessionId\}/);
   assert.match(source, /redirectionPasswordCookie=\{activeRedirection\?\.passwordCookie\}/);
   assert.match(source, /extraKnownCertFingerprints: currentRedirection\?\.targetCertFingerprint/);
+  assert.match(source, /originalHostname: resolveAllowedRdpRedirectHosts\(spec\)/);
+  assert.match(source, /const currentCreds = activeRedirectionRef\.current/);
   assert.match(source, /const handleReconnect = useCallback\(\(\) => \{\s*clearActiveRedirection\(\);/);
   assert.match(source, /const handleDisconnect = useCallback\(\(\) => \{\s*clearActiveRedirection\(\);/);
 });

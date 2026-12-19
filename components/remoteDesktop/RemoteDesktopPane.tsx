@@ -22,6 +22,7 @@ import {
 } from '../../domain/remoteDesktopRecording';
 import {
   formatCertDerFingerprintSha256,
+  resolveAllowedRdpRedirectHosts,
   resolveRdpRedirectionTransition,
   type RdpActiveRedirection,
   type RdpServerRedirectionEvent,
@@ -1392,11 +1393,19 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 
         if (redirectGenerationRef.current !== generation) return;
 
+        const currentCreds = activeRedirectionRef.current
+          ? {
+              username: activeRedirectionRef.current.username,
+              password: activeRedirectionRef.current.password,
+              domain: activeRedirectionRef.current.domain,
+            }
+          : credentialsRef.current;
+
         const transition = resolveRdpRedirectionTransition({
           event,
           currentHopCount: redirectionHopCountRef.current,
-          originalHostname: spec.hostHostname || spec.hostname,
-          currentCredentials: credentialsRef.current,
+          originalHostname: resolveAllowedRdpRedirectHosts(spec),
+          currentCredentials: currentCreds,
           targetCertFingerprint,
         });
 
@@ -1414,7 +1423,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         setConnectAttempt((n) => n + 1);
       })();
     },
-    [clearActiveRedirection, spec.hostHostname, spec.hostname, updateStatus],
+    [clearActiveRedirection, spec, updateStatus],
   );
 
   const handleToggleKeyboardGrab = useCallback(() => {
