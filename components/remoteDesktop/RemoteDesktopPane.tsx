@@ -1431,6 +1431,13 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     applyKeyboardGrab(next);
   }, [applyKeyboardGrab, keyboardGrabActive]);
 
+  // Clicking into the remote content switches the shortcut mode to Remote,
+  // matching desktop RDP clients: keyboard focus follows the click.
+  const handleRequestKeyboardGrab = useCallback(() => {
+    if (status !== 'connected' || viewOnly || !isVisible || keyboardGrabActive) return;
+    applyKeyboardGrab(true);
+  }, [applyKeyboardGrab, isVisible, keyboardGrabActive, status, viewOnly]);
+
   const handleSendSpecialKey = useCallback((id: RemoteDesktopSpecialKeyId) => {
     canvasHandleRef.current?.sendSpecialKey(id);
     canvasHandleRef.current?.focusInput?.();
@@ -2029,6 +2036,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             mapCmdToCtrl={mapCmdToCtrl}
             keyboardGrabActive={keyboardGrabActive}
             onRequestReleaseGrab={releaseKeyboardGrab}
+            onRequestKeyboardGrab={handleRequestKeyboardGrab}
             onConnected={handleVncConnected}
             onCapabilitiesChange={handleVncCapabilitiesChange}
             onDesktopResize={handleDesktopResize}
@@ -2072,6 +2080,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             onDisplayControlCaps={handleDisplayControlCaps}
             onFpsChange={handleFpsChange}
             onRequestReleaseGrab={releaseKeyboardGrab}
+            onRequestKeyboardGrab={handleRequestKeyboardGrab}
             onConnected={handleRdpConnected}
             onDesktopResize={handleDesktopResize}
             onRemoteClipboardFilesChange={handleRemoteClipboardFilesChange}

@@ -95,6 +95,7 @@ export interface VncCanvasViewProps {
   mapCmdToCtrl?: boolean;
   keyboardGrabActive: boolean;
   onRequestReleaseGrab: () => void;
+  onRequestKeyboardGrab?: () => void;
   onConnected: (info: {
     width: number;
     height: number;
@@ -205,6 +206,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       mapCmdToCtrl = false,
       keyboardGrabActive,
       onRequestReleaseGrab,
+      onRequestKeyboardGrab,
       onConnected,
       onCapabilitiesChange,
       onDesktopResize,
@@ -267,6 +269,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       onError,
       onDisconnected,
       onRequestReleaseGrab,
+      onRequestKeyboardGrab,
     });
     callbacksRef.current = {
       onConnected,
@@ -278,6 +281,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       onError,
       onDisconnected,
       onRequestReleaseGrab,
+      onRequestKeyboardGrab,
     };
 
     const propsRef = useRef({
@@ -1286,6 +1290,9 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       (e: React.MouseEvent<HTMLCanvasElement>) => {
         focusInput();
         if (propsRef.current.viewOnly) return;
+        // Clicking into the remote content means the user is working in it:
+        // switch the shortcut mode from Local to Remote automatically.
+        callbacksRef.current.onRequestKeyboardGrab?.();
         e.preventDefault();
         if (pointerRafRef.current !== null) {
           window.cancelAnimationFrame(pointerRafRef.current);

@@ -354,6 +354,7 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
   const renderer = await createDomRenderer(env.document);
   const handleRef = React.createRef<RemoteDesktopCanvasHandle>();
   let releaseGrabCount = 0;
+  let grabRequestCount = 0;
   const inputLog: string[] = [];
   let onConnected!: () => void;
   const connected = new Promise<void>((resolve) => { onConnected = resolve; });
@@ -391,6 +392,7 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
           audioVolume={0}
           keyboardGrabActive={false}
           onRequestReleaseGrab={() => { releaseGrabCount += 1; }}
+          onRequestKeyboardGrab={() => { grabRequestCount += 1; }}
           onConnected={() => {}}
           onDesktopResize={() => {}}
           onError={() => {}}
@@ -442,6 +444,26 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
         }));
         assert.deepEqual(inputLog, ['sync', 'input', 'input', 'input'], `keyboard grab: ${keyboardGrabActive}`);
       }
+    });
+    await t.test('clicking the remote canvas requests Remote shortcut mode, not the letterbox or view-only', async () => {
+      await renderRdp({ keyboardGrabActive: false });
+      grabRequestCount = 0;
+      await dispatchDomEvent(container, new env.window.MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, button: 0,
+      }));
+      assert.equal(grabRequestCount, 0, 'letterbox click must not switch modes');
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, button: 0,
+      }));
+      assert.equal(grabRequestCount, 1, 'remote canvas click should request Remote mode');
+
+      grabRequestCount = 0;
+      await renderRdp({ keyboardGrabActive: false, viewOnly: true });
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, button: 0,
+      }));
+      assert.equal(grabRequestCount, 0, 'view-only canvas click must not switch modes');
+      await renderRdp({ keyboardGrabActive: false });
     });
     await renderRdp({ keyboardGrabActive: false });
 
