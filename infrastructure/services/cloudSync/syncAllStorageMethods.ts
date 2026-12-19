@@ -170,6 +170,14 @@ interface PersistedPendingRollbackMarker {
   anchorCleanupPending?: boolean;
 }
 
+function pendingRollbackMarkerKey(
+  marker: { writtenSyncedAt: number; writtenWriteTag?: string },
+): string {
+  return marker.writtenWriteTag
+    ? `${marker.writtenSyncedAt}:${marker.writtenWriteTag}`
+    : String(marker.writtenSyncedAt);
+}
+
 function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMarker[] {
   let value = raw;
   if (typeof value === 'string') {
@@ -189,7 +197,7 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
     markers?: unknown;
   };
   const candidates = Array.isArray(record.markers) ? record.markers : [record];
-  const bySyncedAt = new Map<number, PersistedPendingRollbackMarker>();
+  const byKey = new Map<string, PersistedPendingRollbackMarker>();
   for (const item of candidates) {
     if (!item || typeof item !== 'object') continue;
     const entry = item as {
@@ -200,7 +208,7 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
       anchorCleanupPending?: unknown;
     };
     if (typeof entry.writtenSyncedAt !== 'number') continue;
-    bySyncedAt.set(entry.writtenSyncedAt, {
+    const parsed: PersistedPendingRollbackMarker = {
       writtenSyncedAt: entry.writtenSyncedAt,
       ...(typeof entry.writtenWriteTag === 'string' && entry.writtenWriteTag.length > 0
         ? { writtenWriteTag: entry.writtenWriteTag }
@@ -208,26 +216,25 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
       hasPrevBase: typeof entry.hasPrevBase === 'boolean' ? entry.hasPrevBase : undefined,
       prevSyncedAt: typeof entry.prevSyncedAt === 'number' || entry.prevSyncedAt === null ? entry.prevSyncedAt : undefined,
       ...(entry.anchorCleanupPending === true ? { anchorCleanupPending: true } : {}),
-    });
+    };
+    byKey.set(pendingRollbackMarkerKey(parsed), parsed);
   }
-  return Array.from(bySyncedAt.values());
+  return Array.from(byKey.values());
 }
 
 function mergePendingRollbackMarker(
   existing: readonly PersistedPendingRollbackMarker[],
   incoming: PersistedPendingRollbackMarker,
 ): PersistedPendingRollbackMarker[] {
-  const prior = existing.find((m) => m.writtenSyncedAt === incoming.writtenSyncedAt);
+  const incomingKey = pendingRollbackMarkerKey(incoming);
+  const prior = existing.find((m) => pendingRollbackMarkerKey(m) === incomingKey);
   const nextEntry: PersistedPendingRollbackMarker = {
     ...incoming,
-    ...(prior?.writtenWriteTag && !incoming.writtenWriteTag
-      ? { writtenWriteTag: prior.writtenWriteTag }
-      : {}),
     ...(prior?.anchorCleanupPending === true && incoming.anchorCleanupPending !== true
       ? { anchorCleanupPending: true }
       : {}),
   };
-  const merged = existing.filter((m) => m.writtenSyncedAt !== incoming.writtenSyncedAt);
+  const merged = existing.filter((m) => pendingRollbackMarkerKey(m) !== incomingKey);
   merged.push(nextEntry);
   if (merged.length > MAX_PENDING_ROLLBACK_MARKERS) {
     return merged.slice(merged.length - MAX_PENDING_ROLLBACK_MARKERS);
@@ -313,11 +320,18 @@ async function clearPendingRollback(
   manager: any,
   provider: CloudProvider,
   expectedWrittenSyncedAt?: number,
-  options?: { clearAnchorPending?: boolean },
+  options?: { clearAnchorPending?: boolean; expectedWriteTag?: string },
 ): Promise<void> {
   const clearAnchorPending = options?.clearAnchorPending === true;
+  const expectedWriteTag = options?.expectedWriteTag;
+  const matchesWriteIdentity = (marker: { writtenSyncedAt: number; writtenWriteTag?: string }): boolean => {
+    if (marker.writtenSyncedAt !== expectedWrittenSyncedAt) return false;
+    return expectedWriteTag
+      ? marker.writtenWriteTag === expectedWriteTag
+      : !marker.writtenWriteTag;
+  };
   const shouldRemovePersisted = (marker: PersistedPendingRollbackMarker): boolean => (
-    marker.writtenSyncedAt === expectedWrittenSyncedAt
+    matchesWriteIdentity(marker)
     && (clearAnchorPending || marker.anchorCleanupPending !== true)
   );
   const currentPending = manager.pendingCancellationRollbacks instanceof Map
@@ -325,7 +339,13 @@ async function clearPendingRollback(
     : undefined;
   if (
     expectedWrittenSyncedAt === undefined
-    || currentPending?.writtenBase.syncedAt === expectedWrittenSyncedAt
+    || (
+      currentPending
+      && matchesWriteIdentity({
+        writtenSyncedAt: currentPending.writtenBase.syncedAt,
+        writtenWriteTag: currentPending.writtenWriteTag ?? getWrittenSyncBaseTag(currentPending.writtenBase, provider),
+      })
+    )
   ) {
     manager.pendingCancellationRollbacks?.delete(provider);
   }
@@ -393,7 +413,7 @@ async function readPersistedPendingRollbackMarkers(
   provider: CloudProvider,
 ): Promise<PersistedPendingRollbackMarker[]> {
   const storageKey = pendingRollbackStorageKey(provider);
-  const bySyncedAt = new Map<number, PersistedPendingRollbackMarker>();
+  const byKey = new Map<string, PersistedPendingRollbackMarker>();
 
   if (isSyncBlobIdbAvailable()) {
     // Do NOT swallow IndexedDB read failures: if localStorage was full, the
@@ -401,29 +421,21 @@ async function readPersistedPendingRollbackMarkers(
     // closed rather than reporting confirmed absence.
     const encoded = await idbGetSyncBlob(storageKey);
     for (const marker of parsePendingRollbackMarkers(encoded)) {
-      bySyncedAt.set(marker.writtenSyncedAt, marker);
+      byKey.set(pendingRollbackMarkerKey(marker), marker);
     }
   }
 
   for (const marker of parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey))) {
-    const existing = bySyncedAt.get(marker.writtenSyncedAt);
+    const key = pendingRollbackMarkerKey(marker);
+    const existing = byKey.get(key);
     if (!existing) {
-      bySyncedAt.set(marker.writtenSyncedAt, marker);
-    } else {
-      const merged: PersistedPendingRollbackMarker = {
-        ...existing,
-        ...(marker.writtenWriteTag && !existing.writtenWriteTag
-          ? { writtenWriteTag: marker.writtenWriteTag }
-          : {}),
-        ...(marker.anchorCleanupPending === true && existing.anchorCleanupPending !== true
-          ? { anchorCleanupPending: true }
-          : {}),
-      };
-      bySyncedAt.set(marker.writtenSyncedAt, merged);
+      byKey.set(key, marker);
+    } else if (marker.anchorCleanupPending === true && existing.anchorCleanupPending !== true) {
+      byKey.set(key, { ...existing, anchorCleanupPending: true });
     }
   }
 
-  return Array.from(bySyncedAt.values());
+  return Array.from(byKey.values());
 }
 
 /**
@@ -528,7 +540,10 @@ export async function rollbackCancelledProviderBaseImpl(
     resourceId,
   );
   if (!matchesRollback()) {
-    await clearPendingRollback(this, provider, writtenBase.syncedAt, { clearAnchorPending: true });
+    await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+      clearAnchorPending: true,
+      expectedWriteTag: writtenWriteTag,
+    });
     return { ok: true };
   }
 
@@ -542,11 +557,17 @@ export async function rollbackCancelledProviderBaseImpl(
         this.removeFromStorage?.(convKey);
       }
       this.clearSyncAnchor?.(provider);
-      await clearPendingRollback(this, provider, writtenBase.syncedAt, { clearAnchorPending: true });
+      await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+        clearAnchorPending: true,
+        expectedWriteTag: writtenWriteTag,
+      });
       return { ok: true };
     } catch (anchorError) {
       if (!matchesRollback()) {
-        await clearPendingRollback(this, provider, writtenBase.syncedAt, { clearAnchorPending: true });
+        await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+          clearAnchorPending: true,
+          expectedWriteTag: writtenWriteTag,
+        });
         return { ok: true };
       }
       await recordPendingRollback(this, provider, {
@@ -607,7 +628,9 @@ export async function rollbackCancelledProviderBaseImpl(
 
   const isOwnedByCancelledRun = matchesWrittenIdentity(currentBase, inspectedRaw);
   if (!isOwnedByCancelledRun) {
-    await clearPendingRollback(this, provider, writtenBase.syncedAt);
+    await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+      expectedWriteTag: writtenWriteTag,
+    });
     return { ok: true };
   }
 
@@ -685,11 +708,17 @@ export async function rollbackCancelledProviderBaseImpl(
         baselineUpdated = true;
       });
     }
-    await clearPendingRollback(this, provider, writtenBase.syncedAt, { clearAnchorPending: true });
+    await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+      clearAnchorPending: true,
+      expectedWriteTag: writtenWriteTag,
+    });
     return { ok: true };
   } catch (restoreError) {
     if (!matchesRollback()) {
-      await clearPendingRollback(this, provider, writtenBase.syncedAt, { clearAnchorPending: true });
+      await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+        clearAnchorPending: true,
+        expectedWriteTag: writtenWriteTag,
+      });
       return { ok: true };
     }
     if (baselineUpdated) {
@@ -724,7 +753,9 @@ export async function rollbackCancelledProviderBaseImpl(
       }
       const stillOwnedByCancelledRun = matchesWrittenIdentity(latestBase, latestRaw);
       if (!stillOwnedByCancelledRun) {
-        await clearPendingRollback(this, provider, writtenBase.syncedAt);
+        await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+          expectedWriteTag: writtenWriteTag,
+        });
         return { ok: true };
       }
       if (prevBase || (key && inspectedRaw)) {
@@ -736,7 +767,10 @@ export async function rollbackCancelledProviderBaseImpl(
       await clearProviderMergeStateStrict(this, provider, () => {
         baselineUpdated = true;
       });
-      await clearPendingRollback(this, provider, writtenBase.syncedAt, { clearAnchorPending: true });
+      await clearPendingRollback(this, provider, writtenBase.syncedAt, {
+        clearAnchorPending: true,
+        expectedWriteTag: writtenWriteTag,
+      });
       return { ok: true };
     } catch (recoveryError) {
       await recordPendingRollback(this, provider, {
@@ -811,7 +845,10 @@ export async function reconcilePendingCancellationRollbackImpl(
       }
       this.clearSyncAnchor?.(provider);
       for (const marker of anchorCleanupMarkers) {
-        await clearPendingRollback(this, provider, marker.writtenSyncedAt, { clearAnchorPending: true });
+        await clearPendingRollback(this, provider, marker.writtenSyncedAt, {
+          clearAnchorPending: true,
+          expectedWriteTag: marker.writtenWriteTag,
+        });
       }
       continue;
     }
@@ -843,7 +880,9 @@ export async function reconcilePendingCancellationRollbackImpl(
 
     if (!persistedMarker) {
       for (const stale of persistedMarkers) {
-        await clearPendingRollback(this, provider, stale.writtenSyncedAt);
+        await clearPendingRollback(this, provider, stale.writtenSyncedAt, {
+          expectedWriteTag: stale.writtenWriteTag,
+        });
       }
       // Loop to re-read both stores in case a peer window recorded a new
       // recovery marker concurrently while we checked the baseline.
@@ -895,7 +934,9 @@ export async function reconcilePendingCancellationRollbackImpl(
           });
         } catch (casError) {
           if (!(await isPersistedMarkerStillCurrent())) {
-            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
+            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+              expectedWriteTag: persistedMarker.writtenWriteTag,
+            });
             // Re-read both stores on next round to catch any new marker recorded
             // alongside the peer window's baseline change.
             continue;
@@ -924,7 +965,9 @@ export async function reconcilePendingCancellationRollbackImpl(
       } else {
         const latestBase = await readSyncBaseStrict(this, provider);
         if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
-          await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
+          await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+            expectedWriteTag: persistedMarker.writtenWriteTag,
+          });
           continue;
         }
         let baselineCleared = false;
@@ -996,7 +1039,9 @@ export async function reconcilePendingCancellationRollbackImpl(
             // Peer window committed a different baseline while we loaded
             // snapshots; prune this superseded marker and re-read both stores
             // on the next round so any newly recorded marker is reconciled.
-            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
+            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+              expectedWriteTag: persistedMarker.writtenWriteTag,
+            });
             continue;
           }
           throw casError;
@@ -1005,14 +1050,19 @@ export async function reconcilePendingCancellationRollbackImpl(
       } else {
         const latestBase = await readSyncBaseStrict(this, provider);
         if (!latestBase || latestBase.syncedAt !== persistedMarker.writtenSyncedAt) {
-          await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt);
+          await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+            expectedWriteTag: persistedMarker.writtenWriteTag,
+          });
           continue;
         }
         await this.saveSyncBase(matchingSnapshot.payload, provider);
         await finalizeAnchorInvalidation();
       }
     }
-    await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, { clearAnchorPending: true });
+    await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
+      clearAnchorPending: true,
+      expectedWriteTag: persistedMarker.writtenWriteTag,
+    });
   }
 
   throw new Error(

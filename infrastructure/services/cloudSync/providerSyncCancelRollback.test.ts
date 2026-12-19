@@ -1384,6 +1384,90 @@ test("rollbackCancelledProviderBaseImpl still reconciles after same-account OAut
   assert.deepEqual(restored?.hosts, prevBase.hosts);
 });
 
+test("reconcilePendingCancellationRollbackImpl preserves and reconciles Window B's rollback marker sharing syncedAt with Window A's retired stale rollback", async (t) => {
+  const { loadSyncSnapshotsImpl, saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const prevBase = { ...payload("ancestral-100"), syncedAt: 100 };
+  const revisionA = { ...payload("cloud-rev-200"), syncedAt: 200 };
+  const revisionB = { ...payload("cloud-rev-200"), syncedAt: 200 };
+  const connection = { provider: "github", status: "connected", resourceId: "gist-1" };
+  const sharedKv = new Map<string, unknown>();
+  let anchorClearedCount = 0;
+
+  const makeWindow = (unlocked: boolean) => ({
+    state: {
+      securityState: unlocked ? "UNLOCKED" : "LOCKED",
+      unlockedKey: unlocked ? { derivedKey } : null,
+      providers: { github: connection },
+    },
+    clearSyncAnchor: () => { anchorClearedCount += 1; },
+    loadSyncSnapshots(provider?: CloudProvider) {
+      return loadSyncSnapshotsImpl.call(this, provider);
+    },
+    loadFromStorage: (key: string) => sharedKv.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { sharedKv.set(key, value); },
+    removeFromStorage: (key: string) => { sharedKv.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    syncSnapshotsKey: (provider: string) => "snaps:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  });
+
+  // 1. Seed ancestral baseline; Window A writes revisionA (tag T_A) and defers rollback.
+  const windowA = makeWindow(true);
+  await saveSyncBaseImpl.call(windowA as never, prevBase, "github");
+  await saveSyncBaseImpl.call(windowA as never, revisionA, "github");
+  windowA.state.securityState = "LOCKED";
+  windowA.state.unlockedKey = null;
+  const deferredA = await rollbackCancelledProviderBaseImpl.call(windowA as never, {
+    provider: "github",
+    prevBase,
+    writtenBase: revisionA,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
+  assert.equal(deferredA.ok, false);
+
+  // 2. Window B recovers A's deferred rollback, then writes revisionB (same
+  //    syncedAt=200, new tag T_B) and defers its own rollback on lock.
+  const windowB = makeWindow(true);
+  await reconcilePendingCancellationRollbackImpl.call(windowB as never, "github");
+  await saveSyncBaseImpl.call(windowB as never, revisionB, "github");
+  windowB.state.securityState = "LOCKED";
+  windowB.state.unlockedKey = null;
+  const deferredB = await rollbackCancelledProviderBaseImpl.call(windowB as never, {
+    provider: "github",
+    prevBase,
+    writtenBase: revisionB,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
+  assert.equal(deferredB.ok, false);
+  const clearsBeforeWindowARetry = anchorClearedCount;
+
+  // 3. Window A unlocks and reconciles: retiring its stale in-memory T_A entry
+  //    must NOT delete Window B's T_B marker, so Window A immediately reconciles
+  //    B's unapplied baseline back to prevBase and invalidates the anchor.
+  windowA.state.securityState = "UNLOCKED";
+  windowA.state.unlockedKey = { derivedKey };
+  await reconcilePendingCancellationRollbackImpl.call(windowA as never, "github");
+  const restored = await loadSyncBaseImpl.call(windowA as never, "github");
+  assert.equal(restored?.syncedAt, 100, "Window B's unapplied baseline must be rolled back to prevBase");
+  assert.deepEqual(restored?.hosts, prevBase.hosts);
+  assert.equal(anchorClearedCount, clearsBeforeWindowARetry + 1);
+  assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
+});
+
+
 
 
 
