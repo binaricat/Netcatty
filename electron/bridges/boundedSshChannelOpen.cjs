@@ -175,6 +175,7 @@ async function openBoundedSshShell(sshClient, windowOptions, shellOptions, optio
     : retryStartedAt + rateLimitRetryTimeoutMs;
   let attempt = 0;
   let lastRateLimitError = null;
+  let integrate = options.sshShellIntegration === true;
 
   for (;;) {
     const attemptStartedAt = nowFn();
@@ -201,7 +202,11 @@ async function openBoundedSshShell(sshClient, windowOptions, shellOptions, optio
     try {
       return await openBoundedSshChannel(
         sshClient,
-        (callback) => sshClient.shell(windowOptions, shellOptions, callback),
+        (callback) => {
+          if (!integrate) return sshClient.shell(windowOptions, shellOptions, callback);
+          const { buildShellIntegrationCommand } = require("./sshBridge/shellIntegration.cjs");
+          return sshClient.exec(buildShellIntegrationCommand(), { ...shellOptions, pty: windowOptions }, callback);
+        },
         {
           ...options,
           timeoutMs: attemptTimeoutMs,
@@ -219,6 +224,12 @@ async function openBoundedSshShell(sshClient, windowOptions, shellOptions, optio
         && lastRateLimitError
       ) {
         throw lastRateLimitError;
+      }
+      // ssh2 reports a rejected exec request before any process starts.
+      // Never retry an accepted exec, a timed-out open or a lost connection.
+      if (integrate && error?.message === "Unable to exec" && !options.signal?.aborted) {
+        integrate = false;
+        continue;
       }
       if (!isSshChannelOpenRateLimitedError(error) || options.signal?.aborted) {
         throw error;

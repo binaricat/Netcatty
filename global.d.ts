@@ -178,6 +178,7 @@ declare global {
     reuseExactSessionOnly?: boolean;
     // Skip POSIX process discovery when copying a network-device session.
     skipShellPidDiscovery?: boolean;
+    sshShellIntegration?: boolean;
     /**
      * When false, terminal/SFTP opens must dial a fresh SSH connection and
      * must not borrow a live, parked, or in-flight registry transport. Used by
