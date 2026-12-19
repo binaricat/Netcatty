@@ -1093,8 +1093,7 @@ export const CloudSyncSettings: React.FC<CloudSyncSettingsProps> = (props) => {
     // so users don't have to manage a separate LOCKED screen.
     if (securityState === 'NO_KEY') {
         return (
-            <div className="space-y-6">
-                <GatekeeperScreen onSetupComplete={() => { }} />
+            <GatekeeperScreen>
                 {/* The master key is not configured yet. Expose the backup
                     history for diagnostic purposes but refuse restores: the
                     vault encryption layer can't re-protect the restored
@@ -1103,7 +1102,7 @@ export const CloudSyncSettings: React.FC<CloudSyncSettingsProps> = (props) => {
                     onApplyPayload={props.onApplyPayload}
                     restoreDisabledReason="no-master-key"
                 />
-            </div>
+            </GatekeeperScreen>
         );
     }
 

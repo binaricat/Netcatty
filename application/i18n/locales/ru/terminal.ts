@@ -368,6 +368,8 @@ export const ruTerminalMessages: Messages = {
   'cloudSync.gate.title': 'Синхронизация с end-to-end шифрованием',
   'cloudSync.gate.desc':
     'Ваши данные шифруются локально перед синхронизацией. Облачные провайдеры никогда не видят ваши данные в открытом виде. Задайте мастер-ключ, чтобы включить безопасную синхронизацию.',
+  'cloudSync.gate.start': 'Настроить мастер-ключ',
+  'cloudSync.gate.intro': 'Защитите хосты, ключи и скрипты перед синхронизацией между устройствами.',
   'cloudSync.gate.masterKey': 'Мастер-ключ',
   'cloudSync.gate.confirmMasterKey': 'Подтвердите мастер-ключ',
   'cloudSync.gate.placeholder': 'Введите надёжный пароль',

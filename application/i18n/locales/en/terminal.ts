@@ -348,6 +348,8 @@ export const enTerminalMessages: Messages = {
   'cloudSync.gate.title': 'End-to-End Encrypted Sync',
   'cloudSync.gate.desc':
     'Your data is encrypted locally before syncing. Cloud providers never see your plaintext data. Set a master key to enable secure sync.',
+  'cloudSync.gate.start': 'Set up master key',
+  'cloudSync.gate.intro': 'Protect your hosts, keys and scripts before syncing them across devices.',
   'cloudSync.gate.masterKey': 'Master Key',
   'cloudSync.gate.confirmMasterKey': 'Confirm Master Key',
   'cloudSync.gate.placeholder': 'Enter a strong password',

@@ -348,6 +348,8 @@ export const esTerminalMessages: Messages = {
   'cloudSync.gate.title': 'Sincronización cifrada de extremo a extremo',
   'cloudSync.gate.desc':
     'Tus datos se cifran localmente antes de sincronizarse. Los proveedores de la nube nunca ven tus datos en texto plano. Configura una clave maestra para habilitar la sincronización segura.',
+  'cloudSync.gate.start': 'Configurar clave maestra',
+  'cloudSync.gate.intro': 'Protege tus servidores, claves y scripts antes de sincronizarlos entre dispositivos.',
   'cloudSync.gate.masterKey': 'Clave maestra',
   'cloudSync.gate.confirmMasterKey': 'Confirmar clave maestra',
   'cloudSync.gate.placeholder': 'Ingresa una contraseña segura',

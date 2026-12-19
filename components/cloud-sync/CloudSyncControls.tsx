@@ -22,7 +22,10 @@ import {
     Loader2,
     RefreshCw,
     Settings,
-    Shield,
+    ChevronDown,
+    FolderLock,
+    KeyRound,
+    Lock,
     ShieldCheck,
     X,
 } from 'lucide-react';
@@ -119,10 +122,47 @@ export const StatusDot: React.FC<StatusDotProps> = ({ status, className }) => {
 // ============================================================================
 
 interface GatekeeperScreenProps {
-    onSetupComplete: () => void;
+    children: React.ReactNode;
 }
 
-export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupComplete }) => {
+export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ children }) => {
+    const { t } = useI18n();
+    const [settingUp, setSettingUp] = useState(false);
+    const [showBackups, setShowBackups] = useState(false);
+
+    // Unmount the form on cancel so drafts and password visibility are discarded.
+    if (settingUp) return <MasterKeyForm onCancel={() => setSettingUp(false)} />;
+
+    return (
+        <div className="space-y-6">
+            <div className="flex flex-col items-center px-4 py-11 text-center">
+                <div className="relative mb-5 flex size-20 items-center justify-center rounded-full bg-primary/10 text-primary">
+                    <Cloud size={44} strokeWidth={1.7} />
+                    <span className="absolute bottom-0 right-0 flex size-8 items-center justify-center rounded-xl border-2 border-background bg-primary text-primary-foreground">
+                        <Lock size={16} />
+                    </span>
+                </div>
+                <h2 className="mb-2 text-xl font-semibold">{t('cloudSync.gate.title')}</h2>
+                <p className="mb-6 max-w-[400px] text-sm text-muted-foreground">{t('cloudSync.gate.intro')}</p>
+                <Button className="gap-2" onClick={() => setSettingUp(true)}>
+                    <KeyRound size={16} />
+                    {t('cloudSync.gate.start')}
+                </Button>
+            </div>
+            <div className="space-y-3">
+                <Button variant="outline" className="w-full gap-2" aria-expanded={showBackups}
+                    onClick={() => setShowBackups(open => !open)}>
+                    <FolderLock size={17} className="text-primary" />
+                    {t('cloudSync.localBackups.title')}
+                    <ChevronDown size={16} className={cn('transition-transform', !showBackups && '-rotate-90')} />
+                </Button>
+                {showBackups && children}
+            </div>
+        </div>
+    );
+};
+
+const MasterKeyForm: React.FC<{ onCancel: () => void }> = ({ onCancel }) => {
     const { t } = useI18n();
     const { setupMasterKey } = useCloudSync();
     const [password, setPassword] = useState('');
@@ -151,7 +191,7 @@ export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupCompl
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!canSubmit) return;
+        if (!canSubmit || isLoading) return;
 
         setIsLoading(true);
         setError(null);
@@ -159,7 +199,6 @@ export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupCompl
         try {
             await setupMasterKey(password, confirmPassword);
             toast.success(t('cloudSync.gate.enabledToast'));
-            onSetupComplete();
         } catch (err) {
             setError(err instanceof Error ? err.message : t('cloudSync.gate.setupFailed'));
         } finally {
@@ -168,21 +207,15 @@ export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupCompl
     };
 
     return (
-        <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
-            <div className="w-20 h-20 rounded-full bg-primary/10 flex items-center justify-center mb-6">
-                <Shield className="w-10 h-10 text-primary" />
-            </div>
-
-            <h2 className="text-xl font-semibold mb-2">{t('cloudSync.gate.title')}</h2>
-            <p className="text-sm text-muted-foreground max-w-md mb-8">
-                {t('cloudSync.gate.desc')}
-            </p>
-
+        <div className="flex flex-col items-center px-4 py-4 text-center">
+            <h2 className="mb-2 text-xl font-semibold">{t('cloudSync.gate.start')}</h2>
+            <p className="mb-5 max-w-md text-sm text-muted-foreground">{t('cloudSync.gate.desc')}</p>
             <form onSubmit={handleSubmit} className="w-full max-w-sm space-y-4">
                 <div className="space-y-2">
                     <Label className="text-left block">{t('cloudSync.gate.masterKey')}</Label>
                     <div className="relative">
                         <Input
+                            autoFocus
                             type={showPassword ? 'text' : 'password'}
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
@@ -191,6 +224,8 @@ export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupCompl
                         />
                         <button
                             type="button"
+                            aria-label={t('cloudSync.unlock.showKey')}
+                            aria-pressed={showPassword}
                             onClick={() => setShowPassword(!showPassword)}
                             className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                         >
@@ -255,6 +290,9 @@ export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupCompl
                         <ShieldCheck size={16} />
                     )}
                     {t('cloudSync.gate.enableVault')}
+                </Button>
+                <Button type="button" variant="ghost" className="w-full" disabled={isLoading} onClick={onCancel}>
+                    {t('common.cancel')}
                 </Button>
             </form>
         </div>

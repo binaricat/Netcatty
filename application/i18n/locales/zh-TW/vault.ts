@@ -706,6 +706,8 @@ export const zhTWVaultMessages: Messages = {
   'cloudSync.gate.title': '端到端加密同步',
   'cloudSync.gate.desc':
     '資料會在本機加密後再同步，雲端不會看到明文。設定主金鑰以啟用安全同步。',
+  'cloudSync.gate.start': '設定主密碼',
+  'cloudSync.gate.intro': '同步前在本機加密主機、金鑰和指令碼，雲端服務商無法查看內容。',
   'cloudSync.gate.masterKey': '主金鑰',
   'cloudSync.gate.confirmMasterKey': '確認主金鑰',
   'cloudSync.gate.placeholder': '輸入一個強密碼',

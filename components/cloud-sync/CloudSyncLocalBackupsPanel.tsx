@@ -243,7 +243,7 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                 </div>
             </div>
 
-            {restoreDisabledReason !== null && (
+            {backups.length > 0 && restoreDisabledReason !== null && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-muted-foreground">
                     <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 mb-1">
                         <AlertTriangle size={14} />
@@ -283,22 +283,26 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                             <FolderOpen size={14} />
                             {t('settings.system.openFolder')}
                         </Button>
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setShowClearDialog(true)}
-                            disabled={isLoading || isClearing || isSavingMaxBackups || restoringBackupId !== null}
-                            className="gap-1 text-destructive hover:text-destructive"
-                        >
-                            <Trash2 size={14} />
-                            {t('cloudSync.localBackups.clear')}
-                        </Button>
+                        {backups.length > 0 && (
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setShowClearDialog(true)}
+                                disabled={isLoading || isClearing || isSavingMaxBackups || restoringBackupId !== null}
+                                className="gap-1 text-destructive hover:text-destructive"
+                            >
+                                <Trash2 size={14} />
+                                {t('cloudSync.localBackups.clear')}
+                            </Button>
+                        )}
                     </div>
                 </div>
 
-                <p className="text-xs text-muted-foreground">
-                    {t('cloudSync.localBackups.folderWarning')}
-                </p>
+                {backups.length > 0 && (
+                    <p className="text-xs text-muted-foreground">
+                        {t('cloudSync.localBackups.folderWarning')}
+                    </p>
+                )}
 
                 {backups.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-border/60 p-4 text-sm text-muted-foreground">
