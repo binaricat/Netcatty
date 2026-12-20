@@ -8,12 +8,14 @@ import zhCN from "./zh-CN.ts";
 import ru from "./ru.ts";
 import es from "./es.ts";
 import zhTW from "./zh-TW.ts";
+import ar from "./ar.ts";
 
 const LOCALIZED_SETTINGS_LOCALES = [
   { name: "zh-CN", messages: zhCN },
   { name: "zh-TW", messages: zhTW },
   { name: "ru", messages: ru },
   { name: "es", messages: es },
+  { name: "ar", messages: ar },
 ];
 
 const APP_LOCK_LOCALES = [
@@ -22,6 +24,7 @@ const APP_LOCK_LOCALES = [
   { name: "ru", messages: ru },
   { name: "zh-CN", messages: zhCN },
   { name: "zh-TW", messages: zhTW },
+  { name: "ar", messages: ar },
 ];
 
 const ALL_SETTINGS_LOCALES = [
@@ -30,7 +33,7 @@ const ALL_SETTINGS_LOCALES = [
 ];
 
 test("Host selection disclosure describes later permission-controlled actions without promising another confirmation", () => {
-  const permissionWords: Record<string, RegExp> = { en: /permission settings/i, es: /permisos/i, ru: /разрешени/u, 'zh-CN': /权限设置/u, 'zh-TW': /權限設定/u };
+  const permissionWords: Record<string, RegExp> = { en: /permission settings/i, es: /permisos/i, ru: /разрешени/u, 'zh-CN': /权限设置/u, 'zh-TW': /權限設定/u, ar: /إعدادات أذونات/u };
   const oldPromise = /requires a separate confirmation|requiere otra confirmación|требует отдельного подтверждения|需要单独确认|需要另外確認/iu;
   for (const locale of ALL_SETTINGS_LOCALES) {
     const note = locale.messages['plugins.hostActions.selectionNote'];
