@@ -25,6 +25,8 @@ import {
   releaseTransferPauseTree,
 } from "./transferPauseLatch";
 import { isTransferOrRootCancelled } from "./transferCancelLatch";
+import { getExternalUploadController } from "./externalUploadRuntime";
+import { isTransferPreStream } from "./transferPreStreamRegistry";
 import { isTransferWalkInFlight } from "./transferWalkRegistry";
 
 export type TransferControlBridge = {
@@ -172,6 +174,7 @@ export async function softPauseTransfer(
   if (!task || ["completed", "cancelled"].includes(task.status)) return "noop";
   if (task.ownerId === "dedicated-resume" && task.reconnectRequired) return "noop";
 
+  const wasUnstartedStatus = task.status === "pending" || task.status === "queued";
   const childIds = unfinishedChildren(tasks, taskId);
   const treeIds = task.isDirectory
     ? childIds
@@ -180,9 +183,14 @@ export async function softPauseTransfer(
   // task.lifecycleEpoch — that field tracks main-process bridge epochs for ingest.
   const pauseEpoch = bumpTransferControlEpoch(taskId);
   latchTransferPauseTree(taskId, childIds);
+  const schedulerPausedIds = new Set<string>();
+  const beforeStream = isTransferPreStream(taskId);
   for (const id of [taskId, ...childIds]) {
-    try { globalSftpTransferScheduler.pause(id); } catch { /* best-effort */ }
+    if (globalSftpTransferScheduler.pause(id)) schedulerPausedIds.add(id);
   }
+  const taskHeldLocallyBeforeStream = wasUnstartedStatus
+    || schedulerPausedIds.has(taskId)
+    || beforeStream;
 
   const immediateStatus = "pausing" as const;
   // Freeze via latch/status; leave lifecycleEpoch alone until bridge responds.
@@ -199,9 +207,10 @@ export async function softPauseTransfer(
   try { bridge = host.getBridge(); } catch { bridge = undefined; }
 
   if (!bridge?.pauseTransfer) {
-    if (isTransferWalkInFlight(taskId) || task.isDirectory) {
+    if (isTransferWalkInFlight(taskId) || task.isDirectory || taskHeldLocallyBeforeStream) {
       host.setTasks(paintTreeStatus(host.getTasks(), taskId, "paused", {
         checkpointBytes: task.isDirectory ? task.transferredBytes : undefined,
+        reconnectRequired: false,
         pauseUnavailableReason: undefined,
       }));
       return "paused";
@@ -229,7 +238,9 @@ export async function softPauseTransfer(
     return "interrupted";
   }
 
-  const backendIds = treeIds.length > 0 ? treeIds : [taskId];
+  const allBackendIds = treeIds.length > 0 ? treeIds : [taskId];
+  const backendIds = allBackendIds.filter((id) => !schedulerPausedIds.has(id) && !isTransferPreStream(id));
+  const backendIdSet = new Set(backendIds);
   // An obsolete pause can be superseded by another pause or cancellation,
   // not only by resume. Compensate only while the tree still wants to run.
   const undoObsoletePause = async (id: string) => {
@@ -251,7 +262,7 @@ export async function softPauseTransfer(
         return { success: false, reason: "Pause superseded by resume" };
       }
       if (result.success || isBenignPauseMiss(result.reason)) return result;
-      if (!/cannot be paused yet|Could not verify the saved transfer checkpoint/i.test(result.reason || "")) {
+      if (!/cannot be paused yet|Could not verify the saved transfer checkpoint|initializing|preflight/i.test(result.reason || "")) {
         return result;
       }
       await new Promise((resolve) => setTimeout(resolve, 40));
@@ -297,9 +308,9 @@ export async function softPauseTransfer(
       if (after.status !== "paused" && after.status !== "pausing") return;
       const byId = new Map(pauseResults.map((row) => [row.id, row.result]));
       const bridgeEpoch = maxBridgeLifecycleEpoch(pauseResults.map((row) => row.result));
-      const liveTasks = host.getTasks();
+      const liveById = new Map(host.getTasks().map((row) => [row.id, row]));
       const failed = pauseResults.filter(({ id, result }) => {
-        const live = liveTasks.find((candidate) => candidate.id === id);
+        const live = liveById.get(id);
         return live && !["completed", "cancelled", "failed"].includes(live.status)
           && !result.success && !isBenignPauseMiss(result.reason);
       });
@@ -315,6 +326,7 @@ export async function softPauseTransfer(
             ...candidate,
             status: pauseFailure ? "pausing" as const : "paused" as const,
             speed: 0,
+            reconnectRequired: false,
             checkpointBytes: candidate.transferredBytes,
             pauseUnavailableReason: pauseFailure,
             phase: undefined,
@@ -322,7 +334,7 @@ export async function softPauseTransfer(
             ...(bridgeEpoch !== undefined ? { lifecycleEpoch: bridgeEpoch } : null),
           };
         }
-        if (candidate.parentTaskId !== taskId && !backendIds.includes(candidate.id)) return candidate;
+        if (candidate.parentTaskId !== taskId) return candidate;
         if (["completed", "cancelled", "failed"].includes(candidate.status)) return candidate;
         const result = byId.get(candidate.id);
         const childFailed = result && !result.success && !isBenignPauseMiss(result.reason);
@@ -333,6 +345,7 @@ export async function softPauseTransfer(
           ...candidate,
           status: childFailed ? "transferring" as const : "paused" as const,
           speed: 0,
+          reconnectRequired: false,
           checkpointBytes: result?.checkpointBytes ?? candidate.checkpointBytes ?? candidate.transferredBytes,
           resumeStage: result?.resumeStage ?? candidate.resumeStage,
           downloadCheckpointBytes: result?.downloadCheckpointBytes ?? candidate.downloadCheckpointBytes,
@@ -385,9 +398,11 @@ export async function softPauseTransfer(
       }
       return "noop";
     }
-    // Dead stream painted as "paused" made Resume soft-fail and fall into
-    // dedicated vault reconnect — which cannot resolve quick-connect hosts.
-    if (allPauseResultsDeadTransfer(bridgePauseResults)) {
+    // 排队和获取会话期间尚无后端流，保留暂停标记以免误走重连。
+    const heldBeforeStream = taskHeldLocallyBeforeStream
+      || schedulerPausedIds.size > 0
+      || isTransferPreStream(taskId);
+    if (!heldBeforeStream && allPauseResultsDeadTransfer(bridgePauseResults)) {
       releaseTransferPauseTree(taskId, childIds);
       for (const id of [taskId, ...childIds]) {
         try { globalSftpTransferScheduler.resume(id); } catch { /* best-effort */ }
@@ -421,6 +436,7 @@ export async function softPauseTransfer(
           ...candidate,
           status: "paused" as const,
           speed: 0,
+          reconnectRequired: false,
           checkpointBytes: byId.get(taskId)?.checkpointBytes ?? candidate.checkpointBytes,
           resumeStage: byId.get(taskId)?.resumeStage ?? candidate.resumeStage,
           downloadCheckpointBytes: byId.get(taskId)?.downloadCheckpointBytes ?? candidate.downloadCheckpointBytes,
@@ -430,7 +446,7 @@ export async function softPauseTransfer(
           ...(bridgeEpoch !== undefined ? { lifecycleEpoch: bridgeEpoch } : null),
         };
       }
-      if (candidate.parentTaskId !== taskId && !backendIds.includes(candidate.id)) return candidate;
+      if (candidate.parentTaskId !== taskId) return candidate;
       if (["completed", "cancelled", "failed"].includes(candidate.status)) return candidate;
       const result = byId.get(candidate.id);
       const childEpoch = Number.isFinite(result?.lifecycleEpoch)
@@ -440,6 +456,7 @@ export async function softPauseTransfer(
         ...candidate,
         status: "paused" as const,
         speed: 0,
+        reconnectRequired: false,
         checkpointBytes: result?.checkpointBytes ?? candidate.checkpointBytes ?? candidate.transferredBytes,
         resumeStage: result?.resumeStage ?? candidate.resumeStage,
         downloadCheckpointBytes: result?.downloadCheckpointBytes ?? candidate.downloadCheckpointBytes,
@@ -470,7 +487,7 @@ export async function softPauseTransfer(
     result && !result.success && !isBenignPauseMiss(result.reason),
   )?.result;
   host.setTasks(host.getTasks().map((candidate) => {
-    if (candidate.id !== taskId && !backendIds.includes(candidate.id)) return candidate;
+    if (candidate.id !== taskId && !backendIdSet.has(candidate.id)) return candidate;
     if (candidate.status !== "pausing" && candidate.status !== "paused" && candidate.id !== taskId) {
       return candidate;
     }
@@ -526,15 +543,42 @@ export async function softResumeTransfer(
 
   // Supersede in-flight soft-drain / pauseWatch only — not a bridge lifecycle stamp.
   const resumeEpoch = bumpTransferControlEpoch(taskId);
+  const localResumedIds = new Set<string>();
+  for (const id of [taskId, ...releaseIds]) {
+    if (isTransferPreStream(id) || globalSftpTransferScheduler.isPaused(id)) localResumedIds.add(id);
+  }
+
+  // 先更新界面再唤醒调度器，避免把新到达的 started 事件覆盖成排队中。
+  const queuedFile = !task.isDirectory && localResumedIds.has(taskId);
+  if (queuedFile) {
+    host.setTasks(host.getTasks().map((candidate) => {
+      if (candidate.id !== taskId) return candidate;
+      if (["completed", "cancelled", "failed", "transferring"].includes(candidate.status)) {
+        return candidate;
+      }
+      return {
+        ...candidate,
+        status: "queued" as const,
+        error: undefined,
+        reconnectRequired: false,
+        pauseUnavailableReason: undefined,
+        phase: undefined,
+        speed: 0,
+        lifecycleEpoch: undefined,
+      };
+    }));
+  }
   releaseTransferPauseTree(taskId, releaseIds);
   for (const id of [taskId, ...releaseIds]) {
-    try { globalSftpTransferScheduler.resume(id); } catch { /* best-effort */ }
+    if (globalSftpTransferScheduler.resume(id)) localResumedIds.add(id);
   }
+  if (queuedFile) return { handled: true };
 
   let bridge: TransferControlBridge | undefined;
   try { bridge = host.getBridge(); } catch { bridge = undefined; }
 
-  const resumeIds = treeIds.length > 0 ? treeIds : [taskId];
+  const allResumeIds = treeIds.length > 0 ? treeIds : [taskId];
+  const resumeIds = allResumeIds.filter((id) => !localResumedIds.has(id));
   const failedIds = new Set<string>();
   const results = await Promise.all(resumeIds.map(async (id) => {
     try {
@@ -558,8 +602,8 @@ export async function softResumeTransfer(
   if (results.some(wasSuperseded)) {
     reconcileSupersededControls(host, taskId, releaseIds, resumeIds, results, resumeEpoch, "resume");
   }
-  const successIds = resumeIds.filter((_, index) => results[index]?.success);
-  const effectiveRunning = results.some((result) => result?.success || (result?.superseded && result.supersededBy === "resume"));
+  const bridgeEffectiveRunning = results.some((result) => result?.success || (result?.superseded && result.supersededBy === "resume"));
+  const effectiveRunning = bridgeEffectiveRunning || localResumedIds.size > 0;
   const failedIndex = resumeIds.findIndex((id) => failedIds.has(id));
   const failureReason = failedIndex >= 0 ? results[failedIndex]?.reason || "Resume request failed" : undefined;
   if (failedIds.size > 0) {
@@ -575,7 +619,8 @@ export async function softResumeTransfer(
   if (results.some(wasSuperseded) && failedIds.size === 0) {
     return { handled: true };
   }
-  const walkAlive = isTransferWalkInFlight(taskId);
+  // 外部拖入的目录在扫描中或两批子文件之间可能暂时没有活跃流。
+  const walkAlive = isTransferWalkInFlight(taskId) || !!getExternalUploadController(taskId);
   // Directory walk can continue after unlatch without bridge resume on every child.
   // Single-file must not claim success when every bridge resume fails (stuck bar).
   if (!effectiveRunning) {
@@ -595,95 +640,44 @@ export async function softResumeTransfer(
     return { handled: false, reason };
   }
 
-  const resumed = new Set(successIds);
-  const bridgeEpochById = new Map<string, number>();
-  for (let index = 0; index < resumeIds.length; index += 1) {
-    const result = results[index];
-    if (!result?.success) continue;
-    const epoch = result.lifecycleEpoch;
-    if (Number.isFinite(epoch)) bridgeEpochById.set(resumeIds[index]!, epoch as number);
-  }
+  const resultById = new Map(resumeIds.map((id, index) => [id, results[index]]));
   const parentBridgeEpoch = maxBridgeLifecycleEpoch(results);
   host.setTasks(host.getTasks().map((candidate) => {
-    if (
-      candidate.id !== taskId
-      && !resumed.has(candidate.id)
-      && candidate.parentTaskId !== taskId
-    ) {
-      return candidate;
+    const isRoot = candidate.id === taskId;
+    const result = resultById.get(candidate.id);
+    const local = localResumedIds.has(candidate.id);
+    if (!isRoot && !result?.success && !local) {
+      if (candidate.parentTaskId !== taskId) return candidate;
+      if (!["paused", "pausing", "queued", "pending", "transferring"].includes(candidate.status)) return candidate;
     }
     if (["completed", "cancelled", "failed"].includes(candidate.status)) return candidate;
-    if (
-      candidate.id !== taskId
-      && !resumed.has(candidate.id)
-      && !["paused", "pausing", "queued", "pending", "transferring"].includes(candidate.status)
-    ) {
-      return candidate;
-    }
-
     if (failedIds.has(candidate.id)) {
       return { ...candidate, status: "paused" as const, speed: 0, error: failureReason };
     }
-    const candidateResult = results[resumeIds.indexOf(candidate.id)];
-    if (candidate.id !== taskId && candidateResult?.superseded) return candidate;
+    if (!isRoot && result?.superseded) return candidate;
 
-    // Parent: transferring. Prefer bridge epoch; never wipe to undefined or a
-    // late pause fanout re-applies "paused" (acceptsLifecycle treats missing as any).
-    if (candidate.id === taskId) {
-      const nextEpoch = parentBridgeEpoch !== undefined
-        ? parentBridgeEpoch
-        : (Number.isFinite(candidate.lifecycleEpoch)
-          ? Math.max(0, candidate.lifecycleEpoch as number) + 1
-          : 1);
-      return {
-        ...candidate,
-        status: "transferring" as const,
-        error: failureReason,
-        reconnectRequired: false,
-        pauseUnavailableReason: undefined,
-        phase: undefined,
-        speed: 0,
-        lifecycleEpoch: nextEpoch,
-      };
+    let status: TransferTask["status"] = "transferring";
+    let lifecycleEpoch: number | undefined;
+    // 已恢复的流须拒绝迟到的暂停事件。排队中的子任务将从序号 0 启动。
+    if (isRoot ? bridgeEffectiveRunning : result?.success) {
+      const epoch = isRoot ? parentBridgeEpoch : result?.lifecycleEpoch;
+      const previous = candidate.lifecycleEpoch ?? 0;
+      lifecycleEpoch = typeof epoch === "number" && Number.isFinite(epoch)
+        ? epoch
+        : (Number.isFinite(previous) ? Math.max(0, previous) : 0) + 1;
+    } else if (!isRoot) {
+      if (local && candidate.status !== "transferring") status = "queued";
+      else if (candidate.status === "queued" || candidate.status === "pending") status = candidate.status;
     }
-
-    // Bridge-resumed children only: use their own stream epoch when present.
-    if (resumed.has(candidate.id)) {
-      const childEpoch = bridgeEpochById.get(candidate.id);
-      const nextEpoch = childEpoch !== undefined
-        ? childEpoch
-        : (Number.isFinite(candidate.lifecycleEpoch)
-          ? Math.max(0, candidate.lifecycleEpoch as number) + 1
-          : 1);
-      return {
-        ...candidate,
-        status: "transferring" as const,
-        error: undefined,
-        reconnectRequired: false,
-        pauseUnavailableReason: undefined,
-        phase: undefined,
-        speed: 0,
-        lifecycleEpoch: nextEpoch,
-      };
-    }
-
-    // Non-resumed siblings under the folder (queued/pending/later files): keep
-    // queue status and CLEAR lifecycleEpoch. Stamping the parent's resume epoch
-    // here poisons startStreamTransfer children that arm at bridge epoch 0.
-    const nextStatus = (
-      candidate.status === "queued" || candidate.status === "pending"
-    )
-      ? candidate.status
-      : "transferring" as const;
     return {
       ...candidate,
-      status: nextStatus,
-      error: undefined,
+      status,
+      error: isRoot ? failureReason : undefined,
       reconnectRequired: false,
       pauseUnavailableReason: undefined,
       phase: undefined,
       speed: 0,
-      lifecycleEpoch: undefined,
+      lifecycleEpoch,
     };
   }));
   return { handled: true };

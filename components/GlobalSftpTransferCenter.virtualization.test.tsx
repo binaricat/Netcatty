@@ -1,40 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import React from "react";
-import { createDomRenderer, dispatchDomEvent, flushEffects, installDomEnvironment, runWithAct } from "./test-support/renderReactDom.tsx";
+import { dispatchDomEvent, flushEffects, runWithAct } from "./test-support/renderReactDom";
+import { setupTransferCenter } from "./test-support/sftpTransferCenter";
 
 test("large transfer histories mount only visible rows and can scroll to the last file", async (t) => {
-  const env = installDomEnvironment();
-  const previous = new Map<string, PropertyDescriptor | undefined>();
-  const globals = {
-    MutationObserver: env.window.MutationObserver,
-    NodeFilter: env.window.NodeFilter,
-    HTMLInputElement: env.window.HTMLInputElement,
-    Element: env.window.Element,
-    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-  };
-  for (const [key, value] of Object.entries(globals)) {
-    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  Object.defineProperties(env.window.HTMLElement.prototype, {
-    offsetWidth: { configurable: true, get: () => 460 },
-    offsetHeight: { configurable: true, get() { return this.dataset.section === "global-sftp-transfer-list" ? 460 : 112; } },
-  });
-  const { I18nProvider } = await import("../application/i18n/I18nProvider.tsx");
-  const { sftpTransferCenterStore: store } = await import("../application/state/sftpTransferCenterStore.ts");
-  const { GlobalSftpTransferCenter } = await import("./GlobalSftpTransferCenter.tsx");
-  const { TooltipProvider } = await import("./ui/tooltip.tsx");
-  const renderer = await createDomRenderer(env.document);
-  t.after(async () => {
-    await renderer.unmount();
-    for (const [key, descriptor] of previous) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    env.cleanup();
-  });
+  const { env, store, render } = await setupTransferCenter(t);
   store.publishOwner("virtual-list-test", Array.from({ length: 1_000 }, (_, index) => ({
     id: `virtual-file-${index}`, fileName: `file-${index}.bin`,
     sourcePath: `/source/${index}`, targetPath: `/target/${index}`,
@@ -42,7 +12,7 @@ test("large transfer histories mount only visible rows and can scroll to the las
     status: "queued" as const, totalBytes: 1_000, transferredBytes: 0, speed: 0,
     startTime: index + 1, isDirectory: false,
   })));
-  await renderer.render(<I18nProvider locale="en"><TooltipProvider><GlobalSftpTransferCenter /></TooltipProvider></I18nProvider>);
+  await render();
   const toggle = env.document.querySelector("[data-section=global-sftp-transfer-toggle]");
   assert.ok(toggle);
   await dispatchDomEvent(toggle, new env.window.MouseEvent("click", { bubbles: true }));

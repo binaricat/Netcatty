@@ -1273,8 +1273,11 @@ function createPreloadApi(ctx) {
   },
   // Transfer state is delivered only through onGlobalSftpTransferEvent.
   startStreamTransfer: async (options) => ipcRenderer.invoke("netcatty:transfer:start", options),
-  cancelTransfer: async (transferId) => {
-    return ipcRenderer.invoke("netcatty:transfer:cancel", { transferId });
+  cancelTransfer: async (transferId, options) => {
+    return ipcRenderer.invoke(
+      "netcatty:transfer:cancel",
+      options ? { transferId, ...options } : { transferId },
+    );
   },
   clearPendingTransferCancel: async (transferId) => {
     return ipcRenderer.invoke("netcatty:transfer:clear-pending-cancel", { transferId });

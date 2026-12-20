@@ -24,6 +24,7 @@ import React, { memo } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { getParentPath } from '../../application/state/sftp/utils';
 import { useSftpTransferTask, useSftpTransferResuming } from '../../application/state/sftpTransferCenterStore';
+import { isTransferStoreResuming, isTransferTaskPausable } from '../../domain/sftpTransferActions';
 import { cn } from '../../lib/utils';
 import { TransferTask } from '../../types';
 import {
@@ -159,9 +160,7 @@ const SftpTransferItemInner: React.FC<SftpTransferItemProps> = ({
     const isActiveTransfer = task.status === 'transferring' || task.status === 'pausing';
     // Reconnect / dedicated resume window — keep the action slot as a spinner
     // until the first real progress clears reconnectRequired.
-    const storeResuming = task.reconnectRequired === true
-        && ['pending', 'queued', 'transferring'].includes(task.status)
-        && !task.error;
+    const storeResuming = isTransferStoreResuming(task);
     const sharedResuming = useSftpTransferResuming(task.id);
     const isResuming = sharedResuming || storeResuming;
     const effectiveSpeed = task.status === 'transferring'
@@ -358,7 +357,7 @@ const SftpTransferItemInner: React.FC<SftpTransferItemProps> = ({
                     </Button>
                 </IconButtonWithTooltip>
             )}
-            {(task.status === 'transferring' || pauseFailed) && task.resumable !== false && onPause && !isResuming && (
+            {isTransferTaskPausable(task) && onPause && !isResuming && (
                 <IconButtonWithTooltip label={pauseActionLabel}>
                     <Button
                         type="button"

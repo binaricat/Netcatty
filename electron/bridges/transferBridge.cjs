@@ -9,6 +9,7 @@ const crypto = require("node:crypto");
 const { Readable } = require("node:stream");
 const tempDirBridge = require("./tempDirBridge.cjs");
 const { registerWorkerHandle } = require("./workerIpcProxy.cjs");
+const { createWorkerTransferControl, resolveWorkerEpoch } = require("./workerTransferControl.cjs");
 let _sftpBridge = null;
 function getSftpBridge() {
   if (!_sftpBridge) _sftpBridge = require("./sftpBridge.cjs");
@@ -1338,7 +1339,8 @@ async function preserveTransferredDestinationMtime(transfer, options = {}) {
       await awaitBestEffortBounded((async () => {
         let handle;
         try {
-          handle = await fs.promises.open(transfer.targetPath, "r");
+          // Windows 的句柄必须可写才能设置时间戳，r+ 不会创建或截断文件。
+          handle = await fs.promises.open(transfer.targetPath, process.platform === "win32" ? "r+" : "r");
         } catch (error) {
           if (error?.code !== "EACCES" && error?.code !== "EPERM") throw error;
           // O_WRONLY neither creates nor truncates a write-only destination.
@@ -1735,25 +1737,8 @@ const admittedTransferQueue = [];
 const pausedAdmittedTransfers = new Map();
 const workerTransferLifecycleEpochs = new Map();
 
-/**
- * Lift a worker-local transfer lifecycleEpoch into main-process space.
- * Soft-resume/pause on main may advance the main epoch past the worker's;
- * progress still carrying the lower worker epoch would be rejected as stale.
- */
 function resolveWorkerTransferLifecycleEpoch(transferId, workerEpoch) {
-  if (!transferId) {
-    return Number.isFinite(Number(workerEpoch)) ? Number(workerEpoch) : undefined;
-  }
-  const entry = workerTransferLifecycleEpochs.get(transferId);
-  const mainEpoch = Math.max(0, Number(entry?.epoch) || 0);
-  const workerVal = Number(workerEpoch);
-  const hasWorker = Number.isFinite(workerVal);
-  if (!entry) {
-    return hasWorker ? workerVal : undefined;
-  }
-  const resolved = Math.max(mainEpoch, hasWorker ? workerVal : 0);
-  if (resolved > mainEpoch) entry.epoch = resolved;
-  return resolved;
+  return resolveWorkerEpoch(workerTransferLifecycleEpochs, transferId, workerEpoch);
 }
 /** Transfer ids cancelled before startTransferNow registered them (skipAdmission open window). */
 const pendingCancelTransferIds = new Map();
@@ -5327,7 +5312,9 @@ async function uploadFileConcurrent(
   let failed = false;
   let noTransferFallback = false;
   try {
+    await transfer.waitIfPreflightPaused({ finishPreflight: true });
     if (transfer.cancelled) throw new Error("Transfer cancelled");
+    if (channelError) throw channelError;
     try {
       // asarSafeFs: real *.asar sources must not be opened as archives (#3450).
       localHandle = await openLocal(localPath, "r");
@@ -5583,7 +5570,9 @@ async function downloadFileResumableFast(
   let localHandle = null;
   let failed = false;
   try {
+    await transfer.waitIfPreflightPaused({ finishPreflight: true });
     if (transfer.cancelled) throw new Error("Transfer cancelled");
+    if (channelError) throw channelError;
     remoteHandle = await openSftpHandleForTransfer(
       sftp,
       remotePath,
@@ -5972,7 +5961,8 @@ async function downloadFileOnChannel(
         // Soft-dispose on cancel so we do not sftp.end() mid-flight (#4134).
         releaseIsolatedDownloadChannel(client, fastSftp, {
           dispose: true,
-          softDispose: transfer.cancelled,
+          // 预检暂停时还没发出文件请求，可以直接关闭独立通道。
+          softDispose: transfer.cancelled && !transfer.preflightActive,
         });
         if (transfer.cancelled) throw new Error("Transfer cancelled");
         if (err?.noTransferFallback) throw err;
@@ -6153,6 +6143,14 @@ async function startTransferNow(event, payload, onProgress) {
   sender.send?.("netcatty:transfer:started", startedEvent);
   broadcastGlobalTransferEvent(startedEvent);
 
+  const initialSourceClient = sourceType === "sftp" ? sftpClients.get(sourceSftpId) : null;
+  const initialTargetClient = targetType === "sftp" ? sftpClients.get(targetSftpId) : null;
+  const initialIsScp = Boolean(
+    (initialSourceClient && isScpModeClient(initialSourceClient))
+    || (initialTargetClient && isScpModeClient(initialTargetClient)),
+  );
+  const initialResumable = payload.resumable === true && !initialIsScp;
+
   const transfer = {
     transferId,
     cancelled: false,
@@ -6161,8 +6159,15 @@ async function startTransferNow(event, payload, onProgress) {
     lifecycleState: "transferring",
     phase: "transferring",
     pauseSupported: false,
-    pauseUnavailableReason: "This transfer cannot be paused safely",
-    resumable: payload.resumable === true,
+    pausePreflightPending: initialResumable,
+    preflightActive: initialResumable,
+    pausedDuringPreflight: false,
+    pauseUnavailableReason: initialIsScp
+      ? "Pause is unavailable for SCP transfers; cancel and retry from the beginning instead"
+      : initialResumable
+        ? "This transfer cannot be paused yet"
+        : "This transfer cannot be paused safely",
+    resumable: initialResumable,
     checkpointBytes: Math.max(0, Number(payload.checkpointBytes) || 0),
     resumeStage: payload.resumeStage || 'direct',
     downloadCheckpointBytes: Math.max(0, Number(payload.downloadCheckpointBytes) || 0),
@@ -6219,26 +6224,38 @@ async function startTransferNow(event, payload, onProgress) {
       checkpoint: formatDiagBytes(transfer.checkpointBytes),
     },
   });
-  // Own an AbortController so cancelTransfer always stops cancelable preflight
-  // work (destination hashing, probes) even when callers pass no abortSignal.
   const ownedAbort = new AbortController();
-  if (payload.abortSignal) {
-    if (payload.abortSignal.aborted) {
-      ownedAbort.abort(payload.abortSignal.reason);
-    } else {
-      payload.abortSignal.addEventListener(
-        "abort",
-        () => {
-          try { ownedAbort.abort(payload.abortSignal.reason); } catch { /* ignore */ }
-        },
-        { once: true },
-      );
-    }
-  }
-  transfer.signal = ownedAbort.signal;
-  transfer.abortOwnedSignal = () => {
-    try { ownedAbort.abort(); } catch { /* ignore */ }
+  transfer.signal = payload.abortSignal
+    ? AbortSignal.any([ownedAbort.signal, payload.abortSignal])
+    : ownedAbort.signal;
+  transfer.abortOwnedSignal = () => ownedAbort.abort();
+
+  let preflightPause;
+  const wakePreflightPause = () => {
+    if (!preflightPause) return;
+    transfer.signal.removeEventListener("abort", wakePreflightPause);
+    preflightPause.resolve();
+    preflightPause = undefined;
   };
+  const waitIfPreflightPaused = async ({ finishPreflight = false } = {}) => {
+    while (transfer.paused && !transfer.cancelled && !transfer.signal.aborted) {
+      if (!preflightPause) {
+        preflightPause = Promise.withResolvers();
+        transfer.signal.addEventListener("abort", wakePreflightPause, { once: true });
+      }
+      await preflightPause.promise;
+    }
+    if (transfer.cancelled || transfer.signal.aborted) {
+      transfer.cancelled = true;
+      throw new Error("Transfer cancelled");
+    }
+    if (finishPreflight) {
+      transfer.preflightActive = false;
+      transfer.pausedDuringPreflight = false;
+    }
+  };
+  transfer.wakePreflightPause = wakePreflightPause;
+  transfer.waitIfPreflightPaused = waitIfPreflightPaused;
   // Hold panel/agent SFTP sessions for the full transfer lifetime (including
   // pause). Panel close becomes a soft-close until we release these leases.
   const leasedSftpIds = acquireTransferSessionLeases(transferId, payload);
@@ -6375,6 +6392,7 @@ async function startTransferNow(event, payload, onProgress) {
 
   let leasesReleased = false;
   const cleanupTransfer = (options = {}) => {
+    wakePreflightPause();
     // A stale completion must never unregister a newer transfer that reused the
     // same id after this one became terminal.
     if (activeTransfers.get(transferId) === transfer) {
@@ -6836,19 +6854,28 @@ async function startTransferNow(event, payload, onProgress) {
       await runCancelablePreflight(() => transfer.captureSourceSoftIdentity());
     }
 
+    transfer.pausePreflightPending = false;
     const sourceClient = sourceType === "sftp" ? sftpClients.get(sourceSftpId) : null;
     const targetClient = targetType === "sftp" ? sftpClients.get(targetSftpId) : null;
     if ((sourceClient && isScpModeClient(sourceClient)) || (targetClient && isScpModeClient(targetClient))) {
       transfer.resumable = false;
       transfer.pauseSupported = false;
+      transfer.preflightActive = false;
       transfer.pauseUnavailableReason = "Pause is unavailable for SCP transfers; cancel and retry from the beginning instead";
+      if (transfer.pausedDuringPreflight) {
+        transfer.paused = false;
+        transfer.pausedDuringPreflight = false;
+      }
     } else {
       transfer.pauseSupported = Boolean(transfer.resumable);
-      // Clear the default "cannot be paused safely" once we know pause works.
       if (transfer.pauseSupported) {
         transfer.pauseUnavailableReason = undefined;
+      } else {
+        transfer.preflightActive = false;
+        transfer.pauseUnavailableReason = "This transfer cannot be paused safely";
       }
     }
+    await waitIfPreflightPaused();
 
     const hasSavedCheckpoint = transfer.checkpointBytes > 0
       || transfer.downloadCheckpointBytes > 0
@@ -7020,6 +7047,7 @@ async function startTransferNow(event, payload, onProgress) {
           // digest of bytes already acknowledged — do not hash the remote prefix.
           // Hashing both ends blocked large-file resume for seconds-to-minutes
           // with no bytes moving.
+          await waitIfPreflightPaused();
           await uploadFile(
             sourcePath,
             encodedUploadPath,
@@ -7088,6 +7116,7 @@ async function startTransferNow(event, payload, onProgress) {
           client,
         );
       }
+      await waitIfPreflightPaused();
       const download = stageLocalDownload
         ? await downloadFileWithTempRootRecovery({
           transfer,
@@ -7194,6 +7223,7 @@ async function startTransferNow(event, payload, onProgress) {
         );
       }
 
+      await waitIfPreflightPaused({ finishPreflight: true });
       await new Promise((resolve, reject) => {
         transfer.pauseSupported = Boolean(transfer.resumable);
         const readStream = fs.createReadStream(sourcePath, { highWaterMark: TRANSFER_CHUNK_SIZE, start: checkpoint });
@@ -7407,6 +7437,7 @@ async function startTransferNow(event, payload, onProgress) {
             });
             transfer.checkpointBytes = durableCheckpoint;
           };
+          await waitIfPreflightPaused();
           const download = await downloadFileWithTempRootRecovery({
             transfer,
             transferId,
@@ -7445,6 +7476,8 @@ async function startTransferNow(event, payload, onProgress) {
           try { await fs.promises.unlink(tempPath); } catch { }
           throw new Error('Transfer cancelled');
         }
+        transfer.preflightActive = Boolean(transfer.resumable);
+        await waitIfPreflightPaused();
 
         const dir = path.dirname(targetPath).replace(/\\/g, '/');
         try {
@@ -7532,6 +7565,7 @@ async function startTransferNow(event, payload, onProgress) {
                 targetClient,
               );
             }
+            await waitIfPreflightPaused();
             await uploadFile(
               tempPath,
               encodedUploadPath,
@@ -7847,10 +7881,13 @@ async function startInternalTransfer(event, payload, onProgress) {
  */
 async function cancelTransfer(event, payload) {
   const { transferId } = payload;
+  const rememberIfInactive = payload?.rememberIfInactive !== false;
   const packedLifecycle = require("./sftpBridge/packedDownloadLifecycle.cjs").getPackedDownloadLifecycle();
   if (packedLifecycle?.has(transferId)) return packedLifecycle.cancel(transferId);
   if (require("./sftpBridge/packedDownload.cjs").cancelActive(transferId, event?.sender?.id)) return { success: true };
-  rememberPendingCancel(transferId);
+  if (rememberIfInactive) {
+    rememberPendingCancel(transferId);
+  }
   if (cancelQueuedTransfer(transferId)) {
     // Queued cancel already settled the job; clear pending so a later retry
     // with a new open can proceed if the UI reuses the id unexpectedly.
@@ -7908,11 +7945,53 @@ async function pauseTransfer(_event, payload) {
   if (!transfer) {
     return { success: false, reason: "Transfer is no longer active" };
   }
-  if (!transfer.pauseSupported) {
+  if (!transfer.pauseSupported && !transfer.pausePreflightPending) {
     return {
       success: false,
       reason: transfer.pauseUnavailableReason || "This transfer cannot be paused safely",
     };
+  }
+  // 在打开读写流之前也要响应全部暂停。
+  const canHoldInPreflight = Boolean(
+    transfer.resumable
+    && transfer.preflightActive
+    && typeof transfer.wakePreflightPause === "function"
+    && !transfer.readStream
+    && !transfer.writeStream,
+  );
+  if (canHoldInPreflight) {
+    transfer.pauseRequestToken = Symbol("pause");
+    transfer.pauseSuperseded = false;
+    if (!(transfer.paused && transfer.lifecycleState === "paused")) {
+      transfer.paused = true;
+      transfer.pausedDuringPreflight = true;
+      transfer.lifecycleEpoch += 1;
+      transfer.lifecycleState = "paused";
+    }
+    const result = {
+      success: true,
+      checkpointBytes: transfer.checkpointBytes || 0,
+      resumeStage: transfer.resumeStage,
+      downloadCheckpointBytes: transfer.downloadCheckpointBytes || 0,
+      uploadCheckpointBytes: transfer.uploadCheckpointBytes || 0,
+      lifecycleEpoch: transfer.lifecycleEpoch,
+      ...(transfer.sourceFingerprint ? { sourceFingerprint: transfer.sourceFingerprint } : {}),
+    };
+    broadcastGlobalTransferEvent({
+      type: "paused",
+      transferId: payload.transferId,
+      checkpointBytes: result.checkpointBytes,
+      resumeStage: result.resumeStage,
+      downloadCheckpointBytes: result.downloadCheckpointBytes,
+      uploadCheckpointBytes: result.uploadCheckpointBytes,
+      ...(result.sourceFingerprint ? { sourceFingerprint: result.sourceFingerprint } : {}),
+      lifecycleEpoch: result.lifecycleEpoch,
+      lifecycleState: "paused",
+    });
+    return result;
+  }
+  if (transfer.pausePreflightPending) {
+    return { success: false, reason: "This transfer cannot be paused yet" };
   }
   // Refuse until streams (or an abortable fast path) exist — otherwise the UI
   // latches "paused" while content-verify/fingerprint still runs and then the
@@ -8146,7 +8225,7 @@ async function resumeTransfer(_event, payload) {
   if (!transfer) {
     return { success: false, reason: "Transfer is no longer active" };
   }
-  if (!transfer.pauseSupported) {
+  if (!transfer.pauseSupported && !transfer.pausePreflightPending) {
     return {
       success: false,
       reason: transfer.pauseUnavailableReason || "This transfer cannot be resumed safely",
@@ -8187,7 +8266,7 @@ async function resumeTransfer(_event, payload) {
     });
     return { success: true, lifecycleEpoch: transfer.lifecycleEpoch };
   }
-  if (transfer.resumable) {
+  if (transfer.resumable && !transfer.pausedDuringPreflight) {
     try {
       // Prefer pause-time full fingerprint when available (or still capturing).
       // Only fall back to soft identity (size/mtime/head sample) when no full
@@ -8243,9 +8322,11 @@ async function resumeTransfer(_event, payload) {
   const finalInvalidReason = resumeInvalidReason();
   if (finalInvalidReason) return invalidResumeResult(finalInvalidReason);
   transfer.paused = false;
+  transfer.pausedDuringPreflight = false;
   transfer.pauseSuperseded = false;
   transfer.lifecycleEpoch += 1;
   transfer.lifecycleState = "transferring";
+  transfer.wakePreflightPause?.();
   resumeStreamPair(transfer);
   broadcastGlobalTransferEvent({
     type: "resumed",
@@ -8435,91 +8516,33 @@ async function sameHostCopyDirectory(event, payload) {
 function registerHandlers(ipcMain, options = {}) {
   const terminalWorkerManager = options.terminalWorkerManager || null;
   if (terminalWorkerManager) {
-    // Control replies can arrive out of order across windows. Only the latest
-    // request may publish lifecycle state; retain tokens only while in flight.
-    const workerControlRequests = new Map();
-    const withWorkerControl = async (transferId, action, work) => {
-      const token = Symbol("control");
-      const state = workerControlRequests.get(transferId) || { token, action, pending: 0 };
-      state.token = token;
-      state.action = action;
-      state.pending += 1;
-      workerControlRequests.set(transferId, state);
-      const isCurrent = () => workerControlRequests.get(transferId) === state && state.token === token;
-      const superseded = () => ({ success: false, superseded: true, supersededBy: state.action });
-      try {
-        const result = await work(isCurrent, superseded);
-        if (isCurrent() && !result?.success && !result?.superseded) {
-          if (action === "pause") state.action = "resume";
-          else if (action === "resume") state.action = "pause";
-        }
-        return result;
-      } catch (error) {
-        if (!isCurrent()) return superseded();
-        if (action === "pause") state.action = "resume";
-        else if (action === "resume") state.action = "pause";
-        throw error;
-      } finally {
-        state.pending -= 1;
-        if (state.pending === 0 && workerControlRequests.get(transferId) === state) {
-          workerControlRequests.delete(transferId);
-        }
-      }
-    };
-    const nextWorkerLifecycleEpoch = (transferId, suggestedEpoch) => {
-      const entry = workerTransferLifecycleEpochs.get(transferId);
-      const current = Math.max(0, Number(entry?.epoch) || 0);
-      const suggested = Number(suggestedEpoch);
-      const next = Number.isFinite(suggested) && suggested > current ? suggested : current + 1;
-      if (entry) entry.epoch = next;
-      return next;
-    };
+    const controls = createWorkerTransferControl({
+      lifecycles: workerTransferLifecycleEpochs,
+      broadcast: broadcastGlobalTransferEvent,
+      pauseDetails: (result) => ({
+        checkpointBytes: result.checkpointBytes,
+        resumeStage: result.resumeStage,
+        downloadCheckpointBytes: result.downloadCheckpointBytes,
+        uploadCheckpointBytes: result.uploadCheckpointBytes,
+        sourceFingerprint: result.sourceFingerprint,
+      }),
+    });
     const workerRequest = (event, channel, payload) => terminalWorkerManager.request(channel, payload, {
       webContentsId: event?.sender?.id,
     });
     ipcMain.handle("netcatty:transfer:start", (event, payload) => {
-      let lifecycleEntry = null;
-      if (payload?.transferId) {
-        lifecycleEntry = {
-          epoch: Math.max(0, Number(payload.lifecycleEpoch) || 0),
-        };
-        workerTransferLifecycleEpochs.set(payload.transferId, lifecycleEntry);
-      }
-      const releaseLifecycleEntry = () => {
-        if (
-          payload?.transferId
-          && workerTransferLifecycleEpochs.get(payload.transferId) === lifecycleEntry
-        ) {
-          workerTransferLifecycleEpochs.delete(payload.transferId);
-          workerControlRequests.delete(payload.transferId);
-        }
-      };
-      // Renderer (or outer main) already admitted — skip a second queue so
-      // dedicated pool leases are not pinned while waiting on main admission.
-      try {
-        const operation = payload?.skipAdmission === true
-          ? workerRequest(event, "netcatty:transfer:start", payload)
-          : runAdmittedTransfer(
-              event,
-              payload,
-              undefined,
-              () => workerRequest(event, "netcatty:transfer:start", {
-                ...payload,
-                skipAdmission: true,
-              }),
-            );
-        return Promise.resolve(operation).finally(releaseLifecycleEntry);
-      } catch (error) {
-        releaseLifecycleEntry();
-        throw error;
-      }
+      const start = () => workerRequest(event, "netcatty:transfer:start", { ...payload, skipAdmission: true });
+      // 已在渲染进程取得并发名额时直接启动，避免持有连接再次排队。
+      return controls.start(payload?.transferId, payload?.lifecycleEpoch, () => (
+        payload?.skipAdmission === true ? start() : runAdmittedTransfer(event, payload, undefined, start)
+      ));
     });
     ipcMain.handle("netcatty:transfer:cancel", (event, payload) => {
       const packedLifecycle = require("./sftpBridge/packedDownloadLifecycle.cjs").getPackedDownloadLifecycle();
       if (packedLifecycle?.has(payload?.transferId)) return packedLifecycle.cancel(payload.transferId);
       return cancelQueuedTransfer(payload?.transferId)
         ? { success: true }
-        : withWorkerControl(payload?.transferId, "cancel", () => workerRequest(event, "netcatty:transfer:cancel", payload));
+        : controls.control(payload?.transferId, "cancel", () => workerRequest(event, "netcatty:transfer:cancel", payload));
     });
     ipcMain.handle("netcatty:transfer:pause", async (event, payload) => {
       if (require("./sftpBridge/packedDownloadLifecycle.cjs").getPackedDownloadLifecycle()?.has(payload?.transferId)) {
@@ -8527,51 +8550,7 @@ function registerHandlers(ipcMain, options = {}) {
       }
       const queued = pauseQueuedTransfer(payload?.transferId);
       if (queued) return queued;
-      return withWorkerControl(payload?.transferId, "pause", async (isCurrent, superseded) => {
-        const lifecycleEpoch = nextWorkerLifecycleEpoch(payload?.transferId);
-        broadcastGlobalTransferEvent({
-          type: "pausing",
-          transferId: payload?.transferId,
-          lifecycleEpoch,
-          lifecycleState: "pausing",
-      });
-      try {
-        const result = await workerRequest(event, "netcatty:transfer:pause", payload);
-        if (!isCurrent()) return superseded();
-        if (!result?.success) {
-          const rollbackEpoch = nextWorkerLifecycleEpoch(payload?.transferId);
-          broadcastGlobalTransferEvent({
-            type: "resumed",
-            transferId: payload?.transferId,
-            lifecycleEpoch: rollbackEpoch,
-            lifecycleState: "transferring",
-          });
-          return result;
-        }
-        broadcastGlobalTransferEvent({
-          type: "paused",
-          transferId: payload?.transferId,
-          checkpointBytes: result.checkpointBytes,
-          resumeStage: result.resumeStage,
-          downloadCheckpointBytes: result.downloadCheckpointBytes,
-          uploadCheckpointBytes: result.uploadCheckpointBytes,
-          sourceFingerprint: result.sourceFingerprint,
-          lifecycleEpoch,
-          lifecycleState: "paused",
-        });
-        return { ...result, lifecycleEpoch };
-      } catch (error) {
-        if (!isCurrent()) throw error;
-        const rollbackEpoch = nextWorkerLifecycleEpoch(payload?.transferId);
-        broadcastGlobalTransferEvent({
-          type: "resumed",
-          transferId: payload?.transferId,
-          lifecycleEpoch: rollbackEpoch,
-          lifecycleState: "transferring",
-        });
-        throw error;
-      }
-      });
+      return controls.control(payload?.transferId, "pause", () => workerRequest(event, "netcatty:transfer:pause", payload));
     });
     ipcMain.handle("netcatty:transfer:resume", async (event, payload) => {
       if (require("./sftpBridge/packedDownloadLifecycle.cjs").getPackedDownloadLifecycle()?.has(payload?.transferId)) {
@@ -8579,23 +8558,7 @@ function registerHandlers(ipcMain, options = {}) {
       }
       const queuedResume = resumeQueuedTransfer(payload?.transferId);
       if (queuedResume) return queuedResume;
-      return withWorkerControl(payload?.transferId, "resume", async (isCurrent, superseded) => {
-        const result = await workerRequest(event, "netcatty:transfer:resume", payload);
-        if (!isCurrent()) return superseded();
-        if (result?.success) {
-          // Normalize into main-process epoch space (may advance past worker-local).
-          // Soft-resume UI must stamp THIS epoch or later worker progress is stale.
-          const lifecycleEpoch = nextWorkerLifecycleEpoch(payload?.transferId, result.lifecycleEpoch);
-          broadcastGlobalTransferEvent({
-            type: "resumed",
-            transferId: payload?.transferId,
-            lifecycleEpoch,
-            lifecycleState: "transferring",
-          });
-          return { ...result, lifecycleEpoch };
-        }
-        return result;
-      });
+      return controls.control(payload?.transferId, "resume", () => workerRequest(event, "netcatty:transfer:resume", payload));
     });
     ipcMain.handle("netcatty:transfer:prioritize", (event, payload) => (
       prioritizeQueuedTransfer(payload?.transferId)

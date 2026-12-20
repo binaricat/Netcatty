@@ -18,6 +18,7 @@ export interface GlobalSftpTransferScheduler {
   prioritize(taskId: string): void;
   pause(taskId: string): boolean;
   resume(taskId: string): boolean;
+  isPaused(taskId: string): boolean;
   cancel(taskId: string): boolean;
 }
 
@@ -123,6 +124,7 @@ export function createGlobalSftpTransferScheduler(): GlobalSftpTransferScheduler
       schedulePump();
     },
     pause(taskId: string) {
+      if (pausedJobs.has(taskId)) return true;
       const index = queue.findIndex((job) => job.taskId === taskId);
       if (index < 0) return false;
       const [job] = queue.splice(index, 1);
@@ -137,6 +139,9 @@ export function createGlobalSftpTransferScheduler(): GlobalSftpTransferScheduler
       queue.push(job);
       schedulePump();
       return true;
+    },
+    isPaused(taskId: string) {
+      return pausedJobs.has(taskId);
     },
     cancel(taskId: string) {
       const queueIndex = queue.findIndex((job) => job.taskId === taskId);

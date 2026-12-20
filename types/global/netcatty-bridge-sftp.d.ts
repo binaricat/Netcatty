@@ -1,6 +1,15 @@
 import type { RemoteFile, SftpFilenameEncoding, TransferDirection } from "../../types";
 
 declare global {
+  interface CompressedUploadControlResult {
+    success: boolean;
+    deferred?: boolean;
+    lifecycleEpoch?: number;
+    superseded?: boolean;
+    supersededBy?: "pause" | "resume" | "cancel";
+    reason?: string;
+  }
+
   interface NetcattyBridge {
     // SFTP operations
     openSftp(options: NetcattySSHOptions): Promise<string>;
@@ -43,7 +52,7 @@ declare global {
     getSftpHomeDir?(sftpId: string, encoding?: SftpFilenameEncoding): Promise<{ success: boolean; homeDir?: string; error?: string }>;
 
     // Transfer with progress
-    cancelTransfer?(transferId: string): Promise<void>;
+    cancelTransfer?(transferId: string, options?: { rememberIfInactive?: boolean }): Promise<void>;
     /** Clear a pre-start cancel latch so intentional same-id resume/retry can run. */
     clearPendingTransferCancel?(transferId: string): Promise<{ success: boolean } | void>;
     sameHostCopyDirectory?(sftpId: string, sourcePath: string, targetPath: string, encoding?: SftpFilenameEncoding, transferId?: string): Promise<{ success: boolean }>;
@@ -102,8 +111,8 @@ declare global {
       }
     ): Promise<{ compressionId: string; success?: boolean; error?: string }>;
     cancelCompressedUpload?(compressionId: string): Promise<{ success: boolean; inactive?: boolean }>;
-    pauseCompressedUpload?(compressionId: string): Promise<{ success: boolean; deferred?: boolean; lifecycleEpoch?: number; reason?: string }>;
-    resumeCompressedUpload?(compressionId: string): Promise<{ success: boolean; lifecycleEpoch?: number; reason?: string }>;
+    pauseCompressedUpload?(compressionId: string): Promise<CompressedUploadControlResult>;
+    resumeCompressedUpload?(compressionId: string): Promise<CompressedUploadControlResult>;
     checkCompressedUploadSupport?(sftpId: string): Promise<{
       supported: boolean;
       localTar: boolean;

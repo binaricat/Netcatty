@@ -99,13 +99,26 @@ import { createExternalEditTempRetention } from "./externalEditTempRetention";
 import {
   cancelExternalUploadRuntime,
   getExternalUploadController,
+  getExternalUploadScope,
   registerExternalUploadController,
   unregisterExternalUploadController,
+  unregisterExternalUploadTask,
+  type ExternalUploadScope,
 } from "./externalUploadRuntime";
 import {
-  isTransferPauseLatched,
+  isTransferOrRootPauseLatched,
   waitWhileTransferOrRootPaused,
 } from "./transferPauseLatch";
+import { isTransferOrRootCancelled } from "./transferCancelLatch";
+import {
+  registerPreStreamTransfer,
+  unregisterPreStreamTransfer,
+} from "./transferPreStreamRegistry";
+
+const uploadPauseControls = {
+  waitWhilePaused: (taskId: string, parentId?: string) => waitWhileTransferOrRootPaused(parentId ?? taskId, taskId),
+  isPaused: (taskId: string, parentId?: string) => isTransferOrRootPauseLatched(parentId ?? taskId, taskId),
+};
 
 const readSftpFileTransferConcurrency = (): number =>
   resolveSftpTransferConcurrency(
@@ -211,12 +224,8 @@ export const useSftpExternalOperations = (
     return { sftpId, release: () => {} };
   }, [ensureRemoteSftpId, getActivePane, getPaneByConnectionId, getPaneByTabId, getSideByTabId, sftpSessionsRef]);
 
-  const registerUploadController = useCallback((taskId: string, controller: UploadController, scope: "file" | "batch" = "batch") => {
+  const registerUploadController = useCallback((taskId: string, controller: UploadController, scope: ExternalUploadScope = "batch") => {
     registerExternalUploadController(taskId, controller, scope);
-  }, []);
-
-  const unregisterUploadController = useCallback((controller: UploadController) => {
-    unregisterExternalUploadController(controller);
   }, []);
 
   const bindUploadControllerCallbacks = useCallback((
@@ -225,16 +234,19 @@ export const useSftpExternalOperations = (
   ): UploadCallbacks => ({
     ...callbacks,
     onScanningStart: (taskId, info) => {
-      registerUploadController(taskId, controller);
+      registerUploadController(taskId, controller, "batch");
       callbacks.onScanningStart?.(taskId, info);
     },
     onScanningProgress: (taskId, progress) => {
       callbacks.onScanningProgress?.(taskId, progress);
     },
     onTaskCreated: (task) => {
-      registerUploadController(task.id, controller, !task.isDirectory && !task.parentTaskId ? "file" : "batch");
+      registerUploadController(task.id, controller, task.isDirectory ? "folder" : "file");
+      if (!task.isDirectory) {
+        registerPreStreamTransfer(task.id);
+      }
       if (task.parentTaskId) {
-        registerUploadController(task.parentTaskId, controller);
+        registerUploadController(task.parentTaskId, controller, "folder");
       }
       callbacks.onTaskCreated?.(task);
     },
@@ -910,77 +922,121 @@ export const useSftpExternalOperations = (
               !!acquireTransferSession
               && options.targetType === "sftp"
               && !!options.targetHostId;
+            const rootTaskId = options.parentTaskId ?? options.transferId;
+            const isCancelledNow = () => (
+              isTransferOrRootCancelled(rootTaskId, options.transferId)
+              || !!isTransferCancelled?.(options.transferId)
+              || (!!options.parentTaskId && !!isTransferCancelled?.(options.parentTaskId))
+            );
 
             // Acquire pool lease *inside* admission so queued uploads do not
             // pin dedicated connections while waiting for a scheduler slot.
+            // 等待连接期间也可能暂停，取得租约后需要再次检查。
+            registerPreStreamTransfer(options.transferId);
             try {
-              return await globalSftpTransferScheduler.run(
-                ownerId,
-                options.transferId,
-                getSftpTransferResourceKeys(options),
-                readTransferConcurrency,
-                async () => {
-                  let lease: { sftpId: string; release: () => void; discard: () => void } | null = null;
-                  try {
-                    if (wantPool && acquireTransferSession && options.targetHostId) {
-                      // Never fall back to the browse/prep session for bulk
-                      // streams — that path dies when the SFTP/terminal tab closes.
-                      // Pass connectHost so session-time hostname/port/user
-                      // overrides open the pinned endpoint, not vault-only hostId.
-                      lease = await acquireTransferSession(
-                        options.targetHostId,
-                        options.transferId,
-                        connectHost,
-                        connectChain,
-                      );
+              for (;;) {
+                if (isCancelledNow()) {
+                  return { transferId: options.transferId, cancelled: true };
+                }
+                if (isTransferOrRootPauseLatched(rootTaskId, options.transferId)) {
+                  await waitWhileTransferOrRootPaused(rootTaskId, options.transferId);
+                  continue;
+                }
+                const runOutcome = await globalSftpTransferScheduler.run(
+                  ownerId,
+                  options.transferId,
+                  getSftpTransferResourceKeys(options),
+                  readTransferConcurrency,
+                  async () => {
+                    if (isCancelledNow()) {
+                      return {
+                        kind: "result" as const,
+                        value: { transferId: options.transferId, cancelled: true },
+                      };
                     }
-
-                    const resolvedTarget = resolveUploadStreamTargetSftpId({
-                      requirePool: wantPool,
-                      poolSftpId: lease?.sftpId,
-                      prepSftpId: options.targetSftpId,
-                    });
-                    if (resolvedTarget.error) {
-                      throw new Error(resolvedTarget.error);
+                    if (isTransferOrRootPauseLatched(rootTaskId, options.transferId)) {
+                      return { kind: "paused" as const };
                     }
+                    let lease: { sftpId: string; release: () => void; discard: () => void } | null = null;
+                    try {
+                      if (wantPool && acquireTransferSession && options.targetHostId) {
+                        // Never fall back to the browse/prep session for bulk
+                        // streams — that path dies when the SFTP/terminal tab closes.
+                        // Pass connectHost so session-time hostname/port/user
+                        // overrides open the pinned endpoint, not vault-only hostId.
+                        lease = await acquireTransferSession(
+                          options.targetHostId,
+                          options.transferId,
+                          connectHost,
+                          connectChain,
+                        );
+                      }
 
-                    const transferOptions = {
-                      ...options,
-                      targetSftpId: resolvedTarget.sftpId,
-                      // Already admitted by globalSftpTransferScheduler.
-                      skipAdmission: true as const,
-                    };
+                      if (isCancelledNow()) {
+                        return {
+                          kind: "result" as const,
+                          value: { transferId: options.transferId, cancelled: true },
+                        };
+                      }
+                      if (isTransferOrRootPauseLatched(rootTaskId, options.transferId)) {
+                        return { kind: "paused" as const };
+                      }
 
-                    const result = await b.startStreamTransfer!(transferOptions);
+                      const resolvedTarget = resolveUploadStreamTargetSftpId({
+                        requirePool: wantPool,
+                        poolSftpId: lease?.sftpId,
+                        prepSftpId: options.targetSftpId,
+                      });
+                      if (resolvedTarget.error) {
+                        throw new Error(resolvedTarget.error);
+                      }
 
-                    // Dead session → drop from pool so the next file opens fresh.
-                    if (result?.error && isSessionError(new Error(result.error))) {
-                      lease?.discard();
-                      lease = null;
+                      const transferOptions = {
+                        ...options,
+                        targetSftpId: resolvedTarget.sftpId,
+                        // Already admitted by globalSftpTransferScheduler.
+                        skipAdmission: true as const,
+                      };
+
+                      unregisterPreStreamTransfer(options.transferId);
+                      const result = await b.startStreamTransfer!(transferOptions);
+
+                      // Dead session → drop from pool so the next file opens fresh.
+                      if (result?.error && isSessionError(new Error(result.error))) {
+                        lease?.discard();
+                        lease = null;
+                      }
+                      return { kind: "result" as const, value: result };
+                    } catch (error) {
+                      if (isSessionError(error)) {
+                        lease?.discard();
+                        lease = null;
+                      }
+                      throw error;
+                    } finally {
+                      lease?.release();
                     }
-                    return result;
-                  } catch (error) {
-                    if (isSessionError(error)) {
-                      lease?.discard();
-                      lease = null;
-                    }
-                    throw error;
-                  } finally {
-                    lease?.release();
-                  }
-                },
-              );
+                  },
+                );
+                if (runOutcome.kind === "paused") {
+                  continue;
+                }
+                return runOutcome.value;
+              }
             } catch (error) {
               return {
                 transferId: options.transferId,
                 error: error instanceof Error ? error.message : String(error),
               };
+            } finally {
+              unregisterPreStreamTransfer(options.transferId);
+              unregisterExternalUploadTask(options.transferId);
             }
           }
         : undefined,
       cancelTransfer: bridge?.cancelTransfer,
     };
-  }, [acquireTransferSession, ownerId]);
+  }, [acquireTransferSession, isTransferCancelled, ownerId]);
 
   const uploadExternalFiles = useCallback(
     async (side: "left" | "right", dataTransfer: DataTransfer, targetPath?: string): Promise<UploadResult[]> => {
@@ -1103,14 +1159,11 @@ export const useSftpExternalOperations = (
                 callbacks: liveCallbacks,
                 parentTaskIds,
                 abortSignal: scanAbort.signal,
-                // Soft-pause must freeze discovery enqueue + child UI rows, not
-                // only the open streams (otherwise Pause still floods the queue).
-                waitWhilePaused: (parentTaskId) => waitWhileTransferOrRootPaused(parentTaskId),
-                isPaused: (parentTaskId) => isTransferPauseLatched(parentTaskId),
+                ...uploadPauseControls,
                 resolveConflict: createUploadConflictResolver(controller),
                 listLocalTree: (localPath, treeOptions) => listLocalTreeWithAbort(bridge, localPath, {
                   ...treeOptions,
-                  abortSignal: scanAbort.signal,
+                  abortSignal: treeOptions?.abortSignal ?? scanAbort.signal,
                 }),
               },
               controller,
@@ -1152,7 +1205,7 @@ export const useSftpExternalOperations = (
           throw error;
         } finally {
           detachScanCancel();
-          unregisterUploadController(controller);
+          unregisterExternalUploadController(controller);
         }
       }
 
@@ -1189,7 +1242,7 @@ export const useSftpExternalOperations = (
           }
         }
         detachScanCancel();
-        unregisterUploadController(controller);
+        unregisterExternalUploadController(controller);
         if (isUploadScanCancelled(controller, error)) {
           return [{ fileName: "", success: false, cancelled: true }];
         }
@@ -1200,13 +1253,13 @@ export const useSftpExternalOperations = (
       if (controller.isCancelled()) {
         scanningTask?.cancel();
         detachScanCancel();
-        unregisterUploadController(controller);
+        unregisterExternalUploadController(controller);
         return [{ fileName: "", success: false, cancelled: true }];
       }
       if (capturedEntries.length === 0) {
         scanningTask?.complete();
         detachScanCancel();
-        unregisterUploadController(controller);
+        unregisterExternalUploadController(controller);
         return [];
       }
 
@@ -1282,6 +1335,7 @@ export const useSftpExternalOperations = (
                 joinPath,
                 callbacks: transferCallbacks,
                 useCompressedUpload,
+                ...uploadPauseControls,
                 resolveConflict: createUploadConflictResolver(controller),
               },
               controller,
@@ -1329,7 +1383,7 @@ export const useSftpExternalOperations = (
         throw error;
       } finally {
         detachScanCancel();
-        unregisterUploadController(controller);
+        unregisterExternalUploadController(controller);
       }
     },
     [
@@ -1339,7 +1393,6 @@ export const useSftpExternalOperations = (
       createUploadBridge,
       createUploadCallbacks,
       bindUploadControllerCallbacks,
-      unregisterUploadController,
       createUploadConflictResolver,
       ensureRemoteSftpId,
       getActivePane,
@@ -1414,6 +1467,7 @@ export const useSftpExternalOperations = (
                 joinPath,
                 callbacks,
                 useCompressedUpload,
+                ...uploadPauseControls,
                 resolveConflict: createUploadConflictResolver(controller),
               },
               controller,
@@ -1429,7 +1483,7 @@ export const useSftpExternalOperations = (
           return results;
         } finally {
           release();
-          unregisterUploadController(controller);
+          unregisterExternalUploadController(controller);
         }
       };
 
@@ -1451,7 +1505,6 @@ export const useSftpExternalOperations = (
       createUploadBridge,
       createUploadCallbacks,
       bindUploadControllerCallbacks,
-      unregisterUploadController,
       createUploadConflictResolver,
       ensureRemoteSftpId,
       getActivePane,
@@ -1640,6 +1693,7 @@ export const useSftpExternalOperations = (
                 joinPath,
                 callbacks: transferCallbacks,
                 useCompressedUpload,
+                ...uploadPauseControls,
                 resolveConflict: createUploadConflictResolver(controller),
               },
               controller,
@@ -1685,7 +1739,7 @@ export const useSftpExternalOperations = (
       }
       finally {
         detachScanCancel();
-        unregisterUploadController(controller);
+        unregisterExternalUploadController(controller);
         if (scanningTask.isOpen()) {
           if (controller.isCancelled()) scanningTask.cancel();
           else scanningTask.complete();
@@ -1699,7 +1753,6 @@ export const useSftpExternalOperations = (
       createUploadBridge,
       createUploadCallbacks,
       bindUploadControllerCallbacks,
-      unregisterUploadController,
       createUploadConflictResolver,
       ensureRemoteSftpId,
       getActivePane,
@@ -1828,6 +1881,7 @@ export const useSftpExternalOperations = (
                 joinPath,
                 callbacks,
                 useCompressedUpload,
+                ...uploadPauseControls,
                 resolveConflict: createUploadConflictResolver(controller),
               },
               controller,
@@ -1848,7 +1902,7 @@ export const useSftpExternalOperations = (
           return results;
         } finally {
           release();
-          unregisterUploadController(controller);
+          unregisterExternalUploadController(controller);
         }
       };
 
@@ -1870,7 +1924,6 @@ export const useSftpExternalOperations = (
       createUploadBridge,
       createUploadCallbacks,
       bindUploadControllerCallbacks,
-      unregisterUploadController,
       createUploadConflictResolver,
       ensureRemoteSftpId,
       getActivePane,
@@ -1890,7 +1943,9 @@ export const useSftpExternalOperations = (
       const controller = getExternalUploadController(taskId);
       if (controller) {
         logger.info("[SFTP] Cancelling external upload", { taskId });
-        cancelPendingUploadConflicts(controller);
+        if (getExternalUploadScope(taskId) === "batch") {
+          cancelPendingUploadConflicts(controller);
+        }
       }
     } else {
       logger.info("[SFTP] Cancelling all external uploads");

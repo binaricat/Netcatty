@@ -6,6 +6,10 @@ const path = require("node:path");
 const bridge = require("./transferBridge.cjs");
 const temp = require("./tempDirBridge.cjs");
 
+// Windows 的 chmod 只切换只读属性，拒绝读取的场景由 open 模拟。
+const restrictedMode = process.platform === "win32" ? 0o444 : 0;
+const writableMode = process.platform === "win32" ? 0o666 : 0o200;
+
 for (const restore of [false, true]) {
   test(`local ${restore ? "restore" : "publish"} never overwrites a last-moment concurrent file`, async (t) => {
     const root = fs.mkdtempSync(`${temp.getTempFilePath("publish-race")}-`);
@@ -183,7 +187,7 @@ for (const replaceAfterCommit of [false, true]) {
       sourceSoftIdentity: { mtimeMs: 1_700_000_000_000 },
     };
     await bridge._promoteLocalTransferForTests(staged, target, {
-      existingMode: 0,
+      existingMode: restrictedMode,
       sourceSoftIdentity: transfer.sourceSoftIdentity,
       onCommit(identity) {
         transfer.publishedLocalIdentity = identity;
@@ -198,7 +202,7 @@ for (const replaceAfterCommit of [false, true]) {
     await bridge._preserveTransferredDestinationMtimeForTests(transfer);
     const stat = fs.statSync(target);
     assert.equal(Math.floor(stat.mtimeMs / 1000), replaceAfterCommit ? 1_600_000_000 : 1_700_000_000);
-    if (!replaceAfterCommit) assert.equal(stat.mode & 0o777, 0);
+    if (!replaceAfterCommit) assert.equal(stat.mode & 0o777, restrictedMode);
   });
 }
 
@@ -228,7 +232,7 @@ test("fallback close failure retains the original backup and prepared replacemen
   assert.equal(fs.readFileSync(path.join(root, ready), "utf8"), "download");
 });
 
-for (const mode of [0o200, 0]) {
+for (const mode of [writableMode, restrictedMode]) {
   test(`copy fallback publishes prepared bytes with destination mode ${mode.toString(8)}`, async (t) => {
     const root = fs.mkdtempSync(`${temp.getTempFilePath("publish-mode")}-`);
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -252,13 +256,13 @@ test("direct local timestamp preservation supports a write-only target", async (
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const target = path.join(root, "target");
   fs.writeFileSync(target, "download");
-  fs.chmodSync(target, 0o200);
+  fs.chmodSync(target, writableMode);
   await bridge._preserveTransferredDestinationMtimeForTests({
     targetType: "local", targetPath: target,
     sourceSoftIdentity: { mtimeMs: 1_700_000_000_000 },
   });
   const stat = fs.statSync(target);
-  assert.equal(stat.mode & 0o777, 0o200);
+  assert.equal(stat.mode & 0o777, writableMode);
   assert.equal(Math.floor(stat.mtimeMs / 1000), 1_700_000_000);
 });
 
@@ -268,11 +272,11 @@ test("write-only timestamp fallback leaves a later pathname replacement unchange
   const target = path.join(root, "target");
   const published = path.join(root, "published");
   fs.writeFileSync(target, "download");
-  fs.chmodSync(target, 0o200);
+  fs.chmodSync(target, writableMode);
   let replaced = false;
   const open = fs.promises.open;
   t.mock.method(fs.promises, "open", async (...args) => {
-    if (args[0] === target && args[1] === "r") {
+    if (args[0] === target && (args[1] === "r" || args[1] === "r+")) {
       throw Object.assign(new Error("read access denied"), { code: "EACCES" });
     }
     const handle = await open(...args);
@@ -304,7 +308,7 @@ test("copy fallback refuses to move an unreadable existing destination", async (
   const target = path.join(root, "target");
   const payload = Buffer.alloc(1024 * 1024 + 3, 7);
   fs.writeFileSync(staged, payload);
-  fs.writeFileSync(target, "original", { mode: 0o200 });
+  fs.writeFileSync(target, "original", { mode: writableMode });
   const link = fs.promises.link;
   fs.promises.link = async () => { throw Object.assign(new Error("hardlinks unavailable"), { code: "ENOTSUP" }); };
   t.after(() => { fs.promises.link = link; });
@@ -313,16 +317,16 @@ test("copy fallback refuses to move an unreadable existing destination", async (
     if (args[0] === target && args[1] === "r") throw Object.assign(new Error("read access denied"), { code: "EACCES" });
     return open(...args);
   });
-  await assert.rejects(bridge._promoteLocalTransferForTests(staged, target, { existingMode: 0o200 }), /hardlink recovery unavailable/);
+  await assert.rejects(bridge._promoteLocalTransferForTests(staged, target, { existingMode: writableMode }), /hardlink recovery unavailable/);
   const stat = fs.statSync(target);
-  assert.equal(stat.mode & 0o777, 0o200);
+  assert.equal(stat.mode & 0o777, writableMode);
   assert.equal(stat.size, "original".length);
   fs.chmodSync(target, 0o600); // grant readback for verification
   assert.equal(fs.readFileSync(target, "utf8"), "original");
   assert.deepEqual(fs.readdirSync(root), ["target"]);
 });
 
-for (const mode of [0o200, 0]) {
+for (const mode of [writableMode, restrictedMode]) {
   test(`unreadable original remains at destination when safe restoration is unavailable: ${mode.toString(8)}`, async (t) => {
     const root = fs.mkdtempSync(`${temp.getTempFilePath("restore-unreadable")}-`);
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -369,7 +373,7 @@ test("copy recovery retains original read access after its permissions become re
   t.mock.method(fs.promises, "rename", async (...args) => {
     const result = await rename(...args);
     if (args[0] === target) {
-      fs.chmodSync(args[1], 0);
+      fs.chmodSync(args[1], restrictedMode);
       cancelled = true;
     }
     return result;
@@ -378,7 +382,7 @@ test("copy recovery retains original read access after its permissions become re
   await assert.rejects(bridge._promoteLocalTransferForTests(staged, target, {
     assertNotCancelled() { if (cancelled) throw new Error("Transfer cancelled"); },
   }), /Transfer cancelled/);
-  assert.equal(fs.statSync(target).mode & 0o777, 0);
+  assert.equal(fs.statSync(target).mode & 0o777, restrictedMode);
   fs.chmodSync(target, 0o600);
   assert.equal(fs.readFileSync(target, "utf8"), "original");
   assert.deepEqual(fs.readdirSync(root), ["target"]);

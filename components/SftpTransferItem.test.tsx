@@ -85,6 +85,18 @@ test("renders active transfer cancel action with an item-specific label", () => 
   assert.match(markup, /aria-label="Pause: archive\.tar\.gz"/);
 });
 
+test("renders pause action for queued and pending resumable transfers to match Pause All (#3570)", () => {
+  for (const status of ["queued", "pending"] as const) {
+    const markup = renderTransferItem({
+      ...baseTask,
+      status,
+      error: undefined,
+      resumable: true,
+    });
+    assert.match(markup, /aria-label="Pause: archive\.tar\.gz"/, `status=${status} must expose Pause`);
+  }
+});
+
 test("directory parents show transfer-center done/found progress instead of Waiting", () => {
   const markup = renderTransferItem({
     ...baseTask,

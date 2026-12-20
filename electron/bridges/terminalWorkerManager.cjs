@@ -81,10 +81,10 @@ function shouldForwardWorkerRendererEvent(channel) {
  * Lift worker-local lifecycleEpoch into main-process space when transferBridge
  * has advanced the control epoch (pause rollback / soft-resume).
  */
-function translateWorkerTransferLifecycleEpoch(transferId, workerEpoch) {
+function translateWorkerTransferLifecycleEpoch(transferId, workerEpoch, compressed = false) {
   try {
     // Lazy require avoids circular init with transferBridge.
-    const transferBridge = require("./transferBridge.cjs");
+    const transferBridge = compressed ? require("./compressUploadBridge.cjs") : require("./transferBridge.cjs");
     if (typeof transferBridge.resolveWorkerTransferLifecycleEpoch === "function") {
       return transferBridge.resolveWorkerTransferLifecycleEpoch(transferId, workerEpoch);
     }
@@ -177,7 +177,7 @@ function mapWorkerTransferChannelToGlobalEvent(channel, payload) {
       direction: "upload",
       isDirectory: true,
       controlKind: "compressed-upload",
-      lifecycleEpoch: payload.lifecycleEpoch,
+      lifecycleEpoch: translateWorkerTransferLifecycleEpoch(transferId, payload.lifecycleEpoch, true),
       lifecycleState: payload.lifecycleState,
     };
   }

@@ -1,4 +1,20 @@
+import type { TransferTask } from "../../../domain/models";
+
 export const DIRECTORY_REPLACE_BACKUP_DELETE_ATTEMPTS = 3;
+
+export function expectedDirectoryReplaceStage(task: Pick<TransferTask, "id" | "targetPath">): string {
+  const safeId = task.id.replace(/[^A-Za-z0-9_-]/g, "_");
+  return `${task.targetPath}.netcatty-${safeId}.part`;
+}
+
+/** 只有匹配的目标会话才能清理远端暂存目录，离线时不能把远端路径交给本地文件系统。 */
+export function getDirectoryCleanupPath(task: TransferTask, targetSftpId?: string): string | undefined {
+  if (!task.isDirectory || !task.stagedTargetPath) return undefined;
+  const local = task.targetConnectionId === "local" && !task.targetHostId;
+  if (!local && !targetSftpId) return undefined;
+  if (local && targetSftpId) return undefined;
+  return task.stagedTargetPath === expectedDirectoryReplaceStage(task) ? task.stagedTargetPath : undefined;
+}
 
 export function isMissingDirectoryReplacePathError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);

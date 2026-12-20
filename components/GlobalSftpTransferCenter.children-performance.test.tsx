@@ -1,39 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import React from "react";
-import { createDomRenderer, dispatchDomEvent, flushEffects, installDomEnvironment, runWithAct } from "./test-support/renderReactDom.tsx";
+import { dispatchDomEvent, flushEffects, runWithAct } from "./test-support/renderReactDom";
+import { setupTransferCenter } from "./test-support/sftpTransferCenter";
 
 test("expanded folder history bounds mounted files, isolates progress, and reaches the final child", async (t) => {
-  const env = installDomEnvironment();
-  const previous = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries({
-    MutationObserver: env.window.MutationObserver,
-    NodeFilter: env.window.NodeFilter,
-    HTMLInputElement: env.window.HTMLInputElement,
-    Element: env.window.Element,
-    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-  })) {
-    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  Object.defineProperties(env.window.HTMLElement.prototype, {
-    offsetWidth: { configurable: true, get: () => 460 },
-    offsetHeight: { configurable: true, get() { return this.dataset.section === "global-sftp-transfer-child-list" ? 192 : 460; } },
-  });
-  const { I18nProvider } = await import("../application/i18n/I18nProvider.tsx");
-  const { sftpTransferCenterStore: store } = await import("../application/state/sftpTransferCenterStore.ts");
-  const { GlobalSftpTransferCenter } = await import("./GlobalSftpTransferCenter.tsx");
-  const { TooltipProvider } = await import("./ui/tooltip.tsx");
-  const renderer = await createDomRenderer(env.document);
-  t.after(async () => {
-    await renderer.unmount();
-    for (const [key, descriptor] of previous) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    env.cleanup();
-  });
+  const { env, store, render, click } = await setupTransferCenter(t);
   const childCount = 1_000;
   const base = {
     fileName: "folder", sourcePath: "/source", targetPath: "/target",
@@ -48,13 +19,7 @@ test("expanded folder history bounds mounted files, isolates progress, and reach
       startTime: index + 2, isDirectory: false, parentTaskId: "folder",
     })),
   ]);
-  await renderer.render(<I18nProvider locale="en"><TooltipProvider><GlobalSftpTransferCenter /></TooltipProvider></I18nProvider>);
-  const click = async (selector: string) => {
-    const element = env.document.querySelector(selector);
-    assert.ok(element, selector);
-    await dispatchDomEvent(element, new env.window.MouseEvent("click", { bubbles: true }));
-    await flushEffects();
-  };
+  await render();
   await click("[data-section=global-sftp-transfer-toggle]");
   await click('button[aria-label="Show files"]');
   const childList = () => env.document.querySelector<HTMLElement>("[data-section=global-sftp-transfer-child-list]");

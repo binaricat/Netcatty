@@ -1785,44 +1785,72 @@ test("orphan compressed upload resume and cancel keep using the compression job"
   assert.equal(store.getSnapshot().tasks[0]?.status, "cancelled");
 });
 
-test("compressed upload completing during cancel IPC keeps its completed paint", async (t) => {
-  const calls: string[] = [];
-  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-  t.after(() => {
-    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
-    else Reflect.deleteProperty(globalThis, "window");
-  });
+for (const action of ["pause", "resume", "cancel"] as const) {
+  test(`压缩上传在 ${action} 响应前完成时保持完成状态`, async (t) => {
+    const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
+    const store = createSftpTransferCenterStore();
+    const id = `compressed-finished-${action}`;
+    const finish = async (transferId: string) => {
+      store.ingestBackgroundEvent({ type: "completed", transferId });
+      return { success: true };
+    };
+    t.mock.method(netcattyBridge, "get", () => ({
+      pauseCompressedUpload: finish,
+      resumeCompressedUpload: finish,
+      cancelCompressedUpload: finish,
+    }));
+    store.publishOwner("closed-panel", [{
+      ...makeTask(id, action === "resume" ? "paused" : "transferring"),
+      isDirectory: true,
+      controlKind: "compressed-upload",
+    }]);
 
-  let storeRef: ReturnType<typeof createSftpTransferCenterStore> | undefined;
-  Object.defineProperty(globalThis, "window", {
-    configurable: true,
-    value: {
-      netcatty: {
-        // Inactive-compression responses report success even after the upload
-        // already finished; the completion repaint must survive the cancel.
-        cancelCompressedUpload: async (id: string) => {
-          calls.push(`cancel:${id}`);
-          storeRef?.ingestBackgroundEvent({ type: "completed", transferId: id });
-          return { success: true };
-        },
-      },
-    },
+    await store[action](id);
+    assert.equal(store.getTask(id)?.status, "completed");
   });
+}
 
+test("压缩上传的恢复响应晚于下一次暂停时保留最新状态", async (t) => {
+  const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
   const store = createSftpTransferCenterStore();
-  storeRef = store;
+  const id = "compressed-repause";
+  t.mock.method(netcattyBridge, "get", () => ({
+    resumeCompressedUpload: async () => {
+      await store.pause(id);
+      return { success: true, lifecycleEpoch: 2 };
+    },
+    pauseCompressedUpload: async () => ({ success: true, lifecycleEpoch: 3 }),
+  }));
   store.publishOwner("closed-panel", [{
-    ...makeTask("compressed-race", "transferring"),
-    fileName: "done (compressed)",
-    isDirectory: true,
-    phase: "compressing",
-    controlKind: "compressed-upload",
-  } as TransferTask]);
+    ...makeTask(id, "paused"), isDirectory: true, controlKind: "compressed-upload",
+  }]);
 
-  await store.cancel("compressed-race");
+  await store.resume(id);
+  assert.equal(store.getTask(id)?.status, "paused");
+  assert.equal(store.getTask(id)?.lifecycleEpoch, 3);
+});
 
-  assert.deepEqual(calls, ["cancel:compressed-race"]);
-  assert.equal(store.getSnapshot().tasks[0]?.status, "completed");
+test("压缩上传暂停请求抛错时退出暂停中并允许重试", async (t) => {
+  const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
+  const store = createSftpTransferCenterStore();
+  const id = "compressed-pause-rejected";
+  let attempts = 0;
+  t.mock.method(netcattyBridge, "get", () => ({
+    pauseCompressedUpload: async () => {
+      if (++attempts === 1) throw new Error("IPC unavailable");
+      return { success: true };
+    },
+  }));
+  store.publishOwner("closed-panel", [{
+    ...makeTask(id), isDirectory: true, controlKind: "compressed-upload",
+  }]);
+
+  await store.pause(id);
+  assert.equal(store.getTask(id)?.status, "transferring");
+  assert.equal(store.getTask(id)?.pauseUnavailableReason, "IPC unavailable");
+  await store.pause(id);
+  assert.equal(store.getTask(id)?.status, "paused");
+  assert.equal(store.getTask(id)?.pauseUnavailableReason, undefined);
 });
 
 test("orphan cancel marks process-global cancel so surviving walks stop", async (t) => {
@@ -1858,6 +1886,25 @@ test("orphan cancel marks process-global cancel so surviving walks stop", async 
   await resuming;
   assert.equal(isTransferCancelledFlag("walk-1"), false);
   assert.equal(store.getSnapshot().tasks.find((row) => row.id === "walk-1")?.status, "cancelled");
+});
+
+test("恢复准备期间再次暂停，旧请求不会重新启动传输", async (t) => {
+  const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
+  const store = createSftpTransferCenterStore();
+  const id = "resume-clearing-cancel";
+  let resumes = 0;
+  t.mock.method(netcattyBridge, "get", () => ({
+    clearPendingTransferCancel: async () => { await store.pause(id); },
+    pauseTransfer: async () => ({ success: true, lifecycleEpoch: 1 }),
+    resumeTransfer: async () => {
+      resumes += 1;
+      return { success: true, lifecycleEpoch: 2 };
+    },
+  }));
+  store.publishOwner("panel", [makeTask(id, "paused")]);
+  await store.resume(id);
+  assert.equal(resumes, 0);
+  assert.equal(store.getTask(id)?.status, "paused");
 });
 
 test("orphan resume releases process-global pause latch without a panel owner", async (t) => {
@@ -1898,6 +1945,33 @@ test("orphan resume releases process-global pause latch without a panel owner", 
     false,
     "resume without a panel owner must unlatch so surviving walks continue",
   );
+});
+
+test("恢复后取消传输只清理对应目标的暂存目录", async (t) => {
+  const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
+  const cleaned = new Map<string, string | undefined>();
+  const bridge: Pick<NetcattyBridge, "cancelTransfer" | "cleanupTransferArtifacts"> = {
+    cancelTransfer: async () => {},
+    cleanupTransferArtifacts: async ({ transferId, stagedTargetPath }) => {
+      cleaned.set(transferId, stagedTargetPath);
+      return { success: true };
+    },
+  };
+  t.mock.method(netcattyBridge, "get", () => bridge);
+  const store = createSftpTransferCenterStore();
+  const folders = ["local", "remote", "mismatch"].map((id) => ({
+    ...makeTask(id, "interrupted"),
+    isDirectory: true, reconnectRequired: true,
+    targetConnectionId: id === "remote" ? "offline" : "local",
+    targetPath: "/target/docs",
+    stagedTargetPath: id === "mismatch" ? "/target/other" : `/target/docs.netcatty-${id}.part`,
+  }));
+  store.publishOwner("closed", folders);
+  for (const { id } of folders) await store.cancel(id);
+  assert.equal(cleaned.get("local"), "/target/docs.netcatty-local.part");
+  assert.equal(cleaned.get("remote"), undefined);
+  assert.equal(cleaned.get("mismatch"), undefined);
+  assert.equal(cleaned.size, 3);
 });
 
 test("failed rows may reopen via publishOwner for same-id checkpoint resume", () => {
@@ -4330,4 +4404,237 @@ test("repaired terminal hierarchy survives restart without another lifecycle eve
     t.mock.timers.tick(300);
     assert.equal(writes, settledWrites, "unchanged late progress does not schedule recurring writes");
   }
+});
+
+test("Pause All with active, queued, and pre-stream tasks pauses all cleanly without interrupted or duplicate resume (#3570)", async (t) => {
+  const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
+  const { globalSftpTransferScheduler } = await import("./sftp/globalTransferScheduler");
+  const { resetTransferPauseLatchesForTests, isTransferPauseLatched } = await import("./sftp/transferPauseLatch");
+  const {
+    registerPreStreamTransfer,
+    unregisterPreStreamTransfer,
+    resetPreStreamTransfersForTests,
+  } = await import("./sftp/transferPreStreamRegistry");
+  const { listGloballyPausableTransferIds } = await import("../../domain/sftpTransferActions");
+  const originalGet = netcattyBridge.get;
+  resetTransferPauseLatchesForTests();
+  resetPreStreamTransfersForTests();
+
+  const resource = [`host:pause-all-3570-${Date.now()}`];
+  let releaseBlocker!: () => void;
+  const blockerDone = globalSftpTransferScheduler.run(
+    "owner-3570", "active-1", resource, () => 1,
+    () => new Promise<void>((resolve) => { releaseBlocker = resolve; }),
+  );
+  let queuedRuns = 0;
+  const queuedDone = globalSftpTransferScheduler.run(
+    "owner-3570", "queued-2", resource, () => 1,
+    async () => { queuedRuns += 1; },
+  );
+  registerPreStreamTransfer("prestream-3");
+
+  t.after(async () => {
+    netcattyBridge.get = originalGet;
+    globalSftpTransferScheduler.cancel("queued-2");
+    releaseBlocker();
+    await Promise.allSettled([blockerDone, queuedDone]);
+    resetPreStreamTransfersForTests();
+    resetTransferPauseLatchesForTests();
+  });
+
+  const activeBridgeIds = new Set(["active-1"]);
+  netcattyBridge.get = () => ({
+    pauseTransfer: async (id: string) => (
+      activeBridgeIds.has(id)
+        ? { success: true, checkpointBytes: 5, lifecycleEpoch: 1 }
+        : { success: false, reason: "Transfer is no longer active" }
+    ),
+    resumeTransfer: async (id: string) => (
+      activeBridgeIds.has(id)
+        ? { success: true, lifecycleEpoch: 2 }
+        : { success: false, reason: "Transfer is no longer active" }
+    ),
+    cancelTransfer: async (id: string) => {
+      activeBridgeIds.delete(id);
+      return { success: true };
+    },
+    clearPendingTransferCancel: async () => {},
+    cleanupTransferArtifacts: async () => ({ success: true }),
+  } as unknown as ReturnType<typeof netcattyBridge.get>);
+
+  const store = createSftpTransferCenterStore();
+  let dedicatedCalls = 0;
+  store.setDedicatedResumeHandler(async () => {
+    dedicatedCalls += 1;
+    return { success: true };
+  });
+  store.publishOwner("owner-3570", [
+    { ...makeTask("active-1", "transferring"), transferredBytes: 5, totalBytes: 100 },
+    { ...makeTask("queued-2", "queued"), transferredBytes: 0, totalBytes: 100 },
+    { ...makeTask("prestream-3", "transferring"), transferredBytes: 0, totalBytes: 100 },
+  ]);
+
+  const pausable = listGloballyPausableTransferIds(store.getSnapshot().tasks);
+  assert.deepEqual(pausable, ["active-1", "queued-2", "prestream-3"]);
+  await Promise.all(pausable.map((id) => store.pause(id)));
+
+  for (const id of ["active-1", "queued-2", "prestream-3"]) {
+    const row = store.getTask(id);
+    assert.equal(row?.status, "paused", `${id} must be paused`);
+    assert.notEqual(row?.reconnectRequired, true, `${id} must not be marked reconnectRequired`);
+    assert.equal(isTransferPauseLatched(id), true, `${id} must stay pause-latched`);
+  }
+  assert.equal(store.getBadgeSnapshot().hasAttention, false, "Pause All must not raise attention red dot");
+
+  await store.cancel("active-1");
+  releaseBlocker();
+  await blockerDone;
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(queuedRuns, 0, "cancelling active-1 must not wake paused queued-2");
+  assert.equal(store.getTask("queued-2")?.status, "paused");
+  assert.equal(store.getTask("prestream-3")?.status, "paused");
+
+  await store.resume("queued-2");
+  await queuedDone;
+  assert.equal(queuedRuns, 1);
+  assert.equal(dedicatedCalls, 0, "resuming scheduler-paused queued-2 must not trigger dedicated resume");
+
+  await store.resume("prestream-3");
+  assert.equal(dedicatedCalls, 0, "resuming pre-stream task must not trigger dedicated resume");
+  assert.equal(store.getTask("prestream-3")?.reconnectRequired, false);
+  unregisterPreStreamTransfer("prestream-3");
+});
+
+test("started and progress clear reconnectRequired for any owner and immediately clear badge red dot (#3570)", () => {
+  const store = createSftpTransferCenterStore();
+  let badgeNotifications = 0;
+  store.subscribeBadge(() => { badgeNotifications += 1; });
+
+  store.publishOwner("panel-owner", [{
+    ...makeTask("non-dedicated-1", "transferring"),
+    reconnectRequired: true,
+  }]);
+  assert.equal(store.getBadgeSnapshot().hasAttention, true);
+  const beforeProgressNotifications = badgeNotifications;
+
+  store.ingestBackgroundEvent({
+    type: "progress",
+    transferId: "non-dedicated-1",
+    transferred: 20,
+    totalBytes: 100,
+    speed: 10,
+    lifecycleState: "transferring",
+  });
+  assert.equal(store.getTask("non-dedicated-1")?.reconnectRequired, false);
+  assert.equal(store.getBadgeSnapshot().hasAttention, false);
+  assert.equal(badgeNotifications, beforeProgressNotifications + 1);
+
+  store.publishOwner("panel-owner", [{
+    ...makeTask("non-dedicated-2", "pending"),
+    reconnectRequired: true,
+  }]);
+  assert.equal(store.getBadgeSnapshot().hasAttention, true);
+  store.ingestBackgroundEvent({
+    type: "started",
+    transferId: "non-dedicated-2",
+    totalBytes: 50,
+  });
+  assert.equal(store.getTask("non-dedicated-2")?.status, "transferring");
+  assert.equal(store.getTask("non-dedicated-2")?.reconnectRequired, false);
+  assert.equal(store.getBadgeSnapshot().hasAttention, false);
+
+  store.publishOwner("panel-owner", [{
+    ...makeTask("interrupted-3", "interrupted"),
+    reconnectRequired: true,
+  }]);
+  assert.equal(store.getBadgeSnapshot().hasAttention, true);
+  store.patchTask("interrupted-3", { status: "cancelled", endTime: Date.now() });
+  assert.equal(store.getTask("interrupted-3")?.reconnectRequired, false);
+  assert.equal(store.getBadgeSnapshot().hasAttention, false);
+});
+
+test("post-restart orphan cancel cleans up child artifacts, avoids pending-cancel latches, and clears attention (#3570)", async (t) => {
+  const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
+  const originalGet = netcattyBridge.get;
+  const cancelCalls: Array<{ id: string; options: unknown }> = [];
+  const cleanedPayloads: Array<{
+    transferId: string;
+    targetSftpId?: string;
+    targetEncoding?: string;
+  }> = [];
+  netcattyBridge.get = () => ({
+    cancelTransfer: async (id: string, options?: unknown) => {
+      cancelCalls.push({ id, options });
+      return { success: true };
+    },
+    cleanupTransferArtifacts: async (payload: {
+      transferId: string;
+      targetSftpId?: string;
+      targetEncoding?: string;
+    }) => {
+      cleanedPayloads.push(payload);
+      return { success: true };
+    },
+  } as unknown as ReturnType<typeof netcattyBridge.get>);
+  t.after(() => {
+    netcattyBridge.get = originalGet;
+  });
+
+  const store = createSftpTransferCenterStore();
+  // 模拟来自另一面板的同一主机连接。
+  store.registerOwner("other-live-panel", {
+    pause: () => {},
+    resume: () => {},
+    cancel: () => {},
+    retry: () => {},
+    prioritize: () => {},
+    dismiss: () => {},
+    ownsTask: () => false,
+    resolveCleanupContext: (task) => (
+      task.targetHostId === "host-1"
+        ? { targetSftpId: "live-sftp-1", targetEncoding: "utf-8" }
+        : undefined
+    ),
+  });
+
+  store.publishOwner("closed-before-restart", [
+    { ...makeTask("dir-restart", "interrupted"), isDirectory: true, reconnectRequired: true, targetHostId: "host-1" },
+    { ...makeTask("child-done", "completed"), parentTaskId: "dir-restart", targetHostId: "host-1" },
+    { ...makeTask("child-interrupted-1", "interrupted"), parentTaskId: "dir-restart", reconnectRequired: true, targetHostId: "host-1" },
+    { ...makeTask("child-interrupted-2", "interrupted"), parentTaskId: "dir-restart", reconnectRequired: true, targetHostId: "host-1" },
+  ]);
+  assert.equal(store.getBadgeSnapshot().hasAttention, true);
+
+  await store.cancel("dir-restart");
+
+  assert.equal(store.getTask("dir-restart")?.status, "cancelled");
+  assert.equal(store.getTask("dir-restart")?.reconnectRequired, false);
+  assert.equal(store.getTask("child-done")?.status !== "cancelled", true);
+  assert.equal(store.getTask("child-interrupted-1")?.status, "cancelled");
+  assert.equal(store.getTask("child-interrupted-1")?.reconnectRequired, false);
+  assert.equal(store.getTask("child-interrupted-2")?.status, "cancelled");
+  assert.equal(store.getBadgeSnapshot().hasAttention, false);
+
+  assert.deepEqual(
+    cancelCalls,
+    [
+      { id: "dir-restart", options: { rememberIfInactive: false } },
+      { id: "child-interrupted-1", options: { rememberIfInactive: false } },
+      { id: "child-interrupted-2", options: { rememberIfInactive: false } },
+    ],
+    "post-restart orphan cancel must skip rememberPendingCancel for inactive restored tasks",
+  );
+  assert.deepEqual(
+    cleanedPayloads.map((p) => ({
+      transferId: p.transferId,
+      targetSftpId: p.targetSftpId,
+      targetEncoding: p.targetEncoding,
+    })),
+    [
+      { transferId: "dir-restart", targetSftpId: "live-sftp-1", targetEncoding: "utf-8" },
+      { transferId: "child-interrupted-1", targetSftpId: "live-sftp-1", targetEncoding: "utf-8" },
+      { transferId: "child-interrupted-2", targetSftpId: "live-sftp-1", targetEncoding: "utf-8" },
+    ],
+    "orphan cancel must clean up parent and unfinished child artifacts with live session context",
+  );
 });
