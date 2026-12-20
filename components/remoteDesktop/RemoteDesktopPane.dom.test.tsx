@@ -578,7 +578,7 @@ test('RemoteDesktopPane DOM: Keys: Local CJK IME mode stays unaffected across ca
 
     await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', { bubbles: true }));
     await dispatchDomEvent(canvas, new env.window.MouseEvent('click', { bubbles: true }));
-    assert.equal(env.document.activeElement, imeInput);
+    assert.ok(env.document.activeElement === imeInput, '本地模式下点击画布后应聚焦输入法文本框');
     assert.deepEqual(grabCalls, []);
     assert.equal(getGrabButton().getAttribute('aria-label'), 'Keys: Local');
 
