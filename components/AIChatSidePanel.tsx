@@ -93,7 +93,7 @@ import { stopAgentTurn } from '../infrastructure/ai/harness/agentStop';
 import { getAgentRuntime } from '../infrastructure/ai/harness/globalAgentRuntime';
 import { useAIPermissionGrantsState } from '../application/state/useAIPermissionGrantsState';
 import { useConversationExport } from './ai/hooks/useConversationExport';
-import { useAgentContextUsage } from '../application/state/useAgentCompactionUi';
+import { useAgentCompactionUi, useAgentContextUsage } from '../application/state/useAgentCompactionUi';
 import { useActiveRelayContextWindow } from './ai/useProviderModelCatalog';
 import { useModelCatalogWarningDismissal } from '../application/state/useModelCatalogWarningDismissal';
 import type { AIChatSidePanelProps } from './AIChatSidePanel.types';
@@ -416,7 +416,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     sendToExternalAgent,
     steerExternalAgent,
     reportStreamError,
-    activeCompaction,
   } = useAIChatStreaming({
     maxIterations,
     addMessageToSession,
@@ -1082,6 +1081,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     () => (currentAgentId === 'catty' ? providers : []),
     [currentAgentId, providers],
   );
+
+  const activeCompaction = useAgentCompactionUi(activeSessionId);
 
   // Hide the ring until a real context_snapshot arrives. A synthetic 0% fallback
   // misleads users when reopening long sessions (looks empty until the next turn).
@@ -2631,9 +2632,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         onForkFromMessage={handleForkFromMessage}
         messages={messages}
         isStreaming={isStreaming}
-        activeCompaction={
-          activeCompaction?.sessionId === activeSessionId ? activeCompaction : null
-        }
+        activeCompaction={activeCompaction}
         contextUsage={contextUsage}
         canCompact={canCompact}
         inputValue={inputValue}

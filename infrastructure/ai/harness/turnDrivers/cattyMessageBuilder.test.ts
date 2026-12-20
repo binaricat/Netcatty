@@ -4,6 +4,7 @@ import { ToolOutputStore } from '../toolOutputStore';
 import {
   buildCattySdkMessages,
   createContinuationContext,
+  resolvePersistedAutoCompactionBoundary,
 } from './cattyMessageBuilder';
 import type { ChatMessage } from '../../types';
 import { prepareCattyMessagesForStream } from '../cattyRuntime';
@@ -870,4 +871,84 @@ test('prepareCattyMessagesForStream still strips reasoning when other content re
 
 test('prepareCattyMessagesForStream leaves a true empty input empty', () => {
   assert.deepEqual(prepareCattyMessagesForStream([]), []);
+});
+
+test('buildCattySdkMessages tracks uiEndIndices and resolvePersistedAutoCompactionBoundary maps exact UI counts (#4832)', () => {
+  const uiMessages: ChatMessage[] = [
+    { id: 'u0', role: 'user', content: 'Original task', timestamp: 1 },
+    { id: 'a1', role: 'assistant', content: 'Chapter 1', timestamp: 2 },
+    { id: 'sys', role: 'system', content: 'ignored', timestamp: 3 },
+    { id: 'u2', role: 'user', content: '继续', timestamp: 4 },
+    { id: 'a3', role: 'assistant', content: 'Chapter 2', timestamp: 5 },
+  ];
+  const uiEndIndices: Array<number | undefined> = [];
+  const sdkMessages = buildCattySdkMessages({
+    allMessages: uiMessages,
+    includeCurrentUserMessage: true,
+    trimmed: '继续',
+    continuationContext: createContinuationContext('provider-1', 'openai', 'model-1', false),
+    chatSessionId: 'chat-1',
+    toolOutputStore: new ToolOutputStore(),
+    fieldsByMessage: new Map(),
+    uiEndIndices,
+  });
+
+  // 跳过系统消息，当前输入尚无历史索引。
+  assert.equal(sdkMessages.length, 5);
+  assert.deepEqual(uiEndIndices, [1, 2, 4, 5, undefined]);
+  assert.equal(
+    resolvePersistedAutoCompactionBoundary({
+      uiMessages,
+      sdkUiEndIndices: uiEndIndices,
+      compactedSdkMessageCount: 4,
+    }),
+    5,
+  );
+  assert.equal(
+    resolvePersistedAutoCompactionBoundary({
+      uiMessages,
+      sdkUiEndIndices: uiEndIndices,
+      compactedSdkMessageCount: 4,
+      integrityAdjusted: true,
+    }),
+    null,
+  );
+  assert.equal(
+    resolvePersistedAutoCompactionBoundary({
+      uiMessages,
+      sdkUiEndIndices: uiEndIndices,
+      compactedSdkMessageCount: 5,
+    }),
+    null,
+  );
+
+  const chainedUiEndIndices: Array<number | undefined> = [];
+  buildCattySdkMessages({
+    allMessages: uiMessages,
+    contextCompaction: { summary: 'Prior summary', compactedMessageCount: 2 },
+    includeCurrentUserMessage: true,
+    trimmed: '继续',
+    continuationContext: createContinuationContext('provider-1', 'openai', 'model-1', false),
+    chatSessionId: 'chat-1',
+    toolOutputStore: new ToolOutputStore(),
+    fieldsByMessage: new Map(),
+    uiEndIndices: chainedUiEndIndices,
+  });
+  assert.deepEqual(chainedUiEndIndices, [2, 2, 4, 5, undefined]);
+  assert.equal(
+    resolvePersistedAutoCompactionBoundary({
+      uiMessages,
+      sdkUiEndIndices: chainedUiEndIndices,
+      compactedSdkMessageCount: 1,
+    }),
+    null,
+  );
+  assert.equal(
+    resolvePersistedAutoCompactionBoundary({
+      uiMessages,
+      sdkUiEndIndices: chainedUiEndIndices,
+      compactedSdkMessageCount: 4,
+    }),
+    5,
+  );
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SessionStateStore } from './sessionState.ts';
+import { isTrivialContinuationPrompt, SessionStateStore } from './sessionState.ts';
 
 test('SessionStateStore tracks terminal commands and reinjection text', () => {
   const store = new SessionStateStore();
@@ -150,4 +150,62 @@ test('SessionStateStore evicts least-recently-used sessions beyond maxSessions',
   assert.equal(store.get('chat-1').userGoal, 'Goal 1');
   assert.equal(store.get('chat-3').userGoal, 'Goal 3');
   assert.equal(store.get('chat-4').userGoal, 'Goal 4');
+});
+
+test('isTrivialContinuationPrompt distinguishes short continuation nudges from substantive prompts (#4832)', () => {
+  for (const prompt of [
+    '继续',
+    '繼續',
+    'Continuar',
+    'Продолжить',
+    'متابعة',
+    '继续。',
+    '继续！',
+    '继续...',
+    '请继续',
+    '好的，继续',
+    '继续写',
+    '继续输出',
+    '接着',
+    '接着说',
+    'continue',
+    'Continue.',
+    'Please continue!',
+    'ok, go on',
+    'keep going',
+    'more',
+    'next',
+    'go ahead',
+  ]) {
+    assert.equal(isTrivialContinuationPrompt(prompt), true, `expected trivial continuation: ${prompt}`);
+  }
+
+  for (const prompt of [
+    '帮我写一篇详细的系统架构设计文档',
+    '继续写第3章：补充 Redis 哨兵切换流程与故障演练方案',
+    '继续检查磁盘剩余空间',
+    'Continuar con otro servidor',
+    'Continue implementing the OAuth2 PKCE token refresh flow',
+    'next check /var/log/nginx/error.log on prod-1',
+    '',
+    '   ',
+  ]) {
+    assert.equal(isTrivialContinuationPrompt(prompt), false, `expected substantive prompt: ${prompt}`);
+  }
+});
+
+test('SessionStateStore.mergeFromUserGoal preserves original goal across short continuation prompts (#4832)', () => {
+  const store = new SessionStateStore();
+  store.mergeFromUserGoal('chat-empty', '继续');
+  assert.equal(store.get('chat-empty').userGoal, undefined);
+
+  store.mergeFromUserGoal('chat-1', '帮我写一份完整的 Kubernetes 排障指南');
+  store.mergeFromUserGoal('chat-1', '继续');
+  store.mergeFromUserGoal('chat-1', '继续输出。');
+  store.mergeFromUserGoal('chat-1', 'continue');
+  store.mergeFromUserGoal('chat-1', 'go on!');
+  assert.equal(store.get('chat-1').userGoal, '帮我写一份完整的 Kubernetes 排障指南');
+
+  store.mergeFromUserGoal('chat-1', '现在改写一份 Redis 集群迁移方案');
+  assert.equal(store.get('chat-1').userGoal, '现在改写一份 Redis 集群迁移方案');
 });

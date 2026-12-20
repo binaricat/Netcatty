@@ -31,11 +31,9 @@ import {
   type DefaultTargetSessionHint,
   type TerminalSessionInfo,
 } from '../../infrastructure/ai/aiChatStreamingSupport';
-import { useAgentCompactionUi } from './useAgentCompactionUi';
 import { useI18n } from '../i18n/I18nProvider';
 
 export { getNetcattyBridge } from '../../infrastructure/ai/aiChatStreamingSupport';
-export type { ActiveCompactionUi } from './useAgentCompactionUi';
 export type { DefaultTargetSessionHint } from '../../infrastructure/ai/aiChatStreamingSupport';
 
 const sharedStreamingSessionIds = new Set<string>();
@@ -103,7 +101,6 @@ export interface UseAIChatStreamingReturn {
   ) => Promise<void>;
   steerExternalAgent: (input: TurnSteerInput) => Promise<TurnSteerResult>;
   reportStreamError: (sessionId: string, abortSignal: AbortSignal, err: unknown) => void;
-  activeCompaction: import('./useAgentCompactionUi').ActiveCompactionUi | null;
 }
 
 export interface SendToCattyContext {
@@ -181,8 +178,6 @@ export function useAIChatStreaming({
   }, []);
 
   const abortControllersRef = useRef<Map<string, AbortController>>(sharedAbortControllers);
-
-  const activeCompaction = useAgentCompactionUi();
 
   const reportStreamError = useCallback((
     sessionId: string,
@@ -284,6 +279,5 @@ export function useAIChatStreaming({
     sendToExternalAgent,
     steerExternalAgent,
     reportStreamError,
-    activeCompaction,
   };
 }

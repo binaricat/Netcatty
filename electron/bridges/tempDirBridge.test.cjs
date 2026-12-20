@@ -36,7 +36,11 @@ test("Netcatty temp root is a private directory owned by the current user", () =
   const stat = fs.lstatSync(tempRoot);
   assert.equal(stat.isDirectory(), true);
   assert.equal(stat.isSymbolicLink(), false);
-  assert.equal(stat.mode & 0o777, 0o700);
+  if (process.platform === "win32") {
+    fs.accessSync(tempRoot, fs.constants.R_OK | fs.constants.W_OK);
+  } else {
+    assert.equal(stat.mode & 0o777, 0o700);
+  }
   if (typeof process.getuid === "function") assert.equal(stat.uid, process.getuid());
   assert.equal(tempDirBridge.getTempDir(), tempRoot);
 });
@@ -287,6 +291,7 @@ test("tool output restore retries when the temp root is replaced during content 
     '    if (rebound || path.resolve(String(filePath)) !== path.resolve(saved.path)) return opened;',
     '    rebound = true;',
     '    const oldPath = `${first}.old`;',
+    '    if (process.platform === "win32") fs.renameSync(filePath, first + ".opened");',
     '    fs.renameSync(first, oldPath);',
     '    fs.mkdirSync(first, { recursive: true, mode: 0o700 });',
     '    const replacementKey = Buffer.alloc(32, 7);',
@@ -685,6 +690,38 @@ test("managed tool output survives short restarts and expires after thirty days"
   assert.equal(fs.existsSync(saved.manifestPath), false);
 });
 
+test("落盘输出的分页游标和尾读范围按完整字符计算", async () => {
+  const handlers = new Map();
+  tempDirBridge.registerHandlers({ handle(channel, handler) { handlers.set(channel, handler); } });
+  const write = handlers.get("netcatty:tempdir:toolOutputWrite");
+  const read = handlers.get("netcatty:tempdir:toolOutputRead");
+  const remove = handlers.get("netcatty:tempdir:toolOutputDelete");
+  const content = "a😺bc";
+  const saved = await write({}, {
+    record: {
+      schemaVersion: 1, handleId: "unicode-pagination", chatSessionId: "chat-unicode",
+      capabilityId: "terminal.execute", totalChars: content.length, storedChars: content.length,
+      sourceTruncated: false, preview: content, storedAt: Date.now(), accessedAt: Date.now(),
+    },
+    content,
+  });
+  try {
+    const limited = await read({}, { path: saved.path, request: { mode: "range", offset: 1, maxChars: 1 } });
+    assert.match(limited.error, /limit too small/);
+    assert.equal(limited.hasMore, false);
+    const range = await read({}, { path: saved.path, request: { mode: "range", offset: 2, maxChars: 2 } });
+    assert.equal(range.content, "😺");
+    assert.equal(range.nextOffset, 3);
+    const tail = await read({}, { path: saved.path, request: { mode: "tail", maxChars: 3 } });
+    assert.equal(tail.content, "bc");
+    assert.equal(tail.startOffset, 3);
+    const miss = await read({}, { path: saved.path, request: { mode: "search", query: "z".repeat(10_000), maxChars: 32 } });
+    assert.ok(miss.content.length <= 32);
+  } finally {
+    await remove({}, { path: saved.path });
+  }
+});
+
 test("persisted tool output search advances only past rendered matches", async () => {
   const handlers = new Map();
   tempDirBridge.registerHandlers({ handle(channel, handler) { handlers.set(channel, handler); } });
@@ -751,8 +788,9 @@ test("tool output temp restore rejects content tampering and deletes by chat ses
   });
 
   assert.ok(saved.manifestPath);
-  assert.equal((await fs.promises.stat(saved.path)).mode & 0o777, 0o600);
-  assert.equal((await fs.promises.stat(saved.manifestPath)).mode & 0o777, 0o600);
+  const modeMask = process.platform === "win32" ? 0o700 : 0o777;
+  assert.equal((await fs.promises.stat(saved.path)).mode & modeMask, 0o600);
+  assert.equal((await fs.promises.stat(saved.manifestPath)).mode & modeMask, 0o600);
 
   await fs.promises.writeFile(saved.path, "tampered content", { encoding: "utf16le" });
   assert.equal(await handlers.get("netcatty:tempdir:toolOutputRestore")({}, {

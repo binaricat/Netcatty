@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createCattyToolsFromCatalog,
   resolveSessionQueueKeyForTests,
+  resolveToolOutputReadLimits,
   withCattyToolContext,
 } from './capabilityTools';
 import { ToolOutputStore } from './toolOutputStore';
@@ -818,5 +819,131 @@ describe('capabilityTools configurable toolOutputMaxChars', () => {
       );
       assert.match(recovered?.content ?? '', /SFTP_TAIL_4147/);
     }
+  });
+});
+
+describe('capabilityTools tool_output_read budget and window scaling (#4832)', () => {
+  function createReader(content: string, contextWindow?: number) {
+    const store = new ToolOutputStore();
+    const dedup = new ToolResultDedup();
+    dedup.beginTurn();
+    const chatSessionId = 'chat-budget';
+    const handle = store.store({ chatSessionId, capabilityId: 'conversation.archive', content });
+    const { tools, toolsContext } = createCattyToolsFromCatalog(
+      { aiExec: async () => assert.fail('读取历史输出无需执行命令') },
+      { sessions: [] },
+      [],
+      'auto',
+      undefined,
+      chatSessionId,
+      store,
+      dedup,
+      { contextWindow },
+    );
+    const reader = withCattyToolContext(tools.tool_output_read, toolsContext.tool_output_read);
+    return { handle, reader, dedup };
+  }
+
+  it('读取边界落在代理对中间时避免返回无法推进的游标', async () => {
+    const { handle, reader } = createReader('😺完成');
+    const result = await reader.execute({ handleId: handle.id, mode: 'range', maxChars: 1 }) as { error?: string };
+    assert.match(result.error ?? '', /limit too small/);
+    const next = await reader.execute({ handleId: handle.id, mode: 'range', maxChars: 2 }) as { content: string };
+    assert.equal(next.content, '😺');
+    const middle = await reader.execute({
+      handleId: handle.id, mode: 'range', offset: 1, maxChars: 2,
+    }) as { content: string; nextOffset: number };
+    assert.equal(middle.content, '😺');
+    assert.equal(middle.nextOffset, 2);
+    const tail = await reader.execute({ handleId: handle.id, mode: 'tail', maxChars: 3 }) as { content: string };
+    assert.equal(tail.content, '完成');
+  });
+
+  it('搜索未命中时限制回显长度，三次并发读取共用本轮额度', async () => {
+    const { handle, reader } = createReader('a'.repeat(10_000), 10_000);
+    const miss = await reader.execute({
+      handleId: handle.id, mode: 'search', maxChars: 64, query: 'b'.repeat(10_000),
+    }) as { content: string };
+    assert.ok(miss.content.length <= 64);
+    const results = await Promise.all([0, 2000, 4000].map(offset => reader.execute({
+      handleId: handle.id, mode: 'range', offset,
+    }))) as { content?: string; error?: string }[];
+    assert.equal(results.filter(result => result.error?.includes('exhausted')).length, 1);
+    assert.equal(results.reduce((sum, result) => sum + (result.content?.length ?? 0), miss.content.length), 4_000);
+  });
+
+  it('charges actual returned chars rather than upfront requestedChars on 0-match searches and missing handles', async () => {
+    const { reader, handle, dedup } = createReader(
+      'alpha beta gamma\n'.repeat(2_000) + 'TARGET_SECTION_4832: exact detail here',
+    );
+    for (let i = 0; i < 5; i += 1) {
+      const miss = await reader.execute({
+        handleId: handle.id,
+        mode: 'search',
+        query: `nonexistent_term_${i}`,
+      }) as { content?: string; error?: string };
+      assert.equal(miss.error, undefined);
+      assert.match(miss.content ?? '', /No matches found/);
+    }
+    for (let i = 0; i < 3; i += 1) {
+      const missing = await reader.execute({
+        handleId: `tool-output-missing-${i}`,
+        mode: 'head',
+      }) as { error?: string };
+      assert.match(missing.error ?? '', /was not found/);
+    }
+
+    assert.ok(dedup.remainingBudget('tool-output-read', 24_000) > 23_500);
+    const hit = await reader.execute({
+      handleId: handle.id,
+      mode: 'search',
+      query: 'TARGET_SECTION_4832',
+    }) as { content?: string; error?: string };
+    assert.equal(hit.error, undefined);
+    assert.match(hit.content ?? '', /TARGET_SECTION_4832: exact detail here/);
+  });
+
+  it('scales maxChars and turn budget safely for a 10K context window and returns a non-looping exhaustion error', async () => {
+    assert.deepEqual(resolveToolOutputReadLimits(10_000), {
+      maxCharsPerRead: 2_000,
+      turnBudgetChars: 4_000,
+    });
+    assert.deepEqual(resolveToolOutputReadLimits(128_000), {
+      maxCharsPerRead: 12_000,
+      turnBudgetChars: 24_000,
+    });
+    assert.deepEqual(resolveToolOutputReadLimits(undefined), {
+      maxCharsPerRead: 12_000,
+      turnBudgetChars: 24_000,
+    });
+
+    const { reader, handle } = createReader('系统架构设计文档章节内容'.repeat(2_000), 10_000);
+    const first = await reader.execute({
+      handleId: handle.id,
+      mode: 'range',
+      offset: 0,
+      maxChars: 12_000,
+    }) as { content: string; hasMore: boolean };
+    assert.equal(first.content.length, 2_000);
+    assert.equal(first.hasMore, true);
+
+    const second = await reader.execute({
+      handleId: handle.id,
+      mode: 'range',
+      offset: 2_000,
+      maxChars: 12_000,
+    }) as { content: string };
+    assert.equal(second.content.length, 2_000);
+
+    const third = await reader.execute({
+      handleId: handle.id,
+      mode: 'range',
+      offset: 4_000,
+      maxChars: 500,
+    }) as { error?: string };
+    assert.match(third.error ?? '', /read budget/i);
+    assert.match(third.error ?? '', /exhausted/i);
+    assert.match(third.error ?? '', /Do not call tool_output_read again in this turn/);
+    assert.doesNotMatch(third.error ?? '', /narrow the search/i);
   });
 });
