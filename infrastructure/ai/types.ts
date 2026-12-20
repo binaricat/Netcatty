@@ -8,6 +8,7 @@ export type { AgentActivity, AgentUsage } from '../../domain/agentActivity';
 export type AIProviderId =
   | 'hualong'
   | 'zhenapi'
+  | 'marucode'
   | 'openai'
   | 'anthropic'
   | 'google'
@@ -532,6 +533,13 @@ export const PROVIDER_PRESETS: Record<AIProviderId, ProviderPreset> = {
     modelsEndpoint: '/models',
     defaultModels: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'deepseek-flash'],
     sponsorUrl: 'https://zhenapi.ai/p/netcatty',
+  },
+  marucode: {
+    name: 'MaruCode',
+    defaultBaseURL: 'https://api.muteki.site/v1',
+    modelsEndpoint: '/models',
+    defaultModels: ['gpt-6.3-astra-sol', 'claude-fable-5-2', 'claude-opus-5-5'],
+    sponsorUrl: 'https://api.muteki.site/register?aff=NETCATTY',
   },
   openai: { name: 'OpenAI', defaultBaseURL: 'https://api.openai.com/v1', modelsEndpoint: '/models' },
   anthropic: { name: 'Anthropic', defaultBaseURL: 'https://api.anthropic.com', modelsEndpoint: '/v1/models' },
