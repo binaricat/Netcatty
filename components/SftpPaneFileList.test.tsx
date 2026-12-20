@@ -3,10 +3,16 @@ import assert from "node:assert/strict";
 
 import type { SftpFileEntry } from "../types.ts";
 import {
-  getSftpListUploadFilesTargetPath,
+  formatSftpUploadTargetName,
+  getSftpCurrentDirUploadFilesLabelKey,
+  getSftpCurrentDirUploadFolderLabelKey,
+  getSftpListUploadSubdirectoryTarget,
   getSftpTreeUploadFilesTargetPath,
-  getSftpUploadFilesLabelKey,
-  getSftpUploadFolderLabelKey,
+  getSftpTreeUploadSubdirectoryTarget,
+  hasExternalDropData,
+  hasExternalFileTransfer,
+  MAX_SFTP_UPLOAD_TARGET_LABEL_LENGTH,
+  resolveSftpDropTargetPath,
   shouldShowSftpUploadFolderMenu,
   shouldShowSftpUploadFilesMenu,
 } from "./sftp/sftpUploadMenu.ts";
@@ -32,28 +38,47 @@ test("upload folder menu is shown only for remote panes with a folder upload han
   assert.equal(shouldShowSftpUploadFolderMenu({ isLocal: false, hasFolderUpload: false }), false);
 });
 
-test("directory row upload targets that directory without using its name in the label", () => {
+test("directory row upload resolves subdirectory target with bounded display label", () => {
+  const longName = "a-very-long-folder-name-that-should-not-expand-the-context-menu";
   const directoryEntry: SftpFileEntry = {
     ...baseEntry,
-    name: "a-very-long-folder-name-that-should-not-expand-the-context-menu",
+    name: longName,
     type: "directory",
   };
 
-  assert.equal(
-    getSftpListUploadFilesTargetPath(directoryEntry, "/home/app"),
-    "/home/app/a-very-long-folder-name-that-should-not-expand-the-context-menu",
-  );
-  assert.equal(getSftpUploadFilesLabelKey(directoryEntry), "sftp.context.uploadFilesHere");
-  assert.equal(getSftpUploadFolderLabelKey(directoryEntry), "sftp.context.uploadFolderHere");
+  const target = getSftpListUploadSubdirectoryTarget(directoryEntry, "/home/app");
+  assert.ok(target);
+  assert.equal(target.targetPath, `/home/app/${longName}`);
+  assert.ok(target.displayName.length <= MAX_SFTP_UPLOAD_TARGET_LABEL_LENGTH);
+  assert.ok(target.displayName.endsWith("…"));
+  assert.equal(getSftpCurrentDirUploadFilesLabelKey(true), "sftp.context.uploadFilesToCurrentDir");
+  assert.equal(getSftpCurrentDirUploadFolderLabelKey(true), "sftp.context.uploadFolderToCurrentDir");
 });
 
-test("file row upload targets the current directory", () => {
-  assert.equal(getSftpListUploadFilesTargetPath(baseEntry, "/home/app"), undefined);
-  assert.equal(getSftpUploadFilesLabelKey(baseEntry), "sftp.context.uploadFiles");
-  assert.equal(getSftpUploadFolderLabelKey(baseEntry), "sftp.context.uploadFolder");
+test("root directory subdirectory row resolves /<name> cleanly while current dir remains unambiguous", () => {
+  const etcEntry: SftpFileEntry = {
+    ...baseEntry,
+    name: "etc",
+    type: "directory",
+  };
+
+  assert.deepEqual(getSftpListUploadSubdirectoryTarget(etcEntry, "/"), {
+    targetPath: "/etc",
+    displayName: "etc",
+  });
+  assert.equal(formatSftpUploadTargetName("etc"), "etc");
+  assert.equal(formatSftpUploadTargetName("中文📦归档", 4), "中文📦…");
 });
 
-test("tree directory row upload targets that directory", () => {
+test("file row and synthetic parent row have no subdirectory upload target", () => {
+  const parentEntry: SftpFileEntry = { ...baseEntry, name: "..", type: "directory" };
+  assert.equal(getSftpListUploadSubdirectoryTarget(baseEntry, "/home/app"), null);
+  assert.equal(getSftpListUploadSubdirectoryTarget(parentEntry, "/home/app"), null);
+  assert.equal(getSftpCurrentDirUploadFilesLabelKey(false), "sftp.context.uploadFiles");
+  assert.equal(getSftpCurrentDirUploadFolderLabelKey(false), "sftp.context.uploadFolder");
+});
+
+test("tree directory row and nested file row resolve distinct subdirectory upload targets", () => {
   const directoryEntry: SftpFileEntry = {
     ...baseEntry,
     name: "logs",
@@ -61,12 +86,52 @@ test("tree directory row upload targets that directory", () => {
   };
 
   assert.equal(getSftpTreeUploadFilesTargetPath(directoryEntry, "/var/logs"), "/var/logs");
-  assert.equal(getSftpUploadFilesLabelKey(directoryEntry), "sftp.context.uploadFilesHere");
-  assert.equal(getSftpUploadFolderLabelKey(directoryEntry), "sftp.context.uploadFolderHere");
+  assert.deepEqual(getSftpTreeUploadSubdirectoryTarget(directoryEntry, "/var/logs", "/var"), {
+    targetPath: "/var/logs",
+    displayName: "logs",
+  });
+
+  assert.equal(getSftpTreeUploadFilesTargetPath(baseEntry, "/var/logs/app.log"), "/var/logs");
+  assert.equal(getSftpTreeUploadSubdirectoryTarget(baseEntry, "/var/logs/app.log", "/var/logs"), null);
+
+  assert.deepEqual(getSftpTreeUploadSubdirectoryTarget(baseEntry, "/var/logs/app.log", "/"), {
+    targetPath: "/var/logs",
+    displayName: "logs",
+  });
 });
 
-test("tree file row upload targets the file parent directory", () => {
-  assert.equal(getSftpTreeUploadFilesTargetPath(baseEntry, "/var/logs/app.log"), "/var/logs");
-  assert.equal(getSftpUploadFilesLabelKey(baseEntry), "sftp.context.uploadFiles");
-  assert.equal(getSftpUploadFolderLabelKey(baseEntry), "sftp.context.uploadFolder");
+test("drop target path resolver and external drop data helpers handle root, subfolders, and files-only drops", () => {
+  assert.equal(resolveSftpDropTargetPath({ currentPath: "/" }), "/");
+  assert.equal(resolveSftpDropTargetPath({ currentPath: "/", dragOverEntry: "etc" }), "/etc");
+  assert.equal(resolveSftpDropTargetPath({ currentPath: "/", dragOverNodePath: "/var/log" }), "/var/log");
+  assert.equal(resolveSftpDropTargetPath({}), null);
+
+  assert.equal(
+    hasExternalDropData({ items: [] as unknown as DataTransferItemList, files: [{}] as unknown as FileList }),
+    true,
+  );
+  assert.equal(
+    hasExternalDropData({ items: [{ kind: "file" }] as unknown as DataTransferItemList, files: [] as unknown as FileList }),
+    true,
+  );
+  assert.equal(
+    hasExternalDropData({ items: [{ kind: "string" }] as unknown as DataTransferItemList, files: [] as unknown as FileList }),
+    false,
+  );
+  assert.equal(
+    hasExternalDropData({ items: [] as unknown as DataTransferItemList, files: [] as unknown as FileList }),
+    false,
+  );
+  assert.equal(
+    hasExternalFileTransfer({ types: [], files: [{}] as unknown as FileList }),
+    true,
+  );
+  assert.equal(
+    hasExternalFileTransfer({ types: ["Files"], files: [] as unknown as FileList }),
+    true,
+  );
+  assert.equal(
+    hasExternalFileTransfer({ types: ["text/plain"], files: [] as unknown as FileList }),
+    false,
+  );
 });

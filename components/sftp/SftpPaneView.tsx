@@ -412,6 +412,7 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
     handleEntryDragOver,
     handleEntryDrop,
     handleRowDragLeave,
+    clearDragState,
     handleRowSelect,
     handleRowOpen,
   } = useSftpPaneDragAndSelect({
@@ -656,6 +657,8 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
         listDensity={listDensity}
         onSetListDensity={setListDensity}
         onListDrives={callbacks.onListDrives}
+        onUploadExternalFileList={callbacks.onUploadExternalFileList ? handleUploadExternalFileList : undefined}
+        onUploadExternalFolder={callbacks.onUploadExternalFolder ? handleUploadExternalFolder : undefined}
       />
 
       {treeEverMounted && (
@@ -692,11 +695,13 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
             onCreateArchive={callbacks.onCreateArchive && !pane.connection?.isLocal ? archiveDialog.open : undefined}
             onEditPermissions={callbacks.onEditPermissions}
             draggedFiles={draggedFiles}
+            isDragOverPane={isDragOverPane}
+            onClearPaneDragState={clearDragState}
             openNewFolderDialog={openNewFolderDialogAtPath}
             openNewFileDialog={openNewFileDialogAtPath}
             onUploadExternalFiles={handleUploadExternalFiles}
-            onUploadExternalFileList={handleUploadExternalFileList}
-            onUploadExternalFolder={handleUploadExternalFolder}
+            onUploadExternalFileList={callbacks.onUploadExternalFileList ? handleUploadExternalFileList : undefined}
+            onUploadExternalFolder={callbacks.onUploadExternalFolder ? handleUploadExternalFolder : undefined}
             onInsertPathToTerminal={onInsertPathToTerminal}
             onCdInTerminal={onCdInTerminal}
             sorting={sortingControls}
@@ -749,8 +754,8 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
           onExtractArchive={callbacks.onExtractArchive ? handleExtractArchive : undefined}
           onCreateArchive={callbacks.onCreateArchive && !pane.connection?.isLocal ? archiveDialog.open : undefined}
           onEditPermissions={callbacks.onEditPermissions}
-          onUploadExternalFileList={handleUploadExternalFileList}
-          onUploadExternalFolder={handleUploadExternalFolder}
+          onUploadExternalFileList={callbacks.onUploadExternalFileList ? handleUploadExternalFileList : undefined}
+          onUploadExternalFolder={callbacks.onUploadExternalFolder ? handleUploadExternalFolder : undefined}
           onInsertPathToTerminal={onInsertPathToTerminal}
           onCdInTerminal={onCdInTerminal}
           isLocal={!!pane.connection?.isLocal}

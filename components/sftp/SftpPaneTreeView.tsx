@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, us
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '../ui/button';
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '../ui/context-menu';
+import { cn } from '../../lib/utils';
 import { TREE_ROW_HEIGHT, type NodeDescriptor } from './SftpPaneTreeNode';
 import { INITIAL_TREE_PATHS_STATE, treePathsReducer } from './sftpTreePathsReducer';
 import { useSftpPaneTreeContextMenu } from './useSftpPaneTreeContextMenu';
@@ -18,10 +19,8 @@ import { startSftpFileDrag, localFileDragMoveEffect, getLocalFileDragSources, ta
 import { toast } from '../ui/toast';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { SftpColumnMenuItems } from './SftpColumnMenuItems';
-import {
-  shouldShowSftpUploadFolderMenu,
-  shouldShowSftpUploadFilesMenu,
-} from './sftpUploadMenu';
+import { hasExternalFileTransfer, resolveSftpDropTargetPath } from './sftpUploadMenu';
+import { SftpDropOverlay, useSftpUploadPicker } from './SftpUploadControls';
 import { useStoredString } from '../../application/state/useStoredString';
 import {
   DEFAULT_SFTP_TREE_FOLDER_DOUBLE_CLICK_BEHAVIOR,
@@ -74,6 +73,8 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
   onCreateArchive,
   onEditPermissions,
   draggedFiles,
+  isDragOverPane = false,
+  onClearPaneDragState,
   openNewFolderDialog,
   openNewFileDialog,
   onUploadExternalFiles,
@@ -101,38 +102,18 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
   const tRef = useRef(t);
   tRef.current = t;
   const [dragOverNodePath, setDragOverNodePath] = useState<string | null>(null);
+  const [dragOverNodeIsCopy, setDragOverNodeIsCopy] = useState(false);
+  const onClearPaneDragStateRef = useRef(onClearPaneDragState);
+  onClearPaneDragStateRef.current = onClearPaneDragState;
   const onUploadExternalFilesRef = useRef(onUploadExternalFiles);
   onUploadExternalFilesRef.current = onUploadExternalFiles;
-  const onUploadExternalFileListRef = useRef(onUploadExternalFileList);
-  onUploadExternalFileListRef.current = onUploadExternalFileList;
-  const uploadInputRef = useRef<HTMLInputElement>(null);
-  const uploadTargetPathRef = useRef<string | undefined>(undefined);
-  const uploadEnabled = shouldShowSftpUploadFilesMenu({
-    isLocal: !!pane.connection?.isLocal,
-    hasFileListUpload: !!onUploadExternalFileList,
-  });
-  const folderUploadEnabled = shouldShowSftpUploadFolderMenu({
-    isLocal: !!pane.connection?.isLocal,
-    hasFolderUpload: !!onUploadExternalFolder,
-  });
-  const triggerUploadPicker = useCallback((targetPath?: string) => {
-    if (!uploadEnabled) return;
-    const input = uploadInputRef.current;
-    if (!input) return;
-    uploadTargetPathRef.current = targetPath;
-    input.value = '';
-    input.click();
-  }, [uploadEnabled]);
-  const handleUploadInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) {
-      uploadTargetPathRef.current = undefined;
-      return;
-    }
-    const targetPath = uploadTargetPathRef.current;
-    uploadTargetPathRef.current = undefined;
-    void onUploadExternalFileListRef.current?.(files, targetPath);
-  }, []);
+  const { uploadInput, uploadFiles, uploadFolder } = useSftpUploadPicker(
+    !!pane.connection?.isLocal,
+    onUploadExternalFileList,
+    onUploadExternalFolder,
+  );
+  const showNodeDrop = !!dragOverNodePath && dragOverNodeIsCopy;
+  const showPaneDrop = isDragOverPane && draggedFiles?.[0]?.side !== side;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
@@ -367,6 +348,7 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
       sftpTreeSelectionStore.clearSelection(pane.id);
       sftpKeyboardSelectionStore.clear(pane.id);
       lastClickedPathRef.current = null;
+      setContextTarget(null);
     }
   }, [pane.connection?.currentPath, pane.connection?.id, pane.id, invalidateTreeCache]);
   useEffect(() => {
@@ -859,6 +841,7 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
       e.stopPropagation();
       e.dataTransfer.dropEffect = draggedFilesRef.current ? 'move' : localFileDragMoveEffect(e.dataTransfer);
       setDragOverNodePath(entryPath);
+      setDragOverNodeIsCopy(false);
       return;
     }
     const isInternalDrag = sources && sources[0]?.side !== sideRef.current;
@@ -867,14 +850,16 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
       e.stopPropagation();
       e.dataTransfer.dropEffect = 'copy';
       setDragOverNodePath(entryPath);
+      setDragOverNodeIsCopy(true);
       return;
     }
-    const hasFiles = e.dataTransfer.types.includes('Files');
+    const hasFiles = hasExternalFileTransfer(e.dataTransfer);
     if (hasFiles && isDir && entry.name !== '..') {
       e.preventDefault();
       e.stopPropagation();
       e.dataTransfer.dropEffect = 'copy';
       setDragOverNodePath(entryPath);
+      setDragOverNodeIsCopy(true);
     }
   }, [getSamePaneDragPaths]);
   const handleNodeDrop = useCallback((entryPath: string, e: React.DragEvent) => {
@@ -888,6 +873,8 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
       e.preventDefault();
       e.stopPropagation();
       setDragOverNodePath(null);
+      setDragOverNodeIsCopy(false);
+      onClearPaneDragStateRef.current?.();
       const movedEntries = samePaneDragPaths
         .map((path) => entryByPathRef.current.get(path))
         .filter((value): value is SftpFileEntry => Boolean(value));
@@ -910,12 +897,14 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
       })();
       return;
     }
-    const hasFiles = e.dataTransfer.types.includes('Files');
+    const hasFiles = hasExternalFileTransfer(e.dataTransfer);
     const isInternalDrag = sources && sources[0]?.side !== sideRef.current;
     if (isInternalDrag && isDir && entry.name !== '..') {
       e.preventDefault();
       e.stopPropagation();
       setDragOverNodePath(null);
+      setDragOverNodeIsCopy(false);
+      onClearPaneDragStateRef.current?.();
       onReceiveFromOtherPaneRef.current(
         sources!.map((file) => ({ ...file, targetPath: entryPath })),
       );
@@ -925,6 +914,8 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
       e.preventDefault();
       e.stopPropagation();
       setDragOverNodePath(null);
+      setDragOverNodeIsCopy(false);
+      onClearPaneDragStateRef.current?.();
       if (onUploadExternalFilesRef.current) {
         void onUploadExternalFilesRef.current(e.dataTransfer, entryPath);
       }
@@ -932,9 +923,23 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
   }, [applyLocalMoveMutation, getSamePaneDragPaths, reloadExpandedPaths]);
   const handleNodeDragLeave = useCallback(() => {
     setDragOverNodePath(null);
+    setDragOverNodeIsCopy(false);
+  }, []);
+  const handleTreeContainerDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    const relatedTarget = e.relatedTarget as Node | null;
+    if (relatedTarget && scrollContainerRef.current?.contains(relatedTarget)) return;
+    setDragOverNodePath(null);
+    setDragOverNodeIsCopy(false);
   }, []);
   const handleNodeContextMenu = useCallback((entry: SftpFileEntry, entryPath: string, _e: React.MouseEvent) => {
     setContextTarget({ entry, entryPath });
+  }, []);
+  const handleTreeContainerContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const rawTarget = e.target as (Node & { closest?: (selector: string) => Element | null }) | null;
+    const targetEl = typeof rawTarget?.closest === 'function' ? rawTarget : rawTarget?.parentElement ?? null;
+    if (!targetEl?.closest('[data-section="terminal-sftp-tree-row"]')) {
+      setContextTarget(null);
+    }
   }, []);
   const { totalHeight, treeRows, visibleRange } = useSftpPaneTreeRows({
     nodeDescriptors,
@@ -968,12 +973,10 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
     getActionPaths,
     toTransferSources,
     executeMoveAction,
-    triggerUploadPicker,
-    onUploadExternalFolder,
+    uploadFiles,
+    uploadFolder,
     onInsertPathToTerminal,
     onCdInTerminal,
-    uploadEnabled,
-    folderUploadEnabled,
     setMoveTargetPaths,
     setMoveToPath,
     setMoveToError,
@@ -1113,46 +1116,55 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
           />
         </ContextMenuContent>
       </ContextMenu>
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
-          <div
-            ref={scrollContainerRef}
-            className="flex-1 min-h-0 overflow-y-auto outline-none"
-            tabIndex={0}
-            onScroll={handleScroll}
-            onKeyDown={handleTreeContainerKeyDown}
-            onMouseDown={focusTreeContainer}
-          >
-            {pane.error && !pane.reconnecting && pane.files.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-muted-foreground">
-                <AlertCircle size={28} className="text-destructive/70" />
-                <span className="max-w-xs text-xs leading-relaxed">{t(pane.error)}</span>
-                <Button variant="outline" size="sm" className="h-7 text-xs" onClick={stableOnRefresh}>
-                  <RefreshCw size={14} className="mr-2" />
-                  {t('sftp.retry')}
-                </Button>
-              </div>
-            ) : (
-              <div
-                className={visibleRange.virtualized ? 'relative' : undefined}
-                style={visibleRange.virtualized ? { height: totalHeight } : undefined}
-              >
-                {treeRows}
-              </div>
-            )}
-          </div>
-        </ContextMenuTrigger>
-        {contextMenuContent}
-      </ContextMenu>
-      {uploadEnabled && (
-        <input
-          ref={uploadInputRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={handleUploadInputChange}
-        />
-      )}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div
+              ref={scrollContainerRef}
+              className={cn(
+                'flex-1 min-h-0 overflow-y-auto outline-none',
+                showPaneDrop && !dragOverNodePath && 'ring-2 ring-primary/30 ring-inset',
+              )}
+              tabIndex={0}
+              onScroll={handleScroll}
+              onKeyDown={handleTreeContainerKeyDown}
+              onMouseDown={focusTreeContainer}
+              onContextMenu={handleTreeContainerContextMenu}
+              onDragLeave={handleTreeContainerDragLeave}
+            >
+              {pane.error && !pane.reconnecting && pane.files.length === 0 ? (
+                <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-muted-foreground">
+                  <AlertCircle size={28} className="text-destructive/70" />
+                  <span className="max-w-xs text-xs leading-relaxed">{t(pane.error)}</span>
+                  <Button variant="outline" size="sm" className="h-7 text-xs" onClick={stableOnRefresh}>
+                    <RefreshCw size={14} className="mr-2" />
+                    {t('sftp.retry')}
+                  </Button>
+                </div>
+              ) : (
+                <div
+                  className={visibleRange.virtualized ? 'relative' : undefined}
+                  style={visibleRange.virtualized ? { height: totalHeight } : undefined}
+                >
+                  {treeRows}
+                </div>
+              )}
+            </div>
+          </ContextMenuTrigger>
+          {contextMenuContent}
+        </ContextMenu>
+        {(showPaneDrop || showNodeDrop) && (
+          <SftpDropOverlay
+            t={t}
+            path={resolveSftpDropTargetPath({
+              currentPath: pane.connection?.currentPath,
+              dragOverNodePath: showNodeDrop ? dragOverNodePath : null,
+            })}
+            compact={showNodeDrop}
+          />
+        )}
+      </div>
+      {uploadInput}
       {pane.loading && !pane.connection?.reusedConnection && !pane.reconnecting && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-background/40 backdrop-blur-[1px] z-10 pointer-events-none">
           <Loader2 size={24} className="animate-spin text-muted-foreground" />

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppWindow, Archive, ArrowDown, ArrowRight, ArrowUp, ChevronDown, ClipboardCopy, Code2, Copy, CopyPlus, Download, Edit2, ExternalLink, FilePlus, Folder, FolderPlus, Loader2, Pencil, RefreshCw, Shield, Terminal, TerminalSquare, Trash2, Unplug, Upload } from "lucide-react";
+import { AppWindow, Archive, ArrowRight, ArrowUp, ChevronDown, ClipboardCopy, Code2, Copy, CopyPlus, Download, Edit2, ExternalLink, FilePlus, Folder, FolderPlus, Loader2, Pencil, RefreshCw, Shield, Terminal, TerminalSquare, Trash2, Unplug } from "lucide-react";
 import { Button } from "../ui/button";
 import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import {
@@ -23,13 +23,8 @@ import { SftpFileRow } from "./SftpFileRow";
 import type { SftpListDensity } from "../../domain/sftpListDensity";
 import { SftpColumnMenuItems } from "./SftpColumnMenuItems";
 import { getSftpVirtualListScrollTop } from "../../domain/sftpVirtualList";
-import {
-  getSftpListUploadFilesTargetPath,
-  getSftpUploadFilesLabelKey,
-  getSftpUploadFolderLabelKey,
-  shouldShowSftpUploadFolderMenu,
-  shouldShowSftpUploadFilesMenu,
-} from "./sftpUploadMenu";
+import { getSftpListUploadSubdirectoryTarget, resolveSftpDropTargetPath } from "./sftpUploadMenu";
+import { SftpDropOverlay, SftpUploadMenuItems, useSftpUploadPicker } from "./SftpUploadControls";
 
 interface SftpPaneFileListProps {
   t: (key: string, params?: Record<string, unknown>) => string;
@@ -262,44 +257,11 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
     onClearSelection();
   }, [onClearSelection, pane.selectedFiles.size]);
 
-  // Hidden file input backing the "Upload File(s)" context menu item. It sends
-  // the original FileList through uploadFromFileList so Electron can still
-  // resolve local paths for stream uploads.
-  const uploadEnabled = shouldShowSftpUploadFilesMenu({
-    isLocal,
-    hasFileListUpload: !!onUploadExternalFileList,
-  });
-  const folderUploadEnabled = shouldShowSftpUploadFolderMenu({
-    isLocal,
-    hasFolderUpload: !!onUploadExternalFolder,
-  });
-  const uploadInputRef = useRef<HTMLInputElement>(null);
-  const uploadTargetPathRef = useRef<string | undefined>(undefined);
-
-  const triggerUploadPicker = useCallback((targetPath?: string) => {
-    if (isLocal || !onUploadExternalFileList) return;
-    const input = uploadInputRef.current;
-    if (!input) return;
-    uploadTargetPathRef.current = targetPath;
-    // Reset value so selecting the same files twice still fires onChange.
-    input.value = "";
-    input.click();
-  }, [isLocal, onUploadExternalFileList]);
-
-  const handleUploadInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) {
-      uploadTargetPathRef.current = undefined;
-      return;
-    }
-    if (!onUploadExternalFileList) {
-      uploadTargetPathRef.current = undefined;
-      return;
-    }
-    const targetPath = uploadTargetPathRef.current;
-    uploadTargetPathRef.current = undefined;
-    void onUploadExternalFileList(files, targetPath);
-  }, [onUploadExternalFileList]);
+  const { uploadInput, uploadFiles, uploadFolder } = useSftpUploadPicker(
+    isLocal || !!pane.connection?.isLocal,
+    onUploadExternalFileList,
+    onUploadExternalFolder,
+  );
 
   const getSelectedTransferSources = useCallback((entry: SftpFileEntry): SftpTransferSource[] => {
     const currentSelected = selectedFilesRef.current;
@@ -322,28 +284,38 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
     (entry: SftpFileEntry, index: number) => {
       const selected = pane.selectedFiles.has(entry.name);
       const keyboardTargetsEntry = isPaneFocused && selected && pane.selectedFiles.size === 1;
+      const rowElement = (
+        <SftpFileRow
+          entry={entry}
+          index={index}
+          isSelected={selected}
+          showSelectionHighlight={isPaneFocused}
+          isDragOver={dragOverEntry === entry.name}
+          columnWidths={columnWidths}
+          visibleColumns={visibleColumns}
+          onSelect={handleRowSelect}
+          onOpen={handleRowOpen}
+          onDragStart={handleFileDragStart}
+          onDragEnd={onDragEnd}
+          onDragOver={handleEntryDragOver}
+          onDragLeave={handleRowDragLeave}
+          onDrop={handleEntryDrop}
+          density={listDensity}
+        />
+      );
+      if (entry.name === "..") {
+        // 父目录行的右键交给当前目录菜单。
+        return rowElement;
+      }
+      const uploadSubdirTarget = getSftpListUploadSubdirectoryTarget(
+        entry,
+        pane.connection?.currentPath ?? "",
+      );
       return <ContextMenu>
         <ContextMenuTrigger>
-          <SftpFileRow
-            entry={entry}
-            index={index}
-            isSelected={selected}
-            showSelectionHighlight={isPaneFocused}
-            isDragOver={dragOverEntry === entry.name}
-            columnWidths={columnWidths}
-            visibleColumns={visibleColumns}
-            onSelect={handleRowSelect}
-            onOpen={handleRowOpen}
-            onDragStart={handleFileDragStart}
-            onDragEnd={onDragEnd}
-            onDragOver={handleEntryDragOver}
-            onDragLeave={handleRowDragLeave}
-            onDrop={handleEntryDrop}
-            density={listDensity}
-          />
+          {rowElement}
         </ContextMenuTrigger>
-        {entry.name !== ".." && (
-          <ContextMenuContent>
+        <ContextMenuContent>
             <ContextMenuItem onClick={() => handleRowOpen(entry)}>
               {isNavigableDirectory(entry) ? (
                 <>
@@ -526,30 +498,13 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
             <ContextMenuItem onClick={() => setShowNewFileDialog(true)}>
               <FilePlus size={14} className="mr-2" /> {t("sftp.newFile")}
             </ContextMenuItem>
-            {uploadEnabled && onUploadExternalFileList && (
-              <ContextMenuItem
-                onClick={() => {
-                  const target = getSftpListUploadFilesTargetPath(entry, pane.connection?.currentPath ?? "");
-                  triggerUploadPicker(target);
-                }}
-              >
-                <Upload size={14} className="mr-2" />{" "}
-                {t(getSftpUploadFilesLabelKey(entry))}
-              </ContextMenuItem>
-            )}
-            {folderUploadEnabled && onUploadExternalFolder && (
-              <ContextMenuItem
-                onClick={() => {
-                  const target = getSftpListUploadFilesTargetPath(entry, pane.connection?.currentPath ?? "");
-                  void onUploadExternalFolder(target);
-                }}
-              >
-                <Upload size={14} className="mr-2" />{" "}
-                {t(getSftpUploadFolderLabelKey(entry))}
-              </ContextMenuItem>
-            )}
+            <SftpUploadMenuItems
+              t={t}
+              uploadFiles={uploadFiles}
+              uploadFolder={uploadFolder}
+              target={uploadSubdirTarget}
+            />
           </ContextMenuContent>
-        )}
       </ContextMenu>;
     },
     [
@@ -582,12 +537,10 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
       onOpenInExternalEditor,
       externalEditorLabel,
       onRefresh,
-      onUploadExternalFileList,
-      onUploadExternalFolder,
+      uploadFiles,
+      uploadFolder,
       onInsertPathToTerminal,
       onCdInTerminal,
-      uploadEnabled,
-      folderUploadEnabled,
       openDeleteConfirm,
       openRenameDialog,
       pane.connection,
@@ -596,7 +549,6 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
       setShowNewFolderDialog,
       setShowNewFileDialog,
       t,
-      triggerUploadPicker,
     ],
   );
 
@@ -744,6 +696,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
     </ContextMenu>
 
     {/* File list with empty area context menu */}
+    <div className="relative flex-1 min-h-0 flex flex-col">
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
@@ -751,7 +704,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
           data-section="terminal-sftp-list"
           className={cn(
             "flex-1 min-h-0 overflow-y-auto relative",
-            isDragOverPane && "ring-2 ring-primary/30 ring-inset",
+            isDragOverPane && (!draggedFiles || draggedFiles[0]?.side !== side) && !dragOverEntry && "ring-2 ring-primary/30 ring-inset",
           )}
           onClick={handleBackgroundClick}
           onScroll={handleFileListScroll}
@@ -812,16 +765,6 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
               )}
             </>
           )}
-
-          {/* Drop overlay */}
-          {isDragOverPane && draggedFiles && draggedFiles[0]?.side !== side && (
-            <div className="absolute inset-0 flex items-center justify-center bg-primary/5 pointer-events-none">
-              <div className="flex flex-col items-center gap-2 text-primary">
-                <ArrowDown size={32} />
-                <span className="text-sm font-medium">{t("sftp.dropFilesHere")}</span>
-              </div>
-            </div>
-          )}
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -841,16 +784,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
         }}>
           <FilePlus size={14} className="mr-2" />{t("sftp.newFile")}
         </ContextMenuItem>
-        {uploadEnabled && onUploadExternalFileList && (
-          <ContextMenuItem onClick={() => triggerUploadPicker(undefined)}>
-            <Upload size={14} className="mr-2" />{t("sftp.context.uploadFiles")}
-          </ContextMenuItem>
-        )}
-        {folderUploadEnabled && onUploadExternalFolder && (
-          <ContextMenuItem onClick={() => void onUploadExternalFolder(undefined)}>
-            <Upload size={14} className="mr-2" />{t("sftp.context.uploadFolder")}
-          </ContextMenuItem>
-        )}
+        <SftpUploadMenuItems t={t} uploadFiles={uploadFiles} uploadFolder={uploadFolder} />
         {onCdInTerminal && pane.connection?.currentPath && (
           <>
             <ContextMenuSeparator />
@@ -861,17 +795,15 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
         )}
       </ContextMenuContent>
     </ContextMenu>
-
-    {/* Hidden file input backing the "Upload File(s)" context menu item. */}
-    {uploadEnabled && onUploadExternalFileList && (
-      <input
-        ref={uploadInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={handleUploadInputChange}
+    {isDragOverPane && draggedFiles?.[0]?.side !== side && (
+      <SftpDropOverlay
+        t={t}
+        path={resolveSftpDropTargetPath({ currentPath: pane.connection?.currentPath, dragOverEntry })}
+        compact={!!dragOverEntry}
       />
     )}
+    </div>
+    {uploadInput}
 
     {/* Footer */}
     <div className="h-9 shrink-0 px-4 flex items-center justify-between text-[11px] text-muted-foreground border-t border-border/40 bg-secondary/30">
