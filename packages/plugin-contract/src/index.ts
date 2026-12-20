@@ -10,6 +10,7 @@ export {
   serializeJsonValue,
 } from "./jsonValue.js";
 export {
+  PLUGIN_ACCESSIBLE_ROLES,
   PLUGIN_HOST_INTERACTION_LIMITS,
   PLUGIN_BYTE_STREAM_LIMITS,
   PLUGIN_IMPORTER_MAX_INPUT_BYTES,
