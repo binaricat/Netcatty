@@ -85,6 +85,7 @@ const LANGUAGE_LABELS: Record<string, string> = {
   'ko': 'Korean',
   'fr': 'French',
   'de': 'German',
+  'tr': 'Turkish',
 };
 
 export function resolveTitleLanguageLabel(language?: string | null): string | null {

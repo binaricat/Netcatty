@@ -8,6 +8,7 @@ import ru from "./ru.ts";
 import zhCN from "./zh-CN.ts";
 import zhTW from "./zh-TW.ts";
 import ar from "./ar.ts";
+import tr from "./tr.ts";
 
 const hasKey = (messages: Record<string, string>, key: string) =>
   Object.hasOwn(messages, key);
@@ -51,6 +52,7 @@ test("every translated locale keeps the same interpolation placeholders as en", 
     { name: "zh-CN", messages: zhCN },
     { name: "zh-TW", messages: zhTW },
     { name: "ar", messages: ar },
+    { name: "tr", messages: tr },
   ];
 
   for (const locale of locales) {
@@ -113,6 +115,7 @@ test("every translated locale defines every message key from en", () => {
     { name: "zh-CN", messages: zhCN },
     { name: "zh-TW", messages: zhTW },
     { name: "ar", messages: ar },
+    { name: "tr", messages: tr },
   ];
 
   for (const locale of locales) {
@@ -129,7 +132,7 @@ test("every translated locale defines every message key from en", () => {
 });
 
 test("every locale explains the fixed RDP dimension limits", () => {
-  for (const messages of [en, es, ru, zhCN, zhTW, ar]) {
+  for (const messages of [en, es, ru, zhCN, zhTW, ar, tr]) {
     assert.match(messages["hostDetails.rdp.dimensionHint"] ?? "", /200.*8192/);
   }
 });
