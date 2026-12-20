@@ -4,6 +4,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { extractCurrentSqlStatement } from '../../dist/sqlStatement.js';
 import { createSourceElement as el, useSourceVariables } from './runtime.mjs';
 import { FindBar } from './editor-input-find.mjs';
+import { EditorMinimap, MINIMAP_WIDTH } from './editor-input-minimap.mjs';
 import { colorRanges } from './editor-input-colors.mjs';
 import { complete, supportsCompletion } from './editor-input-completion.mjs';
 
@@ -69,9 +70,10 @@ function claim(e) {
 
 export function PluginCodeEditor({
   className, height, style, value = '', language = 'sql', readOnly, placeholder, onChange,
-  lineNumbers = 'on', wordWrap = 'off', onSelection, onExecute, onFormat, onShortcut, completionSchema, diagnostics,
+  lineNumbers = 'on', wordWrap = 'off', minimap = false, onSelection, onExecute, onFormat, onShortcut, completionSchema, diagnostics,
 }) {
   const locked = Boolean(readOnly || !onChange);
+  const showMinimap = Boolean(minimap);
   const canSuggest = !locked && supportsCompletion(language);
   const input = useRef(null);
   const pending = useRef(null);
@@ -144,7 +146,7 @@ export function PluginCodeEditor({
     const range = validRange(event);
     if (!range) return;
     if (menu && (range.selectionStart !== menu.caret || range.selectionEnd !== menu.caret)) dismiss();
-    if (numberedLines) setActiveLine(lineCount(value, range.selectionEnd));
+    if (numberedLines || showMinimap) setActiveLine(lineCount(value, range.selectionEnd));
     onSelection?.(range);
   }
   function keyDown(event) {
@@ -213,6 +215,18 @@ export function PluginCodeEditor({
     }
   }
   const marker = diagnostics?.[0];
+  const baseFieldStyle = numberedLines ? numbered : field;
+  const textareaStyle = showMinimap ? { ...baseFieldStyle, paddingRight: 9 + MINIMAP_WIDTH } : baseFieldStyle;
+  const parsedHeight = typeof height === 'number' && Number.isFinite(height)
+    ? height
+    : typeof height === 'string' && /^\d+(?:\.\d+)?px$/.test(height)
+      ? parseFloat(height)
+      : undefined;
+  function jumpToLine(targetLine, charOffset) {
+    setActiveLine(targetLine);
+    setOffset(Math.max(0, (targetLine - 1) * leading));
+    input.current?.setSelectionRange(charOffset, charOffset);
+  }
   // A label around the list returns pointer focus to the text field after
   // accepting a completion, without any imperative host focus API.
   return el('label', {
@@ -220,8 +234,8 @@ export function PluginCodeEditor({
     style: { ...box, height: height ?? '100%', ...style },
   }, el('textarea', {
     ref: input, 'data-plugin-edit-request': edit?.id, retainedKeys, decorations, softWrap: wordWrap !== 'off',
-    style: numberedLines ? numbered : field, readOnly: locked, value, placeholder,
-    onScroll: numberedLines ? (event) => setOffset(Math.max(0, event.currentTarget.scrollTop || 0)) : undefined,
+    style: textareaStyle, readOnly: locked, value, placeholder,
+    onScroll: numberedLines || showMinimap ? (event) => setOffset(Math.max(0, event.currentTarget.scrollTop || 0)) : undefined,
     onChange: locked ? undefined : change,
     onSelect: select, onKeyDown: keyDown,
     onBlur: () => { if (!pointing.current) dismiss(); },
@@ -230,9 +244,13 @@ export function PluginCodeEditor({
   numberedLines && activeLine <= total && Math.abs((activeLine - 1) * leading - offset) < 2048 && el('div', {
     style: {
       position: 'absolute', top: inset + (activeLine - 1) * leading - offset,
-      left: numbered.paddingLeft, right: 0, height: leading, pointerEvents: 'none',
+      left: numbered.paddingLeft, right: showMinimap ? MINIMAP_WIDTH : 0, height: leading, pointerEvents: 'none',
       background: 'hsl(var(--foreground) / 0.025)',
     },
+  }),
+  showMinimap && el(EditorMinimap, {
+    value, totalLines: total, scrollTop: offset, leading, activeLine,
+    viewportHeight: parsedHeight, dark, variables, onJump: jumpToLine,
   }),
   menu && el('div', {
     style: listStyle,
@@ -249,12 +267,12 @@ export function PluginCodeEditor({
   }, el('span', {}, item.label), el('span', { style: { color: 'hsl(var(--muted-foreground))' } }, item.detail)))),
   find && el(FindBar, {
     key: find.key, range: find.range, input, value, close: () => setFind(null),
-    below: find.below, initiallyExpanded: find.replace, onChange: locked ? undefined : applyEdit,
+    below: find.below, initiallyExpanded: find.replace, onChange: locked ? undefined : applyEdit, minimap: showMinimap,
   }),
   marker && el('div', {
     title: marker.message,
     style: {
-      position: 'absolute', bottom: 3, right: 6, padding: '2px 6px', fontSize: 11,
+      position: 'absolute', bottom: 3, right: showMinimap ? MINIMAP_WIDTH + 6 : 6, padding: '2px 6px', fontSize: 11,
       maxWidth: '90%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
       background: 'hsl(var(--background))', color: marker.severity === 'error' ? 'hsl(var(--destructive))' : 'hsl(var(--muted-foreground))',
     },

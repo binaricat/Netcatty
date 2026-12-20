@@ -5,21 +5,24 @@ import { build } from 'esbuild';
 import { compileRules } from './style.mjs';
 import { auditSources } from './audit.mjs';
 import { classUsage } from './audit-classes.mjs';
+import { formatReleaseFailure, partitionDiagnostics } from './release-gate.mjs';
 import { cp, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve, relative, sep } from 'node:path';
 import { packPlugin } from '../../../plugin-cli/dist/index.js';
 
 const here = import.meta.dirname;
-const [source, dest] = process.argv.slice(2, 4).map((s) => resolve(s));
+const [rawSource, dest] = process.argv.slice(2, 4).map((s) => resolve(s));
 const mode = process.argv[4] ?? '--preview';
 if (!['--preview', '--release'].includes(mode) || process.argv.length > 5)
   throw new Error('Expected --preview or --release');
-if (!source || !dest || !dest.endsWith('.ncpkg'))
+if (!rawSource || !dest || !dest.endsWith('.ncpkg'))
   throw new Error('Usage: node build.mjs <project> <new-output.ncpkg>');
+const source = await realpath(rawSource);
 
 // Opt-in only for deterministic test packages. Keep monotonic time running for animations.
 const epoch = process.env.NETCATTY_BASELINE_EPOCH_MS;
 if (epoch !== undefined && !Number.isSafeInteger(Number(epoch))) throw new Error('Invalid test epoch');
+if (epoch !== undefined && mode === '--release') throw new Error('Fixed clock is preview-only');
 // A fixed-clock screenshot can outlast its own frame when the machine is
 // busy. Scale JS delays together in disposable preview fixtures only.
 // Zero-delay jobs, host deadlines, cancellation and timer quotas stay intact.
@@ -178,12 +181,13 @@ try {
   const checkedData = [...guarded.keys()].sort().flatMap(file =>
     [...guarded.get(file).data.values()].map(({ file, line, column, key }) => ({ file, line, column, key })));
   const staticChecks = [...guarded.keys()].sort().flatMap(file => guarded.get(file).staticChecks);
-  diagnostics.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column);
-  await writeFile(dest + '.diagnostics.json', JSON.stringify({ mode, diagnostics, checkedLengths, checkedTransforms, checkedData, staticChecks }, null, 2));
-  // Do not expose partial previews through a production build, even for
-  // dynamic author code that static diagnostics cannot fully inspect.
-  if (mode === '--release')
-    throw new Error('Source target is preview-only. See ' + dest + '.diagnostics.json');
+  const { diagnostics: blocking, hints } = partitionDiagnostics(diagnostics);
+  await writeFile(
+    dest + '.diagnostics.json',
+    JSON.stringify({ mode, diagnostics: blocking, hints, checkedLengths, checkedTransforms, checkedData, staticChecks }, null, 2),
+  );
+  if (mode === '--release' && blocking.length > 0)
+    throw new Error(formatReleaseFailure(blocking, dest + '.diagnostics.json'));
   for (const name of ['LICENSE', 'NOTICE', 'README.md', 'assets', 'licenses']) {
     try {
       await cp(join(source, name), join(pkg, name), { recursive: true });
@@ -201,7 +205,16 @@ try {
   }
   await writeFile(join(pkg, 'netcatty.plugin.json'), JSON.stringify(manifest, null, 2));
   await packPlugin(pkg, dest);
+  if (mode === '--preview') {
+    console.warn(
+      'Preview only.',
+      blocking.length,
+      'blocking,',
+      hints.length,
+      'hints in',
+      dest + '.diagnostics.json',
+    );
+  }
 } finally {
   await rm(pkg, { recursive: true, force: true });
 }
-console.warn('Preview only.', diagnostics.length, 'items to review in', dest + '.diagnostics.json');

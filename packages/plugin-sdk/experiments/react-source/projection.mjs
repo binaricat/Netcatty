@@ -49,7 +49,7 @@ function pathResidual(layout, parent, scale) {
   if (x || y) return { x, y };
 }
 
-function borderTriangle(style) {
+export function borderTriangle(style) {
   const widths = [];
   const dpr = density();
   let solid = -1,

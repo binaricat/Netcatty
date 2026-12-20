@@ -1,6 +1,6 @@
 // Build-time only. The plugin bundle receives compact data, never the CSS parser.
 import * as css from 'css-tree';
-import { previewChecks } from './styles-diagnostics.mjs';
+import { isHalfTurnTransform, styleDiagnostics } from './styles-diagnostics.mjs';
 import { supportedScrollbar, supportedScrollbarPart } from './scrollbar-pseudo.mjs';
 
 const pseudo = new Set([
@@ -112,6 +112,23 @@ export function compileRules(text, file, diagnostics = [], usage) {
   const candidates = [];
   const clippedThumbs = new Set();
   const subjects = new Map();
+  const absoluteClasses = new Set();
+  const nonAbsoluteClasses = new Set();
+  const absoluteModifierClasses = new Set();
+  const trackedSubjects = new Set([
+    'resize',
+    'filter',
+    'accent-color',
+    'transform',
+    'pointer-events',
+    'vertical-align',
+    'z-index',
+    'top',
+    'right',
+    'bottom',
+    'left',
+  ]);
+  const formControls = new Set(['input', 'textarea', 'select']);
   function report(node, feature, layer, details) {
     const { line, column } = node.loc.start;
     diagnostics.push({ file, line, column, feature, layer, ...details });
@@ -157,11 +174,23 @@ export function compileRules(text, file, diagnostics = [], usage) {
         candidates.push([property, value, d, declarations]);
         declarations.push([property, value, Boolean(d.important)]);
       }
+      let position;
+      for (const [key, value] of declarations) if (key === 'position') position = value;
       let onlyThumbs = true;
       const targets = [];
       for (const part of rule.prelude.children) {
         const compiled = selector(part);
-        targets.push(compiled && !compiled.target ? compiled.chain.at(-1)[0] : []);
+        const subject = compiled && !compiled.target ? compiled.chain.at(-1)[0] : [];
+        targets.push(subject);
+        if (position && compiled && !compiled.target) {
+          if (position === 'absolute') {
+            for (const [kind, name] of subject) if (kind === 'class') absoluteModifierClasses.add(name);
+            if (!conditions.length && compiled.chain.length === 1 && subject.length === 1 && subject[0][0] === 'class')
+              absoluteClasses.add(subject[0][1]);
+          } else {
+            for (const [kind, name] of subject) if (kind === 'class') nonAbsoluteClasses.add(name);
+          }
+        }
         if (compiled?.target !== '-webkit-scrollbar-thumb') onlyThumbs = false;
         if (!compiled) report(part, css.generate(part), 'selector');
         else {
@@ -189,12 +218,25 @@ export function compileRules(text, file, diagnostics = [], usage) {
         }
       }
       if (onlyThumbs) clippedThumbs.add(declarations);
-      if (declarations.some(([key]) => key === 'resize' || key === 'filter' || key === 'accent-color'))
+      if (declarations.some(([key]) => trackedSubjects.has(key)))
         subjects.set(declarations, targets);
     }
   }
   walk(css.parse(text, { positions: true, parseCustomProperty: true }), []);
-  const check = previewChecks(candidates);
+  for (const name of nonAbsoluteClasses) {
+    absoluteClasses.delete(name);
+    absoluteModifierClasses.delete(name);
+  }
+  const { check, hint } = styleDiagnostics(candidates);
+  const allMatchTag = (targets, tag, map) =>
+    targets.length > 0 && targets.every((tests) => {
+      const explicit = tests.find(([kind, name]) => kind === 'tag' && name !== '*');
+      if (explicit) return explicit[1] === tag;
+      return tests.some(([kind, name]) => kind === 'class' && map?.get(name) === tag);
+    });
+  const allHaveClassIn = (targets, set) =>
+    targets.length > 0 && targets.every((tests) =>
+      tests.some(([kind, name]) => kind === 'class' && set.has(name)));
   for (const [property, value, node, declarations] of candidates) {
     if (property === 'accent-color') {
       // A generic input selector may also target range and radio controls.
@@ -206,18 +248,19 @@ export function compileRules(text, file, diagnostics = [], usage) {
       if (!only || !check(property, value, declarations, 'checkbox')) report(node, property, 'render');
       continue;
     }
-    if (property === 'resize' || property === 'filter') {
+    if (property === 'resize' || property === 'filter' ||
+        (property === 'transform' && isHalfTurnTransform(value))) {
       if (value === 'none') continue;
       const tag = property === 'resize' ? 'textarea' : 'img';
       const targets = subjects.get(declarations);
-      const verify = (classes) => {
-        const only = targets.length && targets.every((tests) => {
-          const explicit = tests.find(([kind, name]) => kind === 'tag' && name !== '*');
-          if (explicit) return explicit[1] === tag;
-          return tests.some(([kind, name]) => kind === 'class' && classes?.get(name) === tag);
-        });
-        if (!check(property, value, declarations, only ? tag : undefined))
-          report(node, property, 'render');
+      const explicitImg = tag === 'img' && targets.some((tests) =>
+        tests.some(([kind, name]) => kind === 'tag' && name === 'img'));
+      const verify = (classes, observed) => {
+        const only = allMatchTag(targets, tag, classes);
+        if (!check(property, value, declarations, only ? tag : undefined)) {
+          const observedOnlyImg = tag === 'img' && allMatchTag(targets, 'img', observed);
+          report(node, property, 'render', hint(property, value, declarations, { explicitImg, observedOnlyImg }));
+        }
       };
       if (usage && targets.some((tests) => tests.some(([kind]) => kind === 'class')))
         usage.defer(verify);
@@ -225,17 +268,19 @@ export function compileRules(text, file, diagnostics = [], usage) {
       continue;
     }
     if (property === 'background-clip' && clippedThumbs.has(declarations)) continue;
-    if (!check(property, value, declarations)) {
-      // Preserve the warning. Platform grayscale rendering does not imply
-      // that a browser's per-element stroke smoothing policy is available.
-      const fallback = property === '-webkit-font-smoothing' && /^antialiased$/i.test(value)
-        ? {
-            requested: 'antialiased',
-            fallback: 'platform-default',
-            reason: 'Native text smoothing cannot be selected per element. Stroke weight may differ.',
-          }
-        : undefined;
-      report(node, property, 'render', fallback);
+    const targets = subjects.get(declarations) ?? [];
+    const context = {
+      alwaysAbsolute: allHaveClassIn(targets, absoluteClasses),
+      hasAbsoluteModifier: allHaveClassIn(targets, absoluteModifierClasses),
+      includesFormControl: targets.some((tests) =>
+        tests.some(([kind, name]) => kind === 'tag' && formControls.has(name))),
+      onlyTableCells: targets.length > 0 && targets.every((tests) => {
+        const explicit = tests.find(([kind, name]) => kind === 'tag' && name !== '*');
+        return explicit && (explicit[1] === 'td' || explicit[1] === 'th');
+      }),
+    };
+    if (!check(property, value, declarations, undefined, context)) {
+      report(node, property, 'render', hint(property, value, declarations, context));
     }
   }
   return result;

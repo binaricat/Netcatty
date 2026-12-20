@@ -158,8 +158,12 @@ test('release refuses a partial build and preserves source locations', async (t)
     encoding: 'utf8',
   });
   assert.notEqual(run.status, 0);
-  assert.match(run.stderr, /preview-only/);
-  const { diagnostics } = JSON.parse(await readFile(out + '.diagnostics.json'));
+  assert.match(run.stderr, /Release build blocked by 2 unsupported constructs/);
+  assert.match(run.stderr, /src\/index\.tsx:2:30 article\.onPointerOver — /);
+  assert.match(run.stderr, /src\/style\.css:2:2 filter — /);
+  const { mode, diagnostics, hints } = JSON.parse(await readFile(out + '.diagnostics.json'));
+  assert.equal(mode, '--release');
+  assert.deepEqual(hints, []);
   assert(
     diagnostics.some(
       (d) => d.file === 'src/index.tsx' && d.line === 2 && d.feature === 'article.onPointerOver',
@@ -167,6 +171,67 @@ test('release refuses a partial build and preserves source locations', async (t)
   );
   assert(diagnostics.some((d) => d.file === 'src/style.css' && d.line === 2 && d.feature === 'filter'));
   assert(!(await readdir(temp)).some((path) => path.endsWith('.ncpkg') || path.includes('staging-')));
+});
+
+test('release succeeds with zero blocking diagnostics and records platform-default hints', async (t) => {
+  const here = import.meta.dirname;
+  const temp = await mkdtemp(join(here, '.test-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  await mkdir(join(temp, 'src'));
+  await cp(
+    resolve(here, '../../../../examples/plugins/source-notebook/netcatty.plugin.json'),
+    join(temp, 'netcatty.plugin.json'),
+  );
+  await writeFile(
+    join(temp, 'src/Badge.tsx'),
+    'export function Badge() { return <img className="glyph" src="asset:icon.svg" alt="" width={16} height={16} />; }',
+  );
+  await writeFile(
+    join(temp, 'src/index.tsx'),
+    [
+      "import rules from './style.css';",
+      "import { Badge } from './Badge';",
+      'export const page = (',
+      '  <div className="root">',
+      '    <span aria-hidden="true"><Badge /></span>',
+      '    <div className="layer active">{rules.length}</div>',
+      '  </div>',
+      ');',
+      'export default { activate() {} };',
+    ].join('\n'),
+  );
+  await writeFile(
+    join(temp, 'src/style.css'),
+    [
+      '.root { -webkit-font-smoothing: antialiased; will-change: transform; }',
+      '.layer { position: absolute; pointer-events: none; z-index: 1; }',
+      '.layer.active { z-index: 2; }',
+    ].join('\n'),
+  );
+  const out = join(temp, 'clean.ncpkg');
+  const fixedClock = spawnSync(process.execPath, [join(here, 'build.mjs'), temp, out, '--release'], {
+    encoding: 'utf8',
+    env: { ...process.env, NETCATTY_BASELINE_EPOCH_MS: '1700000000000' },
+  });
+  assert.notEqual(fixedClock.status, 0);
+  assert.match(fixedClock.stderr, /Fixed clock is preview-only/);
+  const run = spawnSync(process.execPath, [join(here, 'build.mjs'), temp, out, '--release'], {
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(await readFile(out + '.diagnostics.json', 'utf8'));
+  assert.equal(report.mode, '--release');
+  assert.deepEqual(report.diagnostics, []);
+  assert.deepEqual(
+    report.hints.map((h) => [h.file, h.line, h.feature, h.fallback]),
+    [
+      ['src/style.css', 1, '-webkit-font-smoothing', 'platform-default'],
+      ['src/style.css', 1, 'will-change', 'platform-default'],
+    ],
+  );
+  const files = await readdir(temp);
+  assert(files.includes('clean.ncpkg'));
+  assert(!files.some((path) => path.includes('staging-')));
 });
 
 test('inline text is transformed and grouped without a flex gap per expression', () => {

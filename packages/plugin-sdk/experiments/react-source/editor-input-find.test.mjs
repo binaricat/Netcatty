@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { jsx, registerHostReactView, PluginCodeEditor, bindEnvironment } from './runtime.mjs';
 import { useState } from 'react';
-import { findOffsets, replaceHits } from './editor-input-find.mjs';
+import { findMatches, findOffsets, hasUnsafeBacktracking, replaceHits, replaceRegexHits } from './editor-input-find.mjs';
 
 function setup(t, value, locale, readOnly = false) {
   const ops = [];
@@ -68,7 +68,7 @@ test('read-only editor wraps via keyboard and buttons, never mutating text or fo
   const p = setup(t, '🌱海洋 / 海洋', 'zh-CN', true);
   const bar = p.open();
   assert.ok(bar);
-  const [field, , , , prev, next, close] = bar.children[0].children;
+  const [field, , , , , prev, next, close] = bar.children[0].children;
   assert.equal(field.props.placeholder, '查找');
   assert.ok(field.props.layout.autoFocus);
   assert.ok(prev.props.disabled && next.props.disabled);
@@ -99,7 +99,7 @@ test('selection seeds the correct occurrence, composition and modifiers do not t
   const [field] = bar.children[0].children;
   assert.equal(field.props.value, 'red');
   assert.equal(field.props.placeholder, 'Find');
-  assert.equal(bar.children[0].children[3].children[0].text, '2 / 2');
+  assert.equal(bar.children[0].children[4].children[0].text, '2 / 2');
   for (const key of ['Escape', 'Enter']) {
     p.key(field, key, { isComposing: true });
     assert.equal(p.ops.length, 0);
@@ -151,9 +151,9 @@ test('toggle, delete, close and ignore unmounted actions; read-only has no repla
   const r = setup(t, '文文', 'zh-CN', true);
   r.key(r.editor, 'h', { ctrlKey: true });
   assert.equal(r.ops.length, 0);
-  assert.equal(r.open().children[0].children.length, 7);
+  assert.equal(r.open().children[0].children.length, 8);
   const p = setup(t, '文文', 'zh-CN');
-  const toggle = p.open(0, 1).children[0].children[6];
+  const toggle = p.open(0, 1).children[0].children[7];
   assert.equal(toggle.props.title, '切换替换');
   p.send(toggle, 'click');
   const [field, , one, all] = p.ops.find(op => op.node)?.node.children;
@@ -281,4 +281,84 @@ test('search switches change the active matches and preserve case only on reques
   assert.deepEqual(p.effects, []);
   p.send(button('Replace all'), 'click');
   assert.deepEqual(p.effects, ['key Key KEY id2 user_id']);
+});
+
+test('regex mode supports capture-group replacement, zero-length guards, invalid-regex recovery, and ReDoS protection', async t => {
+  // ReDoS nested quantifier guard rejects pathological patterns without blocking safe ones.
+  assert.equal(hasUnsafeBacktracking('(a+)+$'), true);
+  assert.equal(hasUnsafeBacktracking('([a-z]+)+'), true);
+  assert.equal(hasUnsafeBacktracking('(a*)*'), true);
+  assert.equal(hasUnsafeBacktracking('(a+){2,}'), true);
+  assert.equal(hasUnsafeBacktracking('(\\w+),\\s*(\\w+)'), false);
+  assert.equal(hasUnsafeBacktracking('(foo|bar)+'), false);
+  assert.equal(hasUnsafeBacktracking('(\\d{1,3}\\.){3}\\d{1,3}'), false);
+
+  const unsafe = findMatches('a'.repeat(40) + '!', '(a+)+$', { regex: true });
+  assert.equal(unsafe.error, 'unsafe-regex');
+  assert.equal(unsafe.starts.length, 0);
+
+  // Zero-length matches advance cleanly without infinite loops or splitting surrogate pairs.
+  const zero = findMatches('🌱a\nb', '^|a*', { regex: true });
+  assert.equal(zero.error, null);
+  assert.ok(zero.starts.length > 0 && zero.starts.length <= 10);
+  for (let i = 0; i < zero.starts.length; i++) {
+    assert.notEqual(zero.starts[i], 1, 'must not split high/low surrogate pair');
+  }
+
+  // Parity with Monaco Searcher for regex + matchCase + wholeWord.
+  const { SearchParams, Searcher } = await import('monaco-editor/esm/vs/editor/common/model/textModelSearch.js');
+  const { USUAL_WORD_SEPARATORS } = await import('monaco-editor/esm/vs/editor/common/core/wordHelper.js');
+  const sample = 'user_1 = 10\nUSER_2 = 200\nother = 3\nuser_30 = 40';
+  for (const matchCase of [false, true]) {
+    for (const wholeWord of [false, true]) {
+      const sp = new SearchParams('user_\\d+', true, matchCase, wholeWord ? USUAL_WORD_SEPARATORS : null).parseSearchRequest();
+      const monacoSearcher = new Searcher(sp.wordSeparators, sp.regex);
+      const expected = [];
+      for (let m; (m = monacoSearcher.next(sample));) expected.push([m.index, m.index + m[0].length]);
+      const actual = findMatches(sample, 'user_\\d+', { regex: true, matchCase, wholeWord });
+      assert.equal(actual.error, null);
+      assert.deepEqual(
+        Array.from(actual.starts, (s, i) => [s, actual.ends[i]]),
+        expected,
+      );
+    }
+  }
+
+  // Capture groups ($1, $2, $&, $$, $<name>, \t, \n) and size limit enforcement.
+  const src = 'foo=12, bar=345';
+  const m = findMatches(src, '(?<k>[a-z]+)=(\\d+)', { regex: true });
+  const replaced = replaceRegexHits(src, m.starts, m.ends, m.regex, '$$[$& -> $<k>:$2]', 0, true);
+  assert.equal(replaced.value, '$[foo=12 -> foo:12], $[bar=345 -> bar:345]');
+  const big = 'a'.repeat(131072);
+  const bm = findMatches(big, 'a', { regex: true });
+  assert.equal(replaceRegexHits(big, bm.starts, bm.ends, bm.regex, '$$&$$&', 0, true), null);
+
+  // Interactive FindBar regex toggle (Alt+R and button), invalid syntax UI error, and capture replacement.
+  const p = setup(t, 'item_1: 10\nitem_2: 25', 'en');
+  p.key(p.editor, 'h', { ctrlKey: true });
+  const bar = p.ops.find(op => op.node?.props?.layout?.dialog).node;
+  const findBtn = title => bar.children.flatMap(r => r.children ?? []).find(n => n.props?.title === title);
+  const [queryField] = bar.children[0].children;
+  const [replaceField] = bar.children[1].children;
+  const regexToggle = findBtn('Use regular expression');
+  assert.equal(regexToggle.props.layout.ariaPressed, false);
+  p.key(queryField, 'r', { altKey: true });
+  assert.ok(p.ops.some(op => op.nodeId === regexToggle.id && op.props?.layout?.ariaPressed === true));
+
+  // Invalid regex shows inline error and disables actions without crashing.
+  p.send(queryField, 'input', { value: '([unclosed' });
+  assert.match(JSON.stringify(p.ops), /Invalid regular expression/);
+  p.send(findBtn('Replace all'), 'click');
+  assert.deepEqual(p.effects, []);
+
+  // Valid regex highlights variable-length matches and replaces with capture groups.
+  p.send(queryField, 'input', { value: 'item_(\\d+): (\\d+)' });
+  assert.ok(p.ops.some(op => op.op === 'setText' && op.text === '1 / 2'));
+  const sel = p.ops.findLast(op => op.nodeId === p.editor.id && op.props?.selectionRequest)?.props;
+  assert.deepEqual([sel?.selectionStart, sel?.selectionEnd], [0, 10]);
+  p.send(replaceField, 'input', { value: 'row#$1=$2 ($$)' });
+  p.send(findBtn('Replace one'), 'click');
+  assert.deepEqual(p.effects, ['row#1=10 ($)\nitem_2: 25']);
+  p.send(findBtn('Replace all'), 'click');
+  assert.deepEqual(p.effects, ['row#1=10 ($)\nitem_2: 25', 'row#1=10 ($)\nrow#2=25 ($)']);
 });

@@ -781,7 +781,13 @@ export { PluginSplitPane } from './split-pane.mjs';
 function PortalContent({ children }) {
   const root = useContext(Styles);
   const [width, setWidth] = useState();
-  const measure = useMemo(() => (box) => setWidth(box.width), []);
+  const measure = useMemo(
+    () => (box) => {
+      if (Number.isFinite(box?.width) && box.width > 0)
+        setWidth((prev) => (prev === box.width ? prev : box.width));
+    },
+    [],
+  );
   const context = useMemo(() => ({ ...root, portal: true, containerWidth: width }), [root, width]);
   return h(Styles.Provider, { value: context },
     h(Parent.Provider, { value: null },
@@ -792,9 +798,17 @@ export function PluginPopover({ anchor, anchorX, anchorY, width, maxHeight, open
   const root = useContext(Styles);
   const parent = useContext(Parent);
   if (!open || root.portal || parent?.inert) return null;
+  const clampedX =
+    Number.isFinite(anchorX) && Number.isFinite(root?.viewportWidth) && root.viewportWidth > 0
+      ? Math.max(0, Math.min(anchorX, root.viewportWidth))
+      : anchorX;
+  const clampedY =
+    Number.isFinite(anchorY) && Number.isFinite(root?.viewportHeight) && root.viewportHeight > 0
+      ? Math.max(0, Math.min(anchorY, root.viewportHeight))
+      : anchorY;
   return h(
     Popover,
-    { anchor: anchorName(anchor, true), anchorX, anchorY, width, maxHeight, open, onClose },
+    { anchor: anchorName(anchor, true), anchorX: clampedX, anchorY: clampedY, width, maxHeight, open, onClose },
     h(PortalContent, null, children),
   );
 }

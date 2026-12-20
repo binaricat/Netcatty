@@ -124,14 +124,198 @@ export function supportedState(tag, name, prop, expression, getChecker) {
   return booleanValue(expression, getChecker) || booleanState(expression, getChecker);
 }
 
+const decorativeTags = new Set(['span', 'div', 'img', 'i', 'b', 'em', 'strong', 'small']);
+const reservedItemProps = new Set(['children', 'element', 'node', 'component', 'jsx']);
+
+function isFragmentTag(name) {
+  return name === 'Fragment' || name === 'React.Fragment';
+}
+
+function hasUnsafeDecorativeAttrs(attrs) {
+  return attrs.properties.some(
+    (a) => ts.isJsxSpreadAttribute(a) || /^(?:on[A-Z]|tabIndex$|children$|ref$)/.test(a.name.getText()),
+  );
+}
+
 // Only certify decorative markup whose descendants cannot add native
-// controls. A component, mapped subtree or spread still needs review.
-export function decorativeMarkup(node, depth = 0) {
-  if (depth > 32 || !(ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node))) return false;
-  if (!['span', 'div', 'img', 'i', 'b', 'em', 'strong', 'small'].includes(node.tagName.getText())) return false;
-  if (node.attributes.properties.some(a => ts.isJsxSpreadAttribute(a) ||
-      /^(?:on[A-Z]|tabIndex$|children$|ref$)/.test(a.name.getText()))) return false;
+// controls. A component, mapped subtree or spread still needs review,
+// unless the component itself is proven decorative in the audited sources.
+export function decorativeMarkup(node, depth = 0, context) {
+  if (depth > 32 || !node) return false;
+  if (ts.isJsxFragment(node)) {
+    return node.children.every(
+      (child) =>
+        ts.isJsxText(child) ||
+        decorativeMarkup(ts.isJsxElement(child) ? child.openingElement : child, depth + 1, context),
+    );
+  }
+  if (!(ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node))) return false;
+  const tag = node.tagName.getText();
+  if (isFragmentTag(tag)) {
+    if (node.attributes.properties.some((a) => ts.isJsxSpreadAttribute(a) || a.name.getText() !== 'key'))
+      return false;
+    if (ts.isJsxSelfClosingElement(node)) return true;
+    return node.parent.children.every(
+      (child) =>
+        ts.isJsxText(child) ||
+        decorativeMarkup(ts.isJsxElement(child) ? child.openingElement : child, depth + 1, context),
+    );
+  }
+  if (hasUnsafeDecorativeAttrs(node.attributes)) return false;
+  if (!decorativeTags.has(tag)) {
+    if (!/^[A-Z]/.test(tag) || !context?.isDecorativeComponent?.(node)) return false;
+    if (ts.isJsxSelfClosingElement(node)) return true;
+    return node.parent.children.every((child) => ts.isJsxText(child) && !child.text.trim());
+  }
   if (ts.isJsxSelfClosingElement(node)) return true;
-  return node.parent.children.every(child => ts.isJsxText(child) ||
-    decorativeMarkup(ts.isJsxElement(child) ? child.openingElement : child, depth + 1));
+  return node.parent.children.every(
+    (child) =>
+      ts.isJsxText(child) ||
+      decorativeMarkup(ts.isJsxElement(child) ? child.openingElement : child, depth + 1, context),
+  );
+}
+
+export function collectDecorativeComponents(parsedFiles) {
+  const result = new Set();
+  for (const { file, src } of parsedFiles) {
+    for (const stmt of src.statements) {
+      if (!ts.isFunctionDeclaration(stmt) || !stmt.name || !stmt.body) continue;
+      if (stmt.asteriskToken || stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) continue;
+      let returns = 0;
+      let safe = true;
+      function scan(node) {
+        if (!safe) return;
+        if (ts.isFunctionLike(node) && node !== stmt) return;
+        if (ts.isReturnStatement(node)) {
+          returns++;
+          let expr = node.expression;
+          while (expr && ts.isParenthesizedExpression(expr)) expr = expr.expression;
+          if (!expr || expr.kind === ts.SyntaxKind.NullKeyword ||
+              (ts.isIdentifier(expr) && expr.text === 'undefined')) return;
+          const target = ts.isJsxElement(expr) ? expr.openingElement : expr;
+          if (!decorativeMarkup(target)) safe = false;
+          return;
+        }
+        ts.forEachChild(node, scan);
+      }
+      scan(stmt.body);
+      if (returns > 0 && safe) {
+        const isDefault = stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+        result.add(file + '#' + (isDefault ? 'default' : stmt.name.text));
+      }
+    }
+  }
+  return result;
+}
+
+function isSimpleMappedText(expr, paramName) {
+  if (!expr) return false;
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  if (ts.isStringLiteralLike(expr) || ts.isNumericLiteral(expr)) return true;
+  if (ts.isPropertyAccessExpression(expr) && !expr.questionDotToken &&
+      ts.isIdentifier(expr.expression) && expr.expression.text === paramName &&
+      !reservedItemProps.has(expr.name.text)) {
+    return true;
+  }
+  return false;
+}
+
+function isMappedDecorativeExpr(expr, paramName, depth, context) {
+  if (!expr || depth > 32) return false;
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  if (expr.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(expr) && expr.text === 'undefined'))
+    return true;
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
+    return isMappedDecorativeExpr(expr.right, paramName, depth + 1, context);
+  if (ts.isConditionalExpression(expr)) {
+    return (
+      isMappedDecorativeExpr(expr.whenTrue, paramName, depth + 1, context) &&
+      isMappedDecorativeExpr(expr.whenFalse, paramName, depth + 1, context)
+    );
+  }
+  if (ts.isJsxFragment(expr)) {
+    return expr.children.every((child) => isMappedDecorativeChild(child, paramName, depth + 1, context));
+  }
+  if (ts.isJsxSelfClosingElement(expr) || ts.isJsxElement(expr)) {
+    const opening = ts.isJsxElement(expr) ? expr.openingElement : expr;
+    const tag = opening.tagName.getText();
+    if (isFragmentTag(tag)) {
+      if (opening.attributes.properties.some((a) => ts.isJsxSpreadAttribute(a) || a.name.getText() !== 'key'))
+        return false;
+      if (ts.isJsxSelfClosingElement(expr)) return true;
+      return expr.children.every((child) => isMappedDecorativeChild(child, paramName, depth + 1, context));
+    }
+    if (hasUnsafeDecorativeAttrs(opening.attributes)) return false;
+    if (!decorativeTags.has(tag)) {
+      if (!/^[A-Z]/.test(tag) || !context?.isDecorativeComponent?.(opening)) return false;
+      if (ts.isJsxSelfClosingElement(expr)) return true;
+      return expr.children.every((child) => ts.isJsxText(child) && !child.text.trim());
+    }
+    if (ts.isJsxSelfClosingElement(expr)) return true;
+    return expr.children.every((child) => isMappedDecorativeChild(child, paramName, depth + 1, context));
+  }
+  return false;
+}
+
+function isMappedDecorativeChild(child, paramName, depth, context) {
+  if (ts.isJsxText(child)) return true;
+  if (ts.isJsxExpression(child)) {
+    if (!child.expression) return true;
+    return (
+      isSimpleMappedText(child.expression, paramName) ||
+      isMappedDecorativeExpr(child.expression, paramName, depth + 1, context)
+    );
+  }
+  return isMappedDecorativeExpr(child, paramName, depth + 1, context);
+}
+
+// Verify a decorative container whose children include a `.map(...)` producing
+// only decorative JSX without native controls, handlers, or unknown components.
+export function mappedDecorativeMarkup(node, context) {
+  if (!ts.isJsxOpeningElement(node)) return false;
+  const tag = node.tagName.getText();
+  if (!decorativeTags.has(tag) || hasUnsafeDecorativeAttrs(node.attributes)) return false;
+  let sawMap = false;
+  for (const child of node.parent.children) {
+    if (ts.isJsxText(child)) continue;
+    if (ts.isJsxElement(child) || ts.isJsxSelfClosingElement(child) || ts.isJsxFragment(child)) {
+      const target = ts.isJsxElement(child) ? child.openingElement : child;
+      if (!decorativeMarkup(target, 1, context)) return false;
+      continue;
+    }
+    if (!ts.isJsxExpression(child) || !child.expression) return false;
+    const call = child.expression;
+    if (
+      !ts.isCallExpression(call) ||
+      !ts.isPropertyAccessExpression(call.expression) ||
+      call.expression.name.text !== 'map' ||
+      call.arguments.length < 1
+    )
+      return false;
+    const cb = call.arguments[0];
+    if (!ts.isArrowFunction(cb) && !ts.isFunctionExpression(cb)) return false;
+    const firstParam = cb.parameters[0];
+    if (!firstParam || !ts.isIdentifier(firstParam.name)) return false;
+    const paramName = firstParam.name.text;
+    sawMap = true;
+    if (!ts.isBlock(cb.body)) {
+      if (!isMappedDecorativeExpr(cb.body, paramName, 1, context)) return false;
+      continue;
+    }
+    let returns = 0;
+    let safe = true;
+    function scan(n) {
+      if (!safe) return;
+      if (ts.isFunctionLike(n) && n !== cb) return;
+      if (ts.isReturnStatement(n)) {
+        returns++;
+        if (!isMappedDecorativeExpr(n.expression, paramName, 1, context)) safe = false;
+        return;
+      }
+      ts.forEachChild(n, scan);
+    }
+    scan(cb.body);
+    if (!returns || !safe) return false;
+  }
+  return sawMap;
 }

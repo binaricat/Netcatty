@@ -92,12 +92,14 @@ function strings(expr, checker, defaults, helpers) {
 export function classUsage() {
   const deferred = [],
     classes = new Map(),
+    observed = new Map(),
     defaults = new Set(),
     components = new Set(),
     escaped = new Set();
   const helpers = new Set(),
     assigned = new Set();
   let uncertain = false;
+  let intrinsicSpread = false;
   return {
     get pending() {
       return deferred.length > 0;
@@ -106,10 +108,12 @@ export function classUsage() {
       deferred.push(verify);
     },
     inspect(node, checker) {
-      if (uncertain) return;
       if (ts.isIdentifier(node)) {
         if (ts.isAssignmentTarget(node)) assigned.add(node.text);
-        if (/^(?:createElement|cloneElement|jsx|jsxs)$/.test(node.text)) uncertain = true;
+        if (/^(?:createElement|cloneElement|jsx|jsxs)$/.test(node.text)) {
+          uncertain = true;
+          intrinsicSpread = true;
+        }
         if (
           /^[A-Z]/.test(node.text) &&
           !ts.isFunctionDeclaration(node.parent) &&
@@ -128,6 +132,7 @@ export function classUsage() {
       for (const attr of node.attributes.properties) {
         if (ts.isJsxSpreadAttribute(attr)) {
           uncertain = true;
+          if (intrinsic) intrinsicSpread = true;
           return;
         }
         if (attr.name.getText() !== 'className') continue;
@@ -138,12 +143,28 @@ export function classUsage() {
         // React decodes JSX entities in quoted attributes after parsing.
         if (!values || (ts.isStringLiteral(value) && value.text.includes('&'))) {
           uncertain = true;
+          // Still record any static tokens from an unresolved template literal
+          // so a non-matching tag cannot hide a class from observed tag evidence.
+          if (expr && ts.isTemplateExpression(expr)) {
+            const chunks = [expr.head.text, ...expr.templateSpans.map((s) => s.literal.text)];
+            for (const chunk of chunks) {
+              for (const name of chunk.split(/\s+/)) {
+                if (!name) continue;
+                const next = !intrinsic || (observed.has(name) && observed.get(name) !== tag) ? null : tag;
+                observed.set(name, next);
+              }
+            }
+          }
           return;
         }
         for (const text of values) {
           for (const name of text.split(/\s+/)) {
-            if (name)
+            if (!name) continue;
+            const next = !intrinsic || (observed.has(name) && observed.get(name) !== tag) ? null : tag;
+            observed.set(name, next);
+            if (!uncertain) {
               classes.set(name, !intrinsic || (classes.has(name) && classes.get(name) !== tag) ? null : tag);
+            }
           }
         }
       }
@@ -154,9 +175,9 @@ export function classUsage() {
       for (const name of defaults) if (!components.has(name) || escaped.has(name)) uncertain = true;
       if (defaults.size && assigned.has('className')) uncertain = true;
       for (const name of helpers) if (assigned.has(name)) uncertain = true;
-      for (const verify of deferred) verify(uncertain ? undefined : classes);
+      for (const verify of deferred) verify(uncertain ? undefined : classes, intrinsicSpread ? undefined : observed);
       deferred.length = 0;
-      for (const index of [classes, defaults, components, escaped, helpers, assigned]) index.clear();
+      for (const index of [classes, observed, defaults, components, escaped, helpers, assigned]) index.clear();
     },
   };
 }

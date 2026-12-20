@@ -134,6 +134,17 @@ export function mixedGrid(style, props, content, stack) {
     if (!preferred?.zeroBase) allZeroBase = false;
     if (!preferred) {
       if (count > 1) return;
+      const computed = items[i].props?.computed;
+      if (
+        computed &&
+        (/^0(?:px)?$/.test(computed['min-width'] ?? '') ||
+          computed['text-overflow'] === 'ellipsis' ||
+          computed.overflow === 'hidden' ||
+          computed.overflow === 'clip' ||
+          (computed['max-width'] && computed['max-width'] !== 'none'))
+      ) {
+        shared[column] = { minWidth: 0, flexShrink: 1 };
+      }
       continue;
     }
     const current = shared[column];

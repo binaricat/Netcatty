@@ -1,12 +1,13 @@
 import { sourceBindings } from './source-bindings.mjs';
 import { authorDataKey } from './data-attributes.mjs';
+import { projectedRotateTemplate } from './compile-attributes.mjs';
 import ts from 'typescript';
 import { validAnchor } from './boundary.mjs';
 import { PLUGIN_ACCESSIBLE_ROLES } from '@netcatty/plugin-contract';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { previewChecks } from './styles-diagnostics.mjs';
-import { decorativeMarkup, supportedState } from './audit-aria.mjs';
+import { collectDecorativeComponents, decorativeMarkup, mappedDecorativeMarkup, supportedState } from './audit-aria.mjs';
 import { measurementChecks } from './audit-measurement.mjs';
 import { importedBinding, styleScopes } from './audit-scope.mjs';
 import { inlineDeclarations } from './styles-values.mjs';
@@ -45,8 +46,32 @@ const attributes = new Set(
   ),
 );
 
+function resolveComponentId(checker, tag, file, fileSet) {
+  if (!tag || !ts.isIdentifier(tag)) return;
+  const declarations = checker.getSymbolAtLocation(tag)?.declarations;
+  if (declarations?.length !== 1) return;
+  const [decl] = declarations;
+  if (ts.isFunctionDeclaration(decl) && decl.name && ts.isSourceFile(decl.parent)) {
+    const isDefault = decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+    return file + '#' + (isDefault ? 'default' : decl.name.text);
+  }
+  let request, exported;
+  if (ts.isImportSpecifier(decl)) {
+    request = decl.parent.parent.parent.moduleSpecifier.text;
+    exported = (decl.propertyName ?? decl.name).text;
+  } else if (ts.isImportClause(decl)) {
+    request = decl.parent.moduleSpecifier.text;
+    exported = 'default';
+  } else return;
+  if (!request?.startsWith('./') && !request?.startsWith('../')) return;
+  const base = posix.join(posix.dirname(file), request);
+  const matches = [base, base + '.tsx', base + '.jsx', base + '.ts', base + '.js'].filter((p) => fileSet.has(p));
+  if (matches.length === 1) return matches[0] + '#' + exported;
+}
+
 export async function auditSources(source, inputs, diagnostics, guarded = new Map(), classes) {
   const scopes = await styleScopes(source, inputs);
+  const parsedFiles = [];
   for (const file of inputs) {
     if (
       !/\.[jt]sx?$/.test(file) ||
@@ -61,13 +86,24 @@ export async function auditSources(source, inputs, diagnostics, guarded = new Ma
       ts.ScriptTarget.Latest,
       true,
     );
+    parsedFiles.push({ file, src });
+  }
+  const fileSet = new Set(parsedFiles.map((entry) => entry.file));
+  const decorativeComponents = collectDecorativeComponents(parsedFiles);
+  for (const { file, src } of parsedFiles) {
     const compiled = guarded.get(file);
     const verified = compiled?.original === src.text ? compiled : undefined;
-    function report(node, feature) {
+    function report(node, feature, details) {
       const { line, character } = src.getLineAndCharacterOfPosition(node.getStart());
-      diagnostics.push({ file, line: line + 1, column: character + 1, feature });
+      diagnostics.push({ file, line: line + 1, column: character + 1, feature, ...details });
     }
     const { getChecker, isGlobal } = sourceBindings(src);
+    const ariaContext = {
+      isDecorativeComponent(opening) {
+        const id = resolveComponentId(getChecker(), opening.tagName, file, fileSet);
+        return !!id && decorativeComponents.has(id);
+      },
+    };
     function isUndefined(node) {
       if (!ts.isIdentifier(node) || node.text !== 'undefined') return false;
       const checker = getChecker();
@@ -122,8 +158,16 @@ export async function auditSources(source, inputs, diagnostics, guarded = new Ma
                (ts.isJsxExpression(prop.initializer) && prop.initializer.expression &&
                 verified?.data?.get(prop.initializer.expression.getStart())?.key === prop.name.getText()))) continue;
             else if (prop.name.getText() === 'ref' && measured(prop)) continue;
-            else if (supportedAccessibility(tag, prop, getChecker)) continue;
-            else if (prop.name.getText() === 'style') {
+            else if (supportedAccessibility(tag, prop, getChecker, ariaContext)) continue;
+            else if (prop.name.getText() === 'aria-hidden' && validAriaHiddenValue(prop) &&
+              mappedDecorativeMarkup(prop.parent.parent, ariaContext)) {
+              report(prop, tag + '.aria-hidden', {
+                layer: 'render',
+                requested: 'aria-hidden',
+                fallback: 'platform-default',
+                reason: 'Mapped decorative subtree contains no static controls; runtime propagates aria-hidden to descendants.',
+              });
+            } else if (prop.name.getText() === 'style') {
               if (scopes && prop.getText().includes('var('))
                 scopes.defer(prop, getChecker, (vars) => auditStyle(tag, prop, report, isUndefined, vars, verified));
               else auditStyle(tag, prop, report, isUndefined, [], verified);
@@ -200,7 +244,16 @@ function auditStyle(tag, prop, report, isUndefined, variables, verified) {
       if (verified?.sites?.has(offset) || verified?.transforms?.has(offset)) continue;
       const values = alternatives(item.initializer, isUndefined)?.map(literal);
       if (!values || values.includes(undefined)) {
-        report(item, feature + '.' + key);
+        if (key === 'transform' && (tag === 'div' || tag === 'span') && projectedRotateTemplate(item.initializer)) {
+          report(item, feature + '.' + key, {
+            layer: 'render',
+            requested: 'rotate',
+            fallback: 'platform-default',
+            reason: 'Numeric translate+rotate template is projected for fixed-size solid fills and passive mono labels; arbitrary rotated subtrees remain unsupported.',
+          });
+        } else {
+          report(item, feature + '.' + key);
+        }
         continue;
       }
       if (groups.length * values.length > remaining) return report(prop, feature);
@@ -306,7 +359,16 @@ function reactAnchor(expr, checker) {
   return ts.isImportSpecifier(binding) && !binding.isTypeOnly && !binding.parent.parent.isTypeOnly;
 }
 
-function supportedAccessibility(tag, prop, getChecker) {
+function validAriaHiddenValue(prop) {
+  const attr = prop.initializer;
+  const expression = attr && ts.isJsxExpression(attr) ? attr.expression : attr;
+  if (!expression) return !attr;
+  return ts.isStringLiteralLike(expression)
+    ? ['true', 'false'].includes(expression.text)
+    : [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(expression.kind);
+}
+
+function supportedAccessibility(tag, prop, getChecker, ariaContext) {
   const name = prop.name.getText();
   const attr = prop.initializer;
   const expression = attr && ts.isJsxExpression(attr) ? attr.expression : attr;
@@ -318,11 +380,8 @@ function supportedAccessibility(tag, prop, getChecker) {
     const index = expression && literal(expression);
     return Number.isInteger(index) && index >= -1 && index <= 32767;
   }
-  if (name === 'aria-hidden' && decorativeMarkup(prop.parent.parent)) {
-    if (!expression) return !attr;
-    return ts.isStringLiteralLike(expression)
-      ? ['true', 'false'].includes(expression.text)
-      : [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(expression.kind);
+  if (name === 'aria-hidden' && decorativeMarkup(prop.parent.parent, 0, ariaContext)) {
+    return validAriaHiddenValue(prop);
   }
   if (name === 'role') {
     return (

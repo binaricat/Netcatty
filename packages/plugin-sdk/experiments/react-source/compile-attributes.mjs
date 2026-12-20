@@ -46,6 +46,25 @@ function transformTemplate(value) {
   return !/rotate\(/i.test(sample) && supportsTransform('transform', sample);
 }
 
+// Recognize numeric translate + rotate templates used by projected solid fills
+// and rotated passive labels. Keep standalone rotate(...) and arbitrary units blocking.
+export function projectedRotateTemplate(value) {
+  if (!ts.isTemplateExpression(value) || value.templateSpans.length > 32 || value.end - value.pos > 4096)
+    return false;
+  let sample = value.head.text;
+  for (const { expression, literal } of value.templateSpans) {
+    if (!numericExpression(expression)) return false;
+    if (/scale\(\s*$/i.test(sample)) {
+      if (!/^\s*\)/.test(literal.text)) return false;
+    } else if (/rotate\(\s*$/i.test(sample)) {
+      if (!/^(?:deg|turn|grad|rad)\s*\)/i.test(literal.text)) return false;
+    } else if (!/(?:translate[xy]?\(|,)\s*$/i.test(sample) ||
+               !/^(?:px|%)\s*[,)]/i.test(literal.text)) return false;
+    sample += '1' + literal.text;
+  }
+  return /translate[xy]?\(/i.test(sample) && /rotate\(/i.test(sample) && supportsTransform('transform', sample);
+}
+
 // Check intrinsic JSX with fixed-unit lengths and local data attributes.
 // Keep the source untouched for diagnostics and leave component props,
 // selectors, computed keys and arbitrary CSS strings on the normal audit path.
