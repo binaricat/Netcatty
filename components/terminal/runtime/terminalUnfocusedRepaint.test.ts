@@ -221,7 +221,8 @@ test("direct local writes stay ordered after pending hidden output", async () =>
   assert.deepEqual(captured, ["remote-before", "local-after"]);
 });
 
-test("repeated local writes stay queued without forcing parser flushes", async () => {
+test("repeated local writes stay queued without forcing parser flushes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { term, writes } = createBufferedFakeTerm();
   const captured: string[] = [];
   const localWrites = Array.from({ length: 100 }, (_, index) => String(index % 10));
@@ -233,14 +234,15 @@ test("repeated local writes stay queued without forcing parser flushes", async (
   assert.deepEqual(writes, []);
   assert.equal(hasPendingTerminalWrites(term), true);
 
-  const flushed = await flushPendingTerminalWritesBeforeHibernate(term);
-
-  assert.equal(flushed, true);
+  const flushed = flushPendingTerminalWritesBeforeHibernate(term);
+  t.mock.timers.tick(16);
+  assert.equal(await flushed, true);
   assert.equal(writes.join(""), localWrites.join(""));
   assert.deepEqual(captured, localWrites);
 });
 
-test("full close-style flush drains more than the synchronous resume pass limit", async () => {
+test("full close-style flush drains more than the synchronous resume pass limit", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { term, writes } = createBufferedFakeTerm();
   const chunks = Array.from({ length: 80 }, (_, index) => String(index % 10));
 
@@ -250,9 +252,9 @@ test("full close-style flush drains more than the synchronous resume pass limit"
     }, { deferStart: true, yieldAfter: true });
   }
 
-  const flushed = await flushPendingTerminalWritesBeforeHibernate(term);
-
-  assert.equal(flushed, true);
+  const flushed = flushPendingTerminalWritesBeforeHibernate(term);
+  t.mock.timers.tick(16);
+  assert.equal(await flushed, true);
   assert.equal(hasPendingTerminalWrites(term), false);
   assert.equal(writes.join(""), chunks.join(""));
 });
