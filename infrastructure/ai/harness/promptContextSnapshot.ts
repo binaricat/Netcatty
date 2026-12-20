@@ -1,3 +1,4 @@
+import type { ResolvedContextWindow } from '../../../domain/aiContextWindow';
 import type { AIPermissionMode } from '../types';
 
 export interface PromptContextSnapshot {
@@ -25,7 +26,13 @@ export interface PromptContextSnapshot {
   contextWindow?: number;
   estimatedInputTokens?: number;
   reportedInputTokens?: number;
-  contextWindowSource?: 'manual' | 'discovered' | 'default';
+  /** A request still in progress. Keep its estimate in the trace only. */
+  pending?: boolean;
+  /** Uncalibrated estimate, comparable across requests even if SDK usage is missing. */
+  rawInputEstimate?: number;
+  /** Only the new reply and tool messages that this step added to history. */
+  contextDeltaTokens?: number;
+  contextWindowSource?: ResolvedContextWindow['source'];
   providerConfigId?: string;
   stepNumber?: number;
   callId?: string;

@@ -425,7 +425,10 @@ function applyStepBudgetGuard(
 /** Step-level typed pruning — no LLM summarize (reserved for pre-turn / 413). */
 export async function prepareStepContext(
   input: PrepareStepContextInput,
-): Promise<ContextPrepareResult & { runtimeContext?: import('./cattyRuntimeContext').CattyRuntimeContext }> {
+): Promise<ContextPrepareResult & {
+  estimatedMessageTokens: number;
+  runtimeContext?: import('./cattyRuntimeContext').CattyRuntimeContext;
+}> {
   const contextWindow = input.contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
   const maxOutputTokens = input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
   const protectRecent = input.protectRecentMessages ?? DEFAULT_PROTECT_RECENT_MESSAGES;
@@ -553,6 +556,7 @@ export async function prepareStepContext(
 
   return {
     messages: working,
+    estimatedMessageTokens: after.tokens,
     didAdjust,
     trace,
     runtimeContext,

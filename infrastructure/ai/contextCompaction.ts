@@ -1,5 +1,5 @@
 import type { ModelMessage } from "ai";
-import type { ProviderConfig } from "./types";
+import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "../../domain/aiContextWindow";
 import {
   computeCompactionThreshold,
   DEFAULT_MAX_OUTPUT_TOKENS,
@@ -12,7 +12,14 @@ import { redactSecretsForModel } from "./harness/modelSecretRedaction";
 
 const REDACTED_PAYLOAD_PREVIEW_CHARS = 80;
 
-export const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
+export {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  resolveContextWindow,
+  resolveContextWindowWithSource,
+  sanitizeContextWindow,
+  type ResolveContextWindowInput,
+  type ResolvedContextWindow,
+} from "../../domain/aiContextWindow";
 export const DEFAULT_PROTECT_RECENT_MESSAGES = 10;
 
 export const CONTEXT_COMPACTION_SYSTEM_PROMPT = `You are summarizing a long Netcatty agent conversation so it can continue without exceeding the model context window.
@@ -50,12 +57,6 @@ export interface PrepareContextCompactionResult {
   didCompact: boolean;
 }
 
-export interface ResolveContextWindowInput {
-  provider?: Pick<ProviderConfig, "contextWindow" | "modelContextWindows"> | null;
-  modelId?: string | null;
-  defaultContextWindow?: number;
-}
-
 export function shouldCompactContext({
   promptTokens,
   contextWindow,
@@ -67,39 +68,6 @@ export function shouldCompactContext({
     ? contextWindow * thresholdRatio
     : computeCompactionThreshold({ contextWindow, maxOutputTokens });
   return promptTokens >= threshold;
-}
-
-export function resolveContextWindow({
-  provider,
-  modelId,
-  defaultContextWindow = DEFAULT_CONTEXT_WINDOW_TOKENS,
-}: ResolveContextWindowInput): number {
-  return resolveContextWindowWithSource({ provider, modelId, defaultContextWindow }).contextWindow;
-}
-
-export interface ResolvedContextWindow {
-  contextWindow: number;
-  source: 'manual' | 'discovered' | 'default';
-}
-
-export function resolveContextWindowWithSource({
-  provider,
-  modelId,
-  defaultContextWindow = DEFAULT_CONTEXT_WINDOW_TOKENS,
-}: ResolveContextWindowInput): ResolvedContextWindow {
-  const manual = sanitizeContextWindow(provider?.contextWindow);
-  if (manual != null) return { contextWindow: manual, source: 'manual' };
-
-  const discovered = modelId ? sanitizeContextWindow(provider?.modelContextWindows?.[modelId]) : null;
-  if (discovered != null) return { contextWindow: discovered, source: 'discovered' };
-
-  return { contextWindow: defaultContextWindow, source: 'default' };
-}
-
-export function sanitizeContextWindow(value: unknown): number | undefined {
-  const num = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(num) || num <= 0) return undefined;
-  return Math.max(1, Math.round(num));
 }
 
 export function estimateModelMessagesTokens(

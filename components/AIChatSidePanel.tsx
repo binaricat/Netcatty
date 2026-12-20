@@ -94,6 +94,7 @@ import { getAgentRuntime } from '../infrastructure/ai/harness/globalAgentRuntime
 import { useAIPermissionGrantsState } from '../application/state/useAIPermissionGrantsState';
 import { useConversationExport } from './ai/hooks/useConversationExport';
 import { useAgentContextUsage } from '../application/state/useAgentCompactionUi';
+import { useActiveRelayContextWindow } from './ai/useProviderModelCatalog';
 import { useModelCatalogWarningDismissal } from '../application/state/useModelCatalogWarningDismissal';
 import type { AIChatSidePanelProps } from './AIChatSidePanel.types';
 import {
@@ -1179,10 +1180,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const providersRef = useRef(providers);
   providersRef.current = providers;
 
-  const handleAgentProviderModelSelect = useCallback(
+  const handleModelContextWindow = useCallback(
     (providerId: string, modelId: string, contextWindow?: number) => {
-      setAgentProvider(currentAgentId, providerId);
-      setAgentModel(currentAgentId, modelId);
       const sanitized = sanitizeContextWindow(contextWindow);
       if (!updateProvider || sanitized == null) return;
       const provider = providersRef.current.find((item) => item.id === providerId);
@@ -1195,7 +1194,21 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         },
       });
     },
-    [currentAgentId, setAgentProvider, setAgentModel, updateProvider],
+    [updateProvider],
+  );
+
+  useActiveRelayContextWindow(
+    isVisible && currentAgentId === 'catty' && updateProvider ? cattyAgentProvider : undefined,
+    cattyAgentModelId, handleModelContextWindow,
+  );
+
+  const handleAgentProviderModelSelect = useCallback(
+    (providerId: string, modelId: string, contextWindow?: number) => {
+      setAgentProvider(currentAgentId, providerId);
+      setAgentModel(currentAgentId, modelId);
+      handleModelContextWindow(providerId, modelId, contextWindow);
+    },
+    [currentAgentId, setAgentProvider, setAgentModel, handleModelContextWindow],
   );
 
   const providerDisplayName = effectiveActiveProvider?.name ?? '';
@@ -2688,6 +2701,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         effectiveActiveProvider={effectiveActiveProvider}
         effectiveActiveModelId={effectiveActiveModelId}
         handleAgentProviderModelSelect={handleAgentProviderModelSelect}
+        handleModelContextWindow={handleModelContextWindow}
         selectedCattyThinking={selectedCattyThinking}
         handleCattyThinkingSelect={handleCattyThinkingSelect}
         files={files}

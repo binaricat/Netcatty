@@ -1,4 +1,5 @@
 import type { AgentModelPreset, ProviderConfig } from './types';
+import type { DiscoveredModel } from './discoveredModelMetadata';
 import { formatThinkingLabel, PROVIDER_PRESETS, resolveAgentModelSelection } from './types';
 
 export const CATTY_REASONING_LEVELS = ['off', 'low', 'medium', 'high'] as const;
@@ -9,11 +10,9 @@ export const CLAUDE_REASONING_LEVELS = ['low', 'medium', 'high', 'max'] as const
 export const COMPOSER_RECENT_MODEL_LIMIT = 6;
 export const COMPOSER_PINNED_MODEL_LIMIT = 8;
 
-export interface ComposerPickerModel {
-  id: string;
+export interface ComposerPickerModel extends DiscoveredModel {
   name: string;
   description?: string;
-  contextWindow?: number;
 }
 
 export interface ComposerModelPrefEntry {
@@ -167,23 +166,16 @@ export function mergeComposerModels(
       const id = model.id.trim();
       if (!id) continue;
       const existing = byId.get(id);
-      if (!existing) {
-        byId.set(id, {
-          id,
-          name: model.name || id,
-          ...(model.description ? { description: model.description } : {}),
-          ...(model.contextWindow != null ? { contextWindow: model.contextWindow } : {}),
-        });
-        continue;
-      }
-      const contextWindow = existing.contextWindow ?? model.contextWindow;
+      const contextWindow = existing?.contextWindow ?? model.contextWindow;
+      const maxContextWindow = existing?.maxContextWindow ?? model.maxContextWindow;
       byId.set(id, {
         id,
-        name: existing.name === existing.id && model.name ? model.name : existing.name,
-        ...(existing.description || model.description
-          ? { description: existing.description || model.description }
+        name: existing && existing.name !== id ? existing.name : model.name || id,
+        ...(existing?.description || model.description
+          ? { description: existing?.description || model.description }
           : {}),
         ...(contextWindow != null ? { contextWindow } : {}),
+        ...(maxContextWindow != null ? { maxContextWindow } : {}),
       });
     }
   }

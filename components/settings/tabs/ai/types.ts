@@ -138,11 +138,7 @@ export interface ProviderFormState {
   iconDataUrl: string;        // "" means no upload override
 }
 
-export interface FetchedModel {
-  id: string;
-  name?: string;
-  contextWindow?: number;
-}
+export type { DiscoveredModel as FetchedModel } from "../../../../infrastructure/ai/discoveredModelMetadata";
 
 export interface FetchBridge {
   aiFetch?: (url: string, method?: string, headers?: Record<string, string>, body?: string, providerId?: string, skipHostCheck?: boolean, followRedirects?: boolean, skipTLSVerify?: boolean) => Promise<{ ok: boolean; status?: number; data: string; error?: string }>;

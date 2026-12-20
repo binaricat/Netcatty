@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { resolveContextWindowWithSource } from '../../infrastructure/ai/contextCompaction';
+import { resolveContextWindow } from '../../domain/aiContextWindow';
 import type { ProviderConfig } from '../../infrastructure/ai/types';
 import type { ContextPrepareTrigger } from '../../infrastructure/ai/harness/types';
 import { getAgentRuntime } from '../../infrastructure/ai/harness/globalAgentRuntime';
@@ -12,10 +12,8 @@ export interface ActiveCompactionUi {
 
 export interface AgentContextUsage {
   sessionId: string;
-  inputTokens: number;
+  usedTokens: number;
   contextWindow: number;
-  estimated: boolean;
-  assumedWindow?: boolean;
 }
 
 function statusKeyForTrigger(trigger: ContextPrepareTrigger): string {
@@ -72,39 +70,56 @@ export function useAgentContextUsage(
 ): AgentContextUsage | null {
   const providerConfigId = provider?.id;
   const providerId = provider?.providerId;
-  const { contextWindow, source } = resolveContextWindowWithSource({ provider, modelId });
+  const contextWindow = resolveContextWindow({ provider, modelId });
   // A new selection invalidates the old reading immediately, even on A -> B -> A.
+  // Discovering a limit or changing the cap only changes the denominator.
   const selection = useMemo(
-    () => ({ sessionId, providerConfigId, providerId, modelId, contextWindow, source }),
-    [sessionId, providerConfigId, providerId, modelId, contextWindow, source],
+    () => ({ sessionId, providerConfigId, providerId, modelId }),
+    [sessionId, providerConfigId, providerId, modelId],
   );
-  const [reading, setReading] = useState<{ selection: typeof selection; usage: AgentContextUsage } | null>(null);
+  const [reading, setReading] = useState<{ selection: typeof selection; usedTokens: number } | null>(null);
 
   useEffect(() => {
-    const { sessionId, providerConfigId, providerId, modelId, contextWindow, source } = selection;
+    const { sessionId, providerConfigId, providerId, modelId } = selection;
     setReading(null);
     if (!sessionId || !providerConfigId || !modelId) return;
+    // Remember only the difference between measured and locally estimated
+    // input. Reapplying it to later estimates counts both additions and trims.
+    let inputCorrection: number | undefined;
     return getAgentRuntime().subscribe((event) => {
       const eventSessionId = event.chatSessionId ?? event.sessionId;
       if (eventSessionId !== sessionId || event.backend !== 'catty' || event.type !== 'context_snapshot') return;
       const snapshot = event.snapshot;
+      // A full preflight estimate can differ greatly from the measured input.
+      // Keep the last completed step visible through streaming, retries and aborts.
+      if (snapshot.pending || (snapshot.estimatedInputTokens == null && snapshot.reportedInputTokens == null)) return;
       if (
-        (snapshot.contextWindow != null && snapshot.contextWindow !== contextWindow)
-        || (snapshot.contextWindowSource != null && snapshot.contextWindowSource !== source)
-        || (snapshot.providerConfigId != null && snapshot.providerConfigId !== providerConfigId)
+        (snapshot.providerConfigId != null && snapshot.providerConfigId !== providerConfigId)
         || (snapshot.providerId != null && snapshot.providerId !== providerId)
         || (snapshot.modelId != null && snapshot.modelId !== modelId)
       ) return;
       const reported = snapshot.reportedInputTokens;
-      const estimated = reported == null || !Number.isSafeInteger(reported) || reported <= 0;
-      const inputTokens = estimated ? snapshot.estimatedInputTokens : reported;
+      const raw = snapshot.rawInputEstimate;
+      let inputTokens = snapshot.estimatedInputTokens;
+      if (reported != null && Number.isSafeInteger(reported) && reported > 0) {
+        inputTokens = reported;
+        inputCorrection = raw != null && Number.isSafeInteger(raw) ? reported - raw : undefined;
+      } else if (raw != null && Number.isSafeInteger(raw) && inputCorrection != null) {
+        inputTokens = Math.max(0, raw + inputCorrection);
+      } else if (snapshot.stepNumber == null) {
+        // Manual compaction replaces the history without a new model receipt.
+        inputCorrection = undefined;
+      }
       if (inputTokens == null || !Number.isSafeInteger(inputTokens) || inputTokens < 0) return;
-      setReading({
-        selection,
-        usage: { sessionId, inputTokens, contextWindow, estimated, assumedWindow: source === 'default' },
-      });
+      const delta = snapshot.contextDeltaTokens ?? 0;
+      const usedTokens = inputTokens + (Number.isSafeInteger(delta) && delta > 0 ? delta : 0);
+      if (!Number.isSafeInteger(usedTokens)) return;
+      setReading({ selection, usedTokens });
     });
   }, [selection]);
 
-  return reading?.selection === selection ? reading.usage : null;
+  return useMemo(() => {
+    if (!sessionId || reading?.selection !== selection) return null;
+    return { sessionId, usedTokens: reading.usedTokens, contextWindow };
+  }, [sessionId, reading, selection, contextWindow]);
 }
