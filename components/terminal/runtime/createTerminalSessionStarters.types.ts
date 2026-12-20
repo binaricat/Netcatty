@@ -114,11 +114,12 @@ export type TerminalBackendApi = {
 };
 
 export type PendingAuth = {
-  authMethod: "password" | "key" | "certificate";
+  authMethod: "password" | "key" | "certificate" | "auto";
   username: string;
   password?: string;
   keyId?: string;
   passphrase?: string;
+  useSshAgent?: boolean;
   savedToHost?: boolean;
 } | null;
 

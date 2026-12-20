@@ -117,6 +117,32 @@ test('saved password identity retries with its username and supports both submit
     assert.ok(button('Use saved identity'), 'manual edit must clear the saved identity label');
     await act(async () => button('Continue')!.click());
     assert.deepEqual(submissions.at(-1), { username: 'deploy', password: 'manual-secret', save: false });
+
+    assert.ok(button('SSH Agent'));
+    await act(async () => button('SSH Agent')!.click());
+    const usernameInput = window.document.getElementById('auth-username') as HTMLInputElement;
+    await act(async () => {
+      setInputValue.call(usernameInput, 'agent-user');
+      usernameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    assert.equal(button('Continue')!.disabled, false);
+    const beforeEnter = submissions.length;
+    const enter = (isComposing: boolean) => act(async () => {
+      usernameInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing }));
+    });
+    await enter(true);
+    assert.equal(submissions.length, beforeEnter);
+    await enter(false);
+    assert.equal(submissions.length, beforeEnter + 1);
+    assert.deepEqual(submissions.at(-1), { username: 'agent-user', password: undefined, save: false });
+    if (!button('Continue & Save')) {
+      await act(async () => window.document.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click());
+    }
+    await act(async () => button('Continue & Save')!.click());
+    assert.equal(savedHosts.at(-1)?.username, 'agent-user');
+    assert.equal(savedHosts.at(-1)?.authMethod, 'auto');
+    assert.equal(savedHosts.at(-1)?.useSshAgent, true);
+    assert.equal(savedHosts.at(-1)?.password, undefined);
   } finally {
     await act(async () => root.unmount());
     window.close();

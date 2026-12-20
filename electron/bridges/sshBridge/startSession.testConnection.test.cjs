@@ -400,3 +400,45 @@ test("monitor authentication returns a pooled transport without a shell, termina
   assert.equal(sent.some(e => e.channel === "netcatty:test:result" || e.channel === "netcatty:exit"), false);
   require("../sshConnectionPool.cjs").discardTransport(result.transport);
 });
+
+test("automatic auth forwards options.identityAgent and per-session logger to getAvailableAgentSocket without double probing", async () => {
+  const agentCalls = [];
+  const loggedEvents = [];
+  const { api, calls, sender } = createHarness({
+    onConnect: (conn) => queueMicrotask(() => conn.emit("ready")),
+    ctxOverrides: {
+      isPasswordProvided: () => false,
+      createSshDiagnosticLogger: (enabled) => {
+        const fn = (msg, data) => {
+          if (enabled) loggedEvents.push({ msg, data });
+        };
+        fn.isEnabled = () => Boolean(enabled);
+        return fn;
+      },
+      getAvailableAgentSocket: async (identityAgent, context) => {
+        agentCalls.push({ identityAgent, context });
+        context?.logger?.("Windows SSH Agent check", { socketPath: identityAgent, running: false });
+        return null;
+      },
+    },
+  });
+
+  await api.startSSHSession({ sender }, {
+    ...baseOptions(),
+    authMethod: "auto",
+    password: undefined,
+    identityAgent: "\\\\.\\pipe\\custom-agent",
+    sshDebugLogEnabled: true,
+  });
+
+  assert.equal(agentCalls.length, 1, "unavailable auto agent should only be probed once");
+  assert.equal(agentCalls[0].identityAgent, "\\\\.\\pipe\\custom-agent");
+  assert.equal(agentCalls[0].context.hostname, "example.test");
+  assert.equal(agentCalls[0].context.username, "alice");
+  assert.equal(typeof agentCalls[0].context.logger, "function");
+  assert.ok(
+    loggedEvents.some((entry) => entry.msg === "Windows SSH Agent check"),
+    "per-session diagnostic logger must receive agent check events",
+  );
+  assert.equal(calls.connectOptions.agent, undefined);
+});

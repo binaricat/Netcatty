@@ -17,7 +17,11 @@ function createExecCommandApi(ctx) {
         ? null
         : payload.useSshAgent === true
           ? undefined
-          : await getAvailableAgentSocket();
+          : await getAvailableAgentSocket(payload.identityAgent, {
+              hostname: payload.hostname,
+              port: payload.port,
+              username: payload.username,
+            });
       const { enhanceAuthOptionsForFido } = require("../sshAuthHelper.cjs");
       const prep = await enhanceAuthOptionsForFido(payload, sender);
       const isFido = prep.useFidoAgent === true;

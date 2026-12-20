@@ -608,6 +608,8 @@ export const zhTWVaultMessages: Messages = {
   'terminal.selection.addToAIDesc': '將選取的終端輸出作為附件加入 AI 草稿',
   'terminal.auth.password': '密碼',
   'terminal.auth.sshKey': 'SSH Key',
+  'terminal.auth.sshAgent': 'SSH 代理',
+  'terminal.auth.sshAgentHint': '使用系統 SSH 代理（OpenSSH、1Password、Bitwarden 等）中已解鎖的金鑰登入。',
   'terminal.auth.username': '使用者名稱',
   'terminal.auth.username.placeholder': 'root',
   'terminal.auth.passwordLabel': '密碼',

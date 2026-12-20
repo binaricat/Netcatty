@@ -537,6 +537,10 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
     await bridge.openCrashLogsDir();
   }, []);
 
+  const refreshTempDir = useCallback(async () => {
+    await Promise.all([loadTempDirInfo(), loadSshDebugLogInfo()]);
+  }, [loadSshDebugLogInfo, loadTempDirInfo]);
+
   const handleClearTempFiles = useCallback(async () => {
     const bridge = netcattyBridge.get();
     if (!bridge?.clearTempDir) return;
@@ -546,14 +550,13 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
     try {
       const result = await bridge.clearTempDir();
       setClearResult(result);
-      // Refresh info after clearing
-      await loadTempDirInfo();
+      await refreshTempDir();
     } catch (err) {
       console.error("[SettingsSystemTab] Failed to clear temp dir:", err);
     } finally {
       setIsClearing(false);
     }
-  }, [loadTempDirInfo]);
+  }, [refreshTempDir]);
 
   const applyTempDir = useCallback(async (dir: string) => {
     const bridge = netcattyBridge.get();
@@ -563,10 +566,13 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
     try {
       const result = await bridge.setCustomTempDir(dir);
       if (!result.ok) setTempDirError(result.error || t("settings.system.tempDirError"));
-      else { setTempDirInput(result.path || dir); await loadTempDirInfo(); }
+      else {
+        setTempDirInput(result.path || dir);
+        await refreshTempDir();
+      }
     } catch { setTempDirError(t("settings.system.tempDirError")); }
     finally { setTempDirBusy(false); }
-  }, [loadTempDirInfo, t]);
+  }, [refreshTempDir, t]);
 
   const chooseTempDir = useCallback(async () => {
     try {
@@ -581,10 +587,13 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
     try {
       const result = await netcattyBridge.get()?.resetCustomTempDir?.();
       if (!result?.ok) setTempDirError(result?.error || t("settings.system.tempDirError"));
-      else { setTempDirInput(""); await loadTempDirInfo(); }
+      else {
+        setTempDirInput("");
+        await refreshTempDir();
+      }
     } catch { setTempDirError(t("settings.system.tempDirError")); }
     finally { setTempDirBusy(false); }
-  }, [loadTempDirInfo, t]);
+  }, [refreshTempDir, t]);
 
   const handleOpenTempDir = useCallback(async () => {
     const bridge = netcattyBridge.get();
@@ -1183,7 +1192,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={loadTempDirInfo}
+                  onClick={refreshTempDir}
                   disabled={isLoading}
                   className="gap-1.5"
                 >
