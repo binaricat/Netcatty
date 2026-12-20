@@ -77,6 +77,7 @@ import {
 import { resolveHostSshConnectionTimeouts } from '../../domain/sshConnectionTimeouts';
 import { resolveEffectiveTerminalProtocol } from '../../domain/terminalProtocol';
 import { isPluginHostProtocol } from '../../domain/pluginConnection';
+import { notifyTerminalRuntimeChanged } from './runtime/terminalRuntimeChange';
 
 type TerminalEffectsContext = Record<string, any>;
 
@@ -91,6 +92,7 @@ export const publishTerminalRuntimeCursorPreference = (
   terminalSettings: TerminalSettings | undefined,
 ): void => {
   termRef.current = term;
+  notifyTerminalRuntimeChanged(termRef);
   previousCursorPreferenceRef.current = snapshotUserCursorPreference(terminalSettings);
 };
 
@@ -512,6 +514,7 @@ export function useTerminalEffects(ctx: TerminalEffectsContext) {
       if (xtermRuntimeRef.current === runtime) {
         xtermRuntimeRef.current = null;
         termRef.current = null;
+        notifyTerminalRuntimeChanged(termRef);
         fitAddonRef.current = null;
         serializeAddonRef.current = null;
         searchAddonRef.current = null;
