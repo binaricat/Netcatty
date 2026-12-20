@@ -755,10 +755,7 @@ function createMainWindowApi(ctx) {
       // Using setIgnoreMenuShortcuts lets the keydown still reach the page (xterm.js)
       // while preventing Chromium's built-in shortcuts from triggering.
       win.webContents.on("before-input-event", (event, input) => {
-        if (hasRemoteDesktopKeyboardGrab(win)) {
-          win.webContents.setIgnoreMenuShortcuts(true);
-          return;
-        }
+        if (hasRemoteDesktopKeyboardGrab(win)) return;
 
         if (isMac && shouldCloseWindowFromInput(input)) {
           event.preventDefault();

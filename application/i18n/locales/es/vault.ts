@@ -1256,7 +1256,7 @@ export const esVaultMessages: Messages = {
   'remoteDesktop.toolbar.keysLocal': 'Teclas: Local',
   'remoteDesktop.toolbar.keysRemote': 'Teclas: Remoto',
   'remoteDesktop.toolbar.keysLocalTip': 'Los atajos locales de pestaña/ventana siguen activos. Haz clic para capturar atajos para el escritorio remoto.',
-  'remoteDesktop.toolbar.keysRemoteTip': 'Los atajos de la app se envían al equipo remoto. Pulsa Ctrl+Alt+Shift o pulsa dos veces Alt/Opción derecho para liberar.',
+  'remoteDesktop.toolbar.keysRemoteTip': 'Los atajos de la app se envían al escritorio remoto. Para Win o Alt+Tab, prueba la pantalla completa o usa «Enviar teclas». Pulsa Ctrl+Alt+Shift o dos veces Alt/Opción derecho para liberar el teclado.',
   'remoteDesktop.toolbar.sendKeys': 'Enviar teclas',
   'remoteDesktop.toolbar.specialKeys': 'Combinaciones especiales',
   'remoteDesktop.toolbar.typeClipboard': 'Escribir portapapeles como pulsaciones',

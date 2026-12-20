@@ -1074,7 +1074,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
               ? tr(
                   t,
                   'remoteDesktop.toolbar.keysRemoteTip',
-                  'App shortcuts are forwarded to remote. Press Ctrl+Alt+Shift or double-tap Right Alt/Option to release.',
+                  'App shortcuts go to the remote desktop. For Win or Alt+Tab, try fullscreen or use Send Keys. Press Ctrl+Alt+Shift or double-tap Right Alt/Option to release.',
                 )
               : tr(
                   t,
