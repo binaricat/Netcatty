@@ -50,7 +50,7 @@ import {
   idbPutSyncBlobIfAbsent,
   isSyncBlobIdbAvailable,
 } from './syncBlobIdbStorage';
-import { convergentProviderBaselineIdentityKey } from './convergentSyncStorageMethods';
+import { convergentProviderBaselineIdentityKey, pruneUnreferencedConvergentBaselineContents } from './convergentSyncStorageMethods';
 
 function getSyncSecurityGeneration(manager: any): number | undefined {
   return typeof manager.getSyncSecurityGeneration === 'function'
@@ -1416,7 +1416,9 @@ export function clearSyncBaseImpl(this: any): Promise<void> {
       }
     }
     this.clearSyncAnchor();
-    return deleteSyncBlobsFromIdb([...idbKeys]);
+    return deleteSyncBlobsFromIdb([...idbKeys]).then(async () => {
+      await pruneUnreferencedConvergentBaselineContents();
+    });
   }
 
 export function addSyncHistoryEntryImpl(this: any,entry: Omit<SyncHistoryEntry, 'id'>): void {
