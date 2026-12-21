@@ -180,6 +180,13 @@ test('reencryptSyncStorageImpl rotates master key for shared convergent baseline
   }
 
   const newConfig = { salt: 's2', kdf: 'PBKDF2', kdfIterations: 1, createdAt: 1, verificationHash: 'v2' } satisfies MasterKeyConfig;
+  const save = manager.saveToStorage;
+  manager.saveToStorage = (key, value) => key === SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG ? false : save(key, value);
+  await assert.rejects(reencryptSyncStorageImpl.call(manager as never, oldKey, newKey, newConfig), /persist/);
+  manager.saveToStorage = save;
+  for (const provider of ['google', 'webdav'] as const) {
+    assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, provider))?.remoteVersion, 4);
+  }
   await reencryptSyncStorageImpl.call(manager as never, oldKey, newKey, newConfig);
   manager.state.unlockedKey = { derivedKey: newKey };
   manager.state.masterKeyConfig = newConfig;
@@ -284,6 +291,7 @@ test('a shared save preserves a newer legacy baseline until the next merge', asy
   await saveConvergentProviderBaselineImpl.call(manager as never, baseline);
   assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 8);
   assert.equal(manager.loadFromStorage(storageKey), null);
+  assert.deepEqual(await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX), []);
   assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 8);
 });
 

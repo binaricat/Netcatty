@@ -354,6 +354,7 @@ async function readConvergentRecordWithMerge<T>(
               [{ key: storageKey, expected: idbEncoded, value: legacy.encoded }],
               () => undefined,
             );
+            if (idbEncoded && options.resolveLinkedKey?.(idbEncoded)) await pruneUnreferencedConvergentBaselineContents();
             if (options.keepLegacyCopy) {
               writeLegacyCopy(manager, storageKey, legacy.encoded);
             } else {
@@ -444,6 +445,7 @@ async function readConvergentRecordWithMerge<T>(
         [{ key: storageKey, expected: idbEncoded, value: legacy.encoded }],
         () => undefined,
       );
+      if (idbEncoded && options.resolveLinkedKey?.(idbEncoded)) await pruneUnreferencedConvergentBaselineContents();
     } catch {
       // IndexedDB changed between our read and commit; merge the new winner.
       continue;
@@ -1080,7 +1082,10 @@ async function rotateSyncStorage(
   }
 
   const committedLocal: string[] = [];
-  const committedIdb: string[] = [];
+  const rotation = Array.from(idbReplacements, ([key, value]) => ({
+    key, value, expected: idbOriginals.get(key) ?? null,
+  }));
+  let idbCommitted = false;
   try {
     for (const [key, replacement] of localReplacements) {
       if (this.saveToStorage(key, replacement) === false) {
@@ -1088,26 +1093,23 @@ async function rotateSyncStorage(
       }
       committedLocal.push(key);
     }
-    for (const [key, replacement] of idbReplacements) {
-      await idbPutSyncBlob(key, replacement, {
-        errorLabel: `re-encrypted sync record (${key})`,
-      });
-      committedIdb.push(key);
+    if (rotation.length) {
+      // A peer may clear local data after the preflight. Compare and publish
+      // all references and content together, without resurrecting a cleared record.
+      await commitSyncBaseline(rotation, () => undefined);
+      idbCommitted = true;
     }
     if (this.saveToStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, newConfig) === false) {
       throw new Error('Unable to persist the new master key configuration');
     }
   } catch (error) {
-    for (const key of committedIdb.reverse()) {
-      const original = idbOriginals.get(key) ?? null;
+    if (idbCommitted) {
       try {
-        if (original !== null) {
-          await idbPutSyncBlob(key, original);
-        } else {
-          await idbDeleteSyncBlobs([key]);
-        }
+        await commitSyncBaseline(rotation.map(({ key, value, expected }) => ({
+          key, expected: value, value: expected,
+        })), () => undefined);
       } catch (rollbackError) {
-        console.warn(`[CloudSyncManager] Failed to roll back IndexedDB sync record ${key}`, rollbackError);
+        console.warn('[CloudSyncManager] Failed to roll back IndexedDB sync records', rollbackError);
       }
     }
     for (const key of committedLocal.reverse()) {
