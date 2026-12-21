@@ -32,4 +32,4 @@
 
 后续 PR 将通过现有终端侧栏提供按会话和工作树定位的文件列表与只读 diff。
 
-[PR 开发顺序](../pr-roadmap.md) · [Warp Code Review](https://docs.warp.dev/code/code-review/)
+[Chip 兼容矩阵](../README.md#chip-兼容矩阵) · [PR 开发顺序](../pr-roadmap.md) · [Warp Code Review](https://docs.warp.dev/code/code-review/)

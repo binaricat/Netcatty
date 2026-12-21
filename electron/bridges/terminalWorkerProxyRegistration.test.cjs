@@ -512,3 +512,54 @@ test('Git Changes routes through the current terminal owner and rejects a stale 
   finish({ kind: 'summary', files: 1, additions: 1, deletions: 0 });
   assert.deepEqual(await pending, unavailable);
 });
+
+test('PR lookup resolves context in the worker and queries GitHub only for the current terminal owner', {
+  skip: process.platform !== 'darwin' && process.platform !== 'linux',
+}, async t => {
+  const cwdModule = require('./localSessionCwd.cjs');
+  const contextModule = require('./localGitPullRequest.cjs');
+  const githubModule = require('./githubPullRequests.cjs');
+  const cwd = require('node:fs').realpathSync(process.cwd());
+  const channel = 'netcatty:local:gitPullRequest';
+  const contextChannel = 'netcatty:local:gitPullRequestContext';
+  const unavailable = { kind: 'unavailable' };
+  const payload = { sessionId: 'local', cwd, worktreeRoot: cwd, branch: 'work' };
+  const sessions = new Map([['local', { type: 'local', webContentsId: 42 }]]);
+  const main = createFakeIpcMain();
+  const worker = createFakeIpcMain();
+  t.mock.method(cwdModule, 'readLocalSessionCwd', async () => ({ success: true, cwd }));
+  const targets = [{ repository: 'owner/project', branch: 'work' }, { repository: 'other/project', branch: 'review/work' }];
+  t.mock.method(contextModule, 'readLocalGitPullRequestContext', async (actual, pathOverride, root, branch) => {
+    assert.deepEqual([actual, pathOverride, root], [cwd, undefined, cwd]);
+    return branch === 'work' ? { kind: 'github', targets } : unavailable;
+  });
+  let resolveLookup;
+  let started;
+  const querying = new Promise(resolve => { started = resolve; });
+  t.mock.method(githubModule, 'lookupGitHubPullRequest', context => {
+    assert.deepEqual(context, { kind: 'github', targets });
+    return new Promise(resolve => { resolveLookup = resolve; started(); });
+  });
+  terminalBridge.init({ sessions });
+  terminalBridge.registerHandlers(worker, { workerRuntime: true });
+  let owner = 42;
+  terminalBridge.registerHandlers(main, { terminalWorkerManager: {
+    getSessionOwnerWebContentsId: () => owner,
+    request: (name, data, { webContentsId }) => {
+      assert.equal(name, contextChannel);
+      return worker.handlers.get(name)({ sender: { id: webContentsId } }, data);
+    },
+  } });
+  const read = main.handlers.get(channel);
+  assert.equal(main.handlers.has(contextChannel), false);
+  assert.equal(worker.handlers.has(channel), false);
+  assert.deepEqual(await read({ sender: { id: 43 } }, payload), unavailable);
+  assert.deepEqual(await read(fakeEvent, { ...payload, cwd: '/' }), unavailable);
+  assert.deepEqual(await read(fakeEvent, { ...payload, branch: 'stale' }), unavailable);
+  assert.equal(githubModule.lookupGitHubPullRequest.mock.callCount(), 0);
+  const pending = read(fakeEvent, payload);
+  await querying;
+  owner = 43;
+  resolveLookup({ kind: 'none' });
+  assert.deepEqual(await pending, unavailable);
+});

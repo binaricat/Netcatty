@@ -16,4 +16,4 @@
 | Git Bash／WSL／Cygwin | 验证 Git Bash 共享路径和虚拟挂载，补充 WSL 2、其他发行版与 shell 的覆盖验证，补齐 Cygwin 自定义挂载前缀和共享路径。 |
 | 嵌套 shell 与远程 | GNU Screen 先绑定活动窗口及内层 shell 的 cwd，再判断该窗口的空提示符。tmux、su／sudo、容器和其他远程传输分别明确 shell 与文件系统映射。 |
 
-[Chip 兼容矩阵](../../README.md#已实现的-chip) · [跨平台设计](cross-platform.md) · [交互示意](demo.html) · [PR 开发顺序](../../pr-roadmap.md)
+[Chip 兼容矩阵](../../README.md#chip-兼容矩阵) · [跨平台设计](cross-platform.md) · [交互示意](demo.html) · [PR 开发顺序](../../pr-roadmap.md)
