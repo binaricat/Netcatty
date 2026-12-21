@@ -56,7 +56,8 @@ test('OSC B remains the input boundary when ZLE paints a right prompt and return
   }
 
   for (const suffix of [' ' + paint, 'x\b' + paint, paint.replace('46D', '45D'),
-    paint.slice(0, -1), paint + ' ', paint + '\r\nPassword: ', paint + C, paint + D]) {
+    paint.slice(0, -1), paint + ' ', paint + '\r\nPassword: ', paint + C, paint + D,
+    '\x1b[K\x1b[40CPassword: \x1b[50D\x1b[?2004h', paint + A + 'dquote> ' + B + 'pending']) {
     const edited = {};
     trackSessionIdlePrompt(edited, prompt + suffix);
     assert.equal(ready(edited), '', JSON.stringify(suffix));

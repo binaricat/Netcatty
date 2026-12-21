@@ -17,7 +17,6 @@ const {
 // ── ANSI / URL regexes ──
 
 const ANSI_ESCAPE_REGEX = /\u001B\[[0-?]*[ -/]*[@-~]/g;
-const ANSI_SGR_REGEX = /\u001B\[[0-9;:]*m/g;
 const ANSI_OSC_REGEX = /\u001B\][^\u0007]*?(?:\u0007|\u001B\\)/g;
 // DCS/SOS/PM/APC strings are removed whole so their payload never reads as
 // visible text. Only ST ends them (BEL is OSC-only), and the payload stops at
@@ -398,9 +397,6 @@ function looksLikeIdleAutoLogout(outputTail) {
 // only while the B-marked cursor line is unchanged and no continuation arrived.
 // A-only integrations retain the existing whitelist checks.
 const OSC133_MARKER_PATTERN = /\u001B\]133;([ABCD])(?:;([^\u0007\u001B]*))?(?:\u0007|\u001B\\)/g;
-// Ctrl-L hides the cursor and clears the screen before reprinting PS1.
-// Only discount that prefix directly after the last completed ZLE paint.
-const ZLE_CLEAR_PREFIX = /(\u001B\[\?(?:2004|25)h)\u001B\[\?25l\u001B\[H\u001B\[2J\r\r\u001B\[A(?:\u001B\[[0-9;:]*m)*\u001B\[J(?:\u001B\[[0-9;:]*m)*$/;
 
 function isOsc133PrimaryPrompt(marker) {
   // Kitty's k=s marks PS2, which is unfinished command input, not a fresh PS1.
@@ -416,27 +412,31 @@ function computeOsc133ReadyState(tail) {
   return ready;
 }
 
+// ZLE may paint RPROMPT after OSC 133 B. Only accept a complete paint
+// starting at the empty input boundary and returning to the same cell.
+// Keep edits, partial paints, and subsequent input visible to the gate.
+function isZleRightPromptPaint(afterBoundary) {
+  if (!afterBoundary.endsWith("\x1b[?2004h") && !afterBoundary.endsWith("\x1b[?25h")) return false;
+  const unstyled = afterBoundary.replace(/\u001B\[[0-9;:]*m/g, "");
+  const move = /^\u001B\[K\u001B\[([1-9]\d{0,3})C([^\x00-\x1f\x7f-\x9f]{1,256})\u001B\[([1-9]\d{0,3})D(?:\u001B\[\?1h\u001B=)?\u001B\[\?(?:2004|25)h$/u.exec(unstyled);
+  if (!move) return false;
+  const [, advance, right, retreat] = move;
+  const { terminalCursorState } = require("../terminalLogSanitizer.cjs");
+  return !isSensitiveTerminalChallenge(right)
+    && Number(retreat) === Number(advance) + terminalCursorState(right).column;
+}
+
 function promptTrackingView(session) {
   const tail = session?._promptTrackTail;
   if (typeof tail !== "string" || !tail) return { tail: "", alternateScreenActive: false };
-  // A split packet can end on a Powerline separator in the header before
-  // ZLE re-echoes the editable row. Don't cache or authorize that row.
-  const lastLF = tail.lastIndexOf("\n");
-  if (lastLF > 0 && tail.startsWith("\x1b[A", lastLF + 1)) {
-    const beforeHeader = tail.slice(0, lastLF).replace(ANSI_OSC_REGEX, "").replace(ANSI_SGR_REGEX, "");
-    if (beforeHeader.endsWith("\x1b[J\r")) return { tail: "", alternateScreenActive: false };
-  }
   if (session.osc133Ready === true) {
     const start = session._osc133PromptStart;
     const end = session._osc133PromptEnd;
     // Never revive text from before A, or a prompt whose start was evicted.
     if (!Number.isInteger(start) || start < 0) return { tail: "", alternateScreenActive: false };
-    // ZLE draws RPROMPT *after* OSC B. Only remove a complete cursor
-    // round trip immediately following B. Any intervening or subsequent
-    // input must remain visible to the empty-line and redraw checks.
-    const paint = end > start ? parseZlePromptPaint(tail.slice(end)) : null;
+    const rightPaint = end > start && isZleRightPromptPaint(tail.slice(end));
     return {
-      tail: tail.slice(start, paint?.left === "" && paint.right ? end : undefined),
+      tail: tail.slice(start, rightPaint ? end : undefined),
       alternateScreenActive: session._osc133PromptAltScreenAtStart === true,
     };
   }
@@ -485,7 +485,7 @@ function trackSessionIdlePrompt(session, chunk) {
     if (end <= previousTail.length) continue;
     if (isOsc133PrimaryPrompt(marker)) {
       const { alternateScreenActiveAfter } = require("../terminalLogSanitizer.cjs");
-      const beforeMarker = combined.slice(0, marker.index).replace(ZLE_CLEAR_PREFIX, "$1");
+      const beforeMarker = combined.slice(0, marker.index);
       const priorSession = { ...session, _promptTrackTail: beforeMarker };
       // A/B also occur during redraw, including multiline PS1 and packets
       // ending before pending input is re-echoed. Neither A nor a newline
@@ -596,50 +596,20 @@ const POWERLINE_STATUS_CLOCK = /^(?:\uE0B2 *)?(?:[✔✓]|[1-9]\d{0,2} ↵) +(?:
 // zle clears from the input cursor, moves right, paints RPROMPT and moves
 // back before enabling bracketed paste. Plain output or a clock-like buffer
 // to the right of an editing cursor does not establish that boundary.
-function parseZlePromptPaint(tail) {
-  const redraw = tail.endsWith("\x1b[?25h");
-  if (!redraw && !tail.endsWith("\x1b[?2004h")) return null;
-  const unstyled = tail.replace(ANSI_SGR_REGEX, "")
-    .replace(/(?:\u001B\[\?1h\u001B=)?\u001B\[\?(?:2004|25)h$/, "");
-  const clear = unstyled.lastIndexOf("\x1b[K");
-  if (clear < 0) return null;
-  const left = unstyled.slice(0, clear);
-  const suffix = unstyled.slice(clear + 3);
-  if (!suffix) return { left, right: "", redraw };
-
-  const move = /^\u001B\[([1-9]\d{0,3})C([^\x00-\x1f\x7f-\x9f]{1,256})\u001B\[([1-9]\d{0,3})D$/u.exec(suffix);
-  if (!move) return null;
-  const [, advance, right, retreat] = move;
-  const { terminalCursorState } = require("../terminalLogSanitizer.cjs");
-  // Measure terminal cells, including CJK and combining characters.
-  if (Number(retreat) !== Number(advance) + terminalCursorState(right).column) return null;
-  if (isSensitiveTerminalChallenge(right)) return null;
-  return { left, right, redraw };
-}
-
-function getZleIdlePrompt(tail, view) {
-  const paint = parseZlePromptPaint(tail);
+function getZlePowerlineIdlePrompt(tail, view) {
+  if (!tail.endsWith("\x1b[?2004h")) return "";
+  const unstyled = tail.replace(/\u001B\[[0-9;:]*m/g, "");
+  const paint = /\u001B\[K\u001B\[([1-9]\d*)C([^\u001B\r\n]{1,80})\u001B\[([1-9]\d*)D\u001B\[\?2004h$/.exec(unstyled);
   if (!paint) return "";
-  const { renderCursorBoundScreenText } = require("../terminalLogSanitizer.cjs");
-  const screen = renderCursorBoundScreenText(paint.left + "\x1b[K", view);
-  if (!screen) return "";
-  const left = screen.rawText.split("\n").pop();
-  if (!paint.redraw && POWERLINE_HOST_DIR.test(left) && POWERLINE_STATUS_CLOCK.test(paint.right)) return left;
+  const [, advance, status, retreat] = paint;
+  // All allowed status characters occupy a single terminal cell.
+  if (!POWERLINE_STATUS_CLOCK.test(status) || Number(retreat) !== Number(advance) + status.length) return "";
 
-  // Without OSC B, require ZLE's initial multiline refresh (clear,
-  // reserve a row, move back up), not just an arrow or paste mode.
-  // Match the raw and rendered rows together to exclude cursor edits.
-  const rows = /\r\n\u001B\[A([^\x00-\x1f]+)\r\n([^\x00-\x1f]+)$/u.exec(paint.left);
-  if (!rows || rows[2] !== left || !rows[1].trim() || isSensitiveTerminalChallenge(rows[1])) return "";
-  const prefix = paint.left.slice(0, rows.index);
-  if (paint.redraw ? !ZLE_CLEAR_PREFIX.test(prefix) : !prefix.endsWith("\r\x1b[J")) return "";
-  if (paint.right && !/^[─━]+[╯┘]$/u.test(paint.right)) return "";
-  // Some themes omit the input glyph and use just the four corners.
-  const framed = rows[1].startsWith("╭─") && rows[1].endsWith("─╮")
-    && left === "╰─ " && paint.right === "─╯";
-  if (!framed && !/^[╰└─━ ]*[❯➜λ$#%] $/u.test(left)) return "";
-  const prompt = rows[1].trimEnd() + "\n" + left;
-  return screen.trimmedAboveText.endsWith(prompt) ? prompt : "";
+  const { renderCursorBoundScreenText } = require("../terminalLogSanitizer.cjs");
+  const beforeRightPrompt = unstyled.slice(0, paint.index) + "\x1b[K";
+  const screen = renderCursorBoundScreenText(beforeRightPrompt, view);
+  const left = screen?.rawText.split("\n").pop() || "";
+  return POWERLINE_HOST_DIR.test(left) ? left : "";
 }
 
 // Readiness companion to getFreshIdlePrompt. PSReadLine echoes keys (including
@@ -668,8 +638,6 @@ function getVisibleIdlePrompt(session) {
     // and lack of continuation are checked above before bypassing shape checks.
     return /\s$/.test(cursorLine) ? `${rightTrimmed} ` : rightTrimmed;
   }
-  const zlePrompt = getZleIdlePrompt(visibleTail, view);
-  if (zlePrompt) return zlePrompt;
   if (rightTrimmed === "❯") {
     const screen = renderCursorBoundScreenText(visibleTail, view);
     return screen?.trimmedAboveText.match(STARSHIP_SSH_PROMPT_PATTERN)?.[1] || "";
@@ -685,7 +653,7 @@ function getVisibleIdlePrompt(session) {
     && !isDefaultPosixPromptLine(rightTrimmed)
     && !isDefaultCmdPromptLine(rightTrimmed)
   ) {
-    return "";
+    return getZlePowerlineIdlePrompt(visibleTail, view);
   }
   // Keep one trailing space when the visible prompt has one. Erase-to-end
   // padding must not become part of the expected prompt.
