@@ -11,6 +11,7 @@ const { existsSync, readFileSync, statSync } = require("node:fs");
 const path = require("node:path");
 const {
   extractTerminalPromptHostname,
+  isSensitiveTerminalChallenge,
 } = require("../../../domain/terminalPromptSecurity.shared.cjs");
 
 // ── ANSI / URL regexes ──
@@ -411,14 +412,31 @@ function computeOsc133ReadyState(tail) {
   return ready;
 }
 
+// ZLE may paint RPROMPT after OSC 133 B. Only accept a complete paint
+// starting at the empty input boundary and returning to the same cell.
+// Keep edits, partial paints, and subsequent input visible to the gate.
+function isZleRightPromptPaint(afterBoundary) {
+  if (!afterBoundary.endsWith("\x1b[?2004h") && !afterBoundary.endsWith("\x1b[?25h")) return false;
+  const unstyled = afterBoundary.replace(/\u001B\[[0-9;:]*m/g, "");
+  const move = /^\u001B\[K\u001B\[([1-9]\d{0,3})C([^\x00-\x1f\x7f-\x9f]{1,256})\u001B\[([1-9]\d{0,3})D(?:\u001B\[\?1h\u001B=)?\u001B\[\?(?:2004|25)h$/u.exec(unstyled);
+  if (!move) return false;
+  const [, advance, right, retreat] = move;
+  const { terminalCursorState } = require("../terminalLogSanitizer.cjs");
+  return !isSensitiveTerminalChallenge(right)
+    && Number(retreat) === Number(advance) + terminalCursorState(right).column;
+}
+
 function promptTrackingView(session) {
   const tail = session?._promptTrackTail;
   if (typeof tail !== "string" || !tail) return { tail: "", alternateScreenActive: false };
   if (session.osc133Ready === true) {
     const start = session._osc133PromptStart;
+    const end = session._osc133PromptEnd;
+    // Never revive text from before A, or a prompt whose start was evicted.
+    if (!Number.isInteger(start) || start < 0) return { tail: "", alternateScreenActive: false };
+    const rightPaint = end > start && isZleRightPromptPaint(tail.slice(end));
     return {
-      // Never revive text from before A, or a prompt whose start was evicted.
-      tail: typeof start === "number" && start >= 0 ? tail.slice(start) : "",
+      tail: tail.slice(start, rightPaint ? end : undefined),
       alternateScreenActive: session._osc133PromptAltScreenAtStart === true,
     };
   }
@@ -550,7 +568,7 @@ function trackSessionIdlePrompt(session, chunk) {
 // as expired and downstream wrapper selection / suffix matching falls
 // back to `shellKind` alone.
 function getFreshIdlePrompt(session) {
-  if (!session) return "";
+  if (!session || session.busy || session.waitingForInput) return "";
 
   // C/D gate text-shaped output. A never bypasses cache freshness or input
   // checks: an earlier prompt remains marked A while a user edits a command.
@@ -601,6 +619,7 @@ function getZlePowerlineIdlePrompt(tail, view) {
 // screen is still an idle default prompt (#3927). Collapse those cursor and
 // erase operations, then accept only the line the cursor is actually on.
 function getVisibleIdlePrompt(session) {
+  if (!session || session.busy || session.waitingForInput) return "";
   const view = promptTrackingView(session);
   const tail = view.tail;
   if (typeof tail !== "string" || !tail) return "";
@@ -620,7 +639,6 @@ function getVisibleIdlePrompt(session) {
     return /\s$/.test(cursorLine) ? `${rightTrimmed} ` : rightTrimmed;
   }
   if (rightTrimmed === "❯") {
-    if (session.busy || session.waitingForInput) return "";
     const screen = renderCursorBoundScreenText(visibleTail, view);
     return screen?.trimmedAboveText.match(STARSHIP_SSH_PROMPT_PATTERN)?.[1] || "";
   }
@@ -635,7 +653,6 @@ function getVisibleIdlePrompt(session) {
     && !isDefaultPosixPromptLine(rightTrimmed)
     && !isDefaultCmdPromptLine(rightTrimmed)
   ) {
-    if (session.busy || session.waitingForInput) return "";
     return getZlePowerlineIdlePrompt(visibleTail, view);
   }
   // Keep one trailing space when the visible prompt has one. Erase-to-end
