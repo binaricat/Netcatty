@@ -13,6 +13,7 @@ import {
 import type { TerminalCwdInspection, TerminalCwdMarkers } from "./terminalCwdMarkers";
 
 const MAX_LOGICAL_LINE_CHARS = 8192;
+const MAX_LOGICAL_LINE_ROWS = 64;
 
 export interface TerminalArchiveLinkHost {
   term: Terminal;
@@ -45,11 +46,17 @@ function readLogicalLine(term: Terminal, oneBasedY: number): LogicalLine | null 
   const index = oneBasedY - 1;
   if (!buffer.getLine(index)) return null;
   let start = index;
-  while (start > 0 && buffer.getLine(start)?.isWrapped) start -= 1;
+  let walkedBack = 0;
+  while (start > 0 && buffer.getLine(start)?.isWrapped) {
+    if (walkedBack >= MAX_LOGICAL_LINE_ROWS - 1) return null;
+    start -= 1;
+    walkedBack += 1;
+  }
 
   const segments: LogicalSegment[] = [];
   let total = 0;
   for (let lineNo = start; ; lineNo += 1) {
+    if (segments.length >= MAX_LOGICAL_LINE_ROWS) return null;
     const line = buffer.getLine(lineNo);
     if (!line) break;
     if (lineNo > start && !line.isWrapped) break;

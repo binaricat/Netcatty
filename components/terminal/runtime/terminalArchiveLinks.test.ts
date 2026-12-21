@@ -475,3 +475,61 @@ test("ls -l links only the archive name and a symlink line links both names", ()
   symlink.noteAt(2, { cwd: "/data", host: "box" });
   assert.deepEqual(symlink.linksAt(2)?.map((link) => link.text), ["a.tar.gz", "b.tar.gz"]);
 });
+
+test("hovering over a 500-row wrapped line bounds the backward getLine walk", () => {
+  const lines: PrintedLine[] = Array.from({ length: 500 }, (_, index) => ({
+    text: index === 0 ? "/tmp/backup.tar.gz " + "A".repeat(60) : "A".repeat(80),
+    wrapped: index > 0,
+  }));
+  let getLineCalls = 0;
+  let provider!: ILinkProvider;
+  const term = {
+    cols: 80,
+    buffer: {
+      active: {
+        type: "normal",
+        cursorX: 0,
+        cursorY: 0,
+        baseY: 0,
+        getLine(index: number) {
+          getLineCalls += 1;
+          const line = lines[index];
+          return line ? makeBufferLine(line) : undefined;
+        },
+      },
+    },
+    registerMarker() {
+      return { line: 0, isDisposed: false, dispose() {} };
+    },
+    paste() {},
+    focus() {},
+    registerLinkProvider(next: ILinkProvider) {
+      provider = next;
+      return { dispose() {} };
+    },
+  };
+  const cwdMarkers = createTerminalCwdMarkers(term as never);
+  const registration = registerTerminalArchiveLinks({
+    term: term as unknown as Terminal,
+    cwdMarkers,
+    isConnected: () => true,
+    isBroadcasting: () => false,
+    isHostEligible: () => true,
+    isInputReady: () => true,
+    linkModifier: () => "none",
+  });
+
+  try {
+    let result: ILink[] | undefined = [];
+    provider.provideLinks(480, (links) => {
+      result = links;
+    });
+    assert.equal(result, undefined);
+    assert.ok(
+      getLineCalls <= 70,
+      `expected bounded backward walk on 500-row wrapped line, got ${getLineCalls} getLine calls`,
+    );
+  } finally {
+    registration.dispose();
+  }
+});
