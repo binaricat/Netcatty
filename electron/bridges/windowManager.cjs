@@ -7,6 +7,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const { safeSend } = require("./ipcUtils.cjs");
+const { showDeferredWindow } = require("./windowManager/firstShow.cjs");
 const perfTrace = require("../perfTrace.cjs");
 
 const V8_CACHE_OPTIONS = "code";
@@ -767,7 +768,7 @@ function setupDeferredShow(win, { timeoutMs = 3000, waitForRendererReady = true,
     }
     try {
       if (!win.isDestroyed()) {
-        win.show();
+        showDeferredWindow(win);
         perfTrace.mark("main:window-shown");
       }
     } catch {

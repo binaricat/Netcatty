@@ -698,6 +698,23 @@ html[data-theme-transition] *::after {
   animation: coding-cli-icon-pulse 1.6s ease-in-out infinite;
 }
 
+/* Pause continuous animations on blur. */
+html.netcatty-window-unfocused .session-activity-dot,
+html.netcatty-window-unfocused .coding-cli-icon-busy,
+html.netcatty-window-unfocused .coding-cli-icon-waiting,
+html.netcatty-window-unfocused .thinking-shimmer,
+html.netcatty-window-unfocused .fido-touch-ring,
+html.netcatty-window-unfocused .fido-status-dot,
+html.netcatty-window-unfocused .rd-ai-aurora-border,
+html.netcatty-window-unfocused .rd-ai-aurora-glow,
+html.netcatty-window-unfocused .xterm-cursor-blink,
+html.netcatty-window-unfocused .animate-pulse,
+html.netcatty-window-unfocused .animate-spin,
+html.netcatty-window-unfocused .animate-ping,
+html.netcatty-window-unfocused .animate-bounce {
+  animation-play-state: paused !important;
+}
+
 .elevate {
   transition: transform 140ms ease, border-color 140ms ease;
 }
@@ -1053,6 +1070,12 @@ html.window-background-blur body {
 
 html.window-background-blur #root {
   opacity: var(--window-content-opacity, 1);
+}
+
+/* Blur the toolbar background only in focused translucent windows. */
+html.window-background-blur:not(.netcatty-window-unfocused) .terminal-toolbar-surface {
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
 /* ============================================
