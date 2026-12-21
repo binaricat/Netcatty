@@ -3,48 +3,41 @@ export interface NavigatorKeyboardLike {
   unlock?: () => void;
 }
 
-export const REMOTE_DESKTOP_FULLSCREEN_LOCKED_KEYS = ['Escape'] as const;
+type FullscreenKeyboardLockMode = 'escape' | 'all';
 
-/**
- * Lock Escape while a remote desktop pane owns HTML5 fullscreen so a normal
- * Escape keypress is forwarded to the remote host instead of exiting fullscreen.
- * Chromium still preserves press-and-hold Escape as a browser-level safety exit,
- * and the toolbar provides an explicit Exit Fullscreen control.
- *
- * Returns a cleanup callback that unlocks the keyboard, including when the
- * asynchronous lock() call settles after fullscreen has already ended.
- */
-export function acquireFullscreenEscapeLock(
+const latestLocks = new WeakMap<NavigatorKeyboardLike, symbol>();
+
+/** Only the latest lock in the window can unlock or fall back to Escape. */
+export function acquireFullscreenKeyboardLock(
   keyboard: NavigatorKeyboardLike | null | undefined,
+  mode: FullscreenKeyboardLockMode = 'escape',
 ): () => void {
-  if (!keyboard || typeof keyboard.lock !== 'function') {
-    return () => {};
-  }
+  if (!keyboard?.lock) return () => {};
 
+  const id = Symbol();
+  latestLocks.set(keyboard, id);
   let released = false;
   const unlock = () => {
-    if (typeof keyboard.unlock !== 'function') return;
+    if (latestLocks.get(keyboard) !== id) return;
     try {
-      keyboard.unlock();
+      keyboard.unlock?.();
     } catch {
-      // Ignore unlock errors during teardown or non-fullscreen transitions
+      // The browser may have unlocked the keyboard on fullscreen exit.
     }
   };
 
-  try {
-    const lockPromise = keyboard.lock([...REMOTE_DESKTOP_FULLSCREEN_LOCKED_KEYS]);
-    void Promise.resolve(lockPromise)
-      .then(() => {
-        if (released) {
-          unlock();
-        }
-      })
-      .catch(() => {
-        // Keyboard Lock may be unsupported or rejected if fullscreen already exited
-      });
-  } catch {
-    // Ignore synchronous errors from stubbed/unsupported navigator.keyboard implementations
-  }
+  const lock = async (scope: FullscreenKeyboardLockMode) => {
+    try {
+      if (scope === 'all') await keyboard.lock();
+      else await keyboard.lock(['Escape']);
+      if (released) unlock();
+    } catch {
+      if (scope === 'all' && !released && latestLocks.get(keyboard) === id) {
+        await lock('escape');
+      }
+    }
+  };
+  void lock(mode);
 
   return () => {
     if (released) return;

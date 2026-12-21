@@ -1224,7 +1224,7 @@ export const zhCNVaultMessages: Messages = {
   'remoteDesktop.toolbar.keysLocal': '快捷键：本地',
   'remoteDesktop.toolbar.keysRemote': '快捷键：远端',
   'remoteDesktop.toolbar.keysLocalTip': '当前保留本地标签/窗口快捷键，点击可将组合键转发至远程桌面。',
-  'remoteDesktop.toolbar.keysRemoteTip': '快捷键已转发至远程桌面。按 Ctrl+Alt+Shift 或双击右 Alt/Option 释放。',
+  'remoteDesktop.toolbar.keysRemoteTip': '应用快捷键已转发至远程桌面。Win、Alt+Tab 等系统快捷键可尝试全屏模式或「发送按键」。按 Ctrl+Alt+Shift 或连按两次右 Alt/Option 释放。',
   'remoteDesktop.toolbar.sendKeys': '发送按键',
   'remoteDesktop.toolbar.specialKeys': '常用组合键',
   'remoteDesktop.toolbar.typeClipboard': '将剪贴板按键盘输入',

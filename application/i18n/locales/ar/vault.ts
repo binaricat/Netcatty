@@ -1178,7 +1178,7 @@ export const arVaultMessages: Messages = {
   "remoteDesktop.toolbar.keysLocal": "المفاتيح: محلية",
   "remoteDesktop.toolbar.keysRemote": "المفاتيح: بعيدة",
   "remoteDesktop.toolbar.keysLocalTip": "تبقى اختصارات علامات التبويب والنوافذ المحلية نشطة. انقر لالتقاط الاختصارات لصالح سطح المكتب البعيد.",
-  "remoteDesktop.toolbar.keysRemoteTip": "تُعاد توجيه اختصارات التطبيق إلى الجهاز البعيد. اضغط Ctrl+Alt+Shift أو انقر مرتين على مفتاح Alt/Option الأيمن للتحرير.",
+  "remoteDesktop.toolbar.keysRemoteTip": "تُرسل اختصارات التطبيق إلى سطح المكتب البعيد. لاستخدام Win أو Alt+Tab، جرّب وضع ملء الشاشة أو «إرسال مفاتيح». لتحرير لوحة المفاتيح اضغط Ctrl+Alt+Shift أو اضغط مرتين على Alt/Option الأيمن.",
   "remoteDesktop.toolbar.sendKeys": "إرسال مفاتيح",
   "remoteDesktop.toolbar.specialKeys": "تركيبات المفاتيح الخاصة",
   "remoteDesktop.toolbar.typeClipboard": "كتابة محتوى الحافظة كضغطات مفاتيح",

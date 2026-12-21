@@ -404,6 +404,19 @@ export interface RemoteDesktopRecordingsBridgeApi {
   }): Promise<{ deleted: number }>;
 }
 
+export type RemoteDesktopKeyboardGrabResetReason =
+  | "blur"
+  | "hide"
+  | "minimize"
+  | "navigation"
+  | "render-process-gone"
+  | "explicit";
+
+export interface RemoteDesktopKeyboardGrabChangedEvent {
+  active: boolean;
+  reason?: RemoteDesktopKeyboardGrabResetReason;
+}
+
 export interface RemoteDesktopBridgeApi {
   start(options: RemoteDesktopStartOptions): Promise<RemoteDesktopStartResult>;
   stop(sessionId: string): Promise<{ success: boolean }>;
@@ -431,7 +444,7 @@ export interface RemoteDesktopBridgeApi {
   onCertVerify(cb: (payload: RemoteDesktopCertVerifyEvent) => void): () => void;
   onStatus(cb: (payload: RemoteDesktopStatusEvent) => void): () => void;
   onStats(cb: (payload: RemoteDesktopStatsEvent) => void): () => void;
-  onKeyboardGrabChanged(cb: (payload: { active: boolean }) => void): () => void;
+  onKeyboardGrabChanged(cb: (payload: RemoteDesktopKeyboardGrabChangedEvent) => void): () => void;
 }
 
 export interface ExternalEditorDetectEntry {
