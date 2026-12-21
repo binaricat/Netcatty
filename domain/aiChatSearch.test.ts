@@ -189,3 +189,15 @@ test('findChatDialogueMatches handles repeated unterminated link destinations in
   assert.equal(result.matches.length, 1);
   assert.ok(elapsedMs < 250, `Expected linear-time normalization (<250ms), got ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('findChatDialogueMatches handles repeated empty-label link openers in linear time', () => {
+  const pathological = '[]('.repeat(16_000) + ') needle';
+  const start = performance.now();
+  const result = findChatDialogueMatches(
+    [makeMsg({ id: 'a1', role: 'assistant', content: pathological })],
+    'needle',
+  );
+  const elapsedMs = performance.now() - start;
+  assert.equal(result.matches.length, 1);
+  assert.ok(elapsedMs < 250, `Expected linear-time normalization (<250ms), got ${elapsedMs.toFixed(1)}ms`);
+});

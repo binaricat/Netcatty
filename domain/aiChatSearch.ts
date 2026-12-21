@@ -75,7 +75,7 @@ function stripMarkdownLinksLinear(input: string): string {
     }
 
     const nextCh = input[closeBracket + 1];
-    if (nextCh === '(' || nextCh === '[') {
+    if ((nextCh === '(' || nextCh === '[') && (isImage || closeBracket > openBracket + 1)) {
       const closingChar = nextCh === '(' ? ')' : ']';
       const scanStart = closeBracket + 2;
       const knownMissingUntil = nextCh === '(' ? noCloseParenUntil : noCloseBracketUntil;
