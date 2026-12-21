@@ -80,6 +80,17 @@
       真API（ZhenAPI）是一家企业级大模型 API 中转平台，一站接入 Claude、Codex/GPT、Gemini、Grok 与 DeepSeek 全系满血模型；GPT 低至 0.7 折、Claude 1.4 折起，官方价同屏对照、原版不掺水；零日志不存代码、报错零扣费、余额永不过期，支持企业合同与正规普票，<a href="https://zhenapi.ai/p/netcatty" target="_blank">点击此处注册领 ¥5 专属体验金（进群再领 ¥3）</a>
     </td>
   </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">
+        <img src="docs/assets/sponsors/marucode-card.png" alt="MaruCode 企业级 API" width="175" />
+      </a>
+    </td>
+    <td>
+      感谢 <strong>MaruCode API</strong> 赞助本项目！<br />
+      MaruCode 是一家偶尔做做慈善的小破站 API，自营号池，已运营半年有余，<strong>本站不搞充值营销套路</strong>，主要提供 Codex（GPT 6.3 Astra Sol 等）、Claude（Claude Fable 5.2、Opus 5.5 等）、GPT Image 2.6 等主流模型，<strong>支持 WebSocket 协议</strong>，明码标价（Codex 0.045x、Claude 0.25x），实时汇率，支持 Model 指纹检测，欢迎学校、企业、工作室及个人对接，<a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">点击此处注册</a>
+    </td>
+  </tr>
 </table>
 
 ---

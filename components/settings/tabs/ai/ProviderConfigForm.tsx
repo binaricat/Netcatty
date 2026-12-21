@@ -6,7 +6,7 @@ import type { ProviderConfig, ProviderAdvancedParams, OpenAIApiFormat, ProviderS
 import { PROVIDER_PRESETS, resolveOpenAIApi, resolveProviderStyle } from "../../../../infrastructure/ai/types";
 import { PROVIDER_CATALOG_BY_ID } from "../../../../domain/aiProviderCatalog";
 import { normalizeOllamaSdkBaseURL } from "../../../../infrastructure/ai/ollamaCompatBaseUrl";
-import { sanitizeContextWindow } from "../../../../infrastructure/ai/contextCompaction";
+import { MIN_MANUAL_CONTEXT_WINDOW_TOKENS, resolveContextWindow, sanitizeContextWindow } from "../../../../domain/aiContextWindow";
 import {
   isProviderReasoningEffort,
   PROVIDER_REASONING_EFFORT_OPTIONS,
@@ -128,6 +128,10 @@ export const ProviderConfigForm: React.FC<{
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [iconError, setIconError] = useState<string | null>(null);
   const [contextWindowError, setContextWindowError] = useState<string | null>(null);
+  const automaticWindow = resolveContextWindow({
+    provider: { modelContextWindows: form.modelContextWindows },
+    modelId: form.defaultModel,
+  });
   const [apiKeySourceVersion, setApiKeySourceVersion] = useState(0);
   const [isTesting, setIsTesting] = useState(false);
   const [probeResult, setProbeResult] = useState<{
@@ -398,14 +402,11 @@ export const ProviderConfigForm: React.FC<{
     const trimmedName = form.name.trim();
     const defaultName = PROVIDER_PRESETS[provider.providerId]?.name ?? "";
     const rawContextWindow = form.contextWindow.trim();
-    const rawContextWindowNumber = Number(rawContextWindow);
-    if (rawContextWindow && (!Number.isInteger(rawContextWindowNumber) || rawContextWindowNumber <= 0)) {
-      setContextWindowError(t("ai.providers.contextWindow.error"));
-      return;
-    }
-    const manualContextWindow = rawContextWindow ? sanitizeContextWindow(rawContextWindow) : undefined;
-    if (rawContextWindow && manualContextWindow == null) {
-      setContextWindowError(t("ai.providers.contextWindow.error"));
+    const manualContextWindow = sanitizeContextWindow(rawContextWindow);
+    // Allow unrelated edits to a provider with a legacy small cap.
+    if (rawContextWindow && (manualContextWindow == null
+      || (manualContextWindow < MIN_MANUAL_CONTEXT_WINDOW_TOKENS && manualContextWindow !== provider.contextWindow))) {
+      setContextWindowError(t("ai.providers.contextWindow.error", { min: MIN_MANUAL_CONTEXT_WINDOW_TOKENS }));
       return;
     }
     setContextWindowError(null);
@@ -415,7 +416,7 @@ export const ProviderConfigForm: React.FC<{
       baseURL: provider.providerId === "ollama"
         ? resolvedBaseURL
         : (form.baseURL || undefined),
-      defaultModel: form.defaultModel || undefined,
+      defaultModel: form.defaultModel.trim() || undefined,
       contextWindow: manualContextWindow,
       modelContextWindows: Object.keys(form.modelContextWindows).length > 0 ? form.modelContextWindows : undefined,
       skipTLSVerify: form.skipTLSVerify || undefined,
@@ -447,7 +448,7 @@ export const ProviderConfigForm: React.FC<{
     } finally {
       setIsSaving(false);
     }
-  }, [form, customHeaders, fixedProtocol, isSaving, headersLoading, headersLoadError, parsedHeaders.valid, onSave, provider.providerId, resolvedBaseURL, resolvedStyle, t]);
+  }, [form, customHeaders, fixedProtocol, isSaving, headersLoading, headersLoadError, parsedHeaders.valid, onSave, provider.providerId, provider.contextWindow, resolvedBaseURL, resolvedStyle, t]);
 
   return (
     <div className="mt-3 space-y-3 border-t border-border/40 pt-3">
@@ -739,25 +740,22 @@ export const ProviderConfigForm: React.FC<{
         <label className="text-xs font-medium text-muted-foreground">{t('ai.providers.contextWindow')}</label>
         <input
           type="number"
-          min={1}
+          min={MIN_MANUAL_CONTEXT_WINDOW_TOKENS}
           step={1}
           value={form.contextWindow}
           onChange={(e) => {
             setContextWindowError(null);
             setForm((prev) => ({ ...prev, contextWindow: e.target.value }));
           }}
-          placeholder={
-            form.defaultModel && form.modelContextWindows[form.defaultModel]
-              ? String(form.modelContextWindows[form.defaultModel])
-              : t('ai.providers.contextWindow.placeholder')
-          }
+          placeholder={String(automaticWindow)}
+          aria-invalid={Boolean(contextWindowError)}
           className={cn(
             "w-full h-8 rounded-md border border-input bg-background px-3 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             contextWindowError && "border-destructive focus-visible:ring-destructive",
           )}
         />
         {contextWindowError && <p className="text-[11px] text-destructive">{contextWindowError}</p>}
-        <p className="text-[11px] text-muted-foreground/70">{t('ai.providers.contextWindow.help')}</p>
+        <p className="text-[11px] text-muted-foreground/70">{t('ai.providers.contextWindow.help', { min: MIN_MANUAL_CONTEXT_WINDOW_TOKENS })}</p>
       </div>
 
       {/* Skip TLS Verification */}

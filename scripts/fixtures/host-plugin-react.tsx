@@ -15,6 +15,7 @@ Element.prototype.attachShadow = function (init) {
   return root;
 };
 const name = new URLSearchParams(location.search).get('view') || 'vault';
+const monitor = new URLSearchParams(location.search).get('fixture') === 'monitor';
 const surface = name === 'vault' ? 'vault-page' : name === 'sidebar' ? 'terminal-sidebar' : name;
 const context = Object.freeze({ 'netcatty.surface': surface });
 const subscribeHidden = () => () => {};
@@ -33,11 +34,13 @@ function SettingsFixture() {
 }
 function Fixture() {
   const [visible, setVisible] = useState(true);
-  return <div style={{ width: 600, height: 500, position: 'relative' }}>
-  {visible && <PluginHostDrawnPage pluginId="com.netcatty.hello-react-host" viewId={new URLSearchParams(location.search).get('id') || `com.netcatty.hello-react-host.${name}`} version="0.2.0" slot={surface} active context={context} subscribeHidden={subscribeHidden} unavailable={unavailable} loadingLabel="Loading" />}
+  return <div style={{ width: monitor ? 1074 : 600, height: monitor ? 728 : 500, position: 'relative' }}>
+  {visible && <PluginHostDrawnPage pluginId={monitor ? "com.binaricat.netcatty-monitor" : "com.netcatty.hello-react-host"} viewId={monitor ? "com.binaricat.netcatty-monitor.workbench" : new URLSearchParams(location.search).get('id') || `com.netcatty.hello-react-host.${name}`} version={monitor ? "0.3.0" : "0.2.0"} slot={surface} active context={context} subscribeHidden={subscribeHidden} unavailable={unavailable} loadingLabel="Loading" />}
+  {!monitor && <>
   <div id="host-overlay" style={{ position: 'absolute', top: 20, left: 20, width: 100, height: 50, zIndex: 10, background: 'red' }}>Host menu</div>
   <button id="toggle-plugin" style={{ position: 'absolute', left: 0, top: 520 }} onClick={() => setVisible(value => !value)}>Toggle plugin</button>
   <input id="host-private-input" aria-label="Host-only input" style={{ position: 'absolute', left: 150, top: 520 }} />
+  </>}
 </div>;
 }
 createRoot(document.getElementById('root')!).render(<I18nProvider locale="zh-CN">{name === 'settings-form' ? <SettingsFixture /> : <Fixture />}</I18nProvider>);

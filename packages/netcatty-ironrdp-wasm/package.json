@@ -37,7 +37,9 @@
       "0006-tolerate-late-font-map.patch",
       "0007-queue-synchronize-lock-keys.patch",
       "0008-preserve-connect-leftover-and-early-fastpath.patch",
-      "0009-preserve-non-io-channel-pdus-during-activation.patch"
+      "0009-preserve-non-io-channel-pdus-during-activation.patch",
+      "0010-accept-logon-info-v2-fixed-size.patch",
+      "0011-follow-server-redirection.patch"
     ]
   }
 }

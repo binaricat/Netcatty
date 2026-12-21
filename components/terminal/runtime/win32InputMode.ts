@@ -2,6 +2,26 @@ import type { Terminal as XTerm } from "@xterm/xterm";
 
 import type { KittyKeyboardEvent } from "./kittyKeyboardProtocol";
 
+/**
+ * Unassigned/sentinel Win32 virtual key codes injected by clipboard managers
+ * (e.g. KwikPaste 0xE8, TieZ/PowerToys 0xFF) and AutoHotkey menu-masking
+ * scripts (0x07, 0xE8, 0xFF) to suppress Win/Alt menu activation, plus VK 0x00.
+ *
+ * In ConPTY Win32 input mode, xterm.js falls back to `event.keyCode` when
+ * `event.code === ""` and emits `CSI <vk>;0;0;..._`, which PowerShell's
+ * PSReadLine misinterprets as stray characters (PowerShell/PSReadLine#2036, #4861).
+ */
+const WIN32_SYNTHETIC_DUMMY_KEY_CODES = new Set([0x00, 0x07, 0xe8, 0xff]);
+
+export const isWin32SyntheticDummyKeyEvent = (
+  event: Pick<KeyboardEvent, "key" | "code"> & { keyCode?: number },
+): boolean => (
+  event.key === "Unidentified"
+  && event.code === ""
+  && typeof event.keyCode === "number"
+  && WIN32_SYNTHETIC_DUMMY_KEY_CODES.has(event.keyCode)
+);
+
 export const dispatchWin32InputModeEvent = (
   term: Pick<XTerm, "textarea">,
   event: KittyKeyboardEvent,

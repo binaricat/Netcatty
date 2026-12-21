@@ -13,6 +13,7 @@ export const getSessionConnectionLabel = (
 type SessionTabLabelSession = Pick<
   TerminalSession,
   | 'customName'
+  | 'externalMcpOwned'
   | 'hostLabel'
   | 'promptHostname'
   | 'promptHostnameFromJumpServer'
@@ -173,6 +174,7 @@ export const resolveSessionTabTitle = (
   dynamicTabTitleMode: DynamicTabTitleMode = 'agent',
 ): string => {
   const connectionLabel = getSessionConnectionLabel(session);
+  if (session.externalMcpOwned) return `[AI] ${connectionLabel}`;
   if (session.customName || dynamicTabTitleMode === 'off') {
     return connectionLabel;
   }

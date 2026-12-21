@@ -210,8 +210,8 @@ test("external MCP approval names the host and isolates connection and host gran
   const token = bridge.issueExternalMcpAuthToken();
   const port = await bridge.getOrCreateHost();
   bridge.updateSessionMetadata([
-    { sessionId: "ssh-test", hostId: "host-test", savedHostId: "host-test", label: "Test server", hostname: "test.local", protocol: "ssh", connected: true },
-    { sessionId: "ssh-prod", hostId: "host-prod", savedHostId: "host-prod", label: "Production", hostname: "prod.local", protocol: "ssh", connected: true },
+    { sessionId: "ssh-test", hostId: "host-test", savedHostId: "host-test", label: "Test server", hostname: "test.local", protocol: "ssh", connected: true, externalMcpOwned: true },
+    { sessionId: "ssh-prod", hostId: "host-prod", savedHostId: "host-prod", label: "Production", hostname: "prod.local", protocol: "ssh", connected: true, externalMcpOwned: true },
   ], bridge.EXTERNAL_MCP_CHAT_SESSION_ID);
 
   async function connect() {
@@ -288,7 +288,7 @@ test("external MCP approval names the host and isolates connection and host gran
   assert.equal((await afterRevokeCall).ok, false, "re-enabling requires fresh approval");
 
   bridge.updateSessionMetadata([
-    { sessionId: "local-test", hostId: "local-1", savedHostId: "", label: "Local Terminal", hostname: "localhost", protocol: "local", connected: true },
+    { sessionId: "local-test", hostId: "local-1", savedHostId: "", label: "Local Terminal", hostname: "localhost", protocol: "local", connected: true, externalMcpOwned: true },
   ], bridge.EXTERNAL_MCP_CHAT_SESSION_ID);
   const localApproval = nextApproval();
   const localCall = exec(clientB, "local-test");

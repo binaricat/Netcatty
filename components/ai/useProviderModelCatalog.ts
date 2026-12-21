@@ -6,7 +6,7 @@ import {
   seedProviderModelCatalog,
 } from '../../infrastructure/ai/cattyProviderModels';
 import type { ComposerPickerModel } from '../../infrastructure/ai/composerPicker';
-import type { ProviderConfig } from '../../infrastructure/ai/types';
+import { PROVIDER_PRESETS, resolveProviderDiscoveryStyle, type ProviderConfig } from '../../infrastructure/ai/types';
 import { getFetchBridge } from '../settings/tabs/ai/types';
 
 export interface ProviderModelCatalog {
@@ -16,9 +16,14 @@ export interface ProviderModelCatalog {
   error?: string;
 }
 
+// The visible chat and its picker can mount at the same time.
+const pending = new Map<string, ReturnType<typeof fetchProviderModelCatalog>>();
+
 export function useProviderModelCatalog(
   provider: ProviderConfig | undefined,
   enabled: boolean,
+  selectedModelId?: string,
+  onContextWindow?: (providerId: string, modelId: string, limit: number) => void,
 ): ProviderModelCatalog {
   const cacheKey = provider && enabled ? providerModelCacheKey(provider) : '';
   const providerRef = useRef(provider);
@@ -31,10 +36,10 @@ export function useProviderModelCatalog(
     },
     [cacheKey],
   );
-  const [catalog, setCatalog] = useState<Omit<ProviderModelCatalog, 'loading'>>(() => {
+  const [catalog, setCatalog] = useState<Omit<ProviderModelCatalog, 'loading'> & { cacheKey: string }>(() => {
     const current = providerRef.current;
     const hit = current && enabled ? readCachedProviderModelCatalog(current) : null;
-    return hit ? { models: hit, fetched: true } : seed;
+    return hit ? { cacheKey, models: hit, fetched: true } : { cacheKey, ...seed };
   });
   const [loading, setLoading] = useState(() => {
     const current = providerRef.current;
@@ -44,7 +49,7 @@ export function useProviderModelCatalog(
   useEffect(() => {
     const current = providerRef.current;
     if (!enabled || !current) {
-      setCatalog({ models: [], fetched: false });
+      setCatalog({ cacheKey, models: [], fetched: false });
       setLoading(false);
       return;
     }
@@ -52,18 +57,23 @@ export function useProviderModelCatalog(
     const hit = readCachedProviderModelCatalog(current);
     if (hit) {
       setCatalog((prev) => (
-        prev.fetched && prev.models === hit ? prev : { models: hit, fetched: true }
+        prev.cacheKey === cacheKey && prev.models === hit ? prev : { cacheKey, models: hit, fetched: true }
       ));
       setLoading(false);
       return;
     }
 
     let cancelled = false;
-    setCatalog(seedProviderModelCatalog(current));
+    setCatalog({ cacheKey, ...seedProviderModelCatalog(current) });
     setLoading(true);
-    void fetchProviderModelCatalog(current, getFetchBridge()).then((next) => {
+    let request = pending.get(cacheKey);
+    if (!request) {
+      request = fetchProviderModelCatalog(current, getFetchBridge()).finally(() => pending.delete(cacheKey));
+      pending.set(cacheKey, request);
+    }
+    void request.then((next) => {
       if (cancelled) return;
-      setCatalog(next);
+      setCatalog({ cacheKey, ...next });
       setLoading(false);
     });
 
@@ -72,10 +82,34 @@ export function useProviderModelCatalog(
     };
   }, [cacheKey, enabled]);
 
+  useEffect(() => {
+    if (!enabled || !provider || !selectedModelId || !onContextWindow
+      || catalog.cacheKey !== cacheKey || !catalog.fetched) return;
+    const limit = catalog.models.find(model => model.id === selectedModelId)?.contextWindow;
+    if (limit != null && limit !== provider.modelContextWindows?.[selectedModelId]) {
+      onContextWindow(provider.id, selectedModelId, limit);
+    }
+  }, [enabled, provider, selectedModelId, onContextWindow, cacheKey, catalog]);
+
+  // The previous provider's catalog can still be in state before the effect runs.
+  if (catalog.cacheKey !== cacheKey) return { ...seed, loading: Boolean(cacheKey) };
   return {
     models: catalog.models.length > 0 ? catalog.models : seed.models,
     fetched: catalog.fetched,
     loading,
     error: catalog.error,
   };
+}
+
+/** Existing relay configurations may never have opened the model picker. */
+export function useActiveRelayContextWindow(
+  provider: ProviderConfig | undefined,
+  modelId: string,
+  onContextWindow: (providerId: string, modelId: string, limit: number) => void,
+) {
+  const enabled = Boolean(provider?.enabled && provider.apiKey && provider.baseURL && modelId
+    && provider.modelContextWindows?.[modelId] == null
+    && provider.baseURL.replace(/\/+$/, '') !== PROVIDER_PRESETS[provider.providerId]?.defaultBaseURL
+    && resolveProviderDiscoveryStyle(provider) === 'openai');
+  useProviderModelCatalog(provider, enabled, modelId, onContextWindow);
 }

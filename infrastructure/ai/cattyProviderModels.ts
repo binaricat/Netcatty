@@ -2,9 +2,9 @@ import { decryptProviderHeaders } from './providerHeaderCredentials';
 import { decryptField } from '../persistence/secureFieldAdapter';
 import { buildModelDiscoveryHeaders, resolveModelsDiscoveryEndpoint } from './modelDiscoveryHeaders';
 import { normalizeOllamaSdkBaseURL } from './ollamaCompatBaseUrl';
-import { buildProviderProbeUrl } from './providerConnectionProbe';
-import { readDiscoveredModelContextWindow } from './discoveredModelMetadata';
-import { PROVIDER_PRESETS, resolveProviderDiscoveryStyle, type ProviderConfig } from './types';
+import { buildProviderProbeUrl, type ProviderProbeFetchBridge } from './providerConnectionProbe';
+import { parseFetchedModels, type DiscoveredModel } from './discoveredModelMetadata';
+import { PROVIDER_PRESETS, resolveProviderDiscoveryStyle, type ProviderConfig, type ProviderStyle } from './types';
 import {
   buildProviderSeedModels,
   mergeComposerModels,
@@ -16,20 +16,6 @@ export interface ProviderModelCatalog {
   fetched: boolean;
   error?: string;
 }
-
-type FetchBridge = {
-  aiFetch?: (
-    url: string,
-    method?: string,
-    headers?: Record<string, string>,
-    body?: string,
-    providerId?: string,
-    skipHostCheck?: boolean,
-    followRedirects?: boolean,
-    skipTLSVerify?: boolean,
-  ) => Promise<{ ok: boolean; status?: number; data: string; error?: string }>;
-  aiAllowlistAddHost?: (baseURL: string) => Promise<{ ok: boolean }>;
-};
 
 const catalogCache = new Map<string, { models: ComposerPickerModel[]; expiresAt: number }>();
 const CATALOG_TTL_MS = 5 * 60 * 1000;
@@ -83,32 +69,63 @@ export function clearProviderModelCatalogCache(): void {
   catalogCache.clear();
 }
 
-function parseDiscoveredModels(parsed: unknown): ComposerPickerModel[] {
-  const record = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {};
-  const rawModels = Array.isArray(record.data)
-    ? record.data
-    : Array.isArray(record.models)
-      ? record.models
-      : [];
-  return rawModels
-    .map((raw): ComposerPickerModel | null => {
-      if (!raw || typeof raw !== 'object') return null;
-      const model = raw as Record<string, unknown>;
-      if (typeof model.id !== 'string' || !model.id) return null;
-      const contextWindow = readDiscoveredModelContextWindow(model);
-      return {
-        id: model.id,
-        name: typeof model.name === 'string' && model.name ? model.name : model.id,
-        ...(contextWindow != null ? { contextWindow } : {}),
-      };
-    })
-    .filter((model): model is ComposerPickerModel => model != null)
-    .sort((a, b) => a.name.localeCompare(b.name));
+/** Settings and chat use the same catalog, with their own credential handling. */
+export async function fetchDiscoveredModels(
+  aiFetch: NonNullable<ProviderProbeFetchBridge['aiFetch']>,
+  url: string,
+  headers: Record<string, string>,
+  style: ProviderStyle,
+  skipTLSVerify?: boolean,
+): Promise<DiscoveredModel[]> {
+  const get = (target: string) => aiFetch(
+    target, 'GET', headers, undefined, undefined, undefined, undefined, skipTLSVerify,
+  );
+  const result = await get(url);
+  if (!result.ok) throw new Error(result.error || 'Failed to fetch models');
+  const parsed = JSON.parse(result.data);
+  const models = parseFetchedModels(parsed);
+
+  // Sub2API's ordinary OpenAI list also carries Anthropic's type/display_name.
+  // Only negotiate the Codex manifest on this shape, never on every provider.
+  if (style !== 'openai' || !Array.isArray(parsed?.data)
+    || !models.some(model => model.contextWindow == null)
+    || !parsed.data.some((entry: Record<string, unknown>) =>
+      entry?.object === 'model' && entry.type === 'model' && typeof entry.display_name === 'string')) {
+    return models;
+  }
+
+  // Optional metadata must not block a working picker on a slow gateway.
+  let timeout: number | ReturnType<typeof setTimeout> | undefined;
+  try {
+    const endpoint = new URL(url);
+    endpoint.searchParams.set('format', 'codex');
+    const response = await Promise.race([
+      get(endpoint.href),
+      new Promise<undefined>(resolve => { timeout = setTimeout(resolve, 5_000); }),
+    ]);
+    if (!response?.ok) return models;
+    const manifest = JSON.parse(response.data);
+    if (!Array.isArray(manifest?.models)) return models;
+    const limits = new Map(parseFetchedModels(manifest).map(model => [model.id, model]));
+    // Preserve the ordinary model allowlist, display names and explicit limits.
+    for (const model of models) {
+      if (model.contextWindow != null) continue;
+      const extra = limits.get(model.id);
+      if (extra?.contextWindow == null) continue;
+      model.contextWindow = extra.contextWindow;
+      if (extra.maxContextWindow != null) model.maxContextWindow = extra.maxContextWindow;
+    }
+  } catch {
+    // Older deployments may not support this representation.
+  } finally {
+    clearTimeout(timeout);
+  }
+  return models;
 }
 
 export async function fetchProviderModelCatalog(
   provider: ProviderConfig,
-  bridge: FetchBridge | undefined,
+  bridge: ProviderProbeFetchBridge | undefined,
 ): Promise<ProviderModelCatalog> {
   const seed = seedProviderModelCatalog(provider);
   const cacheKey = providerModelCacheKey(provider);
@@ -142,20 +159,9 @@ export async function fetchProviderModelCatalog(
       await decryptProviderHeaders(provider.customHeaders),
       baseURL,
     );
-    const result = await bridge.aiFetch(
-      url,
-      'GET',
-      headers,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      provider.skipTLSVerify,
-    );
-    if (!result.ok) {
-      return { ...seed, error: result.error || 'Failed to fetch models' };
-    }
-    const fetched = parseDiscoveredModels(JSON.parse(result.data) as unknown);
+    const list = await fetchDiscoveredModels(bridge.aiFetch, url, headers, style, provider.skipTLSVerify);
+    const fetched = list.map(model => ({ ...model, name: model.name || model.id }))
+      .sort((a, b) => a.name.localeCompare(b.name));
     catalogCache.set(cacheKey, { models: fetched, expiresAt: Date.now() + CATALOG_TTL_MS });
     return {
       models: mergeComposerModels(seed.models, fetched),

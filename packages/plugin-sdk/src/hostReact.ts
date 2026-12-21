@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { createElement, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
 import type { Disposable, PluginViews } from './index.js';
 import { registerHostDomView } from './hostDom.js';
+export { useViewVisible, useVisibleInterval } from './viewVisibility.js';
 
 /** Author ordinary React while Netcatty owns the visible DOM. */
 export function registerHostReactView(views: PluginViews, viewId: string, render: () => ReactNode, css = ''): Disposable {

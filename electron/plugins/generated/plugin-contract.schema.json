@@ -2676,6 +2676,54 @@
       },
       "additionalProperties": false
     },
+    "PluginAIViewArtifact": {
+      "type": "object",
+      "description": "Static tool result built by the SDK. Only passive Stack, Text and text nodes. The host confirms each action independently against the current view.",
+      "required": [
+        "kind",
+        "content",
+        "actions"
+      ],
+      "properties": {
+        "kind": {
+          "const": "view"
+        },
+        "content": {
+          "$ref": "#/$defs/SemanticNode"
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": [
+              "toolName",
+              "label",
+              "args"
+            ],
+            "properties": {
+              "toolName": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,47}$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "args": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/JsonValue"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "PluginAIInvokeToolParams": {
       "type": "object",
       "required": [
@@ -4212,12 +4260,67 @@
               "minLength": 1,
               "maxLength": 128
             },
+            "params": {
+              "$ref": "#/$defs/JsonValue"
+            },
             "stateScope": {
               "type": "string",
               "maxLength": 128
             },
             "supportsOptionalCss": {
               "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "instanceId",
+            "visible"
+          ],
+          "properties": {
+            "kind": {
+              "const": "host-ui.visibility"
+            },
+            "instanceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "visible": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "instanceId",
+            "width",
+            "height"
+          ],
+          "properties": {
+            "kind": {
+              "const": "host-ui.viewport"
+            },
+            "instanceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
             }
           },
           "additionalProperties": false
@@ -4323,6 +4426,9 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/HostUiUpdateV2"
         }
       ]
     },
@@ -4350,6 +4456,7 @@
             "compositionstart",
             "compositionupdate",
             "compositionend",
+            "select",
             "dismiss",
             "submit",
             "reset",
@@ -4361,8 +4468,47 @@
             "pointercancel",
             "wheel",
             "scroll",
-            "widget"
+            "widget",
+            "measure",
+            "mouseenter",
+            "mouseleave"
           ]
+        },
+        "measurements": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": [
+              "nodeId",
+              "left",
+              "top",
+              "width",
+              "height"
+            ],
+            "properties": {
+              "nodeId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "left": {
+                "type": "number"
+              },
+              "top": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number",
+                "minimum": 0
+              },
+              "height": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          }
         },
         "value": {
           "type": "string",
@@ -4451,6 +4597,12 @@
           "type": "number",
           "minimum": 0
         },
+        "targetLeft": {
+          "type": "number"
+        },
+        "targetTop": {
+          "type": "number"
+        },
         "clientHeight": {
           "type": "number",
           "minimum": 0
@@ -4477,6 +4629,29 @@
         },
         "detail": {
           "$ref": "#/$defs/JsonValue"
+        },
+        "parentX": {
+          "type": "number"
+        },
+        "parentY": {
+          "type": "number"
+        },
+        "parentWidth": {
+          "type": "number",
+          "minimum": 0
+        },
+        "parentHeight": {
+          "type": "number",
+          "minimum": 0
+        },
+        "repeat": {
+          "type": "boolean"
+        },
+        "focusVisible": {
+          "type": "boolean"
+        },
+        "isComposing": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -10881,6 +11056,3367 @@
           "minLength": 1,
           "maxLength": 256,
           "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "LayoutProps": {
+      "type": "object",
+      "properties": {
+        "mt": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -65536,
+              "maximum": 65536
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "mb": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -65536,
+              "maximum": 65536
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "ml": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -65536,
+              "maximum": 65536
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "mr": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -65536,
+              "maximum": 65536
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "left": {
+          "type": "number",
+          "minimum": -65536,
+          "maximum": 65536
+        },
+        "top": {
+          "type": "number",
+          "minimum": -65536,
+          "maximum": 65536
+        },
+        "right": {
+          "type": "number",
+          "minimum": -65536,
+          "maximum": 65536
+        },
+        "bottom": {
+          "type": "number",
+          "minimum": -65536,
+          "maximum": 65536
+        },
+        "absolute": {
+          "type": "boolean"
+        },
+        "focusScroll": {
+          "type": "boolean"
+        },
+        "clip": {
+          "type": "boolean"
+        },
+        "centerX": {
+          "type": "boolean"
+        },
+        "alignSelf": {
+          "enum": [
+            "center",
+            "start",
+            "end",
+            "stretch",
+            "baseline",
+            "flex-start",
+            "flex-end"
+          ]
+        },
+        "dashed": {
+          "type": "boolean"
+        },
+        "borderWidthPx": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 32
+        },
+        "spanAllColumns": {
+          "type": "boolean"
+        },
+        "pageChrome": {
+          "description": "Full-bleed workbench preference on the page root or its immediate child. Does not grant focus or override host dialogs.",
+          "enum": [
+            "full-bleed"
+          ]
+        },
+        "role": {
+          "description": "Accessible role only. Does not create a focus target, popup or dialog.",
+          "enum": [
+            "alert",
+            "alertdialog",
+            "application",
+            "button",
+            "dialog",
+            "group",
+            "heading",
+            "listbox",
+            "menu",
+            "menuitem",
+            "navigation",
+            "option",
+            "region",
+            "status",
+            "tab",
+            "tablist"
+          ]
+        },
+        "ariaLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "headingLevel": {
+          "description": "One-based document heading level. Only used for the heading role.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6
+        },
+        "ariaSelected": {
+          "type": "boolean"
+        },
+        "ariaExpanded": {
+          "type": "boolean"
+        },
+        "ariaPressed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "mixed"
+            }
+          ]
+        },
+        "focusRequest": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "tooltip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "layer": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "occlude": {
+          "type": "boolean"
+        },
+        "dialog": {
+          "type": "boolean"
+        },
+        "modal": {
+          "type": "boolean"
+        },
+        "monospace": {
+          "type": "boolean"
+        },
+        "easeMs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "border": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "color": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "opacity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "shadow": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        },
+        "shiftX": {
+          "type": "number",
+          "minimum": -10,
+          "maximum": 10
+        },
+        "shiftY": {
+          "type": "number",
+          "minimum": -10,
+          "maximum": 10
+        },
+        "drawing": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "description": "Ordered, clipped paths in local pixels. Paired coordinates, at most 16384 scalars per drawing. Minimum vertices are two for stroke, three for fill and one for dots.",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "points",
+              "colorRgba"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "stroke",
+                  "fill",
+                  "dots"
+                ]
+              },
+              "points": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 4096,
+                "items": {
+                  "type": "number",
+                  "minimum": -65536,
+                  "maximum": 65536
+                }
+              },
+              "colorRgba": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "endColorRgba": {
+                "description": "For fills only. The bottom color of a vertical gradient over the path bounds, starting at colorRgba.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "dash": {
+                "description": "Painted and blank lengths for a two-point stroke. Up to 2048 dashes per line, 16384 in the retained view.",
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number",
+                  "minimum": 1,
+                  "maximum": 1024
+                }
+              },
+              "size": {
+                "type": "number",
+                "minimum": 0.25,
+                "maximum": 64
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "polygon": {
+          "type": "object",
+          "required": [
+            "points",
+            "colorRgba"
+          ],
+          "properties": {
+            "points": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "minItems": 6,
+                  "maxItems": 6,
+                  "items": {
+                    "type": "number",
+                    "minimum": -65536,
+                    "maximum": 65536
+                  }
+                },
+                {
+                  "type": "array",
+                  "minItems": 8,
+                  "maxItems": 8,
+                  "items": {
+                    "type": "number",
+                    "minimum": -65536,
+                    "maximum": 65536
+                  }
+                },
+                {
+                  "type": "array",
+                  "minItems": 10,
+                  "maxItems": 10,
+                  "items": {
+                    "type": "number",
+                    "minimum": -65536,
+                    "maximum": 65536
+                  }
+                },
+                {
+                  "type": "array",
+                  "minItems": 12,
+                  "maxItems": 12,
+                  "items": {
+                    "type": "number",
+                    "minimum": -65536,
+                    "maximum": 65536
+                  }
+                },
+                {
+                  "type": "array",
+                  "minItems": 14,
+                  "maxItems": 14,
+                  "items": {
+                    "type": "number",
+                    "minimum": -65536,
+                    "maximum": 65536
+                  }
+                },
+                {
+                  "type": "array",
+                  "minItems": 16,
+                  "maxItems": 16,
+                  "items": {
+                    "type": "number",
+                    "minimum": -65536,
+                    "maximum": 65536
+                  }
+                }
+              ]
+            },
+            "colorRgba": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "additionalProperties": false
+        },
+        "outlines": {
+          "description": "Non-interactive strokes around the box, in paint order. Offset measures the inner edge from the box and radiusPx describes the outer corner. These do not affect layout.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "required": [
+              "width",
+              "offset",
+              "radiusPx",
+              "colorRgba"
+            ],
+            "properties": {
+              "width": {
+                "type": "number",
+                "minimum": 0.25,
+                "maximum": 16
+              },
+              "offset": {
+                "type": "number",
+                "minimum": -16,
+                "maximum": 16
+              },
+              "radiusPx": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1024
+              },
+              "colorRgba": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "shadow": {
+          "type": "object",
+          "required": [
+            "x",
+            "y",
+            "blur",
+            "spread",
+            "colorRgba"
+          ],
+          "properties": {
+            "x": {
+              "type": "number",
+              "minimum": -128,
+              "maximum": 128
+            },
+            "y": {
+              "type": "number",
+              "minimum": -128,
+              "maximum": 128
+            },
+            "blur": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "spread": {
+              "type": "number",
+              "minimum": -32,
+              "maximum": 32
+            },
+            "colorRgba": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "additionalProperties": false
+        },
+        "backgroundRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "borderRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "radiusPx": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 65536
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2}([.][0-9]{1,3})?)%$",
+              "maxLength": 8
+            }
+          ]
+        },
+        "minWidth": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 65536
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2}([.][0-9]{1,3})?)%$",
+              "maxLength": 8
+            }
+          ]
+        },
+        "maxWidth": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 65536
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2}([.][0-9]{1,3})?)%$",
+              "maxLength": 8
+            }
+          ]
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 65536
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2}([.][0-9]{1,3})?)%$",
+              "maxLength": 8
+            }
+          ]
+        },
+        "minHeight": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 65536
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2}([.][0-9]{1,3})?)%$",
+              "maxLength": 8
+            }
+          ]
+        },
+        "maxHeight": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 65536
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2}([.][0-9]{1,3})?)%$",
+              "maxLength": 8
+            }
+          ]
+        },
+        "flex": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "flexGrow": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "flexShrink": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "p": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "px": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "py": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "pt": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "pr": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "pb": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "pl": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "m": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "mx": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "my": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "gap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "surface": {
+          "enum": [
+            "transparent",
+            "background",
+            "card",
+            "muted",
+            "subtle",
+            "accent",
+            "primary",
+            "success",
+            "warning",
+            "danger",
+            "primary-soft",
+            "danger-soft",
+            "warning-soft",
+            "success-soft"
+          ]
+        },
+        "border": {
+          "enum": [
+            "none",
+            "all",
+            "top",
+            "bottom",
+            "left",
+            "right"
+          ]
+        },
+        "radius": {
+          "enum": [
+            "none",
+            "sm",
+            "md",
+            "lg",
+            "full"
+          ]
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "cursor": {
+          "enum": [
+            "default",
+            "pointer",
+            "grab",
+            "grabbing",
+            "not-allowed",
+            "col-resize",
+            "row-resize"
+          ]
+        },
+        "tabIndex": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 32767
+        },
+        "autoFocus": {
+          "type": "boolean"
+        },
+        "dragOnly": {
+          "type": "boolean"
+        },
+        "hitSlopX": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "hitSlopY": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticBoxProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "surface": {
+          "enum": [
+            "transparent",
+            "background",
+            "card",
+            "muted",
+            "subtle",
+            "accent",
+            "primary",
+            "success",
+            "warning",
+            "danger",
+            "primary-soft",
+            "danger-soft",
+            "warning-soft",
+            "success-soft"
+          ]
+        },
+        "border": {
+          "enum": [
+            "none",
+            "all",
+            "top",
+            "bottom",
+            "left",
+            "right"
+          ]
+        },
+        "radius": {
+          "enum": [
+            "none",
+            "sm",
+            "md",
+            "lg",
+            "full"
+          ]
+        },
+        "overflow": {
+          "enum": [
+            "visible",
+            "hidden"
+          ]
+        },
+        "anchorId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "maxLength": 80
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticStackProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "direction": {
+          "enum": [
+            "row",
+            "col"
+          ]
+        },
+        "rowGap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "gap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "align": {
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "stretch",
+            "baseline"
+          ]
+        },
+        "justify": {
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "between",
+            "around",
+            "evenly"
+          ]
+        },
+        "wrap": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticGridProps": {
+      "type": "object",
+      "required": [
+        "columns"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "minColumnWidth": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "collapseEmpty": {
+          "type": "boolean"
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 65536
+              },
+              "maxItems": 64,
+              "minItems": 1
+            }
+          ]
+        },
+        "rowGap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "gap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticScrollAreaProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "scrollbarWidth": {
+          "type": "number",
+          "minimum": 4,
+          "maximum": 24
+        },
+        "scrollbarTrackRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "scrollTo": {
+          "type": "object",
+          "required": [
+            "left",
+            "top",
+            "request"
+          ],
+          "properties": {
+            "left": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 16777216
+            },
+            "top": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 16777216
+            },
+            "request": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          "additionalProperties": false
+        },
+        "scrollbarThumbRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "scrollbarThumbHoverRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "scrollbarThumbMinLength": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "scrollbarThumbMinWidth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "scrollbarThumbMinHeight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "scrollbarCornerRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "scrollbarThumbInset": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 12
+        },
+        "scrollbarThumbRadius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "axis": {
+          "enum": [
+            "x",
+            "y",
+            "both"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticDividerProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "orientation": {
+          "enum": [
+            "horizontal",
+            "vertical"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticTextProps": {
+      "type": "object",
+      "properties": {
+        "italic": {
+          "type": "boolean"
+        },
+        "strikethrough": {
+          "type": "boolean"
+        },
+        "tabularNumbers": {
+          "type": "boolean"
+        },
+        "textRotationDeg": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "letterSpacingPx": {
+          "type": "number",
+          "minimum": -16,
+          "maximum": 64
+        },
+        "fontSize": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "controlFont": {
+          "type": "boolean"
+        },
+        "lineHeight": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "colorRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "textAlign": {
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ]
+        },
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "variant": {
+          "enum": [
+            "h1",
+            "h2",
+            "h3",
+            "body",
+            "caption",
+            "mono",
+            "code"
+          ]
+        },
+        "tone": {
+          "enum": [
+            "default",
+            "muted",
+            "primary",
+            "success",
+            "warning",
+            "danger"
+          ]
+        },
+        "weight": {
+          "enum": [
+            "normal",
+            "medium",
+            "semibold",
+            "bold"
+          ]
+        },
+        "breakWord": {
+          "type": "boolean"
+        },
+        "breakAll": {
+          "type": "boolean"
+        },
+        "preWrap": {
+          "type": "boolean"
+        },
+        "noWrap": {
+          "type": "boolean"
+        },
+        "truncate": {
+          "type": "boolean"
+        },
+        "selectable": {
+          "type": "boolean"
+        },
+        "size": {
+          "enum": [
+            "xs",
+            "sm",
+            "md",
+            "lg",
+            "xl"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticBadgeProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "tone": {
+          "enum": [
+            "default",
+            "muted",
+            "primary",
+            "success",
+            "warning",
+            "danger"
+          ]
+        },
+        "variant": {
+          "enum": [
+            "solid",
+            "soft",
+            "outline"
+          ]
+        },
+        "size": {
+          "enum": [
+            "xs",
+            "sm",
+            "md"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticCardProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "padding": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "interactive": {
+          "type": "boolean"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "tone": {
+          "enum": [
+            "default",
+            "muted",
+            "primary",
+            "success",
+            "warning",
+            "danger"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticImageProps": {
+      "type": "object",
+      "required": [
+        "src"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "rotate180": {
+          "type": "boolean"
+        },
+        "maskColor": {
+          "enum": [
+            "white",
+            "black"
+          ]
+        },
+        "src": {
+          "type": "string",
+          "maxLength": 262,
+          "pattern": "^asset:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$"
+        },
+        "alt": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "fit": {
+          "enum": [
+            "contain",
+            "cover",
+            "fill"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticEmptyStateProps": {
+      "type": "object",
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "icon": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 131072
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticTableProps": {
+      "type": "object",
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "key",
+              "label"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+                "maxLength": 80
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 131072
+              }
+            },
+            "additionalProperties": false
+          },
+          "maxItems": 64
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonPrimitive"
+            }
+          },
+          "maxItems": 4096
+        },
+        "compact": {
+          "type": "boolean"
+        },
+        "striped": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticButtonProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "ariaHasPopup": {
+          "description": "The type of popup opened by this button. Informational only.",
+          "enum": [
+            "menu",
+            "listbox",
+            "tree",
+            "grid",
+            "dialog"
+          ]
+        },
+        "variant": {
+          "enum": [
+            "plain",
+            "primary",
+            "secondary",
+            "ghost",
+            "outline",
+            "destructive"
+          ]
+        },
+        "size": {
+          "enum": [
+            "xs",
+            "sm",
+            "md"
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "loading": {
+          "type": "boolean"
+        },
+        "icon": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "anchorId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "maxLength": 80
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticInputProps": {
+      "type": "object",
+      "properties": {
+        "controlFont": {
+          "type": "boolean"
+        },
+        "fontSize": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "lineHeight": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 131072
+        },
+        "placeholderRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "placeholder": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "type": {
+          "enum": [
+            "text",
+            "password",
+            "number",
+            "search"
+          ]
+        },
+        "size": {
+          "enum": [
+            "xs",
+            "sm",
+            "md"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticTextareaProps": {
+      "type": "object",
+      "properties": {
+        "selectionStart": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 131072
+        },
+        "selectionEnd": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 131072
+        },
+        "editRequest": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "selectionRequest": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "softWrap": {
+          "type": "boolean"
+        },
+        "decorations": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "colorRgba"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 131072
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 131072
+              },
+              "colorRgba": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            }
+          }
+        },
+        "retainedKeys": {
+          "type": "array",
+          "maxItems": 11,
+          "items": {
+            "enum": [
+              "enter",
+              "tab",
+              "arrowup",
+              "arrowdown",
+              "ctrl+space",
+              "mod+enter",
+              "mod+shift+f",
+              "alt+shift+f",
+              "mod+t",
+              "mod+w",
+              "mod+f"
+            ]
+          }
+        },
+        "fontSize": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "lineHeight": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 131072
+        },
+        "placeholderRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "placeholder": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticSelectProps": {
+      "type": "object",
+      "required": [
+        "options"
+      ],
+      "properties": {
+        "controlFont": {
+          "type": "boolean"
+        },
+        "fontSize": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "value",
+              "label"
+            ],
+            "properties": {
+              "value": {
+                "type": "string",
+                "maxLength": 131072
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 131072
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "group": {
+                "type": "string",
+                "maxLength": 131072
+              }
+            },
+            "additionalProperties": false
+          },
+          "maxItems": 4096
+        },
+        "placeholder": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "size": {
+          "enum": [
+            "xs",
+            "sm",
+            "md"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticCheckboxProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "accentRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "disabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticSwitchProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "disabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticTabsProps": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 131072
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 131072
+              },
+              "icon": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+                "maxLength": 80
+              },
+              "badge": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 131072
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "disabled": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "maxItems": 4096
+        },
+        "variant": {
+          "enum": [
+            "underline",
+            "pill"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticCollapsibleProps": {
+      "type": "object",
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "open": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticPopoverProps": {
+      "type": "object",
+      "required": [
+        "open"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "anchor": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "maxLength": 80
+        },
+        "anchorX": {
+          "type": "number"
+        },
+        "anchorY": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "maxHeight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "open": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticCodeEditorProps": {
+      "type": "object",
+      "required": [
+        "value"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "language": {
+          "enum": [
+            "sql",
+            "pgsql",
+            "mysql",
+            "json",
+            "plaintext"
+          ]
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "placeholder": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "lineNumbers": {
+          "enum": [
+            "on",
+            "off",
+            "relative"
+          ]
+        },
+        "minimap": {
+          "type": "boolean"
+        },
+        "wordWrap": {
+          "enum": [
+            "on",
+            "off",
+            "wordWrapColumn",
+            "bounded"
+          ]
+        },
+        "completionSchema": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxItems": 4096
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 65536
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2}([.][0-9]{1,3})?)%$",
+              "maxLength": 8
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticDataGridProps": {
+      "type": "object",
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxItems": 4096
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxItems": 100000
+        },
+        "hiddenColumns": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 131072
+          },
+          "maxItems": 4096
+        },
+        "rowKeyField": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "dirtyCells": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "deletedRowIndices": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 65536
+          },
+          "maxItems": 4096
+        },
+        "insertedRows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxItems": 4096
+        },
+        "selectedRowIndices": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 65536
+          },
+          "maxItems": 4096
+        },
+        "sort": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "editable": {
+          "type": "boolean"
+        },
+        "loading": {
+          "type": "boolean"
+        },
+        "emptyMessage": {
+          "type": "string",
+          "maxLength": 131072
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticSplitPaneProps": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "direction": {
+          "enum": [
+            "horizontal",
+            "vertical"
+          ]
+        },
+        "initialSize": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "minSize": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "maxSize": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "collapsible": {
+          "type": "boolean"
+        },
+        "collapsed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticErCanvasProps": {
+      "type": "object",
+      "required": [
+        "tables",
+        "relations"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxItems": 4096
+        },
+        "relations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxItems": 4096
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticMetricChartProps": {
+      "type": "object",
+      "required": [
+        "series"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxItems": 4096
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "showGrid": {
+          "type": "boolean"
+        },
+        "showLegend": {
+          "type": "boolean"
+        },
+        "emptyText": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "ariaLabel": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "variant": {
+          "enum": [
+            "area",
+            "line",
+            "sparkline",
+            "bar"
+          ]
+        },
+        "rangeMs": {
+          "type": "number"
+        },
+        "intervalMs": {
+          "type": "number"
+        },
+        "endAt": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "thresholds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxItems": 4096
+        },
+        "showAxes": {
+          "type": "boolean"
+        },
+        "interactive": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticBiChartProps": {
+      "type": "object",
+      "required": [
+        "type",
+        "series"
+      ],
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutProps"
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxItems": 4096
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "showGrid": {
+          "type": "boolean"
+        },
+        "showLegend": {
+          "type": "boolean"
+        },
+        "emptyText": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "ariaLabel": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "type": {
+          "enum": [
+            "bar",
+            "horizontal-bar",
+            "stacked-bar",
+            "line",
+            "area",
+            "pie",
+            "donut",
+            "scatter",
+            "funnel",
+            "combo"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 131072
+          },
+          "maxItems": 4096
+        },
+        "palette": {
+          "enum": [
+            "default",
+            "categorical",
+            "cool",
+            "warm",
+            "monochrome"
+          ]
+        },
+        "xAxisLabel": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "yAxisLabel": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "yAxisRightLabel": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "currency": {
+          "type": "string",
+          "maxLength": 131072
+        },
+        "valueFormat": {
+          "enum": [
+            "number",
+            "compact",
+            "currency",
+            "percent",
+            "bytes",
+            "ms"
+          ]
+        },
+        "showDataLabels": {
+          "type": "boolean"
+        },
+        "smooth": {
+          "type": "boolean"
+        },
+        "donutInnerRatio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "exportable": {
+          "type": "boolean"
+        },
+        "activeFilter": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SemanticPropsByKind": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "Box": {
+          "$ref": "#/$defs/SemanticBoxProps"
+        },
+        "Stack": {
+          "$ref": "#/$defs/SemanticStackProps"
+        },
+        "Grid": {
+          "$ref": "#/$defs/SemanticGridProps"
+        },
+        "ScrollArea": {
+          "$ref": "#/$defs/SemanticScrollAreaProps"
+        },
+        "Divider": {
+          "$ref": "#/$defs/SemanticDividerProps"
+        },
+        "Text": {
+          "$ref": "#/$defs/SemanticTextProps"
+        },
+        "Badge": {
+          "$ref": "#/$defs/SemanticBadgeProps"
+        },
+        "Card": {
+          "$ref": "#/$defs/SemanticCardProps"
+        },
+        "Image": {
+          "$ref": "#/$defs/SemanticImageProps"
+        },
+        "EmptyState": {
+          "$ref": "#/$defs/SemanticEmptyStateProps"
+        },
+        "Table": {
+          "$ref": "#/$defs/SemanticTableProps"
+        },
+        "Button": {
+          "$ref": "#/$defs/SemanticButtonProps"
+        },
+        "Input": {
+          "$ref": "#/$defs/SemanticInputProps"
+        },
+        "Textarea": {
+          "$ref": "#/$defs/SemanticTextareaProps"
+        },
+        "Select": {
+          "$ref": "#/$defs/SemanticSelectProps"
+        },
+        "Checkbox": {
+          "$ref": "#/$defs/SemanticCheckboxProps"
+        },
+        "Switch": {
+          "$ref": "#/$defs/SemanticSwitchProps"
+        },
+        "Tabs": {
+          "$ref": "#/$defs/SemanticTabsProps"
+        },
+        "Collapsible": {
+          "$ref": "#/$defs/SemanticCollapsibleProps"
+        },
+        "Popover": {
+          "$ref": "#/$defs/SemanticPopoverProps"
+        },
+        "CodeEditor": {
+          "$ref": "#/$defs/SemanticCodeEditorProps"
+        },
+        "DataGrid": {
+          "$ref": "#/$defs/SemanticDataGridProps"
+        },
+        "SplitPane": {
+          "$ref": "#/$defs/SemanticSplitPaneProps"
+        },
+        "ErCanvas": {
+          "$ref": "#/$defs/SemanticErCanvasProps"
+        },
+        "MetricChart": {
+          "$ref": "#/$defs/SemanticMetricChartProps"
+        },
+        "BiChart": {
+          "$ref": "#/$defs/SemanticBiChartProps"
+        }
+      }
+    },
+    "SemanticPrimitiveKind": {
+      "enum": [
+        "Box",
+        "Stack",
+        "Grid",
+        "ScrollArea",
+        "Divider",
+        "Text",
+        "Badge",
+        "Card",
+        "Image",
+        "EmptyState",
+        "Table",
+        "Button",
+        "Input",
+        "Textarea",
+        "Select",
+        "Checkbox",
+        "Switch",
+        "Tabs",
+        "Collapsible",
+        "Popover",
+        "CodeEditor",
+        "DataGrid",
+        "SplitPane",
+        "ErCanvas",
+        "MetricChart",
+        "BiChart"
+      ]
+    },
+    "SemanticNode": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+              "maxLength": 80
+            },
+            "kind": {
+              "const": "text"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 131072
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "props"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+              "maxLength": 80
+            },
+            "kind": {
+              "$ref": "#/$defs/SemanticPrimitiveKind"
+            },
+            "props": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              }
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+                "maxLength": 80
+              },
+              "maxItems": 32,
+              "uniqueItems": true
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SemanticNode"
+              },
+              "maxItems": 4096
+            }
+          },
+          "additionalProperties": false,
+          "dependentSchemas": {
+            "kind": {
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Box"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticBoxProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Stack"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticStackProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Grid"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticGridProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "ScrollArea"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticScrollAreaProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "scroll",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Divider"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticDividerProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Text"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticTextProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Badge"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticBadgeProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": false,
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Card"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticCardProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Image"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticImageProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "EmptyState"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticEmptyStateProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "action"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Table"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticTableProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": false,
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Button"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticButtonProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "click",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Input"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticInputProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "change",
+                            "submit",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Textarea"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticTextareaProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "change",
+                            "select",
+                            "scroll",
+                            "submit",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Select"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticSelectProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "change",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Checkbox"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticCheckboxProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "change",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Switch"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticSwitchProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "change"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Tabs"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticTabsProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "change"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Collapsible"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticCollapsibleProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "openChange"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "Popover"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticPopoverProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "close"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "CodeEditor"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticCodeEditorProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "change",
+                            "selection",
+                            "execute",
+                            "format",
+                            "shortcut"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "DataGrid"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticDataGridProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "cellSelect",
+                            "cellDoubleClick",
+                            "cellEdit",
+                            "cellContextMenu",
+                            "cellCopy",
+                            "fkJump",
+                            "sortChange",
+                            "rowSelect",
+                            "shortcut"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "SplitPane"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticSplitPaneProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "resizeEnd"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "ErCanvas"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticErCanvasProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "tableClick",
+                            "tableDoubleClick",
+                            "exportSvg",
+                            "shortcut"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "MetricChart"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticMetricChartProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": false,
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "BiChart"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "props": {
+                        "$ref": "#/$defs/SemanticBiChartProps"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "enum": [
+                            "datumClick",
+                            "exportSvg",
+                            "exportPng",
+                            "shortcut"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "HostUiOpV2": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "parentId",
+            "index",
+            "node"
+          ],
+          "properties": {
+            "op": {
+              "const": "insert"
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+                  "maxLength": 80
+                },
+                {
+                  "const": "~"
+                }
+              ]
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4095
+            },
+            "node": {
+              "$ref": "#/$defs/SemanticNode"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "parentId",
+            "index"
+          ],
+          "properties": {
+            "op": {
+              "const": "remove"
+            },
+            "parentId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+                  "maxLength": 80
+                },
+                {
+                  "const": "~"
+                }
+              ]
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4095
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "nodeId",
+            "props"
+          ],
+          "properties": {
+            "op": {
+              "const": "replaceProps"
+            },
+            "nodeId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+              "maxLength": 80
+            },
+            "props": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              }
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+                "maxLength": 80
+              },
+              "maxItems": 32,
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "nodeId",
+            "text"
+          ],
+          "properties": {
+            "op": {
+              "const": "setText"
+            },
+            "nodeId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+              "maxLength": 80
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 131072
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HostUiUpdateV2": {
+      "type": "object",
+      "required": [
+        "kind",
+        "instanceId",
+        "sequence",
+        "ops"
+      ],
+      "properties": {
+        "kind": {
+          "const": "host-ui.v2.update"
+        },
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "acknowledgedEvent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HostUiOpV2"
+          },
+          "maxItems": 4096
         }
       },
       "additionalProperties": false

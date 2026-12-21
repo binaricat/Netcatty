@@ -125,7 +125,7 @@ function replaceCentralEntryMode(archive: Buffer, entryName: string, mode: numbe
 
 function manifest(overrides: Record<string, unknown> = {}) {
   return {
-    manifestVersion: 1,
+    manifestVersion: 1 as const,
     id: "com.example.package-test",
     name: "package-test",
     version: "1.0.0",
@@ -940,4 +940,17 @@ test("source hashing enforces its byte budget while reading", async (context) =>
 
   await assert.rejects(hashFile(filePath, 3), /source exceeds 3 bytes while reading/);
   assert.equal((await hashFile(filePath, 4)).size, 4);
+});
+
+test("semantic packages do not upgrade an explicitly older host", () => {
+  const semantic = manifest({
+    engines: { netcatty: ">=1.0.0", api: ">=0.2.0 <0.3.0" },
+    features: { required: ["views.host-drawn"] },
+  });
+  const legacy = { netcattyVersion: "1.4.0", apiVersion: "0.1.0-internal.1", features: ["views.host-drawn"] };
+  const host = { ...legacy, features: [...legacy.features, "views.host-drawn.v2"] };
+  assert.equal(checkPluginCompatibility(semantic, legacy).compatible, false);
+  assert.equal(checkPluginCompatibility(semantic, host).compatible, true);
+  assert.equal(checkPluginCompatibility(semantic, host).apiVersion, "0.2.0");
+  assert.equal(checkPluginCompatibility(manifest({}), host).apiVersion, legacy.apiVersion);
 });

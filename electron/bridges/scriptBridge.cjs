@@ -845,6 +845,12 @@ function registerHandlers(ipcMain) {
   ipcMain.handle("netcatty:script:recording:append-step", handleRecordingAppendStep);
 }
 
+function getRunSessionId(runId) {
+  if (typeof runId !== "string" || !runId) return null;
+  const run = runs.get(runId);
+  return typeof run?.sessionId === "string" && run.sessionId ? run.sessionId : null;
+}
+
 module.exports = {
   MAX_SCRIPT_RECORDING_STEPS,
   MAX_SCRIPT_RECORDING_BYTES,
@@ -854,4 +860,5 @@ module.exports = {
   removeSessionBuffer,
   releaseSessionResources,
   resolveStartupSeedText,
+  getRunSessionId,
 };

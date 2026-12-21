@@ -193,6 +193,7 @@ function registerProviderHandlers(ctx) {
   const BUILTIN_FETCH_HOSTS = new Set([
     "api.hualong.online",
     "api.zhenapi.ai",
+    "api.muteki.site",
     "api.openai.com",
     "api.anthropic.com",
     "generativelanguage.googleapis.com",

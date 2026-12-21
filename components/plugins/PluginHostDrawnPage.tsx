@@ -4,6 +4,7 @@ import { useHostDrawnPluginView } from '../../application/state/useHostDrawnPlug
 import { Button } from '../ui/button';
 import { PluginViewLoadingSurface } from './LazyPluginHostDrawnPage';
 import { PluginSettingsEntry } from './PluginSettingsEntry';
+import { SemanticSurfaceRenderer } from './SemanticSurfaceRenderer';
 import { PluginRemoteSurface } from './PluginRemoteSurface';
 
 export type PluginHostDrawnPageProps = Parameters<typeof useHostDrawnPluginView>[0] & {
@@ -60,7 +61,8 @@ function PluginHostDrawnPageSession({
   }
   const fullBleed = hasFullBleedChrome(view.tree);
   return <div className="relative isolate h-full min-h-0 w-full flex-1" data-plugin-view-slot={slotName} data-plugin-chrome={fullBleed ? 'full-bleed' : undefined}>
-    <PluginRemoteSurface key={`${props.viewId}:${props.version}:${props.slot}`} tree={view.tree} css={view.css} settled={view.settled} loadImage={view.loadImage} onEvent={view.sendEvent} />
+    {view.semantic ? <SemanticSurfaceRenderer key={`${props.viewId}:${props.version}:${props.slot}`} nodes={view.semantic} settled={view.settled} loadImage={view.loadImage} onEvent={view.sendEvent} />
+      : <PluginRemoteSurface key={`${props.viewId}:${props.version}:${props.slot}`} tree={view.tree} css={view.css} settled={view.settled} loadImage={view.loadImage} onEvent={view.sendEvent} />}
     {!fullBleed && (
       <div className="absolute right-3 top-3 z-10" data-plugin-settings-entry="">
         <PluginSettingsEntry key={`${props.pluginId}:${props.version}`} pluginId={props.pluginId} />
