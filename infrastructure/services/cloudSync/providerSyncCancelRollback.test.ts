@@ -1809,17 +1809,25 @@ test("reconcilePendingCancellationRollbackImpl selects rollback snapshot by save
   const windowA = makeWindow();
   const windowB = makeWindow();
 
-  // 1. Original valid baseline @ 100 is persisted; Window B snapshots it.
+  // 1. Original valid baseline @ 100 is persisted; Window A writes a DIFFERENT
+  //    unapplied baseline also @ 100, then rolls it back to original100 so
+  //    snapshot history contains [unappliedA@100, original@100] while the live
+  //    baseline is original100.
   await saveSyncBaseImpl.call(windowA as never, original100, "github");
   const prevBaseForB = await readSyncBaseStrict(windowB as never, "github");
   assert.deepEqual(prevBaseForB?.hosts, original100.hosts);
 
-  // 2. Window A overwrites with a DIFFERENT unapplied baseline also @ 100,
-  //    then Window B writes 200 (so snapshot history is [unappliedA@100, original@100]).
   await saveSyncBaseImpl.call(windowA as never, unappliedA100, "github");
+  await rollbackCancelledProviderBaseImpl.call(windowA as never, {
+    provider: "github",
+    prevBase: original100,
+    writtenBase: unappliedA100,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
   await saveSyncBaseImpl.call(windowB as never, cancelledB200, "github");
 
-  // 3. Window B locks and defers rollback with prevBase = original100 (bound to original's writeTag).
+  // 2. Window B locks and defers rollback with prevBase = original100 (bound to original's writeTag).
   windowB.state.securityState = "LOCKED";
   windowB.state.unlockedKey = null;
   await rollbackCancelledProviderBaseImpl.call(windowB as never, {
@@ -1842,6 +1850,76 @@ test("reconcilePendingCancellationRollbackImpl selects rollback snapshot by save
     "must restore original100 matched by writeTag rather than unappliedA100 sharing syncedAt=100",
   );
   assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
+});
+
+test("rollbackCancelledProviderBaseImpl restores the actual replaced predecessor when an overlapping rollback finished before our write", async (t) => {
+  const { readSyncBaseStrict, saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const original100 = { ...payload("original-100"), syncedAt: 100 };
+  const unappliedA200 = { ...payload("unapplied-a-200"), syncedAt: 200 };
+  const cancelledB300 = { ...payload("cancelled-b-300"), syncedAt: 300 };
+  const connection = { provider: "github", status: "connected", resourceId: "gist-1" };
+  const kvStore = new Map<string, unknown>();
+
+  const makeWindow = () => ({
+    state: {
+      securityState: "UNLOCKED",
+      unlockedKey: { derivedKey },
+      providers: { github: connection },
+    },
+    clearSyncAnchor: () => {},
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    syncSnapshotsKey: (provider: string) => "snaps:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+  });
+
+  const windowA = makeWindow();
+  const windowB = makeWindow();
+
+  // 1. Original 100 saved; Window A writes unapplied 200; Window B snapshots stale 200.
+  await saveSyncBaseImpl.call(windowA as never, original100, "github");
+  await saveSyncBaseImpl.call(windowA as never, unappliedA200, "github");
+  const stalePrevForB = await readSyncBaseStrict(windowB as never, "github");
+  assert.equal(stalePrevForB?.syncedAt, 200);
+
+  // 2. Window A finishes rolling back 200 -> original 100 BEFORE Window B writes 300.
+  const rollbackA = await rollbackCancelledProviderBaseImpl.call(windowA as never, {
+    provider: "github",
+    prevBase: original100,
+    writtenBase: unappliedA200,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
+  assert.deepEqual(rollbackA, { ok: true });
+
+  // 3. Window B writes 300 (actually replacing original100), then cancels and rolls back.
+  await saveSyncBaseImpl.call(windowB as never, cancelledB300, "github");
+  const rollbackB = await rollbackCancelledProviderBaseImpl.call(windowB as never, {
+    provider: "github",
+    prevBase: stalePrevForB,
+    writtenBase: cancelledB300,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
+  assert.deepEqual(rollbackB, { ok: true });
+
+  // Must restore original100 (the predecessor B actually replaced), NOT stale unappliedA200!
+  const finalBase = await loadSyncBaseImpl.call(windowB as never, "github");
+  assert.equal(finalBase?.syncedAt, 100);
+  assert.deepEqual(finalBase?.hosts, original100.hosts);
 });
 
 

@@ -125,6 +125,30 @@ const readSyncBaseRawRecords = new WeakMap<
   SyncPayload,
   Map<string, { encoded: string; key: CryptoKey }>
 >();
+const replacedSyncBasePredecessors = new WeakMap<
+  SyncPayload,
+  Map<string, { encoded: string | null; payload: SyncPayload | null; key: CryptoKey }>
+>();
+
+function recordReplacedSyncBasePredecessor(
+  writtenPayload: SyncPayload,
+  provider: CloudProvider | undefined,
+  predecessor: { encoded: string | null; payload: SyncPayload | null; key: CryptoKey },
+): void {
+  let byProvider = replacedSyncBasePredecessors.get(writtenPayload);
+  if (!byProvider) {
+    byProvider = new Map();
+    replacedSyncBasePredecessors.set(writtenPayload, byProvider);
+  }
+  byProvider.set(provider ?? '', predecessor);
+}
+
+function getReplacedSyncBasePredecessor(
+  writtenPayload: SyncPayload,
+  provider: CloudProvider | undefined,
+): { encoded: string | null; payload: SyncPayload | null; key: CryptoKey } | undefined {
+  return replacedSyncBasePredecessors.get(writtenPayload)?.get(provider ?? '');
+}
 
 function recordReadSyncBaseRaw(
   payload: SyncPayload,
@@ -659,12 +683,18 @@ export async function rollbackCancelledProviderBaseImpl(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const {
     provider,
-    prevBase,
     writtenBase,
     initialConnection,
     resourceId,
     anchorCleanupPending,
   } = params;
+  // Prefer the actual predecessor replaced when `writtenBase` was committed so
+  // an overlapping peer rollback that completed before our write is never
+  // overwritten by a stale pre-upload snapshot.
+  const replacedPredecessor = getReplacedSyncBasePredecessor(writtenBase, provider);
+  const prevBase = replacedPredecessor !== undefined
+    ? (replacedPredecessor.encoded === null ? null : (replacedPredecessor.payload ?? params.prevBase))
+    : params.prevBase;
   const writtenWriteTag = params.writtenWriteTag ?? getWrittenSyncBaseTag(writtenBase, provider);
   const matchesRollback = () => isSameProviderForRollback(
     this.state.providers[provider],
@@ -2717,9 +2747,13 @@ export async function saveSyncBaseImpl(this: any,
       expected: base.idb,
       value: encryptedBase,
     }];
+    let replacedPreviousPayload: SyncPayload | null = null;
     if (base.encoded !== null && typeof this.syncSnapshotsKey === 'function') {
       const history = await readSyncBlobForSave(this, this.syncSnapshotsKey(provider));
       const previous = await decryptLocalStorageValue<SyncPayload>(base.encoded, key);
+      replacedPreviousPayload = previous;
+      recordReadSyncBaseRaw(previous, provider, base.encoded, key);
+      recordWrittenSyncBaseTag(previous, provider, base.encoded);
       const snapshots = history.encoded === null
         ? []
         : await decryptLocalStorageValue<SyncSnapshotEntry[]>(history.encoded, key);
@@ -2750,6 +2784,11 @@ export async function saveSyncBaseImpl(this: any,
       }
     });
     recordWrittenSyncBaseTag(payload, provider, encryptedBase);
+    recordReplacedSyncBasePredecessor(payload, provider, {
+      encoded: base.encoded,
+      payload: replacedPreviousPayload,
+      key,
+    });
     for (const source of sources) {
       // Only reclaim the exact legacy copy incorporated into this commit.
       if (source.legacy === null || source.legacy !== source.encoded) continue;

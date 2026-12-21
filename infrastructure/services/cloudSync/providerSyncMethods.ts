@@ -595,6 +595,10 @@ export async function syncToProviderImpl(this: any,
               error: msg,
             };
           }
+          assertSyncSecurityGeneration(this, syncSecurityGeneration);
+          if (runSignal?.aborted) {
+            throw runSignal.reason ?? createSyncCancelledError();
+          }
           baseForConflict = base;
           mergeBaseForRollback = base;
           const localHealed = healPoisonedSecretsForMerge(payload, remotePayload, base);
