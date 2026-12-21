@@ -207,7 +207,10 @@ export function collectBodyTextRanges(
 }
 
 export function clearChatSearchHighlights(ownerEl?: HTMLElement | null): void {
-  if (ownerEl) {
+  if (arguments.length > 0) {
+    // An explicit null/undefined owner means the caller's container is not
+    // mounted (e.g. an empty chat list); never fall through to global clear.
+    if (!ownerEl) return;
     if (!highlightsByContainer.delete(ownerEl)) return;
   } else {
     highlightsByContainer.clear();

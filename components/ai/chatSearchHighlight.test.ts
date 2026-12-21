@@ -107,6 +107,11 @@ test('applyChatSearchHighlights preserves foreground container budget when anoth
   );
   assert.equal(activeHighlight.ranges.length, 2, 'both containers active ranges must be preserved');
 
+  // Clearing an explicit null owner (e.g. an empty chat list) must not clear other containers.
+  clearChatSearchHighlights(null);
+  assert.equal(registry.get(CHAT_SEARCH_HIGHLIGHT_NAME)?.ranges.length, MAX_CHAT_SEARCH_DOM_RANGES + 1);
+  assert.equal(registry.get(CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME)?.ranges.length, 2);
+
   // Clearing container A leaves container B intact.
   clearChatSearchHighlights(containerA);
   assert.equal(registry.get(CHAT_SEARCH_HIGHLIGHT_NAME)?.ranges.length, 1);

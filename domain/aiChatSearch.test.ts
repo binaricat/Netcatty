@@ -177,3 +177,15 @@ test('findChatDialogueMatches preserves inline and fenced code literals during M
   assert.equal(findChatDialogueMatches(messages, '[a](b)').matches.length, 1);
   assert.equal(findChatDialogueMatches(messages, '# keep comment').matches.length, 1);
 });
+
+test('findChatDialogueMatches handles repeated unterminated link destinations in linear time', () => {
+  const pathological = '[x]('.repeat(16_000) + ' needle';
+  const start = performance.now();
+  const result = findChatDialogueMatches(
+    [makeMsg({ id: 'a1', role: 'assistant', content: pathological })],
+    'needle',
+  );
+  const elapsedMs = performance.now() - start;
+  assert.equal(result.matches.length, 1);
+  assert.ok(elapsedMs < 250, `Expected linear-time normalization (<250ms), got ${elapsedMs.toFixed(1)}ms`);
+});

@@ -39,6 +39,10 @@ function stripMarkdownLinksLinear(input: string): string {
   const len = input.length;
   const out: string[] = [];
   let i = 0;
+  // Monotonic per-line high-water marks for failed closing-delimiter scans so
+  // repeated unterminated `[x](` or `[x][` sequences never rescan the same line.
+  let noCloseParenUntil = -1;
+  let noCloseBracketUntil = -1;
 
   while (i < len) {
     const isImage = input[i] === '!' && i + 1 < len && input[i + 1] === '[';
@@ -73,17 +77,29 @@ function stripMarkdownLinksLinear(input: string): string {
     const nextCh = input[closeBracket + 1];
     if (nextCh === '(' || nextCh === '[') {
       const closingChar = nextCh === '(' ? ')' : ']';
+      const scanStart = closeBracket + 2;
+      const knownMissingUntil = nextCh === '(' ? noCloseParenUntil : noCloseBracketUntil;
       let closeTarget = -1;
-      for (let k = closeBracket + 2; k < len; k += 1) {
-        const ch = input[k];
-        if (ch === '\\' && k + 1 < len) {
-          k += 1;
-          continue;
+      if (scanStart >= knownMissingUntil) {
+        let k = scanStart;
+        for (; k < len; k += 1) {
+          const ch = input[k];
+          if (ch === '\\' && k + 1 < len) {
+            k += 1;
+            continue;
+          }
+          if (ch === '\n' || ch === '\r') break;
+          if (ch === closingChar) {
+            closeTarget = k;
+            break;
+          }
         }
-        if (ch === '\n' || ch === '\r') break;
-        if (ch === closingChar) {
-          closeTarget = k;
-          break;
+        if (closeTarget === -1) {
+          if (nextCh === '(') {
+            noCloseParenUntil = k;
+          } else {
+            noCloseBracketUntil = k;
+          }
         }
       }
       if (closeTarget !== -1) {

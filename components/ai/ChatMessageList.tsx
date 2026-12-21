@@ -490,6 +490,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   }, []);
 
   const messageListRootRef = useRef<HTMLDivElement>(null);
+  const registeredSearchRootRef = useRef<HTMLElement | null>(null);
   const conversationScrollElRef = useRef<HTMLElement | null>(null);
   const lastSearchScrollTokenRef = useRef<number>(-1);
 
@@ -502,9 +503,16 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   useEffect(() => {
     const rootEl = messageListRootRef.current;
     if (!searchState || !searchState.query.trim()) {
-      clearChatSearchHighlights(rootEl);
+      const ownedRoot = rootEl ?? registeredSearchRootRef.current;
+      if (ownedRoot) {
+        clearChatSearchHighlights(ownedRoot);
+        registeredSearchRootRef.current = null;
+      }
       lastSearchScrollTokenRef.current = -1;
       return;
+    }
+    if (rootEl) {
+      registeredSearchRootRef.current = rootEl;
     }
 
     const activeMatch = searchState.activeMatch;
@@ -554,9 +562,12 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   }, [displayedMessages, searchState]);
 
   useEffect(() => {
-    const rootEl = messageListRootRef.current;
     return () => {
-      clearChatSearchHighlights(rootEl);
+      const ownedRoot = registeredSearchRootRef.current;
+      if (ownedRoot) {
+        clearChatSearchHighlights(ownedRoot);
+        registeredSearchRootRef.current = null;
+      }
     };
   }, []);
 
