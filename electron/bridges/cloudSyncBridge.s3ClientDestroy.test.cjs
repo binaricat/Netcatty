@@ -295,3 +295,48 @@ test("S3 delete destroys client once on 500 server error", async (t) => {
   await assert.rejects(() => s3Delete(null, { config }), /S3 delete failed/);
   spy.assertSingleClientDestroyedOnce();
 });
+
+test("S3 download times out on a stalled body but allows ongoing progress", async (t) => {
+  let keepSending = false;
+  const { config } = await startMockS3Server(t, (_req, res) => {
+    res.writeHead(200);
+    res.write('{"payload":"');
+    const finish = setTimeout(() => res.end('ok"}'), 600);
+    const progress = keepSending && setInterval(() => res.write("x"), 40);
+    res.on("close", () => {
+      clearTimeout(finish);
+      clearInterval(progress);
+    });
+  });
+
+  // Shorten only the response inactivity timer, leaving SDK request setup
+  // and real client/server sockets intact.
+  const setTimeoutOnBody = http.IncomingMessage.prototype.setTimeout;
+  t.mock.method(http.IncomingMessage.prototype, "setTimeout", function (ms, cb) {
+    return setTimeoutOnBody.call(this, ms === 120_000 ? 250 : ms, cb);
+  });
+
+  await assert.rejects(s3Download(null, { config }), /timed out/i);
+  keepSending = true;
+  const result = await s3Download(null, { config });
+  assert.match(result.syncedFile.payload, /^x+ok$/);
+});
+
+test("S3 applies connect and idle timeouts before response headers", async (t) => {
+  const { buildS3Client } = require("./cloudSyncBridge.cjs");
+  const { HeadObjectCommand } = require("@aws-sdk/client-s3");
+  const { config } = await startMockS3Server(t, (_req, res) => {
+    const finish = setTimeout(() => res.end(), 1200);
+    res.on("close", () => clearTimeout(finish));
+  });
+  const client = await buildS3Client(config);
+  t.after(() => client.destroy());
+  const opts = await client.config.requestHandler.configProvider;
+  assert.equal(opts.connectionTimeout, 15_000);
+  assert.equal(opts.socketTimeout, 120_000);
+  opts.socketTimeout = 250;
+  await assert.rejects(
+    client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: "test" })),
+    /inactivity/i,
+  );
+});
