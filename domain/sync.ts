@@ -564,6 +564,8 @@ export interface SyncSnapshotEntry {
   provider?: CloudProvider;
   /** Exact ciphertext write tag of the snapshotted baseline for unambiguous rollback selection. */
   writeTag?: string;
+  /** Original encrypted baseline for delayed cancellation by another window. */
+  encodedBase?: string;
   payload: SyncPayload;
 }
 

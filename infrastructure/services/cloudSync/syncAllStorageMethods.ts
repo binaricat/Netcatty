@@ -1268,7 +1268,19 @@ export async function reconcilePendingCancellationRollbackImpl(
         // awaiting loadSyncSnapshots so a newer baseline committed by a peer
         // window during the await is never overwritten.
         try {
-          const encryptedPrev = await encryptLocalStorageValue(matchingSnapshot.payload, key);
+          // A live window may still own this write without a persisted marker.
+          // Keep its original identity if the snapshot still uses the current key.
+          let original: string | undefined;
+          const encoded = matchingSnapshot.encodedBase;
+          if (encoded && matchingSnapshot.writeTag && syncBaseWriteTag(encoded) === matchingSnapshot.writeTag) {
+            try {
+              const previous = await decryptLocalStorageValue<SyncPayload>(encoded, key);
+              if (cloudSyncPayloadsEqual(previous, matchingSnapshot.payload)) original = encoded;
+            } catch {
+              // A key rotation can leave the nested ciphertext unreadable.
+            }
+          }
+          const encryptedPrev = original ?? await encryptLocalStorageValue(matchingSnapshot.payload, key);
           const restoredWriteTag = syncBaseWriteTag(encryptedPrev);
           const rebindPlan = await prepareAtomicAncestorRebind(
             this,
@@ -2819,7 +2831,7 @@ export async function saveSyncBaseImpl(this: any,
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
         timestamp: Date.now(),
         ...(provider ? { provider } : {}),
-        ...(prevWriteTag ? { writeTag: prevWriteTag } : {}),
+        ...(prevWriteTag ? { writeTag: prevWriteTag, encodedBase: base.encoded } : {}),
         payload: previous,
       };
       sources.push(history);
