@@ -8,6 +8,7 @@ import {
   STORAGE_KEY_AUTO_UPDATE_ENABLED,
   STORAGE_KEY_COLOR,
   STORAGE_KEY_CUSTOM_CSS,
+  STORAGE_KEY_UI_ELEMENT_SIZING,
   STORAGE_KEY_CUSTOM_KEY_BINDINGS,
   STORAGE_KEY_EDITOR_WORD_WRAP,
   STORAGE_KEY_GLOBAL_HOTKEY_ENABLED,
@@ -82,6 +83,7 @@ interface UseSettingsIpcSyncParams {
   enabled?: boolean;
   syncAppearanceFromStorage: (incoming?: AppearanceSyncEvent) => void;
   syncCustomCssFromStorage: () => void;
+  syncUiElementSizingFromStorage: () => void;
   setUiLanguage: (lang: UILanguage) => void;
   setUiFontFamilyId: (fontId: string) => void;
   setTerminalThemeId: (themeId: string) => void;
@@ -133,6 +135,7 @@ export function useSettingsIpcSync({
   enabled = true,
   syncAppearanceFromStorage,
   syncCustomCssFromStorage,
+  syncUiElementSizingFromStorage,
   setUiLanguage,
   setUiFontFamilyId,
   setTerminalThemeId,
@@ -203,6 +206,9 @@ export function useSettingsIpcSync({
       }
       if (key === STORAGE_KEY_CUSTOM_CSS && typeof value === 'string') {
         syncCustomCssFromStorage();
+      }
+      if (key === STORAGE_KEY_UI_ELEMENT_SIZING) {
+        syncUiElementSizingFromStorage();
       }
       if (key === STORAGE_KEY_UI_FONT_FAMILY && typeof value === 'string') {
         if (isValidUiFontId(value)) {
@@ -424,6 +430,7 @@ export function useSettingsIpcSync({
     setWorkspaceFocusStyleState,
     syncAppearanceFromStorage,
     syncCustomCssFromStorage,
+    syncUiElementSizingFromStorage,
   ]);
 
 

@@ -1,0 +1,69 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_UI_ELEMENT_SIZING,
+  areUIElementSizingSettingsEqual,
+  buildUIElementSizingCss,
+  isDefaultUIElementSizing,
+  normalizeUIElementSizingSettings,
+} from './uiElementSizing.ts';
+
+test('normalizeUIElementSizingSettings clamps out-of-range values and falls back on invalid inputs', () => {
+  assert.deepEqual(normalizeUIElementSizingSettings(null), DEFAULT_UI_ELEMENT_SIZING);
+  assert.deepEqual(
+    normalizeUIElementSizingSettings({
+      topTabFontSize: 99,
+      topTabHeight: 5,
+      topTabIconSize: 20.4,
+      hostTreeFontSize: 'bad',
+      aiChatFontSize: 16,
+    }),
+    {
+      topTabFontSize: 18,
+      topTabHeight: 28,
+      topTabIconSize: 20,
+      hostTreeFontSize: 12,
+      aiChatFontSize: 16,
+    },
+  );
+  assert.equal(isDefaultUIElementSizing(DEFAULT_UI_ELEMENT_SIZING), true);
+  assert.equal(
+    areUIElementSizingSettingsEqual(DEFAULT_UI_ELEMENT_SIZING, {
+      ...DEFAULT_UI_ELEMENT_SIZING,
+      topTabFontSize: 14,
+    }),
+    false,
+  );
+});
+
+test('buildUIElementSizingCss returns empty string when all settings are default', () => {
+  assert.equal(buildUIElementSizingCss(DEFAULT_UI_ELEMENT_SIZING), '');
+});
+
+test('buildUIElementSizingCss automatically expands tab height and toolbar row when only font or icon size increases', () => {
+  const css = buildUIElementSizingCss({
+    ...DEFAULT_UI_ELEMENT_SIZING,
+    topTabFontSize: 16,
+  });
+  assert.match(css, /\[data-section="top-tabs-toolbar-row"\]/);
+  // Effective tab height >= 16 + 14 = 30px, toolbar row = 38px
+  assert.match(css, /height: 30px !important;/);
+  assert.match(css, /height: 38px !important;/);
+  assert.match(css, /font-size: 16px !important;/);
+  assert.match(css, /\.h-4\.w-4/);
+  assert.doesNotMatch(css, /terminal-host-tree-sidebar/);
+  assert.doesNotMatch(css, /\.ai-chat-message-content/);
+});
+
+test('buildUIElementSizingCss emits host tree and AI chat rules independently without touching settings or terminal', () => {
+  const css = buildUIElementSizingCss({
+    ...DEFAULT_UI_ELEMENT_SIZING,
+    hostTreeFontSize: 15,
+    aiChatFontSize: 16,
+  });
+  assert.doesNotMatch(css, /top-tabs/);
+  assert.match(css, /\[data-section="terminal-host-tree-sidebar"\] \[data-section="terminal-host-tree-sidebar-row"\]/);
+  assert.match(css, /font-size: 15px !important;/);
+  assert.match(css, /\.ai-chat-message-content/);
+  assert.match(css, /font-size: 16px !important;/);
+});

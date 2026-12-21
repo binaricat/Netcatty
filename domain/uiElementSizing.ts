@@ -1,0 +1,152 @@
+/**
+ * Device-local interface element sizing settings.
+ *
+ * Scoped strictly to targeted main-window chrome (top tab bar, terminal host
+ * tree sidebar, and AI chat replies) so users can enlarge frequently read UI
+ * elements per display without affecting the Settings window, terminal canvas,
+ * or cloud-synced `terminalFontSize`.
+ */
+
+export interface UIElementSizingSettings {
+  topTabFontSize: number;
+  topTabHeight: number;
+  topTabIconSize: number;
+  hostTreeFontSize: number;
+  aiChatFontSize: number;
+}
+
+export const UI_ELEMENT_SIZING_LIMITS = {
+  topTabFontSize: { min: 12, max: 18, default: 12 },
+  topTabHeight: { min: 28, max: 44, default: 28 },
+  topTabIconSize: { min: 14, max: 24, default: 14 },
+  hostTreeFontSize: { min: 12, max: 18, default: 12 },
+  aiChatFontSize: { min: 12, max: 18, default: 13 },
+} as const;
+
+export const DEFAULT_UI_ELEMENT_SIZING: UIElementSizingSettings = {
+  topTabFontSize: UI_ELEMENT_SIZING_LIMITS.topTabFontSize.default,
+  topTabHeight: UI_ELEMENT_SIZING_LIMITS.topTabHeight.default,
+  topTabIconSize: UI_ELEMENT_SIZING_LIMITS.topTabIconSize.default,
+  hostTreeFontSize: UI_ELEMENT_SIZING_LIMITS.hostTreeFontSize.default,
+  aiChatFontSize: UI_ELEMENT_SIZING_LIMITS.aiChatFontSize.default,
+};
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+export function normalizeUIElementSizingSettings(raw: unknown): UIElementSizingSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_UI_ELEMENT_SIZING };
+  }
+  const record = raw as Partial<Record<keyof UIElementSizingSettings, unknown>>;
+  return {
+    topTabFontSize: clampInt(
+      record.topTabFontSize,
+      UI_ELEMENT_SIZING_LIMITS.topTabFontSize.min,
+      UI_ELEMENT_SIZING_LIMITS.topTabFontSize.max,
+      DEFAULT_UI_ELEMENT_SIZING.topTabFontSize,
+    ),
+    topTabHeight: clampInt(
+      record.topTabHeight,
+      UI_ELEMENT_SIZING_LIMITS.topTabHeight.min,
+      UI_ELEMENT_SIZING_LIMITS.topTabHeight.max,
+      DEFAULT_UI_ELEMENT_SIZING.topTabHeight,
+    ),
+    topTabIconSize: clampInt(
+      record.topTabIconSize,
+      UI_ELEMENT_SIZING_LIMITS.topTabIconSize.min,
+      UI_ELEMENT_SIZING_LIMITS.topTabIconSize.max,
+      DEFAULT_UI_ELEMENT_SIZING.topTabIconSize,
+    ),
+    hostTreeFontSize: clampInt(
+      record.hostTreeFontSize,
+      UI_ELEMENT_SIZING_LIMITS.hostTreeFontSize.min,
+      UI_ELEMENT_SIZING_LIMITS.hostTreeFontSize.max,
+      DEFAULT_UI_ELEMENT_SIZING.hostTreeFontSize,
+    ),
+    aiChatFontSize: clampInt(
+      record.aiChatFontSize,
+      UI_ELEMENT_SIZING_LIMITS.aiChatFontSize.min,
+      UI_ELEMENT_SIZING_LIMITS.aiChatFontSize.max,
+      DEFAULT_UI_ELEMENT_SIZING.aiChatFontSize,
+    ),
+  };
+}
+
+export function areUIElementSizingSettingsEqual(
+  a: UIElementSizingSettings,
+  b: UIElementSizingSettings,
+): boolean {
+  return (
+    a.topTabFontSize === b.topTabFontSize
+    && a.topTabHeight === b.topTabHeight
+    && a.topTabIconSize === b.topTabIconSize
+    && a.hostTreeFontSize === b.hostTreeFontSize
+    && a.aiChatFontSize === b.aiChatFontSize
+  );
+}
+
+export function isDefaultUIElementSizing(settings: UIElementSizingSettings): boolean {
+  return areUIElementSizingSettingsEqual(settings, DEFAULT_UI_ELEMENT_SIZING);
+}
+
+/**
+ * Build scoped CSS overrides for non-default UI element sizing settings.
+ * Returns an empty string when all values are at their defaults so default
+ * layouts incur zero style overrides.
+ */
+export function buildUIElementSizingCss(rawSettings: UIElementSizingSettings): string {
+  const s = normalizeUIElementSizingSettings(rawSettings);
+  if (isDefaultUIElementSizing(s)) return '';
+
+  const blocks: string[] = [];
+
+  const topTabsCustomized = (
+    s.topTabFontSize !== DEFAULT_UI_ELEMENT_SIZING.topTabFontSize
+    || s.topTabHeight !== DEFAULT_UI_ELEMENT_SIZING.topTabHeight
+    || s.topTabIconSize !== DEFAULT_UI_ELEMENT_SIZING.topTabIconSize
+  );
+
+  if (topTabsCustomized) {
+    // Automatically ensure tab height and toolbar row height accommodate larger
+    // font or icon sizes so users do not have to manually coordinate multiple
+    // sliders to prevent clipping.
+    const effectiveTabHeight = Math.min(
+      48,
+      Math.max(s.topTabHeight, s.topTabFontSize + 14, s.topTabIconSize + 10),
+    );
+    const toolbarRowHeight = effectiveTabHeight + 8;
+    const buttonSize = Math.max(28, effectiveTabHeight - 2);
+    const iconBoxSize = Math.max(16, s.topTabIconSize + 2);
+    const innerGlyphSize = Math.max(10, Math.round(iconBoxSize * 0.68));
+    const maxTabWidth = Math.round(240 + Math.max(0, s.topTabFontSize - 12) * 10);
+
+    blocks.push(
+      `[data-section="top-tabs-toolbar-row"] {\n  height: ${toolbarRowHeight}px !important;\n}`,
+      `[data-section="top-tabs"] .netcatty-tab {\n  height: ${effectiveTabHeight}px !important;\n  font-size: ${s.topTabFontSize}px !important;\n  max-width: ${maxTabWidth}px !important;\n}`,
+      `[data-section="top-tabs"] .netcatty-tab .h-4.w-4 {\n  width: ${iconBoxSize}px !important;\n  height: ${iconBoxSize}px !important;\n}`,
+      `[data-section="top-tabs"] .netcatty-tab .h-2\\.5.w-2\\.5 {\n  width: ${innerGlyphSize}px !important;\n  height: ${innerGlyphSize}px !important;\n}`,
+      `[data-section="top-tabs"] .netcatty-tab > svg,\n[data-section="top-tabs"] .netcatty-tab > div > svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
+      `[data-section="top-tabs"] button {\n  height: ${buttonSize}px !important;\n  min-width: ${buttonSize}px !important;\n}`,
+      `[data-section="top-tabs"] button svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
+    );
+  }
+
+  if (s.hostTreeFontSize !== DEFAULT_UI_ELEMENT_SIZING.hostTreeFontSize) {
+    const rowMinHeight = Math.max(28, s.hostTreeFontSize + 14);
+    blocks.push(
+      `[data-section="terminal-host-tree-sidebar"] [data-section="terminal-host-tree-sidebar-row"] {\n  font-size: ${s.hostTreeFontSize}px !important;\n  min-height: ${rowMinHeight}px !important;\n}`,
+    );
+  }
+
+  if (s.aiChatFontSize !== DEFAULT_UI_ELEMENT_SIZING.aiChatFontSize) {
+    blocks.push(
+      `.ai-chat-message-content {\n  font-size: ${s.aiChatFontSize}px !important;\n}`,
+    );
+  }
+
+  return blocks.join('\n\n');
+}
