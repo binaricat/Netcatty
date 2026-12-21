@@ -53,22 +53,37 @@ export function shouldDeferKeyDownForImeTextInput(
 
 /**
  * Linux IMEs (fcitx + Sogou/Pinyin with inline preedit off) commit the
- * highlighted candidate when digit 1-9 is pressed, but Chromium dispatches the
- * raw digit keydown (keyCode 50, not 229) first (#6036). xterm sends "2" and
- * preventDefaults, so the browser drops the IME's Char event and the candidate
- * is lost. Defer the digit like punctuation: insertText then commits the
- * candidate (the IME's keypress is blocked by the deferred physical code) and
- * keyup flushes the raw digit when no commit follows. Digits are only deferred
- * on Linux so macOS/Windows digit entry keeps its keydown latency.
+ * highlighted candidate when digit 1-9 or Space is pressed, but Chromium
+ * dispatches the raw keydown first (#6036). For digits xterm sends "2" and
+ * preventDefaults; for Space the same happens whenever a Kitty keyboard
+ * protocol is active (a TUI such as herdr negotiates flags=7): Netcatty's own
+ * encoder turns Space into CSI-u under report-all, and xterm's native Kitty
+ * evaluator (used when that setting is off) sends Space straight from the
+ * keydown for any non-zero flag set. Either way the browser then drops the
+ * IME's Char event and the candidate is lost. Defer the key like punctuation:
+ * insertText then commits the candidate (the IME's keypress is blocked by the
+ * deferred physical code) and keyup flushes the raw key when no commit follows.
+ * Digits are deferred on Linux only, and Space only on Linux when a Kitty path
+ * would otherwise consume its keydown, so macOS/Windows entry and plain-shell
+ * spaces keep their keydown latency.
  */
 export function shouldDeferCandidateSelectionKeyDownForLinuxIme(
   event: ImeTextInputKeyEvent,
   isLinux: boolean,
+  kittyConsumesSpaceKeyDown = false,
 ): boolean {
   if (!isLinux) return false;
   if (event.type !== undefined && event.type !== "keydown") return false;
   if (event.isComposing === true || event.keyCode === 229) return false;
   if (event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (
+    kittyConsumesSpaceKeyDown &&
+    !event.shiftKey &&
+    event.key === " " &&
+    (event.code === undefined || event.code === "Space")
+  ) {
+    return true;
+  }
   return /^[1-9]$/.test(event.key) ||
     (event.code !== undefined && /^(?:Digit|Numpad)[1-9]$/.test(event.code));
 }
@@ -220,6 +235,11 @@ export function isAsciiDigitKey(key: string): boolean {
   return ASCII_DIGIT_RE.test(key);
 }
 
+/** Space, which Linux IMEs also use to confirm the first candidate. */
+export function isSpaceKey(key: string): boolean {
+  return key === " ";
+}
+
 /**
  * True when insertText kept the deferred ASCII key (no CJK remap).
  * Those commits must not use Kitty composition encoding — under report-all
@@ -230,6 +250,10 @@ export function isUnchangedDeferredImeTextInput(
   text: string,
 ): boolean {
   return deferredKey != null &&
-    (isAsciiPunctuationKey(deferredKey) || isAsciiDigitKey(deferredKey)) &&
+    (
+      isAsciiPunctuationKey(deferredKey) ||
+      isAsciiDigitKey(deferredKey) ||
+      isSpaceKey(deferredKey)
+    ) &&
     text === deferredKey;
 }

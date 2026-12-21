@@ -2783,10 +2783,18 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     // so the input listener can commit the real glyph.
     // Linux fcitx candidate selection by digit 1-9 has the same shape: the raw
     // digit keydown precedes the commit, and letting xterm send it drops the
-    // candidate (#6036).
+    // candidate (#6036). Space confirms the first candidate too, and in a TUI
+    // with a Kitty keyboard protocol active its keydown is encoded/sent and
+    // preventDefaulted below (Netcatty's encoder under report-all, or xterm's
+    // native Kitty evaluator for any non-zero flag set) unless deferred first.
     if (
       shouldDeferKeyDownForImeTextInput(e) ||
-      shouldDeferCandidateSelectionKeyDownForLinuxIme(e, platform === "linux")
+      shouldDeferCandidateSelectionKeyDownForLinuxIme(
+        e,
+        platform === "linux",
+        kittySequenceForKeyDown !== null ||
+          readNativeKittyKeyboardFlags(term) > 0,
+      )
     ) {
       armImeTextInputDeferral(e);
       return false;
