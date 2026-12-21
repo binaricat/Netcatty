@@ -860,10 +860,72 @@ index 9f33c02..9751164 100644
        if (names !== undefined) {
          sftp._debug && sftp._debug(
 diff --git a/node_modules/ssh2/lib/protocol/constants.js b/node_modules/ssh2/lib/protocol/constants.js
-index ad77592..03ab33b 100644
+index ad77592..4ff49a3 100644
 --- a/node_modules/ssh2/lib/protocol/constants.js
 +++ b/node_modules/ssh2/lib/protocol/constants.js
-@@ -71,14 +71,37 @@ const DEFAULT_SERVER_HOST_KEY = [
+@@ -32,6 +32,50 @@ const curve25519Supported = (typeof crypto.diffieHellman === 'function'
+                              && typeof crypto.generateKeyPairSync === 'function'
+                              && typeof crypto.createPublicKey === 'function');
+
++const MLKEM768_SPKI_HEADER = Buffer.from(
++  '308204b2300b0609608648016503040402038204a100',
++  'hex'
++);
++const MLKEM768_PUBLIC_KEY_LEN = 1184;
++const MLKEM768_CIPHERTEXT_LEN = 1088;
++const MLKEM768_SHARED_SECRET_LEN = 32;
++
++const mlkem768Supported = (() => {
++  if (!curve25519Supported
++      || typeof crypto.encapsulate !== 'function'
++      || typeof crypto.decapsulate !== 'function') {
++    return false;
++  }
++  try {
++    const { publicKey, privateKey } = crypto.generateKeyPairSync('ml-kem-768');
++    const spki = publicKey.export({ type: 'spki', format: 'der' });
++    if (!Buffer.isBuffer(spki)
++        || spki.length !== MLKEM768_SPKI_HEADER.length + MLKEM768_PUBLIC_KEY_LEN
++        || !spki.subarray(0, MLKEM768_SPKI_HEADER.length)
++                .equals(MLKEM768_SPKI_HEADER)) {
++      return false;
++    }
++    const reconstructed = crypto.createPublicKey({
++      key: spki,
++      type: 'spki',
++      format: 'der',
++    });
++    const { ciphertext, sharedKey } = crypto.encapsulate(reconstructed);
++    if (!Buffer.isBuffer(ciphertext)
++        || ciphertext.length !== MLKEM768_CIPHERTEXT_LEN
++        || !Buffer.isBuffer(sharedKey)
++        || sharedKey.length !== MLKEM768_SHARED_SECRET_LEN) {
++      return false;
++    }
++    const decapsulated = crypto.decapsulate(privateKey, ciphertext);
++    return (Buffer.isBuffer(decapsulated)
++            && decapsulated.length === MLKEM768_SHARED_SECRET_LEN
++            && decapsulated.equals(sharedKey));
++  } catch {
++    return false;
++  }
++})();
++
+ const DEFAULT_KEX = [
+   // https://tools.ietf.org/html/rfc5656#section-10.1
+   'ecdh-sha2-nistp256',
+@@ -52,6 +96,10 @@ if (curve25519Supported) {
+   DEFAULT_KEX.unshift('curve25519-sha256');
+   DEFAULT_KEX.unshift('curve25519-sha256@libssh.org');
+ }
++if (mlkem768Supported) {
++  // Prefer the RFC 10042 hybrid exchange only when supported.
++  DEFAULT_KEX.unshift('mlkem768x25519-sha256');
++}
+ const SUPPORTED_KEX = DEFAULT_KEX.concat([
+   // https://tools.ietf.org/html/rfc4419#section-4
+   'diffie-hellman-group-exchange-sha1',
+@@ -71,14 +119,37 @@ const DEFAULT_SERVER_HOST_KEY = [
  ];
  if (eddsaSupported)
    DEFAULT_SERVER_HOST_KEY.unshift('ssh-ed25519');
@@ -902,7 +964,7 @@ index ad77592..03ab33b 100644
  })();
  let DEFAULT_CIPHER = [
    // http://tools.ietf.org/html/rfc5647
-@@ -160,6 +183,7 @@ const COMPAT = {
+@@ -160,6 +231,7 @@ const COMPAT = {
    DYN_RPORT_BUG: 1 << 2,
    BUG_DHGEX_LARGE: 1 << 3,
    IMPLY_RSA_SHA2_SIGALGS: 1 << 4,
@@ -910,7 +972,17 @@ index ad77592..03ab33b 100644
  };
  
  module.exports = {
-@@ -330,6 +354,7 @@ module.exports = {
+@@ -189,6 +261,9 @@ module.exports = {
+     KEXECDH_INIT: 30,
+     KEXECDH_REPLY: 31,
+
++    KEXHYBRID_INIT: 30,
++    KEXHYBRID_REPLY: 31,
++
+     // User auth protocol -- generic (50-59)
+     USERAUTH_REQUEST: 50,
+     USERAUTH_FAILURE: 51,
+@@ -330,6 +405,7 @@ module.exports = {
    COMPAT_CHECKS: [
      [ 'Cisco-1.25', COMPAT.BAD_DHGEX ],
      [ /^Cisco-1[.]/, COMPAT.BUG_DHGEX_LARGE ],
@@ -918,6 +990,14 @@ index ad77592..03ab33b 100644
      [ /^[0-9.]+$/, COMPAT.OLD_EXIT ], // old SSH.com implementations
      [ /^OpenSSH_5[.][0-9]+/, COMPAT.DYN_RPORT_BUG ],
      [ /^OpenSSH_7[.]4/, COMPAT.IMPLY_RSA_SHA2_SIGALGS ],
+@@ -349,6 +425,7 @@ module.exports = {
+
+   curve25519Supported,
+   eddsaSupported,
++  mlkem768Supported,
+ };
+
+ module.exports.DISCONNECT_REASON_BY_VALUE =
 diff --git a/node_modules/ssh2/lib/protocol/crypto.js b/node_modules/ssh2/lib/protocol/crypto.js
 index 851cc73..088de2a 100644
 --- a/node_modules/ssh2/lib/protocol/crypto.js
@@ -1026,10 +1106,28 @@ index 0000000..86dd731
 +
 +module.exports = { chacha20, nativeChacha20 };
 diff --git a/node_modules/ssh2/lib/protocol/kex.js b/node_modules/ssh2/lib/protocol/kex.js
-index 811e631b8..a1ce49013 100644
+index 811e631..c2ded29 100644
 --- a/node_modules/ssh2/lib/protocol/kex.js
 +++ b/node_modules/ssh2/lib/protocol/kex.js
-@@ -30,7 +30,10 @@ const {
+@@ -6,7 +6,9 @@ const {
+   createECDH,
+   createHash,
+   createPublicKey,
++  decapsulate,
+   diffieHellman,
++  encapsulate,
+   generateKeyPairSync,
+   randomFillSync,
+ } = require('crypto');
+@@ -16,6 +18,7 @@ const { Ber } = require('asn1');
+ const {
+   COMPAT,
+   curve25519Supported,
++  mlkem768Supported,
+   DEFAULT_KEX,
+   DEFAULT_SERVER_HOST_KEY,
+   DEFAULT_CIPHER,
+@@ -30,7 +33,10 @@ const {
    createDecipher,
    MAC_INFO,
  } = require('./crypto.js');
@@ -1041,7 +1139,7 @@ index 811e631b8..a1ce49013 100644
  const {
    bufferFill,
    bufferParser,
-@@ -49,6 +52,68 @@ const {
+@@ -49,9 +55,92 @@ const {
  
  let MESSAGE_HANDLERS;
  
@@ -1110,7 +1208,31 @@ index 811e631b8..a1ce49013 100644
  const GEX_MIN_BITS = 2048; // RFC 8270
  const GEX_MAX_BITS = 8192; // RFC 8270
  
-@@ -263,9 +328,25 @@ function handleKexInit(self, payload) {
++// Hybrid exchange parameters from RFC 10042 section 2.3.3.
++const MLKEM768_SPKI_HEADER = Buffer.from(
++  '308204b2300b0609608648016503040402038204a100',
++  'hex'
++);
++const X25519_SPKI_HEADER = Buffer.from('302a300506032b656e032100', 'hex');
++const MLKEM768_PUBLIC_KEY_LEN = 1184;
++const MLKEM768_CIPHERTEXT_LEN = 1088;
++const X25519_PUBLIC_KEY_LEN = 32;
++const MLKEM768X25519_CLIENT_INIT_LEN =
++  MLKEM768_PUBLIC_KEY_LEN + X25519_PUBLIC_KEY_LEN;
++const MLKEM768X25519_SERVER_REPLY_LEN =
++  MLKEM768_CIPHERTEXT_LEN + X25519_PUBLIC_KEY_LEN;
++
++function isAllZero(buf) {
++  let acc = 0;
++  for (let i = 0; i < buf.length; ++i)
++    acc |= buf[i];
++  return acc === 0;
++}
++
+ const EMPTY_BUFFER = Buffer.alloc(0);
+
+ // Client/Server
+@@ -263,9 +352,25 @@ function handleKexInit(self, payload) {
    if (i === clientList.length) {
      // No suitable match found!
      debug && debug('Handshake: no matching key exchange algorithm');
@@ -1120,7 +1242,7 @@ index 811e631b8..a1ce49013 100644
 +      const methods = serverList.filter((name) => name !== 'ext-info-s'
 +                                        && name !== 'kex-strict-s-v00@openssh.com');
 +      if (methods.length && methods.every((name) => (
-+        name === 'mlkem768x25519-sha256'
++        (!mlkem768Supported && name === 'mlkem768x25519-sha256')
 +        || name === 'sntrup761x25519-sha512'
 +        || name === 'sntrup761x25519-sha512@openssh.com'
 +      ))) {
@@ -1137,7 +1259,7 @@ index 811e631b8..a1ce49013 100644
        'handshake',
        DISCONNECT_REASON.KEY_EXCHANGE_FAILED
      );
-@@ -635,7 +716,7 @@ const createKeyExchange = (() => {
+@@ -635,7 +740,7 @@ const createKeyExchange = (() => {
            );
          }
  
@@ -1146,7 +1268,7 @@ index 811e631b8..a1ce49013 100644
            return doFatalError(
              this._protocol,
              `Wrong signature type: ${sigType}, `
-@@ -659,7 +740,10 @@ const createKeyExchange = (() => {
+@@ -659,7 +764,10 @@ const createKeyExchange = (() => {
            );
          }
  
@@ -1158,7 +1280,7 @@ index 811e631b8..a1ce49013 100644
            return doFatalError(
              this._protocol,
              'Malformed signature',
-@@ -685,12 +769,10 @@ const createKeyExchange = (() => {
+@@ -685,12 +793,10 @@ const createKeyExchange = (() => {
            }
          }
  
@@ -1175,7 +1297,7 @@ index 811e631b8..a1ce49013 100644
  
          this._protocol._debug
            && this._protocol._debug('Verifying signature ...');
-@@ -717,12 +799,7 @@ const createKeyExchange = (() => {
+@@ -717,12 +823,7 @@ const createKeyExchange = (() => {
        } else {
          // Server
  
@@ -1189,7 +1311,7 @@ index 811e631b8..a1ce49013 100644
  
          this._protocol._debug && this._protocol._debug(
            'Generating signature ...'
-@@ -739,7 +816,12 @@ const createKeyExchange = (() => {
+@@ -739,7 +840,12 @@ const createKeyExchange = (() => {
            );
          }
  
@@ -1203,7 +1325,7 @@ index 811e631b8..a1ce49013 100644
          if (signature === false) {
            return doFatalError(
              this._protocol,
-@@ -759,7 +841,6 @@ const createKeyExchange = (() => {
+@@ -759,7 +865,6 @@ const createKeyExchange = (() => {
            string    <method-specific data>
            string    signature of H
          */
@@ -1211,7 +1333,27 @@ index 811e631b8..a1ce49013 100644
          const sigTypeLen = Buffer.byteLength(sigType);
          const sigLen = 4 + sigTypeLen + 4 + signature.length;
          let p = this._protocol._packetRW.write.allocStartKEX;
-@@ -1167,22 +1248,16 @@ const createKeyExchange = (() => {
+@@ -798,6 +903,9 @@ const createKeyExchange = (() => {
+             case 'groupex':
+               type = 'KEXDH_GEX_REPLY';
+               break;
++            case 'mlkem768x25519':
++              type = 'KEXHYBRID_REPLY';
++              break;
+             default:
+               type = 'KEXECDH_REPLY';
+           }
+@@ -1011,6 +1119,9 @@ const createKeyExchange = (() => {
+             case 'group':
+               type = 'KEXDH_INIT';
+               break;
++            case 'mlkem768x25519':
++              type = 'KEXHYBRID_INIT';
++              break;
+             default:
+               type = 'KEXECDH_INIT';
+           }
+@@ -1167,22 +1278,16 @@ const createKeyExchange = (() => {
                  DISCONNECT_REASON.KEY_EXCHANGE_FAILED
                );
              }
@@ -1244,7 +1386,185 @@ index 811e631b8..a1ce49013 100644
              }
  
              this._hostKey = hostPubKey;
-@@ -1377,8 +1452,13 @@ const createKeyExchange = (() => {
+@@ -1276,6 +1381,177 @@ const createKeyExchange = (() => {
+     }
+   }
+
++  class MLKEM768X25519Exchange extends KeyExchange {
++    constructor(hashName, ...args) {
++      super(...args);
++
++      this.type = 'mlkem768x25519';
++      this.hashName = hashName;
++      this._mlkemKeys = null;
++      this._x25519Keys = null;
++    }
++    generateKeys() {
++      if (this._protocol._server || this._public)
++        return;
++
++      const mlkemKeys = generateKeyPairSync('ml-kem-768');
++      const x25519Keys = generateKeyPairSync('x25519');
++
++      const mlkemSpki = mlkemKeys.publicKey.export({
++        type: 'spki',
++        format: 'der',
++      });
++      if (mlkemSpki.length
++            !== MLKEM768_SPKI_HEADER.length + MLKEM768_PUBLIC_KEY_LEN
++          || !mlkemSpki.subarray(0, MLKEM768_SPKI_HEADER.length)
++                       .equals(MLKEM768_SPKI_HEADER)) {
++        throw new Error('Unexpected ML-KEM-768 SPKI encoding');
++      }
++
++      const x25519Spki = x25519Keys.publicKey.export({
++        type: 'spki',
++        format: 'der',
++      });
++      if (x25519Spki.length
++            !== X25519_SPKI_HEADER.length + X25519_PUBLIC_KEY_LEN
++          || !x25519Spki.subarray(0, X25519_SPKI_HEADER.length)
++                        .equals(X25519_SPKI_HEADER)) {
++        throw new Error('Unexpected X25519 SPKI encoding');
++      }
++
++      this._mlkemKeys = mlkemKeys;
++      this._x25519Keys = x25519Keys;
++      this._public = Buffer.concat([
++        mlkemSpki.subarray(MLKEM768_SPKI_HEADER.length),
++        x25519Spki.subarray(X25519_SPKI_HEADER.length),
++      ]);
++    }
++    getPublicKey() {
++      if (!this._public && !this._protocol._server)
++        this.generateKeys();
++      return this._public;
++    }
++    convertPublicKey(key) {
++      // Keep the original fixed-width C_INIT and S_REPLY bytes.
++      return key;
++    }
++    computeSecret(otherPublicKey) {
++      let mlkemSS;
++      let x25519SS;
++      try {
++        if (this._protocol._server) {
++          if (!Buffer.isBuffer(otherPublicKey)
++              || otherPublicKey.length !== MLKEM768X25519_CLIENT_INIT_LEN) {
++            return new Error(
++              'Invalid client hybrid init length: '
++                + `${otherPublicKey ? otherPublicKey.length : 0}`
++            );
++          }
++
++          const clientMlkemRaw =
++            otherPublicKey.subarray(0, MLKEM768_PUBLIC_KEY_LEN);
++          const clientX25519Raw =
++            otherPublicKey.subarray(MLKEM768_PUBLIC_KEY_LEN);
++
++          const clientMlkemPub = createPublicKey({
++            key: Buffer.concat([MLKEM768_SPKI_HEADER, clientMlkemRaw]),
++            type: 'spki',
++            format: 'der',
++          });
++          const encap = encapsulate(clientMlkemPub);
++          if (!Buffer.isBuffer(encap.ciphertext)
++              || encap.ciphertext.length !== MLKEM768_CIPHERTEXT_LEN
++              || !Buffer.isBuffer(encap.sharedKey)
++              || encap.sharedKey.length !== 32) {
++            return new Error('Unexpected ML-KEM-768 encapsulation output');
++          }
++          mlkemSS = encap.sharedKey;
++
++          const serverX25519 = generateKeyPairSync('x25519');
++          const serverX25519Spki = serverX25519.publicKey.export({
++            type: 'spki',
++            format: 'der',
++          });
++          if (serverX25519Spki.length
++                !== X25519_SPKI_HEADER.length + X25519_PUBLIC_KEY_LEN
++              || !serverX25519Spki.subarray(0, X25519_SPKI_HEADER.length)
++                                  .equals(X25519_SPKI_HEADER)) {
++            return new Error('Unexpected X25519 SPKI encoding');
++          }
++
++          const clientX25519Pub = createPublicKey({
++            key: Buffer.concat([X25519_SPKI_HEADER, clientX25519Raw]),
++            type: 'spki',
++            format: 'der',
++          });
++          x25519SS = diffieHellman({
++            privateKey: serverX25519.privateKey,
++            publicKey: clientX25519Pub,
++          });
++          if (!Buffer.isBuffer(x25519SS)
++              || x25519SS.length !== X25519_PUBLIC_KEY_LEN
++              || isAllZero(x25519SS)) {
++            return new Error('Invalid X25519 shared secret');
++          }
++
++          this._public = Buffer.concat([
++            encap.ciphertext,
++            serverX25519Spki.subarray(X25519_SPKI_HEADER.length),
++          ]);
++        } else {
++          this.generateKeys();
++
++          if (!Buffer.isBuffer(otherPublicKey)
++              || otherPublicKey.length !== MLKEM768X25519_SERVER_REPLY_LEN) {
++            return new Error(
++              'Invalid server hybrid reply length: '
++                + `${otherPublicKey ? otherPublicKey.length : 0}`
++            );
++          }
++
++          const ct = otherPublicKey.subarray(0, MLKEM768_CIPHERTEXT_LEN);
++          const serverX25519Raw =
++            otherPublicKey.subarray(MLKEM768_CIPHERTEXT_LEN);
++
++          mlkemSS = decapsulate(this._mlkemKeys.privateKey, ct);
++          if (!Buffer.isBuffer(mlkemSS) || mlkemSS.length !== 32)
++            return new Error('Unexpected ML-KEM-768 decapsulation output');
++
++          const serverX25519Pub = createPublicKey({
++            key: Buffer.concat([X25519_SPKI_HEADER, serverX25519Raw]),
++            type: 'spki',
++            format: 'der',
++          });
++          x25519SS = diffieHellman({
++            privateKey: this._x25519Keys.privateKey,
++            publicKey: serverX25519Pub,
++          });
++          if (!Buffer.isBuffer(x25519SS)
++              || x25519SS.length !== X25519_PUBLIC_KEY_LEN
++              || isAllZero(x25519SS)) {
++            return new Error('Invalid X25519 shared secret');
++          }
++        }
++
++        // RFC 10042 sections 2.4 and 2.5 preserve both input widths
++        // and encode K as an SSH string.
++        return createHash(this.hashName)
++          .update(mlkemSS)
++          .update(x25519SS)
++          .digest();
++      } catch (ex) {
++        return ex;
++      } finally {
++        if (Buffer.isBuffer(mlkemSS))
++          mlkemSS.fill(0);
++        if (Buffer.isBuffer(x25519SS))
++          x25519SS.fill(0);
++        this._mlkemKeys = null;
++        this._x25519Keys = null;
++      }
++    }
++  }
++
+   class Curve25519Exchange extends KeyExchange {
+     constructor(hashName, ...args) {
+       super(...args);
+@@ -1377,8 +1653,13 @@ const createKeyExchange = (() => {
        this._generator = null;
        this._minBits = GEX_MIN_BITS;
        this._prefBits = dhEstimate(this.negotiated);
@@ -1259,7 +1579,19 @@ index 811e631b8..a1ce49013 100644
        this._maxBits = GEX_MAX_BITS;
      }
      start() {
-@@ -1868,6 +1948,8 @@ function trySendNEWKEYS(kex) {
+@@ -1587,6 +1868,11 @@ const createKeyExchange = (() => {
+     if (typeof kexType === 'string') {
+       args = [negotiated, ...args];
+       switch (kexType) {
++        case 'mlkem768x25519-sha256':
++          if (!mlkem768Supported)
++            break;
++          return new MLKEM768X25519Exchange('sha256', ...args);
++
+         case 'curve25519-sha256':
+         case 'curve25519-sha256@libssh.org':
+           if (!curve25519Supported)
+@@ -1868,6 +2154,8 @@ function trySendNEWKEYS(kex) {
  
  module.exports = {
    KexInit,
