@@ -69,6 +69,7 @@ export interface ClosedWorkspaceTabEntry {
   title: string;
   autoTitle?: boolean;
   generatedTitle?: boolean;
+  layoutOnly?: boolean;
   viewMode?: WorkspaceViewMode;
   snippetId?: string;
   root: WorkspaceNode;
@@ -277,6 +278,7 @@ export function createClosedWorkspaceEntry(
     title: workspace.title,
     ...(typeof workspace.autoTitle === "boolean" ? { autoTitle: workspace.autoTitle } : {}),
     ...(workspace.generatedTitle === true ? { generatedTitle: true } : {}),
+    ...(workspace.layoutOnly === true ? { layoutOnly: true } : {}),
     ...(workspace.viewMode === "split" || workspace.viewMode === "focus"
       ? { viewMode: workspace.viewMode }
       : {}),
@@ -539,6 +541,7 @@ export function materializeClosedTabEntry(
     root: cloneWorkspaceTree(validRoot, sessionIdMap, nodeIdMap),
     ...(typeof entry.autoTitle === "boolean" ? { autoTitle: entry.autoTitle } : {}),
     ...(entry.generatedTitle === true ? { generatedTitle: true } : {}),
+    ...(entry.layoutOnly === true ? { layoutOnly: true } : {}),
     ...(entry.viewMode ? { viewMode: entry.viewMode } : {}),
     ...(entry.snippetId ? { snippetId: entry.snippetId } : {}),
     focusedSessionId: remappedFocusedSessionId,
