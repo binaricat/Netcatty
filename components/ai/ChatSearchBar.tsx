@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { cn } from '../../lib/utils';
+import { matchesKeyBinding } from '../../domain/models/keyBindings';
 
 export interface ChatSearchBarProps {
   isOpen: boolean;
@@ -56,7 +57,14 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
       onClose();
       return;
     }
-    if (e.key === 'Enter' || e.key === 'F3' || (e.key.toLowerCase() === 'g' && (e.ctrlKey || e.metaKey))) {
+    const isFindNext =
+      e.key === 'Enter'
+      || e.key === 'F3'
+      || matchesKeyBinding(e.nativeEvent, 'Ctrl + G', false)
+      || matchesKeyBinding(e.nativeEvent, '⌘ + G', true)
+      || matchesKeyBinding(e.nativeEvent, 'Ctrl + Shift + G', false)
+      || matchesKeyBinding(e.nativeEvent, '⌘ + Shift + G', true);
+    if (isFindNext) {
       e.preventDefault();
       e.stopPropagation();
       if (e.shiftKey) {
@@ -66,7 +74,10 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
       }
       return;
     }
-    if (e.key.toLowerCase() === 'f' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+    if (
+      matchesKeyBinding(e.nativeEvent, 'Ctrl + F', false)
+      || matchesKeyBinding(e.nativeEvent, '⌘ + F', true)
+    ) {
       e.preventDefault();
       e.stopPropagation();
       inputRef.current?.select();

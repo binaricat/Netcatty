@@ -8,6 +8,7 @@ import {
 } from '../../domain/aiChatSearch';
 import type { ChatMessage } from '../../infrastructure/ai/types';
 import type { ChatMessageSearchState } from '../../components/ai/ChatMessageList';
+import { matchesKeyBinding } from '../../domain/models/keyBindings';
 
 export interface UseChatDialogueSearchOptions {
   messages: readonly ChatMessage[];
@@ -140,7 +141,10 @@ export function useChatDialogueSearch({
   const handlePanelKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (parked || showHistory) return;
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    if (
+      matchesKeyBinding(e.nativeEvent, 'Ctrl + F', false)
+      || matchesKeyBinding(e.nativeEvent, '⌘ + F', true)
+    ) {
       e.preventDefault();
       e.stopPropagation();
       openSearch();
