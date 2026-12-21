@@ -8266,7 +8266,12 @@ async function resumeTransfer(_event, payload) {
     });
     return { success: true, lifecycleEpoch: transfer.lifecycleEpoch };
   }
-  if (transfer.resumable && !transfer.pausedDuringPreflight) {
+  // The prefix may already have been checked before preflight parked.
+  // A fresh transfer has no saved bytes and can still be waiting on stat.
+  const hasPrefix = transfer.checkpointBytes > 0
+    || transfer.downloadCheckpointBytes > 0
+    || transfer.uploadCheckpointBytes > 0;
+  if (transfer.resumable && (!transfer.pausedDuringPreflight || (hasPrefix && !transfer.pausePreflightPending))) {
     try {
       // Prefer pause-time full fingerprint when available (or still capturing).
       // Only fall back to soft identity (size/mtime/head sample) when no full

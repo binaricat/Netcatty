@@ -15637,3 +15637,45 @@ test("cancelTransfer with rememberIfInactive=false does not poison pendingCancel
   assert.equal(res.error, undefined, res.error);
   assert.deepEqual(await fs.promises.readFile(targetPath), payload);
 });
+
+test("resume rejects a source rewrite after checkpoint preflight has parked", async (t) => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "preflight-rewrite-"));
+  const transferId = crypto.randomUUID();
+  const sourcePath = path.join(dir, "source.bin");
+  const targetPath = path.join(dir, "target.bin");
+  const stage = tempDirBridge.getTransferTempFilePath(transferId, "target.bin");
+  t.after(async () => {
+    await fs.promises.rm(stage, { force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  });
+  await fs.promises.writeFile(sourcePath, "AAAABBBB");
+  await fs.promises.writeFile(stage, "AAAA");
+  transferBridge.init({ sftpClients: new Map() });
+  let verifying = false;
+  let passes = 0;
+  let pause;
+  const running = transferBridge.startTransfer({ sender: { send(_channel, event) {
+    if (event.phase === "verifying") verifying = true;
+    if (verifying && event.phase === "transferring") {
+      verifying = false;
+      if (++passes !== 2) return;
+      pause = transferBridge.pauseTransfer(null, { transferId });
+    }
+  } } }, {
+    transferId, sourcePath, targetPath, sourceType: "local", targetType: "local",
+    totalBytes: 8, checkpointBytes: 4, resumable: true,
+    sourceFingerprint: "sha256:" + crypto.createHash("sha256").update("AAAABBBB").digest("hex"),
+  });
+  try {
+    assert.ok(await waitUntil(() => Boolean(pause)));
+    assert.equal((await pause).success, true);
+    await fs.promises.writeFile(sourcePath, "CCCCDDDD");
+    const result = await transferBridge.resumeTransfer(null, { transferId });
+    assert.equal(result.success, false);
+    assert.match(result.reason, /source file has changed/i);
+    assert.equal(fs.existsSync(targetPath), false);
+  } finally {
+    await transferBridge.cancelTransfer(null, { transferId });
+    await running;
+  }
+});
