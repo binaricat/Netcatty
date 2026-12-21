@@ -12,6 +12,7 @@ const { StringDecoder } = require("node:string_decoder");
 const { getTempFilePath } = require("./tempDirBridge.cjs");
 const { invalidateSshTransport } = require("./sshTransportInvalidation.cjs");
 const { registerWorkerHandle } = require("./workerIpcProxy.cjs");
+const { createWorkerTransferControl, resolveWorkerEpoch } = require("./workerTransferControl.cjs");
 
 /**
  * Escape shell arguments to prevent injection attacks
@@ -351,16 +352,18 @@ function buildRemoteArchivePath(targetPath, folderName, compressionId) {
   return path.posix.join(targetPath, `.${base}.netcatty-${suffix}.tar.gz`);
 }
 
-function waitWhilePaused(compression) {
-  if (!compression.paused || compression.cancelled) return Promise.resolve();
-  broadcastCompressionEvent({
-    type: 'paused',
-    transferId: compression.compressionId,
-    phase: compression.phase,
-    lifecycleEpoch: compression.lifecycleEpoch,
-    lifecycleState: 'paused',
-  });
-  return new Promise((resolve) => compression.resumeWaiters.push(resolve));
+async function waitWhilePaused(compression) {
+  while (compression.paused && !compression.cancelled) {
+    broadcastCompressionEvent({
+      type: 'paused',
+      transferId: compression.compressionId,
+      phase: compression.phase,
+      lifecycleEpoch: compression.lifecycleEpoch,
+      lifecycleState: 'paused',
+    });
+    await new Promise((resolve) => compression.resumeWaiters.push(resolve));
+  }
+  if (compression.cancelled) throw new Error('Upload cancelled');
 }
 
 function releasePausedCompression(compression) {
@@ -810,8 +813,8 @@ async function startCompressedUpload(event, payload) {
     sendProgress('compressing', 30, 100);
 
     // Phase 2: Upload (30-90%)
-    compression.phase = 'uploading';
     await waitWhilePaused(compression);
+    compression.phase = 'uploading';
     sendProgress('uploading', 30, 100);
 
     const remoteArchivePath = buildRemoteArchivePath(targetPath, folderName, compressionId);
@@ -980,14 +983,35 @@ async function cancelCompression(event, payload) {
     : { success: true, inactive: true };
 }
 
+async function controlCompressedStream(compression, event, action) {
+  const control = { action };
+  compression.control = control;
+  const payload = { transferId: `compress-${compression.compressionId}` };
+  let result;
+  try {
+    result = action === 'pause'
+      ? await transferBridge.pauseTransfer(event, payload)
+      : await transferBridge.resumeTransfer(event, payload);
+  } catch (error) {
+    result = { success: false, reason: error.message };
+  }
+  if (compression.terminalState || compression.control !== control) {
+    return { success: false, superseded: true, supersededBy: compression.terminalState ? 'cancel' : compression.control.action };
+  }
+  return result;
+}
+
 async function pauseCompression(event, payload) {
   const { compressionId } = payload;
   const compression = activeCompressions.get(compressionId);
-  if (!compression || compression.cancelled) {
+  if (!compression || compression.terminalState) {
     return { success: false, reason: 'Compression is not active' };
   }
 
-  if (compression.paused) return { success: true, deferred: compression.phase === 'extracting' };
+  // 上传中的再次暂停需要中止仍在校验断点的恢复请求。
+  if (compression.paused && compression.phase !== 'uploading') {
+    return { success: true, deferred: compression.lifecycleState === 'pausing', lifecycleEpoch: compression.lifecycleEpoch };
+  }
   compression.paused = true;
   compression.lifecycleEpoch += 1;
   compression.lifecycleState = 'pausing';
@@ -1000,9 +1024,10 @@ async function pauseCompression(event, payload) {
     }
   }
   if (compression.phase === 'uploading' && transferBridge?.pauseTransfer) {
-    const result = await transferBridge.pauseTransfer(event, { transferId: `compress-${compressionId}` });
+    const result = await controlCompressedStream(compression, event, 'pause');
+    if (result?.superseded) return result;
     if (!result?.success) {
-      compression.paused = false;
+      releasePausedCompression(compression);
       compression.lifecycleEpoch += 1;
       compression.lifecycleState = 'transferring';
       broadcastCompressionEvent({
@@ -1031,7 +1056,7 @@ async function pauseCompression(event, payload) {
 async function resumeCompression(event, payload) {
   const { compressionId } = payload;
   const compression = activeCompressions.get(compressionId);
-  if (!compression || compression.cancelled) {
+  if (!compression || compression.terminalState) {
     return { success: false, reason: 'Compression is not active' };
   }
 
@@ -1043,7 +1068,7 @@ async function resumeCompression(event, payload) {
     }
   }
   if (compression.phase === 'uploading' && transferBridge?.resumeTransfer) {
-    const result = await transferBridge.resumeTransfer(event, { transferId: `compress-${compressionId}` });
+    const result = await controlCompressedStream(compression, event, 'resume');
     if (!result?.success) return result || { success: false, reason: 'Upload resume is unavailable' };
   }
   compression.lifecycleEpoch += 1;
@@ -1086,94 +1111,21 @@ function registerHandlers(ipcMain, options = {}) {
     const workerRequest = (event, channel, payload) => terminalWorkerManager.request(channel, payload, {
       webContentsId: event?.sender?.id,
     });
-    const nextEpoch = (compressionId, suggestedEpoch) => {
-      const entry = workerCompressionLifecycleEpochs.get(compressionId);
-      const current = Math.max(0, Number(entry?.epoch) || 0);
-      const suggested = Number(suggestedEpoch);
-      const next = Number.isFinite(suggested) && suggested > current ? suggested : current + 1;
-      if (entry) entry.epoch = next;
-      return next;
-    };
-    ipcMain.handle("netcatty:compress:start", (event, payload) => {
-      let lifecycleEntry = null;
-      if (payload?.compressionId) {
-        lifecycleEntry = {
-          epoch: Math.max(0, Number(payload.lifecycleEpoch) || 0),
-        };
-        workerCompressionLifecycleEpochs.set(payload.compressionId, lifecycleEntry);
-      }
-      const releaseLifecycleEntry = () => {
-        if (
-          payload?.compressionId
-          && workerCompressionLifecycleEpochs.get(payload.compressionId) === lifecycleEntry
-        ) {
-          workerCompressionLifecycleEpochs.delete(payload.compressionId);
-        }
-      };
-      try {
-        return Promise.resolve(workerRequest(event, "netcatty:compress:start", payload))
-          .finally(releaseLifecycleEntry);
-      } catch (error) {
-        releaseLifecycleEntry();
-        throw error;
-      }
+    const controls = createWorkerTransferControl({
+      lifecycles: workerCompressionLifecycleEpochs,
+      broadcast: broadcastCompressionEvent,
     });
-    ipcMain.handle("netcatty:compress:pause", async (event, payload) => {
-      const lifecycleEpoch = nextEpoch(payload?.compressionId);
-      broadcastCompressionEvent({
-        type: 'pausing',
-        transferId: payload?.compressionId,
-        lifecycleEpoch,
-        lifecycleState: 'pausing',
-      });
-      try {
-        const result = await workerRequest(event, "netcatty:compress:pause", payload);
-        if (!result?.success) {
-          const rollbackEpoch = nextEpoch(payload?.compressionId);
-          broadcastCompressionEvent({
-            type: 'resumed',
-            transferId: payload?.compressionId,
-            lifecycleEpoch: rollbackEpoch,
-            lifecycleState: 'transferring',
-          });
-          return result;
-        }
-        const lifecycleState = result.deferred ? 'pausing' : 'paused';
-        broadcastCompressionEvent({
-          type: lifecycleState,
-          transferId: payload?.compressionId,
-          lifecycleEpoch,
-          lifecycleState,
-        });
-        return result;
-      } catch (error) {
-        const rollbackEpoch = nextEpoch(payload?.compressionId);
-        broadcastCompressionEvent({
-          type: 'resumed',
-          transferId: payload?.compressionId,
-          lifecycleEpoch: rollbackEpoch,
-          lifecycleState: 'transferring',
-        });
-        throw error;
-      }
-    });
-    ipcMain.handle("netcatty:compress:resume", async (event, payload) => {
-      const result = await workerRequest(event, "netcatty:compress:resume", payload);
-      if (result?.success) {
-        const lifecycleEpoch = nextEpoch(payload?.compressionId, result.lifecycleEpoch);
-        broadcastCompressionEvent({
-          type: 'resumed',
-          transferId: payload?.compressionId,
-          lifecycleEpoch,
-          lifecycleState: 'transferring',
-        });
-      }
-      return result;
-    });
-    [
-      "netcatty:compress:cancel",
-      "netcatty:compress:checkSupport",
-    ].forEach((channel) => registerWorkerHandle(ipcMain, terminalWorkerManager, channel));
+    ipcMain.handle("netcatty:compress:start", (event, payload) => (
+      controls.start(payload?.compressionId, payload?.lifecycleEpoch,
+        () => workerRequest(event, "netcatty:compress:start", payload))
+    ));
+    for (const action of ["pause", "resume", "cancel"]) {
+      const channel = `netcatty:compress:${action}`;
+      ipcMain.handle(channel, (event, payload) => (
+        controls.control(payload?.compressionId, action, () => workerRequest(event, channel, payload))
+      ));
+    }
+    registerWorkerHandle(ipcMain, terminalWorkerManager, "netcatty:compress:checkSupport");
     return;
   }
   ipcMain.handle("netcatty:compress:start", startCompressedUpload);
@@ -1186,6 +1138,7 @@ function registerHandlers(ipcMain, options = {}) {
 module.exports = {
   init,
   registerHandlers,
+  resolveWorkerTransferLifecycleEpoch: (id, epoch) => resolveWorkerEpoch(workerCompressionLifecycleEpochs, id, epoch),
   pauseCompression,
   resumeCompression,
   _checkCompressedUploadSupportForTests: checkCompressedUploadSupport,

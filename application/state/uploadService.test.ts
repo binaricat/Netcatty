@@ -1246,6 +1246,7 @@ test("copies path-backed clipboard files into local panes through stream transfe
       isLocal: true,
       bridge: {
         mkdirLocal: async () => {},
+        mkdirSftp: async () => assert.fail("本地复制不应创建远端目录"),
         startStreamTransfer: async (payload) => {
           transfers.push({
             sourcePath: payload.sourcePath,
@@ -1328,4 +1329,240 @@ test("does not restart a direct upload that was already cancelled", async () => 
   assert.deepEqual(results, [
     { fileName: "", success: false, cancelled: true },
   ]);
+});
+
+test("uploadEntriesDirect keeps paused standalone files parked when an active sibling is cancelled (#3570)", async () => {
+  const controller = new UploadController();
+  const taskIds = new Map<string, string>();
+  const started: string[] = [];
+  const pending = new Map<string, (outcome?: { cancelled?: boolean }) => void>();
+  const pausedIds = new Set<string>();
+  const waiters = new Map<string, Array<() => void>>();
+
+  const pauseTask = (id: string) => pausedIds.add(id);
+  const resumeTask = (id: string) => {
+    pausedIds.delete(id);
+    const list = waiters.get(id) ?? [];
+    waiters.delete(id);
+    for (const resolve of list) resolve();
+  };
+  const waitWhilePaused = async (taskId: string) => {
+    while (pausedIds.has(taskId)) {
+      await new Promise<void>((resolve) => {
+        const list = waiters.get(taskId) ?? [];
+        list.push(resolve);
+        waiters.set(taskId, list);
+      });
+    }
+  };
+
+  const uploadPromise = uploadEntriesDirect(
+    ["f1.bin", "f2.bin", "f3.bin", "f4.bin"].map((name) => ({
+      file: null,
+      relativePath: name,
+      isDirectory: false,
+      localPath: `/local/${name}`,
+      size: 16,
+    })),
+    {
+      targetPath: "/remote",
+      sftpId: "sftp-1",
+      fileTransferConcurrency: 2,
+      isLocal: false,
+      joinPath: (base, name) => `${base}/${name}`,
+      waitWhilePaused,
+      isPaused: (taskId) => pausedIds.has(taskId),
+      callbacks: {
+        onTaskCreated: (task) => {
+          taskIds.set(task.fileName, task.id);
+        },
+      },
+      bridge: {
+        mkdirSftp: async () => {},
+        cancelTransfer: async (id) => {
+          pending.get(id)?.({ cancelled: true });
+        },
+        startStreamTransfer: ({ transferId, sourcePath }) => new Promise((resolve) => {
+          started.push(sourcePath);
+          pending.set(transferId, (outcome) => resolve({ transferId, ...outcome }));
+        }),
+      },
+    },
+    controller,
+  );
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(started, ["/local/f1.bin", "/local/f2.bin"]);
+
+  const f1Id = taskIds.get("f1.bin")!;
+  const f2Id = taskIds.get("f2.bin")!;
+  const f3Id = taskIds.get("f3.bin")!;
+  const f4Id = taskIds.get("f4.bin")!;
+  pauseTask(f3Id);
+  pauseTask(f4Id);
+
+  await controller.cancelFile(f1Id);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(
+    started,
+    ["/local/f1.bin", "/local/f2.bin"],
+    "cancelling f1 must not wake paused f3 or f4",
+  );
+
+  resumeTask(f4Id);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(started, ["/local/f1.bin", "/local/f2.bin", "/local/f4.bin"]);
+
+  pending.get(f2Id)?.();
+  pending.get(f4Id)?.();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(started, ["/local/f1.bin", "/local/f2.bin", "/local/f4.bin"]);
+
+  resumeTask(f3Id);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(started, ["/local/f1.bin", "/local/f2.bin", "/local/f4.bin", "/local/f3.bin"]);
+  pending.get(f3Id)?.();
+
+  const results = await uploadPromise;
+  const byName = new Map(results.map((row) => [row.fileName, row]));
+  assert.equal(byName.get("f1.bin")?.cancelled, true);
+  assert.equal(byName.get("f2.bin")?.success, true);
+  assert.equal(byName.get("f3.bin")?.success, true);
+  assert.equal(byName.get("f4.bin")?.success, true);
+});
+
+test("uploadEntriesDirect isolates per-folder and per-child cancellation in a multi-folder drop (#3570)", async () => {
+  const controller = new UploadController();
+  const folderIds = new Map<string, string>();
+  const childIds = new Map<string, string>();
+  const pending = new Map<string, (outcome?: { cancelled?: boolean }) => void>();
+  const completedTasks: string[] = [];
+  const cancelledTasks: string[] = [];
+
+  const uploadPromise = uploadEntriesDirect(
+    [
+      { file: null, relativePath: "folderA/a1.bin", isDirectory: false, localPath: "/local/folderA/a1.bin", size: 8 },
+      { file: null, relativePath: "folderA/a2.bin", isDirectory: false, localPath: "/local/folderA/a2.bin", size: 8 },
+      { file: null, relativePath: "folderB/b1.bin", isDirectory: false, localPath: "/local/folderB/b1.bin", size: 8 },
+      { file: null, relativePath: "folderB/b2.bin", isDirectory: false, localPath: "/local/folderB/b2.bin", size: 8 },
+    ],
+    {
+      targetPath: "/remote",
+      sftpId: "sftp-1",
+      fileTransferConcurrency: 4,
+      isLocal: false,
+      joinPath: (base, name) => `${base}/${name}`,
+      callbacks: {
+        onTaskCreated: (task) => {
+          if (task.isDirectory) folderIds.set(task.fileName, task.id);
+          else childIds.set(task.fileName, task.id);
+        },
+        onTaskCompleted: (id) => completedTasks.push(id),
+        onTaskCancelled: (id) => cancelledTasks.push(id),
+      },
+      bridge: {
+        mkdirSftp: async () => {},
+        cancelTransfer: async (id) => {
+          pending.get(id)?.({ cancelled: true });
+        },
+        startStreamTransfer: ({ transferId }) => new Promise((resolve) => {
+          pending.set(transferId, (outcome) => resolve({ transferId, ...outcome }));
+        }),
+      },
+    },
+    controller,
+  );
+
+  await new Promise((resolve) => setImmediate(resolve));
+  const folderAId = folderIds.get("folderA")!;
+  const folderBId = folderIds.get("folderB")!;
+  const b1Id = childIds.get("folderB/b1.bin")!;
+  const b2Id = childIds.get("folderB/b2.bin")!;
+
+  await controller.cancelGroup(folderAId);
+  await controller.cancelFile(b1Id);
+  assert.equal(controller.isCancelled(), false, "scoped cancels must not cancel the whole batch");
+
+  pending.get(b2Id)?.();
+  const results = await uploadPromise;
+  const byName = new Map(results.map((row) => [row.fileName, row]));
+
+  assert.equal(byName.get("folderA/a1.bin")?.cancelled, true);
+  assert.equal(byName.get("folderA/a2.bin")?.cancelled, true);
+  assert.equal(byName.get("folderB/b1.bin")?.cancelled, true);
+  assert.equal(byName.get("folderB/b2.bin")?.success, true);
+  assert.ok(cancelledTasks.includes(folderAId), "folderA must be cancelled");
+  assert.ok(completedTasks.includes(folderBId), "folderB must still complete after cancelling one child");
+  assert.ok(!cancelledTasks.includes(folderBId), "cancelling folderA or child b1 must not cancel folderB");
+});
+
+test("同一目录暂停时共享等待，整批取消后结算所有排队任务", async () => {
+  const controller = new UploadController();
+  const tasks = new Set<string>();
+  let waits = 0;
+  const upload = uploadEntriesDirect(
+    Array.from({ length: 100 }, (_, i) => ({
+      file: null,
+      relativePath: `docs/${i}`,
+      localPath: `/local/docs/${i}`,
+      isDirectory: false,
+    })),
+    {
+      targetPath: "/remote",
+      sftpId: "session",
+      isLocal: false,
+      joinPath: (base, name) => `${base}/${name}`,
+      isPaused: () => true,
+      waitWhilePaused: () => {
+        waits++;
+        return new Promise<void>(() => {});
+      },
+      callbacks: {
+        onTaskCreated: ({ id }) => tasks.add(id),
+        onTaskCancelled: (id) => tasks.delete(id),
+        onTaskCompleted: () => assert.fail("取消不能触发完成回调"),
+      },
+      bridge: {
+        mkdirSftp: async () => {},
+        startStreamTransfer: async () => assert.fail("不应启动暂停的文件"),
+      },
+    },
+    controller,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(waits, 1);
+  assert.equal(tasks.size, 1);
+  await controller.cancel();
+  assert.equal((await upload)[0]?.cancelled, true);
+  assert.equal(tasks.size, 0);
+});
+
+test("大批量上传的目标检查和建目录遵守并发限制", async () => {
+  let active = 0;
+  let peak = 0;
+  const check = async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setImmediate(resolve));
+    active--;
+  };
+  const results = await uploadEntriesDirect(
+    Array.from({ length: 30 }, (_, i) => ({
+      file: null, relativePath: `dir${i}/file`, localPath: `/local/dir${i}/file`, isDirectory: false,
+    })),
+    {
+      targetPath: "/remote",
+      sftpId: "session",
+      fileTransferConcurrency: 3,
+      isLocal: false,
+      joinPath: (base, name) => `${base}/${name}`,
+      resolveConflict: async () => "merge",
+      bridge: {
+        statSftp: async () => { await check(); return null; },
+        mkdirSftp: check,
+        startStreamTransfer: async ({ transferId }) => ({ transferId }),
+      },
+    },
+  );
+  assert.equal(results.filter((row) => row.success).length, 30);
+  assert.equal(peak, 3);
 });

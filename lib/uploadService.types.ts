@@ -96,6 +96,7 @@ export interface UploadBridge {
       targetSftpId?: string;
       sourceHostId?: string;
       targetHostId?: string;
+      parentTaskId?: string;
       totalBytes?: number;
       sourceEncoding?: import('../domain/models/sftp').SftpFilenameEncoding;
       targetEncoding?: import('../domain/models/sftp').SftpFilenameEncoding;
@@ -135,6 +136,10 @@ export interface UploadConfig {
   callbacks?: UploadCallbacks;
   /** Use compressed upload for folders (requires tar on both local and remote) */
   useCompressedUpload?: boolean;
+  /** 等到任务及所属目录均已恢复。 */
+  waitWhilePaused?: (taskId: string, parentTaskId?: string) => Promise<void>;
+  /** 调度时跳过暂停项，让其他文件继续上传。 */
+  isPaused?: (taskId: string, parentTaskId?: string) => boolean;
   resolveConflict?: (conflict: {
     fileName: string;
     targetPath: string;

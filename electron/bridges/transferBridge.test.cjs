@@ -660,6 +660,8 @@ test("SCP staged streaming preserves executable mode without a local snapshot", 
   const payload = Buffer.from("#!/bin/sh\necho ok\n");
   await fs.promises.writeFile(localPath, payload);
   await fs.promises.chmod(localPath, 0o755);
+  const sourceMode = (await fs.promises.stat(localPath)).mode & 0o777;
+  if (process.platform !== "win32") assert.equal(sourceMode, 0o755);
   const targetPath = "/usr/local/bin/tool.sh";
   const remoteFiles = new Map();
   let uploadedMode = null;
@@ -710,7 +712,7 @@ test("SCP staged streaming preserves executable mode without a local snapshot", 
 
   assert.equal(result.error, undefined);
   assert.equal(uploadedSourcePath, localPath);
-  assert.equal(uploadedMode, 0o755);
+  assert.equal(uploadedMode, sourceMode);
   assert.deepEqual(remoteFiles.get(targetPath), payload);
   const digestId = crypto.createHash("sha256")
     .update("scp-executable-mode")
@@ -2333,7 +2335,12 @@ test("local resume verification reports progress and destroys both readers on ca
       && options.start === 0
       && options.end === verifyBytes - 1
     ) {
-      const stream = new PassThrough();
+      // openLocalReadStream 把已打开的句柄交给流，替身也要在取消时关闭它。
+      const stream = new PassThrough({
+        destroy(error, done) {
+          options.fd.close().then(() => done(error), done);
+        },
+      });
       verificationStreams.push(stream);
       return stream;
     }
@@ -10142,6 +10149,8 @@ function runIsolatedStagedDownloadRecovery(mode) {
           const opened = await originalOpen(filePath, ...args);
           if (!triggered && path.resolve(filePath) === path.resolve(initialStagedPath)) {
             triggered = true;
+            // Windows 需要先移出已打开的文件，才能替换父目录。句柄始终保持打开。
+            if (process.platform === "win32") fs.renameSync(filePath, tempRoot + ".opened");
             fs.renameSync(tempRoot, tempRoot + ".after-open-old");
             fs.mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
           }
@@ -14218,6 +14227,8 @@ test("preserveTransferredDestinationMtime stamps a write-only local target", asy
   const targetPath = path.join(tempDir, "copied.bin");
   await fs.promises.writeFile(targetPath, Buffer.from("payload"));
   await fs.promises.chmod(targetPath, 0o200);
+  const originalMode = (await fs.promises.stat(targetPath)).mode & 0o777;
+  if (process.platform !== "win32") assert.equal(originalMode, 0o200);
   const sourceMtimeMs = 1_700_000_000_000;
 
   await transferBridge._preserveTransferredDestinationMtimeForTests({
@@ -14228,7 +14239,7 @@ test("preserveTransferredDestinationMtime stamps a write-only local target", asy
 
   const after = await fs.promises.stat(targetPath);
   assert.equal(Math.floor(after.mtimeMs / 1000), 1_700_000_000);
-  assert.equal(after.mode & 0o777, 0o200);
+  assert.equal(after.mode & 0o777, originalMode);
 });
 
 for (const failureMode of ["rejection", "timeout"]) {
@@ -15463,3 +15474,208 @@ for (const cpResult of [0, 127, 1, "exec-error"]) {
     }
   });
 }
+
+test("pausing a resumable transfer during preflight holds before streaming and resumes cleanly (#3570)", async (t) => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-preflight-pause-"));
+  const targetPath = path.join(dir, "downloaded.bin");
+  const payload = Buffer.from("preflight-pause-payload-0123456789");
+  const transferId = `preflight-pause-${crypto.randomUUID()}`;
+  const localStage = tempDirBridge.getTransferTempFilePath(transferId, "downloaded.bin");
+  t.after(async () => {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+    await fs.promises.rm(localStage, { force: true });
+  });
+
+  let statStartedResolve;
+  const statStarted = new Promise((resolve) => { statStartedResolve = resolve; });
+  let releaseStat;
+  const statGate = new Promise((resolve) => { releaseStat = resolve; });
+  let bodyOpenCount = 0;
+
+  const sftp = createFastSftp({
+    open(_p, _flags, cb) {
+      bodyOpenCount += 1;
+      cb(null, Buffer.from("handle"));
+    },
+    read(_handle, buffer, offset, length, position, cb) {
+      const slice = payload.subarray(position, position + length);
+      slice.copy(buffer, offset);
+      cb(null, slice.length, buffer, position);
+    },
+    close(_handle, cb) { cb(null); },
+  });
+  const sourceClient = {
+    sftp,
+    client: { sftp: (cb) => cb(null, sftp) },
+    stat: async () => {
+      statStartedResolve();
+      await statGate;
+      return { size: payload.length, modifyTime: 1000 };
+    },
+  };
+  transferBridge.init({ sftpClients: new Map([["src-preflight", sourceClient]]) });
+  const sender = createSender();
+
+  const running = transferBridge.startTransfer({ sender }, {
+    transferId,
+    sourcePath: "/remote/downloaded.bin",
+    targetPath,
+    sourceType: "sftp",
+    targetType: "local",
+    sourceSftpId: "src-preflight",
+    sourceEncoding: "utf-8",
+    resumable: true,
+    skipAdmission: true,
+  });
+
+  await statStarted;
+  const pauseResult = await transferBridge.pauseTransfer(null, { transferId });
+  assert.equal(pauseResult.success, true, `preflight pause must succeed, got: ${JSON.stringify(pauseResult)}`);
+  assert.equal(bodyOpenCount, 0, "must not open body handle while paused in preflight");
+
+  // 预检结束时仍处于暂停状态，不能打开读写句柄。
+  releaseStat();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(bodyOpenCount, 0, "transfer must remain parked after preflight finishes while paused");
+
+  const resumeResult = await transferBridge.resumeTransfer(null, { transferId });
+  assert.equal(resumeResult.success, true, `preflight resume must succeed, got: ${JSON.stringify(resumeResult)}`);
+  const finalResult = await running;
+  assert.equal(finalResult.error, undefined, finalResult.error);
+  assert.deepEqual(await fs.promises.readFile(targetPath), payload);
+});
+
+for (const direction of ["upload", "download"]) {
+  test(`取消已取得通道但仍在预检暂停的 ${direction} 时释放监听和传输名额 (#3570)`, async (t) => {
+    const upload = direction === "upload";
+    const transferId = crypto.randomUUID();
+    const localPath = tempDirBridge.getTempFilePath("paused-channel.bin");
+    const controller = new AbortController();
+    const sender = createSender();
+    if (upload) await fs.promises.writeFile(localPath, "data");
+    t.after(async () => {
+      await transferBridge.cancelTransfer(null, { transferId, rememberIfInactive: false });
+      await fs.promises.rm(localPath, { force: true });
+    });
+
+    let provideChannel;
+    let closed = 0;
+    let opened = 0;
+    const channel = createFastSftp({
+      open(_path, _flags, callback) {
+        opened++;
+        callback(new Error("暂停期间不应打开文件"));
+      },
+      end() { closed++; },
+    });
+    const client = {
+      sftp: createFastSftp({}),
+      client: { sftp(callback) { provideChannel = callback; } },
+      stat: async () => ({ size: 4 }),
+      delete: async () => {},
+    };
+    transferBridge.init({ sftpClients: new Map([["session", client]]) });
+    const running = transferBridge.startTransfer({ sender }, {
+      transferId,
+      sourcePath: upload ? localPath : "/source.bin",
+      targetPath: upload ? "/target.bin" : localPath,
+      sourceType: upload ? "local" : "sftp",
+      targetType: upload ? "sftp" : "local",
+      [upload ? "targetSftpId" : "sourceSftpId"]: "session",
+      totalBytes: 4,
+      resumable: true,
+      abortSignal: controller.signal,
+    });
+    assert.ok(await waitUntil(() => !!provideChannel));
+    assert.equal((await transferBridge.pauseTransfer(null, { transferId })).success, true);
+    provideChannel(null, channel);
+    await new Promise((resolve) => setImmediate(resolve));
+    if (upload) await transferBridge.cancelTransfer(null, { transferId });
+    else controller.abort();
+
+    assert.ok(await waitUntil(() => sender.sent.some(({ channel }) => channel === "netcatty:transfer:cancelled")));
+    assert.equal((await running).cancelled, true);
+    assert.equal(opened, 0);
+    assert.equal(channel.listenerCount("error"), 0);
+    assert.equal(closed, 1);
+    assert.equal(transferBridge._getActiveTransferCountForTests(), 0);
+  });
+}
+
+test("cancelTransfer with rememberIfInactive=false does not poison pendingCancelTransferIds (#3570)", async (t) => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-inactive-cancel-"));
+  const sourcePath = path.join(dir, "src.bin");
+  const targetPath = path.join(dir, "dst.bin");
+  const payload = Buffer.from("reuse-after-orphan-cancel");
+  await fs.promises.writeFile(sourcePath, payload);
+  const transferId = `orphan-inactive-${crypto.randomUUID()}`;
+  const localStage = tempDirBridge.getTransferTempFilePath(transferId, "dst.bin");
+  t.after(async () => {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+    await fs.promises.rm(localStage, { force: true });
+  });
+
+  transferBridge.init({ sftpClients: new Map() });
+  const cancelRes = await transferBridge.cancelTransfer(null, {
+    transferId,
+    rememberIfInactive: false,
+  });
+  assert.deepEqual(cancelRes, { success: true });
+
+  const sender = createSender();
+  const res = await transferBridge.startTransfer({ sender }, {
+    transferId,
+    sourcePath,
+    targetPath,
+    sourceType: "local",
+    targetType: "local",
+    totalBytes: payload.length,
+    resumable: true,
+    skipAdmission: true,
+  });
+  assert.equal(res.cancelled, undefined);
+  assert.equal(res.error, undefined, res.error);
+  assert.deepEqual(await fs.promises.readFile(targetPath), payload);
+});
+
+test("resume rejects a source rewrite after checkpoint preflight has parked", async (t) => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "preflight-rewrite-"));
+  const transferId = crypto.randomUUID();
+  const sourcePath = path.join(dir, "source.bin");
+  const targetPath = path.join(dir, "target.bin");
+  const stage = tempDirBridge.getTransferTempFilePath(transferId, "target.bin");
+  t.after(async () => {
+    await fs.promises.rm(stage, { force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  });
+  await fs.promises.writeFile(sourcePath, "AAAABBBB");
+  await fs.promises.writeFile(stage, "AAAA");
+  transferBridge.init({ sftpClients: new Map() });
+  let verifying = false;
+  let passes = 0;
+  let pause;
+  const running = transferBridge.startTransfer({ sender: { send(_channel, event) {
+    if (event.phase === "verifying") verifying = true;
+    if (verifying && event.phase === "transferring") {
+      verifying = false;
+      if (++passes !== 2) return;
+      pause = transferBridge.pauseTransfer(null, { transferId });
+    }
+  } } }, {
+    transferId, sourcePath, targetPath, sourceType: "local", targetType: "local",
+    totalBytes: 8, checkpointBytes: 4, resumable: true,
+    sourceFingerprint: "sha256:" + crypto.createHash("sha256").update("AAAABBBB").digest("hex"),
+  });
+  try {
+    assert.ok(await waitUntil(() => Boolean(pause)));
+    assert.equal((await pause).success, true);
+    await fs.promises.writeFile(sourcePath, "CCCCDDDD");
+    const result = await transferBridge.resumeTransfer(null, { transferId });
+    assert.equal(result.success, false);
+    assert.match(result.reason, /source file has changed/i);
+    assert.equal(fs.existsSync(targetPath), false);
+  } finally {
+    await transferBridge.cancelTransfer(null, { transferId });
+    await running;
+  }
+});

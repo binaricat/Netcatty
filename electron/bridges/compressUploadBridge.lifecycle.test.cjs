@@ -125,7 +125,7 @@ test("worker-backed compressed pause and resume publish ordered lifecycle", asyn
     { sender: { id: 1 } },
     { compressionId: "compressed-worker" },
   );
-  await handlers.get("netcatty:compress:resume")(
+  const resumed = await handlers.get("netcatty:compress:resume")(
     { sender: { id: 1 } },
     { compressionId: "compressed-worker" },
   );
@@ -150,10 +150,46 @@ test("worker-backed compressed pause and resume publish ordered lifecycle", asyn
       lifecycleState: "transferring",
     },
   ]);
+  const { mapWorkerTransferChannelToGlobalEvent } = require("./terminalWorkerManager.cjs");
+  const progress = mapWorkerTransferChannelToGlobalEvent("netcatty:compress:progress", {
+    compressionId: "compressed-worker",
+    lifecycleEpoch: 1,
+    lifecycleState: "transferring",
+  });
   finishStart({ compressionId: "compressed-worker", success: true });
   await starting;
+  assert.equal(resumed.lifecycleEpoch, 2);
+  assert.equal(progress.lifecycleEpoch, resumed.lifecycleEpoch);
   assert.equal(compressUploadBridge._getWorkerCompressionLifecycleEpochCountForTests(), 0);
 });
+
+for (const outcome of ["resume", "pause-failure", "pause-error"]) {
+  test(`跨窗口压缩上传忽略新暂停之前发出的 ${outcome} 响应`, async () => {
+    const events = [];
+    const handlers = new Map();
+    const first = Promise.withResolvers();
+    let calls = 0;
+    compressUploadBridge.init({
+      sftpClients: new Map(),
+      transferBridge: { broadcastGlobalTransferEvent: (event) => events.push(event) },
+    });
+    compressUploadBridge.registerHandlers({ handle: (channel, handler) => handlers.set(channel, handler) }, {
+      terminalWorkerManager: {
+        request: async () => ++calls === 1 ? first.promise : { success: true, deferred: true },
+      },
+    });
+    const payload = { compressionId: "compressed-order" };
+    const action = outcome === "resume" ? "resume" : "pause";
+    const pending = handlers.get(`netcatty:compress:${action}`)({ sender: { id: 1 } }, payload);
+    await handlers.get("netcatty:compress:pause")({ sender: { id: 2 } }, payload);
+    const count = events.length;
+    if (outcome === "pause-error") first.reject(new Error("worker unavailable"));
+    else first.resolve({ success: outcome === "resume" });
+    assert.deepEqual(await pending, { success: false, superseded: true, supersededBy: "pause" });
+    assert.equal(events.length, count);
+    assert.equal(events.at(-1).type, "pausing");
+  });
+}
 
 test("worker compression lifecycle epochs survive a reused id and clear after the latest start settles", async () => {
   const handlers = new Map();
@@ -405,7 +441,7 @@ test("compressed upload never deletes AppleDouble files across the target parent
   );
 });
 
-function createSuccessfulCompressionHarness(t, { onRemoteCommand, onUpload } = {}) {
+function createSuccessfulCompressionHarness(t, { onRemoteCommand, onUpload, pauseTransfer, resumeTransfer } = {}) {
   const handlers = new Map();
   const events = [];
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-compress-harness-"));
@@ -440,15 +476,46 @@ function createSuccessfulCompressionHarness(t, { onRemoteCommand, onUpload } = {
       releaseTransferSessionLeases() {},
       broadcastGlobalTransferEvent(event) { events.push(event); },
       async startInternalTransfer(_event, payload) {
-        onUpload?.(payload);
+        await onUpload?.(payload);
         return { success: true };
       },
+      pauseTransfer,
+      resumeTransfer,
       async cancelTransfer() { return { success: true }; },
     },
   });
   compressUploadBridge.registerHandlers({ handle(channel, handler) { handlers.set(channel, handler); } });
   return { handlers, events, folderPath, sender: { id: 1, send() {} } };
 }
+
+test("压缩包恢复校验期间再次暂停会使先前的恢复失效", async (t) => {
+  const payload = { compressionId: "compressed-repause" };
+  const pending = Promise.withResolvers();
+  let pauses = 0;
+  let resumed;
+  const harness = createSuccessfulCompressionHarness(t, {
+    pauseTransfer: async () => {
+      pauses += 1;
+      return { success: true };
+    },
+    resumeTransfer: () => pending.promise,
+    async onUpload() {
+      await compressUploadBridge.pauseCompression(null, payload);
+      const older = compressUploadBridge.resumeCompression(null, payload);
+      await compressUploadBridge.pauseCompression(null, payload);
+      pending.resolve({ success: true });
+      resumed = await older;
+      await compressUploadBridge.resumeCompression(null, payload);
+    },
+  });
+  const result = await harness.handlers.get("netcatty:compress:start")({ sender: harness.sender }, {
+    ...payload, folderPath: harness.folderPath, targetPath: "/tmp", sftpId: "sftp-harness", folderName: "folder",
+  });
+  assert.equal(result.success, true);
+  assert.equal(pauses, 2);
+  assert.equal(resumed.superseded, true);
+  assert.equal(harness.events.filter(event => event.type === "resumed").length, 1);
+});
 
 test("support preflight is reused by the immediately following compressed start", async (t) => {
   let remoteProbeCalls = 0;

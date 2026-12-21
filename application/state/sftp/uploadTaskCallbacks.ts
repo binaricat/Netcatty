@@ -1,6 +1,7 @@
 import type { TransferTask, TransferStatus } from "../../../domain/models";
 import type { UploadCallbacks, UploadTaskInfo } from "../../../lib/uploadService";
 import { sftpTransferCenterStore } from "../sftpTransferCenterStore";
+import { unregisterExternalUploadTask } from "./externalUploadRuntime";
 import { joinPath } from "./utils";
 
 type UploadTransferStore = Pick<
@@ -161,15 +162,18 @@ export const createUploadTaskCallbacks = ({
     store.patchTask(taskId, { warning });
   },
   onTaskCompleted: (taskId: string, totalBytes: number) => {
+    unregisterExternalUploadTask(taskId);
     store.patchTask(taskId, {
       status: "completed" as TransferStatus,
       endTime: Date.now(),
       transferredBytes: totalBytes,
       speed: 0,
       phase: undefined,
+      reconnectRequired: false,
     });
   },
   onTaskFailed: (taskId: string, error: string) => {
+    unregisterExternalUploadTask(taskId);
     store.patchTask(taskId, {
       status: "failed" as TransferStatus,
       endTime: Date.now(),
@@ -179,11 +183,13 @@ export const createUploadTaskCallbacks = ({
     });
   },
   onTaskCancelled: (taskId: string) => {
+    unregisterExternalUploadTask(taskId);
     store.patchTask(taskId, {
       status: "cancelled" as TransferStatus,
       endTime: Date.now(),
       speed: 0,
       phase: undefined,
+      reconnectRequired: false,
     });
   },
 });

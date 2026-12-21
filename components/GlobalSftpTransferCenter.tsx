@@ -29,6 +29,11 @@ import {
 } from "../application/state/sftpTransferCenterStore";
 import { transferRuntime } from "../application/state/sftp/transferRuntime";
 import { useGlobalSftpTransferActions } from "../application/state/useGlobalSftpTransferActions";
+import {
+  isTransferStoreResuming,
+  isTransferTaskPausable,
+  isTransferTaskResumable,
+} from "../domain/sftpTransferActions";
 export { getGlobalTransferBatchEligibility } from "../domain/sftpTransferActions";
 import type { FileConflictAction, TransferTask } from "../domain/models";
 import { canReplaceSftpConflict } from "../domain/sftpConflict";
@@ -94,7 +99,7 @@ export function getGlobalTransferBadge(tasks: readonly TransferTask[]) {
       task.status === "attention"
       || task.status === "failed"
       || task.status === "interrupted"
-      || task.reconnectRequired === true
+      || (task.reconnectRequired === true && task.status !== "completed" && task.status !== "cancelled")
     ),
   };
 }
@@ -459,13 +464,11 @@ function TransferRow({
   const canControl = sftpTransferCenterStore.canControl(task.id);
   // Keep the play button as a spinner for the whole reconnect window, not only
   // the brief "pending" status before a dedicated session opens.
-  const storeResuming = task.reconnectRequired === true
-    && ["pending", "queued", "transferring"].includes(task.status)
-    && !task.error;
+  const storeResuming = isTransferStoreResuming(task);
   const sharedResuming = useSftpTransferResuming(task.id);
   const isResuming = sharedResuming || storeResuming;
   const pauseFailed = task.status === "pausing" && !!task.pauseUnavailableReason;
-  const canPause = task.resumable !== false && (task.status === "transferring" || pauseFailed) && canControl && !isResuming;
+  const canPause = isTransferTaskPausable(task) && canControl && !isResuming;
   // Orphaned tasks after app restart (interrupted / attention / paused without a
   // live panel owner) must still expose resume/cancel from the global center.
   // Conflict rows must use resolveConflict — Resume would overwrite blindly.
@@ -474,12 +477,7 @@ function TransferRow({
   // Do not show Resume during soft-drain "pausing" — play + spinner together
   // makes the row twitch as buttons appear/disappear mid-drain. A settled
   // partial failure is different: offer Retry Pause and explicit Resume.
-  const canResume = !isResuming && !task.conflict && (
-    ["paused", "interrupted"].includes(task.status)
-    || (pauseFailed && task.resumable !== false)
-    || (task.status === "attention" && task.resumable !== false)
-    || (task.status === "failed" && task.resumable !== false && (task.checkpointBytes ?? 0) > 0)
-  ) && canControl;
+  const canResume = isTransferTaskResumable(task) && canControl && !isResuming;
   const isPausing = task.status === "pausing" && !pauseFailed;
   const canCancel = ["pending", "queued", "transferring", "pausing", "paused", "interrupted", "attention"].includes(task.status) && canControl;
   const canRetry = task.status === "failed" && task.retryable !== false && canControl;

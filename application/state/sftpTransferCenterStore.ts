@@ -1,6 +1,6 @@
 import { useRef, useSyncExternalStore } from "react";
 
-import type { FileConflictAction, TransferTask } from "../../domain/models";
+import type { FileConflictAction, SftpFilenameEncoding, TransferTask } from "../../domain/models";
 import {
   deserializeSftpTransferCenter,
   pruneSftpTransferHistory,
@@ -42,6 +42,7 @@ import {
 } from "./sftp/globalSftpTransferControl";
 import { restoreSftpTransferHistoryCooperatively } from "./sftp/transferHistoryRestoreMigration";
 import { cancelExternalUploadRuntime } from "./sftp/externalUploadRuntime";
+import { getDirectoryCleanupPath } from "./sftp/directoryReplacePromotion";
 import { canRetryFromCheckpoint } from "./sftp/retryFromCheckpoint";
 
 type Listener = () => void;
@@ -76,6 +77,11 @@ export interface SftpTransferOwnerControls {
   ownsTask?: (taskId: string) => boolean;
   /** Pull lifecycle fields from the store after unified soft-control. */
   syncOwnedTasks?: () => void;
+  /** 清理远端暂存文件时使用的目标会话和文件名编码。 */
+  resolveCleanupContext?: (task: TransferTask) => {
+    targetSftpId?: string;
+    targetEncoding?: SftpFilenameEncoding;
+  } | undefined;
   canAdopt?: (task: TransferTask) => boolean;
   canPrepareAdoption?: boolean;
   adopt?: (task: TransferTask) => void | Promise<void>;
@@ -109,6 +115,8 @@ export interface SftpTransferCenterStore {
    * (owner foreign-id sync, badge, closed popover getters).
    */
   subscribeProgress(listener: Listener): () => void;
+  /** 仅在任务数或待处理状态变化时通知。 */
+  subscribeBadge(listener: Listener): () => void;
   getSnapshot(): SftpTransferCenterSnapshot;
   /** Stable task hierarchy between lifecycle changes; live rows read getTask. */
   getLifecycleSnapshot(): SftpTransferCenterSnapshot;
@@ -208,18 +216,18 @@ function buildSnapshot(tasks: readonly TransferTask[]): SftpTransferCenterSnapsh
 }
 
 function buildBadgeSnapshot(tasks: readonly TransferTask[]): { count: number; hasAttention: boolean } {
-  const topLevelTasks = tasks.filter((task) => !task.parentTaskId);
-  return {
-    count: topLevelTasks.filter((task) =>
-      ["pending", "queued", "transferring", "pausing", "paused", "interrupted"].includes(task.status)
-    ).length,
-    hasAttention: topLevelTasks.some((task) =>
-      task.status === "attention"
-      || task.status === "failed"
-      || task.status === "interrupted"
-      || task.reconnectRequired === true
-    ),
-  };
+  let count = 0;
+  let hasAttention = false;
+  for (const task of tasks) {
+    if (task.parentTaskId || task.status === "completed" || task.status === "cancelled") continue;
+    if (["pending", "queued", "transferring", "pausing", "paused", "interrupted"].includes(task.status)) {
+      count++;
+    }
+    if (task.status === "attention" || task.status === "failed" || task.status === "interrupted" || task.reconnectRequired) {
+      hasAttention = true;
+    }
+  }
+  return { count, hasAttention };
 }
 
 /** Fields used by grouping, ordering and batch-action eligibility. */
@@ -232,7 +240,10 @@ function hasTransferListMetadataChange(before: TransferTask | undefined, after: 
     || before.priority !== after.priority
     || before.ownerId !== after.ownerId
     || before.resumable !== after.resumable
-    || before.reconnectRequired !== after.reconnectRequired
+    || Boolean(before.reconnectRequired) !== Boolean(after.reconnectRequired)
+    || before.controlKind !== after.controlKind
+    || Boolean(before.pauseUnavailableReason) !== Boolean(after.pauseUnavailableReason)
+    || Boolean(before.error) !== Boolean(after.error)
     || Boolean(before.conflict) !== Boolean(after.conflict)
     || (before.status === "failed" && ((before.checkpointBytes ?? 0) > 0) !== ((after.checkpointBytes ?? 0) > 0));
 }
@@ -302,6 +313,9 @@ export function mergeOwnerPublishedTask(
   }
 
   if (incomingReset || incomingTerminal) {
+    if (merged.status === "completed" || merged.status === "cancelled") {
+      merged.reconnectRequired = false;
+    }
     return merged;
   }
 
@@ -481,6 +495,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
   let snapshotDirty = false;
   const listeners = new Set<Listener>();
   const progressListeners = new Set<Listener>();
+  const badgeListeners = new Set<Listener>();
   const settlementObservers = new Map<string, Set<TaskSettlementObserver>>();
   const matchesObservedTask = (expected: TransferTask, candidate: TransferTask) => (
     expected.id === candidate.id
@@ -513,15 +528,19 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
       }
     }
   };
-  const refreshBadgeSnapshot = () => {
+  const refreshBadgeSnapshot = (): boolean => {
     const next = buildBadgeSnapshot(tasks);
     if (
       next.count === badgeSnapshot.count
       && next.hasAttention === badgeSnapshot.hasAttention
     ) {
-      return;
+      return false;
     }
     badgeSnapshot = next;
+    return true;
+  };
+  const notifyBadgeListeners = () => {
+    for (const listener of badgeListeners) listener();
   };
   const controllers = new Map<string, SftpTransferOwnerControls>();
   const lastPublishedByOwner = new Map<string, ReadonlyMap<string, TransferTask>>();
@@ -753,11 +772,12 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
     snapshotDirty = false;
     snapshot = buildSnapshot(tasks);
     lifecycleSnapshot = snapshot;
-    refreshBadgeSnapshot();
+    const badgeChanged = refreshBadgeSnapshot();
     persist(shouldPersistImmediately);
     notifyDedicatedResumeWaiters();
     for (const listener of listeners) listener();
     for (const listener of progressListeners) listener();
+    if (badgeChanged) notifyBadgeListeners();
     // Notify only after the store snapshot is final. Owners must remove the
     // whole group atomically; per-row callbacks republish the remaining stale
     // rows and recursively re-enter pruning for large completed epochs.
@@ -775,7 +795,8 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
     // Admission/late progress may change a row's lifecycle without the costly
     // prune/persist path. Keep the list hierarchy current, coalescing its UI
     // notification with progress instead of waking owner lifecycle listeners.
-    if (lifecycleChanged) lifecycleSnapshot = buildSnapshot(tasks);
+    if (lifecycleChanged && !persistImmediately) lifecycleSnapshot = buildSnapshot(tasks);
+    const badgeChanged = (lifecycleChanged || persistImmediately) && refreshBadgeSnapshot();
     // Never JSON.stringify/localStorage on the pure-progress path. Sync storage
     // on large directory histories freezes CSS spinners every few seconds.
     // Pause / complete / fingerprint / lifecycle still force persist below.
@@ -783,13 +804,16 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
       snapshotDirty = false;
       snapshot = buildSnapshot(tasks);
       lifecycleSnapshot = snapshot;
-      refreshBadgeSnapshot();
       persist(true);
       notifyDedicatedResumeWaiters();
       cancelScheduledProgressNotify();
       for (const listener of listeners) listener();
       for (const listener of progressListeners) listener();
+      if (badgeChanged) notifyBadgeListeners();
       return;
+    }
+    if (badgeChanged) {
+      notifyBadgeListeners();
     }
     notifyDedicatedResumeWaiters();
     scheduleProgressNotify();
@@ -872,8 +896,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
     return candidate;
   };
 
-  const invoke = async (taskId: string, requestedAction: "pause" | "resume" | "cancel" | "retry" | "prioritize") => {
-    let action = requestedAction;
+  const invoke = async (taskId: string, action: "pause" | "resume" | "cancel") => {
     let controller = resolveLiveController(taskId);
     let task = tasks.find((candidate) => candidate.id === taskId);
     if (action === "cancel") {
@@ -882,89 +905,61 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
       // transfer UIs, whether or not the terminal tab still exists.
       await cancelExternalUploadRuntime(taskId);
     }
-    // Intentional resume/retry must clear a pre-start cancel latch left by an
-    // earlier cancel that never hit startTransferNow (same transferId).
-    if (action === "resume" || action === "retry") {
-      try {
-        await netcattyBridge.get()?.clearPendingTransferCancel?.(taskId);
-      } catch {
-        // best-effort
-      }
-    }
     // Compressed soft-control is process-global: do not gate on a live panel owner.
     const liveCompressedJob = task?.controlKind === "compressed-upload"
       && task.reconnectRequired !== true
       && task.status !== "interrupted";
-    if (liveCompressedJob && (action === "pause" || action === "resume" || action === "cancel")) {
+    if (liveCompressedJob) {
+      if (TERMINAL_OWNER_STATUSES.has(task.status)) return;
       const bridge = netcattyBridge.get();
-      if (action === "pause") {
-        // Control epoch supersedes races; bridge lifecycleEpoch is stamped on success.
-        const pauseControlEpoch = bumpTransferControlEpoch(taskId);
-        tasks = tasks.map((candidate) => candidate.id === taskId ? {
-          ...candidate,
-          status: "pausing" as const,
-          pauseUnavailableReason: undefined,
-          speed: 0,
-        } : candidate);
-        emit();
-        const result = await (bridge?.pauseCompressedUpload?.(taskId)
-          ?? { success: false, deferred: false, reason: "Pause unavailable" });
-        const latest = tasks.find((candidate) => candidate.id === taskId);
-        if (!latest || latest.status === "cancelled") return;
-        // Drop stale paint if a newer control resume already superseded this pause.
-        if (!isTransferControlEpochCurrent(taskId, pauseControlEpoch)
-          && (latest.status === "transferring" || latest.status === "paused")) {
-          return;
+      if (action !== "cancel") {
+        const pausing = action === "pause";
+        const controlEpoch = bumpTransferControlEpoch(taskId);
+        if (pausing) {
+          tasks = tasks.map((candidate) => candidate.id === taskId ? {
+            ...candidate,
+            status: "pausing" as const,
+            pauseUnavailableReason: undefined,
+            speed: 0,
+          } : candidate);
+          emit();
         }
-        const bridgeEpoch = Number.isFinite(result.lifecycleEpoch)
-          ? (result.lifecycleEpoch as number)
-          : undefined;
-        tasks = tasks.map((candidate) => candidate.id === taskId ? {
-          ...candidate,
-          status: result.success
-            ? (result.deferred ? "pausing" as const : "paused" as const)
-            : "transferring" as const,
-          pauseUnavailableReason: result.success ? undefined : result.reason,
-          speed: result.success ? 0 : candidate.speed,
-          ...(bridgeEpoch !== undefined ? { lifecycleEpoch: bridgeEpoch } : null),
-        } : candidate);
-        emit();
-        if (!result.success && result.reason) notify.warning(result.reason, "SFTP");
-        return;
-      }
-      if (action === "resume") {
-        bumpTransferControlEpoch(taskId);
-        const result = await (bridge?.resumeCompressedUpload?.(taskId)
-          ?? { success: false, reason: "Resume unavailable" });
+
+        let result: CompressedUploadControlResult;
+        const unavailable = pausing ? "Pause unavailable" : "Resume unavailable";
+        try {
+          const control = pausing ? bridge?.pauseCompressedUpload : bridge?.resumeCompressedUpload;
+          result = await control?.(taskId) ?? { success: false, reason: unavailable };
+        } catch (error) {
+          result = { success: false, reason: error instanceof Error ? error.message : unavailable };
+        }
+
+        // 等待 IPC 时任务可能已结束、被取消，或由另一扇窗口接管。
         const latest = tasks.find((candidate) => candidate.id === taskId);
-        if (!latest || latest.status === "cancelled") return;
-        const bridgeEpoch = Number.isFinite(result.lifecycleEpoch)
-          ? (result.lifecycleEpoch as number)
-          : undefined;
-        tasks = tasks.map((candidate) => candidate.id === taskId ? {
-          ...candidate,
-          status: result.success ? "transferring" as const : candidate.status,
-          error: result.success ? undefined : (result.reason ?? candidate.error),
-          pauseUnavailableReason: result.success ? undefined : candidate.pauseUnavailableReason,
-          speed: 0,
-          // Bridge epoch or clear so fanout progress is not stale-dropped.
-          lifecycleEpoch: result.success ? bridgeEpoch : candidate.lifecycleEpoch,
-        } : candidate);
+        if (result.superseded || !latest || TERMINAL_OWNER_STATUSES.has(latest.status)
+          || !isTransferControlEpochCurrent(taskId, controlEpoch)) return;
+        const epoch = Number.isFinite(result.lifecycleEpoch) ? result.lifecycleEpoch : undefined;
+        if (epoch !== undefined && latest.lifecycleEpoch !== undefined && epoch < latest.lifecycleEpoch) return;
+
+        const updates: Partial<TransferTask> = pausing ? {
+          status: result.success ? (result.deferred ? "pausing" : "paused") : "transferring",
+          pauseUnavailableReason: result.success ? undefined : result.reason,
+          lifecycleEpoch: epoch ?? latest.lifecycleEpoch,
+        } : {
+          status: result.success ? "transferring" : latest.status,
+          error: result.success ? undefined : (result.reason ?? latest.error),
+          pauseUnavailableReason: result.success ? undefined : latest.pauseUnavailableReason,
+          lifecycleEpoch: result.success ? epoch : latest.lifecycleEpoch,
+        };
+        tasks = tasks.map((candidate) => candidate === latest ? { ...candidate, ...updates, speed: 0 } : candidate);
         emit();
         if (!result.success && result.reason) notify.warning(result.reason, "SFTP");
         return;
       }
       const result = await Promise.resolve(bridge?.cancelCompressedUpload?.(taskId)
         ?? { success: false }).catch(() => ({ success: false }));
-      // The upload may finish while this cancel is still awaiting IPC: its
-      // completion event has already repainted the row terminal. The new
-      // inactive-compression response still reports success, so recheck the
-      // latest row before applying the cancellation result — otherwise Cancel
-      // all misreports a successfully completed upload as cancelled.
-      const latestAfterCancelIpc = tasks.find((candidate) => candidate.id === taskId);
-      if (latestAfterCancelIpc && ["completed", "failed", "cancelled"].includes(latestAfterCancelIpc.status)) {
-        return;
-      }
+      const latest = tasks.find((candidate) => candidate.id === taskId);
+      if (!latest || TERMINAL_OWNER_STATUSES.has(latest.status)) return;
       if (!result.success) {
         const reason = "Could not cancel the compressed upload.";
         tasks = tasks.map((candidate) => candidate.id === taskId ? {
@@ -993,9 +988,22 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
         endTime: Date.now(),
         speed: 0,
         phase: undefined,
+        reconnectRequired: false,
       } : candidate);
       emit();
       return;
+    }
+    if (action === "resume") {
+      const controlEpoch = getTransferControlEpoch(taskId);
+      try {
+        await netcattyBridge.get()?.clearPendingTransferCancel?.(taskId);
+      } catch {
+        // best-effort
+      }
+      // 暂停或取消可能发生在清除旧取消标记的 IPC 期间。
+      if (!resumeRequests.has(taskId) || getTransferControlEpoch(taskId) !== controlEpoch) return;
+      task = tasks.find((candidate) => candidate.id === taskId);
+      if (!task || task.status === "completed" || task.status === "cancelled") return;
     }
     // After app restart (or any reconnectRequired task), a retained panel owner
     // often cannot resume (missing panes / dead sftpId). Prefer a dedicated
@@ -1204,6 +1212,8 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
           error: undefined,
           endTime: candidate.endTime ?? Date.now(),
           speed: 0,
+          phase: undefined,
+          reconnectRequired: false,
         } : candidate);
         emit();
         return;
@@ -1393,9 +1403,17 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
       }
     }
     if (!controller && action === "cancel" && task && !["completed", "cancelled"].includes(task.status)) {
-      const childIds = tasks
-        .filter((candidate) => candidate.parentTaskId === taskId && !["completed", "cancelled", "failed"].includes(candidate.status))
-        .map((candidate) => candidate.id);
+      const childTasks = tasks.filter(
+        (candidate) => candidate.parentTaskId === taskId && !["completed", "cancelled", "failed"].includes(candidate.status),
+      );
+      const childIds = childTasks.map((candidate) => candidate.id);
+      const isInactivePostRestartOrphan = (
+        task.status === "interrupted"
+        && task.reconnectRequired === true
+        && !isTransferWalkInFlight(taskId)
+        && !resumeInvocations.has(taskId)
+        && childTasks.every((child) => child.status === "interrupted" || child.status === "attention")
+      );
       // Stop surviving processTransfer walks immediately (panel-local
       // cancelledTasksRef is gone after unmount).
       markTransferCancelledTree(taskId, childIds);
@@ -1414,7 +1432,10 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
       for (let offset = 0; offset < cancelIds.length; offset += 32) {
         await Promise.all(cancelIds.slice(offset, offset + 32).map(async (id) => {
           try {
-            const result: unknown = await netcattyBridge.get()?.cancelTransfer?.(id);
+            const bridge = netcattyBridge.get();
+            const result: unknown = isInactivePostRestartOrphan
+              ? await bridge?.cancelTransfer?.(id, { rememberIfInactive: false })
+              : await bridge?.cancelTransfer?.(id);
             if (result && typeof result === "object" && "success" in result && result.success === false) {
               failedIds.add(id);
             }
@@ -1423,6 +1444,15 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
           }
         }));
       }
+      const resolveOrphanCleanupContext = (candidate: TransferTask) => {
+        for (const controls of controllers.values()) {
+          try {
+            const context = controls.resolveCleanupContext?.(candidate);
+            if (context?.targetSftpId) return context;
+          } catch { /* best-effort */ }
+        }
+        return undefined;
+      };
       await store.settleCancellation(taskId, cancelledIdSet, failedIds, retainedTasks, async () => {
         clearTransferCancelledTree(taskId, childIds);
         if (failedIds.size > 0) {
@@ -1433,25 +1463,30 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
             }));
           }
         } else if (task.controlKind !== "packed-download" && tasks.find((candidate) => candidate.id === taskId)?.status === "cancelled") {
-          try {
-            await netcattyBridge.get()?.cleanupTransferArtifacts?.({
-              transferId: taskId,
-              sourcePath: task.sourcePath,
-              targetPath: task.targetPath,
-              stagedTargetPath: task.stagedTargetPath,
-            });
-          } catch { /* best-effort */ }
+          const cleanupOne = async (candidate: TransferTask) => {
+            const context = resolveOrphanCleanupContext(candidate);
+            try {
+              await netcattyBridge.get()?.cleanupTransferArtifacts?.({
+                transferId: candidate.id,
+                sourcePath: candidate.sourcePath,
+                targetPath: candidate.targetPath,
+                targetSftpId: context?.targetSftpId,
+                targetEncoding: context?.targetEncoding,
+                stagedTargetPath: getDirectoryCleanupPath(candidate, context?.targetSftpId),
+              });
+            } catch { /* best-effort */ }
+          };
+          await cleanupOne(task);
+          for (const child of childTasks) {
+            if (tasks.find((candidate) => candidate.id === child.id)?.status === "completed") continue;
+            await cleanupOne(child);
+          }
         }
       });
       emit();
       return;
     }
-    // pause/resume always handled above (unified soft-control or dedicated).
-    // Controllers remain for cancel/retry/prioritize when a live owner exists.
-    if (action === "pause" || action === "resume") return;
-    controller = resolveLiveController(taskId);
-    if (!controller) return;
-    await controller[action](taskId);
+    if (action === "cancel") await resolveLiveController(taskId)?.cancel(taskId);
   };
 
   const store: SftpTransferCenterStore = {
@@ -1462,6 +1497,10 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
     subscribeProgress(listener) {
       progressListeners.add(listener);
       return () => progressListeners.delete(listener);
+    },
+    subscribeBadge(listener) {
+      badgeListeners.add(listener);
+      return () => badgeListeners.delete(listener);
     },
     getSnapshot: () => ensureSnapshot(),
     getLifecycleSnapshot: () => lifecycleSnapshot,
@@ -1666,7 +1705,14 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
           if (isAlreadyCompactedCompletedChild(task)) continue;
           const parentStatus = resolveParentStatus(task.parentTaskId);
           const parentHoldsPause = parentStatus === "paused" || parentStatus === "pausing";
-          const seeded = { ...task, ownerId, updatedAt: task.updatedAt ?? Date.now() };
+          const seeded = {
+            ...task,
+            ownerId,
+            updatedAt: task.updatedAt ?? Date.now(),
+            ...(task.status === "completed" || task.status === "cancelled"
+              ? { reconnectRequired: false }
+              : null),
+          };
           if (
             parentHoldsPause
             && !["completed", "cancelled", "failed", "paused", "pausing"].includes(seeded.status)
@@ -1746,6 +1792,9 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
         }
         changed = true;
         const merged = { ...task, ...updates, updatedAt: Date.now() };
+        if (merged.status === "completed" || merged.status === "cancelled") {
+          merged.reconnectRequired = false;
+        }
         // Soft-drain / walk progress must not move the visible bar after Pause.
         // Latch or paused/pausing freezes transferredBytes/speed unless this patch
         // is an explicit resume (transferring + epoch, or dedicated-resume).
@@ -1851,7 +1900,11 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
         if (!replacement) return task;
         seen.add(task.id);
         if (task.status === "cancelled" && replacement.status !== "cancelled") return task;
-        return { ...task, ...replacement, updatedAt: Date.now() };
+        const merged = { ...task, ...replacement, updatedAt: Date.now() };
+        if (merged.status === "completed" || merged.status === "cancelled") {
+          merged.reconnectRequired = false;
+        }
+        return merged;
       });
       for (const task of incoming) {
         if (seen.has(task.id)) continue;
@@ -1862,7 +1915,13 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
             ?? tasks.find((candidate) => candidate.id === task.parentTaskId)?.status;
           if (parentStatus === "cancelled" || parentStatus === "completed") continue;
         }
-        tasks.push({ ...task, updatedAt: task.updatedAt ?? Date.now() });
+        tasks.push({
+          ...task,
+          updatedAt: task.updatedAt ?? Date.now(),
+          ...(task.status === "completed" || task.status === "cancelled"
+            ? { reconnectRequired: false }
+            : null),
+        });
       }
       emit();
     },
@@ -2140,7 +2199,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
             transferId: taskId,
             sourcePath: task.sourcePath,
             targetPath: task.targetPath,
-            stagedTargetPath: task.stagedTargetPath,
+            stagedTargetPath: getDirectoryCleanupPath(task),
           });
         } catch {
           // best-effort
@@ -2383,6 +2442,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
         if (
           !pauseHeld
           && sameLifecycle
+          && !(lifecycleStatus === "transferring" && existing.reconnectRequired === true)
           && existing.error === undefined
           && existing.endTime === undefined
           && sameOptional(event.transferred, existing.transferredBytes)
@@ -2463,6 +2523,9 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
               : task.status,
             error: acceptsLifecycle ? undefined : task.error,
             endTime: acceptsLifecycle ? undefined : task.endTime,
+            reconnectRequired: acceptsLifecycle && event.type === "started" && task.reconnectRequired === true
+              ? false
+              : task.reconnectRequired,
             fileName: event.fileName ?? task.fileName,
             sourceConnectionId: event.sourceConnectionId ?? task.sourceConnectionId,
             sourceHostId: event.sourceHostId ?? task.sourceHostId,
@@ -2597,12 +2660,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
             pauseUnavailableReason: event.pauseUnavailableReason ?? task.pauseUnavailableReason,
             error: keepPaused ? task.error : undefined,
             endTime: undefined,
-            // A single-file dedicated resume reports bytes through the global
-            // main-process event stream, not the dedicated renderer callback.
-            // The first accepted live progress proves reconnect is over; keep
-            // no stale reconnect flag that would hide the Pause action forever.
-            reconnectRequired: task.ownerId === "dedicated-resume"
-              && lifecycleStatus === "transferring"
+            reconnectRequired: nextStatus === "transferring" && task.reconnectRequired === true
               ? false
               : task.reconnectRequired,
             updatedAt: Date.now(),
@@ -2634,6 +2692,10 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
               ? (event.type === "pausing" ? "pausing" : event.type === "paused" ? "paused" : "transferring")
               : task.status,
             speed: acceptsLifecycle && event.type !== "resumed" ? 0 : task.speed,
+            error: acceptsLifecycle && event.type === "resumed" ? undefined : task.error,
+            reconnectRequired: acceptsLifecycle && event.type === "resumed" && task.reconnectRequired === true
+              ? false
+              : task.reconnectRequired,
             checkpointBytes: event.checkpointBytes ?? task.checkpointBytes,
             resumeStage: event.resumeStage ?? task.resumeStage,
             downloadCheckpointBytes: event.downloadCheckpointBytes ?? task.downloadCheckpointBytes,
@@ -2760,7 +2822,7 @@ export const sftpTransferCenterStore = createSftpTransferCenterStore(browserPers
 /** Badge only — stable when counts are unchanged so TopTabs does not re-render every progress byte. */
 export function useSftpTransferCenterBadge(): { count: number; hasAttention: boolean } {
   return useSyncExternalStore(
-    sftpTransferCenterStore.subscribe,
+    sftpTransferCenterStore.subscribeBadge,
     sftpTransferCenterStore.getBadgeSnapshot,
     sftpTransferCenterStore.getBadgeSnapshot,
   );

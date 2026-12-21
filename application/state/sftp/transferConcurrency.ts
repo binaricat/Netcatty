@@ -5,6 +5,7 @@ export {
   MAX_SFTP_FILE_TRANSFER_CONCURRENCY,
   MIN_SFTP_FILE_TRANSFER_CONCURRENCY,
   resolveSftpTransferConcurrency,
+  runBoundedConcurrency,
 } from "../../../domain/sftpTransferConcurrency";
 
 /**
@@ -85,44 +86,5 @@ export async function runSftpTransferWorkers<T>(
   // Settle every started worker before propagating - Promise.all would reject
   // while siblings keep claiming files after the caller releases leases.
   await Promise.all(workers);
-  if (failed) throw firstError;
-}
-
-/** Run workers over a queue with an explicit concurrency (not settings-backed). */
-export async function runBoundedConcurrency<T>(
-  items: T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<void>,
-  options?: {
-    beforeClaim?: () => Promise<void>;
-  },
-): Promise<void> {
-  const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length || 1));
-  if (items.length === 0) return;
-  let nextIndex = 0;
-  let failed = false;
-  let firstError: unknown;
-  const runNext = async () => {
-    while (!failed && nextIndex < items.length) {
-      try {
-        if (options?.beforeClaim) {
-          await options.beforeClaim();
-        }
-        // Re-check after beforeClaim: a sibling may have failed while we waited.
-        if (failed || nextIndex >= items.length) return;
-        const index = nextIndex++;
-        await worker(items[index], index);
-      } catch (err) {
-        if (!failed) {
-          failed = true;
-          firstError = err;
-        }
-        return;
-      }
-    }
-  };
-  // Settle every started worker before propagating - Promise.all would reject
-  // while siblings keep claiming directories / transferring after the caller cleans up.
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => runNext()));
   if (failed) throw firstError;
 }

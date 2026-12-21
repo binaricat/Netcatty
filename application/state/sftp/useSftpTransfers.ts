@@ -63,7 +63,11 @@ import {
   type TransferConflictDefaults,
 } from "./transferConflictLifecycle";
 import { getParentPath, joinPath } from "./utils";
-import { promoteDirectoryReplaceStage as promoteDirectoryReplacePaths } from "./directoryReplacePromotion";
+import {
+  expectedDirectoryReplaceStage,
+  getDirectoryCleanupPath,
+  promoteDirectoryReplaceStage as promoteDirectoryReplacePaths,
+} from "./directoryReplacePromotion";
 import {
   isExternalDragDropFileUpload,
   retryExternalDragDropFileUpload,
@@ -222,6 +226,8 @@ export function finishTransferTask(
       error: undefined,
       endTime,
       speed: 0,
+      phase: undefined,
+      reconnectRequired: false,
     }
     : {
       status,
@@ -230,6 +236,8 @@ export function finishTransferTask(
       endTime,
       transferredBytes: outcome.partialFailure ? latestTask.transferredBytes : latestTask.totalBytes,
       speed: 0,
+      phase: undefined,
+      ...(outcome.partialFailure ? null : { reconnectRequired: false }),
     };
   transferRuntime.patchTask(latestTask.id, updates);
   mirrorPanelTask(transferRuntime.getTask(latestTask.id) ?? { ...latestTask, ...updates });
@@ -622,7 +630,6 @@ export const useSftpTransfers = ({
     for (const id of kids) wake(id);
   }, [collectPauseTreeChildIds, stopFolderPauseWatchdog]);
 
-  /** Latch the tree and return the pause control epoch for soft-drain gating. */
   const resolveTaskEndpoints = useCallback((task: TransferTask) => {
     const sourceTab = getTabByConnectionId(task.sourceConnectionId);
     const targetTab = task.targetConnectionId === "local"
@@ -666,22 +673,36 @@ export const useSftpTransfers = ({
     };
   }, [getActivePane, getTabByConnectionId]);
 
+  const resolveCleanupContext = useCallback((task: TransferTask) => {
+    if (task.targetConnectionId === "local") return;
+    const candidates = [
+      getTabByConnectionId(task.targetConnectionId)?.pane,
+      getActivePane("left"),
+      getActivePane("right"),
+    ];
+    for (const pane of candidates) {
+      const connection = pane?.connection;
+      if (!connection || connection.isLocal) continue;
+      if (task.targetHostId && connection.hostId !== task.targetHostId) continue;
+      if (!task.targetHostId && connection.id !== task.targetConnectionId) continue;
+      if (task.targetConnectionKey && connectionCacheKeyMapRef.current.get(connection.id) !== task.targetConnectionKey) continue;
+      const targetSftpId = sftpSessionsRef.current.get(connection.id);
+      if (targetSftpId) return { targetSftpId, targetEncoding: pane.filenameEncoding };
+    }
+  }, [connectionCacheKeyMapRef, getActivePane, getTabByConnectionId, sftpSessionsRef]);
+
   const cleanupTaskArtifacts = useCallback(async (task: TransferTask) => {
     if (task.controlKind === "packed-download") return; // Backend owns its private staging directory.
-    const endpoints = resolveTaskEndpoints(task);
-    const targetPane = endpoints?.targetPane;
-    const targetSftpId = targetPane?.connection && !targetPane.connection.isLocal
-      ? sftpSessionsRef.current.get(targetPane.connection.id)
-      : undefined;
+    const cleanupContext = resolveCleanupContext(task);
     await netcattyBridge.get()?.cleanupTransferArtifacts?.({
       transferId: task.id,
       sourcePath: task.sourcePath,
       targetPath: task.targetPath,
-      targetSftpId,
-      targetEncoding: targetPane?.filenameEncoding,
-      stagedTargetPath: task.stagedTargetPath,
+      targetSftpId: cleanupContext?.targetSftpId,
+      targetEncoding: cleanupContext?.targetEncoding,
+      stagedTargetPath: getDirectoryCleanupPath(task, cleanupContext?.targetSftpId),
     });
-  }, [resolveTaskEndpoints, sftpSessionsRef]);
+  }, [resolveCleanupContext]);
 
   const isTransferCancelledError = useCallback(
     (error: unknown): boolean =>
@@ -1259,7 +1280,7 @@ export const useSftpTransfers = ({
         // Child file tasks are registered in transfers array with their own byte progress.
 
         const stagedTargetPath = task.replaceExistingTarget
-          ? `${task.targetPath}.netcatty-${task.id.replace(/[^A-Za-z0-9_-]/g, "_")}.part`
+          ? expectedDirectoryReplaceStage(task)
           : undefined;
         const directoryTask = stagedTargetPath ? { ...task, targetPath: stagedTargetPath } : task;
         if (stagedTargetPath) updateTask({ stagedTargetPath });
@@ -1677,6 +1698,7 @@ export const useSftpTransfers = ({
             targetPath: nextTargetPath,
             sourceConnectionId,
             targetConnectionId: targetPane.connection!.id,
+            targetIsLocal,
             sourceHostId: sourcePane.connection!.isLocal ? undefined : sourcePane.connection!.hostId,
             sourceHostLabel: sourcePane.connection!.isLocal ? "Local" : sourcePane.connection!.hostLabel,
             targetHostId: targetIsLocal ? undefined : targetPane.connection!.hostId,
@@ -1718,6 +1740,7 @@ export const useSftpTransfers = ({
           targetPath: nextTargetPath,
           sourceConnectionId,
           targetConnectionId: targetPane.connection!.id,
+          targetIsLocal,
           sourceHostId: sourcePane.connection!.isLocal ? undefined : sourcePane.connection!.hostId,
           sourceHostLabel: sourcePane.connection!.isLocal ? "Local" : sourcePane.connection!.hostLabel,
           targetHostId: targetPane.connection!.isLocal ? undefined : targetPane.connection!.hostId,
@@ -2026,6 +2049,8 @@ export const useSftpTransfers = ({
             endTime: Date.now(),
             speed: 0,
             error: undefined,
+            phase: undefined,
+            reconnectRequired: false,
           });
         }
         return;
@@ -2080,6 +2105,8 @@ export const useSftpTransfers = ({
                   conflict: undefined,
                   error: undefined,
                   speed: 0,
+                  phase: undefined,
+                  reconnectRequired: false,
                 }
               : t,
           ),
@@ -2422,6 +2449,8 @@ export const useSftpTransfers = ({
             error: resolved.error,
             endTime: Date.now(),
             speed: 0,
+            phase: undefined,
+            ...(resolved.status === "failed" ? null : { reconnectRequired: false }),
             ...(resolved.status === "cancelled" ? {} : {
               totalBytes: finalTotal,
               transferredBytes: resolved.status === "failed" ? completedCount : finalTotal,
@@ -2441,6 +2470,8 @@ export const useSftpTransfers = ({
             error: isCancelled ? undefined : errMsg,
             endTime: Date.now(),
             speed: 0,
+            phase: undefined,
+            ...(isCancelled ? { reconnectRequired: false } : null),
           });
           return isCancelled ? "cancelled" : "failed";
         } finally {
@@ -2522,6 +2553,7 @@ export const useSftpTransfers = ({
       ...task,
       ownerId,
       sourceConnectionId: panes.sourcePane.connection.id,
+      targetIsLocal: panes.targetPane.connection.isLocal,
       targetConnectionId: panes.targetPane.connection.isLocal
         ? (task.targetConnectionId === "local" ? "local" : panes.targetPane.connection.id)
         : panes.targetPane.connection.id,
@@ -2641,10 +2673,11 @@ export const useSftpTransfers = ({
       (row) => row.id === taskId || row.parentTaskId === taskId,
     ),
     syncOwnedTasks: syncOwnedTasksFromStore,
+    resolveCleanupContext,
     canAdopt: (task) => resolveAdoptionPanes(task) !== null,
     canPrepareAdoption,
     adopt: adoptInterruptedTransfer,
-  }), [adoptInterruptedTransfer, canPrepareAdoption, cancelTransfer, dismissTransfer, dismissTransfers, ownerId, prioritizeTransfer, resolveAdoptionPanes, resolveConflict, resumeTransfer, retryTransfer, syncOwnedTasksFromStore]);
+  }), [adoptInterruptedTransfer, canPrepareAdoption, cancelTransfer, dismissTransfer, dismissTransfers, ownerId, prioritizeTransfer, resolveAdoptionPanes, resolveCleanupContext, resolveConflict, resumeTransfer, retryTransfer, syncOwnedTasksFromStore]);
 
   return {
     transfers,

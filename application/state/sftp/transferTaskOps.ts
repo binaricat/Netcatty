@@ -121,7 +121,15 @@ export function useSftpTransferTaskOps({
         .filter((candidate) => !(candidate.parentTaskId && affectedIds.has(candidate.parentTaskId)))
         .map((candidate) =>
           affectedIds.has(candidate.id)
-            ? { ...candidate, status: "cancelled" as TransferStatus, endTime: Date.now(), conflict: undefined }
+            ? {
+                ...candidate,
+                status: "cancelled" as TransferStatus,
+                endTime: Date.now(),
+                conflict: undefined,
+                reconnectRequired: false,
+                speed: 0,
+                phase: undefined,
+              }
             : candidate,
         );
       transfersRef.current = nextTransfers;

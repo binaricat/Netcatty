@@ -636,3 +636,114 @@ test('child completion during a rejected folder pause does not leave a false fai
   assert.equal(getTasks()[0].pauseUnavailableReason, undefined);
   assert.equal(getTasks()[1].status, 'completed');
 });
+
+test('softPauseTransfer pauses scheduler-queued tasks without demoting to interrupted or unpausing scheduler (#3570)', async (t) => {
+  const { globalSftpTransferScheduler } = await import('./globalTransferScheduler');
+  t.after(resetTransferPauseLatchesForTests);
+  const resource = [`host:sched-pause-${Date.now()}`];
+  let releaseBlocker!: () => void;
+  const blockerDone = globalSftpTransferScheduler.run(
+    'owner', 'sched-blocker', resource, () => 1,
+    () => new Promise<void>((resolve) => { releaseBlocker = resolve; }),
+  );
+  let queuedRan = 0;
+  const queuedRun = globalSftpTransferScheduler.run(
+    'owner', 'sched-queued', resource, () => 1,
+    async () => { queuedRan += 1; },
+  );
+  t.after(async () => {
+    globalSftpTransferScheduler.cancel('sched-queued');
+    releaseBlocker();
+    await Promise.allSettled([blockerDone, queuedRun]);
+  });
+
+  let bridgePauseCalls = 0;
+  let bridgeResumeCalls = 0;
+  const { host, getTasks } = createHost(
+    [makeTask('sched-queued', 'queued')],
+    () => ({
+      pauseTransfer: async () => {
+        bridgePauseCalls += 1;
+        return { success: false, reason: 'Transfer is no longer active' };
+      },
+      resumeTransfer: async () => {
+        bridgeResumeCalls += 1;
+        return { success: false, reason: 'Transfer is no longer active' };
+      },
+    }),
+  );
+
+  const pauseOutcome = await softPauseTransfer(host, 'sched-queued');
+  assert.equal(pauseOutcome, 'paused');
+  assert.equal(bridgePauseCalls, 0, 'scheduler-paused job must not hit bridge as a dead stream');
+  assert.equal(isTransferPauseLatched('sched-queued'), true);
+  assert.equal(globalSftpTransferScheduler.isPaused('sched-queued'), true);
+  assert.equal(getTasks()[0].status, 'paused');
+  assert.equal(getTasks()[0].reconnectRequired, false);
+
+  releaseBlocker();
+  await blockerDone;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(queuedRan, 0, 'paused scheduler job must stay paused after sibling finishes');
+
+  const resumeOutcome = await softResumeTransfer(host, 'sched-queued');
+  assert.deepEqual(resumeOutcome, { handled: true });
+  assert.equal(bridgeResumeCalls, 0, 'scheduler-resumed job must not fall through to bridge/dedicated resume');
+  assert.equal(isTransferPauseLatched('sched-queued'), false);
+  await queuedRun;
+  assert.equal(queuedRan, 1);
+});
+
+test('softPauseTransfer and softResumeTransfer keep pre-stream upload tasks paused without demotion (#3570)', async (t) => {
+  const {
+    registerPreStreamTransfer,
+    unregisterPreStreamTransfer,
+    resetPreStreamTransfersForTests,
+  } = await import('./transferPreStreamRegistry');
+  t.after(() => {
+    resetPreStreamTransfersForTests();
+    resetTransferPauseLatchesForTests();
+  });
+
+  registerPreStreamTransfer('prestream-1');
+  let resumeBridgeCalls = 0;
+  const { host, getTasks } = createHost(
+    [{ ...makeTask('prestream-1', 'transferring'), transferredBytes: 0 }],
+    () => ({
+      pauseTransfer: async () => ({ success: false, reason: 'Transfer is no longer active' }),
+      resumeTransfer: async () => {
+        resumeBridgeCalls += 1;
+        return { success: false, reason: 'Transfer is no longer active' };
+      },
+    }),
+  );
+
+  assert.equal(await softPauseTransfer(host, 'prestream-1'), 'paused');
+  assert.equal(getTasks()[0].status, 'paused');
+  assert.equal(getTasks()[0].reconnectRequired, false);
+  assert.equal(isTransferPauseLatched('prestream-1'), true);
+
+  assert.deepEqual(await softResumeTransfer(host, 'prestream-1'), { handled: true });
+  assert.equal(resumeBridgeCalls, 0);
+  assert.equal(getTasks()[0].status, 'queued');
+  assert.equal(getTasks()[0].reconnectRequired, false);
+  assert.equal(isTransferPauseLatched('prestream-1'), false);
+  unregisterPreStreamTransfer('prestream-1');
+});
+
+test("外部目录在两批文件之间恢复时继续使用原队列", async (t) => {
+  const { registerExternalUploadController, unregisterExternalUploadController } = await import("./externalUploadRuntime");
+  const { UploadController } = await import("../../../lib/uploadController");
+  const controller = new UploadController();
+  registerExternalUploadController("upload-folder", controller, "folder");
+  t.after(() => {
+    unregisterExternalUploadController(controller);
+    resetTransferPauseLatchesForTests();
+  });
+  const { host, getTasks } = createHost([{ ...makeTask("upload-folder"), isDirectory: true }]);
+  await softPauseTransfer(host, "upload-folder");
+  assert.equal(getTasks()[0].status, "paused");
+  assert.deepEqual(await softResumeTransfer(host, "upload-folder"), { handled: true });
+  assert.equal(getTasks()[0].status, "transferring");
+  assert.equal(isTransferPauseLatched("upload-folder"), false);
+});

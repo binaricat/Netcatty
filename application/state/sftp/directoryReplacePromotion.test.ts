@@ -130,10 +130,10 @@ test("live and restart-resume directory replacement both call the shared promoti
 
 test("live directory replacement bypasses the merge-only same-host copy shortcut", () => {
   const liveSource = fs.readFileSync(new URL("./useSftpTransfers.ts", import.meta.url), "utf8");
-  const sameHostCopyGuard = liveSource.slice(
-    liveSource.indexOf("if (\n        task.isDirectory"),
-    liveSource.indexOf("sameHostCopyDirectory!", liveSource.indexOf("if (\n        task.isDirectory")),
-  );
+  const start = liveSource.search(/if\s*\(\s*task\.isDirectory\b/);
+  const end = liveSource.indexOf("sameHostCopyDirectory!", start);
+  assert.ok(start >= 0 && end > start);
+  const sameHostCopyGuard = liveSource.slice(start, end);
 
   assert.match(sameHostCopyGuard, /!task\.replaceExistingTarget/);
 });

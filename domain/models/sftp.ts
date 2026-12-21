@@ -72,6 +72,8 @@ export interface TransferTask {
   targetPath: string;
   sourceConnectionId: string;
   targetConnectionId: string;
+  /** Pane IDs alone do not distinguish local and disconnected remote targets. */
+  targetIsLocal?: boolean;
   targetHostId?: string;
   /** Full endpoint key (hostId:hostname:port:protocol) for distinguishing
    * same-hostId uploads with different session-time overrides. */

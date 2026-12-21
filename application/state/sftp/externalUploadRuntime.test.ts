@@ -98,3 +98,37 @@ for (const selectedFile of ["a.bin", "c.bin"]) {
     )));
   });
 }
+
+test("folder and child file scopes isolate cancellations on a shared UploadController (#3570)", async (t) => {
+  resetExternalUploadRuntimeForTests();
+  t.after(resetExternalUploadRuntimeForTests);
+
+  const cancelled: string[] = [];
+  const controller = new UploadController();
+  controller.setBridge({
+    mkdirSftp: async () => {},
+    cancelTransfer: async (id) => { cancelled.push(id); },
+  });
+  controller.addActiveTransfer("a-child-1", "folder-a");
+  controller.addActiveTransfer("b-child-1", "folder-b");
+  controller.addActiveTransfer("b-child-2", "folder-b");
+
+  registerExternalUploadController("folder-a", controller, "folder");
+  registerExternalUploadController("a-child-1", controller, "file");
+  registerExternalUploadController("folder-b", controller, "folder");
+  registerExternalUploadController("b-child-1", controller, "file");
+  registerExternalUploadController("b-child-2", controller, "file");
+
+  await cancelExternalUploadRuntime("b-child-1");
+  assert.deepEqual(cancelled, ["b-child-1"]);
+  assert.equal(controller.isCancelled(), false);
+  assert.equal(controller.isGroupCancelled("folder-b"), false);
+  assert.equal(controller.isGroupCancelled("folder-a"), false);
+
+  await cancelExternalUploadRuntime("folder-a");
+  assert.deepEqual(cancelled, ["b-child-1", "a-child-1"]);
+  assert.equal(controller.isCancelled(), false);
+  assert.equal(controller.isGroupCancelled("folder-a"), true);
+  assert.equal(controller.isGroupCancelled("folder-b"), false);
+  assert.equal(controller.isCancelled("b-child-2", "folder-b"), false);
+});

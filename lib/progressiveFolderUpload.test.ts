@@ -813,3 +813,113 @@ test("progressive multi-root resume of non-head parent unblocks while head stays
   const results = await uploadPromise;
   assert.equal(results.filter((row) => row.success).length, 2);
 });
+
+test("progressive multi-folder upload isolates per-folder and per-child cancellation (#3570)", async () => {
+  const controller = new UploadController();
+  const parentIds = new Map([
+    ["folderA", "parent-a"],
+    ["folderB", "parent-b"],
+  ]);
+  const childByPath = new Map<string, string>();
+  const pending = new Map<string, (outcome?: { cancelled?: boolean }) => void>();
+  const completedTasks: string[] = [];
+  const cancelledTasks: string[] = [];
+
+  const uploadPromise = uploadLocalFoldersProgressively(
+    [
+      { name: "folderA", localPath: "/tmp/folderA" },
+      { name: "folderB", localPath: "/tmp/folderB" },
+    ],
+    {
+      targetPath: "/remote",
+      sftpId: "sftp-1",
+      fileTransferConcurrency: 4,
+      isLocal: false,
+      joinPath: (base, name) => `${base}/${name}`,
+      parentTaskIds: parentIds,
+      callbacks: {
+        onTaskCreated: (task) => {
+          if (!task.isDirectory) childByPath.set(task.fileName, task.id);
+        },
+        onTaskCompleted: (id) => completedTasks.push(id),
+        onTaskCancelled: (id) => cancelledTasks.push(id),
+      },
+      bridge: {
+        mkdirSftp: async () => {},
+        cancelTransfer: async (id) => {
+          pending.get(id)?.({ cancelled: true });
+        },
+        startStreamTransfer: ({ transferId }) => new Promise((resolve) => {
+          pending.set(transferId, (outcome) => resolve({ transferId, ...outcome }));
+        }),
+      },
+      listLocalTree: async (localPath, options) => {
+        if (localPath.includes("folderA")) {
+          options.onEntries?.([
+            { localPath: "/tmp/folderA/a1.bin", relativePath: "folderA/a1.bin", type: "file", size: 8, lastModified: 1 },
+            { localPath: "/tmp/folderA/a2.bin", relativePath: "folderA/a2.bin", type: "file", size: 8, lastModified: 1 },
+          ]);
+        } else {
+          options.onEntries?.([
+            { localPath: "/tmp/folderB/b1.bin", relativePath: "folderB/b1.bin", type: "file", size: 8, lastModified: 1 },
+            { localPath: "/tmp/folderB/b2.bin", relativePath: "folderB/b2.bin", type: "file", size: 8, lastModified: 1 },
+          ]);
+        }
+        return [];
+      },
+    },
+    controller,
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const b1Id = childByPath.get("folderB/b1.bin")!;
+  const b2Id = childByPath.get("folderB/b2.bin")!;
+  assert.ok(b1Id && b2Id);
+
+  await controller.cancelGroup("parent-a");
+  await controller.cancelFile(b1Id);
+  assert.equal(controller.isCancelled(), false);
+
+  pending.get(b2Id)?.();
+  const results = await uploadPromise;
+
+  assert.ok(cancelledTasks.includes("parent-a"), "folderA must be cancelled");
+  assert.ok(cancelledTasks.includes(b1Id), "child b1 must be cancelled");
+  assert.ok(completedTasks.includes(b2Id), "sibling child b2 must complete");
+  assert.ok(completedTasks.includes("parent-b"), "folderB must complete cleanly");
+  assert.ok(!cancelledTasks.includes("parent-b"), "folderB must not be cancelled");
+  assert.ok(results.some((row) => row.fileName === "folderB/b2.bin" && row.success));
+});
+
+test("建目录期间取消文件后不再启动上传流", async () => {
+  const controller = new UploadController();
+  let childId = "";
+  let started = 0;
+  const cancelled: string[] = [];
+  const results = await uploadLocalFoldersProgressively([{ name: "docs", localPath: "/docs" }], {
+    targetPath: "/remote",
+    isLocal: false,
+    sftpId: "session",
+    joinPath: (base, name) => `${base}/${name}`,
+    callbacks: {
+      onTaskCreated: (task) => { if (!task.isDirectory) childId = task.id; },
+      onTaskCancelled: (id) => cancelled.push(id),
+    },
+    bridge: {
+      mkdirSftp: async () => controller.cancelFile(childId),
+      startStreamTransfer: async ({ transferId }) => {
+        started++;
+        return { transferId };
+      },
+    },
+    listLocalTree: async (_, options) => {
+      options.onEntries?.([{
+        localPath: "/docs/a.txt", relativePath: "docs/a.txt", type: "file", lastModified: 1, size: 1,
+      }]);
+      return [];
+    },
+  }, controller);
+  assert.equal(started, 0);
+  assert.deepEqual(results, [{ fileName: "docs/a.txt", success: false, cancelled: true }]);
+  assert.ok(childId && cancelled.includes(childId));
+});

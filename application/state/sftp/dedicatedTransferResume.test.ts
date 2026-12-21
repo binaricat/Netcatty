@@ -2246,7 +2246,7 @@ for (const scenario of ["deleted-id", "ambiguous-legacy-label"] as const) {
 }
 
 for (const completeDuringSetup of [false, true]) {
-test(`large-history replace recovery retransfers retained completed children into its empty stage: late=${completeDuringSetup}`, async (t) => {
+test(`large-history replace recovery retransfers retained completed children into its empty stage: late=${completeDuringSetup}`, { timeout: 10_000 }, async (t) => {
   const { sftpTransferCenterStore: store } = await import("../sftpTransferCenterStore");
   const { createDedicatedResumeChildUpdateBatcher } = await import("../../app/dedicatedResumeProgress");
   const originalGet = netcattyBridge.get;
@@ -2269,11 +2269,11 @@ test(`large-history replace recovery retransfers retained completed children int
   };
   const retained: TransferTask = {
     ...parent, id: "retained-replace-b", parentTaskId: parent.id, isDirectory: false,
-    sourcePath: "/remote/folder/b.txt", targetPath: `${stage}/b.txt`, fileName: "b.txt",
+    sourcePath: "/remote/folder/b.txt", targetPath: path.join(stage, "b.txt"), fileName: "b.txt",
     status: completeDuringSetup ? "interrupted" : "completed", totalBytes: 10, transferredBytes: 10, checkpointBytes: 10,
     sourceLastModified: 2, directoryEntryIndex: 1,
     directoryEntryIdentity: createDirectoryEntryIdentity({
-      sourcePath: "/remote/folder/b.txt", targetPath: `${stage}/b.txt`, size: 10, lastModified: 2,
+      sourcePath: "/remote/folder/b.txt", targetPath: path.join(stage, "b.txt"), size: 10, lastModified: 2,
     }),
   };
   store.upsertTasks([parent, retained]);

@@ -7,6 +7,7 @@
  */
 
 import { extractDropEntries, DropEntry, getDropEntryLocalPath, getPathForFile } from "./sftpFileUtils";
+import { createUploadQueue } from "./uploadQueue";
 import { logger } from "./logger";
 import { uploadFoldersCompressed } from "./uploadCompressed";
 import {
@@ -16,7 +17,7 @@ import {
   getSftpConflictTypeKey,
 } from "../domain/sftpConflict";
 import { isMissingStatError } from "../domain/sftpStatError";
-import { resolveSftpTransferConcurrency } from "../domain/sftpTransferConcurrency";
+import { resolveSftpTransferConcurrency, runBoundedConcurrency } from "../domain/sftpTransferConcurrency";
 
 // ============================================================================
 // Types
@@ -30,7 +31,7 @@ export type {
   UploadResult,
   UploadTaskInfo,
 } from "./uploadService.types";
-import type { UploadBridge, UploadCallbacks, UploadConfig, UploadResult } from "./uploadService.types";
+import type { UploadCallbacks, UploadConfig, UploadResult } from "./uploadService.types";
 
 // ============================================================================
 // Helper Functions
@@ -245,6 +246,47 @@ export async function uploadFromFileList(
   return uploadEntriesWithOptionalCompression(entries, config, controller);
 }
 
+async function statUploadTarget({ bridge, isLocal, sftpId }: UploadConfig, path: string) {
+  try {
+    // 替换目标时检查链接自身，避免把链接指向的文件当作普通目标。
+    if (isLocal) return await (bridge.lstatLocal ?? bridge.statLocal)?.(path);
+    if (sftpId) return await (bridge.lstatSftp ?? bridge.statSftp)?.(sftpId, path);
+  } catch (error) {
+    if (!isMissingStatError(error)) throw error;
+  }
+  return null;
+}
+
+async function inspectUploadTargets(
+  groups: Array<[string, DropEntry[]]>,
+  config: UploadConfig,
+  controller?: UploadController,
+) {
+  const groupInfos = groups.map(([key, groupEntries]) => {
+    const isDirectory = !key.startsWith("__file__");
+    const rootName = isDirectory ? key : key.slice("__file__".length);
+    return {
+      groupEntries,
+      rootName,
+      isDirectory,
+      rootTargetPath: config.joinPath(config.targetPath, rootName),
+      existing: null as Awaited<ReturnType<typeof statUploadTarget>>,
+    };
+  });
+  const conflictCounts = new Map<string, number>();
+  if (config.resolveConflict) {
+    const concurrency = resolveSftpTransferConcurrency(() => config.fileTransferConcurrency);
+    await runBoundedConcurrency(groupInfos, concurrency, async (info) => {
+      if (controller?.isCancelled()) return;
+      info.existing = await statUploadTarget(config, info.rootTargetPath);
+      if (!info.existing) return;
+      const key = getSftpConflictTypeKey(info.isDirectory, info.existing.type);
+      conflictCounts.set(key, (conflictCounts.get(key) ?? 0) + 1);
+    });
+  }
+  return { groupInfos, conflictCounts };
+}
+
 type UploadConflictAction = Awaited<ReturnType<NonNullable<UploadConfig["resolveConflict"]>>>;
 
 const compressionFallbackError = "Compressed upload not supported - fallback needed";
@@ -268,77 +310,21 @@ async function uploadEntriesWithOptionalCompression(
     targetPath,
     sftpId,
     isLocal,
-    bridge,
-    joinPath,
     callbacks,
     useCompressedUpload,
     resolveConflict,
   } = config;
 
   if (!useCompressedUpload || isLocal || !sftpId) {
-    return uploadEntries(
-      entries,
-      targetPath,
-      sftpId,
-      isLocal,
-      bridge,
-      joinPath,
-      callbacks,
-      controller,
-      resolveConflict,
-      config.targetHostId,
-      config.fileTransferConcurrency,
-    );
+    return uploadEntries(entries, config, controller);
   }
 
   const rootGroups = Array.from(detectRootFolders(entries).entries());
   if (!rootGroups.some(([key]) => !key.startsWith("__file__"))) {
-    return uploadEntries(
-      entries,
-      targetPath,
-      sftpId,
-      isLocal,
-      bridge,
-      joinPath,
-      callbacks,
-      controller,
-      resolveConflict,
-      config.targetHostId,
-      config.fileTransferConcurrency,
-    );
+    return uploadEntries(entries, config, controller);
   }
 
-  const statTarget = async (path: string) => {
-    try {
-      // Prefer no-follow lstat so Replace can unlink a symlink instead of
-      // writing through it. Followed statSftp stays for source sizing / resume.
-      return await (bridge.lstatSftp ?? bridge.statSftp)?.(sftpId, path) ?? null;
-    } catch (error) {
-      if (isMissingStatError(error)) return null;
-      // e.g. LSTAT ENOTSUP: unknown target type — fail closed, do not upload.
-      throw error;
-    }
-  };
-  const groupInfos = await Promise.all(rootGroups.map(async ([key, groupEntries]) => {
-    const isStandaloneFile = key.startsWith("__file__");
-    const rootName = isStandaloneFile ? key.slice("__file__".length) : key;
-    const isDirectory = !isStandaloneFile;
-    const rootTargetPath = joinPath(targetPath, rootName);
-    return {
-      groupEntries,
-      rootName,
-      isDirectory,
-      rootTargetPath,
-      existing: resolveConflict ? await statTarget(rootTargetPath) : null,
-    };
-  }));
-
-  const conflictCounts = new Map<string, number>();
-  for (const info of groupInfos) {
-    if (!info.existing) continue;
-    const key = getSftpConflictTypeKey(info.isDirectory, info.existing.type);
-    conflictCounts.set(key, (conflictCounts.get(key) ?? 0) + 1);
-  }
+  const { groupInfos, conflictCounts } = await inspectUploadTargets(rootGroups, config, controller);
 
   const compressedGroups: Array<[string, DropEntry[]]> = [];
   const regularEntries: DropEntry[] = [];
@@ -349,7 +335,7 @@ async function uploadEntriesWithOptionalCompression(
     if (controller?.isCancelled()) break;
     if (!info.existing || !resolveConflict) {
       if (info.isDirectory) compressedGroups.push([info.rootName, info.groupEntries]);
-      else regularEntries.push(...info.groupEntries);
+      else regularEntries.push(info.groupEntries[0]);
       continue;
     }
 
@@ -379,7 +365,7 @@ async function uploadEntriesWithOptionalCompression(
     if (info.isDirectory && action === "merge" && info.existing.type === "directory") {
       compressedGroups.push([info.rootName, info.groupEntries]);
     } else {
-      regularEntries.push(...info.groupEntries);
+      for (const entry of info.groupEntries) regularEntries.push(entry);
     }
   }
 
@@ -408,7 +394,9 @@ async function uploadEntriesWithOptionalCompression(
       .map((result) => result.fileName),
   );
   for (const [fileName, groupEntries] of compressedGroups) {
-    if (fallbackFolderNames.has(fileName)) regularEntries.push(...groupEntries);
+    if (fallbackFolderNames.has(fileName)) {
+      for (const entry of groupEntries) regularEntries.push(entry);
+    }
   }
 
   const terminalCompressedResults = compressedResults.filter((result) => (
@@ -426,16 +414,8 @@ async function uploadEntriesWithOptionalCompression(
     : undefined;
   const regularResults = await uploadEntries(
     regularEntries,
-    targetPath,
-    sftpId,
-    isLocal,
-    bridge,
-    joinPath,
-    callbacks,
+    { ...config, resolveConflict: replayResolvedConflict },
     controller,
-    replayResolvedConflict,
-    config.targetHostId,
-    config.fileTransferConcurrency,
   );
   return [...resolvedResults, ...terminalCompressedResults, ...regularResults];
 }
@@ -445,41 +425,21 @@ async function uploadEntriesWithOptionalCompression(
  */
 async function uploadEntries(
   entries: DropEntry[],
-  targetPath: string,
-  sftpId: string | null,
-  isLocal: boolean,
-  bridge: UploadBridge,
-  joinPath: (base: string, name: string) => string,
-  callbacks?: UploadCallbacks,
+  config: UploadConfig,
   controller?: UploadController,
-  resolveConflict?: UploadConfig["resolveConflict"],
-  targetHostId?: string,
-  fileTransferConcurrency?: number,
 ): Promise<UploadResult[]> {
+  const {
+    targetPath, sftpId, isLocal, bridge, joinPath, callbacks,
+    resolveConflict, targetHostId, fileTransferConcurrency, waitWhilePaused,
+  } = config;
   const results: UploadResult[] = [];
   const createdDirs = new Set<string>();
   const failedDirs = new Map<string, string>();
   const reportedDirectoryFailures = new Set<string>();
-  let wasCancelled = false;
 
   if (controller?.isCancelled()) {
     return [{ fileName: "", success: false, cancelled: true }];
   }
-
-  const statTarget = async (path: string) => {
-    try {
-      // Prefer no-follow lstat for destinations so Replace can unlink a
-      // symlink instead of writing through it. Followed stat* stays for
-      // source sizing / resume (link size must not become totalBytes).
-      if (isLocal) return await (bridge.lstatLocal ?? bridge.statLocal)?.(path);
-      if (sftpId) return await (bridge.lstatSftp ?? bridge.statSftp)?.(sftpId, path);
-    } catch (error) {
-      if (isMissingStatError(error)) return null;
-      // e.g. LSTAT ENOTSUP: unknown target type — fail closed, do not upload.
-      throw error;
-    }
-    return null;
-  };
 
   const deleteTarget = async (
     path: string,
@@ -505,7 +465,7 @@ async function uploadEntries(
       const suffix = index === 1 ? " (copy)" : ` (copy ${index})`;
       const candidate = `${baseName}${suffix}${ext}`;
       const candidatePath = joinPath(targetPath, candidate);
-      const existing = await statTarget(candidatePath);
+      const existing = await statUploadTarget(config, candidatePath);
       if (!existing) return candidate;
     }
     return `${baseName} (copy ${Date.now()})${ext}`;
@@ -543,40 +503,16 @@ async function uploadEntries(
     }
   };
 
-  // Group entries by root folder
-  const rootFolders = detectRootFolders(entries);
   let resolvedEntries = entries;
-
   if (resolveConflict) {
     const resolved: DropEntry[] = [];
-    let stop = false;
-    const groupInfos = await Promise.all(Array.from(rootFolders.entries()).map(async ([key, groupEntries]) => {
-      const isStandaloneFile = key.startsWith("__file__");
-      const rootName = isStandaloneFile ? key.slice("__file__".length) : key;
-      const isDirectory = !isStandaloneFile;
-      const rootTargetPath = joinPath(targetPath, rootName);
-      const existing = await statTarget(rootTargetPath);
-      return {
-        groupEntries,
-        rootName,
-        isDirectory,
-        rootTargetPath,
-        existing,
-      };
-    }));
-
-    const conflictCounts = new Map<string, number>();
-    for (const info of groupInfos) {
-      if (!info.existing) continue;
-      const conflictKey = getSftpConflictTypeKey(info.isDirectory, info.existing.type);
-      conflictCounts.set(conflictKey, (conflictCounts.get(conflictKey) ?? 0) + 1);
-    }
-
+    const groups = Array.from(detectRootFolders(entries));
+    const { groupInfos, conflictCounts } = await inspectUploadTargets(groups, config, controller);
     for (const { groupEntries, rootName, isDirectory, rootTargetPath, existing } of groupInfos) {
-      if (stop || controller?.isCancelled()) break;
+      if (controller?.isCancelled()) break;
 
       if (!existing) {
-        resolved.push(...groupEntries);
+        for (const entry of groupEntries) resolved.push(entry);
         continue;
       }
 
@@ -595,7 +531,6 @@ async function uploadEntries(
       });
 
       if (action === "stop") {
-        stop = true;
         await controller?.cancel();
         resolved.length = 0;
         results.push({ fileName: rootName, success: false, cancelled: true });
@@ -623,13 +558,13 @@ async function uploadEntries(
         if (isLocal || existing.type !== "file") {
           await deleteTarget(rootTargetPath, existing.type);
         }
-        resolved.push(...groupEntries);
+        for (const entry of groupEntries) resolved.push(entry);
         continue;
       }
 
       if (action === "duplicate") {
         const duplicateName = await getDuplicateName(rootName, isDirectory);
-        resolved.push(...groupEntries.map((entry) => renameRoot(entry, rootName, duplicateName)));
+        for (const entry of groupEntries) resolved.push(renameRoot(entry, rootName, duplicateName));
         continue;
       }
 
@@ -642,7 +577,7 @@ async function uploadEntries(
         continue;
       }
 
-      resolved.push(...groupEntries);
+      for (const entry of groupEntries) resolved.push(entry);
     }
 
     resolvedEntries = resolved;
@@ -686,36 +621,30 @@ async function uploadEntries(
     group.push(dirPath);
     dirsByDepth.set(depth, group);
   }
+  const concurrency = resolveSftpTransferConcurrency(() => fileTransferConcurrency);
   const sortedDepths = Array.from(dirsByDepth.keys()).sort((a, b) => a - b);
   for (const depth of sortedDepths) {
     const dirs = dirsByDepth.get(depth)!;
-    const directoryResults = await Promise.all(dirs.map(async (dirPath) => ({
-      dirPath,
-      error: await ensureDirectory(dirPath),
-    })));
-    for (const { dirPath, error } of directoryResults) {
-      if (!error) continue;
+    await runBoundedConcurrency(dirs, concurrency, async (dirPath) => {
+      if (controller?.isCancelled()) return;
+      const error = await ensureDirectory(dirPath);
       const relativePath = explicitDirectoryPaths.get(dirPath);
-      if (!relativePath || reportedDirectoryFailures.has(relativePath)) continue;
+      if (!error || !relativePath || reportedDirectoryFailures.has(relativePath)) return;
       reportedDirectoryFailures.add(relativePath);
       results.push({ fileName: relativePath, success: false, error });
-    }
+    });
     if (controller?.isCancelled()) {
-      wasCancelled = true;
-      break;
+      return [...results, { fileName: "", success: false, cancelled: true }];
     }
   }
   logger.debug(`[SFTP:perf] batch mkdir done — ${allDirPaths.size} dirs — ${(performance.now() - uploadT0).toFixed(0)}ms`);
 
   // Track bundled task progress
   const bundleProgress = new Map<string, {
-    totalBytes: number;
-    transferredBytes: number;
     fileCount: number;
     completedCount: number;
     failedCount: number;
-    currentSpeed: number;
-    completedFilesBytes: number;
+    cancelledCount: number;
   }>();
   const pendingTaskIds = new Set<string>();
 
@@ -726,28 +655,16 @@ async function uploadEntries(
     const isStandaloneFile = rootName.startsWith("__file__");
     if (isStandaloneFile) continue;
 
-    // Calculate total bytes for this folder (path-only entries from listLocalTree
-    // carry size without a browser File handle).
-    let totalBytes = 0;
-    let fileCount = 0;
-    for (const entry of rootEntries) {
-      if (!isUploadableFileEntry(entry)) continue;
-      totalBytes += getDropEntrySize(entry);
-      fileCount++;
-    }
-
+    const fileCount = rootEntries.reduce((count, entry) => count + Number(isUploadableFileEntry(entry)), 0);
     if (fileCount === 0) continue;
 
     const bundleTaskId = crypto.randomUUID();
     bundleTaskIds.set(rootName, bundleTaskId);
     bundleProgress.set(bundleTaskId, {
-      totalBytes,
-      transferredBytes: 0,
       fileCount,
       completedCount: 0,
       failedCount: 0,
-      currentSpeed: 0,
-      completedFilesBytes: 0,
+      cancelledCount: 0,
     });
 
     // Notify task created
@@ -786,15 +703,19 @@ async function uploadEntries(
     entryTargetPath: string,
     standaloneTransferId: string,
     fileTotalBytes: number,
+    bundleTaskId: string | null,
   ): Promise<{ cancelled?: boolean; error?: string; warning?: string }> => {
-    if (controller?.isCancelled(standaloneTransferId)) return { cancelled: true };
+    const isStoppedForFile = () => Boolean(controller?.isCancelled(standaloneTransferId, bundleTaskId));
+    if (isStoppedForFile()) return { cancelled: true };
     let localFilePath = getDropEntryLocalPath(entry);
     let ownedTempPath: string | undefined;
 
     if (!localFilePath && entry.file) {
+      await waitWhilePaused?.(standaloneTransferId, bundleTaskId ?? undefined);
+      if (isStoppedForFile()) return { cancelled: true };
       const readable = await canReadFileContent(entry.file);
       // Nothing is registered for cancellation during the check, so look again before staging.
-      if (controller?.isCancelled(standaloneTransferId)) return { cancelled: true };
+      if (isStoppedForFile()) return { cancelled: true };
       if (!readable) return { error: unreadableFileError(entry.file.name) };
     }
 
@@ -805,27 +726,28 @@ async function uploadEntries(
       && bridge.stageUploadFile
       && bridge.deleteTempFile
     ) {
-      controller?.addActiveTransfer(standaloneTransferId);
+      controller?.addActiveTransfer(standaloneTransferId, bundleTaskId || undefined);
       try {
         ownedTempPath = await bridge.stageUploadFile(entry.file, standaloneTransferId);
       } catch (error) {
         controller?.removeActiveTransfer(standaloneTransferId);
-        if (controller?.isCancelled(standaloneTransferId) || /cancel/i.test(error instanceof Error ? error.message : String(error))) {
+        if (isStoppedForFile() || /cancel/i.test(error instanceof Error ? error.message : String(error))) {
           return { cancelled: true };
         }
         throw error;
       }
       localFilePath = ownedTempPath;
-      if (controller?.isCancelled(standaloneTransferId)) {
-        await bridge.deleteTempFile(ownedTempPath).catch(() => {});
-        return { cancelled: true };
-      }
     }
 
     try {
+      if (isStoppedForFile()) return { cancelled: true };
+      if (waitWhilePaused) {
+        await waitWhilePaused(standaloneTransferId, bundleTaskId || undefined);
+        if (isStoppedForFile()) return { cancelled: true };
+      }
       if (localFilePath && bridge.startStreamTransfer && (!isLocal ? !!sftpId : true)) {
         const fileTransferId = standaloneTransferId;
-        controller?.addActiveTransfer(fileTransferId);
+        controller?.addActiveTransfer(fileTransferId, bundleTaskId || undefined);
 
         let streamResult: { transferId: string; totalBytes?: number; error?: string; cancelled?: boolean; warning?: string } | undefined;
         try {
@@ -837,6 +759,7 @@ async function uploadEntries(
               targetType: isLocal ? 'local' : 'sftp',
               targetSftpId: isLocal ? undefined : sftpId,
               targetHostId: isLocal ? undefined : targetHostId,
+              ...(bundleTaskId ? { parentTaskId: bundleTaskId } : null),
               totalBytes: fileTotalBytes,
               resumable: true,
               checkpointBytes: 0,
@@ -858,6 +781,7 @@ async function uploadEntries(
         }
         if (isLocal) {
           const arrayBuffer = await entry.file.arrayBuffer();
+          if (isStoppedForFile()) return { cancelled: true };
           if (!bridge.writeLocalFile) throw new Error("writeLocalFile not available");
           await bridge.writeLocalFile(entryTargetPath, arrayBuffer);
         } else if (sftpId) {
@@ -876,36 +800,35 @@ async function uploadEntries(
     }
   };
 
-  // Filter to only file entries (directories are pre-created above)
-  const fileEntries = sortedEntries.filter(isUploadableFileEntry);
-
-  // Create standalone task entries upfront so they're visible immediately.
-  // Bundled child tasks are created lazily when upload actually starts, so
-  // large folder uploads don't flood React state before work begins.
-  const standaloneTaskIds = new Map<string, string>(); // relativePath -> taskId
-  for (const entry of fileEntries) {
-    const bundleTaskId = getBundleTaskId(entry);
-    if (!bundleTaskId) {
-      const taskId = crypto.randomUUID();
-      standaloneTaskIds.set(entry.relativePath, taskId);
-      if (callbacks?.onTaskCreated) {
-        callbacks.onTaskCreated({
-          id: taskId,
-          fileName: entry.relativePath,
-          displayName: entry.relativePath,
-          isDirectory: false,
-          progressMode: 'bytes',
-          totalBytes: getDropEntrySize(entry),
-          transferredBytes: 0,
-          speed: 0,
-          fileCount: 1,
-          completedCount: 0,
-          sourcePath: getDropEntryLocalPath(entry),
-        });
-        pendingTaskIds.add(taskId);
-      }
+  // 独立文件在选择时展示，目录内的子任务等拿到并发名额后再创建。
+  const queue = createUploadQueue(config, controller);
+  for (const entry of sortedEntries) {
+    if (!isUploadableFileEntry(entry)) continue;
+    const bundleId = getBundleTaskId(entry);
+    if (bundleId) {
+      queue.push(entry, bundleId);
+      continue;
+    }
+    const taskId = crypto.randomUUID();
+    queue.push(entry, taskId);
+    if (callbacks?.onTaskCreated) {
+      callbacks.onTaskCreated({
+        id: taskId,
+        fileName: entry.relativePath,
+        displayName: entry.relativePath,
+        isDirectory: false,
+        progressMode: "bytes",
+        totalBytes: getDropEntrySize(entry),
+        transferredBytes: 0,
+        speed: 0,
+        fileCount: 1,
+        completedCount: 0,
+        sourcePath: getDropEntryLocalPath(entry),
+      });
+      pendingTaskIds.add(taskId);
     }
   }
+  queue.finish();
 
   const createBundledChildTask = (entry: DropEntry, bundleTaskId: string): string => {
     const taskId = crypto.randomUUID();
@@ -938,161 +861,108 @@ async function uploadEntries(
     settle(taskId);
   };
 
-  const settleFileTask = (
-    taskId: string,
-    lifecycleManaged: boolean,
-    settle: (taskId: string) => void,
-  ) => {
-    if (!taskId) return;
-    if (lifecycleManaged) {
-      pendingTaskIds.delete(taskId);
+  const publishBundleProgress = (bundleTaskId: string) => {
+    const progress = bundleProgress.get(bundleTaskId);
+    if (!progress) return;
+    const total = progress.fileCount - progress.cancelledCount;
+    if (total === 0) {
+      settleTask(bundleTaskId, (id) => callbacks?.onTaskCancelled?.(id));
       return;
     }
-    settleTask(taskId, settle);
+    callbacks?.onTaskProgress?.(bundleTaskId, {
+      transferred: progress.completedCount,
+      total,
+      speed: 0,
+      percent: progress.completedCount / total * 100,
+    });
+    if (progress.completedCount === total) {
+      settleTask(bundleTaskId, (id) => callbacks?.onTaskCompleted?.(id, total));
+    }
   };
 
-  const uploadConcurrency = resolveSftpTransferConcurrency(
-    () => fileTransferConcurrency,
-  );
+  const worker = async () => {
+    for (;;) {
+      const job = await queue.take();
+      if (!job || controller?.isCancelled()) return;
+      const { entry, taskId } = job;
+      const progress = bundleProgress.get(taskId);
+      if (controller?.isCancelled(taskId)) {
+        settleTask(taskId, (id) => callbacks?.onTaskCancelled?.(id));
+        results.push({ fileName: entry.relativePath, success: false, cancelled: true });
+        continue;
+      }
+
+      const fileId = progress ? createBundledChildTask(entry, taskId) : taskId;
+      const fileTotalBytes = getDropEntrySize(entry);
+      const lifecycleManaged = bridge.managesTransferLifecycle === true
+        && !!getDropEntryLocalPath(entry)
+        && !!bridge.startStreamTransfer;
+      const settleFile = (callback: (id: string) => void) => {
+        if (lifecycleManaged) pendingTaskIds.delete(fileId);
+        else settleTask(fileId, callback);
+      };
+
+      let result: Awaited<ReturnType<typeof uploadSingleFile>>;
+      try {
+        result = await uploadSingleFile(
+          entry,
+          joinPath(targetPath, entry.relativePath),
+          fileId,
+          fileTotalBytes,
+          progress ? taskId : null,
+        );
+      } catch (error) {
+        result = { error: formatUploadError(error) };
+      }
+
+      if (result.cancelled || controller?.isCancelled(fileId, taskId)) {
+        settleFile((id) => callbacks?.onTaskCancelled?.(id));
+        if (controller?.isCancelled()) return;
+        results.push({ fileName: entry.relativePath, success: false, cancelled: true });
+        if (progress && !controller?.isGroupCancelled(taskId)) {
+          progress.cancelledCount++;
+          publishBundleProgress(taskId);
+        }
+      } else if (result.error) {
+        const message = result.error;
+        results.push({ fileName: entry.relativePath, success: false, error: message });
+        if (progress) progress.failedCount++;
+        settleFile((id) => callbacks?.onTaskFailed?.(id, message));
+      } else {
+        if (result.warning) callbacks?.onTaskWarning?.(fileId, result.warning);
+        results.push({ fileName: entry.relativePath, success: true, ...(result.warning ? { warning: result.warning } : {}) });
+        settleFile((id) => callbacks?.onTaskCompleted?.(id, fileTotalBytes));
+        if (progress) {
+          progress.completedCount++;
+          publishBundleProgress(taskId);
+        }
+      }
+    }
+  };
 
   try {
-    let entryIndex = 0;
-
-    const worker = async () => {
-      while (entryIndex < fileEntries.length) {
-        if (controller?.isCancelled() || wasCancelled) break;
-
-        const idx = entryIndex++;
-        const entry = fileEntries[idx];
-        const entryTargetPath = joinPath(targetPath, entry.relativePath);
-        const bundleTaskId = getBundleTaskId(entry);
-        const bundledChildTaskId = bundleTaskId ? createBundledChildTask(entry, bundleTaskId) : "";
-        const standaloneTransferId = standaloneTaskIds.get(entry.relativePath) || "";
-        const fileTotalBytes = getDropEntrySize(entry);
-        const localFilePath = getDropEntryLocalPath(entry);
-        const lifecycleManaged = bridge.managesTransferLifecycle === true && Boolean(
-          localFilePath && bridge.startStreamTransfer,
-        );
-
-        try {
-          const uploadResult = await uploadSingleFile(
-            entry,
-            entryTargetPath,
-            bundledChildTaskId || standaloneTransferId,
-            fileTotalBytes,
-          );
-
-          if (uploadResult.cancelled) {
-            if (!bundleTaskId && !controller?.isCancelled()) {
-              settleFileTask(standaloneTransferId, lifecycleManaged, (taskId) => callbacks?.onTaskCancelled?.(taskId));
-              results.push({ fileName: entry.relativePath, success: false, cancelled: true });
-              continue;
-            }
-            wasCancelled = true;
-            settleFileTask(bundledChildTaskId, lifecycleManaged, (taskId) => callbacks?.onTaskCancelled?.(taskId));
-            settleTask(bundleTaskId ?? "", (taskId) => callbacks?.onTaskCancelled?.(taskId));
-            settleFileTask(!bundleTaskId ? standaloneTransferId : "", lifecycleManaged, (taskId) => callbacks?.onTaskCancelled?.(taskId));
-            break;
-          }
-
-          if (uploadResult.error) {
-            throw new Error(uploadResult.error);
-          }
-
-          if (uploadResult.warning) {
-            callbacks?.onTaskWarning?.(bundledChildTaskId || standaloneTransferId, uploadResult.warning);
-          }
-          results.push({ fileName: entry.relativePath, success: true, ...(uploadResult.warning ? { warning: uploadResult.warning } : {}) });
-
-          // Update progress tracking
-          if (bundleTaskId) {
-            const progress = bundleProgress.get(bundleTaskId);
-            if (bundledChildTaskId) {
-              settleFileTask(bundledChildTaskId, lifecycleManaged, (taskId) => callbacks?.onTaskCompleted?.(taskId, fileTotalBytes));
-            }
-            if (progress) {
-              progress.completedCount++;
-              progress.completedFilesBytes += fileTotalBytes;
-              progress.transferredBytes = progress.completedCount;
-
-              if (progress.completedCount >= progress.fileCount) {
-                callbacks?.onTaskProgress?.(bundleTaskId, {
-                  transferred: progress.fileCount,
-                  total: progress.fileCount,
-                  speed: 0,
-                  percent: 100,
-                });
-                settleTask(bundleTaskId, (taskId) => callbacks?.onTaskCompleted?.(taskId, progress.fileCount));
-              } else {
-                callbacks?.onTaskProgress?.(bundleTaskId, {
-                  transferred: progress.completedCount,
-                  total: progress.fileCount,
-                  speed: 0,
-                  percent: progress.fileCount > 0 ? (progress.completedCount / progress.fileCount) * 100 : 0,
-                });
-              }
-            }
-          } else if (standaloneTransferId) {
-            settleFileTask(standaloneTransferId, lifecycleManaged, (taskId) => callbacks?.onTaskCompleted?.(taskId, fileTotalBytes));
-          }
-        } catch (error) {
-          if (controller?.isCancelled()) {
-            wasCancelled = true;
-            settleFileTask(bundledChildTaskId, lifecycleManaged, (taskId) => callbacks?.onTaskCancelled?.(taskId));
-            settleTask(bundleTaskId ?? "", (taskId) => callbacks?.onTaskCancelled?.(taskId));
-            settleFileTask(!bundleTaskId ? standaloneTransferId : "", lifecycleManaged, (taskId) => callbacks?.onTaskCancelled?.(taskId));
-            break;
-          }
-
-          const errorMessage = formatUploadError(error);
-          results.push({ fileName: entry.relativePath, success: false, error: errorMessage });
-
-          if (bundleTaskId) {
-            const progress = bundleProgress.get(bundleTaskId);
-            if (progress) {
-              progress.failedCount++;
-            }
-          }
-
-          settleFileTask(bundledChildTaskId, lifecycleManaged, (taskId) => callbacks?.onTaskFailed?.(taskId, errorMessage));
-          settleFileTask(!bundleTaskId ? standaloneTransferId : "", lifecycleManaged, (taskId) => callbacks?.onTaskFailed?.(taskId, errorMessage));
-        }
-      }
-    };
-
-    const workers = Array.from(
-      { length: Math.min(uploadConcurrency, fileEntries.length || 1) },
-      () => worker(),
-    );
-    await Promise.all(workers);
-
-    if (!wasCancelled) {
-      for (const [bundleTaskId, progress] of bundleProgress) {
-        if (progress.failedCount > 0) {
-          settleTask(bundleTaskId, (taskId) => {
-            callbacks?.onTaskFailed?.(
-              taskId,
-              progress.failedCount === progress.fileCount
-                ? `All ${progress.fileCount} files failed`
-                : `${progress.failedCount} of ${progress.fileCount} files failed`,
-            );
-          });
-        }
-      }
-    }
-
-    // Mark any remaining incomplete tasks as cancelled if upload was cancelled
-    if (wasCancelled) {
-      for (const pendingTaskId of Array.from(pendingTaskIds)) {
-        settleTask(pendingTaskId, (taskId) => callbacks?.onTaskCancelled?.(taskId));
-      }
-    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
   } finally {
-    controller?.clearCurrentTransfer();
+    queue.dispose();
   }
 
-  if (wasCancelled) {
+  if (controller?.isCancelled()) {
+    for (const taskId of pendingTaskIds) {
+      settleTask(taskId, (id) => callbacks?.onTaskCancelled?.(id));
+    }
     results.push({ fileName: "", success: false, cancelled: true });
+  } else {
+    for (const [bundleId, progress] of bundleProgress) {
+      if (controller?.isGroupCancelled(bundleId)) {
+        settleTask(bundleId, (id) => callbacks?.onTaskCancelled?.(id));
+      } else if (progress.failedCount > 0) {
+        const total = progress.fileCount - progress.cancelledCount;
+        const message = progress.failedCount === total
+          ? `All ${total} files failed`
+          : `${progress.failedCount} of ${total} files failed`;
+        settleTask(bundleId, (id) => callbacks?.onTaskFailed?.(id, message));
+      }
+    }
   }
 
   return results;

@@ -3,6 +3,7 @@
  * and upload files as they arrive (edge-scan / edge-transfer).
  */
 
+import { createUploadQueue } from "./uploadQueue";
 import type { DropEntry } from "./sftpFileUtils";
 import { localTreeToDropEntries, type LocalTreeListEntry } from "./sftpFileUtils";
 import type { UploadBridge, UploadCallbacks, UploadResult } from "./uploadService.types";
@@ -28,10 +29,6 @@ export const DEFAULT_PROGRESSIVE_FOLDER_UPLOAD_CONCURRENCY = DEFAULT_SFTP_FILE_T
 export const resolveProgressiveFolderUploadConcurrency = (
   savedValue: number | null | undefined,
 ): number => resolveSftpTransferConcurrency(() => savedValue);
-/** Pause discovery when the upload queue grows this large (memory backpressure). */
-const QUEUE_HIGH_WATER = 2_000;
-/** Resume discovery once the queue drains to this size. */
-const QUEUE_LOW_WATER = 500;
 
 export type ProgressiveLocalRoot = {
   name: string;
@@ -122,20 +119,32 @@ export async function uploadLocalFoldersProgressively(
   if (!isLocal && !sftpId) {
     throw new Error("No SFTP session for progressive folder upload");
   }
+  controller?.setBridge(bridge);
 
   const isStopped = () => !!(controller?.isCancelled() || abortSignal?.aborted);
+  const isParentCancelled = (parentTaskId: string) => (
+    isStopped() || Boolean(controller?.isGroupCancelled(parentTaskId))
+  );
 
-  /** Block while the folder soft-pause latch is held; re-check cancel after wake. */
   const awaitUnpaused = async (parentTaskId: string): Promise<boolean> => {
-    if (!waitWhilePaused) return !isStopped();
-    while (!isStopped()) {
-      await waitWhilePaused(parentTaskId);
-      // waitWhilePaused may resolve spuriously if the latch was already free;
-      // always re-check stop intent after any await.
-      if (isStopped()) return false;
-      return true;
+    if (!waitWhilePaused || (isPaused && !isPaused(parentTaskId))) return !isParentCancelled(parentTaskId);
+    if (isParentCancelled(parentTaskId)) return false;
+    let detachCancel: (() => void) | undefined;
+    let onAbort: (() => void) | undefined;
+    const cancelled = new Promise<void>((resolve) => {
+      onAbort = resolve;
+      abortSignal?.addEventListener("abort", onAbort, { once: true });
+      detachCancel = controller?.addAnyCancelListener((id) => {
+        if (!id || id === parentTaskId) resolve();
+      });
+    });
+    try {
+      await Promise.race([waitWhilePaused(parentTaskId), cancelled]);
+      return !isParentCancelled(parentTaskId);
+    } finally {
+      detachCancel?.();
+      if (onAbort) abortSignal?.removeEventListener("abort", onAbort);
     }
-    return false;
   };
 
   const results: UploadResult[] = [];
@@ -143,9 +152,11 @@ export async function uploadLocalFoldersProgressively(
   const failedDirs = new Map<string, string>();
   const parentIds = new Map<string, string>();
   const parentStats = new Map<string, {
+    rootName: string;
     discovered: number;
     completed: number;
     failed: number;
+    cancelled: number;
     dirFailures: number;
   }>();
   /** Source root name -> destination root segment after conflict resolution. */
@@ -281,8 +292,8 @@ export async function uploadLocalFoldersProgressively(
   for (const root of activeRoots) {
     const id = parentTaskIds?.get(root.name) ?? crypto.randomUUID();
     parentIds.set(root.name, id);
-    parentStats.set(id, { discovered: 0, completed: 0, failed: 0, dirFailures: 0 });
     const destName = destRootNameBySource.get(root.name) ?? root.name;
+    parentStats.set(id, { rootName: destName, discovered: 0, completed: 0, failed: 0, cancelled: 0, dirFailures: 0 });
     // Skip create if caller already opened a scanning row with this id.
     if (!parentTaskIds?.has(root.name)) {
       callbacks?.onTaskCreated?.({
@@ -354,44 +365,19 @@ export async function uploadLocalFoldersProgressively(
     }
   };
 
-  type FileJob = { entry: DropEntry; parentId: string; rootName: string };
-  const fileQueue: FileJob[] = [];
+  const queue = createUploadQueue(config, controller, abortSignal);
   let scanDone = false;
-  /** In-flight onEntries handlers (may await soft-pause before queueing). */
   let pendingEnqueues = 0;
   let scanError: unknown;
-  let wakeWaiters: Array<() => void> = [];
-  const wake = () => {
-    const waiters = wakeWaiters;
-    wakeWaiters = [];
-    for (const resolve of waiters) resolve();
-  };
-  const waitForWork = () => new Promise<void>((resolve) => {
-    wakeWaiters.push(resolve);
-  });
-  const discoverySettled = () => scanDone && pendingEnqueues === 0;
-
-  // Multiple enqueueBatch handlers can park on backpressure at once. A single
-  // resolver would orphan older waiters and leave pendingEnqueues stuck forever.
-  let pauseScanWaiters: Array<() => void> = [];
-  const waitIfQueueHigh = async () => {
-    while (fileQueue.length >= QUEUE_HIGH_WATER && !isStopped()) {
-      await new Promise<void>((resolve) => {
-        pauseScanWaiters.push(resolve);
-      });
-    }
-  };
-  const maybeResumeScan = () => {
-    if (fileQueue.length > QUEUE_LOW_WATER || pauseScanWaiters.length === 0) return;
-    const waiters = pauseScanWaiters;
-    pauseScanWaiters = [];
-    for (const resolve of waiters) resolve();
+  const finishIfDrained = () => {
+    if (scanDone && pendingEnqueues === 0) queue.finish();
   };
 
   const publishParentProgress = (parentId: string, phase?: "scanning" | "transferring") => {
     const stats = parentStats.get(parentId);
     if (!stats) return;
-    const total = Math.max(stats.discovered, stats.completed);
+    const effectiveDiscovered = Math.max(0, stats.discovered - stats.cancelled);
+    const total = Math.max(effectiveDiscovered, stats.completed);
     callbacks?.onTaskProgress?.(parentId, {
       transferred: stats.completed,
       total,
@@ -404,32 +390,15 @@ export async function uploadLocalFoldersProgressively(
   const enqueueBatch = async (rootName: string, batch: LocalTreeListEntry[]) => {
     pendingEnqueues += 1;
     try {
-      if (isStopped()) {
-        fileQueue.length = 0;
-        return;
-      }
       const parentId = parentIds.get(rootName);
       if (!parentId) return;
       const stats = parentStats.get(parentId);
       if (!stats) return;
 
-      // Soft-pause: do not grow the work queue or create remote dirs until resume.
-      // Otherwise Pause still looks "alive" as hundreds of pending children appear.
-      if (!(await awaitUnpaused(parentId))) {
-        fileQueue.length = 0;
-        return;
-      }
-
       for (const row of batch) {
-        if (isStopped()) {
-          fileQueue.length = 0;
-          return;
-        }
-        // Re-check pause between entries so a mid-batch Pause freezes the rest.
-        if (waitWhilePaused && !(await awaitUnpaused(parentId))) {
-          fileQueue.length = 0;
-          return;
-        }
+        if (queue.full) await queue.waitForSpace();
+        if (isParentCancelled(parentId)) return;
+        if (waitWhilePaused && (!isPaused || isPaused(parentId)) && !(await awaitUnpaused(parentId))) return;
         const drop = entryToDrop(row);
         const remappedRelative = remapRelativePath(rootName, drop.relativePath);
         const remappedDrop = remappedRelative === drop.relativePath
@@ -451,17 +420,12 @@ export async function uploadLocalFoldersProgressively(
           continue;
         }
         stats.discovered += 1;
-        fileQueue.push({ entry: remappedDrop, parentId, rootName });
+        queue.push(remappedDrop, parentId);
       }
       publishParentProgress(parentId);
-      wake();
-      maybeResumeScan();
-      await waitIfQueueHigh();
     } finally {
-      pendingEnqueues = Math.max(0, pendingEnqueues - 1);
-      // Workers may have seen an empty queue while we were still paused inside
-      // this handler — wake them once discovery work is actually settled.
-      wake();
+      pendingEnqueues--;
+      finishIfDrained();
     }
   };
 
@@ -469,38 +433,47 @@ export async function uploadLocalFoldersProgressively(
     try {
       for (const root of activeRoots) {
         if (isStopped()) break;
-        await listLocalTree(root.localPath, {
-          abortSignal,
-          onProgress: () => {
-            // Counts are derived from entry batches so UI stays consistent.
-          },
-          onEntries: (batch) => {
-            void enqueueBatch(root.name, batch);
-          },
+        const parentId = parentIds.get(root.name);
+        if (parentId && isParentCancelled(parentId)) continue;
+        const rootAbort = new AbortController();
+        const onParentAbort = () => rootAbort.abort();
+        abortSignal?.addEventListener("abort", onParentAbort, { once: true });
+        const detachGroupCancel = controller?.addAnyCancelListener((id) => {
+          if (!id || id === parentId) rootAbort.abort();
         });
+        try {
+          await listLocalTree(root.localPath, {
+            abortSignal: rootAbort.signal,
+            onEntries: (batch) => {
+              void enqueueBatch(root.name, batch).catch((error) => {
+                scanError ??= error;
+                rootAbort.abort();
+              });
+            },
+          });
+        } catch (error) {
+          if (parentId && controller?.isGroupCancelled(parentId) && !isStopped()) {
+            continue;
+          }
+          throw error;
+        } finally {
+          abortSignal?.removeEventListener("abort", onParentAbort);
+          detachGroupCancel?.();
+        }
       }
     } catch (error) {
-      scanError = error;
+      scanError ??= error;
     } finally {
       scanDone = true;
-      wake();
-      if (pauseScanWaiters.length > 0) {
-        const waiters = pauseScanWaiters;
-        pauseScanWaiters = [];
-        for (const resolve of waiters) resolve();
-      }
+      finishIfDrained();
     }
   })();
 
-  const uploadSingle = async (job: FileJob): Promise<void> => {
-    if (isStopped()) return;
-    const { entry, parentId } = job;
+  const uploadSingle = async (entry: DropEntry, parentId: string): Promise<void> => {
+    if (isParentCancelled(parentId)) return;
     const stats = parentStats.get(parentId);
     if (!stats) return;
 
-    // Soft-pause and cancel both block before a child row is created. Creating
-    // the UI task first made Pause look broken: new "pending" children kept
-    // flooding the panel even though streams were soft-drained.
     if (!(await awaitUnpaused(parentId))) return;
 
     const entryTargetPath = joinPath(targetPath, entry.relativePath);
@@ -522,24 +495,25 @@ export async function uploadLocalFoldersProgressively(
       sourcePath: entry.localPath,
     });
 
-    if (isStopped()) {
+    const childCancelled = () => isParentCancelled(parentId) || controller?.isCancelled(childId);
+    const cancelChild = () => {
       callbacks?.onTaskCancelled?.(childId);
-      return;
-    }
-    // Pause may have been hit between create and stream open — wait again so we
-    // never start a new write under a paused parent.
-    if (!(await awaitUnpaused(parentId))) {
-      callbacks?.onTaskCancelled?.(childId);
-      return;
-    }
+      if (isParentCancelled(parentId)) return;
+      stats.cancelled++;
+      results.push({ fileName: entry.relativePath, success: false, cancelled: true });
+      publishParentProgress(parentId, "transferring");
+    };
 
     try {
+      if (childCancelled() || !(await awaitUnpaused(parentId))) return cancelChild();
       await ensureParentsForFile(entry.relativePath);
+      // 建目录期间可能发生暂停或取消，打开流前重新核对。
+      if (!(await awaitUnpaused(parentId)) || childCancelled()) return cancelChild();
       const localFilePath = entry.localPath;
       if (!localFilePath || !bridge.startStreamTransfer) {
         throw new Error("A local file path is required for streaming SFTP upload");
       }
-      controller?.addActiveTransfer(childId);
+      controller?.addActiveTransfer(childId, parentId);
       let streamResult: { error?: string; cancelled?: boolean; warning?: string } | undefined;
       try {
         streamResult = await bridge.startStreamTransfer({
@@ -550,6 +524,7 @@ export async function uploadLocalFoldersProgressively(
           targetType: isLocal ? "local" : "sftp",
           targetSftpId: isLocal ? undefined : sftpId ?? undefined,
           targetHostId: isLocal ? undefined : targetHostId,
+          parentTaskId: parentId,
           totalBytes: fileTotalBytes,
           resumable: true,
           checkpointBytes: 0,
@@ -558,9 +533,8 @@ export async function uploadLocalFoldersProgressively(
         controller?.removeActiveTransfer(childId);
       }
 
-      if (streamResult?.cancelled || streamResult?.error?.includes("cancelled")) {
-        callbacks?.onTaskCancelled?.(childId);
-        return;
+      if (childCancelled() || streamResult?.cancelled || streamResult?.error?.includes("cancelled")) {
+        return cancelChild();
       }
       if (streamResult?.error) {
         throw new Error(streamResult.error);
@@ -572,84 +546,32 @@ export async function uploadLocalFoldersProgressively(
       callbacks?.onTaskCompleted?.(childId, fileTotalBytes);
       publishParentProgress(parentId, "transferring");
     } catch (error) {
-      if (controller?.isCancelled()) {
-        callbacks?.onTaskCancelled?.(childId);
-        return;
-      }
+      if (childCancelled()) return cancelChild();
       const message = formatUploadError(error);
       results.push({ fileName: entry.relativePath, success: false, error: message });
       stats.failed += 1;
       stats.completed += 1;
       callbacks?.onTaskFailed?.(childId, message);
       publishParentProgress(parentId, "transferring");
-    } finally {
-      maybeResumeScan();
-      wake();
     }
   };
 
   const uploadConcurrency = resolveProgressiveFolderUploadConcurrency(fileTransferConcurrency);
   const workers = Array.from({ length: uploadConcurrency }, async () => {
-    while (true) {
-      if (isStopped()) {
-        fileQueue.length = 0;
-        return;
-      }
-      if (fileQueue.length === 0) {
-        // onEntries handlers may still be awaiting soft-pause before pushing
-        // jobs — do not treat scanDone alone as terminal.
-        if (discoverySettled()) return;
-        await waitForWork();
-        continue;
-      }
-      // Soft-pause is per-parent. Prefer an unpaused job so pausing parent A
-      // does not head-of-line block parent B on the shared FIFO.
-      if (fileQueue.length === 0) continue;
-      let pickIndex = 0;
-      if (isPaused) {
-        const freeIndex = fileQueue.findIndex((j) => !isPaused(j.parentId));
-        if (freeIndex < 0) {
-          // Every pending parent is latched. Race-wait on *all* of them so
-          // resuming a non-head parent does not stall behind a still-paused head.
-          const pausedParents = [...new Set(fileQueue.map((j) => j.parentId))];
-          let anyReleased = false;
-          await Promise.race(
-            pausedParents.map(async (parentId) => {
-              if (await awaitUnpaused(parentId)) anyReleased = true;
-            }),
-          );
-          if (!anyReleased || isStopped()) {
-            fileQueue.length = 0;
-            return;
-          }
-          continue;
-        }
-        pickIndex = freeIndex;
-      } else if (waitWhilePaused) {
-        if (!(await awaitUnpaused(fileQueue[0].parentId))) {
-          fileQueue.length = 0;
-          return;
-        }
-      }
-      if (isStopped()) {
-        fileQueue.length = 0;
-        return;
-      }
-      if (fileQueue.length === 0) continue;
-      const [job] = fileQueue.splice(pickIndex, 1);
-      if (!job) continue;
-      maybeResumeScan();
-      if (isStopped()) {
-        fileQueue.length = 0;
-        return;
-      }
-      await uploadSingle(job);
+    for (;;) {
+      const job = await queue.take();
+      if (!job) return;
+      await uploadSingle(job.entry, job.taskId);
     }
   });
 
-  await Promise.all([scanPromise, ...workers]);
+  try {
+    await Promise.all([scanPromise, ...workers]);
+  } finally {
+    queue.dispose();
+  }
 
-  if (controller?.isCancelled()) {
+  if (isStopped()) {
     for (const parentId of parentIds.values()) {
       callbacks?.onTaskCancelled?.(parentId);
     }
@@ -664,6 +586,11 @@ export async function uploadLocalFoldersProgressively(
   }
 
   for (const [parentId, stats] of parentStats) {
+    if (controller?.isGroupCancelled(parentId)) {
+      callbacks?.onTaskCancelled?.(parentId);
+      results.push({ fileName: stats.rootName, success: false, cancelled: true });
+      continue;
+    }
     if (stats.failed > 0 || stats.dirFailures > 0) {
       const parts: string[] = [];
       if (stats.failed > 0) {
@@ -681,8 +608,10 @@ export async function uploadLocalFoldersProgressively(
         );
       }
       callbacks?.onTaskFailed?.(parentId, parts.join("; "));
+    } else if (stats.discovered > 0 && stats.cancelled >= stats.discovered) {
+      callbacks?.onTaskCancelled?.(parentId);
     } else {
-      callbacks?.onTaskCompleted?.(parentId, stats.discovered);
+      callbacks?.onTaskCompleted?.(parentId, Math.max(0, stats.discovered - stats.cancelled));
     }
   }
 

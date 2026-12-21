@@ -41,6 +41,10 @@ import {
   isTransferControlEpochCurrent,
 } from "./transferControlEpoch";
 import { isTransferOrRootCancelled } from "./transferCancelLatch";
+import {
+  registerPreStreamTransfer,
+  unregisterPreStreamTransfer,
+} from "./transferPreStreamRegistry";
 import { joinPath, joinTransferTargetPath } from "./utils";
 
 function createDirectoryListingGate(concurrency = DEFAULT_SFTP_DIRECTORY_LISTING_CONCURRENCY) {
@@ -309,160 +313,166 @@ export function useSftpDirectoryTransferOps({
     if (cancelledTasksRef.current.has(task.id) || cancelledTasksRef.current.has(rootTaskId)) {
       throw new Error("Transfer cancelled");
     }
-    // Do not admit a new scheduler job while the folder is paused — otherwise
-    // soft-resume only unparks streams and the next file still starts under pause.
-    await waitWhileTransferPaused(rootTaskId, task.id);
+    registerPreStreamTransfer(task.id);
+    try {
+      // Do not admit a new scheduler job while the folder is paused — otherwise
+      // soft-resume only unparks streams and the next file still starts under pause.
+      await waitWhileTransferPaused(rootTaskId, task.id);
 
-    setTransfers((prev) => prev.map((candidate) => candidate.id === task.id
-      ? { ...candidate, status: "queued" as TransferStatus }
-      : candidate));
-    return globalSftpTransferScheduler.run(
-      ownerId,
-      task.id,
-      getSftpTransferResourceKeys({
-        sourceHostId: task.sourceHostId,
-        targetHostId: task.targetHostId,
-        sourceSftpId: sourceSftpId ?? undefined,
-        targetSftpId: targetSftpId ?? undefined,
-      }),
-      () => localStorageAdapter.readNumber(STORAGE_KEY_SFTP_TRANSFER_CONCURRENCY),
-      async () => {
-        // Cancel may have won while this job was only queued on the scheduler.
-        if (cancelledTasksRef.current.has(task.id) || cancelledTasksRef.current.has(rootTaskId)) {
-          throw new Error("Transfer cancelled");
-        }
-        // Job may have been queued before pause — block here before any I/O.
-        // Must not paint "transferring" if pause wins the race after wait returns.
-        await markTransferringIfNotPaused(rootTaskId, task.id);
-
-        // FileZilla-style: prefer dedicated transfer sessions so the browse
-        // panel connection is not blocked by bulk file I/O.
-        let sourceLease: TransferConnectionLease | null = null;
-        let targetLease: TransferConnectionLease | null = null;
-
-        const acquireLeases = async () => {
+      setTransfers((prev) => prev.map((candidate) => candidate.id === task.id
+        ? { ...candidate, status: "queued" as TransferStatus }
+        : candidate));
+      return await globalSftpTransferScheduler.run(
+        ownerId,
+        task.id,
+        getSftpTransferResourceKeys({
+          sourceHostId: task.sourceHostId,
+          targetHostId: task.targetHostId,
+          sourceSftpId: sourceSftpId ?? undefined,
+          targetSftpId: targetSftpId ?? undefined,
+        }),
+        () => localStorageAdapter.readNumber(STORAGE_KEY_SFTP_TRANSFER_CONCURRENCY),
+        async () => {
+          // Cancel may have won while this job was only queued on the scheduler.
           if (cancelledTasksRef.current.has(task.id) || cancelledTasksRef.current.has(rootTaskId)) {
             throw new Error("Transfer cancelled");
           }
-          await waitWhileTransferPaused(rootTaskId, task.id);
-          if (isPauseLatched(rootTaskId, task.id)) {
-            await markTransferringIfNotPaused(rootTaskId, task.id);
-          }
-          // Dedicated pool only for remote ends — panel/browse sessions die when
-          // the SFTP tab is closed, which freezes global transfer center rows.
-          if (acquireTransferSession && !sourceIsLocal && task.sourceHostId) {
-            sourceLease = await acquireTransferSession(
-              task.sourceHostId, task.id, connectHosts?.source, connectHosts?.sourceChain,
-            );
-          }
-          if (acquireTransferSession && !targetIsLocal && task.targetHostId) {
-            targetLease = await acquireTransferSession(
-              task.targetHostId, task.id, connectHosts?.target, connectHosts?.targetChain,
-            );
-          }
-        };
+          // Job may have been queued before pause — block here before any I/O.
+          // Must not paint "transferring" if pause wins the race after wait returns.
+          await markTransferringIfNotPaused(rootTaskId, task.id);
 
-        const releaseLeases = (mode: "release" | "discard" = "release") => {
-          if (mode === "discard") {
-            sourceLease?.discard();
-            targetLease?.discard();
-          } else {
-            sourceLease?.release();
-            targetLease?.release();
-          }
-          sourceLease = null;
-          targetLease = null;
-        };
+          // FileZilla-style: prefer dedicated transfer sessions so the browse
+          // panel connection is not blocked by bulk file I/O.
+          let sourceLease: TransferConnectionLease | null = null;
+          let targetLease: TransferConnectionLease | null = null;
 
-        let lastError: unknown = null;
-        try {
-          await acquireLeases();
-
-          // One automatic retry for transient session/network blips (WinSCP-style).
-          await runWithTransferRetry(async (attempt) => {
+          const acquireLeases = async () => {
             if (cancelledTasksRef.current.has(task.id) || cancelledTasksRef.current.has(rootTaskId)) {
               throw new Error("Transfer cancelled");
             }
-            // Final gate before startStreamTransfer — covers pause between lease
-            // open and stream arming. Re-claim transferring only when unlatched.
-            await markTransferringIfNotPaused(rootTaskId, task.id);
-            // On retry after a dead pool session, open fresh dedicated connections.
-            if (attempt > 0) {
-              releaseLeases("discard");
-              await acquireLeases();
-              await markTransferringIfNotPaused(rootTaskId, task.id);
-            }
-            // Last sync check — if pause latched, do not open a new stream.
+            await waitWhileTransferPaused(rootTaskId, task.id);
             if (isPauseLatched(rootTaskId, task.id)) {
               await markTransferringIfNotPaused(rootTaskId, task.id);
             }
-
-            const resolved = resolveDedicatedStreamEndpointIds({
-              sourceIsLocal,
-              targetIsLocal,
-              sourceHostId: task.sourceHostId,
-              targetHostId: task.targetHostId,
-              sourcePoolSftpId: sourceLease?.sftpId,
-              targetPoolSftpId: targetLease?.sftpId,
-              panelSourceSftpId: sourceSftpId,
-              panelTargetSftpId: targetSftpId,
-              poolAvailable: !!acquireTransferSession,
-            });
-            if (resolved.error) {
-              throw new Error(resolved.error);
+            // Dedicated pool only for remote ends — panel/browse sessions die when
+            // the SFTP tab is closed, which freezes global transfer center rows.
+            if (acquireTransferSession && !sourceIsLocal && task.sourceHostId) {
+              sourceLease = await acquireTransferSession(
+                task.sourceHostId, task.id, connectHosts?.source, connectHosts?.sourceChain,
+              );
             }
-            const effectiveSourceSftpId = resolved.sourceSftpId;
-            const effectiveTargetSftpId = resolved.targetSftpId;
+            if (acquireTransferSession && !targetIsLocal && task.targetHostId) {
+              targetLease = await acquireTransferSession(
+                task.targetHostId, task.id, connectHosts?.target, connectHosts?.targetChain,
+              );
+            }
+          };
 
-            // On retry, prefer latest checkpoint so we do not restart from zero.
-            const latest = sftpTransferCenterStore.getTask(task.id)
-              ?? transfersRef.current.find((candidate) => candidate.id === task.id)
-              ?? task;
-            const options = {
-              transferId: task.id,
-              sourcePath: task.sourcePath,
-              targetPath: task.targetPath,
-              sourceType: sourceIsLocal ? ("local" as const) : ("sftp" as const),
-              targetType: targetIsLocal ? ("local" as const) : ("sftp" as const),
-              sourceSftpId: effectiveSourceSftpId || undefined,
-              targetSftpId: effectiveTargetSftpId || undefined,
-              sourceHostId: task.sourceHostId,
-              targetHostId: task.targetHostId,
-              totalBytes: task.totalBytes || undefined,
-              sourceEncoding: sourceIsLocal ? undefined : sourceEncoding,
-              targetEncoding: targetIsLocal ? undefined : targetEncoding,
-              sameHost: sameHost || undefined,
-              resumable: task.resumable !== false,
-              checkpointBytes: latest.checkpointBytes ?? latest.transferredBytes ?? task.checkpointBytes,
-              resumeStage: latest.resumeStage ?? task.resumeStage,
-              downloadCheckpointBytes: latest.downloadCheckpointBytes ?? task.downloadCheckpointBytes,
-              uploadCheckpointBytes: latest.uploadCheckpointBytes ?? task.uploadCheckpointBytes,
-              sourceFingerprint: latest.sourceFingerprint ?? task.sourceFingerprint,
-              parentTaskId: task.parentTaskId,
-              directoryEntryIndex: task.directoryEntryIndex,
-              directoryEntryIdentity: task.directoryEntryIdentity,
-              // Renderer already admitted this file via globalSftpTransferScheduler
-              // (unlimited host slots). Folder concurrency is only in runSftpTransferWorkers.
-              skipAdmission: true,
-            };
+          const releaseLeases = (mode: "release" | "discard" = "release") => {
+            if (mode === "discard") {
+              sourceLease?.discard();
+              targetLease?.discard();
+            } else {
+              sourceLease?.release();
+              targetLease?.release();
+            }
+            sourceLease = null;
+            targetLease = null;
+          };
 
-            try {
-              // Loop: never open a stream while the folder is latched. Soft-drain
-              // completing a sibling used to free a worker that then started the
-              // next file under a "paused" parent (51.7KB green → new yellow).
-              for (;;) {
-                if (isPauseLatched(rootTaskId, task.id)) {
-                  await waitWhileTransferPaused(rootTaskId, task.id);
-                  await markTransferringIfNotPaused(rootTaskId, task.id);
-                  continue;
-                }
-                // Await the invoke result — cancel resolves with { error } and may
-                // not fire onComplete/onError after preload clears listeners.
-                const transferPromise = runTransferAndWaitForOwner(
-                  task,
-                  () => netcattyBridge.require().startStreamTransfer!(options),
-                  () => isCancelledLocalOrGlobal(cancelledTasksRef, rootTaskId, task.id),
-                );
+          let lastError: unknown = null;
+          try {
+            await acquireLeases();
+
+            // One automatic retry for transient session/network blips (WinSCP-style).
+            await runWithTransferRetry(async (attempt) => {
+              if (cancelledTasksRef.current.has(task.id) || cancelledTasksRef.current.has(rootTaskId)) {
+                throw new Error("Transfer cancelled");
+              }
+              // Final gate before startStreamTransfer — covers pause between lease
+              // open and stream arming. Re-claim transferring only when unlatched.
+              await markTransferringIfNotPaused(rootTaskId, task.id);
+              // On retry after a dead pool session, open fresh dedicated connections.
+              if (attempt > 0) {
+                registerPreStreamTransfer(task.id);
+                releaseLeases("discard");
+                await acquireLeases();
+                await markTransferringIfNotPaused(rootTaskId, task.id);
+              }
+              // Last sync check — if pause latched, do not open a new stream.
+              if (isPauseLatched(rootTaskId, task.id)) {
+                await markTransferringIfNotPaused(rootTaskId, task.id);
+              }
+
+              const resolved = resolveDedicatedStreamEndpointIds({
+                sourceIsLocal,
+                targetIsLocal,
+                sourceHostId: task.sourceHostId,
+                targetHostId: task.targetHostId,
+                sourcePoolSftpId: sourceLease?.sftpId,
+                targetPoolSftpId: targetLease?.sftpId,
+                panelSourceSftpId: sourceSftpId,
+                panelTargetSftpId: targetSftpId,
+                poolAvailable: !!acquireTransferSession,
+              });
+              if (resolved.error) {
+                throw new Error(resolved.error);
+              }
+              const effectiveSourceSftpId = resolved.sourceSftpId;
+              const effectiveTargetSftpId = resolved.targetSftpId;
+
+              // On retry, prefer latest checkpoint so we do not restart from zero.
+              const latest = sftpTransferCenterStore.getTask(task.id)
+                ?? transfersRef.current.find((candidate) => candidate.id === task.id)
+                ?? task;
+              const options = {
+                transferId: task.id,
+                sourcePath: task.sourcePath,
+                targetPath: task.targetPath,
+                sourceType: sourceIsLocal ? ("local" as const) : ("sftp" as const),
+                targetType: targetIsLocal ? ("local" as const) : ("sftp" as const),
+                sourceSftpId: effectiveSourceSftpId || undefined,
+                targetSftpId: effectiveTargetSftpId || undefined,
+                sourceHostId: task.sourceHostId,
+                targetHostId: task.targetHostId,
+                totalBytes: task.totalBytes || undefined,
+                sourceEncoding: sourceIsLocal ? undefined : sourceEncoding,
+                targetEncoding: targetIsLocal ? undefined : targetEncoding,
+                sameHost: sameHost || undefined,
+                resumable: task.resumable !== false,
+                checkpointBytes: latest.checkpointBytes ?? latest.transferredBytes ?? task.checkpointBytes,
+                resumeStage: latest.resumeStage ?? task.resumeStage,
+                downloadCheckpointBytes: latest.downloadCheckpointBytes ?? task.downloadCheckpointBytes,
+                uploadCheckpointBytes: latest.uploadCheckpointBytes ?? task.uploadCheckpointBytes,
+                sourceFingerprint: latest.sourceFingerprint ?? task.sourceFingerprint,
+                parentTaskId: task.parentTaskId,
+                directoryEntryIndex: task.directoryEntryIndex,
+                directoryEntryIdentity: task.directoryEntryIdentity,
+                // Renderer already admitted this file via globalSftpTransferScheduler
+                // (unlimited host slots). Folder concurrency is only in runSftpTransferWorkers.
+                skipAdmission: true,
+              };
+
+              try {
+                // Loop: never open a stream while the folder is latched. Soft-drain
+                // completing a sibling used to free a worker that then started the
+                // next file under a "paused" parent (51.7KB green → new yellow).
+                for (;;) {
+                  if (isPauseLatched(rootTaskId, task.id)) {
+                    await waitWhileTransferPaused(rootTaskId, task.id);
+                    await markTransferringIfNotPaused(rootTaskId, task.id);
+                    continue;
+                  }
+                  // Await the invoke result — cancel resolves with { error } and may
+                  // not fire onComplete/onError after preload clears listeners.
+                  const transferPromise = runTransferAndWaitForOwner(
+                    task,
+                    () => {
+                      unregisterPreStreamTransfer(task.id);
+                      return netcattyBridge.require().startStreamTransfer!(options);
+                    },
+                    () => isCancelledLocalOrGlobal(cancelledTasksRef, rootTaskId, task.id),
+                  );
                 // Streams that arm after the parent pause round never receive the
                 // initial pauseTransfer. Keep pausing while the folder is latched.
                 // Capture epoch per attempt so Resume (epoch bump) undoes a late pause.
@@ -564,6 +574,9 @@ export function useSftpDirectoryTransferOps({
         }
       },
     );
+    } finally {
+      unregisterPreStreamTransfer(task.id);
+    }
   };
 
   /** Returns number of failed child file transfers */
