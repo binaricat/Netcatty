@@ -98,7 +98,8 @@ test('multiple providers sharing identical convergent baseline state share a sin
       remoteVersion: idx + 1,
       remoteUpdatedAt: 1000 + idx,
       savedAt: 2000 + idx,
-      materializedPayload: payload1,
+      // A provider that retries later has a new upload timestamp.
+      materializedPayload: { ...payload1, syncedAt: 1000 + idx },
       state: state1,
     };
     await saveConvergentProviderBaselineImpl.call(manager as never, baseline);
@@ -115,6 +116,9 @@ test('multiple providers sharing identical convergent baseline state share a sin
   assert.equal(loadedGoogle?.remoteVersion, 1);
   assert.equal(loadedOneDrive?.remoteVersion, 2);
   assert.equal(loadedWebDav?.remoteVersion, 3);
+  assert.equal(loadedGoogle?.materializedPayload.syncedAt, 1000);
+  assert.equal(loadedOneDrive?.materializedPayload.syncedAt, 1001);
+  assert.equal(loadedWebDav?.materializedPayload.syncedAt, 1002);
   assert.deepEqual(loadedWebDav?.materializedPayload.hosts, payload1.hosts);
 
   // Update all 3 providers to a new payload: old content blob must be pruned.

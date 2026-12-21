@@ -45,10 +45,11 @@ interface ConvergentBaselineMetaV2 {
   remoteVersion: number;
   remoteUpdatedAt: number;
   savedAt: number;
+  syncedAt?: number;
 }
 
 interface ConvergentBaselineContentV2 {
-  materializedPayload: ConvergentProviderBaselineV2['materializedPayload'];
+  materializedPayload: Omit<ConvergentProviderBaselineV2['materializedPayload'], 'syncedAt'> & { syncedAt?: number };
   state: ConvergentProviderBaselineV2['state'];
 }
 
@@ -586,6 +587,9 @@ function decodeConvergentBaseline(
       if (meta.contentHash !== ref.contentHash || await computeBaselineContentHash(content) !== meta.contentHash) {
         throw new Error(`Shared convergent baseline content mismatch for ${provider}`);
       }
+      // Earlier references stored the timestamp in the content itself.
+      const syncedAt = meta.syncedAt ?? content.materializedPayload.syncedAt;
+      if (typeof syncedAt !== 'number') throw new Error('Missing baseline upload timestamp');
       assertValidConvergentSyncState(content.state);
       return {
         schemaVersion: meta.schemaVersion,
@@ -593,7 +597,7 @@ function decodeConvergentBaseline(
         remoteVersion: meta.remoteVersion,
         remoteUpdatedAt: meta.remoteUpdatedAt,
         savedAt: meta.savedAt,
-        materializedPayload: stripConvergentSyncEnvelope(content.materializedPayload),
+        materializedPayload: stripConvergentSyncEnvelope({ ...content.materializedPayload, syncedAt }),
         state: canonicalizeConvergentSyncState(content.state),
       };
     }
@@ -642,8 +646,10 @@ export async function saveConvergentProviderBaselineImpl(
       throw new Error('Master key changed before saving a shared baseline');
     }
     const identity = await providerIdentityHash(this, baseline.provider, options?.resourceId);
+    // Retries at different times can still share the same vault and replica.
+    const { syncedAt, ...materializedPayload } = normalized.materializedPayload;
     const content: ConvergentBaselineContentV2 = {
-      materializedPayload: normalized.materializedPayload,
+      materializedPayload,
       state: normalized.state,
     };
     const contentHash = await computeBaselineContentHash(content);
@@ -656,6 +662,7 @@ export async function saveConvergentProviderBaselineImpl(
         remoteVersion: normalized.remoteVersion,
         remoteUpdatedAt: normalized.remoteUpdatedAt,
         savedAt: normalized.savedAt,
+        syncedAt,
       };
       const encryptedMeta = await encryptLocalStorageValue(meta, encryptionKey);
       const pointerValue = JSON.stringify({
