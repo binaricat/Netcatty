@@ -1,6 +1,6 @@
 
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useI18n } from '../application/i18n/I18nProvider';
 import { useWindowControls } from '../application/state/useWindowControls';
@@ -59,6 +59,7 @@ import {
 import { draftsByScopeEqualIgnoringComposerText, selectDraftForAgentSwitch } from '../application/state/aiDraftState';
 import { MAX_AI_CHAT_ATTACHMENT_BYTES } from '../application/state/useFileUpload';
 import { latestAIActiveSessionMapSnapshot, latestAISessionsSnapshot } from '../application/state/aiStateSnapshots';
+import { recordTitleDiagnostic, titleRegenerationStore } from '../application/state/titleRegenerationFeedback';
 import { sanitizeContextWindow } from '../infrastructure/ai/contextCompaction';
 import {
   buildPromptWithTerminalSelectionAttachments,
@@ -92,7 +93,8 @@ import { stopAgentTurn } from '../infrastructure/ai/harness/agentStop';
 import { getAgentRuntime } from '../infrastructure/ai/harness/globalAgentRuntime';
 import { useAIPermissionGrantsState } from '../application/state/useAIPermissionGrantsState';
 import { useConversationExport } from './ai/hooks/useConversationExport';
-import { useAgentContextUsage } from '../application/state/useAgentCompactionUi';
+import { useAgentCompactionUi, useAgentContextUsage } from '../application/state/useAgentCompactionUi';
+import { useActiveRelayContextWindow } from './ai/useProviderModelCatalog';
 import { useModelCatalogWarningDismissal } from '../application/state/useModelCatalogWarningDismissal';
 import type { AIChatSidePanelProps } from './AIChatSidePanel.types';
 import {
@@ -414,7 +416,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     sendToExternalAgent,
     steerExternalAgent,
     reportStreamError,
-    activeCompaction,
   } = useAIChatStreaming({
     maxIterations,
     addMessageToSession,
@@ -515,7 +516,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const isStreaming = activeSessionId ? streamingSessionIds.has(activeSessionId) : false;
   const isSteering = activeSessionId != null && steeringSessionId === activeSessionId;
   const currentAgentId = activeSession?.agentId ?? currentDraft?.agentId ?? defaultAgentId;
-  const observedContextUsage = useAgentContextUsage(activeSessionId);
   const inputValue = pendingComposerTextRef.current ?? currentDraft?.text ?? '';
   const files = currentDraft?.attachments ?? [];
   const panelViewRef = useRef(normalizedPanelView);
@@ -691,14 +691,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     });
   }, [exportSessionsBackup, t]);
 
-  const handleImportSessions = useCallback(() => {
-    void importSessionsBackup?.().then((count) => {
-      if (count <= 0) {
+  const handleImportSessions = useCallback((mode?: import('../application/state/aiSessionsBackup').AiSessionsImportMode) => {
+    void importSessionsBackup?.(mode).then((result) => {
+      if (!result) return;
+      if (Object.values(result).every(count => count === 0)) {
         toast.warning(t('ai.chat.importNone'));
         return;
       }
-      toast.success(t('ai.chat.importDone').replace('{n}', String(count)));
-    });
+      toast.success(t('ai.chat.importSummary', result));
+    }).catch(() => toast.error(t('ai.chat.importFailed')));
   }, [importSessionsBackup, t]);
 
 
@@ -1081,9 +1082,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     [currentAgentId, providers],
   );
 
+  const activeCompaction = useAgentCompactionUi(activeSessionId);
+
   // Hide the ring until a real context_snapshot arrives. A synthetic 0% fallback
   // misleads users when reopening long sessions (looks empty until the next turn).
-  const contextUsage = currentAgentId === 'catty' ? observedContextUsage : null;
+  const contextUsage = useAgentContextUsage(
+    currentAgentId === 'catty' ? activeSessionId : null,
+    cattyAgentProvider,
+    cattyAgentModelId,
+  );
 
   // Catty-only manual compact. External agents own their own compaction.
   // No minimum message count: short sessions may still run /compact (even if
@@ -1174,10 +1181,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const providersRef = useRef(providers);
   providersRef.current = providers;
 
-  const handleAgentProviderModelSelect = useCallback(
+  const handleModelContextWindow = useCallback(
     (providerId: string, modelId: string, contextWindow?: number) => {
-      setAgentProvider(currentAgentId, providerId);
-      setAgentModel(currentAgentId, modelId);
       const sanitized = sanitizeContextWindow(contextWindow);
       if (!updateProvider || sanitized == null) return;
       const provider = providersRef.current.find((item) => item.id === providerId);
@@ -1190,7 +1195,21 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         },
       });
     },
-    [currentAgentId, setAgentProvider, setAgentModel, updateProvider],
+    [updateProvider],
+  );
+
+  useActiveRelayContextWindow(
+    isVisible && currentAgentId === 'catty' && updateProvider ? cattyAgentProvider : undefined,
+    cattyAgentModelId, handleModelContextWindow,
+  );
+
+  const handleAgentProviderModelSelect = useCallback(
+    (providerId: string, modelId: string, contextWindow?: number) => {
+      setAgentProvider(currentAgentId, providerId);
+      setAgentModel(currentAgentId, modelId);
+      handleModelContextWindow(providerId, modelId, contextWindow);
+    },
+    [currentAgentId, setAgentProvider, setAgentModel, handleModelContextWindow],
   );
 
   const providerDisplayName = effectiveActiveProvider?.name ?? '';
@@ -1881,7 +1900,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       let currentSession = currentSessionView ?? null;
       if (isDraftMode) {
         const scope: AISessionScope = { type: scopeType, targetId: scopeTargetId, hostIds: scopeHostIds };
-        const createdSession = createSession(scope, sendAgentId, scopeLabel);
+        const createdSession = createSession(scope, sendAgentId, scopeLabel, scopeLabel);
         sessionId = createdSession.id;
         currentSession = createdSession;
         if (useDraftAttachments) clearScopeDraft({ keepPendingText: keepPendingAfterSend() });
@@ -2430,6 +2449,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       workspaces,
       onSetWorkspaceAnchorChat,
     );
+    if (target.type === scopeType && target.targetId === scopeTargetId) setShowHistory(false);
     const session = sessions.find((item) => item.id === sessionId);
     toast.success(
       t('ai.chat.managerRebindDone')
@@ -2439,7 +2459,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             ? t('ai.chat.chatsScopeWorkspace')
             : t('ai.chat.chatsScopeTerminal'))),
     );
-  }, [abortControllersRef, onSetWorkspaceAnchorChat, rebindSessionScope, sessions, stopStreamingForSession, streamingSessionIds, t, workspaces]);
+  }, [abortControllersRef, onSetWorkspaceAnchorChat, rebindSessionScope, scopeTargetId, scopeType, sessions, stopStreamingForSession, streamingSessionIds, t, workspaces]);
 
   const handleManagerDelete = useCallback(async (sessionId: string) => {
     if (abortControllersRef.current.has(sessionId) || streamingSessionIds.has(sessionId)) {
@@ -2456,80 +2476,23 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     deleteSession(sessionId);
   }, [abortControllersRef, deleteSession, stopStreamingForSession, streamingSessionIds]);
 
-  // Regeneration lives in useAIState so it can reuse the maintainer's
-  // title-model resolution and atomic title-write helpers.
-  const handleManagerRegenerateTitle = useCallback(async (sessionId: string, approval?: UserTitleApproval) => {
-    if (!regenerateSessionTitle) return;
-    const result = await regenerateSessionTitle(sessionId, approval?.title, approval);
-    if (!result) return;
-    if (result.status === 'updated') {
-      toast.success(t('ai.chat.managerRegenerateTitleUpdated'));
-    } else if (result.status === 'unchanged') {
-      toast.info(t('ai.chat.managerRegenerateTitleUnchanged'));
-    } else if (result.status === 'no-model') {
-      toast.warning(t('ai.chat.managerRegenerateTitleNoModel'));
-    } else if (result.status === 'empty') {
-      toast.info(t('ai.chat.managerRegenerateTitleEmpty'));
-    } else if (result.status === 'busy') {
-      toast.info(t('ai.chat.managerRegenerateTitleBusy'));
-    } else if (result.status === 'protected') {
-      toast.info(t('ai.chat.managerRegenerateTitleProtected'));
-    } else if (result.status === 'error') {
-      toast.error(t('ai.chat.managerRegenerateTitleFailed').replace('{error}', result.error));
-    }
-  }, [regenerateSessionTitle, t]);
-
+  // The history manager is reachable from several transient sidebars.
+  const titleRegenerationProgress = useSyncExternalStore(
+    titleRegenerationStore.subscribe, titleRegenerationStore.getSnapshot, titleRegenerationStore.getSnapshot,
+  );
   const handleManagerRegenerateTitles = useCallback(async (sessionIds: string[], approvals?: ReadonlyMap<string, UserTitleApproval>) => {
     if (!regenerateSessionTitle || sessionIds.length === 0) return;
-    let updated = 0;
-    let unchanged = 0;
-    let noModel = 0;
-    let failed = 0;
-    let protectedCount = 0;
-    let lastError = '';
     const expectedTitles = new Map(sessionsRef.current.map(session => [session.id, session.title]));
-    const concurrency = 2;
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(concurrency, sessionIds.length) }, async () => {
-      while (cursor < sessionIds.length) {
-        const currentId = sessionIds[cursor];
-        cursor += 1;
-        const expectedTitle = expectedTitles.get(currentId);
-        if (expectedTitle === undefined) continue;
-        const approval = approvals?.get(currentId);
-        const result = await regenerateSessionTitle(currentId, approval?.title ?? expectedTitle, approval);
-        if (!result) continue;
-        if (result.status === 'updated') updated += 1;
-        else if (result.status === 'unchanged') unchanged += 1;
-        else if (result.status === 'no-model') noModel += 1;
-        else if (result.status === 'protected') protectedCount += 1;
-        else if (result.status === 'error') {
-          failed += 1;
-          lastError = result.error;
-        }
-      }
-    });
-    await Promise.all(workers);
-    if (protectedCount) toast.info(t('ai.chat.managerRegenerateTitleProtected'));
-
-    if (noModel === sessionIds.length) {
-      toast.warning(t('ai.chat.managerRegenerateTitleNoModel'));
-      return;
-    }
-    if (updated > 0 && failed === 0) {
-      toast.success(t('ai.chat.managerRegenerateTitleBatchDone').replace('{n}', String(updated)));
-    } else if (updated > 0 && failed > 0) {
-      toast.warning(
-        t('ai.chat.managerRegenerateTitleBatchPartial')
-          .replace('{updated}', String(updated))
-          .replace('{failed}', String(failed)),
-      );
-    } else if (failed > 0) {
-      toast.error(t('ai.chat.managerRegenerateTitleFailed').replace('{error}', lastError || 'Unknown error'));
-    } else if (unchanged > 0) {
-      toast.info(t('ai.chat.managerRegenerateTitleUnchanged'));
-    }
-  }, [regenerateSessionTitle, t]);
+    await titleRegenerationStore.start(
+      sessionIds,
+      expectedTitles,
+      (id, expectedTitle, observe) => {
+        const approval = approvals?.get(id);
+        return regenerateSessionTitle(id, approval?.title ?? expectedTitle, approval, observe);
+      },
+      recordTitleDiagnostic,
+    );
+  }, [regenerateSessionTitle]);
 
   const handleManagerDeleteMany = useCallback(async (sessionIds: string[]) => {
     for (const sessionId of sessionIds) {
@@ -2577,8 +2540,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             onRename={handleRenameSession}
             onDelete={(sessionId) => { void handleManagerDelete(sessionId); }}
             onDeleteMany={(ids) => { void handleManagerDeleteMany(ids); }}
-            onRegenerateTitle={handleManagerRegenerateTitle}
-            onRegenerateTitles={handleManagerRegenerateTitles}
+            onRegenerateTitles={regenerateSessionTitle ? handleManagerRegenerateTitles : undefined}
+            titleRegenerationProgress={titleRegenerationProgress}
             onExport={handleManagerExport}
           />
         )
@@ -2599,8 +2562,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     handleRenameSession,
     handleManagerDelete,
     handleManagerDeleteMany,
-    handleManagerRegenerateTitle,
     handleManagerRegenerateTitles,
+    regenerateSessionTitle,
+    titleRegenerationProgress,
     handleManagerExport,
     onFocusAIScopeTarget,
   ]);
@@ -2668,9 +2632,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         onForkFromMessage={handleForkFromMessage}
         messages={messages}
         isStreaming={isStreaming}
-        activeCompaction={
-          activeCompaction?.sessionId === activeSessionId ? activeCompaction : null
-        }
+        activeCompaction={activeCompaction}
         contextUsage={contextUsage}
         canCompact={canCompact}
         inputValue={inputValue}
@@ -2738,6 +2700,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         effectiveActiveProvider={effectiveActiveProvider}
         effectiveActiveModelId={effectiveActiveModelId}
         handleAgentProviderModelSelect={handleAgentProviderModelSelect}
+        handleModelContextWindow={handleModelContextWindow}
         selectedCattyThinking={selectedCattyThinking}
         handleCattyThinkingSelect={handleCattyThinkingSelect}
         files={files}

@@ -73,10 +73,15 @@ function formatSyntheticEcho(command) {
 // such a line can't trick prompt-driven shell-kind selection.
 const POWERSHELL_PROMPT_PATTERN = /^(?:\[[^\]\r\n]+\]: )*PS(?:\s+\S.*)?>$/;
 
-// Default cmd.exe prompt (e.g. `C:\>`, `C:\Users\alice>`, `D:\data>`).
-// Drive letter + optional path + `>`. Rejects `C: >` (space before `>`) and
-// PowerShell's `PS C:\...>` (handled by POWERSHELL_PROMPT_PATTERN first).
-const CMD_PROMPT_PATTERN = /^[A-Za-z]:(?:\\[^<>"|]*)?>$/;
+// Default cmd.exe prompt (e.g. `C:\>`, `C:\Users\alice>`, `D:\data>`),
+// including Windows OpenSSH Server's default `[DOMAIN\]user@host ` prefix
+// (e.g. `administrator@HOST C:\Users\Administrator>`,
+// `CORP\alice@WIN-SRV01 D:\work>`) (#4850). Uses horizontal whitespace `[ \t]+`
+// between `user@host` and the drive letter so embedded newlines never match.
+// Rejects `C: >` (space before `>`), pending input after `>`, and PowerShell's
+// `PS C:\...>` (handled by POWERSHELL_PROMPT_PATTERN first).
+const CMD_PROMPT_PATTERN =
+  /^(?:(?:[^\s@\\/:<>|"]+\\)?[^\s@\\/:<>|"]+@[^\s@:\\/<>|"]+[ \t]+)?[A-Za-z]:(?:\\[^<>"|\r\n]*)?>$/;
 
 // Default login prompts, kept narrow so custom / fish / starship prompts do
 // not flip a Windows DefaultShell soft hint:
@@ -150,11 +155,24 @@ function isKaliTwoLinePrompt(prompt) {
 // within the path so partially entered commands do not count as idle prompts.
 const ALPINE_PROMPT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:~(?:\/[^#$\n\r]*)?|\/[^#$\n\r]*)[#$]$/;
 
-// Android / container mksh PS1 when HOSTNAME is empty: `:/data/ssh/root # `.
-// Require a leading `:/`, an absolute path with no whitespace or prompt
-// delimiters, and horizontal whitespace before `#`/`$` so `:~#`, glued
-// `:/path#`, and pending commands stay rejected (#4799).
+// Android / container mksh PS1 when HOSTNAME is empty and the directory has
+// no spaces: `:/data/ssh/root # `. Require a leading `:/` and horizontal
+// whitespace before `#`/`$`. Home, spaced paths, and a glued marker are
+// ANDROID_MKSH_PROMPT_PATTERN.
 const ANDROID_PROMPT_PATTERN = /^:\/[^\s#$]*[ \t]+[#$]$/;
+
+// Android mksh / embedded BusyBox ash when HOSTNAME is empty. PS1 `\h:\w\$ `
+// (and the glued `\h:\w\$` form) has no hostname token, so the line starts
+// with a colon: `:/data/ssh/root # `, `:/ # `, `:/sdcard $ `, `:~ $ `,
+// `:~/dir # `, `:/data/My Folder # `. Same home-or-absolute path as
+// ALPINE_PROMPT_PATTERN, including spaces. One space before `#`/`$` is
+// optional, so both `:/path #` and `:/path#` match. Bare `#`/`$`, an empty
+// path (`:#`, `: #`), a space after the colon, and pending input stay
+// rejected. A typed command that itself ends in `#`/`$` and contains no
+// earlier delimiter can still match; that is the same residual class as
+// ALPINE_PROMPT_PATTERN.
+const ANDROID_MKSH_PROMPT_PATTERN =
+  /^:(?:~(?:\/[^#$\n\r]*)?|\/[^#$\n\r]*)[ \t]?[#$]$/;
 
 // macOS / bash root prompt after `sudo -i`: PS1 `\h:\W \u\$` renders as
 // `host:dir user#` (e.g. `ChrisdeMacBook-Air:~ root#`, `host:/var/root root#`).
@@ -222,6 +240,11 @@ function isDefaultCmdPromptLine(line) {
   return CMD_PROMPT_PATTERN.test(String(line || "").replace(/\s+$/, ""));
 }
 
+// Optional bare leading 24-hour clock prefix (e.g. bash `\t ` -> `HH:MM:SS `),
+// stripped only for recognition so cached/returned prompts retain the visible
+// timestamp for freshness and pending-input checks (#4837).
+const LEADING_CLOCK_PREFIX_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d[ \t]+/;
+
 function stripLeadingDecorativeToken(line) {
   // Optional short decorative tokens, stripped only for recognition (#4354).
   return line.replace(/^\s*[^\s\w\p{L}\p{N}@:#$\\\/>\[\]().]{1,4}\s+/u, "");
@@ -232,7 +255,9 @@ function isDefaultPosixPromptLine(line) {
   // Optional virtualenv / conda / BT-panel style env name prefix: "(name) "
   // before the shell prompt. Recognition only; callers still return the full
   // prompt line so suffix matching sees the visible prefix (#3947).
-  let prompt = normalized.replace(/^\([^()\n\r]+\)\s+/, "");
+  let prompt = normalized
+    .replace(/^\([^()\n\r]+\)\s+/, "")
+    .replace(LEADING_CLOCK_PREFIX_PATTERN, "");
   // Check each candidate before stripping again: a glyph such as the
   // robbyrussell arrow may be part of the prompt itself (#4354).
   while (true) {
@@ -243,6 +268,7 @@ function isDefaultPosixPromptLine(line) {
       PAREN_POSIX_PROMPT_PATTERN.test(prompt) ||
       ALPINE_PROMPT_PATTERN.test(prompt) ||
       ANDROID_PROMPT_PATTERN.test(prompt) ||
+      ANDROID_MKSH_PROMPT_PATTERN.test(prompt) ||
       MACOS_ROOT_PROMPT_PATTERN.test(prompt) ||
       ZSH_PROMPT_PATTERN.test(prompt) ||
       POWERLEVEL10K_PROMPT_PATTERN.test(prompt) ||

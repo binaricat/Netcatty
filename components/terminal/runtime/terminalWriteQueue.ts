@@ -1,6 +1,9 @@
 import type { Terminal as XTerm } from "@xterm/xterm";
 
-import { MAX_TERMINAL_WRITE_QUEUE_DRAIN_BYTES } from "./terminalFlowConstants";
+import {
+  MAX_TERMINAL_PLAIN_WRITE_CHUNK_BYTES,
+  MAX_TERMINAL_WRITE_QUEUE_DRAIN_BYTES,
+} from "./terminalFlowConstants";
 
 export const MAX_WRITE_QUEUE_ITEMS = 32;
 export const MAX_WRITE_QUEUE_BYTES = 512 * 1024;
@@ -23,8 +26,7 @@ export type TerminalWriteQueueOptions = {
 type QueuedWrite = {
   bytes: number;
   dropBytes: number;
-  steps: QueuedWriteStep[];
-  nextIndex: number;
+  steps: Array<QueuedWriteStep | undefined>;
   cancelled: boolean;
   yieldAfter: boolean;
   maxDrainBytes: number;
@@ -43,6 +45,7 @@ type TerminalWriteQueue = {
   pending: QueuedWrite[];
   pendingBytes: number;
   drainBytes: number;
+  startedBytes: number;
   floodMode: boolean;
   turnStartedAt: number;
   onDropped?: (bytes: number) => void;
@@ -62,6 +65,7 @@ const getOrCreateQueue = (term: XTerm): TerminalWriteQueue => {
       pending: [],
       pendingBytes: 0,
       drainBytes: 0,
+      startedBytes: 0,
       floodMode: false,
       turnStartedAt: 0,
       onDropped: terminalWriteQueueDropHandlers.get(term),
@@ -137,22 +141,14 @@ const scheduleNextTerminalWrite = (term: XTerm, queue: TerminalWriteQueue) => {
   if (queue.pendingBytes < 0) queue.pendingBytes = 0;
   queue.writing = true;
   queue.active = next;
-  runQueuedWrite(next, () => {
+  runQueuedWrite(queue, next, () => {
     if (queue.active !== next) {
       return;
     }
     queue.drainBytes += next.bytes;
-    if (queue.active === next) {
-      queue.active = undefined;
-    }
-    if (next.yieldAfter) {
-      queue.drainBytes = 0;
-    }
+    queue.active = undefined;
     const shouldDefer = next.yieldAfter || isQueueTurnBudgetExceeded(queue);
-    if (shouldDefer && !next.yieldAfter) {
-      // Byte drain continues next turn; reset counter so a fresh budget applies.
-      queue.drainBytes = 0;
-    }
+    if (shouldDefer) queue.drainBytes = 0;
     scheduleQueueDrain(term, queue, shouldDefer);
   }, (continuation) => {
     endQueueTurn(queue);
@@ -179,6 +175,7 @@ const resolveMaxDrainBytes = (value?: number): number => (
 const MAX_SYNC_MERGED_STEPS_BEFORE_YIELD = 32;
 
 const runQueuedWrite = (
+  queue: TerminalWriteQueue,
   item: QueuedWrite,
   done: () => void,
   deferStep: (continuation: () => void) => void,
@@ -220,8 +217,10 @@ const runQueuedWrite = (
       deferAndResume();
       return;
     }
-    index += 1;
-    item.nextIndex = index;
+    // 已交给 xterm 的分片不再算作待丢弃字节，及时释放其数据闭包。
+    item.steps[index++] = undefined;
+    item.dropBytes -= step.dropBytes;
+    queue.startedBytes += step.bytes;
 
     let callbackCalledSynchronously = false;
     let insideWrite = true;
@@ -254,6 +253,9 @@ const runQueuedWrite = (
         callbackCalledSynchronously = true;
         return;
       }
+      // 异步回调可能隔一帧才到，等待时间不属于本轮同步解析预算。
+      turnStartedAt = performance.now();
+      queue.turnStartedAt = turnStartedAt;
       continueAfterStep();
     });
     insideWrite = false;
@@ -289,47 +291,18 @@ const runDeferredQueueDrainNow = (
 };
 
 const mergePendingWrites = (queue: TerminalWriteQueue): void => {
-  if (queue.pending.length <= 1) return;
-
-  const steps: QueuedWriteStep[] = [];
-  let bytes = 0;
-  let dropBytes = 0;
-  // Keep a post-item yield if any source item asked for one; inter-step yields
-  // come only from per-step yieldAfter / maxDrainBytes (not a forced every-step
-  // pause). writeLargeTerminalBatch sets yieldAfter only every drain budget.
-  let yieldAfterItem = false;
-  for (const item of queue.pending) {
-    bytes += item.bytes;
-    dropBytes += item.dropBytes;
-    if (item.yieldAfter) {
-      yieldAfterItem = true;
-    }
-    steps.push(...item.steps.slice(item.nextIndex));
+  // 洪峰期间只追加新分片，避免每次入队都复制全部积压数据。
+  const first = queue.pending[0];
+  for (let i = 1; i < queue.pending.length; i++) {
+    const item = queue.pending[i];
+    first.bytes += item.bytes;
+    first.dropBytes += item.dropBytes;
+    first.yieldAfter ||= item.yieldAfter;
+    first.maxDrainBytes = Math.min(first.maxDrainBytes, item.maxDrainBytes);
+    for (const step of item.steps) first.steps.push(step);
   }
-  queue.pending = [{
-    bytes,
-    dropBytes,
-    steps,
-    nextIndex: 0,
-    cancelled: false,
-    yieldAfter: yieldAfterItem,
-    maxDrainBytes: Math.min(...queue.pending.map((item) => item.maxDrainBytes)),
-  }];
-  queue.pendingBytes = bytes;
+  queue.pending.length = 1;
   queue.floodMode = true;
-};
-
-const updateFloodMode = (
-  queue: TerminalWriteQueue,
-  nextBytes: number,
-): void => {
-  if (
-    queue.floodMode
-    || queue.pending.length >= MAX_WRITE_QUEUE_ITEMS
-    || queue.pendingBytes + nextBytes > MAX_WRITE_QUEUE_BYTES
-  ) {
-    queue.floodMode = true;
-  }
 };
 
 export const setTerminalWriteQueueDropHandler = (
@@ -342,7 +315,7 @@ export const setTerminalWriteQueueDropHandler = (
     terminalWriteQueueDropHandlers.delete(term);
   }
   const queue = terminalWriteQueues.get(term);
-  if (queue && onDropped) {
+  if (queue) {
     queue.onDropped = onDropped;
   }
 };
@@ -367,28 +340,38 @@ export const hasPendingTerminalWriteQueueWork = (term: XTerm): boolean => {
 export const isTerminalWriteQueueInFloodMode = (term: XTerm): boolean =>
   terminalWriteQueues.get(term)?.floodMode ?? false;
 
-export const flushTerminalWriteQueueBypassingTimers = (term: XTerm): boolean => {
-  let flushed = false;
-  for (let guard = 0; guard < 4096; guard += 1) {
-    const queue = terminalWriteQueues.get(term);
-    if (!queue) return flushed;
-    if (runDeferredQueueStepNow(queue)) {
-      flushed = true;
-      continue;
-    }
-    if (runDeferredQueueDrainNow(term, queue)) {
-      flushed = true;
-      continue;
-    }
-    if (!queue.writing && queue.pending.length > 0) {
+/** 可见窗口按字节和时间预算推进，休眠与关闭前则排空所有已就绪分片。 */
+const drainTerminalWriteQueue = (
+  term: XTerm,
+  maxBytes: number,
+  maxMs: number,
+  maxTurns: number,
+): boolean => {
+  const queue = terminalWriteQueues.get(term);
+  if (!queue) return false;
+  const deadline = performance.now() + maxMs;
+  const endBytes = queue.startedBytes + maxBytes;
+  let advanced = false;
+  for (let turn = 0; turn < maxTurns; turn++) {
+    if (terminalWriteQueues.get(term) !== queue) break;
+    if (advanced && (queue.startedBytes >= endBytes || performance.now() >= deadline)) break;
+    if (!runDeferredQueueStepNow(queue) && !runDeferredQueueDrainNow(term, queue)) {
+      if (queue.writing || queue.pending.length === 0) break;
       scheduleNextTerminalWrite(term, queue);
-      flushed = true;
-      continue;
     }
-    return flushed;
+    advanced = true;
   }
-  return flushed;
+  return advanced;
 };
+
+export const advanceTerminalWriteQueueWithinBudget = (
+  term: XTerm,
+  maxBytes = MAX_TERMINAL_PLAIN_WRITE_CHUNK_BYTES,
+  maxMs = WRITE_QUEUE_TURN_BUDGET_MS,
+): boolean => drainTerminalWriteQueue(term, maxBytes, maxMs, 64);
+
+export const flushTerminalWriteQueueBypassingTimers = (term: XTerm): boolean =>
+  drainTerminalWriteQueue(term, Infinity, Infinity, 4096);
 
 export const enqueueTerminalWrite = (
   term: XTerm,
@@ -406,13 +389,10 @@ export const enqueueTerminalWrite = (
     queue.onDropped = terminalWriteQueueDropHandlers.get(term);
   }
 
-  updateFloodMode(queue, bytes);
-
   queue.pending.push({
     bytes,
     dropBytes,
     steps: [{ bytes, dropBytes, write, yieldAfter: Boolean(options.yieldAfter) }],
-    nextIndex: 0,
     cancelled: false,
     yieldAfter: Boolean(options.yieldAfter),
     maxDrainBytes: resolveMaxDrainBytes(options.maxDrainBytes),
@@ -442,9 +422,8 @@ export const abortTerminalWriteQueue = (
   let droppedBytes = queue.pending.reduce((sum, item) => sum + item.dropBytes, 0);
   if (queue.active) {
     queue.active.cancelled = true;
-    droppedBytes += queue.active.steps
-      .slice(queue.active.nextIndex)
-      .reduce((sum, step) => sum + step.dropBytes, 0);
+    droppedBytes += queue.active.dropBytes;
+    queue.active.steps.length = 0;
   }
 
   queue.pending = [];

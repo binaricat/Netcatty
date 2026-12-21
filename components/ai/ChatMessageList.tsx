@@ -72,7 +72,7 @@ import {
   resolveCapabilityId,
 } from '../../infrastructure/ai/harness/permissionGrants';
 import {
-  compactionStatusText,
+  formatCompactionUiText,
   resolveCompactionStatusText,
   type ActiveCompactionUi,
 } from '../../application/state/useAgentCompactionUi';
@@ -412,6 +412,17 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     [messages],
   );
 
+  const compactionBoundary = useMemo(() => {
+    if (!contextCompaction?.summary) return null;
+    const count = Math.trunc(contextCompaction.compactedMessageCount);
+    if (!Number.isFinite(count) || count < 0) return null;
+    for (let index = count; index < messages.length; index += 1) {
+      const message = messages[index];
+      if (message.role === 'user' || message.role === 'assistant') return message;
+    }
+    return null;
+  }, [contextCompaction, messages]);
+
   // "Fork from here" targets: completed assistant responses whose whole
   // prefix is a safe fork boundary (fully resolved tool calls, stored
   // compaction summary still accurate). Hidden entirely while a turn streams.
@@ -505,10 +516,22 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   }
 
   const lastAssistantMessage = displayedMessages.findLast(m => m.role === 'assistant');
-  const showCompactionStatus = Boolean(
-    activeCompaction
-    && activeSessionId
-    && activeCompaction.sessionId === activeSessionId,
+  const compaction = activeCompaction?.sessionId === activeSessionId ? activeCompaction : null;
+  const completed = compaction?.phase === 'completed';
+  const showDividerAtEnd = !compactionBoundary || (completed && !displayedMessages.includes(compactionBoundary));
+  const divider = (contextCompaction?.summary || completed) && (
+    <div
+      key="compaction-boundary"
+      role={completed ? 'status' : 'separator'}
+      aria-label={completed ? undefined : t('ai.chat.contextCompacted')}
+      data-compaction-boundary={contextCompaction?.summary ? 'true' : undefined}
+      data-compaction-status={completed ? 'completed' : undefined}
+      className="flex items-center gap-2 py-1.5 text-[11px] text-muted-foreground/75 select-none"
+    >
+      <div className="h-px flex-1 bg-border/50" />
+      <span>{completed ? formatCompactionUiText(compaction, t) : t('ai.chat.contextCompacted')}</span>
+      <div className="h-px flex-1 bg-border/50" />
+    </div>
   );
 
   const renderPendingToolCallCards = (
@@ -586,7 +609,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
             {t('ai.chat.loadEarlierMessages').replace('{n}', String(hiddenMessageCount))}
           </button>
         )}
-        {displayedMessages.map((message, idx) => {
+        {displayedMessages.flatMap((message, idx) => {
           if (message.role === 'tool') {
             // Group consecutive tool messages into a collapsible section
             // Skip if this is NOT the first in a consecutive run
@@ -740,7 +763,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
           const isLastAssistant = message === lastAssistantMessage;
           const isThisStreaming = isStreaming && isLastAssistant;
 
-          return (
+          const row = (
             <Message
               key={message.id}
               id={chatMessageDomId(message.id)}
@@ -915,6 +938,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
               </MessageContent>
             </Message>
           );
+          return message === compactionBoundary ? [divider, row] : row;
         })}
 
         {/* Pending tool calls from the last assistant message — rendered here
@@ -1043,11 +1067,11 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 handleCodebuddyElicitation(elicitation.elicitationId, action, content)}
             />
           ))}
-        {/* Transient compaction status — inline, no banner */}
-        {showCompactionStatus && activeCompaction && (
-          <div className="py-1">
+        {showDividerAtEnd && divider}
+        {compaction && !completed && (
+          <div className="py-1" role="status" data-compaction-status="running">
             <span className="thinking-shimmer text-xs text-muted-foreground">
-              {compactionStatusText(activeCompaction.trigger, t)}
+              {formatCompactionUiText(compaction, t)}
             </span>
           </div>
         )}
@@ -1177,6 +1201,7 @@ function areMessagesEqual(prev: ChatMessageListProps, next: ChatMessageListProps
   if (prev.isStreaming !== next.isStreaming) return false;
   if (prev.onContinue !== next.onContinue) return false;
   if (prev.activeSessionId !== next.activeSessionId) return false;
+  if (prev.activeCompaction !== next.activeCompaction) return false;
   if (prev.notes !== next.notes) return false;
   if (prev.hosts !== next.hosts) return false;
   if (prev.snippets !== next.snippets) return false;

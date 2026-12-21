@@ -77,6 +77,23 @@ test('ToolOutputStore searches stored output without returning the whole body', 
   assert.ok((result?.content.length ?? Infinity) < TOOL_OUTPUT_READ_MAX_CHARS);
 });
 
+test('大小写转换不会改变搜索游标，跨页后在原文末尾停止', () => {
+  const store = new ToolOutputStore();
+  const content = 'İ'.repeat(40) + 'x'.repeat(30);
+  const handle = store.store({ chatSessionId: 'chat-1', capabilityId: 'terminal.execute', content });
+  const read = (offset: number) => store.readChunk({
+    handleId: handle.id, mode: 'search', query: 'X', offset,
+  }, 'chat-1');
+  const first = read(0);
+  assert.ok(first?.hasMore);
+  assert.equal(first.matchOffsets?.[0], 40);
+  assert.equal(first.nextOffset, 60);
+  const last = read(first.nextOffset);
+  assert.equal(last?.matchOffsets?.length, 10);
+  assert.equal(last?.nextOffset, content.length);
+  assert.equal(last?.hasMore, false);
+});
+
 test('ToolOutputStore search advances only past matches included in the response', () => {
   const store = new ToolOutputStore();
   const handle = store.store({
@@ -117,12 +134,21 @@ test('ToolOutputStore never splits a Unicode surrogate pair at page boundaries',
 
   const first = store.readChunk({ handleId: handle.id, mode: 'range' }, 'chat-1');
   assert.equal(first?.content.endsWith('\ud83d'), false);
+  const tooSmall = store.readChunk({
+    handleId: handle.id, mode: 'range', offset: first?.nextOffset, maxChars: 1,
+  }, 'chat-1');
+  assert.match(tooSmall?.error ?? '', /limit too small/);
+  assert.equal(tooSmall?.hasMore, false);
+  assert.equal(tooSmall?.nextOffset, first?.nextOffset);
   const second = store.readChunk({
     handleId: handle.id,
     mode: 'range',
-    offset: first?.nextOffset,
+    offset: tooSmall?.nextOffset,
   }, 'chat-1');
   assert.equal(`${first?.content}${second?.content}`, content);
+  const end = store.readChunk({ handleId: handle.id, mode: 'range', offset: content.length, maxChars: 1 }, 'chat-1');
+  assert.equal(end?.error, undefined);
+  assert.equal(end?.hasMore, false);
 });
 
 test('ToolOutputStore enforces per-handle, session count, and TTL limits', () => {

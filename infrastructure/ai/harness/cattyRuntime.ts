@@ -5,6 +5,7 @@ import {
   DEFAULT_PROTECT_RECENT_MESSAGES,
   formatMessagesForCompaction,
   resolveContextWindow,
+  startsWithCompactionSummary,
 } from '../contextCompaction';
 import type { ProviderConfig } from '../types';
 import {
@@ -14,10 +15,9 @@ import {
 import type { CompactionTrace } from './types';
 import { buildCattyCompactionTimeout } from './streamTimeouts';
 import {
-  COMPACTION_PROMPT_RESERVE,
   COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
+  COMPACTION_PROMPT_RESERVE,
   DEFAULT_MAX_OUTPUT_TOKENS,
-  resolveEffectiveMaxOutputTokens,
   computeCompactionThreshold,
   computeTotalInputTokens,
 } from './contextBudget';
@@ -49,6 +49,7 @@ export interface CompactCattyMessagesInput {
     permissionMode?: import('../types').AIPermissionMode;
     sessionScopeSummary?: string;
     sessionStateText?: string;
+    userGoal?: string;
   };
 }
 
@@ -56,6 +57,8 @@ export interface CompactCattyMessagesResult {
   messages: ModelMessage[];
   trace?: CompactionTrace;
   summary?: string;
+  compactedCount?: number;
+  integrityAdjusted?: boolean;
 }
 
 export function buildCompactionFailureArchiveNotice(
@@ -65,6 +68,23 @@ export function buildCompactionFailureArchiveNotice(
   return archiveHandleId
     ? `Compaction summary failed. Earlier ${sourceTruncated ? 'bounded' : 'exact'} conversation remains available at tool output handle ${archiveHandleId}; search/read it before guessing missing details.`
     : undefined;
+}
+
+function fitSummaryHistory(messages: ModelMessage[], contextWindow: number, providerId?: string): ModelMessage[] {
+  const availableForInput = Math.max(1, contextWindow - COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS);
+  const recent = pruneUntilFitsCompaction({ messages, availableForInput, providerId });
+  if (recent.length === messages.length || extractLatestUserGoal(recent)) return recent;
+
+  // 连续续写时，最近的几轮可能只剩“继续”。目标必须来自本次要概括的历史。
+  const goal = extractLatestUserGoal(messages);
+  const prefix: ModelMessage[] = goal
+    ? [{ role: 'user', content: goal }]
+    : startsWithCompactionSummary(messages) ? messages.slice(0, 2) : [];
+  if (!prefix.length) return recent;
+  const remaining = availableForInput - computeTotalInputTokens({ messages: prefix, providerId });
+  if (remaining < COMPACTION_PROMPT_RESERVE) return recent;
+  const tail = pruneUntilFitsCompaction({ messages: recent, availableForInput: remaining, providerId });
+  return [...prefix, ...tail];
 }
 
 export async function compactCattyMessages(
@@ -85,6 +105,10 @@ export async function compactCattyMessages(
   let twoPassCacheHit = false;
   let twoPassPrefixMessages: number | undefined;
   let compactionSummary: string | undefined;
+  // The diagnostic artifact can evict the archive from a bounded store.
+  const getCurrentArchive = () => archiveHandleId && input.chatSessionId
+    ? input.toolOutputStore?.get(archiveHandleId, input.chatSessionId)
+    : undefined;
   const reservedTokens = input.reservedTokens?.() ?? 0;
   const threshold = computeCompactionThreshold({ contextWindow, maxOutputTokens });
   const estimatedInput = computeTotalInputTokens({
@@ -130,20 +154,7 @@ export async function compactCattyMessages(
         ? 'force'
         : 'pre-turn';
     input.onCompactionStart?.(summarizeTrigger);
-    const reserved = input.reservedTokens?.() ?? 0;
-    const compactionOutputTokens = resolveEffectiveMaxOutputTokens(
-      contextWindow,
-      COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-    );
-    const availableForInput = Math.max(
-      1,
-      contextWindow - compactionOutputTokens - COMPACTION_PROMPT_RESERVE - reserved,
-    );
-    const pruned = pruneUntilFitsCompaction({
-      messages: messagesToSummarize,
-      availableForInput: Math.max(1, availableForInput),
-      providerId,
-    });
+    const pruned = fitSummaryHistory(messagesToSummarize, contextWindow, providerId);
     const cached = input.chatSessionId && input.modelId
       ? await globalTwoPassCompactionCache.consume(input.chatSessionId, input.modelId, pruned)
       : undefined;
@@ -194,8 +205,10 @@ export async function compactCattyMessages(
         },
       ).id;
     }
-    const archiveNotice = archiveHandleId
-      ? `\n\n[${archiveSourceTruncated ? 'Bounded conversation snapshot (source exceeded the local archive cap)' : 'Exact conversation snapshot'} archived locally: handleId=${archiveHandleId}. Use tool_output_read search/range only when the summary lacks a needed exact detail.]`
+    if (!result.text.trim()) return '';
+    const currentArchive = getCurrentArchive();
+    const archiveNotice = currentArchive
+      ? `\n\n[${currentArchive.sourceTruncated ? 'Bounded conversation snapshot (source exceeded the local archive cap)' : 'Exact conversation snapshot'} archived locally: handleId=${currentArchive.id}. Use tool_output_read search/range only when the summary lacks a needed exact detail.]`
       : '';
     compactionSummary = `${result.text}${archiveNotice}`;
     return compactionSummary;
@@ -208,7 +221,7 @@ export async function compactCattyMessages(
       messages: input.messages,
       backend: 'catty',
       contextWindow,
-      reservedTokens: input.reservedTokens?.() ?? 0,
+      reservedTokens,
       maxOutputTokens,
       trigger,
       force: input.force,
@@ -216,12 +229,17 @@ export async function compactCattyMessages(
       maxToolResultChars: input.maxToolResultChars,
       protectRecentMessages: input.protectRecentMessages ?? DEFAULT_PROTECT_RECENT_MESSAGES,
       summarize,
+      getArchiveReference: () => {
+        const archive = getCurrentArchive();
+        if (!archive) return undefined;
+        return `Conversation archive${archive.sourceTruncated ? ' (bounded)' : ''}: tool_output_read handleId=${archive.id}`;
+      },
       sessionId: input.sessionId,
       chatSessionId: input.chatSessionId,
       onEvent: undefined,
       reinjection: {
         ...input.reinjection,
-        userGoal: extractLatestUserGoal(input.messages),
+        userGoal: extractLatestUserGoal(input.messages) ?? input.reinjection?.userGoal,
       },
       providerId,
     });
@@ -234,7 +252,13 @@ export async function compactCattyMessages(
       twoPassPrefixMessages,
     } : undefined;
     if (trace) input.onCompaction?.(trace);
-    return { messages: prepared.messages, trace, summary: compactionSummary };
+    return {
+      messages: prepared.messages,
+      trace,
+      summary: compactionSummary,
+      compactedCount: prepared.compactedCount,
+      integrityAdjusted: prepared.integrityAdjusted,
+    };
   } catch (err) {
     if (input.abortSignal.aborted) throw err;
     console.warn('[Harness] Context compaction failed; falling back to recent messages only:', err);
@@ -255,7 +279,7 @@ export async function compactCattyMessages(
           input.reinjection?.sessionScopeSummary,
           buildCompactionFailureArchiveNotice(archiveHandleId, archiveSourceTruncated),
         ].filter(Boolean).join('\n') || undefined,
-        userGoal: extractLatestUserGoal(input.messages),
+        userGoal: extractLatestUserGoal(input.messages) ?? input.reinjection?.userGoal,
       },
     });
     const trace = fallback.trace ? {
@@ -267,7 +291,13 @@ export async function compactCattyMessages(
       twoPassPrefixMessages,
     } : undefined;
     if (trace) input.onCompaction?.(trace);
-    return { messages: fallback.messages, trace, summary: compactionSummary };
+    return {
+      messages: fallback.messages,
+      trace,
+      summary: compactionSummary,
+      compactedCount: fallback.compactedCount,
+      integrityAdjusted: fallback.integrityAdjusted,
+    };
   }
 }
 

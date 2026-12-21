@@ -6,6 +6,7 @@ import type {
   ToolResult,
 } from '../../types';
 import { buildTerminalWriteFingerprint } from '../toolResultDedup';
+import { buildCompactedMessages } from '../../contextCompaction';
 import {
   buildHistoricalToolReplayMaps,
   buildHistoricalToolResultReplayText,
@@ -208,6 +209,8 @@ export interface BuildCattySdkMessagesInput {
    * it requires thinking blocks with replayed tool calls.
    */
   allowStripAnthropicSignedThinking?: boolean;
+  /** 每条 SDK 消息对应的历史结束下标（不含），当前输入为 undefined。 */
+  uiEndIndices?: Array<number | undefined>;
 }
 
 export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelMessage[] {
@@ -222,11 +225,17 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
     toolOutputStore,
     fieldsByMessage,
     allowStripAnthropicSignedThinking = true,
+    uiEndIndices,
   } = input;
 
   const { resolvedToolCallsByAssistant, toolCallByToolResult } = buildHistoricalToolReplayMaps(allMessages);
   const nextFieldsByMessage = new Map<ModelMessage, OpenAIChatAssistantFields | undefined>();
   const sdkMessages: ModelMessage[] = [];
+  if (uiEndIndices) uiEndIndices.length = 0;
+  const pushSdkMessage = (message: ModelMessage, uiEndIndex: number | undefined): void => {
+    sdkMessages.push(message);
+    uiEndIndices?.push(uiEndIndex);
+  };
   // Call ids whose exchange was discarded because the paired reasoning item is
   // not replayable statelessly; their tool results must not be replayed either.
   const discardedToolCallIds = new Set<string>();
@@ -248,25 +257,22 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
     && allowStripAnthropicSignedThinking;
 
   if (contextCompaction?.summary) {
-    sdkMessages.push({
-      role: 'user',
-      content: `[Previous conversation summary]\n\n${contextCompaction.summary}\n\n[Continue with the recent messages below.]`,
-    });
-    sdkMessages.push({
-      role: 'assistant',
-      content: 'I understand the previous conversation summary and will continue from the recent messages.',
-    });
+    for (const message of buildCompactedMessages({ summary: contextCompaction.summary, recentMessages: [] })) {
+      pushSdkMessage(message, compactedMessageCount);
+    }
   }
 
-  for (const m of allMessages.slice(compactedMessageCount)) {
+  for (let uiIndex = compactedMessageCount; uiIndex < allMessages.length; uiIndex += 1) {
+    const m = allMessages[uiIndex];
+    const uiEndIndex = uiIndex + 1;
     const currentMessageFollowsToolResult = previousHistoryMessageWasToolResult;
     if (m.role === 'user') {
       const messageAttachments = m.attachments ?? m.images;
       const boundedContent = fitLargeUserInputForModel(m.content, chatSessionId, toolOutputStore);
-      sdkMessages.push({
+      pushSdkMessage({
         role: 'user',
         content: buildHistoricalUserReplayContent(boundedContent, messageAttachments ?? []),
-      });
+      }, uiEndIndex);
     } else if (m.role === 'assistant') {
       const activeContinuation = isProviderContinuationForSource(
         m.providerContinuation,
@@ -365,7 +371,7 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
         }
         if (contentParts.length > 0) {
           const message: ModelMessage = { role: 'assistant', content: toAssistantModelContent(contentParts) };
-          sdkMessages.push(message);
+          pushSdkMessage(message, uiEndIndex);
           if (replayedCalls.length > 0) {
             rememberOpenAIChatAssistantFields(message, openAIChatAssistantFields, nextFieldsByMessage);
           }
@@ -390,7 +396,7 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
           role: 'assistant',
           content: toAssistantModelContent(contentParts),
         };
-        sdkMessages.push(message);
+        pushSdkMessage(message, uiEndIndex);
         if (currentMessageFollowsToolResult) {
           rememberOpenAIChatAssistantFields(message, openAIChatAssistantFields, nextFieldsByMessage);
         }
@@ -400,7 +406,7 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
         (tr) => !discardedToolCallIds.has(tr.toolCallId),
       );
       if (replayableResults.length > 0) {
-        sdkMessages.push({
+        pushSdkMessage({
           role: 'tool',
           content: replayableResults.map(tr => {
             const toolCall = toolCallByToolResult.get(tr);
@@ -419,7 +425,7 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
               },
             };
           }),
-        });
+        }, uiEndIndex);
       }
     }
     previousHistoryMessageWasToolResult = m.role === 'tool' && !!m.toolResults?.length
@@ -433,7 +439,7 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
         (attachment) => !isInlineTextAttachment(attachment),
       );
       if (!modelAttachments.length) {
-        sdkMessages.push({ role: 'user', content: modelText });
+        pushSdkMessage({ role: 'user', content: modelText }, undefined);
       } else {
         const parts: Array<{ type: 'text'; text: string } | { type: 'file'; data: string; mediaType: string; filename?: string }> = [];
         parts.push({ type: 'text', text: modelText });
@@ -444,10 +450,10 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
             parts.push({ type: 'file', data: att.base64Data, mediaType: att.mediaType, filename: att.filename });
           }
         }
-        sdkMessages.push({ role: 'user', content: parts });
+        pushSdkMessage({ role: 'user', content: parts }, undefined);
       }
     } else {
-      sdkMessages.push({ role: 'user', content: trimmed });
+      pushSdkMessage({ role: 'user', content: trimmed }, undefined);
     }
   }
 
@@ -456,6 +462,33 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
   }
 
   return sdkMessages;
+}
+
+/** 把摘要范围映射回聊天历史，避免拆开工具调用及其结果。 */
+export function resolvePersistedAutoCompactionBoundary(input: {
+  uiMessages: readonly ChatMessage[];
+  sdkUiEndIndices: readonly (number | undefined)[];
+  compactedSdkMessageCount: number;
+  integrityAdjusted?: boolean;
+}): number | null {
+  if (input.integrityAdjusted) return null;
+  const count = input.compactedSdkMessageCount;
+  if (!Number.isInteger(count) || count <= 0 || count > input.sdkUiEndIndices.length) {
+    return null;
+  }
+  const rawEnd = input.sdkUiEndIndices[count - 1];
+  if (rawEnd == null || !Number.isInteger(rawEnd) || rawEnd < 0 || rawEnd > input.uiMessages.length) {
+    return null;
+  }
+  // 索引随历史消息递增，摘要和确认消息共用同一个位置。
+  const firstRetainedEnd = input.sdkUiEndIndices[count];
+  if (firstRetainedEnd === rawEnd) return null;
+  let end = rawEnd;
+  while (input.uiMessages[end]?.role === 'tool') {
+    if (firstRetainedEnd === end + 1) return null;
+    end += 1;
+  }
+  return end;
 }
 
 export function collectToolResultsAfterMessage(

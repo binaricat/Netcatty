@@ -9,7 +9,12 @@ import { useVaultSnapshot } from "../application/state/vaultSnapshotStore";
 import { resolveEffectiveVpnProfileId } from "../domain/vpn";
 import { VpnSelector } from "./host-details/VpnPanel";
 import { clearHostFontSizeOverride, clearHostThemeOverride } from "../domain/terminalAppearance";
-import { resolveSshAgentToggleUpdate } from "../domain/sshAuth";
+import {
+  isSystemSshAgentEnabled,
+  resolveSshAgentIdentitiesOnlyToggleUpdate,
+  resolveSshAgentSocketInputUpdate,
+  resolveSshAgentToggleUpdate,
+} from "../domain/sshAuth";
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from "../infrastructure/config/fonts";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -54,7 +59,6 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
   effectiveFontSize,
   hasEffectiveFontSizeOverride,
   sshAgentStatus,
-  sshForwardingAgentStatus,
   effectiveGroupDefaults,
   effectiveAuthMethod,
   showAlgorithmOverrides,
@@ -108,9 +112,8 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
   const inheritedStartupCommandRunMode = effectiveGroupDefaults?.startupCommandRunMode ?? "paste";
   const effectiveStartupCommandRunMode = form.startupCommandRunMode ?? inheritedStartupCommandRunMode;
   const systemSshAgentSupported = effectiveAuthMethod === "auto" || effectiveAuthMethod === "key";
-  const systemSshAgentEnabled = effectiveAuthMethod === "auto"
-    ? form.useSshAgent !== false
-    : effectiveAuthMethod === "key" && form.useSshAgent === true;
+  const systemSshAgentEnabled = isSystemSshAgentEnabled(form, effectiveAuthMethod);
+  const [editingAgentSocket, setEditingAgentSocket] = React.useState(false);
   // Match the connection: inherited X11 is dropped when the effective transport
   // is Mosh, Eternal Terminal, or anything other than plain SSH.
   const effectiveConnectionHost = effectiveGroupDefaults
@@ -337,20 +340,14 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
             enabled={systemSshAgentEnabled}
             disabled={!systemSshAgentSupported}
             onToggle={() => setForm((previous: typeof form) => {
-              const enabled = effectiveAuthMethod === "auto"
-                ? previous.useSshAgent !== false
-                : effectiveAuthMethod === "key" && previous.useSshAgent === true;
-              const enabling = !enabled;
+              const enabling = !isSystemSshAgentEnabled(previous, effectiveAuthMethod);
               return {
                 ...previous,
-                // Automatic mode treats the ambient agent as an optional first
-                // choice. Keep the unset state when re-enabling that default so
-                // an unavailable agent still falls back to local keys/password.
                 ...resolveSshAgentToggleUpdate(previous, effectiveAuthMethod, enabling),
               };
             })}
           />
-          {systemSshAgentEnabled && (
+          {(systemSshAgentEnabled || (systemSshAgentSupported && editingAgentSocket)) && (
             <>
               <HostDetailsSettingRow
                 label={t("hostDetails.systemSshAgent.socket")}
@@ -360,11 +357,15 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
                   className="h-8 w-44 font-mono text-xs"
                   placeholder="$SSH_AUTH_SOCK"
                   value={form.identityAgent ?? ""}
-                  onChange={(event) => setForm((previous: typeof form) => ({
-                    ...previous,
-                    useSshAgent: true,
-                    identityAgent: event.target.value || undefined,
-                  }))}
+                  onFocus={() => setEditingAgentSocket(true)}
+                  onBlur={() => setEditingAgentSocket(false)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setForm((previous: typeof form) => ({
+                      ...previous,
+                      ...resolveSshAgentSocketInputUpdate(previous, effectiveAuthMethod, value),
+                    }));
+                  }}
                 />
               </HostDetailsSettingRow>
               <ToggleRow
@@ -373,8 +374,7 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
                 enabled={!!form.identitiesOnly}
                 onToggle={() => setForm((previous: typeof form) => ({
                   ...previous,
-                  useSshAgent: true,
-                  identitiesOnly: !previous.identitiesOnly,
+                  ...resolveSshAgentIdentitiesOnlyToggleUpdate(previous, effectiveAuthMethod),
                 }))}
               />
             </>
@@ -405,7 +405,7 @@ export const HostDetailsAdvancedSections: React.FC<HostDetailsAdvancedSectionsPr
             enabled={!!form.agentForwarding}
             onToggle={() => update("agentForwarding", !form.agentForwarding)}
           />
-          {form.agentForwarding && sshForwardingAgentStatus && !sshForwardingAgentStatus.running && (
+          {form.agentForwarding && sshAgentStatus && !sshAgentStatus.running && (
             <div className="flex items-start gap-2 p-2 rounded-md bg-yellow-500/10 border border-yellow-500/20">
               <AlertTriangle size={14} className="text-yellow-500 mt-0.5 flex-shrink-0" />
               <div className="space-y-1">

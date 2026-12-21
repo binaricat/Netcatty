@@ -8,6 +8,7 @@ import {
   isUnchangedDeferredImeTextInput,
   shouldBlockKeyPressForImeTextInput,
   shouldCommitDeferredImeTextInput,
+  shouldDeferCandidateSelectionKeyDownForLinuxIme,
   shouldDeferKeyDownForImeTextInput,
   resolveDeferredKeyupRelease,
   shouldDiscardStaleDeferredImeTextInput,
@@ -71,6 +72,91 @@ test("shouldDeferKeyDownForImeTextInput leaves composition and modified keys alo
   }
 });
 
+test("shouldDeferCandidateSelectionKeyDownForLinuxIme defers digits 1-9 on Linux", () => {
+  for (let i = 1; i <= 9; i++) {
+    assert.equal(
+      shouldDeferCandidateSelectionKeyDownForLinuxIme(
+        { type: "keydown", key: `${i}`, code: `Digit${i}`, keyCode: 48 + i },
+        true,
+      ),
+      true,
+      `Digit${i}`,
+    );
+    assert.equal(
+      shouldDeferCandidateSelectionKeyDownForLinuxIme(
+        { type: "keydown", key: `${i}`, code: `Numpad${i}`, keyCode: 96 + i },
+        true,
+      ),
+      true,
+      `Numpad${i}`,
+    );
+  }
+  assert.equal(
+    shouldDeferCandidateSelectionKeyDownForLinuxIme({ type: "keydown", key: "2" }, true),
+    true,
+  );
+});
+
+test("NumLock-off actions and non-digit layouts keep their native keydown", () => {
+  for (const [code, key] of [["Numpad1", "End"], ["Numpad2", "ArrowDown"], ["Numpad5", "Clear"], ["Digit2", "é"]]) {
+    assert.equal(shouldDeferCandidateSelectionKeyDownForLinuxIme({ code, key }, true, true), false);
+  }
+});
+
+test("shouldDeferCandidateSelectionKeyDownForLinuxIme defers Space only when a Kitty path consumes its keydown", () => {
+  const space = { type: "keydown", key: " ", code: "Space", keyCode: 32 };
+  assert.equal(shouldDeferCandidateSelectionKeyDownForLinuxIme(space, true, true), true);
+  assert.equal(shouldDeferCandidateSelectionKeyDownForLinuxIme(space, true, false), false);
+  assert.equal(shouldDeferCandidateSelectionKeyDownForLinuxIme(space, false, true), false);
+  // Shift+Space is a TUI binding (candidate paging in some IMEs), not confirm.
+  assert.equal(
+    shouldDeferCandidateSelectionKeyDownForLinuxIme({ ...space, shiftKey: true }, true, true),
+    false,
+  );
+  for (const event of [
+    { ...space, keyCode: 229, kitty: true },
+    { ...space, isComposing: true },
+    { ...space, ctrlKey: true },
+    { ...space, altKey: true },
+    { ...space, metaKey: true },
+    { ...space, type: "keypress" },
+    { ...space, type: "keyup" },
+  ]) {
+    assert.equal(
+      shouldDeferCandidateSelectionKeyDownForLinuxIme(event, true, true),
+      false,
+      JSON.stringify(event),
+    );
+  }
+});
+
+test("shouldDeferCandidateSelectionKeyDownForLinuxIme is limited to Linux digits", () => {
+  const digit2 = { type: "keydown", key: "2", code: "Digit2", keyCode: 50 };
+  assert.equal(shouldDeferCandidateSelectionKeyDownForLinuxIme(digit2, false), false);
+  for (const key of ["0", "a", " ", "Enter", "，", "２"]) {
+    assert.equal(
+      shouldDeferCandidateSelectionKeyDownForLinuxIme({ type: "keydown", key }, true),
+      false,
+      key,
+    );
+  }
+  for (const event of [
+    { ...digit2, keyCode: 229 },
+    { ...digit2, isComposing: true },
+    { ...digit2, ctrlKey: true },
+    { ...digit2, altKey: true },
+    { ...digit2, metaKey: true },
+    { ...digit2, type: "keypress" },
+    { ...digit2, type: "keyup" },
+  ]) {
+    assert.equal(
+      shouldDeferCandidateSelectionKeyDownForLinuxIme(event, true),
+      false,
+      JSON.stringify(event),
+    );
+  }
+});
+
 test("shouldBlockKeyPressForImeTextInput only while a deferral is armed", () => {
   assert.equal(
     shouldBlockKeyPressForImeTextInput(",", { type: "keypress", key: "," }),
@@ -110,6 +196,105 @@ test("shouldBlockKeyPressForImeTextInput still blocks the deferred keystroke its
       { type: "keypress", key: "/", isComposing: true },
       191,
     ),
+    true,
+  );
+});
+
+test("blocks the remapped full-width keypress on the same physical key (Linux fcitx/Sogou)", () => {
+  // Observed on Linux X11: GTK IME (fcitx + Sogou) forwards the ASCII keydown
+  // "," (code Comma, keyCode 188) that arms the deferral, then Chromium
+  // dispatches a keypress whose key/keyCode are already the full-width glyph
+  // "，" (65292) on the same physical code before the insertText commit.
+  // Without the code match the keypress reached xterm and the insertText
+  // commit added the glyph a second time ("，，").
+  assert.equal(
+    shouldBlockKeyPressForImeTextInput(
+      ",",
+      { type: "keypress", key: "，", code: "Comma", keyCode: 65292 },
+      188,
+      "Comma",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBlockKeyPressForImeTextInput(
+      ".",
+      { type: "keypress", key: "。", code: "Period", keyCode: 12290 },
+      190,
+      "Period",
+    ),
+    true,
+  );
+  // A different physical key stays unblocked.
+  assert.equal(
+    shouldBlockKeyPressForImeTextInput(
+      ",",
+      { type: "keypress", key: "。", code: "Period", keyCode: 12290 },
+      188,
+      "Comma",
+    ),
+    false,
+  );
+});
+
+test("Linux candidate-selection digit: deferred keydown, glyph keypress blocked, insertText commits", () => {
+  // Observed on Linux X11 fcitx + Sogou: "ni" then "2" dispatches keydown
+  // "2" (code Digit2, keyCode 50) before the commit event. Deferring the
+  // digit and blocking the glyph keypress by physical code lets the
+  // insertText commit win instead of sending "2" and dropping the candidate.
+  const keydown = { type: "keydown", key: "2", code: "Digit2", keyCode: 50 };
+  assert.equal(shouldDeferCandidateSelectionKeyDownForLinuxIme(keydown, true), true);
+  assert.equal(shouldDeferKeyDownForImeTextInput(keydown), false);
+  assert.equal(
+    shouldBlockKeyPressForImeTextInput(
+      keydown.key,
+      { type: "keypress", key: "呢", code: "Digit2", keyCode: 50 },
+      keydown.keyCode,
+      keydown.code,
+    ),
+    true,
+  );
+  assert.equal(
+    shouldCommitDeferredImeTextInput(keydown.key, { inputType: "insertText", data: "呢" }),
+    true,
+  );
+  // A raw digit with no IME remap flushes the unchanged key on keyup and
+  // keeps the physical Kitty key path.
+  assert.equal(isUnchangedDeferredImeTextInput("2", "2"), true);
+  assert.equal(isUnchangedDeferredImeTextInput("2", "呢"), false);
+  assert.equal(
+    shouldFlushDeferredImeTextInputOnKeyUp("2", { type: "keyup", key: "2", keyCode: 50 }),
+    true,
+  );
+});
+
+test("Linux Kitty Space candidate confirm: deferred keydown, glyph keypress blocked, insertText commits", () => {
+  // A TUI (herdr) negotiating Kitty flags (e.g. flags=7) consumes the Space
+  // keydown (xterm's native Kitty evaluator sends it from keydown for any
+  // non-zero flag set; Netcatty's encoder does so under report-all) and
+  // preventDefaults, which makes the browser drop the IME Char event unless
+  // the keydown is deferred first.
+  const keydown = { type: "keydown", key: " ", code: "Space", keyCode: 32 };
+  assert.equal(shouldDeferCandidateSelectionKeyDownForLinuxIme(keydown, true, true), true);
+  assert.equal(
+    shouldBlockKeyPressForImeTextInput(
+      keydown.key,
+      { type: "keypress", key: "我", code: "Space", keyCode: 25105 },
+      keydown.keyCode,
+      keydown.code,
+    ),
+    true,
+  );
+  assert.equal(
+    shouldCommitDeferredImeTextInput(keydown.key, { inputType: "insertText", data: "我" }),
+    true,
+  );
+  // A plain space with no IME commit stays on the unchanged Kitty key path.
+  assert.equal(isUnchangedDeferredImeTextInput(" ", " "), true);
+  assert.equal(isUnchangedDeferredImeTextInput(" ", "我"), false);
+  assert.equal(isUnchangedDeferredImeTextInput(" ", ""), false);
+  assert.equal(
+    shouldFlushDeferredImeTextInputOnKeyUp(" ", { type: "keyup", key: " ", keyCode: 32 }),
     true,
   );
 });
@@ -417,10 +602,14 @@ test("isUnchangedDeferredImeTextInput detects only ASCII punctuation flush", () 
 
 test("createXTermRuntime defers ASCII punctuation keydowns to insertText", () => {
   assert.match(runtimeSource, /shouldDeferKeyDownForImeTextInput\(e\)/);
+  assert.match(
+    runtimeSource,
+    /shouldDeferCandidateSelectionKeyDownForLinuxIme\(\s*e,\s*platform === "linux",\s*kittySequenceForKeyDown !== null \|\|\s*readNativeKittyKeyboardFlags\(term\) > 0,\s*\)/,
+  );
   assert.match(runtimeSource, /armImeTextInputDeferral\(e\)/);
   assert.match(
     runtimeSource,
-    /shouldBlockKeyPressForImeTextInput\(\s*imeTextInputDeferredKey,\s*e,\s*imeTextInputDeferredKittyEvent\?\.keyCode \?\? null,\s*\)/,
+    /shouldBlockKeyPressForImeTextInput\(\s*imeTextInputDeferredKey,\s*e,\s*imeTextInputDeferredKittyEvent\?\.keyCode \?\? null,\s*imeTextInputDeferredKittyEvent\?\.code \?\? null,\s*\)/,
   );
   assert.match(
     runtimeSource,

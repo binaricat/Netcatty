@@ -208,7 +208,10 @@
           root.style.setProperty('--primary-foreground', accentForeground);
         }
 
-        if (lang) root.lang = lang;
+        if (lang) {
+          root.lang = lang;
+          root.dir = /^ar([-_]|$)/i.test(lang) ? 'rtl' : 'ltr';
+        }
 
         var ua = navigator.userAgent || '';
         if (/Win/i.test(ua)) {

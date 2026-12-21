@@ -915,3 +915,40 @@ test("head-index eviction preserves exact lines, wrap flags, and clear semantics
   bulk.append("after-clear\r\n");
   assert.deepEqual(bulk.getLines(), ["after-clear"]);
 });
+
+test("long ASCII base64 lines skip Intl.Segmenter and preserve wrapped transcript accuracy", () => {
+  const history = createTerminalOutputHistoryPreview({ maxLines: 2000, maxChars: 200_000 });
+  history.setViewportRows(40);
+  history.setViewportCols(120);
+
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let payload = "";
+  for (let i = 0; i < 60_000; i += 1) {
+    payload += alphabet[(i * 73 + 19) % 64];
+  }
+  const line = `2026-12-20 12:00:00 ERROR payload=${payload}\r\n`;
+
+  const originalSegment = Intl.Segmenter.prototype.segment;
+  let segmentCalls = 0;
+  Intl.Segmenter.prototype.segment = function patchedSegment(input: string) {
+    segmentCalls += 1;
+    return originalSegment.call(this, input);
+  };
+
+  try {
+    const startedAt = performance.now();
+    for (let i = 0; i < 5; i += 1) {
+      history.append(line);
+    }
+    const elapsedMs = performance.now() - startedAt;
+    assert.equal(segmentCalls, 0, "pure-ASCII base64 lines must not invoke Intl.Segmenter");
+    assert.ok(elapsedMs < 500, `5x60KB ASCII append regressed: ${elapsedMs.toFixed(1)}ms`);
+
+    const lines = history.getLines();
+    const expectedTail = line.slice(0, -2);
+    const tailRows = Math.ceil(expectedTail.length / 120);
+    assert.equal(lines.slice(-tailRows).join(""), expectedTail);
+  } finally {
+    Intl.Segmenter.prototype.segment = originalSegment;
+  }
+});

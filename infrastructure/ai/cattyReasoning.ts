@@ -1,3 +1,4 @@
+import type { SharedV4ProviderOptions } from '@ai-sdk/provider';
 import type { ProviderStyle } from './types';
 import { resolveOpenAIApi, resolveProviderStyle, type ProviderConfig } from './types';
 import { CATTY_REASONING_LEVELS } from './composerPicker';
@@ -47,7 +48,7 @@ export function isProviderReasoningEffort(value: string | null | undefined): boo
 /** Highest level every reasoning-capable vendor understands. */
 const HIGHEST_UNIVERSAL_EFFORT = 'high';
 
-export type CattyReasoningProviderOptions = Record<string, Record<string, unknown>>;
+export type CattyReasoningProviderOptions = SharedV4ProviderOptions;
 
 /**
  * Effective reasoning effort for a turn: the composer thinking chip wins when
@@ -118,7 +119,7 @@ export function applyResponsesApiStatelessStoreOption(
 ): CattyReasoningProviderOptions | undefined {
   if (!provider || resolveProviderStyle(provider, modelId) !== 'openai') return options;
   if (resolveOpenAIApi(provider, modelId) !== 'responses') return options;
-  const openaiOptions: Record<string, unknown> = {
+  const openaiOptions: CattyReasoningProviderOptions['openai'] = {
     ...options?.openai,
     store: false,
   };

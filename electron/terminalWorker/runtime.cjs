@@ -802,6 +802,10 @@ function createTerminalWorkerRuntime(options = {}) {
       (options.applyCustomTempDir || require("../bridges/tempDirBridge.cjs").applyCustomTempDir)(message.value);
       return;
     }
+    if (message?.kind === "set-ssh-debug-log-path") {
+      (options.setSshDebugLogFilePath || require("../bridges/sshBridge.cjs").setSshDebugLogFilePath)(message.value);
+      return;
+    }
     if (message?.kind === "set-ssh-transport-idle-ttl") {
       setDefaultTransportIdleTtlMs(message.value);
       return;

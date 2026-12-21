@@ -20,6 +20,7 @@ import {
   resolveTerminalTimestampGutterWidth,
 } from './TerminalTimestampGutter';
 import { isTerminalAlternateScreenActive } from './terminalHibernateRuntime';
+import { subscribeTerminalRuntimeChange } from './runtime/terminalRuntimeChange';
 import {
   Dialog,
   DialogContent,
@@ -143,8 +144,17 @@ const ALTERNATE_SCREEN_RUNTIME_WATCH_MS = 250;
 type TerminalAlternateScreenDisposable = { dispose: () => void };
 
 type TerminalAlternateScreenWatchTarget = {
-  buffer?: { active?: { type?: string } };
+  buffer?: {
+    active?: { type?: string };
+    onBufferChange?: (
+      callback: (buffer?: { type?: string }) => void,
+    ) => TerminalAlternateScreenDisposable;
+  };
   onRender?: (callback: () => void) => TerminalAlternateScreenDisposable;
+};
+
+type SubscribeTerminalAlternateScreenOptions = {
+  subscribeRuntimeChange?: (listener: () => void) => () => void;
 };
 
 const readAlternateScreenActive = (
@@ -158,18 +168,15 @@ const readAlternateScreenActive = (
   }
 };
 
-/**
- * Alternate-screen programs intentionally skip timestamp recording. onRender
- * collapses and restores the gutter immediately. The timer attaches once xterm
- * exists and follows a replacement runtime after hibernate or reconnect.
- */
+/** Track alternate screen visibility across hibernation and reconnects. */
 export function subscribeTerminalAlternateScreenChanges(
   getTerm: () => TerminalAlternateScreenWatchTarget | null | undefined,
   onChange: (alternateScreenActive: boolean) => void,
+  options?: SubscribeTerminalAlternateScreenOptions,
 ): () => void {
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let renderDisposable: TerminalAlternateScreenDisposable | null = null;
+  let termDisposable: TerminalAlternateScreenDisposable | null = null;
   let attachedTerm: TerminalAlternateScreenWatchTarget | null = null;
   let lastActive: boolean | null = null;
 
@@ -179,9 +186,9 @@ export function subscribeTerminalAlternateScreenChanges(
     onChange(active);
   };
 
-  const detachRender = () => {
-    renderDisposable?.dispose();
-    renderDisposable = null;
+  const detachTermListener = () => {
+    termDisposable?.dispose();
+    termDisposable = null;
   };
 
   const watch = () => {
@@ -193,35 +200,36 @@ export function subscribeTerminalAlternateScreenChanges(
 
     const term = getTerm() ?? null;
     if (term !== attachedTerm) {
-      detachRender();
+      detachTermListener();
       attachedTerm = term;
-      if (term?.onRender) {
-        renderDisposable = term.onRender(() => {
-          if (disposed) return;
-          const current = getTerm() ?? null;
-          if (current !== term) {
-            watch();
-            return;
-          }
-          publish(readAlternateScreenActive(current));
-        });
-      }
+      const onBufferChange = () => {
+        if (disposed) return;
+        if (getTerm() !== term) watch();
+        else publish(readAlternateScreenActive(term));
+      };
+      termDisposable = term?.buffer?.onBufferChange?.(onBufferChange) ?? term?.onRender?.(onBufferChange) ?? null;
     }
 
     publish(readAlternateScreenActive(term));
     if (disposed) return;
+
+    if (options?.subscribeRuntimeChange && (!term || termDisposable)) return;
+
     const delay = term?.onRender
       ? ALTERNATE_SCREEN_RUNTIME_WATCH_MS
       : ALTERNATE_SCREEN_ATTACH_RETRY_MS;
     timer = setTimeout(watch, delay);
   };
 
+  const unsubscribeRuntimeChange = options?.subscribeRuntimeChange?.(watch);
+
   watch();
 
   return () => {
     disposed = true;
     if (timer !== null) clearTimeout(timer);
-    detachRender();
+    unsubscribeRuntimeChange?.();
+    detachTermListener();
     attachedTerm = null;
   };
 }
@@ -594,6 +602,7 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
   useEffect(() => subscribeTerminalAlternateScreenChanges(
     () => termRef.current,
     setAlternateScreenActive,
+    { subscribeRuntimeChange: (listener) => subscribeTerminalRuntimeChange(termRef, listener) },
   ), [sessionId, status, termRef]);
   const lineTimestampColor = resolveTerminalTimestampGutterColor(effectiveTheme.colors);
   const [lineTimestampGutterWidth, setLineTimestampGutterWidth] = useState(() => (
@@ -1056,7 +1065,7 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
               // No box-shadow: the 0fr→1fr expand clip always slices shadows and
               // looks worse than a clean border-only chrome.
               const compactChromeClass =
-                "h-7 rounded-full border backdrop-blur-md";
+                "h-7 rounded-full border terminal-toolbar-surface";
               return (
                 <div
                   className="absolute right-1 top-1 z-30 flex flex-row-reverse items-center pointer-events-none"
@@ -1123,7 +1132,7 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
               <div
                 id={`terminal-actions-${sessionId}`}
                 className={cn(
-                  "terminal-topbar flex items-center gap-1 py-0.5 backdrop-blur-md min-w-0",
+                  "terminal-topbar terminal-toolbar-surface flex items-center gap-1 py-0.5 min-w-0",
                   showHostInfoBar
                     ? "px-2 pointer-events-auto"
                     : "ml-auto w-fit rounded-bl-md px-1 pointer-events-auto",

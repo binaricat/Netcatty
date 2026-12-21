@@ -8,12 +8,14 @@ import { selectConnectionLogForTerminalDataCapture } from '../../domain/connecti
 import type { ConnectionLog } from '../../domain/models';
 import type { Host, TerminalSession } from '../../types';
 import {
+  buildRemoteDesktopStartPayload,
   buildSystemRemoteDesktopPayload,
   canOpenCompanionRemoteDesktopSftp,
   computeClipboardUploadProgress,
   formatRecordingDuration,
   formatTransferBytes,
 } from './remoteDesktopHelpers';
+import { resolveRemoteDesktopConnectionSpec } from '../../domain/remoteDesktop';
 
 test('formatTransferBytes formats zero, bytes, KB, MB, and GB cleanly', () => {
   assert.equal(formatTransferBytes(0), '0 B');
@@ -229,4 +231,33 @@ test('buildSystemRemoteDesktopPayload passes RDP password via payload without em
   assert.equal(vncPayload.protocol, 'vnc');
   assert.equal(vncPayload.password, undefined);
   assert.equal(vncPayload.rdpContent, undefined);
+});
+
+test('buildRemoteDesktopStartPayload merges ephemeral extraKnownCertFingerprints without altering expectedCertFingerprint', () => {
+  const rdpHost = {
+    id: 'rdp-grd',
+    label: 'Ubuntu GRD',
+    hostname: '192.168.242.142',
+    port: 3389,
+    username: 'alice',
+    password: 'pw',
+    group: '',
+    tags: [],
+    os: 'ubuntu',
+    protocol: 'rdp',
+  } as unknown as Host;
+
+  const spec = resolveRemoteDesktopConnectionSpec(rdpHost, 'rdp', []);
+  const payload = buildRemoteDesktopStartPayload({
+    sessionId: 'sess-grd',
+    host: rdpHost,
+    spec,
+    credentials: { username: 'grd-handover', password: 'otp', domain: '' },
+    keys: [],
+    identities: [],
+    extraKnownCertFingerprints: ['aa:bb:cc:dd', 'AA:BB:CC:DD', '  '],
+  });
+
+  assert.deepEqual(payload.knownCertFingerprints, ['AA:BB:CC:DD']);
+  assert.equal(payload.expectedCertFingerprint, undefined);
 });

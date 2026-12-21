@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { HostDrawnViewMessage, HostDrawnViewOpenRequest } from '@netcatty/plugin-contract';
-type Update = Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }> & { viewId: string };
+type Update = Extract<HostDrawnViewMessage, { kind: 'host-ui.update' | 'host-ui.v2.update' }> & { viewId: string };
 import { PluginViewSessions } from './pluginViewSession';
 function fixture() {
   let updates: (data: Update) => void = () => {}; let closed: (data: NetcattyPluginViewClosedEvent) => void = () => {};
@@ -376,4 +376,35 @@ test('omitted css preserves previous stylesheet and apply failures emit diagnost
   } finally {
     console.warn = originalWarn;
   }
+});
+
+test('semantic views retain the last committed values and reject stale acknowledgements', () => {
+  const f = fixture();
+  const store = new PluginViewSessions();
+  const session = store.acquire('view', f.bridge, request);
+  const base = { kind: 'host-ui.v2.update' as const, instanceId: f.opened[0].instanceId, viewId: request.viewId };
+  f.update({ ...base, sequence: 1, ops: [{ op: 'insert', parentId: '~', index: 0,
+    node: { id: 'row', kind: 'Stack', props: {}, children: [
+      { id: 'name', kind: 'Input', props: { value: '' }, events: ['change'] },
+      { id: 'label', kind: 'text', text: 'Caption' },
+    ] } }] });
+  const before = session.getSnapshot();
+  session.send({ type: 'input', nodeId: 'name', value: '中' });
+  session.send({ type: 'input', nodeId: 'name', value: '中文' });
+  f.update({ ...base, sequence: 2, acknowledgedEvent: 1, ops: [
+    { op: 'replaceProps', nodeId: 'name', props: { value: '中' }, events: ['change'] },
+  ] });
+  assert.equal(session.getSnapshot().settled, false);
+  f.update({ ...base, sequence: 3, acknowledgedEvent: 2, ops: [
+    { op: 'replaceProps', nodeId: 'name', props: { value: '中文' }, events: ['change'] },
+    { op: 'remove', parentId: 'row', index: 1 },
+  ] });
+  assert.equal(session.getSnapshot().settled, true);
+  const title = before.semantic?.[0];
+  assert.ok(title && title.kind !== 'text' && title.children?.length === 2);
+  const next = session.getSnapshot().semantic?.[0];
+  assert.ok(next && next.kind !== 'text' && next.children?.length === 1);
+  const field = next.children[0];
+  assert.ok(field.kind !== 'text' && field.props.value === '中文');
+  store.dispose();
 });

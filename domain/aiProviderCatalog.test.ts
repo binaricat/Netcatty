@@ -35,6 +35,11 @@ test('sponsor section leads the grouped catalog and includes HuaLongAI and ZhenA
   assert.equal(zhenapi.isSponsor, true);
   assert.equal(zhenapi.sponsorUrl, 'https://zhenapi.ai/p/netcatty');
   assert.equal(zhenapi.domain, 'api.zhenapi.ai');
+
+  const marucode = PROVIDER_CATALOG_BY_ID.marucode;
+  assert.equal(marucode.isSponsor, true);
+  assert.equal(marucode.sponsorUrl, 'https://api.muteki.site/register?aff=NETCATTY');
+  assert.equal(marucode.domain, 'api.muteki.site');
 });
 
 test('filterProviderCatalog matches by alias, domain, localized name, and multi-token query', () => {
@@ -59,12 +64,15 @@ test('filterProviderCatalog matches by alias, domain, localized name, and multi-
 
   const zhenByDomain = filterProviderCatalog(PROVIDER_CATALOG, 'zhenapi.ai', PROVIDER_PRESETS);
   assert.deepEqual(zhenByDomain.map((e) => e.providerId), ['zhenapi']);
+
+  const maruByDomain = filterProviderCatalog(PROVIDER_CATALOG, 'muteki.site', PROVIDER_PRESETS);
+  assert.deepEqual(maruByDomain.map((e) => e.providerId), ['marucode']);
 });
 
 test('countProviderCatalogByTab returns accurate per-category and total counts', () => {
   const counts = countProviderCatalogByTab(PROVIDER_CATALOG);
   assert.equal(counts.all, PROVIDER_CATALOG.length);
-  assert.equal(counts.sponsor, 2);
+  assert.equal(counts.sponsor, 3);
   assert.equal(counts.official, 3);
   assert.equal(counts.gateway, 2);
   assert.equal(counts.cn, 6);

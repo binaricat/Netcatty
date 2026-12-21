@@ -905,3 +905,4 @@ test("CSI parser helpers retain explicit opt-in policy", () => {
   assert.equal(installKittyKeyboardProtocolHandlersIfEnabled(false, fake.parser, state, () => {}), undefined);
   assert.equal(fake.hasHandler({ prefix: "?", final: "u" }), false);
 });
+

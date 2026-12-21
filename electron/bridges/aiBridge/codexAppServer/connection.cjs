@@ -8,7 +8,7 @@ const { StringDecoder } = require("node:string_decoder");
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const INITIALIZE_TIMEOUT_MS = 10_000;
 const MAX_STDERR_CHARS = 32_000;
-const MAX_JSONL_LINE_BYTES = 16 * 1024 * 1024;
+const MAX_JSONL_LINE_BYTES = 64 * 1024 * 1024;
 const CLOSE_KILL_GRACE_MS = 750;
 
 function createBoundedLineReader(stream, onLine, onError, maxLineBytes) {
@@ -20,7 +20,11 @@ function createBoundedLineReader(stream, onLine, onError, maxLineBytes) {
   const fail = () => {
     buffer = "";
     bufferedBytes = 0;
-    onError(new Error(`Codex App Server message exceeded ${maxLineBytes} bytes`));
+    const error = new Error(
+      `Codex App Server message exceeded ${maxLineBytes} bytes. Start a new chat or fork from an earlier message to continue.`,
+    );
+    error.code = "MESSAGE_TOO_LARGE";
+    onError(error);
   };
   const onData = (chunk) => {
     if (closed) return;

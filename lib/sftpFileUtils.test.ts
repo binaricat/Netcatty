@@ -5,6 +5,7 @@ import {
   captureDropPayload,
   formatDropScanLabel,
   getFileExtension,
+  getPathForFile,
   hasFileExtension,
   localTreeToDropEntries,
   materializeDropEntries,
@@ -142,4 +143,23 @@ test("localTreeToDropEntries preserves file sizes without File handles", () => {
   assert.equal(entries[0].file, null);
   assert.equal(entries[0].localPath, "/tmp/a.txt");
   assert.equal(entries[0].size, 42);
+});
+
+test("getPathForFile returns only absolute local paths", () => {
+  const fileWithPath = (path: string) => {
+    const file = new File([], "index.html");
+    Object.defineProperty(file, "path", { value: path });
+    return file;
+  };
+  for (const path of [
+    "/home/me/site/index.html",
+    "C:\\Users\\me\\site\\index.html",
+    "d:/site/index.html",
+    "\\\\server\\share\\index.html",
+  ]) {
+    assert.equal(getPathForFile(fileWithPath(path)), path);
+  }
+  // A file dragged out of an archive (e.g. WinRAR) reports only its name (#4786).
+  assert.equal(getPathForFile(fileWithPath("index.html")), undefined);
+  assert.equal(getPathForFile(fileWithPath("site\\index.html")), undefined);
 });

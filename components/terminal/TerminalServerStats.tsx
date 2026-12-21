@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, ArrowDownToLine, ArrowUpFromLine, Cpu, Gpu, HardDrive, MemoryStick } from 'lucide-react';
+import { Activity, ArrowDownToLine, ArrowUpFromLine, Cpu, Gpu, FileText, HardDrive, MemoryStick } from 'lucide-react';
 
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { cn } from '../../lib/utils';
@@ -7,7 +7,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '../ui/hover-card'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { formatNetSpeed } from './terminalHelpers';
 import { useServerStats } from '../../application/state/useServerStats';
-import { formatDiskCapacityRange, resolveTerminalDiskSummary } from './serverStatsFormat';
+import { formatDiskCapacityRange, formatFdCount, resolveTerminalDiskSummary } from './serverStatsFormat';
 import { formatGpuMemoryGib, TerminalGpuCards } from './TerminalGpuCards';
 
 interface TerminalServerStatsProps {
@@ -350,6 +350,18 @@ export const TerminalServerStats: React.FC<TerminalServerStatsProps> = ({
                     </div>
                   </HoverCardContent>
                 </HoverCard>
+                {/* File descriptors (Linux system-wide, hidden when unavailable) */}
+                {serverStats.fdUsed != null && serverStats.fdMax != null && serverStats.fdMax > 0 && (
+                  <div
+                    className="flex items-center gap-0.5 opacity-80 min-w-0 shrink"
+                    title={`${t("terminal.serverStats.fileDescriptors")}: ${serverStats.fdUsed}/${formatFdCount(serverStats.fdMax)} (${((serverStats.fdUsed / serverStats.fdMax) * 100).toFixed(2)}%)`}
+                  >
+                    <FileText size={10} className="flex-shrink-0" />
+                    <span className="truncate">
+                      {`${formatFdCount(serverStats.fdUsed)}/${formatFdCount(serverStats.fdMax)}`}
+                    </span>
+                  </div>
+                )}
                 {/* Network - with HoverCard for per-interface details */}
                 {(hasNetworkDetails || hasLatency) && (
                   <HoverCard openDelay={200} closeDelay={100}>

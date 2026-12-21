@@ -40,6 +40,8 @@ if (!process.versions.electron) {
       height: 640,
       paintWhenInitiallyHidden: true,
       webPreferences: {
+        // Windows 隐藏窗口的合成器会把帧率降到 1 Hz，离屏绘制才能测量真实重绘。
+        offscreen: process.platform === "win32" && !showWindow,
         backgroundThrottling: false,
         contextIsolation: false,
         nodeIntegration: true,
@@ -109,10 +111,12 @@ if (!process.versions.electron) {
       const originalRecolorRange = highlighter.recolorRange.bind(highlighter);
       let measuredRecolorRows = 0;
       let measuredRefreshes = 0;
-      highlighter.recolorRange = (startY, endY, refresh, force) => {
-        measuredRecolorRows += Math.abs(endY - startY) + 1;
+      highlighter.recolorRange = (...args) => {
+        const [startY, endY, refresh] = args;
+        const nextY = originalRecolorRange(...args);
+        measuredRecolorRows += nextY - Math.min(startY, endY);
         if (refresh) measuredRefreshes += 1;
-        return originalRecolorRange(startY, endY, refresh, force);
+        return nextY;
       };
       const write = data => new Promise(resolve => term.write(data, resolve));
       const waitPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -162,6 +166,7 @@ if (!process.versions.electron) {
           { length: moshRows },
           (_, index) => "old-" + (index + 1) + " ERROR",
         ).join("\\r\\n"));
+        await highlighter.whenSettled();
       };
       const rowFrames = Array.from(
         { length: moshRows },

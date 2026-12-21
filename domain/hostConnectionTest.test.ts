@@ -321,3 +321,54 @@ test("formats remote desktop probe progress phases", () => {
     "mac.lan:5900 - VNC banner: RFB 003.889",
   );
 });
+
+test("propagates sshDebugLogEnabled to direct SSH and tunneled RDP test plans", () => {
+  const sshPlan = buildHostConnectionTestPlan({
+    ...base,
+    host: host({ password: "secret", authMethod: "password" }),
+    sshDebugLogEnabled: true,
+  });
+  assert.equal(sshPlan.ok, true);
+  if (!sshPlan.ok || sshPlan.kind !== "ssh") return;
+  assert.equal(sshPlan.options.sshDebugLogEnabled, true);
+
+  const rdpPlan = buildHostConnectionTestPlan({
+    ...base,
+    host: host({
+      protocol: "ssh",
+      port: 2222,
+      username: "ops",
+      password: "secret",
+      authMethod: "password",
+      rdpConfig: {
+        enabled: true,
+        port: 3389,
+        tunnelViaHostSsh: true,
+        tunnelTargetHost: "127.0.0.1",
+      },
+    }),
+    protocolOverride: "rdp",
+    sshDebugLogEnabled: true,
+  });
+  assert.equal(rdpPlan.ok, true);
+  if (!rdpPlan.ok || rdpPlan.kind !== "remote-desktop") return;
+  assert.equal(rdpPlan.options.sshTunnelConfig?.sshDebugLogEnabled, true);
+});
+
+test("supports SSH agent authOverride in connection test plans", () => {
+  const plan = buildHostConnectionTestPlan({
+    ...base,
+    host: host({ password: "wrong", authMethod: "password", useSshAgent: false }),
+    authOverride: {
+      authMethod: "auto",
+      username: "deploy",
+      useSshAgent: true,
+    },
+  });
+  assert.equal(plan.ok, true);
+  if (!plan.ok || plan.kind !== "ssh") return;
+  assert.equal(plan.options.username, "deploy");
+  assert.equal(plan.options.authMethod, "auto");
+  assert.equal(plan.options.useSshAgent, true);
+  assert.equal(plan.options.password, undefined);
+});

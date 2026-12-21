@@ -1269,6 +1269,7 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
     <div className="relative w-full min-w-0" data-section="terminal-sftp-path">
       <Input
         ref={pathInputRef}
+        dir="ltr"
         value={editingPathValue}
         onChange={(e) => {
           setEditingPathValue(e.target.value);

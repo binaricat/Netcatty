@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
-import { useApplicationBackend, type SshAgentStatus } from "../application/state/useApplicationBackend";
+import { useSshAgentStatus } from "../application/state/useApplicationBackend";
 import { applyGroupDefaults, resolveGroupDefaults, resolveGroupTerminalThemeId } from "../domain/groupConfig";
 import { normalizeGroupTargetPath, resolveHostGroupForSave } from "../domain/hostGroupPathMutations";
 import {
@@ -20,7 +20,7 @@ import {
   formatProxyConfigType,
   updateProxyConfigField,
 } from "../domain/proxyProfiles";
-import { hasRequiredHostAuthCredential, resolveHostAuth, resolveHostAuthMethodForPersistence } from "../domain/sshAuth";
+import { hasRequiredHostAuthCredential, isSystemSshAgentEnabled, resolveHostAuth, resolveHostAuthMethodForPersistence } from "../domain/sshAuth";
 import { canServeAsSshJumpHost } from "../domain/terminalProtocol";
 import {
   hasHostFontSizeOverride,
@@ -182,7 +182,6 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     persistWidthStorageKey,
     resizeAriaLabel,
   };
-  const { checkSshAgent } = useApplicationBackend();
   const baselineSnippetsRef = useRef(snippets);
   const totpFlushRef = useRef<(() => Promise<HostTotpFlushResult>) | null>(null);
   const savingHostRef = useRef(false);
@@ -284,9 +283,6 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupParent, setNewGroupParent] = useState("");
 
-  const [sshAgentStatus, setSshAgentStatus] = useState<SshAgentStatus | null>(null);
-  const [sshForwardingAgentStatus, setSshForwardingAgentStatus] = useState<SshAgentStatus | null>(null);
-
   const [testOpen, setTestOpen] = useState(false);
   const hostConnectionTest = useHostConnectionTest({
     host: form,
@@ -312,45 +308,6 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   const handleCloseTest = () => {
     setTestOpen(false);
   };
-
-  useEffect(() => {
-    let cancelled = false;
-    if (form.agentForwarding || form.useSshAgent === true) {
-      void checkSshAgent({
-        identityAgent: form.useSshAgent === true ? form.identityAgent : undefined,
-        hostname: form.hostname,
-        port: form.port,
-        username: form.username,
-      }).then((status) => {
-        if (!cancelled) setSshAgentStatus(status);
-      });
-    } else {
-      setSshAgentStatus(null);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [form.agentForwarding, form.useSshAgent, form.identityAgent, form.hostname, form.port, form.username, checkSshAgent]);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (form.agentForwarding) {
-      void checkSshAgent({
-        identityAgent: form.identityAgent,
-        agentForwarding: true,
-        hostname: form.hostname,
-        port: form.port,
-        username: form.username,
-      }).then((status) => {
-        if (!cancelled) setSshForwardingAgentStatus(status);
-      });
-    } else {
-      setSshForwardingAgentStatus(null);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [form.agentForwarding, form.identityAgent, form.hostname, form.port, form.username, checkSshAgent]);
 
   const [groupInputValue, setGroupInputValue] = useState(form.group || "");
   const originalGroupRef = useRef(initialData ? initialData.group || "" : undefined);
@@ -472,6 +429,19 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     identities,
   }), [availableKeys, effectiveAuthHost, identities]);
   const effectiveAuthMethod = effectiveAuth.authMethod;
+
+  const isSshHostProtocol =
+    !form.protocol || form.protocol === "ssh" || form.protocol === "mosh" || form.protocol === "et";
+  const checkAgent = isSshHostProtocol && (
+    isSystemSshAgentEnabled(form, effectiveAuthMethod) || form.agentForwarding
+  );
+  const sshAgentStatus = useSshAgentStatus(checkAgent ? {
+    identityAgent: form.identityAgent,
+    agentForwarding: form.agentForwarding,
+    hostname: effectiveAuthHost.hostname,
+    port: effectiveAuthHost.port,
+    username: effectiveAuth.username || form.username,
+  } : null);
 
   const effectiveThemeId = useMemo(
     () => resolveHostTerminalThemeId(form, resolveGroupTerminalThemeId(effectiveGroupDefaults, terminalThemeId)),
@@ -1891,7 +1861,6 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
           effectiveFontSize={effectiveFontSize}
           hasEffectiveFontSizeOverride={hasEffectiveFontSizeOverride}
           sshAgentStatus={sshAgentStatus}
-          sshForwardingAgentStatus={sshForwardingAgentStatus}
           effectiveGroupDefaults={effectiveGroupDefaults}
           effectiveAuthMethod={effectiveAuthMethod}
           showAlgorithmOverrides={showAlgorithmOverrides}

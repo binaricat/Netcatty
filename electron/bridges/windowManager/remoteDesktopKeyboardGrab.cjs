@@ -4,7 +4,7 @@ const REMOTE_DESKTOP_KEYBOARD_GRAB = Symbol("netcattyRemoteDesktopKeyboardGrab")
 const REMOTE_DESKTOP_KEYBOARD_GRAB_DETACH = Symbol("netcattyRemoteDesktopKeyboardGrabDetach");
 
 function hasRemoteDesktopKeyboardGrab(win) {
-  return win?.[REMOTE_DESKTOP_KEYBOARD_GRAB] === true;
+  return win?.[REMOTE_DESKTOP_KEYBOARD_GRAB] === "remote";
 }
 
 function setRemoteDesktopKeyboardGrabForWindow(win, active) {
@@ -12,28 +12,18 @@ function setRemoteDesktopKeyboardGrabForWindow(win, active) {
     return false;
   }
   const enabled = active === true;
+  if (enabled && (win.isMinimized?.() || win.isVisible?.() === false)) return false;
   try {
-    win[REMOTE_DESKTOP_KEYBOARD_GRAB] = enabled;
-    win.webContents.setIgnoreMenuShortcuts?.(enabled);
+    win.webContents.setIgnoreMenuShortcuts(enabled);
+    win[REMOTE_DESKTOP_KEYBOARD_GRAB] = enabled ? "remote" : "local";
     return true;
   } catch {
+    win[REMOTE_DESKTOP_KEYBOARD_GRAB] = "local";
     return false;
   }
 }
 
-/**
- * Attach per-window remote desktop keyboard-grab lifecycle guards to any
- * BrowserWindow (both mainWindow and terminalPopupWindow).
- *
- * When grab is active:
- * - `before-input-event` (registered via `prependListener` so it runs before
- *   Cmd+W / Zoom interception in mainWindow.cjs) keeps
- *   `setIgnoreMenuShortcuts(true)`.
- * - On `blur`, `hide`, `minimize`, `render-process-gone`, or
- *   `did-start-navigation`, grab is automatically cleared and
- *   `setIgnoreMenuShortcuts(false)` is restored so host shortcuts never get
- *   stuck.
- */
+/** Notify the renderer of a complete release even when blur precedes minimize or hide. */
 function attachRemoteDesktopKeyboardGrab(win) {
   if (!win || win.isDestroyed?.() || !win.webContents) {
     return () => {};
@@ -44,24 +34,28 @@ function attachRemoteDesktopKeyboardGrab(win) {
 
   const wc = win.webContents;
 
-  const resetGrab = () => {
-    const wasActive = hasRemoteDesktopKeyboardGrab(win);
-    win[REMOTE_DESKTOP_KEYBOARD_GRAB] = false;
+  const resetGrab = (reason) => {
+    const state = win[REMOTE_DESKTOP_KEYBOARD_GRAB];
+    const isBlur = reason === "blur";
+    if (!state || state === "local" || (state === "suspended" && isBlur)) return;
+    win[REMOTE_DESKTOP_KEYBOARD_GRAB] = isBlur ? "suspended" : "local";
+    if (win.isDestroyed?.() || wc.isDestroyed?.()) return;
     try {
-      if (!win.isDestroyed?.() && wc && !wc.isDestroyed?.()) {
-        wc.setIgnoreMenuShortcuts?.(false);
-        if (wasActive) {
-          wc.send?.("netcatty:remote-desktop:keyboard-grab-changed", { active: false });
-        }
-      }
+      wc.setIgnoreMenuShortcuts(false);
+      wc.send("netcatty:remote-desktop:keyboard-grab-changed", { active: false, reason });
     } catch {
-      // Ignore teardown races
+      // The window may already be destroyed when the renderer exits.
     }
   };
 
+  const onBlur = () => resetGrab("blur");
+  const onHide = () => resetGrab("hide");
+  const onMinimize = () => resetGrab("minimize");
+  const onRenderProcessGone = () => resetGrab("render-process-gone");
+
   const onDidStartNavigation = (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame === false || isInPlace === true) return;
-    resetGrab();
+    resetGrab("navigation");
   };
 
   const onBeforeInputEvent = () => {
@@ -73,10 +67,10 @@ function attachRemoteDesktopKeyboardGrab(win) {
     }
   };
 
-  win.on?.("blur", resetGrab);
-  win.on?.("hide", resetGrab);
-  win.on?.("minimize", resetGrab);
-  wc.on?.("render-process-gone", resetGrab);
+  win.on?.("blur", onBlur);
+  win.on?.("hide", onHide);
+  win.on?.("minimize", onMinimize);
+  wc.on?.("render-process-gone", onRenderProcessGone);
   wc.on?.("did-start-navigation", onDidStartNavigation);
   if (typeof wc.prependListener === "function") {
     wc.prependListener("before-input-event", onBeforeInputEvent);
@@ -88,12 +82,14 @@ function attachRemoteDesktopKeyboardGrab(win) {
   const detach = () => {
     if (detached) return;
     detached = true;
-    win[REMOTE_DESKTOP_KEYBOARD_GRAB] = false;
+    if (hasRemoteDesktopKeyboardGrab(win)) setRemoteDesktopKeyboardGrabForWindow(win, false);
+    delete win[REMOTE_DESKTOP_KEYBOARD_GRAB];
     delete win[REMOTE_DESKTOP_KEYBOARD_GRAB_DETACH];
-    try { win.removeListener?.("blur", resetGrab); } catch { /* ignore */ }
-    try { win.removeListener?.("hide", resetGrab); } catch { /* ignore */ }
-    try { win.removeListener?.("minimize", resetGrab); } catch { /* ignore */ }
-    try { wc.removeListener?.("render-process-gone", resetGrab); } catch { /* ignore */ }
+    win.removeListener?.("closed", detach);
+    try { win.removeListener?.("blur", onBlur); } catch { /* ignore */ }
+    try { win.removeListener?.("hide", onHide); } catch { /* ignore */ }
+    try { win.removeListener?.("minimize", onMinimize); } catch { /* ignore */ }
+    try { wc.removeListener?.("render-process-gone", onRenderProcessGone); } catch { /* ignore */ }
     try { wc.removeListener?.("did-start-navigation", onDidStartNavigation); } catch { /* ignore */ }
     try { wc.removeListener?.("before-input-event", onBeforeInputEvent); } catch { /* ignore */ }
   };

@@ -1,5 +1,5 @@
 import type { ModelMessage } from 'ai';
-import { estimateModelMessagesTokensWithKind } from './tokenEstimator';
+import { findFittingMessageTailStart } from './tokenEstimator';
 import { COMPACTION_PROMPT_RESERVE } from './contextBudget';
 
 function endsWithToolCall(message: ModelMessage | undefined): boolean {
@@ -15,6 +15,10 @@ function startsWithToolResult(message: ModelMessage | undefined): boolean {
   return message.content.some((part) => {
     return part && typeof part === 'object' && (part as { type?: string }).type === 'tool-result';
   });
+}
+
+export function isSafeCompactionBoundary(messages: ModelMessage[], index: number): boolean {
+  return !startsWithToolResult(messages[index]) && !endsWithToolCall(messages[index - 1]);
 }
 
 function skipToolResultsForward(messages: ModelMessage[], startIndex: number): number {
@@ -54,32 +58,19 @@ export function pruneLastModelMessage(messages: ModelMessage[]): ModelMessage[] 
   return messages.slice(0, -1);
 }
 
-/** Prune from the head while preserving valid tool-call/tool-result pairing. */
-export function pruneFirstModelMessage(messages: ModelMessage[]): ModelMessage[] {
-  if (messages.length === 0) return messages;
-  if (messages.length === 1) return [];
-
-  const first = messages[0];
-  const second = messages[1];
-
-  if (first.role === 'assistant' && endsWithToolCall(first)) {
-    return messages.slice(skipToolResultsForward(messages, 1));
-  }
-  if (first.role === 'user' && second?.role === 'assistant' && endsWithToolCall(second)) {
-    return messages.slice(skipToolResultsForward(messages, 2));
-  }
+function nextGroupStart(messages: ModelMessage[], start: number): number {
+  const first = messages[start];
+  const second = messages[start + 1];
+  if (endsWithToolCall(first)) return skipToolResultsForward(messages, start + 1);
+  if (startsWithToolResult(first)) return skipToolResultsForward(messages, start);
   if (first.role === 'user' && second?.role === 'assistant') {
-    return messages.slice(2);
+    return endsWithToolCall(second) ? skipToolResultsForward(messages, start + 2) : start + 2;
   }
-  if (startsWithToolResult(first)) {
-    return messages.slice(skipToolResultsForward(messages, 0));
-  }
-
-  return messages.slice(1);
+  return start + 1;
 }
 
-export function countMessagesTokens(messages: ModelMessage[], providerId?: string | null): number {
-  return estimateModelMessagesTokensWithKind({ messages, providerId }).tokens;
+export function pruneFirstModelMessage(messages: ModelMessage[]): ModelMessage[] {
+  return messages.length ? messages.slice(nextGroupStart(messages, 0)) : messages;
 }
 
 export interface PruneUntilFitsCompactionInput {
@@ -91,17 +82,12 @@ export interface PruneUntilFitsCompactionInput {
 
 export function pruneUntilFitsCompaction(input: PruneUntilFitsCompactionInput): ModelMessage[] {
   const reserve = input.compactionPromptTokens ?? COMPACTION_PROMPT_RESERVE;
-  let working = input.messages;
+  const { messages, availableForInput, providerId } = input;
+  const earliest = findFittingMessageTailStart(messages, availableForInput - reserve, providerId);
+  if (earliest === 0) return messages;
 
-  while (working.length > 0) {
-    const tokens = countMessagesTokens(working, input.providerId) + reserve;
-    if (tokens <= input.availableForInput) {
-      return working;
-    }
-    const pruned = pruneFirstModelMessage(working);
-    if (pruned.length === working.length) break;
-    working = pruned;
-  }
-
-  return working;
+  // 与逐轮移除保持同一分组规则，仅在确定最后位置后复制一次。
+  let start = 0;
+  while (start < earliest) start = nextGroupStart(messages, start);
+  return messages.slice(start);
 }

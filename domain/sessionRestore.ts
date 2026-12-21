@@ -533,6 +533,28 @@ export function sanitizeSessionRestorePayload(payload: unknown): SessionRestoreP
 }
 
 export function buildSessionRestorePayload(input: BuildSessionRestorePayloadInput): SessionRestorePayload {
+  const excludedExternalMcpSessionIds = new Set(
+    input.sessions
+      .filter((session) => session.externalMcpOwned)
+      .map((session) => session.id),
+  );
+  const workspaces = excludedExternalMcpSessionIds.size === 0
+    ? input.workspaces
+    : input.workspaces.map((workspace) => {
+      if (isEmptyWorkspaceRoot(workspace.root)) return workspace;
+      const rootSessionIds = collectNodeSessionIds(workspace.root);
+      if (
+        rootSessionIds.length > 0
+        && rootSessionIds.every((id) => excludedExternalMcpSessionIds.has(id))
+      ) {
+        return {
+          ...workspace,
+          root: createEmptyWorkspaceRoot(),
+        };
+      }
+      return workspace;
+    });
+
   return sanitizeSessionRestorePayload({
     version: SESSION_RESTORE_VERSION,
     savedAt: input.now ?? Date.now(),
@@ -545,8 +567,8 @@ export function buildSessionRestorePayload(input: BuildSessionRestorePayloadInpu
     // of an AI task, not as a user-intended workspace to bring back on launch.
     // Tabs moved to their own window are still user tabs and restore normally.
     sessions: input.sessions
-      .filter((session) => !session.ephemeralHost && (!session.hiddenFromTabs || session.poppedOut))
+      .filter((session) => !session.ephemeralHost && !session.externalMcpOwned && (!session.hiddenFromTabs || session.poppedOut))
       .map(restoreSession),
-    workspaces: input.workspaces,
+    workspaces,
   });
 }

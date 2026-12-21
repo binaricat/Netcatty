@@ -257,15 +257,18 @@ async function saveVerifiedBaseline(
   runtime: ProviderRuntime,
   decoded: DecodedRemote,
 ): Promise<void> {
-  await manager.saveConvergentProviderBaseline({
-    schemaVersion: 2,
-    provider: runtime.provider,
-    remoteVersion: decoded.file.meta.version,
-    remoteUpdatedAt: decoded.file.meta.updatedAt,
-    remoteDeviceId: decoded.file.meta.deviceId,
-    materializedPayload: stripConvergentSyncEnvelope(decoded.payload),
-    state: decoded.state,
-  });
+  await manager.saveConvergentProviderBaseline(
+    {
+      schemaVersion: 2,
+      provider: runtime.provider,
+      remoteVersion: decoded.file.meta.version,
+      remoteUpdatedAt: decoded.file.meta.updatedAt,
+      remoteDeviceId: decoded.file.meta.deviceId,
+      materializedPayload: stripConvergentSyncEnvelope(decoded.payload),
+      state: decoded.state,
+    },
+    runtime.resourceId ? { resourceId: runtime.resourceId } : undefined,
+  );
 }
 
 function markProviderVerified(
@@ -1302,7 +1305,7 @@ export async function downgradeConvergentSyncImpl(
     let failed = [...results.values()].find((result) => !result.success);
     if (!failed) {
       try {
-        this.completeConvergentSyncDowngrade(true);
+        await this.completeConvergentSyncDowngrade(true);
       } catch (error) {
         const message = `Unable to finalize convergent downgrade: ${errorMessage(error)}`;
         if (providers.length === 0) {

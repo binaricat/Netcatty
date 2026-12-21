@@ -343,8 +343,9 @@ test("cwd probe forces POSIX sh, captures sshd PPID, and keeps the watchdog", as
   assert.ok(command.includes(") </dev/null >/dev/null 2>&1 & nc_watchdog_pid=$!"));
   assert.ok(command.includes('kill -9 $nc_kids "$nc_watchdog_pid"'));
   assert.ok(command.includes('find_login_shell "${NC_SSHD_PPID:-$PPID}"'));
-  assert.match(command, /ps -e -o pid= -o ppid= -o tty= -o comm=/);
-  assert.match(command, /ps -e -o pid= -o ppid= -o stat= -o comm=/);
+  assert.ok(command.includes('ps -e -o pid= -o ppid= -o "$1=" -o comm='));
+  assert.match(command, /process_table tty/);
+  assert.match(command, /process_table stat/);
   assert.equal(command.includes("pid=,"), false);
 });
 
@@ -998,6 +999,77 @@ test("cwd probe respects ALLOW_LOGIN_FALLBACK for nested shells when idle or run
   assert.equal(fallbackSleep.stdout, "/root\n");
 });
 
+test("BusyBox ps failures use proc stat for Follow/Locate and login-shell fallback (#3588)", async (t) => {
+  const { spawnSync } = require("node:child_process");
+  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-busybox-cwd-"));
+  t.after(() => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
+  const writeProcess = (pid, comm, ppid, pgrp, tty, tpgid, cwd) => {
+    const dir = path.join(fixtureRoot, String(pid));
+    fs.mkdirSync(path.join(dir, "fd"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "stat"), `${pid} (${comm}) S ${ppid} ${pgrp} 8100 ${tty} ${tpgid} 0 0 0\n`);
+    fs.writeFileSync(path.join(dir, "comm"), `${comm}\n`);
+    fs.writeFileSync(path.join(dir, "cmdline"), `/bin/${comm}\0`);
+    fs.writeFileSync(path.join(dir, "environ"), "SSH_CONNECTION=client 1234 server 22\0");
+    if (cwd) fs.symlinkSync(cwd, path.join(dir, "cwd"));
+    fs.symlinkSync(tty ? "/dev/pts/0" : "/dev/null", path.join(dir, "fd/0"));
+  };
+  writeProcess(8050, "ash", 8000, 8050, 0, -1, "/wrong-probe");
+  writeProcess(8100, "ash", 8000, 8100, 34816, 8300, "/root");
+  // Non-shell ancestors must survive parsing even with spaces and nested parens.
+  writeProcess(8200, "sudo (worker) (x)", 8100, 8300, 34816, 8300);
+  writeProcess(8300, "ash", 8200, 8300, 34816, 8300, "/tmp");
+  writeProcess(8400, "ash", 8300, 8400, 34816, 8300, "/wrong-background");
+  writeProcess(9999, "sh", 8000, 9999, 0, -1);
+
+  for (const allowLoginShellFallback of [false, true]) {
+    const captured = await captureCwdProbeScript({ allowHomeFallback: false, allowLoginShellFallback });
+    for (const discovery of ["known", "sibling", "connection"]) {
+      // No siblings in connection mode: exercise the ps -p tty fallback too.
+      const parent = discovery === "connection" ? 8001 : 8000;
+      for (const pid of [8050, 8100]) {
+        const file = path.join(fixtureRoot, String(pid), "stat");
+        fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/ S \d+ /, ` S ${parent} `));
+      }
+      const script = captured.replace("SELF=$$", "SELF=9999")
+        .replace(/TARGET_LOGIN=\d+/, discovery === "known" ? "TARGET_LOGIN=8100" : "TARGET_LOGIN=")
+        .replaceAll("/proc/", `${fixtureRoot}/`);
+      const run = () => spawnSync("sh", ["-c", `
+        NC_SSHD_PPID=8000
+        ps() { printf '%s\\n' "ps: unrecognized option: $1" >&2; return 1; }
+        readlink() {
+          [ "$#" -eq 1 ] || { printf 'BusyBox readlink requires one argument\\n' >&2; return 1; }
+          command readlink "$1"
+        }
+        lsof() { return 1; }
+        ${script}
+      `], { encoding: "utf8" });
+      const label = `${discovery}, login fallback=${allowLoginShellFallback}`;
+      const idle = run();
+      assert.equal(idle.status, 0, `${label}: ${idle.stderr}`);
+      assert.equal(idle.stdout, "/tmp\n", label);
+      assert.match(idle.stderr, /NETCATTY_LOGIN_PID=8100/);
+
+      // A foreground command takes the tty away from every shell. Strict
+      // Follow and Locate must fail rather than silently returning /root.
+      const activeStat = path.join(fixtureRoot, "8300/stat");
+      const idleStat = fs.readFileSync(activeStat, "utf8");
+      fs.writeFileSync(activeStat, idleStat.replace("34816 8300", "34816 8500"));
+      const busy = run();
+      assert.equal(busy.status, allowLoginShellFallback ? 0 : 1, `${label}: ${busy.stderr}`);
+      assert.equal(busy.stdout, allowLoginShellFallback ? "/root\n" : "", label);
+      // With no nested foreground shell, the login ash itself can be active.
+      const loginStat = path.join(fixtureRoot, "8100/stat");
+      const outerStat = fs.readFileSync(loginStat, "utf8");
+      fs.writeFileSync(loginStat, outerStat.replace("34816 8300", "34816 8100"));
+      const loginActive = run();
+      assert.equal(loginActive.status, 0, `${label}: ${loginActive.stderr}`);
+      assert.equal(loginActive.stdout, "/root\n", label);
+      fs.writeFileSync(loginStat, outerStat);
+      fs.writeFileSync(activeStat, idleStat);
+    }
+  }
+});
+
 test("getSessionPwd skips extra exec when singleChannelSsh is set", async () => {
   let execCalls = 0;
   const api = makeApi({
@@ -1050,7 +1122,7 @@ test("getSessionPwd skips exec after the CloudLinker banner stamps the runtime c
 });
 
 for (const shellPid of [undefined, "4242"]) {
-  test(`cwd probe fits Dropbear's limit with shell pid ${shellPid ?? "unknown"} (#3731)`, async () => {
+  test(`cwd probe fits Dropbear's limit with shell pid ${shellPid ?? "unknown"} (#3731)`, async (t) => {
     let command = "";
     const session = {
       shellPid,
@@ -1067,7 +1139,9 @@ for (const shellPid of [undefined, "4242"]) {
     const result = await makeApi(session).getSessionPwd(null, { sessionId: "session-1" });
 
     assert.deepEqual(result, { success: true, cwd: "/owrt/root" });
-    assert.ok(Buffer.byteLength(command, "utf8") <= 9000);
+    const commandBytes = Buffer.byteLength(command, "utf8");
+    t.diagnostic(`CWD command: ${commandBytes} bytes`);
+    assert.ok(commandBytes <= 9000, `${commandBytes} exceeds Dropbear limit`);
     assert.ok(command.includes('readlink "/proc/$1/cwd"'));
     assert.ok(command.includes("-Fnt 2>/dev/null"));
     assert.ok(command.includes("_rc_test_cwd"), "preserve annotation validation");

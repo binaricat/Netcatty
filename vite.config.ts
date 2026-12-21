@@ -149,6 +149,7 @@ export const PREBUNDLED_LOCAL_CJS_ENTRIES = [
   '@/domain/pluginPermissionDescriptions.cjs',
   '@/domain/pluginThemePack.cjs',
   '@/domain/pluginRemoteTreePolicy.cjs',
+  '@/domain/pluginSemanticTree.cjs',
   '@/domain/pluginViewStylePolicy.cjs',
 ] as const;
 
@@ -205,7 +206,7 @@ export default defineConfig(() => {
             /lib\/localShell\.cjs$/,
             /domain\/(?:ovpnParser|sshPublicKey|singleChannelSshBanner|terminalPromptSecurity|totpPrompt|terminalLogSanitizer|terminalWidthData)\.shared\.cjs$/,
             /domain\/systemManager\/containerRuntime\.shared\.cjs$/,
-            /domain\/plugin(?:RuntimePolicy|PermissionDescriptions|ThemePack|RemoteTreePolicy|ViewStylePolicy|GitHubRepository)\.cjs$/,
+            /domain\/plugin(?:RuntimePolicy|PermissionDescriptions|ThemePack|RemoteTreePolicy|SemanticTree|ViewStylePolicy|GitHubRepository)\.cjs$/,
           ],
         },
         chunkSizeWarningLimit: 3000,

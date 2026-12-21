@@ -355,3 +355,45 @@ test("activateViewInstances delivers host-ui.activate to reused and newly create
   });
   await f2.host.shutdown();
 });
+
+test("semantic views validate replacement props, event receipts and protocol before forwarding", async () => {
+  const insert = { op: "insert", parentId: "~", index: 0, node: {
+    kind: "Button", id: "btn", props: { variant: "ghost" }, events: ["click"],
+    children: [{ id: "txt", kind: "text", text: "Go" }],
+  } };
+  const send = (sequence, ops, extra) => ({ kind: "host-ui.v2.update", sequence, instanceId: "instance-1", ops, ...extra });
+  for (const invalid of [
+    send(3, [{ op: "replaceProps", nodeId: "btn", props: { style: "display:none" } }]),
+    send(3, [insert]), send(3, [], { acknowledgedEvent: 2 }),
+    send(3, [{ op: "remove", parentId: "btn", index: 1 }]),
+    update(3),
+  ]) {
+    const f = fixture();
+    await open(f);
+    f.message(send(1, [insert]), { pluginId: "com.other" });
+    assert.equal(f.sender.sent.length, 0);
+    f.message(send(1, [insert]));
+    await f.host.event("instance-1", { nodeId: "btn", type: "click", eventId: 1 }, f.sender);
+    f.message(send(2, [{ op: "setText", nodeId: "txt", text: "OK" }], { acknowledgedEvent: 1 }));
+    assert.equal(f.sender.sent.length, 2);
+    assert.equal(f.sender.sent[1][1].acknowledgedEvent, 1);
+    f.message(invalid);
+    assert.equal(f.host.instances.size, 0);
+    assert.equal(f.sender.sent.filter(([channel]) => channel === "netcatty:plugins:host-ui-update").length, 2);
+    await f.host.shutdown();
+  }
+});
+
+test("semantic tables share a bounded cell budget across incremental updates", () => {
+  const apply = require("../../domain/pluginSemanticTree.cjs").createSemanticTree();
+  const table = (id, rows) => ({
+    op: "insert", parentId: "~", index: 0,
+    node: { kind: "Table", id, props: {
+      columns: [{key:"a", label:"A"}, {key:"b", label:"B"}],
+      rows: Array.from({length:rows}, () => ({})),
+    } },
+  });
+  apply([table("first", 2048)]);
+  assert.throws(() => apply([table("second", 1)]), /Invalid semantic/);
+  assert.equal(apply([{ op:"remove", parentId:"~", index:0 }, table("second", 2048)])[0].id, "second");
+});

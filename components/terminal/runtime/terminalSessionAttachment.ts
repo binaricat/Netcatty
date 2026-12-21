@@ -77,8 +77,10 @@ import {
   flushTerminalSessionFlowAck,
 } from "./terminalFlowAckBuffer";
 import {
+  advanceTerminalWriteQueueWithinBudget,
   enqueueTerminalWrite,
   flushTerminalWriteQueueBypassingTimers,
+  hasPendingTerminalWriteQueueWork,
   isTerminalWriteQueueInFloodMode,
   setTerminalWriteQueueDropHandler,
 } from "./terminalWriteQueue";
@@ -364,8 +366,12 @@ const scheduleVisibleTerminalWriteIdleFlush = (term: XTerm, isPaneVisible: () =>
       flushHiddenPaneWritesNow(term, isPaneVisible);
       return;
     }
+    const hadPendingQueueWork = hasPendingTerminalWriteQueueWork(term);
     flushTerminalWriteCoalescer(term);
-    flushTerminalWriteQueueBypassingTimers(term);
+    // 合并器新建的队列已经执行过一轮，这里只推进此前积压的写入。
+    if (hadPendingQueueWork) {
+      advanceTerminalWriteQueueWithinBudget(term);
+    }
     if (hasPendingTerminalWrites(term) && isPaneVisible()) {
       scheduleVisibleTerminalWriteIdleFlush(term, isPaneVisible);
     }

@@ -392,7 +392,7 @@ function validateSemantics(manifest: PluginManifest): string[] {
     && !requiredFeatures.has('commands.interactive')) errors.push('Interactive commands require commands.interactive');
   if (manifest.icon) {
     if (!requiredFeatures.has('metadata.brand-icon')) errors.push('Brand icons require metadata.brand-icon');
-    if (!validRange(manifest.engines.api) || !satisfies('0.1.0-internal.1', manifest.engines.api) || satisfies('0.1.0-internal', manifest.engines.api)) errors.push('Brand icons require API >=0.1.0-internal.1 excluding the legacy revision');
+    if (!validRange(manifest.engines.api) || (!satisfies('0.1.0-internal.1', manifest.engines.api) && !satisfies('0.2.0', manifest.engines.api)) || satisfies('0.1.0-internal', manifest.engines.api)) errors.push('Brand icons require API >=0.1.0-internal.1 excluding the legacy revision');
     for (const iconPath of packageIconPaths(manifest.icon)) {
       if (!/\.(png|webp)$/.test(iconPath)) errors.push('Brand icons require PNG or WebP paths');
     }
