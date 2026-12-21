@@ -1,6 +1,6 @@
 const DEFERRED_SHOW = Symbol("netcatty:deferred-show");
 
-// macOS 后台启动时，窗口可能已可见却没有触发原生 show 事件。
+// A macOS background launch can show the window without a native show event.
 function showDeferredWindow(win) {
   win.show();
   if (!win.isDestroyed() && win.isVisible?.()) win.emit(DEFERRED_SHOW);

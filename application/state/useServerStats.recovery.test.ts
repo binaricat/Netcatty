@@ -263,7 +263,7 @@ test('server stats slows polling while unfocused and catches up on focus without
     await emitWindowEvent('blur');
     await act(async () => finish());
     assert.equal(calls, 5);
-    assert.equal(current!.stats.cpu, 35, '失焦时仍应接收在途采样结果');
+    assert.equal(current!.stats.cpu, 35, 'Accept in-flight samples after blur');
     assert.equal(current!.isLoading, false);
   } finally {
     await act(async () => root?.unmount());

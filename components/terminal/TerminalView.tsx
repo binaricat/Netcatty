@@ -168,7 +168,7 @@ const readAlternateScreenActive = (
   }
 };
 
-/** 备用屏幕隐藏时间戳，通过缓冲区和终端生命周期事件跟随休眠与重连。 */
+/** Track alternate screen visibility across hibernation and reconnects. */
 export function subscribeTerminalAlternateScreenChanges(
   getTerm: () => TerminalAlternateScreenWatchTarget | null | undefined,
   onChange: (alternateScreenActive: boolean) => void,

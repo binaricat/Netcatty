@@ -1,4 +1,4 @@
-/** 恢复或显示窗口不一定会获得焦点，例如从托盘后台显示时。 */
+/** Restoring from the tray may show a window without focusing it. */
 function attachWindowBackgroundThrottling(win, startHidden = false) {
   let lastThrottled;
   const setThrottled = (value) => {

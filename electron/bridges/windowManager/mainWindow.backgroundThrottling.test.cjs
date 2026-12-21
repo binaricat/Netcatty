@@ -179,7 +179,7 @@ test("settingsWindow and terminalPopupWindow align with macOS followWindow and b
   assert.match(popupSource, /attachWindowBackgroundThrottling\(win\)/);
 });
 
-test("后台显示主窗口时保留节流，获得焦点后再恢复", async () => {
+test("keep the background window throttled until focused", async () => {
   const harness = createWindowApiHarness();
   await harness.api.createWindow(harness.electronModule, {
     app: {}, preload: "/tmp/preload.cjs", isMac: true, electronDir: __dirname,
@@ -196,7 +196,7 @@ test("后台显示主窗口时保留节流，获得焦点后再恢复", async ()
   assert.deepEqual(harness.throttlingCalls, [true, false]);
 });
 
-test("后台启动窗口可见但没有原生 show 时完成启动并启用节流", async () => {
+test("finish startup and throttle a visible background window without native show", async () => {
   const harness = createWindowApiHarness();
   const win = await harness.api.createWindow(harness.electronModule, {
     app: {}, preload: "/tmp/preload.cjs", isMac: true, electronDir: __dirname,
@@ -217,7 +217,7 @@ test("后台启动窗口可见但没有原生 show 时完成启动并启用节�
   assert.deepEqual(harness.throttlingCalls, [true]);
 });
 
-test("窗口尚不可见时继续等待原生 show，启动结束后释放监听", async () => {
+test("wait for native show when hidden and release listeners after startup", async () => {
   const win = new EventEmitter();
   win.isDestroyed = () => false;
   win.isVisible = () => false;
@@ -230,7 +230,7 @@ test("窗口尚不可见时继续等待原生 show，启动结束后释放监听
   assert.deepEqual(win.eventNames(), []);
 });
 
-test("先于启动等待显示的窗口直接就绪，销毁的窗口直接报错", async () => {
+test("resolve an already visible window and reject a destroyed window", async () => {
   const win = new EventEmitter();
   win.isVisible = () => true;
   await waitForWindowToShow(win);
@@ -239,7 +239,7 @@ test("先于启动等待显示的窗口直接就绪，销毁的窗口直接报�
   assert.deepEqual(win.eventNames(), []);
 });
 
-test("首次显示前关闭或渲染进程崩溃仍报告失败并释放监听", async () => {
+test("reject and release listeners on early close or renderer crash", async () => {
   const win = new EventEmitter();
   win.webContents = new EventEmitter();
   const closed = waitForWindowToShow(win);

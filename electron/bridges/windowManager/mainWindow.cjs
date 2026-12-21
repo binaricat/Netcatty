@@ -530,7 +530,7 @@ function createMainWindowApi(ctx) {
         frame: isMac,
         titleBarStyle: isMac ? "hiddenInset" : undefined,
         trafficLightPosition: isMac ? { x: 12, y: 12 } : undefined,
-        // 预启用毛玻璃以支持动态切换，显示前再按用户偏好应用。
+        // Enable dynamic vibrancy before applying preferences on show.
         ...(isMac ? { vibrancy: "hud", visualEffectState: "followWindow" } : {}),
         ...windowsChrome,
         webPreferences: {

@@ -6,7 +6,7 @@ type DocumentFocusTarget = Pick<
   'hasFocus' | 'visibilityState' | 'documentElement' | 'addEventListener' | 'removeEventListener'
 >;
 
-/** 用根节点样式类暂停后台窗口的持续动画。 */
+/** Pause continuous animations via a class on the window root. */
 export function installWindowFocusClass(
   win: WindowFocusEventTarget | undefined = typeof window !== 'undefined' ? window : undefined,
   doc: DocumentFocusTarget | undefined = typeof document !== 'undefined' ? document : undefined,

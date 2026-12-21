@@ -138,7 +138,7 @@ export function scheduleTerminalRepaintWhenUnfocused(term: XTerm): void {
 
   if (unfocusedRepaintTimers.has(term)) return;
 
-  // 正常合成帧会先绘制脏行。仅在失焦窗口停发动画帧时才强制重绘。
+  // Force a repaint only if animation frames stop while unfocused.
   const timer = setTimeout(() => {
     unfocusedRepaintTimers.delete(term);
     cancelUnfocusedRepaintRaf(term);

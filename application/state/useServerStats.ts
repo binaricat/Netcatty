@@ -435,7 +435,7 @@ function reconcileSharedServerStatsSession(session: SharedServerStatsSession): v
   if (session.givenUp || (wasPolling && previousIntervalMs === intervalMs)) return;
 
   clearServerStatsTimers(session);
-  // 失焦只改变下次采样间隔，已经发出的请求仍属于当前连接。
+  // Blur changes the next interval without invalidating in-flight requests.
   if (!wasPolling) session.fetchGeneration += 1;
   session.pollingActive = true;
   session.pollIntervalMs = intervalMs;

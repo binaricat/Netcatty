@@ -1,4 +1,4 @@
-/** 按稳定的终端引用订阅创建、休眠和唤醒，避免每个标签单独轮询。 */
+/** Subscribe via a stable terminal ref to avoid polling per tab. */
 const runtimeListeners = new WeakMap<object, Set<() => void>>();
 
 export function subscribeTerminalRuntimeChange(

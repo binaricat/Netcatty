@@ -698,7 +698,7 @@ html[data-theme-transition] *::after {
   animation: coding-cli-icon-pulse 1.6s ease-in-out infinite;
 }
 
-/* 窗口失焦时暂停持续动画。 */
+/* Pause continuous animations on blur. */
 html.netcatty-window-unfocused .session-activity-dot,
 html.netcatty-window-unfocused .coding-cli-icon-busy,
 html.netcatty-window-unfocused .coding-cli-icon-waiting,
@@ -1072,7 +1072,7 @@ html.window-background-blur #root {
   opacity: var(--window-content-opacity, 1);
 }
 
-/* 仅在毛玻璃窗口获得焦点时模糊工具栏背景。 */
+/* Blur the toolbar background only in focused translucent windows. */
 html.window-background-blur:not(.netcatty-window-unfocused) .terminal-toolbar-surface {
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
