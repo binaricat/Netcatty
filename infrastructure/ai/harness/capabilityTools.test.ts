@@ -844,6 +844,26 @@ describe('capabilityTools tool_output_read budget and window scaling (#4832)', (
     return { handle, reader, dedup };
   }
 
+  it('preserves non-secret text and raw offsets when masking would expand a full page', async () => {
+    const page = 'password=x;first line';
+    const tail = ' token=y;last line';
+    const { reader, handle } = createReader(page + tail);
+    const read = (offset: number) => reader.execute({
+      handleId: handle.id, mode: 'range', maxChars: page.length, offset,
+    }) as Promise<{ content: string; nextOffset: number; hasMore: boolean }>;
+    const first = await read(0);
+    assert.ok(first.content.length <= page.length);
+    assert.doesNotMatch(first.content, /password=x/);
+    assert.match(first.content, /;first line$/);
+    assert.equal(first.nextOffset, page.length);
+    assert.equal(first.hasMore, true);
+    const last = await read(first.nextOffset);
+    assert.doesNotMatch(last.content, /token=y/);
+    assert.match(last.content, /;last line$/);
+    assert.equal(last.nextOffset, page.length + tail.length);
+    assert.equal(last.hasMore, false);
+  });
+
   it('读取边界落在代理对中间时避免返回无法推进的游标', async () => {
     const { handle, reader } = createReader('😺完成');
     const result = await reader.execute({ handleId: handle.id, mode: 'range', maxChars: 1 }) as { error?: string };

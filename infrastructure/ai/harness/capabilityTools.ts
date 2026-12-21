@@ -357,7 +357,7 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
           charged = granted;
           return { error: result.error };
         }
-        const content = sliceHead(redactSecretsForModel(result.content, chatSessionId), granted);
+        const content = redactSecretsForModel(result.content, chatSessionId, granted);
         charged = content.length;
         return { ...result, content };
       } finally {

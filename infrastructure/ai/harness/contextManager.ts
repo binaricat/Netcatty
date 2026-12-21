@@ -407,7 +407,7 @@ function applyStepBudgetGuard(
     : findSafeCompactionSplitIndex(messages, 1);
   const head = messages.slice(0, compressSplitAt);
   const tail = messages.slice(compressSplitAt);
-  const compressedHead = applyTypedMessageCompression(head);
+  const compressedHead = applyTypedMessageCompression(head, { preserveAttachments: splitAt === 0 });
   let next = [...compressedHead.messages, ...tail];
   let didAdjust = compressedHead.didAdjust;
 
@@ -419,7 +419,7 @@ function applyStepBudgetGuard(
   }
   while (afterTotal >= threshold && next.length > 2) {
     const pruned = pruneFirstModelMessage(next);
-    if (pruned.length === next.length) break;
+    if (!pruned.length || pruned.length === next.length) break;
     next = pruned;
     didAdjust = true;
     afterTotal = totalFor(next);

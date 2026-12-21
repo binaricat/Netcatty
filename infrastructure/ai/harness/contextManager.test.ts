@@ -473,6 +473,21 @@ test('normal turn and step preparation keep user attachment parts', async () => 
   }
 });
 
+test('the step guard preserves current images when the only other messages are a tool exchange', async () => {
+  const messages = noteComparisonExchange().slice(0, 3);
+  messages[0] = {
+    role: 'user',
+    content: [
+      { type: 'text', text: 'Compare these images.' },
+      ...Array.from({ length: 3 }, () => ({ type: 'image' as const, image: 'QUJD'.repeat(750) })),
+    ],
+  };
+  const step = await prepareStepContext({
+    messages, contextWindow: 10_000, reservedTokens: 2_350, stepNumber: 1,
+  });
+  assert.deepEqual(step.messages, messages);
+});
+
 test('413 retry still trades attachments for a text placeholder', async () => {
   const messages: ModelMessage[] = [
     {
