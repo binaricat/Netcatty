@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { deserializeSftpTransferCenter, serializeSftpTransferCenter } from "../../domain/sftpTransferCenter";
 import type { TransferTask } from "../../domain/models";
 import { createSftpTransferCenterStore } from "./sftpTransferCenterStore";
 
@@ -1968,7 +1969,8 @@ test("恢复后取消传输只清理对应目标的暂存目录", async (t) => {
     targetPath: "/target/docs",
     stagedTargetPath: id === "mismatch" ? "/target/other" : `/target/docs.netcatty-${id}.part`,
   }));
-  store.publishOwner("closed", folders);
+  const restored = deserializeSftpTransferCenter(serializeSftpTransferCenter(folders), { restoreAfterRestart: true });
+  store.publishOwner("closed", restored.tasks);
   for (const { id } of folders) await store.cancel(id);
   assert.equal(cleaned.get("local"), "/target/docs.netcatty-local.part");
   assert.equal(cleaned.get("remote"), undefined);

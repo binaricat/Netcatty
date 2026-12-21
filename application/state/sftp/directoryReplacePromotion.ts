@@ -10,7 +10,7 @@ export function expectedDirectoryReplaceStage(task: Pick<TransferTask, "id" | "t
 /** 只有匹配的目标会话才能清理远端暂存目录，离线时不能把远端路径交给本地文件系统。 */
 export function getDirectoryCleanupPath(task: TransferTask, targetSftpId?: string): string | undefined {
   if (!task.isDirectory || !task.stagedTargetPath) return undefined;
-  const local = (task.targetIsLocal ?? (task.targetConnectionId === "local"))
+  const local = (task.targetIsLocal === true || (task.targetIsLocal === undefined && task.targetConnectionId === "local"))
     && !task.targetHostId && !task.targetConnectionKey;
   if (!local && !targetSftpId) return undefined;
   if (local && targetSftpId) return undefined;
