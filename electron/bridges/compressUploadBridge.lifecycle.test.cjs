@@ -94,6 +94,7 @@ test("worker-backed compressed pause and resume publish ordered lifecycle", asyn
   const handlers = new Map();
   const events = [];
   let finishStart;
+  let resumeGate;
   const startGate = new Promise((resolve) => { finishStart = resolve; });
   compressUploadBridge.init({
     sftpClients: new Map(),
@@ -112,6 +113,7 @@ test("worker-backed compressed pause and resume publish ordered lifecycle", asyn
         if (channel === "netcatty:compress:pause") {
           return { success: true, deferred: false };
         }
+        if (resumeGate) return resumeGate;
         return { success: true };
       },
     },
@@ -150,6 +152,17 @@ test("worker-backed compressed pause and resume publish ordered lifecycle", asyn
       lifecycleState: "transferring",
     },
   ]);
+  const payload = { compressionId: "compressed-worker" };
+  const sender = { sender: { id: 1 } };
+  await handlers.get("netcatty:compress:pause")(sender, payload);
+  let finishResume;
+  resumeGate = new Promise((resolve) => { finishResume = resolve; });
+  const pending = handlers.get("netcatty:compress:resume")(sender, payload);
+  await handlers.get("netcatty:compress:pause")(sender, payload);
+  finishResume({ success: true });
+  assert.equal((await pending).superseded, true);
+  assert.equal(events.at(-1).type, "paused");
+
   finishStart({ compressionId: "compressed-worker", success: true });
   await starting;
   assert.equal(compressUploadBridge._getWorkerCompressionLifecycleEpochCountForTests(), 0);

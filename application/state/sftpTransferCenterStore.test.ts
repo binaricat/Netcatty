@@ -1825,6 +1825,49 @@ test("compressed upload completing during cancel IPC keeps its completed paint",
   assert.equal(store.getSnapshot().tasks[0]?.status, "completed");
 });
 
+test("compressed upload ignores a resume reply after another pause", async (t) => {
+  const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
+  const store = createSftpTransferCenterStore();
+  const id = "compressed-repause";
+  t.mock.method(netcattyBridge, "get", () => ({
+    resumeCompressedUpload: async () => {
+      await store.pause(id);
+      return { success: true, lifecycleEpoch: 2 };
+    },
+    pauseCompressedUpload: async () => ({ success: true, lifecycleEpoch: 3 }),
+  }));
+  store.publishOwner("closed-panel", [{
+    ...makeTask(id, "paused"), isDirectory: true, controlKind: "compressed-upload",
+  }]);
+
+  await store.resume(id);
+  assert.equal(store.getTask(id)?.status, "paused");
+  assert.equal(store.getTask(id)?.lifecycleEpoch, 3);
+});
+
+test("compressed upload allows retry after a rejected pause", async (t) => {
+  const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
+  const store = createSftpTransferCenterStore();
+  const id = "compressed-pause-rejected";
+  let attempts = 0;
+  t.mock.method(netcattyBridge, "get", () => ({
+    pauseCompressedUpload: async () => {
+      if (++attempts === 1) throw new Error("IPC unavailable");
+      return { success: true };
+    },
+  }));
+  store.publishOwner("closed-panel", [{
+    ...makeTask(id), isDirectory: true, controlKind: "compressed-upload",
+  }]);
+
+  await store.pause(id);
+  assert.equal(store.getTask(id)?.status, "transferring");
+  assert.equal(store.getTask(id)?.pauseUnavailableReason, "IPC unavailable");
+  await store.pause(id);
+  assert.equal(store.getTask(id)?.status, "paused");
+  assert.equal(store.getTask(id)?.pauseUnavailableReason, undefined);
+});
+
 test("orphan cancel marks process-global cancel so surviving walks stop", async (t) => {
   const {
     isTransferCancelledFlag,
