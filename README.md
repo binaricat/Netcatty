@@ -323,6 +323,7 @@ approved, covered Windows release artifacts will use **Free code signing provide
 See the [code signing policy](CODE_SIGNING_POLICY.md) and
 [privacy policy](PRIVACY.md). Windows releases may remain unsigned until the
 application and integration are complete.
+Windows 11 Smart App Control may block an unsigned installer or update. If Windows reports a block, check its notification and the [release notes](https://github.com/binaricat/Netcatty/releases) before retrying.
 
 > **Windows portable data:** Exit Netcatty, then create a folder named `data` beside `Netcatty.exe` (zip build) or beside the portable launcher. Netcatty will store its profile there on the next launch. Saved passwords and private keys remain protected by the Windows user account that created them, so they must be re-entered after moving the folder to another computer or Windows account.
 
