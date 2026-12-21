@@ -420,10 +420,16 @@ test("install handler rolls back quitting-for-update when quitAndInstall throws"
     },
   };
 
-  await withMocks({ autoUpdater, windowManager: fakeWindowManager }, async ({ bridge }) => {
+  const win = makeBroadcastWindow();
+  await withMocks({ autoUpdater, browserWindows: [win], windowManager: fakeWindowManager }, async ({ bridge }) => {
     const ipcMain = makeIpcMain();
     bridge.registerHandlers(ipcMain);
     await ipcMain.invoke("netcatty:update:install");
+
+    const status = await ipcMain.invoke("netcatty:update:getStatus");
+    assert.equal(status.status, "error");
+    assert.equal(status.error, "boom");
+    assert.deepEqual(win.sentChannels.filter(channel => channel === "netcatty:update:error"), ["netcatty:update:error"]);
 
     // First set true (commit), then reset to false on the synchronous throw so
     // the app doesn't get stuck bypassing close-to-tray / the quit guard (#1215).
