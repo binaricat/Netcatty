@@ -14,6 +14,7 @@ import { STORAGE_KEY_SFTP_TRANSFER_CENTER } from "../../infrastructure/config/st
 import { localStorageAdapter } from "../../infrastructure/persistence/localStorageAdapter";
 import { netcattyBridge } from "../../infrastructure/services/netcattyBridge";
 import { notify } from "../notification";
+import { getDirectoryCleanupPath } from "./sftp/directoryReplacePromotion";
 import { globalSftpTransferScheduler } from "./sftp/globalTransferScheduler";
 import {
   isTransferOrRootPauseLatched,
@@ -1438,7 +1439,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
               transferId: taskId,
               sourcePath: task.sourcePath,
               targetPath: task.targetPath,
-              stagedTargetPath: task.stagedTargetPath,
+              stagedTargetPath: getDirectoryCleanupPath(task),
             });
           } catch { /* best-effort */ }
         }
@@ -2140,7 +2141,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
             transferId: taskId,
             sourcePath: task.sourcePath,
             targetPath: task.targetPath,
-            stagedTargetPath: task.stagedTargetPath,
+            stagedTargetPath: getDirectoryCleanupPath(task),
           });
         } catch {
           // best-effort
