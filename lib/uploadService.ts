@@ -868,6 +868,9 @@ async function uploadEntries(
         }
       }
       return {};
+    } catch (error) {
+      if (controller?.isCancelled(standaloneTransferId)) return { cancelled: true };
+      throw error;
     } finally {
       if (ownedTempPath) {
         controller?.removeActiveTransfer(standaloneTransferId);
@@ -951,6 +954,30 @@ async function uploadEntries(
     settleTask(taskId, settle);
   };
 
+  const updateFolder = (id: string, bytes: number | null) => {
+    const progress = bundleProgress.get(id);
+    if (!progress) return;
+    // A cancelled file leaves the total, even when its result arrives last.
+    if (bytes === null) progress.fileCount--;
+    else {
+      progress.completedCount++;
+      progress.completedFilesBytes += bytes;
+    }
+    const { completedCount, fileCount } = progress;
+    progress.transferredBytes = completedCount;
+    if (!fileCount) {
+      settleTask(id, taskId => callbacks?.onTaskCancelled?.(taskId));
+      return;
+    }
+    callbacks?.onTaskProgress?.(id, {
+      transferred: completedCount, total: fileCount,
+      percent: completedCount / fileCount * 100, speed: 0,
+    });
+    if (completedCount === fileCount) {
+      settleTask(id, taskId => callbacks?.onTaskCompleted?.(taskId, fileCount));
+    }
+  };
+
   const uploadConcurrency = resolveSftpTransferConcurrency(
     () => fileTransferConcurrency,
   );
@@ -983,8 +1010,9 @@ async function uploadEntries(
           );
 
           if (uploadResult.cancelled) {
-            if (!bundleTaskId && !controller?.isCancelled()) {
-              settleFileTask(standaloneTransferId, lifecycleManaged, (taskId) => callbacks?.onTaskCancelled?.(taskId));
+            if (!controller?.isCancelled()) {
+              settleFileTask(bundledChildTaskId || standaloneTransferId, lifecycleManaged, (taskId) => callbacks?.onTaskCancelled?.(taskId));
+              if (bundleTaskId) updateFolder(bundleTaskId, null);
               results.push({ fileName: entry.relativePath, success: false, cancelled: true });
               continue;
             }
@@ -1006,32 +1034,8 @@ async function uploadEntries(
 
           // Update progress tracking
           if (bundleTaskId) {
-            const progress = bundleProgress.get(bundleTaskId);
-            if (bundledChildTaskId) {
-              settleFileTask(bundledChildTaskId, lifecycleManaged, (taskId) => callbacks?.onTaskCompleted?.(taskId, fileTotalBytes));
-            }
-            if (progress) {
-              progress.completedCount++;
-              progress.completedFilesBytes += fileTotalBytes;
-              progress.transferredBytes = progress.completedCount;
-
-              if (progress.completedCount >= progress.fileCount) {
-                callbacks?.onTaskProgress?.(bundleTaskId, {
-                  transferred: progress.fileCount,
-                  total: progress.fileCount,
-                  speed: 0,
-                  percent: 100,
-                });
-                settleTask(bundleTaskId, (taskId) => callbacks?.onTaskCompleted?.(taskId, progress.fileCount));
-              } else {
-                callbacks?.onTaskProgress?.(bundleTaskId, {
-                  transferred: progress.completedCount,
-                  total: progress.fileCount,
-                  speed: 0,
-                  percent: progress.fileCount > 0 ? (progress.completedCount / progress.fileCount) * 100 : 0,
-                });
-              }
-            }
+            settleFileTask(bundledChildTaskId, lifecycleManaged, (taskId) => callbacks?.onTaskCompleted?.(taskId, fileTotalBytes));
+            updateFolder(bundleTaskId, fileTotalBytes);
           } else if (standaloneTransferId) {
             settleFileTask(standaloneTransferId, lifecycleManaged, (taskId) => callbacks?.onTaskCompleted?.(taskId, fileTotalBytes));
           }
