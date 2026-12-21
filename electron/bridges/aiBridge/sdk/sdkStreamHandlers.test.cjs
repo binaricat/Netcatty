@@ -2703,6 +2703,47 @@ test("list-models preserves saved models when an environment-configured OPENCODE
   }
 });
 
+test("list-models restores the account catalog when a Windows CodeBuddy shim or its package disappears", async (t) => {
+  const { getDriver } = require("./index.cjs");
+  const shim = "C:\\custom\\codebuddy.cmd";
+  let installed = true;
+  let shimExists = true;
+  const { handlers, ctx, cleanup } = makeLastKnownCtx({
+    normalizeCliPathForPlatform: (value) => shimExists ? value : null,
+    resolveCodebuddyExecutableForSdk: () => installed ? "C:\\custom\\codebuddy.js" : null,
+  });
+  try {
+    const driver = getDriver("codebuddy");
+    const fetch = t.mock.method(driver, "listModels", async () => [{ id: "custom-model", name: "Custom" }]);
+    const list = handlers.get("netcatty:ai:sdk-agent:list-models");
+    const load = (extra) => list({ sender: {} }, {
+      sdkBackend: "codebuddy", agentCommand: shim, agentEnv: { CODEBUDDY_API_KEY: "account-a" }, ...extra,
+    });
+    const live = await load({ force: true });
+    assert.equal(live.source, "live");
+    installed = false;
+    for (shimExists of [true, false]) {
+      ctx.sdkModelKeyAliases.clear();
+      ctx.sdkModelCache.clear();
+      for (const options of [{ cacheOnly: true }, {}, { force: true }]) {
+        const restored = await load(options);
+        assert.equal(restored.source, "last-known-good");
+        assert.deepEqual(restored.models, live.models);
+        if (options.force) assert.match(restored.warning, /codebuddy\.cmd/);
+      }
+      const other = { agentEnv: { CODEBUDDY_API_KEY: "account-b" } };
+      assert.deepEqual((await load({ ...other, cacheOnly: true })).models, []);
+      const cold = await load(other);
+      assert.deepEqual(cold.models, []);
+      assert.match(cold.warning, /codebuddy\.cmd/);
+    }
+    assert.equal(fetch.mock.callCount(), 1);
+  } finally {
+    ctx.sdkModelKeyAliases.clear();
+    cleanup();
+  }
+});
+
 test("list-models preserves PATH fallback when CODEBUDDY_CODE_PATH points to a missing file", async (t) => {
   const { getDriver } = require("./index.cjs");
   const seenBinPaths = [];

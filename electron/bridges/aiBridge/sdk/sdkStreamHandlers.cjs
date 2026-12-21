@@ -491,6 +491,13 @@ function normalizeConfiguredCommandPath(command, normalizeCliPathForPlatform, { 
   return normalized;
 }
 
+class CodebuddyEntryError extends Error {
+  constructor(cliPath) {
+    super(`Cannot resolve CodeBuddy CLI entry from: ${cliPath}. Check the installation or select its executable.`);
+    this.cliPath = cliPath;
+  }
+}
+
 function resolveConfiguredSdkPath({
   backendKey, configuredPath, realpath,
   resolveClaudeCodeExecutableForSdk,
@@ -506,7 +513,7 @@ function resolveConfiguredSdkPath({
   }
   if (backendKey === "codebuddy" && typeof resolveCodebuddyExecutableForSdk === "function") {
     const executable = resolveCodebuddyExecutableForSdk(realPath);
-    if (!executable) throw new Error(`Cannot resolve CodeBuddy CLI entry from: ${configuredPath}. Check the installation or select its executable.`);
+    if (!executable) throw new CodebuddyEntryError(configuredPath);
     return executable;
   }
   return realPath;
@@ -555,7 +562,7 @@ function resolveSdkBackendBinPath({
     const sdkPath = typeof resolveCodebuddyExecutableForSdk === "function"
       ? resolveCodebuddyExecutableForSdk(realPath)
       : realPath;
-    if (!sdkPath) throw new Error(`Cannot resolve CodeBuddy CLI entry from: ${rawPath}. Check the installation or select its executable.`);
+    if (!sdkPath) throw new CodebuddyEntryError(rawPath);
     return sdkPath;
   }
   if (backendKey === "opencode") {
@@ -1255,36 +1262,32 @@ function registerSdkStreamHandlers(ctx) {
             configuredPathError = err;
           }
         }
-        const explicitBinPath = resolveSdkBackendBinPath({
-          backendKey,
-          configuredCommand: agentCommand,
-          shellEnv,
-          env,
-          resolveCliFromPath,
-          normalizeCliPathForPlatform,
-          resolveSdkBinPath,
-          resolveClaudeCodeExecutableForSdk,
-          resolveCodexExecutableForSdk,
-          resolveCodebuddyExecutableForSdk,
-          allowPathProbe: false,
-          validateConfiguredPath: false,
-        });
-        const binPath = cacheOnly || configuredPathError
-          ? explicitBinPath
-          : resolveSdkBackendBinPath({
-            backendKey,
-            configuredCommand: agentCommand,
-            shellEnv,
-            env,
-            resolveCliFromPath,
-            normalizeCliPathForPlatform,
-            resolveSdkBinPath,
-            resolveClaudeCodeExecutableForSdk,
-            resolveCodexExecutableForSdk,
-            resolveCodebuddyExecutableForSdk,
-            allowPathProbe: true,
-            validateConfiguredPath: true,
-          });
+        const resolveCatalogBinPath = (probe) => {
+          try {
+            return resolveSdkBackendBinPath({
+              backendKey,
+              configuredCommand: agentCommand,
+              shellEnv,
+              env,
+              resolveCliFromPath,
+              normalizeCliPathForPlatform,
+              resolveSdkBinPath,
+              resolveClaudeCodeExecutableForSdk,
+              resolveCodexExecutableForSdk,
+              resolveCodebuddyExecutableForSdk,
+              allowPathProbe: probe,
+              validateConfiguredPath: probe,
+            });
+          } catch (err) {
+            if (!(err instanceof CodebuddyEntryError)) throw err;
+            // Keep the shim identity for cache lookup. Only a live probe can
+            // reject the launch, after trying the persisted catalog alias.
+            if (probe) configuredPathError = err;
+            return err.cliPath;
+          }
+        };
+        const explicitBinPath = resolveCatalogBinPath(false);
+        const binPath = cacheOnly || configuredPathError ? explicitBinPath : resolveCatalogBinPath(true);
         const codexRuntime = backendKey === "codex" && requestedCodexRuntime === "app-server"
           ? "app-server"
           : "sdk";
