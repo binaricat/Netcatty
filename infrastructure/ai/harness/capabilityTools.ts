@@ -52,7 +52,8 @@ import {
   globalTerminalMonitorGuard,
   isStreamingMonitorCommand,
 } from './terminalMonitorGuard';
-import type { ToolOutputStore } from './toolOutputStore';
+import { sliceHead } from '../textBoundaries';
+import type { ReadToolOutputInput, ToolOutputStore } from './toolOutputStore';
 import { TOOL_OUTPUT_READ_MAX_CHARS } from './toolOutputStore';
 import {
   buildTerminalWriteFingerprint,
@@ -112,7 +113,7 @@ interface RemoteDesktopToolDeliveryOptions {
 }
 
 export type CattyToolsBundle = {
-  tools: Record<string, ReturnType<typeof tool>>;
+  tools: Record<string, ReturnType<typeof createCatalogTool>>;
   toolsContext: Record<string, CattyToolContext>;
   /**
    * Ephemeral per-turn queue populated by `remote_desktop_read_screen`
@@ -195,6 +196,17 @@ function applyToolDedup(
 }
 
 const MAX_LIVE_SFTP_READ_CHARS = 24_000;
+const MIN_TOOL_OUTPUT_READ_MAX_CHARS = 512;
+const CONTEXT_WINDOW_READ_CHAR_SHARE = 0.2;
+
+/** 小上下文为提示词、工具调用和回复留出空间。 */
+export function resolveToolOutputReadLimits(contextWindow?: number) {
+  const scaled = contextWindow && contextWindow > 0
+    ? Math.floor(contextWindow * CONTEXT_WINDOW_READ_CHAR_SHARE)
+    : TOOL_OUTPUT_READ_MAX_CHARS;
+  const maxCharsPerRead = Math.min(TOOL_OUTPUT_READ_MAX_CHARS, Math.max(MIN_TOOL_OUTPUT_READ_MAX_CHARS, scaled));
+  return { maxCharsPerRead, turnBudgetChars: maxCharsPerRead * 2 };
+}
 
 function fitCapabilityResultForModel(
   result: unknown,
@@ -271,6 +283,7 @@ interface LocalExecutionContext {
   toolOutputStore?: ToolOutputStore;
   toolResultDedup?: ToolResultDedup;
   chatSessionId?: string;
+  contextWindow?: number;
   abortSignal?: AbortSignal;
   remoteDesktopDelivery?: RemoteDesktopToolDeliveryOptions;
 }
@@ -312,38 +325,44 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
 
   switch (spec.capabilityId) {
     case 'harness.tool_output.read': {
-      const { handleId, mode, maxChars, offset, query } = args as {
-        handleId: string;
-        mode?: 'head' | 'tail' | 'full' | 'range' | 'search';
-        maxChars?: number;
-        offset?: number;
-        query?: string;
-      };
+      const { handleId, mode, maxChars, offset, query } = args as Partial<ReadToolOutputInput>;
+      if (typeof handleId !== 'string' || !handleId) return { error: 'A saved-output handle is required.' };
       if (!toolOutputStore || !chatSessionId) {
         return { error: 'Tool output store is unavailable.' };
       }
+      const { maxCharsPerRead, turnBudgetChars } = resolveToolOutputReadLimits(ctx.contextWindow);
       const requestedChars = Math.min(
-        TOOL_OUTPUT_READ_MAX_CHARS,
+        maxCharsPerRead,
         typeof maxChars === 'number' && Number.isFinite(maxChars)
           ? Math.max(1, Math.floor(maxChars))
-          : TOOL_OUTPUT_READ_MAX_CHARS,
+          : maxCharsPerRead,
       );
-      const grantedChars = toolResultDedup
-        ? toolResultDedup.takeBudget('tool-output-read', requestedChars, TOOL_OUTPUT_READ_MAX_CHARS * 2)
-        : requestedChars;
-      if (grantedChars <= 0) {
+      // 并行读取先预留额度，读完只扣实际返回的内容。
+      const granted = toolResultDedup?.takeBudget('tool-output-read', requestedChars, turnBudgetChars) ?? requestedChars;
+      if (!granted) {
         return {
-          error: `This turn has reached its ${TOOL_OUTPUT_READ_MAX_CHARS * 2}-character saved-output read budget. Continue in the next turn or narrow the search.`,
+          error: `Saved-output read budget for this turn (${turnBudgetChars} chars) is exhausted. `
+            + 'Do not call tool_output_read again in this turn. Use the information already available.',
         };
       }
-      const result = await toolOutputStore.readChunkAsync(
-        { handleId, mode, maxChars: grantedChars, offset, query },
-        chatSessionId,
-      );
-      if (result == null) {
-        return { error: `Handle "${handleId}" was not found for this chat session.` };
+      let charged = 0;
+      try {
+        const result = await toolOutputStore.readChunkAsync({ handleId, mode, maxChars: granted, offset, query }, chatSessionId);
+        if (!result) {
+          const error = `Handle "${sliceHead(handleId, 120)}" was not found for this chat session.`;
+          charged = error.length;
+          return { error };
+        }
+        if (result.error) {
+          charged = granted;
+          return { error: result.error };
+        }
+        const content = redactSecretsForModel(result.content, chatSessionId, granted);
+        charged = content.length;
+        return { ...result, content };
+      } finally {
+        if (charged < granted) toolResultDedup?.refundBudget('tool-output-read', granted - charged);
       }
-      return { ...result, content: redactSecretsForModel(result.content, chatSessionId) };
     }
     case 'harness.workspace.get_info': {
       const scopeCtx = resolveContext();
@@ -921,7 +940,7 @@ function createCatalogTool(
     execute: async (args, { toolCallId: _toolCallId, abortSignal, context }) => {
       const toolContext = context as CattyToolContext;
       const deps = toolDepsFromContext(toolContext);
-      const { toolOutputStore, toolResultDedup, toolOutputMaxChars } = toolContext;
+      const { toolOutputStore, toolResultDedup, toolOutputMaxChars, contextWindow } = toolContext;
       const effectiveToolOutputMaxChars = toolOutputMaxChars != null
         ? normalizeAiToolOutputMaxChars(toolOutputMaxChars)
         : undefined;
@@ -1045,6 +1064,7 @@ function createCatalogTool(
             toolOutputStore,
             toolResultDedup,
             chatSessionId: deps.chatSessionId,
+            contextWindow,
             abortSignal,
             remoteDesktopDelivery,
           });
@@ -1298,6 +1318,7 @@ export function buildCattyToolContext(input: {
   toolOutputStore?: ToolOutputStore;
   toolResultDedup?: ToolResultDedup;
   toolOutputMaxChars?: number;
+  contextWindow?: number;
 }): CattyToolContext {
   return {
     bridge: input.bridge,
@@ -1311,6 +1332,7 @@ export function buildCattyToolContext(input: {
     toolOutputStore: input.toolOutputStore,
     toolResultDedup: input.toolResultDedup,
     toolOutputMaxChars: input.toolOutputMaxChars,
+    contextWindow: input.contextWindow,
   };
 }
 
@@ -1410,7 +1432,7 @@ function summarizePluginToolOutputForModel(
 function createPluginAiTool(
   spec: PluginAISidebarToolSpec,
   sharedContext: CattyToolContext,
-): ReturnType<typeof tool> {
+) {
   const normalizedSchema = {
     type: 'object' as const,
     properties: {},
@@ -1459,7 +1481,7 @@ function createPluginAiTool(
     sharedContext.toolOutputStore,
     sharedContext.toolOutputMaxChars,
   );
-  return pluginTool as ReturnType<typeof tool>;
+  return pluginTool;
 }
 
 export function createCattyToolsFromCatalog(
@@ -1475,6 +1497,7 @@ export function createCattyToolsFromCatalog(
     agentKind?: import('../agentKinds').AgentKind;
     allowedCapabilityIds?: readonly string[];
     toolOutputMaxChars?: number;
+    contextWindow?: number;
     supportsMultimodalToolResult?: boolean;
     modelVisionSupport?: VisionSupport;
     activeModelId?: string;
@@ -1492,6 +1515,7 @@ export function createCattyToolsFromCatalog(
     toolOutputStore,
     toolResultDedup,
     toolOutputMaxChars: selection?.toolOutputMaxChars,
+    contextWindow: selection?.contextWindow,
   });
 
   const pendingScreenImages = selection?.pendingScreenImages ?? [];
@@ -1507,7 +1531,7 @@ export function createCattyToolsFromCatalog(
     initialScopeContext?.sessions?.some((session) => isRemoteDesktopProtocol(session.protocol)),
   );
 
-  const catalogTools: Record<string, ReturnType<typeof tool>> = {};
+  const catalogTools: CattyToolsBundle['tools'] = {};
   const toolsContext: Record<string, CattyToolContext> = {};
 
   const selectedSpecs = selection?.agentKind === 'global' ? globalAgentToolSpecs : cattyToolSpecs;
@@ -1526,7 +1550,7 @@ export function createCattyToolsFromCatalog(
     ) {
       continue;
     }
-    catalogTools[rawSpec.toolName] = createCatalogTool(rawSpec, remoteDesktopDelivery) as ReturnType<typeof tool>;
+    catalogTools[rawSpec.toolName] = createCatalogTool(rawSpec, remoteDesktopDelivery);
     toolsContext[rawSpec.toolName] = sharedContext;
   }
 
@@ -1550,23 +1574,19 @@ export function createCattyToolsFromCatalog(
   return { tools: catalogTools, toolsContext, pendingScreenImages, dynamicToolPolicies };
 }
 
-/** Test helper: attach shared context when calling tool.execute directly. */
+/** 测试中直接调用工具时注入与运行时相同的上下文。 */
 export function withCattyToolContext<T extends { execute: (...args: never[]) => unknown }>(
   toolInstance: T,
   context: CattyToolContext,
   toolCallId = 'test-call',
-): T {
-  const original = toolInstance.execute.bind(toolInstance);
+) {
+  type ExecuteArgs = Parameters<T['execute']>;
+  const execute = toolInstance.execute.bind(toolInstance);
   return {
     ...toolInstance,
-    execute: (input: Parameters<T['execute']>[0], options?: Partial<Parameters<T['execute']>[1]>) =>
-      original(input, {
-        toolCallId,
-        messages: [],
-        ...options,
-        context,
-      } as Parameters<T['execute']>[1]),
-  } as T;
+    execute: (input: ExecuteArgs[0], options?: Partial<ExecuteArgs[1]>) =>
+      execute(input, { toolCallId, messages: [], ...options, context }),
+  };
 }
 
 export { tryFetchHostEnvironment };

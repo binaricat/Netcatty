@@ -143,11 +143,7 @@ export function estimateTextTokens(text: string, providerId?: string | null): nu
 }
 
 export function estimateUnknownTokens(value: unknown, providerId?: string | null): number {
-  const kind = resolveEstimatorKind(providerId);
-  const units = estimateUnits(value);
-  return applyHeuristicMultiplier(units.chars, kind)
-    + Math.ceil(units.nonLatinTokens)
-    + units.visionTokens;
+  return tokensForUnits(estimateUnits(value), resolveEstimatorKind(providerId));
 }
 
 export interface EstimateModelMessagesTokensInput {
@@ -160,26 +156,40 @@ export interface EstimateModelMessagesTokensResult {
   estimatorKind: TokenEstimatorKind;
 }
 
+function addMessageUnits(total: ContentUnits, message: ModelMessage): void {
+  const content = estimateUnits(message.content);
+  total.chars += message.role.length + content.chars;
+  total.nonLatinTokens += content.nonLatinTokens;
+  total.visionTokens += content.visionTokens;
+}
+
+function tokensForUnits(units: ContentUnits, kind: TokenEstimatorKind): number {
+  return applyHeuristicMultiplier(units.chars, kind) + Math.ceil(units.nonLatinTokens) + units.visionTokens;
+}
+
 export function estimateModelMessagesTokensWithKind(
   input: EstimateModelMessagesTokensInput,
 ): EstimateModelMessagesTokensResult {
   const estimatorKind = resolveEstimatorKind(input.providerId);
-  let chars = 0;
-  let nonLatinTokens = 0;
-  let visionTokens = 0;
-  for (const message of input.messages) {
-    const roleUnits = estimateUnits(message.role);
-    const contentUnits = estimateUnits(message.content);
-    chars += roleUnits.chars + contentUnits.chars;
-    nonLatinTokens += roleUnits.nonLatinTokens + contentUnits.nonLatinTokens;
-    visionTokens += roleUnits.visionTokens + contentUnits.visionTokens;
+  const units = { chars: 0, nonLatinTokens: 0, visionTokens: 0 };
+  for (const message of input.messages) addMessageUnits(units, message);
+  return { tokens: tokensForUnits(units, estimatorKind), estimatorKind };
+}
+
+/** 从最新消息往前累计，按整段取整，避免逐条删除后反复扫描全部内容。 */
+export function findFittingMessageTailStart(
+  messages: ModelMessage[],
+  maxTokens: number,
+  providerId?: string | null,
+  earliest = 0,
+): number {
+  const kind = resolveEstimatorKind(providerId);
+  const units = { chars: 0, nonLatinTokens: 0, visionTokens: 0 };
+  for (let index = messages.length - 1; index >= earliest; index -= 1) {
+    addMessageUnits(units, messages[index]);
+    if (tokensForUnits(units, kind) > maxTokens) return index + 1;
   }
-  return {
-    tokens: applyHeuristicMultiplier(chars, estimatorKind)
-      + Math.ceil(nonLatinTokens)
-      + visionTokens,
-    estimatorKind,
-  };
+  return earliest;
 }
 
 export function estimateModelMessagesTokens(
