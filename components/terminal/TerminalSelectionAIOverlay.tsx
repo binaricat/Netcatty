@@ -13,6 +13,7 @@ import {
   subscribeCopyOnSelectUserGesture,
 } from './copyOnSelect';
 import { getTerminalSelectionForClipboard } from '../../domain/terminalSelection';
+import { writeClipboardTextWithFallback } from '../../application/state/useClipboardBackend';
 import { resolveSelectionOverlayPosition } from './useTerminalEffects';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { shouldShowSelectionAIOverlay } from './TerminalView';
@@ -165,9 +166,8 @@ function TerminalSelectionAIOverlayInner({
           const selection = getTerminalSelectionForClipboard(term, normalizeTextOnCopy);
           if (!selection) return;
           copyTimer = setTimeout(() => {
-            void navigator.clipboard.writeText(selection).catch(() => {
-              /* ignore clipboard failures */
-            });
+            if (disposed) return;
+            void writeClipboardTextWithFallback(selection);
           }, 80);
         }
       };

@@ -2685,6 +2685,57 @@ test("startSSH does not use unsaved retry passwords for sudo autofill", async ()
   assert.equal(captured?.sftpReuseOptions, undefined);
 });
 
+test("startSSH sends saved-profile sftpReuseOptions for unsaved key prompt auth only", async () => {
+  let captured: NetcattySSHOptions | undefined;
+  const terminalBackend = createMockTerminalBackend({
+    startSSHSession: async (options: NetcattySSHOptions) => {
+      captured = options;
+      return "ssh-session";
+    },
+  });
+  const ctx = createStarterContext({
+    host: {
+      id: "host-1",
+      label: "Target",
+      hostname: "target.example.test",
+      username: "alice",
+      authMethod: "auto",
+    },
+    keys: [{
+      id: "key-1",
+      name: "Key",
+      privateKey: "plain-private-key",
+      publicKey: "",
+      source: "embedded",
+    }],
+    pendingAuthRef: {
+      current: {
+        authMethod: "key",
+        username: "alice",
+        keyId: "key-1",
+        savedToHost: false,
+      },
+    },
+    terminalBackend,
+  });
+
+  await createTerminalSessionStarters(ctx as never).startSSH(createTermStub() as never);
+  assert.equal(captured?.authMethod, "key");
+  assert.equal(captured?.keyId, "key-1");
+  assert.equal(captured?.sftpReuseOptions?.hostId, "host-1");
+  assert.equal(captured?.sftpReuseOptions?.authMethod, "auto");
+
+  ctx.pendingAuthRef.current = {
+    authMethod: "key",
+    username: "alice",
+    keyId: "key-1",
+    savedToHost: true,
+  };
+  captured = undefined;
+  await createTerminalSessionStarters(ctx as never).startSSH(createTermStub() as never);
+  assert.equal(captured?.sftpReuseOptions, undefined);
+});
+
 test("startSSH uses pending saved auth for sudo autofill on the first saved connection", async () => {
   let onData: ((data: string) => void) | null = null;
   const sent: string[] = [];

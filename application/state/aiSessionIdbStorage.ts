@@ -54,6 +54,7 @@ export const AI_SESSIONS_META_MIGRATION_KEY = 'migrationCompleted';
 
 /** Cross-window change notification (replaces the localStorage `storage` event for sessions). */
 const AI_SESSIONS_IDB_CHANGE_CHANNEL = 'netcatty_ai_sessions_changed';
+const AI_SESSIONS_LOCAL_CHANGE = 'netcatty:ai-sessions-local-change';
 
 export function isIndexedDbAvailable(): boolean {
   return typeof indexedDB !== 'undefined' && indexedDB !== null;
@@ -216,10 +217,14 @@ async function readSingleSessionGuarded(
   database: IDBDatabase,
   id: string,
   recoveryRef: { state: AiSessionsIdbRecoveryState },
-): Promise<{ ok: true; session: AISession | undefined } | { ok: false }> {
+  mode: 'readonly' | 'readwrite' = 'readonly',
+): Promise<{ ok: true; session: AISession | undefined; store: IDBObjectStore; done: Promise<void> } | { ok: false }> {
   // Open the transaction before recording the crash breadcrumb so a closed-DB
   // InvalidStateError is never misclassified as an unreadable record.
-  const transaction = database.transaction(AI_SESSIONS_IDB_SESSION_STORE, 'readonly');
+  const transaction = database.transaction(AI_SESSIONS_IDB_SESSION_STORE, mode);
+  const done = transactionDone(transaction).catch((error) => {
+    console.warn('[AIState] Session transaction failed:', error);
+  });
   const store = transaction.objectStore(AI_SESSIONS_IDB_SESSION_STORE);
 
   recoveryRef.state = beginPendingSessionRead(recoveryRef.state, id);
@@ -229,7 +234,7 @@ async function readSingleSessionGuarded(
     const record = await requestToPromise(store.get(id) as IDBRequest<AISession | undefined>);
     recoveryRef.state = clearPendingSessionRead(recoveryRef.state, id);
     writeAiSessionsIdbRecoveryState(recoveryRef.state);
-    return { ok: true, session: record };
+    return { ok: true, session: record, store, done };
   } catch (error) {
     recoveryRef.state = quarantineSessionId(recoveryRef.state, id);
     writeAiSessionsIdbRecoveryState(recoveryRef.state);
@@ -245,12 +250,12 @@ export async function idbGetAllSessions(db?: IDBDatabase): Promise<AISession[]> 
     const { recoveryRef, quarantinedSet } = prepareRecoveryForKeys(keys);
 
     const sessions: AISession[] = [];
-    const sanitizedToPersist: AISession[] = [];
+    let sanitizedCount = 0;
     let strippedAttachmentsTotal = 0;
 
     for (const id of keys) {
       if (quarantinedSet.has(id)) continue;
-      const result = await readSingleSessionGuarded(database, id, recoveryRef);
+      const result = await readSingleSessionGuarded(database, id, recoveryRef, 'readwrite');
       if (!result.ok) {
         quarantinedSet.add(id);
         continue;
@@ -259,18 +264,25 @@ export async function idbGetAllSessions(db?: IDBDatabase): Promise<AISession[]> 
       const sanitized = sanitizeOversizedSessionAttachments(result.session);
       sessions.push(sanitized.session);
       if (sanitized.changed) {
-        sanitizedToPersist.push(sanitized.session);
+        // Keep the write in the same transaction as the read so a later edit or deletion wins.
+        try {
+          result.store.put(sanitized.session);
+          await result.done;
+        } catch (error) {
+          console.warn('[AIState] Failed to persist sanitized AI session:', error);
+        }
+        sanitizedCount++;
         strippedAttachmentsTotal += sanitized.strippedAttachmentCount;
       }
     }
 
-    if (sanitizedToPersist.length > 0) {
+    if (sanitizedCount > 0) {
       console.warn(
-        `[AIState] Stripped ${strippedAttachmentsTotal} oversized legacy attachment(s) across ${sanitizedToPersist.length} AI session(s).`,
+        `[AIState] Stripped ${strippedAttachmentsTotal} oversized legacy attachment(s) across ${sanitizedCount} AI session(s).`,
       );
-      await idbPutSessions(database, sanitizedToPersist).catch((error) => {
-        console.warn('[AIState] Failed to persist sanitized AI sessions:', error);
-      });
+      // Hydration can persist its snapshot again. Exclude chats deleted during the scan.
+      const remainingIds = new Set(await idbGetAllSessionKeys(database));
+      return sessions.filter(session => remainingIds.has(session.id));
     }
 
     return sessions;
@@ -426,11 +438,18 @@ function getChangeChannel(): BroadcastChannel | null {
 }
 
 /** Announce a session-store change to OTHER windows (never the sender). */
-export function publishAiSessionsIdbChange(): void {
+export function publishAiSessionsIdbChange(localEdit = false): void {
   try {
-    getChangeChannel()?.postMessage(Date.now());
+    getChangeChannel()?.postMessage({ localEdit });
   } catch {
     // Notification is best-effort; the write itself already succeeded.
+  }
+  if (localEdit && typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent?.(new (window.Event ?? Event)(AI_SESSIONS_LOCAL_CHANGE));
+    } catch {
+      // A notification failure does not roll back the persisted record.
+    }
   }
 }
 
@@ -440,6 +459,19 @@ export function subscribeAiSessionsIdbChange(listener: () => void): () => void {
   const handler = () => listener();
   channel.addEventListener('message', handler);
   return () => channel.removeEventListener('message', handler);
+}
+
+export function subscribeLocalAiSessionChanges(listener: () => void): () => void {
+  const channel = getChangeChannel();
+  const onPeerChange = (event: MessageEvent) => {
+    if (event.data?.localEdit === true) listener();
+  };
+  channel?.addEventListener('message', onPeerChange);
+  window.addEventListener(AI_SESSIONS_LOCAL_CHANGE, listener);
+  return () => {
+    channel?.removeEventListener('message', onPeerChange);
+    window.removeEventListener(AI_SESSIONS_LOCAL_CHANGE, listener);
+  };
 }
 
 // ── Boot load + one-release legacy migration ──

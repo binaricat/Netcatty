@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ModelMessage } from 'ai';
 import { prepareTurnContext, prepareStepContext } from './contextManager.ts';
+import { computeCompactionThreshold, computeTotalInputTokens } from './contextBudget.ts';
 import { TraceStore } from './traceStore.ts';
 import { ToolOutputStore } from './toolOutputStore.ts';
 import { createInitialCattyRuntimeContext } from './cattyRuntimeContext.ts';
@@ -362,6 +363,82 @@ test('prepareTurnContext calls summarize when over dynamic threshold', async () 
   assert.equal(summarizeCalls, 1);
   assert.equal(prepared.trace?.didLlmSummarize, true);
   assert.match(JSON.stringify(prepared.messages), /summary of earlier work/);
+});
+
+test('a fresh summary survives reinjection and step zero when long replies fill the recent tail', async () => {
+  const goal = 'Write a chaptered guide to tides.';
+  const messages: ModelMessage[] = [{ role: 'user', content: goal }];
+  for (let i = 0; i < 5; i++) {
+    messages.push({ role: 'assistant', content: 'a long paragraph about waves. '.repeat(50) });
+    messages.push({ role: 'user', content: 'continue' });
+  }
+  const budget = { contextWindow: 10_000, reservedTokens: 3_400, providerId: 'openai' };
+  const turn = await prepareTurnContext({
+    ...budget, messages, backend: 'catty', trigger: 'pre-turn',
+    reinjection: { userGoal: 'continue' },
+    summarize: async (head) => {
+      assert.deepEqual(head, [messages[0]]);
+      return goal;
+    },
+  });
+  const step = await prepareStepContext({
+    ...budget, messages: turn.messages, stepNumber: 0, sessionId: 'chat-tides',
+    runtimeContext: createInitialCattyRuntimeContext({
+      chatSessionId: 'chat-tides', turnId: 'turn-6', permissionMode: 'confirm', scopeType: 'global',
+    }),
+  });
+
+  assert.equal(turn.trace?.didLlmSummarize, true);
+  assert.ok(step.messages.some(message => String(message.content).includes(goal)));
+  assert.deepEqual(step.messages.at(-1), messages.at(-1));
+  assert.ok(computeTotalInputTokens({ ...budget, messages: step.messages }) < computeCompactionThreshold(budget));
+});
+
+function noteComparisonExchange(): ModelMessage[] {
+  const exchange: ModelMessage[] = [{ role: 'user', content: 'Compare these notes. '.repeat(60) }];
+  for (const toolCallId of ['a', 'b']) {
+    const call = { toolCallId, toolName: 'vault_notes_get' };
+    exchange.push(
+      { role: 'assistant', content: [{ type: 'tool-call', ...call, input: {} }] },
+      { role: 'tool', content: [{ type: 'tool-result', ...call, output: { type: 'text', value: 'note' } }] },
+    );
+  }
+  return exchange;
+}
+
+test('trimming an earlier request does not leave its later tool calls or reply after the summary', async () => {
+  const recent: ModelMessage[] = [
+    ...noteComparisonExchange(),
+    { role: 'assistant', content: 'The notes match.' },
+    { role: 'user', content: 'Continue writing.' },
+  ];
+  const turn = await prepareTurnContext({
+    messages: [{ role: 'user', content: 'earlier '.repeat(1_000) }, ...recent],
+    backend: 'catty', trigger: 'pre-turn', protectRecentMessages: recent.length,
+    contextWindow: 10_000, reservedTokens: 3_400,
+    reinjection: { permissionMode: 'confirm' },
+    summarize: async () => 'details '.repeat(600),
+  });
+
+  assert.match(JSON.stringify(turn.messages), /Previous conversation summary/);
+  assert.doesNotMatch(JSON.stringify(turn.messages), /vault_notes_get|The notes match/);
+  assert.deepEqual(turn.messages.at(-1), recent.at(-1));
+});
+
+test('a summary that cannot fit alongside the current tool exchange must not displace the request', async () => {
+  const budget = { contextWindow: 10_000, reservedTokens: 3_400 };
+  const exchange = noteComparisonExchange();
+  const turn = await prepareTurnContext({
+    ...budget,
+    messages: [{ role: 'user', content: 'earlier '.repeat(1_000) }, ...exchange],
+    backend: 'catty', trigger: 'pre-turn', protectRecentMessages: exchange.length,
+    reinjection: { permissionMode: 'confirm' },
+    summarize: async () => 'details '.repeat(600),
+  });
+
+  assert.equal(turn.trace?.didLlmSummarize, true);
+  assert.deepEqual(turn.messages.slice(-exchange.length), exchange);
+  assert.ok(computeTotalInputTokens({ ...budget, messages: turn.messages }) < computeCompactionThreshold(budget));
 });
 
 test('normal turn and step preparation keep user attachment parts', async () => {

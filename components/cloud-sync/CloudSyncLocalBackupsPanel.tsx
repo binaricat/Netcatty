@@ -1,15 +1,11 @@
-/**
- * CloudSyncSettings - End-to-End Encrypted Cloud Sync UI
- * 
- * Handles:
- * - Master key setup (gatekeeper screen)
- * - Provider connections (GitHub, Google, OneDrive)
- * - Sync status and conflict resolution
- */
-
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
     AlertTriangle,
+    Archive,
+    Info,
+    Lock,
+    RotateCcw,
+    SlidersHorizontal,
     Download,
     FolderOpen,
     Loader2,
@@ -36,6 +32,7 @@ import { toast } from '../ui/toast';
 
 // ============================================================================
 interface LocalBackupsPanelProps {
+    inDialog?: boolean;
     onApplyPayload: (payload: SyncPayload) => void | Promise<void>;
     /**
      * When true, the panel hides the Restore button entirely — e.g. while the
@@ -48,6 +45,7 @@ interface LocalBackupsPanelProps {
 
 export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
     onApplyPayload,
+    inDialog = false,
     restoreDisabledReason = null,
 }) => {
     const { t, resolvedLocale } = useI18n();
@@ -64,6 +62,7 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
     } = useLocalVaultBackups();
     const [showClearDialog, setShowClearDialog] = useState(false);
     const [isClearing, setIsClearing] = useState(false);
+    const [editing, setEditing] = useState(false);
     const [maxBackupsInput, setMaxBackupsInput] = useState(String(maxBackups));
     const [isSavingMaxBackups, setIsSavingMaxBackups] = useState(false);
     const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null);
@@ -73,12 +72,26 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
         (typeof backups)[number] | null
     >(null);
 
-    useEffect(() => {
+    const descriptionId = React.useId();
+    const titleRef = React.useRef<HTMLHeadingElement>(null);
+    const editRef = React.useRef<HTMLButtonElement>(null);
+    const inputRef = React.useRef<HTMLInputElement>(null);
+    const listRef = React.useRef<HTMLDivElement>(null);
+    const scrollOffset = React.useRef<number | null>(null);
+
+    const editRetention = () => {
+        if (inDialog) scrollOffset.current = listRef.current?.scrollTop ?? 0;
         setMaxBackupsInput(String(maxBackups));
-    }, [maxBackups]);
+        setEditing(true);
+    };
+
+    const closeEditor = () => setEditing(false);
 
     const formatTimestamp = (timestamp: number) =>
-        new Date(timestamp).toLocaleString(resolvedLocale || undefined);
+        new Date(timestamp).toLocaleString(resolvedLocale || undefined, {
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+        });
 
     const getReasonLabel = (reason: 'app_version_change' | 'before_restore') =>
         reason === 'app_version_change'
@@ -105,7 +118,7 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
         // in vaultBackupBridge.cjs so renderer and bridge agree.
         const parsed = Number(maxBackupsInput);
         const inRange =
-            Number.isFinite(parsed) &&
+            Number.isInteger(parsed) &&
             parsed >= MIN_LOCAL_VAULT_BACKUP_MAX_COUNT &&
             parsed <= MAX_LOCAL_VAULT_BACKUP_MAX_COUNT;
         if (!inRange || maxBackupsInput.trim() === '') {
@@ -118,7 +131,7 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
         setIsSavingMaxBackups(true);
         try {
             const next = await setMaxBackups(parsed);
-            setMaxBackupsInput(String(next));
+            closeEditor();
             toast.success(t('cloudSync.localBackups.maxSaved', { count: String(next) }));
         } catch (error) {
             toast.error(
@@ -201,196 +214,175 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
 
     const restoreAllowed = restoreDisabledReason === null && encryptionAvailable === true;
 
-    return (
-        <div className="space-y-4">
+    const populated = backups.length > 0;
+    const retentionTitle = t('cloudSync.localBackups.retentionTitle');
+    const historyTitle = t('cloudSync.localBackups.title');
+    const editor = (
+        <DialogContent
+            className="w-[calc(100vw-2rem)] max-w-[400px]"
+            overlayClassName="bg-black/30"
+            aria-describedby={descriptionId}
+            hideCloseButton={isSavingMaxBackups}
+            onOpenAutoFocus={event => {
+                event.preventDefault();
+                inputRef.current?.select();
+            }}
+        >
+            <DialogHeader className="pr-6">
+                <DialogTitle>{retentionTitle}</DialogTitle>
+                <DialogDescription>
+                    <span id={descriptionId}>{t('cloudSync.localBackups.retentionDesc')}</span>
+                </DialogDescription>
+            </DialogHeader>
+            <form className="space-y-5" noValidate onSubmit={event => {
+                event.preventDefault();
+                if (!isSavingMaxBackups) void handleSaveMaxBackups();
+            }}>
+                <div className="flex items-center gap-3">
+                    <Input ref={inputRef} aria-label={retentionTitle} type="number"
+                        min={MIN_LOCAL_VAULT_BACKUP_MAX_COUNT} max={MAX_LOCAL_VAULT_BACKUP_MAX_COUNT}
+                        step={1} value={maxBackupsInput} disabled={isSavingMaxBackups}
+                        onChange={event => setMaxBackupsInput(event.target.value)} />
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                        {MIN_LOCAL_VAULT_BACKUP_MAX_COUNT} – {MAX_LOCAL_VAULT_BACKUP_MAX_COUNT}
+                    </span>
+                </div>
+                <DialogFooter>
+                    <Button type="button" variant="outline" disabled={isSavingMaxBackups} onClick={closeEditor}>
+                        {t('common.cancel')}
+                    </Button>
+                    <Button type="submit" disabled={isSavingMaxBackups}>
+                        {isSavingMaxBackups && <Loader2 size={14} className="animate-spin" />}
+                        {t('common.save')}
+                    </Button>
+                </DialogFooter>
+            </form>
+        </DialogContent>
+    );
+
+    const retentionDialog = (
+        <Dialog open={editing} onOpenChange={open => { if (!open && !isSavingMaxBackups) closeEditor(); }}>
+            {editor}
+        </Dialog>
+    );
+    if (inDialog && editing) return retentionDialog;
+
+    const controls = (
+        <div className="flex shrink-0 flex-wrap items-center gap-1 border-t pt-3 text-muted-foreground">
+            {populated && (
+                <>
+                    <Button variant="ghost" size="icon" title={t('cloudSync.localBackups.clear')}
+                        onClick={() => setShowClearDialog(true)}
+                        disabled={isLoading || isClearing || isSavingMaxBackups || restoringBackupId !== null}
+                        className="size-8 hover:bg-destructive/10 hover:text-destructive">
+                        <Trash2 size={15} />
+                        <span className="sr-only">{t('cloudSync.localBackups.clear')}</span>
+                    </Button>
+                    <div className="mx-1 h-4 border-l" />
+                </>
+            )}
+            <Button variant="ghost" size="sm" onClick={() => void handleOpenBackupDirectory()} className="gap-1.5 text-[13px]">
+                <FolderOpen size={15} />
+                {t('settings.system.openFolder')}
+            </Button>
+            <div className="flex-1" />
+            <Button ref={editRef} variant="ghost" size="sm" className="gap-1.5 text-[13px]"
+                onClick={editRetention} disabled={isClearing || restoringBackupId !== null}>
+                <SlidersHorizontal size={15} />
+                {retentionTitle}
+            </Button>
+            <Button variant="ghost" size="icon" className="size-8" title={t('settings.system.refresh')}
+                onClick={() => void refreshBackups()} disabled={isLoading || isClearing}>
+                <RefreshCw size={15} className={cn(isLoading && 'animate-spin')} />
+                <span className="sr-only">{t('settings.system.refresh')}</span>
+            </Button>
+        </div>
+    );
+
+    const list = (
+        <div ref={listRef} className={cn('space-y-3.5', inDialog && 'min-h-0 overflow-y-auto overscroll-contain')}>
             {encryptionAvailable === false && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 space-y-2">
-                    <div className="text-sm font-medium text-amber-600 dark:text-amber-400">
+                <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-medium text-amber-700 dark:text-amber-400">
+                        <AlertTriangle size={14} />
                         {t('cloudSync.localBackups.unavailableTitle')}
                     </div>
                     <div className="text-xs text-muted-foreground">{t('cloudSync.localBackups.unavailableDesc')}</div>
                 </div>
             )}
-            <div className="rounded-lg border bg-card p-4">
-                <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-                    <div className="max-w-lg">
-                        <div className="text-sm font-medium">{t('cloudSync.localBackups.retentionTitle')}</div>
-                        <div className="text-xs text-muted-foreground mt-1">
-                            {t('cloudSync.localBackups.retentionDesc')}
-                        </div>
+            {populated ? (
+                <ul className="divide-y divide-border/60 rounded-xl border border-border/75 bg-card px-4">
+                    {backups.map(backup => (
+                        <li key={backup.id} className="flex items-center gap-3 py-[13px]">
+                            <div className="flex size-[34px] shrink-0 items-center justify-center rounded-[10px] bg-primary/10 text-primary">
+                                {backup.reason === 'before_restore' ? <RotateCcw size={17} /> : <Archive size={17} />}
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                    <time className="text-sm font-medium tabular-nums">{formatTimestamp(backup.createdAt)}</time>
+                                    <span className="rounded-[5px] bg-muted px-1.5 text-[11px] leading-[18px] text-muted-foreground">
+                                        {getReasonLabel(backup.reason)}
+                                    </span>
+                                    {backup.syncDataVersion && <span className="text-xs text-muted-foreground">v{backup.syncDataVersion}</span>}
+                                    {backup.sourceAppVersion && backup.targetAppVersion && (
+                                        <span className="text-xs text-muted-foreground">
+                                            {t('cloudSync.localBackups.versionChange', { from: backup.sourceAppVersion, to: backup.targetAppVersion })}
+                                        </span>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-1.5 text-xs leading-[17px] text-muted-foreground">
+                                    <span>
+                                        {t('cloudSync.localBackups.counts', {
+                                            hosts: String(backup.preview.hostCount),
+                                            keys: String(backup.preview.keyCount),
+                                            snippets: String(backup.preview.snippetCount),
+                                            notes: String(backup.preview.noteCount ?? 0),
+                                        })}
+                                    </span>
+                                    {(backup.preview.aiSessionCount || backup.preview.settingCount) ? (
+                                        <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>
+                                                {t('cloudSync.localBackups.aiCounts', {
+                                                    sessions: String(backup.preview.aiSessionCount ?? 0),
+                                                    settings: String(backup.preview.settingCount ?? 0),
+                                                })}
+                                            </span>
+                                        </>
+                                    ) : null}
+                                </div>
+                            </div>
+                            {restoreAllowed && (
+                                <Button size="sm" variant="outline" className="gap-1.5"
+                                    onClick={() => setPendingRestoreBackup(backup)}
+                                    disabled={restoringBackupId !== null || isClearing}>
+                                    {restoringBackupId === backup.id ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
+                                    {t('cloudSync.localBackups.restore')}
+                                </Button>
+                            )}
+                        </li>
+                    ))}
+                </ul>
+            ) : (
+                <div className="flex flex-col items-center gap-3.5 py-[34px] text-sm font-medium">
+                    <div className="flex size-[52px] items-center justify-center rounded-full bg-primary/10 text-primary">
+                        {isLoading ? <Loader2 size={24} className="animate-spin" /> : <Archive size={24} />}
                     </div>
-                    <div className="space-y-2 md:min-w-[260px] md:shrink-0">
-                        <div className="flex items-end gap-2 md:justify-end">
-                            <Input
-                                type="number"
-                                min={1}
-                                max={100}
-                                value={maxBackupsInput}
-                                onChange={(e) => setMaxBackupsInput(e.target.value)}
-                                className="w-28"
-                            />
-                            <Button
-                                variant="outline"
-                                onClick={() => void handleSaveMaxBackups()}
-                                disabled={isSavingMaxBackups || isClearing || restoringBackupId !== null}
-                                className="gap-2"
-                            >
-                                {isSavingMaxBackups && <Loader2 size={14} className="animate-spin" />}
-                                {t('common.save')}
-                            </Button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            {restoreDisabledReason !== null && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-muted-foreground">
-                    <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 mb-1">
-                        <AlertTriangle size={14} />
-                        <span className="font-medium">
-                            {t('cloudSync.localBackups.lockedTitle')}
-                        </span>
-                    </div>
-                    {t('cloudSync.localBackups.lockedDesc')}
+                    {!isLoading && t('cloudSync.localBackups.empty')}
                 </div>
             )}
+        </div>
+    );
 
-            <div className="rounded-lg border bg-card p-4 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                        <div className="text-sm font-medium">{t('cloudSync.localBackups.title')}</div>
-                        <div className="text-xs text-muted-foreground mt-1">
-                            {t('cloudSync.localBackups.desc')}
-                        </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void refreshBackups()}
-                            disabled={isLoading || isClearing}
-                            className="gap-1"
-                        >
-                            <RefreshCw size={14} className={cn(isLoading && 'animate-spin')} />
-                            {t('settings.system.refresh')}
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void handleOpenBackupDirectory()}
-                            className="gap-1"
-                        >
-                            <FolderOpen size={14} />
-                            {t('settings.system.openFolder')}
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setShowClearDialog(true)}
-                            disabled={isLoading || isClearing || isSavingMaxBackups || restoringBackupId !== null}
-                            className="gap-1 text-destructive hover:text-destructive"
-                        >
-                            <Trash2 size={14} />
-                            {t('cloudSync.localBackups.clear')}
-                        </Button>
-                    </div>
-                </div>
+    const warning = populated && (
+        <p className="flex shrink-0 items-start gap-2 text-xs leading-[17px] text-muted-foreground">
+            <Info size={14} className="mt-0.5 shrink-0" />
+            {t('cloudSync.localBackups.folderWarning')}
+        </p>
+    );
 
-                <p className="text-xs text-muted-foreground">
-                    {t('cloudSync.localBackups.folderWarning')}
-                </p>
-
-                {backups.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-border/60 p-4 text-sm text-muted-foreground">
-                        {t('cloudSync.localBackups.empty')}
-                    </div>
-                ) : (
-                    <div className="space-y-2">
-                        {backups.map((backup) => (
-                            <div
-                                key={backup.id}
-                                className="flex items-center gap-3 rounded-lg border border-border/60 p-3"
-                            >
-                                <div className="flex-1 min-w-0">
-                                    <div className="text-sm font-medium">
-                                        {backup.syncDataVersion
-                                            ? `v${backup.syncDataVersion}`
-                                            : formatTimestamp(backup.createdAt)}
-                                    </div>
-                                    <div className="text-xs text-muted-foreground mt-1 flex items-center gap-1 flex-wrap">
-                                        <span>{getReasonLabel(backup.reason)}</span>
-                                        {backup.syncDataVersion && (
-                                            <>
-                                                <span aria-hidden="true">·</span>
-                                                <span>{formatTimestamp(backup.createdAt)}</span>
-                                            </>
-                                        )}
-                                        {backup.sourceAppVersion && backup.targetAppVersion && (
-                                            <>
-                                                <span aria-hidden="true">·</span>
-                                                <span>
-                                                    {t('cloudSync.localBackups.versionChange', {
-                                                        from: backup.sourceAppVersion,
-                                                        to: backup.targetAppVersion,
-                                                    })}
-                                                </span>
-                                            </>
-                                        )}
-                                    </div>
-                                    <div className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-1.5">
-                                        <span>
-                                            {t('cloudSync.localBackups.counts', {
-                                                hosts: String(backup.preview.hostCount),
-                                                keys: String(backup.preview.keyCount),
-                                                snippets: String(backup.preview.snippetCount),
-                                                notes: String(backup.preview.noteCount ?? 0),
-                                            })}
-                                        </span>
-                                        {(backup.preview.aiSessionCount || backup.preview.settingCount) ? (
-                                            <>
-                                                <span aria-hidden="true">·</span>
-                                                <span>
-                                                    {t('cloudSync.localBackups.aiCounts', {
-                                                        sessions: String(backup.preview.aiSessionCount ?? 0),
-                                                        settings: String(backup.preview.settingCount ?? 0),
-                                                    })}
-                                                </span>
-                                            </>
-                                        ) : null}
-                                    </div>
-                                </div>
-                                {restoreAllowed && (
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => setPendingRestoreBackup(backup)}
-                                        // Disable every row while ANY restore is in
-                                        // flight. Each restore runs a full
-                                        // `applyProtectedSyncPayload` — multiple
-                                        // localStorage writes + the apply-in-progress
-                                        // sentinel. `withRestoreBarrier` serializes
-                                        // across windows but does NOT serialize
-                                        // same-window re-entry, so two overlapping
-                                        // clicks here would interleave destructive
-                                        // writes and the second run's sentinel-clear
-                                        // could mask a still-partial first apply.
-                                        disabled={restoringBackupId !== null || isClearing}
-                                        className="gap-2"
-                                    >
-                                        {restoringBackupId === backup.id ? (
-                                            <Loader2 size={14} className="animate-spin" />
-                                        ) : (
-                                            <Download size={14} />
-                                        )}
-                                        {t('cloudSync.localBackups.restore')}
-                                    </Button>
-                                )}
-                            </div>
-                        ))}
-                    </div>
-                )}
-            </div>
-
+    const confirmations = (
+        <>
             <ConfirmDialog
                 open={showClearDialog}
                 title={t('cloudSync.localBackups.clearConfirmTitle')}
@@ -500,6 +492,62 @@ export const LocalBackupsPanel: React.FC<LocalBackupsPanelProps> = ({
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+        </>
+    );
+
+    if (inDialog) {
+        return (
+            <DialogContent
+                key="history"
+                className="flex max-h-[85vh] w-[calc(100vw-2rem)] max-w-[640px] flex-col overflow-hidden pb-4"
+                overlayClassName="bg-black/30"
+                aria-describedby={descriptionId}
+                onOpenAutoFocus={event => {
+                    event.preventDefault();
+                    if (scrollOffset.current !== null && listRef.current) {
+                        listRef.current.scrollTop = scrollOffset.current;
+                        scrollOffset.current = null;
+                        editRef.current?.focus({ preventScroll: true });
+                    } else {
+                        titleRef.current?.focus();
+                    }
+                }}
+            >
+                <DialogHeader className="shrink-0 pr-7">
+                    <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">
+                        {historyTitle}
+                        {populated && <span className="ml-2 text-base font-normal text-muted-foreground">({backups.length})</span>}
+                    </DialogTitle>
+                    <DialogDescription>
+                        {populated && restoreDisabledReason !== null ? (
+                            <span id={descriptionId} className="flex items-start gap-2 text-xs leading-[17px]">
+                                <Lock size={14} className="mt-0.5 shrink-0" />
+                                <span className="sr-only">{t('cloudSync.localBackups.lockedTitle')}</span>
+                                {t('cloudSync.localBackups.lockedDesc')}
+                            </span>
+                        ) : (
+                            <span id={descriptionId}>{t('cloudSync.localBackups.desc')}</span>
+                        )}
+                    </DialogDescription>
+                </DialogHeader>
+                {list}
+                {warning}
+                {controls}
+                {confirmations}
+            </DialogContent>
+        );
+    }
+    return (
+        <div className="space-y-3.5 rounded-lg border bg-card p-4">
+            <div>
+                <div className="text-sm font-medium">{historyTitle}</div>
+                <div className="mt-1 text-xs text-muted-foreground">{t('cloudSync.localBackups.desc')}</div>
+            </div>
+            {list}
+            {warning}
+            {controls}
+            {retentionDialog}
+            {confirmations}
         </div>
     );
 };

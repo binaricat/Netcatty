@@ -1,3 +1,4 @@
+import type { ResolvedContextWindow } from '../../../domain/aiContextWindow';
 import type { AIPermissionMode } from '../types';
 
 export interface PromptContextSnapshot {
@@ -24,6 +25,17 @@ export interface PromptContextSnapshot {
   /** Dynamic request estimate used by the Catty context meter. */
   contextWindow?: number;
   estimatedInputTokens?: number;
+  reportedInputTokens?: number;
+  /** A request still in progress. Keep its estimate in the trace only. */
+  pending?: boolean;
+  /** Uncalibrated estimate, comparable across requests even if SDK usage is missing. */
+  rawInputEstimate?: number;
+  /** Only the new reply and tool messages that this step added to history. */
+  contextDeltaTokens?: number;
+  contextWindowSource?: ResolvedContextWindow['source'];
+  providerConfigId?: string;
+  stepNumber?: number;
+  callId?: string;
   builtAt: number;
 }
 

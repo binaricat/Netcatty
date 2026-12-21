@@ -960,3 +960,91 @@ for (const startupStage of ["connection", "thread"]) {
     await runtime.cleanupChatSession("chat-privacy-race");
   });
 }
+
+test("thread/resume requests excludeTurns: true and falls back when an older Codex CLI rejects it", async () => {
+  let connection;
+  const emitter = createEmitter();
+  const runtime = new CodexAppServerRuntime({
+    connectionFactory: (options) => {
+      connection = new FakeConnection(options);
+      connection.threadId = "thread-old-cli";
+      const baseRequest = connection.request.bind(connection);
+      connection.request = async (method, params, timeoutMs, reqOpts) => {
+        if (method === "thread/resume" && params.excludeTurns === true) {
+          connection.requests.push({ method, params });
+          const error = new Error("invalid params: unknown field `excludeTurns`");
+          error.code = -32602;
+          throw error;
+        }
+        return baseRequest(method, params, timeoutMs, reqOpts);
+      };
+      return connection;
+    },
+  });
+
+  const run = runtime.runTurn({
+    requestId: "req-resume-fallback",
+    chatSessionId: "chat-resume-fallback",
+    prompt: "continue",
+    permissionMode: "confirm",
+    env: {},
+    binPath: "/bin/codex",
+    injectedMcpServers: [],
+    resumeThreadId: "thread-old-cli",
+    emitter,
+  });
+
+  await waitFor(() => connection?.requests.some((request) => request.method === "turn/start"));
+  const resumeRequests = connection.requests.filter((request) => request.method === "thread/resume");
+  assert.equal(resumeRequests.length, 2);
+  assert.equal(resumeRequests[0].params.excludeTurns, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(resumeRequests[1].params, "excludeTurns"), false);
+
+  connection.notify({
+    method: "turn/completed",
+    params: { threadId: "thread-old-cli", turn: { id: "turn-1", status: "completed", error: null } },
+  });
+  await run;
+  runtime.close();
+});
+
+test("thread/resume does not retry unrelated -32602 errors", async () => {
+  let connection;
+  const runtime = new CodexAppServerRuntime({
+    connectionFactory: (options) => {
+      connection = new FakeConnection(options);
+      connection.threadId = "thread-old-cli";
+      const baseRequest = connection.request.bind(connection);
+      connection.request = async (method, params, timeoutMs, reqOpts) => {
+        if (method === "thread/resume") {
+          connection.requests.push({ method, params });
+          const error = new Error("invalid params: missing threadId");
+          error.code = -32602;
+          throw error;
+        }
+        return baseRequest(method, params, timeoutMs, reqOpts);
+      };
+      return connection;
+    },
+  });
+
+  await assert.rejects(
+    runtime.runTurn({
+      requestId: "req-resume-invalid",
+      chatSessionId: "chat-resume-invalid",
+      prompt: "continue",
+      permissionMode: "confirm",
+      env: {},
+      binPath: "/bin/codex",
+      injectedMcpServers: [],
+      resumeThreadId: "thread-bad",
+      emitter: createEmitter(),
+    }),
+    /missing threadId/,
+  );
+  assert.equal(
+    connection.requests.filter((request) => request.method === "thread/resume").length,
+    1,
+  );
+  runtime.close();
+});

@@ -58,6 +58,7 @@ function createBridge({ sessionIds = ["ssh-1", "ssh-2", "ssh-3"], reply, refuse,
       label: `web${index + 1}`,
       protocol: "ssh",
       connected: true,
+      ...(chat === bridgeExternalChat() ? { externalMcpOwned: true } : {}),
     })),
     chat,
   );

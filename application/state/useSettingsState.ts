@@ -97,7 +97,7 @@ import {
   STORAGE_KEY_SHOW_TAB_NUMBER_BADGES,
   STORAGE_KEY_DISABLE_TERMINAL_FONT_ZOOM,
 } from '../../infrastructure/config/storageKeys';
-import { resolveDefaultUiLocale, resolveSupportedLocale } from '../../infrastructure/config/i18n';
+import { applyDocumentLocale, resolveDefaultUiLocale, resolveSupportedLocale } from '../../infrastructure/config/i18n';
 import {
   addCustomKeyBindingExtra,
   areCustomKeyBindingsEqual,
@@ -1289,7 +1289,13 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
 
     // Language
     const storedLang = readStoredString(STORAGE_KEY_UI_LANGUAGE);
-    if (storedLang) applyIncomingUiLanguage(storedLang as UILanguage);
+    if (storedLang) {
+      applyIncomingUiLanguage(storedLang as UILanguage);
+      // Restores bypass the local write path; ordinary IPC listeners must not echo this.
+      if (document.documentElement.lang !== storedLang) {
+        netcattyBridge.get()?.setLanguage?.(storedLang as UILanguage);
+      }
+    }
 
     void netcattyBridge.get()?.getAppLockSettings?.().then((next) => {
       if (next) setAppLockSettingsState(next);
@@ -1623,7 +1629,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   }, []);
 
   useLayoutEffect(() => {
-    document.documentElement.lang = uiLanguage;
+    applyDocumentLocale(document.documentElement, uiLanguage);
     const decision = shouldPersistAndBroadcastSettingChange(
       uiLanguageMutationSourceRef.current,
       persistMountedRef.current,

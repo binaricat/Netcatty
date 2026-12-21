@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { initSync, SessionBuilder, type InputTransaction, type Session } from '@netcatty/ironrdp-wasm';
 import React from 'react';
 import { I18nProvider } from '../../application/i18n/I18nProvider';
 import {
@@ -346,12 +348,15 @@ test('VncCanvasView DOM integration: focus routing, letterbox click, IME bypass 
   }
 });
 
-test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass in Remote, local IME in Local, and grab release', async () => {
+test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass in Remote, local IME in Local, and grab release', async (t) => {
   const env = installDomEnvironment();
   const mocks = installCanvasAndWsMocks(env.window);
   const renderer = await createDomRenderer(env.document);
   const handleRef = React.createRef<RemoteDesktopCanvasHandle>();
   let releaseGrabCount = 0;
+  const inputLog: string[] = [];
+  let onConnected!: () => void;
+  const connected = new Promise<void>((resolve) => { onConnected = resolve; });
 
   const renderRdp = async (overrides: Partial<React.ComponentProps<typeof RdpCanvasView>> = {}) => {
     await renderer.render(
@@ -397,11 +402,48 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
   };
 
   try {
-    await renderRdp({ keyboardGrabActive: false });
+    initSync({ module: readFileSync(new URL('../../packages/netcatty-ironrdp-wasm/ironrdp_web_bg.wasm', import.meta.url)) });
+    t.mock.method(SessionBuilder.prototype, 'connect', async () => ({
+      desktopSize: () => ({ width: 1280, height: 800, free() {} }),
+      run: () => new Promise(() => {}),
+      releaseAllInputs() {},
+      shutdown() {},
+      synchronizeLockKeys: () => inputLog.push('sync'),
+      applyInputs: (transaction: InputTransaction) => {
+        inputLog.push('input');
+        transaction.free();
+      },
+    }) as unknown as Session);
+    await renderRdp({ keyboardGrabActive: false, onConnected });
+    await runWithAct(() => connected);
     const textarea = env.document.querySelector('textarea') as HTMLTextAreaElement;
     const canvas = env.document.querySelector('canvas') as HTMLCanvasElement;
     const container = textarea.parentElement as HTMLDivElement;
     assert.ok(container && textarea && canvas);
+
+    await t.test('synchronizes lock keys before pressing, not during a drag', async () => {
+      t.mock.method(canvas, 'getBoundingClientRect', () => new env.window.DOMRect(0, 0, 1280, 800));
+      env.window.requestAnimationFrame = (callback) => env.window.setTimeout(() => callback(0), 0);
+      env.window.cancelAnimationFrame = (id) => env.window.clearTimeout(id);
+      for (const keyboardGrabActive of [false, true]) {
+        await renderRdp({ keyboardGrabActive });
+        inputLog.length = 0;
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+          bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 10, clientY: 10,
+        }));
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+          bubbles: true, buttons: 1, clientX: 30, clientY: 30,
+        }));
+        await runWithAct(() => new Promise<void>((resolve) => {
+          env.window.requestAnimationFrame(() => resolve());
+        }));
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseup', {
+          bubbles: true, cancelable: true, button: 0, clientX: 30, clientY: 30,
+        }));
+        assert.deepEqual(inputLog, ['sync', 'input', 'input', 'input'], `keyboard grab: ${keyboardGrabActive}`);
+      }
+    });
+    await renderRdp({ keyboardGrabActive: false });
 
     // Local mode defaults and canvas -> textarea redirect
     assert.equal(canvas.tabIndex, -1);
