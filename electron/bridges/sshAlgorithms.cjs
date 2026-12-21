@@ -229,7 +229,7 @@ function applyAlgorithmOverrides(algorithms, overrides) {
       const copy = list.slice();
       let filtered;
       if (key === "kex") {
-        // 用户指定的算法也需按当前运行时的实际能力过滤。
+        // Filter explicit choices by runtime support too.
         filtered = filterSupportedKex(copy);
       } else if (key === "hmac") {
         filtered = filterRuntimeUnsupportedHmac(copy);

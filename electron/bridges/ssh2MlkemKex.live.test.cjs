@@ -28,7 +28,7 @@ function detectOpenSshMlkemSkip() {
       return `local OpenSSH does not support ${MLKEM_KEX}`;
     }
   } catch (error) {
-    if (error.code === "ENOENT") return "缺少 OpenSSH 客户端";
+    if (error.code === "ENOENT") return "OpenSSH client unavailable";
     throw error;
   }
   return false;
@@ -64,7 +64,7 @@ async function waitForPort(port, getLog) {
 }
 
 test("live OpenSSH sshd PQC-only (mlkem768x25519-sha256) interop, exec, and rekey", {
-  skip: openSshSkip || (!fs.existsSync(SSHD_PATH) && "缺少 OpenSSH 服务端"),
+  skip: openSshSkip || (!fs.existsSync(SSHD_PATH) && "OpenSSH server unavailable"),
   timeout: 30000,
 }, async (t) => {
   const workspace = createManagedTempDirectory("ssh-interop");
@@ -109,7 +109,7 @@ test("live OpenSSH sshd PQC-only (mlkem768x25519-sha256) interop, exec, and reke
   const username = os.userInfo().username;
   const privateKey = fs.readFileSync(userKey);
 
-  // 覆盖默认协商和显式指定算法两种入口。
+  // Exercise default negotiation and explicit selection.
   for (let i = 1; i <= 8; i += 1) {
     const algorithms = i <= 4
       ? buildAlgorithms(false)

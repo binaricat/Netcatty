@@ -80,7 +80,7 @@ test("SUPPORTED_ALGORITHMS_BY_CATEGORY only lists algorithms ssh2 will actually 
     const ssh2Supported = SSH2_SUPPORTED_BY_CATEGORY[category];
     assert.ok(ssh2Supported, `unexpected category ${category}`);
     for (const algo of SUPPORTED_ALGORITHMS_BY_CATEGORY[category]) {
-      // 连接时由 sshAlgorithms 按当前运行时支持的算法过滤。
+      // sshAlgorithms filters by runtime support at connection time.
       if (category === "kex" && algo === "mlkem768x25519-sha256" && !ssh2Constants.mlkem768Supported) {
         continue;
       }

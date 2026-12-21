@@ -113,7 +113,7 @@ test("ssh2 constants expose hybrid KEX opcodes and runtime-gated mlkem768x25519-
 });
 
 test("MLKEM768X25519Exchange client init size and raw string K derivation (never mpint)", { skip: mlkemSkip }, () => {
-  // 覆盖首字节最高位为 1 时的 SSH 字符串编码。
+  // Cover SSH string encoding with the high bit set.
   let sawHighBit = false;
   for (let attempt = 0; attempt < 32; attempt += 1) {
     const { protocol, writtenPackets } = createHarnessProtocol({ isServer: false });

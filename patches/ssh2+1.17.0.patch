@@ -919,7 +919,7 @@ index ad77592..4ff49a3 100644
    DEFAULT_KEX.unshift('curve25519-sha256@libssh.org');
  }
 +if (mlkem768Supported) {
-+  // 仅在运行时支持时优先使用 RFC 10042 的混合密钥交换。
++  // Prefer the RFC 10042 hybrid exchange only when supported.
 +  DEFAULT_KEX.unshift('mlkem768x25519-sha256');
 +}
  const SUPPORTED_KEX = DEFAULT_KEX.concat([
@@ -1208,7 +1208,7 @@ index 811e631..c2ded29 100644
  const GEX_MIN_BITS = 2048; // RFC 8270
  const GEX_MAX_BITS = 8192; // RFC 8270
  
-+// RFC 10042 第 2.3.3 节规定的混合密钥交换参数。
++// Hybrid exchange parameters from RFC 10042 section 2.3.3.
 +const MLKEM768_SPKI_HEADER = Buffer.from(
 +  '308204b2300b0609608648016503040402038204a100',
 +  'hex'
@@ -1441,7 +1441,7 @@ index 811e631..c2ded29 100644
 +      return this._public;
 +    }
 +    convertPublicKey(key) {
-+      // C_INIT 和 S_REPLY 保留原始定长字节串。
++      // Keep the original fixed-width C_INIT and S_REPLY bytes.
 +      return key;
 +    }
 +    computeSecret(otherPublicKey) {
@@ -1542,8 +1542,8 @@ index 811e631..c2ded29 100644
 +          }
 +        }
 +
-+        // RFC 10042 第 2.4、2.5 节要求保留两个输入的固定长度，
-+        // 并将最终的 K 按 SSH string 编码。
++        // RFC 10042 sections 2.4 and 2.5 preserve both input widths
++        // and encode K as an SSH string.
 +        return createHash(this.hashName)
 +          .update(mlkemSS)
 +          .update(x25519SS)
