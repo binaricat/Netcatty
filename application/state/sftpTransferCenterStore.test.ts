@@ -1959,10 +1959,12 @@ test("恢复后取消传输只清理对应目标的暂存目录", async (t) => {
   };
   t.mock.method(netcattyBridge, "get", () => bridge);
   const store = createSftpTransferCenterStore();
-  const folders = ["local", "remote", "mismatch"].map((id) => ({
+  const folders = ["local", "remote", "mismatch", "pane", "offlinePane"].map((id) => ({
     ...makeTask(id, "interrupted"),
     isDirectory: true, reconnectRequired: true,
-    targetConnectionId: id === "remote" ? "offline" : "local",
+    targetConnectionId: id === "remote" ? "offline"
+      : id === "pane" || id === "offlinePane" ? "right-1f85" : "local",
+    targetIsLocal: id === "pane" ? true : undefined,
     targetPath: "/target/docs",
     stagedTargetPath: id === "mismatch" ? "/target/other" : `/target/docs.netcatty-${id}.part`,
   }));
@@ -1971,7 +1973,9 @@ test("恢复后取消传输只清理对应目标的暂存目录", async (t) => {
   assert.equal(cleaned.get("local"), "/target/docs.netcatty-local.part");
   assert.equal(cleaned.get("remote"), undefined);
   assert.equal(cleaned.get("mismatch"), undefined);
-  assert.equal(cleaned.size, 3);
+  assert.equal(cleaned.get("pane"), "/target/docs.netcatty-pane.part");
+  assert.equal(cleaned.get("offlinePane"), undefined);
+  assert.equal(cleaned.size, 5);
 });
 
 test("failed rows may reopen via publishOwner for same-id checkpoint resume", () => {

@@ -1698,6 +1698,7 @@ export const useSftpTransfers = ({
             targetPath: nextTargetPath,
             sourceConnectionId,
             targetConnectionId: targetPane.connection!.id,
+            targetIsLocal,
             sourceHostId: sourcePane.connection!.isLocal ? undefined : sourcePane.connection!.hostId,
             sourceHostLabel: sourcePane.connection!.isLocal ? "Local" : sourcePane.connection!.hostLabel,
             targetHostId: targetIsLocal ? undefined : targetPane.connection!.hostId,
@@ -1739,6 +1740,7 @@ export const useSftpTransfers = ({
           targetPath: nextTargetPath,
           sourceConnectionId,
           targetConnectionId: targetPane.connection!.id,
+          targetIsLocal,
           sourceHostId: sourcePane.connection!.isLocal ? undefined : sourcePane.connection!.hostId,
           sourceHostLabel: sourcePane.connection!.isLocal ? "Local" : sourcePane.connection!.hostLabel,
           targetHostId: targetPane.connection!.isLocal ? undefined : targetPane.connection!.hostId,
@@ -2551,6 +2553,7 @@ export const useSftpTransfers = ({
       ...task,
       ownerId,
       sourceConnectionId: panes.sourcePane.connection.id,
+      targetIsLocal: panes.targetPane.connection.isLocal,
       targetConnectionId: panes.targetPane.connection.isLocal
         ? (task.targetConnectionId === "local" ? "local" : panes.targetPane.connection.id)
         : panes.targetPane.connection.id,
