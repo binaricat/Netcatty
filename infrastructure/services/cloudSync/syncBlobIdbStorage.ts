@@ -276,6 +276,124 @@ export function idbDeleteSyncBlobs(keys: readonly string[]): Promise<void> {
   });
 }
 
+export function idbListSyncBlobKeysByPrefix(prefix: string): Promise<string[]> {
+  return enqueueIdbOp(async () => {
+    const db = await openSyncBlobIdb();
+    try {
+      const tx = db.transaction(SYNC_BLOB_IDB_STORE_NAME, 'readonly');
+      const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
+      const allKeys = await requestToPromise(store.getAllKeys());
+      return allKeys
+        .map((k) => String(k))
+        .filter((k) => k.startsWith(prefix));
+    } catch (error) {
+      forgetSyncBlobIdb();
+      throw error;
+    }
+  });
+}
+
+/**
+ * Atomically write a batch of sync blobs in a single IndexedDB readwrite
+ * transaction. Entries with `ifAbsent: true` are only written when no record
+ * currently exists at `key`, enabling race-free content-addressed sharing.
+ */
+export function idbPutSyncBlobsAtomic(
+  entries: readonly { key: string; value: string; ifAbsent?: boolean }[],
+): Promise<void> {
+  if (entries.length === 0) return Promise.resolve();
+  return enqueueIdbOp(async () => {
+    const db = await openSyncBlobIdb();
+    try {
+      const tx = db.transaction(SYNC_BLOB_IDB_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
+      for (const entry of entries) {
+        if (entry.ifAbsent) {
+          const read = store.get(entry.key) as IDBRequest<SyncBlobRecord | undefined>;
+          read.onsuccess = () => {
+            if (read.result === undefined) {
+              store.put({ key: entry.key, value: entry.value } satisfies SyncBlobRecord);
+            }
+          };
+        } else {
+          store.put({ key: entry.key, value: entry.value } satisfies SyncBlobRecord);
+        }
+      }
+      await transactionDone(tx);
+    } catch (error) {
+      forgetSyncBlobIdb();
+      throw error;
+    }
+  });
+}
+
+/**
+ * Atomically prune content-addressed blobs under `contentPrefix` that are not
+ * referenced by any live pointer record under `pointerPrefix` (or listed in
+ * `protectKeys`). Runs inside a single IndexedDB readwrite transaction so
+ * concurrent multi-window writes cannot race with garbage collection.
+ */
+export function idbPruneUnreferencedBlobs(options: {
+  pointerPrefix: string;
+  contentPrefix: string;
+  extractReferencedKey: (pointerValue: string) => string | null;
+  protectKeys?: readonly string[];
+}): Promise<string[]> {
+  const { pointerPrefix, contentPrefix, extractReferencedKey, protectKeys = [] } = options;
+  return enqueueIdbOp(async () => {
+    const db = await openSyncBlobIdb();
+    try {
+      const tx = db.transaction(SYNC_BLOB_IDB_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
+      const deleted: string[] = [];
+      const keysReq = store.getAllKeys();
+      keysReq.onsuccess = () => {
+        const allKeys = (keysReq.result ?? []).map((k) => String(k));
+        const contentKeys = allKeys.filter((k) => k.startsWith(contentPrefix));
+        if (contentKeys.length === 0) return;
+
+        const pointerKeys = allKeys.filter((k) => k.startsWith(pointerPrefix));
+        const referenced = new Set<string>(protectKeys);
+        if (pointerKeys.length === 0) {
+          for (const contentKey of contentKeys) {
+            if (!referenced.has(contentKey)) {
+              store.delete(contentKey);
+              deleted.push(contentKey);
+            }
+          }
+          return;
+        }
+
+        let remainingReads = pointerKeys.length;
+        for (const pointerKey of pointerKeys) {
+          const getReq = store.get(pointerKey) as IDBRequest<SyncBlobRecord | undefined>;
+          getReq.onsuccess = () => {
+            const val = getReq.result?.value;
+            if (typeof val === 'string') {
+              const refKey = extractReferencedKey(val);
+              if (refKey) referenced.add(refKey);
+            }
+            remainingReads -= 1;
+            if (remainingReads === 0) {
+              for (const contentKey of contentKeys) {
+                if (!referenced.has(contentKey)) {
+                  store.delete(contentKey);
+                  deleted.push(contentKey);
+                }
+              }
+            }
+          };
+        }
+      };
+      await transactionDone(tx);
+      return deleted;
+    } catch (error) {
+      forgetSyncBlobIdb();
+      throw error;
+    }
+  });
+}
+
 /**
  * Best-effort deletion for fire-and-forget clear paths (e.g. resetLocalVersion,
  * disconnect, cross-window credential change). Returns a Promise that never

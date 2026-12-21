@@ -20,10 +20,96 @@ import {
   commitSyncBaseline,
   idbDeleteSyncBlobs,
   idbGetSyncBlob,
+  idbListSyncBlobKeysByPrefix,
+  idbPruneUnreferencedBlobs,
   idbPutSyncBlob,
+  idbPutSyncBlobsAtomic,
   idbPutSyncBlobIfAbsent,
   isSyncBlobIdbAvailable,
 } from './syncBlobIdbStorage';
+
+export const CONVERGENT_BASELINE_CONTENT_KEY_PREFIX = 'netcatty_convergent_sync_baseline_content_v2_';
+const CONVERGENT_BASELINE_POINTER_PREFIX = `${SYNC_STORAGE_KEYS.CONVERGENT_PROVIDER_BASELINE}_`;
+
+interface ConvergentBaselineRefEnvelope {
+  __netcattyContentRef: 1;
+  contentHash: string;
+  meta: string;
+}
+
+interface ConvergentBaselineMetaV2 {
+  schemaVersion: 2;
+  provider: CloudProvider;
+  remoteVersion: number;
+  remoteUpdatedAt: number;
+  savedAt: number;
+}
+
+interface ConvergentBaselineContentV2 {
+  materializedPayload: ConvergentProviderBaselineV2['materializedPayload'];
+  state: ConvergentProviderBaselineV2['state'];
+}
+
+export function convergentBaselineContentKey(contentHash: string): string {
+  return `${CONVERGENT_BASELINE_CONTENT_KEY_PREFIX}${contentHash}`;
+}
+
+function parseConvergentBaselineRefEnvelope(raw: string): ConvergentBaselineRefEnvelope | null {
+  if (!raw || raw[0] !== '{') return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ConvergentBaselineRefEnvelope>;
+    if (
+      parsed
+      && parsed.__netcattyContentRef === 1
+      && typeof parsed.contentHash === 'string'
+      && /^[0-9a-f]{64}$/.test(parsed.contentHash)
+      && typeof parsed.meta === 'string'
+      && parsed.meta.length > 0
+    ) {
+      return {
+        __netcattyContentRef: 1,
+        contentHash: parsed.contentHash,
+        meta: parsed.meta,
+      };
+    }
+  } catch {
+    // Legacy inline records are raw Base64 ciphertext strings.
+  }
+  return null;
+}
+
+async function computeBaselineContentHash(content: ConvergentBaselineContentV2): Promise<string | null> {
+  if (!globalThis.crypto?.subtle) return null;
+  const bytes = new TextEncoder().encode(JSON.stringify(content));
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Best-effort garbage collection of shared convergent baseline content blobs
+ * that are no longer referenced by any provider baseline pointer in IndexedDB.
+ */
+export async function pruneUnreferencedConvergentBaselineContents(
+  protectContentKeys?: readonly string[],
+): Promise<string[]> {
+  if (!isSyncBlobIdbAvailable()) return [];
+  try {
+    return await idbPruneUnreferencedBlobs({
+      pointerPrefix: CONVERGENT_BASELINE_POINTER_PREFIX,
+      contentPrefix: CONVERGENT_BASELINE_CONTENT_KEY_PREFIX,
+      extractReferencedKey: (pointerValue) => {
+        const ref = parseConvergentBaselineRefEnvelope(pointerValue);
+        return ref ? convergentBaselineContentKey(ref.contentHash) : null;
+      },
+      protectKeys: protectContentKeys,
+    });
+  } catch (error) {
+    console.warn('[CloudSyncManager] Failed to prune unreferenced convergent baseline blobs', error);
+    return [];
+  }
+}
 
 /** Built-ins plus any dynamic plugin providers currently in manager state. */
 function listedProviders(manager: any): CloudProvider[] {
@@ -483,6 +569,25 @@ function decodeConvergentBaseline(
   provider: CloudProvider,
 ): DecodeConvergentRecord<ConvergentProviderBaselineV2> {
   return async (encoded, key) => {
+    const ref = parseConvergentBaselineRefEnvelope(encoded);
+    if (ref) {
+      const meta = await decryptLocalStorageValue<ConvergentBaselineMetaV2>(ref.meta, key);
+      if (meta?.schemaVersion !== 2 || meta.provider !== provider) {
+        throw new Error(`Convergent baseline for ${provider} has an unsupported schema`);
+      }
+      const contentEncoded = await idbGetSyncBlob(convergentBaselineContentKey(ref.contentHash));
+      if (contentEncoded === null) {
+        throw new Error(`Missing shared convergent baseline content blob for ${provider}`);
+      }
+      const content = await decryptLocalStorageValue<ConvergentBaselineContentV2>(contentEncoded, key);
+      assertValidConvergentSyncState(content.state);
+      return {
+        ...meta,
+        materializedPayload: stripConvergentSyncEnvelope(content.materializedPayload),
+        state: canonicalizeConvergentSyncState(content.state),
+      };
+    }
+
     const baseline = await decryptLocalStorageValue<ConvergentProviderBaselineV2>(encoded, key);
     if (baseline?.schemaVersion !== 2 || baseline.provider !== provider) {
       throw new Error(`Convergent baseline for ${provider} has an unsupported schema`);
@@ -508,12 +613,63 @@ export async function saveConvergentProviderBaselineImpl(
     materializedPayload: stripConvergentSyncEnvelope(baseline.materializedPayload),
     state: canonicalizeConvergentSyncState(baseline.state),
   };
+  const encryptionKey = requireLocalEncryptionKey(this);
+  const storageKey = this.convergentProviderBaselineKey(baseline.provider);
+
   if (isSyncBlobIdbAvailable()) {
     const identity = await providerIdentityHash(this, baseline.provider, options?.resourceId);
+    const content: ConvergentBaselineContentV2 = {
+      materializedPayload: normalized.materializedPayload,
+      state: normalized.state,
+    };
+    const contentHash = await computeBaselineContentHash(content);
+    if (contentHash) {
+      const contentKey = convergentBaselineContentKey(contentHash);
+      const existingContent = await idbGetSyncBlob(contentKey);
+      const meta: ConvergentBaselineMetaV2 = {
+        schemaVersion: 2,
+        provider: normalized.provider,
+        remoteVersion: normalized.remoteVersion,
+        remoteUpdatedAt: normalized.remoteUpdatedAt,
+        savedAt: normalized.savedAt,
+      };
+      const encryptedMeta = await encryptLocalStorageValue(meta, encryptionKey);
+      const pointerValue = JSON.stringify({
+        __netcattyContentRef: 1,
+        contentHash,
+        meta: encryptedMeta,
+      } satisfies ConvergentBaselineRefEnvelope);
+
+      const batch: { key: string; value: string; ifAbsent?: boolean }[] = [];
+      if (identity) {
+        batch.push({
+          key: convergentProviderBaselineIdentityKey(baseline.provider),
+          value: identity,
+        });
+      }
+      if (existingContent === null) {
+        batch.push({
+          key: contentKey,
+          value: await encryptLocalStorageValue(content, encryptionKey),
+          ifAbsent: true,
+        });
+      }
+      batch.push({ key: storageKey, value: pointerValue });
+
+      // Commit identity, shared content blob (when absent), and provider
+      // pointer atomically in one IDB transaction so concurrent GC can never
+      // observe an unreferenced content blob.
+      await idbPutSyncBlobsAtomic(batch);
+      try {
+        this.removeFromStorage(storageKey);
+      } catch {
+        // Ignore legacy cleanup errors after durable IDB write succeeded.
+      }
+      await pruneUnreferencedConvergentBaselineContents([contentKey]);
+      return;
+    }
+
     if (identity) {
-      // Stamp the connection before the baseline so a later bucket/account
-      // change can invalidate this trust anchor even if the released client
-      // changed it and could only clear localStorage.
       await idbPutSyncBlob(
         convergentProviderBaselineIdentityKey(baseline.provider),
         identity,
@@ -523,8 +679,8 @@ export async function saveConvergentProviderBaselineImpl(
   }
   await saveEncryptedConvergentRecord(
     this,
-    this.convergentProviderBaselineKey(baseline.provider),
-    await encryptLocalStorageValue(normalized, requireLocalEncryptionKey(this)),
+    storageKey,
+    await encryptLocalStorageValue(normalized, encryptionKey),
     {
       idbLabel: `convergent baseline for ${baseline.provider}`,
       localErrorMessage: `Unable to persist convergent baseline for ${baseline.provider}`,
@@ -570,6 +726,7 @@ export async function loadConvergentProviderBaselineImpl(
       // its data with the new bucket/account.
       try {
         await idbDeleteSyncBlobs([storageKey, identityKey]);
+        await pruneUnreferencedConvergentBaselineContents();
       } catch (deleteError) {
         console.warn(
           `[CloudSyncManager] Failed to drop stale convergent baseline for ${provider}`,
@@ -627,7 +784,8 @@ export async function clearConvergentSyncStorageImpl(
   // A confirmed downgrade must not report success while trusted v2 state can
   // still be read back, so surface IndexedDB deletion failures to the caller.
   if (isSyncBlobIdbAvailable()) {
-    await idbDeleteSyncBlobs(convergentIdbStorageKeys(this));
+    const contentKeys = await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX);
+    await idbDeleteSyncBlobs([...convergentIdbStorageKeys(this), ...contentKeys]);
   }
 }
 
@@ -711,6 +869,39 @@ export async function reencryptSyncStorageImpl(
     };
 
     if (idbEncoded !== null) {
+      const refEnvelope = parseConvergentBaselineRefEnvelope(idbEncoded);
+      if (refEnvelope) {
+        const decodedMeta = await decryptLocalStorageValue<ConvergentBaselineMetaV2>(refEnvelope.meta, oldKey);
+        const reencryptedMeta = await encryptLocalStorageValue(decodedMeta, newKey);
+        idbReplacements.set(
+          key,
+          JSON.stringify({
+            __netcattyContentRef: 1,
+            contentHash: refEnvelope.contentHash,
+            meta: reencryptedMeta,
+          } satisfies ConvergentBaselineRefEnvelope),
+        );
+        const contentKey = convergentBaselineContentKey(refEnvelope.contentHash);
+        if (!idbOriginals.has(contentKey)) {
+          const contentEncoded = await idbGetSyncBlob(contentKey);
+          if (contentEncoded === null) {
+            throw new Error(`Missing shared convergent baseline content blob: ${contentKey}`);
+          }
+          idbOriginals.set(contentKey, contentEncoded);
+          const decodedContent = await decryptLocalStorageValue<unknown>(contentEncoded, oldKey);
+          idbReplacements.set(contentKey, await encryptLocalStorageValue(decodedContent, newKey));
+        }
+        if (typeof legacyEncoded === 'string') {
+          try {
+            const legacyValue = await decryptLocalStorageValue<unknown>(legacyEncoded, oldKey);
+            localReplacements.set(key, await encryptLocalStorageValue(legacyValue, newKey));
+          } catch {
+            legacyKeysToRemove.push(key);
+          }
+        }
+        continue;
+      }
+
       let idbDecoded: { value: unknown } | null = null;
       let idbError: unknown = null;
       try {

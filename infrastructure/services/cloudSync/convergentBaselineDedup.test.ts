@@ -1,0 +1,216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { installFakeIndexedDb } from '../../../application/state/testSupport/fakeIndexedDb.ts';
+import { createConvergentSyncStateFromPayload } from '../../../domain/convergentSync/index.ts';
+import { SYNC_STORAGE_KEYS, type ConvergentProviderBaselineV2, type MasterKeyConfig, type SyncPayload } from '../../../domain/sync.ts';
+import { encryptLocalStorageValue } from './encryptedLocalStorage.ts';
+import { clearProviderMergeStateImpl } from './authMethods.ts';
+import {
+  CONVERGENT_BASELINE_CONTENT_KEY_PREFIX,
+  clearConvergentSyncStorageImpl,
+  convergentProviderBaselineKeyImpl,
+  loadConvergentProviderBaselineImpl,
+  reencryptSyncStorageImpl,
+  saveConvergentProviderBaselineImpl,
+} from './convergentSyncStorageMethods.ts';
+import {
+  idbGetSyncBlob,
+  idbListSyncBlobKeysByPrefix,
+  idbPutSyncBlob,
+  resetSyncBlobIdbForTests,
+} from './syncBlobIdbStorage.ts';
+
+function samplePayload(hostId: string, syncedAt = 1000): SyncPayload {
+  return {
+    hosts: [{
+      id: hostId,
+      label: hostId,
+      hostname: `${hostId}.example.com`,
+      port: 22,
+      username: 'root',
+      tags: [],
+      os: 'linux',
+    }],
+    keys: [],
+    identities: [],
+    proxyProfiles: [],
+    snippets: [],
+    customGroups: [],
+    snippetPackages: [],
+    portForwardingRules: [],
+    groupConfigs: [],
+    settings: undefined,
+    syncedAt,
+  };
+}
+
+async function generateAesKey(): Promise<CryptoKey> {
+  return globalThis.crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+function makeManager(key: CryptoKey, kvStore = new Map<string, unknown>()) {
+  const initialConfig = { salt: 's1', iterations: 1, verificationHash: 'v1' } as MasterKeyConfig;
+  if (!kvStore.has(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG)) {
+    kvStore.set(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, initialConfig);
+  }
+  return {
+    state: {
+      securityState: 'UNLOCKED',
+      unlockedKey: { derivedKey: key },
+      masterKeyConfig: initialConfig,
+      providers: {
+        google: { provider: 'google', status: 'connected', account: { id: 'g-1' }, resourceId: 'r-g' },
+        onedrive: { provider: 'onedrive', status: 'connected', account: { id: 'o-1' }, resourceId: 'r-o' },
+        webdav: { provider: 'webdav', status: 'connected', config: { endpoint: 'https://dav.example' } },
+      },
+    },
+    loadFromStorage: (k: string) => kvStore.get(k) ?? null,
+    saveToStorage: (k: string, v: unknown) => { kvStore.set(k, v); return true; },
+    removeFromStorage: (k: string) => { kvStore.delete(k); },
+    clearSyncAnchor: () => {},
+    syncBaseKey: (p?: string) => (p ? `netcatty_sync_base_payload_v1_${p}` : 'netcatty_sync_base_payload_v1'),
+    syncSnapshotsKey: (p?: string) => (p ? `netcatty_sync_snapshots_v1_${p}` : 'netcatty_sync_snapshots_v1'),
+    convergentProviderBaselineKey: convergentProviderBaselineKeyImpl,
+  };
+}
+
+test('multiple providers sharing identical convergent baseline state share a single IndexedDB content blob and prune on update/disconnect', async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const key = await generateAesKey();
+  const manager = makeManager(key);
+  const payload1 = samplePayload('host-1', 1000);
+  const state1 = createConvergentSyncStateFromPayload(payload1, 'dev-1', 1000);
+
+  for (const [idx, provider] of (['google', 'onedrive', 'webdav'] as const).entries()) {
+    const baseline: ConvergentProviderBaselineV2 = {
+      schemaVersion: 2,
+      provider,
+      remoteVersion: idx + 1,
+      remoteUpdatedAt: 1000 + idx,
+      savedAt: 2000 + idx,
+      materializedPayload: payload1,
+      state: state1,
+    };
+    await saveConvergentProviderBaselineImpl.call(manager as never, baseline);
+  }
+
+  // Only ONE shared content blob should exist for all 3 providers.
+  const contentKeysAfterFirstSave = await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX);
+  assert.equal(contentKeysAfterFirstSave.length, 1, '3 identical providers must share 1 content blob');
+
+  // Each provider loads back its own metadata plus the shared payload/state.
+  const loadedGoogle = await loadConvergentProviderBaselineImpl.call(manager as never, 'google');
+  const loadedOneDrive = await loadConvergentProviderBaselineImpl.call(manager as never, 'onedrive');
+  const loadedWebDav = await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav');
+  assert.equal(loadedGoogle?.remoteVersion, 1);
+  assert.equal(loadedOneDrive?.remoteVersion, 2);
+  assert.equal(loadedWebDav?.remoteVersion, 3);
+  assert.deepEqual(loadedWebDav?.materializedPayload.hosts, payload1.hosts);
+
+  // Update all 3 providers to a new payload: old content blob must be pruned.
+  const payload2 = samplePayload('host-2', 2000);
+  const state2 = createConvergentSyncStateFromPayload(payload2, 'dev-1', 2000);
+  for (const provider of ['google', 'onedrive', 'webdav'] as const) {
+    await saveConvergentProviderBaselineImpl.call(manager as never, {
+      schemaVersion: 2,
+      provider,
+      remoteVersion: 10,
+      remoteUpdatedAt: 2000,
+      savedAt: 3000,
+      materializedPayload: payload2,
+      state: state2,
+    });
+  }
+  const contentKeysAfterUpdate = await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX);
+  assert.equal(contentKeysAfterUpdate.length, 1, 'old unreferenced content blob must be garbage-collected');
+  assert.notEqual(contentKeysAfterUpdate[0], contentKeysAfterFirstSave[0]);
+
+  // Clearing one provider preserves the shared blob for the remaining two.
+  await clearProviderMergeStateImpl.call(manager as never, 'google');
+  assert.equal((await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX)).length, 1);
+  assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'onedrive'))?.materializedPayload.hosts[0].id, 'host-2');
+
+  // Clearing the remaining providers prunes the shared blob completely.
+  await clearProviderMergeStateImpl.call(manager as never, 'onedrive');
+  await clearProviderMergeStateImpl.call(manager as never, 'webdav');
+  assert.equal((await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX)).length, 0);
+});
+
+test('reencryptSyncStorageImpl rotates master key for shared convergent baseline content blobs and clearConvergentSyncStorageImpl removes them', async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const oldKey = await generateAesKey();
+  const newKey = await generateAesKey();
+  const manager = makeManager(oldKey);
+  const payload1 = samplePayload('rotated-host', 1500);
+  const state1 = createConvergentSyncStateFromPayload(payload1, 'dev-1', 1500);
+
+  for (const provider of ['google', 'webdav'] as const) {
+    await saveConvergentProviderBaselineImpl.call(manager as never, {
+      schemaVersion: 2,
+      provider,
+      remoteVersion: 4,
+      remoteUpdatedAt: 1500,
+      savedAt: 2500,
+      materializedPayload: payload1,
+      state: state1,
+    });
+  }
+
+  const newConfig = { salt: 's2', iterations: 1, verificationHash: 'v2' } as MasterKeyConfig;
+  await reencryptSyncStorageImpl.call(manager as never, oldKey, newKey, newConfig);
+  manager.state.unlockedKey = { derivedKey: newKey };
+  manager.state.masterKeyConfig = newConfig;
+
+  assert.equal((await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX)).length, 1);
+  const loadedWebDav = await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav');
+  assert.equal(loadedWebDav?.materializedPayload.hosts[0].id, 'rotated-host');
+
+  await clearConvergentSyncStorageImpl.call(manager as never, true);
+  assert.equal((await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX)).length, 0);
+});
+
+test('loadConvergentProviderBaselineImpl remains backward-compatible with legacy inline encrypted baselines', async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const key = await generateAesKey();
+  const manager = makeManager(key);
+  const payload1 = samplePayload('legacy-inline-host', 1200);
+  const state1 = createConvergentSyncStateFromPayload(payload1, 'dev-1', 1200);
+  const legacyInline: ConvergentProviderBaselineV2 = {
+    schemaVersion: 2,
+    provider: 'webdav',
+    remoteVersion: 5,
+    remoteUpdatedAt: 1200,
+    savedAt: 2200,
+    materializedPayload: payload1,
+    state: state1,
+  };
+
+  // Write legacy inline ciphertext directly (pre-dedup format) alongside valid identity.
+  await saveConvergentProviderBaselineImpl.call(manager as never, legacyInline);
+  const baselineKey = manager.convergentProviderBaselineKey('webdav');
+  await idbPutSyncBlob(baselineKey, await encryptLocalStorageValue(legacyInline, key));
+  assert.ok((await idbGetSyncBlob(baselineKey)) !== null);
+
+  const loaded = await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav');
+  assert.equal(loaded?.remoteVersion, 5);
+  assert.equal(loaded?.materializedPayload.hosts[0].id, 'legacy-inline-host');
+});
