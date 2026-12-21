@@ -51,8 +51,19 @@ test('buildUIElementSizingCss automatically expands tab height and toolbar row w
   assert.match(css, /height: 38px !important;/);
   assert.match(css, /font-size: 16px !important;/);
   assert.match(css, /\.h-4\.w-4/);
+  assert.match(css, /\[data-section="terminal-toolbar"\]\.terminal-topbar/);
   assert.doesNotMatch(css, /terminal-host-tree-sidebar/);
   assert.doesNotMatch(css, /\.ai-chat-message-content/);
+
+  // When tab height exceeds the default 32px terminal topbar, emit extra offset so
+  // the terminal header never overlaps the first terminal row.
+  const tallCss = buildUIElementSizingCss({
+    ...DEFAULT_UI_ELEMENT_SIZING,
+    topTabHeight: 36,
+    topTabIconSize: 20,
+  });
+  assert.match(tallCss, /\[data-terminal-host-info-bar="true"\]/);
+  assert.match(tallCss, /margin-top: 4px !important;/);
 });
 
 test('buildUIElementSizingCss emits host tree and AI chat rules independently without touching settings or terminal', () => {

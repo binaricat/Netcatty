@@ -123,6 +123,12 @@ export function buildUIElementSizingCss(rawSettings: UIElementSizingSettings): s
     const iconBoxSize = Math.max(16, s.topTabIconSize + 2);
     const innerGlyphSize = Math.max(10, Math.round(iconBoxSize * 0.68));
     const maxTabWidth = Math.round(240 + Math.max(0, s.topTabFontSize - 12) * 10);
+    // Sync the in-view terminal header bar (title + action icon group) with the
+    // top tab bar sizing so both chrome bars stay visually cohesive.
+    const terminalTopbarHeight = Math.max(32, effectiveTabHeight);
+    const terminalTopbarExtra = Math.max(0, terminalTopbarHeight - 32);
+    const terminalToolbarBtnSize = Math.max(24, Math.min(36, terminalTopbarHeight - 6));
+    const terminalToolbarIconSize = Math.max(12, s.topTabIconSize - 2);
 
     blocks.push(
       `[data-section="top-tabs-toolbar-row"] {\n  height: ${toolbarRowHeight}px !important;\n}`,
@@ -132,7 +138,16 @@ export function buildUIElementSizingCss(rawSettings: UIElementSizingSettings): s
       `[data-section="top-tabs"] .netcatty-tab > svg,\n[data-section="top-tabs"] .netcatty-tab > div > svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
       `[data-section="top-tabs"] button {\n  height: ${buttonSize}px !important;\n  min-width: ${buttonSize}px !important;\n}`,
       `[data-section="top-tabs"] button svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
+      `[data-section="terminal-toolbar"].terminal-topbar {\n  min-height: ${terminalTopbarHeight}px !important;\n  font-size: ${s.topTabFontSize}px !important;\n}`,
+      `[data-section="terminal-toolbar"].terminal-topbar span {\n  font-size: ${s.topTabFontSize}px !important;\n}`,
+      `[data-section="terminal-toolbar"] button {\n  height: ${terminalToolbarBtnSize}px !important;\n  min-width: ${terminalToolbarBtnSize}px !important;\n}`,
+      `[data-section="terminal-toolbar"] button svg {\n  width: ${terminalToolbarIconSize}px !important;\n  height: ${terminalToolbarIconSize}px !important;\n}`,
     );
+    if (terminalTopbarExtra > 0) {
+      blocks.push(
+        `[data-terminal-host-info-bar="true"] {\n  margin-top: ${terminalTopbarExtra}px !important;\n}`,
+      );
+    }
   }
 
   if (s.hostTreeFontSize !== DEFAULT_UI_ELEMENT_SIZING.hostTreeFontSize) {
