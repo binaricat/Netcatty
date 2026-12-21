@@ -418,7 +418,7 @@ test("compressed upload never deletes AppleDouble files across the target parent
   );
 });
 
-function createSuccessfulCompressionHarness(t, { onRemoteCommand, onUpload } = {}) {
+function createSuccessfulCompressionHarness(t, { onRemoteCommand, onUpload, pauseTransfer } = {}) {
   const handlers = new Map();
   const events = [];
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-compress-harness-"));
@@ -452,6 +452,7 @@ function createSuccessfulCompressionHarness(t, { onRemoteCommand, onUpload } = {
       acquireTransferSessionLeases(_leaseId, payload) { return [payload.targetSftpId]; },
       releaseTransferSessionLeases() {},
       broadcastGlobalTransferEvent(event) { events.push(event); },
+      pauseTransfer,
       async startInternalTransfer(_event, payload) {
         onUpload?.(payload);
         return { success: true };
@@ -462,6 +463,32 @@ function createSuccessfulCompressionHarness(t, { onRemoteCommand, onUpload } = {
   compressUploadBridge.registerHandlers({ handle(channel, handler) { handlers.set(channel, handler); } });
   return { handlers, events, folderPath, sender: { id: 1, send() {} } };
 }
+
+test("repeated pause at the pre-upload gate keeps the stream stopped", async (t) => {
+  let uploads = 0;
+  const { handlers, sender, folderPath } = createSuccessfulCompressionHarness(t, {
+    onUpload() { uploads++; },
+    async pauseTransfer() { return { success: false, reason: "Transfer is no longer active" }; },
+  });
+  const payload = { compressionId: "pre-upload-pause", folderPath, targetPath: "/tmp",
+    sftpId: "sftp-harness", folderName: "folder", totalBytes: 7 };
+  const control = (action) => handlers.get("netcatty:compress:" + action)({ sender }, payload);
+  let paused;
+  const gate = new Promise((resolve) => { paused = resolve; });
+  sender.send = (channel, progress) => {
+    if (channel === "netcatty:compress:progress" && progress.phase === "compressing"
+      && progress.transferred === 30) paused(control("pause"));
+  };
+  const starting = control("start");
+  assert.equal((await Promise.race([gate, starting])).success, true);
+  const repeated = await control("pause");
+  const beforeResume = uploads;
+  await control("resume");
+  assert.equal((await starting).success, true);
+  assert.equal(repeated.success, true);
+  assert.equal(beforeResume, 0);
+  assert.equal(uploads, 1);
+});
 
 test("support preflight is reused by the immediately following compressed start", async (t) => {
   let remoteProbeCalls = 0;

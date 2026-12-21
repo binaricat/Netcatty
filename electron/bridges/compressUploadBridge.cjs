@@ -810,8 +810,10 @@ async function startCompressedUpload(event, payload) {
     sendProgress('compressing', 30, 100);
 
     // Phase 2: Upload (30-90%)
+    // Until the gate opens, repeated pauses must not target a nonexistent stream.
+    while (compression.paused && !compression.cancelled) await waitWhilePaused(compression);
+    if (compression.cancelled) throw new Error('Upload cancelled');
     compression.phase = 'uploading';
-    await waitWhilePaused(compression);
     sendProgress('uploading', 30, 100);
 
     const remoteArchivePath = buildRemoteArchivePath(targetPath, folderName, compressionId);
