@@ -196,6 +196,7 @@ interface PersistedPendingRollbackMarker {
   writtenWriteTag?: string;
   hasPrevBase?: boolean;
   prevSyncedAt?: number | null;
+  prevWriteTag?: string;
   anchorCleanupPending?: boolean;
 }
 
@@ -234,6 +235,7 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
       writtenWriteTag?: unknown;
       hasPrevBase?: unknown;
       prevSyncedAt?: unknown;
+      prevWriteTag?: unknown;
       anchorCleanupPending?: unknown;
     };
     if (typeof entry.writtenSyncedAt !== 'number') continue;
@@ -244,6 +246,9 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
         : {}),
       hasPrevBase: typeof entry.hasPrevBase === 'boolean' ? entry.hasPrevBase : undefined,
       prevSyncedAt: typeof entry.prevSyncedAt === 'number' || entry.prevSyncedAt === null ? entry.prevSyncedAt : undefined,
+      ...(typeof entry.prevWriteTag === 'string' && entry.prevWriteTag.length > 0
+        ? { prevWriteTag: entry.prevWriteTag }
+        : {}),
       ...(entry.anchorCleanupPending === true ? { anchorCleanupPending: true } : {}),
     };
     byKey.set(pendingRollbackMarkerKey(parsed), parsed);
@@ -336,11 +341,15 @@ async function recordPendingRollback(
   entry: PendingCancellationRollback,
 ): Promise<void> {
   getPendingRollbackMap(manager).set(provider, entry);
+  const prevWriteTag = entry.prevBase
+    ? getWrittenSyncBaseTag(entry.prevBase, provider)
+    : undefined;
   await persistPendingRollbackMarker(manager, provider, {
     writtenSyncedAt: entry.writtenBase.syncedAt,
     ...(entry.writtenWriteTag ? { writtenWriteTag: entry.writtenWriteTag } : {}),
     hasPrevBase: entry.prevBase !== null,
     prevSyncedAt: entry.prevBase?.syncedAt ?? null,
+    ...(prevWriteTag ? { prevWriteTag } : {}),
     ...(entry.anchorCleanupPending === true ? { anchorCleanupPending: true } : {}),
   });
 }
@@ -515,6 +524,7 @@ async function prepareAtomicAncestorRebind(
   restoredSyncedAt: number,
   restoredWriteTag: string | undefined,
   excludeWriteTag?: string,
+  expectedPrevWriteTag?: string,
 ): Promise<{
   markerReplacement: SyncBlobReplacement | null;
   applyLegacyRebind: () => void;
@@ -535,11 +545,18 @@ async function prepareAtomicAncestorRebind(
     if (!byKey.has(k)) byKey.set(k, m);
   }
 
-  const ancestorMarkers = Array.from(byKey.values()).filter((m) => (
+  const matchingByTimestamp = Array.from(byKey.values()).filter((m) => (
     m.writtenSyncedAt === restoredSyncedAt
     && m.writtenWriteTag !== restoredWriteTag
     && (!excludeWriteTag || m.writtenWriteTag !== excludeWriteTag)
   ));
+  // When the restored ancestor's exact write tag is known, rebind ONLY that
+  // ancestor so distinct earlier markers sharing the same syncedAt are never
+  // collapsed together. Without an explicit prevWriteTag, rebind at most the
+  // single most recent candidate for the same reason.
+  const ancestorMarkers = expectedPrevWriteTag
+    ? matchingByTimestamp.filter((m) => m.writtenWriteTag === expectedPrevWriteTag)
+    : matchingByTimestamp.slice(-1);
   if (ancestorMarkers.length === 0) {
     return { markerReplacement: null, applyLegacyRebind: () => {}, cleanupLegacyOldTags: () => {} };
   }
@@ -606,6 +623,7 @@ export async function readSyncBaseStrict(
     if (base.encoded === null) return null;
     const decoded = await decryptLocalStorageValue<SyncPayload>(base.encoded, key);
     recordReadSyncBaseRaw(decoded, provider, base.encoded, key);
+    recordWrittenSyncBaseTag(decoded, provider, base.encoded);
     return decoded;
   }
   if (
@@ -781,6 +799,7 @@ export async function rollbackCancelledProviderBaseImpl(
               prevBase.syncedAt,
               syncBaseWriteTag(encryptedPrev),
               writtenWriteTag,
+              getWrittenSyncBaseTag(prevBase, provider),
             );
         rebindPlan?.applyLegacyRebind();
         const replacements: SyncBlobReplacement[] = [
@@ -1149,6 +1168,7 @@ export async function reconcilePendingCancellationRollbackImpl(
             matchingSnapshot.payload.syncedAt,
             restoredWriteTag,
             persistedMarker.writtenWriteTag,
+            persistedMarker.prevWriteTag,
           );
           rebindPlan.applyLegacyRebind();
           const replacements: SyncBlobReplacement[] = [

@@ -1695,6 +1695,80 @@ test("reconcilePendingCancellationRollbackImpl atomically rebinds ancestor marke
   assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
 });
 
+test("reconcilePendingCancellationRollbackImpl preserves distinct ancestor markers that share the same syncedAt", async (t) => {
+  const { loadSyncSnapshotsImpl, saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const ancestor100 = { ...payload("ancestor-100"), syncedAt: 100 };
+  const unappliedA200 = { ...payload("unapplied-a-200"), syncedAt: 200 };
+  const unappliedB200 = { ...payload("unapplied-b-200"), syncedAt: 200 };
+  const unappliedC300 = { ...payload("unapplied-c-300"), syncedAt: 300 };
+  const connection = { provider: "github", status: "connected", resourceId: "gist-1" };
+  const kvStore = new Map<string, unknown>();
+
+  const makeWindow = () => ({
+    state: {
+      securityState: "UNLOCKED",
+      unlockedKey: { derivedKey } as { derivedKey: CryptoKey } | null,
+      providers: { github: connection },
+    },
+    clearSyncAnchor: () => {},
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    syncSnapshotsKey: (provider: string) => "snaps:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+    loadSyncSnapshots: function (provider: CloudProvider) {
+      return loadSyncSnapshotsImpl.call(this, provider);
+    },
+  });
+
+  const windowA = makeWindow();
+  const windowB = makeWindow();
+  const windowC = makeWindow();
+
+  await saveSyncBaseImpl.call(windowA as never, ancestor100, "github");
+  await saveSyncBaseImpl.call(windowA as never, unappliedA200, "github");
+  await saveSyncBaseImpl.call(windowB as never, unappliedB200, "github");
+  await saveSyncBaseImpl.call(windowC as never, unappliedC300, "github");
+
+  for (const [win, prev, written] of [
+    [windowA, ancestor100, unappliedA200],
+    [windowB, unappliedA200, unappliedB200],
+    [windowC, unappliedB200, unappliedC300],
+  ] as const) {
+    win.state.securityState = "LOCKED";
+    win.state.unlockedKey = null;
+    await rollbackCancelledProviderBaseImpl.call(win as never, {
+      provider: "github",
+      prevBase: prev,
+      writtenBase: written,
+      initialConnection: connection as never,
+      resourceId: "gist-1",
+    });
+  }
+
+  // Fresh restart must unwind C(300) -> B(200) -> A(200) -> ancestor(100)
+  // without collapsing A's and B's distinct 200 markers together.
+  const restarted = makeWindow();
+  await reconcilePendingCancellationRollbackImpl.call(restarted as never, "github");
+
+  const finalBase = await loadSyncBaseImpl.call(restarted as never, "github");
+  assert.equal(finalBase?.syncedAt, 100, "must unwind all three overlapping cancellations back to ancestor 100");
+  assert.deepEqual(finalBase?.hosts, ancestor100.hosts);
+  assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
+});
+
 
 
 
