@@ -196,6 +196,7 @@ export interface SyncBlobReplacement {
 export function commitSyncBaseline(
   replacements: readonly SyncBlobReplacement[],
   assertCanWrite: () => void,
+  mode: 'commit' | 'rollback' = 'commit',
 ): Promise<void> {
   return enqueueIdbOp(async () => {
     const db = await openSyncBlobIdb();
@@ -203,13 +204,18 @@ export function commitSyncBaseline(
     const done = transactionDone(tx);
     const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
     let remaining = replacements.length;
+    const matched: SyncBlobReplacement[] = [];
     let failure: Error | undefined;
     for (const replacement of replacements) {
       const read = store.get(replacement.key) as IDBRequest<SyncBlobRecord | undefined>;
       read.onsuccess = () => {
         if (failure) return;
         const current = read.result === undefined ? null : read.result.value;
-        if (current !== replacement.expected) {
+        // Roll back only our own writes. A disconnect may have deleted
+        // one provider without affecting any other provider's records.
+        if (current === replacement.expected) {
+          matched.push(replacement);
+        } else if (mode === 'commit') {
           failure = new Error('Sync baseline or snapshot history changed during save. Retry sync.');
           return; // Nothing has been written.
         }
@@ -221,7 +227,7 @@ export function commitSyncBaseline(
           return;
         }
         try {
-          for (const { key, value } of replacements) {
+          for (const { key, value } of matched) {
             if (value === null) store.delete(key);
             else store.put({ key, value } satisfies SyncBlobRecord);
           }

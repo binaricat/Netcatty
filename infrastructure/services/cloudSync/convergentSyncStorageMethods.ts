@@ -1107,7 +1107,7 @@ async function rotateSyncStorage(
       try {
         await commitSyncBaseline(rotation.map(({ key, value, expected }) => ({
           key, expected: value, value: expected,
-        })), () => undefined);
+        })), () => undefined, 'rollback');
       } catch (rollbackError) {
         console.warn('[CloudSyncManager] Failed to roll back IndexedDB sync records', rollbackError);
       }
@@ -1121,6 +1121,7 @@ async function rotateSyncStorage(
     throw error;
   }
 
+  if (legacyKeysToRemove.length) await pruneUnreferencedConvergentBaselineContents();
   for (const key of legacyKeysToRemove) {
     try {
       this.removeFromStorage(key);

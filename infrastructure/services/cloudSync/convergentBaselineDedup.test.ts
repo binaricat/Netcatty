@@ -187,6 +187,25 @@ test('reencryptSyncStorageImpl rotates master key for shared convergent baseline
   for (const provider of ['google', 'webdav'] as const) {
     assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, provider))?.remoteVersion, 4);
   }
+  // Disconnecting one account while the config write fails must neither
+  // revive that account nor prevent restoration of the surviving provider.
+  let disconnect: Promise<void> | undefined;
+  manager.saveToStorage = (key, value) => {
+    if (key === SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG && value === newConfig) {
+      disconnect = clearProviderMergeStateImpl.call(manager as never, 'google');
+      return false;
+    }
+    return save(key, value);
+  };
+  await assert.rejects(reencryptSyncStorageImpl.call(manager as never, oldKey, newKey, newConfig), /persist/);
+  await disconnect;
+  manager.saveToStorage = save;
+  assert.equal(await loadConvergentProviderBaselineImpl.call(manager as never, 'google'), null);
+  assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 4);
+  await saveConvergentProviderBaselineImpl.call(manager as never, {
+    schemaVersion: 2, provider: 'google', remoteVersion: 4,
+    remoteUpdatedAt: 1500, remoteDeviceId: 'device-1', materializedPayload: payload1, state: state1,
+  });
   await reencryptSyncStorageImpl.call(manager as never, oldKey, newKey, newConfig);
   manager.state.unlockedKey = { derivedKey: newKey };
   manager.state.masterKeyConfig = newConfig;
@@ -268,6 +287,7 @@ test('recovers an older-client key rotation before saving or rotating a shared b
   manager.state.unlockedKey = { derivedKey: nextKey };
   storage.set(storageKey, await encryptLocalStorageValue(baseline, nextKey));
   await reencryptSyncStorageImpl.call(manager as never, nextKey, obsoleteKey, config);
+  assert.deepEqual(await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX), []);
   manager.state.unlockedKey = { derivedKey: obsoleteKey };
   assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 4);
 });
