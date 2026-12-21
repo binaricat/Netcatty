@@ -135,7 +135,7 @@ export function buildUIElementSizingCss(rawSettings: UIElementSizingSettings): s
       `[data-section="top-tabs"] .netcatty-tab {\n  height: ${effectiveTabHeight}px !important;\n  font-size: ${s.topTabFontSize}px !important;\n  max-width: ${maxTabWidth}px !important;\n}`,
       `[data-section="top-tabs"] .netcatty-tab .h-4.w-4 {\n  width: ${iconBoxSize}px !important;\n  height: ${iconBoxSize}px !important;\n}`,
       `[data-section="top-tabs"] .netcatty-tab .h-2\\.5.w-2\\.5 {\n  width: ${innerGlyphSize}px !important;\n  height: ${innerGlyphSize}px !important;\n}`,
-      `[data-section="top-tabs"] .netcatty-tab > svg,\n[data-section="top-tabs"] .netcatty-tab > div > svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
+      `[data-section="top-tabs"] .netcatty-tab > svg,\n[data-section="top-tabs"] .netcatty-tab > div > svg,\n[data-section="top-tabs"] .netcatty-tab [data-tab-icon-slot] > svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
       `[data-section="top-tabs"] button {\n  height: ${buttonSize}px !important;\n  min-width: ${buttonSize}px !important;\n}`,
       `[data-section="top-tabs"] button svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
       `[data-section="terminal-toolbar"].terminal-topbar {\n  min-height: ${terminalTopbarHeight}px !important;\n  font-size: ${s.topTabFontSize}px !important;\n}`,
@@ -145,21 +145,22 @@ export function buildUIElementSizingCss(rawSettings: UIElementSizingSettings): s
     );
     if (terminalTopbarExtra > 0) {
       blocks.push(
-        `[data-terminal-host-info-bar="true"] {\n  margin-top: ${terminalTopbarExtra}px !important;\n}`,
+        `[data-terminal-host-info-bar="true"],\n[data-terminal-search-open="true"] {\n  margin-top: ${terminalTopbarExtra}px !important;\n}`,
       );
     }
   }
 
   if (s.hostTreeFontSize !== DEFAULT_UI_ELEMENT_SIZING.hostTreeFontSize) {
-    const rowMinHeight = Math.max(28, s.hostTreeFontSize + 14);
+    // The fixed-size virtual list positions rows at a 28px stride.
+    // Keep this font-only preference within that same row height.
     blocks.push(
-      `[data-section="terminal-host-tree-sidebar"] [data-section="terminal-host-tree-sidebar-row"] {\n  font-size: ${s.hostTreeFontSize}px !important;\n  min-height: ${rowMinHeight}px !important;\n}`,
+      `[data-section="terminal-host-tree-sidebar"] [data-section="terminal-host-tree-sidebar-row"] {\n  font-size: ${s.hostTreeFontSize}px !important;\n  min-height: 28px !important;\n  line-height: 1.2 !important;\n}`,
     );
   }
 
   if (s.aiChatFontSize !== DEFAULT_UI_ELEMENT_SIZING.aiChatFontSize) {
     blocks.push(
-      `.ai-chat-message-content {\n  font-size: ${s.aiChatFontSize}px !important;\n}`,
+      `.ai-chat-message-content,\n.ai-chat-message-content .ai-chat-plain-text {\n  font-size: ${s.aiChatFontSize}px !important;\n}`,
     );
   }
 

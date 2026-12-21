@@ -64,6 +64,8 @@ test('buildUIElementSizingCss automatically expands tab height and toolbar row w
   });
   assert.match(tallCss, /\[data-terminal-host-info-bar="true"\]/);
   assert.match(tallCss, /margin-top: 4px !important;/);
+  assert.match(tallCss, /data-terminal-search-open="true"/);
+  assert.match(tallCss, /data-tab-icon-slot/);
 });
 
 test('buildUIElementSizingCss emits host tree and AI chat rules independently without touching settings or terminal', () => {
@@ -77,4 +79,6 @@ test('buildUIElementSizingCss emits host tree and AI chat rules independently wi
   assert.match(css, /font-size: 15px !important;/);
   assert.match(css, /\.ai-chat-message-content/);
   assert.match(css, /font-size: 16px !important;/);
+  assert.match(css, /min-height: 28px !important;/);
+  assert.match(css, /ai-chat-plain-text/);
 });
