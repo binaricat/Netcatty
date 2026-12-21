@@ -484,6 +484,10 @@ test('the step guard preserves current images when the only other messages are a
   };
   const step = await prepareStepContext({
     messages, contextWindow: 10_000, reservedTokens: 2_350, stepNumber: 1,
+    sessionId: 'chat-images',
+    runtimeContext: createInitialCattyRuntimeContext({
+      chatSessionId: 'chat-images', turnId: 'turn-1', permissionMode: 'confirm', scopeType: 'global',
+    }),
   });
   assert.deepEqual(step.messages, messages);
 });
