@@ -155,7 +155,9 @@ test('reencryptSyncStorageImpl rotates master key for shared convergent baseline
 
   const oldKey = await generateAesKey();
   const newKey = await generateAesKey();
-  const manager = makeManager(oldKey);
+  const store = new Map<string, unknown>();
+  const manager = makeManager(oldKey, store);
+  const staleWindow = makeManager(oldKey, store);
   const payload1 = samplePayload('rotated-host', 1500);
   const state1 = createConvergentSyncStateFromPayload(payload1, 'dev-1', 1500);
 
@@ -175,6 +177,13 @@ test('reencryptSyncStorageImpl rotates master key for shared convergent baseline
   await reencryptSyncStorageImpl.call(manager as never, oldKey, newKey, newConfig);
   manager.state.unlockedKey = { derivedKey: newKey };
   manager.state.masterKeyConfig = newConfig;
+
+  // The other renderer has not processed the storage event yet.
+  await assert.rejects(saveConvergentProviderBaselineImpl.call(staleWindow as never, {
+    schemaVersion: 2, provider: 'google', remoteVersion: 5,
+    remoteUpdatedAt: 1500, savedAt: 2500,
+    materializedPayload: payload1, state: state1,
+  }), /Master key changed/);
 
   assert.equal((await idbListSyncBlobKeysByPrefix(CONVERGENT_BASELINE_CONTENT_KEY_PREFIX)).length, 1);
   const loadedWebDav = await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav');

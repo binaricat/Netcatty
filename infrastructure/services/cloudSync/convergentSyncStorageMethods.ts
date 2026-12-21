@@ -632,7 +632,15 @@ export async function saveConvergentProviderBaselineImpl(
 
   if (isSyncBlobIdbAvailable()) {
     const generation = this.getSyncSecurityGeneration?.();
-    const previousConfig = JSON.stringify(this.loadFromStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG));
+    const storedConfig = this.loadFromStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG) as MasterKeyConfig | null;
+    const previousConfig = JSON.stringify(storedConfig);
+    // A peer may have rotated the key before this window receives its storage event.
+    const localConfig = this.state.masterKeyConfig as MasterKeyConfig | null;
+    if (localConfig && (!storedConfig || localConfig.verificationHash !== storedConfig.verificationHash
+      || localConfig.salt !== storedConfig.salt || localConfig.kdf !== storedConfig.kdf
+      || localConfig.kdfIterations !== storedConfig.kdfIterations)) {
+      throw new Error('Master key changed before saving a shared baseline');
+    }
     const identity = await providerIdentityHash(this, baseline.provider, options?.resourceId);
     const content: ConvergentBaselineContentV2 = {
       materializedPayload: normalized.materializedPayload,
