@@ -26,6 +26,10 @@ import { zhTWMonitorMessages } from "./zh-TW/monitor.ts";
 import { zhTwSystemManagerMessages } from "./zh-TW/systemManager.ts";
 import { zhTWVaultMessages } from "./zh-TW/vault.ts";
 import { arMonitorMessages } from "./ar/monitor.ts";
+import tr from "./tr.ts";
+import { trMonitorMessages } from "./tr/monitor.ts";
+import { trSystemManagerMessages } from "./tr/systemManager.ts";
+import { trTerminalMessages } from "./tr/terminal.ts";
 
 const ALL_LOCALES = {
   en,
@@ -33,6 +37,7 @@ const ALL_LOCALES = {
   ru,
   "zh-CN": zhCN,
   "zh-TW": zhTW,
+  tr,
 } as const;
 
 test("disconnect confirm copy states that saved provider credentials are removed and local data stays", () => {
@@ -42,6 +47,7 @@ test("disconnect confirm copy states that saved provider credentials are removed
     [ru, "будут удалены"],
     [zhCN, "删除"],
     [zhTW, "刪除"],
+    [tr, "kaldırılacaktır"],
   ] as const;
   for (const [messages, fragment] of expected) {
     assert.ok(
@@ -105,6 +111,7 @@ test("monitoring UI literal message keys exist and all monitor locales stay at p
     "zh-CN": zhCNMonitorMessages,
     "zh-TW": zhTWMonitorMessages,
     ar: arMonitorMessages,
+    tr: trMonitorMessages,
   })) {
     assert.deepEqual(Object.keys(messages).sort(), Object.keys(enMonitorMessages).sort(), locale);
   }
@@ -143,6 +150,7 @@ test("SSH network latency wording stays aligned between terminal and system mana
     [esTerminalMessages, esSystemManagerMessages],
     [zhCNVaultMessages, zhCnSystemManagerMessages],
     [zhTWVaultMessages, zhTwSystemManagerMessages],
+    [trTerminalMessages, trSystemManagerMessages],
   ] as const;
 
   for (const [terminalMessages, systemManagerMessages] of surfaces) {
@@ -202,7 +210,7 @@ test("removed session log rememberApplication key stays absent across locales", 
 });
 
 test("managed group delete warning mentions SSH config backup in every locale", () => {
-  const backupMarkers = ["备份", "備份", "copia de seguridad", "резервную копию", "Back up"];
+  const backupMarkers = ["备份", "備份", "copia de seguridad", "резервную копию", "Back up", "yedekleyin"];
   for (const [locale, messages] of Object.entries(ALL_LOCALES)) {
     const text = messages["vault.groups.deleteDialog.managedWarning"] ?? "";
     assert.match(text, /SSH/, `${locale} warning should reference the SSH config file`);

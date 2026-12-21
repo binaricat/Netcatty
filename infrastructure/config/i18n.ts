@@ -13,6 +13,7 @@ export const SUPPORTED_UI_LOCALES: LocaleOption[] = [
   { id: 'zh-CN', label: '简体中文' },
   { id: 'zh-TW', label: '繁體中文' },
   { id: 'ar', label: 'العربية' },
+  { id: 'tr', label: 'Türkçe' },
 ];
 
 const TRADITIONAL_CHINESE_REGIONS = new Set(['tw', 'hk', 'mo']);
