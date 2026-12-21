@@ -619,8 +619,29 @@ function decodeConvergentBaseline(
 // queued during that interval must not overwrite already rotated content.
 let activeRotations = 0;
 
+// Separate from the outer sync lock: baseline saves already run inside it.
+// The config check alone cannot see a peer mid-rotation before publication.
+async function withBaselineKeyLock(mode: LockMode, task: () => Promise<void>): Promise<void> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return task();
+  await locks.request('netcatty:baseline-key', { mode, ifAvailable: true }, async lock => {
+    if (!lock) throw new Error('Sync storage is busy saving baselines or rotating the master key');
+    await task();
+  });
+}
+
 export async function saveConvergentProviderBaselineImpl(
   this: any,
+  baseline: ConvergentProviderBaselineV2,
+  options?: { resourceId?: string | null },
+): Promise<void> {
+  const key = requireLocalEncryptionKey(this);
+  return withBaselineKeyLock('shared', () => saveBaseline.call(this, key, baseline, options));
+}
+
+async function saveBaseline(
+  this: any,
+  encryptionKey: CryptoKey,
   baseline: ConvergentProviderBaselineV2,
   options?: { resourceId?: string | null },
 ): Promise<void> {
@@ -631,7 +652,6 @@ export async function saveConvergentProviderBaselineImpl(
     materializedPayload: stripConvergentSyncEnvelope(baseline.materializedPayload),
     state: canonicalizeConvergentSyncState(baseline.state),
   };
-  const encryptionKey = requireLocalEncryptionKey(this);
   const storageKey = this.convergentProviderBaselineKey(baseline.provider);
 
   if (isSyncBlobIdbAvailable()) {
@@ -866,7 +886,7 @@ export async function reencryptSyncStorageImpl(
 ): Promise<void> {
   activeRotations += 1;
   try {
-    await rotateSyncStorage.call(this, oldKey, newKey, newConfig);
+    await withBaselineKeyLock('exclusive', () => rotateSyncStorage.call(this, oldKey, newKey, newConfig));
   } finally {
     activeRotations -= 1;
   }

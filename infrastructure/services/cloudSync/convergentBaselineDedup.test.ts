@@ -332,6 +332,12 @@ test('a queued save cannot replace shared ciphertext after the master key change
     state: createConvergentSyncStateFromPayload(payload, 'dev-1', 1000),
   };
   await saveConvergentProviderBaselineImpl.call(manager as never, baseline);
+  // A peer has rewritten content but has not published the new config yet.
+  if (globalThis.navigator?.locks) {
+    await navigator.locks.request('netcatty:baseline-key', async () => {
+      await assert.rejects(saveConvergentProviderBaselineImpl.call(manager as never, baseline), /busy/);
+    });
+  }
   manager.state.unlockedKey = { derivedKey: staleKey };
   const pending = saveConvergentProviderBaselineImpl.call(manager as never, { ...baseline, provider: 'google' });
   manager.state.unlockedKey = { derivedKey: key };
