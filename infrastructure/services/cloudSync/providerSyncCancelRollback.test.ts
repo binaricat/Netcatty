@@ -1536,6 +1536,89 @@ test("rollbackCancelledProviderBaseImpl still reconciles after reconnecting plug
   assert.deepEqual(restored?.hosts, prevBase.hosts);
 });
 
+test("rollbackCancelledProviderBaseImpl preserves ancestor recovery ownership when restoring an unapplied overlapping baseline", async (t) => {
+  const { loadSyncSnapshotsImpl, readSyncBaseStrict, saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const ancestor100 = { ...payload("ancestor-100"), syncedAt: 100 };
+  const unappliedA200 = { ...payload("unapplied-a-200"), syncedAt: 200 };
+  const unappliedB300 = { ...payload("unapplied-b-300"), syncedAt: 300 };
+  const connection = { provider: "github", status: "connected", resourceId: "gist-1" };
+  const kvStore = new Map<string, unknown>();
+
+  const makeWindow = () => ({
+    state: {
+      securityState: "UNLOCKED",
+      unlockedKey: { derivedKey } as { derivedKey: CryptoKey } | null,
+      providers: { github: connection },
+    },
+    clearSyncAnchor: () => {},
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    syncSnapshotsKey: (provider: string) => "snaps:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+    loadSyncSnapshots: function (provider: CloudProvider) {
+      return loadSyncSnapshotsImpl.call(this, provider);
+    },
+  });
+
+  const windowA = makeWindow();
+  const windowB = makeWindow();
+
+  // 1. Seed valid ancestor 100, then Window A writes unapplied baseline 200.
+  await saveSyncBaseImpl.call(windowA as never, ancestor100, "github");
+  await saveSyncBaseImpl.call(windowA as never, unappliedA200, "github");
+
+  // 2. Window B snapshots A's unapplied baseline 200 before A records deferred rollback.
+  const prevBaseForB = await readSyncBaseStrict(windowB as never, "github");
+  assert.equal(prevBaseForB?.syncedAt, 200);
+
+  // 3. Window A locks and defers rollback for 200 (bound to 200's original write tag).
+  windowA.state.securityState = "LOCKED";
+  windowA.state.unlockedKey = null;
+  const deferredA = await rollbackCancelledProviderBaseImpl.call(windowA as never, {
+    provider: "github",
+    prevBase: ancestor100,
+    writtenBase: unappliedA200,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
+  assert.equal(deferredA.ok, false);
+
+  // 4. Window B writes 300, then cancels and rolls back to prevBaseForB (200).
+  await saveSyncBaseImpl.call(windowB as never, unappliedB300, "github");
+  const rollbackB = await rollbackCancelledProviderBaseImpl.call(windowB as never, {
+    provider: "github",
+    prevBase: prevBaseForB,
+    writtenBase: unappliedB300,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
+  assert.deepEqual(rollbackB, { ok: true });
+
+  // 5. Window A unlocks and reconciles: A's write tag must still match the restored
+  //    200 ciphertext so A rolls back to ancestor100 instead of clearing its marker.
+  windowA.state.securityState = "UNLOCKED";
+  windowA.state.unlockedKey = { derivedKey };
+  await reconcilePendingCancellationRollbackImpl.call(windowA as never, "github");
+
+  const finalBase = await loadSyncBaseImpl.call(windowA as never, "github");
+  assert.equal(finalBase?.syncedAt, 100, "ancestor 100 must be restored after overlapping rollback");
+  assert.deepEqual(finalBase?.hosts, ancestor100.hosts);
+  assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
+});
+
 
 
 

@@ -120,6 +120,34 @@ interface PendingCancellationRollback {
 }
 
 const writtenSyncBaseTags = new WeakMap<SyncPayload, Map<string, string>>();
+const readSyncBaseRawRecords = new WeakMap<
+  SyncPayload,
+  Map<string, { encoded: string; key: CryptoKey }>
+>();
+
+function recordReadSyncBaseRaw(
+  payload: SyncPayload,
+  provider: CloudProvider | undefined,
+  encoded: string,
+  key: CryptoKey,
+): void {
+  let byProvider = readSyncBaseRawRecords.get(payload);
+  if (!byProvider) {
+    byProvider = new Map<string, { encoded: string; key: CryptoKey }>();
+    readSyncBaseRawRecords.set(payload, byProvider);
+  }
+  byProvider.set(provider ?? '', { encoded, key });
+}
+
+function getReadSyncBaseRaw(
+  payload: SyncPayload,
+  provider: CloudProvider | undefined,
+  key: CryptoKey,
+): string | undefined {
+  const entry = readSyncBaseRawRecords.get(payload)?.get(provider ?? '');
+  if (!entry || entry.key !== key) return undefined;
+  return entry.encoded;
+}
 
 function syncBaseWriteTag(encoded: string | null | undefined): string | undefined {
   if (typeof encoded !== 'string' || encoded.length === 0) return undefined;
@@ -480,6 +508,31 @@ async function clearProviderMergeStateStrict(
   manager.clearSyncAnchor?.(provider);
 }
 
+async function rebindPersistedAncestorMarkers(
+  manager: any,
+  provider: CloudProvider,
+  restoredSyncedAt: number,
+  restoredWriteTag: string | undefined,
+  excludeWriteTag?: string,
+): Promise<void> {
+  if (!restoredWriteTag) return;
+  const markers = await readPersistedPendingRollbackMarkers(manager, provider);
+  const ancestorMarkers = markers.filter((m) => (
+    m.writtenSyncedAt === restoredSyncedAt
+    && m.writtenWriteTag !== restoredWriteTag
+    && (!excludeWriteTag || m.writtenWriteTag !== excludeWriteTag)
+  ));
+  for (const ancestor of ancestorMarkers) {
+    await persistPendingRollbackMarker(manager, provider, {
+      ...ancestor,
+      writtenWriteTag: restoredWriteTag,
+    });
+    await clearPendingRollback(manager, provider, ancestor.writtenSyncedAt, {
+      expectedWriteTag: ancestor.writtenWriteTag,
+    });
+  }
+}
+
 /**
  * Strictly read the persisted sync base without swallowing IndexedDB or
  * decryption errors. Returns `null` only when the base is confirmed absent.
@@ -492,7 +545,9 @@ export async function readSyncBaseStrict(
   if (key && typeof manager.syncBaseKey === 'function') {
     const base = await readSyncBlobForSave(manager, manager.syncBaseKey(provider));
     if (base.encoded === null) return null;
-    return await decryptLocalStorageValue<SyncPayload>(base.encoded, key);
+    const decoded = await decryptLocalStorageValue<SyncPayload>(base.encoded, key);
+    recordReadSyncBaseRaw(decoded, provider, base.encoded, key);
+    return decoded;
   }
   if (
     manager.state?.securityState !== 'UNLOCKED'
@@ -654,8 +709,11 @@ export async function rollbackCancelledProviderBaseImpl(
       if (prevBase) {
         // Bind live restoration via CAS to the exact raw baseline inspected
         // during ownership verification so a peer window's newer commit during
-        // decryption is never overwritten.
-        const encryptedPrev = await encryptLocalStorageValue(prevBase, key);
+        // decryption is never overwritten. Reuse the original ciphertext when
+        // available so any overlapping ancestor rollback marker bound to the
+        // ancestor's write tag retains ownership.
+        const cachedPrevRaw = getReadSyncBaseRaw(prevBase, provider, key);
+        const encryptedPrev = cachedPrevRaw ?? await encryptLocalStorageValue(prevBase, key);
         await commitSyncBaseline(
           [{
             key: inspectedRaw.storageKey,
@@ -665,6 +723,15 @@ export async function rollbackCancelledProviderBaseImpl(
           assertInspectedUnchanged,
         );
         baselineUpdated = true;
+        if (!cachedPrevRaw) {
+          await rebindPersistedAncestorMarkers(
+            this,
+            provider,
+            prevBase.syncedAt,
+            syncBaseWriteTag(encryptedPrev),
+            writtenWriteTag,
+          );
+        }
         if (inspectedRaw.legacy !== null && inspectedRaw.legacy === inspectedRaw.encoded) {
           try {
             if (this.loadFromStorage?.(inspectedRaw.storageKey) === inspectedRaw.legacy) {
@@ -1008,8 +1075,10 @@ export async function reconcilePendingCancellationRollbackImpl(
         // Bind restoration via CAS to the exact baseline inspected before
         // awaiting loadSyncSnapshots so a newer baseline committed by a peer
         // window during the await is never overwritten.
+        let restoredWriteTag: string | undefined;
         try {
           const encryptedPrev = await encryptLocalStorageValue(matchingSnapshot.payload, key);
+          restoredWriteTag = syncBaseWriteTag(encryptedPrev);
           await commitSyncBaseline(
             [{
               key: inspectedRaw.storageKey,
@@ -1046,6 +1115,13 @@ export async function reconcilePendingCancellationRollbackImpl(
           }
           throw casError;
         }
+        await rebindPersistedAncestorMarkers(
+          this,
+          provider,
+          matchingSnapshot.payload.syncedAt,
+          restoredWriteTag,
+          persistedMarker.writtenWriteTag,
+        );
         await finalizeAnchorInvalidation();
       } else {
         const latestBase = await readSyncBaseStrict(this, provider);
