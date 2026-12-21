@@ -25,7 +25,10 @@ const MessageResponse = lazy(() =>
 );
 
 const PlainTextFallback = ({ children, className }: LazyMessageResponseProps) => (
-  <div className={cn('size-full whitespace-pre-wrap break-words', className)}>
+  <div
+    data-chat-markdown-fallback="true"
+    className={cn('size-full whitespace-pre-wrap break-words', className)}
+  >
     {children}
   </div>
 );

@@ -519,10 +519,15 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
         const messageEl = document.getElementById(chatMessageDomId(activeMatch.messageId));
         if (messageEl) {
           scrollToChatSearchTarget(conversationScrollElRef.current, messageEl, activeRange);
-          // Only consume the scroll token once a real DOM range exists; if
-          // lazy Markdown is still in plaintext fallback, keep the jump pending
-          // so the MutationObserver finishes centering the rendered match.
-          if (activeRange) {
+          // Only consume the scroll token once a real DOM range exists AND the
+          // message is no longer showing LazyMessageResponse's provisional
+          // plaintext fallback (where raw Markdown links can produce temporary
+          // mis-indexed ranges). When Markdown finishes rendering, the
+          // MutationObserver revalidates and scrolls to the real match.
+          const isProvisionalFallback = Boolean(
+            messageEl.querySelector('[data-chat-markdown-fallback="true"]'),
+          );
+          if (activeRange && !isProvisionalFallback) {
             lastSearchScrollTokenRef.current = searchState.scrollToken;
           }
         }
