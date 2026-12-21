@@ -367,3 +367,35 @@ test("shell open does not retry unrelated channel open failures", async () => {
   assert.equal(attempts, 1);
   assert.deepEqual(delays, []);
 });
+
+test("SSH shell integration requests a PTY with the original options and falls back only on refusal", async () => {
+  const pty = { term: "xterm-256color", cols: 124, rows: 50 };
+  const opts = { env: { LANG: "en_US.UTF-8" }, x11: { screen: 0 } };
+  const stream = {};
+  const calls = [];
+  const client = {
+    _remoteVer: "OpenSSH_9.6",
+    shell(window, options, callback) {
+      calls.push("shell");
+      assert.deepEqual(window, pty);
+      assert.deepEqual(options, opts);
+      callback(null, stream);
+    },
+    exec(command, options, callback) {
+      calls.push("exec");
+      assert.match(command, /133;A/);
+      assert.deepEqual(options, { ...opts, pty });
+      callback(null, stream);
+    },
+  };
+  const open = (enabled) => openBoundedSshShell(client, pty, opts, { sshShellIntegration: enabled });
+  assert.equal(await open(), stream);
+  assert.equal(await open(true), stream);
+  assert.deepEqual(calls, ["shell", "exec"]);
+  client.exec = (_, __, cb) => { calls.push("refused"); cb(new Error("Unable to exec")); };
+  assert.equal(await open(true), stream);
+  assert.deepEqual(calls.slice(2), ["refused", "shell"]);
+  client.exec = (_, __, cb) => cb(new Error("Connection lost"));
+  await assert.rejects(open(true), /Connection lost/);
+  assert.equal(calls.length, 4);
+});

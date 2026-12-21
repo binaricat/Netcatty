@@ -358,6 +358,8 @@ export const zhCNVaultMessages: Messages = {
   'hostDetails.sshTimeouts.tcpConnect.desc': '等待与该主机建立网络连接的最长时间。',
   'hostDetails.sshTimeouts.authReady': '认证超时（秒）',
   'hostDetails.sshTimeouts.authReady.desc': '网络连接建立后，等待 SSH 协商和认证完成的最长时间。',
+  'hostDetails.sshShellIntegration': 'Shell 集成',
+  'hostDetails.sshShellIntegration.desc': '让 AI 识别自定义和多行提示符。通过 SSH exec 启动 Zsh、Bash 或 Fish，仅对当前会话生效，不修改远程配置。',
   'hostDetails.sshInputCompatibility': '输入兼容模式：逐字发送',
   'hostDetails.sshInputCompatibility.desc': '中文输入或短粘贴出现丢字时尝试开启。',
   'hostDetails.sshInputCompatibility.reconnect': '保存后重新连接生效。',

@@ -386,6 +386,8 @@ export interface Host {
   // Show local timestamps for this host beside terminal output rows.
   // Kept per-host because timestamp visibility is usually a host/workflow preference.
   showLineTimestamps?: boolean;
+  // Opt in to per-session OSC 133 markers on interactive SSH channels.
+  sshShellIntegration?: boolean;
   // Auto-install remote external editor shell helpers (e.g. `zed`, `code`) on SSH connect.
   // Undefined inherits the global ExternalEditorSettings.autoSetupShellIntegration value.
   externalEditorShellIntegration?: boolean;

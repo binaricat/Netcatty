@@ -404,6 +404,7 @@ test("startSSH forwards imported system agent authentication settings", async ()
     host: {
       id: "host-1",
       label: "aws-sg",
+      sshShellIntegration: true,
       hostname: "1.1.1.1",
       username: "root",
       port: 2222,
@@ -419,6 +420,7 @@ test("startSSH forwards imported system agent authentication settings", async ()
 
   await createTerminalSessionStarters(ctx as never).startSSH(createTermStub() as never);
 
+  assert.equal(capturedOptions?.sshShellIntegration, true);
   assert.deepEqual(
     capturedOptions && {
       useSshAgent: capturedOptions.useSshAgent,

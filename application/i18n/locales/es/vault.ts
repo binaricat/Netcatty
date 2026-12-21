@@ -927,6 +927,8 @@ export const esVaultMessages: Messages = {
   'hostDetails.sshTimeouts.tcpConnect.desc': 'Segundos de espera para la conexión de red a este host.',
   'hostDetails.sshTimeouts.authReady': 'Tiempo de espera de autenticación SSH',
   'hostDetails.sshTimeouts.authReady.desc': 'Segundos de espera después de conectar para que terminen la negociación y la autenticación SSH.',
+  'hostDetails.sshShellIntegration': 'Integración con el shell',
+  'hostDetails.sshShellIntegration.desc': 'Ayuda a la IA a reconocer indicadores personalizados y de varias líneas. Inicia Zsh, Bash o Fish mediante SSH exec solo para esta sesión, sin modificar la configuración remota.',
   'hostDetails.sshInputCompatibility': 'Compatibilidad de entrada: enviar carácter por carácter',
   'hostDetails.sshInputCompatibility.desc': 'Actívalo si se pierden caracteres al escribir chino o pegar textos cortos.',
   'hostDetails.sshInputCompatibility.reconnect': 'Los cambios guardados se aplican al volver a conectar.',

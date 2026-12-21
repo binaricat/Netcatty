@@ -358,6 +358,8 @@ export const zhTWVaultMessages: Messages = {
   'hostDetails.sshTimeouts.tcpConnect.desc': '等待與該主機建立網路連線的最長時間。',
   'hostDetails.sshTimeouts.authReady': '驗證逾時（秒）',
   'hostDetails.sshTimeouts.authReady.desc': '網路連線建立後，等待 SSH 交握和驗證完成的最長時間。',
+  'hostDetails.sshShellIntegration': 'Shell 整合',
+  'hostDetails.sshShellIntegration.desc': '讓 AI 辨識自訂和多行提示符。透過 SSH exec 啟動 Zsh、Bash 或 Fish，僅對目前工作階段生效，不修改遠端設定。',
   'hostDetails.sshInputCompatibility': '輸入相容模式：逐字傳送',
   'hostDetails.sshInputCompatibility.desc': '中文輸入或短貼上出現漏字時嘗試開啟。',
   'hostDetails.sshInputCompatibility.reconnect': '儲存後重新連線生效。',

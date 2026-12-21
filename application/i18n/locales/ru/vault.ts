@@ -977,6 +977,8 @@ export const ruVaultMessages: Messages = {
   'hostDetails.sshTimeouts.tcpConnect.desc': 'Сколько секунд ждать сетевого подключения к этому хосту.',
   'hostDetails.sshTimeouts.authReady': 'Тайм-аут SSH-входа',
   'hostDetails.sshTimeouts.authReady.desc': 'Сколько секунд ждать согласования SSH и завершения аутентификации после подключения.',
+  'hostDetails.sshShellIntegration': 'Интеграция с оболочкой',
+  'hostDetails.sshShellIntegration.desc': 'Помогает ИИ распознавать нестандартные и многострочные приглашения. Запускает Zsh, Bash или Fish через SSH exec только для этого сеанса без изменения удалённых настроек.',
   'hostDetails.sshInputCompatibility': 'Совместимость ввода: отправка по символам',
   'hostDetails.sshInputCompatibility.desc': 'Включите, если при вводе китайского текста или короткой вставке теряются символы.',
   'hostDetails.sshInputCompatibility.reconnect': 'Сохранённые изменения применяются после повторного подключения.',
