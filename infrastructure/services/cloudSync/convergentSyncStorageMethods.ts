@@ -39,6 +39,7 @@ interface ConvergentBaselineRefEnvelope {
 }
 
 interface ConvergentBaselineMetaV2 {
+  contentHash: string;
   schemaVersion: 2;
   provider: CloudProvider;
   remoteVersion: number;
@@ -582,9 +583,16 @@ function decodeConvergentBaseline(
         throw new Error(`Missing shared convergent baseline content blob for ${provider}`);
       }
       const content = await decryptLocalStorageValue<ConvergentBaselineContentV2>(contentEncoded, key);
+      if (meta.contentHash !== ref.contentHash || await computeBaselineContentHash(content) !== meta.contentHash) {
+        throw new Error(`Shared convergent baseline content mismatch for ${provider}`);
+      }
       assertValidConvergentSyncState(content.state);
       return {
-        ...meta,
+        schemaVersion: meta.schemaVersion,
+        provider: meta.provider,
+        remoteVersion: meta.remoteVersion,
+        remoteUpdatedAt: meta.remoteUpdatedAt,
+        savedAt: meta.savedAt,
         materializedPayload: stripConvergentSyncEnvelope(content.materializedPayload),
         state: canonicalizeConvergentSyncState(content.state),
       };
@@ -628,6 +636,7 @@ export async function saveConvergentProviderBaselineImpl(
     if (contentHash) {
       const contentKey = convergentBaselineContentKey(contentHash);
       const meta: ConvergentBaselineMetaV2 = {
+        contentHash,
         schemaVersion: 2,
         provider: normalized.provider,
         remoteVersion: normalized.remoteVersion,

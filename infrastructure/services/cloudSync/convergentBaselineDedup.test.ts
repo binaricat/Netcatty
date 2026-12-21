@@ -4,6 +4,7 @@ import { installFakeIndexedDb } from '../../../application/state/testSupport/fak
 import { createConvergentSyncStateFromPayload } from '../../../domain/convergentSync/index.ts';
 import { SYNC_STORAGE_KEYS, type ConvergentProviderBaselineV2, type MasterKeyConfig, type SyncPayload } from '../../../domain/sync.ts';
 import { encryptLocalStorageValue } from './encryptedLocalStorage.ts';
+import { clearSyncBaseImpl } from './syncAllStorageMethods.ts';
 import { clearProviderMergeStateImpl } from './authMethods.ts';
 import {
   CONVERGENT_BASELINE_CONTENT_KEY_PREFIX,
@@ -269,4 +270,33 @@ test('a shared save preserves a newer legacy baseline until the next merge', asy
   assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 8);
   assert.equal(manager.loadFromStorage(storageKey), null);
   assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 8);
+});
+
+test('shared baseline reads verify content binding and local reset reclaims shared blobs', async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+  const manager = makeManager(await generateAesKey());
+  for (const provider of ['webdav', 'google'] as const) {
+    const payload = samplePayload(provider);
+    await saveConvergentProviderBaselineImpl.call(manager as never, {
+      schemaVersion: 2, provider, remoteVersion: 1,
+      remoteUpdatedAt: 1000, savedAt: 2000, materializedPayload: payload,
+      state: createConvergentSyncStateFromPayload(payload, 'dev-1', 1000),
+    });
+  }
+  const key = manager.convergentProviderBaselineKey('google');
+  const original = (await idbGetSyncBlob(key))!;
+  const google = JSON.parse(original);
+  const webdav = JSON.parse((await idbGetSyncBlob(manager.convergentProviderBaselineKey('webdav')))!);
+  await idbPutSyncBlob(key, JSON.stringify({ ...google, contentHash: webdav.contentHash }));
+  await assert.rejects(loadConvergentProviderBaselineImpl.call(manager as never, 'google'), /content mismatch/);
+  await idbPutSyncBlob(key, original);
+  const prefix = CONVERGENT_BASELINE_CONTENT_KEY_PREFIX;
+  await idbPutSyncBlob(prefix + google.contentHash, (await idbGetSyncBlob(prefix + webdav.contentHash))!);
+  await assert.rejects(loadConvergentProviderBaselineImpl.call(manager as never, 'google'), /content mismatch/);
+  await clearSyncBaseImpl.call(manager as never);
+  assert.deepEqual(await idbListSyncBlobKeysByPrefix(prefix), []);
 });
