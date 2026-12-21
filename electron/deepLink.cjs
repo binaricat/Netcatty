@@ -8,6 +8,13 @@ const {
   parseSecureCrtCommandLineTokens,
   redactSecureCrtCommandLinePasswords,
 } = require("./secureCrtCommandLine.cjs");
+const {
+  collectXshellSessionDeepLinkIntents,
+  collectXshellSessionDeepLinkUrls,
+  collectXshellSessionPaths,
+  isXshellSessionPath,
+  parseXshellSessionFile,
+} = require("./xshellSessionFile.cjs");
 
 const SSH_DEEP_LINK_CHANNEL = "netcatty:deepLink:ssh";
 const TELNET_DEEP_LINK_CHANNEL = "netcatty:deepLink:telnet";
@@ -106,8 +113,7 @@ function collectPuttyStyleDeepLinkUrls(argv) {
  * Netcatty is the registered ssh:// protocol client, so those items are only
  * gated by includeSchemeUrls through the scheme-URL part of the queue.
  */
-function collectSshDeepLinkQueueItems(argv, { includeSchemeUrls = true } = {}) {
-  const puttyStyleDeepLinks = collectPuttyStyleDeepLinkIntents(argv);
+function collectSshDeepLinkQueueItems(argv, { includeSchemeUrls = true, baseDirectory } = {}) {
   const queueItems = {
     ssh: [],
     telnet: [],
@@ -120,6 +126,20 @@ function collectSshDeepLinkQueueItems(argv, { includeSchemeUrls = true } = {}) {
       queueItems.telnet.push({ rawUrl, viaCommandLine: false });
     });
   }
+
+  const xshellIntents = collectXshellSessionDeepLinkIntents(argv, { baseDirectory });
+  if (xshellIntents.length > 0) {
+    xshellIntents.forEach((intent) => {
+      queueItems.ssh.push({
+        rawUrl: intent.rawUrl,
+        viaCommandLine: true,
+        ...(intent.tabName ? { tabName: intent.tabName } : {}),
+      });
+    });
+    return queueItems;
+  }
+
+  const puttyStyleDeepLinks = collectPuttyStyleDeepLinkIntents(argv);
   puttyStyleDeepLinks.ssh.forEach((intent) => {
     queueItems.ssh.push({
       rawUrl: intent.rawUrl,
@@ -482,11 +502,16 @@ module.exports = {
   collectSshDeepLinkQueueItems,
   collectSshDeepLinkUrls,
   collectTelnetDeepLinkUrls,
+  collectXshellSessionDeepLinkIntents,
+  collectXshellSessionDeepLinkUrls,
+  collectXshellSessionPaths,
   redactPuttyCommandLinePasswords,
   redactSecureCrtCommandLinePasswords,
   isJmsDeepLinkUrl,
   isSshDeepLinkUrl,
   isTelnetDeepLinkUrl,
+  isXshellSessionPath,
+  parseXshellSessionFile,
   readJmsDeepLinkEnabledPreference,
   readSshDeepLinkEnabledPreference,
   registerJmsProtocolClient,

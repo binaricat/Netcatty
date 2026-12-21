@@ -766,3 +766,39 @@ test("SecureCRT launches preserve dash-shaped values and Electron switches", () 
     "/TITLEBAR", "-serial", "/L", "-raw", "/PASSWORD", "-telnet",
   ]), { ssh: [{ rawUrl: "ssh://-raw:-telnet@host", viaCommandLine: true }], telnet: [] });
 });
+
+test("collectSshDeepLinkQueueItems opens Xshell .xsh session files with tabName and baseDirectory", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-deeplink-xsh-"));
+  const fileName = "root(SSH)@172.21.17.125.xsh";
+  const sessionFile = path.join(dir, fileName);
+  fs.writeFileSync(
+    sessionFile,
+    "[CONNECTION]\nHost=127.0.0.1\nPort=59759\nProtocol=SSH\n[CONNECTION:AUTHENTICATION]\nUserName=root\nPassword=encrypted\n",
+    "utf8",
+  );
+  try {
+    assert.deepEqual(
+      collectPuttyStyleDeepLinkUrls(["Netcatty.exe", sessionFile]),
+      { ssh: [], telnet: [] },
+    );
+    assert.deepEqual(
+      collectSshDeepLinkQueueItems(["Netcatty.exe", fileName], {
+        includeSchemeUrls: false,
+        baseDirectory: dir,
+      }),
+      {
+        ssh: [{
+          rawUrl: "ssh://root@127.0.0.1:59759",
+          viaCommandLine: true,
+          tabName: "root(SSH)@172.21.17.125",
+        }],
+        telnet: [],
+      },
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
