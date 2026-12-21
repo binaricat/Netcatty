@@ -1,9 +1,10 @@
 import type {
   HostDrawnViewEvent, HostUiOpV2, HostUiUpdateV2, JsonValue, SemanticNode, SemanticPrimitiveKind,
 } from "@netcatty/plugin-contract";
+import { DrawingBudget, hasHorizontalLayout } from "./drawingBudget.js";
 import type { PluginWorkbenchShortcut } from "./hostReact.js";
 
-type Handler = (arg?: unknown) => void;
+type Handler = (arg?: unknown, event?: HostDrawnViewEvent) => unknown;
 type Props = Record<string, unknown>;
 type Element = Exclude<SemanticNode, { kind: "text" }>;
 
@@ -33,15 +34,30 @@ export class Surface {
   acknowledged = 0;
   private sent = 0;
   private sequence = 0;
+  budget?: DrawingBudget;
   closed = false;
 
-  constructor(readonly instanceId: string, private readonly post: (update: HostUiUpdateV2) => void) {}
+  constructor(readonly instanceId: string, private post: ((update: HostUiUpdateV2) => void) | undefined) {}
+
+  // Called after React has detached the children. Even if the reconciler
+  // still references its container, it must not retain the host or payloads.
+  release() {
+    this.closed = true;
+    this.post = undefined;
+    this.ops = [];
+    this.children.length = 0;
+    this.nodes.clear();
+    this.budget = undefined;
+    this.shortcuts.clear();
+  }
 
   flush() {
-    if (this.closed || (this.sequence && !this.ops.length && this.acknowledged === this.sent)) return;
+    if (!this.post || this.closed || (this.sequence && !this.ops.length && this.acknowledged === this.sent)) return;
     const ops = this.ops;
     this.ops = [];
     this.sent = this.acknowledged;
+    if (this.budget?.empty) this.budget = undefined;
+    else this.budget?.finish(ops, this.nodes);
     this.post({ kind: "host-ui.v2.update", instanceId: this.instanceId, sequence: ++this.sequence,
       acknowledgedEvent: this.sent, ops });
   }
@@ -50,6 +66,18 @@ export class Surface {
     if (event.eventId !== undefined) {
       if (event.eventId <= this.acknowledged) return;
       this.acknowledged = event.eventId;
+    }
+    // One layout pass can update several refs, including disabled controls.
+    // Removed nodes have already left this surface's map.
+    if (event.type === "measure") {
+      const boxes = event.measurements;
+      if (!Array.isArray(boxes) || boxes.length > 256) return;
+      for (const box of boxes) {
+        if (!box || ![box.left, box.top, box.width, box.height].every(Number.isFinite)
+            || box.width < 0 || box.height < 0) continue;
+        this.nodes.get(box.nodeId)?.handlers.get("measure")?.(box);
+      }
+      return;
     }
     if (event.type === "widget" && event.widgetEvent === "workbenchShortcut") {
       const detail = event.detail;
@@ -65,8 +93,40 @@ export class Surface {
     const arg = event.type === "widget" ? event.detail : event.type === "scroll"
       ? { scrollTop: event.scrollTop ?? 0, scrollLeft: event.scrollLeft ?? 0 }
       : event.checked ?? event.value;
-    item.handlers.get(name)?.(arg);
+    const result = item.handlers.get(name)?.(arg, event);
+    // A focused key handler and the page share one Escape. Decide after
+    // propagation, before flushing React, so the next layer never sees it.
+    if (event.type === "keydown" && event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (result && typeof result === "object" &&
+          (("defaultPrevented" in result && result.defaultPrevented) || ("cancelBubble" in result && result.cancelBubble))) return;
+      for (const fn of this.shortcuts) fn("escape");
+    }
   }
+}
+
+// Compare layout scalars and bounded structured values without
+// interning user values or retaining old declarations.
+function sameProperty(key: string, a: unknown, b: unknown) {
+  if (Object.is(a, b)) return true;
+  return (key === "layout" || key === "scrollTo") && sameFields(a, b, key === "layout");
+}
+
+function sameFields(a: unknown, b: unknown, layout: boolean): boolean {
+  if (!a || !b || typeof a !== "object" || typeof b !== "object"
+    || Array.isArray(a) || Array.isArray(b)) return false;
+  const fields = Object.keys(a);
+  return fields.length === Object.keys(b).length && fields.every(k =>
+    Object.hasOwn(b, k) && sameField(k, (a as Props)[k], (b as Props)[k], layout));
+}
+
+function sameField(k: string, a: unknown, b: unknown, layout: boolean) {
+  if (Object.is(a, b)) return true;
+  if (layout && (k === "shadow" || k === "polygon")) return sameFields(a, b, false);
+  if (layout && k === "drawing" && Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length && a.every((command, i) =>
+      Object.is(command, b[i]) || sameFields(command, b[i], false));
+  return !layout && (k === "points" || k === "dash") && Array.isArray(a) && Array.isArray(b) &&
+    a.length === b.length && a.every((n, i) => Object.is(n, b[i]));
 }
 
 export class Item {
@@ -88,21 +148,35 @@ export class Item {
     const changed = this.handlers.size !== handlers.size ||
       [...handlers.keys()].some(k => !this.handlers.has(k)) ||
       Object.keys(props).length !== Object.keys(this.props).length ||
-      Object.keys(props).some(k => !Object.is(this.props[k], props[k]));
+      Object.keys(props).some(k => !sameProperty(k, this.props[k], props[k]));
     this.handlers = handlers;
     this.props = props;
-    if (changed && this.root.nodes.has(this.id)) this.root.ops.push({ op: "replaceProps", nodeId: this.id, props, events: [...handlers.keys()] });
+    if (changed && this.root.nodes.has(this.id)) {
+      const op = { op: "replaceProps" as const, nodeId: this.id, props, events: [...handlers.keys()] };
+      this.track(op);
+      this.root.ops.push(op);
+    }
+  }
+
+  private track(target: Pick<Element, "props">) {
+    if (this.props.textRotationDeg || (this.props.layout as Props | undefined)?.drawing ||
+        hasHorizontalLayout(this.props.layout)) {
+      (this.root.budget ??= new DrawingBudget()).track(this, target);
+    } else this.root.budget?.forget(this.id);
   }
 
   attach(): SemanticNode {
     this.root.nodes.set(this.id, this);
     if (this.kind === "text") return { id: this.id, kind: "text", text: this.text };
-    return { id: this.id, kind: this.kind, props: this.props,
+    const node = { id: this.id, kind: this.kind, props: this.props,
       events: [...this.handlers.keys()], children: this.children.filter(child => !child.hidden).map(child => child.attach()) };
+    this.track(node);
+    return node;
   }
 
   detach() {
     this.root.nodes.delete(this.id);
+    this.root.budget?.forget(this.id);
     for (const child of this.children) child.detach();
   }
 }

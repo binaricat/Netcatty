@@ -6,7 +6,11 @@ import type { Disposable, PluginViews } from "./index.js";
 import type { PluginWorkbenchShortcut } from "./hostReact.js";
 import { insert, Item, remove, setHidden, Surface } from "./semanticTree.js";
 
+import { ViewVisibility } from "./viewVisibility.js";
+
+export { useViewVisible, useVisibleInterval } from "./viewVisibility.js";
 export * from "./primitives.js";
+export { VirtualList, type VirtualListProps } from "./virtualList.js";
 export type {
   PluginWorkbenchShortcut,
   PluginPopoverProps,
@@ -45,6 +49,11 @@ export type {
   PluginBiChartProps,
 } from "./hostReact.js";
 const Current = createContext<Surface | null>(null);
+type Viewport = Readonly<{ width: number; height: number }>;
+const Dimensions = createContext<Viewport | null>(null);
+export function usePluginViewport() {
+  return useContext(Dimensions);
+}
 
 export function usePluginShortcuts(handler: (shortcut: PluginWorkbenchShortcut) => void) {
   const surface = useContext(Current);
@@ -109,16 +118,42 @@ const renderer = Reconciler({
   maySuspendCommitInSyncRender: () => false,
 } as Config);
 
-export function registerHostReactView(views: PluginViews, viewId: string, render: () => ReactNode): Disposable {
-  const active = new Map<string, { root: Reconciler.OpaqueRoot; surface: Surface }>();
+// React may retain the last root after unmount. A per-view closure here
+// can keep the whole registration and the plugin's render function alive.
+const report = (error: Error) => console.error(error);
+const emptyView = createElement(Current.Provider, { value: null });
+
+export function registerHostReactView(
+  views: PluginViews,
+  viewId: string,
+  render: () => ReactNode,
+  { compactIds = false }: { compactIds?: boolean } = {},
+): Disposable {
+  type Mounted = { root: Reconciler.OpaqueRoot; surface: Surface; viewport: Viewport | null; visible: boolean; content: ReactNode };
+  const active = new Map<string, Mounted>();
+  function update(view: Mounted) {
+    const content = createElement(ViewVisibility.Provider, { value: view.visible }, view.content);
+    renderer.updateContainerSync(createElement(Dimensions.Provider, { value: view.viewport }, content), view.root, null, null);
+    renderer.flushSyncWork();
+    renderer.flushPassiveEffects();
+  }
   function close(id: string) {
     const view = active.get(id);
     if (!view) return;
     active.delete(id);
     view.surface.closed = true;
-    renderer.updateContainerSync(null, view.root, null, null);
-    renderer.flushSyncWork();
-    renderer.flushPassiveEffects();
+    try {
+      // React retains the previous root element and, in development, the
+      // deletion stacks on both trees. Two empty commits clear both without
+      // constructing host nodes or invoking the plugin a second time.
+      for (const next of [emptyView, emptyView, null]) {
+        renderer.updateContainerSync(next, view.root, null, null);
+        renderer.flushSyncWork();
+        renderer.flushPassiveEffects();
+      }
+    } finally {
+      view.surface.release();
+    }
   }
   const subscription = views.onDidReceiveMessage(viewId, raw => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.instanceId !== "string") return;
@@ -128,12 +163,27 @@ export function registerHostReactView(views: PluginViews, viewId: string, render
     if (msg.kind === "host-ui.open") {
       close(id);
       const surface = new Surface(id, update => views.postMessage(viewId, update));
-      const report = (error: Error) => console.error(error);
-      const root = renderer.createContainer(surface, ConcurrentRoot, null, false, null, id, report, report, report, noop);
-      active.set(id, { root, surface });
-      renderer.updateContainerSync(createElement(Current.Provider, { value: surface }, createElement(render)), root, null, null);
-      renderer.flushSyncWork();
-      renderer.flushPassiveEffects();
+      // React's client renderer already numbers useId hooks across roots.
+      // Keep source anchors independent of host routing ids, which can be
+      // long or contain punctuation. The Surface always keeps the real id.
+      const prefix = compactIds ? "nc" : id;
+      const root = renderer.createContainer(surface, ConcurrentRoot, null, false, null, prefix, report, report, report, noop);
+      const content = createElement(Current.Provider, { value: surface }, createElement(render));
+      const view = { root, surface, content, viewport: null, visible: true };
+      active.set(id, view);
+      update(view);
+    } else if (msg.kind === "host-ui.visibility") {
+      const view = active.get(id);
+      if (!view || typeof msg.visible !== "boolean" || view.visible === msg.visible) return;
+      view.visible = msg.visible;
+      update(view);
+    } else if (msg.kind === "host-ui.viewport") {
+      const view = active.get(id);
+      const { width, height } = msg;
+      if (!view || ![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 65535)) return;
+      if (view.viewport?.width === width && view.viewport.height === height) return;
+      view.viewport = { width, height };
+      update(view);
     } else if (msg.kind === "host-ui.event") {
       const surface = active.get(id)?.surface;
       if (!surface) return;

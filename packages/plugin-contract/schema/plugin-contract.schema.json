@@ -2073,6 +2073,30 @@
       },
       "additionalProperties": false
     },
+    "PluginAIViewArtifact": {
+      "type": "object",
+      "description": "Static tool result built by the SDK. Only passive Stack, Text and text nodes. The host confirms each action independently against the current view.",
+      "required": ["kind", "content", "actions"],
+      "properties": {
+        "kind": { "const": "view" },
+        "content": { "$ref": "#/$defs/SemanticNode" },
+        "actions": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": ["toolName", "label", "args"],
+            "properties": {
+              "toolName": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "args": { "type": "object", "additionalProperties": { "$ref": "#/$defs/JsonValue" } }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "PluginAIInvokeToolParams": {
       "type": "object",
       "required": [
@@ -3609,6 +3633,7 @@
               "minLength": 1,
               "maxLength": 128
             },
+            "params": {"$ref": "#/$defs/JsonValue"},
             "stateScope": {
               "type": "string",
               "maxLength": 128
@@ -3616,6 +3641,27 @@
             "supportsOptionalCss": {
               "type": "boolean"
             }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "instanceId", "visible"],
+          "properties": {
+            "kind": {"const": "host-ui.visibility"},
+            "instanceId": {"type": "string", "minLength": 1, "maxLength": 128},
+            "visible": {"type": "boolean"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "instanceId", "width", "height"],
+          "properties": {
+            "kind": {"const": "host-ui.viewport"},
+            "instanceId": {"type": "string", "minLength": 1, "maxLength": 128},
+            "width": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "height": {"type": "integer", "minimum": 1, "maximum": 65535}
           },
           "additionalProperties": false
         },
@@ -3748,6 +3794,7 @@
             "compositionstart",
             "compositionupdate",
             "compositionend",
+            "select",
             "dismiss",
             "submit",
             "reset",
@@ -3759,8 +3806,27 @@
             "pointercancel",
             "wheel",
             "scroll",
-            "widget"
+            "widget",
+            "measure",
+            "mouseenter",
+            "mouseleave"
           ]
+        },
+        "measurements": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": ["nodeId", "left", "top", "width", "height"],
+            "properties": {
+              "nodeId": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "left": { "type": "number" },
+              "top": { "type": "number" },
+              "width": { "type": "number", "minimum": 0 },
+              "height": { "type": "number", "minimum": 0 }
+            },
+            "additionalProperties": false
+          }
         },
         "value": {
           "type": "string",
@@ -3849,6 +3915,12 @@
           "type": "number",
           "minimum": 0
         },
+        "targetLeft": {
+          "type": "number"
+        },
+        "targetTop": {
+          "type": "number"
+        },
         "clientHeight": {
           "type": "number",
           "minimum": 0
@@ -3875,6 +3947,29 @@
         },
         "detail": {
           "$ref": "#/$defs/JsonValue"
+        },
+        "parentX": {
+          "type": "number"
+        },
+        "parentY": {
+          "type": "number"
+        },
+        "parentWidth": {
+          "type": "number",
+          "minimum": 0
+        },
+        "parentHeight": {
+          "type": "number",
+          "minimum": 0
+        },
+        "repeat": {
+          "type": "boolean"
+        },
+        "focusVisible": {
+          "type": "boolean"
+        },
+        "isComposing": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -10286,6 +10381,261 @@
     "LayoutProps": {
       "type": "object",
       "properties": {
+        "mt": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -65536,
+              "maximum": 65536
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "mb": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -65536,
+              "maximum": 65536
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "ml": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -65536,
+              "maximum": 65536
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "mr": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -65536,
+              "maximum": 65536
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "left": {
+          "type": "number",
+          "minimum": -65536,
+          "maximum": 65536
+        },
+        "top": {
+          "type": "number",
+          "minimum": -65536,
+          "maximum": 65536
+        },
+        "right": {
+          "type": "number",
+          "minimum": -65536,
+          "maximum": 65536
+        },
+        "bottom": {
+          "type": "number",
+          "minimum": -65536,
+          "maximum": 65536
+        },
+        "absolute": {
+          "type": "boolean"
+        },
+        "focusScroll": {
+          "type": "boolean"
+        },
+        "clip": {
+          "type": "boolean"
+        },
+        "centerX": {
+          "type": "boolean"
+        },
+        "alignSelf": {
+          "enum": [
+            "center",
+            "start",
+            "end",
+            "stretch",
+            "baseline",
+            "flex-start",
+            "flex-end"
+          ]
+        },
+        "dashed": {
+          "type": "boolean"
+        },
+        "borderWidthPx": { "type": "number", "minimum": 0, "maximum": 32 },
+        "spanAllColumns": { "type": "boolean" },
+        "pageChrome": {
+          "description": "Full-bleed workbench preference on the page root or its immediate child. Does not grant focus or override host dialogs.",
+          "enum": ["full-bleed"]
+        },
+        "role": {
+          "description": "Accessible role only. Does not create a focus target, popup or dialog.",
+          "enum": ["alert", "alertdialog", "application", "button", "dialog", "group", "heading", "listbox", "menu", "menuitem", "navigation", "option", "region", "status", "tab", "tablist"]
+        },
+        "ariaLabel": {
+          "type": "string", "minLength": 1, "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "headingLevel": {
+          "description": "One-based document heading level. Only used for the heading role.",
+          "type": "integer", "minimum": 1, "maximum": 6
+        },
+        "ariaSelected": { "type": "boolean" },
+        "ariaExpanded": { "type": "boolean" },
+        "ariaPressed": { "anyOf": [{ "type": "boolean" }, { "const": "mixed" }] },
+        "focusRequest": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "tooltip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "layer": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+        "occlude": { "type": "boolean" },
+        "dialog": { "type": "boolean" },
+        "modal": { "type": "boolean" },
+        "monospace": { "type": "boolean" },
+        "easeMs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "border": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "color": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "opacity": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "width": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "offset": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "shadow": { "type": "integer", "minimum": 1, "maximum": 1000 }
+          }
+        },
+        "shiftX": { "type": "number", "minimum": -10, "maximum": 10 },
+        "shiftY": { "type": "number", "minimum": -10, "maximum": 10 },
+        "drawing": {
+          "type": "array", "minItems": 1, "maxItems": 128,
+          "description": "Ordered, clipped paths in local pixels. Paired coordinates, at most 16384 scalars per drawing. Minimum vertices are two for stroke, three for fill and one for dots.",
+          "items": {
+            "type": "object",
+            "required": ["kind", "points", "colorRgba"],
+            "properties": {
+              "kind": { "enum": ["stroke", "fill", "dots"] },
+              "points": {
+                "type": "array", "minItems": 2, "maxItems": 4096,
+                "items": { "type": "number", "minimum": -65536, "maximum": 65536 }
+              },
+              "colorRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+              "endColorRgba": {
+                "description": "For fills only. The bottom color of a vertical gradient over the path bounds, starting at colorRgba.",
+                "type": "integer", "minimum": 0, "maximum": 4294967295
+              },
+              "dash": {
+                "description": "Painted and blank lengths for a two-point stroke. Up to 2048 dashes per line, 16384 in the retained view.",
+                "type": "array", "minItems": 2, "maxItems": 2,
+                "items": { "type": "number", "minimum": 1, "maximum": 1024 }
+              },
+              "size": { "type": "number", "minimum": 0.25, "maximum": 64 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "polygon": {
+          "type": "object",
+          "required": ["points", "colorRgba"],
+          "properties": {
+            "points": {
+              "anyOf": [
+                { "type": "array", "minItems": 6, "maxItems": 6, "items": { "type": "number", "minimum": -65536, "maximum": 65536 } },
+                { "type": "array", "minItems": 8, "maxItems": 8, "items": { "type": "number", "minimum": -65536, "maximum": 65536 } },
+                { "type": "array", "minItems": 10, "maxItems": 10, "items": { "type": "number", "minimum": -65536, "maximum": 65536 } },
+                { "type": "array", "minItems": 12, "maxItems": 12, "items": { "type": "number", "minimum": -65536, "maximum": 65536 } },
+                { "type": "array", "minItems": 14, "maxItems": 14, "items": { "type": "number", "minimum": -65536, "maximum": 65536 } },
+                { "type": "array", "minItems": 16, "maxItems": 16, "items": { "type": "number", "minimum": -65536, "maximum": 65536 } }
+              ]
+            },
+            "colorRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+          },
+          "additionalProperties": false
+        },
+        "outlines": {
+          "description": "Non-interactive strokes around the box, in paint order. Offset measures the inner edge from the box and radiusPx describes the outer corner. These do not affect layout.",
+          "type": "array", "minItems": 1, "maxItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["width", "offset", "radiusPx", "colorRgba"],
+            "properties": {
+              "width": { "type": "number", "minimum": 0.25, "maximum": 16 },
+              "offset": { "type": "number", "minimum": -16, "maximum": 16 },
+              "radiusPx": { "type": "number", "minimum": 0, "maximum": 1024 },
+              "colorRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "shadow": {
+          "type": "object",
+          "required": [
+            "x",
+            "y",
+            "blur",
+            "spread",
+            "colorRgba"
+          ],
+          "properties": {
+            "x": {
+              "type": "number",
+              "minimum": -128,
+              "maximum": 128
+            },
+            "y": {
+              "type": "number",
+              "minimum": -128,
+              "maximum": 128
+            },
+            "blur": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "spread": {
+              "type": "number",
+              "minimum": -32,
+              "maximum": 32
+            },
+            "colorRgba": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "additionalProperties": false
+        },
+        "backgroundRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "borderRgba": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "radiusPx": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 65536
+        },
         "width": {
           "anyOf": [
             {
@@ -10485,8 +10835,34 @@
         "cursor": {
           "enum": [
             "default",
-            "pointer"
+            "pointer",
+            "grab",
+            "grabbing",
+            "not-allowed",
+            "col-resize",
+            "row-resize"
           ]
+        },
+        "tabIndex": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 32767
+        },
+        "autoFocus": {
+          "type": "boolean"
+        },
+        "dragOnly": {
+          "type": "boolean"
+        },
+        "hitSlopX": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "hitSlopY": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16
         }
       },
       "additionalProperties": false
@@ -10560,6 +10936,7 @@
             "col"
           ]
         },
+        "rowGap": { "type": "number", "minimum": 0, "maximum": 65536 },
         "gap": {
           "type": "number",
           "minimum": 0,
@@ -10599,6 +10976,14 @@
         "layout": {
           "$ref": "#/$defs/LayoutProps"
         },
+        "minColumnWidth": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "collapseEmpty": {
+          "type": "boolean"
+        },
         "columns": {
           "anyOf": [
             {
@@ -10618,6 +11003,7 @@
             }
           ]
         },
+        "rowGap": { "type": "number", "minimum": 0, "maximum": 65536 },
         "gap": {
           "type": "number",
           "minimum": 0,
@@ -10632,6 +11018,30 @@
         "layout": {
           "$ref": "#/$defs/LayoutProps"
         },
+        "scrollbarWidth": {
+          "type": "number",
+          "minimum": 4,
+          "maximum": 24
+        },
+        "scrollbarTrackRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "scrollTo": {
+          "type": "object",
+          "required": ["left", "top", "request"],
+          "properties": {
+            "left": { "type": "number", "minimum": 0, "maximum": 16777216 },
+            "top": { "type": "number", "minimum": 0, "maximum": 16777216 },
+            "request": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+          },
+          "additionalProperties": false
+        },
+        "scrollbarThumbRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "scrollbarThumbHoverRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "scrollbarThumbMinLength": { "type": "number", "minimum": 0, "maximum": 512 },
+        "scrollbarThumbMinWidth": { "type": "number", "minimum": 0, "maximum": 512 },
+        "scrollbarThumbMinHeight": { "type": "number", "minimum": 0, "maximum": 512 },
+        "scrollbarCornerRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "scrollbarThumbInset": { "type": "number", "minimum": 0, "maximum": 12 },
+        "scrollbarThumbRadius": { "type": "number", "minimum": 0, "maximum": 24 },
         "axis": {
           "enum": [
             "x",
@@ -10660,6 +11070,16 @@
     "SemanticTextProps": {
       "type": "object",
       "properties": {
+        "italic": { "type": "boolean" },
+        "strikethrough": { "type": "boolean" },
+        "tabularNumbers": { "type": "boolean" },
+        "textRotationDeg": {"type": "number", "minimum": -180, "maximum": 180},
+        "letterSpacingPx": {"type": "number", "minimum": -16, "maximum": 64},
+        "fontSize": {"type": "number", "minimum": 1, "maximum": 256},
+        "controlFont": {"type": "boolean"},
+        "lineHeight": {"type": "number", "minimum": 1, "maximum": 1024},
+        "colorRgba": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "textAlign": {"enum": ["left", "center", "right"]},
         "layout": {
           "$ref": "#/$defs/LayoutProps"
         },
@@ -10691,6 +11111,12 @@
             "semibold",
             "bold"
           ]
+        },
+        "breakWord": {"type": "boolean"},
+        "breakAll": {"type": "boolean"},
+        "preWrap": {"type": "boolean"},
+        "noWrap": {
+          "type": "boolean"
         },
         "truncate": {
           "type": "boolean"
@@ -10781,6 +11207,13 @@
       "properties": {
         "layout": {
           "$ref": "#/$defs/LayoutProps"
+        },
+        "rotate180": { "type": "boolean" },
+        "maskColor": {
+          "enum": [
+            "white",
+            "black"
+          ]
         },
         "src": {
           "type": "string",
@@ -10898,8 +11331,13 @@
         "layout": {
           "$ref": "#/$defs/LayoutProps"
         },
+        "ariaHasPopup": {
+          "description": "The type of popup opened by this button. Informational only.",
+          "enum": ["menu", "listbox", "tree", "grid", "dialog"]
+        },
         "variant": {
           "enum": [
+            "plain",
             "primary",
             "secondary",
             "ghost",
@@ -10943,6 +11381,11 @@
     "SemanticInputProps": {
       "type": "object",
       "properties": {
+        "controlFont": {"type": "boolean"},
+        "fontSize": {"type": "number", "minimum": 1, "maximum": 256},
+        "lineHeight": {"type": "number", "minimum": 1, "maximum": 1024},
+        "maxLength": { "type": "integer", "minimum": 0, "maximum": 131072 },
+        "placeholderRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
         "layout": {
           "$ref": "#/$defs/LayoutProps"
         },
@@ -10981,6 +11424,37 @@
     "SemanticTextareaProps": {
       "type": "object",
       "properties": {
+        "selectionStart": {"type": "integer", "minimum": 0, "maximum": 131072},
+        "selectionEnd": {"type": "integer", "minimum": 0, "maximum": 131072},
+        "editRequest": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "selectionRequest": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "softWrap": {"type": "boolean"},
+        "decorations": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "required": ["start", "end", "colorRgba"],
+            "additionalProperties": false,
+            "properties": {
+              "start": {"type": "integer", "minimum": 0, "maximum": 131072},
+              "end": {"type": "integer", "minimum": 0, "maximum": 131072},
+              "colorRgba": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+            }
+          }
+        },
+        "retainedKeys": {
+          "type": "array",
+          "maxItems": 11,
+          "items": { "enum": [
+            "enter", "tab", "arrowup", "arrowdown", "ctrl+space", "mod+enter",
+            "mod+shift+f", "alt+shift+f", "mod+t", "mod+w", "mod+f"
+          ] }
+        },
+        "fontSize": {"type": "number", "minimum": 1, "maximum": 256},
+        "lineHeight": {"type": "number", "minimum": 1, "maximum": 1024},
+        "maxLength": { "type": "integer", "minimum": 0, "maximum": 131072 },
+        "placeholderRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
         "layout": {
           "$ref": "#/$defs/LayoutProps"
         },
@@ -11012,6 +11486,8 @@
         "options"
       ],
       "properties": {
+        "controlFont": {"type": "boolean"},
+        "fontSize": {"type": "number", "minimum": 1, "maximum": 256},
         "layout": {
           "$ref": "#/$defs/LayoutProps"
         },
@@ -11071,6 +11547,7 @@
         "layout": {
           "$ref": "#/$defs/LayoutProps"
         },
+        "accentRgba": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
         "checked": {
           "type": "boolean"
         },
@@ -11790,8 +12267,26 @@
                       },
                       "events": {
                         "type": "array",
-                        "items": false,
-                        "maxItems": 0
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
                       }
                     }
                   }
@@ -11811,8 +12306,27 @@
                       },
                       "events": {
                         "type": "array",
-                        "items": false,
-                        "maxItems": 0
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
                       }
                     }
                   }
@@ -11832,8 +12346,27 @@
                       },
                       "events": {
                         "type": "array",
-                        "items": false,
-                        "maxItems": 0
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
                       }
                     }
                   }
@@ -11855,7 +12388,22 @@
                         "type": "array",
                         "items": {
                           "enum": [
-                            "scroll"
+                            "scroll",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
                           ]
                         },
                         "maxItems": 32,
@@ -11879,8 +12427,27 @@
                       },
                       "events": {
                         "type": "array",
-                        "items": false,
-                        "maxItems": 0
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
                       }
                     }
                   }
@@ -11900,8 +12467,27 @@
                       },
                       "events": {
                         "type": "array",
-                        "items": false,
-                        "maxItems": 0
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
                       }
                     }
                   }
@@ -11968,8 +12554,27 @@
                       },
                       "events": {
                         "type": "array",
-                        "items": false,
-                        "maxItems": 0
+                        "items": {
+                          "enum": [
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
+                          ]
+                        },
+                        "maxItems": 32,
+                        "uniqueItems": true
                       }
                     }
                   }
@@ -12038,7 +12643,21 @@
                         "type": "array",
                         "items": {
                           "enum": [
-                            "click"
+                            "click",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu"
                           ]
                         },
                         "maxItems": 32,
@@ -12065,7 +12684,22 @@
                         "items": {
                           "enum": [
                             "change",
-                            "submit"
+                            "submit",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
                           ]
                         },
                         "maxItems": 32,
@@ -12092,7 +12726,24 @@
                         "items": {
                           "enum": [
                             "change",
-                            "submit"
+                            "select",
+                            "scroll",
+                            "submit",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
                           ]
                         },
                         "maxItems": 32,
@@ -12118,7 +12769,22 @@
                         "type": "array",
                         "items": {
                           "enum": [
-                            "change"
+                            "change",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
                           ]
                         },
                         "maxItems": 32,
@@ -12144,7 +12810,22 @@
                         "type": "array",
                         "items": {
                           "enum": [
-                            "change"
+                            "change",
+                            "measure",
+                            "wheel",
+                            "mouseenter",
+                            "mouseleave",
+                            "focusin",
+                            "focusout",
+                            "keydown",
+                            "keyup",
+                            "pointerdown",
+                            "pointermove",
+                            "pointerup",
+                            "pointercancel",
+                            "dblclick",
+                            "contextmenu",
+                            "click"
                           ]
                         },
                         "maxItems": 32,

@@ -272,7 +272,14 @@ export type HostConfirmRequest = {
 
 export type HostDrawnViewEvent = {
   nodeId: string;
-  type: "click" | "input" | "change" | "keydown" | "keyup" | "focusin" | "focusout" | "compositionstart" | "compositionupdate" | "compositionend" | "dismiss" | "submit" | "reset" | "dblclick" | "contextmenu" | "pointerdown" | "pointermove" | "pointerup" | "pointercancel" | "wheel" | "scroll" | "widget";
+  type: "click" | "input" | "change" | "keydown" | "keyup" | "focusin" | "focusout" | "compositionstart" | "compositionupdate" | "compositionend" | "select" | "dismiss" | "submit" | "reset" | "dblclick" | "contextmenu" | "pointerdown" | "pointermove" | "pointerup" | "pointercancel" | "wheel" | "scroll" | "widget" | "measure" | "mouseenter" | "mouseleave";
+  measurements?: Array<{
+    nodeId: string;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }>;
   value?: string;
   checked?: boolean;
   eventId?: number;
@@ -294,19 +301,38 @@ export type HostDrawnViewEvent = {
   deltaMode?: number;
   scrollTop?: number;
   scrollLeft?: number;
+  targetLeft?: number;
+  targetTop?: number;
   clientHeight?: number;
   clientWidth?: number;
   selectionStart?: number;
   selectionEnd?: number;
   widgetEvent?: string;
   detail?: JsonValue;
+  parentX?: number;
+  parentY?: number;
+  parentWidth?: number;
+  parentHeight?: number;
+  repeat?: boolean;
+  focusVisible?: boolean;
+  isComposing?: boolean;
 };
 
 export type HostDrawnViewMessage = ({
   kind: "host-ui.open";
   instanceId: string;
+  params?: JsonValue;
   stateScope?: string;
   supportsOptionalCss?: boolean;
+}) | ({
+  kind: "host-ui.visibility";
+  instanceId: string;
+  visible: boolean;
+}) | ({
+  kind: "host-ui.viewport";
+  instanceId: string;
+  width: number;
+  height: number;
 }) | ({
   kind: "host-ui.close";
   instanceId: string;
@@ -703,6 +729,75 @@ export type KeybindingContribution = {
 };
 
 export type LayoutProps = {
+  mt?: (number) | ("auto");
+  mb?: (number) | ("auto");
+  ml?: (number) | ("auto");
+  mr?: (number) | ("auto");
+  left?: number;
+  top?: number;
+  right?: number;
+  bottom?: number;
+  absolute?: boolean;
+  focusScroll?: boolean;
+  clip?: boolean;
+  centerX?: boolean;
+  alignSelf?: "center" | "start" | "end" | "stretch" | "baseline" | "flex-start" | "flex-end";
+  dashed?: boolean;
+  borderWidthPx?: number;
+  spanAllColumns?: boolean;
+  pageChrome?: "full-bleed";
+  role?: "alert" | "alertdialog" | "application" | "button" | "dialog" | "group" | "heading" | "listbox" | "menu" | "menuitem" | "navigation" | "option" | "region" | "status" | "tab" | "tablist";
+  ariaLabel?: string;
+  headingLevel?: number;
+  ariaSelected?: boolean;
+  ariaExpanded?: boolean;
+  ariaPressed?: (boolean) | ("mixed");
+  focusRequest?: number;
+  tooltip?: string;
+  layer?: number;
+  occlude?: boolean;
+  dialog?: boolean;
+  modal?: boolean;
+  monospace?: boolean;
+  easeMs?: {
+    background?: number;
+    border?: number;
+    color?: number;
+    opacity?: number;
+    width?: number;
+    offset?: number;
+    shadow?: number;
+  };
+  shiftX?: number;
+  shiftY?: number;
+  drawing?: Array<{
+    kind: "stroke" | "fill" | "dots";
+    points: Array<number>;
+    colorRgba: number;
+    endColorRgba?: number;
+    dash?: Array<number>;
+    size?: number;
+  }>;
+  polygon?: {
+    points: (Array<number>) | (Array<number>) | (Array<number>) | (Array<number>) | (Array<number>) | (Array<number>);
+    colorRgba: number;
+  };
+  outlines?: Array<{
+    width: number;
+    offset: number;
+    radiusPx: number;
+    colorRgba: number;
+  }>;
+  shadow?: {
+    x: number;
+    y: number;
+    blur: number;
+    spread: number;
+    colorRgba: number;
+  };
+  backgroundRgba?: number;
+  borderRgba?: number;
+  radiusPx?: number;
   width?: (number) | (string);
   minWidth?: (number) | (string);
   maxWidth?: (number) | (string);
@@ -727,7 +822,12 @@ export type LayoutProps = {
   border?: "none" | "all" | "top" | "bottom" | "left" | "right";
   radius?: "none" | "sm" | "md" | "lg" | "full";
   opacity?: number;
-  cursor?: "default" | "pointer";
+  cursor?: "default" | "pointer" | "grab" | "grabbing" | "not-allowed" | "col-resize" | "row-resize";
+  tabIndex?: number;
+  autoFocus?: boolean;
+  dragOnly?: boolean;
+  hitSlopX?: number;
+  hitSlopY?: number;
 };
 
 export type LocalizedText = (string) | ({ [key: string]: string });
@@ -1297,6 +1397,16 @@ export type PluginAITurnResult = {
   reservedTokens: number;
 };
 
+export type PluginAIViewArtifact = {
+  kind: "view";
+  content: SemanticNode;
+  actions: Array<{
+    toolName: string;
+    label: string;
+    args: { [key: string]: JsonValue };
+  }>;
+};
+
 export type PluginContributions = {
   themes?: Array<ThemePackContribution>;
   settings?: Array<SettingContribution>;
@@ -1714,7 +1824,8 @@ export type SemanticBoxProps = {
 
 export type SemanticButtonProps = {
   layout?: LayoutProps;
-  variant?: "primary" | "secondary" | "ghost" | "outline" | "destructive";
+  ariaHasPopup?: "menu" | "listbox" | "tree" | "grid" | "dialog";
+  variant?: "plain" | "primary" | "secondary" | "ghost" | "outline" | "destructive";
   size?: "xs" | "sm" | "md";
   disabled?: boolean;
   loading?: boolean;
@@ -1734,6 +1845,7 @@ export type SemanticCardProps = {
 
 export type SemanticCheckboxProps = {
   layout?: LayoutProps;
+  accentRgba?: number;
   checked?: boolean;
   label?: string;
   disabled?: boolean;
@@ -1797,12 +1909,17 @@ export type SemanticErCanvasProps = {
 
 export type SemanticGridProps = {
   layout?: LayoutProps;
+  minColumnWidth?: number;
+  collapseEmpty?: boolean;
   columns: (number) | (Array<number>);
+  rowGap?: number;
   gap?: number;
 };
 
 export type SemanticImageProps = {
   layout?: LayoutProps;
+  rotate180?: boolean;
+  maskColor?: "white" | "black";
   src: string;
   alt?: string;
   width?: number;
@@ -1811,6 +1928,11 @@ export type SemanticImageProps = {
 };
 
 export type SemanticInputProps = {
+  controlFont?: boolean;
+  fontSize?: number;
+  lineHeight?: number;
+  maxLength?: number;
+  placeholderRgba?: number;
   layout?: LayoutProps;
   value?: string;
   placeholder?: string;
@@ -1894,10 +2016,27 @@ export type SemanticPropsByKind = {
 
 export type SemanticScrollAreaProps = {
   layout?: LayoutProps;
+  scrollbarWidth?: number;
+  scrollbarTrackRgba?: number;
+  scrollTo?: {
+    left: number;
+    top: number;
+    request: number;
+  };
+  scrollbarThumbRgba?: number;
+  scrollbarThumbHoverRgba?: number;
+  scrollbarThumbMinLength?: number;
+  scrollbarThumbMinWidth?: number;
+  scrollbarThumbMinHeight?: number;
+  scrollbarCornerRgba?: number;
+  scrollbarThumbInset?: number;
+  scrollbarThumbRadius?: number;
   axis?: "x" | "y" | "both";
 };
 
 export type SemanticSelectProps = {
+  controlFont?: boolean;
+  fontSize?: number;
   layout?: LayoutProps;
   value?: string;
   options: Array<{
@@ -1924,6 +2063,7 @@ export type SemanticSplitPaneProps = {
 export type SemanticStackProps = {
   layout?: LayoutProps;
   direction?: "row" | "col";
+  rowGap?: number;
   gap?: number;
   align?: "start" | "center" | "end" | "stretch" | "baseline";
   justify?: "start" | "center" | "end" | "between" | "around" | "evenly";
@@ -1962,6 +2102,21 @@ export type SemanticTabsProps = {
 };
 
 export type SemanticTextareaProps = {
+  selectionStart?: number;
+  selectionEnd?: number;
+  editRequest?: number;
+  selectionRequest?: number;
+  softWrap?: boolean;
+  decorations?: Array<{
+    start: number;
+    end: number;
+    colorRgba: number;
+  }>;
+  retainedKeys?: Array<"enter" | "tab" | "arrowup" | "arrowdown" | "ctrl+space" | "mod+enter" | "mod+shift+f" | "alt+shift+f" | "mod+t" | "mod+w" | "mod+f">;
+  fontSize?: number;
+  lineHeight?: number;
+  maxLength?: number;
+  placeholderRgba?: number;
   layout?: LayoutProps;
   value?: string;
   placeholder?: string;
@@ -1971,10 +2126,24 @@ export type SemanticTextareaProps = {
 };
 
 export type SemanticTextProps = {
+  italic?: boolean;
+  strikethrough?: boolean;
+  tabularNumbers?: boolean;
+  textRotationDeg?: number;
+  letterSpacingPx?: number;
+  fontSize?: number;
+  controlFont?: boolean;
+  lineHeight?: number;
+  colorRgba?: number;
+  textAlign?: "left" | "center" | "right";
   layout?: LayoutProps;
   variant?: "h1" | "h2" | "h3" | "body" | "caption" | "mono" | "code";
   tone?: "default" | "muted" | "primary" | "success" | "warning" | "danger";
   weight?: "normal" | "medium" | "semibold" | "bold";
+  breakWord?: boolean;
+  breakAll?: boolean;
+  preWrap?: boolean;
+  noWrap?: boolean;
   truncate?: boolean;
   selectable?: boolean;
   size?: "xs" | "sm" | "md" | "lg" | "xl";
