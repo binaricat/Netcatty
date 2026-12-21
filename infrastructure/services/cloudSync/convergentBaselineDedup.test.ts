@@ -300,3 +300,26 @@ test('shared baseline reads verify content binding and local reset reclaims shar
   await clearSyncBaseImpl.call(manager as never);
   assert.deepEqual(await idbListSyncBlobKeysByPrefix(prefix), []);
 });
+
+test('a queued save cannot replace shared ciphertext after the master key changes', async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+  const key = await generateAesKey();
+  const staleKey = await generateAesKey();
+  const manager = makeManager(key);
+  const payload = samplePayload('shared');
+  const baseline: ConvergentProviderBaselineV2 = {
+    schemaVersion: 2, provider: 'webdav', remoteVersion: 1,
+    remoteUpdatedAt: 1000, savedAt: 2000, materializedPayload: payload,
+    state: createConvergentSyncStateFromPayload(payload, 'dev-1', 1000),
+  };
+  await saveConvergentProviderBaselineImpl.call(manager as never, baseline);
+  manager.state.unlockedKey = { derivedKey: staleKey };
+  const pending = saveConvergentProviderBaselineImpl.call(manager as never, { ...baseline, provider: 'google' });
+  manager.state.unlockedKey = { derivedKey: key };
+  await assert.rejects(pending, /Master key changed/);
+  assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 1);
+});

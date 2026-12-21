@@ -313,10 +313,12 @@ export function idbListSyncBlobKeysByPrefix(prefix: string): Promise<string[]> {
  */
 export function idbPutSyncBlobsAtomic(
   entries: readonly { key: string; value: string; ifAbsent?: boolean }[],
+  assertCanWrite: () => void,
 ): Promise<void> {
   if (entries.length === 0) return Promise.resolve();
   return enqueueIdbOp(async () => {
     const db = await openSyncBlobIdb();
+    assertCanWrite();
     try {
       const tx = db.transaction(SYNC_BLOB_IDB_STORE_NAME, 'readwrite');
       const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);

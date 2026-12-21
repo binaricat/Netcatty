@@ -611,6 +611,10 @@ function decodeConvergentBaseline(
   };
 }
 
+// Rotation writes several records before publishing the new key. A baseline
+// queued during that interval must not overwrite already rotated content.
+let activeRotations = 0;
+
 export async function saveConvergentProviderBaselineImpl(
   this: any,
   baseline: ConvergentProviderBaselineV2,
@@ -627,6 +631,8 @@ export async function saveConvergentProviderBaselineImpl(
   const storageKey = this.convergentProviderBaselineKey(baseline.provider);
 
   if (isSyncBlobIdbAvailable()) {
+    const generation = this.getSyncSecurityGeneration?.();
+    const previousConfig = JSON.stringify(this.loadFromStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG));
     const identity = await providerIdentityHash(this, baseline.provider, options?.resourceId);
     const content: ConvergentBaselineContentV2 = {
       materializedPayload: normalized.materializedPayload,
@@ -668,7 +674,13 @@ export async function saveConvergentProviderBaselineImpl(
       // Commit identity, shared content blob, and provider
       // pointer atomically in one IDB transaction so concurrent GC can never
       // observe an unreferenced content blob.
-      await idbPutSyncBlobsAtomic(batch);
+      await idbPutSyncBlobsAtomic(batch, () => {
+        this.assertSyncSecurityGeneration?.(generation);
+        if (activeRotations || this.state.unlockedKey?.derivedKey !== encryptionKey ||
+            JSON.stringify(this.loadFromStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG)) !== previousConfig) {
+          throw new Error('Master key changed while saving a shared baseline');
+        }
+      });
       // A downgraded client may have written a newer localStorage baseline.
       // Let readConvergentRecordWithMerge compare versions before cleanup.
       await pruneUnreferencedConvergentBaselineContents([contentKey]);
@@ -832,6 +844,20 @@ function idbBackedSyncStorageKeys(manager: any): string[] {
  * ciphertext.
  */
 export async function reencryptSyncStorageImpl(
+  this: any,
+  oldKey: CryptoKey,
+  newKey: CryptoKey,
+  newConfig: MasterKeyConfig,
+): Promise<void> {
+  activeRotations += 1;
+  try {
+    await rotateSyncStorage.call(this, oldKey, newKey, newConfig);
+  } finally {
+    activeRotations -= 1;
+  }
+}
+
+async function rotateSyncStorage(
   this: any,
   oldKey: CryptoKey,
   newKey: CryptoKey,
