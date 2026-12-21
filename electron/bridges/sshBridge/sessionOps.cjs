@@ -590,8 +590,27 @@ function createSessionOpsApi(ctx) {
     # channel — there the PTY shell ends up as a cousin (same grandparent sshd,
     # different parent) of this exec session, so the sibling search misses it
     # entirely (#1123).
+    # BusyBox ps may support neither -e nor -o. Reproduce just the columns
+    # used below from Linux stat; strip through the LAST ')' before splitting
+    # fields because comm may contain spaces and parentheses. tty_nr is the
+    # controlling tty even when fd/0 is redirected; pgrp == tpgid means '+'.
+    process_table() {
+      _pt=$(ps -e -o pid= -o ppid= -o "$1=" -o comm= 2>/dev/null) && {
+        printf '%s\\n' "$_pt"; return
+      }
+      cat /proc/[0-9]*/stat 2>/dev/null | awk -v col="$1" '
+        {
+          pid=$1; comm=$0
+          sub(/^[^(]*\\(/, "", comm); sub(/\\) [^)]*$/, "", comm)
+          sub(/^.*\\) /, "")
+          tty=($5 == 0 ? "?" : $5)
+          state=$1; if ($5 != 0 && $3 == $6) state=state "+"
+          print pid, $2, (col == "tty" ? tty : state), comm
+        }
+      '
+    }
     find_login_shell() {
-      _shell=$(ps -e -o pid= -o ppid= -o tty= -o comm= 2>/dev/null | awk -v pp="$1" -v self="$SELF" '
+      _shell=$(process_table tty | awk -v pp="$1" -v self="$SELF" '
         function isshell(c) { sub(/^.*\\//, "", c); sub(/^-/, "", c); return c ~ /^(ba|z|fi|k|da|a|c|tc)?sh$/ }
         $1 != self && $2 == pp && isshell($4) {
           if ($3 !~ /^\\?+$/) { print $1; found=1; exit }
@@ -624,6 +643,7 @@ function createSessionOpsApi(ctx) {
           *) continue ;;
         esac
         _tty=$(ps -p "$_pid" -o tty= 2>/dev/null | tr -d '[:space:]')
+        [ -n "$_tty" ] || _tty=$(awk '{ sub(/^.*\\) /, ""); print ($5 == 0 ? "?" : $5) }' "$_d/stat" 2>/dev/null)
         if [ "$_tty" != "?" ] && [ -n "$_tty" ]; then
           echo "$_pid"
           return
@@ -641,7 +661,7 @@ function createSessionOpsApi(ctx) {
     # nothing when no foreground shell is found; the caller decides whether
     # ALLOW_LOGIN_FALLBACK permits falling back to the login shell.
     find_active_shell() {
-      ps -e -o pid= -o ppid= -o stat= -o comm= 2>/dev/null | awk -v start="$1" '
+      process_table stat | awk -v start="$1" '
         { pp[$1]=$2; st[$1]=$3; cm[$1]=$4; ord[NR]=$1 }
         function isshell(c) { sub(/^.*\\//, "", c); sub(/^-/, "", c); return c ~ /^(ba|z|fi|k|da|a|c|tc)?sh$/ }
         function depth(p,   d) { d=0; while (p != "" && d < 64) { if (p == start) return d; p=pp[p]; d++ } return -1 }
