@@ -215,6 +215,7 @@ export const useAutoSync = (config: AutoSyncConfig) => {
   const isInitializedRef = useRef(false);
   const isSyncRunningRef = useRef(false);
   const skipNextSyncHashRef = useRef<string | null>(null);
+  const cancelledDebounceHashRef = useRef<string | null>(null);
 
   // State for the empty-vault-vs-cloud confirmation dialog (Fix D).
   // When checkRemoteVersion detects that the local vault is empty but
@@ -492,8 +493,14 @@ export const useAutoSync = (config: AutoSyncConfig) => {
 
       const resultList = Array.from(results.values());
       // Cancellation applies to the entire run, even if another provider
-      // completed its download before Stop was clicked.
-      if (resultList.some((result) => result.cancelled)) return false;
+      // completed its download before Stop was clicked. Suppress an immediate
+      // auto-sync debounce retry for this exact unsynced snapshot when
+      // sync.isSyncing returns to false, while keeping lastSyncedDataRef
+      // unchanged so subsequent edits or manual Sync Now still sync it.
+      if (resultList.some((result) => result.cancelled)) {
+        cancelledDebounceHashRef.current = dataHash;
+        return false;
+      }
 
       // Ordinary partial failures still allow safe downloaded data to apply.
       const allProvidersSynced = resultList.length > 0
@@ -530,6 +537,7 @@ export const useAutoSync = (config: AutoSyncConfig) => {
       commitPluginSidecarsAfterSuccessfulSync(payload, resultList);
 
       lastSyncedDataRef.current = dataHash;
+      cancelledDebounceHashRef.current = null;
       manager.setPendingLocalSync(false);
 
       // Successful sync implies a successful per-provider
@@ -1101,6 +1109,13 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         }
         if (hashDecision === 'unchanged') {
           return;
+        }
+        if (cancelledDebounceHashRef.current !== null) {
+          if (cancelledDebounceHashRef.current === currentHash) {
+            return;
+          }
+          // A new local edit occurred after Stop; resume auto-sync normally.
+          cancelledDebounceHashRef.current = null;
         }
 
         // Re-check at fire time: auto-sync may have been disabled in another

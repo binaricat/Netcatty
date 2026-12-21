@@ -1144,12 +1144,39 @@ export async function reconcilePendingCancellationRollbackImpl(
       const snapshots = typeof this.loadSyncSnapshots === 'function'
         ? await this.loadSyncSnapshots(provider)
         : [];
-      const matchingSnapshot = Array.isArray(snapshots)
-        ? snapshots.find((entry: SyncSnapshotEntry) => (
+      let matchingSnapshot: SyncSnapshotEntry | undefined;
+      if (Array.isArray(snapshots)) {
+        if (persistedMarker.prevWriteTag) {
+          matchingSnapshot = snapshots.find((entry: SyncSnapshotEntry) => (
+            entry?.payload && entry.writeTag === persistedMarker.prevWriteTag
+          ));
+        }
+        if (!matchingSnapshot) {
+          const timestampMatches = snapshots.filter((entry: SyncSnapshotEntry) => (
             entry?.payload
             && (persistedMarker.prevSyncedAt == null || entry.payload.syncedAt === persistedMarker.prevSyncedAt)
-          ))
-        : undefined;
+          ));
+          if (timestampMatches.length === 1) {
+            // Only fall back to a unique timestamp match when it does not carry
+            // a conflicting write tag from a different baseline write.
+            const candidate = timestampMatches[0];
+            if (!persistedMarker.prevWriteTag || !candidate.writeTag) {
+              matchingSnapshot = candidate;
+            }
+          } else if (timestampMatches.length > 1) {
+            // If every matching snapshot has an identical payload (and none
+            // contradicts prevWriteTag), it is unambiguous; otherwise fail closed.
+            const firstPayload = timestampMatches[0].payload;
+            const allIdentical = timestampMatches.every((entry: SyncSnapshotEntry) => (
+              cloudSyncPayloadsEqual(entry.payload, firstPayload)
+              && (!persistedMarker.prevWriteTag || !entry.writeTag)
+            ));
+            if (allIdentical) {
+              matchingSnapshot = timestampMatches[0];
+            }
+          }
+        }
+      }
       if (!matchingSnapshot?.payload) {
         throw new Error(
           'Cannot sync until interrupted cancellation rollback recovers: previous baseline snapshot is unavailable',
@@ -2697,10 +2724,12 @@ export async function saveSyncBaseImpl(this: any,
         ? []
         : await decryptLocalStorageValue<SyncSnapshotEntry[]>(history.encoded, key);
       if (!Array.isArray(snapshots)) throw new Error('Invalid sync snapshot history');
+      const prevWriteTag = syncBaseWriteTag(base.encoded);
       const entry: SyncSnapshotEntry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
         timestamp: Date.now(),
         ...(provider ? { provider } : {}),
+        ...(prevWriteTag ? { writeTag: prevWriteTag } : {}),
         payload: previous,
       };
       sources.push(history);
