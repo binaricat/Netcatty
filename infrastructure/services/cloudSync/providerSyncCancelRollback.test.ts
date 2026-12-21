@@ -1619,6 +1619,82 @@ test("rollbackCancelledProviderBaseImpl preserves ancestor recovery ownership wh
   assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
 });
 
+test("reconcilePendingCancellationRollbackImpl atomically rebinds ancestor marker during restart rollback and rolls back both unapplied baselines", async (t) => {
+  const { loadSyncSnapshotsImpl, saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+
+  const derivedKey = await globalThis.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const ancestor100 = { ...payload("ancestor-100"), syncedAt: 100 };
+  const unappliedA200 = { ...payload("unapplied-a-200"), syncedAt: 200 };
+  const unappliedB300 = { ...payload("unapplied-b-300"), syncedAt: 300 };
+  const connection = { provider: "github", status: "connected", resourceId: "gist-1" };
+  const kvStore = new Map<string, unknown>();
+
+  const makeWindow = () => ({
+    state: {
+      securityState: "UNLOCKED",
+      unlockedKey: { derivedKey } as { derivedKey: CryptoKey } | null,
+      providers: { github: connection },
+    },
+    clearSyncAnchor: () => {},
+    loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+    saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+    removeFromStorage: (key: string) => { kvStore.delete(key); },
+    syncBaseKey: (provider: string) => "base:" + provider,
+    syncSnapshotsKey: (provider: string) => "snaps:" + provider,
+    convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+    loadSyncSnapshots: function (provider: CloudProvider) {
+      return loadSyncSnapshotsImpl.call(this, provider);
+    },
+  });
+
+  const windowA = makeWindow();
+  const windowB = makeWindow();
+
+  await saveSyncBaseImpl.call(windowA as never, ancestor100, "github");
+  await saveSyncBaseImpl.call(windowA as never, unappliedA200, "github");
+  await saveSyncBaseImpl.call(windowB as never, unappliedB300, "github");
+
+  // Both windows lock and defer rollback before restart.
+  windowA.state.securityState = "LOCKED";
+  windowA.state.unlockedKey = null;
+  await rollbackCancelledProviderBaseImpl.call(windowA as never, {
+    provider: "github",
+    prevBase: ancestor100,
+    writtenBase: unappliedA200,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
+
+  windowB.state.securityState = "LOCKED";
+  windowB.state.unlockedKey = null;
+  await rollbackCancelledProviderBaseImpl.call(windowB as never, {
+    provider: "github",
+    prevBase: unappliedA200,
+    writtenBase: unappliedB300,
+    initialConnection: connection as never,
+    resourceId: "gist-1",
+  });
+
+  // Fresh restarted window (no in-memory pending map) must atomically rebind
+  // A's marker when restoring 200 from snapshot history, then roll 200 back to 100.
+  const restarted = makeWindow();
+  await reconcilePendingCancellationRollbackImpl.call(restarted as never, "github");
+
+  const finalBase = await loadSyncBaseImpl.call(restarted as never, "github");
+  assert.equal(finalBase?.syncedAt, 100, "restart recovery must unwind both B(300) and A(200) to ancestor 100");
+  assert.deepEqual(finalBase?.hosts, ancestor100.hosts);
+  assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
+});
+
 
 
 

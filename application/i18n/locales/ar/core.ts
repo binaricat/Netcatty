@@ -893,6 +893,8 @@ export const arCoreMessages: Messages = {
   "sync.failed": "فشلت المزامنة",
   "sync.connected": "متصل",
   "sync.syncNow": "المزامنة الآن",
+  "sync.stopSync": "إيقاف المزامنة",
+  "sync.cancelledToast": "تم إيقاف المزامنة",
   "sync.recentActivity": "النشاط الأخير",
   "sync.history.uploaded": "تم الرفع",
   "sync.history.downloaded": "تم التنزيل",

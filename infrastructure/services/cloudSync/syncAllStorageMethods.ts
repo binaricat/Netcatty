@@ -509,29 +509,87 @@ async function clearProviderMergeStateStrict(
   manager.clearSyncAnchor?.(provider);
 }
 
-async function rebindPersistedAncestorMarkers(
+async function prepareAtomicAncestorRebind(
   manager: any,
   provider: CloudProvider,
   restoredSyncedAt: number,
   restoredWriteTag: string | undefined,
   excludeWriteTag?: string,
-): Promise<void> {
-  if (!restoredWriteTag) return;
-  const markers = await readPersistedPendingRollbackMarkers(manager, provider);
-  const ancestorMarkers = markers.filter((m) => (
+): Promise<{
+  markerReplacement: SyncBlobReplacement | null;
+  applyLegacyRebind: () => void;
+  cleanupLegacyOldTags: () => void;
+}> {
+  if (!restoredWriteTag) {
+    return { markerReplacement: null, applyLegacyRebind: () => {}, cleanupLegacyOldTags: () => {} };
+  }
+  const storageKey = pendingRollbackStorageKey(provider);
+  const idbEncoded = isSyncBlobIdbAvailable() ? await idbGetSyncBlob(storageKey) : null;
+  const idbMarkers = parsePendingRollbackMarkers(idbEncoded);
+  const legacyMarkers = parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey));
+
+  const byKey = new Map<string, PersistedPendingRollbackMarker>();
+  for (const m of idbMarkers) byKey.set(pendingRollbackMarkerKey(m), m);
+  for (const m of legacyMarkers) {
+    const k = pendingRollbackMarkerKey(m);
+    if (!byKey.has(k)) byKey.set(k, m);
+  }
+
+  const ancestorMarkers = Array.from(byKey.values()).filter((m) => (
     m.writtenSyncedAt === restoredSyncedAt
     && m.writtenWriteTag !== restoredWriteTag
     && (!excludeWriteTag || m.writtenWriteTag !== excludeWriteTag)
   ));
-  for (const ancestor of ancestorMarkers) {
-    await persistPendingRollbackMarker(manager, provider, {
-      ...ancestor,
-      writtenWriteTag: restoredWriteTag,
-    });
-    await clearPendingRollback(manager, provider, ancestor.writtenSyncedAt, {
-      expectedWriteTag: ancestor.writtenWriteTag,
-    });
+  if (ancestorMarkers.length === 0) {
+    return { markerReplacement: null, applyLegacyRebind: () => {}, cleanupLegacyOldTags: () => {} };
   }
+
+  const oldKeys = new Set(ancestorMarkers.map((m) => pendingRollbackMarkerKey(m)));
+  const reboundAncestors = ancestorMarkers.map((m) => ({
+    ...m,
+    writtenWriteTag: restoredWriteTag,
+  }));
+
+  let nextIdbMarkers = idbMarkers.filter((m) => !oldKeys.has(pendingRollbackMarkerKey(m)));
+  for (const rebound of reboundAncestors) {
+    nextIdbMarkers = mergePendingRollbackMarker(nextIdbMarkers, rebound);
+  }
+
+  const markerReplacement: SyncBlobReplacement | null = isSyncBlobIdbAvailable()
+    ? {
+        key: storageKey,
+        expected: idbEncoded,
+        value: JSON.stringify(serializePendingRollbackMarkers(nextIdbMarkers)),
+      }
+    : null;
+
+  const applyLegacyRebind = () => {
+    try {
+      let current = parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey));
+      for (const rebound of reboundAncestors) {
+        current = mergePendingRollbackMarker(current, rebound);
+      }
+      manager.saveToStorage?.(storageKey, serializePendingRollbackMarkers(current));
+    } catch {
+      // Ignore localStorage quota errors; atomic IDB commit is authoritative.
+    }
+  };
+
+  const cleanupLegacyOldTags = () => {
+    try {
+      const current = parsePendingRollbackMarkers(manager.loadFromStorage?.(storageKey));
+      const remaining = current.filter((m) => !oldKeys.has(pendingRollbackMarkerKey(m)));
+      if (remaining.length === 0) {
+        manager.removeFromStorage?.(storageKey);
+      } else {
+        manager.saveToStorage?.(storageKey, serializePendingRollbackMarkers(remaining));
+      }
+    } catch {
+      // Ignore legacy cleanup errors.
+    }
+  };
+
+  return { markerReplacement, applyLegacyRebind, cleanupLegacyOldTags };
 }
 
 /**
@@ -715,24 +773,30 @@ export async function rollbackCancelledProviderBaseImpl(
         // ancestor's write tag retains ownership.
         const cachedPrevRaw = getReadSyncBaseRaw(prevBase, provider, key);
         const encryptedPrev = cachedPrevRaw ?? await encryptLocalStorageValue(prevBase, key);
-        await commitSyncBaseline(
-          [{
+        const rebindPlan = cachedPrevRaw
+          ? null
+          : await prepareAtomicAncestorRebind(
+              this,
+              provider,
+              prevBase.syncedAt,
+              syncBaseWriteTag(encryptedPrev),
+              writtenWriteTag,
+            );
+        rebindPlan?.applyLegacyRebind();
+        const replacements: SyncBlobReplacement[] = [
+          {
             key: inspectedRaw.storageKey,
             expected: inspectedRaw.idb,
             value: encryptedPrev,
-          }],
+          },
+          ...(rebindPlan?.markerReplacement ? [rebindPlan.markerReplacement] : []),
+        ];
+        await commitSyncBaseline(
+          replacements,
           assertInspectedUnchanged,
         );
         baselineUpdated = true;
-        if (!cachedPrevRaw) {
-          await rebindPersistedAncestorMarkers(
-            this,
-            provider,
-            prevBase.syncedAt,
-            syncBaseWriteTag(encryptedPrev),
-            writtenWriteTag,
-          );
-        }
+        rebindPlan?.cleanupLegacyOldTags();
         if (inspectedRaw.legacy !== null && inspectedRaw.legacy === inspectedRaw.encoded) {
           try {
             if (this.loadFromStorage?.(inspectedRaw.storageKey) === inspectedRaw.legacy) {
@@ -1076,16 +1140,27 @@ export async function reconcilePendingCancellationRollbackImpl(
         // Bind restoration via CAS to the exact baseline inspected before
         // awaiting loadSyncSnapshots so a newer baseline committed by a peer
         // window during the await is never overwritten.
-        let restoredWriteTag: string | undefined;
         try {
           const encryptedPrev = await encryptLocalStorageValue(matchingSnapshot.payload, key);
-          restoredWriteTag = syncBaseWriteTag(encryptedPrev);
-          await commitSyncBaseline(
-            [{
+          const restoredWriteTag = syncBaseWriteTag(encryptedPrev);
+          const rebindPlan = await prepareAtomicAncestorRebind(
+            this,
+            provider,
+            matchingSnapshot.payload.syncedAt,
+            restoredWriteTag,
+            persistedMarker.writtenWriteTag,
+          );
+          rebindPlan.applyLegacyRebind();
+          const replacements: SyncBlobReplacement[] = [
+            {
               key: inspectedRaw.storageKey,
               expected: inspectedRaw.idb,
               value: encryptedPrev,
-            }],
+            },
+            ...(rebindPlan.markerReplacement ? [rebindPlan.markerReplacement] : []),
+          ];
+          await commitSyncBaseline(
+            replacements,
             () => {
               if (this.state?.unlockedKey?.derivedKey !== key) {
                 throw new Error('Sync base encryption key changed during restart recovery');
@@ -1095,6 +1170,7 @@ export async function reconcilePendingCancellationRollbackImpl(
               }
             },
           );
+          rebindPlan.cleanupLegacyOldTags();
           if (inspectedRaw.legacy !== null && inspectedRaw.legacy === inspectedRaw.encoded) {
             try {
               if (this.loadFromStorage?.(inspectedRaw.storageKey) === inspectedRaw.legacy) {
@@ -1116,13 +1192,6 @@ export async function reconcilePendingCancellationRollbackImpl(
           }
           throw casError;
         }
-        await rebindPersistedAncestorMarkers(
-          this,
-          provider,
-          matchingSnapshot.payload.syncedAt,
-          restoredWriteTag,
-          persistedMarker.writtenWriteTag,
-        );
         await finalizeAnchorInvalidation();
       } else {
         const latestBase = await readSyncBaseStrict(this, provider);
