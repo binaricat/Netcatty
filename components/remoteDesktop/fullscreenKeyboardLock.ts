@@ -7,7 +7,7 @@ type FullscreenKeyboardLockMode = 'escape' | 'all';
 
 const latestLocks = new WeakMap<NavigatorKeyboardLike, symbol>();
 
-/** 同一窗口切换接管范围时，仅最新的锁可以解锁或回退到 Escape。 */
+/** Only the latest lock in the window can unlock or fall back to Escape. */
 export function acquireFullscreenKeyboardLock(
   keyboard: NavigatorKeyboardLike | null | undefined,
   mode: FullscreenKeyboardLockMode = 'escape',
@@ -22,7 +22,7 @@ export function acquireFullscreenKeyboardLock(
     try {
       keyboard.unlock?.();
     } catch {
-      // 离开全屏时浏览器可能已经释放键盘。
+      // The browser may have unlocked the keyboard on fullscreen exit.
     }
   };
 

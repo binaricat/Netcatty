@@ -92,8 +92,8 @@ import {
   acquireFullscreenKeyboardLock,
   type NavigatorKeyboardLike,
 } from './fullscreenKeyboardLock';
-import { canGrabRemoteDesktopKeyboard } from './remoteDesktopKeyboardGrab';
-import { useRemoteDesktopKeyboardGrab } from './useRemoteDesktopKeyboardGrab';
+import { canGrabRemoteDesktopKeyboard } from '../../application/state/remoteDesktopKeyboardGrab';
+import { useRemoteDesktopKeyboardGrab } from '../../application/state/useRemoteDesktopKeyboardGrab';
 import {
   trustKnownRemoteDesktopCert,
   verifyKnownRemoteDesktopCert,

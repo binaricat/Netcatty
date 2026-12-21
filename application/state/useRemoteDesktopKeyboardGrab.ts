@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { getRemoteDesktopBridge, type RemoteDesktopCanvasHandle } from './remoteDesktopHelpers';
+import { getRemoteDesktopBridge } from './useSessionState';
 import {
   reduceRemoteDesktopKeyboardGrabChanged,
   type RemoteDesktopKeyboardGrabState,
 } from './remoteDesktopKeyboardGrab';
 
 export function useRemoteDesktopKeyboardGrab(
-  canvas: RefObject<RemoteDesktopCanvasHandle | null>,
+  canvas: RefObject<{ releaseAllInputs: () => void } | null>,
   available: boolean,
 ) {
   const [state, setState] = useState<RemoteDesktopKeyboardGrabState>('local');

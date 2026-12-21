@@ -1,6 +1,6 @@
-import type { RemoteDesktopKeyboardGrabChangedEvent } from './remoteDesktopHelpers';
+import type { RemoteDesktopKeyboardGrabChangedEvent } from './useSessionState';
 
-/** 短暂失焦只暂停接管，隐藏、断开或主动释放都切回本地。 */
+/** Blur suspends the grab. Hiding, disconnecting or releasing restores local input. */
 export type RemoteDesktopKeyboardGrabState = 'local' | 'remote' | 'suspended';
 
 export function reduceRemoteDesktopKeyboardGrabChanged(
