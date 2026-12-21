@@ -214,3 +214,37 @@ test('loadConvergentProviderBaselineImpl remains backward-compatible with legacy
   assert.equal(loaded?.remoteVersion, 5);
   assert.equal(loaded?.materializedPayload.hosts[0].id, 'legacy-inline-host');
 });
+
+test('recovers an older-client key rotation before saving or rotating a shared baseline again', async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+  const obsoleteKey = await generateAesKey();
+  const currentKey = await generateAesKey();
+  const nextKey = await generateAesKey();
+  const storage = new Map<string, unknown>();
+  const manager = makeManager(obsoleteKey, storage);
+  const payload = samplePayload('recovered');
+  const baseline: ConvergentProviderBaselineV2 = {
+    schemaVersion: 2, provider: 'webdav', remoteVersion: 4,
+    remoteUpdatedAt: 1000, savedAt: 2000, materializedPayload: payload,
+    state: createConvergentSyncStateFromPayload(payload, 'dev-1', 1000),
+  };
+  const storageKey = manager.convergentProviderBaselineKey('webdav');
+  await saveConvergentProviderBaselineImpl.call(manager as never, baseline);
+  manager.state.unlockedKey = { derivedKey: currentKey };
+  storage.set(storageKey, await encryptLocalStorageValue(baseline, currentKey));
+  assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 4);
+  await saveConvergentProviderBaselineImpl.call(manager as never, baseline);
+  assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 4);
+
+  // Another rollback rotates the password before the new client reads the ref.
+  const config = { salt: 's2', iterations: 1, verificationHash: 'v2' } as MasterKeyConfig;
+  manager.state.unlockedKey = { derivedKey: nextKey };
+  storage.set(storageKey, await encryptLocalStorageValue(baseline, nextKey));
+  await reencryptSyncStorageImpl.call(manager as never, nextKey, obsoleteKey, config);
+  manager.state.unlockedKey = { derivedKey: obsoleteKey };
+  assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 4);
+});

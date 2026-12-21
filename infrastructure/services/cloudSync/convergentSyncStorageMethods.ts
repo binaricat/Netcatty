@@ -625,7 +625,6 @@ export async function saveConvergentProviderBaselineImpl(
     const contentHash = await computeBaselineContentHash(content);
     if (contentHash) {
       const contentKey = convergentBaselineContentKey(contentHash);
-      const existingContent = await idbGetSyncBlob(contentKey);
       const meta: ConvergentBaselineMetaV2 = {
         schemaVersion: 2,
         provider: normalized.provider,
@@ -647,13 +646,12 @@ export async function saveConvergentProviderBaselineImpl(
           value: identity,
         });
       }
-      if (existingContent === null) {
-        batch.push({
-          key: contentKey,
-          value: await encryptLocalStorageValue(content, encryptionKey),
-          ifAbsent: true,
-        });
-      }
+      // Refresh ciphertext with the current key and publish it atomically with
+      // the pointer. A prior read cannot establish existence across concurrent GC.
+      batch.push({
+        key: contentKey,
+        value: await encryptLocalStorageValue(content, encryptionKey),
+      });
       batch.push({ key: storageKey, value: pointerValue });
 
       // Commit identity, shared content blob (when absent), and provider
@@ -871,8 +869,29 @@ export async function reencryptSyncStorageImpl(
     if (idbEncoded !== null) {
       const refEnvelope = parseConvergentBaselineRefEnvelope(idbEncoded);
       if (refEnvelope) {
-        const decodedMeta = await decryptLocalStorageValue<ConvergentBaselineMetaV2>(refEnvelope.meta, oldKey);
-        const reencryptedMeta = await encryptLocalStorageValue(decodedMeta, newKey);
+        const contentKey = convergentBaselineContentKey(refEnvelope.contentHash);
+        let reencryptedMeta: string;
+        let contentEncoded: string | null = null;
+        let reencryptedContent: string | null = null;
+        try {
+          const decodedMeta = await decryptLocalStorageValue<ConvergentBaselineMetaV2>(refEnvelope.meta, oldKey);
+          reencryptedMeta = await encryptLocalStorageValue(decodedMeta, newKey);
+          if (!idbOriginals.has(contentKey)) {
+            contentEncoded = await idbGetSyncBlob(contentKey);
+            if (contentEncoded === null) {
+              throw new Error(`Missing shared convergent baseline content blob: ${contentKey}`);
+            }
+            const decodedContent = await decryptLocalStorageValue<unknown>(contentEncoded, oldKey);
+            reencryptedContent = await encryptLocalStorageValue(decodedContent, newKey);
+          }
+        } catch (error) {
+          if (typeof legacyEncoded !== 'string') throw error;
+          const legacyValue = await decryptLocalStorageValue<unknown>(legacyEncoded, oldKey);
+          idbReplacements.set(key, await encryptLocalStorageValue(legacyValue, newKey));
+          await stampBaselineIdentityForMigration();
+          legacyKeysToRemove.push(key);
+          continue;
+        }
         idbReplacements.set(
           key,
           JSON.stringify({
@@ -881,15 +900,9 @@ export async function reencryptSyncStorageImpl(
             meta: reencryptedMeta,
           } satisfies ConvergentBaselineRefEnvelope),
         );
-        const contentKey = convergentBaselineContentKey(refEnvelope.contentHash);
-        if (!idbOriginals.has(contentKey)) {
-          const contentEncoded = await idbGetSyncBlob(contentKey);
-          if (contentEncoded === null) {
-            throw new Error(`Missing shared convergent baseline content blob: ${contentKey}`);
-          }
+        if (contentEncoded !== null && reencryptedContent !== null) {
           idbOriginals.set(contentKey, contentEncoded);
-          const decodedContent = await decryptLocalStorageValue<unknown>(contentEncoded, oldKey);
-          idbReplacements.set(contentKey, await encryptLocalStorageValue(decodedContent, newKey));
+          idbReplacements.set(contentKey, reencryptedContent);
         }
         if (typeof legacyEncoded === 'string') {
           try {
