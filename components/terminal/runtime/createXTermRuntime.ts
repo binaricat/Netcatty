@@ -140,6 +140,7 @@ import {
   shouldSendShiftEnterText,
 } from "./shiftEnterText";
 import {
+  deferredNativeKittySequence,
   isUnchangedDeferredImeTextInput,
   shouldBlockKeyPressForImeTextInput,
   shouldCommitDeferredImeTextInput,
@@ -1858,6 +1859,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
 
   let kittyCompositionPending = false;
   let kittyCompositionClearTimer: number | undefined;
+  let imeNativeSequence: string | null = null;
   let imeTextInputDeferredKey: string | null = null;
   let imeTextInputDeferredKittyEvent: KittyKeyboardEvent | null = null;
   let win32InputModePendingEvent: {
@@ -1888,6 +1890,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   let broadcastLegacyDataPending: string | null = null;
   let broadcastLegacyDataClearTimer: number | undefined;
   const clearImeTextInputDeferral = () => {
+    imeNativeSequence = null;
     imeTextInputDeferredKey = null;
     imeTextInputDeferredKittyEvent = null;
   };
@@ -1927,6 +1930,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   });
 
   const commitImeTextInput = (text: string) => {
+    const nativeSequence = imeNativeSequence;
     const deferredKey = imeTextInputDeferredKey;
     const deferredKittyEvent = imeTextInputDeferredKittyEvent;
     clearImeTextInputDeferral();
@@ -1950,14 +1954,15 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (
       isUnchangedDeferredImeTextInput(deferredKey, text) &&
       deferredKittyEvent &&
-      !term.modes.win32InputMode &&
-      kittyKeyboardProtocolEnabled
+      !term.modes.win32InputMode
     ) {
       const pressEvent: KittyKeyboardEvent = {
         ...deferredKittyEvent,
         type: "keydown",
       };
-      const sequence = encodeKittyKeyEvent(kittyKeyboardMode, pressEvent);
+      const sequence = kittyKeyboardProtocolEnabled
+        ? encodeKittyKeyEvent(kittyKeyboardMode, pressEvent)
+        : nativeSequence;
       if (sequence) {
         const identity = pressEvent.code || pressEvent.key;
         upsertKittyKeyboardForwardedPress(
@@ -2067,6 +2072,9 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     // Keep the physical key even when the source is not in Kitty mode so
     // broadcast targets can still receive paired key events.
     imeTextInputDeferredKittyEvent = toKittyKeyboardEvent(event);
+    if (!kittyKeyboardProtocolEnabled) {
+      imeNativeSequence = deferredNativeKittySequence(term, event);
+    }
   };
   /**
    * Emit the paired release for a forwarded press, locally and to broadcast

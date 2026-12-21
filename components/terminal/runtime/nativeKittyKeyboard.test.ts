@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import xterm from "@xterm/xterm";
+import { deferredNativeKittySequence } from "./terminalImeTextInput";
 
 import {
   nativeKittyKeyboardPreservesShiftEnter,
@@ -65,4 +66,20 @@ test("xterm kitty keyboard encodes opted-in Shift+Enter as CSI 13;2u", async () 
   assert.equal(alternateOnly.flags, 4);
   assert.equal(alternateOnly.shiftEnter, "\r");
   assert.equal(nativeKittyKeyboardPreservesShiftEnter(alternateOnly.flags), false);
+});
+
+test("deferred Linux candidate keys keep xterm's negotiated CSI-u press", async () => {
+  const term = new Terminal({ allowProposedApi: true, vtExtensions: { kittyKeyboard: true } });
+  const digit = { type: "keydown", key: "2", code: "Digit2", keyCode: 50 } as KeyboardEvent;
+  const space = { type: "keydown", key: " ", code: "Space", keyCode: 32 } as KeyboardEvent;
+  try {
+    assert.equal(deferredNativeKittySequence(term, digit), null);
+    await new Promise<void>(resolve => term.write("\x1b[=8u", resolve));
+    assert.equal(deferredNativeKittySequence(term, digit), "\x1b[50u");
+    assert.equal(deferredNativeKittySequence(term, space), "\x1b[32u");
+    await new Promise<void>(resolve => term.write("\x1b[=10u", resolve));
+    assert.equal(deferredNativeKittySequence(term, { ...digit, repeat: true }), "\x1b[50;1:2u");
+  } finally {
+    term.dispose();
+  }
 });

@@ -23,6 +23,7 @@ export type ImeTextInputKeyEvent = {
   key: string;
   code?: string;
   keyCode?: number;
+  shiftKey?: boolean;
   altKey?: boolean;
   ctrlKey?: boolean;
   metaKey?: boolean;
@@ -84,8 +85,8 @@ export function shouldDeferCandidateSelectionKeyDownForLinuxIme(
   ) {
     return true;
   }
-  return /^[1-9]$/.test(event.key) ||
-    (event.code !== undefined && /^(?:Digit|Numpad)[1-9]$/.test(event.code));
+  // NumLock-off navigation still carries a Numpad1-9 physical code.
+  return isAsciiDigitKey(event.key);
 }
 
 /** Key releases that carry no keystroke of their own. */
@@ -256,4 +257,19 @@ export function isUnchangedDeferredImeTextInput(
       isSpaceKey(deferredKey)
     ) &&
     text === deferredKey;
+}
+
+
+/** Keep native CSI-u for an unchanged key. xterm still owns its keyup. */
+export function deferredNativeKittySequence(term: unknown, event: KeyboardEvent): string | null {
+  const service = (term as {
+    _core?: { _keyboardService?: {
+      useKitty: boolean;
+      useWin32InputMode: boolean;
+      evaluateKeyDown?: (key: KeyboardEvent) => { key?: string };
+    } };
+  })._core?._keyboardService;
+  if (!service?.useKitty || service.useWin32InputMode) return null;
+  const sequence = service.evaluateKeyDown?.(event).key;
+  return sequence?.startsWith("\x1b[") ? sequence : null;
 }

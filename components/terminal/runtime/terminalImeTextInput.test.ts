@@ -97,6 +97,12 @@ test("shouldDeferCandidateSelectionKeyDownForLinuxIme defers digits 1-9 on Linux
   );
 });
 
+test("NumLock-off actions and non-digit layouts keep their native keydown", () => {
+  for (const [code, key] of [["Numpad1", "End"], ["Numpad2", "ArrowDown"], ["Numpad5", "Clear"], ["Digit2", "é"]]) {
+    assert.equal(shouldDeferCandidateSelectionKeyDownForLinuxIme({ code, key }, true, true), false);
+  }
+});
+
 test("shouldDeferCandidateSelectionKeyDownForLinuxIme defers Space only when a Kitty path consumes its keydown", () => {
   const space = { type: "keydown", key: " ", code: "Space", keyCode: 32 };
   assert.equal(shouldDeferCandidateSelectionKeyDownForLinuxIme(space, true, true), true);
