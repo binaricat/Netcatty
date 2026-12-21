@@ -858,7 +858,8 @@ export class KeywordHighlighter implements IDisposable {
     const timer = setTimeout(() => {
       this.scrollRecolorTimer = null;
       if (this.disposed || !this.hasPendingCatchUp()) return;
-      this.recolorVisible(true);
+      // A catch-up slice may have colored the viewport without painting it.
+      this.recolorVisible();
     }, SCROLL_RECOLOR_DEBOUNCE_MS);
     if (typeof timer === "object" && "unref" in timer && typeof timer.unref === "function") {
       timer.unref();
@@ -938,12 +939,12 @@ export class KeywordHighlighter implements IDisposable {
     }
   }
 
-  private recolorVisible(onlyRefreshIfChanged = false): void {
+  private recolorVisible(): void {
     const buffer = this.term.buffer.active;
     if (buffer.type !== "normal") return;
     const start = buffer.viewportY;
     const end = Math.min(buffer.length - 1, start + this.term.rows - 1);
-    this.recolorRange(start, end, true, false, { onlyRefreshIfChanged });
+    this.recolorRange(start, end, true, false);
   }
 
   /** 返回下一行，超时后可从完整逻辑行边界继续。 */
@@ -952,7 +953,7 @@ export class KeywordHighlighter implements IDisposable {
     endY: number,
     refresh: boolean,
     force: boolean,
-    options?: { deadline?: number; onlyRefreshIfChanged?: boolean },
+    options?: { deadline?: number },
   ): number {
     const buffer = this.term.buffer.active;
     const first = Math.max(0, Math.min(startY, endY));
@@ -975,18 +976,17 @@ export class KeywordHighlighter implements IDisposable {
         continue;
       }
       const start = y;
-      let changed: boolean;
       if (y > 0 && line.isWrapped) {
-        changed = this.restorePhysicalLine(y, buffer);
+        this.restorePhysicalLine(y, buffer);
       } else {
         while (
           y + 1 < buffer.length
           && y - start + 1 < MAX_LOGICAL_LINE_ROWS
           && buffer.getLine(y + 1)?.isWrapped
         ) y++;
-        changed = this.recolorLogicalBounds(start, y, force);
+        this.recolorLogicalBounds(start, y, force);
       }
-      if (refresh && (changed || !options?.onlyRefreshIfChanged)) {
+      if (refresh) {
         paintedStart = Math.min(paintedStart, start);
         paintedEnd = y;
       }
