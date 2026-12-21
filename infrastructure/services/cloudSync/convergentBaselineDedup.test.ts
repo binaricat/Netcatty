@@ -54,7 +54,7 @@ async function generateAesKey(): Promise<CryptoKey> {
 }
 
 function makeManager(key: CryptoKey, kvStore = new Map<string, unknown>()) {
-  const initialConfig = { salt: 's1', iterations: 1, verificationHash: 'v1' } as MasterKeyConfig;
+  const initialConfig = { salt: 's1', kdf: 'PBKDF2', kdfIterations: 1, createdAt: 1, verificationHash: 'v1' } satisfies MasterKeyConfig;
   if (!kvStore.has(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG)) {
     kvStore.set(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, initialConfig);
   }
@@ -97,7 +97,7 @@ test('multiple providers sharing identical convergent baseline state share a sin
       provider,
       remoteVersion: idx + 1,
       remoteUpdatedAt: 1000 + idx,
-      savedAt: 2000 + idx,
+      remoteDeviceId: `device-${idx}`,
       // A provider that retries later has a new upload timestamp.
       materializedPayload: { ...payload1, syncedAt: 1000 + idx },
       state: state1,
@@ -114,6 +114,8 @@ test('multiple providers sharing identical convergent baseline state share a sin
   const loadedOneDrive = await loadConvergentProviderBaselineImpl.call(manager as never, 'onedrive');
   const loadedWebDav = await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav');
   assert.equal(loadedGoogle?.remoteVersion, 1);
+  assert.equal(loadedGoogle?.remoteDeviceId, 'device-0');
+  assert.equal(loadedWebDav?.remoteDeviceId, 'device-2');
   assert.equal(loadedOneDrive?.remoteVersion, 2);
   assert.equal(loadedWebDav?.remoteVersion, 3);
   assert.equal(loadedGoogle?.materializedPayload.syncedAt, 1000);
@@ -130,7 +132,7 @@ test('multiple providers sharing identical convergent baseline state share a sin
       provider,
       remoteVersion: 10,
       remoteUpdatedAt: 2000,
-      savedAt: 3000,
+      remoteDeviceId: 'device-1',
       materializedPayload: payload2,
       state: state2,
     });
@@ -171,13 +173,13 @@ test('reencryptSyncStorageImpl rotates master key for shared convergent baseline
       provider,
       remoteVersion: 4,
       remoteUpdatedAt: 1500,
-      savedAt: 2500,
+      remoteDeviceId: 'device-1',
       materializedPayload: payload1,
       state: state1,
     });
   }
 
-  const newConfig = { salt: 's2', iterations: 1, verificationHash: 'v2' } as MasterKeyConfig;
+  const newConfig = { salt: 's2', kdf: 'PBKDF2', kdfIterations: 1, createdAt: 1, verificationHash: 'v2' } satisfies MasterKeyConfig;
   await reencryptSyncStorageImpl.call(manager as never, oldKey, newKey, newConfig);
   manager.state.unlockedKey = { derivedKey: newKey };
   manager.state.masterKeyConfig = newConfig;
@@ -185,7 +187,7 @@ test('reencryptSyncStorageImpl rotates master key for shared convergent baseline
   // The other renderer has not processed the storage event yet.
   await assert.rejects(saveConvergentProviderBaselineImpl.call(staleWindow as never, {
     schemaVersion: 2, provider: 'google', remoteVersion: 5,
-    remoteUpdatedAt: 1500, savedAt: 2500,
+    remoteUpdatedAt: 1500, remoteDeviceId: 'device-1',
     materializedPayload: payload1, state: state1,
   }), /Master key changed/);
 
@@ -213,7 +215,7 @@ test('loadConvergentProviderBaselineImpl remains backward-compatible with legacy
     provider: 'webdav',
     remoteVersion: 5,
     remoteUpdatedAt: 1200,
-    savedAt: 2200,
+    remoteDeviceId: 'device-1',
     materializedPayload: payload1,
     state: state1,
   };
@@ -243,7 +245,7 @@ test('recovers an older-client key rotation before saving or rotating a shared b
   const payload = samplePayload('recovered');
   const baseline: ConvergentProviderBaselineV2 = {
     schemaVersion: 2, provider: 'webdav', remoteVersion: 4,
-    remoteUpdatedAt: 1000, savedAt: 2000, materializedPayload: payload,
+    remoteUpdatedAt: 1000, remoteDeviceId: 'device-1', materializedPayload: payload,
     state: createConvergentSyncStateFromPayload(payload, 'dev-1', 1000),
   };
   const storageKey = manager.convergentProviderBaselineKey('webdav');
@@ -255,7 +257,7 @@ test('recovers an older-client key rotation before saving or rotating a shared b
   assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 4);
 
   // Another rollback rotates the password before the new client reads the ref.
-  const config = { salt: 's2', iterations: 1, verificationHash: 'v2' } as MasterKeyConfig;
+  const config = { salt: 's2', kdf: 'PBKDF2', kdfIterations: 1, createdAt: 1, verificationHash: 'v2' } satisfies MasterKeyConfig;
   manager.state.unlockedKey = { derivedKey: nextKey };
   storage.set(storageKey, await encryptLocalStorageValue(baseline, nextKey));
   await reencryptSyncStorageImpl.call(manager as never, nextKey, obsoleteKey, config);
@@ -274,7 +276,7 @@ test('a shared save preserves a newer legacy baseline until the next merge', asy
   const payload = samplePayload('newer-legacy');
   const baseline: ConvergentProviderBaselineV2 = {
     schemaVersion: 2, provider: 'webdav', remoteVersion: 7,
-    remoteUpdatedAt: 1000, savedAt: 2000, materializedPayload: payload,
+    remoteUpdatedAt: 1000, remoteDeviceId: 'device-1', materializedPayload: payload,
     state: createConvergentSyncStateFromPayload(payload, 'dev-1', 1000),
   };
   const storageKey = manager.convergentProviderBaselineKey('webdav');
@@ -296,7 +298,7 @@ test('shared baseline reads verify content binding and local reset reclaims shar
     const payload = samplePayload(provider);
     await saveConvergentProviderBaselineImpl.call(manager as never, {
       schemaVersion: 2, provider, remoteVersion: 1,
-      remoteUpdatedAt: 1000, savedAt: 2000, materializedPayload: payload,
+      remoteUpdatedAt: 1000, remoteDeviceId: 'device-1', materializedPayload: payload,
       state: createConvergentSyncStateFromPayload(payload, 'dev-1', 1000),
     });
   }
@@ -326,7 +328,7 @@ test('a queued save cannot replace shared ciphertext after the master key change
   const payload = samplePayload('shared');
   const baseline: ConvergentProviderBaselineV2 = {
     schemaVersion: 2, provider: 'webdav', remoteVersion: 1,
-    remoteUpdatedAt: 1000, savedAt: 2000, materializedPayload: payload,
+    remoteUpdatedAt: 1000, remoteDeviceId: 'device-1', materializedPayload: payload,
     state: createConvergentSyncStateFromPayload(payload, 'dev-1', 1000),
   };
   await saveConvergentProviderBaselineImpl.call(manager as never, baseline);

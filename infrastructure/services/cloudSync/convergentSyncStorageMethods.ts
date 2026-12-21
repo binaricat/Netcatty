@@ -44,7 +44,7 @@ interface ConvergentBaselineMetaV2 {
   provider: CloudProvider;
   remoteVersion: number;
   remoteUpdatedAt: number;
-  savedAt: number;
+  remoteDeviceId: string;
   syncedAt?: number;
 }
 
@@ -596,7 +596,7 @@ function decodeConvergentBaseline(
         provider: meta.provider,
         remoteVersion: meta.remoteVersion,
         remoteUpdatedAt: meta.remoteUpdatedAt,
-        savedAt: meta.savedAt,
+        remoteDeviceId: meta.remoteDeviceId ?? '',
         materializedPayload: stripConvergentSyncEnvelope({ ...content.materializedPayload, syncedAt }),
         state: canonicalizeConvergentSyncState(content.state),
       };
@@ -661,7 +661,7 @@ export async function saveConvergentProviderBaselineImpl(
         provider: normalized.provider,
         remoteVersion: normalized.remoteVersion,
         remoteUpdatedAt: normalized.remoteUpdatedAt,
-        savedAt: normalized.savedAt,
+        remoteDeviceId: normalized.remoteDeviceId,
         syncedAt,
       };
       const encryptedMeta = await encryptLocalStorageValue(meta, encryptionKey);
