@@ -61,7 +61,6 @@ const isKeyEncrypted = (...args) => getSshAuthHelper().isKeyEncrypted(...args);
 const findDefaultPrivateKey = (...args) => getSshAuthHelper().findDefaultPrivateKey(...args);
 const findAllDefaultPrivateKeys = (...args) => getSshAuthHelper().findAllDefaultPrivateKeys(...args);
 const findAllDefaultPrivateKeysFromHelper = (...args) => getSshAuthHelper().findAllDefaultPrivateKeys(...args);
-const getSshAgentSocket = (...args) => getSshAuthHelper().getSshAgentSocket(...args);
 const getAvailableSystemAgentSocket = (...args) => getSshAuthHelper().getAvailableAgentSocket(...args);
 const resolveWindowsAgentSocket = (...args) => getSshAuthHelper().resolveWindowsAgentSocket(...args);
 const getAvailableForwardingAgentSocket = (...args) => getSshAuthHelper().getAvailableForwardingAgentSocket(...args);
@@ -1453,7 +1452,7 @@ function getMoshStatsApi() {
       get SSHClient() { return getSsh2().Client; },
       get sshUtils() { return getSsh2().utils; },
       get NetcattyAgent() { return getNetcattyAgentCtor(); },
-      buildAlgorithms, getSshAgentSocket, prepareSystemSshAgentForAuth,
+      buildAlgorithms, getAvailableAgentSocket, prepareSystemSshAgentForAuth,
       readFileNoFollow, expandIdentityFilePath, isAutoFillablePasswordChallenge,
       hostKeyVerifier, isHostKeyTrustedBySystem, log,
     });

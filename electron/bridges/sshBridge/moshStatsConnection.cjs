@@ -299,7 +299,7 @@ function createMoshStatsConnectionApi(ctx) {
       // public-key host that also happens to have a stored password still
       // authenticates via the agent instead of failing on password-only.
       if (auth.useSshAgent !== false && !connectOpts.agent && !agent && !inlineKey) {
-        const agentSocket = getSshAgentSocket(auth.identityAgent);
+        const agentSocket = await getAvailableAgentSocket(auth.identityAgent);
         if (agentSocket) {
           connectOpts.agent = agentSocket;
         }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   applyHostAuthMethodSelection,
+  applySshAgentAuth,
   hasBridgeSshCredentials,
   hasRequiredHostAuthCredential,
   resolveBridgeKeyAuth,
@@ -845,6 +846,17 @@ const autofillBaseHost = {
   hostname: "h.example.test",
   username: "alice",
 } as Host;
+
+test("switching to the agent keeps strict filtering only with a remaining selector", () => {
+  const host = { ...autofillBaseHost, identityFileId: "vault-key", identitiesOnly: true };
+  for (const identityFilePaths of [undefined, [], [" "], ["/keys/id_ed25519"]]) {
+    const selected = applySshAgentAuth({ ...host, identityFilePaths });
+    const bridge = resolveBridgeSshAgentAuth(selected, undefined, selected.authMethod);
+    assert.equal(selected.identityFileId, undefined);
+    assert.equal(bridge.useSshAgent, true);
+    assert.equal(bridge.identitiesOnly, identityFilePaths?.[0]?.trim() ? true : undefined);
+  }
+});
 
 test("resolveHostAutofillPassword uses the host's own saved password", () => {
   assert.equal(

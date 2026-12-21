@@ -100,6 +100,7 @@ export const applySshAgentAuth = (host: Host, username = host.username): Host =>
   authPolicyVersion: 1,
   useSshAgent: true,
   identityAgent: isSshAgentNoneValue(host.identityAgent) ? undefined : host.identityAgent,
+  identitiesOnly: host.identityFilePaths?.some((path) => path.trim()) ? host.identitiesOnly : undefined,
   password: undefined,
   identityFileId: undefined,
   identityId: "",
