@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { serializeSftpTransferCenter } from "../../domain/sftpTransferCenter";
 import type { TransferTask } from "../../domain/models";
 import { createSftpTransferCenterStore } from "./sftpTransferCenterStore";
 
@@ -19,6 +20,38 @@ const makeTask = (id: string, status: TransferTask["status"] = "transferring"): 
   startTime: 1,
   isDirectory: false,
   resumable: true,
+});
+
+test("restored cancellation only removes the matching local directory stage", async (t) => {
+  const { netcattyBridge } = await import("../../infrastructure/services/netcattyBridge");
+  const cleaned = new Map<string, string | undefined>();
+  const bridge: Pick<NetcattyBridge, "cancelTransfer" | "cleanupTransferArtifacts"> = {
+    cancelTransfer: async () => {},
+    cleanupTransferArtifacts: async ({ transferId, stagedTargetPath }) => {
+      cleaned.set(transferId, stagedTargetPath);
+      return { success: true };
+    },
+  };
+  t.mock.method(netcattyBridge, "get", () => bridge);
+  const folders = ["legacy", "pane", "remote", "unknown", "mismatch", "conflict"].map((id) => ({
+    ...makeTask(id),
+    isDirectory: true,
+    replaceExistingTarget: true,
+    targetConnectionId: id === "legacy" ? "local" : "right-1f85",
+    targetIsLocal: id === "legacy" || id === "unknown" ? undefined : id !== "remote",
+    targetHostId: id === "conflict" || id === "remote" ? "host" : undefined,
+    targetPath: "/target/docs",
+    stagedTargetPath: id === "mismatch" ? "/target/other" : `/target/docs.netcatty-${id}.part`,
+  }));
+  const persisted = serializeSftpTransferCenter(folders);
+  const store = createSftpTransferCenterStore({ read: () => persisted, write: () => {} });
+  for (const { id } of folders) await store.cancel(id);
+  assert.equal(cleaned.size, folders.length);
+  for (const id of ["remote", "unknown", "mismatch", "conflict"]) {
+    assert.equal(cleaned.get(id), undefined, id);
+  }
+  assert.equal(cleaned.get("legacy"), "/target/docs.netcatty-legacy.part");
+  assert.equal(cleaned.get("pane"), "/target/docs.netcatty-pane.part");
 });
 
 test("store aggregates owner snapshots without duplicating tasks", () => {

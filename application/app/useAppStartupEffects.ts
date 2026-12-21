@@ -5,6 +5,7 @@ import { editorTabStore } from '../state/editorTabStore';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { toast } from '../../components/ui/toast';
+import { getDirectoryCleanupPath } from '../state/sftp/directoryReplacePromotion';
 import { sftpTransferCenterStore } from '../state/sftpTransferCenterStore';
 import { resumeTransferWithDedicatedSession } from '../state/sftp/dedicatedTransferResume';
 import { getSftpTransferResourceKeys, globalSftpTransferScheduler } from '../state/sftp/globalTransferScheduler';
@@ -614,7 +615,7 @@ export function useAppStartupEffects(ctx: StartupEffectsContext) {
           transferId: task.id,
           sourcePath: task.sourcePath,
           targetPath: task.targetPath,
-          stagedTargetPath: task.stagedTargetPath,
+          stagedTargetPath: getDirectoryCleanupPath(task),
         });
       },
     });
