@@ -127,7 +127,7 @@ export function collectBodyTextRanges(
   const walker = doc.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;
-      if (parent?.closest('[data-chat-text-file]')) {
+      if (parent?.closest('[data-chat-text-file], [data-streamdown="code-block-header"], [data-streamdown="code-block-actions"]')) {
         return NodeFilter.FILTER_REJECT;
       }
       return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;

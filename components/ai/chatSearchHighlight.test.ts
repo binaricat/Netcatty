@@ -6,7 +6,36 @@ import {
   MAX_CHAT_SEARCH_DOM_RANGES,
   applyChatSearchHighlights,
   clearChatSearchHighlights,
+  collectBodyTextRanges,
 } from './chatSearchHighlight.ts';
+
+test('dialogue ranges skip generated code headers and actions', (t) => {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const previous = globals.NodeFilter;
+  globals.NodeFilter = { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
+  t.after(() => { globals.NodeFilter = previous; });
+  const makeNode = (value: string, part: string) => ({
+    nodeValue: value,
+    parentElement: { closest: (selector: string) => selector.includes(`[data-streamdown="${part}"]`) ? {} : null },
+  });
+  const code = makeNode('bash -lc true', 'code-block-body');
+  const nodes = [makeNode('bash', 'code-block-header'), makeNode('bash', 'code-block-actions'), code];
+  const body = {
+    ownerDocument: {
+      createTreeWalker: (_root: unknown, _what: unknown, filter: { acceptNode(node: unknown): number }) => {
+        const accepted = nodes.filter(node => filter.acceptNode(node) === 1);
+        return { nextNode: () => accepted.shift() ?? null };
+      },
+      createRange: (): FakeRange => ({
+        setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+        setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; },
+      }),
+    },
+  } as unknown as HTMLElement;
+  const ranges = collectBodyTextRanges(body, 'bash', false);
+  assert.equal(ranges.length, 1);
+  assert.equal(ranges[0].startContainer, code);
+});
 
 interface FakeRange {
   startContainer?: unknown;
