@@ -25,7 +25,7 @@ const {
 const AGY_ACP_PROTOCOL_VERSION = 1;
 const AGY_ACP_ABORT_GRACE_MS = 1_500;
 const AGY_ACP_MODEL_LIST_TIMEOUT_MS = 8_000;
-const MAX_AGY_ACP_LINE_BYTES = 10 * 1024 * 1024;
+const MAX_AGY_ACP_LINE_BYTES = 32 * 1024 * 1024;
 const MAX_AGY_ACP_STDERR_CHARS = 64 * 1024;
 
 function resolveAgyAcpCwd(cwd) {

@@ -6,6 +6,7 @@ export const PLUGIN_JSON_MAX_DEPTH = 128 as const;
 export const PLUGIN_JSON_MAX_NODES = 100000 as const;
 export const PLUGIN_WIRE_MAX_SAFE_INTEGER = 9007199254740991 as const;
 export const PLUGIN_RPC_MAX_JSON_BYTES = 8388608 as const;
+export const PLUGIN_ACCESSIBLE_ROLES = ["alert","alertdialog","application","button","dialog","group","heading","listbox","menu","menuitem","navigation","option","region","status","tab","tablist"] as const;
 export const PLUGIN_HOST_INTERACTION_LIMITS = {"textBytes":4096,"clipboardBytes":4194304,"requestBytes":4259840,"items":100,"pendingPerRuntime":1,"pendingTotal":8,"requestsPerMinute":60,"timeoutMs":60000,"fileMaxBytes":67108864} as const;
 export const PLUGIN_BYTE_STREAM_LIMITS = {"connectionsPerRuntime":24,"connectionsTotal":128,"chunkBytes":65536,"bufferBytes":65536,"connectionBytes":536870912,"connectMs":10000,"idleMs":1800000,"lifetimeMs":28800000} as const;
 export const PLUGIN_RPC_ERROR_CODES = [-32700,-32600,-32601,-32602,-32603,-32001,-32002,-32003,-32004,-32005,-32006,-32007,-32008,-32009,-32010,-32011,-32012,-32013,-32014,-32015,-32016] as const;

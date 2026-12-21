@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { readTitleNamingPreference } from './titleNamingPreference';
+import { getTitleRequestStatus } from './titleRegenerationFeedback';
 import {
   STORAGE_KEY_AI_HOST_PERMISSIONS,
   STORAGE_KEY_AI_SESSIONS,
@@ -38,6 +39,7 @@ import { convertFilesToUploads, type ConvertFilesResult } from './useFileUpload'
 import { removeProviderReferences } from './aiProviderCleanup';
 import { publishAISessionsSnapshot } from './aiSessionsStore';
 import { planSessionFork } from '../../domain/aiSessionFork';
+import { getAiSessionScopeOrigin } from '../../domain/syncMerge';
 import {
   AI_STATE_CHANGED_DRAFTS_BY_SCOPE,
   AI_STATE_CHANGED_PANEL_VIEW_BY_SCOPE,
@@ -47,6 +49,7 @@ import {
   cleanupOrphanedAISessions,
   flushBackupMirror,
   getAIBridge,
+  resetReplacedAIChatSessions,
   getDraftUploadGeneration,
   getPersistedAiSessionsSnapshot,
   isAiSessionsHydrationComplete,
@@ -87,6 +90,9 @@ import {
 import {
   isMissingOrCorruptSessionsStore,
   mergeImportedSessions,
+  planAiSessionsImport,
+  type AiSessionsImportMode,
+  type AiSessionsImportResult,
   parseBackupSessions,
   readLiveSessionsArray,
 } from './aiSessionsBackup';
@@ -109,15 +115,18 @@ import {
   resolveEffectiveTitleModelConfig,
 } from '../../domain/aiSessionTitle';
 import type { generateSessionLlmTitle as GenerateSessionLlmTitleFn } from '../../infrastructure/ai/sessionTitleGeneration';
+import type { ObserveTitleModel } from '../../domain/titleDiagnostics';
 
 export type RegenerateSessionTitleResult =
   | { status: 'updated'; title: string }
   | { status: 'unchanged'; title: string }
+  | { status: 'changed'; title: string }
+  | { status: 'cancelled' }
   | { status: 'busy' }
   | { status: 'no-model' }
   | { status: 'protected' }
   | { status: 'empty' }
-  | { status: 'error'; error: string };
+  | { status: 'error'; error: string; statusCode?: number };
 
 function readConfiguredUiLanguage(): string | undefined {
   try {
@@ -787,7 +796,10 @@ export function useAIState(options?: UseAIStateOptions) {
     const fork: AISession = {
       id: `ai_${now}_${Math.random().toString(36).slice(2, 8)}`,
       title: plan.title,
+      titleUpdatedAt: now,
       agentId: source.agentId,
+      scopeLabel: source.scopeLabel,
+      scopeOrigin: getAiSessionScopeOrigin(source),
       scope: {
         ...source.scope,
         // Host membership stays with the source (the messages were produced
@@ -825,13 +837,16 @@ export function useAIState(options?: UseAIStateOptions) {
     scope: AISessionScope,
     agentId?: string,
     workspaceNameSnapshot?: string,
+    scopeLabel?: string,
   ): AISession => {
     const now = Date.now();
     const session: AISession = {
       id: `ai_${now}_${Math.random().toString(36).slice(2, 8)}`,
       title: 'New Chat',
+      titleUpdatedAt: now,
       agentId: agentId || defaultAgentId,
       scope,
+      ...(scopeLabel ? { scopeLabel } : {}),
       ...(scope.type === 'workspace' && workspaceNameSnapshot
         ? { workspaceNameSnapshot }
         : {}),
@@ -976,7 +991,11 @@ export function useAIState(options?: UseAIStateOptions) {
       const next = origin === 'automatic'
         ? applySessionTitleIfCurrent(prev, sessionId, title, undefined, now).sessions
         : prev.map(s => s.id === sessionId ? {
-            ...s, title, updatedAt: now, userTitleUpdatedAt: Math.max(now, (s.userTitleUpdatedAt ?? 0) + 1),
+            ...s,
+            title,
+            titleUpdatedAt: Math.max(now, (s.titleUpdatedAt ?? 0) + 1),
+            userTitleUpdatedAt: Math.max(now, (s.userTitleUpdatedAt ?? 0) + 1),
+            updatedAt: now,
           } : s);
       persistSessions(next);
       return next;
@@ -1109,17 +1128,19 @@ export function useAIState(options?: UseAIStateOptions) {
    * (session-history management: no placeholder gate). The old title is the
    * expected value, so a user rename during generation still wins.
    */
-  const regenerateSessionTitle = useCallback(async (sessionId: string, expectedTitle?: string, approval?: UserTitleApproval): Promise<RegenerateSessionTitleResult> => {
+  const regenerateSessionTitle = useCallback(async (sessionId: string, expectedTitle?: string, approval?: UserTitleApproval, observe?: ObserveTitleModel): Promise<RegenerateSessionTitleResult> => {
     if (!sessionId || titleAbortControllersRef.current.has(sessionId)) {
       return { status: 'busy' };
     }
     const snapshot = latestAISessionsSnapshot ?? sessionsRef.current;
     const session = snapshot.find((s) => s.id === sessionId);
-    if (!session || session.messages.length === 0) {
+    if (!session || !session.messages.some((message) =>
+      (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string' && message.content.trim(),
+    )) {
       return { status: 'empty' };
     }
     if (expectedTitle !== undefined && session.title !== expectedTitle) {
-      return { status: 'unchanged', title: session.title };
+      return { status: 'changed', title: session.title };
     }
     if (session.userTitleUpdatedAt !== undefined
       && (!approval || approval.userTitleUpdatedAt !== session.userTitleUpdatedAt || approval.title !== session.title)) {
@@ -1140,13 +1161,16 @@ export function useAIState(options?: UseAIStateOptions) {
     const controller = new AbortController();
     titleAbortControllersRef.current.set(sessionId, controller);
     let capturedError: unknown = null;
+    let noInput = false;
     try {
+      observe?.({ phase: 'provider-sync' });
       const bridge = getAIBridge() as {
         aiSyncProviders?: (providers: ProviderConfig[]) => Promise<unknown>;
       } | undefined;
       if (bridge?.aiSyncProviders && providersRef.current.length > 0) {
         await bridge.aiSyncProviders(providersRef.current);
       }
+      observe?.({ phase: 'prepare' });
       const generateTitle = generateSessionTitleRef.current
         ?? (await import('../../infrastructure/ai/sessionTitleGeneration')).generateSessionLlmTitle;
       const generated = await generateTitle(
@@ -1160,20 +1184,27 @@ export function useAIState(options?: UseAIStateOptions) {
           namingPreference,
           language: readConfiguredUiLanguage(),
           onError: (err) => { capturedError = err; },
+          observe: (observation) => {
+            noInput = observation.phase === 'no-input';
+            observe?.(observation);
+          },
         },
       );
       if (controller.signal.aborted) {
-        return { status: 'error', error: 'Aborted' };
+        return { status: 'cancelled' };
       }
       if (!generated) {
+        if (noInput) return { status: 'empty' };
         const message = capturedError instanceof Error
           ? capturedError.message
           : (capturedError ? String(capturedError) : 'Model returned an empty title');
-        return { status: 'error', error: message };
+        return { status: 'error', error: message, statusCode: getTitleRequestStatus(capturedError) };
       }
+      observe?.({ phase: 'apply' });
       const current = latestAISessionsSnapshot ?? (mountedRef.current ? sessionsRef.current : getPersistedAiSessionsSnapshot());
       const currentSession = current.find((item) => item.id === sessionId);
       if (!currentSession) return { status: 'empty' };
+      if (currentSession.title !== session.title) return { status: 'changed', title: currentSession.title };
       const result = applySessionTitleIfCurrent(current, sessionId, generated, session.title, Date.now(), approval);
       if (!result.updated) return { status: 'unchanged', title: currentSession.title };
       setLatestAISessionsSnapshot(result.sessions);
@@ -1185,8 +1216,9 @@ export function useAIState(options?: UseAIStateOptions) {
       emitAIStateChanged(STORAGE_KEY_AI_SESSIONS);
       return { status: 'updated', title: generated };
     } catch (error) {
+      if (controller.signal.aborted) return { status: 'cancelled' };
       const message = error instanceof Error ? error.message : String(error);
-      return { status: 'error', error: message };
+      return { status: 'error', error: message, statusCode: getTitleRequestStatus(error) };
     } finally {
       if (titleAbortControllersRef.current.get(sessionId) === controller) {
         titleAbortControllersRef.current.delete(sessionId);
@@ -1231,6 +1263,7 @@ export function useAIState(options?: UseAIStateOptions) {
         return {
           ...withoutSnapshot,
           scope: nextScope,
+          scopeOrigin: getAiSessionScopeOrigin(s),
           ...(scope.type === 'workspace' && workspaceNameSnapshot
             ? { workspaceNameSnapshot }
             : {}),
@@ -1293,19 +1326,37 @@ export function useAIState(options?: UseAIStateOptions) {
     return result?.success ? (result.filePath ?? '') : null;
   }, []);
 
-  const importSessionsBackup = useCallback(async (): Promise<number> => {
+  const importSessionsBackup = useCallback(async (
+    mode: AiSessionsImportMode = 'merge',
+  ): Promise<AiSessionsImportResult | null> => {
     const bridge = getAIBridge();
-    if (!bridge?.aiSessionsBackupImport) return 0;
+    const counts: AiSessionsImportResult = { added: 0, merged: 0, replaced: 0, skipped: 0 };
+    if (!bridge?.aiSessionsBackupImport) return counts;
     const result = await bridge.aiSessionsBackupImport();
-    if (!result?.success || !result.json) return 0;
+    if (result?.canceled) return null;
+    if (!result?.success || !result.json) return counts;
     const imported = parseBackupSessions(result.json);
-    if (!imported || imported.length === 0) return 0;
-    // Merge synchronously against the live ref so orphan cleanup sees the
-    // imported chats even if React would defer a setState updater.
-    const syncEnabled = !!localStorageAdapter.read<{ enabled?: boolean }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.enabled;
-    const next = prepareRestoredSessions(mergeImportedSessions(sessionsRef.current, imported), syncEnabled);
-    if (!writeSessionsForStorage(next)) return 0;
+    if (!imported || imported.length === 0) return counts;
+    const { isAIChatSessionStreaming, stopAIChatSessionBeforeReplacement } = await import('./useAIChatStreaming');
     const importedIds = new Set(imported.map(session => session.id));
+    if (mode === 'replace') {
+      const before = latestAISessionsSnapshot ?? sessionsRef.current;
+      if (before.some(session => importedIds.has(session.id))) {
+        const backup = await bridge.aiSessionsBackupWrite?.({ json: JSON.stringify(before) });
+        if (!backup?.ok) throw new Error('Unable to save AI chats before replacing them');
+        await Promise.all(before.filter(session => importedIds.has(session.id))
+          .map(session => stopAIChatSessionBeforeReplacement(session.id)));
+      }
+    }
+    const plan = planAiSessionsImport(
+      latestAISessionsSnapshot ?? sessionsRef.current, imported, mode, isAIChatSessionStreaming,
+    );
+    counts.skipped = plan.importCount;
+    if (plan.changes.size === 0) return counts;
+    const syncEnabled = !!localStorageAdapter.read<{ enabled?: boolean }>(STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS)?.enabled;
+    const next = prepareRestoredSessions(plan.sessions, syncEnabled);
+    if (!writeSessionsForStorage(next)) throw new Error('Unable to save imported AI chats');
+    const cleanup = resetReplacedAIChatSessions(plan.resetNativeSessions);
     sessionsRef.current = next;
     setLatestAISessionsSnapshot(next);
     setSessionsRaw(next);
@@ -1325,14 +1376,22 @@ export function useAIState(options?: UseAIStateOptions) {
         ?? localStorageAdapter.read<Record<string, string | null>>(STORAGE_KEY_AI_ACTIVE_SESSION_MAP)
         ?? {},
     );
-    return nextSessions.filter(session => importedIds.has(session.id)).length;
+    for (const session of nextSessions) {
+      const change = plan.changes.get(session.id);
+      if (change) {
+        counts[change]++;
+        counts.skipped--;
+      }
+    }
+    await cleanup;
+    return counts;
   }, []);
 
   const updateSessionExternalSessionId = useCallback((sessionId: string, externalSessionId: string | undefined) => {
     mutateSessions(prev => {
       const next = prev.map(s => (
-        s.id === sessionId
-          ? { ...s, externalSessionId, updatedAt: Date.now() }
+        s.id === sessionId && s.externalSessionId !== externalSessionId
+          ? { ...s, externalSessionId }
           : s
       ));
       debouncedPersistSessions();
@@ -1374,8 +1433,12 @@ export function useAIState(options?: UseAIStateOptions) {
       const next = prev.map(s => {
         if (s.id !== sessionId || s.messages.length === 0) return s;
         const msgs = [...s.messages];
-        msgs[msgs.length - 1] = updater(msgs[msgs.length - 1]);
-        return { ...s, messages: msgs, updatedAt: Date.now() };
+        const previous = msgs[msgs.length - 1];
+        const updated = updater(previous);
+        if (updated === previous) return s;
+        const now = Date.now();
+        msgs[msgs.length - 1] = { ...updated, updatedAt: Math.max(now, (previous.updatedAt ?? 0) + 1) };
+        return { ...s, messages: msgs, updatedAt: now };
       });
       debouncedPersistSessions();
       return next;
@@ -1389,8 +1452,12 @@ export function useAIState(options?: UseAIStateOptions) {
         const idx = s.messages.findIndex(m => m.id === messageId);
         if (idx === -1) return s;
         const msgs = [...s.messages];
-        msgs[idx] = updater(msgs[idx]);
-        return { ...s, messages: msgs, updatedAt: Date.now() };
+        const previous = msgs[idx];
+        const updated = updater(previous);
+        if (updated === previous) return s;
+        const now = Date.now();
+        msgs[idx] = { ...updated, updatedAt: Math.max(now, (previous.updatedAt ?? 0) + 1) };
+        return { ...s, messages: msgs, updatedAt: now };
       });
       debouncedPersistSessions();
       return next;

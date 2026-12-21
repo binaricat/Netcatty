@@ -73,6 +73,7 @@ on:
       - "scripts/nodePtyConptyPatch.cjs"
       - "scripts/patch-xterm-macos-column-selection.cjs"
       - "scripts/patch-xterm-foreground-intense.cjs"
+      - "scripts/patch-xterm-color-scheme-updates.cjs"
       - "scripts/patch-xterm-webgl-atlas.cjs"
       - "scripts/rebuildPatchedNodePty.cjs"
       - "scripts/resolve-et-bin-release.cjs"

@@ -1,8 +1,10 @@
 import type { CodebuddyAdvancedOptions } from '../../infrastructure/ai/types';
+import type { TitleDiagnosticEvent } from '../../domain/titleDiagnostics';
 
 declare global {
   interface NetcattyBridge {
     // AI / external agents
+    aiRecordTitleDiagnostic?(event: TitleDiagnosticEvent): Promise<boolean>;
     aiPrivacyStatus?(): Promise<{ ok: boolean; enabled?: boolean; error?: string }>;
     aiPrivacyTransform?(request: { chatSessionId: string; operation: 'redact' | 'restore' | 'restoreStrict'; value: unknown }): Promise<{ ok: boolean; value?: unknown; error?: string }>;
     aiPrivacyClearSession?(chatSessionId: string): Promise<{ ok: boolean; error?: string }>;
@@ -98,6 +100,7 @@ declare global {
     }>;
     aiMcpUpdateSessions?(sessions: Array<{
       sessionId: string;
+      externalMcpOwned?: true;
       hostId?: string;
       hostname: string;
       label: string;
@@ -113,6 +116,7 @@ declare global {
     /** Update the app-owned live session snapshot used by existing AI scopes. */
     aiMcpUpdateLiveSessions?(sessions: Array<{
       sessionId: string;
+      externalMcpOwned?: true;
       hostId?: string;
       hostname: string;
       label: string;

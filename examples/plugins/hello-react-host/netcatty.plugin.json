@@ -6,13 +6,13 @@
     "en": "Hello React",
     "zh-CN": "你好，React"
   },
-  "description": "Freely styled pages with standard, persistent Netcatty settings. No host data access.",
+  "description": "Host-rendered semantic pages with standard, persistent Netcatty settings. No host data access.",
   "version": "0.2.0",
   "publisher": "netcatty",
   "license": "MIT",
   "engines": {
     "netcatty": ">=0.0.0",
-    "api": ">=0.1.0-internal.1 <0.2.0"
+    "api": ">=0.2.0 <0.3.0"
   },
   "features": {
     "required": [

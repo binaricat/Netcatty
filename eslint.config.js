@@ -11,6 +11,14 @@ export default [
     languageOptions: { globals: globals.browser },
   },
   {
+    files: ["examples/plugins/*/build.mjs"],
+    languageOptions: { globals: globals.node },
+  },
+  {
+    files: ["packages/plugin-sdk/experiments/react-source/**/*.mjs"],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+  },
+  {
     files: ["plugins/*/scripts/**/*.{js,mjs,cjs}"],
     languageOptions: { globals: globals.node },
   },

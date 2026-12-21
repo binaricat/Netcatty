@@ -173,6 +173,166 @@ test("isDefaultCmdPromptLine matches drive-letter cmd prompts only", () => {
   assert.equal(isDefaultCmdPromptLine(""), false);
 });
 
+test("isDefaultCmdPromptLine recognizes Windows OpenSSH user@host cmd.exe prompts (#4850)", () => {
+  for (const prompt of [
+    "administrator@HOST C:\\Users\\Administrator>",
+    "administrator@HOST C:\\Users\\Administrator> ",
+    "alice@WIN-SRV01 C:\\>",
+    "CORP\\alice@WIN-SRV01 D:\\work\\project>",
+    "CORP\\alice@WIN-SRV01 D:\\work>",
+    "CORP\\alice@WIN-SRV01 D:\\work> ",
+    "user.name@host-01.local C:\\Users\\user.name>",
+    "corp.example.com\\alice.smith@win-srv01.corp.local C:\\Users\\alice>",
+    "user@host C:\\>",
+    "user@host C:>",
+    "user@host\tC:\\Users\\alice>",
+    "user@host   C:\\Program Files (x86)\\App>",
+  ]) {
+    assert.equal(isDefaultCmdPromptLine(prompt), true, prompt);
+    assert.equal(isDefaultPowerShellPromptLine(prompt), false, prompt);
+    assert.equal(isDefaultPosixPromptLine(prompt), false, prompt);
+  }
+});
+
+test("Windows OpenSSH cmd.exe prompt recognition rejects pending input and malformed prefixes (#4850)", () => {
+  for (const line of [
+    "administrator@HOST C:\\Users\\Administrator>dir",
+    "administrator@HOST C:\\Users\\Administrator> dir",
+    "administrator@HOST C:\\Users\\Administrator>echo foo>",
+    "administrator@HOST C:\\Users\\Administrator> echo >",
+    "CORP\\alice@WIN-SRV01 D:\\work> dir > out.txt",
+    "C:\\Users\\alice>dir",
+    "C:\\Users\\alice> dir",
+    "C:\\Users\\alice>echo foo>",
+    "C:\\Users\\alice> echo >",
+    "C:\\>foo@bar C:\\tmp>",
+    "C:\\Users\\alice>foo@bar C:\\tmp>",
+    "@HOST C:\\>",
+    "@HOST C:\\Users\\Administrator>",
+    "alice@ C:\\>",
+    "administrator@ C:\\Users\\Administrator>",
+    "administrator C:\\Users\\Administrator>",
+    "administrator@HOST",
+    "administrator@HOST >",
+    "administrator@HOSTC:\\Users\\Administrator>",
+    "CORP\\@HOST C:\\Users\\Administrator>",
+    "\\alice@HOST C:\\Users\\alice>",
+    "A\\B\\C@HOST C:\\Users\\alice>",
+    "alice@WIN\\SRV01 D:\\work>",
+    "user@host@extra C:\\Users\\alice>",
+    "user@host:22 C:\\Users\\alice>",
+    "user@host: C:\\Users\\alice>",
+    "user@host> C:\\Users\\alice>",
+    "administrator@HOST C: >",
+    "alice@host\nC:\\>",
+    "administrator@HOST\nC:\\Users\\Administrator>",
+    "administrator@HOST\r\nC:\\Users\\Administrator>",
+    "CORP\\alice@WIN-SRV01\nD:\\work>",
+    "administrator@HOST C:\\Users\nAdministrator>",
+    "C:\\Users\nAdministrator>",
+    "PS C:\\Users\\alice>",
+    "PS C:\\Users\\Administrator>",
+    "administrator@HOST PS C:\\Users\\Administrator>",
+    "[SERVER01]: PS C:\\Users\\Administrator>",
+    "alice@host:~$",
+  ]) {
+    assert.equal(isDefaultCmdPromptLine(line), false, JSON.stringify(line));
+  }
+  assert.equal(isDefaultPowerShellPromptLine("PS C:\\Users\\Administrator>"), true);
+});
+
+test("extractTrailingIdlePrompt handles Windows OpenSSH cmd.exe prompts and rejects non-idle lines (#4850)", () => {
+  assert.equal(
+    extractTrailingIdlePrompt("Microsoft Windows [Version 10.0.20348]\r\nadministrator@HOST C:\\Users\\Administrator>"),
+    "administrator@HOST C:\\Users\\Administrator>",
+  );
+  assert.equal(
+    extractTrailingIdlePrompt("welcome\r\nadministrator@HOST C:\\Users\\Administrator> "),
+    "administrator@HOST C:\\Users\\Administrator> ",
+  );
+  assert.equal(
+    extractTrailingIdlePrompt("welcome\r\nCORP\\alice@WIN-SRV01 D:\\work>"),
+    "CORP\\alice@WIN-SRV01 D:\\work>",
+  );
+  assert.equal(
+    extractTrailingIdlePrompt("welcome\r\n\x1b[32madministrator@HOST C:\\Users\\Administrator>\x1b[0m"),
+    "administrator@HOST C:\\Users\\Administrator>",
+  );
+  assert.equal(
+    extractTrailingIdlePrompt("administrator@HOST C:\\old>\radministrator@HOST C:\\new>"),
+    "administrator@HOST C:\\new>",
+  );
+  // When separated by a newline, only the trailing standalone cmd prompt is extracted.
+  assert.equal(
+    extractTrailingIdlePrompt("administrator@HOST\r\nC:\\Users\\Administrator>"),
+    "C:\\Users\\Administrator>",
+  );
+
+  for (const line of [
+    "welcome\r\nadministrator@HOST C:\\Users\\Administrator>dir",
+    "welcome\r\nadministrator@HOST C:\\Users\\Administrator> dir",
+    "welcome\r\nadministrator@HOST C:\\Users\\Administrator>echo foo>",
+    "welcome\r\nadministrator@HOST C:\\Users\\Administrator> echo >",
+    "welcome\r\nadministrator@HOST C:\\Users\\Administrator>\r\n",
+    "welcome\r\nadministrator@HOST C:\\Users\\Administrator>\n",
+    "welcome\r\n@HOST C:\\>",
+    "welcome\r\n@HOST C:\\Users\\Administrator>",
+    "welcome\r\nalice@ C:\\>",
+    "welcome\r\nadministrator@ C:\\Users\\Administrator>",
+    "welcome\r\nadministrator@HOST C: >",
+    "welcome\r\nadministrator@HOST PS C:\\Users\\Administrator>",
+    "welcome\r\nadministrator@HOST C:\\Users\nAdministrator>",
+  ]) {
+    assert.equal(extractTrailingIdlePrompt(line), "", JSON.stringify(line));
+  }
+});
+
+test("trackSessionIdlePrompt, getFreshIdlePrompt, and getVisibleIdlePrompt track Windows OpenSSH cmd.exe prompts (#4850)", () => {
+  const session = {};
+  const initialPrompt = "administrator@HOST C:\\Users\\Administrator>";
+  trackSessionIdlePrompt(session, `Microsoft Windows [Version 10.0.20348]\r\n${initialPrompt}`);
+  assert.equal(session.lastIdlePrompt, initialPrompt);
+  assert.equal(getFreshIdlePrompt(session), initialPrompt);
+  assert.equal(getVisibleIdlePrompt(session), initialPrompt);
+
+  // Pending input clears both fresh and visible readiness.
+  trackSessionIdlePrompt(session, "dir");
+  assert.equal(getFreshIdlePrompt(session), "");
+  assert.equal(getVisibleIdlePrompt(session), "");
+
+  // Erasing pending input recovers visible readiness even though raw tail is dirty.
+  trackSessionIdlePrompt(session, "\b\b\b\x1b[K");
+  assert.equal(getFreshIdlePrompt(session), "");
+  assert.equal(getVisibleIdlePrompt(session), initialPrompt);
+
+  // Command finishes and prints a domain-qualified Windows OpenSSH prompt.
+  const domainPrompt = "CORP\\alice@WIN-SRV01 D:\\work>";
+  trackSessionIdlePrompt(session, `\r\n Volume in drive D is Data\r\n${domainPrompt}`);
+  assert.equal(session.lastIdlePrompt, domainPrompt);
+  assert.equal(getFreshIdlePrompt(session), domainPrompt);
+  assert.equal(getVisibleIdlePrompt(session), domainPrompt);
+
+  // Pending input containing `>` still clears readiness.
+  trackSessionIdlePrompt(session, " echo >");
+  assert.equal(getFreshIdlePrompt(session), "");
+  assert.equal(getVisibleIdlePrompt(session), "");
+
+  // Split arrival across PTY chunks still becomes ready.
+  const splitSession = {};
+  trackSessionIdlePrompt(splitSession, "Microsoft Windows...\r\nadministrator@HOST ");
+  assert.equal(getFreshIdlePrompt(splitSession), "");
+  assert.equal(getVisibleIdlePrompt(splitSession), "");
+  trackSessionIdlePrompt(splitSession, "C:\\Users\\Administrator>");
+  assert.equal(splitSession.lastIdlePrompt, initialPrompt);
+  assert.equal(getFreshIdlePrompt(splitSession), initialPrompt);
+  assert.equal(getVisibleIdlePrompt(splitSession), initialPrompt);
+
+  // Running command output expires readiness.
+  trackSessionIdlePrompt(splitSession, "\r\nping -t 127.0.0.1\r\n");
+  assert.equal(getFreshIdlePrompt(splitSession), "");
+  assert.equal(getVisibleIdlePrompt(splitSession), "");
+});
+
 test("isDefaultPosixPromptLine matches classic user@host prompts", () => {
   assert.equal(isDefaultPosixPromptLine("alice@host:~$"), true);
   assert.equal(isDefaultPosixPromptLine("user@host:~$"), true);
@@ -355,7 +515,6 @@ test("Alpine prompt recognition rejects output and partially entered commands", 
     "$",
     "status: ready#",
     "progress:100%$",
-    ":~#",
     "alpine:#",
     "alpine:relative$",
     "alpine:~user$",
@@ -392,17 +551,10 @@ test("isDefaultPosixPromptLine matches Android colon-path idle prompts", () => {
 
 test("Android colon-path prompt recognition rejects non-prompts and pending input", () => {
   for (const line of [
-    ":~#",
-    ":~ #",
     ":/data/ssh/root # ls",
     ":/data/ssh/root # echo #",
     ":/data/ssh/root $ echo $",
-    ":/data/ssh/root#",
-    ":/data/ssh/root$",
-    ":/#",
-    ":/$",
     "status: ready#",
-    ":/data/my dir #",
     ":/data#1 #",
     ":/data$1 $",
     ":/data/ssh/root\n#",
@@ -2223,4 +2375,149 @@ test("Kali visible readiness recovers after bash and zsh erase the last characte
   }
   assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "text\r\n└─$ a\b\x1b[K" }), "");
   assert.equal(getVisibleIdlePrompt({ _promptTrackTail: "busy\r\n\x1bPuser@host:~$ \x1b\\" }), "");
+});
+
+test("leading HH:MM:SS clock prompts with ANSI and OSC title are recognized and preserve timestamp (#4837)", () => {
+  const renderClockPrompt = (clock, suffix = "") =>
+    `\x1b[96m${clock}\x1b[0m \x1b]0;box@hostname: ~\x07`
+    + `\x1b[01;32mbox@hostname\x1b[00m\x1b[01;33m(main)\x1b[00m:`
+    + `\x1b[01;34m~\x1b[00m$${suffix}`;
+
+  const rawPrompt = renderClockPrompt("16:39:45");
+  const visiblePrompt = "16:39:45 box@hostname(main):~$";
+  assert.equal(stripAnsi(rawPrompt), visiblePrompt);
+  assert.equal(isDefaultPosixPromptLine(visiblePrompt), true);
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${rawPrompt}`), visiblePrompt);
+
+  const session = {};
+  trackSessionIdlePrompt(session, `welcome\r\n${rawPrompt}`);
+  assert.equal(session.lastIdlePrompt, visiblePrompt);
+  assert.equal(getFreshIdlePrompt(session), visiblePrompt);
+  assert.equal(getVisibleIdlePrompt(session), visiblePrompt);
+
+  // Changing clock after command execution is recognized and caches the new timestamp.
+  const nextRawPrompt = renderClockPrompt("16:40:12", " ");
+  const nextVisiblePrompt = "16:40:12 box@hostname(main):~$ ";
+  trackSessionIdlePrompt(session, `pwd\r\n/home/box\r\n${nextRawPrompt}`);
+  assert.equal(session.lastIdlePrompt, nextVisiblePrompt);
+  assert.equal(getFreshIdlePrompt(session), nextVisiblePrompt);
+  assert.equal(getVisibleIdlePrompt(session), nextVisiblePrompt);
+
+  // Freshness compares the full visible line including the timestamp.
+  assert.equal(
+    getFreshIdlePrompt({
+      lastIdlePrompt: "16:39:45 box@hostname(main):~$ ",
+      _promptTrackTail: nextRawPrompt,
+    }),
+    "",
+  );
+
+  // Pending input after the timestamped prompt is NOT idle.
+  trackSessionIdlePrompt(session, "ls");
+  assert.equal(getFreshIdlePrompt(session), "");
+  assert.equal(getVisibleIdlePrompt(session), "");
+});
+
+test("leading HH:MM:SS clock recognition stays bounded and keeps ordinary prompts unchanged (#4837)", () => {
+  for (const prompt of [
+    "00:00:00 user@host:~$",
+    "23:59:59\tuser@host(main):~$ ",
+    "(venv) 16:39:45 box@hostname(main):~$ ",
+    "box@hostname(main):~$",
+    "user@host:~$ ",
+    "[opc@host ~]$ ",
+    "localhost:~# ",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(prompt), true, prompt);
+    assert.equal(extractTrailingIdlePrompt(`ok\r\n${prompt}`), prompt, prompt);
+  }
+
+  for (const line of [
+    "16:39:45 box@hostname(main):~$ ls",
+    "16:39:45 box@hostname(main):~$ echo hi",
+    "box@hostname(main):~$ ls",
+    "24:00:00 box@hostname(main):~$",
+    "16:60:00 box@hostname(main):~$",
+    "16:39:60 box@hostname(main):~$",
+    "16:39 box@hostname(main):~$",
+    "16:39:45 16:39:46 box@hostname(main):~$",
+    "prefix box@hostname(main):~$",
+    "prefix 16:39:45 box@hostname(main):~$",
+    "16:39:45 Password:",
+    "Password:",
+    "16:39:45 $",
+    "16:39:45 ❯",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(line), false, JSON.stringify(line));
+    assert.equal(extractTrailingIdlePrompt(`ok\r\n${line}`), "", JSON.stringify(line));
+  }
+  assert.equal(isDefaultPosixPromptLine("16:39:45\nbox@hostname(main):~$"), false);
+});
+
+test("isDefaultPosixPromptLine matches empty-hostname Android mksh and BusyBox prompts", () => {
+  for (const prompt of [
+    ":/data/ssh/root # ",
+    ":/data/ssh/root #",
+    ":/ # ",
+    ":/#",
+    ":/$",
+    ":/data/ssh/root#",
+    ":/data/ssh/root$",
+    ":/sdcard $ ",
+    ":~ $ ",
+    ":~$",
+    ":~#",
+    ":~ # ",
+    ":~/dir # ",
+    ":/data/My Folder # ",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(prompt), true, JSON.stringify(prompt));
+    assert.equal(
+      extractTrailingIdlePrompt(`welcome\r\n${prompt}`),
+      prompt,
+      JSON.stringify(prompt),
+    );
+  }
+});
+
+test("extractTrailingIdlePrompt matches ANSI-colored and CR-redrawn empty-hostname prompts", () => {
+  const colored = "\x1b[32m:/data/ssh/root # \x1b[0m";
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${colored}`), ":/data/ssh/root # ");
+  assert.equal(isDefaultPosixPromptLine(stripAnsi(colored)), true);
+
+  const coloredHome = "\x1b[1;32m:~ $ \x1b[0m";
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${coloredHome}`), ":~ $ ");
+  assert.equal(isDefaultPosixPromptLine(stripAnsi(coloredHome)), true);
+
+  const coloredGlued = "\x1b[36m:/#\x1b[0m";
+  assert.equal(extractTrailingIdlePrompt(`welcome\r\n${coloredGlued}`), ":/#");
+  assert.equal(isDefaultPosixPromptLine(stripAnsi(coloredGlued)), true);
+
+  assert.equal(
+    extractTrailingIdlePrompt("old prompt\r:/data/ssh/root # "),
+    ":/data/ssh/root # ",
+  );
+  assert.equal(
+    extractTrailingIdlePrompt(":/sdcard $\r:/sdcard $ "),
+    ":/sdcard $ ",
+  );
+  assert.equal(isDefaultPosixPromptLine(":/data/ssh/root #"), true);
+  assert.equal(isDefaultPosixPromptLine(":/sdcard $"), true);
+});
+
+test("empty-hostname Android mksh prompts reject pending input and bare markers", () => {
+  for (const line of [
+    ":/data/ssh/root # echo hi",
+    ":/data/ssh/root # echo #",
+    ":/sdcard $ echo $HOME$",
+    ": /data/ssh/root #",
+    ": #",
+    ":#",
+    "#",
+    "$",
+    ":/data/ssh/root\n#",
+  ]) {
+    assert.equal(isDefaultPosixPromptLine(line), false, JSON.stringify(line));
+    assert.equal(extractTrailingIdlePrompt(`welcome\r\n${line}`), "", JSON.stringify(line));
+  }
 });

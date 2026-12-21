@@ -11,6 +11,7 @@ import type {
   WebSearchConfig,
 } from '../infrastructure/ai/types';
 import type { AIQuickMessage } from '../infrastructure/ai/quickMessages';
+import type { ObserveTitleModel } from '../domain/titleDiagnostics';
 import type { ExecutorContext } from '../infrastructure/ai/cattyAgent/executor';
 import type { Host, Snippet, VaultNote } from '../types';
 import type { RegenerateSessionTitleResult } from '../application/state/useAIState';
@@ -39,7 +40,7 @@ export interface AIChatSidePanelProps {
   clearDraftForScope: (scopeKey: string) => void;
   addDraftFiles: (scopeKey: string, fallbackAgentId: string, inputFiles: File[]) => Promise<ConvertFilesResult>;
   removeDraftFile: (scopeKey: string, fallbackAgentId: string, fileId: string) => void;
-  createSession: (scope: AISessionScope, agentId?: string, workspaceNameSnapshot?: string) => AISession;
+  createSession: (scope: AISessionScope, agentId?: string, workspaceNameSnapshot?: string, scopeLabel?: string) => AISession;
   /** Non-destructively branch before the last user turn; returns the branch id + restored composer content. */
   undoLastTurnInSession?: (
     sessionId: string,
@@ -49,13 +50,15 @@ export interface AIChatSidePanelProps {
   updateSessionTitle: (sessionId: string, title: string, origin?: 'user' | 'automatic') => void;
   autoTitleSession?: (sessionId: string, text: string, signal?: AbortSignal) => void | Promise<void>;
   /** Explicitly regenerate an existing chat title with the configured LLM. */
-  regenerateSessionTitle?: (sessionId: string, expectedTitle?: string, approval?: UserTitleApproval) => void | Promise<RegenerateSessionTitleResult | void>;
+  regenerateSessionTitle?: (sessionId: string, expectedTitle?: string, approval?: UserTitleApproval, observe?: ObserveTitleModel) => void | Promise<RegenerateSessionTitleResult | void>;
   /** Issue #4015 R2: rebind a dangling chat to this panel's scope (panel action, never agent content). */
   rebindSessionScope?: (sessionId: string, scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] }) => void;
   /** Manual durability escape hatch: export the store to a JSON file (returns the path, '' when fixed-path). With `sessionIds`, exports only those chats. */
   exportSessionsBackup?: (sessionIds?: readonly string[]) => Promise<string | null>;
   /** Import sessions from a JSON export; merges by id. Returns the imported count. */
-  importSessionsBackup?: () => Promise<number>;
+  importSessionsBackup?: (
+    mode?: import('../application/state/aiSessionsBackup').AiSessionsImportMode,
+  ) => Promise<import('../application/state/aiSessionsBackup').AiSessionsImportResult | null>;
   updateSessionExternalSessionId: (sessionId: string, externalSessionId: string | undefined) => void;
   addMessageToSession: (sessionId: string, message: ChatMessage) => void;
   updateLastMessage: (

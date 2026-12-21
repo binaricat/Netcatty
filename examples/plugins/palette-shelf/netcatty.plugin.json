@@ -1,0 +1,22 @@
+{
+  "manifestVersion": 1,
+  "id": "com.netcatty.palette-shelf",
+  "name": "palette-shelf",
+  "displayName": "Palette Shelf",
+  "description": "A shelf of generated palettes, composed in React.",
+  "version": "0.1.0",
+  "publisher": "netcatty",
+  "license": "MIT",
+  "engines": { "netcatty": ">=0.0.0", "api": ">=0.2.0 <0.3.0" },
+  "features": { "required": ["views.vault-pages", "views.host-drawn"] },
+  "main": { "browser": "dist/index.js" },
+  "activationEvents": ["onView:com.netcatty.palette-shelf.vault"],
+  "permissions": { "required": ["views"] },
+  "contributes": {
+    "views": [{
+      "id": "com.netcatty.palette-shelf.vault",
+      "title": "Palette Shelf",
+      "location": "vault-page"
+    }]
+  }
+}

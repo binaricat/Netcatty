@@ -1,0 +1,48 @@
+diff --git a/crates/ironrdp-pdu/src/rdp/session_info/logon_info.rs b/crates/ironrdp-pdu/src/rdp/session_info/logon_info.rs
+index 2183de9..eae2637 100644
+--- a/crates/ironrdp-pdu/src/rdp/session_info/logon_info.rs
++++ b/crates/ironrdp-pdu/src/rdp/session_info/logon_info.rs
+@@ -169,9 +169,12 @@ impl<'de> Decode<'de> for LogonInfoVersion2 {
+             return Err(invalid_field_err!("version", "invalid logon version 2", in: src));
+         }
+ 
++        // MS-RDPBCGR 2.2.10.1.1.2 specifies Size = 0x0240 (576, the fixed part including padding),
++        // while some Windows servers send 0x0012 (18, the header before padding). Accept both,
++        // matching FreeRDP and mstsc (fixes JumpServer RDP logon info decode failure #4778).
+         let size: usize = cast_length!("LogonInfoSize", src.read_u32(), in: src)?;
+-        if size != LOGON_INFO_V2_SIZE {
+-            return Err(invalid_field_err!("domainNameSize", "invalid logon info size", in: src));
++        if size != LOGON_INFO_V2_SIZE && size != Self::FIXED_PART_SIZE {
++            return Err(invalid_field_err!("Size", "invalid logon info size", in: src));
+         }
+ 
+         let session_id = src.read_u32();
+diff --git a/crates/ironrdp-pdu/src/rdp/session_info/tests.rs b/crates/ironrdp-pdu/src/rdp/session_info/tests.rs
+index 73c0fab..8356065 100644
+--- a/crates/ironrdp-pdu/src/rdp/session_info/tests.rs
++++ b/crates/ironrdp-pdu/src/rdp/session_info/tests.rs
+@@ -291,6 +291,24 @@ fn from_buffer_correct_parses_logon_info_v2() {
+     assert_eq!(LOGON_INFO_V2.clone(), decode(LOGON_INFO_V2_BUFFER.as_ref()).unwrap(),);
+ }
+ 
++#[test]
++fn from_buffer_correct_parses_logon_info_v2_with_spec_fixed_part_size() {
++    let mut buffer = LOGON_INFO_V2_BUFFER;
++    // MS-RDPBCGR 2.2.10.1.1.2 specifies Size = 0x00000240 (576 = 18 + 558).
++    buffer[2..6].copy_from_slice(&576u32.to_le_bytes());
++    assert_eq!(LOGON_INFO_V2.clone(), decode(buffer.as_ref()).unwrap());
++}
++
++#[test]
++fn from_buffer_rejects_logon_info_v2_with_invalid_size() {
++    let mut buffer = LOGON_INFO_V2_BUFFER;
++    buffer[2..6].copy_from_slice(&19u32.to_le_bytes());
++    match decode::<LogonInfoVersion2>(buffer.as_ref()) {
++        Err(e) if matches!(e.kind(), DecodeErrorKind::InvalidField { field: "Size", .. }) => (),
++        res => panic!("Expected InvalidField(Size) error, got: {res:?}"),
++    }
++}
++
+ #[test]
+ fn to_buffer_correct_serializes_logon_info_v2() {
+     let info_v2 = LOGON_INFO_V2.clone();

@@ -74,3 +74,12 @@ export function resolveTerminalDiskSummary(
     percent: stats.diskPercent,
   };
 }
+
+export function formatFdCount(value: number): string {
+  // Some kernels/containers report LONG_MAX (~9.2e18) as the limit.
+  if (value >= 1e12) return '∞';
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 10_000) return `${Math.round(value / 1000)}K`;
+  if (value >= 1000) return `${(value / 1000).toFixed(1)}K`;
+  return String(Math.round(value));
+}

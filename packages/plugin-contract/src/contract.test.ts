@@ -1582,3 +1582,85 @@ test("ViewOpenParams, ViewOpenResult, and HostDrawnViewMessage host-ui.activate 
     assert.equal(validateViewMessage(invalid), false, JSON.stringify(invalid));
   }
 });
+
+test("host-ui.visibility targets a single instance and accepts booleans only", () => {
+  const validate = validator("HostDrawnViewMessage");
+  const msg = { kind: "host-ui.visibility", instanceId: "a" };
+  for (const visible of [true, false]) assert.equal(validate({ ...msg, visible }), true);
+  for (const invalid of [
+    msg, { ...msg, visible: 0 }, { ...msg, visible: "false" }, { ...msg, visible: false, instanceId: "" },
+    { ...msg, visible: true, instanceId: "x".repeat(129) }, { ...msg, visible: true, extra: true },
+  ]) assert.equal(validate(invalid), false);
+});
+
+test("a textarea can retain find alongside its other editing keys but no arbitrary shortcuts", () => {
+  const validate = validator("SemanticTextareaProps");
+  const retainedKeys = ["enter", "tab", "arrowup", "arrowdown", "ctrl+space", "mod+enter",
+    "mod+shift+f", "alt+shift+f", "mod+t", "mod+w", "mod+f"];
+  assert.equal(validate({ value: "", retainedKeys }), true);
+  assert.equal(validate({ value: "", retainedKeys: [...retainedKeys, "mod+f"] }), false);
+  assert.equal(validate({ value: "", retainedKeys: ["mod+c"] }), false);
+  assert.equal(validator("SemanticInputProps")({ value: "", retainedKeys: ["mod+f"] }), false);
+});
+
+test("host-ui.v2.update admits semantic operations only", () => {
+  const validate = validator("HostDrawnViewMessage");
+  const node = { id: "a", kind: "Button", props: { variant: "ghost", layout: { width: "50%" } },
+    events: ["click"], children: [{ id: "b", kind: "text", text: "OK" }] };
+  const insert = { op: "insert", parentId: "~", index: 0, node };
+  const batch = { kind: "host-ui.v2.update", instanceId: "view", sequence: 1, ops: [insert,
+    { op: "setText", nodeId: "b", text: "OK!" },
+    { op: "replaceProps", nodeId: "a", props: { disabled: true } },
+    { op: "remove", parentId: "~", index: 0 }] };
+  assert.equal(validate(batch), true, JSON.stringify(validate.errors));
+  for (const invalid of [
+    { ...batch, css: "body{}" }, { ...batch, sequence: 0 },
+    { ...batch, ops: Array(4097).fill(batch.ops[3]) },
+    ...[{ kind: "div" }, { props: { style: "color:red" } }, { props: { layout: { width: "100.1%" } } },
+      { props: { layout: { margin: "auto" } } }, { props: { layout: { opacity: 1.01 } } },
+      { events: ["input"] }, { events: ["click", "click"] },
+      { kind: "Image", props: { src: "asset:img/../test.png" }, events: [] },
+      { kind: "Image", props: { src: "https://example.com/" }, events: [] },
+    ].map(extra => ({ ...batch, ops: [{ ...insert, node: { ...node, ...extra } }] })),
+  ]) assert.equal(validate(invalid), false);
+});
+
+test("box outlines are bounded paint instructions only", () => {
+  const valid = validator("LayoutProps");
+  const ring = { width: 2, offset: -1, radiusPx: 3, colorRgba: 0xffffffff };
+  assert.equal(valid({ outlines: [ring, { ...ring, offset: 1.5 }] }), true);
+  for (const outlines of [[], [ring, ring, ring], [{}], [{ ...ring, width: 0 }],
+    [{ ...ring, offset: -17 }], [{ ...ring, radiusPx: 1025 }],
+    [{ ...ring, colorRgba: -1 }], [{ ...ring, url: "remote" }]]) {
+    assert.equal(valid({ outlines }), false);
+  }
+});
+
+test("workbench chrome is optional and cannot carry arbitrary settings or shortcuts", () => {
+  const valid = validator("LayoutProps");
+  assert.equal(valid({}), true);
+  assert.equal(valid({ pageChrome: "full-bleed" }), true);
+  for (const pageChrome of [true, null, "fullscreen", "full-bleed ", { key: "cmd-k" }]) {
+    assert.equal(valid({ pageChrome }), false);
+  }
+});
+
+test("semantic accessibility metadata cannot request arbitrary roles, actions or labels", () => {
+  const valid = validator("LayoutProps");
+  for (let headingLevel = 1; headingLevel <= 6; headingLevel++) {
+    assert.equal(valid({ role: "heading", headingLevel }), true);
+  }
+  for (const role of schema.$defs.LayoutProps.properties.role.enum) {
+    assert.equal(valid({ role, ariaLabel: "🍵".repeat(512), ariaSelected: false,
+      ariaExpanded: true, ariaPressed: "mixed" }), true, role);
+  }
+  for (const value of [
+    { role: "window" }, { role: "menu item" }, { role: { name: "tab" } },
+    { headingLevel: 0 }, { headingLevel: 7 }, { headingLevel: 1.5 }, { headingLevel: "1" },
+    { ariaLabel: "" }, { ariaLabel: "a\u0000b" }, { ariaLabel: "🍵".repeat(513) },
+    { ariaExpanded: "false" }, { ariaPressed: "unknown" }, { ariaSelected: 0 },
+    { ariaActions: ["click"] },
+  ]) {
+    assert.equal(valid(value), false, JSON.stringify(value));
+  }
+});

@@ -272,7 +272,11 @@ export class ToolOutputStore {
 
   listPendingHandles(chatSessionId: string): ToolOutputHandle[] {
     this.pruneExpired();
-    return [...(this.bySession.get(chatSessionId)?.values() ?? [])];
+    // Compaction owns the current archive reference. Neither archives nor
+    // diagnostics are unfinished tool calls.
+    return [...(this.bySession.get(chatSessionId)?.values() ?? [])].filter(
+      handle => handle.capabilityId !== 'conversation.archive' && handle.capabilityId !== 'compaction.artifact',
+    );
   }
 
   async flush(chatSessionId: string): Promise<void> {

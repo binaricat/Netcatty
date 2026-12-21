@@ -25,6 +25,7 @@ import zhTW from "./zh-TW.ts";
 import { zhTWMonitorMessages } from "./zh-TW/monitor.ts";
 import { zhTwSystemManagerMessages } from "./zh-TW/systemManager.ts";
 import { zhTWVaultMessages } from "./zh-TW/vault.ts";
+import { arMonitorMessages } from "./ar/monitor.ts";
 
 const ALL_LOCALES = {
   en,
@@ -103,6 +104,7 @@ test("monitoring UI literal message keys exist and all monitor locales stay at p
     ru: ruMonitorMessages,
     "zh-CN": zhCNMonitorMessages,
     "zh-TW": zhTWMonitorMessages,
+    ar: arMonitorMessages,
   })) {
     assert.deepEqual(Object.keys(messages).sort(), Object.keys(enMonitorMessages).sort(), locale);
   }
