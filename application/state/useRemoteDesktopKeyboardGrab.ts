@@ -32,7 +32,7 @@ export function useRemoteDesktopKeyboardGrab(
 
   const releaseKeyboardGrab = useCallback(() => {
     canvas.current?.releaseAllInputs();
-    // 同一窗口的其他会话可能正在接管键盘。
+    // Another session in this window may own the keyboard.
     if (current.current === 'local') return;
     changeState('local');
     void getRemoteDesktopBridge()?.setKeyboardGrab(false).catch(() => {});

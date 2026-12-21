@@ -942,7 +942,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
-  // 全屏时保留单击 Escape 发送到远端的行为，接管后再请求所有可捕获按键。
+  // Keep Escape forwarded in fullscreen and request all keys after capture.
   useEffect(() => {
     if (!isFullscreen) return undefined;
     const nav = typeof navigator !== 'undefined'

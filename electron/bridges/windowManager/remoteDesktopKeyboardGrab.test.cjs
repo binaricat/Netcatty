@@ -24,7 +24,7 @@ function createFakeWindow() {
 }
 
 describe("attachRemoteDesktopKeyboardGrab", () => {
-  it("隐藏或最小化后到达的接管请求不能重新启用菜单拦截", () => {
+  it("Late grab requests cannot intercept menu keys after hide or minimize", () => {
     const { win, ignoreCalls } = createFakeWindow();
     win.isVisible = () => false;
     assert.equal(setRemoteDesktopKeyboardGrabForWindow(win, true), false);
@@ -34,9 +34,9 @@ describe("attachRemoteDesktopKeyboardGrab", () => {
     assert.deepEqual(ignoreCalls, []);
   });
 
-  it("原生快捷键接管失败时窗口不能保持已接管状态", () => {
+  it("Failed native shortcut capture must clear the window grab", () => {
     const { win, wc } = createFakeWindow();
-    wc.setIgnoreMenuShortcuts = () => { throw new Error("窗口不可用"); };
+    wc.setIgnoreMenuShortcuts = () => { throw new Error("Window unavailable"); };
     assert.equal(setRemoteDesktopKeyboardGrabForWindow(win, true), false);
     assert.equal(hasRemoteDesktopKeyboardGrab(win), false);
   });

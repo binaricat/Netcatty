@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { acquireFullscreenKeyboardLock } from './fullscreenKeyboardLock.ts';
 
-test('全键盘锁不可用时回退到 Escape，退出全屏后不再重试', async () => {
+test('Fall back to Escape and stop retrying after fullscreen exit', async () => {
   const scopes: (string[] | undefined)[] = [];
   const keyboard = {
     async lock(keys?: string[]) {
       scopes.push(keys);
-      if (!keys) throw new Error('系统不支持全键盘锁');
+      if (!keys) throw new Error('Full keyboard lock is unavailable');
     },
   };
   const release = acquireFullscreenKeyboardLock(keyboard, 'all');

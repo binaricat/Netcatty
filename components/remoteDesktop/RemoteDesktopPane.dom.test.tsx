@@ -277,7 +277,7 @@ async function mountConnectedVncPane(
   const flushTimer = () => runWithAct(() => new Promise<void>((resolve) => win.setTimeout(resolve, 0)));
   try {
     await renderPane(baseProps);
-    // 后端启动和画布建立连接各延后一轮，中间需要 React 提交 wsUrl。
+    // Allow React to commit wsUrl between backend startup and canvas connection.
     await flushTimer();
     await flushTimer();
     assert.ok(activeSocket, 'VNC WebSocket should have been opened');
@@ -369,7 +369,7 @@ test('RemoteDesktopPane DOM: transient blur suspends grab + releases held inputs
   }
 });
 
-test('聚焦先于窗口可见时，等窗口可见后仅恢复一次接管', async () => {
+test('Restore once when focus precedes visibility', async () => {
   const harness = await mountConnectedVncPane();
   try {
     const { env, getGrabButton, grabCalls } = harness;
@@ -387,7 +387,7 @@ test('聚焦先于窗口可见时，等窗口可见后仅恢复一次接管', as
   }
 });
 
-test('主进程拒绝键盘接管时回到本地，旧请求的失败不能撤销新接管', async () => {
+test('Ignore stale failures but return to local mode when the current grab fails', async () => {
   const harness = await mountConnectedVncPane();
   try {
     const { bridge, env, getGrabButton, getPaneRoot } = harness;
@@ -412,7 +412,7 @@ test('主进程拒绝键盘接管时回到本地，旧请求的失败不能撤�
   }
 });
 
-test('本地键盘模式的后台会话断开时保留前台会话的窗口接管', async () => {
+test('Disconnecting a local background session preserves the foreground grab', async () => {
   const harness = await mountConnectedVncPane();
   try {
     await harness.rerender({ isVisible: false });
@@ -438,7 +438,7 @@ test('RemoteDesktopPane DOM: hard resets (hide, minimize, navigation, legacy pay
       await dispatchDomEvent(getGrabButton(), new env.window.MouseEvent('click', { bubbles: true }));
       assert.deepEqual(grabCalls, [true]);
 
-      // 原生窗口先失焦，再触发最小化或隐藏。
+      // The native window blurs before it hides or minimizes.
       await harness.emitGrabChanged({ active: false, reason: 'blur' });
       await harness.emitGrabChanged(payload);
 
@@ -454,7 +454,7 @@ test('RemoteDesktopPane DOM: hard resets (hide, minimize, navigation, legacy pay
   }
 });
 
-test('失焦期间主动释放键盘，点击先后触发聚焦都能恢复本地模式', async () => {
+test('Releasing while blurred preserves local mode regardless of click and focus order', async () => {
   const harness = await mountConnectedVncPane();
   try {
     const { env, grabCalls, getGrabButton } = harness;
@@ -478,13 +478,13 @@ test('失焦期间主动释放键盘，点击先后触发聚焦都能恢复本�
 });
 
 const releaseScenarios: Record<string, (harness: PaneHarness) => Promise<void>> = {
-  '按下 Ctrl+Alt+Shift': async ({ env }) => {
+  'pressing Ctrl+Alt+Shift': async ({ env }) => {
     const canvas = env.document.querySelector('canvas')!;
     await dispatchDomEvent(canvas, new env.window.KeyboardEvent('keydown', {
       key: 'Shift', code: 'ShiftLeft', ctrlKey: true, altKey: true, shiftKey: true, bubbles: true,
     }));
   },
-  '连按两次右 Alt': async ({ env }) => {
+  'double tapping right Alt': async ({ env }) => {
     const canvas = env.document.querySelector('canvas')!;
     for (let i = 0; i < 2; i++) {
       await dispatchDomEvent(canvas, new env.window.KeyboardEvent('keyup', {
@@ -492,11 +492,11 @@ const releaseScenarios: Record<string, (harness: PaneHarness) => Promise<void>> 
       }));
     }
   },
-  '失焦后断开会话': async ({ emitGrabChanged, getSocket }) => {
+  'disconnecting while blurred': async ({ emitGrabChanged, getSocket }) => {
     await emitGrabChanged({ active: false, reason: 'blur' });
     await runWithAct(() => getSocket()?.onclose?.({ reason: 'closed by remote' }));
   },
-  '进入只读模式': async ({ env }) => {
+  'entering read-only mode': async ({ env }) => {
     const options = Array.from(env.document.querySelectorAll('button')).find(
       (button) => button.getAttribute('aria-label') === 'Quality & Input Options',
     );
@@ -506,17 +506,17 @@ const releaseScenarios: Record<string, (harness: PaneHarness) => Promise<void>> 
     assert.ok(viewOnlySwitch);
     await dispatchDomEvent(viewOnlySwitch, new env.window.MouseEvent('click', { bubbles: true }));
   },
-  '打开 AI 面板': async ({ env }) => {
+  'opening the AI panel': async ({ env }) => {
     const askAi = env.document.querySelector('button[data-testid="remote-desktop-ask-ai-btn"]');
     assert.ok(askAi);
     await dispatchDomEvent(askAi, new env.window.MouseEvent('click', { bubbles: true }));
   },
-  '失焦后切换标签': async ({ emitGrabChanged, rerender }) => {
+  'switching tabs while blurred': async ({ emitGrabChanged, rerender }) => {
     await emitGrabChanged({ active: false, reason: 'blur' });
     await rerender({ isVisible: false });
     await rerender({ isVisible: true });
   },
-  '失焦后切换分屏': async ({ emitGrabChanged, rerender }) => {
+  'switching splits while blurred': async ({ emitGrabChanged, rerender }) => {
     await emitGrabChanged({ active: false, reason: 'blur' });
     await rerender({ isFocused: false });
     await rerender({ isFocused: true });
@@ -524,7 +524,7 @@ const releaseScenarios: Record<string, (harness: PaneHarness) => Promise<void>> 
 };
 
 for (const [reason, release] of Object.entries(releaseScenarios)) {
-  test(`远程桌面${reason}后，重新聚焦仍使用本地键盘`, async () => {
+  test(`Refocusing stays local after ${reason}`, async () => {
     const harness = await mountConnectedVncPane({ onAskAi: () => {} });
     try {
       const { env, grabCalls, getGrabButton } = harness;
@@ -578,7 +578,7 @@ test('RemoteDesktopPane DOM: Keys: Local CJK IME mode stays unaffected across ca
 
     await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', { bubbles: true }));
     await dispatchDomEvent(canvas, new env.window.MouseEvent('click', { bubbles: true }));
-    assert.ok(env.document.activeElement === imeInput, '本地模式下点击画布后应聚焦输入法文本框');
+    assert.ok(env.document.activeElement === imeInput, 'Clicking the canvas in local mode focuses the IME input');
     assert.deepEqual(grabCalls, []);
     assert.equal(getGrabButton().getAttribute('aria-label'), 'Keys: Local');
 

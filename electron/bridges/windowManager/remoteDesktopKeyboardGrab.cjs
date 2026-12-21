@@ -23,7 +23,7 @@ function setRemoteDesktopKeyboardGrabForWindow(win, active) {
   }
 }
 
-/** 最小化与隐藏常先触发失焦，暂停后仍需通知渲染进程彻底释放。 */
+/** Notify the renderer of a complete release even when blur precedes minimize or hide. */
 function attachRemoteDesktopKeyboardGrab(win) {
   if (!win || win.isDestroyed?.() || !win.webContents) {
     return () => {};
@@ -44,7 +44,7 @@ function attachRemoteDesktopKeyboardGrab(win) {
       wc.setIgnoreMenuShortcuts(false);
       wc.send("netcatty:remote-desktop:keyboard-grab-changed", { active: false, reason });
     } catch {
-      // 渲染进程退出时窗口可能已经销毁。
+      // The window may already be destroyed when the renderer exits.
     }
   };
 

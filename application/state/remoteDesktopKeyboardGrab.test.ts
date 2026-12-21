@@ -36,7 +36,7 @@ test('reduceRemoteDesktopKeyboardGrabChanged suspends active remote grab only on
   assert.equal(reduceRemoteDesktopKeyboardGrabChanged('suspended', null), 'suspended');
 });
 
-test('仅可见、有焦点、已连接且允许操作的窗格可以接管或恢复键盘', () => {
+test('Only visible focused connected writable panes may grab the keyboard', () => {
   const interactive = { isVisible: true, isFocused: true, status: 'connected', viewOnly: false } as const;
   assert.equal(canGrabRemoteDesktopKeyboard(interactive), true);
   for (const overrides of [

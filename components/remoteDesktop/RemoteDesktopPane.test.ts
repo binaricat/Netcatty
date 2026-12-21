@@ -38,7 +38,7 @@ test('RemoteDesktopPane uses the same root for fullscreen ownership and the port
   assert.match(source, /const root = paneRootRef.current;[\s\S]*root.requestFullscreen\(\)/);
 });
 
-test('Electron 主进程为应用窗口提供全屏和键盘锁权限', () => {
+test('Electron grants fullscreen and keyboard lock to app windows', () => {
   const mainSource = readFileSync(new URL('../../electron/main.cjs', import.meta.url), 'utf8');
   const allowedMatch = mainSource.match(/const APP_ALLOWED_PERMISSIONS = new Set\(\[([\s\S]*?)\]\);/);
   assert.ok(allowedMatch, 'electron/main.cjs must define APP_ALLOWED_PERMISSIONS');
