@@ -279,10 +279,10 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
       const previousEl = preSearchFocusRef.current;
       preSearchFocusRef.current = null;
       if (previousEl && previousEl.isConnected && panelEl?.contains(previousEl)) {
-        previousEl.focus();
+        previousEl.focus({ preventScroll: true });
       } else {
         const composerEl = panelEl?.querySelector<HTMLElement>('textarea');
-        (composerEl ?? panelEl)?.focus();
+        (composerEl ?? panelEl)?.focus({ preventScroll: true });
       }
     }
   }, [chatSearch.isOpen, parked]);
