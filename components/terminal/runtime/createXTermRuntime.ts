@@ -143,6 +143,7 @@ import {
   isUnchangedDeferredImeTextInput,
   shouldBlockKeyPressForImeTextInput,
   shouldCommitDeferredImeTextInput,
+  shouldDeferCandidateSelectionKeyDownForLinuxIme,
   shouldDeferKeyDownForImeTextInput,
   resolveDeferredKeyupRelease,
   shouldDiscardStaleDeferredImeTextInput,
@@ -2268,6 +2269,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
         imeTextInputDeferredKey,
         e,
         imeTextInputDeferredKittyEvent?.keyCode ?? null,
+        imeTextInputDeferredKittyEvent?.code ?? null,
       )
     ) {
       return false;
@@ -2779,7 +2781,13 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     // macOS Pinyin halfwidth mode reports the inverse (#4653). Returning false
     // (without preventDefault) stops xterm/Kitty from sending the keydown glyph
     // so the input listener can commit the real glyph.
-    if (shouldDeferKeyDownForImeTextInput(e)) {
+    // Linux fcitx candidate selection by digit 1-9 has the same shape: the raw
+    // digit keydown precedes the commit, and letting xterm send it drops the
+    // candidate (#6036).
+    if (
+      shouldDeferKeyDownForImeTextInput(e) ||
+      shouldDeferCandidateSelectionKeyDownForLinuxIme(e, platform === "linux")
+    ) {
       armImeTextInputDeferral(e);
       return false;
     }

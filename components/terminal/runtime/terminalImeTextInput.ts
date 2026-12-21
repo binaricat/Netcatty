@@ -51,6 +51,28 @@ export function shouldDeferKeyDownForImeTextInput(
     (event.key.charCodeAt(0) > 0x7f && UNICODE_PUNCTUATION_RE.test(event.key));
 }
 
+/**
+ * Linux IMEs (fcitx + Sogou/Pinyin with inline preedit off) commit the
+ * highlighted candidate when digit 1-9 is pressed, but Chromium dispatches the
+ * raw digit keydown (keyCode 50, not 229) first (#6036). xterm sends "2" and
+ * preventDefaults, so the browser drops the IME's Char event and the candidate
+ * is lost. Defer the digit like punctuation: insertText then commits the
+ * candidate (the IME's keypress is blocked by the deferred physical code) and
+ * keyup flushes the raw digit when no commit follows. Digits are only deferred
+ * on Linux so macOS/Windows digit entry keeps its keydown latency.
+ */
+export function shouldDeferCandidateSelectionKeyDownForLinuxIme(
+  event: ImeTextInputKeyEvent,
+  isLinux: boolean,
+): boolean {
+  if (!isLinux) return false;
+  if (event.type !== undefined && event.type !== "keydown") return false;
+  if (event.isComposing === true || event.keyCode === 229) return false;
+  if (event.altKey || event.ctrlKey || event.metaKey) return false;
+  return /^[1-9]$/.test(event.key) ||
+    (event.code !== undefined && /^(?:Digit|Numpad)[1-9]$/.test(event.code));
+}
+
 /** Key releases that carry no keystroke of their own. */
 const MODIFIER_ONLY_KEY_RE =
   /^(Shift|Control|Alt|Meta|CapsLock|NumLock|ScrollLock|Hyper|Super|Fn|FnLock|Symbol|SymbolLock)$/;
@@ -158,6 +180,7 @@ export function shouldBlockKeyPressForImeTextInput(
   deferredKey: string | null | undefined,
   event: ImeTextInputKeyEvent,
   deferredKeyCode?: number | null,
+  deferredCode?: string | null,
 ): boolean {
   if (!deferredKey || event.type !== "keypress") return false;
   // Composition keypresses carry no committable character on this path.
@@ -165,9 +188,16 @@ export function shouldBlockKeyPressForImeTextInput(
   // Only the deferred keystroke itself is suppressed. Blocking every keypress
   // while armed turned one stale deferral into a terminal that ignored all
   // typed input (#3103).
+  //
+  // Linux fcitx (Sogou) forwards the remap as a keypress whose `key`/`keyCode`
+  // are already the full-width glyph: keydown "," (code Comma, 188) is deferred,
+  // then keypress "，" arrives with keyCode 65292 on the same physical code
+  // before the insertText commit. Matching the code keeps that keypress from
+  // reaching xterm while insertText still delivers the glyph once.
   return (
     event.key === deferredKey ||
-    (deferredKeyCode != null && event.keyCode === deferredKeyCode)
+    (deferredKeyCode != null && event.keyCode === deferredKeyCode) ||
+    (deferredCode != null && event.code === deferredCode)
   );
 }
 
@@ -183,8 +213,15 @@ export function shouldCommitDeferredImeTextInput(
   );
 }
 
+/** Bare ASCII digits that Linux IMEs also use as candidate selection keys. */
+const ASCII_DIGIT_RE = /^[1-9]$/;
+
+export function isAsciiDigitKey(key: string): boolean {
+  return ASCII_DIGIT_RE.test(key);
+}
+
 /**
- * True when insertText/flush kept the deferred ASCII key (no CJK remap).
+ * True when insertText kept the deferred ASCII key (no CJK remap).
  * Those commits must not use Kitty composition encoding — under report-all
  * that emits unidentified CSI 0 u and drops press/release.
  */
@@ -192,5 +229,7 @@ export function isUnchangedDeferredImeTextInput(
   deferredKey: string | null | undefined,
   text: string,
 ): boolean {
-  return deferredKey != null && isAsciiPunctuationKey(deferredKey) && text === deferredKey;
+  return deferredKey != null &&
+    (isAsciiPunctuationKey(deferredKey) || isAsciiDigitKey(deferredKey)) &&
+    text === deferredKey;
 }
