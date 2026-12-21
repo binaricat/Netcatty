@@ -20,6 +20,7 @@ import {
   commitSyncBaseline,
   idbDeleteSyncBlobs,
   idbGetSyncBlob,
+  idbGetSyncBlobSnapshot,
   idbListSyncBlobKeysByPrefix,
   idbPruneUnreferencedBlobs,
   idbPutSyncBlob,
@@ -207,11 +208,12 @@ async function saveEncryptedConvergentRecord(
   }
 }
 
-type DecodeConvergentRecord<T> = (encoded: string, key: CryptoKey) => Promise<T>;
+type DecodeConvergentRecord<T> = (encoded: string, key: CryptoKey, linked?: string | null) => Promise<T>;
 
 interface ConvergentRecordMergeOptions<T> {
   storageKey: string;
   decode: DecodeConvergentRecord<T>;
+  resolveLinkedKey?: (value: string) => string | null;
   /** True when the localStorage copy is strictly newer than the IndexedDB copy. */
   isLegacyNewer: (candidate: T, current: T) => boolean;
   invalidLegacyMessage: string;
@@ -278,10 +280,11 @@ async function readConvergentRecordWithMerge<T>(
 
   for (let attempt = 0; attempt < MAX_MERGE_ATTEMPTS; attempt += 1) {
     let idbEncoded: string | null = null;
+    let linked: string | null = null;
     let idbReadable = false;
     if (idbAvailable) {
       try {
-        idbEncoded = await idbGetSyncBlob(storageKey);
+        ({ value: idbEncoded, linked } = await idbGetSyncBlobSnapshot(storageKey, options.resolveLinkedKey));
         idbReadable = true;
       } catch (error) {
         console.warn(
@@ -303,7 +306,7 @@ async function readConvergentRecordWithMerge<T>(
     let idbDecodeError: unknown = null;
     if (idbEncoded !== null) {
       try {
-        idbValue = await decode(idbEncoded, encryptionKey);
+        idbValue = await decode(idbEncoded, encryptionKey, linked);
       } catch (error) {
         idbDecodeError = error;
       }
@@ -456,8 +459,8 @@ async function readConvergentRecordWithMerge<T>(
   let idbValue: T | null = null;
   if (idbAvailable) {
     try {
-      const idbEncoded = await idbGetSyncBlob(storageKey);
-      if (idbEncoded !== null) idbValue = await decode(idbEncoded, encryptionKey);
+      const { value: idbEncoded, linked } = await idbGetSyncBlobSnapshot(storageKey, options.resolveLinkedKey);
+      if (idbEncoded !== null) idbValue = await decode(idbEncoded, encryptionKey, linked);
     } catch {
       // Fall back to the legacy copy.
     }
@@ -568,15 +571,14 @@ export async function loadConvergentReplicaImpl(this: any): Promise<ConvergentRe
 function decodeConvergentBaseline(
   provider: CloudProvider,
 ): DecodeConvergentRecord<ConvergentProviderBaselineV2> {
-  return async (encoded, key) => {
+  return async (encoded, key, contentEncoded) => {
     const ref = parseConvergentBaselineRefEnvelope(encoded);
     if (ref) {
       const meta = await decryptLocalStorageValue<ConvergentBaselineMetaV2>(ref.meta, key);
       if (meta?.schemaVersion !== 2 || meta.provider !== provider) {
         throw new Error(`Convergent baseline for ${provider} has an unsupported schema`);
       }
-      const contentEncoded = await idbGetSyncBlob(convergentBaselineContentKey(ref.contentHash));
-      if (contentEncoded === null) {
+      if (contentEncoded == null) {
         throw new Error(`Missing shared convergent baseline content blob for ${provider}`);
       }
       const content = await decryptLocalStorageValue<ConvergentBaselineContentV2>(contentEncoded, key);
@@ -654,15 +656,12 @@ export async function saveConvergentProviderBaselineImpl(
       });
       batch.push({ key: storageKey, value: pointerValue });
 
-      // Commit identity, shared content blob (when absent), and provider
+      // Commit identity, shared content blob, and provider
       // pointer atomically in one IDB transaction so concurrent GC can never
       // observe an unreferenced content blob.
       await idbPutSyncBlobsAtomic(batch);
-      try {
-        this.removeFromStorage(storageKey);
-      } catch {
-        // Ignore legacy cleanup errors after durable IDB write succeeded.
-      }
+      // A downgraded client may have written a newer localStorage baseline.
+      // Let readConvergentRecordWithMerge compare versions before cleanup.
       await pruneUnreferencedConvergentBaselineContents([contentKey]);
       return;
     }
@@ -695,6 +694,10 @@ export async function loadConvergentProviderBaselineImpl(
   return readConvergentRecordWithMerge<ConvergentProviderBaselineV2>(this, {
     storageKey,
     decode: decodeConvergentBaseline(provider),
+    resolveLinkedKey: (value) => {
+      const ref = parseConvergentBaselineRefEnvelope(value);
+      return ref ? convergentBaselineContentKey(ref.contentHash) : null;
+    },
     isLegacyNewer: (candidate, current) => {
       const candidateVersion = Number.isFinite(candidate.remoteVersion) ? candidate.remoteVersion : -1;
       const currentVersion = Number.isFinite(current.remoteVersion) ? current.remoteVersion : -1;

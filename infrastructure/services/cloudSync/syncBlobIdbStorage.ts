@@ -123,17 +123,30 @@ export function resetSyncBlobIdbForTests(): void {
 }
 
 export function idbGetSyncBlob(key: string): Promise<string | null> {
+  return idbGetSyncBlobSnapshot(key).then(({ value }) => value);
+}
+
+export function idbGetSyncBlobSnapshot(
+  key: string,
+  resolveLinkedKey?: (value: string) => string | null,
+): Promise<{ value: string | null; linked: string | null }> {
   return enqueueIdbOp(async () => {
     const db = await openSyncBlobIdb();
     try {
       const tx = db.transaction(SYNC_BLOB_IDB_STORE_NAME, 'readonly');
       const store = tx.objectStore(SYNC_BLOB_IDB_STORE_NAME);
-      const record = await requestToPromise(
-        store.get(key) as IDBRequest<SyncBlobRecord | undefined>,
-      );
-      if (record === undefined) return null;
-      if (typeof record?.value !== 'string') throw new Error(`Invalid encrypted sync blob: ${key}`);
-      return record.value;
+      const read = async (blobKey: string) => {
+        const record = await requestToPromise(
+          store.get(blobKey) as IDBRequest<SyncBlobRecord | undefined>,
+        );
+        if (record === undefined) return null;
+        if (typeof record?.value !== 'string') throw new Error(`Invalid encrypted sync blob: ${blobKey}`);
+        return record.value;
+      };
+      // Resolve synchronously before any decryption so both reads use one transaction.
+      const value = await read(key);
+      const linkedKey = value !== null && resolveLinkedKey?.(value);
+      return { value, linked: linkedKey ? await read(linkedKey) : null };
     } catch (error) {
       forgetSyncBlobIdb();
       throw error;

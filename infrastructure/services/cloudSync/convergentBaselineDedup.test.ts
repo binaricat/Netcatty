@@ -248,3 +248,25 @@ test('recovers an older-client key rotation before saving or rotating a shared b
   manager.state.unlockedKey = { derivedKey: obsoleteKey };
   assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 4);
 });
+
+test('a shared save preserves a newer legacy baseline until the next merge', async (t) => {
+  const fakeIdb = installFakeIndexedDb();
+  t.after(() => {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
+  });
+  const key = await generateAesKey();
+  const manager = makeManager(key);
+  const payload = samplePayload('newer-legacy');
+  const baseline: ConvergentProviderBaselineV2 = {
+    schemaVersion: 2, provider: 'webdav', remoteVersion: 7,
+    remoteUpdatedAt: 1000, savedAt: 2000, materializedPayload: payload,
+    state: createConvergentSyncStateFromPayload(payload, 'dev-1', 1000),
+  };
+  const storageKey = manager.convergentProviderBaselineKey('webdav');
+  manager.saveToStorage(storageKey, await encryptLocalStorageValue({ ...baseline, remoteVersion: 8 }, key));
+  await saveConvergentProviderBaselineImpl.call(manager as never, baseline);
+  assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 8);
+  assert.equal(manager.loadFromStorage(storageKey), null);
+  assert.equal((await loadConvergentProviderBaselineImpl.call(manager as never, 'webdav'))?.remoteVersion, 8);
+});
