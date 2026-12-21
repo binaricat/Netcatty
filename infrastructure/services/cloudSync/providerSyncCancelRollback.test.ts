@@ -970,7 +970,8 @@ test("reconcilePendingCancellationRollbackImpl preserves anchorCleanupPending wh
   const convKey = "baseline:github";
   const markerKey = "netcatty.sync.pendingCancelRollback.github";
 
-  await idbPutSyncBlob(baseKey, await encryptLocalStorageValue(writtenBase, derivedKey));
+  const cancelledCiphertext = await encryptLocalStorageValue(writtenBase, derivedKey);
+  await idbPutSyncBlob(baseKey, cancelledCiphertext);
   await idbPutSyncBlob(convKey, "stale-convergent-baseline");
   await idbPutSyncBlob(markerKey, JSON.stringify({
     markers: [{ writtenSyncedAt: 250, hasPrevBase: false, prevSyncedAt: null }],
@@ -987,6 +988,7 @@ test("reconcilePendingCancellationRollbackImpl preserves anchorCleanupPending wh
 
   let anchorCleared = false;
   const kvStore = new Map<string, unknown>();
+  kvStore.set(baseKey, cancelledCiphertext);
   const restartedManager = {
     state: {
       securityState: "UNLOCKED",
@@ -1012,7 +1014,10 @@ test("reconcilePendingCancellationRollbackImpl preserves anchorCleanupPending wh
 
   // Retry after baseKey is already gone must NOT prune the marker as stale:
   // it must finish deleting convKey and invalidating the sync anchor.
+  // Model a process exit after IDB deletion but before legacy cleanup.
+  kvStore.set(baseKey, cancelledCiphertext);
   await reconcilePendingCancellationRollbackImpl.call(restartedManager as never, "github");
+  assert.equal(kvStore.has(baseKey), false);
   assert.equal(await idbGetSyncBlob(convKey), null);
   assert.equal(anchorCleared, true);
   assert.equal(await idbGetSyncBlob(markerKey), null);
@@ -1687,6 +1692,11 @@ test("reconcilePendingCancellationRollbackImpl atomically rebinds ancestor marke
   // Fresh restarted window (no in-memory pending map) must atomically rebind
   // A's marker when restoring 200 from snapshot history, then roll 200 back to 100.
   const restarted = makeWindow();
+  restarted.clearSyncAnchor = () => {
+    const raw = fakeIdb.db.getOrCreateStore("blobs").records.get("netcatty.sync.pendingCancelRollback.github") as { value: string };
+    assert.ok(JSON.parse(raw.value).markers.some((marker: { anchorCleanupPending?: boolean }) => marker.anchorCleanupPending === true),
+      "anchor cleanup intent must already be durable when baseline restoration commits");
+  };
   await reconcilePendingCancellationRollbackImpl.call(restarted as never, "github");
 
   const finalBase = await loadSyncBaseImpl.call(restarted as never, "github");

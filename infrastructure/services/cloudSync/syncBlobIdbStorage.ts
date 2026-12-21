@@ -176,7 +176,7 @@ export function idbPutSyncBlob(
 export interface SyncBlobReplacement {
   key: string;
   expected: string | null;
-  value: string;
+  value: string | null;
 }
 
 /** Compare ciphertext and publish the new baseline and its archive in one transaction. */
@@ -209,7 +209,8 @@ export function commitSyncBaseline(
         }
         try {
           for (const { key, value } of replacements) {
-            store.put({ key, value } satisfies SyncBlobRecord);
+            if (value === null) store.delete(key);
+            else store.put({ key, value } satisfies SyncBlobRecord);
           }
         } catch (error) {
           failure = error instanceof Error ? error : new Error(String(error));

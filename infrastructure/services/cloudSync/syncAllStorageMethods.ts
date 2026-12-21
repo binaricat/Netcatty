@@ -222,6 +222,7 @@ interface PersistedPendingRollbackMarker {
   prevSyncedAt?: number | null;
   prevWriteTag?: string;
   anchorCleanupPending?: boolean;
+  cleanupLegacyWriteTag?: string;
 }
 
 function pendingRollbackMarkerKey(
@@ -261,6 +262,7 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
       prevSyncedAt?: unknown;
       prevWriteTag?: unknown;
       anchorCleanupPending?: unknown;
+      cleanupLegacyWriteTag?: unknown;
     };
     if (typeof entry.writtenSyncedAt !== 'number') continue;
     const parsed: PersistedPendingRollbackMarker = {
@@ -274,6 +276,7 @@ function parsePendingRollbackMarkers(raw: unknown): PersistedPendingRollbackMark
         ? { prevWriteTag: entry.prevWriteTag }
         : {}),
       ...(entry.anchorCleanupPending === true ? { anchorCleanupPending: true } : {}),
+      ...(typeof entry.cleanupLegacyWriteTag === 'string' ? { cleanupLegacyWriteTag: entry.cleanupLegacyWriteTag } : {}),
     };
     byKey.set(pendingRollbackMarkerKey(parsed), parsed);
   }
@@ -288,6 +291,9 @@ function mergePendingRollbackMarker(
   const prior = existing.find((m) => pendingRollbackMarkerKey(m) === incomingKey);
   const nextEntry: PersistedPendingRollbackMarker = {
     ...incoming,
+    ...(prior?.cleanupLegacyWriteTag && !incoming.cleanupLegacyWriteTag
+      ? { cleanupLegacyWriteTag: prior.cleanupLegacyWriteTag }
+      : {}),
     ...(prior?.anchorCleanupPending === true && incoming.anchorCleanupPending !== true
       ? { anchorCleanupPending: true }
       : {}),
@@ -633,6 +639,24 @@ async function prepareAtomicAncestorRebind(
   return { markerReplacement, applyLegacyRebind, cleanupLegacyOldTags };
 }
 
+async function prepareAnchorCleanupReplacement(
+  provider: CloudProvider,
+  marker: PersistedPendingRollbackMarker,
+  rebind?: SyncBlobReplacement | null,
+): Promise<SyncBlobReplacement> {
+  const key = pendingRollbackStorageKey(provider);
+  const expected = rebind ? rebind.expected : await idbGetSyncBlob(key);
+  const existing = parsePendingRollbackMarkers(rebind ? rebind.value : expected);
+  return {
+    key,
+    expected,
+    value: JSON.stringify(serializePendingRollbackMarkers(mergePendingRollbackMarker(existing, {
+      ...marker,
+      anchorCleanupPending: true,
+    }))),
+  };
+}
+
 /**
  * Strictly read the persisted sync base without swallowing IndexedDB or
  * decryption errors. Returns `null` only when the base is confirmed absent.
@@ -804,6 +828,17 @@ export async function rollbackCancelledProviderBaseImpl(
   let baselineUpdated = false;
   try {
     if (key && inspectedRaw) {
+      const prevWriteTag = prevBase ? getWrittenSyncBaseTag(prevBase, provider) : undefined;
+      const cleanupMarker: PersistedPendingRollbackMarker = {
+        writtenSyncedAt: writtenBase.syncedAt,
+        ...(writtenWriteTag ? { writtenWriteTag } : {}),
+        hasPrevBase: prevBase !== null,
+        prevSyncedAt: prevBase?.syncedAt ?? null,
+        ...(prevWriteTag ? { prevWriteTag } : {}),
+        ...(typeof inspectedRaw.legacy === 'string' && (!prevBase || inspectedRaw.legacy === inspectedRaw.encoded)
+          ? { cleanupLegacyWriteTag: syncBaseWriteTag(inspectedRaw.legacy) }
+          : {}),
+      };
       const assertInspectedUnchanged = () => {
         assertSameConnection();
         if (this.state?.unlockedKey?.derivedKey !== key) {
@@ -838,7 +873,7 @@ export async function rollbackCancelledProviderBaseImpl(
             expected: inspectedRaw.idb,
             value: encryptedPrev,
           },
-          ...(rebindPlan?.markerReplacement ? [rebindPlan.markerReplacement] : []),
+          await prepareAnchorCleanupReplacement(provider, cleanupMarker, rebindPlan?.markerReplacement),
         ];
         await commitSyncBaseline(
           replacements,
@@ -859,9 +894,11 @@ export async function rollbackCancelledProviderBaseImpl(
         this.clearSyncAnchor?.(provider);
       } else {
         // Bind live no-ancestor deletion via CAS to the exact inspected record.
-        await deleteSyncBlobIfExpected(
-          inspectedRaw.storageKey,
-          inspectedRaw.idb,
+        await commitSyncBaseline(
+          [
+            { key: inspectedRaw.storageKey, expected: inspectedRaw.idb, value: null },
+            await prepareAnchorCleanupReplacement(provider, cleanupMarker),
+          ],
           assertInspectedUnchanged,
         );
         if (inspectedRaw.legacy !== null && (this.loadFromStorage?.(inspectedRaw.storageKey) ?? null) === inspectedRaw.legacy) {
@@ -1014,6 +1051,14 @@ export async function reconcilePendingCancellationRollbackImpl(
 
     const anchorCleanupMarkers = persistedMarkers.filter((m) => m.anchorCleanupPending === true);
     if (anchorCleanupMarkers.length > 0) {
+      if (typeof this.syncBaseKey === 'function') {
+        const storageKey = this.syncBaseKey(provider);
+        const legacy = this.loadFromStorage?.(storageKey);
+        if (typeof legacy === 'string' && anchorCleanupMarkers.some((marker) =>
+          marker.cleanupLegacyWriteTag === syncBaseWriteTag(legacy))) {
+          this.removeFromStorage?.(storageKey);
+        }
+      }
       if (
         anchorCleanupMarkers.some((m) => m.hasPrevBase === false)
         && typeof this.convergentProviderBaselineKey === 'function'
@@ -1105,7 +1150,13 @@ export async function reconcilePendingCancellationRollbackImpl(
         // record so a peer window's newer baseline committed during decryption
         // is never deleted.
         try {
-          await deleteSyncBlobIfExpected(inspectedRaw.storageKey, inspectedRaw.idb, () => {
+          const cleanup = await prepareAnchorCleanupReplacement(provider, {
+            ...persistedMarker,
+            ...(typeof inspectedRaw.legacy === 'string'
+              ? { cleanupLegacyWriteTag: syncBaseWriteTag(inspectedRaw.legacy) }
+              : {}),
+          });
+          await commitSyncBaseline([{ key: inspectedRaw.storageKey, expected: inspectedRaw.idb, value: null }, cleanup], () => {
             if (this.state?.unlockedKey?.derivedKey !== key) {
               throw new Error('Sync base encryption key changed during restart recovery');
             }
@@ -1234,7 +1285,12 @@ export async function reconcilePendingCancellationRollbackImpl(
               expected: inspectedRaw.idb,
               value: encryptedPrev,
             },
-            ...(rebindPlan.markerReplacement ? [rebindPlan.markerReplacement] : []),
+            await prepareAnchorCleanupReplacement(provider, {
+              ...persistedMarker,
+              ...(typeof inspectedRaw.legacy === 'string' && inspectedRaw.legacy === inspectedRaw.encoded
+                ? { cleanupLegacyWriteTag: syncBaseWriteTag(inspectedRaw.legacy) }
+                : {}),
+            }, rebindPlan.markerReplacement),
           ];
           await commitSyncBaseline(
             replacements,
