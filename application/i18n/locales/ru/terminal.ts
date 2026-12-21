@@ -262,6 +262,8 @@ export const ruTerminalMessages: Messages = {
   'terminal.selection.addToAIDesc': 'Прикрепить выделенный вывод терминала к черновику сообщения для ИИ',
   'terminal.auth.password': 'Пароль',
   'terminal.auth.sshKey': 'SSH-ключ',
+  'terminal.auth.sshAgent': 'SSH-агент',
+  'terminal.auth.sshAgentHint': 'Войдите с помощью ключей, разблокированных в системном SSH-агенте (OpenSSH, 1Password, Bitwarden или другом совместимом агенте).',
   'terminal.auth.username': 'Имя пользователя',
   'terminal.auth.username.placeholder': 'root',
   'terminal.auth.passwordLabel': 'Пароль',

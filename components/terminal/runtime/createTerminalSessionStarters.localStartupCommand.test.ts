@@ -110,7 +110,8 @@ test("local session cancels pending host startup command when boot signal aborts
   assert.deepEqual(sessionWrites, []);
 });
 
-test("local session normalizes CRLF multi-line startup commands for paste and lineDelay modes", async () => {
+test("local session normalizes CRLF multi-line startup commands for paste and lineDelay modes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const mode of ["paste", "lineDelay"] as const) {
     const sessionWrites: Array<{ id: string; data: string; automated?: boolean }> = [];
     const terminalBackend = createMockTerminalBackend({
@@ -136,7 +137,7 @@ test("local session normalizes CRLF multi-line startup commands for paste and li
     });
 
     await createTerminalSessionStarters(ctx as never).startLocal(createTermStub() as never);
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    t.mock.timers.tick(0);
 
     if (mode === "paste") {
       assert.deepEqual(sessionWrites, [{

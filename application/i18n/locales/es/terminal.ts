@@ -242,6 +242,8 @@ export const esTerminalMessages: Messages = {
   'terminal.selection.addToAIDesc': 'Adjuntar la salida seleccionada de la terminal al borrador de IA',
   'terminal.auth.password': 'Contraseña',
   'terminal.auth.sshKey': 'Clave SSH',
+  'terminal.auth.sshAgent': 'Agente SSH',
+  'terminal.auth.sshAgentHint': 'Inicia sesión usando las claves desbloqueadas en tu agente SSH del sistema (OpenSSH, 1Password, Bitwarden u otro agente compatible).',
   'terminal.auth.username': 'Nombre de usuario',
   'terminal.auth.username.placeholder': 'root',
   'terminal.auth.passwordLabel': 'Contraseña',

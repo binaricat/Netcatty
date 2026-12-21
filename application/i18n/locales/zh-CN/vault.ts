@@ -608,6 +608,8 @@ export const zhCNVaultMessages: Messages = {
   'terminal.selection.addToAIDesc': '将选中的终端输出作为附件加入 AI 草稿',
   'terminal.auth.password': '密码',
   'terminal.auth.sshKey': 'SSH Key',
+  'terminal.auth.sshAgent': 'SSH 代理',
+  'terminal.auth.sshAgentHint': '使用系统 SSH 代理（OpenSSH、1Password、Bitwarden 等）中已解锁的密钥登录。',
   'terminal.auth.username': '用户名',
   'terminal.auth.username.placeholder': 'root',
   'terminal.auth.passwordLabel': '密码',

@@ -4,6 +4,10 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import type { Host } from "../../domain/models.ts";
+import {
+  getTerminalSettingsSnapshot,
+  publishTerminalSettingsSnapshot,
+} from "./terminalSettingsStore.ts";
 import { useHostConnectionTest } from "./useHostConnectionTest.ts";
 
 type HookApi = ReturnType<typeof useHostConnectionTest>;
@@ -209,4 +213,56 @@ test("remote desktop host connection test routes to remoteDesktop.testConnection
   });
   assert.equal(current().state.status, "idle");
   assert.equal(cancelledIds.length, 1);
+});
+
+test("connection test inherits sshDebugLogsEnabled from terminalSettingsStore", async (t) => {
+  const actEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previousActEnvironment = actEnvironment.IS_REACT_ACT_ENVIRONMENT;
+  actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+  const previousWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousSettings = getTerminalSettingsSnapshot();
+
+  let capturedOptions: Record<string, unknown> | null = null;
+  const bridge = {
+    testConnection: async (options: Record<string, unknown>) => {
+      capturedOptions = options;
+      return { sessionId: options.sessionId, testResult: "connected" };
+    },
+    cancelTestConnection: async () => ({ success: true }),
+    onChainProgress: () => () => {},
+    onHostKeyVerification: () => () => {},
+    respondHostKeyVerification: async () => ({ success: true }),
+  };
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    writable: true,
+    value: { netcatty: bridge },
+  });
+  publishTerminalSettingsSnapshot({ ...previousSettings, sshDebugLogsEnabled: true });
+
+  let api: HookApi | null = null;
+  let renderer: ReactTestRenderer | null = null;
+  const Probe = () => {
+    api = useHostConnectionTest({ host: targetHost, hosts: [targetHost], keys: [] });
+    return null;
+  };
+
+  t.after(async () => {
+    await act(async () => {
+      renderer?.unmount();
+    });
+    publishTerminalSettingsSnapshot(previousSettings);
+    if (previousWindowDescriptor) Object.defineProperty(globalThis, "window", previousWindowDescriptor);
+    else delete (globalThis as { window?: unknown }).window;
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
+  });
+
+  await act(async () => {
+    renderer = create(React.createElement(Probe));
+  });
+  await act(async () => {
+    await api!.startTest();
+  });
+
+  assert.equal(capturedOptions?.sshDebugLogEnabled, true);
 });

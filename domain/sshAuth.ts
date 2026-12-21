@@ -27,7 +27,7 @@ const hasAgentEnablingDirectives = (
   host: Pick<Host, "addKeysToAgent" | "useKeychain">,
   identityAgent?: string,
 ): boolean => Boolean(
-  identityAgent
+  (identityAgent?.trim() && !isSshAgentNoneValue(identityAgent))
   || (
     typeof host.addKeysToAgent === "string"
     && host.addKeysToAgent.trim().length > 0
@@ -86,20 +86,64 @@ export const applyHostAuthMethodSelection = <T extends Host>(
   };
 };
 
+type AgentSettings = Pick<Host, "useSshAgent" | "identityAgent" | "identitiesOnly" | "addKeysToAgent" | "useKeychain">;
+
+export const isSystemSshAgentEnabled = (host: AgentSettings, method?: HostAuthMethod): boolean => {
+  if (method === "password" || method === "certificate" || isSshAgentNoneValue(host.identityAgent)) return false;
+  return method === "auto" ? host.useSshAgent !== false : host.useSshAgent === true;
+};
+
+export const applySshAgentAuth = (host: Host, username = host.username): Host => ({
+  ...host,
+  username,
+  authMethod: "auto",
+  authPolicyVersion: 1,
+  useSshAgent: true,
+  identityAgent: isSshAgentNoneValue(host.identityAgent) ? undefined : host.identityAgent,
+  identitiesOnly: host.identityFilePaths?.some((path) => path.trim()) ? host.identitiesOnly : undefined,
+  password: undefined,
+  identityFileId: undefined,
+  identityId: "",
+});
+
+// 自动模式未指定代理或筛选条件时保留可选状态，允许使用其他登录方式。
+const resolveAgentRequirement = (host: AgentSettings, method: HostAuthMethod): true | undefined =>
+  method !== "auto" || host.identitiesOnly || hasAgentEnablingDirectives(host, host.identityAgent)
+    ? true
+    : undefined;
+
 export const resolveSshAgentToggleUpdate = (
-  host: Pick<Host, "identityAgent" | "addKeysToAgent" | "useKeychain">,
+  host: AgentSettings,
   authMethod: HostAuthMethod,
   enabling: boolean,
 ): Pick<Host, "useSshAgent" | "identityAgent"> => {
-  const identityAgent = enabling && isSshAgentNoneValue(host.identityAgent)
-    ? undefined
-    : host.identityAgent;
-  const hasExplicitAgentSettings = hasAgentEnablingDirectives(host, identityAgent);
+  const identityAgent = enabling && isSshAgentNoneValue(host.identityAgent) ? undefined : host.identityAgent;
   return {
-    useSshAgent: enabling
-      ? (authMethod === "auto" && !hasExplicitAgentSettings ? undefined : true)
-      : false,
+    useSshAgent: enabling ? resolveAgentRequirement({ ...host, identityAgent }, authMethod) : false,
     identityAgent,
+  };
+};
+
+export const resolveSshAgentSocketInputUpdate = (
+  host: AgentSettings,
+  authMethod: HostAuthMethod,
+  rawValue: string,
+): Pick<Host, "useSshAgent" | "identityAgent"> => {
+  const identityAgent = rawValue.trim() ? rawValue : undefined;
+  return {
+    useSshAgent: resolveAgentRequirement({ ...host, identityAgent }, authMethod),
+    identityAgent,
+  };
+};
+
+export const resolveSshAgentIdentitiesOnlyToggleUpdate = (
+  host: AgentSettings,
+  authMethod: HostAuthMethod,
+): Pick<Host, "useSshAgent" | "identitiesOnly"> => {
+  const identitiesOnly = !host.identitiesOnly;
+  return {
+    useSshAgent: resolveAgentRequirement({ ...host, identitiesOnly }, authMethod),
+    identitiesOnly,
   };
 };
 
@@ -356,7 +400,7 @@ export const resolveBridgeSshAgentAuth = (
     if (isFidoSk) {
       return fidoAgentAuth();
     }
-    if (host.useSshAgent !== true || !hasAgentSelector) {
+    if (!isSystemSshAgentEnabled(host, authMethod) || !hasAgentSelector) {
       return { useSshAgent: false, ...forwardingAgent };
     }
     const agentPublicKeys = resolveAgentPublicKeys(key);
@@ -369,10 +413,11 @@ export const resolveBridgeSshAgentAuth = (
       ...(agentPublicKeys ? { agentPublicKeys } : {}),
     };
   }
+  if (!isSystemSshAgentEnabled(host, authMethod)) return { useSshAgent: false, ...forwardingAgent };
   if (host.useSshAgent !== true) {
-    return authMethod === "auto" && host.useSshAgent !== false
-      ? forwardingAgent
-      : { useSshAgent: false, ...forwardingAgent };
+    return host.identityAgent?.trim()
+      ? { ...forwardingAgent, identityAgent: host.identityAgent }
+      : forwardingAgent;
   }
   const agentPublicKeys = resolveAgentPublicKeys(key);
   return {
@@ -422,3 +467,27 @@ export const hasBridgeSshCredentials = (auth: {
   auth.identityFilePaths?.length ||
   auth.useSshAgent,
 );
+
+export const shouldPromptForSshAuthBeforeConnect = (args: {
+  host: Host;
+  keys: SSHKey[];
+  identities?: Identity[];
+  resolvedAuth?: Partial<ResolvedHostAuth>;
+  hasPendingAuth?: boolean;
+}): boolean => {
+  if (args.hasPendingAuth) return false;
+  const resolvedAuth = args.resolvedAuth ?? resolveHostAuth({
+    host: args.host,
+    keys: args.keys,
+    identities: args.identities,
+  });
+  if (resolvedAuth.username || resolvedAuth.password || resolvedAuth.keyId) {
+    return false;
+  }
+  const effectiveAuthMethod = resolvedAuth.authMethod ?? resolveHostAuthMethodSelection(args.host);
+  if (effectiveAuthMethod === "password") return true;
+  if (args.host.identityFilePaths?.some((filePath) => filePath.trim())) return false;
+  if (effectiveAuthMethod !== "auto") return true;
+  const configured = args.host.useSshAgent === true || Boolean(args.host.identityAgent?.trim());
+  return !configured || !isSystemSshAgentEnabled(args.host, effectiveAuthMethod);
+};

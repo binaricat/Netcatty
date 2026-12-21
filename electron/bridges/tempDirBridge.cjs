@@ -1174,7 +1174,7 @@ async function readToolOutputChunk(content, request) {
 /**
  * Register IPC handlers
  */
-function registerHandlers(ipcMain, shell, electronModule, terminalWorkerManager) {
+function registerHandlers(ipcMain, shell, electronModule, terminalWorkerManager, options = {}) {
   configureToolOutputSigningKey(electronModule);
   void cleanupExpiredToolOutputFiles();
   ipcMain.handle("netcatty:tempdir:getInfo", async () => {
@@ -1186,11 +1186,21 @@ function registerHandlers(ipcMain, shell, electronModule, terminalWorkerManager)
     return result.canceled ? null : (result.filePaths[0] || null);
   });
   ipcMain.handle("netcatty:tempdir:setCustom", (_event, dir) => {
-    try { const result = setCustomTempDir(dir); terminalWorkerManager?.setCustomTempDir(result); return { ok: true, path: result }; }
+    try {
+      const result = setCustomTempDir(dir);
+      terminalWorkerManager?.setCustomTempDir(result);
+      options.onTempDirChanged?.(result);
+      return { ok: true, path: result };
+    }
     catch (error) { return { ok: false, error: error.message }; }
   });
   ipcMain.handle("netcatty:tempdir:resetCustom", () => {
-    try { const result = resetCustomTempDir(); terminalWorkerManager?.setCustomTempDir(null); return { ok: true, path: result }; }
+    try {
+      const result = resetCustomTempDir();
+      terminalWorkerManager?.setCustomTempDir(null);
+      options.onTempDirChanged?.(null);
+      return { ok: true, path: result };
+    }
     catch (error) { return { ok: false, error: error.message }; }
   });
 

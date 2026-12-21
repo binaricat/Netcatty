@@ -61,8 +61,8 @@ const isKeyEncrypted = (...args) => getSshAuthHelper().isKeyEncrypted(...args);
 const findDefaultPrivateKey = (...args) => getSshAuthHelper().findDefaultPrivateKey(...args);
 const findAllDefaultPrivateKeys = (...args) => getSshAuthHelper().findAllDefaultPrivateKeys(...args);
 const findAllDefaultPrivateKeysFromHelper = (...args) => getSshAuthHelper().findAllDefaultPrivateKeys(...args);
-const getSshAgentSocket = (...args) => getSshAuthHelper().getSshAgentSocket(...args);
 const getAvailableSystemAgentSocket = (...args) => getSshAuthHelper().getAvailableAgentSocket(...args);
+const resolveWindowsAgentSocket = (...args) => getSshAuthHelper().resolveWindowsAgentSocket(...args);
 const getAvailableForwardingAgentSocket = (...args) => getSshAuthHelper().getAvailableForwardingAgentSocket(...args);
 const prepareSystemSshAgentForAuth = (...args) => getSshAuthHelper().prepareSystemSshAgentForAuth(...args);
 const readFileNoFollow = (...args) => getSshAuthHelper().readFileNoFollow(...args);
@@ -125,49 +125,52 @@ function hasUsableProxy(proxy) {
   return !!(proxy.host && proxy.port);
 }
 
-const WIN_SSH_AGENT_PIPE = "\\\\.\\pipe\\openssh-ssh-agent";
-
 /**
- * Check if an SSH agent is available on Windows by connecting to the
- * well-known named pipe. fs.statSync is unreliable for named pipes (returns
- * EBUSY even when usable), so we use net.connect() as the authoritative check.
- * @returns {Promise<{ running: boolean, startupType: string | null, error: string | null }>}
+ * 按连接时的选择顺序探测 Windows SSH 代理。
+ * @returns {Promise<{ running: boolean, startupType: string | null, error: string | null, errorCode?: string | null, socketPath?: string | null, identityCount?: number | null }>}
  */
-function checkWindowsSshAgent() {
-  if (process.platform !== "win32") {
-    return Promise.resolve({ running: true, startupType: null, error: null });
+async function checkWindowsSshAgent(identityAgent, context = {}) {
+  const platform = context?.platform || process.platform;
+  if (platform !== "win32") {
+    return { running: true, startupType: null, error: null };
   }
-  const net = require("net");
-  return new Promise((resolve) => {
-    const socket = net.connect(WIN_SSH_AGENT_PIPE);
-    let settled = false;
-    const finish = (ok, error) => {
-      if (settled) return;
-      settled = true;
-      try { socket.destroy(); } catch {}
-      resolve({
-        running: ok,
-        startupType: ok ? "running" : "stopped",
-        error: ok ? null : (error || "SSH Agent pipe not connectable"),
-      });
-    };
-    socket.setTimeout(1000);
-    socket.once("connect", () => finish(true, null));
-    socket.once("timeout", () => finish(false, "SSH Agent pipe connect timeout"));
-    socket.once("error", (err) => finish(false, err.message));
+  const { status } = await resolveWindowsAgentSocket(identityAgent, {
+    ...context,
+    platform: "win32",
   });
+  return {
+    running: status.running,
+    startupType: status.startupType,
+    error: status.error,
+    errorCode: status.errorCode,
+    socketPath: status.socketPath,
+    identityCount: status.identityCount,
+  };
 }
 
-async function getAvailableAgentSocket() {
-  if (process.platform === "win32") {
-    const agentStatus = await checkWindowsSshAgent();
-    log("Windows SSH Agent check", agentStatus);
-    return agentStatus.running ? WIN_SSH_AGENT_PIPE : null;
+async function getAvailableAgentSocket(identityAgent, context = {}) {
+  const activeLogger = typeof context?.logger === "function" ? context.logger : log;
+  const platform = context?.platform || process.platform;
+  if (platform === "win32") {
+    const { socketPath } = await resolveWindowsAgentSocket(identityAgent, {
+      ...context,
+      platform: "win32",
+      logger: activeLogger,
+    });
+    return socketPath;
   }
 
-  return getAvailableSystemAgentSocket();
+  const socketPath = await getAvailableSystemAgentSocket(identityAgent, context);
+  activeLogger("SSH Agent check", {
+    platform,
+    identityAgent: identityAgent || null,
+    available: Boolean(socketPath),
+    socketPath: socketPath || null,
+  });
+  return socketPath;
 }
 
+const SSH_DEBUG_LOG_PATH_ENV = "NETCATTY_SSH_DEBUG_LOG_PATH";
 const SSH_DEBUG_REDACTED_KEYS = new Set([
   "password",
   "passphrase",
@@ -176,7 +179,13 @@ const SSH_DEBUG_REDACTED_KEYS = new Set([
   "certificate",
 ]);
 let sshDebugLoggingEnabled = process.env.NETCATTY_SSH_DEBUG === "1";
-let sshDebugLogFilePath = tempDirBridge.getTempFilePath("netcatty-ssh.log");
+let sshDebugLogFilePathOverride =
+  typeof process.env[SSH_DEBUG_LOG_PATH_ENV] === "string"
+  && process.env[SSH_DEBUG_LOG_PATH_ENV].trim()
+    ? process.env[SSH_DEBUG_LOG_PATH_ENV].trim()
+    : null;
+let sshDebugLogFilePath = null;
+let sshDebugLogTempDirGeneration = -1;
 
 function sanitizeSshDebugValue(value, key = "") {
   if (SSH_DEBUG_REDACTED_KEYS.has(key)) return "[redacted]";
@@ -191,10 +200,20 @@ function sanitizeSshDebugValue(value, key = "") {
   return value;
 }
 
+function setSshDebugLogFilePath(logFilePath) {
+  if (typeof logFilePath === "string" && logFilePath.trim()) {
+    sshDebugLogFilePathOverride = logFilePath.trim();
+  } else if (logFilePath === null || logFilePath === "") {
+    sshDebugLogFilePathOverride = null;
+    sshDebugLogFilePath = null;
+    sshDebugLogTempDirGeneration = -1;
+  }
+}
+
 function setSshDebugLoggingEnabled(enabled, options = {}) {
   sshDebugLoggingEnabled = !!enabled;
-  if (typeof options.logFilePath === "string" && options.logFilePath.trim()) {
-    sshDebugLogFilePath = options.logFilePath;
+  if (Object.prototype.hasOwnProperty.call(options, "logFilePath")) {
+    setSshDebugLogFilePath(options.logFilePath);
   }
 }
 
@@ -203,6 +222,16 @@ function isSshDebugLoggingEnabled() {
 }
 
 function getSshDebugLogFilePath() {
+  if (sshDebugLogFilePathOverride) {
+    return sshDebugLogFilePathOverride;
+  }
+  if (!sshDebugLogFilePath || sshDebugLogTempDirGeneration !== tempDirBridge.getTempDirRebindGeneration()) {
+    // 同一路径被系统清理再创建时继续使用已传给 Worker 的日志文件名。
+    if (!sshDebugLogFilePath || path.dirname(sshDebugLogFilePath) !== tempDirBridge.getTempDir()) {
+      sshDebugLogFilePath = tempDirBridge.getTempFilePath("netcatty-ssh.log");
+    }
+    sshDebugLogTempDirGeneration = tempDirBridge.getTempDirRebindGeneration();
+  }
   return sshDebugLogFilePath;
 }
 
@@ -211,10 +240,21 @@ function appendSshDiagnosticLog(msg, data, options = {}) {
     ? !!options.enabled
     : isSshDebugLoggingEnabled();
   if (!enabled) return;
-  const safeData = data ? sanitizeSshDebugValue(data) : undefined;
-  const line = `[${new Date().toISOString()}] ${msg} ${safeData ? JSON.stringify(safeData) : ""}\n`;
-  try { fs.appendFileSync(sshDebugLogFilePath, line); } catch { }
-  console.log("[SSH]", msg, safeData ? JSON.stringify(safeData, null, 2) : "");
+  try {
+    const logPath = getSshDebugLogFilePath();
+    const detail = data ? JSON.stringify(sanitizeSshDebugValue(data)) : "";
+    const line = `[${new Date().toISOString()}] ${msg} ${detail}\n`;
+    try {
+      fs.appendFileSync(logPath, line);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+      fs.appendFileSync(logPath, line);
+    }
+    console.log("[SSH]", msg, detail);
+  } catch {
+    // 日志目录暂不可用或诊断数据无法序列化时，连接仍须继续。
+  }
 }
 
 const log = appendSshDiagnosticLog;
@@ -252,10 +292,11 @@ function logSshAlgorithms(label, algorithms, extra = {}, logger = log) {
 }
 
 async function getSshDebugLogInfo() {
+  const logPath = getSshDebugLogFilePath();
   let size = 0;
   let exists = false;
   try {
-    const stat = await fs.promises.stat(sshDebugLogFilePath);
+    const stat = await fs.promises.stat(logPath);
     exists = stat.isFile();
     size = stat.size;
   } catch {
@@ -263,7 +304,7 @@ async function getSshDebugLogInfo() {
   }
   return {
     enabled: isSshDebugLoggingEnabled(),
-    path: sshDebugLogFilePath,
+    path: logPath,
     exists,
     size,
   };
@@ -272,8 +313,9 @@ async function getSshDebugLogInfo() {
 async function openSshDebugLogDir() {
   if (!electronModule?.shell?.openPath) return { success: false, error: "shell unavailable" };
   try {
-    await fs.promises.mkdir(path.dirname(sshDebugLogFilePath), { recursive: true });
-    const error = await electronModule.shell.openPath(path.dirname(sshDebugLogFilePath));
+    const logPath = getSshDebugLogFilePath();
+    await fs.promises.mkdir(path.dirname(logPath), { recursive: true });
+    const error = await electronModule.shell.openPath(path.dirname(logPath));
     return error ? { success: false, error } : { success: true };
   } catch (err) {
     return { success: false, error: err?.message || String(err) };
@@ -540,6 +582,7 @@ async function connectThroughChain(event, options, jumpHosts, targetHost, target
           useFidoAgent: forceJumpFidoAgent || jump.useFidoAgent === true,
           loadIdentityFilesIntoAgent: forceJumpFidoAgent || jump.loadIdentityFilesIntoAgent,
           addKeysToAgent: jump.addKeysToAgent || (forceJumpFidoAgent ? "yes" : jump.addKeysToAgent),
+          logger: sshDiagnosticLogger,
           resolveWebContents: () => {
             try {
               return sender && !sender.isDestroyed?.() ? sender : null;
@@ -668,7 +711,12 @@ async function connectThroughChain(event, options, jumpHosts, targetHost, target
         ? null
         : jump.useSshAgent === true
           ? undefined
-          : await getAvailableAgentSocket();
+          : await getAvailableAgentSocket(jump.identityAgent, {
+              hostname: jump.hostname,
+              port: jump.port,
+              username: jump.username,
+              logger: sshDiagnosticLogger,
+            });
       const authConfig = buildAuthHandler({
         authMethod: jump.authMethod,
         requiresMfa: !!jump.requiresMfa,
@@ -1404,7 +1452,7 @@ function getMoshStatsApi() {
       get SSHClient() { return getSsh2().Client; },
       get sshUtils() { return getSsh2().utils; },
       get NetcattyAgent() { return getNetcattyAgentCtor(); },
-      buildAlgorithms, getSshAgentSocket, prepareSystemSshAgentForAuth,
+      buildAlgorithms, getAvailableAgentSocket, prepareSystemSshAgentForAuth,
       readFileNoFollow, expandIdentityFilePath, isAutoFillablePasswordChallenge,
       hostKeyVerifier, isHostKeyTrustedBySystem, log,
     });
@@ -1657,13 +1705,19 @@ function registerHandlers(ipcMain, options = {}) {
   ipcMain.handle("netcatty:sshDebugLog:info", getSshDebugLogInfo);
   ipcMain.handle("netcatty:sshDebugLog:openDir", openSshDebugLogDir);
   ipcMain.handle("netcatty:ssh:check-agent", async (_event, options = {}) => {
-    const identityAgent = typeof options === "string" ? options : options.identityAgent;
-    if (process.platform === "win32" && !identityAgent) {
-      return await checkWindowsSshAgent();
+    const normalizedOptions = typeof options === "string" ? {} : (options || {});
+    const identityAgent = typeof options === "string" ? options : normalizedOptions.identityAgent;
+    if (process.platform === "win32") {
+      const effectiveIdentityAgent = normalizedOptions.agentForwarding
+        && typeof identityAgent === "string"
+        && identityAgent.trim().replace(/^["']|["']$/g, "").trim().toLowerCase() === "none"
+        ? undefined
+        : identityAgent;
+      return await checkWindowsSshAgent(effectiveIdentityAgent, normalizedOptions);
     }
-    const socketPath = options?.agentForwarding
-      ? await getAvailableForwardingAgentSocket(identityAgent, typeof options === "string" ? {} : options)
-      : await getAvailableSystemAgentSocket(identityAgent, typeof options === "string" ? {} : options);
+    const socketPath = normalizedOptions.agentForwarding
+      ? await getAvailableForwardingAgentSocket(identityAgent, normalizedOptions)
+      : await getAvailableSystemAgentSocket(identityAgent, normalizedOptions);
     return {
       running: Boolean(socketPath),
       startupType: socketPath ? "running" : "stopped",
@@ -1696,11 +1750,17 @@ module.exports = {
   connectThroughChain,
   buildAlgorithms,
   _resetAlgorithmSupportCacheForTests,
+  getSshDebugLogFilePath,
+  setSshDebugLogFilePath,
   _appendSshDiagnosticLog: appendSshDiagnosticLog,
   _createSshDiagnosticLogger: createSshDiagnosticLogger,
   _getSshDebugLogFilePath: getSshDebugLogFilePath,
+  _getSshDebugLogInfo: getSshDebugLogInfo,
+  _setSshDebugLogFilePath: setSshDebugLogFilePath,
   _setSshDebugLoggingEnabled: setSshDebugLoggingEnabled,
   _shouldLogSshDebugMessage: shouldLogSshDebugMessage,
+  _checkWindowsSshAgent: checkWindowsSshAgent,
+  _getAvailableAgentSocket: getAvailableAgentSocket,
   // Exposed for the default-key dedupe characterization test (the connect path
   // derives the preferred default key from findAllDefaultPrivateKeys()[0]).
   _findDefaultPrivateKey: findDefaultPrivateKey,

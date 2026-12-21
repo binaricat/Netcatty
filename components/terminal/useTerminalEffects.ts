@@ -28,6 +28,7 @@ import {
 } from '../../domain/terminalHibernate';
 import { setTerminalBootEpoch } from '../../domain/terminalBootEpoch';
 import { hostRestrictsExtraSshChannels } from '../../domain/host';
+import { shouldPromptForSshAuthBeforeConnect } from '../../domain/sshAuth';
 import {
   applyUserCursorBlinkPreference,
   snapshotUserCursorPreference,
@@ -910,15 +911,15 @@ export function useTerminalEffects(ctx: TerminalEffectsContext) {
           if (!bootStillActive()) return;
         } else {
           const resolvedAuth = resolveHostAuth({ host, keys, identities });
-          const hasPassword = !!resolvedAuth.password;
-          const hasKey = !!resolvedAuth.keyId;
-          const hasPendingAuth = pendingAuthRef.current;
 
           if (
-            !hasPassword &&
-            !hasKey &&
-            !hasPendingAuth &&
-            !resolvedAuth.username
+            shouldPromptForSshAuthBeforeConnect({
+              host,
+              keys,
+              identities,
+              resolvedAuth,
+              hasPendingAuth: Boolean(pendingAuthRef.current),
+            })
           ) {
             auth.setNeedsAuth(true);
             setStatus("disconnected");
