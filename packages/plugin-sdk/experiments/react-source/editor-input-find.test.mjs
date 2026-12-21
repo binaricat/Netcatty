@@ -156,7 +156,7 @@ test('toggle, delete, close and ignore unmounted actions; read-only has no repla
   const toggle = p.open(0, 1).children[0].children[7];
   assert.equal(toggle.props.title, '切换替换');
   p.send(toggle, 'click');
-  const [field, , one, all] = p.ops.find(op => op.node)?.node.children;
+  const [field, , one, all] = p.ops.find(op => op.node)?.node.children ?? [];
   assert.equal(field.props.placeholder, '替换');
   p.send(one, 'click');
   p.key(field, 'Enter', { metaKey: true });

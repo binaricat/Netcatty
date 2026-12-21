@@ -209,7 +209,9 @@ export function PluginBiChart(p) {
         if (!mounted.current) return;
         try {
           dataUrl = await drawingPng(scene, { backgroundRgba, scale: 1 });
-        } catch {}
+        } catch {
+          // Fall back to returning suggestedName without a pre-rendered data URL.
+        }
       }
       if (mounted.current)
         p.onExportPng({ suggestedName, downloadedByHost: false, ...(dataUrl ? { dataUrl } : {}) });

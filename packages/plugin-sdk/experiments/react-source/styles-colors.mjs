@@ -32,7 +32,7 @@ function parse(value) {
   }
   const m = /^(rgb|hsl)a?\(([^()]+)\)$/.exec(value);
   if (!m) return;
-  const parts = m[2].trim().split(/[\s,\/]+/);
+  const parts = m[2].trim().split(/[\s,/]+/);
   if (
     parts.length < 3 ||
     parts.length > 4 ||

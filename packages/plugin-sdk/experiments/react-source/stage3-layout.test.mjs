@@ -5,16 +5,6 @@ import { jsx, PluginPopover, registerHostReactView } from './runtime.mjs';
 import { compileRules } from './style.mjs';
 import { basicViews } from './boundary.mjs';
 
-function findNode(root, predicate) {
-  if (!root || typeof root !== 'object') return null;
-  if (predicate(root)) return root;
-  for (const child of root.children ?? []) {
-    const found = findNode(child, predicate);
-    if (found) return found;
-  }
-  return null;
-}
-
 test('continuous viewport resize keeps open popovers clamped, isolates container queries, and updates responsive drawers cleanly', async (t) => {
   const css = `
     .shell { display: flex; width: 100%; height: 100%; position: relative; }

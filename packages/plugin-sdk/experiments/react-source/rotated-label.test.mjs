@@ -14,7 +14,7 @@ function label(degrees, value, scale = 1, extra = {}) {
     ...extra,
   };
   const layout = box(style);
-  const view = project(layout, style, { scale });
+  project(layout, style, { scale });
   return rotatedLabel(style, scaleText(typography('span', style), scale), layout, value, scale);
 }
 

@@ -134,7 +134,7 @@ test('gradient fills and straight dashed strokes are bounded and snapshot their 
     { kind: 'stroke', size: 1, colorRgba: 255, points: line, dash: [2, 3] },
     { kind: 'fill', colorRgba: 0xabcdef80, endColorRgba: 0xabcdef00, points: [0, 3, 2, 1, 2, 4, 0, 4] },
   ]);
-  for (const invalid of [[0, 2], [1, 1025], [1, NaN], [1], [1, 1, 1], [1,,]]) {
+  for (const invalid of [[0, 2], [1, 1025], [1, NaN], [1], [1, 1, 1], Object.assign(new Array(2), { 0: 1 })]) {
     assert.throws(() => pen.stroke(line, 0, 1, invalid), /pattern/);
   }
   assert.throws(() => pen.stroke([0, 0, 4096, 1], 0, 1, [1, 1]), /budget/);

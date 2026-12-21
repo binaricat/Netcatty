@@ -32,6 +32,7 @@ function column(c, i, top, z, colors) {
     key: i, layout: {
       absolute: true, top, left: 0, width: width * z, height: row * z,
       tooltip: truncate(c.name + ': ' + c.type + (c.nullable ? ' NULL' : ' NOT NULL'), 220)
+        // eslint-disable-next-line no-control-regex
         .replace(/[\u0000-\u001f\u007f]/g, ' '),
     },
   },

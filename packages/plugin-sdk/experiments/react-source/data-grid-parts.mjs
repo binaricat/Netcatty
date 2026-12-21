@@ -5,6 +5,7 @@ import { numeric, preview } from './data-grid-values.mjs';
 export const rowHeight = 30, headerHeight = 34, gutterWidth = 64;
 const fill = { height: '100%', width: '100%', clip: true };
 const mono = { variant: 'mono', tabularNumbers: true, truncate: true };
+// eslint-disable-next-line no-control-regex
 const hint = value => preview(value, 255).replace(/[\x00-\x1f\x7f]/g, ' ').trim() || undefined;
 
 function Marker({ palette, row, original, total, selected, select, context, top }) {
