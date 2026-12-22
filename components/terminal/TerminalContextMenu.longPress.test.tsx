@@ -118,6 +118,7 @@ test('long press opens the existing menu without running the short-click action'
     assert.equal(reconnects, 1);
   } finally {
     await act(async () => root.unmount());
+    await new Promise((resolve) => setTimeout(resolve, 0));
     window.close();
     for (const [key, previous] of previousGlobals) {
       if (previous) Object.defineProperty(globalThis, key, previous);

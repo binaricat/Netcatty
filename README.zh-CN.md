@@ -302,6 +302,7 @@ Netcatty 正在申请 SignPath Foundation 开源项目计划。申请通过后�
 Windows 发布文件将使用 **Free code signing provided by SignPath.io, certificate by SignPath Foundation**。
 详情见[代码签名政策](CODE_SIGNING_POLICY.md)和[隐私政策](PRIVACY.md)。申请和接入完成前，
 Windows 发布文件可能仍未签名。
+Windows 11 的智能应用控制可能会阻止未签名的安装程序或更新。如果 Windows 提示已阻止运行，请先查看系统通知和[发布说明](https://github.com/binaricat/Netcatty/releases)，再决定是否重试。
 
 > **Windows 便携数据：** 退出 Netcatty，在 `Netcatty.exe`（zip 版）或便携版启动文件旁创建名为 `data` 的文件夹。下次启动后，Netcatty 会把数据保存在这里。已保存的密码和私钥仍受创建它们的 Windows 用户保护；将该文件夹移到其他电脑或 Windows 用户后，需要重新输入这些敏感信息。
 

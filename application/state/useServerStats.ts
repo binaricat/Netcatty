@@ -114,9 +114,11 @@ interface SharedServerStatsSession {
 }
 
 const CONSECUTIVE_FAILURE_LIMIT = 3;
+export const UNFOCUSED_SERVER_STATS_POLL_INTERVAL_MS = 30_000;
 const serverStatsSessions = new Map<string, SharedServerStatsSession>();
 let nextClientId = 1;
 let attachedVisibilityDocument: Document | null = null;
+let attachedFocusWindow: Window | null = null;
 
 function isServerStatsDocumentHidden(): boolean {
   if (typeof document === 'undefined') return false;
@@ -126,6 +128,13 @@ function isServerStatsDocumentHidden(): boolean {
   return document.hidden === true;
 }
 
+function isServerStatsWindowUnfocused(): boolean {
+  if (typeof document === 'undefined' || typeof document.hasFocus !== 'function') {
+    return false;
+  }
+  return !document.hasFocus();
+}
+
 function handleServerStatsVisibilityChange(): void {
   for (const session of serverStatsSessions.values()) {
     reconcileSharedServerStatsSession(session);
@@ -133,23 +142,27 @@ function handleServerStatsVisibilityChange(): void {
 }
 
 function ensureServerStatsVisibilityListener(): void {
-  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
-    return;
+  if (typeof document !== 'undefined' && attachedVisibilityDocument !== document) {
+    attachedVisibilityDocument?.removeEventListener?.('visibilitychange', handleServerStatsVisibilityChange);
+    document.addEventListener?.('visibilitychange', handleServerStatsVisibilityChange);
+    attachedVisibilityDocument = document;
   }
-  if (attachedVisibilityDocument === document) return;
-  if (attachedVisibilityDocument && typeof attachedVisibilityDocument.removeEventListener === 'function') {
-    attachedVisibilityDocument.removeEventListener('visibilitychange', handleServerStatsVisibilityChange);
+  if (typeof window !== 'undefined' && attachedFocusWindow !== window) {
+    for (const event of ['focus', 'blur']) {
+      attachedFocusWindow?.removeEventListener?.(event, handleServerStatsVisibilityChange);
+      window.addEventListener?.(event, handleServerStatsVisibilityChange);
+    }
+    attachedFocusWindow = window;
   }
-  document.addEventListener('visibilitychange', handleServerStatsVisibilityChange);
-  attachedVisibilityDocument = document;
 }
 
 function maybeDetachServerStatsVisibilityListener(): void {
-  if (serverStatsSessions.size > 0 || !attachedVisibilityDocument) return;
-  if (typeof attachedVisibilityDocument.removeEventListener === 'function') {
-    attachedVisibilityDocument.removeEventListener('visibilitychange', handleServerStatsVisibilityChange);
-  }
+  if (serverStatsSessions.size > 0) return;
+  attachedVisibilityDocument?.removeEventListener?.('visibilitychange', handleServerStatsVisibilityChange);
   attachedVisibilityDocument = null;
+  attachedFocusWindow?.removeEventListener?.('focus', handleServerStatsVisibilityChange);
+  attachedFocusWindow?.removeEventListener?.('blur', handleServerStatsVisibilityChange);
+  attachedFocusWindow = null;
 }
 
 function createEmptyServerStats(): ServerStats {
@@ -413,23 +426,31 @@ function reconcileSharedServerStatsSession(session: SharedServerStatsSession): v
     session.connectedAt = Date.now();
   }
 
-  const intervalMs = Math.max(5, Math.min(...activeClients.map((client) => client.refreshInterval))) * 1000;
-  const shouldRestartPolling = !session.pollingActive || session.pollIntervalMs !== intervalMs;
-  if (!shouldRestartPolling) return;
-  if (session.givenUp) return;
+  const baseIntervalMs = Math.max(5, Math.min(...activeClients.map((client) => client.refreshInterval))) * 1000;
+  const intervalMs = isServerStatsWindowUnfocused()
+    ? Math.max(baseIntervalMs, UNFOCUSED_SERVER_STATS_POLL_INTERVAL_MS)
+    : baseIntervalMs;
+  const wasPolling = session.pollingActive;
+  const previousIntervalMs = session.pollIntervalMs;
+  if (session.givenUp || (wasPolling && previousIntervalMs === intervalMs)) return;
 
   clearServerStatsTimers(session);
-  session.fetchGeneration += 1;
+  // Blur changes the next interval without invalidating in-flight requests.
+  if (!wasPolling) session.fetchGeneration += 1;
   session.pollingActive = true;
   session.pollIntervalMs = intervalMs;
 
-  const connectionAge = Date.now() - session.connectedAt;
-  const needsWarmup = !session.hasFetched && connectionAge < 2000;
-
-  session.initialTimerRef = setTimeout(() => {
-    session.initialTimerRef = null;
-    void fetchSharedServerStats(session);
-  }, needsWarmup ? 2000 : 0);
+  const now = Date.now();
+  const lastUpdated = session.state.stats.lastUpdated;
+  const slowingDown = previousIntervalMs !== null && intervalMs > previousIntervalMs;
+  const fresh = lastUpdated !== null && now - lastUpdated < intervalMs;
+  if (!wasPolling || !session.hasFetched || (!slowingDown && !fresh)) {
+    const warmup = session.hasFetched ? 0 : Math.max(0, 2_000 - (now - session.connectedAt));
+    session.initialTimerRef = setTimeout(() => {
+      session.initialTimerRef = null;
+      void fetchSharedServerStats(session);
+    }, warmup);
+  }
   session.intervalRef = setInterval(() => {
     void fetchSharedServerStats(session);
   }, intervalMs);

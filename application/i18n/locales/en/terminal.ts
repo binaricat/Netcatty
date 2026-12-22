@@ -242,6 +242,8 @@ export const enTerminalMessages: Messages = {
   'terminal.selection.addToAIDesc': 'Attach selected terminal output to the AI draft',
   'terminal.auth.password': 'Password',
   'terminal.auth.sshKey': 'SSH Key',
+  'terminal.auth.sshAgent': 'SSH Agent',
+  'terminal.auth.sshAgentHint': 'Sign in using keys unlocked in your system SSH agent (OpenSSH, 1Password, Bitwarden, or another compatible agent).',
   'terminal.auth.username': 'Username',
   'terminal.auth.username.placeholder': 'root',
   'terminal.auth.passwordLabel': 'Password',

@@ -1,8 +1,4 @@
-/**
- * Terminal Authentication Dialog
- * Displays auth form with password/key selection for SSH connection
- */
-import { BadgeCheck, ChevronDown, Eye, EyeOff, Key, Lock, Unplug, UserRound } from 'lucide-react';
+import { BadgeCheck, ChevronDown, Eye, EyeOff, Key, KeyRound, Lock, Unplug, UserRound } from 'lucide-react';
 import React from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { cn } from '../../lib/utils';
@@ -14,7 +10,13 @@ import { Label } from '../ui/label';
 import { Dropdown, DropdownContent, DropdownTrigger } from '../ui/dropdown';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 
-export type TerminalAuthMethod = 'password' | 'key' | 'certificate';
+export type TerminalAuthMethod = 'password' | 'key' | 'certificate' | 'agent';
+
+const authTabs = [
+    { method: 'password', icon: Lock, label: 'terminal.auth.password' },
+    { method: 'key', icon: Key, label: 'terminal.auth.sshKey' },
+    { method: 'agent', icon: KeyRound, label: 'terminal.auth.sshAgent' },
+] as const;
 
 export interface TerminalAuthDialogProps {
     authMethod: TerminalAuthMethod;
@@ -71,7 +73,7 @@ export const TerminalAuthDialog: React.FC<TerminalAuthDialogProps> = ({
     const { t } = useI18n();
     const handleContinue = onSubmitWithoutSave ?? onSubmit;
     const handleKeyDown = (e: React.KeyboardEvent) => {
-        if (e.key === 'Enter' && isValid) {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing && isValid) {
             handleContinue();
         }
     };
@@ -105,32 +107,27 @@ export const TerminalAuthDialog: React.FC<TerminalAuthDialogProps> = ({
 
     return (
         <>
-            {/* Auth method tabs */}
             <div className="flex gap-1 p-1 bg-secondary/65 rounded-xl border border-border/50">
-                <button
-                    className={cn(
-                        "flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-lg transition-all",
-                        authMethod === 'password'
-                            ? "bg-background text-foreground shadow-sm"
-                            : "text-muted-foreground hover:text-foreground hover:bg-background/40"
-                    )}
-                    onClick={() => setAuthMethod('password')}
-                >
-                    <Lock size={13} />
-                    {t("terminal.auth.password")}
-                </button>
-                <button
-                    className={cn(
-                        "flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-lg transition-all",
-                        authMethod === 'key' || authMethod === 'certificate'
-                            ? "bg-background text-foreground shadow-sm"
-                            : "text-muted-foreground hover:text-foreground hover:bg-background/40"
-                    )}
-                    onClick={() => setAuthMethod('key')}
-                >
-                    <Key size={13} />
-                    {t("terminal.auth.sshKey")}
-                </button>
+                {authTabs.map(({ method, icon: Icon, label }) => {
+                    const active = authMethod === method || (method === 'key' && authMethod === 'certificate');
+                    return (
+                        <button
+                            key={method}
+                            type="button"
+                            aria-pressed={active}
+                            className={cn(
+                                "flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-lg transition-all",
+                                active
+                                    ? "bg-background text-foreground shadow-sm"
+                                    : "text-muted-foreground hover:text-foreground hover:bg-background/40"
+                            )}
+                            onClick={() => setAuthMethod(method)}
+                        >
+                            <Icon size={13} className="shrink-0" />
+                            {t(label)}
+                        </button>
+                    );
+                })}
             </div>
 
             {/* Auth retry error message */}
@@ -153,10 +150,18 @@ export const TerminalAuthDialog: React.FC<TerminalAuthDialogProps> = ({
                         value={authUsername}
                         onChange={(e) => setAuthUsername(e.target.value)}
                         placeholder={t("terminal.auth.username.placeholder")}
+                        onKeyDown={handleKeyDown}
                     />
                 </div>
 
-                {authMethod === 'password' ? (
+                {authMethod === 'agent' ? (
+                    <div className="flex items-start gap-2.5 rounded-lg border border-border/50 bg-secondary/40 px-3 py-2.5 text-xs text-muted-foreground">
+                        <KeyRound size={14} className="mt-0.5 shrink-0 text-primary" />
+                        <span className="leading-relaxed">
+                            {t("terminal.auth.sshAgentHint")}
+                        </span>
+                    </div>
+                ) : authMethod === 'password' ? (
                     <div className="space-y-2">
                         <Label htmlFor="auth-password">{t("terminal.auth.passwordLabel")}</Label>
                         <div className="relative">

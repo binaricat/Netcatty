@@ -89,9 +89,11 @@ import { Button } from '../ui/button';
 import { PortalContainerProvider } from '../ui/portal-container';
 import { toast } from '../ui/toast';
 import {
-  acquireFullscreenEscapeLock,
+  acquireFullscreenKeyboardLock,
   type NavigatorKeyboardLike,
 } from './fullscreenKeyboardLock';
+import { canGrabRemoteDesktopKeyboard } from '../../application/state/remoteDesktopKeyboardGrab';
+import { useRemoteDesktopKeyboardGrab } from '../../application/state/useRemoteDesktopKeyboardGrab';
 import {
   trustKnownRemoteDesktopCert,
   verifyKnownRemoteDesktopCert,
@@ -310,7 +312,15 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   ));
   const [audioMuted, setAudioMuted] = useState(false);
   const [audioVolume, setAudioVolume] = useState(1.0);
-  const [keyboardGrabActive, setKeyboardGrabActive] = useState(false);
+  const {
+    keyboardGrabActive,
+    keyboardGrabDesired,
+    handleToggleKeyboardGrab,
+    releaseKeyboardGrab,
+  } = useRemoteDesktopKeyboardGrab(
+    canvasHandleRef,
+    canGrabRemoteDesktopKeyboard({ isVisible, isFocused, status, viewOnly }),
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [resolution, setResolution] = useState<{ width: number; height: number } | null>(null);
   const [encrypted, setEncrypted] = useState<boolean>(false);
@@ -497,42 +507,6 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     },
     [onStatusChange, sessionId],
   );
-
-  // Sync Keyboard Grab state with Electron main process (per-window)
-  const applyKeyboardGrab = useCallback((active: boolean) => {
-    setKeyboardGrabActive(active);
-    void getRemoteDesktopBridge()?.setKeyboardGrab(active).catch(() => {});
-  }, []);
-
-  const releaseKeyboardGrab = useCallback(() => {
-    canvasHandleRef.current?.releaseAllInputs();
-    applyKeyboardGrab(false);
-  }, [applyKeyboardGrab]);
-
-  // Listen for main-process grab resets (window blur / hide / minimize / navigation)
-  useEffect(() => {
-    const rdBridge = getRemoteDesktopBridge();
-    if (!rdBridge?.onKeyboardGrabChanged) return undefined;
-    return rdBridge.onKeyboardGrabChanged(({ active }) => {
-      if (!active) {
-        canvasHandleRef.current?.releaseAllInputs();
-        setKeyboardGrabActive(false);
-      }
-    });
-  }, []);
-
-  // Automatically release grab when pane hides, loses focus, disconnects, or unmounts
-  useEffect(() => {
-    if ((!isVisible || !isFocused || status !== 'connected' || viewOnly) && keyboardGrabActive) {
-      releaseKeyboardGrab();
-    }
-  }, [isFocused, isVisible, keyboardGrabActive, releaseKeyboardGrab, status, viewOnly]);
-
-  useEffect(() => () => {
-    if (keyboardGrabActive) {
-      void getRemoteDesktopBridge()?.setKeyboardGrab(false).catch(() => {});
-    }
-  }, [keyboardGrabActive]);
 
   // P1-C: Auto-clear completed/error clipboard transfer pill after 3.5s + toast
   const handleClipboardTransferChange = useCallback(
@@ -968,16 +942,14 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
-  // Lock Escape while in HTML5 fullscreen so single-tap Escape reaches the
-  // remote desktop instead of exiting fullscreen (#4803). Chromium preserves
-  // press-and-hold Escape and the toolbar provides an Exit Fullscreen button.
+  // Keep Escape forwarded in fullscreen and request all keys after capture.
   useEffect(() => {
     if (!isFullscreen) return undefined;
     const nav = typeof navigator !== 'undefined'
       ? (navigator as Navigator & { keyboard?: NavigatorKeyboardLike })
       : undefined;
-    return acquireFullscreenEscapeLock(nav?.keyboard);
-  }, [isFullscreen]);
+    return acquireFullscreenKeyboardLock(nav?.keyboard, keyboardGrabActive ? 'all' : 'escape');
+  }, [isFullscreen, keyboardGrabActive]);
 
   // Listen for backend status + TOFU certificate verification events for this session
   useEffect(() => {
@@ -1425,11 +1397,6 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     },
     [clearActiveRedirection, spec, updateStatus],
   );
-
-  const handleToggleKeyboardGrab = useCallback(() => {
-    const next = !keyboardGrabActive;
-    applyKeyboardGrab(next);
-  }, [applyKeyboardGrab, keyboardGrabActive]);
 
   const handleSendSpecialKey = useCallback((id: RemoteDesktopSpecialKeyId) => {
     canvasHandleRef.current?.sendSpecialKey(id);
@@ -1891,7 +1858,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       )}
       data-section="remote-desktop-pane"
       data-remote-desktop-protocol={protocol}
-      data-remote-desktop-capture={keyboardGrabActive && isVisible && isFocused ? 'true' : undefined}
+      data-remote-desktop-capture={keyboardGrabActive ? 'true' : undefined}
     >
       <RemoteDesktopToolbar
         sessionId={sessionId}
@@ -1904,7 +1871,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         legacySecurityBadge={isRdp ? formatStandardRdpSecurityBadge(rdpSecurityInfo) : null}
         resolution={resolution}
         isFullscreen={isFullscreen}
-        keyboardGrabActive={keyboardGrabActive}
+        keyboardGrabActive={keyboardGrabDesired}
         onToggleKeyboardGrab={handleToggleKeyboardGrab}
         onSendSpecialKey={handleSendSpecialKey}
         onTypeClipboard={handleTypeClipboardClick}
@@ -2027,7 +1994,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             clipboardSyncEnabled={clipboardSyncEnabled}
             showRemoteCursor={showRemoteCursor}
             mapCmdToCtrl={mapCmdToCtrl}
-            keyboardGrabActive={keyboardGrabActive}
+            keyboardGrabActive={keyboardGrabDesired}
             onRequestReleaseGrab={releaseKeyboardGrab}
             onConnected={handleVncConnected}
             onCapabilitiesChange={handleVncCapabilitiesChange}
@@ -2064,7 +2031,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             clipboardSyncEnabled={clipboardSyncEnabled}
             audioMuted={audioMuted}
             audioVolume={audioVolume}
-            keyboardGrabActive={keyboardGrabActive}
+            keyboardGrabActive={keyboardGrabDesired}
             sharedFolders={sharedFolders}
             fixedResolution={fixedResolution}
             monitorLayout={monitorLayout}

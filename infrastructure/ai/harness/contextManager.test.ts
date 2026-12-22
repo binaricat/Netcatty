@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ModelMessage } from 'ai';
-import { prepareTurnContext, prepareStepContext } from './contextManager.ts';
+import { extractLatestUserGoal, prepareTurnContext, prepareStepContext } from './contextManager.ts';
 import { computeCompactionThreshold, computeTotalInputTokens } from './contextBudget.ts';
 import { TraceStore } from './traceStore.ts';
 import { ToolOutputStore } from './toolOutputStore.ts';
@@ -377,7 +377,8 @@ test('a fresh summary survives reinjection and step zero when long replies fill 
     ...budget, messages, backend: 'catty', trigger: 'pre-turn',
     reinjection: { userGoal: 'continue' },
     summarize: async (head) => {
-      assert.deepEqual(head, [messages[0]]);
+      // 其余九条历史消息也超出了保留预算，必须一并交给摘要模型。
+      assert.deepEqual(head, messages.slice(0, -1));
       return goal;
     },
   });
@@ -472,6 +473,25 @@ test('normal turn and step preparation keep user attachment parts', async () => 
   }
 });
 
+test('the step guard preserves current images when the only other messages are a tool exchange', async () => {
+  const messages = noteComparisonExchange().slice(0, 3);
+  messages[0] = {
+    role: 'user',
+    content: [
+      { type: 'text', text: 'Compare these images.' },
+      ...Array.from({ length: 3 }, () => ({ type: 'image' as const, image: 'QUJD'.repeat(750) })),
+    ],
+  };
+  const step = await prepareStepContext({
+    messages, contextWindow: 10_000, reservedTokens: 2_350, stepNumber: 1,
+    sessionId: 'chat-images',
+    runtimeContext: createInitialCattyRuntimeContext({
+      chatSessionId: 'chat-images', turnId: 'turn-1', permissionMode: 'confirm', scopeType: 'global',
+    }),
+  });
+  assert.deepEqual(step.messages, messages);
+});
+
 test('413 retry still trades attachments for a text placeholder', async () => {
   const messages: ModelMessage[] = [
     {
@@ -549,4 +569,76 @@ test('prepareStepContext and prepareTurnContext preserve live tool results up to
     compressForRequestTooLargeRetry: true,
   });
   assert.ok(JSON.stringify(retry.messages).length < 6_000);
+});
+
+test('extractLatestUserGoal skips short continuation prompts and synthetic summary messages (#4832)', () => {
+  const originalTask = '帮我编写完整的生产环境数据库备份与恢复方案';
+  const messages: ModelMessage[] = [
+    { role: 'user', content: originalTask },
+    { role: 'assistant', content: '第1章：备份策略...' },
+    { role: 'user', content: '继续' },
+    { role: 'assistant', content: '第2章：恢复演练...' },
+    { role: 'user', content: 'continue!' },
+  ];
+  assert.equal(extractLatestUserGoal(messages), originalTask);
+
+  const afterCompactionOnlyContinuations: ModelMessage[] = [
+    { role: 'user', content: '[Previous conversation summary]\n\nSummary of earlier turns' },
+    { role: 'assistant', content: 'I understand the previous conversation summary and will continue from the recent messages.' },
+    { role: 'user', content: '[Tool output handles available: tool-output-1]' },
+    { role: 'user', content: '继续' },
+  ];
+  assert.equal(extractLatestUserGoal(afterCompactionOnlyContinuations), undefined);
+});
+
+test('small 10K window with <= 10 messages summarizes and preserves original task instead of silently dropping message 0 (#4832)', async () => {
+  const originalTask = '帮我写一篇详细的《边缘网关架构白皮书》，共5章。';
+  const longReply = '边缘网关负责协议转换、限流熔断、零信任鉴权与边缘缓存同步。'.repeat(110);
+  const messages: ModelMessage[] = [
+    { role: 'user', content: originalTask },
+    { role: 'assistant', content: longReply },
+    { role: 'user', content: '继续' },
+    { role: 'assistant', content: longReply },
+    { role: 'user', content: '继续' },
+  ];
+
+  const budget = { contextWindow: 10_000, reservedTokens: 2_350, providerId: 'openai' };
+  const turn = await prepareTurnContext({
+    ...budget,
+    messages,
+    backend: 'catty',
+    trigger: 'pre-turn',
+    sessionId: 'chat-4832',
+    reinjection: {
+      permissionMode: 'confirm',
+      userGoal: extractLatestUserGoal(messages),
+    },
+    summarize: async (head) => {
+      assert.equal(head[0]?.content, originalTask);
+      assert.equal(head.length, 4);
+      return `Original task: ${originalTask}\nCompleted chapters 1-2.`;
+    },
+  });
+
+  assert.equal(turn.trace?.didLlmSummarize, true);
+  assert.equal(turn.compactedCount, 4);
+  const step = await prepareStepContext({
+    ...budget,
+    messages: turn.messages,
+    stepNumber: 0,
+    sessionId: 'chat-4832',
+    chatSessionId: 'chat-4832',
+    runtimeContext: createInitialCattyRuntimeContext({
+      chatSessionId: 'chat-4832',
+      turnId: 'turn-4832',
+      permissionMode: 'confirm',
+      scopeType: 'global',
+    }),
+  });
+
+  const serialized = JSON.stringify(step.messages);
+  assert.match(serialized, /边缘网关架构白皮书/);
+  assert.doesNotMatch(serialized, /Current user goal: 继续/);
+  assert.deepEqual(step.messages.at(-1), { role: 'user', content: '继续' });
+  assert.ok(computeTotalInputTokens({ ...budget, messages: step.messages }) < computeCompactionThreshold(budget));
 });

@@ -31,7 +31,7 @@ export interface PersistedSftpTransferCenter {
 
 const SAFE_TASK_KEYS: ReadonlySet<keyof TransferTask> = new Set([
   "id", "batchId", "fileName", "originalFileName", "sourcePath", "targetPath", "packedTargetPaths",
-  "sourceConnectionId", "targetConnectionId", "targetHostId", "targetConnectionKey",
+  "sourceConnectionId", "targetConnectionId", "targetIsLocal", "targetHostId", "targetConnectionKey",
   "direction", "status", "totalBytes", "transferredBytes", "speed", "error", "warning",
   "startTime", "endTime", "isDirectory", "progressMode", "childTasks", "parentTaskId",
   "sourceLastModified", "preflightStatSkipped", "skipConflictCheck", "replaceExistingTarget", "retryable",
@@ -66,6 +66,7 @@ export function sanitizeSftpTransferTask(
     if (source[key] !== undefined) sanitized[key] = source[key];
   }
   const task = sanitized as unknown as TransferTask;
+  if (typeof task.targetIsLocal !== "boolean") task.targetIsLocal = undefined;
   if (Array.isArray(task.packedTargetPaths)) {
     const validPaths = task.packedTargetPaths.filter((item): item is string => typeof item === "string" && item.length > 0);
     task.packedTargetPaths = validPaths.length > 0 ? validPaths : undefined;

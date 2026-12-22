@@ -4,7 +4,7 @@ import {
   DEFAULT_PROTECT_RECENT_MESSAGES,
   estimateModelMessagesTokens,
   estimateUnknownTokens,
-  findSafeChatMessageCompactionSplitIndex,
+  findAdaptiveChatMessageCompactionSplitIndex,
   resolveContextWindowWithSource,
 } from '../../contextCompaction';
 import { buildSystemPrompt } from '../../cattyAgent/systemPrompt';
@@ -48,6 +48,7 @@ import {
   collectOpenAIChatAssistantFieldsForMessages,
   collectPreservedTerminalWriteFingerprints,
   createContinuationContext,
+  resolvePersistedAutoCompactionBoundary,
 } from './cattyMessageBuilder';
 import { hadToolProgressBeforeRequestTooLarge, processCattyStream } from './cattyStreamProcessor';
 import type { CattyTurnInput, TurnDriver, TurnDriverContext } from './types';
@@ -227,6 +228,11 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
   });
 
   const toolOutputMaxChars = normalizeAiToolOutputMaxChars(context.toolOutputMaxChars);
+  const resolvedWindow = resolveContextWindowWithSource({
+    provider: context.activeProvider,
+    modelId: activeModelId,
+  });
+  const contextWindow = resolvedWindow.contextWindow;
   const toolsBundle = createCattyToolsFromCatalog(
     netcattyBridge,
     getExecutorContext,
@@ -240,6 +246,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       agentKind: context.agentKind,
       allowedCapabilityIds: context.allowedCapabilityIds,
       toolOutputMaxChars,
+      contextWindow,
       supportsMultimodalToolResult,
       modelVisionSupport,
       activeModelId,
@@ -301,6 +308,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       allMessages: import('../../types').ChatMessage[],
       includeCurrentUserMessage: boolean,
       sessionContextCompaction = currentSession?.contextCompaction,
+      uiEndIndices?: Array<number | undefined>,
     ) => buildCattySdkMessages({
       allMessages,
       contextCompaction: sessionContextCompaction,
@@ -312,6 +320,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       toolOutputStore: ctx.toolOutputStore,
       fieldsByMessage: openAIChatAssistantFieldsByMessage,
       allowStripAnthropicSignedThinking: allowStripSignedThinking,
+      uiEndIndices,
     });
 
     const responseIdleTimeoutSeconds = normalizeResponseIdleTimeoutSeconds(
@@ -351,11 +360,6 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       return;
     }
 
-    const resolvedWindow = resolveContextWindowWithSource({
-      provider: context.activeProvider,
-      modelId: activeModelId,
-    });
-    const contextWindow = resolvedWindow.contextWindow;
     const maxOutputTokens = context.activeProvider.advancedParams?.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     const reasoningProviderOptions = applyResponsesApiStatelessStoreOption(
       context.activeProvider,
@@ -407,6 +411,15 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       return pruned;
     };
 
+    const uiHistory = currentSession?.messages ?? [];
+    // 应用重启后，先从历史恢复任务，再处理“继续”等简短输入。
+    if (!ctx.sessionStateStore.get(sessionId).userGoal) {
+      const historicalGoal = extractLatestUserGoal(uiHistory);
+      if (historicalGoal) {
+        ctx.sessionStateStore.mergeFromUserGoal(sessionId, historicalGoal);
+      }
+    }
+
     const compactMessages = async (
       messages: ModelMessage[],
       options: {
@@ -416,7 +429,8 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       },
     ) => {
       const pendingHandles = ctx.toolOutputStore.listPendingHandles(sessionId);
-      const sessionStateText = ctx.sessionStateStore.toReinjectionText(sessionId);
+      const sessionStateText = ctx.sessionStateStore.toReinjectionText(sessionId, { includeUserGoal: false });
+      const storedUserGoal = ctx.sessionStateStore.get(sessionId).userGoal;
       const result = await compactCattyMessages({
         messages,
         sessionId,
@@ -459,6 +473,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         reinjection: {
           permissionMode: context.permissionMode ?? context.globalPermissionMode,
           sessionStateText,
+          userGoal: storedUserGoal,
           sessionScopeSummary: pendingHandles.length
             ? `Pending tool output handles: ${pendingHandles.map(h => h.id).join(', ')}`
             : undefined,
@@ -490,15 +505,20 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       } as import('../types').AgentEvent);
     };
 
+    const priorCompactedCount = Math.min(
+      uiHistory.length,
+      Math.max(0, currentSession?.contextCompaction?.compactedMessageCount ?? 0),
+    );
     if (context.forceCompaction) {
       // Persist a tool-safe UI-message boundary and summarize only that head
       // slice so the durable compact coordinate system matches buildCattySdkMessages.
-      const uiMessages = currentSession?.messages ?? [];
-      const compactedMessageCount = findSafeChatMessageCompactionSplitIndex(
+      const uiMessages = uiHistory;
+      const compactedMessageCount = findAdaptiveChatMessageCompactionSplitIndex(
         uiMessages,
         DEFAULT_PROTECT_RECENT_MESSAGES,
+        priorCompactedCount,
       );
-      if (compactedMessageCount <= 0) {
+      if (compactedMessageCount <= priorCompactedCount) {
         emitContextSnapshot(prepareMessagesForStream(buildSdkMessages(uiMessages, false)));
         return;
       }
@@ -506,7 +526,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       const headSdkMessages = buildSdkMessages(
         uiMessages.slice(0, compactedMessageCount),
         false,
-        undefined,
+        currentSession?.contextCompaction,
       );
       const compacted = await compactMessages(headSdkMessages, {
         force: true,
@@ -529,8 +549,29 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       return;
     }
 
-    let messagesForStream = buildSdkMessages(currentSession?.messages ?? [], true);
-    messagesForStream = (await compactMessages(messagesForStream, {})).messages;
+    const sdkUiEndIndices: Array<number | undefined> = [];
+    let messagesForStream = buildSdkMessages(
+      uiHistory,
+      true,
+      currentSession?.contextCompaction,
+      sdkUiEndIndices,
+    );
+    const preTurnCompaction = await compactMessages(messagesForStream, {});
+    messagesForStream = preTurnCompaction.messages;
+    if (preTurnCompaction.trace?.didLlmSummarize && preTurnCompaction.summary) {
+      const compactedMessageCount = resolvePersistedAutoCompactionBoundary({
+        uiMessages: uiHistory,
+        sdkUiEndIndices,
+        compactedSdkMessageCount: preTurnCompaction.compactedCount ?? 0,
+        integrityAdjusted: preTurnCompaction.integrityAdjusted === true,
+      });
+      if (compactedMessageCount != null && compactedMessageCount > priorCompactedCount) {
+        ui.persistContextCompaction?.(sessionId, {
+          summary: preTurnCompaction.summary,
+          compactedMessageCount,
+        });
+      }
+    }
     messagesForStream = prepareMessagesForStream(messagesForStream);
 
     const runtimeContext = createInitialCattyRuntimeContext({
@@ -543,7 +584,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       permissionMode: context.permissionMode ?? context.globalPermissionMode,
       scopeType: context.scopeType,
       scopeLabel: context.scopeLabel,
-      userGoal: extractLatestUserGoal(messagesForStream),
+      userGoal: extractLatestUserGoal(messagesForStream) ?? ctx.sessionStateStore.get(sessionId).userGoal,
       promptContext,
       toolOutputMaxChars,
     });

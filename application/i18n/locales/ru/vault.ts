@@ -1279,7 +1279,7 @@ export const ruVaultMessages: Messages = {
   'remoteDesktop.toolbar.keysLocal': 'Клавиши: локально',
   'remoteDesktop.toolbar.keysRemote': 'Клавиши: удалённо',
   'remoteDesktop.toolbar.keysLocalTip': 'Локальные сочетания вкладок и окон активны. Нажмите, чтобы перехватывать сочетания для удалённого рабочего стола.',
-  'remoteDesktop.toolbar.keysRemoteTip': 'Сочетания приложения передаются на удалённый компьютер. Нажмите Ctrl+Alt+Shift или дважды правый Alt/Option для освобождения.',
+  'remoteDesktop.toolbar.keysRemoteTip': 'Сочетания клавиш приложения передаются на удалённый рабочий стол. Для Win и Alt+Tab попробуйте полноэкранный режим или меню «Отправить клавиши». Для освобождения клавиатуры нажмите Ctrl+Alt+Shift или дважды правый Alt/Option.',
   'remoteDesktop.toolbar.sendKeys': 'Отправить клавиши',
   'remoteDesktop.toolbar.specialKeys': 'Специальные сочетания',
   'remoteDesktop.toolbar.typeClipboard': 'Ввести буфер обмена как нажатия клавиш',

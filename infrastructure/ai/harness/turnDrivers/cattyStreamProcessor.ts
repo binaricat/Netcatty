@@ -183,7 +183,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
 
   let reachedIterationLimit = false;
   const stopAtIterationLimit = isStepCount(maxIterations);
-  const result = streamText({
+  const result = streamText<CattyToolsBundle['tools'], CattyRuntimeContext>({
     model,
     messages: promptCache.prepareMessages(sdkMessages),
     instructions: promptCache.instructions,
@@ -211,10 +211,6 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
     }),
     telemetry: {
       functionId: `catty-${runtimeContext.agentKind}`,
-      metadata: {
-        chatSessionId: runtimeContext.chatSessionId,
-        turnId: runtimeContext.turnId,
-      },
     },
     onStart: ({ callId, modelId, runtimeContext: startContext }) => {
       onAgentEvent?.({
@@ -296,7 +292,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
         const prepared = await prepareStep?.({
           stepNumber,
           messages,
-          runtimeContext: stepRuntimeContext as CattyRuntimeContext,
+          runtimeContext: stepRuntimeContext,
         });
         if (prepared?.runtimeContext) {
           runtimeContext = prepared.runtimeContext;

@@ -1,3 +1,5 @@
+import { unpackLocalIdentity } from './syncBaseIdentity';
+
 export async function encryptLocalStorageValue(value: unknown, key: CryptoKey): Promise<string> {
   const data = new TextEncoder().encode(JSON.stringify(value));
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -22,5 +24,5 @@ export async function decryptLocalStorageValue<T>(
   const iv = combined.slice(0, 12);
   const ciphertext = combined.slice(12);
   const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
-  return JSON.parse(new TextDecoder().decode(decrypted)) as T;
+  return unpackLocalIdentity(JSON.parse(new TextDecoder().decode(decrypted)) as T);
 }

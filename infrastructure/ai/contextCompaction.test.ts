@@ -6,6 +6,8 @@ import {
   buildCompactedMessages,
   estimateModelMessagesTokens,
   estimateUnknownTokens,
+  findAdaptiveChatMessageCompactionSplitIndex,
+  findAdaptiveCompactionSplitIndex,
   findSafeChatMessageCompactionSplitIndex,
   findSafeCompactionSplitIndex,
   formatMessagesForCompaction,
@@ -347,4 +349,105 @@ test("resolveContextWindow prefers manual override, then fetched model metadata,
     }),
     128000,
   );
+});
+
+test("prepareContextCompaction dynamically reduces protectRecent on small windows when messages.length <= 10 (#4832)", async () => {
+  const originalTask = "帮我写一篇完整的分布式缓存系统架构设计文档，包含 5 个核心章节。";
+  const longChapter = "分布式缓存集群架构设计包含一致性哈希分片、主从复制与故障自动转移。".repeat(120);
+  const messages: ModelMessage[] = [
+    { role: "user", content: originalTask },
+    { role: "assistant", content: longChapter },
+    { role: "user", content: "继续" },
+    { role: "assistant", content: longChapter },
+    { role: "user", content: "继续" },
+  ];
+  assert.ok(messages.length <= 10);
+
+  let summarizedMessages: ModelMessage[] = [];
+  const result = await prepareContextCompaction({
+    messages,
+    contextWindow: 10_000,
+    reservedTokens: 2_350,
+    providerId: "openai",
+    summarize: async (oldMessages) => {
+      summarizedMessages = oldMessages;
+      return `Summary preserving task: ${originalTask}`;
+    },
+  });
+
+  assert.equal(result.didCompact, true);
+  assert.equal(result.compactedCount, 4);
+  assert.equal(result.retainedTailCount, 1);
+  assert.equal(summarizedMessages.length, 4);
+  assert.equal(summarizedMessages[0]?.content, originalTask);
+  assert.deepEqual(result.messages.at(-1), { role: "user", content: "继续" });
+  assert.match(String(result.messages[0]?.content), /分布式缓存系统架构设计文档/);
+});
+
+test("findAdaptiveCompactionSplitIndex never splits tool call/result pairs when shrinking protectRecent", () => {
+  const messages: ModelMessage[] = [
+    { role: "user", content: "inspect prod-1" },
+    {
+      role: "assistant",
+      content: [{ type: "tool-call", toolCallId: "c1", toolName: "terminal_execute", input: { command: "df -h" } }],
+    },
+    {
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: "c1", toolName: "terminal_execute", output: { type: "text", value: "disk ".repeat(2000) } }],
+    },
+  ];
+  const splitAt = findAdaptiveCompactionSplitIndex({
+    messages,
+    contextWindow: 10_000,
+    reservedTokens: 2_000,
+  });
+  assert.equal(splitAt, 1);
+});
+
+test("findAdaptiveChatMessageCompactionSplitIndex compacts short chats under default protectRecent", () => {
+  const fourMessages = [
+    { role: "user" },
+    { role: "assistant" },
+    { role: "user" },
+    { role: "assistant" },
+  ];
+  assert.equal(findAdaptiveChatMessageCompactionSplitIndex(fourMessages, 10, 0), 2);
+  assert.equal(findAdaptiveChatMessageCompactionSplitIndex(fourMessages.slice(0, 2), 10, 0), 2);
+  assert.equal(findAdaptiveChatMessageCompactionSplitIndex([{ role: "user" }], 10, 0), 0);
+  assert.equal(findAdaptiveChatMessageCompactionSplitIndex(fourMessages.slice(0, 3), 10, 2), 0);
+});
+
+test("已有摘要且十条尾部消息仍超预算时，压缩范围要覆盖新的完整轮次", async () => {
+  const messages = buildCompactedMessages({
+    summary: "保留任务和第一章",
+    recentMessages: Array.from({ length: 10 }, (_, i): ModelMessage => i % 2 === 0
+      ? { role: "assistant", content: "新章节".repeat(1000) }
+      : { role: "user", content: "继续" }),
+  });
+  const result = await prepareContextCompaction({
+    messages,
+    contextWindow: 10_000,
+    reservedTokens: 2_350,
+    summarize: async head => {
+      assert.deepEqual(head, messages.slice(0, -1));
+      return "保留任务和已经完成的六章";
+    },
+  });
+  assert.equal(result.compactedCount, messages.length - 1);
+  assert.deepEqual(result.messages.at(-1), messages.at(-1));
+});
+
+test("只有历史摘要和本轮请求时，避免重复压缩旧摘要或截断本轮", async () => {
+  const messages = buildCompactedMessages({
+    summary: "旧摘要".repeat(2000),
+    recentMessages: [{ role: "user", content: "继续" }],
+  });
+  const result = await prepareContextCompaction({
+    messages,
+    contextWindow: 10_000,
+    reservedTokens: 2_350,
+    summarize: async () => assert.fail("旧摘要不能单独再次压缩"),
+  });
+  assert.equal(result.didCompact, false);
+  assert.deepEqual(result.messages, messages);
 });

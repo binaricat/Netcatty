@@ -574,17 +574,25 @@ const buildS3Client = async (config, { requestTimeoutMs = DEFAULT_TRANSFER_TIMEO
   const agent = await resolveCloudSyncTransportAgent(endpoint, Boolean(config.allowInsecure));
   const handlerOpts = {
     connectionTimeout: DEFAULT_CONNECT_TIMEOUT_MS,
+    socketTimeout: requestTimeoutMs,
     requestTimeout: requestTimeoutMs,
   };
-  if (agent) {
-    if (isHttpsEndpoint(endpoint)) {
-      handlerOpts.httpsAgent = agent;
-    } else {
-      handlerOpts.httpAgent = agent;
+  assignTransportAgent(handlerOpts, endpoint, agent);
+
+  const { NodeHttpHandler } = loadNodeHttpHandler();
+  class S3SyncHttpHandler extends NodeHttpHandler {
+    async handle(request, options) {
+      const result = await super.handle(request, options);
+      // Smithy may clear the deferred socket timer as soon as headers arrive.
+      // Keep an idle timeout on the body, including SDK-consumed error bodies.
+      const body = result.response.body;
+      body.setTimeout(requestTimeoutMs, () => {
+        body.destroy(new Error("S3 response timed out waiting for more data"));
+      });
+      return result;
     }
   }
-  const { NodeHttpHandler } = loadNodeHttpHandler();
-  clientOptions.requestHandler = new NodeHttpHandler(handlerOpts);
+  clientOptions.requestHandler = new S3SyncHttpHandler(handlerOpts);
 
   const { S3Client } = loadS3();
   return new S3Client(clientOptions);

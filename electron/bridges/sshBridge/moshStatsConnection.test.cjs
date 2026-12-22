@@ -55,7 +55,7 @@ function makeApi(overrides = {}) {
     },
     NetcattyAgent: overrides.NetcattyAgent || class {},
     buildAlgorithms: overrides.buildAlgorithms || (() => ({ algos: true })),
-    getSshAgentSocket: overrides.getSshAgentSocket || (() => null),
+    getAvailableAgentSocket: overrides.getAvailableAgentSocket || (() => null),
     prepareSystemSshAgentForAuth: overrides.prepareSystemSshAgentForAuth,
     readFileNoFollow: overrides.readFileNoFollow || (async () => null),
     expandIdentityFilePath: overrides.expandIdentityFilePath || ((p) => p),
@@ -251,7 +251,7 @@ test("reads identity files non-interactively when no inline key is present", asy
 test("tries every discovered identity file for automatic stats auth", async () => {
   const { api, sessions } = makeApi({
     readFileNoFollow: async (p) => p.endsWith("id_first") ? "FIRSTKEY" : "SECONDKEY",
-    getSshAgentSocket: () => "/tmp/agent.sock",
+    getAvailableAgentSocket: () => "/tmp/agent.sock",
   });
   const session = {
     moshStatsAuth: {
@@ -409,7 +409,7 @@ test("falls back to ssh-agent when a socket is available and no inline creds", a
   // agentForwarding (remote forwarding) setting.
   for (const agentForwarding of [true, false, undefined]) {
     const { api, sessions } = makeApi({
-      getSshAgentSocket: () => "/tmp/agent.sock",
+      getAvailableAgentSocket: () => "/tmp/agent.sock",
     });
     const session = { moshStatsAuth: { hostname: "h", username: "u", agentForwarding } };
     sessions.set("sid", session);
@@ -421,8 +421,31 @@ test("falls back to ssh-agent when a socket is available and no inline creds", a
   }
 });
 
+test("automatic stats auth skips a stale inherited Windows socket", async () => {
+  const { getAvailableAgentSocket } = require("../sshAuthHelper.cjs");
+  const pipe = String.raw`\\.\pipe\openssh-ssh-agent`;
+  const attempts = [];
+  const { api, sessions } = makeApi({
+    getAvailableAgentSocket: (identityAgent) => getAvailableAgentSocket(identityAgent, {
+      platform: "win32",
+      localEnv: { SSH_AUTH_SOCK: "/stale" },
+      cygwinAgentConnectable: async (path) => { attempts.push(path); return false; },
+      windowsPipeConnectable: async (path) => { attempts.push(path); return path === pipe; },
+    }),
+  });
+  const session = { moshStatsAuth: { hostname: "h", username: "u" } };
+  sessions.set("sid", session);
+  const pending = api.ensureMoshStatsConnection(session, "sid");
+  await tick();
+  assert.deepEqual(attempts, ["/stale", pipe]);
+  const client = FakeSSHClient.instances[0];
+  assert.equal(client.connectOpts.agent, pipe);
+  client.emitReady();
+  assert.equal(await pending, client);
+});
+
 test("does not attempt a connection when no agent socket and no inline creds", async () => {
-  const { api } = makeApi({ getSshAgentSocket: () => null });
+  const { api } = makeApi({ getAvailableAgentSocket: () => null });
   const session = { moshStatsAuth: { hostname: "h", username: "u" } };
 
   const result = await api.ensureMoshStatsConnection(session, "sid");
@@ -563,7 +586,7 @@ test("verifier is attached for every auth method; gated authHandler only with a 
   }
   // Agent only -> verifier still attached; no authHandler.
   {
-    const { api, sessions } = makeApi({ getSshAgentSocket: () => "/tmp/agent.sock" });
+    const { api, sessions } = makeApi({ getAvailableAgentSocket: () => "/tmp/agent.sock" });
     const session = { moshStatsAuth: { hostname: "h", username: "u", agentForwarding: true } };
     sessions.set("sid", session);
     api.ensureMoshStatsConnection(session, "sid");
@@ -642,7 +665,7 @@ test("the gated authHandler offers password ONLY when the host key is trusted", 
 });
 
 test("an explicit private key suppresses the ssh-agent fallback", async () => {
-  const { api, sessions } = makeApi({ getSshAgentSocket: () => "/tmp/agent.sock" });
+  const { api, sessions } = makeApi({ getAvailableAgentSocket: () => "/tmp/agent.sock" });
   const session = {
     moshStatsAuth: {
       hostname: "h",
@@ -663,7 +686,7 @@ test("a saved password does NOT suppress agent auth (agent offered alongside pas
   // A public-key host that authenticates via the agent may still carry a
   // stored password; the companion must offer both so agent auth (tried
   // first by ssh2) can succeed instead of failing on password only.
-  const { api, sessions } = makeApi({ getSshAgentSocket: () => "/tmp/agent.sock" });
+  const { api, sessions } = makeApi({ getAvailableAgentSocket: () => "/tmp/agent.sock" });
   const session = { moshStatsAuth: { hostname: "h", username: "u", password: "pw" } };
   sessions.set("sid", session);
 

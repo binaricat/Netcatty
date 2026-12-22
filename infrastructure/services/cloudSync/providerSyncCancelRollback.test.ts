@@ -1696,6 +1696,87 @@ test("reconcilePendingCancellationRollbackImpl keeps ownership when the earlier 
   assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
 });
 
+for (const scenario of ["earlier cancellation", "deferred rotation", "live rotation"] as const) {
+  test(`legacy rollback retains write ownership across ${scenario}`, async (t) => {
+    const { loadSyncSnapshotsImpl, saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
+    const fakeIdb = installFakeIndexedDb();
+    t.after(() => {
+      resetSyncBlobIdbForTests();
+      fakeIdb.restore();
+    });
+
+    const derivedKey = await globalThis.crypto.subtle.generateKey(
+      { name: "AES-GCM", length: 256 },
+      true,
+      ["encrypt", "decrypt"],
+    );
+    const ancestor100 = { ...payload("ancestor-100"), syncedAt: 100 };
+    const unappliedA200 = { ...payload("unapplied-a-200"), syncedAt: 200 };
+    const unappliedB300 = { ...payload("unapplied-b-300"), syncedAt: 300 };
+    const connection = { provider: "github", status: "connected", resourceId: "gist-1" };
+    const kvStore = new Map<string, unknown>();
+
+    const makeWindow = () => ({
+      state: {
+        securityState: "UNLOCKED",
+        unlockedKey: { derivedKey } as { derivedKey: CryptoKey } | null,
+        providers: { github: connection },
+      },
+      clearSyncAnchor: () => {},
+      loadFromStorage: (key: string) => kvStore.get(key) ?? null,
+      saveToStorage: (key: string, value: unknown) => { kvStore.set(key, value); },
+      removeFromStorage: (key: string) => { kvStore.delete(key); },
+      syncBaseKey: (provider: string) => "base:" + provider,
+      syncSnapshotsKey: (provider: string) => "snaps:" + provider,
+      convergentProviderBaselineKey: (provider: string) => "baseline:" + provider,
+      loadSyncSnapshots: function (provider: CloudProvider) {
+        return loadSyncSnapshotsImpl.call(this, provider);
+      },
+    });
+
+    const windowA = makeWindow();
+    const windowB = makeWindow();
+
+    await saveSyncBaseImpl.call(windowA as never, ancestor100, "github");
+    await saveSyncBaseImpl.call(windowA as never, unappliedA200, "github");
+    const cancelA = () => rollbackCancelledProviderBaseImpl.call(windowA, {
+      provider: "github", prevBase: ancestor100, writtenBase: unappliedA200,
+      initialConnection: connection as never, resourceId: "gist-1",
+    });
+    const restarted = makeWindow();
+    if (scenario === "earlier cancellation") {
+      await saveSyncBaseImpl.call(windowB, unappliedB300, "github");
+      assert.equal((await cancelA()).ok, true);
+      // A third reader must not retire A's intent just because B is current.
+      await reconcilePendingCancellationRollbackImpl.call(restarted, "github");
+      assert.equal((await loadSyncBaseImpl.call(restarted, "github"))?.syncedAt, 300);
+      assert.equal((await rollbackCancelledProviderBaseImpl.call(windowB, {
+        provider: "github", prevBase: unappliedA200, writtenBase: unappliedB300,
+        initialConnection: connection as never, resourceId: "gist-1",
+      })).ok, true);
+    } else {
+      const { reencryptSyncStorageImpl } = await import("./convergentSyncStorageMethods.ts");
+      const newKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+      if (scenario === "deferred rotation") {
+        windowA.state.unlockedKey = null;
+        assert.equal((await cancelA()).ok, false);
+      }
+      const { SYNC_STORAGE_KEYS } = await import("../../../domain/sync.ts");
+      const config = { salt: "s1", kdf: "PBKDF2", kdfIterations: 1, createdAt: 1, verificationHash: "v1" } as const;
+      kvStore.set(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG, config);
+      await reencryptSyncStorageImpl.call(windowB, derivedKey, newKey, { ...config, salt: "s2" });
+      restarted.state.unlockedKey = { derivedKey: newKey };
+      if (scenario === "live rotation") {
+        windowA.state.unlockedKey = { derivedKey: newKey };
+        assert.equal((await cancelA()).ok, true);
+      }
+    }
+    await reconcilePendingCancellationRollbackImpl.call(restarted, "github");
+    assert.deepEqual((await loadSyncBaseImpl.call(restarted, "github"))?.hosts, ancestor100.hosts);
+    assert.equal(await idbGetSyncBlob("netcatty.sync.pendingCancelRollback.github"), null);
+  });
+}
+
 test("reconcilePendingCancellationRollbackImpl atomically rebinds ancestor marker during restart rollback and rolls back both unapplied baselines", async (t) => {
   const { loadSyncSnapshotsImpl, saveSyncBaseImpl } = await import("./syncAllStorageMethods.ts");
   const fakeIdb = installFakeIndexedDb();
@@ -2003,11 +2084,3 @@ test("rollbackCancelledProviderBaseImpl restores the actual replaced predecessor
   assert.equal(finalBase?.syncedAt, 100);
   assert.deepEqual(finalBase?.hosts, original100.hosts);
 });
-
-
-
-
-
-
-
-

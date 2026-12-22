@@ -1,4 +1,4 @@
-import type { UploadController } from "../../../lib/uploadService";
+import type { UploadController, UploadTaskInfo } from "../../../lib/uploadService";
 
 // External folder uploads start in a React panel, but their work is not owned
 // by that panel. Keep the controller registry at module scope so closing the
@@ -25,6 +25,11 @@ export function registerExternalUploadController(
   const taskIds = taskIdsByController.get(controller) ?? new Set<string>();
   taskIds.add(taskId);
   taskIdsByController.set(controller, taskIds);
+}
+
+export function registerExternalUploadTask(task: UploadTaskInfo, controller: UploadController): void {
+  registerExternalUploadController(task.id, controller, task.isDirectory ? "batch" : "file");
+  if (task.parentTaskId) registerExternalUploadController(task.parentTaskId, controller);
 }
 
 export function unregisterExternalUploadController(controller: UploadController): void {

@@ -23,6 +23,7 @@ export type ImeTextInputKeyEvent = {
   key: string;
   code?: string;
   keyCode?: number;
+  shiftKey?: boolean;
   altKey?: boolean;
   ctrlKey?: boolean;
   metaKey?: boolean;
@@ -49,6 +50,43 @@ export function shouldDeferKeyDownForImeTextInput(
   if (event.altKey || event.ctrlKey || event.metaKey) return false;
   return isAsciiPunctuationKey(event.key) ||
     (event.key.charCodeAt(0) > 0x7f && UNICODE_PUNCTUATION_RE.test(event.key));
+}
+
+/**
+ * Linux IMEs (fcitx + Sogou/Pinyin with inline preedit off) commit the
+ * highlighted candidate when digit 1-9 or Space is pressed, but Chromium
+ * dispatches the raw keydown first (#6036). For digits xterm sends "2" and
+ * preventDefaults; for Space the same happens whenever a Kitty keyboard
+ * protocol is active (a TUI such as herdr negotiates flags=7): Netcatty's own
+ * encoder turns Space into CSI-u under report-all, and xterm's native Kitty
+ * evaluator (used when that setting is off) sends Space straight from the
+ * keydown for any non-zero flag set. Either way the browser then drops the
+ * IME's Char event and the candidate is lost. Defer the key like punctuation:
+ * insertText then commits the candidate (the IME's keypress is blocked by the
+ * deferred physical code) and keyup flushes the raw key when no commit follows.
+ * Digits are deferred on Linux only, and Space only on Linux when a Kitty path
+ * would otherwise consume its keydown, so macOS/Windows entry and plain-shell
+ * spaces keep their keydown latency.
+ */
+export function shouldDeferCandidateSelectionKeyDownForLinuxIme(
+  event: ImeTextInputKeyEvent,
+  isLinux: boolean,
+  kittyConsumesSpaceKeyDown = false,
+): boolean {
+  if (!isLinux) return false;
+  if (event.type !== undefined && event.type !== "keydown") return false;
+  if (event.isComposing === true || event.keyCode === 229) return false;
+  if (event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (
+    kittyConsumesSpaceKeyDown &&
+    !event.shiftKey &&
+    event.key === " " &&
+    (event.code === undefined || event.code === "Space")
+  ) {
+    return true;
+  }
+  // NumLock-off navigation still carries a Numpad1-9 physical code.
+  return isAsciiDigitKey(event.key);
 }
 
 /** Key releases that carry no keystroke of their own. */
@@ -158,6 +196,7 @@ export function shouldBlockKeyPressForImeTextInput(
   deferredKey: string | null | undefined,
   event: ImeTextInputKeyEvent,
   deferredKeyCode?: number | null,
+  deferredCode?: string | null,
 ): boolean {
   if (!deferredKey || event.type !== "keypress") return false;
   // Composition keypresses carry no committable character on this path.
@@ -165,9 +204,16 @@ export function shouldBlockKeyPressForImeTextInput(
   // Only the deferred keystroke itself is suppressed. Blocking every keypress
   // while armed turned one stale deferral into a terminal that ignored all
   // typed input (#3103).
+  //
+  // Linux fcitx (Sogou) forwards the remap as a keypress whose `key`/`keyCode`
+  // are already the full-width glyph: keydown "," (code Comma, 188) is deferred,
+  // then keypress "，" arrives with keyCode 65292 on the same physical code
+  // before the insertText commit. Matching the code keeps that keypress from
+  // reaching xterm while insertText still delivers the glyph once.
   return (
     event.key === deferredKey ||
-    (deferredKeyCode != null && event.keyCode === deferredKeyCode)
+    (deferredKeyCode != null && event.keyCode === deferredKeyCode) ||
+    (deferredCode != null && event.code === deferredCode)
   );
 }
 
@@ -183,8 +229,20 @@ export function shouldCommitDeferredImeTextInput(
   );
 }
 
+/** Bare ASCII digits that Linux IMEs also use as candidate selection keys. */
+const ASCII_DIGIT_RE = /^[1-9]$/;
+
+export function isAsciiDigitKey(key: string): boolean {
+  return ASCII_DIGIT_RE.test(key);
+}
+
+/** Space, which Linux IMEs also use to confirm the first candidate. */
+export function isSpaceKey(key: string): boolean {
+  return key === " ";
+}
+
 /**
- * True when insertText/flush kept the deferred ASCII key (no CJK remap).
+ * True when insertText kept the deferred ASCII key (no CJK remap).
  * Those commits must not use Kitty composition encoding — under report-all
  * that emits unidentified CSI 0 u and drops press/release.
  */
@@ -192,5 +250,26 @@ export function isUnchangedDeferredImeTextInput(
   deferredKey: string | null | undefined,
   text: string,
 ): boolean {
-  return deferredKey != null && isAsciiPunctuationKey(deferredKey) && text === deferredKey;
+  return deferredKey != null &&
+    (
+      isAsciiPunctuationKey(deferredKey) ||
+      isAsciiDigitKey(deferredKey) ||
+      isSpaceKey(deferredKey)
+    ) &&
+    text === deferredKey;
+}
+
+
+/** Keep native CSI-u for an unchanged key. xterm still owns its keyup. */
+export function deferredNativeKittySequence(term: unknown, event: KeyboardEvent): string | null {
+  const service = (term as {
+    _core?: { _keyboardService?: {
+      useKitty: boolean;
+      useWin32InputMode: boolean;
+      evaluateKeyDown?: (key: KeyboardEvent) => { key?: string };
+    } };
+  })._core?._keyboardService;
+  if (!service?.useKitty || service.useWin32InputMode) return null;
+  const sequence = service.evaluateKeyDown?.(event).key;
+  return sequence?.startsWith("\x1b[") ? sequence : null;
 }

@@ -116,12 +116,15 @@ if (!process.versions.electron) {
       `export { noteTerminalOutputPressureData } from ${JSON.stringify(path.join(appRoot, "components/terminal/runtime/terminalOutputPressure.ts"))};`,
     ].join("\n"), appRoot);
 
+    const showWindow = process.env.NETCATTY_TERMINAL_PERF_SHOW_WINDOW === "1";
     window = new electron.BrowserWindow({
-      show: process.env.NETCATTY_TERMINAL_PERF_SHOW_WINDOW === "1",
+      show: showWindow,
       width: 1000,
       height: 640,
       paintWhenInitiallyHidden: true,
       webPreferences: {
+        // 无显示器或窗口被遮挡时仍需合成帧，让两版都能实际完成绘制。
+        offscreen: !showWindow && process.platform !== "darwin",
         backgroundThrottling: false,
         contextIsolation: false,
         nodeIntegration: true,
@@ -233,10 +236,13 @@ if (!process.versions.electron) {
         const quietWorkMs = performance.now() - quietStarted - (sustainedOnly ? 0 : 700);
         let paintTimedOut = false;
         if (!sustainedOnly) {
-          await Promise.race([
-            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-            wait(1000).then(() => { paintTimedOut = true; }),
-          ]);
+          paintTimedOut = await new Promise(resolve => {
+            const timer = setTimeout(() => resolve(true), 1000);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              clearTimeout(timer);
+              resolve(false);
+            }));
+          });
         }
         const rendersAfterSettle = renders - rendersBeforeSettle - rendersDuringSettle;
         const quietCatchUpMs = performance.now() - quietStarted - (sustainedOnly ? 0 : 700);

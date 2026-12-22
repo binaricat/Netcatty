@@ -28,6 +28,7 @@ const {
 const DEFAULT_CLOSED_SESSION_TOMBSTONE_TTL_MS = 60_000;
 const DEFAULT_MAX_CLOSED_SESSION_TOMBSTONES = 2_048;
 const SSH_TRANSPORT_IDLE_TTL_ENV = "NETCATTY_SSH_TRANSPORT_IDLE_TTL_MS";
+const SSH_DEBUG_LOG_PATH_ENV = "NETCATTY_SSH_DEBUG_LOG_PATH";
 
 function resolveInitialTransportIdleTtlMs(options = {}) {
   if (Number.isFinite(options.initialTransportIdleTtlMs)
@@ -323,6 +324,10 @@ function createTerminalWorkerManager(options = {}) {
     : DEFAULT_MAX_CLOSED_SESSION_TOMBSTONES;
   let transportIdleTtlMs = resolveInitialTransportIdleTtlMs(options);
   let customTempDir = null;
+  let sshDebugLogFilePath =
+    typeof options.initialSshDebugLogFilePath === "string" && options.initialSshDebugLogFilePath.trim()
+      ? options.initialSshDebugLogFilePath.trim()
+      : null;
 
   function rejectAllPending(error) {
     for (const { reject } of pending.values()) {
@@ -1753,6 +1758,7 @@ function createTerminalWorkerManager(options = {}) {
       ...process.env,
       [SSH_TRANSPORT_IDLE_TTL_ENV]: String(transportIdleTtlMs),
       NETCATTY_CUSTOM_TEMP_DIR: customTempDir || "",
+      [SSH_DEBUG_LOG_PATH_ENV]: sshDebugLogFilePath || "",
       ...(typeof userDataDir === "string" && userDataDir
         ? { NETCATTY_USER_DATA_DIR: userDataDir }
         : {}),
@@ -1786,6 +1792,16 @@ function createTerminalWorkerManager(options = {}) {
     if (!child) return;
     try {
       child.postMessage({ kind: "set-custom-temp-dir", value: customTempDir });
+    } catch (error) {
+      retireWorkerAfterIpcFailure(child, error);
+    }
+  }
+
+  function setSshDebugLogFilePath(value) {
+    sshDebugLogFilePath = typeof value === "string" && value.trim() ? value.trim() : null;
+    if (!child) return;
+    try {
+      child.postMessage({ kind: "set-ssh-debug-log-path", value: sshDebugLogFilePath });
     } catch (error) {
       retireWorkerAfterIpcFailure(child, error);
     }
@@ -2146,6 +2162,7 @@ function createTerminalWorkerManager(options = {}) {
   return {
     ensureStarted,
     setCustomTempDir,
+    setSshDebugLogFilePath,
     /** True when the utilityProcess child is currently alive. */
     isRunning() {
       return Boolean(child);

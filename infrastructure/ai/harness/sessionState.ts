@@ -5,6 +5,27 @@ const MAX_DECISIONS = 15;
 const MAX_BLOCKERS = 10;
 const DEFAULT_MAX_SESSIONS = 64;
 
+const CONTINUATION_LABELS = new Set(['继续', '繼續', 'continue', 'continuar', 'продолжить', 'متابعة']);
+const CHINESE_CONTINUATION = /^(?:继续(?:写|输出|生成|下面|后面(?:的(?:内容)?)?)?|接着(?:来|写|说|输出)?|(?:继续|接着)?往下(?:写|说)?|(?:继续)?下一?(?:部分|章|节|步|段|个))(?:吧|啊|呀|哦|呢)?$/;
+const ENGLISH_CONTINUATION = /^(?:continue|cont|go on|keep going|keep writing|go ahead|proceed|carry on|resume|more|next(?: part| section| chapter| step)?)$/;
+
+/** 各语言的“继续”按钮及简短的续写请求沿用当前目标。 */
+export function isTrivialContinuationPrompt(text: string | undefined): boolean {
+  if (!text) return false;
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 48) return false;
+  const normalized = trimmed
+    .toLowerCase()
+    .replace(/^[\s\p{P}~～]+|[\s\p{P}~～]+$/gu, '')
+    .replace(/\s+/g, ' ');
+  if (CONTINUATION_LABELS.has(normalized)) return true;
+  const zh = normalized.replace(/^(?:(?:好的|好吧|好|行|嗯|可以|没问题|麻烦|请)[，,\s]*)+/, '');
+  const en = normalized
+    .replace(/^(?:(?:ok|okay|yes|yeah|yep|sure|great|thanks|thank you|please|pls)[,\s]+)+/, '')
+    .replace(/[,\s]+(?:please|pls)$/, '');
+  return CHINESE_CONTINUATION.test(zh) || ENGLISH_CONTINUATION.test(en);
+}
+
 export interface ActiveTerminalJobState {
   sessionId?: string;
   command?: string;
@@ -99,9 +120,11 @@ export class SessionStateStore {
   }
 
   mergeFromUserGoal(chatSessionId: string, goal: string | undefined): void {
-    if (!goal?.trim()) return;
+    const trimmed = goal?.trim();
+    if (!trimmed) return;
+    if (isTrivialContinuationPrompt(trimmed)) return;
     const state = { ...this.get(chatSessionId) };
-    state.userGoal = sliceHead(goal.trim(), 500);
+    state.userGoal = sliceHead(trimmed, 500);
     state.updatedAt = Date.now();
     this.setSessionState(chatSessionId, state);
   }
@@ -272,10 +295,10 @@ export class SessionStateStore {
     this.setSessionState(chatSessionId, state);
   }
 
-  toReinjectionText(chatSessionId: string): string | undefined {
+  toReinjectionText(chatSessionId: string, { includeUserGoal = true } = {}): string | undefined {
     const state = this.get(chatSessionId);
     const lines: string[] = [];
-    if (state.userGoal) lines.push(`User goal: ${state.userGoal}`);
+    if (includeUserGoal && state.userGoal) lines.push(`User goal: ${state.userGoal}`);
     if (state.decisions.length) {
       lines.push(`Decisions: ${state.decisions.slice(-5).join('; ')}`);
     }

@@ -1254,7 +1254,7 @@ export const enVaultMessages: Messages = {
   'remoteDesktop.toolbar.keysLocal': 'Keys: Local',
   'remoteDesktop.toolbar.keysRemote': 'Keys: Remote',
   'remoteDesktop.toolbar.keysLocalTip': 'Local tab/window shortcuts stay active. Click to capture shortcuts for remote desktop.',
-  'remoteDesktop.toolbar.keysRemoteTip': 'App shortcuts are forwarded to remote. Press Ctrl+Alt+Shift or double-tap Right Alt/Option to release.',
+  'remoteDesktop.toolbar.keysRemoteTip': 'App shortcuts go to the remote desktop. For Win or Alt+Tab, try fullscreen or use Send Keys. Press Ctrl+Alt+Shift or double-tap Right Alt/Option to release.',
   'remoteDesktop.toolbar.sendKeys': 'Send Keys',
   'remoteDesktop.toolbar.specialKeys': 'Special Key Chords',
   'remoteDesktop.toolbar.typeClipboard': 'Type Clipboard as Keystrokes',

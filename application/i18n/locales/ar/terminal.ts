@@ -239,6 +239,8 @@ export const arTerminalMessages: Messages = {
   "terminal.selection.addToAIDesc": "إرفاق مخرجات الطرفية المحددة بمسودة الذكاء الاصطناعي",
   "terminal.auth.password": "كلمة المرور",
   "terminal.auth.sshKey": "مفتاح SSH",
+  "terminal.auth.sshAgent": "وكيل SSH",
+  "terminal.auth.sshAgentHint": "سجّل الدخول باستخدام المفاتيح المفتوحة في وكيل SSH بالنظام (OpenSSH أو 1Password أو Bitwarden أو أي وكيل متوافق).",
   "terminal.auth.username": "اسم المستخدم",
   "terminal.auth.username.placeholder": "root",
   "terminal.auth.passwordLabel": "كلمة المرور",

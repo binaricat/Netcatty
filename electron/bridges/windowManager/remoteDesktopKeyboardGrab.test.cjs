@@ -24,15 +24,32 @@ function createFakeWindow() {
 }
 
 describe("attachRemoteDesktopKeyboardGrab", () => {
-  it("keeps menu shortcuts ignored on before-input-event while active and auto-resets on lifecycle events", () => {
+  it("Late grab requests cannot intercept menu keys after hide or minimize", () => {
+    const { win, ignoreCalls } = createFakeWindow();
+    win.isVisible = () => false;
+    assert.equal(setRemoteDesktopKeyboardGrabForWindow(win, true), false);
+    win.isVisible = () => true;
+    win.isMinimized = () => true;
+    assert.equal(setRemoteDesktopKeyboardGrabForWindow(win, true), false);
+    assert.deepEqual(ignoreCalls, []);
+  });
+
+  it("Failed native shortcut capture must clear the window grab", () => {
+    const { win, wc } = createFakeWindow();
+    wc.setIgnoreMenuShortcuts = () => { throw new Error("Window unavailable"); };
+    assert.equal(setRemoteDesktopKeyboardGrabForWindow(win, true), false);
+    assert.equal(hasRemoteDesktopKeyboardGrab(win), false);
+  });
+
+  it("keeps menu shortcuts ignored on before-input-event while active and auto-resets with reason on lifecycle events", () => {
     const resetEvents = [
-      ["window", "blur"],
-      ["window", "hide"],
-      ["window", "minimize"],
-      ["wc", "render-process-gone"],
+      ["window", "blur", "blur"],
+      ["window", "hide", "hide"],
+      ["window", "minimize", "minimize"],
+      ["wc", "render-process-gone", "render-process-gone"],
     ];
 
-    for (const [target, eventName] of resetEvents) {
+    for (const [target, eventName, expectedReason] of resetEvents) {
       const { win, wc, ignoreCalls, sentEvents } = createFakeWindow();
       attachRemoteDesktopKeyboardGrab(win);
 
@@ -54,13 +71,77 @@ describe("attachRemoteDesktopKeyboardGrab", () => {
       assert.equal(ignoreCalls.at(-1), false, `setIgnoreMenuShortcuts(false) must run on ${eventName}`);
       assert.deepEqual(sentEvents.at(-1), {
         channel: "netcatty:remote-desktop:keyboard-grab-changed",
-        payload: { active: false },
+        payload: { active: false, reason: expectedReason },
       });
     }
   });
 
-  it("resets on top-level non-in-place did-start-navigation but preserves grab on hash/subframe navigation", () => {
-    const { win, wc, ignoreCalls } = createFakeWindow();
+  it("propagates hard-reset reasons (minimize/hide/navigation/render-process-gone) even after blur already fired", () => {
+    const followUps = [
+      ["window", "minimize", "minimize"],
+      ["window", "hide", "hide"],
+      ["wc", "render-process-gone", "render-process-gone"],
+      ["wc", "did-start-navigation", "navigation"],
+    ];
+
+    for (const [target, eventName, expectedReason] of followUps) {
+      const { win, wc, ignoreCalls, sentEvents } = createFakeWindow();
+      attachRemoteDesktopKeyboardGrab(win);
+      setRemoteDesktopKeyboardGrabForWindow(win, true);
+
+      win.emit("blur");
+      assert.equal(hasRemoteDesktopKeyboardGrab(win), false);
+      assert.equal(ignoreCalls.at(-1), false);
+      assert.deepEqual(sentEvents, [
+        {
+          channel: "netcatty:remote-desktop:keyboard-grab-changed",
+          payload: { active: false, reason: "blur" },
+        },
+      ]);
+
+      win.emit("blur");
+      assert.equal(sentEvents.length, 1);
+
+      if (target === "window") {
+        win.emit(eventName);
+      } else if (eventName === "did-start-navigation") {
+        wc.emit(eventName, {}, "app://netcatty/index.html", false, true);
+      } else {
+        wc.emit(eventName, {}, { reason: "crashed" });
+      }
+
+      assert.equal(ignoreCalls.at(-1), false);
+      assert.deepEqual(sentEvents, [
+        {
+          channel: "netcatty:remote-desktop:keyboard-grab-changed",
+          payload: { active: false, reason: "blur" },
+        },
+        {
+          channel: "netcatty:remote-desktop:keyboard-grab-changed",
+          payload: { active: false, reason: expectedReason },
+        },
+      ]);
+
+      win.emit("hide");
+      assert.equal(sentEvents.length, 2);
+    }
+  });
+
+  it("clears blur-suspended state when renderer explicitly disables grab", () => {
+    const { win, sentEvents } = createFakeWindow();
+    attachRemoteDesktopKeyboardGrab(win);
+    setRemoteDesktopKeyboardGrabForWindow(win, true);
+
+    win.emit("blur");
+    assert.equal(sentEvents.length, 1);
+
+    setRemoteDesktopKeyboardGrabForWindow(win, false);
+    win.emit("minimize");
+    assert.equal(sentEvents.length, 1);
+  });
+
+  it("resets on top-level non-in-place did-start-navigation with reason navigation but preserves grab on hash/subframe navigation", () => {
+    const { win, wc, ignoreCalls, sentEvents } = createFakeWindow();
     attachRemoteDesktopKeyboardGrab(win);
     setRemoteDesktopKeyboardGrabForWindow(win, true);
 
@@ -76,6 +157,10 @@ describe("attachRemoteDesktopKeyboardGrab", () => {
     wc.emit("did-start-navigation", {}, "app://netcatty/index.html", false, true);
     assert.equal(hasRemoteDesktopKeyboardGrab(win), false);
     assert.equal(ignoreCalls.at(-1), false);
+    assert.deepEqual(sentEvents.at(-1), {
+      channel: "netcatty:remote-desktop:keyboard-grab-changed",
+      payload: { active: false, reason: "navigation" },
+    });
   });
 
   it("isolates grab state per window (mainWindow vs terminalPopupWindow)", () => {

@@ -37,6 +37,20 @@ const write = (term: XTermType, data: string): Promise<void> => new Promise((res
   term.write(data, resolve);
 });
 
+const countRecolors = (highlighter: KeywordHighlighter) => {
+  const counts = { calls: 0, rows: 0, refreshes: 0 };
+  const recolor = highlighter["recolorRange"].bind(highlighter);
+  highlighter["recolorRange"] = (...args) => {
+    const [startY, endY, refresh] = args;
+    const nextY = recolor(...args);
+    counts.calls++;
+    counts.rows += nextY - Math.min(startY, endY);
+    if (refresh) counts.refreshes++;
+    return nextY;
+  };
+  return counts;
+};
+
 const cellRgb = (term: XTermType, y: number, text: string): number | undefined => {
   const line = term.buffer.active.getLine(y);
   const raw = line?.translateToString(true) ?? "";
@@ -745,18 +759,9 @@ test("row-sized Mosh repaint writes do not rescan the viewport for every row", a
     const highlighter = new KeywordHighlighter(term);
     highlighter.setRules(rule(), true);
     await write(term, Array.from({ length: rows }, (_, index) => `old-${index} ERROR`).join("\r\n"));
+    await highlighter.whenSettled();
 
-    const internal = highlighter as unknown as {
-      recolorRange(startY: number, endY: number, refresh: boolean, force: boolean): void;
-    };
-    const originalRecolorRange = internal.recolorRange.bind(highlighter);
-    let scannedRows = 0;
-    let refreshes = 0;
-    internal.recolorRange = (startY, endY, refresh, force) => {
-      scannedRows += Math.abs(endY - startY) + 1;
-      if (refresh) refreshes += 1;
-      originalRecolorRange(startY, endY, refresh, force);
-    };
+    const counts = countRecolors(highlighter);
 
     for (let row = 1; row <= rows; row += 1) {
       await write(term, `\x1b[${row};1Hnew-${row} ERROR`);
@@ -764,12 +769,12 @@ test("row-sized Mosh repaint writes do not rescan the viewport for every row", a
 
     assert.deepEqual(uncoloredKeywordLines(term, "ERROR", RED), [], `${rows} rows`);
     assert.ok(
-      scannedRows <= rows * 2,
-      `${rows} rows should stay linear, scanned ${scannedRows} rows`,
+      counts.rows <= rows * 2,
+      `${rows} rows should stay linear, scanned ${counts.rows} rows`,
     );
     assert.ok(
-      refreshes <= rows + 1,
-      `${rows} rows should refresh at most once per typical write, got ${refreshes}`,
+      counts.refreshes <= rows + 1,
+      `${rows} rows should refresh at most once per typical write, got ${counts.refreshes}`,
     );
     highlighter.dispose();
     term.dispose();
@@ -782,25 +787,16 @@ test("cursor-restoring Mosh row writes keep repaint work linear", async () => {
     const highlighter = new KeywordHighlighter(term);
     highlighter.setRules(rule(), true);
     await write(term, Array.from({ length: rows }, (_, index) => `old-${index} ERROR`).join("\r\n"));
-    const internal = highlighter as unknown as {
-      recolorRange(startY: number, endY: number, refresh: boolean, force: boolean): void;
-    };
-    const originalRecolorRange = internal.recolorRange.bind(highlighter);
-    let scannedRows = 0;
-    let refreshes = 0;
-    internal.recolorRange = (startY, endY, refresh, force) => {
-      scannedRows += Math.abs(endY - startY) + 1;
-      if (refresh) refreshes += 1;
-      originalRecolorRange(startY, endY, refresh, force);
-    };
+    await highlighter.whenSettled();
+    const counts = countRecolors(highlighter);
 
     for (let row = 1; row <= rows; row += 1) {
       await write(term, `\x1b[${row};1Hnew-${row} ERROR\x1b[1;1H`);
     }
 
     assert.deepEqual(uncoloredKeywordLines(term, "ERROR", RED), [], `${rows} rows`);
-    assert.ok(scannedRows <= rows * 2, `${rows} rows scanned ${scannedRows}`);
-    assert.ok(refreshes <= rows * 2, `${rows} rows refreshed ${refreshes} times`);
+    assert.ok(counts.rows <= rows * 2, `${rows} rows scanned ${counts.rows}`);
+    assert.ok(counts.refreshes <= rows * 2, `${rows} rows refreshed ${counts.refreshes} times`);
     highlighter.dispose();
     term.dispose();
   }
@@ -921,18 +917,10 @@ test("origin-mode cursor addresses stay safe across writes and recover after dis
   assert.equal(cellRgb(term, 2, "ERROR"), RED);
 
   await write(term, "\x1b[?6l");
-  const internal = highlighter as unknown as {
-    recolorRange(startY: number, endY: number, refresh: boolean, force: boolean): void;
-  };
-  const originalRecolorRange = internal.recolorRange.bind(highlighter);
-  let scannedRows = 0;
-  internal.recolorRange = (startY, endY, refresh, force) => {
-    scannedRows += Math.abs(endY - startY) + 1;
-    originalRecolorRange(startY, endY, refresh, force);
-  };
+  const counts = countRecolors(highlighter);
   await write(term, "\x1b[5;1Hnormal ERROR");
   assert.equal(cellRgb(term, 4, "ERROR"), RED);
-  assert.ok(scannedRows <= 2, `origin-mode disable should restore the narrow path: ${scannedRows}`);
+  assert.ok(counts.rows <= 2, `origin-mode disable should restore the narrow path: ${counts.rows}`);
 
   highlighter.dispose();
   term.dispose();
@@ -968,17 +956,9 @@ test("multi-parameter origin mode is recognized at every transport split", async
 
       assert.equal(cellRgb(term, 2, "ERROR"), RED, `${JSON.stringify(control)} split ${split}`);
       await write(term, `${control.slice(0, -1)}l`);
-      const internal = highlighter as unknown as {
-        recolorRange(startY: number, endY: number, refresh: boolean, force: boolean): void;
-      };
-      const originalRecolorRange = internal.recolorRange.bind(highlighter);
-      let scannedRows = 0;
-      internal.recolorRange = (startY, endY, refresh, force) => {
-        scannedRows += Math.abs(endY - startY) + 1;
-        originalRecolorRange(startY, endY, refresh, force);
-      };
+      const counts = countRecolors(highlighter);
       await write(term, "\x1b[5;1Hnormal ERROR");
-      assert.ok(scannedRows <= 2, `${JSON.stringify(control)} disable split ${split}: ${scannedRows}`);
+      assert.ok(counts.rows <= 2, `${JSON.stringify(control)} disable split ${split}: ${counts.rows}`);
       highlighter.dispose();
       term.dispose();
     }
@@ -1013,17 +993,9 @@ test("saved origin mode is restored across every cursor-control split", async ()
         const fixture = `${JSON.stringify(entry)} save ${saveSplit} restore ${restoreSplit}`;
         assert.equal(cellRgb(term, 2, "ERROR"), RED, fixture);
         await write(term, "\x1b[?6l");
-        const internal = highlighter as unknown as {
-          recolorRange(startY: number, endY: number, refresh: boolean, force: boolean): void;
-        };
-        const originalRecolorRange = internal.recolorRange.bind(highlighter);
-        let scannedRows = 0;
-        internal.recolorRange = (startY, endY, refresh, force) => {
-          scannedRows += Math.abs(endY - startY) + 1;
-          originalRecolorRange(startY, endY, refresh, force);
-        };
+        const counts = countRecolors(highlighter);
         await write(term, "\x1b[5;1Hnormal ERROR");
-        assert.ok(scannedRows <= 2, `${fixture}: ${scannedRows}`);
+        assert.ok(counts.rows <= 2, `${fixture}: ${counts.rows}`);
         highlighter.dispose();
         term.dispose();
       }
@@ -1298,13 +1270,12 @@ test("disabled write short-circuits control regex scans and resets DECOM state s
   const highlighter = new KeywordHighlighter(term);
   highlighter.setRules(rule(), false);
   const internal = highlighter as unknown as {
-    trackAbsoluteOriginMode: (data: string | Uint8Array) => boolean;
+    trackAbsoluteOriginMode: (controls: string) => boolean;
     collectAbsoluteControls: (data: string | Uint8Array) => string | null;
     resolveAbsoluteRepaintRange: (...args: unknown[]) => unknown;
     absoluteOriginMode: boolean | null;
     absoluteActiveBuffer: string | null;
     absoluteControlTail: string;
-    absoluteOriginControlTail: string;
   };
   let trackCalls = 0;
   let collectCalls = 0;
@@ -1334,7 +1305,6 @@ test("disabled write short-circuits control regex scans and resets DECOM state s
     assert.equal(internal.absoluteOriginMode, null, "DECOM state must be reset to unknown (null)");
     assert.equal(internal.absoluteActiveBuffer, null);
     assert.equal(internal.absoluteControlTail, "");
-    assert.equal(internal.absoluteOriginControlTail, "");
 
     // Mid-session rule enable stays DECOM-safe because absoluteOriginMode is null.
     highlighter.setRules(rule(), true);
@@ -1350,8 +1320,12 @@ test("disabled write short-circuits control regex scans and resets DECOM state s
 test("bypassed flood writes defer resolveAbsoluteRepaintRange while preserving CUP catch-up start", async () => {
   const term = new XTerm({ allowProposedApi: true, cols: 24, rows: 5, scrollback: 20 });
   let bypassed = true;
+  let pressureChecks = 0;
   const highlighter = new KeywordHighlighter(term, {
-    shouldBypassHighlight: () => bypassed,
+    shouldBypassHighlight: () => {
+      pressureChecks += 1;
+      return bypassed;
+    },
   });
   highlighter.setRules(rule(), true);
   const internal = highlighter as unknown as {
@@ -1368,6 +1342,7 @@ test("bypassed flood writes defer resolveAbsoluteRepaintRange while preserving C
     await write(term, "row-1\r\nrow-2\r\nrow-3\r\nrow-4\r\nrow-5");
     await write(term, "\x1b[1;1Htop ERROR\x1b[5;1H");
     assert.equal(resolveCalls, 0, "bypassed writes must not run full resolveAbsoluteRepaintRange");
+    assert.equal(pressureChecks, 2, "每个分片只取一次高亮压力状态");
 
     bypassed = false;
     await highlighter.whenSettled();
@@ -1403,6 +1378,129 @@ test("recolorLogicalBounds scans highlight patterns once per matching line witho
     assert.equal(cellRgb(term, 0, "ERROR"), RED);
     assert.equal(visitCount, 1, "matching line must only scan patterns once, not twice");
   } finally {
+    highlighter.dispose();
+    term.dispose();
+  }
+});
+
+test("scrolling through long wrapped base64 lines coalesces recoloring and avoids window thrashing", async () => {
+  const term = new XTerm({ allowProposedApi: true, cols: 120, rows: 40, scrollback: 5000 });
+  let bypass = true;
+  const highlighter = new KeywordHighlighter(term, {
+    shouldBypassHighlight: () => bypass,
+  });
+  highlighter.setRules(DEFAULT_KEYWORD_HIGHLIGHT_RULES, true);
+
+  // 保留会命中 Unix 路径规则的 +/，复现长行滚动时的重复扫描。
+  const base64Block = "ABCD+/EFGH0123456789+/abcdefghijklmnopqrstuvwxyz+/ABCDEFGHIJKLMN";
+  const base64Line = `2026-12-20 12:34:56 ERROR payload=${base64Block.repeat(950)}\r\n`;
+  await write(term, `${base64Line}2026-12-20 12:34:57 ERROR tail-line\r\n`);
+
+  const internal = highlighter as unknown as {
+    recolorLogicalBounds(startY: number, endY: number, force: boolean): boolean;
+  };
+  const counts = countRecolors(highlighter);
+  let recolorLogicalBoundsCalls = 0;
+  let refreshCalls = 0;
+  const originalRecolorLogicalBounds = internal.recolorLogicalBounds.bind(highlighter);
+  const originalRefresh = term.refresh.bind(term);
+
+  internal.recolorLogicalBounds = (startY, endY, force) => {
+    recolorLogicalBoundsCalls += 1;
+    return originalRecolorLogicalBounds(startY, endY, force);
+  };
+  term.refresh = (start, end) => {
+    refreshCalls += 1;
+    originalRefresh(start, end);
+  };
+
+  try {
+    for (let y = 120; y < 170; y += 1) {
+      term.scrollToLine(y);
+    }
+    assert.equal(counts.calls, 0, "scroll ticks must coalesce asynchronously instead of blocking");
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(counts.calls, 1, "50 consecutive scroll ticks must coalesce into one viewport pass");
+    assert.equal(
+      recolorLogicalBoundsCalls,
+      0,
+      "overflow continuation rows past the wrapped-line cap must not trigger regex scans",
+    );
+    assert.equal(
+      refreshCalls,
+      0,
+      "unhighlighted overflow rows must not trigger redundant viewport refreshes",
+    );
+
+    bypass = false;
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    await highlighter.whenSettled();
+    assert.equal(cellRgb(term, 0, "ERROR"), RED, "prefix of overlong line stays highlighted");
+    const tailY = term.buffer.active.length - 2;
+    assert.equal(cellRgb(term, tailY, "ERROR"), RED, "normal line after base64 blob stays highlighted");
+  } finally {
+    highlighter.dispose();
+    term.dispose();
+  }
+});
+
+test("built-in highlight rules enforce per-line scan char cap on oversized wrapped lines", async () => {
+  const term = new XTerm({ allowProposedApi: true, cols: 200, rows: 60, scrollback: 200 });
+  const highlighter = new KeywordHighlighter(term);
+  highlighter.setRules(rule(), true);
+
+  try {
+    // 行数仍在限制内，但字符数超过扫描上限。
+    const line = `head ERROR ${"a".repeat(9_900)} tail ERROR`;
+    await write(term, line);
+    assert.equal(cellRgb(term, 0, "ERROR"), RED, "keyword within scan budget is highlighted");
+    const lastRow = term.buffer.active.baseY + term.buffer.active.cursorY;
+    assert.notEqual(cellRgb(term, lastRow, "ERROR"), RED, "keyword past scan budget is not scanned");
+  } finally {
+    highlighter.dispose();
+    term.dispose();
+  }
+});
+
+test("catch-up checks elapsed slice budget inside recolorRange and yields cleanly", async () => {
+  const term = new XTerm({ allowProposedApi: true, cols: 80, rows: 10, scrollback: 200 });
+  let bypass = true;
+  const highlighter = new KeywordHighlighter(term, {
+    shouldBypassHighlight: () => bypass,
+  });
+  highlighter.setRules(rule(), true);
+
+  const lines = Array.from({ length: 80 }, (_, index) => `line-${index} ERROR`).join("\r\n");
+  await write(term, lines);
+
+  const internal = highlighter as unknown as {
+    recolorLogicalBounds(startY: number, endY: number, force: boolean): boolean;
+  };
+  const originalRecolorLogicalBounds = internal.recolorLogicalBounds.bind(highlighter);
+  let fakeNow = 1_000;
+  const originalNow = performance.now.bind(performance);
+  let logicalCalls = 0;
+
+  // 模拟耗时较长的逻辑行，验证切片内也会检查时间预算。
+  performance.now = () => fakeNow;
+  internal.recolorLogicalBounds = (startY, endY, force) => {
+    logicalCalls += 1;
+    fakeNow += 2.5;
+    return originalRecolorLogicalBounds(startY, endY, force);
+  };
+
+  try {
+    bypass = false;
+    highlighter.setRules(rule("#60A5FA"), true);
+    assert.ok(
+      logicalCalls < 25,
+      `expected mid-slice budget yield before processing full 32-row slice, got ${logicalCalls} calls`,
+    );
+    await highlighter.whenSettled();
+    assert.deepEqual(uncoloredKeywordLines(term, "ERROR", BLUE), []);
+  } finally {
+    performance.now = originalNow;
     highlighter.dispose();
     term.dispose();
   }

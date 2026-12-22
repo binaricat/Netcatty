@@ -132,6 +132,18 @@ async function compactAtBudget(store: ToolOutputStore, latest: ModelMessage[], t
   });
 }
 
+test('空白摘要不能用归档提示替换会话历史', async () => {
+  const result = await compactAtBudget(
+    new ToolOutputStore(),
+    [{ role: 'user', content: 'continue' }],
+    '  ',
+  );
+  assert.equal(result.summary, undefined);
+  assert.equal(result.compactedCount, undefined);
+  assert.notEqual(result.trace?.didLlmSummarize, true);
+  assert.equal(result.messages.at(-1)?.content, 'continue');
+});
+
 test('when the summary is too large, the session context points only to the current archive', async () => {
   const store = new ToolOutputStore();
   const old = storeCompactionArchive(store, chatSessionId, 'earlier turn');

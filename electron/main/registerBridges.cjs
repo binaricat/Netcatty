@@ -668,7 +668,12 @@ function createBridgeRegistrar(context) {
     tempDirBridge.configureTempDirPreference?.(electronModule);
     tempDirBridge.ensureTempDir();
     terminalWorkerManager?.setCustomTempDir(tempDirBridge.getCustomTempDir());
-  
+    const syncSshDebugLogPath = () => {
+      const logPath = sshBridge.getSshDebugLogFilePath?.();
+      if (logPath) terminalWorkerManager?.setSshDebugLogFilePath?.(logPath);
+    };
+    syncSshDebugLogPath();
+
     // Register all IPC handlers
     sshBridge.registerHandlers(ipcMain, {
       terminalWorkerManager,
@@ -799,7 +804,9 @@ function createBridgeRegistrar(context) {
     onedriveAuthBridge.registerHandlers(ipcMain, electronModule);
     cloudSyncBridge.registerHandlers(ipcMain, electronModule);
     fileWatcherBridge.registerHandlers(ipcMain, { terminalWorkerManager });
-    tempDirBridge.registerHandlers(ipcMain, shell, electronModule, terminalWorkerManager);
+    tempDirBridge.registerHandlers(ipcMain, shell, electronModule, terminalWorkerManager, {
+      onTempDirChanged: syncSshDebugLogPath,
+    });
     sessionLogsBridge.registerHandlers(ipcMain, { terminalWorkerManager });
     compressUploadBridge.registerHandlers(ipcMain, { terminalWorkerManager });
     globalShortcutBridge.registerHandlers(ipcMain);

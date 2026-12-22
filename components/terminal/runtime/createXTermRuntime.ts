@@ -112,6 +112,7 @@ import { commandArrowLineJumpSequence } from "./commandArrowLineJump";
 import { optionYankLastArgSequence } from "./optionYankLastArg";
 import { watchDevicePixelRatio } from "./rendererDprWatch";
 import {
+  deferredWin32InputPair,
   dispatchWin32InputModeEvent,
   isWin32SyntheticDummyKeyEvent,
 } from "./win32InputMode";
@@ -140,9 +141,11 @@ import {
   shouldSendShiftEnterText,
 } from "./shiftEnterText";
 import {
+  deferredNativeKittySequence,
   isUnchangedDeferredImeTextInput,
   shouldBlockKeyPressForImeTextInput,
   shouldCommitDeferredImeTextInput,
+  shouldDeferCandidateSelectionKeyDownForLinuxIme,
   shouldDeferKeyDownForImeTextInput,
   resolveDeferredKeyupRelease,
   shouldDiscardStaleDeferredImeTextInput,
@@ -1857,6 +1860,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
 
   let kittyCompositionPending = false;
   let kittyCompositionClearTimer: number | undefined;
+  let imeNativeSequence: string | null = null;
   let imeTextInputDeferredKey: string | null = null;
   let imeTextInputDeferredKittyEvent: KittyKeyboardEvent | null = null;
   let win32InputModePendingEvent: {
@@ -1887,6 +1891,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   let broadcastLegacyDataPending: string | null = null;
   let broadcastLegacyDataClearTimer: number | undefined;
   const clearImeTextInputDeferral = () => {
+    imeNativeSequence = null;
     imeTextInputDeferredKey = null;
     imeTextInputDeferredKittyEvent = null;
   };
@@ -1926,6 +1931,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   });
 
   const commitImeTextInput = (text: string) => {
+    const nativeSequence = imeNativeSequence;
     const deferredKey = imeTextInputDeferredKey;
     const deferredKittyEvent = imeTextInputDeferredKittyEvent;
     clearImeTextInputDeferral();
@@ -1941,6 +1947,25 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       term.clearSelection();
     }
 
+    // ConPTY expects INPUT_RECORD pairs for typed punctuation (#4919). Feed
+    // xterm's native encoding through onData for the usual broadcast and
+    // command tracking. Replaying DOM events here would reset insertText dedupe.
+    if (term.modes.win32InputMode && deferredKittyEvent &&
+        isUnchangedDeferredImeTextInput(deferredKey, text)) {
+      const pair = deferredWin32InputPair(term, deferredKittyEvent);
+      if (pair) {
+        win32InputModePendingEvent = { event: deferredKittyEvent, logicalData: text };
+        term.input(pair.down, false);
+        win32InputModeForwardedKeys.delete(deferredKittyEvent.code || deferredKittyEvent.key);
+        win32InputModePendingEvent = {
+          event: { ...deferredKittyEvent, type: "keyup" }, logicalData: null,
+        };
+        term.input(pair.up, false);
+        win32InputModePendingEvent = null;
+        return;
+      }
+    }
+
     // Unchanged ASCII must keep the Kitty press/release path. Composition
     // encoding under report-all emits unidentified CSI 0 u (or associated
     // text without a physical key), so ordinary punctuation breaks in TUIs.
@@ -1949,14 +1974,15 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (
       isUnchangedDeferredImeTextInput(deferredKey, text) &&
       deferredKittyEvent &&
-      !term.modes.win32InputMode &&
-      kittyKeyboardProtocolEnabled
+      !term.modes.win32InputMode
     ) {
       const pressEvent: KittyKeyboardEvent = {
         ...deferredKittyEvent,
         type: "keydown",
       };
-      const sequence = encodeKittyKeyEvent(kittyKeyboardMode, pressEvent);
+      const sequence = kittyKeyboardProtocolEnabled
+        ? encodeKittyKeyEvent(kittyKeyboardMode, pressEvent)
+        : nativeSequence;
       if (sequence) {
         const identity = pressEvent.code || pressEvent.key;
         upsertKittyKeyboardForwardedPress(
@@ -2066,6 +2092,9 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     // Keep the physical key even when the source is not in Kitty mode so
     // broadcast targets can still receive paired key events.
     imeTextInputDeferredKittyEvent = toKittyKeyboardEvent(event);
+    if (!kittyKeyboardProtocolEnabled) {
+      imeNativeSequence = deferredNativeKittySequence(term, event);
+    }
   };
   /**
    * Emit the paired release for a forwarded press, locally and to broadcast
@@ -2268,6 +2297,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
         imeTextInputDeferredKey,
         e,
         imeTextInputDeferredKittyEvent?.keyCode ?? null,
+        imeTextInputDeferredKittyEvent?.code ?? null,
       )
     ) {
       return false;
@@ -2779,7 +2809,21 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     // macOS Pinyin halfwidth mode reports the inverse (#4653). Returning false
     // (without preventDefault) stops xterm/Kitty from sending the keydown glyph
     // so the input listener can commit the real glyph.
-    if (shouldDeferKeyDownForImeTextInput(e)) {
+    // Linux fcitx candidate selection by digit 1-9 has the same shape: the raw
+    // digit keydown precedes the commit, and letting xterm send it drops the
+    // candidate (#6036). Space confirms the first candidate too, and in a TUI
+    // with a Kitty keyboard protocol active its keydown is encoded/sent and
+    // preventDefaulted below (Netcatty's encoder under report-all, or xterm's
+    // native Kitty evaluator for any non-zero flag set) unless deferred first.
+    if (
+      shouldDeferKeyDownForImeTextInput(e) ||
+      shouldDeferCandidateSelectionKeyDownForLinuxIme(
+        e,
+        platform === "linux",
+        kittySequenceForKeyDown !== null ||
+          readNativeKittyKeyboardFlags(term) > 0,
+      )
+    ) {
       armImeTextInputDeferral(e);
       return false;
     }

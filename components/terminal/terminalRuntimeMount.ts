@@ -20,6 +20,7 @@ import {
   applyTerminalKeywordHighlightRules,
   type AdditionalTerminalKeywordHighlightRule,
 } from "./terminalKeywordHighlightRules";
+import { notifyTerminalRuntimeChanged } from "./runtime/terminalRuntimeChange";
 
 export { applyTerminalKeywordHighlightRules } from "./terminalKeywordHighlightRules";
 
@@ -38,6 +39,7 @@ export function assignTerminalRuntimeRefs(
 ): void {
   refs.xtermRuntimeRef.current = runtime;
   refs.termRef.current = runtime.term;
+  notifyTerminalRuntimeChanged(refs.termRef);
   refs.fitAddonRef.current = runtime.fitAddon;
   refs.serializeAddonRef.current = runtime.serializeAddon;
   refs.searchAddonRef.current = runtime.searchAddon;

@@ -11,6 +11,8 @@ const {
   hasRemoteDesktopKeyboardGrab,
 } = require("./remoteDesktopKeyboardGrab.cjs");
 const perfTrace = require("../../perfTrace.cjs");
+const { attachWindowBackgroundThrottling } = require("./backgroundThrottling.cjs");
+const { DEFERRED_SHOW } = require("./firstShow.cjs");
 const { finalizeSessionLogs } = require("../sessionLogShutdown.cjs");
 
 const TERMINAL_KEYBOARD_FOCUS = Symbol("netcattyTerminalKeyboardFocus");
@@ -523,13 +525,13 @@ function createMainWindowApi(ctx) {
         minWidth: windowMinimumSize.width,
         minHeight: windowMinimumSize.height,
         backgroundColor,
-        transparent: isMac,
         icon: appIcon,
         show: false,
         frame: isMac,
         titleBarStyle: isMac ? "hiddenInset" : undefined,
         trafficLightPosition: isMac ? { x: 12, y: 12 } : undefined,
-        ...(isMac ? { visualEffectState: "active" } : {}),
+        // Enable dynamic vibrancy before applying preferences on show.
+        ...(isMac ? { vibrancy: "hud", visualEffectState: "followWindow" } : {}),
         ...windowsChrome,
         webPreferences: {
           preload,
@@ -542,24 +544,9 @@ function createMainWindowApi(ctx) {
         },
       });
 
-      // Dynamically enable background throttling when the window is minimized
-      // or hidden to tray (SSH/PTY I/O runs in main/worker, not renderer),
-      // cutting background CPU/heat on macOS (#3278) and allowing Chromium to
-      // reclaim hidden renderer resources.
-      const setWindowBackgroundThrottling = (throttled) => {
-        try {
-          if (!win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
-            win.webContents.setBackgroundThrottling?.(throttled);
-          }
-        } catch {
-          // ignore
-        }
-      };
-      win.on("minimize", () => setWindowBackgroundThrottling(true));
-      win.on("hide", () => setWindowBackgroundThrottling(true));
-      win.on("restore", () => setWindowBackgroundThrottling(false));
-      win.on("show", () => setWindowBackgroundThrottling(false));
-    
+      const syncThrottling = attachWindowBackgroundThrottling(win, startHidden);
+      if (!startHidden) win.once(DEFERRED_SHOW, syncThrottling);
+
       if (registerAsMainWindow) {
         if (typeof registerMainWindow === "function") {
           registerMainWindow(win);
@@ -755,10 +742,7 @@ function createMainWindowApi(ctx) {
       // Using setIgnoreMenuShortcuts lets the keydown still reach the page (xterm.js)
       // while preventing Chromium's built-in shortcuts from triggering.
       win.webContents.on("before-input-event", (event, input) => {
-        if (hasRemoteDesktopKeyboardGrab(win)) {
-          win.webContents.setIgnoreMenuShortcuts(true);
-          return;
-        }
+        if (hasRemoteDesktopKeyboardGrab(win)) return;
 
         if (isMac && shouldCloseWindowFromInput(input)) {
           event.preventDefault();

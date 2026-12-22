@@ -5323,3 +5323,34 @@ test("custom temp directory is seeded and delivered to the worker", () => {
   parentPort.emit("message", { kind: "set-custom-temp-dir", value: null });
   assert.deepEqual(values, ["/custom/Netcatty", null]);
 });
+
+test("canonical SSH debug log path is seeded in worker env and synced on updates", () => {
+  const child = new FakeChild();
+  let env;
+  const manager = createTerminalWorkerManager({
+    utilityProcess: { fork(_script, _args, options) { env = options.env; return child; } },
+    workerScriptPath: "/worker.cjs",
+  });
+  manager.setSshDebugLogFilePath("/tmp/Netcatty/123_1_netcatty-ssh.log");
+  manager.ensureStarted();
+  assert.equal(env.NETCATTY_SSH_DEBUG_LOG_PATH, "/tmp/Netcatty/123_1_netcatty-ssh.log");
+
+  manager.setSshDebugLogFilePath("/custom/Netcatty/456_2_netcatty-ssh.log");
+  assert.deepEqual(child.messages.at(-1), {
+    kind: "set-ssh-debug-log-path",
+    value: "/custom/Netcatty/456_2_netcatty-ssh.log",
+  });
+
+  const parentPort = new EventEmitter();
+  parentPort.postMessage = () => {};
+  const syncedPaths = [];
+  const runtime = createTerminalWorkerRuntime({
+    parentPort,
+    registerBridges() {},
+    setSshDebugLogFilePath: (value) => syncedPaths.push(value),
+  });
+  runtime.start();
+  parentPort.emit("message", { kind: "set-ssh-debug-log-path", value: "/custom/Netcatty/456_2_netcatty-ssh.log" });
+  parentPort.emit("message", { kind: "set-ssh-debug-log-path", value: null });
+  assert.deepEqual(syncedPaths, ["/custom/Netcatty/456_2_netcatty-ssh.log", null]);
+});

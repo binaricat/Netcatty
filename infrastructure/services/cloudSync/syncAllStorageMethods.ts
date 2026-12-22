@@ -8,6 +8,7 @@ import { version as appVersion } from '../../../package.json';
 import { EncryptionService } from '../EncryptionService';
 import { decryptProviderSecrets } from '../../persistence/secureFieldAdapter';
 import { mergeAiSessionLists, mergeSyncPayloads } from '../../../domain/syncMerge';
+import { syncBaseWriteTag, originalBaseTag, withBaseIdentity } from './syncBaseIdentity';
 import { cloudSyncPayloadsEqual } from '../../../domain/convergentSync';
 import { stripSyncPayloadEncryptedCredentials, healPoisonedSecretsForMerge } from '../../../domain/credentials';
 import {
@@ -53,7 +54,7 @@ import {
   idbPutSyncBlobIfAbsent,
   isSyncBlobIdbAvailable,
 } from './syncBlobIdbStorage';
-import { convergentProviderBaselineIdentityKey } from './convergentSyncStorageMethods';
+import { convergentProviderBaselineIdentityKey, pruneUnreferencedConvergentBaselineContents } from './convergentSyncStorageMethods';
 
 function getSyncSecurityGeneration(manager: any): number | undefined {
   return typeof manager.getSyncSecurityGeneration === 'function'
@@ -174,18 +175,19 @@ function getReadSyncBaseRaw(
   return entry.encoded;
 }
 
-function syncBaseWriteTag(encoded: string | null | undefined): string | undefined {
-  if (typeof encoded !== 'string' || encoded.length === 0) return undefined;
-  if (encoded.length <= 64) return `${encoded.length}:${encoded}`;
-  return `${encoded.length}:${encoded.slice(0, 32)}:${encoded.slice(-32)}`;
+async function decodeLocalBase(encoded: string, key: CryptoKey, provider?: CloudProvider): Promise<SyncPayload> {
+  const payload = await decryptLocalStorageValue<SyncPayload>(encoded, key);
+  recordWrittenSyncBaseTag(payload, provider, encoded);
+  return payload;
 }
 
 function recordWrittenSyncBaseTag(
   payload: SyncPayload,
   provider: CloudProvider | undefined,
   encoded: string,
+  fresh = false,
 ): void {
-  const tag = syncBaseWriteTag(encoded);
+  const tag = fresh ? syncBaseWriteTag(encoded) : originalBaseTag(payload, encoded);
   if (!tag) return;
   let byProvider = writtenSyncBaseTags.get(payload);
   if (!byProvider) {
@@ -780,7 +782,7 @@ export async function rollbackCancelledProviderBaseImpl(
       inspectedRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
       currentBase = inspectedRaw.encoded === null
         ? null
-        : await decryptLocalStorageValue<SyncPayload>(inspectedRaw.encoded, key);
+        : await decodeLocalBase(inspectedRaw.encoded, key, provider);
     } else {
       currentBase = await readSyncBaseStrict(this, provider);
     }
@@ -807,16 +809,24 @@ export async function rollbackCancelledProviderBaseImpl(
       return false;
     }
     if (writtenWriteTag && raw) {
-      return syncBaseWriteTag(raw.encoded) === writtenWriteTag;
+      return getWrittenSyncBaseTag(base, provider) === writtenWriteTag;
     }
     return true;
   };
 
-  const isOwnedByCancelledRun = matchesWrittenIdentity(currentBase, inspectedRaw);
-  if (!isOwnedByCancelledRun) {
-    await clearPendingRollback(this, provider, writtenBase.syncedAt, {
-      expectedWriteTag: writtenWriteTag,
-    });
+  // A replacement may itself be cancelled. Keep our exact write's recovery
+  // intent until it can no longer be restored from the encrypted archive.
+  const deferReplacedWrite = async () => {
+    if (writtenWriteTag && typeof this.syncSnapshotsKey === 'function') {
+      await recordPendingRollback(this, provider, {
+        prevBase, writtenBase, writtenWriteTag, initialConnection, resourceId,
+      });
+    } else {
+      await clearPendingRollback(this, provider, writtenBase.syncedAt, { expectedWriteTag: writtenWriteTag });
+    }
+  };
+  if (!matchesWrittenIdentity(currentBase, inspectedRaw)) {
+    await deferReplacedWrite();
     return { ok: true };
   }
 
@@ -855,14 +865,14 @@ export async function rollbackCancelledProviderBaseImpl(
         // available so any overlapping ancestor rollback marker bound to the
         // ancestor's write tag retains ownership.
         const cachedPrevRaw = getReadSyncBaseRaw(prevBase, provider, key);
-        const encryptedPrev = cachedPrevRaw ?? await encryptLocalStorageValue(prevBase, key);
+        const encryptedPrev = cachedPrevRaw ?? await encryptLocalStorageValue(withBaseIdentity(prevBase, prevWriteTag), key);
         const rebindPlan = cachedPrevRaw
           ? null
           : await prepareAtomicAncestorRebind(
               this,
               provider,
               prevBase.syncedAt,
-              syncBaseWriteTag(encryptedPrev),
+              prevWriteTag ?? syncBaseWriteTag(encryptedPrev),
               writtenWriteTag,
               getWrittenSyncBaseTag(prevBase, provider),
             );
@@ -965,15 +975,13 @@ export async function rollbackCancelledProviderBaseImpl(
         latestRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
         latestBase = latestRaw.encoded === null
           ? null
-          : await decryptLocalStorageValue<SyncPayload>(latestRaw.encoded, key);
+          : await decodeLocalBase(latestRaw.encoded, key, provider);
       } else {
         latestBase = await readSyncBaseStrict(this, provider);
       }
       const stillOwnedByCancelledRun = matchesWrittenIdentity(latestBase, latestRaw);
       if (!stillOwnedByCancelledRun) {
-        await clearPendingRollback(this, provider, writtenBase.syncedAt, {
-          expectedWriteTag: writtenWriteTag,
-        });
+        await deferReplacedWrite();
         return { ok: true };
       }
       if (prevBase || (key && inspectedRaw)) {
@@ -1087,7 +1095,7 @@ export async function reconcilePendingCancellationRollbackImpl(
         inspectedRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
         currentBase = inspectedRaw.encoded === null
           ? null
-          : await decryptLocalStorageValue<SyncPayload>(inspectedRaw.encoded, key);
+          : await decodeLocalBase(inspectedRaw.encoded, key, provider);
       } else {
         currentBase = await readSyncBaseStrict(this, provider);
       }
@@ -1096,7 +1104,7 @@ export async function reconcilePendingCancellationRollbackImpl(
       throw new Error(`Cannot sync until interrupted cancellation rollback recovers (${detail})`);
     }
 
-    const currentWriteTag = inspectedRaw ? syncBaseWriteTag(inspectedRaw.encoded) : undefined;
+    const currentWriteTag = currentBase && inspectedRaw ? getWrittenSyncBaseTag(currentBase, provider) : undefined;
     const persistedMarker = currentBase
       ? persistedMarkers.find((m) => (
           m.writtenSyncedAt === currentBase!.syncedAt
@@ -1105,7 +1113,21 @@ export async function reconcilePendingCancellationRollbackImpl(
       : undefined;
 
     if (!persistedMarker) {
-      for (const stale of persistedMarkers) {
+      // A peer may roll back the current base to any of these ancestors.
+      // Read strictly: a storage failure is not evidence of an empty archive.
+      const archived = new Set<string>();
+      if (key && currentBase && typeof this.syncSnapshotsKey === 'function' && persistedMarkers.some(m => m.writtenWriteTag)) {
+        const history = await readSyncBlobForSave(this, this.syncSnapshotsKey(provider));
+        if (history.encoded !== null) {
+          const snapshots = await decryptLocalStorageValue<SyncSnapshotEntry[]>(history.encoded, key);
+          for (const snapshot of snapshots) if (snapshot.writeTag) archived.add(snapshot.writeTag);
+        }
+        const latest = await readSyncBlobForSave(this, this.syncBaseKey(provider));
+        if (latest.encoded !== inspectedRaw?.encoded) continue;
+      }
+      const retired = persistedMarkers.filter(m => !m.writtenWriteTag || !archived.has(m.writtenWriteTag));
+      if (retired.length === 0) return;
+      for (const stale of retired) {
         await clearPendingRollback(this, provider, stale.writtenSyncedAt, {
           expectedWriteTag: stale.writtenWriteTag,
         });
@@ -1131,13 +1153,10 @@ export async function reconcilePendingCancellationRollbackImpl(
       if (key && typeof this.syncBaseKey === 'function') {
         const latestRaw = await readSyncBlobForSave(this, this.syncBaseKey(provider));
         if (latestRaw.encoded === null) return false;
-        if (
-          persistedMarker.writtenWriteTag
-          && syncBaseWriteTag(latestRaw.encoded) !== persistedMarker.writtenWriteTag
-        ) {
+        const latestBase = await decodeLocalBase(latestRaw.encoded, key, provider);
+        if (persistedMarker.writtenWriteTag && getWrittenSyncBaseTag(latestBase, provider) !== persistedMarker.writtenWriteTag) {
           return false;
         }
-        const latestBase = await decryptLocalStorageValue<SyncPayload>(latestRaw.encoded, key);
         return latestBase.syncedAt === persistedMarker.writtenSyncedAt;
       }
       const latestBase = await readSyncBaseStrict(this, provider);
@@ -1166,11 +1185,7 @@ export async function reconcilePendingCancellationRollbackImpl(
           });
         } catch (casError) {
           if (!(await isPersistedMarkerStillCurrent())) {
-            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
-              expectedWriteTag: persistedMarker.writtenWriteTag,
-            });
-            // Re-read both stores on next round to catch any new marker recorded
-            // alongside the peer window's baseline change.
+            // Re-evaluate ownership against the new base and archive together.
             continue;
           }
           throw casError;
@@ -1280,8 +1295,8 @@ export async function reconcilePendingCancellationRollbackImpl(
               // A key rotation can leave the nested ciphertext unreadable.
             }
           }
-          const encryptedPrev = original ?? await encryptLocalStorageValue(matchingSnapshot.payload, key);
-          const restoredWriteTag = syncBaseWriteTag(encryptedPrev);
+          const encryptedPrev = original ?? await encryptLocalStorageValue(withBaseIdentity(matchingSnapshot.payload, matchingSnapshot.writeTag), key);
+          const restoredWriteTag = matchingSnapshot.writeTag ?? syncBaseWriteTag(encryptedPrev);
           const rebindPlan = await prepareAtomicAncestorRebind(
             this,
             provider,
@@ -1327,12 +1342,7 @@ export async function reconcilePendingCancellationRollbackImpl(
           }
         } catch (casError) {
           if (!(await isPersistedMarkerStillCurrent())) {
-            // Peer window committed a different baseline while we loaded
-            // snapshots; prune this superseded marker and re-read both stores
-            // on the next round so any newly recorded marker is reconciled.
-            await clearPendingRollback(this, provider, persistedMarker.writtenSyncedAt, {
-              expectedWriteTag: persistedMarker.writtenWriteTag,
-            });
+            // Re-evaluate ownership against the new base and archive together.
             continue;
           }
           throw casError;
@@ -2826,7 +2836,7 @@ export async function saveSyncBaseImpl(this: any,
         ? []
         : await decryptLocalStorageValue<SyncSnapshotEntry[]>(history.encoded, key);
       if (!Array.isArray(snapshots)) throw new Error('Invalid sync snapshot history');
-      const prevWriteTag = syncBaseWriteTag(base.encoded);
+      const prevWriteTag = getWrittenSyncBaseTag(previous, provider);
       const entry: SyncSnapshotEntry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
         timestamp: Date.now(),
@@ -2851,7 +2861,7 @@ export async function saveSyncBaseImpl(this: any,
         }
       }
     });
-    recordWrittenSyncBaseTag(payload, provider, encryptedBase);
+    recordWrittenSyncBaseTag(payload, provider, encryptedBase, true);
     recordReplacedSyncBasePredecessor(payload, provider, {
       encoded: base.encoded,
       payload: replacedPreviousPayload,
@@ -2977,7 +2987,9 @@ export function clearSyncBaseImpl(this: any): Promise<void> {
       }
     }
     this.clearSyncAnchor();
-    return deleteSyncBlobsFromIdb([...idbKeys]);
+    return deleteSyncBlobsFromIdb([...idbKeys]).then(async () => {
+      await pruneUnreferencedConvergentBaselineContents();
+    });
   }
 
 export function addSyncHistoryEntryImpl(this: any,entry: Omit<SyncHistoryEntry, 'id'>): void {

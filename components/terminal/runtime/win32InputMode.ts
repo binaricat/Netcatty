@@ -68,3 +68,18 @@ export const dispatchWin32InputModeEvent = (
   }
   return true;
 };
+
+/** Encode both halves before the original keyup can be lost or replaced by IME Process/229. */
+export function deferredWin32InputPair(term: XTerm, event: KittyKeyboardEvent) {
+  const service = (term as unknown as {
+    _core?: { _keyboardService?: {
+      useWin32InputMode: boolean;
+      evaluateKeyDown?: (event: KittyKeyboardEvent) => { key?: string };
+      evaluateKeyUp?: (event: KittyKeyboardEvent) => { key?: string } | undefined;
+    } };
+  })._core?._keyboardService;
+  if (!service?.useWin32InputMode) return null;
+  const down = service.evaluateKeyDown?.(event).key;
+  const up = service.evaluateKeyUp?.(event)?.key;
+  return down && up ? { down, up } : null;
+}

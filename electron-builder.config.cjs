@@ -123,6 +123,7 @@ module.exports = {
         'domain/singleChannelSshBanner.shared.cjs',
         'domain/sshServerVendor.mjs',
         'domain/chatTextFile.shared.mjs',
+        'domain/toolOutputRead.shared.mjs',
         // sshAuthHelper.cjs requires this at load. TypeScript under domain/
         // is excluded below, so the shared TOTP runtime must be listed.
         'domain/totp.shared.cjs',

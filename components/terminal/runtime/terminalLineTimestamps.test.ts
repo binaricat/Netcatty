@@ -1386,3 +1386,36 @@ test("real xterm same-second EL erase invalidates viewport state key without cur
     fixture.dispose();
   }
 });
+
+test("tryMeasureVisualRows ASCII fast path matches wrap, no-wrap, tab, backspace, and CR/LF semantics", () => {
+  const { term } = createFakeTerm({ cols: 80 });
+
+  const wrapped = tryMeasureVisualRows(term as never, `${"A".repeat(245)}\r\n\tB\bC`, 0, 80, true);
+  assert.deepEqual(wrapped, { rowOffset: 4, column: 9, wraparoundMode: true });
+
+  const noWrap = tryMeasureVisualRows(term as never, "A".repeat(120), 0, 80, false);
+  assert.deepEqual(noWrap, { rowOffset: 0, column: 80, wraparoundMode: false });
+
+  const infinite = tryMeasureVisualRows(term as never, "AAAA\nBBBB", 0, Number.POSITIVE_INFINITY, true);
+  assert.deepEqual(infinite, { rowOffset: 1, column: 0, wraparoundMode: true });
+});
+
+test("resolveTerminalTimestampGutterRowsFromLedger avoids repeated backward walks across wrapped rows", () => {
+  let isWrappedChecks = 0;
+  const rows = resolveTerminalTimestampGutterRowsFromLedger({
+    viewportY: 400,
+    rows: 40,
+    ledger: [{ label: "12:00:00", secondKey: 1, line: 0 }],
+    isWrappedLine: (line) => {
+      isWrappedChecks += 1;
+      return line > 0 && line < 500;
+    },
+    lastPaintLine: 499,
+  });
+
+  assert.equal(rows.length, 40);
+  assert.equal(rows[0]?.label, "12:00:00");
+  assert.equal(rows[39]?.label, "12:00:00");
+  // 只在首行向上查找折行起点，其余可见行各检查一次。
+  assert.ok(isWrappedChecks <= 460, `expected linear wrapped checks, got ${isWrappedChecks}`);
+});

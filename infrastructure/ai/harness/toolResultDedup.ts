@@ -70,11 +70,27 @@ export class ToolResultDedup {
     return result;
   }
 
+  remainingBudget(key: string, limit: number): number {
+    const consumed = this.consumedBudgets.get(key) ?? 0;
+    return Math.max(0, limit - consumed);
+  }
+
   takeBudget(key: string, requested: number, limit: number): number {
     const consumed = this.consumedBudgets.get(key) ?? 0;
     const granted = Math.max(0, Math.min(requested, limit - consumed));
     this.consumedBudgets.set(key, consumed + granted);
     return granted;
+  }
+
+  refundBudget(key: string, amount: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    const consumed = this.consumedBudgets.get(key) ?? 0;
+    const next = Math.max(0, consumed - Math.floor(amount));
+    if (next === 0) {
+      this.consumedBudgets.delete(key);
+    } else {
+      this.consumedBudgets.set(key, next);
+    }
   }
 
   fingerprintFor(toolName: string, key: string): string {

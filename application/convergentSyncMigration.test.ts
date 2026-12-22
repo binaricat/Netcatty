@@ -540,4 +540,3 @@ test('prepareConvergentSyncMigration blocks initialization when deferred cancell
   assert.equal(prepared.plan.preview.providers[0]?.status, 'unavailable');
   assert.match(prepared.plan.preview.providers[0]?.message ?? '', /interrupted cancellation rollback/i);
 });
-

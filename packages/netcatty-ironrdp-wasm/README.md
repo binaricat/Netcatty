@@ -16,6 +16,7 @@ Self-contained WebAssembly build of [Devolutions/IronRDP](https://github.com/Dev
   9. `0009-preserve-non-io-channel-pdus-during-activation.patch` — Buffers interleaved non-I/O-channel PDUs (negotiated static virtual channels such as `rdpdr`/`drdynvc` and message-channel PDUs such as `Heartbeat`) in FIFO order during initial activation and Deactivation-Reactivation instead of passing them to `ShareControlHeader::decode` (fixes JumpServer Razor / FreeRDP proxy `invalid pdu_type at offset 6`).
   10. `0010-accept-logon-info-v2-fixed-size.patch` — Accepts both the MS-RDPBCGR 2.2.10.1.1.2 `Size` value (`0x0240` / 576 bytes) and Windows's `0x0012` (18 bytes) when decoding `LogonInfoVersion2` (fixes JumpServer RDP post-login `invalid logon info size`).
   11. `0011-follow-server-redirection.patch` — Accepts FreeRDP / GNOME Remote Desktop `PROTOCOL_VERSION` (`0x0010`) on `ShareControlPduType::ServerRedirect` (`0x001A`) and exposes `server_redirection_callback`, `redirected_session_id`, and `redirection_password_cookie` on `SessionBuilder` so Netcatty can follow server-initiated session redirections and GNOME Remote Desktop handovers.
+  12. `0012-preserve-early-graphics.patch` — Preserves Fast-Path updates during initial connection finalization and replays them in wire order with deferred channel frames after Font Map.
 
 ## Rebuilding
 

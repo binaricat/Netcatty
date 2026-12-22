@@ -39,6 +39,31 @@ test('OSC prompts reject pending input and continuations without writing any byt
   }
 });
 
+test('OSC B remains the input boundary when ZLE paints a right prompt and returns', () => {
+  const paint = '\x1b[K\x1b[40C\x1b[32m项目 ✓\x1b[0m\x1b[46D\x1b[?2004h';
+  const prompt = A + 'workspace\r\nbranch\r\ncustom λ ' + B;
+  const session = {};
+  for (const ch of prompt + paint) trackSessionIdlePrompt(session, ch);
+  assert.equal(ready(session), 'custom λ ');
+  trackSessionIdlePrompt(session, 'x\b');
+  assert.equal(ready(session), '');
+  trackSessionIdlePrompt(session, '\r' + prompt + paint);
+  assert.equal(ready(session), '', 'redraw must not hide pending input');
+  trackSessionIdlePrompt(session, C + D + prompt + paint);
+  assert.equal(ready(session), 'custom λ ');
+  for (const extra of [{ busy: true }, { waitingForInput: true }]) {
+    assert.equal(ready({ ...session, ...extra }), '');
+  }
+
+  for (const suffix of [' ' + paint, 'x\b' + paint, paint.replace('46D', '45D'),
+    paint.slice(0, -1), paint + ' ', paint + '\r\nPassword: ', paint + C, paint + D,
+    '\x1b[K\x1b[40CPassword: \x1b[50D\x1b[?2004h', paint + A + 'dquote> ' + B + 'pending']) {
+    const edited = {};
+    trackSessionIdlePrompt(edited, prompt + suffix);
+    assert.equal(ready(edited), '', JSON.stringify(suffix));
+  }
+});
+
 test('OSC prompt start alone does not revive a stale cached prompt', () => {
   const session = {};
   trackSessionIdlePrompt(session, 'PS C:\\Users\\review> ');
