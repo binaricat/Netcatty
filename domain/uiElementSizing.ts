@@ -138,6 +138,7 @@ export function buildUIElementSizingCss(rawSettings: UIElementSizingSettings): s
       `[data-section="top-tabs"] .netcatty-tab .h-4.w-4 {\n  width: ${iconBoxSize}px !important;\n  height: ${iconBoxSize}px !important;\n}`,
       `[data-section="top-tabs"] .netcatty-tab .h-2\\.5.w-2\\.5 {\n  width: ${innerGlyphSize}px !important;\n  height: ${innerGlyphSize}px !important;\n}`,
       `[data-section="top-tabs"] .netcatty-tab > svg,\n[data-section="top-tabs"] .netcatty-tab > div > svg,\n[data-section="top-tabs"] .netcatty-tab [data-tab-icon-slot] > svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
+      `[data-section="top-tabs"] .top-tab-host-tree-toggle-slot[data-visible="true"] {\n  width: ${buttonSize}px !important;\n}`,
       `[data-section="top-tabs"] button {\n  height: ${buttonSize}px !important;\n  min-width: ${buttonSize}px !important;\n}`,
       `[data-section="top-tabs"] button svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
       `[data-section="terminal-toolbar"].terminal-topbar {\n  min-height: ${terminalTopbarHeight}px !important;\n  font-size: ${s.topTabFontSize}px !important;\n}`,
@@ -161,8 +162,16 @@ export function buildUIElementSizingCss(rawSettings: UIElementSizingSettings): s
   }
 
   if (s.aiChatFontSize !== DEFAULT_UI_ELEMENT_SIZING.aiChatFontSize) {
+    // Streamdown sets its own sizes; the code body even uses a zero-size
+    // wrapper. Scale from the original 13px prose, not the immediate parent.
+    const scale = (px: number) => Math.round(px * s.aiChatFontSize / DEFAULT_UI_ELEMENT_SIZING.aiChatFontSize);
+    const reply = '.ai-chat-message-content[data-role="assistant"]';
     blocks.push(
       `.ai-chat-message-content,\n.ai-chat-message-content .ai-chat-plain-text {\n  font-size: ${s.aiChatFontSize}px !important;\n}`,
+      `${reply} :is(pre, code, table) {\n  font-size: ${scale(12)}px !important;\n}`,
+      `${reply} p code {\n  font-size: 85% !important;\n}`,
+      `${reply} h1 {\n  font-size: ${scale(16)}px !important;\n}`,
+      `${reply} :is(h2, h3) {\n  font-size: ${scale(14)}px !important;\n}`,
     );
   }
 

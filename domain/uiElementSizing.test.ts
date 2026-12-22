@@ -66,11 +66,25 @@ test('buildUIElementSizingCss automatically expands tab height and toolbar row w
   assert.match(tallCss, /margin-top: 4px !important;/);
   assert.match(tallCss, /data-terminal-search-open="true"/);
   assert.match(tallCss, /data-tab-icon-slot/);
-  const maxCss = buildUIElementSizingCss({ ...DEFAULT_UI_ELEMENT_SIZING, topTabHeight: 44 });
+  const maxCss = buildUIElementSizingCss({ ...DEFAULT_UI_ELEMENT_SIZING, topTabHeight: 44, topTabIconSize: 24 });
   assert.match(maxCss, /top-tabs-toolbar-actions"\][^{]*\{\s*height: 42px !important;/);
   assert.match(maxCss, /data-window-controls\]\s*\{\s*height: 42px !important;/);
   assert.match(maxCss, /data-remove-top-tabs-drag-area="true"\][^{]*\{\s*height: 44px !important;/);
   assert.match(maxCss, /top-tabs-toolbar-row"\]\s*\{\s*height: 52px !important;/);
+});
+
+test('only the visible host-tree slot expands to fit the enlarged toggle', () => {
+  const css = buildUIElementSizingCss({ ...DEFAULT_UI_ELEMENT_SIZING, topTabHeight: 44, topTabIconSize: 24 });
+  assert.match(css, /top-tab-host-tree-toggle-slot\[data-visible="true"\]\s*\{\s*width: 42px !important;/);
+  assert.doesNotMatch(css, /top-tab-host-tree-toggle-slot\s*\{/);
+});
+
+test('assistant Markdown preserves relative sizes in code, tables and headings', () => {
+  const css = buildUIElementSizingCss({ ...DEFAULT_UI_ELEMENT_SIZING, aiChatFontSize: 18 });
+  assert.match(css, /data-role="assistant"\] :is\(pre, code, table\)\s*\{\s*font-size: 17px !important;/);
+  assert.match(css, /p code\s*\{\s*font-size: 85% !important;/);
+  assert.match(css, /h1\s*\{\s*font-size: 22px !important;/);
+  assert.match(css, /:is\(h2, h3\)\s*\{\s*font-size: 19px !important;/);
 });
 
 test('buildUIElementSizingCss emits host tree and AI chat rules independently without touching settings or terminal', () => {
