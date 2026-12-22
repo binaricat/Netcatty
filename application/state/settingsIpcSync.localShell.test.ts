@@ -6,6 +6,7 @@ import { useSettingsIpcSync } from './settingsIpcSync.ts';
 import { useSettingsStorageSync } from './settingsStorageSync.ts';
 import type { TerminalSidePanelAutoOpenTab } from '../../domain/terminalSidePanelAutoOpen.ts';
 import {
+  STORAGE_KEY_UI_ELEMENT_SIZING,
   STORAGE_KEY_LOCAL_SHELL_SIDE_PANEL_AUTO_OPEN as enabledKey,
   STORAGE_KEY_LOCAL_SHELL_SIDE_PANEL_AUTO_OPEN_TAB as tabKey,
 } from '../../infrastructure/config/storageKeys.ts';
@@ -30,6 +31,7 @@ for (const pathway of ['ipc', 'storage'] as const) {
         else Reflect.deleteProperty(globalThis, key);
       });
     }
+    const sizingEvents: unknown[] = [];
     let current = { enabled: false, tab: 'scripts' };
     let renderer: ReactTestRenderer | undefined;
     function Harness() {
@@ -37,12 +39,12 @@ for (const pathway of ['ipc', 'storage'] as const) {
       const [tab, setTab] = useState<TerminalSidePanelAutoOpenTab>('scripts');
       current = { enabled, tab };
       const params = {
+        applyIncomingUiElementSizing: (value: unknown) => sizingEvents.push(value),
         localShellSidePanelAutoOpen: enabled,
         localShellSidePanelAutoOpenTab: tab,
         setLocalShellSidePanelAutoOpenState: setEnabled,
         setLocalShellSidePanelAutoOpenTabState: setTab,
       };
-      // Only local-shell events are dispatched; unrelated settings are not used.
       useSettingsIpcSync({ ...params, enabled: pathway === 'ipc' } as unknown as Parameters<typeof useSettingsIpcSync>[0]);
       useSettingsStorageSync({ ...params, enabled: pathway === 'storage' } as Parameters<typeof useSettingsStorageSync>[0]);
       return null;
@@ -55,6 +57,12 @@ for (const pathway of ['ipc', 'storage'] as const) {
     }
     try {
       await act(async () => { renderer = create(React.createElement(Harness)); });
+      if (pathway === 'ipc') {
+        const latest = { topTabHeight: 42 };
+        await send(STORAGE_KEY_UI_ELEMENT_SIZING, latest);
+        await send(STORAGE_KEY_UI_ELEMENT_SIZING, null);
+        assert.deepEqual(sizingEvents, [latest, null]);
+      }
       await send(enabledKey, true);
       await send(tabKey, 'notes');
       assert.deepEqual(current, { enabled: true, tab: 'notes' });

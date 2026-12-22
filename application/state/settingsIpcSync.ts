@@ -83,7 +83,7 @@ interface UseSettingsIpcSyncParams {
   enabled?: boolean;
   syncAppearanceFromStorage: (incoming?: AppearanceSyncEvent) => void;
   syncCustomCssFromStorage: () => void;
-  syncUiElementSizingFromStorage: () => void;
+  applyIncomingUiElementSizing: (value: unknown) => void;
   setUiLanguage: (lang: UILanguage) => void;
   setUiFontFamilyId: (fontId: string) => void;
   setTerminalThemeId: (themeId: string) => void;
@@ -135,7 +135,7 @@ export function useSettingsIpcSync({
   enabled = true,
   syncAppearanceFromStorage,
   syncCustomCssFromStorage,
-  syncUiElementSizingFromStorage,
+  applyIncomingUiElementSizing,
   setUiLanguage,
   setUiFontFamilyId,
   setTerminalThemeId,
@@ -208,7 +208,8 @@ export function useSettingsIpcSync({
         syncCustomCssFromStorage();
       }
       if (key === STORAGE_KEY_UI_ELEMENT_SIZING) {
-        syncUiElementSizingFromStorage();
+        applyIncomingUiElementSizing(value);
+        return;
       }
       if (key === STORAGE_KEY_UI_FONT_FAMILY && typeof value === 'string') {
         if (isValidUiFontId(value)) {
@@ -430,7 +431,7 @@ export function useSettingsIpcSync({
     setWorkspaceFocusStyleState,
     syncAppearanceFromStorage,
     syncCustomCssFromStorage,
-    syncUiElementSizingFromStorage,
+    applyIncomingUiElementSizing,
   ]);
 
 

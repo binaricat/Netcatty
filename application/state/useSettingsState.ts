@@ -1710,7 +1710,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     enabled: enableSettingsSync,
     syncAppearanceFromStorage,
     syncCustomCssFromStorage,
-    syncUiElementSizingFromStorage,
+    applyIncomingUiElementSizing,
     setUiLanguage: applyIncomingUiLanguage,
     setUiFontFamilyId: applyIncomingUiFontFamilyId,
     setTerminalThemeId: applyIncomingTerminalThemeId,
