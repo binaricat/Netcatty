@@ -562,10 +562,8 @@ export interface SyncSnapshotEntry {
   id: string;
   timestamp: number;
   provider?: CloudProvider;
-  /** Exact ciphertext write tag of the snapshotted baseline for unambiguous rollback selection. */
+  /** Stable local write identity, preserved over restoration and key rotation. */
   writeTag?: string;
-  /** Original encrypted baseline for delayed cancellation by another window. */
-  encodedBase?: string;
   payload: SyncPayload;
 }
 

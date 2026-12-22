@@ -1682,6 +1682,10 @@ test("reconcilePendingCancellationRollbackImpl keeps ownership when the earlier 
   await reconcilePendingCancellationRollbackImpl.call(restarted as never, "github");
   assert.equal((await loadSyncBaseImpl.call(restarted as never, "github"))?.syncedAt, 200);
 
+  const snapshots = await restarted.loadSyncSnapshots("github");
+  assert.ok(snapshots.length > 0);
+  assert.ok(snapshots.every(entry => entry.writeTag && !("encodedBase" in entry)));
+
   // A had no pending marker when B restored its predecessor.
   await rollbackCancelledProviderBaseImpl.call(windowA as never, {
     provider: "github",

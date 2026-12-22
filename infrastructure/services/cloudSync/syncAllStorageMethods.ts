@@ -1283,19 +1283,11 @@ export async function reconcilePendingCancellationRollbackImpl(
         // awaiting loadSyncSnapshots so a newer baseline committed by a peer
         // window during the await is never overwritten.
         try {
-          // A live window may still own this write without a persisted marker.
-          // Keep its original identity if the snapshot still uses the current key.
-          let original: string | undefined;
-          const encoded = matchingSnapshot.encodedBase;
-          if (encoded && matchingSnapshot.writeTag && syncBaseWriteTag(encoded) === matchingSnapshot.writeTag) {
-            try {
-              const previous = await decryptLocalStorageValue<SyncPayload>(encoded, key);
-              if (cloudSyncPayloadsEqual(previous, matchingSnapshot.payload)) original = encoded;
-            } catch {
-              // A key rotation can leave the nested ciphertext unreadable.
-            }
-          }
-          const encryptedPrev = original ?? await encryptLocalStorageValue(withBaseIdentity(matchingSnapshot.payload, matchingSnapshot.writeTag), key);
+          // Preserve the predecessor identity even before a live window has
+          // registered its marker. The archive needs only one payload copy.
+          const encryptedPrev = await encryptLocalStorageValue(
+            withBaseIdentity(matchingSnapshot.payload, matchingSnapshot.writeTag), key,
+          );
           const restoredWriteTag = matchingSnapshot.writeTag ?? syncBaseWriteTag(encryptedPrev);
           const rebindPlan = await prepareAtomicAncestorRebind(
             this,
@@ -2836,12 +2828,16 @@ export async function saveSyncBaseImpl(this: any,
         ? []
         : await decryptLocalStorageValue<SyncSnapshotEntry[]>(history.encoded, key);
       if (!Array.isArray(snapshots)) throw new Error('Invalid sync snapshot history');
+      // Remove redundant ciphertext left by earlier preview versions on rewrite.
+      for (const snapshot of snapshots) {
+        if (snapshot && 'encodedBase' in snapshot) Reflect.deleteProperty(snapshot, 'encodedBase');
+      }
       const prevWriteTag = getWrittenSyncBaseTag(previous, provider);
       const entry: SyncSnapshotEntry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
         timestamp: Date.now(),
         ...(provider ? { provider } : {}),
-        ...(prevWriteTag ? { writeTag: prevWriteTag, encodedBase: base.encoded } : {}),
+        ...(prevWriteTag ? { writeTag: prevWriteTag } : {}),
         payload: previous,
       };
       sources.push(history);

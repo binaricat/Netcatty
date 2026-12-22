@@ -10,7 +10,7 @@ import { STORAGE_KEY_MONITOR_PANELS } from '../../infrastructure/config/storageK
  */
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useCloudSync } from './useCloudSync';
+import { subscribeToProviderStop, useCloudSync } from './useCloudSync';
 import { useI18n } from '../i18n/I18nProvider';
 import { getCloudSyncManager } from '../../infrastructure/services/CloudSyncManager';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
@@ -216,6 +216,9 @@ export const useAutoSync = (config: AutoSyncConfig) => {
   const isSyncRunningRef = useRef(false);
   const skipNextSyncHashRef = useRef<string | null>(null);
   const cancelledDebounceHashRef = useRef<string | null>(null);
+  useEffect(() => subscribeToProviderStop(payload => {
+    cancelledDebounceHashRef.current = getSyncPayloadDataHash(payload);
+  }), []);
 
   // State for the empty-vault-vs-cloud confirmation dialog (Fix D).
   // When checkRemoteVersion detects that the local vault is empty but

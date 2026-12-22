@@ -212,6 +212,15 @@ let activeOAuthBrowserHandoff:
   | null = null;
 const cancelledOAuthSessionIds = new Set<string>();
 
+// Settings and useAutoSync use separate hook instances in the same renderer.
+// Deliver the exact stopped snapshot synchronously, without retaining vault data here.
+const providerStopListeners = new Set<(payload: SyncPayload) => void>();
+
+export function subscribeToProviderStop(listener: (payload: SyncPayload) => void) {
+  providerStopListeners.add(listener);
+  return () => { providerStopListeners.delete(listener); };
+}
+
 const getPendingBrowserAuthState = (): PendingBrowserAuthState => pendingBrowserAuthState;
 
 const subscribePendingBrowserAuthState = (callback: () => void) => {
@@ -839,6 +848,9 @@ export const useCloudSync = (): CloudSyncHook => {
     }
     try {
       const result = await manager.syncToProvider(provider, payload, { ...opts, signal: controller.signal });
+      if (result.cancelled) {
+        for (const listener of providerStopListeners) listener(payload);
+      }
       const { commitPluginSidecarsAfterSuccessfulSync } = await import('../pluginSyncSidecarBridge');
       commitPluginSidecarsAfterSuccessfulSync(payload, [result]);
       return result;
