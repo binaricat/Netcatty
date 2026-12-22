@@ -46,6 +46,7 @@ function makeModifierEvent(states: {
   altKey?: boolean;
   metaKey?: boolean;
   shiftKey?: boolean;
+  buttons?: number;
 }) {
   return {
     code: states.code,
@@ -54,6 +55,7 @@ function makeModifierEvent(states: {
     altKey: Boolean(states.altKey),
     metaKey: Boolean(states.metaKey),
     shiftKey: Boolean(states.shiftKey),
+    buttons: states.buttons,
     getModifierState(keyArg: string): boolean {
       if (keyArg === 'ScrollLock') return Boolean(states.scrollLock);
       if (keyArg === 'NumLock') return Boolean(states.numLock);
@@ -1173,6 +1175,284 @@ test('cross-platform JSDOM KeyboardEvent/MouseEvent smoke: Linux X11 rollover, W
       [false, true, false, false],
     ]);
   }
+});
+
+test('createRdpLockKeySynchronizer defers sync while modifier keys or pointer buttons are held', () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const { MouseEvent } = dom.window;
+  const sync = createRdpLockKeySynchronizer({ isMac: false });
+  const mock = createMockSession();
+  sync.onSessionReady(mock.session);
+
+  // Pending sync must not fire during pointer events with any modifier key held.
+  for (const modInit of [
+    { shiftKey: true },
+    { ctrlKey: true },
+    { altKey: true },
+    { metaKey: true },
+  ]) {
+    assert.equal(
+      sync.syncFromEvent(
+        mock.session,
+        new MouseEvent('mousedown', { ...modInit, button: 0, buttons: 1, modifierNumLock: true, modifierCapsLock: true }),
+      ),
+      false,
+    );
+    assert.equal(
+      sync.syncFromEvent(
+        mock.session,
+        new MouseEvent('mouseenter', { ...modInit, buttons: 0, modifierNumLock: true, modifierCapsLock: true }),
+        { force: true, deferWhenButtonsHeld: true },
+      ),
+      false,
+    );
+    assert.equal(
+      sync.syncIfPendingFromEvent(
+        mock.session,
+        new MouseEvent('mousemove', { ...modInit, buttons: 0, modifierNumLock: true, modifierCapsLock: true }),
+      ),
+      false,
+    );
+  }
+  assert.deepEqual(mock.calls, []);
+
+  // mouseenter and mousemove with mouse buttons held also defer pending sync.
+  assert.equal(
+    sync.syncFromEvent(
+      mock.session,
+      new MouseEvent('mouseenter', { buttons: 1, modifierNumLock: true, modifierCapsLock: true }),
+      { force: true, deferWhenButtonsHeld: true },
+    ),
+    false,
+  );
+  assert.equal(
+    sync.syncIfPendingFromEvent(
+      mock.session,
+      new MouseEvent('mousemove', { buttons: 1, modifierNumLock: true, modifierCapsLock: true }),
+    ),
+    false,
+  );
+  assert.deepEqual(mock.calls, []);
+
+  // Once modifiers and buttons are released, the next clean mousemove flushes the deferred sync once.
+  assert.equal(
+    sync.syncIfPendingFromEvent(
+      mock.session,
+      new MouseEvent('mousemove', { buttons: 0, modifierNumLock: true, modifierCapsLock: true }),
+    ),
+    true,
+  );
+  assert.deepEqual(mock.calls, [[false, true, true, false]]);
+
+  // Steady-state clean mousemove and steady-state clean mousedown do not spam PDUs.
+  assert.equal(
+    sync.syncIfPendingFromEvent(
+      mock.session,
+      new MouseEvent('mousemove', { buttons: 0, modifierNumLock: true, modifierCapsLock: true }),
+    ),
+    false,
+  );
+  assert.equal(
+    sync.syncFromEvent(
+      mock.session,
+      new MouseEvent('mousedown', { button: 0, buttons: 1, modifierNumLock: true, modifierCapsLock: true }),
+    ),
+    false,
+  );
+  assert.equal(mock.calls.length, 1);
+
+  // Forced mouseenter with a button or modifier held marks sync pending for the next clean event.
+  assert.equal(
+    sync.syncFromEvent(
+      mock.session,
+      new MouseEvent('mouseenter', { buttons: 1, modifierNumLock: true, modifierCapsLock: true }),
+      { force: true, deferWhenButtonsHeld: true },
+    ),
+    false,
+  );
+  assert.equal(mock.calls.length, 1);
+  assert.equal(
+    sync.syncIfPendingFromEvent(
+      mock.session,
+      new MouseEvent('mousemove', { buttons: 0, modifierNumLock: true, modifierCapsLock: true }),
+    ),
+    true,
+  );
+  assert.equal(mock.calls.length, 2);
+
+  // Drift observed during Shift+Click is deferred until a clean event arrives.
+  assert.equal(
+    sync.syncFromEvent(
+      mock.session,
+      new MouseEvent('mousedown', { shiftKey: true, button: 0, buttons: 1, modifierNumLock: true, modifierCapsLock: false }),
+    ),
+    false,
+  );
+  assert.equal(mock.calls.length, 2);
+  assert.equal(
+    sync.syncIfPendingFromEvent(
+      mock.session,
+      new MouseEvent('mousemove', { buttons: 0, modifierNumLock: true, modifierCapsLock: false }),
+    ),
+    true,
+  );
+  assert.deepEqual(mock.calls, [
+    [false, true, true, false],
+    [false, true, true, false],
+    [false, true, false, false],
+  ]);
+});
+
+test('dispatchRdpKeyboardInput defers sync on modified non-lock keydowns while preserving Shift+CapsLock', () => {
+  const sync = createRdpLockKeySynchronizer({ isMac: false });
+  const events: string[] = [];
+  const session: RdpLockKeySyncSession = {
+    synchronizeLockKeys(scrollLock, numLock, capsLock, kanaLock) {
+      events.push(`sync:${Number(scrollLock)}${Number(numLock)}${Number(capsLock)}${Number(kanaLock)}`);
+    },
+  };
+  sync.onSessionReady(session);
+
+  // Modified non-lock keydowns (Shift+ArrowDown, Ctrl+C) while sync is pending must NOT send a
+  // Synchronize PDU (which would release the held modifier on Windows), and must keep sync pending.
+  const arrowDown = dispatchRdpKeyboardInput(
+    sync,
+    session,
+    makeModifierEvent({ code: 'ArrowDown', key: 'ArrowDown', shiftKey: true, numLock: true, capsLock: false }),
+    {
+      phase: 'keydown',
+      scancode: 0xe050,
+      sendScancode: (scancode) => events.push(`down:${scancode}`),
+    },
+  );
+  const ctrlC = dispatchRdpKeyboardInput(
+    sync,
+    session,
+    makeModifierEvent({ code: 'KeyC', key: 'c', ctrlKey: true, numLock: true, capsLock: false }),
+    {
+      phase: 'keydown',
+      scancode: 0x002e,
+      sendScancode: (scancode) => events.push(`down:${scancode}`),
+    },
+  );
+  assert.deepEqual(arrowDown, { isLockKey: false, syncedLockKeys: false, sentScancode: true });
+  assert.deepEqual(ctrlC, { isLockKey: false, syncedLockKeys: false, sentScancode: true });
+
+  // Next unmodified keydown flushes the deferred lock-key sync BEFORE its scancode.
+  const cleanKeyA = dispatchRdpKeyboardInput(
+    sync,
+    session,
+    makeModifierEvent({ code: 'KeyA', key: 'a', numLock: true, capsLock: false }),
+    {
+      phase: 'keydown',
+      scancode: 0x001e,
+      sendScancode: (scancode) => events.push(`down:${scancode}`),
+    },
+  );
+  assert.deepEqual(cleanKeyA, { isLockKey: false, syncedLockKeys: true, sentScancode: true });
+
+  // Shift+CapsLock remains on the authoritative Synchronize PDU path without forwarding a toggle scancode.
+  const shiftCapsDown = dispatchRdpKeyboardInput(
+    sync,
+    session,
+    makeModifierEvent({ code: 'CapsLock', key: 'CapsLock', shiftKey: true, numLock: true, capsLock: true }),
+    {
+      phase: 'keydown',
+      repeat: false,
+      scancode: 0x003a,
+      sendScancode: (scancode) => events.push(`down:${scancode}`),
+    },
+  );
+  assert.deepEqual(shiftCapsDown, { isLockKey: true, syncedLockKeys: true, sentScancode: false });
+
+  assert.deepEqual(events, [
+    `down:${0xe050}`,
+    `down:${0x002e}`,
+    'sync:0100',
+    `down:${0x001e}`,
+    'sync:0110',
+  ]);
+});
+
+test('dispatchRdpKeyboardInput syncs pending/drifted lock state before initial sole modifier press, but defers repeats and multi-modifier chords', () => {
+  const sync = createRdpLockKeySynchronizer({ isMac: false });
+  const events: string[] = [];
+  const session: RdpLockKeySyncSession = {
+    synchronizeLockKeys(scrollLock, numLock, capsLock, kanaLock) {
+      events.push(`sync:${Number(scrollLock)}${Number(numLock)}${Number(capsLock)}${Number(kanaLock)}`);
+    },
+  };
+  sync.onSessionReady(session);
+
+  // Establish initial synced state (NumLock on, CapsLock off).
+  sync.syncFromEvent(session, makeModifierEvent({ numLock: true, capsLock: false }), { force: true });
+  events.length = 0;
+
+  // User switches apps, toggles CapsLock externally, returns via keyboard, and immediately types Shift+A.
+  sync.markNeedsSync();
+  const initialShiftDown = dispatchRdpKeyboardInput(
+    sync,
+    session,
+    makeModifierEvent({ code: 'ShiftLeft', key: 'Shift', shiftKey: true, numLock: true, capsLock: true }),
+    {
+      phase: 'keydown',
+      repeat: false,
+      scancode: 0x002a,
+      sendScancode: (scancode) => events.push(`down:${scancode}`),
+    },
+  );
+  const shiftedKeyA = dispatchRdpKeyboardInput(
+    sync,
+    session,
+    makeModifierEvent({ code: 'KeyA', key: 'a', shiftKey: true, numLock: true, capsLock: true }),
+    {
+      phase: 'keydown',
+      repeat: false,
+      scancode: 0x001e,
+      sendScancode: (scancode) => events.push(`down:${scancode}`),
+    },
+  );
+  assert.deepEqual(initialShiftDown, { isLockKey: false, syncedLockKeys: true, sentScancode: true });
+  assert.deepEqual(shiftedKeyA, { isLockKey: false, syncedLockKeys: false, sentScancode: true });
+  assert.deepEqual(events, [
+    'sync:0110',
+    `down:${0x002a}`,
+    `down:${0x001e}`,
+  ]);
+
+  // Repeat ShiftLeft while sync is pending/drifted must still defer sync.
+  events.length = 0;
+  sync.markNeedsSync();
+  const repeatShiftDown = dispatchRdpKeyboardInput(
+    sync,
+    session,
+    makeModifierEvent({ code: 'ShiftLeft', key: 'Shift', shiftKey: true, numLock: true, capsLock: false }),
+    {
+      phase: 'keydown',
+      repeat: true,
+      scancode: 0x002a,
+      sendScancode: (scancode) => events.push(`down:${scancode}`),
+    },
+  );
+  assert.deepEqual(repeatShiftDown, { isLockKey: false, syncedLockKeys: false, sentScancode: true });
+
+  // Adding a second modifier (Ctrl already held + ShiftLeft keydown) must also defer sync.
+  const ctrlPlusShiftDown = dispatchRdpKeyboardInput(
+    sync,
+    session,
+    makeModifierEvent({ code: 'ShiftLeft', key: 'Shift', ctrlKey: true, shiftKey: true, numLock: true, capsLock: false }),
+    {
+      phase: 'keydown',
+      repeat: false,
+      scancode: 0x002a,
+      sendScancode: (scancode) => events.push(`down:${scancode}`),
+    },
+  );
+  assert.deepEqual(ctrlPlusShiftDown, { isLockKey: false, syncedLockKeys: false, sentScancode: true });
+  assert.deepEqual(events, [
+    `down:${0x002a}`,
+    `down:${0x002a}`,
+  ]);
 });
 
 test('vendored IronRDP WASM includes 0007 lock-key queue patch and instantiates cleanly', async () => {

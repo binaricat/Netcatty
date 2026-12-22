@@ -696,7 +696,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     }, [emitClipboardTransfer]);
 
     const focusInput = useCallback(() => {
-      lockKeySync.markNeedsSync();
+      const target = propsRef.current.keyboardGrabActive
+        ? canvasRef.current
+        : imeInputRef.current;
+      if (target && (typeof document === 'undefined' || document.activeElement !== target)) {
+        lockKeySync.markNeedsSync();
+      }
       focusRemoteDesktopInput({
         keyboardGrabActive: propsRef.current.keyboardGrabActive,
         canvas: canvasRef.current,
@@ -1929,6 +1934,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         lockKeySync.syncFromEvent(sessionRef.current, e, {
           viewOnly: propsRef.current.viewOnly,
           force: true,
+          deferWhenButtonsHeld: true,
         });
       },
       [lockKeySync],
@@ -1955,7 +1961,6 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         if (propsRef.current.viewOnly) return;
         lockKeySync.syncFromEvent(sessionRef.current, e, {
           viewOnly: propsRef.current.viewOnly,
-          force: true,
         });
         e.preventDefault();
         if (pointerRafRef.current !== null) {
@@ -1981,7 +1986,6 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         if (e.target === e.currentTarget || e.target === viewportRef.current) {
           lockKeySync.syncFromEvent(sessionRef.current, e, {
             viewOnly: propsRef.current.viewOnly,
-            force: true,
           });
         }
       },
@@ -2064,6 +2068,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             lockKeySync.syncFromEvent(sessionRef.current, e, {
               viewOnly: propsRef.current.viewOnly,
               force: !e.repeat,
+              allowWhenModifiersHeld: true,
             });
           }
           return;

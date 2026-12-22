@@ -355,6 +355,7 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
   const handleRef = React.createRef<RemoteDesktopCanvasHandle>();
   let releaseGrabCount = 0;
   const inputLog: string[] = [];
+  const syncCalls: Array<[boolean, boolean, boolean, boolean]> = [];
   let onConnected!: () => void;
   const connected = new Promise<void>((resolve) => { onConnected = resolve; });
 
@@ -408,7 +409,10 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
       run: () => new Promise(() => {}),
       releaseAllInputs() {},
       shutdown() {},
-      synchronizeLockKeys: () => inputLog.push('sync'),
+      synchronizeLockKeys: (scrollLock, numLock, capsLock, kanaLock) => {
+        inputLog.push('sync');
+        syncCalls.push([scrollLock, numLock, capsLock, kanaLock]);
+      },
       applyInputs: (transaction: InputTransaction) => {
         inputLog.push('input');
         transaction.free();
@@ -442,6 +446,256 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
         }));
         assert.deepEqual(inputLog, ['sync', 'input', 'input', 'input'], `keyboard grab: ${keyboardGrabActive}`);
       }
+    });
+
+    await t.test('Shift+Click and Ctrl/Alt/Meta+Click do not send synchronizeLockKeys before mouseButtonPressed', async () => {
+      t.mock.method(canvas, 'getBoundingClientRect', () => new env.window.DOMRect(0, 0, 1280, 800));
+      env.window.requestAnimationFrame = (callback) => env.window.setTimeout(() => callback(0), 0);
+      env.window.cancelAnimationFrame = (id) => env.window.clearTimeout(id);
+
+      for (const keyboardGrabActive of [false, true]) {
+        await renderRdp({ keyboardGrabActive });
+        const keyTarget = keyboardGrabActive ? canvas : textarea;
+
+        // First normal click focuses input and syncs lock keys once; container onClick must not re-dirty sync.
+        inputLog.length = 0;
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+          bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 10, clientY: 10,
+        }));
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseup', {
+          bubbles: true, cancelable: true, button: 0, clientX: 10, clientY: 10,
+        }));
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('click', {
+          bubbles: true, cancelable: true, button: 0, clientX: 10, clientY: 10,
+        }));
+        assert.equal(env.document.activeElement, keyTarget);
+
+        // Shift+Click, Ctrl+Click, Alt+Click, and Meta+Click must NEVER send synchronizeLockKeys.
+        const chords: Array<{
+          label: string;
+          key: string;
+          code: string;
+          modInit: { shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean };
+        }> = [
+          { label: 'Shift+Click', key: 'Shift', code: 'ShiftLeft', modInit: { shiftKey: true } },
+          { label: 'Ctrl+Click', key: 'Control', code: 'ControlLeft', modInit: { ctrlKey: true } },
+          { label: 'Alt+Click', key: 'Alt', code: 'AltLeft', modInit: { altKey: true } },
+          { label: 'Meta+Click', key: 'Meta', code: 'MetaLeft', modInit: { metaKey: true } },
+        ];
+
+        for (const chord of chords) {
+          inputLog.length = 0;
+          await dispatchDomEvent(keyTarget, makeKeyboardEvent(env.window, 'keydown', {
+            key: chord.key,
+            code: chord.code,
+            ...chord.modInit,
+          }));
+          await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+            bubbles: true, buttons: 0, clientX: 40, clientY: 40, ...chord.modInit,
+          }));
+          await runWithAct(() => new Promise<void>((resolve) => {
+            env.window.requestAnimationFrame(() => resolve());
+          }));
+          await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+            bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 40, clientY: 40, ...chord.modInit,
+          }));
+          await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseup', {
+            bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: 40, ...chord.modInit,
+          }));
+          await dispatchDomEvent(canvas, new env.window.MouseEvent('click', {
+            bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: 40, ...chord.modInit,
+          }));
+          await dispatchDomEvent(keyTarget, makeKeyboardEvent(env.window, 'keyup', {
+            key: chord.key,
+            code: chord.code,
+          }));
+          assert.equal(
+            inputLog.includes('sync'),
+            false,
+            `${chord.label} (keyboardGrab=${keyboardGrabActive}) must not send synchronizeLockKeys`,
+          );
+          assert.ok(inputLog.includes('input'), `${chord.label} must still send mouse/key inputs`);
+        }
+
+        // Right after window focus marks needsSync=true, pressing initial ShiftLeft syncs BEFORE
+        // sending ShiftLeft's scancode, and never syncs again while Shift is held during Shift+Click.
+        await dispatchDomEvent(env.window, new env.window.Event('focus'));
+        inputLog.length = 0;
+        await dispatchDomEvent(keyTarget, makeKeyboardEvent(env.window, 'keydown', {
+          key: 'Shift', code: 'ShiftLeft', shiftKey: true,
+        }));
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+          bubbles: true, buttons: 0, clientX: 60, clientY: 60, shiftKey: true,
+        }));
+        await runWithAct(() => new Promise<void>((resolve) => {
+          env.window.requestAnimationFrame(() => resolve());
+        }));
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+          bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 60, clientY: 60, shiftKey: true,
+        }));
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseup', {
+          bubbles: true, cancelable: true, button: 0, clientX: 60, clientY: 60, shiftKey: true,
+        }));
+        await dispatchDomEvent(keyTarget, makeKeyboardEvent(env.window, 'keyup', {
+          key: 'Shift', code: 'ShiftLeft',
+        }));
+        assert.equal(inputLog[0], 'sync', 'initial ShiftLeft keydown should sync before sending Shift scancode');
+        assert.equal(
+          inputLog.slice(1).includes('sync'),
+          false,
+          'no synchronizeLockKeys may fire once Shift is held during Shift+Click',
+        );
+
+        // If window focus marks needsSync=true while Shift is already held, Shift+Click defers sync
+        // until a clean event arrives after Shift is released.
+        await dispatchDomEvent(keyTarget, makeKeyboardEvent(env.window, 'keydown', {
+          key: 'Shift', code: 'ShiftLeft', shiftKey: true,
+        }));
+        await dispatchDomEvent(env.window, new env.window.Event('focus'));
+        inputLog.length = 0;
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+          bubbles: true, buttons: 0, clientX: 65, clientY: 65, shiftKey: true,
+        }));
+        await runWithAct(() => new Promise<void>((resolve) => {
+          env.window.requestAnimationFrame(() => resolve());
+        }));
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+          bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 65, clientY: 65, shiftKey: true,
+        }));
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseup', {
+          bubbles: true, cancelable: true, button: 0, clientX: 65, clientY: 65, shiftKey: true,
+        }));
+        await dispatchDomEvent(keyTarget, makeKeyboardEvent(env.window, 'keyup', {
+          key: 'Shift', code: 'ShiftLeft',
+        }));
+        assert.equal(inputLog.includes('sync'), false, 'pending sync must defer during Shift+Click');
+
+        // Releasing Shift and moving the pointer cleanly flushes the deferred sync once.
+        inputLog.length = 0;
+        await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+          bubbles: true, buttons: 0, clientX: 70, clientY: 70,
+        }));
+        assert.equal(inputLog[0], 'sync', 'clean mousemove after Shift release should flush deferred sync');
+      }
+    });
+
+    await t.test('mousemove and mouseenter with held Shift or mouse buttons defer sync until clean event', async () => {
+      t.mock.method(canvas, 'getBoundingClientRect', () => new env.window.DOMRect(0, 0, 1280, 800));
+      env.window.requestAnimationFrame = (callback) => env.window.setTimeout(() => callback(0), 0);
+      env.window.cancelAnimationFrame = (id) => env.window.clearTimeout(id);
+      await renderRdp({ keyboardGrabActive: false });
+
+      // Mark sync pending via window focus.
+      await dispatchDomEvent(env.window, new env.window.Event('focus'));
+      inputLog.length = 0;
+
+      // mouseenter / mousemove while Shift or mouse buttons are held must not send synchronizeLockKeys.
+      // React synthesizes onMouseEnter from bubbling mouseover events entering from outside the root (relatedTarget: null).
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseover', {
+        bubbles: true, relatedTarget: null, shiftKey: true, buttons: 0, modifierNumLock: true,
+      }));
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseover', {
+        bubbles: true, relatedTarget: null, buttons: 1, modifierNumLock: true,
+      }));
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+        bubbles: true, shiftKey: true, buttons: 0, clientX: 80, clientY: 80, modifierNumLock: true,
+      }));
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+        bubbles: true, buttons: 1, clientX: 90, clientY: 90, modifierNumLock: true,
+      }));
+      await dispatchDomEvent(container, new env.window.MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, shiftKey: true, button: 0, buttons: 1, modifierNumLock: true,
+      }));
+      await runWithAct(() => new Promise<void>((resolve) => {
+        env.window.requestAnimationFrame(() => resolve());
+      }));
+      assert.equal(inputLog.includes('sync'), false);
+
+      // Clean mousemove with no modifiers and no buttons flushes pending sync exactly once.
+      inputLog.length = 0;
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+        bubbles: true, buttons: 0, clientX: 100, clientY: 100, modifierNumLock: true,
+      }));
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+        bubbles: true, buttons: 0, clientX: 110, clientY: 110, modifierNumLock: true,
+      }));
+      await runWithAct(() => new Promise<void>((resolve) => {
+        env.window.requestAnimationFrame(() => resolve());
+      }));
+      assert.equal(inputLog.filter((item) => item === 'sync').length, 1);
+
+      // Even when already synced, mouseenter while dragging (buttons !== 0) defers sync until release.
+      inputLog.length = 0;
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseover', {
+        bubbles: true, relatedTarget: null, buttons: 1, modifierNumLock: true,
+      }));
+      assert.equal(inputLog.includes('sync'), false);
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
+        bubbles: true, buttons: 0, clientX: 120, clientY: 120, modifierNumLock: true,
+      }));
+      assert.equal(inputLog.filter((item) => item === 'sync').length, 1);
+    });
+
+    await t.test('normal lock-key synchronization still works on window focus, lock toggles, and clean enter/click after drift', async () => {
+      t.mock.method(canvas, 'getBoundingClientRect', () => new env.window.DOMRect(0, 0, 1280, 800));
+      await renderRdp({ keyboardGrabActive: false });
+
+      // Clean mouseenter syncs lock state.
+      inputLog.length = 0;
+      syncCalls.length = 0;
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseover', {
+        bubbles: true, relatedTarget: null, buttons: 0, modifierCapsLock: false, modifierNumLock: true, modifierScrollLock: false,
+      }));
+      assert.deepEqual(inputLog, ['sync']);
+      assert.deepEqual(syncCalls, [[false, true, false, false]]);
+
+      // CapsLock, NumLock, and ScrollLock toggles sync without forwarding toggle scancodes.
+      inputLog.length = 0;
+      syncCalls.length = 0;
+      await dispatchDomEvent(textarea, new env.window.KeyboardEvent('keydown', {
+        bubbles: true, cancelable: true, code: 'CapsLock', key: 'CapsLock',
+        modifierCapsLock: true, modifierNumLock: true, modifierScrollLock: false,
+      }));
+      await dispatchDomEvent(textarea, new env.window.KeyboardEvent('keydown', {
+        bubbles: true, cancelable: true, code: 'NumLock', key: 'NumLock',
+        modifierCapsLock: true, modifierNumLock: false, modifierScrollLock: false,
+      }));
+      await dispatchDomEvent(textarea, new env.window.KeyboardEvent('keydown', {
+        bubbles: true, cancelable: true, code: 'ScrollLock', key: 'ScrollLock',
+        modifierCapsLock: true, modifierNumLock: false, modifierScrollLock: true,
+      }));
+      assert.deepEqual(inputLog, ['sync', 'sync', 'sync']);
+      assert.deepEqual(syncCalls, [
+        [false, true, true, false],
+        [false, false, true, false],
+        [true, false, true, false],
+      ]);
+
+      // Clean click after lock-key drift syncs before mouseButtonPressed; repeated clean click without drift does not re-sync.
+      inputLog.length = 0;
+      syncCalls.length = 0;
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 20, clientY: 20,
+        modifierCapsLock: false, modifierNumLock: true, modifierScrollLock: false,
+      }));
+      assert.deepEqual(inputLog, ['sync', 'input']);
+      assert.deepEqual(syncCalls, [[false, true, false, false]]);
+
+      inputLog.length = 0;
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 25, clientY: 25,
+        modifierCapsLock: false, modifierNumLock: true, modifierScrollLock: false,
+      }));
+      assert.deepEqual(inputLog, ['input']);
+
+      // Window focus marks sync pending so the next clean click syncs before pressing.
+      await dispatchDomEvent(env.window, new env.window.Event('focus'));
+      inputLog.length = 0;
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 30, clientY: 30,
+        modifierCapsLock: false, modifierNumLock: true, modifierScrollLock: false,
+      }));
+      assert.deepEqual(inputLog, ['sync', 'input']);
     });
     await renderRdp({ keyboardGrabActive: false });
 
