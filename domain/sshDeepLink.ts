@@ -91,11 +91,23 @@ export const findSshDeepLinkHost = (
   return candidates.length === 1 ? candidates[0] : null;
 };
 
+const isLoopbackHostname = (hostname: string): boolean => {
+  const host = normalizeHostname(hostname);
+  return host === "127.0.0.1" || host === "localhost" || host === "::1";
+};
+
 export const buildSshDeepLinkConnectionHost = (host: Host): Host => ({
   ...host,
   protocol: "ssh",
   moshEnabled: false,
   etEnabled: false,
+  // Bastion local-forwards (ops-client / Xshell .xsh) often only offer
+  // legacy DH-SHA1 KEX. Default modern-only lists fail handshake, then
+  // the one-shot local forward is gone before the user can retry.
+  // Respect an explicit false set on a saved host.
+  ...(isLoopbackHostname(host.hostname) && host.legacyAlgorithms === undefined
+    ? { legacyAlgorithms: true }
+    : {}),
 });
 
 export const buildSshDeepLinkOpenHost = (
@@ -150,6 +162,9 @@ export const buildSshDeepLinkEphemeralHostFromSaved = (
   protocol: "ssh",
   moshEnabled: false,
   etEnabled: false,
+  ...(isLoopbackHostname(target.hostname) && effectiveSavedHost.legacyAlgorithms === undefined
+    ? { legacyAlgorithms: true }
+    : {}),
 });
 
 export const buildSshDeepLinkHostDraft = (
@@ -167,6 +182,7 @@ export const buildSshDeepLinkHostDraft = (
   protocol: "ssh",
   sshInputCompatibility: false,
   createdAt: options.now,
+  ...(isLoopbackHostname(target.hostname) ? { legacyAlgorithms: true } : {}),
 });
 
 const normalizeBareHostReference = (value: string): string | null => {
