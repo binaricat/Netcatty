@@ -411,7 +411,7 @@ test("xterm in Win32 input mode drops synthetic dummy VKs when guarded while pre
   }
 });
 
-test("createXTermRuntime drops synthetic Win32 dummy keys without preventDefault or key tracking leaks (#4861)", async () => {
+test("createXTermRuntime preserves Win32 punctuation and drops dummy keys (#4919, #4861)", async () => {
   const root = fileURLToPath(new URL("../../..", import.meta.url));
   const bundle = buildSync({
     stdin: {
@@ -545,7 +545,30 @@ test("createXTermRuntime drops synthetic Win32 dummy keys without preventDefault
         dispatch('keyup', { key: 'a', code: 'KeyA', keyCode: 65 });
         const normalWrites = [...writes];
 
+        writes.length = 0;
+        const dollar = { key: '$', code: 'Digit4', keyCode: 52, shiftKey: true };
+        const underscore = { key: '_', code: 'Minus', keyCode: 189, shiftKey: true };
+        const commit = data => runtime.term.textarea.dispatchEvent(new InputEvent('input', {
+          inputType: 'insertText', data, bubbles: true, composed: true,
+        }));
+        dispatch('keydown', dollar);
+        commit('$');
+        dispatch('keyup', dollar);
+        dispatch('keydown', underscore);
+        dispatch('keyup', underscore);
+        const punctuation = writes.splice(0);
+
+        dispatch('keydown', dollar);
+        commit('￥');
+        dispatch('keyup', { key: 'Process', code: 'Digit4', keyCode: 229 });
+        const remapped = writes.splice(0);
+
+        dispatch('keydown', underscore);
+        dispatch('keyup', { key: 'Process', code: '', keyCode: 229 });
+        const sentinel = writes.splice(0);
+
         return JSON.stringify({
+          punctuation, remapped, sentinel,
           win32Enabled,
           dummyWrites,
           dummyBubbled,
@@ -560,6 +583,12 @@ test("createXTermRuntime drops synthetic Win32 dummy keys without preventDefault
 
     const parsed = JSON.parse(results);
     assert.equal(parsed.win32Enabled, true);
+    assert.deepEqual(parsed.punctuation, [
+      "\u001b[52;5;36;1;16;1_", "\u001b[52;5;36;0;16;1_",
+      "\u001b[189;12;95;1;16;1_", "\u001b[189;12;95;0;16;1_",
+    ]);
+    assert.deepEqual(parsed.remapped, ["￥"]);
+    assert.deepEqual(parsed.sentinel, parsed.punctuation.slice(2));
     assert.deepEqual(parsed.dummyWrites, []);
     assert.equal(parsed.dummyBubbled, 9);
     assert.deepEqual(parsed.dummyPrevented, Array(9).fill(false));

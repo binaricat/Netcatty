@@ -112,6 +112,7 @@ import { commandArrowLineJumpSequence } from "./commandArrowLineJump";
 import { optionYankLastArgSequence } from "./optionYankLastArg";
 import { watchDevicePixelRatio } from "./rendererDprWatch";
 import {
+  deferredWin32InputPair,
   dispatchWin32InputModeEvent,
   isWin32SyntheticDummyKeyEvent,
 } from "./win32InputMode";
@@ -1944,6 +1945,25 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       term.hasSelection()
     ) {
       term.clearSelection();
+    }
+
+    // ConPTY expects INPUT_RECORD pairs for typed punctuation (#4919). Feed
+    // xterm's native encoding through onData for the usual broadcast and
+    // command tracking. Replaying DOM events here would reset insertText dedupe.
+    if (term.modes.win32InputMode && deferredKittyEvent &&
+        isUnchangedDeferredImeTextInput(deferredKey, text)) {
+      const pair = deferredWin32InputPair(term, deferredKittyEvent);
+      if (pair) {
+        win32InputModePendingEvent = { event: deferredKittyEvent, logicalData: text };
+        term.input(pair.down, false);
+        win32InputModeForwardedKeys.delete(deferredKittyEvent.code || deferredKittyEvent.key);
+        win32InputModePendingEvent = {
+          event: { ...deferredKittyEvent, type: "keyup" }, logicalData: null,
+        };
+        term.input(pair.up, false);
+        win32InputModePendingEvent = null;
+        return;
+      }
     }
 
     // Unchanged ASCII must keep the Kitty press/release path. Composition
