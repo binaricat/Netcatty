@@ -7,6 +7,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const { safeSend } = require("./ipcUtils.cjs");
+const { showDeferredWindow } = require("./windowManager/firstShow.cjs");
 const perfTrace = require("../perfTrace.cjs");
 
 const V8_CACHE_OPTIONS = "code";
@@ -275,6 +276,7 @@ const MENU_LABELS = {
   ru: { edit: "Правка", view: "Вид", plugins: "Плагины", window: "Окно", reload: "Перезагрузить", closeWindow: "Закрыть окно" },
   "zh-CN": { edit: "编辑", view: "视图", plugins: "插件", window: "窗口", reload: "重新加载", closeWindow: "关闭窗口" },
   "zh-TW": { edit: "編輯", view: "檢視", plugins: "外掛程式", window: "視窗", reload: "重新載入", closeWindow: "關閉視窗" },
+  ar: { edit: "تحرير", view: "عرض", plugins: "الإضافات", window: "النافذة", reload: "إعادة التحميل", closeWindow: "إغلاق النافذة" },
 };
 
 function tMenu(language, key) {
@@ -766,7 +768,7 @@ function setupDeferredShow(win, { timeoutMs = 3000, waitForRendererReady = true,
     }
     try {
       if (!win.isDestroyed()) {
-        win.show();
+        showDeferredWindow(win);
         perfTrace.mark("main:window-shown");
       }
     } catch {

@@ -1695,6 +1695,7 @@ function createStartSessionApi(ctx) {
               )),
             addKeysToAgent: options.addKeysToAgent || (forceSystemAgentForFido ? "yes" : options.addKeysToAgent),
             loadIdentityFilesIntoAgent: forceSystemAgentForFido || options.loadIdentityFilesIntoAgent,
+            logger: log,
             resolveWebContents: () => {
               try {
                 return sender && !sender.isDestroyed?.() ? sender : null;
@@ -1845,28 +1846,18 @@ function createStartSessionApi(ctx) {
         // Automatic mode probes ssh-agent before a saved password, while
         // discovered default ~/.ssh keys stay after any saved password so key
         // probing cannot exhaust MaxAuthTries first (#4478).
-        if (isAutomaticAuth && !connectOpts.agent && options.useSshAgent !== false) {
-          const automaticAgentSocket = await getAvailableAgentSocket();
-          if (automaticAgentSocket) {
-            connectOpts.agent = automaticAgentSocket;
-            log("Automatic auth found SSH agent", { agentSocket: automaticAgentSocket });
-          }
+        const needsPrimaryAuth = !connectOpts.privateKey && !connectOpts.password && !connectOpts.agent;
+        if (!connectOpts.agent && options.useSshAgent !== false && (isAutomaticAuth || needsPrimaryAuth)) {
+          const socketPath = await getAvailableAgentSocket(options.identityAgent, {
+            hostname: options.hostname,
+            port: options.port,
+            username: options.username,
+            logger: log,
+          });
+          if (socketPath) connectOpts.agent = socketPath;
         }
 
-        // If no primary auth method configured, try ssh-agent first, then ALL default keys.
-        // Skip default-key primaries when the user explicitly chose a key (inline or
-        // identityFilePaths) even if loading that key failed (issue #1614).
-        if (!connectOpts.privateKey && !connectOpts.password && !connectOpts.agent) {
-          // First, try to use ssh-agent if available (this is what regular SSH does)
-          const sshAgentSocket = options.useSshAgent !== false
-            ? await getAvailableAgentSocket()
-            : null;
-
-          if (sshAgentSocket) {
-            log("No auth method configured, trying ssh-agent first", { agentSocket: sshAgentSocket });
-            connectOpts.agent = sshAgentSocket;
-          }
-
+        if (needsPrimaryAuth && !(isAutomaticAuth && connectOpts.agent)) {
           // Mark that we need to try all default keys (handled in authMethods below)
           if (!hasUserConfiguredKey(options) && allDefaultKeys.length > 0) {
             log("Will try all default SSH keys as fallback", { count: allDefaultKeys.length, keyNames: allDefaultKeys.map(k => k.keyName) });

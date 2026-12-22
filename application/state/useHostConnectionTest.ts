@@ -17,6 +17,7 @@ import {
 } from "../../domain/remoteDesktop";
 import { resolveEffectiveTerminalHost } from "../../domain/terminalHostResolution";
 import { getKnownRemoteDesktopFingerprints } from "../../components/remoteDesktop/knownRemoteDesktopCerts";
+import { getTerminalSettingsSnapshot } from "./terminalSettingsStore";
 import { useTerminalBackend } from "./useTerminalBackend";
 
 export type ChainProgress = {
@@ -59,6 +60,7 @@ export type HostConnectionTestInput = {
   groupConfigs?: GroupConfig[];
   proxyProfiles?: ProxyProfile[];
   terminalSettings?: TerminalSettings;
+  sshDebugLogEnabled?: boolean;
   onAddKnownHost?: (knownHost: KnownHost) => void;
 };
 
@@ -74,6 +76,7 @@ export function useHostConnectionTest(input: HostConnectionTestInput) {
     groupConfigs = [],
     proxyProfiles = [],
     terminalSettings,
+    sshDebugLogEnabled,
     onAddKnownHost,
   } = input;
   const backend = useTerminalBackend();
@@ -253,6 +256,7 @@ export function useHostConnectionTest(input: HostConnectionTestInput) {
               verifyHostKeys: terminalSettings.verifyHostKeys,
             }
           : undefined,
+        sshDebugLogEnabled: sshDebugLogEnabled ?? getTerminalSettingsSnapshot().sshDebugLogsEnabled,
         sessionId,
         bootEpoch,
         authOverride,
@@ -326,6 +330,7 @@ export function useHostConnectionTest(input: HostConnectionTestInput) {
       knownHosts,
       proxyProfiles,
       resetState,
+      sshDebugLogEnabled,
       terminalSettings,
     ],
   );

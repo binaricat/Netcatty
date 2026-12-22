@@ -14,7 +14,15 @@ function formatSize(bytes: number, locale: string) {
 
 export function ChatHistoryStorageUsage() {
   const { t, resolvedLocale } = useI18n();
-  const { measurement, measure } = useAiSessionStorageUsage();
+  const {
+    measurement,
+    measure,
+    quarantinedIds,
+    removingQuarantined,
+    removeStatus,
+    removeQuarantined,
+  } = useAiSessionStorageUsage();
+
   let description = t('ai.chatHistory.storageUsage.description');
   if (measurement.status === 'error') description = t('ai.chatHistory.storageUsage.error');
   if (measurement.status === 'ready') {
@@ -29,14 +37,58 @@ export function ChatHistoryStorageUsage() {
       });
     }
   }
+
+  let recoveryNotice: string | null = null;
+  let recoveryToneClass = 'text-muted-foreground';
+  if (quarantinedIds.length > 0) {
+    recoveryNotice = t('ai.chatHistory.storageUsage.quarantined', {
+      count: quarantinedIds.length.toLocaleString(resolvedLocale),
+    });
+    recoveryToneClass = 'text-destructive';
+  } else if (removeStatus.status === 'removed') {
+    recoveryNotice = t('ai.chatHistory.storageUsage.removedQuarantined', {
+      count: removeStatus.count.toLocaleString(resolvedLocale),
+    });
+  }
+  if (removeStatus.status === 'error') {
+    recoveryNotice = t('ai.chatHistory.storageUsage.removeQuarantinedError');
+    recoveryToneClass = 'text-destructive';
+  }
+
+  const busy = measurement.status === 'loading' || removingQuarantined;
+
   return (
-    <SettingRow anchorId="ai-chat-history-storage-usage"
+    <SettingRow
+      anchorId="ai-chat-history-storage-usage"
       label={t('ai.chatHistory.storageUsage')}
-      description={<span role="status">{description}</span>}
+      description={
+        <span role="status">
+          <span>{description}</span>
+          {recoveryNotice && (
+            <span className={`block mt-1 ${recoveryToneClass}`}>{recoveryNotice}</span>
+          )}
+        </span>
+      }
     >
-      <Button size="sm" variant="outline" disabled={measurement.status === 'loading'} onClick={measure}>
-        {measurement.status === 'loading' ? t('ai.chatHistory.storageUsage.measuring') : t('ai.chatHistory.storageUsage.measure')}
-      </Button>
+      <div className="flex items-center gap-2">
+        {quarantinedIds.length > 0 && (
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+            onClick={removeQuarantined}
+          >
+            {removingQuarantined
+              ? t('ai.chatHistory.storageUsage.removingQuarantined')
+              : t('ai.chatHistory.storageUsage.removeQuarantined')}
+          </Button>
+        )}
+        <Button size="sm" variant="outline" disabled={busy} onClick={measure}>
+          {measurement.status === 'loading'
+            ? t('ai.chatHistory.storageUsage.measuring')
+            : t('ai.chatHistory.storageUsage.measure')}
+        </Button>
+      </div>
     </SettingRow>
   );
 }

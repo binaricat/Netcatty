@@ -70,11 +70,6 @@ function isMainAppWindow(): boolean {
   return true;
 }
 
-/**
- * Keep the reserved External MCP scope aligned with every live terminal
- * session, independent of whether the Catty AI side panel / TerminalLayer
- * has mounted yet.
- */
 export function useExternalMcpSessionSync({
   sessions,
   sessionHostsMap,
@@ -145,7 +140,8 @@ export function useExternalMcpSessionSync({
     const bridge = netcattyBridge.get();
     if (!bridge?.aiMcpUpdateSessions) return;
 
-    const serialized = JSON.stringify(payload);
+    const externalPayload = payload.filter((session) => session.externalMcpOwned);
+    const serialized = JSON.stringify(externalPayload);
     const timeoutId = window.setTimeout(() => {
       externalSyncRef.current ??= createLatestPayloadSync((nextPayload) => (
         Promise.resolve(bridge.aiMcpUpdateSessions?.(
@@ -153,7 +149,7 @@ export function useExternalMcpSessionSync({
           EXTERNAL_MCP_CHAT_SESSION_ID,
         ))
       ));
-      void externalSyncRef.current.push(payload, serialized);
+      void externalSyncRef.current.push(externalPayload, serialized);
     }, 250);
 
     return () => {

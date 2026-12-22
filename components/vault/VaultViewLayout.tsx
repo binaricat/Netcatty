@@ -319,6 +319,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     handleEditHost,
     handleEditTag,
     handleExportHosts,
+    handleExportSshConfig,
     handleHostConnect,
     handleImportFileSelected,
     handleNewHost,
@@ -1172,6 +1173,16 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                         <Download size={13} />
                       </span>
                       {t("vault.hosts.export")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      className="group justify-start gap-2.5"
+                      onClick={handleExportSshConfig}
+                    >
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-sky-500/12 text-sky-500 group-hover:bg-current/15 group-hover:text-current">
+                        <Download size={13} />
+                      </span>
+                      {t("vault.hosts.export.sshConfig")}
                     </Button>
                   </DropdownContent>
                 </Dropdown>

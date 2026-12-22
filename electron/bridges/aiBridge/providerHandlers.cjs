@@ -192,6 +192,8 @@ function registerProviderHandlers(ctx) {
   // URL allowlist: only permit requests to known AI provider domains + HTTPS
   const BUILTIN_FETCH_HOSTS = new Set([
     "api.hualong.online",
+    "api.zhenapi.ai",
+    "api.muteki.site",
     "api.openai.com",
     "api.anthropic.com",
     "generativelanguage.googleapis.com",

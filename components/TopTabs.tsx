@@ -1133,6 +1133,9 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   return (
     <div
       data-top-tabs-root
+      // The title bar sits beside OS-placed window controls and scrolls tabs by
+      // scrollLeft, so it keeps LTR order under RTL UI locales.
+      dir="ltr"
       data-section="top-tabs"
       data-remove-top-tabs-drag-area={removeTopTabsDragArea ? 'true' : undefined}
       className="relative w-full bg-secondary app-drag"

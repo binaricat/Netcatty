@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { collectSidePanelPanes, closeSidePanelPane, type SidePanelLayout } from '../../domain/sidePanelLayout';
 import {
   resolveSessionSidePanelAutoOpen,
+  shouldApplyWorkspaceLayoutPresetOnAutoOpen,
   shouldAutoOpenSftpForHost,
 } from '../../domain/terminalSidePanelAutoOpen';
 
@@ -84,6 +85,7 @@ function createStatusChangeHarness(options: {
   if (options.host) {
     sessionHostsMap.set(options.session.id, options.host);
   }
+  let remoteInfoCalls = 0;
   const statusChange = vm.runInNewContext(statusCode, {
     useCallback: (callback: unknown) => callback,
     onUpdateSessionStatus: () => {},
@@ -102,15 +104,19 @@ function createStatusChangeHarness(options: {
     localShellSidePanelAutoOpenTabRef: { current: options.localAutoOpenTab ?? 'scripts' },
     sftpAutoOpenSidebarRef: { current: options.sftpAutoOpenSidebar ?? false },
     resolveSessionSidePanelAutoOpen,
+    shouldApplyWorkspaceLayoutPresetOnAutoOpen,
     shouldAutoOpenSftpForHost,
     hasDefaultLayoutSftpPane: () => options.hasDefaultLayoutSftpPane ?? false,
     applyWorkspaceLayoutPresetForSession: options.applyWorkspaceLayoutPresetForSession ?? (() => false),
     terminalBackend: options.remoteSshVersion !== undefined
       ? {
-        getSessionRemoteInfo: async () => ({
-          success: true,
-          remoteSshVersion: options.remoteSshVersion,
-        }),
+        getSessionRemoteInfo: async () => {
+          remoteInfoCalls += 1;
+          return {
+            success: true,
+            remoteSshVersion: options.remoteSshVersion,
+          };
+        },
       }
       : {},
     setSftpHostSourceSessionForTab: () => {},
@@ -122,6 +128,7 @@ function createStatusChangeHarness(options: {
     statusChange,
     getOpened: () => opened,
     getMounted: () => mounted,
+    getRemoteInfoCalls: () => remoteInfoCalls,
   };
 }
 
@@ -236,4 +243,79 @@ test('host-only browser requests skip hidden and unsupported sessions', () => {
     assert.equal(opened.get(expected), 'browser');
     assert.notEqual(active, 'hidden');
   }
+});
+
+test('saved default workspace layout does not auto-open when side-panel auto-open toggle is off (#4797)', async () => {
+  for (const protocol of ['ssh', 'rdp']) {
+    let presetCalls = 0;
+    const harness = createStatusChangeHarness({
+      session: { id: `${protocol}-1`, hostId: `h-${protocol}`, protocol, hostname: '10.0.0.10', username: 'user' },
+      host: { id: `h-${protocol}`, os: 'linux', distro: 'ubuntu', hostname: '10.0.0.10', username: 'user', label: 'Host' },
+      terminalAutoOpen: false,
+      localAutoOpen: true,
+      sftpAutoOpenSidebar: false,
+      hasDefaultLayoutSftpPane: true,
+      remoteSshVersion: 'SSH-2.0-OpenSSH_9.6',
+      applyWorkspaceLayoutPresetForSession: () => {
+        presetCalls += 1;
+        return true;
+      },
+    });
+    harness.statusChange(`${protocol}-1`, 'connected');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(presetCalls, 0, `${protocol} must not apply saved preset when terminalAutoOpen is false`);
+    assert.equal(harness.getOpened().size, 0);
+    assert.equal(harness.getRemoteInfoCalls(), 0, `${protocol} must skip SSH banner probe when auto-open is off`);
+  }
+
+  // Local shell honors localAutoOpen independently of terminalAutoOpen
+  let localPresetCalls = 0;
+  const localDisabled = createStatusChangeHarness({
+    session: { id: 'local-1', protocol: 'local' },
+    terminalAutoOpen: true,
+    localAutoOpen: false,
+    hasDefaultLayoutSftpPane: true,
+    applyWorkspaceLayoutPresetForSession: () => {
+      localPresetCalls += 1;
+      return true;
+    },
+  });
+  localDisabled.statusChange('local-1', 'connected');
+  assert.equal(localPresetCalls, 0);
+  assert.equal(localDisabled.getOpened().size, 0);
+
+  // When enabled, the saved layout preset still wins over ordinary auto-open
+  let enabledPresetCalls = 0;
+  const enabled = createStatusChangeHarness({
+    session: { id: 'ssh-enabled', hostId: 'h-linux', protocol: 'ssh', hostname: '10.0.0.11', username: 'root' },
+    host: { id: 'h-linux', os: 'linux', distro: 'ubuntu', hostname: '10.0.0.11', username: 'root', label: 'Linux' },
+    terminalAutoOpen: true,
+    terminalAutoOpenTab: 'scripts',
+    hasDefaultLayoutSftpPane: true,
+    remoteSshVersion: 'SSH-2.0-OpenSSH_9.6',
+    applyWorkspaceLayoutPresetForSession: () => {
+      enabledPresetCalls += 1;
+      return true;
+    },
+  });
+  enabled.statusChange('ssh-enabled', 'connected');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(enabled.getRemoteInfoCalls(), 1);
+  assert.equal(enabledPresetCalls, 1);
+
+  // Explicit per-host SFTP opt-in still opens SFTP when terminalAutoOpen is false
+  let explicitPresetCalls = 0;
+  const explicitSftp = createStatusChangeHarness({
+    session: { id: 'ssh-explicit', hostId: 'h-exp', protocol: 'ssh', hostname: '10.0.0.12', username: 'root' },
+    host: { id: 'h-exp', os: 'linux', autoOpenSftpPanel: true, hostname: '10.0.0.12', username: 'root', label: 'Exp' },
+    terminalAutoOpen: false,
+    sftpAutoOpenSidebar: false,
+    applyWorkspaceLayoutPresetForSession: () => {
+      explicitPresetCalls += 1;
+      return true;
+    },
+  });
+  explicitSftp.statusChange('ssh-explicit', 'connected');
+  assert.equal(explicitPresetCalls, 0);
+  assert.equal(explicitSftp.getOpened().get('ssh-explicit'), 'sftp');
 });

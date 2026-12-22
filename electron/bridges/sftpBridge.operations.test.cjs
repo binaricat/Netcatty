@@ -239,6 +239,53 @@ test("session-backed recursive delete preserves a hidden directory name", async 
   assert.deepEqual(calls.realpath, []);
   assert.deepEqual(calls.rmdir, [".cache"]);
 });
+
+test("session-backed listSftp fails fast after sleep disconnects channel and socket (#4783)", async () => {
+  const { EventEmitter } = require("node:events");
+  let readdirCalled = false;
+  let reopenCalled = false;
+  const channel = Object.assign(new EventEmitter(), {
+    readable: true,
+    outgoing: { state: "open" },
+    readdir() {
+      readdirCalled = true;
+    },
+    stat(_p, cb) { cb(null, {}); },
+    mkdir(_p, cb) { cb(null); },
+    unlink(_p, cb) { cb(null); },
+  });
+  const connection = {
+    _sock: { destroyed: false },
+    sftp(callback) {
+      if (sftpClients.size === 0) {
+        callback(null, channel);
+        return;
+      }
+      reopenCalled = true;
+    },
+  };
+  const sftpClients = new Map();
+  sftpBridge.init({
+    electronModule: {},
+    sessions: new Map([["session-sleep", { conn: connection }]]),
+    sftpClients,
+  });
+  const opened = await sftpBridge.openSftpForSession(null, { sessionId: "session-sleep" });
+
+  // Simulate post-sleep SSH transport closure before the user clicks a folder.
+  channel.readable = false;
+  channel.outgoing.state = "closed";
+  connection._sock.destroyed = true;
+  channel.emit("close");
+
+  assert.equal(sftpClients.get(opened.sftpId).sftp, null);
+  await assert.rejects(
+    sftpBridge.listSftp(null, { sftpId: opened.sftpId, path: "/var" }),
+    /SFTP session lost/i,
+  );
+  assert.equal(readdirCalled, false);
+  assert.equal(reopenCalled, false);
+});
 }
 
 // --- merged from sftpBridge.readLimit.test.cjs ---

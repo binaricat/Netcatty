@@ -29,7 +29,7 @@ const NETCATTY_MCP_NAME = "netcatty-remote-hosts";
 const GROK_ABORT_GRACE_MS = 1_500;
 const MAX_GROK_STDERR_CHARS = 64 * 1024;
 const MAX_GROK_MODEL_STDOUT_CHARS = 1024 * 1024;
-const MAX_GROK_LINE_BYTES = 10 * 1024 * 1024;
+const MAX_GROK_LINE_BYTES = 32 * 1024 * 1024;
 const GROK_REASONING_EFFORTS = new Set([
   "none",
   "minimal",

@@ -260,7 +260,7 @@ const SftpBreadcrumbInner: React.FC<SftpBreadcrumbProps> = ({
     return (
         <Tooltip>
             <TooltipTrigger asChild>
-                <div className="flex w-full min-w-0 items-center gap-1 text-xs text-muted-foreground cursor-default">
+                <div dir="ltr" className="flex w-full min-w-0 items-center gap-1 text-xs text-muted-foreground cursor-default">
                     <div className="flex items-center gap-1 shrink-0">
                         <Tooltip>
                             <TooltipTrigger asChild>

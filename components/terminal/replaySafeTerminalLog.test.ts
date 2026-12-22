@@ -319,6 +319,15 @@ test("non-clear cursor and color controls are preserved", () => {
   assert.equal(createReplaySafeTerminalLog(input), input);
 });
 
+test("post-clear character edits shift cells without moving the cursor", () => {
+  const render = (body: string) => createReplaySafeTerminalLog("\x1b[2J\x1b[H" + body).trimEnd();
+  assert.equal(render("abcde\x1b[2G\x1b[2PX"), "aXe");
+  assert.equal(render("abe\x1b[3G\x1b[2@cd"), "abcde");
+  assert.equal(render("a界b\x1b[2G\x1b[P"), "a b");
+  assert.equal(render("a界b\x1b[3G\x1b[@"), "a   b");
+  assert.equal(render("abc\x1b[2G\x1b[1 @"), "abc");
+});
+
 test("Windows ConPTY ED + CUP redraws preserve visual layout and clear history", () => {
   const prompt = "administrator@WIN-HOST C:\\Users\\Administrator>";
   const conptyStream = [

@@ -1,0 +1,253 @@
+diff --git a/crates/ironrdp-connector/src/connection.rs b/crates/ironrdp-connector/src/connection.rs
+index 3e1329c..21a1eed 100644
+--- a/crates/ironrdp-connector/src/connection.rs
++++ b/crates/ironrdp-connector/src/connection.rs
+@@ -1534,7 +1534,7 @@ fn advance_licensing_exchange(
+ 
+ impl Sequence for ClientConnector {
+     fn next_pdu_hint(&self) -> Option<&dyn PduHint> {
+-        match &self.state {
++        let hint: Option<&dyn PduHint> = match &self.state {
+             ClientConnectorState::Consumed => None,
+             ClientConnectorState::ConnectionInitiationSendRequest => None,
+             ClientConnectorState::ConnectionInitiationWaitConfirm { .. } => Some(&ironrdp_pdu::X224_HINT),
+@@ -1576,7 +1576,16 @@ impl Sequence for ClientConnector {
+                 connection_activation, ..
+             } => connection_activation.next_pdu_hint(),
+             ClientConnectorState::Connected { .. } | ClientConnectorState::Redirected { .. } => None,
++        };
++
++        // Once Standard RDP Security encryption is active, accept Fast-Path frames as
++        // well as X.224 frames so Framed::read_by_hint never silently drops an early
++        // encrypted Fast-Path frame before step() can decrypt it and advance the cipher.
++        if self.standard_rdp_security.is_some() && !self.entra_auth && hint.is_some() {
++            return Some(&ironrdp_pdu::RDP_HINT);
+         }
++
++        hint
+     }
+ 
+     fn state(&self) -> &dyn State {
+@@ -1602,6 +1611,14 @@ impl Sequence for ClientConnector {
+             input
+         };
+ 
++        // Discard any early Fast-Path Output frames received before connection
++        // finalization completes (after decrypting them above so RC4/FIPS stream
++        // state and packet counters stay synchronized with the server).
++        if was_encrypted_before && !plain_input.is_empty() && (plain_input[0] & 0x03) == 0x00 {
++            debug!("Discarding early Fast-Path frame during Standard RDP connection sequence");
++            return Ok(Written::Nothing);
++        }
++
+         let output_start = output.filled().len();
+         let written = self.step_inner(plain_input, received_at, output)?;
+ 
+@@ -3197,5 +3214,52 @@ mod tests {
+         let hdr = decode::<BasicSecurityHeader>(&ci_req.user_data[..4]).unwrap();
+         assert!(hdr.flags.contains(BasicSecurityHeaderFlags::INFO_PKT));
+         assert!(hdr.flags.contains(BasicSecurityHeaderFlags::ENCRYPT));
++
++        // 8. Advance into LicensingExchange (next_pdu_hint is Some) and verify that
++        //    once Standard RDP Security is active, next_pdu_hint() matches Fast-Path
++        //    frames (RDP_HINT) and step() decrypts/discards early Fast-Path frames
++        //    without advancing or corrupting connector state.
++        buf.clear();
++        connector.step_no_input(&mut buf).expect("advance past ConnectTimeAutoDetection");
++        assert_eq!(connector.state.name(), "LicensingExchange");
++
++        let fp_body = [0x01u8, 0x02, 0x03, 0x04];
++        let fp_hdr = ironrdp_pdu::fast_path::FastPathHeader::new(
++            ironrdp_pdu::fast_path::EncryptionFlags::empty(),
++            fp_body.len(),
++        );
++        let mut plain_fp = ironrdp_core::encode_vec(&fp_hdr).expect("encode FastPathHeader");
++        plain_fp.extend_from_slice(&fp_body);
++
++        let hint = connector.next_pdu_hint().expect("LicensingExchange expects a PDU");
++        assert_eq!(
++            hint.find_size(&plain_fp).expect("find_size on FastPath"),
++            Some((true, plain_fp.len())),
++            "Standard RDP connector must accept Fast-Path frames via RDP_HINT"
++        );
++
++        buf.clear();
++        let written = connector
++            .step(&plain_fp, None, &mut buf)
++            .expect("early Fast-Path frame must be discarded cleanly");
++        assert!(written.is_nothing());
++        assert_eq!(connector.state.name(), "LicensingExchange");
++
++        // An encrypted Fast-Path frame with an invalid MAC must fail decryption inside
++        // step(), proving early Fast-Path frames are decrypted (not silently skipped).
++        let enc_fp_hdr = ironrdp_pdu::fast_path::FastPathHeader::new(
++            ironrdp_pdu::fast_path::EncryptionFlags::ENCRYPTED,
++            12,
++        );
++        let mut bad_enc_fp = ironrdp_core::encode_vec(&enc_fp_hdr).expect("encode encrypted FastPathHeader");
++        bad_enc_fp.extend_from_slice(&[0xDEu8; 12]);
++        buf.clear();
++        let err = connector
++            .step(&bad_enc_fp, None, &mut buf)
++            .expect_err("encrypted early Fast-Path with bogus MAC must be decrypted and rejected");
++        assert!(
++            format!("{err}").contains("StandardRdpSecurity"),
++            "expected StandardRdpSecurity decrypt error, got: {err}"
++        );
+     }
+ }
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 5d9e83c..0fc74c7 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -815,7 +815,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             })
+             .transpose()?;
+ 
+-        let (mut connection_result, ws) = connect(ConnectParams {
++        let (mut connection_result, ws, rdp_leftover) = connect(ConnectParams {
+             ws,
+             config,
+             proxy_auth_token: auth_token,
+@@ -888,6 +888,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+ 
+             input_events_rx: RefCell::new(Some(input_events_rx)),
+             rdp_reader: RefCell::new(Some(rdp_reader)),
++            rdp_reader_leftover: RefCell::new(Some(rdp_leftover)),
+             connection_result: RefCell::new(Some(connection_result)),
+             standard_rdp_decryptor: RefCell::new(Some(standard_rdp_decryptor)),
+             clipboard: RefCell::new(Some(clipboard)),
+@@ -1058,6 +1059,7 @@ pub(crate) struct Session {
+     connection_result: RefCell<Option<connector::ConnectionResult>>,
+     standard_rdp_decryptor: RefCell<Option<Option<StandardRdpDecryptor>>>,
+     rdp_reader: RefCell<Option<ReadHalf<WebSocket>>>,
++    rdp_reader_leftover: RefCell<Option<ironrdp_futures::bytes::BytesMut>>,
+     clipboard: RefCell<Option<Option<WasmClipboard>>>,
+     printer: RefCell<Option<Option<WasmPrinter>>>,
+ }
+@@ -1258,7 +1260,13 @@ impl iron_remote_desktop::Session for Session {
+         let mut clipboard = self.clipboard.borrow_mut().take().expect("run called only once");
+         let mut wasm_printer = self.printer.borrow_mut().take().expect("run called only once");
+ 
+-        let mut framed = ironrdp_futures::LocalFuturesFramed::new(rdp_reader);
++        let rdp_reader_leftover = self
++            .rdp_reader_leftover
++            .borrow_mut()
++            .take()
++            .unwrap_or_default();
++
++        let mut framed = ironrdp_futures::LocalFuturesFramed::new_with_leftover(rdp_reader, rdp_reader_leftover);
+ 
+         debug!("Initialize canvas");
+ 
+@@ -2870,7 +2878,7 @@ async fn connect(
+         camera_channels,
+         legacy_graphics,
+     }: ConnectParams,
+-) -> Result<(connector::ConnectionResult, WebSocket), IronError> {
++) -> Result<(connector::ConnectionResult, WebSocket, ironrdp_futures::bytes::BytesMut), IronError> {
+     let mut framed = ironrdp_futures::LocalFuturesFramed::new(ws);
+ 
+     // In web browser environments, we do not have an easy access to the local address of the socket.
+@@ -2964,9 +2972,19 @@ async fn connect(
+     .await?
+     .into_connected()?;
+ 
+-    let ws = framed.into_inner_no_leftover();
++    // Preserve any bytes already read into `framed`'s buffer behind Font Map (for
++    // example, initial desktop updates pipelined by xrdp in the same TCP burst)
++    // so Session::run() starts aligned on the next frame boundary and keeps any
++    // Standard RDP stream cipher synchronized.
++    let (ws, leftover) = handoff_connect_framed(framed);
+ 
+-    Ok((connection_result, ws))
++    Ok((connection_result, ws, leftover))
++}
++
++fn handoff_connect_framed<S>(
++    framed: ironrdp_futures::LocalFuturesFramed<S>,
++) -> (S, ironrdp_futures::bytes::BytesMut) {
++    framed.into_inner()
+ }
+ 
+ struct RDCleanPathConnectParams {
+@@ -4280,6 +4298,79 @@ mod tests {
+         assert!(enqueue_lock_key_sync(&input_events_tx, false, false, true, false).is_err());
+     }
+ 
++    #[test]
++    fn connect_handoff_preserves_pipelined_leftover_bytes_for_session_run() {
++        use ironrdp::pdu::fast_path::{EncryptionFlags, FastPathHeader};
++        use ironrdp::pdu::X224_HINT;
++
++        // Simulate a server (such as xrdp) sending a finalization X.224 TPKT frame
++        // (e.g. Font Map, 26 bytes) immediately followed by a >1024-byte Fast-Path
++        // Output PDU whose byte at stream offset 1024 is 0xFB (251).
++        let mut x224_finalization_pdu = vec![0x03, 0x00, 0x00, 0x1a];
++        x224_finalization_pdu.resize(26, 0xAA);
++
++        let fp_payload_len = 1200usize;
++        let fp_header = FastPathHeader::new(EncryptionFlags::ENCRYPTED, fp_payload_len);
++        let mut fp_frame = ironrdp_core::encode_vec(&fp_header).expect("encode FastPathHeader");
++        let fp_header_len = fp_frame.len();
++        let mut fp_payload = vec![0x11u8; fp_payload_len];
++        // Place 0xFB (251) at exact stream offset 1024 (the first byte of the second
++        // 1024-byte LocalFuturesStream::read chunk).
++        let offset_in_fp_payload = 1024 - x224_finalization_pdu.len() - fp_header_len;
++        fp_payload[offset_in_fp_payload] = 0xFB;
++        fp_frame.extend_from_slice(&fp_payload);
++
++        let mut wire = Vec::with_capacity(x224_finalization_pdu.len() + fp_frame.len());
++        wire.extend_from_slice(&x224_finalization_pdu);
++        wire.extend_from_slice(&fp_frame);
++
++        // 1. Handing off WITH leftover (fixed path) reads the complete Fast-Path frame cleanly.
++        let mut connect_framed = ironrdp_futures::LocalFuturesFramed::new(Cursor::new(wire.clone()));
++        let first = connect_framed
++            .read_by_hint(&X224_HINT)
++            .now_or_never()
++            .expect("in-memory read_by_hint ready")
++            .expect("read finalization X.224 PDU");
++        assert_eq!(first.as_ref(), x224_finalization_pdu.as_slice());
++
++        let (stream, leftover) = handoff_connect_framed(connect_framed);
++        assert_eq!(
++            leftover.len(),
++            1024 - x224_finalization_pdu.len(),
++            "LocalFuturesStream::read buffers the 1024-byte chunk prefix of the pipelined frame"
++        );
++
++        let mut run_framed = ironrdp_futures::LocalFuturesFramed::new_with_leftover(stream, leftover);
++        let (action, second) = run_framed
++            .read_pdu()
++            .now_or_never()
++            .expect("in-memory read_pdu ready")
++            .expect("Session::run must decode the pipelined Fast-Path frame using preserved leftover");
++        assert_eq!(action, Action::FastPath);
++        assert_eq!(second.as_ref(), fp_frame.as_slice());
++
++        // 2. Contrast: dropping leftover (old into_inner_no_leftover bug) causes Session::run
++        //    to start mid-frame at byte 1024 (0xFB) and fail with `[TPKT version] unsupported version (251)`.
++        let mut broken_connect = ironrdp_futures::LocalFuturesFramed::new(Cursor::new(wire));
++        let _ = broken_connect
++            .read_by_hint(&X224_HINT)
++            .now_or_never()
++            .expect("ready")
++            .expect("first PDU");
++        let (broken_stream, _dropped_leftover) = broken_connect.into_inner();
++        let mut broken_run = ironrdp_futures::LocalFuturesFramed::new(broken_stream);
++        let err = broken_run
++            .read_pdu()
++            .now_or_never()
++            .expect("ready")
++            .expect_err("dropping leftover must desync framing at byte 1024 (0xFB)");
++        let err_msg = format!("{err}");
++        assert!(
++            err_msg.contains("unsupported version (251)"),
++            "expected TPKT version 251 error, got: {err_msg}"
++        );
++    }
++
+     #[cfg(target_arch = "wasm32")]
+     #[wasm_bindgen_test::wasm_bindgen_test]
+     fn the_camera_h264_extension_sets_the_flag() {

@@ -182,6 +182,7 @@ export interface StepEndEvent extends AgentEventBase {
   promptTokens: number;
   cachedPromptTokens?: number;
   completionTokens: number;
+  contextDeltaTokens?: number;
   totalTokens: number;
 }
 
@@ -217,6 +218,10 @@ export interface ContextPrepareResult {
   messages: import('ai').ModelMessage[];
   didAdjust: boolean;
   trace?: CompactionTrace;
+  /** 纳入摘要的前缀消息数。 */
+  compactedCount?: number;
+  /** 修复工具消息时是否改变了原始消息序列。 */
+  integrityAdjusted?: boolean;
 }
 
 export interface ExternalBridgeHistoryMessage {

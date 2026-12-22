@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import type { UserTitleApproval } from "../../domain/aiSessionTitle";
 import test from "node:test";
 import React from "react";
 
 import type { AISession } from "../../infrastructure/ai/types.ts";
+import type { TitleRegenerationProgress } from "../../application/state/titleRegenerationFeedback.ts";
 import { getLoadedLocaleMessages, loadLocaleMessages } from "../../application/i18n/messages.ts";
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment } from "../test-support/renderReactDom.tsx";
 
@@ -53,7 +55,8 @@ function baseProps() {
     onRename: undefined as ((_sessionId: string, _title: string) => void) | undefined,
     onDelete: (_sessionId: string) => {},
     onDeleteMany: undefined as ((_ids: string[]) => void) | undefined,
-    onRegenerateTitle: undefined as ((_sessionId: string) => void) | undefined,
+    onRegenerateTitles: undefined as ((_ids: string[], _approvals?: ReadonlyMap<string, UserTitleApproval>) => void) | undefined,
+    titleRegenerationProgress: undefined as ReadonlyMap<string, TitleRegenerationProgress> | undefined,
     onExport: (_sessionId: string) => {},
   };
 }
@@ -72,6 +75,33 @@ async function renderManager(dom: ReturnType<typeof installDomEnvironment>, prop
   );
   return renderer;
 }
+
+test("a finished rename run keeps its counts and retries only the failed rows", async () => {
+  const dom = installDomEnvironment();
+  const restoreGlobals = installRadixGlobals(dom);
+  try {
+    const props = baseProps();
+    props.sessions = [makeSession({ id: 'ok' }), makeSession({ id: 'failed' }), makeSession({ id: 'skip' })];
+    props.titleRegenerationProgress = new Map([
+      ['ok', { state: 'updated' }],
+      ['failed', { state: 'failed', reason: 'rateLimited' }],
+      ['skip', { state: 'skipped', reason: 'changed' }],
+    ]);
+    const requests: string[][] = [];
+    props.onRegenerateTitles = (ids) => { requests.push(ids); };
+    const renderer = await renderManager(dom, props);
+    const summary = renderer.container.querySelector('[data-section="ai-title-regeneration-summary"]')!;
+    assert.match(summary.textContent ?? '', /3\/3 processed/);
+    assert.match(summary.textContent ?? '', /1 renamed.*1 skipped.*1 failed/);
+    assert.match(renderer.container.querySelector('[data-title-regeneration-state="failed"]')?.textContent ?? '', /Provider rate limit/);
+    await dispatchDomEvent(summary.querySelector('button')!, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(requests, [['failed']]);
+    await renderer.unmount();
+  } finally {
+    restoreGlobals();
+    dom.cleanup();
+  }
+});
 
 const rows = (renderer: { container: HTMLElement }) =>
   Array.from(renderer.container.querySelectorAll<HTMLElement>('[data-session-id]'));
@@ -578,14 +608,18 @@ test("selection mode is triggered from the drawer overflow menu, confirms bulk d
 
     const props = baseProps();
     props.sessions = [
-      makeSession({ id: "s-a", title: "A" }),
+      makeSession({ id: "s-a", title: "A", userTitleUpdatedAt: 42 }),
       makeSession({ id: "s-b", title: "B" }),
     ];
     const deletedMany: string[][] = [];
     const regenerated: string[] = [];
+    const approvals = new Map<string, UserTitleApproval>();
     const activated: string[] = [];
     props.onDeleteMany = (ids) => deletedMany.push(ids);
-    props.onRegenerateTitle = (id) => regenerated.push(id);
+    props.onRegenerateTitles = (ids, passedApprovals) => {
+      regenerated.push(...ids);
+      passedApprovals?.forEach((approval, id) => approvals.set(id, approval));
+    };
     props.onSelect = (id) => activated.push(id);
 
     await renderer.render(
@@ -701,7 +735,19 @@ test("selection mode is triggered from the drawer overflow menu, confirms bulk d
     ).find((b) => b.textContent?.includes(t("ai.chat.managerRegenerateTitle")));
     assert.ok(bulkRegen, "bulk regenerate button present");
     await dispatchDomEvent(bulkRegen, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(regenerated, [], "a selected user title blocks the batch until confirmation");
+    const titleDialogButton = (label: string) => [...dom.document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(button => button.textContent?.trim() === label);
+    const cancelTitle = titleDialogButton(t("common.cancel"));
+    assert.ok(cancelTitle);
+    await dispatchDomEvent(cancelTitle, new dom.window.MouseEvent("click", { bubbles: true }));
+    assert.deepEqual(regenerated, [], "cancelling never reaches the model");
+    await dispatchDomEvent(bulkRegen, new dom.window.MouseEvent("click", { bubbles: true }));
+    const confirmTitle = titleDialogButton(t("ai.chat.managerConfirmProtectedProceed"));
+    assert.ok(confirmTitle);
+    await dispatchDomEvent(confirmTitle, new dom.window.MouseEvent("click", { bubbles: true }));
     assert.deepEqual(regenerated.sort(), ["s-a", "s-b"]);
+    assert.deepEqual([...approvals], [["s-a", { title: "A", userTitleUpdatedAt: 42 }]]);
 
     // Bulk delete is confirm-gated.
     const bulkDelete = Array.from(

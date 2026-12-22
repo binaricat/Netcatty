@@ -117,11 +117,19 @@ function getAppIconVariant() {
   return currentVariant;
 }
 
-function createNativeImage(nativeImage, iconPath) {
+// AppKit keeps a rasterized copy of the Dock icon sized pointSize x backingScale.
+// Declaring the PNG as @2x keeps every source pixel while quartering that copy
+// on Retina displays (32 MiB -> 8 MiB for a 1024px icon).
+const MAC_DOCK_ICON_SCALE_FACTOR = 2;
+
+function createNativeImage(nativeImage, iconPath, options) {
   if (!nativeImage || !iconPath || !fs.existsSync(iconPath)) return null;
   try {
     // Read from disk so regenerated assets at the same path refresh immediately.
-    return nativeImage.createFromBuffer(fs.readFileSync(iconPath));
+    const buffer = fs.readFileSync(iconPath);
+    return options
+      ? nativeImage.createFromBuffer(buffer, options)
+      : nativeImage.createFromBuffer(buffer);
   } catch {
     try {
       return nativeImage.createFromPath(iconPath);
@@ -165,7 +173,9 @@ function applyAppIconVariant(variant, context) {
 
   if (isMac && app?.dock?.setIcon && nativeImage) {
     try {
-      const dockImage = createNativeImage(nativeImage, iconPath);
+      const dockImage = createNativeImage(nativeImage, iconPath, {
+        scaleFactor: MAC_DOCK_ICON_SCALE_FACTOR,
+      });
       if (dockImage) {
         app.dock.setIcon(dockImage);
       }

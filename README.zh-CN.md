@@ -69,6 +69,28 @@
       HuaLongAI（华龙算力）是一家稳定、高效的 API 中转服务商，主营 Codex、DeepSeek 与 Claude 系列模型，100% 官方源直供、不掺假、高可用，平均 SLA 高于 99.2%；计费透明，Token 级账单可逐笔核验，支持企业合同与发票，<a href="https://netcatty.hualong-ai.com/" target="_blank">点击此处注册赠送 2$ 专属使用额度</a>
     </td>
   </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">
+        <img src="docs/assets/sponsors/zhenapi-card.png" alt="真API ZhenAPI" width="175" />
+      </a>
+    </td>
+    <td>
+      感谢 <strong>真API（ZhenAPI）</strong> 赞助本项目！<br />
+      真API（ZhenAPI）是一家企业级大模型 API 中转平台，一站接入 Claude、Codex/GPT、Gemini、Grok 与 DeepSeek 全系满血模型；GPT 低至 0.7 折、Claude 1.4 折起，官方价同屏对照、原版不掺水；零日志不存代码、报错零扣费、余额永不过期，支持企业合同与正规普票，<a href="https://zhenapi.ai/p/netcatty" target="_blank">点击此处注册领 ¥5 专属体验金（进群再领 ¥3）</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">
+        <img src="docs/assets/sponsors/marucode-card.png" alt="MaruCode 企业级 API" width="175" />
+      </a>
+    </td>
+    <td>
+      感谢 <strong>MaruCode API</strong> 赞助本项目！<br />
+      MaruCode 是一家偶尔做做慈善的小破站 API，自营号池，已运营半年有余，<strong>本站不搞充值营销套路</strong>，主要提供 Codex（GPT 6.3 Astra Sol 等）、Claude（Claude Fable 5.2、Opus 5.5 等）、GPT Image 2.6 等主流模型，<strong>支持 WebSocket 协议</strong>，明码标价（Codex 0.045x、Claude 0.25x），实时汇率，支持 Model 指纹检测，欢迎学校、企业、工作室及个人对接，<a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">点击此处注册</a>
+    </td>
+  </tr>
 </table>
 
 ---
@@ -280,6 +302,7 @@ Netcatty 正在申请 SignPath Foundation 开源项目计划。申请通过后�
 Windows 发布文件将使用 **Free code signing provided by SignPath.io, certificate by SignPath Foundation**。
 详情见[代码签名政策](CODE_SIGNING_POLICY.md)和[隐私政策](PRIVACY.md)。申请和接入完成前，
 Windows 发布文件可能仍未签名。
+Windows 11 的智能应用控制可能会阻止未签名的安装程序或更新。如果 Windows 提示已阻止运行，请先查看系统通知和[发布说明](https://github.com/binaricat/Netcatty/releases)，再决定是否重试。
 
 > **Windows 便携数据：** 退出 Netcatty，在 `Netcatty.exe`（zip 版）或便携版启动文件旁创建名为 `data` 的文件夹。下次启动后，Netcatty 会把数据保存在这里。已保存的密码和私钥仍受创建它们的 Windows 用户保护；将该文件夹移到其他电脑或 Windows 用户后，需要重新输入这些敏感信息。
 

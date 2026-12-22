@@ -1,3 +1,20 @@
+import type { TransferTask } from "../../../domain/models";
+
+export function expectedDirectoryReplaceStage(parent: Pick<TransferTask, "id" | "targetPath">): string {
+  const safeId = String(parent.id).replace(/[^A-Za-z0-9_-]/g, "_");
+  return `${parent.targetPath}.netcatty-${safeId}.part`;
+}
+
+// Missing SFTP sessions route cleanup to the local filesystem. Never infer
+// local ownership just because a remote pane is no longer connected.
+export function getDirectoryCleanupPath(task: TransferTask, targetSftpId?: string): string | undefined {
+  if (!task.isDirectory || !task.stagedTargetPath || !task.targetPath || !task.id) return undefined;
+  if (task.stagedTargetPath !== expectedDirectoryReplaceStage(task)) return undefined;
+  const local = task.targetIsLocal ?? (task.targetConnectionId === "local");
+  if (targetSftpId) return local ? undefined : task.stagedTargetPath;
+  return local && !task.targetHostId && !task.targetConnectionKey ? task.stagedTargetPath : undefined;
+}
+
 export const DIRECTORY_REPLACE_BACKUP_DELETE_ATTEMPTS = 3;
 
 export function isMissingDirectoryReplacePathError(error: unknown): boolean {

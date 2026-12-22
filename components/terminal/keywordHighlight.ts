@@ -73,11 +73,21 @@ const CM_MASK = 0x3000000;
 const CM_RGB = 0x3000000;
 const MAX_PLUGIN_HIGHLIGHT_SCAN_CHARS = 4_096;
 const MAX_PLUGIN_HIGHLIGHT_MATCHES_PER_WRITE = 256;
-const RECOLOR_SLICE_LINES = 32;
+const MAX_HIGHLIGHT_SCAN_CHARS = 8_192;
+const MAX_HIGHLIGHT_MATCHES_PER_PATTERN = 256;
 const RECOLOR_SLICE_BUDGET_MS = 4;
+const SCROLL_RECOLOR_DEBOUNCE_MS = 16;
 const BULK_WRITE_LINE_BREAKS = 8;
-const MAX_LOGICAL_LINE_ROWS = 128;
+const MAX_LOGICAL_LINE_ROWS = 64;
 const ABSOLUTE_ROW_CONTROL_RE = /(?:\x1b\[|\x9b)\d*(?:(?:;\d*)?[Hf]|d)/; // eslint-disable-line no-control-regex
+
+const isPrintableAscii = (text: string): boolean => {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+};
 
 /**
  * Fast 53-bit fingerprint (21-bit length + 32-bit FNV-1a, safe integer, zero
@@ -173,9 +183,16 @@ const collectMatches = (
 ): HighlightMatch[] => {
   const matches: HighlightMatch[] = [];
   let pluginMatchCount = 0;
+  const builtinScanText = text.length > MAX_HIGHLIGHT_SCAN_CHARS
+    ? text.slice(0, MAX_HIGHLIGHT_SCAN_CHARS)
+    : text;
+  const pluginScanText = text.length > MAX_PLUGIN_HIGHLIGHT_SCAN_CHARS
+    ? text.slice(0, MAX_PLUGIN_HIGHLIGHT_SCAN_CHARS)
+    : text;
   for (const pattern of patterns) {
     if (pattern.plugin && pluginMatchCount >= MAX_PLUGIN_HIGHLIGHT_MATCHES_PER_WRITE) continue;
-    const scanText = pattern.plugin ? text.slice(0, MAX_PLUGIN_HIGHLIGHT_SCAN_CHARS) : text;
+    const scanText = pattern.plugin ? pluginScanText : builtinScanText;
+    let patternMatchCount = 0;
     pattern.visit(scanText, (start, length) => {
       if (length <= 0) return;
       matches.push({
@@ -184,9 +201,12 @@ const collectMatches = (
         priority: pattern.priority,
         rgb: pattern.rgb,
       });
-      if (!pattern.plugin) return;
-      pluginMatchCount += 1;
-      return pluginMatchCount < MAX_PLUGIN_HIGHLIGHT_MATCHES_PER_WRITE;
+      if (pattern.plugin) {
+        pluginMatchCount += 1;
+        return pluginMatchCount < MAX_PLUGIN_HIGHLIGHT_MATCHES_PER_WRITE;
+      }
+      patternMatchCount += 1;
+      return patternMatchCount < MAX_HIGHLIGHT_MATCHES_PER_PATTERN;
     });
   }
   if (matches.length === 0) return matches;
@@ -204,7 +224,14 @@ const collectMatches = (
   return accepted;
 };
 
-const yieldToRenderer = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const yieldToRenderer = (): Promise<void> => {
+  const scheduler = (globalThis as typeof globalThis & {
+    scheduler?: { postTask?: (task: () => void, options: { priority: "background" }) => Promise<void> };
+  }).scheduler;
+  // 低优先级续跑历史高亮，给输入、绘制和已到期的定时器留出执行机会。
+  return scheduler?.postTask?.(() => {}, { priority: "background" })
+    ?? new Promise((resolve) => setTimeout(resolve, 0));
+};
 
 const trailingIncompleteCsi = (controls: string): string => {
   const escapeCsi = controls.lastIndexOf("\x1b[");
@@ -251,12 +278,12 @@ export class KeywordHighlighter implements IDisposable {
   private catchUpRunning = false;
   private catchUpGeneration = 0;
   private ruleGeneration = 0;
+  private scrollRecolorTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly coloredGeneration = new WeakMap<InternalBufferLine, number>();
   private lastViewportY = 0;
   private lastBaseY = 0;
   private hasOutput = false;
   private absoluteControlTail = "";
-  private absoluteOriginControlTail = "";
   private absoluteOriginMode: boolean | null = false;
   private absoluteActiveBuffer: "normal" | "alternate" | null = "normal";
   private absoluteNormalSavedOriginMode: boolean | null = false;
@@ -312,7 +339,7 @@ export class KeywordHighlighter implements IDisposable {
           return;
         }
         if (this.isOutputDrivenScroll()) return;
-        this.recolorVisible();
+        this.scheduleScrollRecolor();
       }),
       term.buffer.onBufferChange(() => {
         if (this.term.buffer.active.type !== "normal") return;
@@ -331,6 +358,7 @@ export class KeywordHighlighter implements IDisposable {
     this.enabled = enabled;
     this.compiledPatterns = compilePatterns(this.rules, this.enabled);
     if (!this.hasOutput) return;
+    this.cancelScrollRecolor();
     if (this.catchUpTimer !== null) {
       clearTimeout(this.catchUpTimer);
       this.catchUpTimer = null;
@@ -390,6 +418,7 @@ export class KeywordHighlighter implements IDisposable {
     if (patchedTerm.__netcattyKeywordHighlighter === this) {
       delete patchedTerm.__netcattyKeywordHighlighter;
     }
+    this.cancelScrollRecolor();
     if (this.catchUpTimer !== null) clearTimeout(this.catchUpTimer);
     this.catchUpTimer = null;
     this.resolveCatchUp?.();
@@ -401,7 +430,6 @@ export class KeywordHighlighter implements IDisposable {
 
   private invalidateAbsoluteControlTracking(): void {
     this.absoluteControlTail = "";
-    this.absoluteOriginControlTail = "";
     this.absoluteOriginMode = null;
     this.absoluteActiveBuffer = null;
     this.absoluteNormalSavedOriginMode = null;
@@ -410,7 +438,8 @@ export class KeywordHighlighter implements IDisposable {
 
   private readonly write: XTerm["write"] = (data, callback) => {
     if (this.disposed) return this.originalWrite(data, callback);
-    const startedOnNormal = this.term.buffer.active.type === "normal";
+    const buffer = this.term.buffer.active;
+    const startedOnNormal = buffer.type === "normal";
     if (this.compiledPatterns.length === 0 && !this.hasPendingCatchUp()) {
       if (startedOnNormal) this.hasOutput = true;
       // Bypassing DECOM/CSI tracking while highlighting is inactive means
@@ -420,52 +449,31 @@ export class KeywordHighlighter implements IDisposable {
       return this.originalWrite(data, callback);
     }
     this.hasOutput = startedOnNormal || this.hasOutput;
-    const originModeNeedsSafety = this.trackAbsoluteOriginMode(data);
     const absoluteControls = this.collectAbsoluteControls(data);
-    const startBaseY = this.term.buffer.active.baseY;
-    const startY = startBaseY + this.term.buffer.active.cursorY;
-    const bypass = !startedOnNormal || this.shouldBypassWrite(data);
-    // Freeze in-frame eligibility at entry: the pressure window is a rolling
-    // sample, and by the time this write's callback runs (xterm parses in a
-    // macrotask while backlogged) later chunks may have aged it below the
-    // threshold. Re-checking inside the callback would let a write that took
-    // the flood path repaint the viewport anyway, defeating the deferred path.
-    // Pane visibility is the exception: it can flip while this write is still
-    // in flight (pane/page shown between entry and callback), so it is
-    // re-evaluated live in the callback below instead of frozen here.
-    const colorDuringBypass = bypass && this.mayColorViewportDuringBypass(data);
-    if (bypass) {
-      if (startedOnNormal && (this.enabled || this.compiledPatterns.length > 0 || this.hasPendingCatchUp())) {
-        const hasAbsoluteRowControl = absoluteControls !== null
-          && ABSOLUTE_ROW_CONTROL_RE.test(absoluteControls);
-        this.markCatchUp(hasAbsoluteRowControl ? Math.min(startY, startBaseY) : startY);
+    const originModeNeedsSafety = absoluteControls !== null && this.trackAbsoluteOriginMode(absoluteControls);
+    const startBaseY = buffer.baseY;
+    const startY = startBaseY + buffer.cursorY;
+
+    // 写入时确定是否延后高亮，解析回调只检查可能变化的可见性和缓冲区。
+    const deferHighlight = this.options.shouldBypassHighlight?.()
+      || typeof data !== "string"
+      || shouldDegradeTerminalKeywordHighlight(this.term, data);
+    if (!startedOnNormal || deferHighlight || this.isBulkWrite(data)) {
+      const colorViewport = !deferHighlight && !isTerminalReplayWrite(this.term);
+      if (startedOnNormal) {
+        const absoluteRow = absoluteControls !== null && ABSOLUTE_ROW_CONTROL_RE.test(absoluteControls);
+        this.markCatchUp(absoluteRow ? startBaseY : startY);
         this.scheduleCatchUp();
+        if (!colorViewport) return this.originalWrite(data, callback);
       }
       return this.originalWrite(data, () => {
-        // Bulk writes skip per-write coloring so xterm can keep painting the
-        // flood, but the viewport itself must not sit uncolored until the
-        // catch-up timer fires (#3271). Recolor the visible rows here, inside
-        // the write callback: xterm parses in a macrotask and renders in the
-        // next rAF, so these colors land in the same frame as the text. The
-        // cost is O(viewport rows × rules), independent of chunk size, and
-        // true rate/long-line floods keep the fully deferred path. Rows that
-        // scrolled past the viewport stay with the deferred catch-up.
-        if (
-          this.term.buffer.active.type === "normal"
-          && this.compiledPatterns.length > 0
-          && colorDuringBypass
-          // Visibility may have changed since this write started (hidden pane
-          // shown before the async xterm parse finished): the entry snapshot
-          // only froze the flood/rate decision, so check the live state here.
-          && !isTerminalOutputInBackground(this.term)
-          // Appended logs should not add another repaint while reading history.
-          // Scroll/reveal handlers retain their existing recoloring behavior.
-          && this.term.buffer.active.viewportY === this.term.buffer.active.baseY
-        ) {
-          this.recolorVisible();
-        }
-        if (this.term.buffer.active.type === "normal" && !startedOnNormal) {
-          if (this.enabled || this.compiledPatterns.length > 0) {
+        const active = this.term.buffer.active;
+        if (!this.disposed && active.type === "normal" && this.compiledPatterns.length > 0) {
+          // 普通批量日志随首帧上色，回看历史时避免刷新未变动的视口。
+          if (colorViewport && !isTerminalOutputInBackground(this.term) && active.viewportY === active.baseY) {
+            this.recolorVisible();
+          }
+          if (!startedOnNormal) {
             this.markCatchUp(0);
             this.scheduleCatchUp();
           }
@@ -599,24 +607,7 @@ export class KeywordHighlighter implements IDisposable {
     });
   };
 
-  private trackAbsoluteOriginMode(data: string | Uint8Array): boolean {
-    if (typeof data !== "string") {
-      this.absoluteOriginControlTail = "";
-      this.absoluteOriginMode = null;
-      this.absoluteActiveBuffer = null;
-      this.absoluteNormalSavedOriginMode = null;
-      this.absoluteAlternateSavedOriginMode = null;
-      return true;
-    }
-    if (
-      this.absoluteOriginControlTail.length === 0
-      && !data.includes("\x1b")
-      && !data.includes("\x9b")
-    ) {
-      return this.absoluteOriginMode !== false;
-    }
-    const controls = this.absoluteOriginControlTail + data;
-    this.absoluteOriginControlTail = trailingIncompleteCsi(controls);
+  private trackAbsoluteOriginMode(controls: string): boolean {
     const saveOriginMode = () => {
       if (this.absoluteActiveBuffer === "normal") {
         this.absoluteNormalSavedOriginMode = this.absoluteOriginMode;
@@ -634,11 +625,9 @@ export class KeywordHighlighter implements IDisposable {
           ? this.absoluteAlternateSavedOriginMode
           : null;
     };
-    const originModeControls = [
-      ...controls.matchAll(
-        /\x1bc|\x1b[78]|(?:\x1b\[|\x9b)(?:!p|[\d;]*[su]|\?[\d;]*[hl])/g, // eslint-disable-line no-control-regex
-      ),
-    ];
+    const originModeControls = controls.matchAll(
+      /\x1bc|\x1b[78]|(?:\x1b\[|\x9b)(?:!p|[\d;]*[su]|\?[\d;]*[hl])/g, // eslint-disable-line no-control-regex
+    );
     let originModeNeedsSafety = this.absoluteOriginMode !== false;
     for (const match of originModeControls) {
       const control = match[0];
@@ -685,7 +674,7 @@ export class KeywordHighlighter implements IDisposable {
 
   private collectAbsoluteControls(data: string | Uint8Array): string | null {
     if (typeof data !== "string") {
-      this.absoluteControlTail = "";
+      this.invalidateAbsoluteControlTracking();
       return null;
     }
     if (
@@ -733,7 +722,6 @@ export class KeywordHighlighter implements IDisposable {
     this.cancelCatchUp();
     this.hasOutput = false;
     this.absoluteControlTail = "";
-    this.absoluteOriginControlTail = "";
     this.absoluteOriginMode = false;
     this.absoluteActiveBuffer = "normal";
     this.absoluteNormalSavedOriginMode = false;
@@ -764,37 +752,12 @@ export class KeywordHighlighter implements IDisposable {
     return result;
   };
 
-  private shouldBypassWrite(data: string | Uint8Array): boolean {
-    if (this.options.shouldBypassHighlight?.()) return true;
-    if (typeof data !== "string") return true;
-    if (shouldDegradeTerminalKeywordHighlight(this.term, data)) return true;
-    return this.countNewlines(data) >= BULK_WRITE_LINE_BREAKS;
-  }
-
-  /**
-   * Streaming logs usually trip only the bulk line-break heuristic (coalesced
-   * PTY ticks), which is cheap to color in-frame: rematching the visible
-   * viewport costs O(viewport rows × rules) per write, independent of chunk
-   * size. Rate/long-line floods and explicit full-bypass requests keep the
-   * deferred catch-up so xterm keeps painting the dump smoothly.
-   *
-   * This is the frozen flood/rate decision only: pane visibility is evaluated
-   * live in the write callback (`isTerminalOutputInBackground`) because it can
-   * flip between write entry and the asynchronous callback.
-   */
-  private mayColorViewportDuringBypass(data: string | Uint8Array): boolean {
-    if (this.options.shouldBypassHighlight?.()) return false;
-    if (typeof data !== "string" || isTerminalReplayWrite(this.term)) return false;
-    return !shouldDegradeTerminalKeywordHighlight(this.term, data);
-  }
-
-  private countNewlines(data: string): number {
-    let count = 0;
-    for (let index = 0; index < data.length; index += 1) {
-      if (data.charCodeAt(index) !== 10) continue;
-      count += 1;
+  private isBulkWrite(data: string): boolean {
+    let breaks = 0;
+    for (let index = data.indexOf("\n"); index !== -1; index = data.indexOf("\n", index + 1)) {
+      if (++breaks >= BULK_WRITE_LINE_BREAKS) return true;
     }
-    return count;
+    return false;
   }
 
   private rememberScrollPosition(): void {
@@ -882,7 +845,30 @@ export class KeywordHighlighter implements IDisposable {
     arm();
   }
 
+  private cancelScrollRecolor(): void {
+    if (this.scrollRecolorTimer !== null) {
+      clearTimeout(this.scrollRecolorTimer);
+      this.scrollRecolorTimer = null;
+    }
+  }
+
+  private scheduleScrollRecolor(): void {
+    if (this.disposed) return;
+    this.cancelScrollRecolor();
+    const timer = setTimeout(() => {
+      this.scrollRecolorTimer = null;
+      if (this.disposed || !this.hasPendingCatchUp()) return;
+      // A running slice may have colored these rows without painting them.
+      this.recolorVisible(!this.catchUpRunning);
+    }, SCROLL_RECOLOR_DEBOUNCE_MS);
+    if (typeof timer === "object" && "unref" in timer && typeof timer.unref === "function") {
+      timer.unref();
+    }
+    this.scrollRecolorTimer = timer;
+  }
+
   private cancelCatchUp(): void {
+    this.cancelScrollRecolor();
     if (this.catchUpTimer !== null) clearTimeout(this.catchUpTimer);
     this.catchUpTimer = null;
     this.catchUpDueAt = 0;
@@ -907,33 +893,28 @@ export class KeywordHighlighter implements IDisposable {
     let pausedOnAlternate = false;
     try {
       let nextY = Math.max(0, this.resolveCatchUpY() ?? 0);
-      let turnStarted = performance.now();
       while (!this.disposed && generation === this.catchUpGeneration) {
         const buffer = this.term.buffer.active;
         if (buffer.type !== "normal") {
           pausedOnAlternate = true;
           break;
         }
-        if (nextY >= buffer.length) {
-          this.catchUpFrom = null;
-          this.replaceCatchUpMarker(null);
-          break;
+        if (nextY < buffer.length) {
+          nextY = this.recolorRange(nextY, buffer.length - 1, false, false, {
+            deadline: performance.now() + RECOLOR_SLICE_BUDGET_MS,
+          });
         }
-        const sliceEnd = Math.min(buffer.length - 1, nextY + RECOLOR_SLICE_LINES - 1);
-        this.recolorRange(nextY, sliceEnd, false, false);
-        nextY = sliceEnd + 1;
         if (nextY >= buffer.length) {
           this.catchUpFrom = null;
           this.replaceCatchUpMarker(null);
           break;
         }
         this.catchUpFrom = nextY;
-        if (performance.now() - turnStarted >= RECOLOR_SLICE_BUDGET_MS) {
-          this.replaceCatchUpMarker(nextY);
-          await yieldToRenderer();
-          turnStarted = performance.now();
-          nextY = Math.max(0, this.resolveCatchUpY() ?? nextY);
-        }
+        this.replaceCatchUpMarker(nextY);
+        await yieldToRenderer();
+        // 新一轮大量输出已经排定追赶任务，保留标记等输出停稳。
+        if (this.catchUpTimer !== null) break;
+        nextY = Math.max(0, this.resolveCatchUpY() ?? nextY);
       }
     } finally {
       this.catchUpRunning = false;
@@ -943,6 +924,7 @@ export class KeywordHighlighter implements IDisposable {
         this.resolveCatchUp = null;
       } else if (this.resolveCatchUpY() === null) {
         this.catchUpCounted = false;
+        this.cancelScrollRecolor();
         this.recolorVisible();
         this.resolveCatchUp?.();
         this.resolveCatchUp = null;
@@ -950,92 +932,138 @@ export class KeywordHighlighter implements IDisposable {
         this.resolveCatchUp?.();
         this.resolveCatchUp = null;
       } else if (generation === this.catchUpGeneration) {
-        this.scheduleCatchUp();
+        if (this.catchUpTimer === null) this.scheduleCatchUp();
       } else {
         void this.runCatchUp();
       }
     }
   }
 
-  private recolorVisible(): void {
+  private recolorVisible(onlyRefreshIfChanged = false): void {
     const buffer = this.term.buffer.active;
     if (buffer.type !== "normal") return;
     const start = buffer.viewportY;
     const end = Math.min(buffer.length - 1, start + this.term.rows - 1);
-    this.recolorRange(start, end, true, false);
+    this.recolorRange(start, end, true, false, { onlyRefreshIfChanged });
   }
 
-  private recolorRange(startY: number, endY: number, refresh: boolean, force: boolean): void {
+  /** 返回下一行，超时后可从完整逻辑行边界继续。 */
+  private recolorRange(
+    startY: number,
+    endY: number,
+    refresh: boolean,
+    force: boolean,
+    options?: { deadline?: number; onlyRefreshIfChanged?: boolean },
+  ): number {
     const buffer = this.term.buffer.active;
-    if (buffer.type !== "normal") return;
     const first = Math.max(0, Math.min(startY, endY));
     const last = Math.min(buffer.length - 1, Math.max(startY, endY));
-    if (last < first) return;
+    if (buffer.type !== "normal" || last < first) return first;
+
+    // 超过扫描上限的换行尾部没有可匹配的前缀，不随滚动反复回扫。
     let y = first;
-    for (let walked = 0; y > 0 && buffer.getLine(y)?.isWrapped && walked < MAX_LOGICAL_LINE_ROWS; walked += 1) {
-      y -= 1;
-    }
+    const earliest = Math.max(0, first - MAX_LOGICAL_LINE_ROWS + 1);
+    while (y > earliest && buffer.getLine(y)?.isWrapped) y--;
+    if (y > 0 && buffer.getLine(y)?.isWrapped) y = first;
+
     let paintedStart = Number.POSITIVE_INFINITY;
     let paintedEnd = -1;
     while (y <= last) {
-      const bounds = this.logicalLineBounds(y);
-      if (!bounds) {
-        y += 1;
+      if (y > first && options?.deadline !== undefined && performance.now() >= options.deadline) break;
+      const line = buffer.getLine(y);
+      if (!line) {
+        y++;
         continue;
       }
-      this.recolorLogicalBounds(bounds.startY, bounds.endY, force);
-      paintedStart = Math.min(paintedStart, bounds.startY);
-      paintedEnd = Math.max(paintedEnd, bounds.endY);
-      y = bounds.endY + 1;
+      const start = y;
+      let changed: boolean;
+      if (y > 0 && line.isWrapped) {
+        changed = this.restorePhysicalLine(y, buffer);
+      } else {
+        while (
+          y + 1 < buffer.length
+          && y - start + 1 < MAX_LOGICAL_LINE_ROWS
+          && buffer.getLine(y + 1)?.isWrapped
+        ) y++;
+        changed = this.recolorLogicalBounds(start, y, force);
+      }
+      if (refresh && (changed || !options?.onlyRefreshIfChanged)) {
+        paintedStart = Math.min(paintedStart, start);
+        paintedEnd = y;
+      }
+      y++;
     }
-    if (refresh && paintedEnd >= paintedStart) this.refreshAbsolute(paintedStart, paintedEnd);
-  }
-
-  private logicalLineBounds(startY: number): { startY: number; endY: number } | null {
-    const buffer = this.term.buffer.active;
-    if (!buffer.getLine(startY)) return null;
-    let first = startY;
-    let last = startY;
-    while (
-      last + 1 < buffer.length
-      && buffer.getLine(last + 1)?.isWrapped
-      && last - first + 1 < MAX_LOGICAL_LINE_ROWS
-    ) {
-      last += 1;
-    }
-    return { startY: first, endY: last };
+    if (paintedEnd >= paintedStart) this.refreshAbsolute(paintedStart, paintedEnd);
+    return y;
   }
 
   private readLogicalLineFingerprints(startY: number, endY: number): {
     rowFingerprints: number[];
     fastText: string;
+    asciiRowStarts: number[] | null;
   } {
     const buffer = this.term.buffer.active;
     const rowFingerprints: number[] = [];
     let fastText = "";
+    let asciiRowStarts: number[] | null = [];
     for (let y = startY; y <= endY; y += 1) {
-      const raw = buffer.getLine(y)?.translateToString(false) ?? "";
+      const line = buffer.getLine(y);
+      const raw = line?.translateToString(false) ?? "";
       rowFingerprints.push(hashRowFingerprint(raw));
+      if (asciiRowStarts !== null) {
+        if (line && raw.length === line.length && isPrintableAscii(raw)) {
+          asciiRowStarts.push(fastText.length);
+        } else {
+          asciiRowStarts = null;
+        }
+      }
       fastText += y === endY ? raw.trimEnd() : raw;
     }
-    return { rowFingerprints, fastText };
+    return { rowFingerprints, fastText, asciiRowStarts };
   }
 
-  private recolorLogicalBounds(startY: number, endY: number, force: boolean): void {
-    if (!force && this.logicalLineIsCurrent(startY, endY)) return;
-    for (let y = startY; y <= endY; y += 1) this.restorePhysicalLine(y);
+  private applyAsciiMatches(
+    startY: number,
+    rowStarts: readonly number[],
+    matches: readonly HighlightMatch[],
+  ): void {
+    // 匹配按文本顺序排列且互不重叠，跨行时只需向前移动一次。
+    let row = 0;
+    for (const match of matches) {
+      while (row + 1 < rowStarts.length && rowStarts[row + 1] <= match.start) row++;
+      let offset = match.start;
+      while (offset < match.end) {
+        const end = Math.min(match.end, rowStarts[row + 1] ?? match.end);
+        this.colorPhysicalRange(startY + row, offset - rowStarts[row], end - rowStarts[row], match.rgb);
+        offset = end;
+        if (offset < match.end) row++;
+      }
+    }
+  }
+
+  private recolorLogicalBounds(startY: number, endY: number, force: boolean): boolean {
+    if (!force && this.logicalLineIsCurrent(startY, endY)) return false;
+    let hadHighlights = false;
+    for (let y = startY; y <= endY; y += 1) {
+      if (this.restorePhysicalLine(y)) hadHighlights = true;
+    }
     if (this.compiledPatterns.length === 0) {
       this.stampLogicalLine(startY, endY);
-      return;
+      return hadHighlights;
     }
-    const { rowFingerprints, fastText } = this.readLogicalLineFingerprints(startY, endY);
+    const { rowFingerprints, fastText, asciiRowStarts } = this.readLogicalLineFingerprints(startY, endY);
     const fastMatches = collectMatches(fastText, this.compiledPatterns);
     if (fastMatches.length === 0) {
       this.stampLogicalLine(startY, endY, rowFingerprints);
-      return;
+      return hadHighlights;
+    }
+    if (asciiRowStarts !== null) {
+      this.applyAsciiMatches(startY, asciiRowStarts, fastMatches);
+      this.stampLogicalLine(startY, endY, rowFingerprints);
+      return true;
     }
     const logical = this.readLogicalLine(startY, endY);
-    if (!logical) return;
+    if (!logical) return hadHighlights;
     // Reuse fastMatches directly when readPluginTerminalBufferText produces
     // identical text (exact UTF-16 offset parity); only rescan on divergence.
     const matches = logical.text === fastText
@@ -1062,6 +1090,7 @@ export class KeywordHighlighter implements IDisposable {
       this.colorPhysicalRange(lastCell.y, 0, lastCell.x + 1, match.rgb);
     }
     this.stampLogicalLine(startY, endY, rowFingerprints);
+    return hadHighlights || matches.length > 0;
   }
 
   private logicalLineIsCurrent(startY: number, endY: number): boolean {
@@ -1207,12 +1236,13 @@ export class KeywordHighlighter implements IDisposable {
     }
   }
 
-  private restorePhysicalLine(y: number, buffer = this.term.buffer.active): void {
+  private restorePhysicalLine(y: number, buffer = this.term.buffer.active): boolean {
     const publicLine = buffer.getLine(y);
     const internal = getInternalLine(publicLine);
-    if (!internal) return;
+    if (!internal) return false;
     const originals = this.originals.get(internal);
-    if (!originals) return;
+    if (!originals) return false;
+    const hadHighlights = originals.count > 0;
     this.coloredGeneration.delete(internal);
     const { cells, count } = originals;
     for (let i = 0; i < count; i += 1) {
@@ -1224,6 +1254,7 @@ export class KeywordHighlighter implements IDisposable {
       internal._data[dataIndex + CELL_FG] = cells[base + 1];
     }
     this.originals.delete(internal);
+    return hadHighlights;
   }
 
   private restoreBuffer(): void {

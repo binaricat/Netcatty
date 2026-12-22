@@ -180,8 +180,20 @@ export async function softPauseTransfer(
   // task.lifecycleEpoch — that field tracks main-process bridge epochs for ingest.
   const pauseEpoch = bumpTransferControlEpoch(taskId);
   latchTransferPauseTree(taskId, childIds);
+  let parked = false;
   for (const id of [taskId, ...childIds]) {
-    try { globalSftpTransferScheduler.pause(id); } catch { /* best-effort */ }
+    try {
+      if (globalSftpTransferScheduler.pause(id) && id === taskId) parked = true;
+    } catch { /* best-effort */ }
+  }
+  // A scheduler-owned file has no backend stream yet. A missing IPC target
+  // would be mistaken for a dead stream and release the job on the next slot.
+  if (parked && !task.isDirectory && childIds.length === 0) {
+    host.setTasks(paintTreeStatus(host.getTasks(), taskId, "paused", {
+      reconnectRequired: false,
+      pauseUnavailableReason: undefined,
+    }));
+    return "paused";
   }
 
   const immediateStatus = "pausing" as const;
@@ -527,8 +539,21 @@ export async function softResumeTransfer(
   // Supersede in-flight soft-drain / pauseWatch only — not a bridge lifecycle stamp.
   const resumeEpoch = bumpTransferControlEpoch(taskId);
   releaseTransferPauseTree(taskId, releaseIds);
+  let requeued = false;
   for (const id of [taskId, ...releaseIds]) {
-    try { globalSftpTransferScheduler.resume(id); } catch { /* best-effort */ }
+    try {
+      if (globalSftpTransferScheduler.resume(id) && id === taskId) requeued = true;
+    } catch { /* best-effort */ }
+  }
+  // resume() schedules admission asynchronously. Clear stale epochs before
+  // the new stream can publish its first progress event.
+  if (requeued && !task.isDirectory && childIds.length === 0) {
+    host.setTasks(paintTreeStatus(host.getTasks(), taskId, "queued", {
+      reconnectRequired: false,
+      pauseUnavailableReason: undefined,
+      error: undefined,
+    }, null));
+    return { handled: true };
   }
 
   let bridge: TransferControlBridge | undefined;

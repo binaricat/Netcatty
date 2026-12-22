@@ -6,6 +6,7 @@ import type { Terminal as XTerm } from "@xterm/xterm";
 import {
   MAX_WRITE_QUEUE_ITEMS,
   abortTerminalWriteQueue,
+  advanceTerminalWriteQueueWithinBudget,
   enqueueTerminalWrite,
   flushTerminalWriteQueueBypassingTimers,
   getTerminalWriteQueueDepth,
@@ -177,7 +178,9 @@ test("abortTerminalWriteQueue cancels remaining merged writes while one is in fl
   assert.deepEqual(dropped, [MAX_WRITE_QUEUE_ITEMS * 10]);
 });
 
-test("aborted yield timers do not clear a replacement write queue", async () => {
+test("aborted yield timers do not clear a replacement write queue", async (t) => {
+  let now = 1;
+  t.mock.method(performance, "now", () => now);
   const term = createFakeTerm();
   const order: string[] = [];
   let releaseReplacement: (() => void) | null = null;
@@ -209,6 +212,8 @@ test("aborted yield timers do not clear a replacement write queue", async () => 
   });
 
   assert.deepEqual(order, ["old-0", "replacement-active"]);
+  // 等待上一轮异步写入超过 10 毫秒，后续分片仍可在当前回调中启动。
+  now += 30;
   releaseReplacement?.();
   assert.deepEqual(order, ["old-0", "replacement-active", "replacement-pending"]);
 });
@@ -406,4 +411,27 @@ test("abortTerminalWriteQueue reports ingress accounting instead of display sche
   abortTerminalWriteQueue(term);
 
   assert.deepEqual(dropped, [80]);
+});
+
+test("advanceTerminalWriteQueueWithinBudget stops at byte budget and preserves yield timers", async () => {
+  const term = createFakeTerm();
+  const order: number[] = [];
+
+  for (let index = 0; index < 5; index += 1) {
+    enqueueTerminalWrite(
+      term,
+      64 * 1024,
+      (done) => {
+        order.push(index);
+        done();
+      },
+      { deferStart: true, yieldAfter: true },
+    );
+  }
+
+  assert.equal(advanceTerminalWriteQueueWithinBudget(term, 128 * 1024, 1_000), true);
+  assert.deepEqual(order, [0, 1]);
+
+  await waitForQueuedWrites(4);
+  assert.deepEqual(order, [0, 1, 2, 3, 4]);
 });

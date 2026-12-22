@@ -659,6 +659,7 @@ function TerminalPopupPageInner({
               accentMode={settings.accentMode}
               customAccent={settings.customAccent}
               terminalSettings={settings.terminalSettings}
+              sshDebugLogEnabled={settings.sshDebugLogsEnabled}
               shellType={config.sourceSession.shellType}
               vaultInitializedOverride={vaultInitialized}
               disableTerminalFontZoom={settings.disableTerminalFontZoom}

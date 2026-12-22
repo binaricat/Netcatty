@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { netcattyBridge } from "../../infrastructure/services/netcattyBridge";
 
 export type ApplicationInfo = {
@@ -11,6 +11,14 @@ export type SshAgentStatus = {
   running: boolean;
   startupType: string | null;
   error: string | null;
+};
+
+type SshAgentQuery = {
+  identityAgent?: string;
+  agentForwarding?: boolean;
+  hostname?: string;
+  port?: number;
+  username?: string;
 };
 
 export const useApplicationBackend = () => {
@@ -33,13 +41,7 @@ export const useApplicationBackend = () => {
     return info ?? null;
   }, []);
 
-  const checkSshAgent = useCallback(async (options?: {
-    identityAgent?: string;
-    agentForwarding?: boolean;
-    hostname?: string;
-    port?: number;
-    username?: string;
-  }): Promise<SshAgentStatus | null> => {
+  const checkSshAgent = useCallback(async (options?: SshAgentQuery): Promise<SshAgentStatus | null> => {
     const bridge = netcattyBridge.get();
     const status = await bridge?.checkSshAgent?.(options);
     return status ?? null;
@@ -47,3 +49,27 @@ export const useApplicationBackend = () => {
 
   return { openExternal, getApplicationInfo, checkSshAgent };
 };
+
+export function useSshAgentStatus(query: SshAgentQuery | null): SshAgentStatus | null {
+  const { checkSshAgent } = useApplicationBackend();
+  const [status, setStatus] = useState<SshAgentStatus | null>(null);
+  const enabled = query !== null;
+  const { identityAgent, agentForwarding, hostname, port, username } = query ?? {};
+
+  useEffect(() => {
+    setStatus(null);
+    if (!enabled) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const result = await checkSshAgent({ identityAgent, agentForwarding, hostname, port, username })
+        .catch(() => null);
+      if (!cancelled) setStatus(result);
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [agentForwarding, checkSshAgent, enabled, hostname, identityAgent, port, username]);
+
+  return status;
+}

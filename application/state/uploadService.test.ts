@@ -497,6 +497,139 @@ test("cancelling while a pathless file is being staged aborts before stream tran
   assert.equal(results.some((result) => result.cancelled), true);
 });
 
+test("cancelling while a pathless file's content is being checked does not stage it", async () => {
+  const controller = new UploadController();
+  let readStarted: () => void = () => {};
+  const reading = new Promise<void>((resolve) => { readStarted = resolve; });
+  let finishRead: () => void = () => {};
+  const file = new File(["large payload"], "large.bin");
+  file.slice = () => ({
+    arrayBuffer: () => {
+      readStarted();
+      return new Promise<ArrayBuffer>((resolve) => { finishRead = () => resolve(new ArrayBuffer(1)); });
+    },
+  }) as Blob;
+  let stagedFiles = 0;
+  let streamTransfers = 0;
+  const uploading = uploadEntriesDirect(
+    [{ file, relativePath: "large.bin", isDirectory: false }],
+    {
+      targetPath: "/target",
+      sftpId: "sftp-1",
+      isLocal: false,
+      bridge: {
+        mkdirSftp: async () => {},
+        stageUploadFile: async () => {
+          stagedFiles += 1;
+          return "/netcatty-temp/large.bin";
+        },
+        cancelStagedUploadFile: async () => {},
+        deleteTempFile: async () => {},
+        cancelTransfer: async () => {},
+        startStreamTransfer: async (payload) => {
+          streamTransfers += 1;
+          return { transferId: payload.transferId };
+        },
+      },
+      joinPath: (base, name) => `${base}/${name}`,
+    },
+    controller,
+  );
+  await reading;
+  await controller.cancel();
+  finishRead();
+  const results = await uploading;
+  assert.equal(stagedFiles, 0);
+  assert.equal(streamTransfers, 0);
+  assert.equal(results.some((result) => result.cancelled), true);
+});
+
+function installGetPathForFile(t: TestContext, getPathForFile: (file: File) => string | undefined) {
+  const previousWindow = globalThis.window;
+  const previousNetcatty = previousWindow?.netcatty;
+  const nextWindow = previousWindow ?? ({} as Window & typeof globalThis);
+  nextWindow.netcatty = { ...previousNetcatty, getPathForFile } as NetcattyBridge;
+  Object.defineProperty(globalThis, "window", { value: nextWindow, writable: true, configurable: true });
+  t.after(() => {
+    if (previousWindow) {
+      previousWindow.netcatty = previousNetcatty;
+    } else {
+      Reflect.deleteProperty(globalThis, "window");
+    }
+  });
+}
+
+test("a file dragged out of an archive fails with a clear message and uploads nothing", async (t) => {
+  // What a WinRAR drop gives on Windows (#4786): only the file name as its
+  // path, size 0, and content that cannot be read.
+  installGetPathForFile(t, (file) => file.name);
+  const notReadable = () => new DOMException("The requested file could not be read", "NotReadableError");
+  const file = new File([], "index.html");
+  Object.defineProperty(file, "arrayBuffer", { value: async () => { throw notReadable(); } });
+  Object.defineProperty(file, "stream", {
+    value: () => new ReadableStream({ pull: (controller) => controller.error(notReadable()) }),
+  });
+
+  for (const upload of [
+    (config: Parameters<typeof uploadFromFileList>[1]) => uploadFromFileList([file], config),
+    (config: Parameters<typeof uploadFromFileList>[1]) => (
+      uploadFromDataTransfer(createDataTransferWithNullEntries([file]), config)
+    ),
+  ]) {
+    const sourcePaths: string[] = [];
+    let stagedFiles = 0;
+    const results = await upload({
+      targetPath: "/target",
+      sftpId: "sftp-1",
+      isLocal: false,
+      bridge: {
+        mkdirSftp: async () => {},
+        stageUploadFile: async () => {
+          stagedFiles += 1;
+          return "/netcatty-temp/index.html";
+        },
+        deleteTempFile: async () => {},
+        startStreamTransfer: async (payload) => {
+          sourcePaths.push(payload.sourcePath);
+          return { transferId: payload.transferId };
+        },
+      },
+      joinPath: (base, name) => `${base}/${name}`,
+    });
+
+    assert.deepEqual(sourcePaths, []);
+    assert.equal(stagedFiles, 0);
+    assert.equal(results.length, 1);
+    assert.equal(results[0]?.success, false);
+    assert.match(results[0]?.error ?? "", /Cannot read "index\.html".*extract/);
+  }
+});
+
+test("a readable empty file without a local path still uploads", async (t) => {
+  installGetPathForFile(t, () => undefined);
+  const sourcePaths: string[] = [];
+  const file = new File([], "empty.txt");
+
+  const results = await uploadFromFileList([file], {
+    targetPath: "/target",
+    sftpId: "sftp-1",
+    isLocal: false,
+    bridge: {
+      mkdirSftp: async () => {},
+      stageUploadFile: async () => "/netcatty-temp/empty.txt",
+      deleteTempFile: async () => {},
+      startStreamTransfer: async (payload) => {
+        sourcePaths.push(payload.sourcePath);
+        return { transferId: payload.transferId };
+      },
+    },
+    joinPath: (base, name) => `${base}/${name}`,
+  });
+
+  assert.deepEqual(sourcePaths, ["/netcatty-temp/empty.txt"]);
+  assert.deepEqual(results, [{ fileName: "empty.txt", success: true }]);
+});
+
 test("does not replace an existing directory when uploading a same-named file", async () => {
   const file = new File(["local"], "dddd", { lastModified: 1234 });
   const deletedPaths: string[] = [];
