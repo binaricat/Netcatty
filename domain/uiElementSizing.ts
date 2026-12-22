@@ -138,7 +138,7 @@ export function buildUIElementSizingCss(rawSettings: UIElementSizingSettings): s
       `[data-section="top-tabs"] .netcatty-tab .h-4.w-4 {\n  width: ${iconBoxSize}px !important;\n  height: ${iconBoxSize}px !important;\n}`,
       `[data-section="top-tabs"] .netcatty-tab .h-2\\.5.w-2\\.5 {\n  width: ${innerGlyphSize}px !important;\n  height: ${innerGlyphSize}px !important;\n}`,
       `[data-section="top-tabs"] .netcatty-tab > svg,\n[data-section="top-tabs"] .netcatty-tab > div > svg,\n[data-section="top-tabs"] .netcatty-tab [data-tab-icon-slot] > svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
-      `[data-section="top-tabs"] .top-tab-host-tree-toggle-slot[data-visible="true"] {\n  width: ${buttonSize}px !important;\n}`,
+      `:where([data-section="top-tabs"] .top-tab-host-tree-toggle-slot[data-visible="true"]) {\n  width: ${buttonSize}px !important;\n}`,
       `[data-section="top-tabs"] button {\n  height: ${buttonSize}px !important;\n  min-width: ${buttonSize}px !important;\n}`,
       `[data-section="top-tabs"] button svg {\n  width: ${s.topTabIconSize}px !important;\n  height: ${s.topTabIconSize}px !important;\n}`,
       `[data-section="terminal-toolbar"].terminal-topbar {\n  min-height: ${terminalTopbarHeight}px !important;\n  font-size: ${s.topTabFontSize}px !important;\n}`,

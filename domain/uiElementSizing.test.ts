@@ -80,7 +80,9 @@ test('buildUIElementSizingCss automatically expands tab height and toolbar row w
 
 test('only the visible host-tree slot expands to fit the enlarged toggle', () => {
   const css = buildUIElementSizingCss({ ...DEFAULT_UI_ELEMENT_SIZING, topTabHeight: 44, topTabIconSize: 24 });
-  assert.match(css, /top-tab-host-tree-toggle-slot\[data-visible="true"\]\s*\{\s*width: 42px !important;/);
+  // The shipped [data-section="top-tabs-host-tree-toggle"] override must
+  // win with width: 0 !important, even at the largest tab size.
+  assert.match(css, /^:where\(\[data-section="top-tabs"\] \.top-tab-host-tree-toggle-slot\[data-visible="true"\]\)\s*\{\s*width: 42px !important;/m);
   assert.doesNotMatch(css, /top-tab-host-tree-toggle-slot\s*\{/);
 });
 
