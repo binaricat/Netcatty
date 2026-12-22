@@ -37,6 +37,7 @@ export const cattyToolContextSchema = z.object({
   toolOutputStore: z.custom<ToolOutputStore>().optional(),
   toolResultDedup: z.custom<ToolResultDedup>().optional(),
   toolOutputMaxChars: z.number().optional(),
+  contextWindow: z.number().optional(),
 });
 
 export type CattyToolContext = z.infer<typeof cattyToolContextSchema>;

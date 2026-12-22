@@ -323,11 +323,27 @@ class PluginByteStreamService {
     registry.registerRequest("network.stream.upgradeTls", async ({ handleId, servername, allowSelfSigned, caPem }, caller) => {
       const context = await this.authenticate(caller);
       const record = this.get(handleId, context);
+      const signals = [context.signal, record.context.signal].filter(Boolean);
+      const combinedSignal = signals.length > 1
+        ? AbortSignal.any(signals)
+        : signals[0];
+      const upgradeContext = {
+        ...record.context,
+        signal: combinedSignal,
+        assertActive: async () => {
+          await context.assertActive();
+          await record.context.assertActive();
+        },
+        assertCommit: () => {
+          context.assertCommit?.();
+          record.context.assertCommit?.();
+        },
+      };
       return this.broker.upgradeTls(handleId, {
         ...(servername === undefined ? {} : { servername }),
         allowSelfSigned: allowSelfSigned === true,
         ...(caPem === undefined ? {} : { caPem }),
-      }, record.context);
+      }, upgradeContext);
     }, { validateParams: validator("ByteStreamUpgradeTlsRequest"), metadata: { capability: "network.stream", mutating: true, public: true } });
 
     registry.registerRequest("network.stream.attach", async ({ handleId }, caller) => {
@@ -362,6 +378,7 @@ class PluginByteStreamService {
       const record = [...this.records.values()].find((item) => item.inputStreamId === stream.streamId);
       if (!record) return false;
       const context = await this.authenticate(caller);
+      if (record.closing || this.records.get(record.handleId) !== record) return false;
       this.get(record.handleId, context);
       if (record.input || stream.windowBytes !== LIMITS.bufferBytes) throw denied();
       record.input = stream;

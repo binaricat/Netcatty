@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import {
+  notifyTerminalRuntimeChanged,
+  subscribeTerminalRuntimeChange,
+} from "./runtime/terminalRuntimeChange.ts";
 
 import {
   formatTerminalHostInfoBarTitle,
@@ -204,6 +209,89 @@ test("alternate screen watch follows a replacement terminal runtime", (t) => {
   second.term.buffer.active.type = "alternate";
   second.renders[0]();
   assert.deepEqual(seen, [true, false, true]);
+});
+
+test("alternate screen watch uses term.buffer.onBufferChange with zero steady-state polling timers", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const createEventDrivenTerm = (type: "normal" | "alternate") => {
+    const bufferListeners: Array<() => void> = [];
+    let renderSubscriptions = 0;
+    let disposed = 0;
+    const term = {
+      buffer: {
+        active: { type },
+        onBufferChange(callback: () => void) {
+          bufferListeners.push(callback);
+          return { dispose: () => { disposed += 1; } };
+        },
+      },
+      onRender() {
+        renderSubscriptions += 1;
+        return { dispose: () => {} };
+      },
+    };
+    return { term, bufferListeners, getRenderSubscriptions: () => renderSubscriptions, disposeCount: () => disposed };
+  };
+
+  const first = createEventDrivenTerm("normal");
+  const second = createEventDrivenTerm("alternate");
+  const termRef: { current: typeof first.term | null } = { current: null };
+  let getTermCalls = 0;
+  const seen: boolean[] = [];
+
+  const stop = subscribeTerminalAlternateScreenChanges(
+    () => {
+      getTermCalls += 1;
+      return termRef.current;
+    },
+    (active) => { seen.push(active); },
+    { subscribeRuntimeChange: (listener) => subscribeTerminalRuntimeChange(termRef, listener) },
+  );
+  t.after(() => {
+    stop();
+    t.mock.timers.reset();
+  });
+
+  assert.deepEqual(seen, [false]);
+  const callsWhileNull = getTermCalls;
+  t.mock.timers.tick(5_000);
+  assert.equal(getTermCalls, callsWhileNull, "notifier-backed watch must not poll while term is null");
+
+  termRef.current = first.term;
+  notifyTerminalRuntimeChanged(termRef);
+  assert.equal(first.bufferListeners.length, 1);
+  assert.equal(first.getRenderSubscriptions(), 0);
+
+  const callsAfterAttach = getTermCalls;
+  t.mock.timers.tick(10_000);
+  assert.equal(getTermCalls, callsAfterAttach, "event-driven watch must schedule zero steady-state timers");
+
+  first.term.buffer.active.type = "alternate";
+  first.bufferListeners[0]();
+  assert.deepEqual(seen, [false, true]);
+
+  termRef.current = null;
+  notifyTerminalRuntimeChanged(termRef);
+  assert.equal(first.disposeCount(), 1);
+  assert.deepEqual(seen, [false, true, false]);
+  const callsDuringHibernate = getTermCalls;
+  t.mock.timers.tick(5_000);
+  assert.equal(getTermCalls, callsDuringHibernate);
+
+  termRef.current = second.term;
+  notifyTerminalRuntimeChanged(termRef);
+  assert.equal(second.bufferListeners.length, 1);
+  assert.deepEqual(seen, [false, true, false, true]);
+
+  stop();
+  assert.equal(second.disposeCount(), 1);
+});
+
+test("terminal toolbars use gated terminal-toolbar-surface instead of unconditional backdrop-blur-md", () => {
+  const source = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+  assert.match(source, /compactChromeClass\s*=\s*"h-7 rounded-full border terminal-toolbar-surface"/);
+  assert.match(source, /"terminal-topbar terminal-toolbar-surface flex items-center gap-1 py-0\.5 min-w-0"/);
+  assert.doesNotMatch(source, /terminal-topbar[^"\n]*backdrop-blur-md/);
 });
 
 test("selection AI overlay honors the visibility preference", () => {

@@ -185,11 +185,35 @@ export function createTerminalDirectoryController(options: {
       check(signal);
     } finally { confirmationFinished = true; changing = false; }
   }
+  async function sendLocalCommand(command: string, expectedCwd: string, signal: AbortSignal) {
+    ready();
+    check(signal);
+    if (!options.localPosixSessionId || getConfirmedCwd() !== expectedCwd) throw new DirectoryPickerError('unavailable');
+    if (changing) throw new DirectoryPickerError('busy');
+    changing = true;
+    try {
+      const revision = terminalCwdStore.getSessionRevision(options.sessionId);
+      const liveCwd = await bounded(options.io.cwd(), signal);
+      if (!same(liveCwd, expectedCwd)) {
+        const [livePath, expectedPath] = await bounded(Promise.all([
+          options.io.realpath(liveCwd, signal), options.io.realpath(expectedCwd, signal),
+        ]), signal);
+        if (!same(livePath, expectedPath)) throw new DirectoryPickerError('unavailable');
+      }
+      check(signal);
+      ready();
+      if (getConfirmedCwd() !== expectedCwd || terminalCwdStore.getSessionRevision(options.sessionId) !== revision) {
+        throw new DirectoryPickerError('unavailable');
+      }
+      options.io.write(command + '\r');
+    } finally { changing = false; }
+  }
   return {
     target,
     localPosixSessionId: options.localPosixSessionId,
     capabilities,
     getConfirmedCwd,
+    sendLocalCommand,
     subscribeCwd(listener: () => void) {
       const unsubscribe = terminalCwdStore.subscribe(listener);
       cwdListeners.add(listener);

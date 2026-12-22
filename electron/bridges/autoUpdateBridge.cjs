@@ -182,19 +182,23 @@ function setupGlobalListeners() {
       return;
     }
     _isDownloading = false;
-    const errorMsg = err?.message || "Unknown update error";
-    if (_isInstalling) {
-      _isInstalling = false;
-      cancelQuittingForUpdateWatchdog();
-      setQuittingForUpdate(false);
-    }
-    _lastStatus = { ..._lastStatus, status: 'error', error: errorMsg };
-    broadcastToAllWindows("netcatty:update:error", {
-      error: errorMsg,
-    });
+    reportUpdateFailure(err);
   });
 
   console.log("[AutoUpdate] Global listeners registered");
+}
+
+function reportUpdateFailure(err) {
+  const errorMsg = err?.message || "Unknown update error";
+  if (_isInstalling) {
+    _isInstalling = false;
+    cancelQuittingForUpdateWatchdog();
+    setQuittingForUpdate(false);
+  }
+  _lastStatus = { ..._lastStatus, status: 'error', error: errorMsg };
+  broadcastToAllWindows("netcatty:update:error", {
+    error: errorMsg,
+  });
 }
 
 /**
@@ -599,9 +603,8 @@ function registerHandlers(ipcMain) {
       // instead of permanently bypassing close-to-tray + the dirty-editor
       // guard (#1215 review).
       console.error("[AutoUpdate] quitAndInstall failed:", err?.message || err);
-      _isInstalling = false;
-      cancelQuittingForUpdateWatchdog();
-      setQuittingForUpdate(false);
+      // Some updaters emit an error before throwing. Notify each window once.
+      if (_isInstalling) reportUpdateFailure(err);
       return;
     }
 

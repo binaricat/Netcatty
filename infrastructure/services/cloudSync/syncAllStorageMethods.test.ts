@@ -27,6 +27,11 @@ import type {
 } from "../../../domain/sync.ts";
 import { setConvergentSyncLocalConfig } from "../convergentSyncConfig.ts";
 import { saveProviderConnectionImpl } from "./stateAndSecurityMethods.ts";
+import {
+  SYNC_BLOB_IDB_STORE_NAME,
+  resetSyncBlobIdbForTests,
+} from "./syncBlobIdbStorage.ts";
+import { installFakeIndexedDb } from "../../../application/state/testSupport/fakeIndexedDb.ts";
 
 function payload(hostId: string): SyncPayload {
   return payloadWithHosts([hostId]);
@@ -680,6 +685,8 @@ test("commitRemoteInspection does not advance the remote anchor when saving the 
 
 test("saveSyncBase reports storage failures so callers do not advance anchors", async () => {
   const originalWarn = console.warn;
+  resetSyncBlobIdbForTests();
+  const fakeIdb = installFakeIndexedDb({ failOpen: true });
   const manager = {
     state: {
       unlockedKey: {
@@ -691,24 +698,25 @@ test("saveSyncBase reports storage failures so callers do not advance anchors", 
       },
     },
     syncBaseKey: () => "sync-base",
-    saveToStorage: () => {
-      throw new Error("storage full");
-    },
   };
 
   console.warn = () => {};
   try {
     await assert.rejects(
       () => saveSyncBaseImpl.call(manager, payload("cloud"), "github"),
-      /storage full/,
+      /Unable to persist local sync baseline in IndexedDB/,
     );
   } finally {
     console.warn = originalWarn;
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
   }
 });
 
 test("guarded provider saves cannot recreate state cleared during an await", async () => {
   const stored = new Map<string, unknown>();
+  resetSyncBlobIdbForTests();
+  const fakeIdb = installFakeIndexedDb();
   const key = await crypto.subtle.generateKey(
     { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"],
   );
@@ -726,6 +734,9 @@ test("guarded provider saves cannot recreate state cleared during an await", asy
       stored.set(storageKey, value);
       return true;
     },
+    removeFromStorage: (storageKey: string) => {
+      stored.delete(storageKey);
+    },
     createSyncedFileSignature: () => new Promise<string>((resolve) => {
       setImmediate(() => resolve("signature"));
     }),
@@ -739,10 +750,14 @@ test("guarded provider saves cannot recreate state cleared during an await", asy
       providerChanged = true;
       stored.delete("base:github");
       stored.delete("snapshots:github");
+      const idbStore = fakeIdb.db.getOrCreateStore(SYNC_BLOB_IDB_STORE_NAME);
+      idbStore.delete("base:github");
+      idbStore.delete("snapshots:github");
     });
     await assert.rejects(baseSave, /provider changed/);
     assert.equal(stored.has("base:github"), false);
     assert.equal(stored.has("snapshots:github"), false);
+    assert.deepEqual(fakeIdb.db.dumpStore(SYNC_BLOB_IDB_STORE_NAME), []);
 
     providerChanged = false;
     const anchorSave = saveSyncAnchorImpl.call(
@@ -792,6 +807,8 @@ test("guarded provider saves cannot recreate state cleared during an await", asy
     assert.equal(savedConnection.tokens.accessToken, "fresh");
   } finally {
     console.warn = originalWarn;
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
   }
 });
 
@@ -810,6 +827,8 @@ test("saveSyncBase reports a missing local encryption key", async () => {
 
 test("saveSyncBase keeps a bounded encrypted snapshot history before replacing the base", async () => {
   const stored = new Map<string, string>();
+  resetSyncBlobIdbForTests();
+  const fakeIdb = installFakeIndexedDb();
   const key = await crypto.subtle.generateKey(
     { name: "AES-GCM", length: 256 },
     true,
@@ -821,20 +840,27 @@ test("saveSyncBase keeps a bounded encrypted snapshot history before replacing t
     syncSnapshotsKey: (provider?: CloudProvider) => `snapshots-${provider ?? "default"}`,
     saveToStorage: (storageKey: string, value: string) => stored.set(storageKey, value),
     loadFromStorage: (storageKey: string) => stored.get(storageKey),
+    removeFromStorage: (storageKey: string) => stored.delete(storageKey),
   };
 
-  await saveSyncBaseImpl.call(manager, payload("base-0"), "github");
-  for (let i = 1; i <= 7; i += 1) {
-    await saveSyncBaseImpl.call(manager, payload(`base-${i}`), "github");
+  try {
+    await saveSyncBaseImpl.call(manager, payload("base-0"), "github");
+    for (let i = 1; i <= 7; i += 1) {
+      await saveSyncBaseImpl.call(manager, payload(`base-${i}`), "github");
+    }
+
+    const snapshots = await loadSyncSnapshotsImpl.call(manager, "github");
+
+    assert.equal(snapshots.length, 5);
+    assert.deepEqual(
+      snapshots.map((snapshot) => snapshot.payload.hosts[0]?.id),
+      ["base-6", "base-5", "base-4", "base-3", "base-2"],
+    );
+    assert.equal(stored.size, 0);
+  } finally {
+    resetSyncBlobIdbForTests();
+    fakeIdb.restore();
   }
-
-  const snapshots = await loadSyncSnapshotsImpl.call(manager, "github");
-
-  assert.equal(snapshots.length, 5);
-  assert.deepEqual(
-    snapshots.map((snapshot) => snapshot.payload.hosts[0]?.id),
-    ["base-6", "base-5", "base-4", "base-3", "base-2"],
-  );
 });
 
 test("syncAllProviders builds provider-specific sync metadata from each provider base", async () => {

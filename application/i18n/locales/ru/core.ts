@@ -871,6 +871,9 @@ export const ruCoreMessages: Messages = {
   'settings.terminal.sidePanel.autoOpen.desc': 'Автоматически открывать боковую панель после подключения терминала.',
   'settings.terminal.sidePanel.autoOpenPane': 'Боковая панель по умолчанию',
   'settings.terminal.sidePanel.autoOpenPane.desc': 'Выберите, какую панель открывать в первую очередь.',
+  'settings.terminal.sidePanel.defaultLayout': 'Сохранённое расположение по умолчанию',
+  'settings.terminal.sidePanel.defaultLayout.desc': 'Сохранено пользовательское расположение боковой панели по умолчанию для автоматического открытия.',
+  'settings.terminal.sidePanel.clearDefaultLayout': 'Сбросить расположение по умолчанию',
   'settings.terminal.sidePanel.pane.sftp': 'SFTP',
   'settings.terminal.sidePanel.pane.scripts': 'Скрипты',
   'settings.terminal.sidePanel.pane.history': 'История',
@@ -986,6 +989,9 @@ export const ruCoreMessages: Messages = {
     'Выберите, брать ли подсказки истории автодополнения только с текущего хоста или со всех хостов.',
   'settings.terminal.autocomplete.historyScope.host': 'Текущий хост',
   'settings.terminal.autocomplete.historyScope.global': 'Все хосты',
+  'settings.terminal.autocomplete.showSnippets': 'Показывать сниппеты',
+  'settings.terminal.autocomplete.showSnippets.desc':
+    'Включать подходящие сниппеты в список автодополнения. Отключите, если сниппеты вытесняют подсказки команд и истории.',
 
   // Settings > Terminal > Password prompt assist (sudo/su)
   'settings.terminal.section.passwordPromptAssist': 'Подсказки пароля',
@@ -1014,6 +1020,9 @@ export const ruCoreMessages: Messages = {
   'settings.shortcuts.recording': 'Нажмите клавиши...',
   'settings.shortcuts.none': 'Нет',
   'settings.shortcuts.setDisabled': 'Отключить',
+  'settings.shortcuts.addExtra': 'Добавить сочетание',
+  'settings.shortcuts.additional': 'Дополнительное сочетание',
+  'settings.shortcuts.removeExtra': 'Удалить сочетание',
   'settings.shortcuts.category.tabs': 'Вкладки',
   'settings.shortcuts.category.terminal': 'Терминал',
   'settings.shortcuts.category.navigation': 'Навигация',

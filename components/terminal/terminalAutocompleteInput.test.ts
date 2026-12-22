@@ -30,6 +30,7 @@ function createContext(input: string) {
     fastTypingThresholdMs: 40,
     shiftEnterNewlineEnabled: true,
     historyScope: "host",
+    showSnippets: true,
   };
   const context = {
     settingsRef: ref(settings),

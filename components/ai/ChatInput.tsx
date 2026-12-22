@@ -43,7 +43,7 @@ import {
   type UserSkillSlashOption,
 } from '../../infrastructure/ai/quickMessages';
 import { SlashCommandPicker } from './SlashCommandPicker';
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { createPortal } from 'react-dom';
 import type { FormEvent } from 'react';
@@ -101,9 +101,9 @@ export function replaceSlashQueryWithRename(text: string, range: { start: number
 }
 
 function formatContextTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(tokens >= 100_000 ? 0 : 1)}K`;
-  return String(Math.max(0, Math.round(tokens)));
+  if (tokens < 1_000) return String(Math.max(0, Math.round(tokens)));
+  const thousands = Math.round(tokens / 100) / 10;
+  return thousands < 1_000 ? `${thousands}K` : `${Math.round(tokens / 10_000) / 100}M`;
 }
 
 /**
@@ -122,6 +122,7 @@ export interface ProviderSwitcherConfig {
   selectedModelId?: string;
   /** Fires when the user picks a (providerId, modelId) pair. */
   onSelect: (providerId: string, modelId: string, contextWindow?: number) => void;
+  onContextWindow?: (providerId: string, modelId: string, contextWindow: number) => void;
 }
 
 type ComposerHasTextStore = {
@@ -263,6 +264,7 @@ interface ChatInputProps {
   hosts?: Array<{ sessionId: string; hostname: string; label: string; connected: boolean; protocol?: string }>;
   /** Explicit signal that the active tab/scope is a VNC or RDP remote desktop. */
   isRemoteDesktopContext?: boolean;
+  onSendWithGrokMode?: (text: string) => void;
   /** Optional handler invoked when a remote desktop quick prompt chip is clicked. */
   onSendQuickPrompt?: (promptText: string) => void;
   /** Force-show remote desktop quick prompt chips (auto-shown when a remote screen image is attached). */
@@ -342,6 +344,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   hosts = [],
   isRemoteDesktopContext = false,
   onSendQuickPrompt,
+  onSendWithGrokMode,
   showRemoteScreenQuickPrompts,
   notes = [],
   onMentionNote,
@@ -556,7 +559,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   ), []);
 
   const lastValueRevisionRef = useRef(valueRevision);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const revisionChanged = valueRevision !== lastValueRevisionRef.current;
     lastValueRevisionRef.current = valueRevision;
     if (!revisionChanged && value === pushedParentTextRef.current) return;
@@ -578,13 +581,20 @@ const ChatInput: React.FC<ChatInputProps> = ({
     onChange(next);
   }, [onChange, syncHasComposerText]);
 
+  const syncUncommittedComposerText = useCallback(() => {
+    const current = readComposerText();
+    if (current !== pushedParentTextRef.current) {
+      commitComposerText(current);
+    }
+  }, [commitComposerText, readComposerText]);
+
   const parkedRef = useRef(parked);
   useEffect(() => {
     const becameParked = parked && !parkedRef.current;
     parkedRef.current = parked;
     if (!becameParked) return;
-    commitComposerText(readComposerText());
-  }, [commitComposerText, parked, readComposerText]);
+    syncUncommittedComposerText();
+  }, [parked, syncUncommittedComposerText]);
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -1189,7 +1199,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     onSend(promptText);
   }, [commitComposerText, composerDisabled, isStreaming, onSend, onSendQuickPrompt]);
   const contextUsagePercent = contextUsage
-    ? Math.min(100, Math.max(0, (contextUsage.inputTokens / contextUsage.contextWindow) * 100))
+    ? Math.min(100, Math.max(0, (contextUsage.usedTokens / contextUsage.contextWindow) * 100))
     : 0;
   const contextUsageRingColor = contextUsagePercent >= 80
     ? 'stroke-red-400'
@@ -1199,9 +1209,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const contextUsageRingOffset = CONTEXT_USAGE_RING_CIRCUMFERENCE
     * (1 - contextUsagePercent / 100);
   const contextUsageLabel = contextUsage
-    ? `${contextUsage.estimated ? '~' : ''}${t('ai.chat.contextUsage')}`
-      .replace('{used}', formatContextTokens(contextUsage.inputTokens))
-      .replace('{max}', formatContextTokens(contextUsage.contextWindow))
+    ? t('ai.chat.contextUsage', {
+      usage: `${formatContextTokens(contextUsage.usedTokens)} / ${formatContextTokens(contextUsage.contextWindow)}`,
+    })
     : '';
   const chipClassName =
     'inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[10.5px] text-foreground/72';
@@ -1416,7 +1426,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
               setAiComposerComposing(false);
               handleInputChange(e.currentTarget.value);
             }}
-            onBlur={() => commitComposerText(readComposerText())}
+            onBlur={syncUncommittedComposerText}
             onKeyDown={handleTextareaKeyDown}
             placeholder={placeholder || (isStreaming && canSteer ? t('ai.codex.steer.placeholder') : defaultPlaceholder)}
             disabled={composerDisabled}
@@ -1682,6 +1692,22 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     <span className="flex-1 text-foreground/85">{t('ai.chat.menuMentionHost')}</span>
                     {hosts.length > 0 && <ChevronRight size={10} className="text-muted-foreground/50" />}
                   </button>
+                  {onSendWithGrokMode && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={composerDisabled || isStreaming || (!hasTextStore.get() && !hasTerminalSelectionAttachment && !hasImageAttachment)}
+                      onClick={() => {
+                        const text = readComposerText();
+                        closeAllMenus();
+                        onSendWithGrokMode(text);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[12px] hover:bg-muted/30 cursor-pointer whitespace-nowrap disabled:opacity-40"
+                    >
+                      <MessageSquare size={13} className="text-muted-foreground/60" />
+                      {t('ai.grok.chooseModeAndSend')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
@@ -1793,6 +1819,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     onRefreshCatalog={!hasProviderSwitcher ? onRefreshModelCatalog : undefined}
                     allowCustomEntry={allowCustomModelEntry}
                     prefs={modelPrefs}
+                    onContextWindow={providerSwitcher?.onContextWindow}
                     onSelectProviderModel={(providerId, modelId, contextWindow) => {
                       providerSwitcher?.onSelect(providerId, modelId, contextWindow);
                       setModelPrefs(rememberComposerRecentModel(pickerScope, { providerId, modelId }));
@@ -1978,9 +2005,8 @@ function contextUsageEqual(
   if (!prev || !next) return false;
   return (
     prev.sessionId === next.sessionId
-    && prev.inputTokens === next.inputTokens
+    && prev.usedTokens === next.usedTokens
     && prev.contextWindow === next.contextWindow
-    && prev.estimated === next.estimated
   );
 }
 
@@ -2019,6 +2045,7 @@ function chatInputPropsAreEqual(prev: ChatInputProps, next: ChatInputProps): boo
     && prev.onRemoveFile === next.onRemoveFile
     && prev.hosts === next.hosts
     && prev.isRemoteDesktopContext === next.isRemoteDesktopContext
+    && prev.onSendWithGrokMode === next.onSendWithGrokMode
     && prev.onSendQuickPrompt === next.onSendQuickPrompt
     && prev.showRemoteScreenQuickPrompts === next.showRemoteScreenQuickPrompts
     && prev.notes === next.notes

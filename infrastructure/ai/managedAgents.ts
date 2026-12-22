@@ -3,16 +3,17 @@ import { getCommandBasename, isPathLikeCommand } from './shared/pathLikeCommand'
 
 export { isPathLikeCommand, getCommandBasename };
 
-export type ManagedAgentKey = 'codex' | 'claude' | 'copilot' | 'cursor' | 'codebuddy' | 'opencode' | 'grok' | 'mimo';
+export type ManagedAgentKey = 'codex' | 'claude' | 'copilot' | 'agy' | 'cursor' | 'opencode' | 'grok' | 'codebuddy' | 'mimo';
 
 const MANAGED_AGENT_META: Record<ManagedAgentKey, { commandNames: string[]; sdkBackend: string }> = {
   codex: { commandNames: ['codex'], sdkBackend: 'codex' },
   claude: { commandNames: ['claude'], sdkBackend: 'claude' },
   copilot: { commandNames: ['copilot'], sdkBackend: 'copilot' },
+  agy: { commandNames: ['agy'], sdkBackend: 'agy' },
   cursor: { commandNames: ['cursor'], sdkBackend: 'cursor' },
-  codebuddy: { commandNames: ['codebuddy'], sdkBackend: 'codebuddy' },
   opencode: { commandNames: ['opencode'], sdkBackend: 'opencode' },
   grok: { commandNames: ['grok'], sdkBackend: 'grok' },
+  codebuddy: { commandNames: ['codebuddy'], sdkBackend: 'codebuddy' },
   mimo: { commandNames: ['mimo'], sdkBackend: 'mimo' },
 };
 
@@ -22,6 +23,7 @@ export function isSettingsManagedDiscoveredAgent(
   return agent.command === 'codex'
     || agent.command === 'claude'
     || agent.command === 'copilot'
+    || agent.command === 'agy'
     || agent.command === 'cursor'
     || agent.command === 'codebuddy'
     || agent.command === 'opencode'

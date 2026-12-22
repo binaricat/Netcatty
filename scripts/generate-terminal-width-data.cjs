@@ -20,7 +20,7 @@ for (const name of ['fullwidthRanges', 'wideRanges']) {
   output += '];\n\n';
 }
 output += 'module.exports = { fullwidthRanges, wideRanges };\n';
-const target = path.join(__dirname, '../electron/bridges/terminalWidthData.cjs');
+const target = path.join(__dirname, '../domain/terminalWidthData.shared.cjs');
 if (process.argv.includes('--check')) {
   if (fs.readFileSync(target, 'utf8') !== output) throw new Error('Terminal width data is out of date');
 } else fs.writeFileSync(target, output);

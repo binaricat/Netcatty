@@ -45,6 +45,7 @@ export interface ApprovalRequest {
   approvalType?: 'command' | 'file-change' | 'permissions';
   itemId?: string;
   allowSession?: boolean;
+  interactionKind?: 'plan-review';
   target?: { sessionId: string; hostId: string; label: string; hostname: string };
 }
 
@@ -327,7 +328,8 @@ export function resolveApproval(
 
   const finish = (accepted: boolean) => {
     let persistedGrantId: string | undefined;
-    if (approved && accepted && request?.source !== 'codex-app-server' && persistGrants?.length) {
+    if (approved && accepted && request?.source !== 'codex-app-server'
+      && request?.interactionKind !== 'plan-review' && persistGrants?.length) {
       for (const grant of persistGrants) {
         grantPersister?.(grant);
         persistedGrantId = grant.id;
@@ -477,6 +479,7 @@ export function setupMcpApprovalBridge(): () => void {
         chatSessionId?: string;
         target?: ApprovalRequest['target'];
         allowSession?: boolean;
+        interactionKind?: ApprovalRequest['interactionKind'];
       }) => void) => () => void;
       onMcpApprovalCleared?: (cb: (payload: {
         approvalIds: string[];
@@ -495,6 +498,7 @@ export function setupMcpApprovalBridge(): () => void {
       source: 'mcp',
       target: payload.target,
       allowSession: payload.allowSession,
+      interactionKind: payload.interactionKind,
     };
 
     // Store in pendingApprovals so it survives unmount/remount

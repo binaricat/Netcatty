@@ -685,3 +685,121 @@ test("stop by rule id reports cleanup failures and keeps the tunnel retryable", 
     cancelled: true,
   });
 });
+
+test("startPortForward settles pendingDialCoordination when custom bindChannels succeeds without publishing a transport", async (t) => {
+  resetSshTransportRegistryForTests({ defaultIdleTtlMs: 0 });
+  t.after(() => resetSshTransportRegistryForTests({ defaultIdleTtlMs: 0 }));
+
+  const ssh2 = require("ssh2");
+  const originalConnect = ssh2.Client.prototype.connect;
+  const originalEnd = ssh2.Client.prototype.end;
+  let connectCount = 0;
+  ssh2.Client.prototype.connect = function fakeConnect() {
+    connectCount += 1;
+    this._remoteVer = "SSH-2.0-OpenSSH_9.6";
+    this._sock = { destroyed: false, writableEnded: false, setTimeout() {} };
+    setImmediate(() => this.emit("ready"));
+    return this;
+  };
+  ssh2.Client.prototype.end = function fakeEnd() {
+    setImmediate(() => this.emit("close"));
+    return this;
+  };
+  t.after(() => {
+    ssh2.Client.prototype.connect = originalConnect;
+    ssh2.Client.prototype.end = originalEnd;
+  });
+
+  const event = { sender: createSender() };
+  const basePayload = {
+    type: "local",
+    localPort: 0,
+    bindAddress: "127.0.0.1",
+    remoteHost: "127.0.0.1",
+    remotePort: 1,
+    hostname: "custom-bind.example",
+    hostId: "host-custom-bind",
+    port: 22,
+    username: "root",
+    password: "secret",
+    verifyHostKeys: false,
+    useSshAgent: false,
+    reuseTransport: true,
+  };
+  const customHooks = {
+    bindChannels: async ({ conn, tunnelState, chainConnections }) => {
+      tunnelState.conn = conn;
+      tunnelState.pendingConn = null;
+      tunnelState.chainConnections = chainConnections;
+      tunnelState.status = "active";
+      return { success: true };
+    },
+  };
+
+  const first = await startPortForward(event, { ...basePayload, tunnelId: "pf-custom-bind-1" }, customHooks);
+  assert.equal(first.success, true);
+  assert.equal(connectCount, 1);
+  assert.equal(
+    getTransportStats().pendingDials,
+    0,
+    "custom bindChannels must not leave an unsettled pendingDialCoordination in sshConnectionPool",
+  );
+
+  await stopPortForward(event, { tunnelId: "pf-custom-bind-1" });
+
+  // Before the fix, the second dial joined the leaked leader coordination and hung forever.
+  const second = await startPortForward(event, { ...basePayload, tunnelId: "pf-custom-bind-2" }, customHooks);
+  assert.equal(second.success, true);
+  assert.equal(connectCount, 2, "second dial must establish a fresh SSH connection instead of deadlocking");
+  assert.equal(getTransportStats().pendingDials, 0);
+
+  await stopPortForward(event, { tunnelId: "pf-custom-bind-2" });
+});
+
+test("startPortForward settles pendingDialCoordination for single-channel SSH peers", async (t) => {
+  resetSshTransportRegistryForTests({ defaultIdleTtlMs: 0 });
+  t.after(() => resetSshTransportRegistryForTests({ defaultIdleTtlMs: 0 }));
+
+  const ssh2 = require("ssh2");
+  const originalConnect = ssh2.Client.prototype.connect;
+  const originalEnd = ssh2.Client.prototype.end;
+  ssh2.Client.prototype.connect = function fakeSingleChannelConnect() {
+    this._remoteVer = "SSH-2.0-BHostSSH_7.0";
+    this._sock = { destroyed: false, writableEnded: false, setTimeout() {} };
+    setImmediate(() => this.emit("ready"));
+    return this;
+  };
+  ssh2.Client.prototype.end = function fakeEnd() {
+    setImmediate(() => this.emit("close"));
+    return this;
+  };
+  t.after(() => {
+    ssh2.Client.prototype.connect = originalConnect;
+    ssh2.Client.prototype.end = originalEnd;
+  });
+
+  const event = { sender: createSender() };
+  const result = await startPortForward(event, {
+    tunnelId: "pf-single-channel-1",
+    type: "local",
+    localPort: 0,
+    bindAddress: "127.0.0.1",
+    remoteHost: "127.0.0.1",
+    remotePort: 80,
+    hostname: "single-channel.example",
+    hostId: "host-single-channel",
+    port: 22,
+    username: "root",
+    password: "secret",
+    verifyHostKeys: false,
+    useSshAgent: false,
+    reuseTransport: true,
+  });
+  assert.equal(result.success, true);
+  assert.equal(
+    getTransportStats().pendingDials,
+    0,
+    "single-channel peer skipping transport registration must still clear pendingDialCoordination",
+  );
+  await stopPortForward(event, { tunnelId: "pf-single-channel-1" });
+});

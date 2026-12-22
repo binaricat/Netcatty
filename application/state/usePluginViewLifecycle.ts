@@ -149,7 +149,12 @@ export function usePluginViewLifecycle({
   }, [contributions.loading, contributions.snapshot.plugins]);
 
   useEffect(() => {
-    if (!requested || activeView?.view.location !== 'tab') return;
+    if (!requested || viewContributions.loading) return;
+    if (!resolvedActiveView) {
+      setRequested(null);
+      return;
+    }
+    if (activeView?.view.location !== 'tab') return;
     pluginViewTabStore.open({
       pluginId: activeView.plugin.id,
       pluginName: activeView.plugin.displayName,
@@ -159,7 +164,7 @@ export function usePluginViewLifecycle({
       context: requested.context,
     });
     setRequested(null);
-  }, [activeView, requested]);
+  }, [activeView, requested, resolvedActiveView, viewContributions.loading]);
 
   useEffect(() => {
     const stop = pluginViewTabStore.onDidClose(({ tab }) => closePluginViewSessionIfLoaded(tab.viewId));

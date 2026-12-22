@@ -25,9 +25,6 @@ const TOOL_OUTPUT_MAX_HANDLES_PER_SESSION = 64;
 const TOOL_OUTPUT_MAX_CHARS_PER_SESSION = 8_000_000;
 const TOOL_OUTPUT_MAX_HANDLES_GLOBAL = 256;
 const TOOL_OUTPUT_MAX_CHARS_GLOBAL = 32_000_000;
-const TOOL_OUTPUT_READ_MAX_CHARS = 12_000;
-const TOOL_OUTPUT_SEARCH_CONTEXT_CHARS = 320;
-const TOOL_OUTPUT_SEARCH_MAX_MATCHES = 20;
 const TOOL_OUTPUT_SIGNING_KEY_FILE = ".tool-output-signing-key";
 const TOOL_OUTPUT_TEMP_DIR_REBOUND = "NETCATTY_TEMP_DIR_REBOUND";
 
@@ -1091,90 +1088,10 @@ async function cleanupExpiredToolOutputFiles(now = Date.now()) {
   return deletedCount;
 }
 
-function safeUtf16SliceBounds(content, requestedStart, requestedEnd) {
-  let start = Math.min(content.length, Math.max(0, requestedStart));
-  let end = Math.min(content.length, Math.max(start, requestedEnd));
-  const isHigh = value => value >= 0xd800 && value <= 0xdbff;
-  const isLow = value => value >= 0xdc00 && value <= 0xdfff;
-  if (start > 0 && start < content.length && isLow(content.charCodeAt(start))) start -= 1;
-  if (end > start && end < content.length && isHigh(content.charCodeAt(end - 1))) end -= 1;
-  return [start, end];
-}
-
-async function readToolOutputChunk(content, request) {
-  const storedChars = content.length;
-  const requestedMax = Number.isFinite(request?.maxChars) ? Math.floor(request.maxChars) : TOOL_OUTPUT_READ_MAX_CHARS;
-  const maxChars = Math.min(TOOL_OUTPUT_READ_MAX_CHARS, Math.max(1, requestedMax));
-  const mode = request?.mode ?? "head";
-
-  if (mode === "search") {
-    const query = String(request?.query ?? "");
-    if (!query) {
-      return { mode, content: "Search query is required.", totalChars: storedChars, startOffset: 0, endOffset: 0, nextOffset: 0, hasMore: false, matchOffsets: [] };
-    }
-    const haystack = content.toLocaleLowerCase();
-    const needle = query.toLocaleLowerCase();
-    const offsets = [];
-    let cursor = Math.max(0, Math.floor(request?.offset ?? 0));
-    while (offsets.length < TOOL_OUTPUT_SEARCH_MAX_MATCHES) {
-      const match = haystack.indexOf(needle, cursor);
-      if (match < 0) break;
-      offsets.push(match);
-      cursor = match + Math.max(1, needle.length);
-    }
-    const excerpts = [];
-    const renderedOffsets = [];
-    let renderedChars = 0;
-    for (const match of offsets) {
-      const [start, end] = safeUtf16SliceBounds(content, match - TOOL_OUTPUT_SEARCH_CONTEXT_CHARS, match + query.length + TOOL_OUTPUT_SEARCH_CONTEXT_CHARS);
-      const excerpt = `[match offset=${match}]\n${content.slice(start, end)}`;
-      const separator = excerpts.length > 0 ? "\n\n" : "";
-      const available = maxChars - renderedChars - separator.length;
-      if (available <= 0) break;
-      if (excerpt.length > available) {
-        if (excerpts.length > 0) break;
-        const [, safeEnd] = safeUtf16SliceBounds(excerpt, 0, available);
-        excerpts.push(excerpt.slice(0, safeEnd));
-        renderedOffsets.push(match);
-        renderedChars += safeEnd;
-        break;
-      }
-      excerpts.push(excerpt);
-      renderedOffsets.push(match);
-      renderedChars += separator.length + excerpt.length;
-    }
-    const nextOffset = renderedOffsets.length
-      ? renderedOffsets[renderedOffsets.length - 1] + Math.max(1, query.length)
-      : storedChars;
-    return {
-      mode,
-      content: excerpts.join("\n\n") || `No matches found for "${query}".`,
-      totalChars: storedChars,
-      startOffset: Math.max(0, Math.floor(request?.offset ?? 0)),
-      endOffset: nextOffset,
-      nextOffset,
-      hasMore: haystack.indexOf(needle, nextOffset) >= 0,
-      matchOffsets: renderedOffsets,
-    };
-  }
-
-  let startOffset = mode === "tail"
-    ? Math.max(0, storedChars - maxChars)
-    : mode === "range" ? Math.min(storedChars, Math.max(0, Math.floor(request?.offset ?? 0))) : 0;
-  const readStart = Math.max(0, startOffset - 1);
-  const window = content.slice(readStart, Math.min(storedChars, readStart + maxChars + 2));
-  const relativeStart = startOffset - readStart;
-  const [safeStart, safeEnd] = safeUtf16SliceBounds(window, relativeStart, relativeStart + maxChars);
-  startOffset = readStart + safeStart;
-  const chunk = window.slice(safeStart, safeEnd);
-  const endOffset = startOffset + chunk.length;
-  return { mode, content: chunk, totalChars: storedChars, startOffset, endOffset, nextOffset: endOffset, hasMore: endOffset < storedChars };
-}
-
 /**
  * Register IPC handlers
  */
-function registerHandlers(ipcMain, shell, electronModule, terminalWorkerManager) {
+function registerHandlers(ipcMain, shell, electronModule, terminalWorkerManager, options = {}) {
   configureToolOutputSigningKey(electronModule);
   void cleanupExpiredToolOutputFiles();
   ipcMain.handle("netcatty:tempdir:getInfo", async () => {
@@ -1186,11 +1103,21 @@ function registerHandlers(ipcMain, shell, electronModule, terminalWorkerManager)
     return result.canceled ? null : (result.filePaths[0] || null);
   });
   ipcMain.handle("netcatty:tempdir:setCustom", (_event, dir) => {
-    try { const result = setCustomTempDir(dir); terminalWorkerManager?.setCustomTempDir(result); return { ok: true, path: result }; }
+    try {
+      const result = setCustomTempDir(dir);
+      terminalWorkerManager?.setCustomTempDir(result);
+      options.onTempDirChanged?.(result);
+      return { ok: true, path: result };
+    }
     catch (error) { return { ok: false, error: error.message }; }
   });
   ipcMain.handle("netcatty:tempdir:resetCustom", () => {
-    try { const result = resetCustomTempDir(); terminalWorkerManager?.setCustomTempDir(null); return { ok: true, path: result }; }
+    try {
+      const result = resetCustomTempDir();
+      terminalWorkerManager?.setCustomTempDir(null);
+      options.onTempDirChanged?.(null);
+      return { ok: true, path: result };
+    }
     catch (error) { return { ok: false, error: error.message }; }
   });
 
@@ -1527,7 +1454,11 @@ function registerHandlers(ipcMain, shell, electronModule, terminalWorkerManager)
         return null;
       }
       const content = verified.contentBuffer.toString("utf16le");
-      const result = !payload.request ? content : await readToolOutputChunk(content, payload.request);
+      let result = content;
+      if (payload.request) {
+        const { readToolOutputChunk } = await import("../../domain/toolOutputRead.shared.mjs");
+        result = readToolOutputChunk(content, payload.request);
+      }
       await touchToolOutputEntry(manifestEntry);
       if (getToolOutputChatDeletionGeneration(chatSessionId) !== chatDeletionGeneration) {
         await deletePairIfCurrentGeneration();

@@ -10,6 +10,7 @@ const SEARCH_ICON_PATHS: Record<WebSearchProviderId, string> = {
   tavily: "/ai/search/tavily.svg",
   exa: "/ai/search/exa.png",
   bocha: "/ai/search/bocha.webp",
+  deepseek: "/ai/providers/deepseek.svg",
   zhipu: "/ai/search/zhipu.png",
   searxng: "/ai/search/searxng.svg",
 };

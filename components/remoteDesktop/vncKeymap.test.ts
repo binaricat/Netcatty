@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   domCodeToQemuKeycode,
+  domCodeToVncKeysym,
   domEventToVncKeysym,
   textToVncKeysymSequence,
   unicodeCharToVncKeysym,
@@ -23,6 +24,8 @@ test('vncKeymap maps modifiers, navigation, function keys, and numpad keys', () 
 test('vncKeymap maps printable ASCII, Latin-1, and Unicode characters with 0x01000000 bit', () => {
   assert.equal(domEventToVncKeysym({ key: 'a', code: 'KeyA' }), 0x61);
   assert.equal(domEventToVncKeysym({ key: 'A', code: 'KeyA' }), 0x41);
+  assert.equal(domEventToVncKeysym({ key: ' ', code: 'Space' }), X11_KEYSYM.Space);
+  assert.equal(domEventToVncKeysym({ key: '\u00a0', code: 'Space' }), 0xa0);
   assert.equal(domEventToVncKeysym({ key: 'é' }), 0xe9);
   assert.equal(unicodeCharToVncKeysym('中'), 0x01000000 | 0x4e2d);
   assert.equal(domEventToVncKeysym({ key: 'Process' }), null);
@@ -53,4 +56,20 @@ test('vncKeymap converts clipboard strings into X11 keysym sequences', () => {
     X11_KEYSYM.Alt_L,
     X11_KEYSYM.Delete,
   ]);
+});
+
+test('vncKeymap maps physical DOM codes to X11 keysyms for grab-active IME bypass', () => {
+  assert.equal(domCodeToVncKeysym('KeyN', false), 0x6e);
+  assert.equal(domCodeToVncKeysym('KeyN', true), 0x4e);
+  assert.equal(domCodeToVncKeysym('Digit1', false), 0x31);
+  assert.equal(domCodeToVncKeysym('Digit1', true), 0x21);
+  assert.equal(domCodeToVncKeysym('Space'), X11_KEYSYM.Space);
+  assert.equal(domCodeToVncKeysym('Space', false), X11_KEYSYM.Space);
+  assert.equal(domCodeToVncKeysym('Space', true), X11_KEYSYM.Space);
+  assert.equal(domCodeToVncKeysym('ShiftLeft', false), X11_KEYSYM.Shift_L);
+  assert.equal(domCodeToVncKeysym('Enter', false), X11_KEYSYM.Return);
+  assert.equal(domCodeToVncKeysym('Comma', false), 0x2c);
+  assert.equal(domCodeToVncKeysym('Comma', true), 0x3c);
+  assert.equal(domCodeToVncKeysym('', false), null);
+  assert.equal(domCodeToVncKeysym('UnknownCode', false), null);
 });

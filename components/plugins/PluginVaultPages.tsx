@@ -15,7 +15,8 @@ import { LazyPluginHostDrawnPage, prewarmPluginView } from './LazyPluginHostDraw
 import { PluginVaultAISidebar } from './PluginVaultAISidebar';
 
 type VaultPages = ReturnType<typeof usePluginVaultPages>;
-const subscribeHidden = (hide: () => void) => activeTabStore.subscribeSync((id) => { if (id !== 'vault') hide(); });
+const subscribeHidden = (onVisibilityChange: (hidden?: boolean) => void) =>
+  activeTabStore.subscribeSync((id) => { onVisibilityChange(id !== 'vault'); });
 let nextPluginPromptId = 1;
 
 export function PluginVaultNavigation({ model, collapsed }: { model: VaultPages; collapsed: boolean }) {

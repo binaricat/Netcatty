@@ -20,6 +20,7 @@ import { STORAGE_KEY_PROXY_PROFILES } from "../../../infrastructure/config/stora
 import { MAX_FONT_SIZE, MIN_FONT_SIZE, resolveTerminalFontFamilyId, type TerminalFont } from "../../../infrastructure/config/fonts";
 import { TERMINAL_THEMES } from "../../../infrastructure/config/terminalThemes";
 import { customThemeStore, useCustomThemes } from "../../../application/state/customThemeStore";
+import { useWorkspaceLayoutPresetState } from "../../../application/state/useWorkspaceLayoutPresetState";
 import { parseItermcolors } from "../../../infrastructure/parsers/itermcolorsParser";
 import { cn } from "../../../lib/utils";
 import { useDiscoveredShells } from "../../../lib/useDiscoveredShells";
@@ -160,6 +161,7 @@ function SettingsTerminalTab(props: {
     setGlobalDefaultProxyProfileId,
   } = props;
   const { t } = useI18n();
+  const { hasSavedDefaultLayout, clearWorkspaceLayoutAsDefault } = useWorkspaceLayoutPresetState();
   const proxyProfiles = useSavedProxyProfiles();
   const defaultProxyValue = proxyProfiles.some((profile) => profile.id === globalDefaultProxyProfileId)
     ? globalDefaultProxyProfileId ?? GLOBAL_DEFAULT_PROXY_NONE
@@ -835,6 +837,23 @@ function SettingsTerminalTab(props: {
             className="w-36"
           />
         </SettingRow>
+
+        {hasSavedDefaultLayout && (
+          <SettingRow
+            anchorId="terminal-side-panel-default-layout"
+            label={t("settings.terminal.sidePanel.defaultLayout")}
+            description={t("settings.terminal.sidePanel.defaultLayout.desc")}
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={clearWorkspaceLayoutAsDefault}
+            >
+              {t("settings.terminal.sidePanel.clearDefaultLayout")}
+            </Button>
+          </SettingRow>
+        )}
       </div>
 
       <SectionHeader title={t("settings.terminal.section.localShellSidePanel")} />
@@ -1600,6 +1619,17 @@ function SettingsTerminalTab(props: {
               },
             ]}
             className="w-48"
+            disabled={!terminalSettings.autocompleteEnabled}
+          />
+        </SettingRow>
+        <SettingRow
+          anchorId="terminal-autocomplete-show-snippets"
+          label={t("settings.terminal.autocomplete.showSnippets")}
+          description={t("settings.terminal.autocomplete.showSnippets.desc")}
+        >
+          <Toggle
+            checked={terminalSettings.autocompleteShowSnippets !== false}
+            onChange={(v) => updateTerminalSetting("autocompleteShowSnippets", v)}
             disabled={!terminalSettings.autocompleteEnabled}
           />
         </SettingRow>

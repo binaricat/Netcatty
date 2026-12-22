@@ -267,6 +267,8 @@ declare global {
       path?: string;
     }>;
     readLocalSessionGitHead?(sessionId: string, cwd: string): Promise<import('../../domain/terminalGitHead').TerminalGitHeadResult>;
+    listLocalSessionGitBranches?(sessionId: string, cwd: string, worktreeRoot: string): Promise<import('../../domain/terminalGitHead').TerminalGitBranchesResult>;
+    readLocalSessionGitChanges?(sessionId: string, cwd: string, worktreeRoot: string, refresh?: boolean): Promise<import('../../domain/terminalGitChanges').TerminalGitChangesResult>;
     /**
      * Get metadata about an already-connected SSH session — currently the
      * SSH server identification string (the `software` part of the
@@ -352,6 +354,8 @@ declare global {
           percent: number;            // Usage percentage
           filesystemType?: string;    // Filesystem type reported by df
         }>;
+        fdUsed?: number | null;       // System-wide allocated file descriptors (Linux)
+        fdMax?: number | null;        // System-wide file descriptor limit (Linux)
         netRxSpeed: number;           // Total network receive speed (bytes/sec)
         netTxSpeed: number;           // Total network transmit speed (bytes/sec)
         latencyMs: number | null;     // SSH transport ping on the existing session, not a second TCP dial

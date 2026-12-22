@@ -72,4 +72,12 @@ test("Monaco Cmd+W follows the current close-tab binding", () => {
     closeTabBinding: { ...closeTabBinding, mac: "⌘ + E" },
     isMac: true,
   }), false);
+  assert.equal(isTextEditorCommandWEnabled({
+    hotkeyScheme: "mac",
+    closeTabBindings: [
+      { ...closeTabBinding, mac: "⌘ + E" },
+      { ...closeTabBinding, id: "close-tab::extra-0", mac: "⌘ + W", extraOf: "close-tab" },
+    ],
+    isMac: true,
+  }), true);
 });

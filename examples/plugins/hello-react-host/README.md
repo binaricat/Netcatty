@@ -1,6 +1,6 @@
 # Hello React: host-rendered plugin UI
 
-This example uses ordinary React and custom CSS. Netcatty draws its visible UI;
+This example uses React with the semantic host components from `@netcatty/plugin-sdk/semantic`. Netcatty draws its visible UI;
 the script runs in the isolated runtime and requests `views` and `settings.read` (its own settings only).
 
 Build: `npm run build --workspace @netcatty/example-hello-react-host`.

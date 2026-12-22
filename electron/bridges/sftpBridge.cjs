@@ -8,8 +8,12 @@ const path = require("node:path");
 const net = require("node:net");
 const { createHash, randomUUID } = require("node:crypto");
 const { pipeline } = require("node:stream/promises");
-const { TextDecoder } = require("node:util");
 const { StringDecoder } = require("node:string_decoder");
+const {
+  isValidUtf8,
+  hasThreeOrFourByteUtf8,
+  detectEncodingFromList,
+} = require("./sftpBridge/filenameEncoding.cjs");
 const { executeBoundedSshCommand } = require("./boundedSshExec.cjs");
 const { remoteSoftwareRequiresSingleChannel } = require("../../domain/singleChannelSshBanner.shared.cjs");
 const { openBoundedSftpChannel } = require("./boundedSftpOpen.cjs");
@@ -108,7 +112,6 @@ const jumpConnectionsMap = new Map(); // connId -> { connections: SSHClient[], s
 
 // Track requested/resolved filename encoding per SFTP session
 const sftpEncodingState = new Map(); // stateKey -> { requested: 'auto'|'utf-8'|'gb18030', resolved: 'utf-8'|'gb18030' }
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 const cloneEncodingState = (value) => (
   value && typeof value === "object"
@@ -145,32 +148,6 @@ const normalizeEncoding = (encoding) => {
   const normalized = String(encoding).toLowerCase();
   if (normalized === "utf8") return "utf-8";
   return normalized;
-};
-
-const isValidUtf8 = (buffer) => {
-  try {
-    utf8Decoder.decode(buffer);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const detectEncodingFromList = (items) => {
-  // Return null if we can't definitively detect encoding (empty list or all valid UTF-8)
-  // This allows the caller to preserve the previous encoding instead of defaulting to UTF-8
-  if (!items || items.length === 0) {
-    return null;
-  }
-  for (const item of items) {
-    const raw = item?.filenameRaw || (item?.filename ? Buffer.from(item.filename, "utf8") : null);
-    if (raw && !isValidUtf8(raw)) {
-      return "gb18030";
-    }
-  }
-  // All filenames are valid UTF-8, but we can't prove they're not GB18030-encoded ASCII
-  // Return null to preserve previous encoding rather than forcing UTF-8
-  return null;
 };
 
 const resolveEncodingForRequest = (sftpId, requestedEncoding) => {
@@ -235,6 +212,17 @@ const hasSftpChannelApi = (value) =>
   typeof value.mkdir === "function" &&
   typeof value.unlink === "function";
 
+function bindSftpChannelCleanup(client, channel) {
+  if (!client || !channel || typeof channel.once !== "function") return;
+  const clearIfCurrent = () => {
+    if (client.sftp === channel) {
+      client.sftp = null;
+    }
+  };
+  channel.once("close", clearIfCurrent);
+  channel.once("end", clearIfCurrent);
+}
+
 function createAbortError(signal, fallbackMessage = "The operation was aborted.") {
   const reason = signal?.reason;
   if (reason instanceof Error) {
@@ -282,6 +270,11 @@ const getSftpChannel = async (client, options = {}) => {
     return null;
   }
 
+  // Fail fast when the underlying SSH TCP socket is already torn down.
+  if (client.client._sock?.destroyed === true) {
+    return null;
+  }
+
   // Deduplicate per-client: avoid concurrent channel re-open attempts
   if (client._reopeningPromise) {
     return waitForSharedSftpReopen(client._reopeningPromise, options.signal || null);
@@ -299,6 +292,7 @@ const getSftpChannel = async (client, options = {}) => {
           return null;
         }
         client.sftp = reopened;
+        bindSftpChannelCleanup(client, reopened);
         return reopened;
       }
     } catch (err) {
@@ -1008,13 +1002,27 @@ async function distinguishMissingTargetFromBrokenSymlink(sftp, encodedPath) {
 }
 
 /**
+ * Extract numeric uid/gid from raw SFTP attributes. Ownership is preserved
+ * best-effort: a non-root client cannot chown to another owner, so the restore
+ * path must tolerate permission errors.
+ */
+function ownerFromAttrs(attrs) {
+  const uid = Number(attrs?.uid);
+  const gid = Number(attrs?.gid);
+  return {
+    uid: Number.isInteger(uid) && uid >= 0 ? uid : null,
+    gid: Number.isInteger(gid) && gid >= 0 ? gid : null,
+  };
+}
+
+/**
  * Plan overwrite strategy for a remote upload target.
  * - Confirmed symlinks: write in-place so the server follows the link.
  * - When lstat is unavailable but the path exists: write in-place so we never
  *   replace an unknown link node via stage+rename.
  * - Confirmed regular files (new or existing): stage + rename so cancel cannot
- *   keep mutating the final destination. Restore mode bits after promotion
- *   (SFTP v3 cannot portably preserve owner/ACL/xattr/hard-links).
+ *   keep mutating the final destination. Restore mode and ownership bits after
+ *   promotion (owner/ACL/xattr/hard-links remain best-effort over SFTP v3).
  */
 async function planRemoteUploadReplace(client, encodedPath, remotePath, signal = null) {
   try {
@@ -1051,9 +1059,12 @@ async function planRemoteUploadReplace(client, encodedPath, remotePath, signal =
       const existingMode = Number.isFinite(mode) && mode > 0
         ? (mode & 0o7777)
         : null;
+      const owner = ownerFromAttrs(attrs);
       return {
         writeInPlace: false,
         existingMode,
+        existingUid: owner.uid,
+        existingGid: owner.gid,
         destinationExisted: true,
         destinationSnapshot: await finalizeDestinationSnapshot(
           client,
@@ -1074,7 +1085,14 @@ async function planRemoteUploadReplace(client, encodedPath, remotePath, signal =
         const existingMode = Number.isFinite(mode) && mode > 0
           ? (mode & 0o7777)
           : null;
-        return { writeInPlace: true, existingMode, destinationExisted: true };
+        const owner = ownerFromAttrs(attrs);
+        return {
+          writeInPlace: true,
+          existingMode,
+          existingUid: owner.uid,
+          existingGid: owner.gid,
+          destinationExisted: true,
+        };
       }
     } catch (statError) {
       if (!isRemoteMissingError(statError)) {
@@ -1342,6 +1360,45 @@ async function restoreRemoteMode(client, encodedPath, mode, options = {}) {
   }
 }
 
+/**
+ * Restore captured uid/gid ownership onto the remote path. Always best-effort:
+ * SFTP v3 cannot portably preserve ownership, a non-root client cannot chown to
+ * another owner, and a failed chown must never fail an upload whose bytes are
+ * already committed.
+ */
+async function restoreRemoteOwner(client, encodedPath, uid, gid, options = {}) {
+  const effectiveUid = Number.isInteger(uid) && uid >= 0 ? uid : undefined;
+  const effectiveGid = Number.isInteger(gid) && gid >= 0 ? gid : undefined;
+  if (effectiveUid === undefined && effectiveGid === undefined) return;
+  const bestEffort = options?.bestEffort !== false;
+  try {
+    const { isScpModeClient } = require("./sftpBridge/scpBackend.cjs");
+    // SCP stat does not carry numeric uid/gid; there is nothing to restore.
+    if (isScpModeClient(client)) return;
+    if (typeof client.chown === "function") {
+      await client.chown(encodedPath, effectiveUid, effectiveGid);
+      return;
+    }
+    const sftp = await requireSftpChannel(client);
+    await new Promise((resolve, reject) => {
+      if (typeof sftp.chown === "function") {
+        sftp.chown(encodedPath, effectiveUid, effectiveGid, (err) => (err ? reject(err) : resolve()));
+        return;
+      }
+      if (typeof sftp.setstat === "function") {
+        const attrs = {};
+        if (effectiveUid !== undefined) attrs.uid = effectiveUid;
+        if (effectiveGid !== undefined) attrs.gid = effectiveGid;
+        sftp.setstat(encodedPath, attrs, (err) => (err ? reject(err) : resolve()));
+        return;
+      }
+      reject(new Error("Remote server does not support restoring file ownership"));
+    });
+  } catch (err) {
+    if (!bestEffort) throw err;
+  }
+}
+
 function createRemoteRecoveryError(promotionError, restoreError, paths = {}) {
   const recoveryLocations = [
     paths.backupPath ? `backup=${String(paths.backupPath)}` : null,
@@ -1594,6 +1651,15 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
     // back. Stop accepting cancellation before the final size verification so
     // a late request cannot report the completed overwrite as cancelled.
     commitPromotion();
+    // Restore ownership before mode bits: on Linux/OpenSSH, chown can clear
+    // setuid/setgid bits even when uid/gid are unchanged. Ownership is
+    // best-effort: bytes are already published and a non-root client cannot
+    // chown to another owner, so a failure must not fail the upload.
+    await restoreRemoteOwner(client, encodedPath, plan.existingUid, plan.existingGid, {
+      bestEffort: true,
+      remotePath,
+      encoding,
+    });
     // Some servers recreate the inode on OPEN|CREAT|TRUNC. Restore captured
     // permission bits after an in-place overwrite (incl. stage→in-place
     // fallback) so executable/setuid bits are not left at umask defaults.
@@ -1709,17 +1775,39 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
           signal,
         ));
       assertCanPromote();
+      const hasOwnerRestore =
+        (Number.isInteger(plan.existingUid) && plan.existingUid >= 0)
+        || (Number.isInteger(plan.existingGid) && plan.existingGid >= 0);
+      const hasModeRestore = Number.isFinite(plan.existingMode);
+      if (hasOwnerRestore) {
+        // Ownership survives the stage→final rename (same inode), so apply it to
+        // the stage before restoring mode bits (chown can clear setuid/setgid
+        // bits). Best-effort: a non-root client cannot chown to another owner.
+        await runCancelablePreflight(() => restoreRemoteOwner(
+          client,
+          encodedStagedPath,
+          plan.existingUid,
+          plan.existingGid,
+          {
+            bestEffort: true,
+            remotePath,
+            encoding,
+          },
+        ));
+        assertCanPromote();
+      }
       // Mode restore is a remote chmod on the stage. Recheck the destination
-      // only after that round trip. A non-finite existingMode (new files, and
-      // targets whose mode could not be captured) makes restore a no-op, so a
-      // second lstat would be a serial RTT on every such upload.
-      if (Number.isFinite(plan.existingMode)) {
+      // only after metadata round trips. When neither owner nor mode needs to
+      // be restored (e.g. new files), avoid an extra serial lstat RTT.
+      if (hasModeRestore) {
         // Apply the old mode to the stage before promotion. A failed chmod must not
         // replace an executable final with a non-executable file and report success.
-        await restoreRemoteMode(client, encodedStagedPath, plan.existingMode, {
+        await runCancelablePreflight(() => restoreRemoteMode(client, encodedStagedPath, plan.existingMode, {
           bestEffort: false,
-        });
+        }));
         assertCanPromote();
+      }
+      if (hasOwnerRestore || hasModeRestore) {
         await runCancelablePreflight(() => assertStagedPromotionTargetSafe(
             client,
             encodedPath,
@@ -2004,6 +2092,23 @@ function createSessionBackedSftpClient(sessionId, sshClient, options = {}) {
         sftp.setstat(remotePath, { mode }, (err) => (err ? reject(err) : resolve()));
       });
     },
+    async chown(remotePath, uid, gid) {
+      const sftp = await requireSftpChannel(client);
+      await new Promise((resolve, reject) => {
+        if (typeof sftp.chown === "function") {
+          sftp.chown(remotePath, uid, gid, (err) => (err ? reject(err) : resolve()));
+          return;
+        }
+        const attrs = {};
+        if (Number.isInteger(uid) && uid >= 0) attrs.uid = uid;
+        if (Number.isInteger(gid) && gid >= 0) attrs.gid = gid;
+        if (typeof sftp.setstat === "function") {
+          sftp.setstat(remotePath, attrs, (err) => (err ? reject(err) : resolve()));
+          return;
+        }
+        reject(new Error("Remote server does not support restoring file ownership"));
+      });
+    },
     async end() {
       if (ended) return;
       ended = true;
@@ -2165,6 +2270,7 @@ async function openSftpForSession(_event, payload) {
       });
       if (!hasSftpChannelApi(channel)) throw new Error("SFTP channel unavailable");
       client.sftp = channel;
+      bindSftpChannelCleanup(client, channel);
       client.__netcattyFileProtocol = "sftp";
     } catch (sftpErr) {
       if (fileProtocol === "sftp") throw sftpErr;
@@ -2922,6 +3028,9 @@ module.exports = {
   extractSftpArchive,
   createSftpArchive,
   getSftpHomeDir,
+  isValidUtf8,
+  hasThreeOrFourByteUtf8,
+  detectEncodingFromList,
   resolveEncodingForRequest,
   _tryFastShellDirectoryDeleteForTests: tryFastShellDirectoryDelete,
   _execRemoteShellCommandForTests: execRemoteShellCommand,

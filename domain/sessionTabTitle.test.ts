@@ -22,6 +22,13 @@ test('getSessionConnectionLabel prefers customName over hostLabel', () => {
   );
 });
 
+test('外部 MCP 终端重命名后仍显示 AI 标记', () => {
+  const session = { hostLabel: 'Production', externalMcpOwned: true, dynamicTitle: 'htop' } as const;
+  assert.equal(resolveSessionTabTitle(session, 'all'), '[AI] Production');
+  assert.equal(resolveSessionTabTitle({ ...session, customName: 'Renamed' }, 'off'), '[AI] Renamed');
+  assert.equal(resolveSessionTabTitle({ hostLabel: 'Production' }), 'Production');
+});
+
 test('connection identity ignores live prompt hostnames', () => {
   const session = { hostLabel: 'Production', promptHostname: 'vm-prod' };
   assert.equal(getSessionConnectionLabel(session), session.hostLabel);

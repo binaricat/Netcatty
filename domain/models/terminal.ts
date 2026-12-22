@@ -269,6 +269,8 @@ export interface TerminalSettings {
   autocompleteMaxSuggestions: number; // Maximum suggestions in popup menu
   /** Scope for history-backed autocomplete suggestions (host vs all hosts). */
   autocompleteHistoryScope: AutocompleteHistoryScope;
+  /** Include matching code snippets in terminal autocomplete suggestions. */
+  autocompleteShowSnippets: boolean;
 
   /**
    * Assist for sudo/su password prompts: off, quick Enter-to-paste (hint),
@@ -480,6 +482,7 @@ export const normalizeTerminalSettings = (
     autocompleteHistoryScope: isAutocompleteHistoryScope(settings?.autocompleteHistoryScope)
       ? settings.autocompleteHistoryScope
       : DEFAULT_TERMINAL_SETTINGS.autocompleteHistoryScope,
+    autocompleteShowSnippets: settings?.autocompleteShowSnippets !== false,
     oscNotifications: isOscNotificationMode(settings?.oscNotifications)
       ? settings.oscNotifications
       : DEFAULT_TERMINAL_SETTINGS.oscNotifications,
@@ -663,6 +666,7 @@ const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   autocompleteMinChars: 1, // Start suggesting after 1 character
   autocompleteMaxSuggestions: 50, // Show up to 50 suggestions (popup scrolls)
   autocompleteHistoryScope: 'host', // Per-host history suggestions by default (#2595)
+  autocompleteShowSnippets: true, // Include matching code snippets in autocomplete by default
   passwordPromptAssist: 'hint', // Historical sudo confirm-to-fill; picker is opt-in (#2156)
 };
 
@@ -778,6 +782,7 @@ export interface TerminalSession {
    * external MCP session list.
    */
   hiddenFromTabs?: boolean;
+  externalMcpOwned?: true;
   /**
    * Runtime marker for a user tab moved into its own window ("Move tab to new
    * window"). Set together with hiddenFromTabs; unlike silent AI sessions it

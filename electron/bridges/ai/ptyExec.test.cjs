@@ -403,6 +403,19 @@ test("loginShellHint selects fish/posix/powershell/cmd without pinning confirmed
     resolveEffectiveShellKind(undefined, "alice@wsl:/mnt/c$", { loginShellHint: "cmd" }),
     "posix",
   );
+  // Nested Kali two-line prompt: the last line alone is a bare `└─$`.
+  assert.equal(
+    resolveEffectiveShellKind(undefined, "┌──(kali㉿kali)-[~]\n\n└─$ ", { loginShellHint: "cmd" }),
+    "posix",
+  );
+  assert.equal(
+    resolveEffectiveShellKind(undefined, "┌──(root㉿kali)-[/tmp]\n\n└─#  1 ⨯", { loginShellHint: "powershell" }),
+    "posix",
+  );
+  assert.equal(
+    resolveEffectiveShellKind(undefined, "random output\n└─$ ", { loginShellHint: "cmd" }),
+    "cmd",
+  );
   // Confirmed shellKind is never overridden by a login hint.
   assert.equal(
     resolveEffectiveShellKind("posix", "user@host:~$", { loginShellHint: "fish" }),

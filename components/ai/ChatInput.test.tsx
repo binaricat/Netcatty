@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import ChatInput, { replaceSlashQueryWithCommand, replaceSlashQueryWithRename } from './ChatInput';
+import { I18nProvider } from '../../application/i18n/I18nProvider';
 import {
   CHAT_INPUT_MAX_HEIGHT,
   CHAT_INPUT_MIN_HEIGHT,
@@ -82,7 +83,7 @@ test('first keystrokes stay local so IME and Chromium spellcheck cannot stall th
   assert.match(source, /autoCapitalize="off"/);
   assert.match(source, /nativeEvent\.isComposing/);
   assert.match(source, /onCompositionEnd=/);
-  assert.match(source, /onBlur=\{\(\) => commitComposerText\(readComposerText\(\)\)\}/);
+  assert.match(source, /onBlur=\{syncUncommittedComposerText\}/);
   assert.match(source, /onChangeRef\.current\(textareaRef\.current\?\.value \?\? composerTextRef\.current\)/);
   assert.doesNotMatch(source, /onSend\(\);\s*commitComposerText\(''\);/);
   assert.match(source, /defaultValue=\{value\}/);
@@ -199,20 +200,21 @@ test('allows terminal-selection-only steering submissions', () => {
 
 test('renders the Catty context usage ring after the model chip', () => {
   const html = renderToStaticMarkup(
-    <TooltipProvider>
-      <ChatInput
-        value=""
-        onChange={() => {}}
-        onSend={() => {}}
-        agentName="Catty Agent"
-        contextUsage={{
-          sessionId: 'session-1',
-          inputTokens: 64_000,
-          contextWindow: 128_000,
-          estimated: true,
-        }}
-      />
-    </TooltipProvider>,
+    <I18nProvider locale="en">
+      <TooltipProvider>
+        <ChatInput
+          value=""
+          onChange={() => {}}
+          onSend={() => {}}
+          agentName="Catty Agent"
+          contextUsage={{
+            sessionId: 'session-1',
+            usedTokens: 64_000,
+            contextWindow: 128_000,
+          }}
+        />
+      </TooltipProvider>
+    </I18nProvider>,
   );
 
   assert.match(html, /role="progressbar"/);
@@ -221,6 +223,54 @@ test('renders the Catty context usage ring after the model chip', () => {
   assert.match(html, /class="h-4 w-4"/);
   assert.doesNotMatch(html, /text-\[7px\]/);
   assert.match(html, /aria-valuenow="50"/);
+  assert.match(html, /aria-label="Context usage: 64K \/ 128K tokens"/);
+});
+
+test('uses the same context label during streaming', () => {
+  const html = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <TooltipProvider>
+        <ChatInput
+          value=""
+          onChange={() => {}}
+          onSend={() => {}}
+          agentName="Catty Agent"
+          contextUsage={{
+            sessionId: 'session-1',
+            usedTokens: 1_500,
+            contextWindow: 1_000_000,
+          }}
+          isStreaming
+        />
+      </TooltipProvider>
+    </I18nProvider>,
+  );
+
+  assert.match(html, /aria-label="Context usage: 1\.5K \/ 1M tokens"/);
+});
+
+test('uses the resolved context limit and unrounded counts for ring progress', () => {
+  const html = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <TooltipProvider>
+        <ChatInput
+          value=""
+          onChange={() => {}}
+          onSend={() => {}}
+          agentName="Catty Agent"
+          contextUsage={{
+            sessionId: 'session-1',
+            usedTokens: 1_549,
+            contextWindow: 3_000,
+          }}
+        />
+      </TooltipProvider>
+    </I18nProvider>,
+  );
+
+  assert.match(html, /aria-label="Context usage: 1\.5K \/ 3K tokens"/);
+  assert.match(html, /role="progressbar"/);
+  assert.match(html, /aria-valuenow="52"/);
 });
 
 test('selecting rename completes a partial slash query without sending', () => {
@@ -425,4 +475,7 @@ test('valueRevision clears the uncontrolled textarea even when value stays empty
   assert.match(sidePanelSource, /setComposerValueRevision\(\(rev\) => rev \+ 1\)/);
   assert.match(sidePanelSource, /inputValueRevision=\{composerValueRevision\}/);
   assert.match(contentSource, /valueRevision=\{inputValueRevision\}/);
+  assert.match(chatInputSource, /useLayoutEffect\(\(\) => \{\s*const revisionChanged = valueRevision !== lastValueRevisionRef\.current/);
+  assert.match(chatInputSource, /onBlur=\{syncUncommittedComposerText\}/);
+  assert.match(sidePanelSource, /const keepPendingText = pending != null && pending !== submittedText;/);
 });

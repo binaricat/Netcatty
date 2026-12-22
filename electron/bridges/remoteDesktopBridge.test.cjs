@@ -9,6 +9,7 @@ const rfb2 = require("rfb2");
 const {
   VNC_S2C,
   VNC_C2S,
+  attachVncSessionToWebSocket,
   buildPreferredVncSecurity,
   isAllowedLoopbackOrigin,
   createRemoteDesktopService,
@@ -388,7 +389,7 @@ describe("remoteDesktopBridge Windows mstsc Credential Manager lifecycle", () =>
     const defaultCredManager = {
       read: async (target) => {
         credCalls.read.push(target);
-        return { ok: true, exists: false };
+        return { ok: true, exists: false, existsDomain: false, existsGeneric: false };
       },
       write: async (entry) => {
         credCalls.write.push(entry);
@@ -519,13 +520,13 @@ describe("remoteDesktopBridge Windows mstsc Credential Manager lifecycle", () =>
     assert.deepEqual(h.credCalls.delete, ["TERMSRV/127.0.0.1:54321"]);
   });
 
-  it("does not overwrite or delete an existing TERMSRV credential and keeps prompt i:1", async () => {
+  it("does not overwrite or delete an existing DOMAIN TERMSRV credential, sets prompt i:0, and spawns mstsc", async () => {
     const credCalls = { read: [], write: [], delete: [] };
     const h = setupSystemClientHarness({
       windowsCredentialManager: {
         read: async (target) => {
           credCalls.read.push(target);
-          return { ok: true, exists: true };
+          return { ok: true, exists: true, existsDomain: true, existsGeneric: false };
         },
         write: async (entry) => {
           credCalls.write.push(entry);
@@ -550,13 +551,123 @@ describe("remoteDesktopBridge Windows mstsc Credential Manager lifecycle", () =>
     assert.deepEqual(credCalls.read, ["TERMSRV/10.0.0.5"]);
     assert.deepEqual(credCalls.write, []);
     assert.deepEqual(credCalls.delete, []);
-    assert.equal(h.spawnCalls.length, 0);
+    assert.equal(h.spawnCalls.length, 1);
+    assert.equal(h.spawnCalls[0].cmd, "C:\\Windows\\System32\\mstsc.exe");
+    assert.deepEqual(h.spawnCalls[0].args, [result.filePath]);
+    assert.equal(h.spawnCalls[0].args.join(" ").includes("do-not-overwrite"), false);
+    assert.equal(JSON.stringify(h.spawnCalls[0].opts).includes("do-not-overwrite"), false);
+    assert.equal(h.spawnedChildren[0].unrefCalled, true);
+    assert.equal(h.openPathCalls.length, 0);
+    assert.equal(h.writtenFiles.length, 1);
+    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:0\r?$/m);
+    assert.equal(h.writtenFiles[0].content.includes("do-not-overwrite"), false);
+
+    // Exiting mstsc or shutting down must never delete the user's pre-existing DOMAIN credential.
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(credCalls.delete, []);
+
+    await h.cleanupMainOsResources();
+    assert.deepEqual(credCalls.delete, []);
+  });
+
+  it("falls back to shell.openPath with prompt i:0 without deleting an existing DOMAIN TERMSRV credential when mstsc spawn fails", async () => {
+    const credCalls = { read: [], write: [], delete: [] };
+    const h = setupSystemClientHarness({
+      spawnImpl: () => {
+        const child = new EventEmitter();
+        child.pid = undefined;
+        setImmediate(() => child.emit("error", Object.assign(new Error("ENOENT"), { code: "ENOENT" })));
+        return child;
+      },
+      windowsCredentialManager: {
+        read: async (target) => {
+          credCalls.read.push(target);
+          return { ok: true, exists: true, existsDomain: true, existsGeneric: false };
+        },
+        write: async (entry) => {
+          credCalls.write.push(entry);
+          return { ok: true };
+        },
+        delete: async (target) => {
+          credCalls.delete.push(target);
+          return { ok: true, deleted: true };
+        },
+      },
+    });
+
+    const result = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.5",
+      port: 3389,
+      username: "admin",
+      password: "do-not-overwrite",
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(credCalls.read, ["TERMSRV/10.0.0.5"]);
+    assert.deepEqual(credCalls.write, []);
+    assert.deepEqual(credCalls.delete, []);
     assert.equal(h.openPathCalls.length, 1);
-    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:1\r?$/m);
+    assert.equal(h.openPathCalls[0], result.filePath);
+    assert.equal(h.writtenFiles.length, 1);
+    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:0\r?$/m);
     assert.equal(h.writtenFiles[0].content.includes("do-not-overwrite"), false);
 
     await h.cleanupMainOsResources();
     assert.deepEqual(credCalls.delete, []);
+  });
+
+  it("writes DOMAIN TERMSRV credential when only a pre-existing GENERIC entry exists and preserves the GENERIC entry on delete", async () => {
+    const secret = "Vaulted!GenericLeftoverPass";
+    const credCalls = { read: [], write: [], delete: [] };
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: {
+        read: async (target) => {
+          credCalls.read.push(target);
+          return { ok: true, exists: true, existsDomain: false, existsGeneric: true };
+        },
+        write: async (entry) => {
+          credCalls.write.push(entry);
+          return { ok: true };
+        },
+        delete: async (target, opts) => {
+          credCalls.delete.push({ target, opts });
+          return { ok: true, deleted: true };
+        },
+      },
+    });
+
+    const result = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.5",
+      port: 3389,
+      username: "alice",
+      domain: "CORP",
+      password: secret,
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(credCalls.read, ["TERMSRV/10.0.0.5"]);
+    assert.deepEqual(credCalls.write, [{
+      target: "TERMSRV/10.0.0.5",
+      username: "CORP\\alice",
+      password: secret,
+    }]);
+    assert.deepEqual(credCalls.delete, []);
+    assert.equal(h.openPathCalls.length, 0);
+    assert.equal(h.spawnCalls.length, 1);
+    assert.deepEqual(h.spawnCalls[0].args, [result.filePath]);
+    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:0\r?$/m);
+    assert.equal(h.writtenFiles[0].content.includes(secret), false);
+
+    // On mstsc exit, delete only the DOMAIN entry we created; do not delete the pre-existing GENERIC entry.
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(credCalls.delete, [{ target: "TERMSRV/10.0.0.5", opts: { domainOnly: true } }]);
+
+    await h.cleanupMainOsResources();
+    assert.deepEqual(credCalls.delete, [{ target: "TERMSRV/10.0.0.5", opts: { domainOnly: true } }]);
   });
 
   it("cleanupMainOsResources deletes credentials we created even if mstsc has not exited, without killing mstsc", async () => {
@@ -770,6 +881,394 @@ describe("remoteDesktopBridge Windows mstsc Credential Manager lifecycle", () =>
     assert.equal(resLinux.ok, true);
     assert.equal(hLinux.writtenFiles[0].content, supplied);
     assert.equal(hLinux.writtenFiles[0].content.includes("linux-secret"), false);
+  });
+
+  function createStatefulCredManager(initial = {}) {
+    const domainStore = new Map();
+    const genericStore = new Map();
+    const calls = { read: [], write: [], delete: [] };
+    const norm = (target) => String(target || "").toLowerCase();
+
+    for (const [target, entry] of Object.entries(initial.domain || {})) {
+      domainStore.set(norm(target), entry);
+    }
+    for (const [target, entry] of Object.entries(initial.generic || {})) {
+      genericStore.set(norm(target), entry);
+    }
+
+    const manager = {
+      read: async (target) => {
+        calls.read.push(target);
+        if (typeof initial.onRead === "function") {
+          await initial.onRead(target);
+        }
+        const key = norm(target);
+        const existsDomain = domainStore.has(key);
+        const existsGeneric = genericStore.has(key);
+        return {
+          ok: true,
+          exists: existsDomain || existsGeneric,
+          existsDomain,
+          existsGeneric,
+        };
+      },
+      write: async (entry) => {
+        calls.write.push(entry);
+        if (typeof initial.onWrite === "function") {
+          await initial.onWrite(entry);
+        }
+        domainStore.set(norm(entry.target), {
+          target: entry.target,
+          username: entry.username,
+          password: entry.password,
+        });
+        return { ok: true };
+      },
+      delete: async (target, opts) => {
+        calls.delete.push({ target, opts });
+        if (typeof initial.onDelete === "function") {
+          const override = await initial.onDelete(target, opts);
+          if (override) return override;
+        }
+        const key = norm(target);
+        const deletedDomain = domainStore.delete(key);
+        const deletedGeneric = opts?.domainOnly === true ? false : genericStore.delete(key);
+        return { ok: true, deleted: deletedDomain || deletedGeneric };
+      },
+    };
+
+    return { manager, domainStore, genericStore, calls };
+  }
+
+  it("retains a shared app-owned DOMAIN credential across overlapping same-host launches until all mstsc processes exit", async () => {
+    const cred = createStatefulCredManager({
+      generic: { "TERMSRV/10.0.0.30": { username: "legacy" } },
+    });
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: cred.manager,
+    });
+
+    const payload = {
+      protocol: "rdp",
+      hostname: "10.0.0.30",
+      port: 3389,
+      username: "alice",
+      domain: "CORP",
+      password: "shared-secret-value",
+    };
+
+    const first = await h.openSystemClient({}, payload);
+    const second = await h.openSystemClient({}, payload);
+
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    assert.equal(cred.calls.write.length, 1);
+    assert.equal(h.spawnCalls.length, 2);
+    assert.equal(h.openPathCalls.length, 0);
+    assert.match(h.writtenFiles[0].content, /^prompt for credentials:i:0\r?$/m);
+    assert.match(h.writtenFiles[1].content, /^prompt for credentials:i:0\r?$/m);
+    assert.equal(cred.domainStore.has("termsrv/10.0.0.30"), true);
+
+    // Exiting the first mstsc must NOT delete the shared credential while the second is still running.
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cred.calls.delete.length, 0);
+    assert.equal(cred.domainStore.has("termsrv/10.0.0.30"), true);
+
+    // Exiting the second mstsc releases the last consumer lease and deletes the DOMAIN credential only.
+    h.spawnedChildren[1].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(cred.calls.delete, [{ target: "TERMSRV/10.0.0.30", opts: { domainOnly: true } }]);
+    assert.equal(cred.domainStore.has("termsrv/10.0.0.30"), false);
+    assert.equal(cred.genericStore.has("termsrv/10.0.0.30"), true);
+
+    // Shutdown must not double-delete.
+    await h.cleanupMainOsResources();
+    assert.equal(cred.calls.delete.length, 1);
+  });
+
+  it("matches overlapping app-owned targets case-insensitively like Windows Credential Manager", async () => {
+    const cred = createStatefulCredManager();
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: cred.manager,
+    });
+
+    const first = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "WIN-APP01.CORP.LOCAL",
+      port: 3389,
+      username: "alice",
+      password: "case-secret",
+    });
+    const second = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "win-app01.corp.local",
+      port: 3389,
+      username: "alice",
+      password: "case-secret",
+    });
+
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    assert.equal(cred.calls.write.length, 1);
+    assert.equal(h.spawnCalls.length, 2);
+
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cred.calls.delete.length, 0);
+
+    h.spawnedChildren[1].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cred.calls.delete.length, 1);
+    assert.equal(cred.calls.delete[0].target, "TERMSRV/WIN-APP01.CORP.LOCAL");
+    assert.equal(cred.domainStore.size, 0);
+  });
+
+  it("falls back to prompt i:1 without reusing or overwriting an active app-owned credential when credentials differ", async () => {
+    const cred = createStatefulCredManager();
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: cred.manager,
+    });
+
+    const first = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "jms.corp.local",
+      port: 3389,
+      username: "alice|token-1",
+      password: "password-one",
+    });
+    assert.equal(first.ok, true);
+    assert.equal(cred.calls.write.length, 1);
+    assert.equal(h.spawnCalls.length, 1);
+
+    // Different user on same target while first mstsc is active.
+    const secondDifferentUser = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "jms.corp.local",
+      port: 3389,
+      username: "alice|token-2",
+      password: "password-one",
+    });
+    assert.equal(secondDifferentUser.ok, true);
+
+    // Same user, different password on same target while first mstsc is active.
+    const thirdDifferentPass = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "jms.corp.local",
+      port: 3389,
+      username: "alice|token-1",
+      password: "password-two",
+    });
+    assert.equal(thirdDifferentPass.ok, true);
+
+    // Neither launch overwrote the active credential or spawned mstsc with i:0.
+    assert.equal(cred.calls.write.length, 1);
+    assert.equal(cred.domainStore.get("termsrv/jms.corp.local").username, "alice|token-1");
+    assert.equal(cred.domainStore.get("termsrv/jms.corp.local").password, "password-one");
+    assert.equal(h.spawnCalls.length, 1);
+    assert.equal(h.openPathCalls.length, 2);
+    assert.match(h.writtenFiles[1].content, /^prompt for credentials:i:1\r?$/m);
+    assert.match(h.writtenFiles[2].content, /^prompt for credentials:i:1\r?$/m);
+
+    // First mstsc exits and cleans up its credential cleanly.
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cred.calls.delete.length, 1);
+    assert.equal(cred.domainStore.size, 0);
+  });
+
+  it("serializes concurrent launches and prevents an in-flight mstsc-exit delete from clobbering a new launch", async () => {
+    let releaseFirstDelete;
+    let deleteStarted;
+    const firstDeleteStartedPromise = new Promise((resolve) => { deleteStarted = resolve; });
+    let delayNextDelete = false;
+
+    const cred = createStatefulCredManager({
+      onRead: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      },
+      onDelete: async () => {
+        if (delayNextDelete) {
+          delayNextDelete = false;
+          deleteStarted();
+          await new Promise((resolve) => { releaseFirstDelete = resolve; });
+        }
+        return null;
+      },
+    });
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: cred.manager,
+    });
+
+    const payloadA = {
+      protocol: "rdp",
+      hostname: "10.0.0.31",
+      port: 3389,
+      username: "alice",
+      password: "secret-a",
+    };
+
+    // Part 1: Two simultaneous launches for the same target serialize cleanly (single CredWrite).
+    const [res1, res2] = await Promise.all([
+      h.openSystemClient({}, payloadA),
+      h.openSystemClient({}, payloadA),
+    ]);
+    assert.equal(res1.ok, true);
+    assert.equal(res2.ok, true);
+    assert.equal(cred.calls.write.length, 1);
+    assert.equal(h.spawnCalls.length, 2);
+
+    // Exit first -> still held by second.
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(cred.calls.delete.length, 0);
+
+    // Part 2: Exit second with a slow in-flight delete, and immediately start Launch #3 with new credentials.
+    delayNextDelete = true;
+    h.spawnedChildren[1].emit("exit", 0, null);
+    await firstDeleteStartedPromise;
+
+    const launch3Promise = h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.31",
+      port: 3389,
+      username: "bob",
+      password: "secret-b",
+    });
+
+    // Release the slow delete from Launch #2; Launch #3 must run AFTER it and keep its fresh credential.
+    releaseFirstDelete();
+    const res3 = await launch3Promise;
+    assert.equal(res3.ok, true);
+    assert.equal(cred.calls.write.length, 2);
+    assert.equal(cred.domainStore.has("termsrv/10.0.0.31"), true);
+    assert.equal(cred.domainStore.get("termsrv/10.0.0.31").username, "bob");
+    assert.equal(cred.domainStore.get("termsrv/10.0.0.31").password, "secret-b");
+    assert.match(h.writtenFiles[2].content, /^prompt for credentials:i:0\r?$/m);
+
+    // Exiting Launch #3 deletes its credential cleanly.
+    h.spawnedChildren[2].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cred.domainStore.size, 0);
+  });
+
+  it("does not delete a shared app-owned credential if a second overlapping launch fails to spawn mstsc", async () => {
+    const cred = createStatefulCredManager();
+    let spawnAttempt = 0;
+    const children = [];
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: cred.manager,
+      spawnImpl: () => {
+        spawnAttempt += 1;
+        const child = new EventEmitter();
+        child.unref = () => {};
+        child.kill = () => {};
+        children.push(child);
+        if (spawnAttempt === 1) {
+          child.pid = 7001;
+        } else {
+          child.pid = undefined;
+          setImmediate(() => child.emit("error", Object.assign(new Error("ENOENT"), { code: "ENOENT" })));
+        }
+        return child;
+      },
+    });
+
+    const payload = {
+      protocol: "rdp",
+      hostname: "10.0.0.32",
+      port: 3389,
+      username: "alice",
+      password: "overlap-spawn-fail",
+    };
+
+    const first = await h.openSystemClient({}, payload);
+    assert.equal(first.ok, true);
+    assert.equal(cred.domainStore.has("termsrv/10.0.0.32"), true);
+
+    const second = await h.openSystemClient({}, payload);
+    assert.equal(second.ok, true);
+    // Second launch fell back to shell.openPath with i:1, WITHOUT deleting first launch's credential.
+    assert.equal(h.openPathCalls.length, 1);
+    assert.match(h.writtenFiles[2].content, /^prompt for credentials:i:1\r?$/m);
+    assert.equal(cred.calls.delete.length, 0);
+    assert.equal(cred.domainStore.has("termsrv/10.0.0.32"), true);
+
+    // First launch still cleans up on exit.
+    children[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cred.calls.delete.length, 1);
+    assert.equal(cred.domainStore.size, 0);
+  });
+
+  it("overwrites a stale failed-delete app-owned entry on new launch and re-writes if externally removed", async () => {
+    let failFirstDelete = true;
+    const cred = createStatefulCredManager({
+      onDelete: async () => {
+        if (failFirstDelete) {
+          failFirstDelete = false;
+          return { ok: false, errorCode: 5 };
+        }
+        return null;
+      },
+    });
+    const h = setupSystemClientHarness({
+      windowsCredentialManager: cred.manager,
+    });
+
+    const first = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.33",
+      port: 3389,
+      username: "alice",
+      password: "stale-password",
+    });
+    assert.equal(first.ok, true);
+
+    // First mstsc exits, but delete fails -> stale app-owned entry remains with 0 consumers.
+    h.spawnedChildren[0].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cred.domainStore.has("termsrv/10.0.0.33"), true);
+
+    // Launch #2 arrives with DIFFERENT credentials; since 0 active consumers remain, overwrite succeeds.
+    const second = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.33",
+      port: 3389,
+      username: "bob",
+      password: "fresh-password",
+    });
+    assert.equal(second.ok, true);
+    assert.equal(cred.calls.write.length, 2);
+    assert.equal(cred.domainStore.get("termsrv/10.0.0.33").username, "bob");
+    assert.equal(cred.domainStore.get("termsrv/10.0.0.33").password, "fresh-password");
+    assert.match(h.writtenFiles[1].content, /^prompt for credentials:i:0\r?$/m);
+
+    // Simulate external deletion of the CredMan entry while mstsc #2 is running.
+    cred.domainStore.delete("termsrv/10.0.0.33");
+    const third = await h.openSystemClient({}, {
+      protocol: "rdp",
+      hostname: "10.0.0.33",
+      port: 3389,
+      username: "bob",
+      password: "fresh-password",
+    });
+    assert.equal(third.ok, true);
+    assert.equal(cred.calls.write.length, 3);
+    assert.equal(cred.domainStore.has("termsrv/10.0.0.33"), true);
+
+    // App shutdown deletes the shared credential once without killing running mstsc processes.
+    await h.cleanupMainOsResources();
+    assert.equal(cred.domainStore.size, 0);
+    assert.equal(h.spawnedChildren[1].killCalled, false);
+    assert.equal(h.spawnedChildren[2].killCalled, false);
+
+    // Late exits after shutdown do not trigger extra deletes.
+    const deletesAfterShutdown = cred.calls.delete.length;
+    h.spawnedChildren[1].emit("exit", 0, null);
+    h.spawnedChildren[2].emit("exit", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(cred.calls.delete.length, deletesAfterShutdown);
   });
 });
 
@@ -1067,5 +1566,325 @@ describe("remoteDesktopBridge VNC Fence RTT, stats IPC, and RDPDR OS handler wir
     const opensslOrder = buildPreferredVncSecurity(rfb2, false, { allowAnonymousDh: true });
     assert.equal(opensslOrder.includes(S.TLSVnc), true);
     assert.ok(opensslOrder.indexOf(S.TLSVnc) < opensslOrder.indexOf(S.VNC));
+  });
+});
+
+describe("remoteDesktopBridge VNC ContinuousUpdates autoUpdate guard (#4740)", () => {
+  function createFakeVncRfb2(overrides = {}) {
+    const state = {
+      client: null,
+      updateRequests: [],
+      continuousUpdatesCalls: [],
+      setEncodingsCalls: [],
+    };
+    const fakeRfb2 = {
+      encodings: rfb2.encodings,
+      jpegQuality: rfb2.jpegQuality,
+      compressionLevel: rfb2.compressionLevel,
+      defaultSecurity: rfb2.defaultSecurity,
+      securityName: () => "VNCAuth",
+      toRgba: (_pf, data) => data,
+      createConnection: () => {
+        const client = new EventEmitter();
+        state.client = client;
+        client.width = 800;
+        client.height = 600;
+        client.name = "ContinuousUpdatesTestDesktop";
+        client.securityType = 2;
+        client.closed = false;
+        client.autoUpdate = false;
+        client.pixelFormat = {};
+        client.colorMap = null;
+        client.supports = {
+          fence: false,
+          extendedDesktopSize: false,
+          unicodeClipboard: false,
+          extendedClipboard: false,
+          qemuExtendedKeyEvent: false,
+          continuousUpdates: false,
+          xvp: false,
+          ...(overrides.supports || {}),
+        };
+        client.enableContinuousUpdates = (enable, x, y, w, h) => {
+          state.continuousUpdatesCalls.push({ enable, x, y, w, h });
+          if (typeof overrides.onEnableContinuousUpdates === "function") {
+            overrides.onEnableContinuousUpdates(enable, x, y, w, h);
+          }
+        };
+        client.requestUpdate = (incremental) => {
+          state.updateRequests.push(incremental);
+        };
+        client.setEncodings = (enc) => {
+          state.setEncodingsCalls.push(enc);
+        };
+        client.pointerEvent = () => {};
+        client.keyEvent = () => {};
+        client.destroy = () => {
+          if (client.closed) return;
+          client.closed = true;
+          client.emit("close");
+        };
+        setImmediate(() => {
+          if (!client.closed) client.emit("connect");
+        });
+        return client;
+      },
+    };
+    return { fakeRfb2, state };
+  }
+
+  function createFakeWs() {
+    const ws = new EventEmitter();
+    ws.readyState = 1;
+    ws.bufferedAmount = 0;
+    ws.sent = [];
+    ws.send = (buf) => {
+      ws.sent.push(Buffer.from(buf));
+    };
+    ws.close = () => {
+      if (ws.readyState === 3) return;
+      ws.readyState = 3;
+      ws.emit("close");
+    };
+    return ws;
+  }
+
+  it("disables autoUpdate when ContinuousUpdates is enabled and blocks incremental FBURs while allowing full refreshes", async () => {
+    const { fakeRfb2, state } = createFakeVncRfb2();
+    const fakeEvent = { sender: { id: 501, isDestroyed: () => false, send: () => {} } };
+    const service = createRemoteDesktopService({
+      rfb2Module: fakeRfb2,
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+    });
+
+    try {
+      const started = await service.startSession(fakeEvent, {
+        protocol: "vnc",
+        hostname: "127.0.0.1",
+        port: 5900,
+      });
+
+      const ws = new WebSocket(started.wsUrl, { headers: { Origin: "app://netcatty" } });
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Timed out waiting for READY")), 3000);
+        ws.on("message", (data) => {
+          const buf = Buffer.from(data);
+          if (buf[0] === VNC_S2C.READY) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+
+      assert.equal(state.client.autoUpdate, true);
+      assert.deepEqual(state.updateRequests, [false]);
+
+      // Server advertises ContinuousUpdates via initial EndOfContinuousUpdates
+      state.client.supports.continuousUpdates = true;
+      state.client.emit("endOfContinuousUpdates");
+
+      assert.equal(state.continuousUpdatesCalls.length, 1);
+      assert.deepEqual(state.continuousUpdatesCalls[0], { enable: true, x: 0, y: 0, w: 800, h: 600 });
+      assert.equal(state.client.autoUpdate, false);
+      assert.deepEqual(state.updateRequests, [false]);
+
+      // Subsequent updates must keep autoUpdate off and not emit incremental FBURs
+      state.client.emit("update", []);
+      assert.equal(state.client.autoUpdate, false);
+      assert.deepEqual(state.updateRequests, [false]);
+
+      // Pause and resume (binary and JSON) must not re-enable autoUpdate or send incremental FBURs
+      ws.send(Buffer.from([VNC_C2S.PAUSE, 1]), { binary: true });
+      ws.send(Buffer.from([VNC_C2S.PAUSE, 0]), { binary: true });
+      ws.send(JSON.stringify({ type: "pause", paused: true }));
+      ws.send(JSON.stringify({ type: "pause", paused: false }));
+
+      // Incremental refresh requests must be ignored while CU is on
+      ws.send(Buffer.from([VNC_C2S.REFRESH, 1]), { binary: true });
+      ws.send(JSON.stringify({ type: "refresh", incremental: true }));
+
+      // Full refreshes (incremental=0) and SET_ENCODINGS remain allowed
+      ws.send(Buffer.from([VNC_C2S.REFRESH, 0]), { binary: true });
+      ws.send(Buffer.concat([Buffer.from([VNC_C2S.SET_ENCODINGS]), Buffer.from("high")]), { binary: true });
+
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      assert.equal(state.client.autoUpdate, false);
+      assert.equal(state.updateRequests.includes(true), false);
+      assert.deepEqual(state.updateRequests, [false, false, false]);
+      assert.equal(state.setEncodingsCalls.length, 1);
+
+      ws.close();
+      state.client.destroy();
+    } finally {
+      await service.stopAll();
+    }
+  });
+
+  it("does not re-enable autoUpdate or send incremental FBUR on backpressure resume while ContinuousUpdates is on", async () => {
+    const { fakeRfb2, state } = createFakeVncRfb2();
+    const ws = createFakeWs();
+    const sessionPromise = attachVncSessionToWebSocket({
+      ws,
+      config: { hostname: "127.0.0.1", port: 5900 },
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+      rfb2Module: fakeRfb2,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false]);
+
+    // Enable CU
+    state.client.supports.continuousUpdates = true;
+    state.client.emit("update", []);
+    assert.equal(state.continuousUpdatesCalls.length, 1);
+    assert.equal(state.client.autoUpdate, false);
+
+    // Trigger WebSocket backpressure above 8 MiB high-water mark, then drain
+    ws.bufferedAmount = 9 * 1024 * 1024;
+    state.client.emit("rect", {
+      type: "jpeg",
+      x: 0,
+      y: 0,
+      width: 4,
+      height: 4,
+      jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    });
+    ws.bufferedAmount = 0;
+
+    await new Promise((resolve) => setTimeout(resolve, 130));
+
+    assert.equal(state.client.autoUpdate, false);
+    assert.deepEqual(state.updateRequests, [false]);
+
+    ws.close();
+    await sessionPromise;
+  });
+
+  it("keeps existing autoUpdate and backpressure resume behavior when server never advertises ContinuousUpdates", async () => {
+    const { fakeRfb2, state } = createFakeVncRfb2();
+    const ws = createFakeWs();
+    const sessionPromise = attachVncSessionToWebSocket({
+      ws,
+      config: { hostname: "127.0.0.1", port: 5900 },
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+      rfb2Module: fakeRfb2,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false]);
+    assert.equal(state.continuousUpdatesCalls.length, 0);
+
+    // Backpressure pause -> drain -> resumes autoUpdate + incremental FBUR
+    ws.bufferedAmount = 9 * 1024 * 1024;
+    state.client.emit("rect", {
+      type: "jpeg",
+      x: 0,
+      y: 0,
+      width: 4,
+      height: 4,
+      jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    });
+    assert.equal(state.client.autoUpdate, false);
+
+    ws.bufferedAmount = 0;
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false, true]);
+
+    // Pause / resume without CU still toggles autoUpdate and issues incremental FBUR on resume
+    ws.emit("message", Buffer.from([VNC_C2S.PAUSE, 1]), true);
+    assert.equal(state.client.autoUpdate, false);
+    ws.emit("message", Buffer.from([VNC_C2S.PAUSE, 0]), true);
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false, true, true]);
+
+    ws.close();
+    await sessionPromise;
+  });
+
+  it("restores autoUpdate on endOfContinuousUpdates unless paused, and leaves autoUpdate unchanged if enableContinuousUpdates throws", async () => {
+    // 1. Throwing enableContinuousUpdates leaves autoUpdate true
+    const throwing = createFakeVncRfb2({
+      onEnableContinuousUpdates: () => {
+        throw new Error("CU rejected");
+      },
+    });
+    const ws1 = createFakeWs();
+    const session1 = attachVncSessionToWebSocket({
+      ws: ws1,
+      config: { hostname: "127.0.0.1", port: 5900 },
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+      rfb2Module: throwing.fakeRfb2,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    throwing.state.client.supports.continuousUpdates = true;
+    throwing.state.client.emit("update", []);
+    assert.equal(throwing.state.client.autoUpdate, true);
+    assert.deepEqual(throwing.state.updateRequests, [false]);
+    ws1.close();
+    await session1;
+
+    // 2. endOfContinuousUpdates restores autoUpdate + requestUpdate(true) when not paused,
+    //    and respects user pause when paused
+    const { fakeRfb2, state } = createFakeVncRfb2();
+    const ws2 = createFakeWs();
+    const session2 = attachVncSessionToWebSocket({
+      ws: ws2,
+      config: { hostname: "127.0.0.1", port: 5900 },
+      dial: async () => ({
+        stream: new EventEmitter(),
+        serverAddr: "127.0.0.1:5900",
+        cleanup: () => {},
+      }),
+      rfb2Module: fakeRfb2,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    state.client.supports.continuousUpdates = true;
+    state.client.emit("update", []);
+    assert.equal(state.client.autoUpdate, false);
+    assert.deepEqual(state.updateRequests, [false]);
+
+    // Server ends CU while active and unpaused -> restores autoUpdate=true + requestUpdate(true)
+    state.client.emit("endOfContinuousUpdates");
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false, true]);
+
+    // Re-enable CU on next update, then user pauses before server ends CU
+    state.client.emit("update", []);
+    assert.equal(state.client.autoUpdate, false);
+
+    ws2.emit("message", Buffer.from([VNC_C2S.PAUSE, 1]), true);
+    state.client.emit("endOfContinuousUpdates");
+    assert.equal(state.client.autoUpdate, false);
+    assert.deepEqual(state.updateRequests, [false, true]);
+
+    // User resumes after CU ended -> restores autoUpdate=true + requestUpdate(true)
+    ws2.emit("message", Buffer.from([VNC_C2S.PAUSE, 0]), true);
+    assert.equal(state.client.autoUpdate, true);
+    assert.deepEqual(state.updateRequests, [false, true, true]);
+
+    ws2.close();
+    await session2;
   });
 });

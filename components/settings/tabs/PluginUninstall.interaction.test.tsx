@@ -70,8 +70,13 @@ test('uninstall requires a visible confirmation, reports failures, and removes t
     await act(async () => { fail(new Error('Synthetic removal failed')); await settle(); });
     assert.match(confirmation()!.querySelector('[role="alert"]')!.textContent!, /Synthetic removal failed/);
     assert.equal(installed.length, 1);
+    let packagesChangedEvents = 0;
+    const onPackagesChanged = () => { packagesChangedEvents += 1; };
+    dom.window.addEventListener('netcatty:plugin-packages-changed', onPackagesChanged);
     await act(async () => { button('Uninstall', confirmation()!).click(); await settle(); });
     await act(async () => { finish(); await settle(); });
+    dom.window.removeEventListener('netcatty:plugin-packages-changed', onPackagesChanged);
+    assert.equal(packagesChangedEvents, 1, 'successful uninstall dispatches plugin-packages-changed');
     assert.equal(confirmation(), null);
     assert.equal(installed.length, 0);
     assert.equal(document.querySelector('article'), null, 'the removed plugin no longer has an installed card or detail');

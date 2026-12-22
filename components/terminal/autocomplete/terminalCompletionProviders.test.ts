@@ -159,3 +159,16 @@ test('terminal completion adapter preserves built-in snippet metadata on duplica
   assert.equal(duplicate?.snippet, snippet);
   assert.equal(results.filter((item) => item.text === 'deploy').length, 1);
 });
+
+test('terminal completion adapter skips built-in snippets when showSnippets is false', async () => {
+  const snippet = { id: 'deploy', label: 'deploy', command: 'kubectl apply -f .' };
+  const results = await provideTerminalCompletions(null, {
+    input: 'dep',
+    session: { sessionId: 'session-1', protocol: 'ssh', status: 'connected' },
+    hostOs: 'linux',
+    snippets: [snippet],
+    showSnippets: false,
+    maximum: 8,
+  });
+  assert.equal(results.some((item) => item.source === 'snippet'), false);
+});

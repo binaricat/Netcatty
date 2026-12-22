@@ -123,6 +123,7 @@ export function createGlobalSftpTransferScheduler(): GlobalSftpTransferScheduler
       schedulePump();
     },
     pause(taskId: string) {
+      if (pausedJobs.has(taskId)) return true;
       const index = queue.findIndex((job) => job.taskId === taskId);
       if (index < 0) return false;
       const [job] = queue.splice(index, 1);

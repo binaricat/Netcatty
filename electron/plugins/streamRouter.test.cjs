@@ -496,3 +496,49 @@ test("oversized binary writes fail before consuming stream credit", async () => 
   assert.equal(sent.length, 1);
   assert.equal(router.outgoing.get("oversized").availableBytes, contract.PLUGIN_STREAM_MAX_WINDOW_BYTES);
 });
+
+test("crossing cancel/end frames on retired streams do not throw protocol errors and end refunds remaining credit", async () => {
+  const sent = [];
+  const contract = await import("@netcatty/plugin-contract");
+  let incomingHandle;
+  const router = new PluginStreamRouter({
+    send(message) { sent.push(message); },
+    onIncomingStream(stream) {
+      incomingHandle = stream;
+      stream.bind({ onChunk: async () => {}, onClose: () => {} });
+      return true;
+    },
+  });
+
+  // 1. Host cancels incoming while producer has in-flight chunk + end frames.
+  await router.accept({
+    frame: { streamId: "race-in", sequence: 0, kind: "open", windowBytes: 4096 },
+  });
+  await incomingHandle.cancel();
+  await router.accept({
+    frame: { streamId: "race-in", sequence: 1, kind: "chunk", data: contract.createJsonStreamChunk({ ok: true }) },
+  });
+  await router.accept({
+    frame: { streamId: "race-in", sequence: 2, kind: "end" },
+  });
+
+  // 2. Host ends outgoing at full credit while peer has an in-flight cancel frame.
+  const out = await router.openOutgoing("race-out", 4096);
+  out.end();
+  await router.accept({
+    frame: { streamId: "race-out", sequence: 1, kind: "cancel" },
+  });
+
+  // 3. Producer ends incoming stream before consumer calls release() -> host refunds unreturned credit.
+  sent.length = 0;
+  await router.accept({
+    frame: { streamId: "refund-end", sequence: 0, kind: "open", windowBytes: 4096 },
+  });
+  await router.accept({
+    frame: { streamId: "refund-end", sequence: 1, kind: "chunk", data: contract.createJsonStreamChunk({ hello: "world" }) },
+  });
+  await router.accept({
+    frame: { streamId: "refund-end", sequence: 2, kind: "end" },
+  });
+  assert.equal(sent.some((msg) => msg.frame?.streamId === "refund-end" && msg.frame?.kind === "windowUpdate"), true);
+});

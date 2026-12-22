@@ -17,6 +17,8 @@ export interface TerminalCompletionProviderRequest {
   hostOs: 'linux' | 'windows' | 'macos';
   cwdSource?: AutocompleteCwdSource;
   snippets?: Snippet[];
+  /** Whether to include matching snippets in built-in completions (default: true). */
+  showSnippets?: boolean;
   maximum: number;
   /** Which history pool built-in suggestions draw from. */
   historyScope?: AutocompleteHistoryScope;
@@ -73,7 +75,8 @@ export async function provideTerminalCompletions(
     protocol: request.session.protocol,
     cwd: request.session.cwd,
     cwdSource: request.cwdSource,
-    snippets: request.snippets,
+    snippets: request.showSnippets === false ? undefined : request.snippets,
+    showSnippets: request.showSnippets,
     historyScope: request.historyScope,
     onLatePathSuggestions: request.onLatePathSuggestions,
     locale: request.locale,

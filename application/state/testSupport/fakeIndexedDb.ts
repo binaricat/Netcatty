@@ -1,7 +1,7 @@
 /**
  * Minimal in-memory IndexedDB stub covering the exact subset used by
  * `aiSessionIdbStorage.ts`: open + upgrade (createObjectStore), readonly
- * getAll/get, readwrite put/delete/clear, and meta-store records. Not a
+ * getAll/get/openCursor, readwrite put/delete/clear, and meta-store records. Not a
  * general-purpose IDB implementation — extend deliberately if the wrapper
  * grows new usage.
  */
@@ -68,6 +68,28 @@ export class FakeObjectStore {
 
   get(key: IDBValidKey): FakeRequest<unknown> {
     return new FakeRequest(this.records.get(String(key)));
+  }
+
+  getAllKeys(): FakeRequest<IDBValidKey[]> {
+    return new FakeRequest(Array.from(this.records.keys()));
+  }
+
+  openCursor() {
+    const entries = this.records.values();
+    type Cursor = { value: unknown; continue: () => void };
+    const next = (): Cursor | null => {
+      const entry = entries.next();
+      if (entry.done) return null;
+      return {
+        value: entry.value,
+        continue: () => queueMicrotask(() => {
+          request.result = next();
+          request.onsuccess?.(request);
+        }),
+      };
+    };
+    const request: FakeRequest<Cursor | null> = new FakeRequest(next());
+    return request;
   }
 
   getAll(): FakeRequest<unknown[]> {
@@ -171,7 +193,15 @@ export interface FakeIndexedDbHandle {
   restore: () => void;
 }
 
-export function installFakeIndexedDb(options: { failOpen?: boolean; failOpenTimes?: number; onOperation?: (storeName: string, op: 'put' | 'delete') => void } = {}): FakeIndexedDbHandle {
+export interface InstallFakeIndexedDbOptions {
+  failOpen?: boolean;
+  failOpenTimes?: number;
+  onOperation?: (storeName: string, op: 'put' | 'delete') => void;
+  onGet?: (storeName: string, key: string) => void;
+  failGetForIds?: Record<string, Error>;
+}
+
+export function installFakeIndexedDb(options: InstallFakeIndexedDbOptions = {}): FakeIndexedDbHandle {
   const previous = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
   const handle: FakeIndexedDbHandle = {
     db: new FakeIndexedDb(),
@@ -180,21 +210,37 @@ export function installFakeIndexedDb(options: { failOpen?: boolean; failOpenTime
       (globalThis as { indexedDB?: IDBFactory }).indexedDB = previous;
     },
   };
-  if (options.onOperation) {
+  if (options.onOperation || options.onGet || options.failGetForIds) {
     const onOperation = options.onOperation;
-    const originalGet = handle.db.getOrCreateStore.bind(handle.db);
+    const onGet = options.onGet;
+    const failGetForIds = options.failGetForIds;
+    const originalGetStore = handle.db.getOrCreateStore.bind(handle.db);
     handle.db.getOrCreateStore = (name: string) => {
-      const store = originalGet(name);
-      const originalPut = store.put.bind(store);
-      store.put = (value: unknown) => {
-        onOperation(name, 'put');
-        return originalPut(value);
-      };
-      const originalDelete = store.delete.bind(store);
-      store.delete = (key: IDBValidKey) => {
-        onOperation(name, 'delete');
-        return originalDelete(key);
-      };
+      const store = originalGetStore(name);
+      if (onOperation) {
+        const originalPut = store.put.bind(store);
+        store.put = (value: unknown) => {
+          onOperation(name, 'put');
+          return originalPut(value);
+        };
+        const originalDelete = store.delete.bind(store);
+        store.delete = (key: IDBValidKey) => {
+          onOperation(name, 'delete');
+          return originalDelete(key);
+        };
+      }
+      if (onGet || failGetForIds) {
+        const originalGet = store.get.bind(store);
+        store.get = (key: IDBValidKey) => {
+          const strKey = String(key);
+          onGet?.(name, strKey);
+          const injectedError = failGetForIds?.[strKey];
+          if (injectedError) {
+            return new FakeRequest<unknown>(undefined, 'failure', injectedError);
+          }
+          return originalGet(key);
+        };
+      }
       return store;
     };
   }

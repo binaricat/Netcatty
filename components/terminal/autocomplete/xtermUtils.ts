@@ -33,9 +33,17 @@ function getTermId(term: XTerm): number {
 export function getXTermCellDimensions(term: XTerm): CellDimensions {
   // Try xterm core renderer API (fast path)
   const coreAccess = term as XTerm & {
-    _core?: { _renderService?: { dimensions?: { css?: { cell?: CellDimensions } } } };
+    _core?: { _renderService?: {
+      hasRenderer?: () => boolean;
+      dimensions?: { css?: { cell?: CellDimensions } };
+    } };
   };
-  const coreDims = coreAccess._core?._renderService?.dimensions?.css?.cell;
+  const renderService = coreAccess._core?._renderService;
+  // The dimensions getter dereferences its renderer even after disposal.
+  // Avoid throwing through onData before xterm can prevent the key's default.
+  const coreDims = renderService?.hasRenderer?.() === false
+    ? undefined
+    : renderService?.dimensions?.css?.cell;
   if (coreDims && coreDims.width > 0 && coreDims.height > 0) {
     // Update cache while we have a good value
     const id = getTermId(term);

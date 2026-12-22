@@ -26,18 +26,26 @@ function isSecretKey(key: string): boolean {
 }
 
 /** Redacts likely credentials only on data that is about to become model-visible. */
-export function redactSecretsForModel(value: string, chatSessionId?: string): string {
+export function redactSecretsForModel(value: string, chatSessionId?: string, maxChars = Infinity): string {
+  const masked = maskSecrets(value, chatSessionId, REDACTED);
+  // Saved-output cursors refer to the raw page. Never trim its suffix after masking.
+  return masked.length > maxChars ? maskSecrets(value, chatSessionId, '*') : masked;
+}
+
+function maskSecrets(value: string, chatSessionId: string | undefined, marker: string): string {
   if (hasReversibleModelPrivacy(chatSessionId)) return value;
   if (!value) return value;
   return value
-    .replace(PRIVATE_KEY_PATTERN, REDACTED)
-    .replace(BEARER_PATTERN, '$1 [REDACTED]')
-    .replace(URL_CREDENTIAL_PATTERN, `$1${REDACTED}$3`)
-    .replace(QUOTED_SECRET_ASSIGNMENT_PATTERN, '$1$2$1$3$4[REDACTED]$4')
-    .replace(QUOTED_VALUE_SECRET_ASSIGNMENT_PATTERN, '$1$2$3[REDACTED]$3')
-    .replace(SECRET_ASSIGNMENT_PATTERN, '$1$2[REDACTED]')
-    .replace(SECRET_CLI_FLAG_PATTERN, '$1 [REDACTED]')
-    .replace(WELL_KNOWN_TOKEN_PATTERN, REDACTED);
+    .replace(PRIVATE_KEY_PATTERN, marker)
+    .replace(BEARER_PATTERN, `$1 ${marker}`)
+    .replace(URL_CREDENTIAL_PATTERN, `$1${marker}$3`)
+    .replace(QUOTED_SECRET_ASSIGNMENT_PATTERN, (match, quote, key, separator, delimiter, secret) =>
+      !secret && marker === '*' ? match : `${quote}${key}${quote}${separator}${delimiter}${marker}${delimiter}`)
+    .replace(QUOTED_VALUE_SECRET_ASSIGNMENT_PATTERN, (match, key, separator, delimiter, secret) =>
+      !secret && marker === '*' ? match : `${key}${separator}${delimiter}${marker}${delimiter}`)
+    .replace(SECRET_ASSIGNMENT_PATTERN, `$1$2${marker}`)
+    .replace(SECRET_CLI_FLAG_PATTERN, `$1 ${marker}`)
+    .replace(WELL_KNOWN_TOKEN_PATTERN, marker);
 }
 
 /** Recursively redacts model-visible event arguments without mutating the source value. */

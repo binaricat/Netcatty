@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import {
   collectSidePanelPanes,
@@ -16,7 +16,10 @@ import {
   rekeySidePanelLayout,
   withoutUnavailableSidePanelTools,
 } from '../../domain/workspaceLayoutPreset';
+import { STORAGE_KEY_WORKSPACE_LAYOUT_PRESET } from '../../infrastructure/config/storageKeys';
+import { LOCAL_STORAGE_ADAPTER_CHANGED_EVENT } from '../../infrastructure/persistence/localStorageAdapter';
 import {
+  clearWorkspaceLayoutPreset,
   readWorkspaceLayoutPreset,
   writeWorkspaceLayoutPreset,
 } from './workspaceLayoutPresetStore';
@@ -45,6 +48,36 @@ export type ResolveWorkspaceLayoutPresetOptions = {
  * components consume handlers instead of touching the store directly.
  */
 export function useWorkspaceLayoutPresetState() {
+  const [hasSavedDefaultLayout, setHasSavedDefaultLayout] = useState<boolean>(
+    () => readWorkspaceLayoutPreset() !== null,
+  );
+
+  useEffect(() => {
+    const target = (typeof window !== 'undefined' ? window : globalThis) as typeof globalThis & {
+      addEventListener?: (type: string, listener: EventListener) => void;
+      removeEventListener?: (type: string, listener: EventListener) => void;
+    };
+    if (typeof target.addEventListener !== 'function') return;
+
+    const sync = (changedKey?: string | null) => {
+      if (changedKey && changedKey !== STORAGE_KEY_WORKSPACE_LAYOUT_PRESET) return;
+      setHasSavedDefaultLayout(readWorkspaceLayoutPreset() !== null);
+    };
+    const onAdapterChange = (event: Event) => {
+      sync((event as CustomEvent<{ key?: string }>).detail?.key ?? null);
+    };
+    const onStorage = (event: Event) => {
+      sync((event as StorageEvent).key ?? null);
+    };
+
+    target.addEventListener(LOCAL_STORAGE_ADAPTER_CHANGED_EVENT, onAdapterChange);
+    target.addEventListener('storage', onStorage);
+    return () => {
+      target.removeEventListener?.(LOCAL_STORAGE_ADAPTER_CHANGED_EVENT, onAdapterChange);
+      target.removeEventListener?.('storage', onStorage);
+    };
+  }, []);
+
   /**
    * Resolve the saved default preset into a fresh layout for a newly
    * connected session. Panes the session cannot serve (SFTP/Browser on non-file
@@ -96,12 +129,21 @@ export function useWorkspaceLayoutPresetState() {
   const saveWorkspaceLayoutAsDefault = useCallback((layout: SidePanelLayout): boolean => {
     const preset = createWorkspaceLayoutPreset(layout);
     if (!preset) return false;
-    return writeWorkspaceLayoutPreset(preset);
+    const saved = writeWorkspaceLayoutPreset(preset);
+    if (saved) setHasSavedDefaultLayout(true);
+    return saved;
+  }, []);
+
+  const clearWorkspaceLayoutAsDefault = useCallback((): void => {
+    clearWorkspaceLayoutPreset();
+    setHasSavedDefaultLayout(false);
   }, []);
 
   return {
+    hasSavedDefaultLayout,
     resolveDefaultLayoutForSession,
     hasDefaultLayoutSftpPane,
     saveWorkspaceLayoutAsDefault,
+    clearWorkspaceLayoutAsDefault,
   };
 }

@@ -2,7 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const { KexInit, HANDLERS: KEX_HANDLERS } = require("../../node_modules/ssh2/lib/protocol/kex.js");
-const { COMPAT, COMPAT_CHECKS, MESSAGE } = require("../../node_modules/ssh2/lib/protocol/constants.js");
+const ssh2Constants = require("../../node_modules/ssh2/lib/protocol/constants.js");
+const { COMPAT, COMPAT_CHECKS, MESSAGE, mlkem768Supported } = ssh2Constants;
 
 const sshBridge = require("./sshBridge.cjs");
 const sftpBridge = require("./sftpBridge.cjs");
@@ -27,10 +28,12 @@ function withAlgorithmRuntime({
   unsupportedGroups = new Set(),
   hashes = ["sha1", "sha256", "sha512", "md5"],
   ciphers = crypto.getCiphers(),
+  supportedKex,
 }, callback) {
   const originalCreateGroup = crypto.createDiffieHellmanGroup;
   const originalGetHashes = crypto.getHashes;
   const originalGetCiphers = crypto.getCiphers;
+  const originalSupportedKex = ssh2Constants.SUPPORTED_KEX;
   const probedGroups = [];
 
   crypto.createDiffieHellmanGroup = (name) => {
@@ -42,6 +45,9 @@ function withAlgorithmRuntime({
   };
   crypto.getHashes = () => hashes;
   crypto.getCiphers = () => ciphers;
+  if (supportedKex !== undefined) {
+    ssh2Constants.SUPPORTED_KEX = supportedKex;
+  }
 
   resetSupportCache();
   try {
@@ -50,6 +56,7 @@ function withAlgorithmRuntime({
     crypto.createDiffieHellmanGroup = originalCreateGroup;
     crypto.getHashes = originalGetHashes;
     crypto.getCiphers = originalGetCiphers;
+    ssh2Constants.SUPPORTED_KEX = originalSupportedKex;
     resetSupportCache();
   }
 }
@@ -79,6 +86,69 @@ function buildKexInit(algorithms) {
     },
   });
 }
+
+test("KEX negotiation explains only confirmed post-quantum-only server offers", () => {
+  const mlkem = "mlkem768x25519-sha256";
+  const sntrup = "sntrup761x25519-sha512";
+  const markers = ["ext-info-s", "kex-strict-s-v00@openssh.com"];
+  const algorithms = {
+    serverHostKey: ["ssh-ed25519"],
+    cipher: ["aes128-ctr"],
+    hmac: ["hmac-sha2-256"],
+    compress: ["none"],
+  };
+  const local = buildKexInit({ ...algorithms, kex: ["ecdh-sha2-nistp256"] });
+  const mismatch = "Handshake failed: no matching key exchange algorithm";
+
+  function negotiate(remoteKex, { server = false, hostKeys = algorithms.serverHostKey } = {}) {
+    const remote = buildKexInit({ ...algorithms, kex: remoteKex, serverHostKey: hostKeys });
+    let error;
+    KEX_HANDLERS[MESSAGE.KEXINIT]({
+      _server: server,
+      _offer: local,
+      _strictMode: false,
+      disconnect() {},
+      _destruct() {},
+      _onError(err) { error = err; },
+    }, kexPayloadFrom(remote));
+    assert.equal(error.level, "handshake");
+    return error.message;
+  }
+
+  const unsupportedPqcMethods = mlkem768Supported
+    ? [sntrup, `${sntrup}@openssh.com`]
+    : [mlkem, sntrup, `${sntrup}@openssh.com`];
+  for (const method of unsupportedPqcMethods) {
+    const message = negotiate([...markers, method]);
+    assert.ok(message.startsWith(mismatch));
+    assert.match(message, /system OpenSSH client/);
+    assert.ok(message.includes(method));
+  }
+  if (mlkem768Supported) {
+    assert.ok(
+      negotiate([sntrup, `${sntrup}@openssh.com`, ...markers])
+        .includes(`${sntrup}, ${sntrup}@openssh.com`),
+    );
+    for (const methods of [
+      markers,
+      ["curve25519-sha256"],
+      [mlkem],
+      [mlkem, sntrup],
+      [sntrup, "curve25519-sha256"],
+      [sntrup, "unknown-kex"],
+    ]) {
+      assert.equal(negotiate(methods), mismatch);
+    }
+  } else {
+    assert.ok(negotiate([mlkem, sntrup, ...markers]).includes(`${mlkem}, ${sntrup}`));
+    for (const methods of [markers, ["curve25519-sha256"], [mlkem, "curve25519-sha256"], [mlkem, "unknown-kex"]]) {
+      assert.equal(negotiate(methods), mismatch);
+    }
+  }
+  assert.equal(negotiate([sntrup], { server: true }), mismatch);
+  assert.equal(negotiate([sntrup, "ecdh-sha2-nistp256"], { hostKeys: ["unknown-host-key"] }),
+    "Handshake failed: no matching host key format");
+});
 
 function readLegacyGexRequestBits(compatFlags) {
   const algorithms = sshBridge.buildAlgorithms(true);
@@ -133,6 +203,53 @@ for (const [label, buildAlgorithms] of [
   ["SSH", sshBridge.buildAlgorithms],
   ["SFTP", sftpBridge.buildSftpAlgorithms],
 ]) {
+  test(`${label} prefers mlkem768x25519-sha256 first when ssh2 supports it`, () => {
+    withAlgorithmRuntime({
+      supportedKex: ["mlkem768x25519-sha256", "curve25519-sha256"],
+    }, () => {
+      const modern = buildAlgorithms(false);
+      const legacy = buildAlgorithms(true);
+
+      assert.equal(modern.kex[0], "mlkem768x25519-sha256");
+      assert.equal(modern.kex[1], "curve25519-sha256");
+      assert.equal(legacy.kex[0], "mlkem768x25519-sha256");
+      assert.equal(legacy.kex[1], "curve25519-sha256");
+    });
+  });
+
+  test(`${label} omits mlkem768x25519-sha256 from defaults and overrides when ssh2 lacks ML-KEM-768`, () => {
+    withAlgorithmRuntime({
+      supportedKex: ["curve25519-sha256"],
+    }, () => {
+      const modern = buildAlgorithms(false);
+      const legacy = buildAlgorithms(true);
+      const overridden = buildAlgorithms(false, {
+        algorithmOverrides: {
+          kex: ["mlkem768x25519-sha256", "curve25519-sha256"],
+        },
+      });
+
+      assert.equal(modern.kex.includes("mlkem768x25519-sha256"), false);
+      assert.equal(modern.kex[0], "curve25519-sha256");
+      assert.equal(legacy.kex.includes("mlkem768x25519-sha256"), false);
+      assert.deepEqual(overridden.kex, ["curve25519-sha256"]);
+    });
+  });
+
+  test(`${label} preserves mlkem768x25519-sha256 in explicit KEX overrides when ssh2 supports it`, () => {
+    withAlgorithmRuntime({
+      supportedKex: ["mlkem768x25519-sha256", "curve25519-sha256"],
+    }, () => {
+      const overridden = buildAlgorithms(false, {
+        algorithmOverrides: {
+          kex: ["mlkem768x25519-sha256"],
+        },
+      });
+
+      assert.deepEqual(overridden.kex, ["mlkem768x25519-sha256"]);
+    });
+  });
+
   test(`${label} offers chacha20-poly1305 in modern defaults when the runtime supports it`, () => {
     withAlgorithmRuntime({}, () => {
       const algorithms = buildAlgorithms(false);

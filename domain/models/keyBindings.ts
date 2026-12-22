@@ -8,10 +8,26 @@ export interface KeyBinding {
   mac: string; // e.g., '⌘+1', '⌘+⌥+arrows'
   pc: string; // e.g., 'Ctrl+1', 'Ctrl+Alt+arrows'
   category: 'tabs' | 'terminal' | 'navigation' | 'app' | 'sftp';
+  /**
+   * Set on a user-added secondary shortcut. The entry shares its action with
+   * the default binding whose id this holds, so it never renders as its own row.
+   */
+  extraOf?: string;
+}
+
+/** One user-added secondary shortcut for a default binding. */
+export interface KeyBindingExtra {
+  mac?: string;
+  pc?: string;
 }
 
 // User's custom key bindings - only stores overrides from defaults
-export type CustomKeyBindings = Record<string, { mac?: string; pc?: string }>;
+export type CustomKeyBindings = Record<string, {
+  mac?: string;
+  pc?: string;
+  /** Additional chords that trigger the same action as the default binding. */
+  extra?: KeyBindingExtra[];
+}>;
 
 // Parse a key string like "⌘ + Shift + K" or "Ctrl + Alt + T" into normalized form
 export const parseKeyCombo = (keyStr: string): { modifiers: string[]; key: string } | null => {
@@ -235,6 +251,22 @@ export const matchesKeyBinding = (e: KeyboardEvent, keyStr: string, isMac: boole
 
   return eventKey.toLowerCase() === parsedKey.toLowerCase();
 };
+
+/** Every binding that triggers `action`, including user-added secondary chords. */
+export const findBindingsForAction = (
+  bindings: readonly KeyBinding[],
+  action: string,
+): KeyBinding[] => bindings.filter((binding) => binding.action === action);
+
+/** True when any binding of `action` matches the event. */
+export const matchesActionKeyBinding = (
+  e: KeyboardEvent,
+  bindings: readonly KeyBinding[],
+  action: string,
+  isMac: boolean,
+): boolean => findBindingsForAction(bindings, action).some((binding) => (
+  matchesKeyBinding(e, isMac ? binding.mac : binding.pc, isMac)
+));
 
 export const DEFAULT_KEY_BINDINGS: KeyBinding[] = [
   // Tab Management

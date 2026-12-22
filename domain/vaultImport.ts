@@ -1105,70 +1105,111 @@ const importFromSshConfig = (text: string): VaultImportResult => {
   const makeHostKey = (hostname: string, port?: number) =>
     `${hostname.toLowerCase()}:${port ?? 22}`;
 
-  for (const block of blocks) {
-    const patterns = block.patterns.filter((p) => p && !isWildcardPattern(p));
-    if (patterns.length === 0) continue;
+  // OpenSSH applies every Host block whose pattern matches an alias and keeps
+  // the first obtained value, so one alias may be declared in several blocks
+  // (for example HostName/User in one block and IdentityFile in another).
+  // Resolve options per literal pattern; treating every block as its own host
+  // imported such an alias twice, and the second copy kept the alias itself as
+  // its hostname with no username.
+  const orderedPatterns: string[] = [];
+  const blockByPattern = new Map<string, Block>();
+  const inheritOption = <K extends keyof Block>(target: Block, source: Block, key: K) => {
+    if (target[key] === undefined && source[key] !== undefined) target[key] = source[key];
+  };
 
-    for (const pat of patterns) {
-      parsed++;
-      const hostname = block.hostname ?? pat;
-      if (!looksLikeHostnameToken(hostname)) {
-        skipped++;
-        issues.push({
-          level: "warning",
-          message: `ssh_config: skipped host "${pat}" (invalid hostname).`,
+  for (const block of blocks) {
+    for (const pattern of block.patterns) {
+      if (!pattern || isWildcardPattern(pattern)) continue;
+      const merged = blockByPattern.get(pattern);
+      if (!merged) {
+        blockByPattern.set(pattern, {
+          ...block,
+          patterns: [pattern],
+          identityFiles: block.identityFiles ? [...block.identityFiles] : undefined,
         });
+        orderedPatterns.push(pattern);
         continue;
       }
+      inheritOption(merged, block, "hostname");
+      inheritOption(merged, block, "username");
+      inheritOption(merged, block, "port");
+      inheritOption(merged, block, "proxyJump");
+      inheritOption(merged, block, "identityAgent");
+      inheritOption(merged, block, "identitiesOnly");
+      inheritOption(merged, block, "addKeysToAgent");
+      inheritOption(merged, block, "useKeychain");
+      inheritOption(merged, block, "forwardX11");
+      if (block.identityFiles?.length) {
+        const seen = new Set(merged.identityFiles ?? []);
+        for (const identityFile of block.identityFiles) {
+          if (seen.has(identityFile)) continue;
+          seen.add(identityFile);
+          (merged.identityFiles ??= []).push(identityFile);
+        }
+      }
+    }
+  }
 
-      const host = createHost({
-        label: pat,
-        hostname,
-        username: block.username,
-        port: block.port,
-        protocol: "ssh",
+  for (const pattern of orderedPatterns) {
+    const block = blockByPattern.get(pattern)!;
+    parsed++;
+    const hostname = block.hostname ?? pattern;
+    if (!looksLikeHostnameToken(hostname)) {
+      skipped++;
+      issues.push({
+        level: "warning",
+        message: `ssh_config: skipped host "${pattern}" (invalid hostname).`,
       });
+      continue;
+    }
 
-      // Attach IdentityFile paths if present
-      if (block.identityFiles && block.identityFiles.length > 0) {
-        host.identityFilePaths = [...block.identityFiles];
-      }
-      if (block.identityAgent !== undefined) {
-        host.identityAgent = block.identityAgent;
-      }
-      if (block.identitiesOnly !== undefined) {
-        host.identitiesOnly = block.identitiesOnly;
-      }
-      if (block.addKeysToAgent !== undefined) {
-        host.addKeysToAgent = block.addKeysToAgent;
-      }
-      if (block.useKeychain !== undefined) {
-        host.useKeychain = block.useKeychain;
-      }
-      const identityAgentEnabled = block.identityAgent !== undefined
-        && block.identityAgent.toLowerCase() !== "none";
-      const identityAgentDisabled = block.identityAgent?.toLowerCase() === "none";
-      // The #2119 macOS pattern relies on AddKeysToAgent + UseKeychain without
-      // declaring IdentityAgent. Treat that pair as an agent-backed login so
-      // the bridge can ask Apple's ssh-add to load the configured IdentityFile.
-      // AddKeysToAgent alone still keeps direct-key semantics on other setups.
-      const macKeychainAgentEnabled = hasMacKeychainAgentDirectives(block);
-      if (!identityAgentDisabled && (identityAgentEnabled || macKeychainAgentEnabled)) {
-        host.useSshAgent = true;
-      } else if (identityAgentDisabled) {
-        host.useSshAgent = false;
-      }
-      if (block.forwardX11 !== undefined) {
-        host.x11Forwarding = block.forwardX11;
-      }
+    const host = createHost({
+      label: pattern,
+      hostname,
+      username: block.username,
+      port: block.port,
+      protocol: "ssh",
+    });
 
-      parsedHosts.push(host);
+    // Attach IdentityFile paths if present
+    if (block.identityFiles && block.identityFiles.length > 0) {
+      host.identityFilePaths = [...block.identityFiles];
+    }
+    if (block.identityAgent !== undefined) {
+      host.identityAgent = block.identityAgent;
+    }
+    if (block.identitiesOnly !== undefined) {
+      host.identitiesOnly = block.identitiesOnly;
+    }
+    if (block.addKeysToAgent !== undefined) {
+      host.addKeysToAgent = block.addKeysToAgent;
+    }
+    if (block.useKeychain !== undefined) {
+      host.useKeychain = block.useKeychain;
+    }
+    const identityAgentEnabled = block.identityAgent !== undefined
+      && block.identityAgent.toLowerCase() !== "none";
+    const identityAgentDisabled = block.identityAgent?.toLowerCase() === "none";
+    // The #2119 macOS pattern relies on AddKeysToAgent + UseKeychain without
+    // declaring IdentityAgent. Treat that pair as an agent-backed login so
+    // the bridge can ask Apple's ssh-add to load the configured IdentityFile.
+    // AddKeysToAgent alone still keeps direct-key semantics on other setups.
+    const macKeychainAgentEnabled = hasMacKeychainAgentDirectives(block);
+    if (!identityAgentDisabled && (identityAgentEnabled || macKeychainAgentEnabled)) {
+      host.useSshAgent = true;
+    } else if (identityAgentDisabled) {
+      host.useSshAgent = false;
+    }
+    if (block.forwardX11 !== undefined) {
+      host.x11Forwarding = block.forwardX11;
+    }
 
-      // Store ProxyJump using hostname key (survives deduplication)
-      if (block.proxyJump && block.proxyJump.toLowerCase() !== "none") {
-        const hostKey = makeHostKey(hostname, block.port);
-        hostProxyJumpMap.set(hostKey, block.proxyJump);
-      }
+    parsedHosts.push(host);
+
+    // Store ProxyJump using hostname key (survives deduplication)
+    if (block.proxyJump && block.proxyJump.toLowerCase() !== "none") {
+      const hostKey = makeHostKey(hostname, block.port);
+      hostProxyJumpMap.set(hostKey, block.proxyJump);
     }
   }
 

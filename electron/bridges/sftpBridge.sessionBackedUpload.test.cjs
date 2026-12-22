@@ -31,6 +31,7 @@ function createSessionChannel(options = {}) {
   const remoteFiles = new Map();
   const remoteMeta = new Map(); // path -> { mode, isSymlink }
   const chmodCalls = [];
+  const chownCalls = [];
   const { Readable } = require("node:stream");
   const channel = {
     // hasSftpChannelApi requires these four methods.
@@ -156,9 +157,15 @@ function createSessionChannel(options = {}) {
       remoteMeta.set(targetPath, { ...prev, mode });
       callback(null);
     },
+    chown(targetPath, uid, gid, callback) {
+      chownCalls.push({ targetPath, uid, gid });
+      const prev = remoteMeta.get(targetPath) || {};
+      remoteMeta.set(targetPath, { ...prev, uid, gid });
+      callback(null);
+    },
     end() {},
   };
-  return { channel, fastPutCalls, remoteFiles, remoteMeta, chmodCalls };
+  return { channel, fastPutCalls, remoteFiles, remoteMeta, chmodCalls, chownCalls };
 }
 
 test("openSftpForSession rejects a same-target session reached through a different jump route", async () => {
@@ -570,6 +577,235 @@ test("existing destinations stage then restore mode after rename", async (t) => 
   );
   assert.equal(remoteMeta.get("/usr/local/bin/tool")?.mode & 0o777, 0o755);
 });
+
+test("existing destinations stage then restore ownership after rename", async (t) => {
+  const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-stage-owner-"));
+  t.after(async () => {
+    await fs.promises.rm(tempRoot, { recursive: true, force: true });
+  });
+  tempDirBridge.init?.({ getPath: () => tempRoot });
+
+  const localPath = path.join(tempRoot, "tool.bin");
+  const payload = Buffer.from("#!/bin/sh\necho hi\n");
+  await fs.promises.writeFile(localPath, payload);
+
+  const { channel, fastPutCalls, remoteFiles, remoteMeta, chownCalls } = createSessionChannel();
+  remoteFiles.set("/srv/tool", Buffer.from("old"));
+  remoteMeta.set("/srv/tool", { mode: 0o100755, uid: 1234, gid: 2345 });
+
+  const connection = {
+    sftp(callback) { callback(null, channel); },
+  };
+  const sftpClients = new Map();
+  sftpBridge.init({
+    electronModule: { webContents: { fromId: () => null } },
+    sessions: new Map([["session-owner", { conn: connection }]]),
+    sftpClients,
+  });
+  const opened = await sftpBridge.openSftpForSession(null, {
+    sessionId: "session-owner",
+    fileProtocol: "sftp",
+  });
+
+  await sftpBridge.uploadLocalToSftp(null, {
+    sftpId: opened.sftpId,
+    localPath,
+    remotePath: "/srv/tool",
+    encoding: "utf-8",
+  });
+
+  assert.equal(fastPutCalls.length, 1);
+  assert.match(fastPutCalls[0].remotePath, /\.netcatty-upload-.*\.part$/);
+  assert.ok(remoteFiles.has("/srv/tool"));
+  assert.deepEqual(remoteFiles.get("/srv/tool"), payload);
+  // Stage+rename replaces the inode; restore the captured owner/group afterwards.
+  assert.ok(
+    chownCalls.some((c) => String(c.targetPath).includes(".netcatty-upload-") && c.uid === 1234 && c.gid === 2345),
+    `expected ownership restore via chown, got ${JSON.stringify(chownCalls)}`,
+  );
+  assert.equal(remoteMeta.get("/srv/tool")?.uid, 1234);
+  assert.equal(remoteMeta.get("/srv/tool")?.gid, 2345);
+});
+
+test("staged upload restores ownership before mode bits so setuid/setgid bits survive chown", async (t) => {
+  const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-stage-setuid-"));
+  t.after(async () => {
+    await fs.promises.rm(tempRoot, { recursive: true, force: true });
+  });
+  tempDirBridge.init?.({ getPath: () => tempRoot });
+
+  const localPath = path.join(tempRoot, "suid.bin");
+  const payload = Buffer.from("#!/bin/sh\necho suid\n");
+  await fs.promises.writeFile(localPath, payload);
+
+  const { channel, remoteFiles, remoteMeta } = createSessionChannel();
+  remoteFiles.set("/srv/suid", Buffer.from("old"));
+  remoteMeta.set("/srv/suid", { mode: 0o106755, uid: 1000, gid: 1000 });
+
+  const stageCallOrder = [];
+  let modeAtRename = null;
+  const origChown = channel.chown.bind(channel);
+  const origChmod = channel.chmod.bind(channel);
+  const origRename = channel.rename.bind(channel);
+  channel.chown = (targetPath, uid, gid, callback) => {
+    if (String(targetPath).includes(".netcatty-upload-")) stageCallOrder.push("chown");
+    // Simulate Linux/OpenSSH clearing setuid/setgid bits on chown.
+    const prev = remoteMeta.get(targetPath) || {};
+    if (typeof prev.mode === "number") {
+      remoteMeta.set(targetPath, { ...prev, mode: prev.mode & ~0o6000 });
+    }
+    origChown(targetPath, uid, gid, callback);
+  };
+  channel.chmod = (targetPath, mode, callback) => {
+    if (String(targetPath).includes(".netcatty-upload-")) stageCallOrder.push("chmod");
+    origChmod(targetPath, mode, callback);
+  };
+  channel.rename = (from, to, callback) => {
+    modeAtRename = remoteMeta.get(from)?.mode ?? null;
+    origRename(from, to, callback);
+  };
+
+  const connection = { sftp(callback) { callback(null, channel); } };
+  sftpBridge.init({
+    electronModule: { webContents: { fromId: () => null } },
+    sessions: new Map([["session-suid-staged", { conn: connection }]]),
+    sftpClients: new Map(),
+  });
+  const opened = await sftpBridge.openSftpForSession(null, {
+    sessionId: "session-suid-staged",
+    fileProtocol: "sftp",
+  });
+
+  await sftpBridge.uploadLocalToSftp(null, {
+    sftpId: opened.sftpId,
+    localPath,
+    remotePath: "/srv/suid",
+    encoding: "utf-8",
+  });
+
+  assert.deepEqual(stageCallOrder, ["chown", "chmod"]);
+  assert.equal(modeAtRename & 0o7777, 0o6755);
+  assert.equal(remoteMeta.get("/srv/suid")?.uid, 1000);
+  assert.equal(remoteMeta.get("/srv/suid")?.gid, 1000);
+  assert.equal(remoteMeta.get("/srv/suid")?.mode & 0o7777, 0o6755);
+});
+
+test("in-place upload restores ownership before mode bits so setuid/setgid bits survive chown", async (t) => {
+  const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-inplace-setuid-"));
+  t.after(async () => {
+    await fs.promises.rm(tempRoot, { recursive: true, force: true });
+  });
+  tempDirBridge.init?.({ getPath: () => tempRoot });
+
+  const localPath = path.join(tempRoot, "suid-direct.bin");
+  const payload = Buffer.from("#!/bin/sh\necho direct\n");
+  await fs.promises.writeFile(localPath, payload);
+
+  const { channel, remoteFiles, remoteMeta } = createSessionChannel();
+  // Without lstat, existing targets use the in-place uploadDirect path while still capturing mode/uid/gid.
+  channel.lstat = undefined;
+  remoteFiles.set("/srv/suid-direct", Buffer.from("old"));
+  remoteMeta.set("/srv/suid-direct", { mode: 0o106755, uid: 1001, gid: 1002 });
+
+  const callOrder = [];
+  const origChown = channel.chown.bind(channel);
+  const origChmod = channel.chmod.bind(channel);
+  channel.chown = (targetPath, uid, gid, callback) => {
+    callOrder.push("chown");
+    const prev = remoteMeta.get(targetPath) || {};
+    if (typeof prev.mode === "number") {
+      remoteMeta.set(targetPath, { ...prev, mode: prev.mode & ~0o6000 });
+    }
+    origChown(targetPath, uid, gid, callback);
+  };
+  channel.chmod = (targetPath, mode, callback) => {
+    callOrder.push("chmod");
+    origChmod(targetPath, mode, callback);
+  };
+
+  const connection = { sftp(callback) { callback(null, channel); } };
+  const sftpClients = new Map();
+  sftpBridge.init({
+    electronModule: { webContents: { fromId: () => null } },
+    sessions: new Map([["session-suid-inplace", { conn: connection }]]),
+    sftpClients,
+  });
+  const opened = await sftpBridge.openSftpForSession(null, {
+    sessionId: "session-suid-inplace",
+    fileProtocol: "sftp",
+  });
+  const client = sftpClients.get(opened.sftpId);
+
+  const result = await sftpBridge.runRemoteUploadTransaction(client, localPath, "/srv/suid-direct", {
+    expectedSize: payload.length,
+    encoding: "utf-8",
+  });
+
+  assert.equal(result.staged, false);
+  assert.deepEqual(callOrder, ["chown", "chmod"]);
+  assert.equal(remoteMeta.get("/srv/suid-direct")?.uid, 1001);
+  assert.equal(remoteMeta.get("/srv/suid-direct")?.gid, 1002);
+  assert.equal(remoteMeta.get("/srv/suid-direct")?.mode & 0o7777, 0o6755);
+});
+
+test("cancelling a staged upload while chown is in flight aborts before commitPromotion", async (t) => {
+  const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-cancel-chown-"));
+  t.after(async () => {
+    await fs.promises.rm(tempRoot, { recursive: true, force: true });
+  });
+  tempDirBridge.init?.({ getPath: () => tempRoot });
+
+  const localPath = path.join(tempRoot, "cancel.bin");
+  await fs.promises.writeFile(localPath, Buffer.from("new-content"));
+
+  const { channel, remoteFiles, remoteMeta } = createSessionChannel();
+  remoteFiles.set("/srv/cancel-target", Buffer.from("original-content"));
+  remoteMeta.set("/srv/cancel-target", { mode: 0o100644, uid: 1234, gid: 2345 });
+
+  const controller = new AbortController();
+  let renameCalled = false;
+  let committed = false;
+  const origChown = channel.chown.bind(channel);
+  const origRename = channel.rename.bind(channel);
+  channel.chown = (targetPath, uid, gid, callback) => {
+    controller.abort();
+    origChown(targetPath, uid, gid, callback);
+  };
+  channel.rename = (from, to, callback) => {
+    renameCalled = true;
+    origRename(from, to, callback);
+  };
+
+  const connection = { sftp(callback) { callback(null, channel); } };
+  const sftpClients = new Map();
+  sftpBridge.init({
+    electronModule: { webContents: { fromId: () => null } },
+    sessions: new Map([["session-cancel-chown", { conn: connection }]]),
+    sftpClients,
+  });
+  const opened = await sftpBridge.openSftpForSession(null, {
+    sessionId: "session-cancel-chown",
+    fileProtocol: "sftp",
+  });
+  const client = sftpClients.get(opened.sftpId);
+
+  await assert.rejects(
+    () => sftpBridge.runRemoteUploadTransaction(client, localPath, "/srv/cancel-target", {
+      expectedSize: Buffer.byteLength("new-content"),
+      signal: controller.signal,
+      commitPromotion() {
+        committed = true;
+      },
+    }),
+    /cancel|abort/i,
+  );
+
+  assert.equal(committed, false);
+  assert.equal(renameCalled, false);
+  assert.deepEqual(remoteFiles.get("/srv/cancel-target"), Buffer.from("original-content"));
+  assert.equal([...remoteFiles.keys()].some((k) => k.includes(".netcatty-upload-")), false);
+});
+
 
 test("new-file staged upload lstats the destination once before rename", async (t) => {
   const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-new-file-lstat-"));

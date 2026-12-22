@@ -73,15 +73,31 @@ export function usePluginHostActions() {
     if (entry.prompt.request.kind === 'vault.requestHostDraft' && vault.managedSources !== entry.managedSources) throw new Error('Managed sources changed during draft review');
   }, [getVault]);
 
+  const clearReview = useCallback((entry: Review) => {
+    if (current.current !== entry) return;
+    current.current = null;
+    responding.current = false;
+    setReview(null);
+    setRemember(false);
+    setBusy(false);
+    setError(false);
+  }, []);
+
   const fail = useCallback(async (entry: Review) => {
     if (current.current !== entry) return;
     setError(true);
     try {
-      await netcattyBridge.get()?.respondPluginInteraction?.({
+      const accepted = await netcattyBridge.get()?.respondPluginInteraction?.({
         requestId: entry.prompt.requestId, actionToken: entry.completionToken ?? entry.prompt.actionToken, action: 'fail',
       });
-    } catch { /* A stopped runtime or closed window already invalidates it. */ }
-  }, []);
+      if (accepted === false) {
+        clearReview(entry);
+      }
+    } catch {
+      // A stopped runtime, closed window, or already-settled prompt will never send { closed: true }.
+      clearReview(entry);
+    }
+  }, [clearReview]);
 
   const execute = useCallback(async (entry: Review) => {
     const bridge = netcattyBridge.get();
@@ -140,7 +156,8 @@ export function usePluginHostActions() {
         entry.claimed = true;
         assertCurrent(entry);
         await openHostSession(entry.host);
-        await bridge.respondPluginInteraction({ requestId: entry.prompt.requestId, actionToken: entry.completionToken!, action: 'complete' });
+        const completed = await bridge.respondPluginInteraction({ requestId: entry.prompt.requestId, actionToken: entry.completionToken!, action: 'complete' });
+        if (completed === false) clearReview(entry);
         return;
       }
       let action: PluginHostAction;
@@ -161,9 +178,16 @@ export function usePluginHostActions() {
         },
         connect: openHostSession,
       });
-      await bridge.respondPluginInteraction({ requestId: entry.prompt.requestId, actionToken: entry.completionToken!, action: 'complete' });
+      const completed = await bridge.respondPluginInteraction({ requestId: entry.prompt.requestId, actionToken: entry.completionToken!, action: 'complete' });
+      if (completed === false) clearReview(entry);
     } catch { await fail(entry); }
-  }, [assertCurrent, fail, getVault]);
+    finally {
+      if (current.current === entry) {
+        responding.current = false;
+        setBusy(false);
+      }
+    }
+  }, [assertCurrent, clearReview, fail, getVault]);
 
   useEffect(() => {
     const bridge = netcattyBridge.get();
@@ -282,7 +306,7 @@ export function usePluginHostActions() {
     if (!entry || responding.current || (action === 'cancel' && entry.claimed)) return;
     responding.current = true; setBusy(true); setError(false);
     try {
-      assertCurrent(entry);
+      if (action !== 'cancel') assertCurrent(entry);
       const request = entry.prompt.request;
       const selected = request.kind === 'vault.selectHosts' && action === 'submit' ? selectedIds.map((id) => {
         const revision = entry.candidateRevisions.get(id);
@@ -296,18 +320,24 @@ export function usePluginHostActions() {
         || request.kind === 'network.stream.tlsConfirm'
       );
       const effectiveRemember = rememberOverride ?? remember;
-      await netcattyBridge.require().respondPluginInteraction?.({
+      const accepted = await netcattyBridge.require().respondPluginInteraction?.({
         requestId: entry.prompt.requestId, actionToken: entry.prompt.actionToken, action,
         ...(selected === undefined ? {} : { resources: selected }),
         ...(draft === undefined ? {} : { draft }),
         ...(request.kind === 'vault.requestConnect' && action === 'submit' ? { scriptsRun: entry.scriptsRun } : {}),
         ...(includeRemember && effectiveRemember ? { remember: true } : {}),
       });
-    } catch { await fail(entry); }
+      if (accepted === false) {
+        clearReview(entry);
+      }
+    } catch {
+      if (action === 'cancel') clearReview(entry);
+      else await fail(entry);
+    }
     finally {
       if (current.current === entry && entry.prompt.phase === 'request') { responding.current = false; setBusy(false); }
     }
-  }, [assertCurrent, fail, remember, selectedIds]);
+  }, [assertCurrent, clearReview, fail, remember, selectedIds]);
 
   return { review, selectedIds, setSelectedIds, remember, setRemember, busy, error, respond };
 }

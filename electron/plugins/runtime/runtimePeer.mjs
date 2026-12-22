@@ -291,17 +291,24 @@ function createHostClient(transport) {
     return new Promise((resolve, reject) => {
       const cancellationId = options.cancellationToken ? `browser-${id}` : undefined;
       const pendingRequest = { resolve, reject };
-      pending.set(`${typeof id}:${String(id)}`, pendingRequest);
-      transport.post({
-        jsonrpc: "2.0",
-        id,
-        method,
-        ...(sanitizedParams === undefined ? {} : { params: sanitizedParams }),
-        ...(cancellationId === undefined ? {} : { cancellationId }),
-        ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
-      });
+      const pendingKey = `${typeof id}:${String(id)}`;
+      pending.set(pendingKey, pendingRequest);
+      try {
+        transport.post({
+          jsonrpc: "2.0",
+          id,
+          method,
+          ...(sanitizedParams === undefined ? {} : { params: sanitizedParams }),
+          ...(cancellationId === undefined ? {} : { cancellationId }),
+          ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+        });
+      } catch (error) {
+        pending.delete(pendingKey);
+        reject(new PluginError("unavailable", error instanceof Error ? error.message : "Plugin host transport failed"));
+        return;
+      }
       pendingRequest.cancellation = options.cancellationToken?.onCancellationRequested(() => {
-        notify("$/cancelRequest", { cancellationId });
+        try { notify("$/cancelRequest", { cancellationId }); } catch {}
       });
     });
   }
@@ -791,7 +798,7 @@ function createPluginContext(config, client, runtimeApi) {
     }),
   };
   const aiBase = Object.fromEntries(["openChat", "startTurn", "readTurn", "stopTurn", "closeChat"].map((operation) => [
-    operation, (params) => client.request(`ai.${operation}`, params, operation === "readTurn" ? { deadlineMs: 65_000 } : {}),
+    operation, (params) => client.request(`ai.${operation}`, params, { deadlineMs: 65_000 }),
   ]));
   const ai = {
     ...aiBase,
@@ -821,23 +828,49 @@ function createPluginContext(config, client, runtimeApi) {
           ...(toolViewId ? { viewId: toolViewId } : {}),
         };
       });
-      await client.request("ai.registerTools", {
-        ...(viewId ? { viewId } : {}),
-        tools: normalizedTools,
-      });
       const prevBucket = runtimeApi.aiToolBuckets.get(scopeKey);
+      const prevExecutors = new Map();
       if (prevBucket) {
         for (const name of prevBucket.names) {
-          if (runtimeApi.aiToolExecutors.get(name)?.scopeKey === scopeKey) {
+          const existing = runtimeApi.aiToolExecutors.get(name);
+          if (existing?.scopeKey === scopeKey) {
+            prevExecutors.set(name, existing);
             runtimeApi.aiToolExecutors.delete(name);
           }
         }
       }
       const names = normalizedTools.map((toolDef) => toolDef.name);
       const token = Symbol("aiToolRegistration");
+      const displacedExecutors = new Map();
       runtimeApi.aiToolBuckets.set(scopeKey, { token, names });
       for (const name of names) {
+        if (runtimeApi.aiToolExecutors.has(name)) {
+          displacedExecutors.set(name, runtimeApi.aiToolExecutors.get(name));
+        }
         runtimeApi.aiToolExecutors.set(name, { scopeKey, token, executor });
+      }
+      try {
+        await client.request("ai.registerTools", {
+          ...(viewId ? { viewId } : {}),
+          tools: normalizedTools,
+        });
+      } catch (error) {
+        if (runtimeApi.aiToolBuckets.get(scopeKey)?.token === token) {
+          if (prevBucket) runtimeApi.aiToolBuckets.set(scopeKey, prevBucket);
+          else runtimeApi.aiToolBuckets.delete(scopeKey);
+          for (const name of names) {
+            if (runtimeApi.aiToolExecutors.get(name)?.token === token) {
+              runtimeApi.aiToolExecutors.delete(name);
+            }
+          }
+          for (const [name, entry] of displacedExecutors) {
+            if (!runtimeApi.aiToolExecutors.has(name)) runtimeApi.aiToolExecutors.set(name, entry);
+          }
+          for (const [name, entry] of prevExecutors) {
+            if (!runtimeApi.aiToolExecutors.has(name)) runtimeApi.aiToolExecutors.set(name, entry);
+          }
+        }
+        throw error;
       }
       let disposed = false;
       return Object.freeze({
@@ -908,7 +941,7 @@ function createPluginContext(config, client, runtimeApi) {
     read: (params) => client.request("context.selected.read", params),
   };
   const agent = Object.fromEntries(["listBackends", "selectTargets", "listChats", "openChat", "send", "read", "history", "stop", "closeChat"].map((operation) => [
-    operation, (params) => client.request(`agent.${operation}`, params, operation === "read" ? { deadlineMs: 65_000 } : {}),
+    operation, (params) => client.request(`agent.${operation}`, params, { deadlineMs: 65_000 }),
   ]));
   const filesystem = {
     readFile: (filePath, options = {}) => client.request("filesystem.readFile", {
@@ -1253,8 +1286,11 @@ export async function startPluginRuntime({
     if (message.method === "plugin.deactivate") {
       if (!deactivated) {
         deactivated = true;
-        await plugin.deactivate?.();
-        context?.subscriptions.dispose();
+        try {
+          await plugin.deactivate?.();
+        } finally {
+          context?.subscriptions.dispose();
+        }
       }
       return null;
     }
@@ -1580,19 +1616,33 @@ export async function startPluginRuntime({
     const cancellationId = message.cancellationId;
     const source = new CancellationTokenSource();
     if (cancellationId) cancellation.set(cancellationId, source);
+    const sendRpcFailure = (error) => {
+      const rpcError = normalizeError(error);
+      try {
+        transport.post(makeRpcFailure(message.id, rpcError.code, rpcError.message, rpcError.data));
+      } catch {}
+    };
     void handleRequest(message, source.token, ports).then(
       (result) => {
-        const safeResult = result === undefined ? null : sanitizeOutboundJsonValue(result, 1);
-        transport.post({
-          jsonrpc: "2.0",
-          id: message.id,
-          result: safeResult,
-        });
+        let safeResult;
+        try {
+          safeResult = result === undefined ? null : sanitizeOutboundJsonValue(result, 1);
+        } catch (error) {
+          sendRpcFailure(new PluginError(
+            "internal",
+            error instanceof Error ? error.message : "Plugin RPC result must be a JSON value",
+          ));
+          return;
+        }
+        try {
+          transport.post({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: safeResult,
+          });
+        } catch {}
       },
-      (error) => {
-        const rpcError = normalizeError(error);
-        transport.post(makeRpcFailure(message.id, rpcError.code, rpcError.message, rpcError.data));
-      },
+      sendRpcFailure,
     ).finally(() => {
       if (cancellationId) cancellation.delete(cancellationId);
       source.dispose();
@@ -1606,6 +1656,8 @@ export async function startPluginRuntime({
       for (const source of cancellation.values()) source.cancel();
       runtimeApi.commandHandlers.clear();
       runtimeApi.providerHandlers.clear();
+      runtimeApi.aiToolBuckets.clear();
+      runtimeApi.aiToolExecutors.clear();
       runtimeApi.settingsChanged.clear();
       runtimeApi.environmentChanged.clear();
       runtimeApi.terminalEvents.clear();
@@ -1615,8 +1667,12 @@ export async function startPluginRuntime({
       for (const emitter of runtimeApi.viewMessages.values()) emitter.clear();
       cancellation.clear();
       if (!deactivated) {
-        await plugin.deactivate?.();
-        context?.subscriptions.dispose();
+        deactivated = true;
+        try {
+          await plugin.deactivate?.();
+        } finally {
+          context?.subscriptions.dispose();
+        }
       }
       transport.close();
     },

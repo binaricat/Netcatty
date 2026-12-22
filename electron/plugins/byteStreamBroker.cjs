@@ -156,7 +156,7 @@ class PluginByteStreamBroker {
       reason: String(socket.authorizationError || "UNTRUSTED_CERT").slice(0, 256),
     });
     const decision = await raceWithAbort(
-      Promise.resolve(this.confirmTlsCert(certInfo, state, context)),
+      Promise.resolve(this.confirmTlsCert(certInfo, state, { ...context, signal: state.controller.signal })),
       state.controller.signal,
     );
     await this.active(state, context);
@@ -216,6 +216,7 @@ class PluginByteStreamBroker {
       await this.active(state, context);
       state.connectTimer = setTimeout(() => this.finish(state,
         failure("deadlineExceeded", "Byte stream connect timeout")), state.limits.connectMs);
+      state.connectTimer.unref?.();
       let socket;
       const effectiveServername = servername ?? (net.isIP(target.host) ? undefined : target.host);
       if (hostTransport) {
@@ -270,6 +271,8 @@ class PluginByteStreamBroker {
       if (!hostTransport) await raceWithAbort(new Promise((resolve) => socket.once(
         target.transport === "tls" ? "secureConnect" : "connect", resolve,
       )), state.controller.signal);
+      clearTimeout(state.connectTimer);
+      state.connectTimer = null;
       await this.active(state, context);
       if (target.transport === "tls" && !socket.authorized) {
         if (!allowSelfSigned) {
@@ -277,7 +280,6 @@ class PluginByteStreamBroker {
         }
         await this.#verifyUntrustedTlsSocket(socket, state, context, effectiveServername);
       }
-      clearTimeout(state.connectTimer);
       state.lifetimeTimer = setTimeout(() => this.finish(state,
         failure("deadlineExceeded", "Byte stream lifetime exceeded")), state.limits.lifetimeMs);
       state.lifetimeTimer.unref?.();

@@ -30,3 +30,24 @@ test('completed writes already present in retry history are not replayed', () =>
 
   assert.equal(dedup.replayCompletedWrite('preserved-command'), undefined);
 });
+
+test('remainingBudget and refundBudget charge only actual usage and reset per turn (#4832)', () => {
+  const dedup = new ToolResultDedup();
+  dedup.beginTurn();
+
+  assert.equal(dedup.remainingBudget('read', 4_000), 4_000);
+  const granted = dedup.takeBudget('read', 2_000, 4_000);
+  assert.equal(granted, 2_000);
+  assert.equal(dedup.remainingBudget('read', 4_000), 2_000);
+
+  dedup.refundBudget('read', granted - 35);
+  assert.equal(dedup.remainingBudget('read', 4_000), 3_965);
+
+  dedup.refundBudget('read', 35);
+  assert.equal(dedup.remainingBudget('read', 4_000), 4_000);
+
+  dedup.takeBudget('read', 4_000, 4_000);
+  assert.equal(dedup.remainingBudget('read', 4_000), 0);
+  dedup.beginTurn();
+  assert.equal(dedup.remainingBudget('read', 4_000), 4_000);
+});

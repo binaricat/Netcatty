@@ -3,6 +3,15 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { validatePluginStylesheet } = require("./pluginViewStylePolicy.cjs");
 
+const isCssParserLoaded = () => Object.keys(require.cache).some((id) => /[\\/]node_modules[\\/]css-tree[\\/]/.test(id));
+
+// Must stay first: it observes the module cache before any validation runs.
+test("the CSS parser loads on first validation, not when the policy is required", () => {
+  assert.equal(isCssParserLoaded(), false);
+  validatePluginStylesheet(".layout { color: red; }");
+  assert.equal(isCssParserLoaded(), true);
+});
+
 test("plugin styling supports ordinary layouts, animation and scoped theme tokens", () => {
   const css = `.layout { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; --plugin-accent: #fa0; color: hsl(var(--foreground)); background: hsl(var(--card)); border-radius: var(--radius); font-family: var(--font-mono); }
   .badge { background: hsl(var(--secondary)); color: hsl(var(--secondary-foreground)); border: 1px solid hsl(var(--input)); outline-color: hsl(var(--ring)); }

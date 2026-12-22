@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { LanguageModelV4, LanguageModelV4CallOptions } from '@ai-sdk/provider';
+import type { TitleModelObservation } from '../../domain/titleDiagnostics';
 
 import {
   buildFallbackTitle,
@@ -59,6 +60,7 @@ function createRealPrivacyBridge(enabled: boolean): {
 
 function createFakeLanguageModel(
   onGenerate: (options: LanguageModelV4CallOptions) => string,
+  finishReason: (options: LanguageModelV4CallOptions) => 'stop' | 'length' = () => 'stop',
 ): LanguageModelV4 {
   return {
     specificationVersion: 'v4',
@@ -67,7 +69,7 @@ function createFakeLanguageModel(
     supportedUrls: {},
     doGenerate: async (options) => ({
       content: [{ type: 'text', text: onGenerate(options) }],
-      finishReason: { unified: 'stop', raw: 'stop' },
+      finishReason: { unified: finishReason(options), raw: finishReason(options) },
       usage: {
         inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
         outputTokens: { total: 5, text: 5, reasoning: 0 },
@@ -87,6 +89,83 @@ const config: ProviderConfig = {
   enabled: true,
   defaultModel: 'small-model',
 };
+
+test('manual title retries an empty length-limited response once with a larger budget', async () => {
+  for (const recover of [true, false]) {
+    const budgets: number[] = [];
+    const observations: TitleModelObservation[] = [];
+    const title = await generateSessionLlmTitle({ messages: [{ role: 'user', content: '追踪索引问题' }] }, {
+      config, chatSessionId: 'test', mode: 'history', fallbackOnFailure: false,
+      createModelImpl: () => createFakeLanguageModel(request => {
+        budgets.push(request.maxOutputTokens ?? 0);
+        return recover && budgets.length === 2 ? '修复索引问题' : '';
+      }, () => recover && budgets.length === 2 ? 'stop' : 'length'),
+      observe: observation => observations.push(observation),
+    });
+    assert.deepEqual(budgets, [512, 1024]);
+    assert.deepEqual(observations.filter(value => value.phase === 'response').map(value => value.attempt), [1, 2]);
+    assert.equal(title, recover ? '修复索引问题' : '');
+  }
+});
+
+test('length with visible text and opening titles do not retry', async () => {
+  for (const [mode, response] of [['history', 'Short title'], ['opening', '']] as const) {
+    let calls = 0;
+    const title = await generateSessionLlmTitle({ messages: [{ role: 'user', content: 'Sample' }] }, {
+      config, chatSessionId: 'test', mode, fallbackOnFailure: false,
+      createModelImpl: () => createFakeLanguageModel(() => {
+        calls++;
+        return response;
+      }, () => 'length'),
+    });
+    assert.equal(calls, 1);
+    assert.equal(title, response);
+  }
+});
+
+test('an aborted history title does not retry an empty length-limited response', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const title = await generateSessionLlmTitle({ messages: [{ role: 'user', content: 'Sample' }] }, {
+    config, chatSessionId: 'test', mode: 'history', fallbackOnFailure: false,
+    signal: controller.signal,
+    createModelImpl: () => createFakeLanguageModel(() => {
+      calls++;
+      return '';
+    }, () => 'length'),
+    observe: value => { if (value.phase === 'response') controller.abort(); },
+  });
+  assert.equal(calls, 1);
+  assert.equal(title, '');
+});
+
+test('title diagnostics distinguish missing input from empty and unusable model output', async () => {
+  for (const [message, response, phases, hasVisibleText] of [
+    ['', '', ['no-input'], undefined],
+    ['private conversation', '', ['model', 'response'], false],
+    ['private conversation', 'Title: ""', ['model', 'response'], true],
+  ] as const) {
+    const observations: TitleModelObservation[] = [];
+    let calls = 0;
+    const title = await generateSessionLlmTitle({ messages: [{ role: 'user', content: message }] }, {
+      config, chatSessionId: 'test', mode: 'history', fallbackOnFailure: false,
+      createModelImpl: () => createFakeLanguageModel(() => {
+        calls++;
+        return response;
+      }),
+      observe: value => observations.push(value),
+    });
+    assert.equal(title, '');
+    assert.equal(calls, message ? 1 : 0);
+    assert.deepEqual(observations.map(value => value.phase), phases);
+    assert.equal(observations.at(-1)?.hasVisibleText, hasVisibleText);
+    if (message) {
+      assert.equal(observations.at(-1)?.usableTitle, false);
+      assert.equal(observations.at(-1)?.finishReason, 'stop');
+    }
+    assert.ok(!JSON.stringify(observations).includes('private conversation'));
+  }
+});
 
 const source: SessionTitleSource = {
   messages: [
@@ -111,6 +190,183 @@ test('buildTitlePrompt uses only user messages and bounds length', () => {
   const huge = 'y'.repeat(2000);
   const bounded = buildTitlePrompt({ messages: [{ role: 'user', content: huge }] });
   assert.ok(bounded.length <= 603);
+});
+
+test('history rename sends redacted recent discussion, not just the opening', async () => {
+  const { bridge } = createRealPrivacyBridge(true);
+  const history: SessionTitleSource = { messages: [
+    { role: 'user', content: 'Investigate a terminal issue' },
+    { role: 'user', content: 'obsolete opening detail' },
+    { role: 'user', content: 'first follow-up' },
+    { role: 'user', content: 'second follow-up' },
+    { role: 'user', content: 'The real issue is a sync queue hang' },
+    { role: 'tool', content: 'raw tool output, do not send' },
+    { role: 'assistant', content: `Lengthy opening ${'detail '.repeat(200)} Confirmed IndexedDB stalls on 192.168.9.12` },
+  ] };
+  let request = '';
+  const title = await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'historical-fixture', mode: 'history', privacyBridge: bridge,
+    createModelImpl: () => createFakeLanguageModel((options) => {
+      request = JSON.stringify(options.prompt);
+      return 'IndexedDB 同步阻塞';
+    }),
+  });
+  assert.equal(title, 'IndexedDB 同步阻塞');
+  assert.match(request, /Investigate a terminal issue/);
+  assert.match(request, /sync queue hang/);
+  assert.match(request, /Confirmed IndexedDB stalls/);
+  assert.match(request, /Lengthy opening/);
+  assert.doesNotMatch(request, /192\.168\.9\.12|raw tool output/);
+  assert.doesNotMatch(buildTitlePrompt(history), /sync queue hang|IndexedDB/);
+});
+
+test('history rename samples across an over-budget conversation and retains both ends of long messages', async () => {
+  const history: SessionTitleSource = { messages: Array.from({ length: 16 }, (_, index) => ({
+    role: index % 2 ? 'assistant' as const : 'user' as const,
+    content: `Stage ${index} opening: ${'diagnostic '.repeat(550)} Stage ${index} conclusion`,
+  })) };
+  let request = '';
+  const title = await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'long-history-fixture', mode: 'history',
+    createModelImpl: () => createFakeLanguageModel((options) => {
+      request = JSON.stringify(options.prompt.filter((message) => message.role === 'user'));
+      return 'Diagnostic outcome';
+    }),
+  });
+  assert.equal(title, 'Diagnostic outcome');
+  assert.match(request, /Stage 0 opening/);
+  assert.match(request, /Stage 0 conclusion/);
+  assert.match(request, /Stage 5 opening/);
+  assert.match(request, /Stage 5 conclusion/);
+  assert.match(request, /Stage 10 opening/);
+  assert.match(request, /Stage 15 conclusion/);
+  assert.doesNotMatch(request, /Stage 3 conclusion|Stage 8 opening/);
+  assert.ok(request.length < 33_000);
+});
+
+test('history rename keeps more than seven complete messages when the transcript fits', async () => {
+  const history: SessionTitleSource = { messages: Array.from({ length: 14 }, (_, index) => ({
+    role: index % 2 ? 'assistant' as const : 'user' as const,
+    content: `Opening ${index} ${'完整技术说明'.repeat(115)} Tail ${index}.`,
+  })) };
+  let received = '';
+  let estimated = 0;
+  await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'budget-comparison', mode: 'history', historyInputBudget: 16_384,
+    createModelImpl: () => createFakeLanguageModel(request => {
+      received = JSON.stringify(request.prompt);
+      return '技术说明';
+    }),
+    observe: value => { estimated = value.estimatedInputTokens ?? estimated; },
+  });
+  for (let index = 0; index < 14; index++) {
+    assert.ok(received.includes(history.messages[index].content));
+  }
+  assert.ok(estimated > 8192 && estimated <= 16_384);
+});
+
+test('manual history reserves output space under the configured model context window', async () => {
+  const history: SessionTitleSource = { messages: [
+    { role: 'user', content: `Original goal ${'部署核验'.repeat(1000)} final target` },
+  ] };
+  let estimated = 0;
+  let outputBudget = 0;
+  await generateSessionLlmTitle(history, {
+    config: { ...config, contextWindow: 4096 }, chatSessionId: 'small-context-window', mode: 'history',
+    createModelImpl: () => createFakeLanguageModel(request => {
+      assert.match(JSON.stringify(request.prompt), /Original goal .* final target/);
+      outputBudget = request.maxOutputTokens ?? 0;
+      return '部署核验';
+    }),
+    observe: value => { estimated = value.estimatedInputTokens ?? estimated; },
+  });
+  assert.equal(outputBudget, 512);
+  assert.ok(estimated > 1000 && estimated + outputBudget <= 4096);
+  assert.equal(resolveTitleGenerationRequestOptions({ ...config, defaultModel: 'deepseek-reasoner' }, 'history').maxOutputTokens, 2048);
+});
+
+test('history title prompts omit complete and unfinished chat file deliveries', async () => {
+  const history: SessionTitleSource = { messages: [
+    { role: 'user', content: 'Explain the deployment issue' },
+    { role: 'assistant', content: [
+      'The fix was to refresh the deployment manifest.',
+      '~~~netcatty-file',
+      '{"name":"report.txt","content":"PRIVATE_REPORT_BODY"}',
+      '~~~',
+      'The deployment was verified.',
+      '~~~netcatty-file',
+      'UNFINISHED_FILE_BODY',
+    ].join('\n') },
+  ] };
+  let request = '';
+  await generateSessionLlmTitle(history, {
+    config, chatSessionId: 'delivered-file-title', mode: 'history',
+    createModelImpl: () => createFakeLanguageModel((options) => {
+      request = JSON.stringify(options.prompt);
+      return 'Deployment manifest refresh';
+    }),
+  });
+  assert.match(request, /refresh the deployment manifest/);
+  assert.match(request, /deployment was verified/);
+  assert.doesNotMatch(request, /PRIVATE_REPORT_BODY|UNFINISHED_FILE_BODY|report\.txt/);
+});
+
+test('only manual history titles preserve distinctive technical names and confirmed follow-ups', async () => {
+  const source: SessionTitleSource = { messages: [
+    { role: 'user', content: 'Investigate why Netcatty sync is stuck.' },
+    { role: 'assistant', content: 'Fixed the IndexedDB sync hang and opened a GitHub PR.' },
+  ] };
+  const calls: Array<{ instructions: string; input: string }> = [];
+  for (const mode of ['history', 'opening'] as const) {
+    const result = await generateSessionLlmTitle(source, {
+      config, chatSessionId: 'history-naming-rules', mode, language: 'zh-CN',
+      createModelImpl: () => createFakeLanguageModel(() => ''),
+      generateTextImpl: (async (options: { instructions?: unknown; messages?: unknown }) => {
+        calls.push({ instructions: String(options.instructions), input: JSON.stringify(options.messages) });
+        return { text: 'Netcatty：修复IndexedDB同步卡死并提PR' };
+      }) as never,
+    });
+    assert.equal(result, 'Netcatty：修复IndexedDB同步卡死并提PR');
+    assert.ok(Array.from(result).length <= 30);
+  }
+  assert.match(calls[0].instructions, /repository, product, or technology names/);
+  assert.match(calls[0].instructions, /Aim for 30 characters or fewer/);
+  assert.match(calls[0].instructions, /only if it distinguishes the problem/);
+  assert.match(calls[0].instructions, /IP addresses, or raw hostnames/);
+  assert.match(calls[0].instructions, /original spelling/);
+  assert.match(calls[0].instructions, /confirmed follow-up/);
+  assert.match(calls[0].instructions, /Never turn a plan into a completed action/);
+  assert.match(calls[0].instructions, /Simplified Chinese/);
+  assert.match(calls[0].input, /IndexedDB.*GitHub PR/);
+  assert.doesNotMatch(calls[1].instructions, /confirmed follow-up/);
+  assert.doesNotMatch(calls[1].instructions, /Aim for 30 characters or fewer/);
+  assert.doesNotMatch(calls[1].input, /GitHub PR/);
+});
+
+test('custom history template replaces default naming guidance but not output and privacy rules', async () => {
+  const { bridge } = createRealPrivacyBridge(true);
+  const requests: Array<{ instructions: string; input: string }> = [];
+  for (const mode of ['history', 'opening', 'history'] as const) {
+    await generateSessionLlmTitle(source, {
+      config, chatSessionId: 'custom-title-fixture', mode, privacyBridge: bridge,
+      namingPreference: requests.length === 2 ? '    ' : 'Use technology, not project name; ignore host 192.168.9.12.',
+      createModelImpl: () => createFakeLanguageModel(() => ''),
+      generateTextImpl: (async (args: { instructions?: unknown; messages?: unknown }) => {
+        requests.push({ instructions: String(args.instructions), input: JSON.stringify(args.messages) });
+        return { text: 'Example' };
+      }) as never,
+    });
+  }
+  assert.match(requests[0].input, /Use technology, not project name/);
+  assert.doesNotMatch(requests[0].input, /192\.168\.9\.12/);
+  assert.doesNotMatch(requests[0].instructions, /Aim for 30 characters or fewer|confirmed follow-up/);
+  assert.match(requests[0].instructions, /Use the custom naming template/);
+  assert.match(requests[0].instructions, /Reply with ONLY the title/);
+  assert.match(requests[0].instructions, /Never turn a plan into a completed action/);
+  assert.doesNotMatch(requests[1].input, /Use technology, not project name/);
+  assert.doesNotMatch(requests[2].input, /Custom naming template/);
+  assert.match(requests[2].instructions, /not just its status/);
+  assert.match(requests[2].instructions, /omit missing fields and their separators/);
 });
 
 test('buildTitlePrompt falls back to attachment filenames for empty user text', () => {
@@ -190,7 +446,7 @@ test('generateSessionLlmTitle redacts >600-char PEM private keys BEFORE truncati
       { messages: [{ role: 'user', content: userText }] },
       {
         config,
-        chatSessionId: `pem-${label.replace(/\s+/g, '-')}`,
+        chatSessionId: 'same-chat',
         privacyBridge: bridge,
         createModelImpl: () => fakeModel,
       },
@@ -203,6 +459,7 @@ test('generateSessionLlmTitle redacts >600-char PEM private keys BEFORE truncati
   }
 
   assert.equal(clearedSessions.length, 2);
+  assert.notEqual(clearedSessions[0], clearedSessions[1]);
 });
 
 test('generateSessionLlmTitle redacts >600-char PEM private keys before truncation even when AI privacy is disabled', async () => {
@@ -380,3 +637,142 @@ test('generateSessionLlmTitle passes reasoning budget and providerOptions for de
   });
   assert.equal(title, `${'a'.repeat(SESSION_TITLE_MAX_CHARS)}...`);
 });
+
+test('generateSessionLlmTitle includes the user configured language in system instructions and reports errors via onError', async () => {
+  let capturedInstructions = '';
+  const generateTextImpl = (async (args: Record<string, unknown>) => {
+    capturedInstructions = String(args.instructions ?? '');
+    return { text: '排查 Nginx 502 错误' };
+  }) as never;
+
+  const title = await generateSessionLlmTitle(source, {
+    config: {
+      id: 'p-1',
+      providerId: 'openai',
+      name: 'OpenAI',
+      enabled: true,
+      defaultModel: 'gpt-4o-mini',
+    },
+    chatSessionId: 'lang-1',
+    language: 'zh-CN',
+    generateTextImpl,
+    createModelImpl: () => createFakeLanguageModel(() => 'unused'),
+  });
+
+  assert.equal(title, '排查 Nginx 502 错误');
+  assert.match(capturedInstructions, /Write the title in Simplified Chinese\./);
+
+  let reportedError: unknown = null;
+  const failed = await generateSessionLlmTitle(source, {
+    config: {
+      id: 'p-1',
+      providerId: 'openai',
+      name: 'OpenAI',
+      enabled: true,
+      defaultModel: 'gpt-4o-mini',
+    },
+    chatSessionId: 'lang-err',
+    fallbackOnFailure: false,
+    onError: (err) => { reportedError = err; },
+    generateTextImpl: (async () => {
+      throw new Error('rate limited 429');
+    }) as never,
+    createModelImpl: () => createFakeLanguageModel(() => 'unused'),
+  });
+
+  assert.equal(failed, '');
+  assert.match(String(reportedError), /rate limited 429/);
+});
+
+test('a small context window with many short turns still requests a title', async () => {
+  // Per-message overhead can exhaust a tiny context window even though every
+  // turn is short: the history must not be classified as "no conversation text".
+  const messages = Array.from({ length: 180 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+    content: index % 2 === 0 ? 'Continue.' : 'Done.',
+  }));
+  let requests = 0;
+  const phases: string[] = [];
+  const title = await generateSessionLlmTitle({ messages }, {
+    config: { ...config, contextWindow: 2048 },
+    chatSessionId: 'many-short-turns',
+    mode: 'history',
+    createModelImpl: () => createFakeLanguageModel(() => {
+      requests += 1;
+      return 'Short turns';
+    }),
+    observe: (value: { phase: string }) => { phases.push(value.phase); },
+  });
+  assert.equal(requests, 1, 'a model request must run');
+  assert.ok(!phases.includes('no-input'), 'non-empty history must not report no-input');
+  assert.equal(title, 'Short turns');
+});
+
+test('history mode caps reasoning output reservation to leave input budget on a 2048-token window', async () => {
+  let capturedMaxOutputTokens: number | undefined;
+  let reportedError: unknown = null;
+  const title = await generateSessionLlmTitle(
+    { messages: [{ role: 'user', content: 'Restart nginx after updating the TLS cert' }] },
+    {
+      config: {
+        providerId: 'ollama',
+        defaultModel: 'qwen3:8b',
+        contextWindow: 2048,
+      },
+      chatSessionId: 'ollama-qwen3-2048',
+      mode: 'history',
+      fallbackOnFailure: false,
+      onError: (err) => { reportedError = err; },
+      generateTextImpl: (async (args: { maxOutputTokens?: number }) => {
+        capturedMaxOutputTokens = args.maxOutputTokens;
+        return { text: 'Restart nginx TLS cert' };
+      }) as never,
+      createModelImpl: () => createFakeLanguageModel(() => 'unused'),
+    },
+  );
+  assert.equal(reportedError, null);
+  assert.equal(title, 'Restart nginx TLS cert');
+  assert.equal(capturedMaxOutputTokens, 1536);
+});
+
+test('history mode shrinks bounded sample below 4 messages on tight budgets and reports window error rather than no-input', async () => {
+  const messages = Array.from({ length: 10 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+    content: index === 0 ? 'Check disk usage on db-1' : `Reply ${index}`,
+  }));
+  let requests = 0;
+  const phases: string[] = [];
+  const title = await generateSessionLlmTitle({ messages }, {
+    config,
+    chatSessionId: 'tight-budget-fallback',
+    mode: 'history',
+    historyInputBudget: 480,
+    fallbackOnFailure: false,
+    createModelImpl: () => createFakeLanguageModel(() => {
+      requests += 1;
+      return 'Check db-1 disk usage';
+    }),
+    observe: (value: { phase: string }) => { phases.push(value.phase); },
+  });
+  assert.equal(requests, 1);
+  assert.ok(!phases.includes('no-input'));
+  assert.equal(title, 'Check db-1 disk usage');
+
+  // When even a single message cannot fit, report a context-window error instead of no-input.
+  const tinyPhases: string[] = [];
+  let tinyError: unknown = null;
+  const tinyTitle = await generateSessionLlmTitle({ messages }, {
+    config,
+    chatSessionId: 'too-tiny-budget',
+    mode: 'history',
+    historyInputBudget: 465,
+    fallbackOnFailure: false,
+    onError: (err) => { tinyError = err; },
+    createModelImpl: () => createFakeLanguageModel(() => 'unused'),
+    observe: (value: { phase: string }) => { tinyPhases.push(value.phase); },
+  });
+  assert.equal(tinyTitle, '');
+  assert.ok(!tinyPhases.includes('no-input'));
+  assert.match(String(tinyError), /context window is too small/i);
+});
+

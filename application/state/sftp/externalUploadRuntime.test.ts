@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { UploadController, uploadEntriesDirect } from "../../../lib/uploadService";
+import { uploadLocalFoldersProgressively } from "../../../lib/progressiveFolderUpload";
+import { UploadController, uploadEntriesDirect, type UploadConfig } from "../../../lib/uploadService";
 import {
   cancelExternalUploadRuntime,
   getExternalUploadController,
   registerExternalUploadController,
+  registerExternalUploadTask,
   resetExternalUploadRuntimeForTests,
   unregisterExternalUploadController,
 } from "./externalUploadRuntime";
@@ -96,5 +98,49 @@ for (const selectedFile of ["a.bin", "c.bin"]) {
         ? { fileName, success: false, cancelled: true }
         : { fileName, success: true }
     )));
+  });
+}
+
+for (const progressive of [false, true]) {
+  test(`cancelling a folder child preserves queued siblings (progressive=${progressive})`, async (t) => {
+    t.after(resetExternalUploadRuntimeForTests);
+    const controller = new UploadController();
+    const entries = ["a", "b", "c"].map(name => ({
+      file: null, relativePath: `docs/${name}`, localPath: `/local/docs/${name}`,
+      isDirectory: false, type: "file" as const, size: 1, lastModified: 1,
+    }));
+    const stopped: string[] = [];
+    const completed: string[] = [];
+    const ids = new Map<string, string>();
+    const config = {
+      targetPath: "/remote", sftpId: "fixture", isLocal: false, fileTransferConcurrency: 1,
+      joinPath: (base, name) => `${base}/${name}`,
+      callbacks: {
+        onTaskCreated(task) {
+          registerExternalUploadTask(task, controller);
+          ids.set(task.fileName, task.id);
+        },
+        onTaskCompleted: id => completed.push(id),
+      },
+      bridge: {
+        mkdirSftp: async () => {},
+        cancelTransfer: async id => { stopped.push(id); },
+        startStreamTransfer: async ({ transferId, sourcePath }) => {
+          if (sourcePath.endsWith("/a")) await cancelExternalUploadRuntime(transferId);
+          return { transferId, cancelled: stopped.includes(transferId) };
+        },
+      },
+    } satisfies UploadConfig;
+    const results = progressive
+      ? await uploadLocalFoldersProgressively([{ name: "docs", localPath: "/local/docs" }], {
+          ...config,
+          listLocalTree: async (_, options) => { options?.onEntries?.(entries); return []; },
+        }, controller)
+      : await uploadEntriesDirect(entries, config, controller);
+    assert.equal(controller.isCancelled(), false);
+    assert.deepEqual(stopped, [ids.get("docs/a")]);
+    assert.deepEqual(results.filter(row => row.cancelled).map(row => row.fileName), ["docs/a"]);
+    assert.deepEqual(results.filter(row => row.success).map(row => row.fileName), ["docs/b", "docs/c"]);
+    assert.ok(completed.includes(ids.get("docs")!));
   });
 }

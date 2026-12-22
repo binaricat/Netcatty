@@ -21,6 +21,7 @@ const { placeTerminalPopup } = require("./terminalPopupPlacement.cjs");
 const {
   attachRemoteDesktopKeyboardGrab,
 } = require("./remoteDesktopKeyboardGrab.cjs");
+const { attachWindowBackgroundThrottling } = require("./backgroundThrottling.cjs");
 const { finalizeSessionLogs } = require("../sessionLogShutdown.cjs");
 
 const ATTACH_CLOSE_PREPARE_TIMEOUT_MS = 2000;
@@ -176,6 +177,8 @@ function createTerminalPopupWindowApi(ctx) {
           v8CacheOptions: V8_CACHE_OPTIONS,
         },
       });
+
+      attachWindowBackgroundThrottling(win);
 
       let lifecycleReleased = false;
       const detachRemoteDesktopKeyboardGrab = attachRemoteDesktopKeyboardGrab(win);

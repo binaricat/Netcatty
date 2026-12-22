@@ -92,6 +92,18 @@ function hostname(value) {
     ));
 }
 
+function dottedPortLength(value, dotIndex, { requireSingleDigitDelimiter = false } = {}) {
+  if (value[dotIndex] !== ".") return 0;
+  const match = /^\.(0|[1-9]\d{0,4})(?![A-Za-z0-9_.])/.exec(value.slice(dotIndex, dotIndex + 7));
+  if (!match || Number(match[1]) > 65535) return 0;
+  // Require a tcpdump-like delimiter after single-digit ports on IPv4 so 5-part IDs (e.g. 1.2.3.4.5) stay intact.
+  if (requireSingleDigitDelimiter && match[1].length === 1
+    && !/[\s>:]/.test(value[dotIndex + match[0].length] || "")) {
+    return 0;
+  }
+  return match[0].length;
+}
+
 function addSubnet(block, cidr) {
   const { address, prefix, family } = parseCidr(cidr);
   block.addSubnet(address, prefix, family);
@@ -249,8 +261,9 @@ function createRedactionSession(input, { passthroughUnknownTokens = false } = {}
     for (const match of value.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g)) {
       const start = match.index;
       const end = start + match[0].length;
-      if (!/[A-Za-z0-9_.]/.test(value[start - 1] || "")
-        && !/[A-Za-z0-9_.]/.test(value[end] || "") && shouldMaskIp(match[0])) {
+      const validTrailing = !/[A-Za-z0-9_.]/.test(value[end] || "")
+        || dottedPortLength(value, end, { requireSingleDigitDelimiter: true }) > 0;
+      if (!/[A-Za-z0-9_.]/.test(value[start - 1] || "") && validTrailing && shouldMaskIp(match[0])) {
         add(start, end, "IP");
       }
     }
@@ -259,28 +272,42 @@ function createRedactionSession(input, { passthroughUnknownTokens = false } = {}
       if (!address.includes(":")) continue;
       // Full stops/colons can be sentence punctuation following an address.
       while (address && !isIP(address) && /[.:]$/.test(address)) address = address.slice(0, -1);
+      if (isIP(address) !== 6) {
+        const dot = address.lastIndexOf(".");
+        if (dot > 0 && dot + dottedPortLength(value, match.index + dot) === address.length) {
+          const candidate = address.slice(0, dot);
+          if (isIP(candidate) === 6) address = candidate;
+        }
+      }
       if (isIP(address) === 6 && shouldMaskIp(address)) {
         add(match.index, match.index + address.length, "IP");
       }
     }
 
-    function inspectHost(start, end) {
+    function inspectHost(start, end, { inline = false } = {}) {
       const raw = value.slice(start, end);
       const trimmed = raw.trim();
       const offset = start + raw.indexOf(trimmed);
       if (!trimmed || isIP(trimmed)) return;
       // In a structured address, only the authority is a hostname, not a path.
-      const authority = /^(?:[a-z][a-z0-9+.-]*:\/\/)?([^/?#:\s]+)(?::\d+)?(?:[/?#].*)?$/i.exec(trimmed);
-      if (authority && !isIP(authority[1]) && hostname(authority[1])) {
-        const hostStart = offset + trimmed.indexOf(authority[1]);
-        add(hostStart, hostStart + authority[1].length, "HOST");
-      }
+      const authority = /^(?:([a-z][a-z0-9+.-]*):\/\/)?([^/?#:\s]+)(:\d+)?([/?#].*)?$/i.exec(trimmed);
+      if (!authority) return;
+      const [, scheme, host, port, suffix] = authority;
+      if (isIP(host) || !hostname(host)) return;
+      const hasMultiLabel = host.replace(/\.$/, "").includes(".");
+      // Reject schemeless, portless single-label product/version tokens (e.g. `nginx/1.24.0`, `Apache/2.4.57`).
+      if (!scheme && !port && suffix && !hasMultiLabel) return;
+      // In free text, require a dotted hostname, explicit scheme, or explicit port so HTTP headers
+      // (`Server: nginx`) and generic labels (`server: production`, `host: web01`) never become aliases.
+      if (inline && !scheme && !port && !hasMultiLabel) return;
+      const hostStart = offset + (scheme ? scheme.length + 3 : 0);
+      add(hostStart, hostStart + host.length, "HOST");
     }
     if (hostKey(key)) inspectHost(0, value.length);
     for (const match of value.matchAll(/(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]+)\1\s*[:=]\s*(?:"([^"]*)"|'([^']*)'|([^\s,;{}]+))/gd)) {
       if (!hostKey(match[2])) continue;
       const group = match[3] !== undefined ? 3 : match[4] !== undefined ? 4 : 5;
-      inspectHost(...match.indices[group]);
+      inspectHost(...match.indices[group], { inline: true });
     }
     return { value: source, ranges };
   }

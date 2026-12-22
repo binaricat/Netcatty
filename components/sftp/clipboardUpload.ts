@@ -97,12 +97,15 @@ export function isSftpNativeClipboardPasteEnabled(
   keyBindings: KeyBinding[],
 ): boolean {
   if (hotkeyScheme === "disabled") return false;
-  const pasteBinding = keyBindings.find((binding) => (
+  // A secondary paste chord added in Settings can be the native one even when
+  // the primary chord is not, so every binding for the action has to count.
+  const pasteBindings = keyBindings.filter((binding) => (
     binding.category === "sftp" && binding.action === "sftpPaste"
   ));
-  if (!pasteBinding) return false;
-  const key = hotkeyScheme === "mac" ? pasteBinding.mac : pasteBinding.pc;
-  return shouldLetNativePasteEventHandleSftpPaste("sftpPaste", key);
+  return pasteBindings.some((binding) => shouldLetNativePasteEventHandleSftpPaste(
+    "sftpPaste",
+    hotkeyScheme === "mac" ? binding.mac : binding.pc,
+  ));
 }
 
 export interface SftpClipboardUploadRequest {

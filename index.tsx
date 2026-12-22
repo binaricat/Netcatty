@@ -16,6 +16,7 @@ import { loadLocaleMessages } from './application/i18n/messages';
 import { resolveDefaultUiLocale } from './infrastructure/config/i18n';
 import { STORAGE_KEY_UI_LANGUAGE } from './infrastructure/config/storageKeys';
 import { localStorageAdapter } from './infrastructure/persistence/localStorageAdapter';
+import { installWindowFocusClass } from './application/state/windowFocusClass';
 
 // Startup timeline marks (see electron/perfTrace.cjs); visible in DevTools too.
 performance.mark('netcatty:renderer:entry-evaluated');
@@ -268,6 +269,9 @@ const renderApp = () => {
     );
   }
 };
+
+const disposeWindowFocusClass = installWindowFocusClass();
+import.meta.hot?.dispose(disposeWindowFocusClass);
 
 // Load the resolved UI language before the first render (only English ships in
 // the startup chunk), so no window flashes English first. Render regardless

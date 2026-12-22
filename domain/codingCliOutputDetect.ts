@@ -96,6 +96,12 @@ const OUTPUT_SIGNATURES: readonly OutputSignature[] = [
     test: (text) => /GitHub Copilot/i.test(text),
   },
   {
+    id: 'agy',
+    // The default TUI has no OSC title. Match the welcome or versioned header
+    // at the start of a terminal line so installer prose and echo commands stay shell output.
+    test: (text) => /^[ \t│]*(?:Welcome to the Antigravity CLI\b|Antigravity CLI[ \t]+v?\d+\.\d+\.\d+(?=[ \t]*[\r\n│|·]))/im.test(text),
+  },
+  {
     id: 'gemini',
     test: (text) => /Gemini CLI/i.test(text),
   },
@@ -115,6 +121,12 @@ const OUTPUT_SIGNATURES: readonly OutputSignature[] = [
   {
     id: 'kimi',
     test: (text) => /\bMoonshot\b/i.test(text) || /\bKimi\b/i.test(text),
+  },
+  {
+    id: 'qoder',
+    // Qoder's TUI prints this banner on startup. Installer output and npm
+    // listings only ever mention the product name, so anchor on the banner.
+    test: (text) => /\bWelcome to Qoder CLI\b/i.test(text),
   },
 ] as const;
 

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { matchesKeyBinding } from "../../domain/models.ts";
-import { isPrimaryModifierWBinding, resolveWindowCommandCloseIntent } from "./windowCommandClose.ts";
+import { isNativeCloseTabBound, isPrimaryModifierWBinding, resolveWindowCommandCloseIntent } from "./windowCommandClose.ts";
 
 test("primary-modifier W only belongs to the matching close-tab binding", () => {
   assert.equal(isPrimaryModifierWBinding("⌘ + W", matchesKeyBinding, true), true);
@@ -175,4 +175,13 @@ test("Cmd+W closes the window when nothing else is active", () => {
     }),
     { kind: "closeWindow" },
   );
+});
+
+test("native close matches a secondary Command-W for the active Close Tab action", () => {
+  const primary = { id: "close-tab", action: "closeTab", label: "Close", category: "tabs" as const, mac: "F9", pc: "F9" };
+  const secondary = { ...primary, id: "close-tab::extra-0", mac: "⌘ + W", pc: "Disabled" };
+  assert.equal(isNativeCloseTabBound("mac", [primary, secondary], true), true);
+  assert.equal(isNativeCloseTabBound("pc", [primary, secondary], true), false);
+  assert.equal(isNativeCloseTabBound("disabled", [primary, secondary], true), false);
+  assert.equal(isNativeCloseTabBound("mac", [primary, { ...secondary, action: "quickSwitch" }], true), false);
 });

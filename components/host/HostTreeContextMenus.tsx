@@ -123,9 +123,10 @@ export const OpenHostBrowserMenuItem: React.FC<{ host: Host; onOpenBrowser?: (ho
 };
 
 export const HostTreeHostContextMenuContent: React.FC<
-  HostTreeHostContextMenuHandlers & { host: Host }
+  HostTreeHostContextMenuHandlers & { host: Host; enterConnects?: boolean }
 > = ({
   host,
+  enterConnects,
   onConnect,
   onConnectRemoteDesktop,
   onOpenSystemRemoteDesktop,
@@ -153,7 +154,7 @@ export const HostTreeHostContextMenuContent: React.FC<
 
   return (
     <ContextMenuContent>
-      <ContextMenuItem onClick={() => onConnect(safeHost)}>
+      <ContextMenuItem shortcut={enterConnects ? 'Enter' : undefined} onClick={() => onConnect(safeHost)}>
         <Monitor className="mr-2 h-4 w-4" /> {t('vault.hosts.connect')}
       </ContextMenuItem>
       <OpenDualPaneSftpMenuItem host={safeHost} />

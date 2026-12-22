@@ -30,6 +30,7 @@ export type SSHAlgorithmCategory =
 // `sshAlgorithmList.test.ts` enforces the subset invariant.
 
 export const SUPPORTED_KEX_ALGORITHMS: readonly string[] = [
+  "mlkem768x25519-sha256",
   "curve25519-sha256",
   "curve25519-sha256@libssh.org",
   "ecdh-sha2-nistp256",
@@ -128,6 +129,7 @@ export const SSH_ALGORITHM_CATEGORIES: readonly SSHAlgorithmCategory[] = [
 // the ssh2 dependency bumps.
 const MODERN_DEFAULT_ALGORITHMS: Readonly<Record<SSHAlgorithmCategory, readonly string[]>> = {
   kex: [
+    "mlkem768x25519-sha256",
     "curve25519-sha256",
     "curve25519-sha256@libssh.org",
     "ecdh-sha2-nistp256",

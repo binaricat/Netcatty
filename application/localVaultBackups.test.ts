@@ -79,6 +79,44 @@ test('prepared apply callback runs after the snapshot with sentinel protection',
   assert.equal(readInterruptedVaultApply(), null);
 });
 
+test('protected sync does not apply anything if storage cannot persist its interruption marker', async (t) => {
+  const storage = globalThis.localStorage;
+  const originalSetItem = storage.setItem;
+  t.after(() => { storage.setItem = originalSetItem; });
+  storage.setItem = () => { throw new DOMException('No storage space', 'QuotaExceededError'); };
+  let applied = false;
+
+  await assert.rejects(() => applyProtectedSyncPayload({
+    buildPreApplyPayload: emptyPayload,
+    applyPayload: () => { applied = true; },
+    translateProtectiveBackupFailure: (message) => message,
+  }), /interruption marker/);
+
+  assert.equal(applied, false);
+  assert.equal(readInterruptedVaultApply(), null);
+});
+
+test('protected sync rejects a missing backup even when the backup bridge resolves', async (t) => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  t.after(() => {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    netcatty: { createVaultBackup: async () => ({ backup: null }) },
+  } });
+  let applied = false;
+
+  await assert.rejects(() => applyProtectedSyncPayload({
+    buildPreApplyPayload: () => ({ ...emptyPayload(), settings: { theme: 'light' } }),
+    applyPayload: () => { applied = true; },
+    translateProtectiveBackupFailure: (message) => message,
+  }), /no recoverable backup/);
+
+  assert.equal(applied, false);
+  assert.equal(readInterruptedVaultApply(), null);
+});
+
 for (const localRestore of [false, true]) {
   for (const encryptionFails of [false, true]) {
     test(`protected header preparation (${localRestore ? 'restore' : 'sync'}, ${encryptionFails ? 'failure' : 'success'})`, async () => {

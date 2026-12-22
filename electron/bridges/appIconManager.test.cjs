@@ -111,11 +111,12 @@ test("applyAppIconVariant updates current icon path", () => {
 
   appIconManager.initializeAppIconManager(tmp, { preferPublic: true });
   const windows = [];
+  let dockImage = null;
   const applied = appIconManager.applyAppIconVariant("bright", {
-    app: { isPackaged: false, dock: { setIcon() {} } },
+    app: { isPackaged: false, dock: { setIcon(image) { dockImage = image; } } },
     BrowserWindow: { getAllWindows: () => windows },
     nativeImage: {
-      createFromBuffer: (buf) => ({ buffer: buf.toString() }),
+      createFromBuffer: (buf, options) => ({ buffer: buf.toString(), options }),
       createFromPath: (p) => ({ path: p }),
     },
     appPath: tmp,
@@ -123,6 +124,8 @@ test("applyAppIconVariant updates current icon path", () => {
   });
 
   assert.equal(applied, true);
+  // The Dock image is declared @2x so AppKit does not upsample its cached copy.
+  assert.deepEqual(dockImage, { buffer: "bright", options: { scaleFactor: 2 } });
   assert.equal(appIconManager.getAppIconVariant(), "bright");
   assert.equal(appIconManager.getAppIconPath(tmp), brightPath);
 });

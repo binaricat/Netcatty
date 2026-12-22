@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const { StringDecoder } = require("node:string_decoder");
 
-const DEFAULT_MAX_LINE_BYTES = 10 * 1024 * 1024;
+const DEFAULT_MAX_LINE_BYTES = 32 * 1024 * 1024;
 const DEFAULT_ABORT_GRACE_MS = 1_500;
 const ANTHROPIC_IMAGE_MEDIA_TYPES = new Set([
   "image/jpeg",

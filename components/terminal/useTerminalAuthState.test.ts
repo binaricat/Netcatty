@@ -203,3 +203,83 @@ test("saved credentials override a group-inherited identity", () => {
   assert.equal(resolved.username, "root");
   assert.equal(resolved.password, "correct");
 });
+
+test("agent auth option allows username-only submission, detaches stale secrets on retry, and saves cleanly", async () => {
+  const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previous = environment.IS_REACT_ACT_ENVIRONMENT;
+  environment.IS_REACT_ACT_ENVIRONMENT = true;
+  const host: Host = {
+    ...baseHost,
+    username: "wrong-user",
+    authMethod: "password",
+    password: "wrong-password",
+    useSshAgent: false,
+    identityAgent: "none",
+  };
+  const pendingAuthRef = { current: null as PendingAuth };
+  const term = createTermStub();
+  let capturedSshOptions: Record<string, unknown> | null = null;
+  let auth: ReturnType<typeof useTerminalAuthState>;
+  let renderer: ReactTestRenderer | undefined;
+
+  const starters = createTerminalSessionStarters(createStarterContext({
+    host,
+    pendingAuthRef,
+    terminalBackend: createMockTerminalBackend({
+      startSSHSession: async (opts) => {
+        capturedSshOptions = opts as unknown as Record<string, unknown>;
+        return "session-agent";
+      },
+    }),
+  }) as never);
+
+  const Form = () => {
+    auth = useTerminalAuthState({
+      host,
+      identities: [],
+      pendingAuthRef,
+      termRef: { current: term as never },
+      onStartSession: (t) => { void starters.startSSH(t); },
+      setStatus: () => {},
+      setProgressLogs: () => {},
+    });
+    return null;
+  };
+
+  try {
+    await act(async () => { renderer = create(createElement(Form)); });
+    await act(async () => {
+      auth!.setAuthMethod("agent");
+      auth!.setAuthUsername("deploy");
+    });
+    assert.equal(auth!.isValid, true);
+
+    await act(async () => { auth!.submit({ saveToHost: false }); });
+    assert.equal(pendingAuthRef.current?.authMethod, "auto");
+    assert.equal(pendingAuthRef.current?.useSshAgent, true);
+    assert.equal(pendingAuthRef.current?.username, "deploy");
+    assert.equal(capturedSshOptions?.username, "deploy");
+    assert.equal(capturedSshOptions?.authMethod, "auto");
+    assert.equal(capturedSshOptions?.useSshAgent, true);
+    assert.equal(capturedSshOptions?.password, undefined);
+    assert.equal(capturedSshOptions?.identityAgent, undefined);
+
+    const saved = buildSavedAuthHostUpdate(host, {
+      authMethod: "agent",
+      username: "deploy",
+      password: "",
+      keyId: null,
+    });
+    assert.equal(saved.username, "deploy");
+    assert.equal(saved.authMethod, "auto");
+    assert.equal(saved.useSshAgent, true);
+    assert.equal(saved.identityAgent, undefined);
+    assert.equal(saved.password, undefined);
+    assert.equal(saved.identityFileId, undefined);
+    assert.equal(saved.identityId, "");
+  } finally {
+    if (renderer) await act(async () => { renderer?.unmount(); });
+    if (previous === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
+    else environment.IS_REACT_ACT_ENVIRONMENT = previous;
+  }
+});

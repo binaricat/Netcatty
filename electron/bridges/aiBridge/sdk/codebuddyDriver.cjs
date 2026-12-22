@@ -142,8 +142,25 @@ async function createCodebuddySdkMcpServer(toolDefs) {
  * @param {Function} [args.requestApproval]  (toolName, args, chatSessionId) => Promise<boolean>
  * @returns {Function} SDK CanUseTool handler: (toolName, input, options) => Promise<PermissionResult>
  */
-function buildCodebuddyCanUseTool({ permissionMode, chatSessionId, requestApproval }) {
-  return async (toolName, input, _options) => {
+function buildCodebuddyCanUseTool({ permissionMode, chatSessionId, requestApproval, requestUserForm, signal }) {
+  return async (toolName, input, options) => {
+    if (toolName === "AskUserQuestion") {
+      if (typeof requestUserForm === "function") {
+        try {
+          const toolSignal = options?.signal;
+          const answerSignal = signal && toolSignal ? AbortSignal.any([signal, toolSignal]) : signal || toolSignal;
+          const { requestStructuredQuestion } = require("./structuredQuestion.cjs");
+          const result = await requestStructuredQuestion(input?.questions,
+            (form, validateContent) => requestUserForm(form, answerSignal, validateContent), "codebuddy-native");
+          if (!answerSignal?.aborted && result.outcome === "accepted") {
+            const answers = Object.fromEntries(Object.entries(result.answers).map(([question, labels]) =>
+              [question, result.annotations?.[question]?.notes ?? labels.join(", ")]));
+            return { behavior: "allow", updatedInput: { ...input, answers } };
+          }
+        } catch { /* Missing or failed UI is not an answer. */ }
+      }
+      return { behavior: "deny", message: "No answer was provided to AskUserQuestion." };
+    }
     // Auto mode: confirm execution immediately without user interruption.
     if (permissionMode === "auto") {
       return { behavior: "allow" };
@@ -248,7 +265,7 @@ function buildCodebuddyQueryOptions({
   systemPrompt, effort, maxTurns, maxBudgetUsd, fallbackModel,
   sandbox, agents, outputFormat, enableFileCheckpointing,
   traceId, parentSpanId, persistSession, sessionId, hooks,
-  elicitation, canUseTool,
+  elicitation, canUseTool, allowNativeUserQuestions = false,
 }) {
   const builtinTools = codebuddyBuiltinTools(toolIntegrationMode);
   const mcpMode = builtinTools.length === 0;
@@ -269,8 +286,8 @@ function buildCodebuddyQueryOptions({
     mcpServers,
     ...(mcpMode ? { strictMcpConfig: true } : {}),
     // Keep unrelated CLI built-ins disabled by default, including future tools.
-    tools: builtinTools,
-    disallowedTools: [...UI_DISALLOWED_TOOLS],
+    tools: allowNativeUserQuestions ? [...builtinTools, "AskUserQuestion"] : builtinTools,
+    disallowedTools: allowNativeUserQuestions ? [] : [...UI_DISALLOWED_TOOLS],
     // Keep the SDK isolated from user/project settings so local hooks, plugins,
     // or extra MCP servers cannot expand Netcatty's controlled tool boundary.
     settingSources: [],

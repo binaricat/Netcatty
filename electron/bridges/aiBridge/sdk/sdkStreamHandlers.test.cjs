@@ -149,8 +149,8 @@ function createPrivacyStreamHarness(privacy = createTestPrivacy(), runTurn) {
       updateAttachmentMetadata: () => {},
     },
   });
-  const stream = (overrides = {}) => registered.handlers.get("netcatty:ai:sdk-agent:stream")(
-    { sender: {} },
+  const stream = (overrides = {}, sender = {}) => registered.handlers.get("netcatty:ai:sdk-agent:stream")(
+    { sender },
     {
       requestId: `request-${turns.length + 1}`,
       chatSessionId: "chat-1",
@@ -166,6 +166,22 @@ function createPrivacyStreamHarness(privacy = createTestPrivacy(), runTurn) {
   );
   return { ...registered, stream, turns, messages, privacy };
 }
+
+test("SDK privacy restores the Grok plan for review without changing the decision", async () => {
+  const recorded = [];
+  const h = createPrivacyStreamHarness(createTestPrivacy(), async (turn) => {
+    const plan = h.privacy.redact("chat-1", "Inspect secret-host");
+    assert.notEqual(plan, "Inspect secret-host");
+    const approved = await turn.requestApprovalFromRenderer("Grok plan review",
+      { plan }, "chat-1", { interactionKind: "plan-review", requireFreshApproval: true });
+    assert.equal(approved, true);
+    return { sessionId: "native-1" };
+  });
+  h.ctx.mcpServerBridge.requestApprovalFromRenderer = (...args) => { recorded.push(args); return true; };
+  assert.equal((await h.stream({ sdkBackend: "grok" })).ok, true);
+  assert.deepEqual(recorded, [["Grok plan review", { plan: "Inspect secret-host" }, "chat-1",
+    { interactionKind: "plan-review", requireFreshApproval: true }]]);
+});
 
 test("SDK privacy protects assembled prompt/history/system content across drivers without touching runtime routing", async () => {
   for (const backend of ["claude", "codex", "copilot", "cursor", "codebuddy", "opencode", "grok", "mimo"]) {
@@ -411,6 +427,33 @@ test("Codex and CodeBuddy user answers are masked using the pending chat without
   });
   assert.equal(result.ok, true);
   assert.deepEqual(response.content, answers);
+});
+
+test("SDK form elicitation IPC checks renderer ownership and applies chat privacy to answers", async () => {
+  let received;
+  let notify;
+  const formStarted = new Promise(resolve => { notify = resolve; });
+  const h = createPrivacyStreamHarness(createTestPrivacy(), async (turn) => {
+    const pending = turn.requestUserForm({ source: "grok" }, turn.signal,
+      (content) => typeof content?.q0 === "string" && !!content.q0.trim());
+    notify();
+    received = await pending;
+    return { sessionId: "native-grok" };
+  });
+  const sender = { id: 42 };
+  const turn = h.stream({ sdkBackend: "grok" }, sender);
+  await formStarted;
+  const request = h.messages.find(message => message.payload.event?.type === "elicitation-create").payload.event;
+  const respond = h.handlers.get("netcatty:ai:sdk-agent:elicitation-response");
+  const payload = { elicitationId: request.elicitationId, action: "accept", content: { q0: "secret-user" } };
+  assert.equal((await respond({ sender: { id: 43 } }, payload)).ok, false);
+  assert.equal((await respond({ sender }, { ...payload, content: { q0: " " } })).ok, false);
+  assert.equal(h.messages.some(message => message.payload.event?.type === "elicitation-complete"), false);
+  assert.equal((await respond({ sender }, payload)).ok, true);
+  assert.equal((await respond({ sender }, payload)).ok, false);
+  assert.equal((await turn).ok, true);
+  assert.deepEqual(received, { q0: h.privacy.redact("chat-1", "secret-user") });
+  assert.ok(h.messages.some(message => message.payload.event?.type === "elicitation-complete"));
 });
 
 test("real privacy batches user answers with secret ancestry and preserves all question IDs", async () => {

@@ -1,8 +1,10 @@
 import type { CodebuddyAdvancedOptions } from '../../infrastructure/ai/types';
+import type { TitleDiagnosticEvent } from '../../domain/titleDiagnostics';
 
 declare global {
   interface NetcattyBridge {
     // AI / external agents
+    aiRecordTitleDiagnostic?(event: TitleDiagnosticEvent): Promise<boolean>;
     aiPrivacyStatus?(): Promise<{ ok: boolean; enabled?: boolean; error?: string }>;
     aiPrivacyTransform?(request: { chatSessionId: string; operation: 'redact' | 'restore' | 'restoreStrict'; value: unknown }): Promise<{ ok: boolean; value?: unknown; error?: string }>;
     aiPrivacyClearSession?(chatSessionId: string): Promise<{ ok: boolean; error?: string }>;
@@ -98,6 +100,7 @@ declare global {
     }>;
     aiMcpUpdateSessions?(sessions: Array<{
       sessionId: string;
+      externalMcpOwned?: true;
       hostId?: string;
       hostname: string;
       label: string;
@@ -113,6 +116,7 @@ declare global {
     /** Update the app-owned live session snapshot used by existing AI scopes. */
     aiMcpUpdateLiveSessions?(sessions: Array<{
       sessionId: string;
+      externalMcpOwned?: true;
       hostId?: string;
       hostname: string;
       label: string;
@@ -194,7 +198,7 @@ declare global {
       usesLauncher?: boolean;
       error?: string;
     }>;
-    aiSdkAgentStream?(requestId: string, chatSessionId: string, sdkBackend: string, prompt: string, cwd?: string, providerId?: string, model?: string, existingSessionId?: string, historyMessages?: Array<{ role: 'user' | 'assistant'; content: string }>, images?: Array<{ base64Data: string; mediaType: string; filename?: string; filePath?: string }>, toolIntegrationMode?: 'mcp' | 'skills', defaultTargetSession?: { sessionId: string; hostname: string; label: string; os?: string; username?: string; protocol?: string; shellType?: string; deviceType?: string; connected: boolean; source: 'scope-target' | 'only-connected-in-scope' }, userSkillsContext?: string, agentEnv?: Record<string, string>, agentCommand?: string, codexRuntime?: 'sdk' | 'app-server', permissionMode?: 'observer' | 'confirm' | 'auto', codebuddyOptions?: CodebuddyAdvancedOptions): Promise<{ ok: boolean; error?: string }>;
+    aiSdkAgentStream?(requestId: string, chatSessionId: string, sdkBackend: string, prompt: string, cwd?: string, providerId?: string, model?: string, existingSessionId?: string, historyMessages?: Array<{ role: 'user' | 'assistant'; content: string }>, images?: Array<{ base64Data: string; mediaType: string; filename?: string; filePath?: string }>, toolIntegrationMode?: 'mcp' | 'skills', defaultTargetSession?: { sessionId: string; hostname: string; label: string; os?: string; username?: string; protocol?: string; shellType?: string; deviceType?: string; connected: boolean; source: 'scope-target' | 'only-connected-in-scope' }, userSkillsContext?: string, agentEnv?: Record<string, string>, agentCommand?: string, codexRuntime?: 'sdk' | 'app-server', permissionMode?: 'observer' | 'confirm' | 'auto', codebuddyOptions?: CodebuddyAdvancedOptions, chooseGrokMode?: boolean): Promise<{ ok: boolean; error?: string }>;
     aiSdkAgentSteer?(requestId: string, chatSessionId: string, prompt: string, images: Array<{ base64Data: string; mediaType: string; filename?: string; filePath?: string }> | undefined, clientUserMessageId: string): Promise<{
       status: 'accepted' | 'not-steerable' | 'busy' | 'inactive' | 'unsupported' | 'cancelled' | 'failed';
       message?: string;

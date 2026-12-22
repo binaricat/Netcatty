@@ -71,7 +71,8 @@ test("acquireFidoAgent on win32 starts a prompt-capable child agent when -a work
         assert.equal(opts?.env?.NETCATTY_FIDO_ASKPASS_LEASE, undefined);
         assert.ok(Array.isArray(args) && args.includes("-a"));
         return {
-          stdout: `SSH_AUTH_SOCK=${pipe}; export SSH_AUTH_SOCK;\nSSH_AGENT_PID=4242; export SSH_AGENT_PID;\n`,
+          // No ssh-agent was spawned, so teardown must not receive an OS PID.
+          stdout: `SSH_AUTH_SOCK=${pipe}; export SSH_AUTH_SOCK;\n`,
         };
       },
     });

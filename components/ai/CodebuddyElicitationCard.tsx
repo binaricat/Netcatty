@@ -56,7 +56,13 @@ export const CodebuddyElicitationCard: React.FC<{
   const [touchedFields, setTouchedFields] = useState<Set<string>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const validationIssues = validateCodebuddyElicitationValues(fields, values);
+  const isGrokQuestion = elicitation.request.source === 'grok';
+  const isNativeQuestion = Boolean(elicitation.request.source);
+  const formValues = isNativeQuestion
+    ? Object.fromEntries(Object.entries(values).map(([id, value]) =>
+      [id, typeof value === 'string' ? value.trim() : value]))
+    : values;
+  const validationIssues = validateCodebuddyElicitationValues(fields, formValues);
   const validationByField = new Map(
     validationIssues.map((validationIssue) => [validationIssue.fieldId, validationIssue]),
   );
@@ -91,9 +97,12 @@ export const CodebuddyElicitationCard: React.FC<{
       <div className="flex items-start gap-2">
         <MessageCircleQuestion size={16} className="mt-0.5 shrink-0 text-blue-500" />
         <div className="min-w-0">
-          <div className="text-sm font-medium">{t('ai.codebuddy.elicitation.title')}</div>
+          <div className="text-sm font-medium">{t(isGrokQuestion ? 'ai.grok.userQuestion.title'
+            : elicitation.request.source === 'opencode-native' ? 'ai.opencode.userQuestion.title'
+              : 'ai.codebuddy.elicitation.title')}</div>
           <div className="text-xs text-muted-foreground leading-5">
-            {elicitation.request.message || t('ai.codebuddy.elicitation.description')}
+            {elicitation.request.message || t(isNativeQuestion
+              ? 'ai.grok.userQuestion.description' : 'ai.codebuddy.elicitation.description')}
           </div>
         </div>
       </div>
@@ -249,23 +258,23 @@ export const CodebuddyElicitationCard: React.FC<{
         >
           {t('common.cancel')}
         </Button>
-        <Button
+        {!isNativeQuestion && <Button
           variant="outline"
           size="sm"
           disabled={submitting}
           onClick={() => void respond('decline')}
         >
           {t('ai.codebuddy.elicitation.decline')}
-        </Button>
+        </Button>}
         <Button
           size="sm"
           disabled={submitting || !complete}
           onClick={() => void respond(
             'accept',
-            buildCodebuddyElicitationContent(values, fields),
+            buildCodebuddyElicitationContent(formValues, fields),
           )}
         >
-          {t('ai.codebuddy.elicitation.accept')}
+          {t(isNativeQuestion ? 'ai.grok.userQuestion.submit' : 'ai.codebuddy.elicitation.accept')}
         </Button>
       </div>
     </div>

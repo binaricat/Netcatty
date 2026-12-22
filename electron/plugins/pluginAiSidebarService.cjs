@@ -387,6 +387,12 @@ class PluginAISidebarService {
       throw new PluginRpcError(RPC_ERRORS.unavailable, "Plugin runtime supervisor is unavailable");
     }
 
+    const rawDeadline = Number.isSafeInteger(options.deadlineMs)
+      ? options.deadlineMs
+      : Number.isSafeInteger(options.timeoutMs)
+        ? options.timeoutMs
+        : TOOL_INVOKE_DEADLINE_MS;
+    const timeoutMs = Math.max(1, Math.min(300_000, rawDeadline));
     const rawResult = await this.runtimeSupervisor.request(
       pluginId,
       "plugin.ai.invokeTool",
@@ -397,7 +403,7 @@ class PluginAISidebarService {
         ...(chatSessionId ? { chatSessionId } : {}),
       },
       {
-        deadlineMs: Number.isSafeInteger(options.deadlineMs) ? options.deadlineMs : TOOL_INVOKE_DEADLINE_MS,
+        timeoutMs,
         signal: options.signal,
       },
     );

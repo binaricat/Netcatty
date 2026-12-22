@@ -4,7 +4,7 @@ import React from "react";
 
 import { useAppLockBridge } from "../application/state/useAppLockBridge.ts";
 import { useAppLockState } from "../application/state/useAppLockState.ts";
-import { createAppLockGate } from "./AppLockGate.tsx";
+import { ReportRendererReady, createAppLockGate } from "./AppLockGate.tsx";
 import { APP_LOCK_AUTO_PROMPT_DELAY_MS } from "./AppLockOverlay.tsx";
 import { createAppLockBridgeHarness } from "./test-support/createAppLockBridgeHarness.ts";
 import {
@@ -1018,6 +1018,288 @@ test("reopen resync does not unlock a gate when runtime is still locked", async 
     assert.equal(bridgeHarness.getRuntimeFetchCount(), fetchCountBeforeReopen + 1);
     assert.equal(dom.document.getElementById("startup-locked-child"), null);
     assert.equal(dom.document.querySelectorAll('[role="dialog"]').length, 1);
+  } finally {
+    dom.window.netcatty = previousWindowNetcatty;
+    await renderer.unmount();
+    dom.cleanup();
+  }
+});
+
+test("rendererReady waits for lazy route mount and runs after child effects", async () => {
+  const dom = installDomEnvironment();
+  const renderer = await createDomRenderer(dom.document);
+  const events: string[] = [];
+  const bridgeHarness = createAppLockBridgeHarness({
+    runtimeState: {
+      initialized: true,
+      locked: false,
+      reason: null,
+      version: 1,
+      lastLockedAt: null,
+      lastUnlockedAt: 1_000,
+      lastActivityAt: 1_000,
+    },
+  });
+  const baseBridge = bridgeHarness.bridge;
+  const wrappedBridge: NetcattyBridge = {
+    ...baseBridge,
+    rendererReady: () => {
+      events.push("rendererReady");
+      baseBridge.rendererReady?.();
+    },
+  };
+  const useIsolatedAppLockBridge: typeof useAppLockBridge = () => {
+    const bridge = useAppLockBridge();
+    return {
+      ...bridge,
+      notifyRendererReady: () => {
+        dom.window.netcatty?.rendererReady?.();
+      },
+    };
+  };
+  const AppLockGate = createAppLockGate({
+    useSettingsState: () => ({
+      uiLanguage: "en",
+      appLockSettings: {
+        enabled: false,
+        timeoutMinutes: 15,
+        passwordVerifier: null,
+      },
+    }) as ReturnType<typeof import("../application/state/useSettingsState.ts").useSettingsState>,
+    useAppLockState,
+    useAppLockBridge: useIsolatedAppLockBridge,
+  });
+
+  let resolveLazy!: (mod: { default: React.FC }) => void;
+  const LazyRoute = React.lazy(
+    () =>
+      new Promise<{ default: React.FC }>((resolve) => {
+        resolveLazy = resolve;
+      }),
+  );
+
+  const ChildSubscriber: React.FC = () => {
+    React.useEffect(() => {
+      events.push("childSubscribed");
+    }, []);
+    return React.createElement("div", { id: "lazy-route-content" }, "Mounted");
+  };
+
+  const previousWindowNetcatty = dom.window.netcatty;
+  dom.window.netcatty = wrappedBridge;
+
+  try {
+    await renderer.render(
+      React.createElement(AppLockGate, {
+        notifyRendererReady: true,
+        children: () =>
+          React.createElement(
+            React.Suspense,
+            { fallback: React.createElement("div", { id: "lazy-fallback" }, "Loading") },
+            React.createElement(LazyRoute),
+          ),
+      }),
+    );
+    await flushEffects();
+    await flushEffects();
+
+    // Gate allowed children, but LazyRoute is still suspended -> must NOT signal ready.
+    assert.equal(dom.document.getElementById("lazy-fallback")?.textContent, "Loading");
+    assert.equal(bridgeHarness.getRendererReadyCallCount(), 0);
+    assert.deepEqual(events, []);
+
+    await runWithAct(async () => {
+      resolveLazy({
+        default: () =>
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement(ChildSubscriber),
+            React.createElement(ReportRendererReady),
+          ),
+      });
+    });
+    await flushEffects();
+    await flushEffects();
+
+    assert.equal(dom.document.getElementById("lazy-route-content")?.textContent, "Mounted");
+    assert.equal(bridgeHarness.getRendererReadyCallCount(), 1);
+    assert.deepEqual(events, ["childSubscribed", "rendererReady"]);
+  } finally {
+    dom.window.netcatty = previousWindowNetcatty;
+    await renderer.unmount();
+    dom.cleanup();
+  }
+});
+
+test("startup-locked gate withholds rendererReady until unlock and lazy route mount", async () => {
+  const dom = installDomEnvironment();
+  const renderer = await createDomRenderer(dom.document);
+  const bridgeHarness = createAppLockBridgeHarness({
+    runtimeState: {
+      initialized: true,
+      locked: true,
+      reason: "startup",
+      version: 1,
+      lastLockedAt: 1_000,
+      lastUnlockedAt: null,
+      lastActivityAt: 1_000,
+    },
+  });
+  const useIsolatedAppLockBridge: typeof useAppLockBridge = () => {
+    const bridge = useAppLockBridge();
+    return {
+      ...bridge,
+      notifyRendererReady: () => {
+        dom.window.netcatty?.rendererReady?.();
+      },
+    };
+  };
+  const AppLockGate = createAppLockGate({
+    useSettingsState: () => ({
+      uiLanguage: "en",
+      appLockSettings: {
+        enabled: true,
+        timeoutMinutes: 15,
+        passwordVerifier: {
+          version: 1,
+          algorithm: "PBKDF2-SHA256",
+          iterations: 210000,
+          salt: "AAAAAAAAAAAAAAAAAAAAAA==",
+          hash: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        },
+      },
+    }) as ReturnType<typeof import("../application/state/useSettingsState.ts").useSettingsState>,
+    useAppLockState,
+    useAppLockBridge: useIsolatedAppLockBridge,
+  });
+
+  let resolveLazy!: (mod: { default: React.FC }) => void;
+  const LazyRoute = React.lazy(
+    () =>
+      new Promise<{ default: React.FC }>((resolve) => {
+        resolveLazy = resolve;
+      }),
+  );
+
+  const previousWindowNetcatty = dom.window.netcatty;
+  dom.window.netcatty = bridgeHarness.bridge;
+
+  try {
+    await renderer.render(
+      React.createElement(AppLockGate, {
+        notifyRendererReady: true,
+        children: () =>
+          React.createElement(
+            React.Suspense,
+            { fallback: React.createElement("div", { id: "locked-lazy-fallback" }, "Loading") },
+            React.createElement(LazyRoute),
+          ),
+      }),
+    );
+    await flushEffects();
+    await flushEffects();
+
+    // Locked first paint: children withheld, must not notify.
+    assert.equal(dom.document.getElementById("locked-lazy-fallback"), null);
+    assert.equal(bridgeHarness.getRendererReadyCallCount(), 0);
+
+    // Unlock: children allowed, but LazyRoute still suspended -> still must not notify.
+    await runWithAct(async () => {
+      bridgeHarness.setRuntimeState({
+        locked: false,
+        reason: null,
+        lastUnlockedAt: 2_000,
+        lastActivityAt: 2_000,
+      });
+    });
+    await flushEffects();
+    await flushEffects();
+
+    assert.equal(dom.document.getElementById("locked-lazy-fallback")?.textContent, "Loading");
+    assert.equal(bridgeHarness.getRendererReadyCallCount(), 0);
+
+    // Resolve lazy chunk -> mounts real page and reports ready once.
+    await runWithAct(async () => {
+      resolveLazy({
+        default: () =>
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement("div", { id: "locked-lazy-mounted" }, "Ready"),
+            React.createElement(ReportRendererReady),
+          ),
+      });
+    });
+    await flushEffects();
+    await flushEffects();
+
+    assert.equal(dom.document.getElementById("locked-lazy-mounted")?.textContent, "Ready");
+    assert.equal(bridgeHarness.getRendererReadyCallCount(), 1);
+  } finally {
+    dom.window.netcatty = previousWindowNetcatty;
+    await renderer.unmount();
+    dom.cleanup();
+  }
+});
+
+test("notifyRendererReady=false suppresses ReportRendererReady signals", async () => {
+  const dom = installDomEnvironment();
+  const renderer = await createDomRenderer(dom.document);
+  const bridgeHarness = createAppLockBridgeHarness({
+    runtimeState: {
+      initialized: true,
+      locked: false,
+      reason: null,
+      version: 1,
+      lastLockedAt: null,
+      lastUnlockedAt: 1_000,
+      lastActivityAt: 1_000,
+    },
+  });
+  const useIsolatedAppLockBridge: typeof useAppLockBridge = () => {
+    const bridge = useAppLockBridge();
+    return {
+      ...bridge,
+      notifyRendererReady: () => {
+        dom.window.netcatty?.rendererReady?.();
+      },
+    };
+  };
+  const AppLockGate = createAppLockGate({
+    useSettingsState: () => ({
+      uiLanguage: "en",
+      appLockSettings: {
+        enabled: false,
+        timeoutMinutes: 15,
+        passwordVerifier: null,
+      },
+    }) as ReturnType<typeof import("../application/state/useSettingsState.ts").useSettingsState>,
+    useAppLockState,
+    useAppLockBridge: useIsolatedAppLockBridge,
+  });
+
+  const previousWindowNetcatty = dom.window.netcatty;
+  dom.window.netcatty = bridgeHarness.bridge;
+
+  try {
+    await renderer.render(
+      React.createElement(AppLockGate, {
+        notifyRendererReady: false,
+        children: () =>
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement("div", { id: "opt-out-content" }, "OptOut"),
+            React.createElement(ReportRendererReady),
+          ),
+      }),
+    );
+    await flushEffects();
+    await flushEffects();
+
+    assert.equal(dom.document.getElementById("opt-out-content")?.textContent, "OptOut");
+    assert.equal(bridgeHarness.getRendererReadyCallCount(), 0);
   } finally {
     dom.window.netcatty = previousWindowNetcatty;
     await renderer.unmount();

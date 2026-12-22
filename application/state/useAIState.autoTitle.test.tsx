@@ -14,6 +14,7 @@ import {
   STORAGE_KEY_AI_TITLE_MODEL,
 } from '../../infrastructure/config/storageKeys.ts';
 import { useAIState, type UseAIStateOptions } from './useAIState.ts';
+import { readTitleNamingPreference, saveTitleNamingPreference } from './titleNamingPreference.ts';
 import { useAISessionsStore } from './aiSessionsStore.ts';
 import {
   __resetIdbPersistenceForTests,
@@ -339,6 +340,137 @@ test('autoTitleSession respects autoLlmTitle=false and removeProvider clears dan
       capture.ai!.removeProvider(providerB.id);
     });
     assert.equal(capture.ai!.titleModel, null);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('a queued regeneration preserves a title renamed before its request starts', async () => {
+  const session = untitledSession();
+  let calls = 0;
+  const { capture, cleanup } = await setupHook({
+    sessions: [session],
+    providers: [providerA],
+    activeProviderId: providerA.id,
+    generateSessionTitle: async () => { calls += 1; return 'Generated'; },
+  });
+  try {
+    await act(async () => { capture.ai!.updateSessionTitle(session.id, 'Manual'); });
+    const result = await capture.ai!.regenerateSessionTitle(session.id, session.title);
+    assert.deepEqual(result, { status: 'changed', title: 'Manual' });
+    assert.equal(calls, 0);
+    assert.equal(capture.sessions[0].title, 'Manual');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('manual rename uses history mode and applies its result with auto-title off', async () => {
+  const session = { ...untitledSession(), title: 'Old title', agentId: 'opencode' as const };
+  const { capture, cleanup } = await setupHook({
+    sessions: [session],
+    providers: [providerA, providerB],
+    activeProviderId: providerA.id,
+    autoLlmTitle: false,
+    titleModel: { providerId: providerB.id, modelId: 'gpt-4o-mini' },
+    generateSessionTitle: async (_source, opts) => {
+      assert.equal(opts.mode, 'history');
+      assert.equal(opts.config?.id, providerB.id);
+      assert.equal(opts.namingPreference, 'Project name before issue');
+      return 'New title';
+    },
+  });
+  try {
+    assert.equal(readTitleNamingPreference(), '');
+    assert.equal(saveTitleNamingPreference('  Project name before issue  '), true);
+    await act(async () => {
+      assert.deepEqual(await capture.ai!.regenerateSessionTitle(session.id), {
+        status: 'updated', title: 'New title',
+      });
+    });
+    assert.equal(capture.sessions[0]?.title, 'New title');
+    assert.equal(saveTitleNamingPreference('x'.repeat(900)), true);
+    assert.equal(readTitleNamingPreference().length, 480);
+    assert.equal(saveTitleNamingPreference(''), true);
+    assert.equal(readTitleNamingPreference(), '');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('user titles stay protected even when named New Chat; AI regeneration requires exact approval', async () => {
+  const session = untitledSession();
+  let calls = 0;
+  const { capture, cleanup } = await setupHook({
+    sessions: [session], providers: [providerA], activeProviderId: providerA.id,
+    generateSessionTitle: async () => { calls++; return 'AI replacement'; },
+  });
+  try {
+    await act(async () => { capture.ai!.updateSessionTitle(session.id, 'New Chat'); });
+    const titleStamp = capture.sessions[0].userTitleUpdatedAt!;
+    assert.ok(titleStamp > 0);
+    await act(async () => capture.ai!.autoTitleSession(session.id, 'Opening prompt'));
+    assert.equal(capture.sessions[0].title, 'New Chat');
+    assert.deepEqual(await capture.ai!.regenerateSessionTitle(session.id), { status: 'protected' });
+    assert.equal(calls, 0);
+    await act(async () => {
+      assert.deepEqual(await capture.ai!.regenerateSessionTitle(session.id, 'New Chat', {
+        title: 'New Chat', userTitleUpdatedAt: titleStamp,
+      }), { status: 'updated', title: 'AI replacement' });
+    });
+    assert.ok(capture.sessions[0].userTitleUpdatedAt! > titleStamp);
+    assert.deepEqual(await capture.ai!.regenerateSessionTitle(session.id), { status: 'protected' });
+    assert.equal(calls, 1);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('manual regeneration does not claim success after a concurrent title change', async () => {
+  const session = { ...untitledSession(), title: 'Old title' };
+  const pending = deferred<string>();
+  const { capture, cleanup } = await setupHook({
+    sessions: [session], providers: [providerA], activeProviderId: providerA.id,
+    generateSessionTitle: async () => pending.promise,
+  });
+  try {
+    let result!: ReturnType<NonNullable<Capture['ai']>['regenerateSessionTitle']>;
+    await act(async () => {
+      result = capture.ai!.regenerateSessionTitle(session.id);
+    });
+    setLatestAISessionsSnapshot([{ ...session, title: 'Changed elsewhere' }]);
+    await act(async () => {
+      pending.resolve('AI title');
+      assert.deepEqual(await result, { status: 'changed', title: 'Changed elsewhere' });
+    });
+  } finally {
+    await cleanup();
+  }
+});
+
+test('manual regeneration preserves batched streaming edits in this and other chats', async () => {
+  const session = untitledSession('title-target');
+  const other = untitledSession('other-chat');
+  const pending = deferred<string>();
+  const { capture, cleanup } = await setupHook({
+    sessions: [session, other], providers: [providerA], activeProviderId: providerA.id,
+    generateSessionTitle: async () => pending.promise,
+  });
+  try {
+    const result = capture.ai!.regenerateSessionTitle(session.id);
+    await act(async () => {
+      capture.ai!.addMessageToSession(session.id, {
+        id: 'stream', role: 'assistant', content: 'partial', timestamp: 2,
+      });
+      capture.ai!.updateMessageById(session.id, 'stream', message => ({ ...message, content: 'complete' }));
+      capture.ai!.addMessageToSession(other.id, {
+        id: 'other-stream', role: 'assistant', content: 'other reply', timestamp: 3,
+      });
+      pending.resolve('Generated title');
+      assert.deepEqual(await result, { status: 'updated', title: 'Generated title' });
+    });
+    assert.equal(capture.sessions.find(s => s.id === session.id)?.messages.at(-1)?.content, 'complete');
+    assert.equal(capture.sessions.find(s => s.id === other.id)?.messages.at(-1)?.content, 'other reply');
   } finally {
     await cleanup();
   }

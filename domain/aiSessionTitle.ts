@@ -2,6 +2,18 @@ import type { AISession, ProviderConfig } from '../infrastructure/ai/types';
 
 export const SESSION_TITLE_PLACEHOLDER = 'New Chat';
 export const SESSION_TITLE_MAX_CHARS = 50;
+export const TITLE_NAMING_PREFERENCE_MAX_LENGTH = 480;
+export const DEFAULT_HISTORY_TITLE_NAMING_PROMPT = [
+  'Aim for 30 characters or fewer. Name the problem or task, not just its status.',
+  'Keep explicit repository, product, or technology names in their original spelling.',
+  'Use Project@Environment: task only if it distinguishes the problem; omit missing fields and their separators.',
+  'Include the fix or a confirmed follow-up if it adds useful detail, such as an opened PR.',
+].join('\n');
+
+export function normalizeTitleNamingPreference(value: string | null | undefined): string {
+  const bounded = (value ?? '').slice(0, TITLE_NAMING_PREFERENCE_MAX_LENGTH);
+  return bounded.replace(/[\uD800-\uDBFF]$/, '').trim();
+}
 
 /** Provider + model chosen for one-shot session-title generation. */
 export interface TitleModelConfig {
@@ -40,10 +52,12 @@ export function buildFallbackTitle(text: string): string {
 }
 
 /** Whether a session currently carries no user/LLM title and is eligible for auto-titling. */
+export type UserTitleApproval = Pick<AISession, 'title'> & { userTitleUpdatedAt: number };
+
 export function canAutoTitleSession(
-  session: Pick<AISession, 'title'> | null | undefined,
+  session: Pick<AISession, 'title' | 'userTitleUpdatedAt'> | null | undefined,
 ): boolean {
-  if (!session) return false;
+  if (!session || session.userTitleUpdatedAt !== undefined) return false;
   return !session.title || session.title === SESSION_TITLE_PLACEHOLDER;
 }
 
@@ -55,17 +69,24 @@ export function canAutoTitleSession(
  * - When `expectedTitle` is provided, applies `nextTitle` only if the session
  *   still exists and its current title equals `expectedTitle` strictly.
  */
-export function applySessionTitleIfCurrent<T extends Pick<AISession, 'id' | 'title' | 'updatedAt'>>(
+export function applySessionTitleIfCurrent<
+  T extends Pick<AISession, 'id' | 'title' | 'updatedAt' | 'userTitleUpdatedAt'> & { titleUpdatedAt?: number },
+>(
   sessions: readonly T[],
   sessionId: string,
   nextTitle: string,
   expectedTitle?: string,
   now: number = Date.now(),
+  approval?: UserTitleApproval,
 ): { sessions: T[]; updated: boolean } {
   const index = sessions.findIndex((session) => session.id === sessionId);
   if (index === -1) return { sessions: sessions as T[], updated: false };
 
   const current = sessions[index];
+  if (current.userTitleUpdatedAt !== undefined
+    && (!approval || approval.userTitleUpdatedAt !== current.userTitleUpdatedAt || approval.title !== current.title)) {
+    return { sessions: sessions as T[], updated: false };
+  }
   if (expectedTitle === undefined) {
     if (!canAutoTitleSession(current)) {
       return { sessions: sessions as T[], updated: false };
@@ -82,7 +103,11 @@ export function applySessionTitleIfCurrent<T extends Pick<AISession, 'id' | 'tit
   next[index] = {
     ...current,
     title: nextTitle,
+    titleUpdatedAt: Math.max(now, (current.titleUpdatedAt ?? 0) + 1),
     updatedAt: now,
+    ...(current.userTitleUpdatedAt !== undefined
+      ? { userTitleUpdatedAt: Math.max(now, current.userTitleUpdatedAt + 1) }
+      : {}),
   };
   return { sessions: next, updated: true };
 }

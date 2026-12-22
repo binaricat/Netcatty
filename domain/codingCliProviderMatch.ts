@@ -65,6 +65,8 @@ export function matchCodingCliProviderFromTitle(title: string): CodingCliProvide
   });
 
   for (const provider of ranked) {
+    // Antigravity titles are identified above by their brand prefix or official script.
+    if (provider.id === 'agy') continue;
     const hints = [
       ...(provider.titleHints ?? []),
       provider.label,

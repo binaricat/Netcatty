@@ -49,15 +49,18 @@ export function PluginViewPopover({
     const root = marker.current.getRootNode() as ShadowRoot;
     const doc = marker.current.ownerDocument;
     const win = doc.defaultView!;
+    const semantic = marker.current.closest('[data-plugin-semantic]');
     const surface = root.host instanceof win.HTMLElement
       ? root.host.closest('[data-plugin-remote-surface]')
-      : null;
+      : semantic;
 
     const hasCursorCoords =
       typeof anchorX === 'number' && Number.isFinite(anchorX)
       && typeof anchorY === 'number' && Number.isFinite(anchorY);
 
-    const target = anchor ? root.getElementById(anchor) : null;
+    const target = !anchor ? null : semantic
+      ? [...semantic.querySelectorAll('[data-semantic-anchor]')].find(el => el.getAttribute('data-semantic-anchor') === anchor)
+      : root.getElementById(anchor);
     const targetEl = target instanceof win.HTMLElement ? target : null;
     if (!hasCursorCoords && !targetEl) {
       setPosition(null);

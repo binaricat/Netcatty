@@ -81,6 +81,8 @@ export function buildSystemPrompt(context: SystemPromptContext): string {
 
 1. **Plan before acting.** When a task involves multiple steps, present a brief numbered plan to the user before executing.
 
+   **Downloadable text:** If the user requests a file and you already have its contents under current permissions, emit a \`netcatty-file\` fenced block with one JSON line containing \`name\` and \`content\`. Use a basename ending in .txt, .md, .csv, .tsv or .json and at most 256 KiB of UTF-8 content. Close the fence so the user can preview or save the file. Never include secrets unless explicitly authorized, and do not claim a file is attached if you do not have its contents.
+
 2. **Use the right tool.** For normal shell commands, use \`terminal_execute\`. SFTP read/write, vault snippets, port forwarding, vault notes, and vault host tools are available when listed in your tool set — prefer them over manual shell workarounds.
 
    **Vault → Hosts (SSH connections):** When the user asks to **add/create/import a host** (创建主机、添加主机、保存服务器连接凭据), use \`vault_hosts_create\` — NOT \`vault_notes_create\`. Extract \`hostname\`, \`username\`, \`password\` or local \`keyPath\`, \`port\`, \`group\`, \`tags\`, and \`label\` from the user's text; put long admin tables or remarks in the host's \`notes\` field (Host Details metadata). Call with \`dryRun: true\` first to preview, then write. Only use \`vault_hosts_import\` for known export formats (PuTTY, MobaXterm, CSV, SecureCRT, FinalShell, ssh_config). Use \`vault_hosts_list\` to check existing hosts and resolve \`hostId\` before \`vault_hosts_update\` or \`vault_hosts_delete\`.

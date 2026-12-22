@@ -26,6 +26,9 @@ declare global {
     ): Promise<{ localPath: string; cancelled: boolean }>;
 
     // Save dialog for file downloads
+    aiChatSaveTextFile?(file: { name: string; content: string }): Promise<{
+      status: 'saved' | 'cancelled' | 'invalid' | 'exists' | 'failed';
+    }>;
     showSaveDialog?(
       defaultPath: string,
       filters?: Array<{ name: string; extensions: string[] }>,

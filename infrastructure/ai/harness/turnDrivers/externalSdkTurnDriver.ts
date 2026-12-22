@@ -486,6 +486,7 @@ async function runExternalTurn(
         traceSink: (event) => ctx.emit(event),
         skipHarnessTrace: true,
       },
+      context.chooseGrokMode,
     );
 
     const estimatedUsage = resolveEstimatedUsageFallback(trimmed, actualUsageReported);

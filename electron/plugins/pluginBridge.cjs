@@ -237,6 +237,24 @@ function createTrustedPluginBridgeSender(options = {}) {
 
 function registerPluginBridge(ipcMain, options) {
   const manager = options.manager;
+  const observeSenderReset = (sender, onReset) => {
+    const run = () => {
+      try { onReset(); } catch { /* ignore */ }
+    };
+    const onNavigate = (details, _url, isInPlace, isMainFrame) => {
+      const main = details?.isMainFrame ?? isMainFrame;
+      const sameDocument = details?.isSameDocument ?? isInPlace;
+      if (main !== false && sameDocument !== true) run();
+    };
+    const onDestroyed = () => {
+      sender.removeListener?.("render-process-gone", run);
+      sender.removeListener?.("did-start-navigation", onNavigate);
+      run();
+    };
+    sender.once?.("destroyed", onDestroyed);
+    sender.on?.("render-process-gone", run);
+    sender.on?.("did-start-navigation", onNavigate);
+  };
   let githubService;
   const githubOwners = new WeakSet();
   const githubFor = (activeManager, event) => {
@@ -244,7 +262,7 @@ function registerPluginBridge(ipcMain, options) {
     githubService ??= new GitHubInstallService({ manager: activeManager });
     if (!githubOwners.has(event.sender)) {
       githubOwners.add(event.sender);
-      event.sender.once?.("destroyed", () => { void githubService.discard(event.sender).catch(() => {}); });
+      observeSenderReset(event.sender, () => { void githubService.discard(event.sender).catch(() => {}); });
     }
     return githubService;
   };
@@ -349,7 +367,7 @@ function registerPluginBridge(ipcMain, options) {
     }
     if (!observedTerminalRequestSenders.has(sender)) {
       observedTerminalRequestSenders.add(sender);
-      sender.once?.("destroyed", () => {
+      observeSenderReset(sender, () => {
         for (const controller of requests.values()) controller.abort();
         requests.clear();
       });
@@ -365,7 +383,7 @@ function registerPluginBridge(ipcMain, options) {
     }
     if (!observedExtensionRequestSenders.has(sender)) {
       observedExtensionRequestSenders.add(sender);
-      sender.once?.("destroyed", () => {
+      observeSenderReset(sender, () => {
         for (const controller of requests.values()) controller.abort();
         requests.clear();
       });
@@ -401,7 +419,7 @@ function registerPluginBridge(ipcMain, options) {
     }
     if (!observedConnectionSenders.has(sender)) {
       observedConnectionSenders.add(sender);
-      sender.once?.("destroyed", () => {
+      observeSenderReset(sender, () => {
         const monitors = connectionMonitorsBySender.get(sender);
         for (const monitor of monitors?.values?.() ?? []) monitor.controller.abort();
         monitors?.clear?.();
@@ -441,7 +459,7 @@ function registerPluginBridge(ipcMain, options) {
     }
     if (!observedAuthenticationSenders.has(sender)) {
       observedAuthenticationSenders.add(sender);
-      sender.once?.("destroyed", () => {
+      observeSenderReset(sender, () => {
         for (const pending of challenges.values()) pending.reject(new Error("Plugin authentication window closed"));
         challenges.clear();
       });
@@ -600,7 +618,7 @@ function registerPluginBridge(ipcMain, options) {
     }
     if (!observedImporterSelectionSenders.has(sender)) {
       observedImporterSelectionSenders.add(sender);
-      sender.once?.("destroyed", () => {
+      observeSenderReset(sender, () => {
         for (const selection of selections.values()) closeImporterSelection(selection);
         selections.clear();
       });
@@ -623,7 +641,7 @@ function registerPluginBridge(ipcMain, options) {
     }
     if (!observedSyncTransferSenders.has(sender)) {
       observedSyncTransferSenders.add(sender);
-      sender.once?.("destroyed", () => {
+      observeSenderReset(sender, () => {
         for (const [transferId, transfer] of [...transfers.entries()]) {
           try {
             transfer.controller?.abort();
@@ -995,6 +1013,9 @@ function registerPluginBridge(ipcMain, options) {
       const result = await extensionProviderService.readSyncObject(payload ?? {}, {
         signal: controller.signal,
       });
+      if (controller.signal.aborted) {
+        throw controller.signal.reason ?? new DOMException("Sync object read cancelled", "AbortError");
+      }
       if (!result?.found || !result.bytes) {
         extensionRequestMap(event.sender).delete(requestId);
         return { found: false, key: payload?.key, data: null };
@@ -1460,6 +1481,7 @@ function registerPluginBridge(ipcMain, options) {
         ),
         onClose: async () => {
           acceptProviderOutput = false;
+          closedDuringStart = true;
           if (sessions.get(sessionId) === sessionOwner) sessions.delete(sessionId);
           if (monitors.get(sessionId)?.sessionOwner === sessionOwner) monitors.delete(sessionId);
           connectionController.abort(new DOMException("Terminal session closed", "AbortError"));
@@ -1533,30 +1555,33 @@ function registerPluginBridge(ipcMain, options) {
         },
       });
       providerOpened = true;
-      if (!closedDuringStart) {
-        sessions.set(opened.sessionId, sessionOwner);
-        monitors.set(opened.sessionId, { sessionOwner, controller: connectionController });
-        if (opened.status === "connected") {
-          // The terminal renderer treats the first delivery as the connection
-          // readiness boundary. Preserve that boundary for silent protocols
-          // whose Provider completes open before producing terminal bytes.
-          await terminalWorkerManager.pushExternalOutput(
-            opened.sessionId,
-            "",
-            pluginConnectionReadyMeta,
-            sessionOwner,
-          );
-        }
-        void monitorPluginConnection({
-          sessionId: opened.sessionId,
-          sessionOwner,
-          sessions,
-          monitors,
-          controller: connectionController,
-          terminalWorkerManager,
-          readyPublished: opened.status === "connected",
-        });
+      if (closedDuringStart || connectionController.signal.aborted) {
+        try { await extensionProviderService.control(opened.sessionId, "close", {}, { sessionOwner }); }
+        catch { extensionProviderService.closeSessionLocal(opened.sessionId, undefined, sessionOwner); }
+        return opened;
       }
+      sessions.set(opened.sessionId, sessionOwner);
+      monitors.set(opened.sessionId, { sessionOwner, controller: connectionController });
+      if (opened.status === "connected") {
+        // The terminal renderer treats the first delivery as the connection
+        // readiness boundary. Preserve that boundary for silent protocols
+        // whose Provider completes open before producing terminal bytes.
+        await terminalWorkerManager.pushExternalOutput(
+          opened.sessionId,
+          "",
+          pluginConnectionReadyMeta,
+          sessionOwner,
+        );
+      }
+      void monitorPluginConnection({
+        sessionId: opened.sessionId,
+        sessionOwner,
+        sessions,
+        monitors,
+        controller: connectionController,
+        terminalWorkerManager,
+        readyPublished: opened.status === "connected",
+      });
       return opened;
     } catch (error) {
       acceptProviderOutput = false;

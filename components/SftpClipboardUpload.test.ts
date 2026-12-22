@@ -251,4 +251,11 @@ test("native clipboard paste follows SFTP paste shortcut availability", () => {
     ]),
     true,
   );
+  assert.equal(
+    isSftpNativeClipboardPasteEnabled("pc", [
+      { id: "sftp-paste", action: "sftpPaste", label: "Paste", mac: "⌘ + V", pc: "F9", category: "sftp" },
+      { id: "sftp-paste::extra-0", action: "sftpPaste", label: "Paste", mac: "Disabled", pc: "Ctrl + V", category: "sftp", extraOf: "sftp-paste" },
+    ]),
+    true,
+  );
 });

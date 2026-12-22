@@ -21,7 +21,7 @@ import {
 } from "../../../domain/sftpDropElevation";
 import { toast } from "../../ui/toast";
 import {
-  extractRootPathsFromDropEntries,
+  getLocalTerminalDropPaths,
   type TerminalProps,
 } from "../terminalHelpers";
 
@@ -32,6 +32,7 @@ interface UseTerminalDragDropOptions {
   /** Login username already resolved through host auth (host or Keychain identity). */
   resolvedLoginUsername?: string;
   isLocalConnection: boolean;
+  shellType?: TerminalSession["shellType"];
   isNetworkDevice?: boolean;
   onOpenSftp?: TerminalProps["onOpenSftp"];
   resolveSftpInitialPath: (options?: {
@@ -190,56 +191,32 @@ function createRzMissingWatcher({
   };
 }
 
-export async function handleTerminalDropEntries({
+export async function handleRemoteTerminalDropEntries({
   dropEntries,
   host,
-  isLocalConnection,
   isNetworkDevice = false,
   onOpenSftp,
   resolveSftpInitialPath,
   resolvedLoginUsername,
   resolvedSudoPassword,
-  scrollToBottomAfterProgrammaticInput,
   sessionId,
-  sessionRef,
   terminalBackend,
-  isSensitiveInput,
   rzMissingFallbackTimeoutMs,
-  termRef,
 }: Pick<
   UseTerminalDragDropOptions,
   | "host"
   | "resolvedLoginUsername"
   | "resolvedSudoPassword"
-  | "isLocalConnection"
   | "isNetworkDevice"
   | "onOpenSftp"
   | "resolveSftpInitialPath"
-  | "scrollToBottomAfterProgrammaticInput"
   | "sessionId"
-  | "sessionRef"
   | "terminalBackend"
-  | "isSensitiveInput"
   | "rzMissingFallbackTimeoutMs"
-  | "termRef"
 > & {
   dropEntries: DropEntry[];
 }): Promise<void> {
   if (dropEntries.length === 0) {
-    return;
-  }
-
-  if (isLocalConnection) {
-    const paths = extractRootPathsFromDropEntries(dropEntries);
-
-    if (paths.length > 0 && termRef.current && sessionRef.current) {
-      const pathsText = paths.join(" ");
-      terminalBackend.writeToSession(sessionRef.current, pathsText, {
-        sensitive: isSensitiveInput?.() === true,
-      });
-      scrollToBottomAfterProgrammaticInput(pathsText);
-      termRef.current.focus();
-    }
     return;
   }
 
@@ -332,24 +309,28 @@ export async function handleTerminalDropEntries({
   }
 }
 
-export function useTerminalDragDrop({
-  host,
-  resolvedLoginUsername,
-  resolvedSudoPassword,
-  isLocalConnection,
-  isNetworkDevice = false,
-  onOpenSftp,
-  resolveSftpInitialPath,
-  scrollToBottomAfterProgrammaticInput,
-  sessionId,
-  sessionRef,
-  status,
-  t,
-  terminalBackend,
-  isSensitiveInput,
-  rzMissingFallbackTimeoutMs,
-  termRef,
-}: UseTerminalDragDropOptions) {
+export async function handleTerminalFileDrop(
+  dataTransfer: DataTransfer,
+  options: Omit<UseTerminalDragDropOptions, "status" | "t">,
+): Promise<void> {
+  if (options.isLocalConnection) {
+    const { shellType, termRef, sessionRef, terminalBackend, isSensitiveInput, scrollToBottomAfterProgrammaticInput } = options;
+    const paths = getLocalTerminalDropPaths(dataTransfer.files, shellType);
+    if (paths.length && termRef.current && sessionRef.current) {
+      const text = paths.join(" ");
+      terminalBackend.writeToSession(sessionRef.current, text, { sensitive: isSensitiveInput?.() === true });
+      scrollToBottomAfterProgrammaticInput(text);
+      termRef.current.focus();
+    }
+    return;
+  }
+
+  const dropEntries = await extractDropEntries(dataTransfer);
+  await handleRemoteTerminalDropEntries({ ...options, dropEntries });
+}
+
+export function useTerminalDragDrop(options: UseTerminalDragDropOptions) {
+  const { status, t } = options;
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const dragCounterRef = useRef(0);
 
@@ -395,24 +376,7 @@ export function useTerminalDragDrop({
     }
 
     try {
-      const dropEntries = await extractDropEntries(e.dataTransfer);
-      await handleTerminalDropEntries({
-        dropEntries,
-        host,
-        resolvedLoginUsername,
-        resolvedSudoPassword,
-        isLocalConnection,
-        isNetworkDevice,
-        onOpenSftp,
-        resolveSftpInitialPath,
-        scrollToBottomAfterProgrammaticInput,
-        sessionId,
-        sessionRef,
-        terminalBackend,
-        isSensitiveInput,
-        rzMissingFallbackTimeoutMs,
-        termRef,
-      });
+      await handleTerminalFileDrop(e.dataTransfer, options);
     } catch (error) {
       logger.error("Failed to handle file drop", error);
       const message = resolveTerminalDropErrorMessage(error, t);

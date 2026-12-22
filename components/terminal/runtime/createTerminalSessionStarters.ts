@@ -37,7 +37,7 @@ import {
   needsVaultStoredKeyHydration,
   sanitizeCredentialValue,
 } from "../../../domain/credentials";
-import { resolveBridgeSshAgentAuth, resolveHostAuth } from "../../../domain/sshAuth";
+import { applySshAgentAuth, resolveBridgeSshAgentAuth, resolveHostAuth } from "../../../domain/sshAuth";
 import { connectionTotpFields } from "../../../domain/totpConfig";
 import { requiresFidoSshAgentAuth } from "../../../domain/fidoSsh";
 import {
@@ -279,16 +279,19 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
     options?: { clearKeyForPasswordAuth?: boolean },
   ) => {
     const pendingAuth = ctx.pendingAuthRef.current;
+    const effectiveAuthHost = pendingAuth?.useSshAgent
+      ? applySshAgentAuth(ctx.host, pendingAuth.username)
+      : ctx.host;
     const pendingKeyHydration = hydrateConnectKeysIfNeeded(
       ctx.keys,
-      collectConnectKeyIds(ctx.host, ctx.resolvedChainHosts, ctx.identities, pendingAuth),
+      collectConnectKeyIds(effectiveAuthHost, ctx.resolvedChainHosts, ctx.identities, pendingAuth),
     );
     const { keys, unreadableKeyIds } = pendingKeyHydration
       ? await pendingKeyHydration
       : { keys: ctx.keys, unreadableKeyIds: new Set<string>() };
     if (pendingKeyHydration && !isCurrentAttempt()) return null;
     const resolvedAuth = resolveHostAuth({
-      host: ctx.host,
+      host: effectiveAuthHost,
       keys,
       identities: ctx.identities,
       override: pendingAuth
@@ -313,6 +316,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
     );
     return {
       pendingAuth,
+      effectiveAuthHost,
       keys,
       unreadableKeyIds,
       resolvedAuth,
@@ -329,6 +333,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
     hydrated: NonNullable<Awaited<ReturnType<typeof hydrateAndResolveConnectAuth>>>,
   ) => {
     const {
+      effectiveAuthHost,
       resolvedAuth,
       authMethod,
       key,
@@ -343,13 +348,13 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
       : referenceKeyPath
         ? [referenceKeyPath]
         : allowsLocalIdentityFallback
-          ? ctx.host.identityFilePaths
+          ? effectiveAuthHost.identityFilePaths
           : undefined;
-    const agentAuth = resolveBridgeSshAgentAuth(ctx.host, key, authMethod);
+    const agentAuth = resolveBridgeSshAgentAuth(effectiveAuthHost, key, authMethod);
     const usesSystemAgent = agentAuth.useSshAgent === true;
     const hasKeyMaterial = usesSystemAgent || (
       (!!sanitizeCredentialValue(key?.privateKey) || !!identityFilePaths?.length)
-      && (authMethod !== "password" || ctx.host.useSshAgent === true)
+      && (authMethod !== "password" || effectiveAuthHost.useSshAgent === true)
     );
     const hasPassword = !!effectivePassword;
     const needsCredentialReentry =
@@ -487,6 +492,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
     if (!hydratedAuth) return;
     const {
       pendingAuth,
+      effectiveAuthHost,
       keys,
       unreadableKeyIds,
       resolvedAuth,
@@ -745,7 +751,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
         : targetReferenceKeyPath
           ? [targetReferenceKeyPath]
           : allowsLocalIdentityFallback
-            ? ctx.host.identityFilePaths
+            ? effectiveAuthHost.identityFilePaths
             : undefined;
 
       const startAttempt = async (attempt: {
@@ -780,9 +786,17 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
         const connectionTimeouts = resolveHostSshConnectionTimeouts(ctx.host);
         const requiresFreshSshConnection = ctx.shouldUseFreshSshConnection?.() === true;
         // Keep the original profile identity for SFTP borrowing when the user
-        // supplies a password for this terminal only. Never persist that password.
+        // supplies a password, key, or certificate for this terminal only.
+        // Never persist unsaved credentials.
         let sftpReuseOptions: NetcattySSHOptions | undefined;
-        if (pendingAuth?.authMethod === "password" && !pendingAuth.savedToHost) {
+        if (
+          pendingAuth &&
+          !pendingAuth.savedToHost &&
+          (pendingAuth.authMethod === "password" ||
+            pendingAuth.authMethod === "key" ||
+            pendingAuth.authMethod === "certificate" ||
+            pendingAuth.useSshAgent === true)
+        ) {
           try {
             sftpReuseOptions = buildSftpHostCredentials({
               host: ctx.host,
@@ -844,8 +858,8 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
           identityFilePaths: attempt.useIdentityFiles ? targetIdentityFilePaths : undefined,
           ...resolveBridgeSshAgentAuth(
             attempt.useSshAgent === false
-              ? { ...ctx.host, useSshAgent: false }
-              : ctx.host,
+              ? { ...effectiveAuthHost, useSshAgent: false }
+              : effectiveAuthHost,
             attempt.key,
             authMethod,
           ),
@@ -872,10 +886,10 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
 
       let id: string;
       // Respect explicit auth method selection - don't use key if password auth was explicitly selected
-      const usesSystemAgent = resolveBridgeSshAgentAuth(ctx.host, key, authMethod).useSshAgent === true;
+      const usesSystemAgent = resolveBridgeSshAgentAuth(effectiveAuthHost, key, authMethod).useSshAgent === true;
       const hasKeyMaterial = usesSystemAgent || (
         (!!sanitizeCredentialValue(key?.privateKey) || !!targetIdentityFilePaths?.length)
-        && (authMethod !== 'password' || ctx.host.useSshAgent === true)
+        && (authMethod !== 'password' || effectiveAuthHost.useSshAgent === true)
       );
       const hasPassword = !!effectivePassword;
 

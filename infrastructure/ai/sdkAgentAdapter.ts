@@ -72,6 +72,8 @@ interface SdkAgentBridge {
     codexRuntime?: 'sdk' | 'app-server',
     permissionMode?: AIPermissionMode,
     codebuddyOptions?: ExternalAgentConfig['codebuddyOptions'],
+    chooseGrokMode?: boolean,
+    allowNativeUserQuestions?: boolean,
   ): Promise<{ ok: boolean; error?: unknown }>;
   aiSdkAgentSteer?(
     requestId: string,
@@ -246,6 +248,7 @@ export async function runSdkAgentTurn(
     traceSink?: (event: import('./harness/types').AgentEvent) => void;
     skipHarnessTrace?: boolean;
   },
+  chooseGrokMode?: boolean,
 ): Promise<void> {
   const sdkBridge = bridge as unknown as SdkAgentBridge;
   const sdkBackend = getExternalAgentSdkBackend(config);
@@ -367,6 +370,8 @@ export async function runSdkAgentTurn(
     sdkBackend === 'codex' ? (config.codexRuntime ?? 'sdk') : undefined,
     permissionMode,
     sdkBackend === 'codebuddy' ? getCodebuddySdkOptions(config) : undefined,
+    chooseGrokMode,
+    config.allowNativeUserQuestions === true,
   ).then((result) => {
     if (result?.ok === false) {
       settle(() => {

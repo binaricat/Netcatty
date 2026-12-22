@@ -48,19 +48,25 @@ test('RemoteDesktopToolbar does not expose SFTP button on graphical remote deskt
   assert.doesNotMatch(withSftpProp, /data-testid="remote-desktop-sftp-btn"/);
 });
 
-test('RemoteDesktopToolbar fullscreen wrapper passes clicks through except at the hover strip and visible pill', () => {
+test('RemoteDesktopToolbar fullscreen wrapper leaves top edge completely unblocked when hidden', () => {
   const html = renderToolbar({ isFullscreen: true });
-  const layers = html.match(/^<div class="([^"]+)"><div class="([^"]+)"><\/div><div class="([^"]+)">/);
-  assert.ok(layers, 'fullscreen wrapper should contain the trigger strip and toolbar bar');
-  const [, wrapperClass, triggerClass, barClass] = layers;
+  assert.match(
+    html,
+    /^<div data-testid="remote-desktop-fullscreen-toolbar-wrapper" class="([^"]+)"><div data-testid="remote-desktop-fullscreen-toolbar-pill" data-revealed="false" class="([^"]+)">/,
+  );
+  const layers = html.match(
+    /^<div data-testid="remote-desktop-fullscreen-toolbar-wrapper" class="([^"]+)"><div data-testid="remote-desktop-fullscreen-toolbar-pill" data-revealed="false" class="([^"]+)">/,
+  );
+  assert.ok(layers, 'fullscreen wrapper should render only the hidden pill without a top-edge trigger strip');
+  const [, wrapperClass, pillClass] = layers;
 
   assert.match(wrapperClass, /\bpointer-events-none\b/);
   assert.doesNotMatch(wrapperClass, /\bpointer-events-auto\b/);
   assert.match(wrapperClass, /\bleft-0 right-0\b/);
-  assert.match(triggerClass, /\bpointer-events-auto\b/);
-  assert.match(triggerClass, /\bh-3\b/);
-  assert.match(barClass, /-translate-y-full opacity-0 pointer-events-none/);
-  assert.doesNotMatch(barClass, /\bpointer-events-auto\b/);
+  assert.match(pillClass, /-translate-y-full opacity-0 pointer-events-none/);
+  assert.doesNotMatch(pillClass, /\bpointer-events-auto\b/);
+  // No pointer-events-auto overlay anywhere in the hidden fullscreen toolbar DOM.
+  assert.doesNotMatch(html, /\bpointer-events-auto\b/);
 });
 
 test('RemoteDesktopToolbar renders live clipboard transfer progress pills for all phases', () => {

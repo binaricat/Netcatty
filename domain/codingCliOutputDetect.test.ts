@@ -21,6 +21,7 @@ test('inferCodingCliProviderFromOutput detects other CLI banners', () => {
   assert.equal(inferCodingCliProviderFromOutput('Welcome to Claude Code'), 'claude');
   assert.equal(inferCodingCliProviderFromOutput('GitHub Copilot CLI'), 'copilot');
   assert.equal(inferCodingCliProviderFromOutput('Factory Droid ready'), 'droid');
+  assert.equal(inferCodingCliProviderFromOutput('+ Welcome to Qoder CLI'), 'qoder');
   assert.equal(
     inferCodingCliProviderFromOutput(
       '█▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█\n'
@@ -53,6 +54,10 @@ test('inferCodingCliProviderFromOutput ignores coding CLI installer and package 
   );
   assert.equal(
     inferCodingCliProviderFromOutput('updated opencode-ai@1.2.3'),
+    undefined,
+  );
+  assert.equal(
+    inferCodingCliProviderFromOutput('Install Qoder CLI: curl -fsSL https://qoder.com/install | bash'),
     undefined,
   );
 });
@@ -175,4 +180,23 @@ test('createCodingCliOutputScanner finds providers across chunked output', () =>
 test('stripTerminalControlSequences removes ANSI color codes', () => {
   const stripped = stripTerminalControlSequences('\x1b[1mOpenAI Codex\x1b[0m');
   assert.equal(stripped, 'OpenAI Codex');
+});
+
+test('Antigravity startup banners survive chunk boundaries and exclude ordinary shell output', () => {
+  const scanner = createCodingCliOutputScanner();
+  assert.equal(scanner.feed('shell$ agy\r\n \x1b[1mWelcome to the Anti'), undefined);
+  assert.equal(scanner.feed('gravity CLI. You are currently not signed in.\x1b[0m'), 'agy');
+  assert.equal(inferCodingCliProviderFromOutput('│ Antigravity CLI 1.5.23 │'), 'agy');
+  assert.equal(inferCodingCliProviderFromOutput('$ echo "Welcome to the Antigravity CLI"'), undefined);
+  assert.equal(inferCodingCliProviderFromOutput('Installing Antigravity CLI 1.5.23'), undefined);
+  assert.equal(inferCodingCliProviderFromOutput('Antigravity CLI 1.5.23 installed successfully'), undefined);
+  assert.equal(inferCodingCliProviderFromOutput('Antigravity CLI installation complete'), undefined);
+});
+
+test('Antigravity version headers wait for a terminator when the version ends a chunk', () => {
+  const scanner = createCodingCliOutputScanner();
+  assert.equal(scanner.feed('Antigravity CLI 1.5.23'), undefined);
+  assert.equal(scanner.feed(' installed successfully\r\n'), undefined);
+  assert.equal(scanner.feed('Antigravity CLI 1.5.23'), undefined);
+  assert.equal(scanner.feed('\r\n'), 'agy');
 });

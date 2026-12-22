@@ -1445,12 +1445,26 @@ const measureSimpleAsciiRows = (
   let rowOffset = 0;
   let column = startColumn;
   const wraparoundMode = startWraparoundMode;
+  const finiteColumns = Number.isFinite(columns) && columns > 0;
 
   for (let index = 0; index < data.length; index += 1) {
     const code = data.charCodeAt(index);
+    if (code >= 0x20) {
+      // 可打印 ASCII 固定占一列，避免逐字符创建测量对象。
+      if (!finiteColumns) continue;
+      if (!wraparoundMode) {
+        column = Math.min(column + 1, columns);
+      } else if (column >= columns) {
+        rowOffset += 1;
+        column = 1;
+      } else {
+        column += 1;
+      }
+      continue;
+    }
     if (code === 0x0a) {
       rowOffset += 1;
-      if (Number.isFinite(columns) && column >= columns) {
+      if (finiteColumns && column >= columns) {
         column = columns - 1;
       }
       continue;
@@ -1465,16 +1479,7 @@ const measureSimpleAsciiRows = (
     }
     if (code === 0x09) {
       column = advanceMeasuredTab(column, columns);
-      continue;
     }
-    // Printable ASCII is always width 1.
-    ({ column, rowOffset } = advanceMeasuredColumns(
-      column,
-      rowOffset,
-      columns,
-      1,
-      wraparoundMode,
-    ));
   }
 
   return { rowOffset, column, wraparoundMode };
@@ -1754,9 +1759,9 @@ const resolveTerminalTimestampGutterRowsFromSortedStamps = ({
   for (let row = 0; row < rows; row += 1) {
     const line = viewportY + row;
     if (line > maxLine) break;
-    if (row > 0) {
-      const sourceLine = resolveSourceLine(line);
-      while (stampIndex + 1 < stamps.length && stamps[stampIndex + 1]!.line <= sourceLine) {
+    // 自动折行沿用上一行的时间戳。
+    if (row > 0 && !isWrappedLine?.(line)) {
+      while (stampIndex + 1 < stamps.length && stamps[stampIndex + 1]!.line <= line) {
         stampIndex += 1;
         currentLabel = stamps[stampIndex]!.label;
       }

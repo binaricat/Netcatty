@@ -14,6 +14,7 @@ import { STORAGE_KEY_SFTP_TRANSFER_CENTER } from "../../infrastructure/config/st
 import { localStorageAdapter } from "../../infrastructure/persistence/localStorageAdapter";
 import { netcattyBridge } from "../../infrastructure/services/netcattyBridge";
 import { notify } from "../notification";
+import { getDirectoryCleanupPath } from "./sftp/directoryReplacePromotion";
 import { globalSftpTransferScheduler } from "./sftp/globalTransferScheduler";
 import {
   isTransferOrRootPauseLatched,
@@ -882,74 +883,68 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
       // transfer UIs, whether or not the terminal tab still exists.
       await cancelExternalUploadRuntime(taskId);
     }
+    // Compressed soft-control is process-global: do not gate on a live panel owner.
+    const liveCompressedJob = task?.controlKind === "compressed-upload"
+      && task.reconnectRequired !== true
+      && task.status !== "interrupted";
     // Intentional resume/retry must clear a pre-start cancel latch left by an
     // earlier cancel that never hit startTransferNow (same transferId).
-    if (action === "resume" || action === "retry") {
+    if ((action === "resume" && !liveCompressedJob) || action === "retry") {
       try {
         await netcattyBridge.get()?.clearPendingTransferCancel?.(taskId);
       } catch {
         // best-effort
       }
     }
-    // Compressed soft-control is process-global: do not gate on a live panel owner.
-    const liveCompressedJob = task?.controlKind === "compressed-upload"
-      && task.reconnectRequired !== true
-      && task.status !== "interrupted";
     if (liveCompressedJob && (action === "pause" || action === "resume" || action === "cancel")) {
       const bridge = netcattyBridge.get();
-      if (action === "pause") {
-        // Control epoch supersedes races; bridge lifecycleEpoch is stamped on success.
-        const pauseControlEpoch = bumpTransferControlEpoch(taskId);
-        tasks = tasks.map((candidate) => candidate.id === taskId ? {
-          ...candidate,
-          status: "pausing" as const,
-          pauseUnavailableReason: undefined,
-          speed: 0,
-        } : candidate);
-        emit();
-        const result = await (bridge?.pauseCompressedUpload?.(taskId)
-          ?? { success: false, deferred: false, reason: "Pause unavailable" });
-        const latest = tasks.find((candidate) => candidate.id === taskId);
-        if (!latest || latest.status === "cancelled") return;
-        // Drop stale paint if a newer control resume already superseded this pause.
-        if (!isTransferControlEpochCurrent(taskId, pauseControlEpoch)
-          && (latest.status === "transferring" || latest.status === "paused")) {
-          return;
+      if (action !== "cancel") {
+        if (TERMINAL_OWNER_STATUSES.has(task.status)) return;
+        const pausing = action === "pause";
+        const controlEpoch = bumpTransferControlEpoch(taskId);
+        if (pausing) {
+          tasks = tasks.map((candidate) => candidate.id === taskId ? {
+            ...candidate,
+            status: "pausing" as const,
+            pauseUnavailableReason: undefined,
+            speed: 0,
+          } : candidate);
+          emit();
         }
-        const bridgeEpoch = Number.isFinite(result.lifecycleEpoch)
-          ? (result.lifecycleEpoch as number)
-          : undefined;
-        tasks = tasks.map((candidate) => candidate.id === taskId ? {
-          ...candidate,
-          status: result.success
-            ? (result.deferred ? "pausing" as const : "paused" as const)
-            : "transferring" as const,
-          pauseUnavailableReason: result.success ? undefined : result.reason,
-          speed: result.success ? 0 : candidate.speed,
-          ...(bridgeEpoch !== undefined ? { lifecycleEpoch: bridgeEpoch } : null),
-        } : candidate);
-        emit();
-        if (!result.success && result.reason) notify.warning(result.reason, "SFTP");
-        return;
-      }
-      if (action === "resume") {
-        bumpTransferControlEpoch(taskId);
-        const result = await (bridge?.resumeCompressedUpload?.(taskId)
-          ?? { success: false, reason: "Resume unavailable" });
+
+        let result: {
+          success: boolean;
+          deferred?: boolean;
+          lifecycleEpoch?: number;
+          reason?: string;
+          superseded?: boolean;
+        };
+        const unavailable = pausing ? "Pause unavailable" : "Resume unavailable";
+        try {
+          const control = pausing ? bridge?.pauseCompressedUpload : bridge?.resumeCompressedUpload;
+          result = await control?.(taskId) ?? { success: false, reason: unavailable };
+        } catch (error) {
+          result = { success: false, reason: error instanceof Error ? error.message : unavailable };
+        }
+
+        // A newer local control or another window may have taken over during IPC.
         const latest = tasks.find((candidate) => candidate.id === taskId);
-        if (!latest || latest.status === "cancelled") return;
-        const bridgeEpoch = Number.isFinite(result.lifecycleEpoch)
-          ? (result.lifecycleEpoch as number)
-          : undefined;
-        tasks = tasks.map((candidate) => candidate.id === taskId ? {
-          ...candidate,
-          status: result.success ? "transferring" as const : candidate.status,
-          error: result.success ? undefined : (result.reason ?? candidate.error),
-          pauseUnavailableReason: result.success ? undefined : candidate.pauseUnavailableReason,
-          speed: 0,
-          // Bridge epoch or clear so fanout progress is not stale-dropped.
-          lifecycleEpoch: result.success ? bridgeEpoch : candidate.lifecycleEpoch,
-        } : candidate);
+        if (result.superseded || !latest || TERMINAL_OWNER_STATUSES.has(latest.status)
+          || !isTransferControlEpochCurrent(taskId, controlEpoch)) return;
+        const epoch = Number.isFinite(result.lifecycleEpoch) ? result.lifecycleEpoch : undefined;
+        if (epoch !== undefined && latest.lifecycleEpoch !== undefined && epoch < latest.lifecycleEpoch) return;
+
+        const updates: Partial<TransferTask> = pausing ? {
+          status: result.success ? (result.deferred ? "pausing" : "paused") : "transferring",
+          pauseUnavailableReason: result.success ? undefined : result.reason,
+          lifecycleEpoch: epoch ?? latest.lifecycleEpoch,
+        } : {
+          status: result.success ? "transferring" : latest.status,
+          error: result.success ? undefined : (result.reason ?? latest.error),
+          pauseUnavailableReason: result.success ? undefined : latest.pauseUnavailableReason,
+          lifecycleEpoch: epoch ?? latest.lifecycleEpoch,
+        };
+        tasks = tasks.map((candidate) => candidate === latest ? { ...candidate, ...updates, speed: 0 } : candidate);
         emit();
         if (!result.success && result.reason) notify.warning(result.reason, "SFTP");
         return;
@@ -1438,7 +1433,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
               transferId: taskId,
               sourcePath: task.sourcePath,
               targetPath: task.targetPath,
-              stagedTargetPath: task.stagedTargetPath,
+              stagedTargetPath: getDirectoryCleanupPath(task),
             });
           } catch { /* best-effort */ }
         }
@@ -1938,6 +1933,10 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
           const task = tasks.find((candidate) => candidate.id === taskId);
           if (task?.status === "cancelled") return existing;
 
+          // A compressed resume holds a control reply, not a stream lifetime.
+          if (task?.controlKind === "compressed-upload" && !task.reconnectRequired
+            && (task.status === "paused" || task.status === "pausing")) return startFresh();
+
           // Soft-unpause live backend streams when still paused under a held run.
           // Dedicated *directory* walks treat status===paused as shouldAbort between
           // files, so soft-rejoin is unsafe (dying promise + false transferring).
@@ -2140,7 +2139,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
             transferId: taskId,
             sourcePath: task.sourcePath,
             targetPath: task.targetPath,
-            stagedTargetPath: task.stagedTargetPath,
+            stagedTargetPath: getDirectoryCleanupPath(task),
           });
         } catch {
           // best-effort

@@ -25,7 +25,7 @@ export function forEachNonEmptyRe2Match(
 export function forEachNonEmptyRegexMatch(
   regex: RegExp,
   text: string,
-  onMatch: (match: RegExpExecArray) => void,
+  onMatch: (match: RegExpExecArray) => boolean | void,
 ) {
   regex.lastIndex = 0;
 
@@ -43,6 +43,8 @@ export function forEachNonEmptyRegexMatch(
       continue;
     }
 
-    onMatch(match);
+    if (onMatch(match) === false) {
+      break;
+    }
   }
 }

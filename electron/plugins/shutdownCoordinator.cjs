@@ -8,11 +8,12 @@ const {
 
 const shutdownHandlers = new Set();
 let shutdownPromise = null;
+let shutdownInFlight = false;
 
 function registerPluginShutdown(handler) {
   if (typeof handler !== "function") throw new TypeError("Plugin shutdown handler must be a function");
   shutdownHandlers.add(handler);
-  shutdownPromise = null;
+  if (!shutdownInFlight) shutdownPromise = null;
   return () => {
     shutdownHandlers.delete(handler);
   };
@@ -30,6 +31,7 @@ function runPluginShutdown(options = {}) {
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
   });
+  shutdownInFlight = true;
   shutdownPromise = Promise.race([
     Promise.allSettled([...shutdownHandlers].map((handler) => Promise.resolve().then(handler)))
       .then((results) => {
@@ -38,7 +40,10 @@ function runPluginShutdown(options = {}) {
         return { timedOut: false };
       }),
     timeout,
-  ]).finally(() => clearTimeout(timer));
+  ]).finally(() => {
+    clearTimeout(timer);
+    shutdownInFlight = false;
+  });
   return shutdownPromise;
 }
 

@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { execFile, execFileSync, spawn } = require("node:child_process");
+const { generateKeyPairSync } = require("node:crypto");
 const { promisify } = require("node:util");
 const execFileAsync = promisify(execFile);
 const fs = require("node:fs");
@@ -9,7 +10,7 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { Client, Server, utils } = require("ssh2");
+const { Client, Server } = require("ssh2");
 
 const { EventEmitter } = require("node:events");
 const { Duplex } = require("node:stream");
@@ -39,11 +40,13 @@ function makeTempDir(prefix) {
 }
 
 async function startMockRemoteSshServer() {
-  const hostKey = utils.generateKeyPairSync("ed25519");
+  // Use a PEM host key to avoid intermittent OpenSSH key serialization failures in ssh2.
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const hostKey = privateKey.export({ type: "sec1", format: "pem" });
   const receivedCommands = [];
   const receivedSubsystems = [];
 
-  const server = new Server({ hostKeys: [hostKey.private] }, (client) => {
+  const server = new Server({ hostKeys: [hostKey] }, (client) => {
     client.on("authentication", (ctx) => {
       // Require a specific secret password that OpenSSH does NOT have.
       if (ctx.method === "password" && ctx.username === "remoteuser" && ctx.password === "vault-only-secret") {

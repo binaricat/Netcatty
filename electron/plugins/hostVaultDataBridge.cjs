@@ -103,7 +103,7 @@ class PluginHostVaultDataBridge {
     return true;
   }
 
-  request(kind, payload, signal) {
+  request(kind, payload, signal, options = {}) {
     if (!ALLOWED_KINDS.has(kind)) {
       return Promise.reject(fail("invalidArgument", "Unsupported Vault data request"));
     }
@@ -119,6 +119,9 @@ class PluginHostVaultDataBridge {
     if (this.pending.size >= MAX_PENDING) {
       return Promise.reject(fail("resourceExhausted", "Too many pending Vault data requests"));
     }
+    const requestTimeoutMs = Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0
+      ? Math.min(Math.round(options.timeoutMs), 30_000)
+      : this.timeoutMs;
     const requestId = randomUUID();
     const actionToken = randomBytes(24).toString("base64url");
     return new Promise((resolve, reject) => {
@@ -143,7 +146,7 @@ class PluginHostVaultDataBridge {
       signal?.addEventListener("abort", entry.onAbort, { once: true });
       entry.timer = setTimeout(() => {
         finish(fail("deadlineExceeded", "Vault data request timed out"));
-      }, this.timeoutMs);
+      }, requestTimeoutMs);
       entry.timer.unref?.();
       this.pending.set(requestId, entry);
       try {

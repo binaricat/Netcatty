@@ -275,3 +275,37 @@ test("ai.openSidebar enforces active ai.invoke approval for autoSend: true while
     /disabled|denied/i,
   );
 });
+
+test("PluginAISidebarService.invokeTool forwards timeoutMs to runtimeSupervisor.request", async () => {
+  const captured = [];
+  const supervisor = {
+    async request(pluginId, method, params, options) {
+      captured.push({ pluginId, method, params, options });
+      return { ok: true };
+    },
+  };
+  const service = new PluginAISidebarService({
+    runtimeSupervisor: supervisor,
+  });
+  service.registerTools({
+    viewId: "com.example.db.workbench",
+    tools: [{ name: "query_schema", description: "Inspect schema", inputSchema: { type: "object", properties: {} }, risk: "read" }],
+  }, ctx());
+
+  await service.invokeTool({
+    pluginId: manifest.id,
+    toolName: "query_schema",
+    args: {},
+  });
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].options.timeoutMs, 45_000);
+
+  await service.invokeTool({
+    pluginId: manifest.id,
+    toolName: "query_schema",
+    args: {},
+  }, {
+    deadlineMs: 60_000,
+  });
+  assert.equal(captured[1].options.timeoutMs, 60_000);
+});

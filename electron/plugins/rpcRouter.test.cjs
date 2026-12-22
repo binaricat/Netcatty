@@ -425,3 +425,20 @@ test("oversized control messages close the peer before dispatch", async () => {
   assert.equal(fixture.router.closed, true);
   assert.match(fixture.protocolErrors[0].message, /exceeds/);
 });
+
+test("notification permission denial does not escalate to a protocol error or close the peer", async () => {
+  const fixture = createRouter({
+    notificationHandlers: {
+      "views.postMessage": async () => {
+        throw new PluginRpcError(RPC_ERRORS.permissionDenied, "Plugin permission is disabled");
+      },
+    },
+  });
+  await fixture.router.accept({
+    jsonrpc: "2.0",
+    method: "views.postMessage",
+    params: { viewId: "com.example.demo.view", message: { ok: true } },
+  });
+  assert.equal(fixture.protocolErrors.length, 0);
+  assert.equal(fixture.router.closed, false);
+});

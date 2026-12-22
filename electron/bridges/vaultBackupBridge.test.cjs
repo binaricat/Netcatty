@@ -3,9 +3,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
 
 const {
   BACKUP_DIR_NAME,
+  MAX_DECOMPRESSED_PAYLOAD_BYTES,
   MAX_PAYLOAD_BYTES,
   VaultBackupEncryptionUnavailableError,
   VaultBackupTooLargeError,
@@ -139,6 +141,7 @@ test("readBackup tags decrypt failures without misclassifying invalid JSON", asy
       return true;
     });
 
+    record.payloadEncoding = "safeStorage-v1";
     record.payloadData = Buffer.from("enc:invalid JSON").toString("base64");
     fs.writeFileSync(filePath, JSON.stringify(record));
     await assert.rejects(() => service.readBackup({ id: backup.id }), SyntaxError);
@@ -387,15 +390,17 @@ test("readBackup throws a clear error for unknown payloadEncoding", async () => 
 // Input validation (review Important #4)
 // ============================================================================
 
-test("createBackup rejects a payload larger than MAX_PAYLOAD_BYTES", async () => {
+test("createBackup rejects a payload whose compressed size exceeds MAX_PAYLOAD_BYTES", async () => {
   const rootDir = createTempRoot();
   const service = createService(rootDir);
 
   try {
-    // Build a payload whose JSON serialization exceeds the cap. A single
-    // large string field is the cheapest way to push past the limit without
-    // an actual 25MB in-memory blob per field.
-    const giant = "x".repeat(MAX_PAYLOAD_BYTES + 1);
+    // The cap applies to the gzip output that is actually stored, so the
+    // bloat must be incompressible. Random bytes base64-encoded survive
+    // gzip at roughly their original size.
+    const giant = require("node:crypto")
+      .randomBytes(MAX_PAYLOAD_BYTES + 2 * 1024 * 1024)
+      .toString("base64");
     const oversized = samplePayload({ __bloat: giant });
 
     await assert.rejects(
@@ -412,6 +417,90 @@ test("createBackup rejects a payload larger than MAX_PAYLOAD_BYTES", async () =>
       ? fs.readdirSync(backupDir).filter((name) => name.endsWith(".json"))
       : [];
     assert.equal(files.length, 0, "oversized payload must not land on disk");
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("createBackup gzips a large compressible payload instead of rejecting it", async () => {
+  const rootDir = createTempRoot();
+  const service = createService(rootDir);
+
+  try {
+    // AI chat history can push the raw JSON over 25 MiB while compressing
+    // to a few MiB. The backup must be created and restored intact.
+    const chatty = "x".repeat(MAX_PAYLOAD_BYTES + 5 * 1024 * 1024);
+    const payload = samplePayload({ __history: chatty });
+
+    const { created, backup } = await service.createBackup({
+      payload,
+      reason: "before_restore",
+    });
+    assert.equal(created, true);
+    assert.ok(backup?.id);
+
+    const backupDir = path.join(rootDir, BACKUP_DIR_NAME);
+    const file = fs.readdirSync(backupDir).find((name) => name.endsWith(".json"));
+    const stat = fs.statSync(path.join(backupDir, file));
+    assert.ok(stat.size < 5 * 1024 * 1024, `compressed backup grew to ${stat.size} bytes`);
+
+    const restored = await service.readBackup({ id: backup.id });
+    assert.equal(restored.payload.__history.length, chatty.length);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("readBackup still restores legacy safeStorage-v1 records", async () => {
+  const rootDir = createTempRoot();
+  const service = createService(rootDir);
+
+  try {
+    const payload = samplePayload({ __legacy: true });
+    const { backup } = await service.createBackup({ payload, reason: "before_restore" });
+    const backupDir = path.join(rootDir, BACKUP_DIR_NAME);
+    const filePath = path.join(
+      backupDir,
+      fs.readdirSync(backupDir).find((name) => name.endsWith(".json")),
+    );
+    const record = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    // Older builds encrypted the raw JSON string without gzip.
+    record.payloadEncoding = "safeStorage-v1";
+    record.payloadData = Buffer.from(`enc:${JSON.stringify(payload)}`).toString("base64");
+    fs.writeFileSync(filePath, JSON.stringify(record));
+
+    const restored = await service.readBackup({ id: backup.id });
+    assert.equal(restored.payload.__legacy, true);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("readBackup bounds gzip decompression of a backup bomb", async () => {
+  const rootDir = createTempRoot();
+  const service = createService(rootDir);
+
+  try {
+    const { backup } = await service.createBackup({
+      payload: samplePayload(),
+      reason: "before_restore",
+    });
+    const backupDir = path.join(rootDir, BACKUP_DIR_NAME);
+    const filePath = path.join(
+      backupDir,
+      fs.readdirSync(backupDir).find((name) => name.endsWith(".json")),
+    );
+    const record = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    // A tiny ciphertext that would expand past the raw cap on restore.
+    const bomb = zlib.gzipSync(Buffer.alloc(MAX_DECOMPRESSED_PAYLOAD_BYTES + 1));
+    record.payloadEncoding = "safeStorage-gzip-v1";
+    record.payloadData = Buffer.from(`enc:${bomb.toString("base64")}`).toString("base64");
+    fs.writeFileSync(filePath, JSON.stringify(record));
+
+    await assert.rejects(
+      () => service.readBackup({ id: backup.id }),
+      (error) => error.code === "ERR_BUFFER_TOO_LARGE",
+    );
   } finally {
     fs.rmSync(rootDir, { recursive: true, force: true });
   }

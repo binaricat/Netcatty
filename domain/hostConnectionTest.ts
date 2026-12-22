@@ -1,5 +1,5 @@
 import type { GroupConfig, Host, Identity, KnownHost, ProxyProfile, SSHKey, TerminalSettings } from "./models";
-import { resolveHostAuth, resolveBridgeSshAgentAuth } from "./sshAuth";
+import { applySshAgentAuth, resolveHostAuth, resolveBridgeSshAgentAuth } from "./sshAuth";
 import { resolveHostKeepalive } from "./host";
 import { resolveHostSshConnectionTimeouts } from "./sshConnectionTimeouts";
 import {
@@ -177,6 +177,7 @@ export type HostConnectionTestAuthOverride = {
   password?: string;
   keyId?: string;
   passphrase?: string;
+  useSshAgent?: boolean;
 };
 
 export type BuildHostConnectionTestOptionsInput = {
@@ -190,6 +191,7 @@ export type BuildHostConnectionTestOptionsInput = {
   groupConfigs?: GroupConfig[];
   proxyProfiles?: ProxyProfile[];
   terminalSettings?: HostConnectionTestSettings;
+  sshDebugLogEnabled?: boolean;
   sessionId: string;
   /** Boot generation for correlating host-key prompts with this attempt. */
   bootEpoch: number;
@@ -297,6 +299,7 @@ export const buildHostConnectionTestPlan = (
     knownHosts,
     groupConfigs = [],
     proxyProfiles = [],
+    sshDebugLogEnabled,
     sessionId,
     bootEpoch,
     authOverride = null,
@@ -316,12 +319,36 @@ export const buildHostConnectionTestPlan = (
     proxyProfiles,
   });
 
+  const effectiveAuthHost = authOverride?.useSshAgent
+    ? applySshAgentAuth(effectiveHost, authOverride.username)
+    : effectiveHost;
+
   const resolvedAuth = resolveHostAuth({
-    host: effectiveHost,
+    host: effectiveAuthHost,
     keys,
     identities,
     override: authOverride ?? null,
   });
+
+  // 自动模式仅保存密码时，连接测试只验证这一份凭据。桌面隧道与 SSH 共享选择规则。
+  const key = resolvedAuth.key;
+  const effectiveUsername = resolvedAuth.username || "root";
+  const effectivePassword = sanitizeCredentialValue(resolvedAuth.password);
+  const effectivePassphrase = sanitizeCredentialValue(resolvedAuth.passphrase);
+  const authMethod: Host["authMethod"] =
+    resolvedAuth.authMethod === "auto" && effectivePassword && !key
+      ? "password"
+      : resolvedAuth.authMethod;
+  const allowsLocalIdentityFallback = !resolvedAuth.keyId;
+  const targetReferenceKeyPath = key?.source === "reference" ? key.filePath : undefined;
+  const targetIdentityFilePaths = authMethod === "password"
+    ? undefined
+    : targetReferenceKeyPath
+      ? [targetReferenceKeyPath]
+      : allowsLocalIdentityFallback
+        ? effectiveAuthHost.identityFilePaths
+        : undefined;
+  const agentAuth = resolveBridgeSshAgentAuth(effectiveAuthHost, key, authMethod);
 
   const chainHosts = resolveTerminalChainHosts({
     host: effectiveHost,
@@ -367,25 +394,6 @@ export const buildHostConnectionTestPlan = (
 
     let sshTunnelConfig: Record<string, unknown> | undefined;
     if (spec.tunnelViaHostSsh) {
-      const key = resolvedAuth.key;
-      const effectiveUsername = resolvedAuth.username || "root";
-      const effectivePassword = sanitizeCredentialValue(resolvedAuth.password);
-      const effectivePassphrase = sanitizeCredentialValue(resolvedAuth.passphrase);
-      const authMethod: Host["authMethod"] =
-        resolvedAuth.authMethod === "auto" && effectivePassword && !key
-          ? "password"
-          : resolvedAuth.authMethod;
-      const allowsLocalIdentityFallback = !resolvedAuth.keyId;
-      const targetReferenceKeyPath = key?.source === "reference" ? key.filePath : undefined;
-      const targetIdentityFilePaths = authMethod === "password"
-        ? undefined
-        : targetReferenceKeyPath
-          ? [targetReferenceKeyPath]
-          : allowsLocalIdentityFallback
-            ? effectiveHost.identityFilePaths
-            : undefined;
-      const agentAuth = resolveBridgeSshAgentAuth(effectiveHost, key, authMethod);
-
       sshTunnelConfig = {
         hostname: spec.hostHostname,
         hostId: effectiveHost.id,
@@ -405,6 +413,7 @@ export const buildHostConnectionTestPlan = (
         skipEcdsaHostKey: effectiveHost.skipEcdsaHostKey,
         algorithmOverrides: effectiveHost.algorithms,
         verifyHostKeys: settings.verifyHostKeys,
+        ...(sshDebugLogEnabled !== undefined ? { sshDebugLogEnabled } : {}),
         proxy: proxyConfig,
         jumpHosts,
         knownHosts,
@@ -444,37 +453,12 @@ export const buildHostConnectionTestPlan = (
     return { ok: true, kind: "remote-desktop", options: rdOptions, needsCredentialReentry: false };
   }
 
-  const key = resolvedAuth.key;
-  const effectiveUsername = resolvedAuth.username || "root";
-  const effectivePassword = sanitizeCredentialValue(resolvedAuth.password);
-  const effectivePassphrase = sanitizeCredentialValue(resolvedAuth.passphrase);
   const hasEncryptedPrimaryPassword = isEncryptedCredentialPlaceholder(resolvedAuth.password);
   const hasEncryptedPrimaryKey = isEncryptedCredentialPlaceholder(key?.privateKey);
-
-  // A connection test should exercise the specific credential the user
-  // configured, not the full "auto" discovery (agent + every ~/.ssh key +
-  // password + keyboard-interactive fallback). When the host resolved to
-  // "auto" and a password is present without a selected key, pin it to
-  // "password" so the bridge tries exactly one method.
-  const authMethod: Host["authMethod"] =
-    resolvedAuth.authMethod === "auto" && effectivePassword && !key
-      ? "password"
-      : resolvedAuth.authMethod;
-  const allowsLocalIdentityFallback = !resolvedAuth.keyId;
-  const targetReferenceKeyPath = key?.source === "reference" ? key.filePath : undefined;
-  const targetIdentityFilePaths = authMethod === "password"
-    ? undefined
-    : targetReferenceKeyPath
-      ? [targetReferenceKeyPath]
-      : allowsLocalIdentityFallback
-        ? effectiveHost.identityFilePaths
-        : undefined;
-
-  const agentAuth = resolveBridgeSshAgentAuth(effectiveHost, key, authMethod);
   const usesSystemAgent = agentAuth.useSshAgent === true;
   const hasKeyMaterial = usesSystemAgent || Boolean(
     (sanitizeCredentialValue(key?.privateKey) || targetIdentityFilePaths?.length)
-    && (authMethod !== "password" || effectiveHost.useSshAgent === true),
+    && (authMethod !== "password" || effectiveAuthHost.useSshAgent === true),
   );
   const hasPassword = Boolean(effectivePassword);
 
@@ -518,6 +502,7 @@ export const buildHostConnectionTestPlan = (
     sshTcpConnectTimeoutMs: TEST_TCP_CONNECT_TIMEOUT_MS,
     sshAuthReadyTimeoutMs: TEST_AUTH_READY_TIMEOUT_MS,
     verifyHostKeys: settings.verifyHostKeys,
+    ...(sshDebugLogEnabled !== undefined ? { sshDebugLogEnabled } : {}),
     bootEpoch,
     identityFilePaths: targetIdentityFilePaths,
     ...agentAuth,

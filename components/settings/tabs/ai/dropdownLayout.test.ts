@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { ADD_PROVIDER_MENU_CLASS } from "./AddProviderDropdown.tsx";
+import { ADD_PROVIDER_MODAL_CONTENT_CLASS } from "./AddProviderModal.tsx";
 import { getModelSuggestionClassName, getModelSuggestionsPresentation } from "./ModelSelector.tsx";
 
 const modelSelectorSource = readFileSync(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
 
-test("add provider menu opens toward the left edge of the button and stays width-bounded", () => {
-  assert.match(ADD_PROVIDER_MENU_CLASS, /right-0/);
-  assert.doesNotMatch(ADD_PROVIDER_MENU_CLASS, /left-0/);
-  assert.match(ADD_PROVIDER_MENU_CLASS, /max-w-\[calc\(100vw-2rem\)\]/);
+test("add provider modal stays viewport-bounded and responsive", () => {
+  assert.match(ADD_PROVIDER_MODAL_CONTENT_CLASS, /max-w-\[760px\]/);
+  assert.match(ADD_PROVIDER_MODAL_CONTENT_CLASS, /w-\[calc\(100vw-2rem\)\]/);
+  assert.match(ADD_PROVIDER_MODAL_CONTENT_CLASS, /overflow-hidden/);
 });
 
 test("preset model suggestions stay visible while remote models are loading", () => {

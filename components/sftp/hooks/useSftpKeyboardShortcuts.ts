@@ -617,9 +617,11 @@ export const useSftpKeyboardShortcuts = ({
 
       if (hotkeyScheme !== "disabled") {
         const isMac = hotkeyScheme === "mac";
-        const searchBinding = keyBindings.find((binding) => binding.action === "searchTerminal");
-        const searchKey = searchBinding ? (isMac ? searchBinding.mac : searchBinding.pc) : null;
-        if (searchKey && matchesKeyBinding(e, searchKey, isMac)) {
+        const matchesSearchHotkey = keyBindings.some((binding) => (
+          binding.action === "searchTerminal"
+          && matchesKeyBinding(e, isMac ? binding.mac : binding.pc, isMac)
+        ));
+        if (matchesSearchHotkey) {
           const { pane } = getFocusedPane();
           if (!pane?.connection) return;
 

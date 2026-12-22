@@ -257,18 +257,78 @@ test("does not arm when the hint cannot be shown (overlay unavailable)", () => {
   assert.deepEqual(writes, []);
 });
 
-test("a bare Password prompt does not hint until a su command is submitted", () => {
+test("a bare Password prompt does not hint until a su or sudo command is submitted", () => {
   const { autofill, hints } = make();
   autofill.handleOutput("Password: ");
   assert.deepEqual(hints, []);
-  // sudo-armed bare Password: is too generic (mysql/ssh); su-armed is expected
+  // macOS / Synology sudo uses the same bare prompt as su (#4628).
   autofill.armForCommand("sudo whoami");
   autofill.handleOutput("Password: ");
-  assert.deepEqual(hints, []);
+  assert.deepEqual(hints, [true]);
   autofill.armForCommand("su -");
   autofill.handleOutput("Password: ");
-  assert.deepEqual(hints, [true]);
+  assert.deepEqual(hints, [true, false, true]);
 });
+
+for (const command of ["sudo ping 192.168.30.4", "sudo su"]) {
+  for (const prompt of ["Password:", "密码："]) {
+    test(`${command} shows only the host-password hint for ${prompt} (#4628)`, () => {
+      const hints: boolean[] = [];
+      const writes: string[] = [];
+      const autofill = createSudoPasswordAutofill({
+        mode: "picker",
+        password: "host-secret",
+        candidates: [{ id: "other", label: "Other", password: "other-secret" }],
+        write: (data) => writes.push(data),
+        onHint: (active) => {
+          hints.push(active);
+          return true;
+        },
+        onPicker: () => assert.fail("sudo must not open the full keychain picker"),
+      });
+      autofill.armForCommand(command);
+      autofill.handleOutput(prompt);
+      assert.deepEqual(hints, [true]);
+      assert.deepEqual(writes, []);
+      assert.equal(autofill.isPromptPending(), true);
+      assert.equal(autofill.isPickerPending(), false);
+      autofill.confirmFill();
+      assert.deepEqual(writes, ["host-secret\n"]);
+    });
+  }
+}
+
+test("sudo arms still reject child and remote password prompts (#4628)", () => {
+  for (const prompt of ["Enter password:", "Password for user postgres:", "user@host's password:"]) {
+    const { autofill, hints, writes } = make();
+    autofill.armForCommand("sudo su");
+    autofill.handleOutput(prompt);
+    assert.deepEqual(hints, [], prompt);
+    assert.equal(autofill.isPromptPending(), false, prompt);
+    autofill.confirmFill();
+    assert.deepEqual(writes, [], prompt);
+  }
+});
+
+for (const { output, retry } of [
+  { output: "\r\nPassword:", retry: false },
+  { output: "\r\nSorry, try again.\r\nPassword:", retry: true },
+  { output: "\r\n[sudo] password for alice:", retry: true },
+]) {
+  test(`sudo bare prompt after confirmFill requires auth retry evidence: ${JSON.stringify(output)} (#4628)`, () => {
+    const { autofill, hints, writes } = make();
+    autofill.armForCommand("sudo su");
+    autofill.handleOutput("Password:");
+    assert.equal(autofill.isPromptPending(), true);
+    autofill.confirmFill();
+    assert.deepEqual(writes, ["secret\n"]);
+    autofill.handleOutput(output);
+    assert.equal(autofill.isPromptPending(), retry);
+    assert.deepEqual(hints, retry ? [true, false, true] : [true, false]);
+    autofill.confirmFill();
+    assert.deepEqual(writes, retry ? ["secret\n", "secret\n"] : ["secret\n"]);
+  });
+}
 
 test("an explicit [sudo] prompt hints without a recorded sudo command", () => {
   // The [sudo] tag is sudo-specific, so we hint even when arming didn't fire —

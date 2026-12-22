@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractRootPathsFromDropEntries } from './terminalHelpers.ts';
+import { getLocalTerminalDropPaths } from './terminalHelpers.ts';
 
 // Inline copy of extractRootPathsFromClipboardFiles for standalone test
 function extractRootPathsFromClipboardFiles(
@@ -98,29 +98,26 @@ describe('extractRootPathsFromClipboardFiles', () => {
   });
 });
 
-describe('extractRootPathsFromDropEntries', () => {
-  it('uses a reconstructed DropEntry local path when File.path is unavailable', () => {
-    const fileWithoutPath = { name: 'child.txt' } as File;
-    assert.deepEqual(
-      extractRootPathsFromDropEntries([{
-        file: fileWithoutPath,
-        localPath: '/home/user/folder/child.txt',
-        relativePath: 'folder/child.txt',
-        isDirectory: false,
-      }]),
-      ['/home/user/folder'],
-    );
+describe('getLocalTerminalDropPaths', () => {
+  const filesAt = (...paths: string[]) => paths.map(path => ({ path })) as unknown as FileList;
+
+  it('inserts only the selected native roots, preserving order and quoting each path', () => {
+    const folder = "/Users/alice/Project $1";
+    const file = "/Users/alice/notes.txt";
+    assert.deepEqual(getLocalTerminalDropPaths(filesAt(folder, file, folder), 'posix'), [
+      "'/Users/alice/Project $1'", file,
+    ]);
   });
 
-  it('uses native path-only entries from a folder scan', () => {
-    assert.deepEqual(
-      extractRootPathsFromDropEntries([{
-        file: null,
-        localPath: '/home/user/folder/src/main.ts',
-        relativePath: 'folder/src/main.ts',
-        isDirectory: false,
-      }]),
-      ['/home/user/folder'],
-    );
+  it('quotes a Windows folder for the local shell', () => {
+    const folder = String.raw`C:\Users\alice\My Folder`;
+    assert.deepEqual(getLocalTerminalDropPaths(filesAt(folder), 'powershell'), ["'" + folder + "'"]);
+    assert.deepEqual(getLocalTerminalDropPaths(filesAt(folder), 'cmd'), ['"' + folder + '"']);
+    assert.deepEqual(getLocalTerminalDropPaths(filesAt(folder), 'unknown'), ['"' + folder + '"']);
+    assert.throws(() => getLocalTerminalDropPaths(filesAt(folder + '$HOME'), 'unknown'));
+  });
+
+  it('rejects paths containing terminal control characters', () => {
+    assert.throws(() => getLocalTerminalDropPaths(filesAt('/tmp/a\rb'), 'posix'));
   });
 });

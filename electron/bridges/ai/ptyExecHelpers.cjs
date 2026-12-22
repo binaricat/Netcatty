@@ -7,6 +7,7 @@ const {
   isDefaultPowerShellPromptLine,
   isDefaultCmdPromptLine,
   isDefaultPosixPromptLine,
+  isKaliTwoLinePrompt,
 } = require("./shellUtils.cjs");
 const { renderCursorBoundScreenText } = require("../terminalLogSanitizer.cjs");
 const { classifyLocalShellType } = require("../../../lib/localShell.cjs");
@@ -206,7 +207,7 @@ function isPosixPrompt(prompt) {
     .split("\n")
     .pop()
     .replace(/\s+$/, "");
-  return isDefaultPosixPromptLine(lastLine);
+  return isDefaultPosixPromptLine(lastLine) || isKaliTwoLinePrompt(prompt);
 }
 
 // Prompt-driven override is intentionally narrow: only flip to PowerShell

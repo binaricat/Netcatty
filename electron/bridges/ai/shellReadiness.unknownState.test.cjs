@@ -278,3 +278,35 @@ test("terminal_execute tool description documents the unknown outcome and the re
   assert.match(description, /get_environment|terminal_read_context/);
   assert.match(description, /ask the user to confirm/);
 });
+
+test("Starship SSH host and empty character rows admit a command together", async () => {
+  const hostRow = "\x1b[31mroot\x1b[0m in 🌐 \x1b[32mdebian\x1b[0m in \x1b[36m~\x1b[0m";
+  const prompt = hostRow + "\r\n\x1b[32m❯\x1b[0m ";
+  for (const [output, extra, ready] of [
+    [prompt, {}, true],
+    [prompt + "x\b\x1b[K", {}, true],
+    ["❯ ", {}, false],
+    ["build finished\r\n❯ ", {}, false],
+    [hostRow + "\r\n\r\n❯ ", {}, false],
+    [prompt + "whoami", {}, false],
+    [prompt + "whoami\x1b[6D", {}, false],
+    [prompt + " ", {}, false],
+    [prompt + "\r\nPassword: ", {}, false],
+    ["\x1b[?1049h" + prompt, {}, false],
+    [prompt, { waitingForInput: true }, false],
+    [prompt, { busy: true }, false],
+    ["\x1b]133;C\x07" + prompt, {}, false],
+  ]) {
+    const session = makeSession(extra);
+    trackSessionIdlePrompt(session, output);
+    const pty = new TestPty();
+    const result = await startPtyJob(pty, "echo OK", {
+      shellKind: "posix",
+      getReadyPrompt: () => readyPrompt(session),
+      classifyReadiness: () => classifyShellReadiness(session),
+      ...SHORT_BUDGET,
+    }).resultPromise;
+    assert.equal(result.ok, ready, JSON.stringify([output, extra]));
+    assert.equal(pty.writes.length, ready ? 1 : 0);
+  }
+});

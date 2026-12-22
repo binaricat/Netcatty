@@ -53,6 +53,12 @@ function probeTcpReachability({ host, port, timeoutMs, signal }) {
       socket.once("timeout", () => {
         finish({ reachable: true, protocol: "ssh", port, rttMs, bannerVerified: false });
       });
+      socket.once("end", () => {
+        finish({ reachable: true, protocol: "ssh", port, rttMs, bannerVerified: false });
+      });
+      socket.once("close", () => {
+        finish({ reachable: true, protocol: "ssh", port, rttMs, bannerVerified: false });
+      });
     });
     socket.once("timeout", onConnectTimeout);
     socket.once("error", (err) => finish({ reachable: false, protocol: "ssh", port, rttMs: null, bannerVerified: false, error: String(err?.message || "Connection failed").slice(0, 256) }));
@@ -272,7 +278,12 @@ class PluginHostCapabilitiesService {
     for (const op of ["start", "stop", "delete"]) {
       registry.registerRequest(`portForward.${op}`, async (params, context) => {
         await context.assertActive();
-        return this.vaultDataBridge.request(`portForward.${op}`, { ruleId: params.ruleId }, context.signal);
+        return this.vaultDataBridge.request(
+          `portForward.${op}`,
+          { ruleId: params.ruleId },
+          context.signal,
+          op === "start" ? { timeoutMs: 30_000 } : undefined,
+        );
       }, {
         metadata: { capability: "portForward", mutating: true },
         validateParams: (params) => this.#validate("PortForwardRuleIdParams", params),
@@ -481,11 +492,19 @@ class PluginHostCapabilitiesService {
             port: configuredPort,
             securityMode: target.rdpSecurityMode || "auto",
             mode: "heartbeat",
-            tcpTimeoutMs: timeoutMs,
+            connectTimeoutMs: timeoutMs,
             handshakeTimeoutMs: Math.min(timeoutMs, 3_000),
           },
           { signal: controller.signal },
         );
+        if (this.closed || this.isLocked()) {
+          throw fail("unavailable", "Host probe is unavailable");
+        }
+        if (controller.signal.aborted) {
+          throw controller.signal.reason instanceof PluginRpcError
+            ? controller.signal.reason
+            : fail("cancelled", "Host probe cancelled");
+        }
         return {
           reachable: Boolean(res?.ok || res?.reachable),
           protocol,
@@ -498,7 +517,16 @@ class PluginHostCapabilitiesService {
         };
       }
 
-      return await this.probeTcp({ host: target.hostname, port: configuredPort, timeoutMs, signal: controller.signal });
+      const tcpRes = await this.probeTcp({ host: target.hostname, port: configuredPort, timeoutMs, signal: controller.signal });
+      if (this.closed || this.isLocked()) {
+        throw fail("unavailable", "Host probe is unavailable");
+      }
+      if (controller.signal.aborted) {
+        throw controller.signal.reason instanceof PluginRpcError
+          ? controller.signal.reason
+          : fail("cancelled", "Host probe cancelled");
+      }
+      return tcpRes;
     } finally {
       context.signal?.removeEventListener("abort", onAbort);
       this.activeProbes.delete(lease);

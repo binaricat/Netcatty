@@ -1,3 +1,5 @@
+import { matchesKeyBinding, type HotkeyScheme, type KeyBinding } from '../../domain/models/keyBindings';
+
 export type WindowCommandCloseIntent =
   | { kind: 'forwardShortcut' }
   | { kind: 'closeDialog' }
@@ -22,6 +24,16 @@ export function isPrimaryModifierWBinding(
       altKey: false,
       shiftKey: false,
     } as KeyboardEvent, binding, isMac),
+  );
+}
+
+export function isNativeCloseTabBound(
+  scheme: HotkeyScheme,
+  bindings: readonly KeyBinding[],
+  isMac: boolean,
+): boolean {
+  return scheme !== 'disabled' && bindings.some((binding) =>
+    binding.action === 'closeTab' && isPrimaryModifierWBinding(binding[scheme], matchesKeyBinding, isMac)
   );
 }
 

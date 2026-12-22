@@ -12,12 +12,13 @@ import { useI18n } from '../../application/i18n/I18nProvider';
 import type { AISessionContextCompaction, ChatMessage, ToolCall as AgentToolCall } from '../../infrastructure/ai/types';
 import { getForkableMessageIds } from '../../domain/aiSessionFork';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
+import { Button } from '../ui/button';
 import {
   Conversation,
   ConversationContent,
   ConversationScrollButton,
 } from '../ai-elements/conversation';
-import { LazyMessageResponse } from '../ai-elements/LazyMessageResponse';
+import { ChatFileReply } from './ChatFileReply';
 import { Message, MessageContent } from '../ai-elements/messageShell';
 import { warmAiMarkdownRenderer } from './aiMarkdownWarmup';
 import { ToolCall } from '../ai-elements/tool-call';
@@ -71,7 +72,7 @@ import {
   resolveCapabilityId,
 } from '../../infrastructure/ai/harness/permissionGrants';
 import {
-  compactionStatusText,
+  formatCompactionUiText,
   resolveCompactionStatusText,
   type ActiveCompactionUi,
 } from '../../application/state/useAgentCompactionUi';
@@ -411,6 +412,17 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     [messages],
   );
 
+  const compactionBoundary = useMemo(() => {
+    if (!contextCompaction?.summary) return null;
+    const count = Math.trunc(contextCompaction.compactedMessageCount);
+    if (!Number.isFinite(count) || count < 0) return null;
+    for (let index = count; index < messages.length; index += 1) {
+      const message = messages[index];
+      if (message.role === 'user' || message.role === 'assistant') return message;
+    }
+    return null;
+  }, [contextCompaction, messages]);
+
   // "Fork from here" targets: completed assistant responses whose whole
   // prefix is a safe fork boundary (fully resolved tool calls, stored
   // compaction summary still accurate). Hidden entirely while a turn streams.
@@ -504,10 +516,22 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   }
 
   const lastAssistantMessage = displayedMessages.findLast(m => m.role === 'assistant');
-  const showCompactionStatus = Boolean(
-    activeCompaction
-    && activeSessionId
-    && activeCompaction.sessionId === activeSessionId,
+  const compaction = activeCompaction?.sessionId === activeSessionId ? activeCompaction : null;
+  const completed = compaction?.phase === 'completed';
+  const showDividerAtEnd = !compactionBoundary || (completed && !displayedMessages.includes(compactionBoundary));
+  const divider = (contextCompaction?.summary || completed) && (
+    <div
+      key="compaction-boundary"
+      role={completed ? 'status' : 'separator'}
+      aria-label={completed ? undefined : t('ai.chat.contextCompacted')}
+      data-compaction-boundary={contextCompaction?.summary ? 'true' : undefined}
+      data-compaction-status={completed ? 'completed' : undefined}
+      className="flex items-center gap-2 py-1.5 text-[11px] text-muted-foreground/75 select-none"
+    >
+      <div className="h-px flex-1 bg-border/50" />
+      <span>{completed ? formatCompactionUiText(compaction, t) : t('ai.chat.contextCompacted')}</span>
+      <div className="h-px flex-1 bg-border/50" />
+    </div>
   );
 
   const renderPendingToolCallCards = (
@@ -585,7 +609,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
             {t('ai.chat.loadEarlierMessages').replace('{n}', String(hiddenMessageCount))}
           </button>
         )}
-        {displayedMessages.map((message, idx) => {
+        {displayedMessages.flatMap((message, idx) => {
           if (message.role === 'tool') {
             // Group consecutive tool messages into a collapsible section
             // Skip if this is NOT the first in a consecutive run
@@ -739,7 +763,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
           const isLastAssistant = message === lastAssistantMessage;
           const isThisStreaming = isStreaming && isLastAssistant;
 
-          return (
+          const row = (
             <Message
               key={message.id}
               id={chatMessageDomId(message.id)}
@@ -832,9 +856,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
                       : (
                           <React.Profiler {...getAIPanelProfilerProps('AIChatPanel.Markdown')}>
                             <div data-ai-content="markdown">
-                              <LazyMessageResponse isAnimating={!!isThisStreaming}>
-                                {message.content}
-                              </LazyMessageResponse>
+                              <ChatFileReply content={message.content} isAnimating={!!isThisStreaming} />
                             </div>
                           </React.Profiler>
                         )
@@ -916,6 +938,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
               </MessageContent>
             </Message>
           );
+          return message === compactionBoundary ? [divider, row] : row;
         })}
 
         {/* Pending tool calls from the last assistant message — rendered here
@@ -946,6 +969,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
         {!hideToolCalls && Array.from(pendingApprovals.entries())
           .filter(([id, req]) => {
             if (!id.startsWith('mcp_approval_')) return false;
+            if (req.interactionKind === 'plan-review') return false;
             // External MCP approvals render in ExternalMcpApprovalsHost so they
             // remain visible even when the Catty AI panel is closed.
             if (req.chatSessionId === '__external_mcp__') return false;
@@ -976,6 +1000,26 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
               </React.Profiler>
             );
           })}
+
+        {Array.from(pendingApprovals.entries())
+          .filter(([, request]) => request.interactionKind === 'plan-review'
+            && activeSessionId && request.chatSessionId === activeSessionId)
+          .map(([id, request]) => (
+            <section key={id} aria-label={t('ai.planReview.title')} className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3">
+              <h3 className="text-xs font-semibold">{t('ai.planReview.title')}</h3>
+              <div tabIndex={0} className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-muted/50 p-2 text-xs leading-relaxed focus-visible:outline focus-visible:outline-ring">
+                {typeof request.args.plan === 'string' ? request.args.plan : null}
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => handleReject(id)}>
+                  {t('ai.planReview.keepPlanning')}
+                </Button>
+                <Button type="button" size="sm" onClick={() => handleApproveOnce(id)}>
+                  {t('ai.planReview.approveAndImplement')}
+                </Button>
+              </div>
+            </section>
+          ))}
 
         {!hideToolCalls && standaloneCodexApprovals
           .map(({ approvalId, request }) => (
@@ -1013,7 +1057,8 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
             />
           ))}
         {(Array.from(pendingCodebuddyElicitations.values()) as CodebuddyElicitation[])
-          .filter((elicitation) => !activeSessionId || elicitation.chatSessionId === activeSessionId)
+          .filter((elicitation) => elicitation.chatSessionId === activeSessionId
+            || (!activeSessionId && !elicitation.request.source))
           .map((elicitation) => (
             <CodebuddyElicitationCard
               key={`${elicitation.elicitationId}:${elicitation.requestInstanceId ?? 0}`}
@@ -1022,11 +1067,11 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 handleCodebuddyElicitation(elicitation.elicitationId, action, content)}
             />
           ))}
-        {/* Transient compaction status — inline, no banner */}
-        {showCompactionStatus && activeCompaction && (
-          <div className="py-1">
+        {showDividerAtEnd && divider}
+        {compaction && !completed && (
+          <div className="py-1" role="status" data-compaction-status="running">
             <span className="thinking-shimmer text-xs text-muted-foreground">
-              {compactionStatusText(activeCompaction.trigger, t)}
+              {formatCompactionUiText(compaction, t)}
             </span>
           </div>
         )}
@@ -1156,6 +1201,7 @@ function areMessagesEqual(prev: ChatMessageListProps, next: ChatMessageListProps
   if (prev.isStreaming !== next.isStreaming) return false;
   if (prev.onContinue !== next.onContinue) return false;
   if (prev.activeSessionId !== next.activeSessionId) return false;
+  if (prev.activeCompaction !== next.activeCompaction) return false;
   if (prev.notes !== next.notes) return false;
   if (prev.hosts !== next.hosts) return false;
   if (prev.snippets !== next.snippets) return false;

@@ -188,18 +188,22 @@ export function getTextEditorContentStats(content: string): { lineCount: number;
 export function isTextEditorCommandWEnabled({
   hotkeyScheme,
   closeTabBinding,
+  closeTabBindings,
   isMac,
 }: {
   hotkeyScheme: HotkeyScheme;
   closeTabBinding?: KeyBinding;
+  /** Every close-tab binding, including secondary chords added in Settings. */
+  closeTabBindings?: readonly KeyBinding[];
   isMac: boolean;
 }): boolean {
-  if (hotkeyScheme === 'disabled' || !closeTabBinding) return false;
-  return isPrimaryModifierWBinding(
-    hotkeyScheme === 'mac' ? closeTabBinding.mac : closeTabBinding.pc,
+  if (hotkeyScheme === 'disabled') return false;
+  const bindings = closeTabBindings ?? (closeTabBinding ? [closeTabBinding] : []);
+  return bindings.some((binding) => isPrimaryModifierWBinding(
+    hotkeyScheme === 'mac' ? binding.mac : binding.pc,
     matchesKeyBinding,
     isMac,
-  );
+  ));
 }
 
 export const TextEditorPromoteButton: React.FC<{
@@ -265,13 +269,13 @@ const TextEditorPaneInner: React.FC<TextEditorPaneProps> = ({
   const handlePasteRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const readClipboardTextRef = useRef<() => Promise<string | null>>(() => Promise.resolve(null));
 
-  const closeTabBinding = useMemo(
-    () => keyBindings.find((binding) => binding.action === 'closeTab'),
+  const closeTabBindings = useMemo(
+    () => keyBindings.filter((binding) => binding.action === 'closeTab'),
     [keyBindings],
   );
   closeTabCommandWEnabledRef.current = isTextEditorCommandWEnabled({
     hotkeyScheme,
-    closeTabBinding,
+    closeTabBindings,
     isMac: isMacPlatform,
   });
 
@@ -430,17 +434,19 @@ const TextEditorPaneInner: React.FC<TextEditorPaneProps> = ({
   // so Cmd/Ctrl+W works even when focus is inside Monaco (which otherwise
   // swallows the event). Requires an `onRequestClose` prop from the parent.
   const handleDialogKeyDownCapture = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (hotkeyScheme === 'disabled' || !closeTabBinding || !onRequestClose) return;
+    if (hotkeyScheme === 'disabled' || closeTabBindings.length === 0 || !onRequestClose) return;
 
     const isMac = hotkeyScheme === 'mac';
-    const keyStr = isMac ? closeTabBinding.mac : closeTabBinding.pc;
-    if (!matchesKeyBinding(e.nativeEvent, keyStr, isMac)) return;
+    const matchesCloseTab = closeTabBindings.some((binding) => (
+      matchesKeyBinding(e.nativeEvent, isMac ? binding.mac : binding.pc, isMac)
+    ));
+    if (!matchesCloseTab) return;
 
     e.preventDefault();
     e.stopPropagation();
     e.nativeEvent.stopPropagation();
     onRequestClose();
-  }, [closeTabBinding, hotkeyScheme, onRequestClose]);
+  }, [closeTabBindings, hotkeyScheme, onRequestClose]);
 
   // Trigger search dialog
   const handleSearch = useCallback(() => {

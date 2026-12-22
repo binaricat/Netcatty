@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { globalSftpTransferScheduler } from "./globalTransferScheduler";
 import type { TransferTask } from "../../../domain/models";
 import {
   softPauseTransfer,
@@ -171,6 +172,50 @@ test("directory softResume with live walk and no bridge success still rejoins", 
   unregisterTransferWalk("dir-2");
   resetTransferPauseLatchesForTests();
   resetTransferWalkRegistryForTests();
+});
+
+test("a queued file stays parked until explicit resume without reconnecting", async (t) => {
+  const id = "queued-before-admission";
+  const resources = ["host:queued-test"];
+  let freeSlot!: () => void;
+  const blocker = globalSftpTransferScheduler.run("other", "blocker", resources, () => 1,
+    () => new Promise<void>((resolve) => { freeSlot = resolve; }));
+  let starts = 0;
+  const job = globalSftpTransferScheduler.run("panel", id, resources, () => 1, async () => {
+    starts++;
+  });
+  t.after(async () => {
+    freeSlot();
+    globalSftpTransferScheduler.resume(id);
+    await job;
+    resetTransferPauseLatchesForTests();
+  });
+  let ipcCalls = 0;
+  const noStream = async () => {
+    ipcCalls++;
+    return { success: false, reason: "Transfer is no longer active" };
+  };
+  const { host, getTasks } = createHost([makeTask(id, "queued")], () => ({
+    pauseTransfer: noStream,
+    resumeTransfer: noStream,
+  }));
+  assert.equal(await softPauseTransfer(host, id), "paused");
+  assert.equal(await softPauseTransfer(host, id), "paused");
+  freeSlot();
+  await blocker;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(starts, 0);
+  assert.equal(getTasks()[0].status, "paused");
+  assert.equal(getTasks()[0].reconnectRequired, false);
+  assert.equal(isTransferPauseLatched(id), true);
+
+  assert.equal((await softResumeTransfer(host, id)).handled, true);
+  await job;
+  assert.equal(starts, 1);
+  assert.equal(getTasks()[0].status, "queued");
+  assert.equal(getTasks()[0].lifecycleEpoch, undefined);
+  assert.equal(isTransferPauseLatched(id), false);
+  assert.equal(ipcCalls, 0);
 });
 
 test("single-file softPause demotes dead streams instead of painting paused", async () => {

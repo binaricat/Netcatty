@@ -55,6 +55,50 @@
 
 ---
 
+<a name="sponsors"></a>
+# ❤️ Sponsors
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">
+        <img src="docs/assets/sponsors/hualong-card.png" alt="HuaLongAI" width="175" />
+      </a>
+    </td>
+    <td>
+      Thanks to <strong>HuaLongAI</strong> for sponsoring this project!<br />
+      HuaLongAI is a stable, efficient API relay service focused on Codex, DeepSeek, and Claude models: 100% direct from official sources, never diluted, highly available, with average SLA above 99.2%. Billing is transparent, with token-level bills you can verify line by line, and enterprise contracts and invoices are supported.
+      <a href="https://netcatty.hualong-ai.com/" target="_blank">Sign up here for an exclusive $2 free credit</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">
+        <img src="docs/assets/sponsors/zhenapi-card.png" alt="ZhenAPI" width="175" />
+      </a>
+    </td>
+    <td>
+      Thanks to <strong>ZhenAPI</strong> for sponsoring this project!<br />
+      ZhenAPI is an enterprise-grade AI API gateway offering one-stop access to full-strength official Claude, Codex/GPT, Gemini, Grok, and DeepSeek models (up to 93% off GPT and 86% off Claude). It features side-by-side official rate comparison, authentic unmodified responses, zero code/prompt logging, ¥0 charge on errors, non-expiring balance, and corporate invoicing.
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">Sign up here for an exclusive ¥5 free credit (+¥3 community bonus)</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">
+        <img src="docs/assets/sponsors/marucode-card.png" alt="MaruCode Enterprise API" width="175" />
+      </a>
+    </td>
+    <td>
+      Thanks to <strong>MaruCode API</strong> for sponsoring this project!<br />
+      MaruCode is a humble little API service that occasionally does a bit of charity work. With a self-managed account pool, it has been operating for over six months. <strong>No top-up gimmicks or marketing tricks.</strong> MaruCode provides access to mainstream models, including Codex (GPT 6.3 Astra Sol, etc.), Claude (Claude Fable 5.2, Opus 5.5, etc.), and GPT Image 2.6. It <strong>supports the WebSocket protocol</strong> and offers transparent pricing (Codex 0.045x, Claude 0.25x), real-time exchange rates, and model fingerprint detection. Schools, enterprises, studios, and individual developers are all welcome to integrate with our service.
+      <a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">Click here to register</a>
+    </td>
+  </tr>
+</table>
+
+---
+
 <a name="catty-agent"></a>
 # 🔥 Catty Agent — Your IT Ops AI Partner
 
@@ -66,6 +110,8 @@
 - 🚀 **Multi-host orchestration** — coordinate tasks across multiple servers simultaneously
 - 🔥 **Intelligent context awareness** — understands your server environment and provides tailored responses
 - 🚀 **One-click complex operations** — set up clusters, deploy services, and more with simple instructions
+
+To search the web with DeepSeek, open **Settings → AI → Web Search**, enable web search, select **DeepSeek**, and enter your DeepSeek API key. You can use it with your current chat model. [DeepSeek Search API and pricing](https://api-docs.deepseek.com/guides/search/)
 
 ### 🎬 AI in Action
 
@@ -110,6 +156,7 @@ Watch Catty Agent orchestrate a Docker Swarm cluster across two servers in one c
 
 # Contents <!-- omit in toc -->
 
+- [❤️ Sponsors](#sponsors)
 - [🔥 Catty Agent — AI Partner](#catty-agent)
 - [🧩 Plugin System](#plugin-system)
 - [What is Netcatty](#what-is-netcatty)
@@ -164,6 +211,7 @@ If you regularly work with a fleet of servers, Netcatty is built for speed and f
 - **Fast search** — locate hosts and groups quickly
 
 ### 🖥️ Terminal Workspaces
+- Right-click a standalone terminal tab and choose **Convert to Workspace** to keep your running shell as the first pane.
 - **Split panes** — horizontal and vertical splits for multi-tasking
 - **Session management** — run multiple connections side-by-side
 - **Save current screen** — right-click a terminal to save the visible final text, without replaying keystrokes or overwritten output; scroll first to save an earlier screen.
@@ -275,6 +323,7 @@ approved, covered Windows release artifacts will use **Free code signing provide
 See the [code signing policy](CODE_SIGNING_POLICY.md) and
 [privacy policy](PRIVACY.md). Windows releases may remain unsigned until the
 application and integration are complete.
+Windows 11 Smart App Control may block an unsigned installer or update. If Windows reports a block, check its notification and the [release notes](https://github.com/binaricat/Netcatty/releases) before retrying.
 
 > **Windows portable data:** Exit Netcatty, then create a folder named `data` beside `Netcatty.exe` (zip build) or beside the portable launcher. Netcatty will store its profile there on the next launch. Saved passwords and private keys remain protected by the Windows user account that created them, so they must be re-entered after moving the folder to another computer or Windows account.
 
