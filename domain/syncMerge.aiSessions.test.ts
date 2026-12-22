@@ -20,6 +20,11 @@ test("handoff and its note follow summary edits, not unrelated message timestamp
       assert.deepEqual(mergeAiSessionLists([left], [right])[0].handoffSummary, summary);
     }
   }
+  const newer = { ...b, handoffSummary: { ...summary, createdAt: 40, content: 'new draft', noteId: undefined } };
+  for (const [left, right] of [[a, newer], [newer, a]]) {
+    const result = mergeAiSessionLists([left], [right], [b])[0];
+    assert.deepEqual(result.handoffSummary, { ...newer.handoffSummary, noteId: summary.noteId });
+  }
   const reset = { ...b, updatedAt: 10, historyReset: { at: 60, id: "reset" } };
   assert.equal(mergeAiSessionLists([a], [reset])[0].handoffSummary, undefined);
   assert.equal(mergeAiSessionLists([a], [b], [a])[0].handoffSummary, undefined);
