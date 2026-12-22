@@ -11,6 +11,7 @@ import {
   generateSessionHandoffSummary,
 } from '../../infrastructure/ai/sessionHandoff';
 import { getNotesActions, getNotesSnapshot } from './notesStore';
+import { latestAISessionsSnapshot } from './aiStateSnapshots';
 
 export type HandoffActionMode = 'new-chat' | 'save-note';
 
@@ -34,6 +35,7 @@ export interface RunSessionHandoffDeps {
   getComposerText: () => string;
   getComposerDraftTokens?: () => readonly string[];
   isStillOnSourceSession: () => boolean;
+  getLatestSession?: (id: string) => AISession | undefined;
   updateSessionHandoffSummary?: (sessionId: string, summary: AISessionHandoffSummary) => void;
   applyHandoffDraft: (draft: AIDraft) => void;
   generateSummaryImpl?: typeof generateSessionHandoffSummary;
@@ -135,7 +137,11 @@ export async function runSessionHandoff(
     language: resolvedLocale,
   });
   const timestamp = now();
-  let linkedNoteId = session.handoffSummary?.noteId;
+  // Retained panels can finish generation for the same session in either
+  // order. Read the shared link immediately before the synchronous note write.
+  const latest = deps.getLatestSession ? deps.getLatestSession(session.id) : session;
+  if (!latest || latest.id !== session.id) return { status: 'skipped' };
+  let linkedNoteId = latest.handoffSummary?.noteId;
   let linkedNoteTitle: string | undefined;
 
   if (mode === 'save-note') {
@@ -274,6 +280,9 @@ export function useSessionHandoff(options: UseSessionHandoffOptions) {
         resolvedLocale,
         getComposerText,
         getComposerDraftTokens,
+        getLatestSession: id => latestAISessionsSnapshot === null
+          ? session
+          : latestAISessionsSnapshot.find(item => item.id === id),
         isStillOnSourceSession: () => (
           sendEpochRef.current === sourceEpoch
           && isHandoffSourceSessionUnchanged(

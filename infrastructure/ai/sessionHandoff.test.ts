@@ -192,6 +192,16 @@ test('generateSessionHandoffSummary rethrows AbortError when signal is aborted',
   );
 });
 
+test('handoff metadata cannot put redacted title credentials back into a draft', () => {
+  const draft = formatHandoffDraftPrompt({
+    sourceSessionTitle: 'S3 password=exampleSessionSecret',
+    noteTitle: 'API password=exampleNoteSecret',
+    summary: 'Continue the investigation',
+  });
+  assert.doesNotMatch(draft, /exampleSessionSecret|exampleNoteSecret/);
+  assert.match(draft, /Continue the investigation/);
+});
+
 test('formatHandoffDraftPrompt and buildHandoffVaultNote preserve session and note linkage', () => {
   const session = makeSession();
   const note = buildHandoffVaultNote({

@@ -24,6 +24,37 @@ function makeSession(): AISession {
   };
 }
 
+test('overlapping handoffs re-read the source link before saving the generated note', async () => {
+  let current = makeSession();
+  let notes: VaultNote[] = [];
+  const releases: Array<() => void> = [];
+  const save = (content: string) => runSessionHandoff({
+    session: current, mode: 'save-note', currentAgentId: 'codex', effectiveActiveModelId: '',
+    providers: [], getComposerText: () => '', isStillOnSourceSession: () => true,
+    getLatestSession: () => current,
+    applyHandoffDraft: () => {},
+    updateSessionHandoffSummary: (_, handoffSummary) => { current = { ...current, handoffSummary }; },
+    generateSummaryImpl: async () => {
+      await new Promise<void>(resolve => { releases.push(resolve); });
+      return { content, source: 'local' };
+    },
+    getNotesSnapshotImpl: () => ({ notes, noteGroups: [] }),
+    getNotesActionsImpl: () => ({
+      updateNotes: next => { notes = next; return true; },
+      updateNoteGroups: () => {},
+    }),
+  });
+  const first = save('first');
+  const second = save('second');
+  releases[0]();
+  await first;
+  releases[1]();
+  await second;
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].id, current.handoffSummary?.noteId);
+  assert.match(notes[0].content, /second/);
+});
+
 test('runSessionHandoff aborts note linking when updateNotes returns false', async () => {
   const persistedSummaries: Array<{ sessionId: string; summary: AISessionHandoffSummary }> = [];
   const appliedDrafts: AIDraft[] = [];

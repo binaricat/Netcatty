@@ -229,7 +229,7 @@ export function buildLocalHandoffSummary(
     }
   }
 
-  const title = (session.title || '').trim();
+  const title = redactSecretsForModel((session.title || '').trim());
   const goalText = userTexts[0] ? truncateText(userTexts[0], 500) : (title || 'Continue previous task');
   const goalSection = `### Goal\n${goalText}`;
   const nextStepsSection = '### Next Steps\n- Review the context above and continue from the latest state.';
@@ -498,10 +498,10 @@ export function formatHandoffDraftPrompt(input: {
 }): string {
   const headerParts: string[] = [];
   if (input.sourceSessionTitle?.trim()) {
-    headerParts.push(`From session: "${input.sourceSessionTitle.trim()}"`);
+    headerParts.push(`From session: "${redactSecretsForModel(input.sourceSessionTitle.trim())}"`);
   }
   if (input.noteTitle?.trim()) {
-    headerParts.push(`Saved note: "${input.noteTitle.trim()}"`);
+    headerParts.push(`Saved note: "${redactSecretsForModel(input.noteTitle.trim())}"`);
   }
   const metaLine = headerParts.length > 0 ? `(${headerParts.join(' · ')})\n\n` : '';
   return [
