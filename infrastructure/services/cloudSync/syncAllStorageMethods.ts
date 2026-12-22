@@ -74,26 +74,36 @@ function remoteCoversSyncDeletions(outgoing: SyncPayload, remote: SyncPayload): 
   );
 }
 
+// A v3 core without its shards is not an empty chat history. Always
+// materialize it before comparison, shrink detection or a legacy merge.
+async function readProviderPayload(
+  manager: any,
+  provider: CloudProvider,
+  file: SyncedFile,
+  generation?: number,
+  adapter?: CloudAdapter,
+  localSessions?: SyncPayload['aiSessions'],
+): Promise<SyncPayload> {
+  assertSyncSecurityGeneration(manager, generation);
+  const payload = await EncryptionService.decryptPayload(file, manager.masterPassword);
+  assertSyncSecurityGeneration(manager, generation);
+  if (!payload.aiSessionShards) return payload;
+  const source = adapter ?? await manager.getConnectedAdapter(provider);
+  assertSyncSecurityGeneration(manager, generation);
+  const hydrated = await hydrateShardedSyncPayload({
+    adapter: source, payload, localSessions, masterPassword: manager.masterPassword,
+    assertSecurityGeneration: () => assertSyncSecurityGeneration(manager, generation),
+  });
+  assertSyncSecurityGeneration(manager, generation);
+  return hydrated.payload;
+}
+
 async function downloadRemoteForSyncAllImpl(this: any,
   provider: CloudProvider,
   remoteFile: SyncedFile,
   syncSecurityGeneration?: number,
 ): Promise<SyncResult> {
-  assertSyncSecurityGeneration(this, syncSecurityGeneration);
-  const rawPayload = await EncryptionService.decryptPayload(remoteFile, this.masterPassword);
-  assertSyncSecurityGeneration(this, syncSecurityGeneration);
-  let hydratedPayload = rawPayload;
-  if (rawPayload.aiSessionShards) {
-    const adapter = await this.getConnectedAdapter(provider);
-    assertSyncSecurityGeneration(this, syncSecurityGeneration);
-    const hydrated = await hydrateShardedSyncPayload({
-      adapter,
-      payload: rawPayload,
-      masterPassword: this.masterPassword,
-      assertSecurityGeneration: () => assertSyncSecurityGeneration(this, syncSecurityGeneration),
-    });
-    hydratedPayload = hydrated.payload;
-  }
+  const hydratedPayload = await readProviderPayload(this, provider, remoteFile, syncSecurityGeneration);
   const payload = stripSyncPayloadEncryptedCredentials(hydratedPayload);
   assertSyncSecurityGeneration(this, syncSecurityGeneration);
   this.updateProviderStatus(provider, 'connected');
@@ -294,9 +304,8 @@ export async function tryAcceptIdenticalRemoteImpl(this: any,
     let checkedRemotePayload: SyncPayload | null = null;
     try {
       assertSyncSecurityGeneration(this, syncSecurityGeneration);
-      checkedRemotePayload = await EncryptionService.decryptPayload(
-        checkedRemoteFile,
-        this.masterPassword,
+      checkedRemotePayload = await readProviderPayload(
+        this, provider, checkedRemoteFile, syncSecurityGeneration, adapter, payload.aiSessions,
       );
       assertSyncSecurityGeneration(this, syncSecurityGeneration);
     } catch {
@@ -555,7 +564,7 @@ export async function syncAllProvidersImpl(this: any,
         if (entry.error || !entry.check?.remoteFile) continue;
         try {
           assertConvergentSyncWriteCompatible(entry.check.remoteFile.meta, payload);
-          const remote = await EncryptionService.decryptPayload(entry.check.remoteFile, this.masterPassword);
+          const remote = await readProviderPayload(this, entry.provider, entry.check.remoteFile, syncSecurityGeneration, entry.adapter);
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           if (remote.aiSessions !== undefined) {
             remoteSessions = mergeAiSessionLists(remoteSessions, remote.aiSessions);
@@ -686,9 +695,8 @@ export async function syncAllProvidersImpl(this: any,
           let merged = payload;
           for (const c of conflicts) {
             const providerBase = await this.loadSyncBase(c.provider as CloudProvider);
-            const remoteRaw = await EncryptionService.decryptPayload(
-              c.check!.remoteFile!,
-              this.masterPassword,
+            const remoteRaw = await readProviderPayload(
+              this, c.provider, c.check!.remoteFile!, syncSecurityGeneration, c.adapter,
             );
             const localHealed = healPoisonedSecretsForMerge(merged, remoteRaw, providerBase);
             const remotePayload = healPoisonedSecretsForMerge(
@@ -727,7 +735,7 @@ export async function syncAllProvidersImpl(this: any,
           try {
             assertSyncSecurityGeneration(this, syncSecurityGeneration);
             const base = await this.loadSyncBase(provider as CloudProvider);
-            const remotePayload = await EncryptionService.decryptPayload(remoteFile, this.masterPassword);
+            const remotePayload = await readProviderPayload(this, provider, remoteFile, syncSecurityGeneration);
             assertSyncSecurityGeneration(this, syncSecurityGeneration);
             conflictSummary = summarizeSyncChanges(
               base,
@@ -812,10 +820,7 @@ export async function syncAllProvidersImpl(this: any,
         if (remoteFile) {
           assertSyncSecurityGeneration(this, syncSecurityGeneration);
           try {
-            providerRemoteRef = await EncryptionService.decryptPayload(
-              remoteFile,
-              this.masterPassword,
-            );
+            providerRemoteRef = await readProviderPayload(this, provider, remoteFile, syncSecurityGeneration, entry?.adapter, payload.aiSessions);
           } catch {
             providerRemoteRef = null;
           }
@@ -970,10 +975,7 @@ export async function syncAllProvidersImpl(this: any,
           if (remoteFile) {
             assertSyncSecurityGeneration(this, syncSecurityGeneration);
             try {
-              providerRemoteRef = await EncryptionService.decryptPayload(
-                remoteFile,
-                this.masterPassword,
-              );
+              providerRemoteRef = await readProviderPayload(this, provider, remoteFile, syncSecurityGeneration, entry?.adapter, payload.aiSessions);
             } catch {
               providerRemoteRef = null;
             }

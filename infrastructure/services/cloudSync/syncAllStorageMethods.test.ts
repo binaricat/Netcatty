@@ -79,6 +79,57 @@ function remoteFile(provider: CloudProvider, version: number, updatedAt: number)
   };
 }
 
+test('legacy smart merge hydrates v3 chats before merge and equality without downgrading the remote', async () => {
+  const { prepareShardedSyncPayload } = await import('./shardedAiSessionSync.ts');
+  const { createConvergentSyncStateFromPayload, withConvergentSyncEnvelope } = await import('../../../domain/convergentSync/index.ts');
+  const shards = new Map<string, SyncedFile>();
+  let gets = 0;
+  let uploads = 0;
+  const adapter = {
+    shardExists: async (key: string) => shards.has(key),
+    putShard: async (key: string, file: SyncedFile) => { shards.set(key, file); },
+    getShard: async (key: string) => { gets++; return shards.get(key) ?? null; },
+  };
+  const local = { ...payload('kept'), aiSessions: [] };
+  const state = createConvergentSyncStateFromPayload(local, 'seed', 1000);
+  const chat = { id: 'chat', title: 'Cloud', agentId: 'catty', scope: { type: 'global' as const },
+    messages: [{ id: 'msg', role: 'user' as const, content: 'cloud-only', timestamp: 1 }], createdAt: 1, updatedAt: 2 };
+  const prepared = await prepareShardedSyncPayload({
+    adapter: adapter as never, payload: withConvergentSyncEnvelope(state, { syncedAt: 1000, aiSessions: [chat] }),
+    deviceId: 'seed', deviceName: 'Remote', masterPassword: 'pw', appVersion: '1.2.2',
+  });
+  const file = await EncryptionService.encryptPayload(prepared.outgoingPayload, 'pw', 'seed', 'Remote', '1.2.2');
+  assert.equal(file.meta.syncSchemaVersion, 3);
+  let saved: SyncPayload | undefined;
+  const subject = {
+    masterPassword: 'pw', adapters: new Map(), providerDecryptSeq: { s3: 0 },
+    state: {
+      securityState: 'UNLOCKED', providers: { s3: { status: 'connected' } },
+      syncStrategy: 'smartMerge', syncState: 'IDLE', lastError: null,
+      localVersion: 0, deviceId: 'local', deviceName: 'Local',
+    },
+    getConnectedAdapter: async () => adapter,
+    checkProviderConflict: async () => ({ conflict: true, remoteFile: file }),
+    loadSyncBase: async () => null, saveSyncBase: async (base: SyncPayload) => { saved = base; },
+    saveSyncAnchor: async () => {}, saveProviderConnection: async () => {},
+    saveSyncConfig: () => {}, notifyStateChange: () => {}, updateProviderStatus: () => {},
+    emit: () => {}, exitBlockedState: () => {}, addSyncHistoryEntry: () => {},
+    uploadToProvider: async () => { uploads++; throw new Error('unexpected legacy write'); },
+  };
+  const result = (await syncAllProvidersImpl.call(subject, local)).get('s3')!;
+  assert.equal(result.success, true, result.error);
+  assert.ok(gets > 0);
+  assert.equal(result.mergedPayload?.aiSessions?.[0].messages[0].content, 'cloud-only');
+  assert.equal(saved?.aiSessions?.[0].id, 'chat');
+  assert.equal(uploads, 0);
+  shards.clear();
+  saved = undefined;
+  const missing = (await syncAllProvidersImpl.call(subject, local)).get('s3')!;
+  assert.equal(missing.success, false);
+  assert.equal(saved, undefined);
+  assert.equal(uploads, 0);
+});
+
 for (const syncAll of [false, true]) {
   test(`${syncAll ? 'all providers' : 'one provider'} preserves a smaller restored vault against a current remote without a base`, async () => {
     const originalDecrypt = EncryptionService.decryptPayload;
