@@ -180,7 +180,9 @@ function extractToolActionSummary(message: ChatMessage): string[] {
     } else {
       rawEntry = `${outcomePrefix}${name}`;
     }
-    items.push(redactSecretsForModel(rawEntry));
+    const target = typeof args.sessionId === 'string' ? args.sessionId.trim().replace(/\s+/g, ' ') : '';
+    const prefix = target ? `[session: ${truncateText(redactSecretsForModel(target), 96)}] ` : '';
+    items.push(prefix + redactSecretsForModel(rawEntry));
   }
   for (const activity of message.agentActivities ?? []) {
     const label = typeof activity?.label === 'string' ? activity.label.trim() : '';

@@ -73,6 +73,12 @@ test('buildLocalHandoffSummary and LLM transcript redact tool secrets and mark d
         content: 'Attempted API check and cleanup.',
         toolCalls: [
           {
+            id: 'target-a', name: 'terminal_execute', arguments: { sessionId: 'ssh-alpha', command: 'pwd' },
+          },
+          {
+            id: 'target-b', name: 'terminal_execute', arguments: { sessionId: 'ssh-beta', command: 'pwd' },
+          },
+          {
             id: 'tc-secret',
             name: 'terminal_execute',
             arguments: { command: `curl -H "Authorization: Bearer ${secretToken}" https://api.example.com` },
@@ -94,6 +100,8 @@ test('buildLocalHandoffSummary and LLM transcript redact tool secrets and mark d
 
   const localSummary = buildLocalHandoffSummary(session);
   assert.doesNotMatch(localSummary, new RegExp(secretToken));
+  assert.match(localSummary, /ssh-alpha.*pwd/);
+  assert.match(localSummary, /ssh-beta.*pwd/);
   assert.match(localSummary, /\[denied\] `rm -rf \/tmp\/old-logs`/);
 
   const config: ProviderConfig = {
@@ -115,6 +123,8 @@ test('buildLocalHandoffSummary and LLM transcript redact tool secrets and mark d
     privacyBridge: undefined,
   });
   assert.doesNotMatch(capturedPrompt, new RegExp(secretToken));
+  assert.match(capturedPrompt, /ssh-alpha.*pwd/);
+  assert.match(capturedPrompt, /ssh-beta.*pwd/);
   assert.match(capturedPrompt, /\[denied\] `rm -rf \/tmp\/old-logs`/);
 });
 

@@ -373,6 +373,7 @@ function stripAttachmentBlobs(attachments: unknown[]): unknown[] {
  */
 type MergeableAiMessage = { id?: string; timestamp?: number; updatedAt?: number; content?: string };
 type MergeableAiSession = {
+  handoffSummary?: { content: string; createdAt: number; source: string; noteId?: string };
   id: string;
   updatedAt?: number;
   title?: string;
@@ -726,6 +727,22 @@ function mergeAiSessionPair<T extends MergeableAiSession>(
     contextCompaction?: { compactedMessageCount: number };
     workspaceNameSnapshot?: string;
   };
+  // Conversation activity and handoff edits have independent clocks. Never
+  // resurrect a summary from a discarded generation or a three-way removal.
+  const summaries = historySource ? [historySource.handoffSummary] : [a.handoffSummary, b.handoffSummary];
+  const removedAt = !historySource && summaries.includes(undefined) ? base?.handoffSummary?.createdAt : undefined;
+  const [handoff] = summaries
+    .filter((item): item is NonNullable<typeof item> => !!item)
+    .filter(item => removedAt === undefined || item.createdAt > removedAt)
+    .sort((left, right) => {
+      const order = right.createdAt - left.createdAt || Number(!!right.noteId) - Number(!!left.noteId);
+      if (order) return order;
+      const l = JSON.stringify([left.content, left.source, left.noteId]);
+      const r = JSON.stringify([right.content, right.source, right.noteId]);
+      return l < r ? -1 : l === r ? 0 : 1;
+    });
+  if (handoff) merged.handoffSummary = handoff;
+  else delete merged.handoffSummary;
   if (titleSource.title !== undefined) merged.title = titleSource.title;
   if (titleUpdatedAt !== undefined) merged.titleUpdatedAt = titleUpdatedAt;
   else delete merged.titleUpdatedAt;

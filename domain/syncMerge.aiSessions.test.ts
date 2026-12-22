@@ -9,6 +9,22 @@ import { withSyncReliabilityMeta } from './syncReliability';
 
 type Session = NonNullable<SyncPayload["aiSessions"]>[number];
 
+test("handoff and its note follow summary edits, not unrelated message timestamps", () => {
+  const summary = { content: "latest", createdAt: 30, source: "local", noteId: "note-1" };
+  type Copy = { id: string; updatedAt: number; messages: []; handoffSummary?: Omit<typeof summary, "noteId"> & { noteId?: string } };
+  const a: Copy = { id: "s", updatedAt: 31, messages: [], handoffSummary: summary };
+  const b: Copy = { ...a, updatedAt: 50, handoffSummary: undefined };
+  for (const remote of [b, { ...b, handoffSummary: { ...summary, content: "older", createdAt: 20 } },
+    { ...b, handoffSummary: { ...summary, noteId: undefined } }]) {
+    for (const [left, right] of [[a, remote], [remote, a]]) {
+      assert.deepEqual(mergeAiSessionLists([left], [right])[0].handoffSummary, summary);
+    }
+  }
+  const reset = { ...b, updatedAt: 10, historyReset: { at: 60, id: "reset" } };
+  assert.equal(mergeAiSessionLists([a], [reset])[0].handoffSummary, undefined);
+  assert.equal(mergeAiSessionLists([a], [b], [a])[0].handoffSummary, undefined);
+});
+
 function payload(overrides: Partial<SyncPayload> = {}): SyncPayload {
   return {
     hosts: [],
