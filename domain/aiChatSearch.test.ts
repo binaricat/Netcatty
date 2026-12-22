@@ -2,10 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   findChatDialogueMatches,
+  normalizeMarkdownForSearch,
   resolveActiveChatSearchIndex,
   stepChatSearchIndex,
 } from './aiChatSearch';
 import type { ChatMessage } from '../infrastructure/ai/types';
+
+test('distinct unmatched backtick lengths remain literal and do not mask later code', () => {
+  const input = Array.from({ length: 1000 }, (_, i) => 'a' + '`'.repeat(i + 2)).join(' ');
+  assert.equal(normalizeMarkdownForSearch(input + ' then `__x__`'), input + ' then __x__');
+});
 
 function makeMsg(overrides: Partial<ChatMessage> & Pick<ChatMessage, 'id' | 'role' | 'content'>): ChatMessage {
   return {

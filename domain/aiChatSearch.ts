@@ -134,6 +134,15 @@ function normalizeMarkdownProse(prose: string): string {
   const codeSpans: string[] = [];
 
   // Extract CommonMark inline code spans linearly (`code`, ``code``, etc.).
+  // Index candidate closers once. Each cursor only advances, including
+  // when many distinct delimiter lengths have no closing run.
+  const runs = new Map<number, { offsets: number[]; cursor: number }>();
+  for (const match of prose.matchAll(/`+/g)) {
+    const size = match[0].length;
+    const group = runs.get(size);
+    if (group) group.offsets.push(match.index);
+    else runs.set(size, { offsets: [match.index], cursor: 0 });
+  }
   const maskedParts: string[] = [];
   let i = 0;
   const len = prose.length;
@@ -149,24 +158,10 @@ function normalizeMarkdownProse(prose: string): string {
         tickCount += 1;
       }
       const contentStart = i + tickCount;
-      let closePos = -1;
-      let j = contentStart;
-      while (j < len) {
-        if (prose[j] === '`') {
-          let run = 0;
-          while (j + run < len && prose[j + run] === '`') {
-            run += 1;
-          }
-          if (run === tickCount) {
-            closePos = j;
-            break;
-          }
-          j += run;
-          continue;
-        }
-        j += 1;
-      }
-      if (closePos !== -1) {
+      const group = runs.get(tickCount);
+      while (group && group.offsets[group.cursor] < contentStart) group.cursor++;
+      const closePos = group?.offsets[group.cursor];
+      if (closePos !== undefined) {
         let code = prose.slice(contentStart, closePos);
         // CommonMark: strip one leading & trailing space if both present and
         // the span is not entirely spaces.

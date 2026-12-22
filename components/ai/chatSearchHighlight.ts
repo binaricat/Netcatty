@@ -8,6 +8,8 @@
  * blocks, tool call cards, and agent activity strips.
  */
 
+import { splitChatTextFileOffers } from '../../domain/chatTextFileOffers';
+
 export const CHAT_SEARCH_HIGHLIGHT_NAME = 'netcatty-chat-search';
 export const CHAT_SEARCH_ACTIVE_HIGHLIGHT_NAME = 'netcatty-chat-search-active';
 export const MAX_CHAT_SEARCH_DOM_RANGES = 2_000;
@@ -127,7 +129,7 @@ export function collectBodyTextRanges(
   const walker = doc.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;
-      if (parent?.closest('[data-chat-text-file], [data-streamdown="code-block-header"], [data-streamdown="code-block-actions"]')) {
+      if (parent?.closest('[data-chat-text-file], [data-streamdown="code-block"][data-language="netcatty-file"], [data-streamdown="code-block-header"], [data-streamdown="code-block-actions"]')) {
         return NodeFilter.FILTER_REJECT;
       }
       return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
@@ -137,7 +139,10 @@ export function collectBodyTextRanges(
   let current = walker.nextNode();
   while (current) {
     const textNode = current as Text;
-    const value = textNode.nodeValue ?? '';
+    const raw = textNode.nodeValue ?? '';
+    const value = raw.includes('netcatty-file') && textNode.parentElement?.closest('[data-chat-markdown-fallback]')
+      ? splitChatTextFileOffers(raw, { omitFileBlocks: true, preserveOffsets: true }).markdown
+      : raw;
     if (value.length > 0) {
       const start = combined.length;
       combined += value;

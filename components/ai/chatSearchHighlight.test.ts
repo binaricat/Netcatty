@@ -19,7 +19,11 @@ test('dialogue ranges skip generated code headers and actions', (t) => {
     parentElement: { closest: (selector: string) => selector.includes(`[data-streamdown="${part}"]`) ? {} : null },
   });
   const code = makeNode('bash -lc true', 'code-block-body');
-  const nodes = [makeNode('bash', 'code-block-header'), makeNode('bash', 'code-block-actions'), code];
+  const streamingOffer = {
+    nodeValue: 'bash',
+    parentElement: { closest: (selector: string) => selector.includes('[data-streamdown="code-block"][data-language="netcatty-file"]') ? {} : null },
+  };
+  const nodes = [makeNode('bash', 'code-block-header'), makeNode('bash', 'code-block-actions'), streamingOffer, code];
   const body = {
     ownerDocument: {
       createTreeWalker: (_root: unknown, _what: unknown, filter: { acceptNode(node: unknown): number }) => {
@@ -35,6 +39,15 @@ test('dialogue ranges skip generated code headers and actions', (t) => {
   const ranges = collectBodyTextRanges(body, 'bash', false);
   assert.equal(ranges.length, 1);
   assert.equal(ranges[0].startContainer, code);
+  const raw = '```netcatty-file\n{"content":"bash"}\n```\nrun bash';
+  const fallback = {
+    nodeValue: raw,
+    parentElement: { closest: (selector: string) => selector.includes('[data-chat-markdown-fallback]') ? {} : null },
+  };
+  nodes.splice(0, nodes.length, fallback);
+  const plain = collectBodyTextRanges(body, 'bash', false);
+  assert.equal(plain.length, 1);
+  assert.equal(plain[0].startOffset, raw.lastIndexOf('bash'));
 });
 
 interface FakeRange {
