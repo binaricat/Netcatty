@@ -491,6 +491,13 @@ function normalizeConfiguredCommandPath(command, normalizeCliPathForPlatform, { 
   return normalized;
 }
 
+class CodebuddyEntryError extends Error {
+  constructor(cliPath) {
+    super(`Cannot resolve CodeBuddy CLI entry from: ${cliPath}. Check the installation or select its executable.`);
+    this.cliPath = cliPath;
+  }
+}
+
 function resolveConfiguredSdkPath({
   backendKey, configuredPath, realpath,
   resolveClaudeCodeExecutableForSdk,
@@ -505,7 +512,9 @@ function resolveConfiguredSdkPath({
     return resolveCodexExecutableForSdk(realPath) || undefined;
   }
   if (backendKey === "codebuddy" && typeof resolveCodebuddyExecutableForSdk === "function") {
-    return resolveCodebuddyExecutableForSdk(realPath) || undefined;
+    const executable = resolveCodebuddyExecutableForSdk(realPath);
+    if (!executable) throw new CodebuddyEntryError(configuredPath);
+    return executable;
   }
   return realPath;
 }
@@ -548,12 +557,13 @@ function resolveSdkBackendBinPath({
     const realPath = resolveRealCliPath(rawPath, realpath);
     // On Windows the discovered path is an npm shim (codebuddy.cmd/.ps1) that the
     // Agent SDK can't run through `node`; resolve it to the package's JS entry so
-    // it launches like on macOS/Linux. A null result means the shim is unrunnable
-    // and unresolvable, so fall back to the SDK's bundled CLI.
+    // it launches like on macOS/Linux. Packaged Netcatty excludes the SDK's
+    // bundled CLI, so an unresolvable shim must be reported instead of falling back.
     const sdkPath = typeof resolveCodebuddyExecutableForSdk === "function"
       ? resolveCodebuddyExecutableForSdk(realPath)
       : realPath;
-    return sdkPath || undefined;
+    if (!sdkPath) throw new CodebuddyEntryError(rawPath);
+    return sdkPath;
   }
   if (backendKey === "opencode") {
     const configuredEnvPath = normalizeOptionalEnvPath(env?.OPENCODE_BIN);
@@ -1252,36 +1262,32 @@ function registerSdkStreamHandlers(ctx) {
             configuredPathError = err;
           }
         }
-        const explicitBinPath = resolveSdkBackendBinPath({
-          backendKey,
-          configuredCommand: agentCommand,
-          shellEnv,
-          env,
-          resolveCliFromPath,
-          normalizeCliPathForPlatform,
-          resolveSdkBinPath,
-          resolveClaudeCodeExecutableForSdk,
-          resolveCodexExecutableForSdk,
-          resolveCodebuddyExecutableForSdk,
-          allowPathProbe: false,
-          validateConfiguredPath: false,
-        });
-        const binPath = cacheOnly || configuredPathError
-          ? explicitBinPath
-          : resolveSdkBackendBinPath({
-            backendKey,
-            configuredCommand: agentCommand,
-            shellEnv,
-            env,
-            resolveCliFromPath,
-            normalizeCliPathForPlatform,
-            resolveSdkBinPath,
-            resolveClaudeCodeExecutableForSdk,
-            resolveCodexExecutableForSdk,
-            resolveCodebuddyExecutableForSdk,
-            allowPathProbe: true,
-            validateConfiguredPath: true,
-          });
+        const resolveCatalogBinPath = (probe) => {
+          try {
+            return resolveSdkBackendBinPath({
+              backendKey,
+              configuredCommand: agentCommand,
+              shellEnv,
+              env,
+              resolveCliFromPath,
+              normalizeCliPathForPlatform,
+              resolveSdkBinPath,
+              resolveClaudeCodeExecutableForSdk,
+              resolveCodexExecutableForSdk,
+              resolveCodebuddyExecutableForSdk,
+              allowPathProbe: probe,
+              validateConfiguredPath: probe,
+            });
+          } catch (err) {
+            if (!(err instanceof CodebuddyEntryError)) throw err;
+            // Keep the shim identity for cache lookup. Only a live probe can
+            // reject the launch, after trying the persisted catalog alias.
+            if (probe) configuredPathError = err;
+            return err.cliPath;
+          }
+        };
+        const explicitBinPath = resolveCatalogBinPath(false);
+        const binPath = cacheOnly || configuredPathError ? explicitBinPath : resolveCatalogBinPath(true);
         const codexRuntime = backendKey === "codex" && requestedCodexRuntime === "app-server"
           ? "app-server"
           : "sdk";

@@ -7,7 +7,7 @@ import type {
   SessionOptions,
 } from '@tencent-ai/agent-sdk';
 
-test('CodeBuddy SDK Options and SessionOptions support elicitation handlers', async () => {
+test('CodeBuddy SDK query and V2 options support elicitation and strict MCP config', async () => {
   const calls: string[] = [];
   const handler: ElicitationHandler = {
     async create(_request, _options) {
@@ -18,8 +18,8 @@ test('CodeBuddy SDK Options and SessionOptions support elicitation handlers', as
       calls.push('complete');
     },
   };
-  const queryOptions = { elicitation: handler } satisfies Options;
-  const sessionOptions = { elicitation: handler } satisfies SessionOptions;
+  const queryOptions = { elicitation: handler, strictMcpConfig: true } satisfies Options;
+  const sessionOptions = { elicitation: handler, strictMcpConfig: true } satisfies SessionOptions;
   const request: ElicitationCreateRequest = {
     sessionId: 'contract-session',
     mode: 'form',
