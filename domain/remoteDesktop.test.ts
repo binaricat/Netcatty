@@ -295,6 +295,55 @@ test('resolveRemoteDesktopConnectionSpec resolves standalone and companion crede
   assert.equal(companionRdpSpec.needsPasswordPrompt, false);
 });
 
+for (const protocol of ['rdp', 'vnc'] as const) {
+  for (const credentialPath of ['standalone', 'companion', 'host'] as const) {
+    test(`${protocol} uses identity password regardless of SSH auth method (${credentialPath})`, () => {
+      const identity: Identity = {
+        id: 'desktop-identity',
+        label: 'Desktop and SSH',
+        username: 'alice',
+        domain: 'ACME',
+        authMethod: 'key',
+        keyId: 'ssh-key',
+        password: 'desktop-password',
+        created: 1,
+      };
+      const host: Host = {
+        id: 'desktop-host',
+        label: 'Desktop',
+        hostname: 'desktop.example.com',
+        tags: [],
+        os: 'windows',
+        protocol: credentialPath === 'standalone' ? protocol : 'ssh',
+        username: 'host-user',
+        password: 'host-password',
+        identityId: credentialPath === 'companion' ? undefined : identity.id,
+        [protocol === 'rdp' ? 'rdpConfig' : 'vncConfig']: {
+          enabled: true,
+          identityId: credentialPath === 'companion' ? identity.id : undefined,
+          useHostCredentials: credentialPath === 'host',
+        },
+      };
+
+      for (const authMethod of ['password', 'key', 'certificate'] as const) {
+        const spec = resolveRemoteDesktopConnectionSpec(host, protocol, [{ ...identity, authMethod }]);
+        assert.equal(spec.password, identity.password);
+        assert.equal(spec.username, identity.username);
+        assert.equal(spec.domain, protocol === 'rdp' ? identity.domain : '');
+        assert.equal(spec.identityId, identity.id);
+        assert.equal(spec.credentialSource, 'identity');
+        assert.equal(spec.needsPasswordPrompt, false);
+
+        const keyOnlySpec = resolveRemoteDesktopConnectionSpec(host, protocol, [{
+          ...identity, authMethod, password: undefined,
+        }]);
+        assert.equal(keyOnlySpec.password, undefined);
+        assert.equal(keyOnlySpec.needsPasswordPrompt, true);
+      }
+    });
+  }
+}
+
 test('sanitizeRdpConfig preserves portable multiMonitorMode and strips local path fields', () => {
   const sanitized = sanitizeRdpConfig({
     multiMonitorMode: 'dual',

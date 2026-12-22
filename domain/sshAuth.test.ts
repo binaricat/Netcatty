@@ -433,6 +433,29 @@ test("resolveHostAuth respects password auth over stale key selections", () => {
   assert.equal(resolved.keyId, undefined);
 });
 
+test("resolveHostAuth preserves SSH key auth for an identity with both password and key", () => {
+  const identity: Identity = {
+    id: "identity-key-password",
+    label: "SSH and desktop",
+    username: "alice",
+    authMethod: "key",
+    keyId: referenceKey.id,
+    password: "desktop-password",
+    created: 1,
+  };
+  const resolved = resolveHostAuth({
+    host: { ...autofillBaseHost, protocol: "ssh", identityId: identity.id, authMethod: "password" },
+    keys: [referenceKey],
+    identities: [identity],
+  });
+
+  assert.equal(resolved.authMethod, "key");
+  assert.equal(resolved.keyId, referenceKey.id);
+  assert.equal(resolved.key, referenceKey);
+  assert.equal(resolved.username, identity.username);
+  assert.equal(resolved.password, identity.password);
+});
+
 test("resolveHostAuth infers key auth from imported IdentityFile paths", () => {
   const resolved = resolveHostAuth({
     host: {

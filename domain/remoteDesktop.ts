@@ -818,7 +818,7 @@ export const resolveRemoteDesktopConnectionSpec = (
       if (protocol === 'rdp' && !explicitDomain && identity.domain) {
         explicitDomain = identity.domain;
       }
-      password = identity.authMethod === 'password' ? identity.password : undefined;
+      password = identity.password;
       credentialSource = 'identity';
     } else {
       rawUsername = host.username || activeConfig.username || '';
@@ -834,7 +834,7 @@ export const resolveRemoteDesktopConnectionSpec = (
       if (protocol === 'rdp' && !explicitDomain && companionIdentity.domain) {
         explicitDomain = companionIdentity.domain;
       }
-      password = companionIdentity.authMethod === 'password' ? companionIdentity.password : undefined;
+      password = companionIdentity.password;
       credentialSource = 'identity';
     } else if (activeConfig.useHostCredentials === true) {
       const hostIdentity = findIdentity(identities, host.identityId);
@@ -844,7 +844,7 @@ export const resolveRemoteDesktopConnectionSpec = (
         if (protocol === 'rdp' && !explicitDomain && hostIdentity.domain) {
           explicitDomain = hostIdentity.domain;
         }
-        password = hostIdentity.authMethod === 'password' ? hostIdentity.password : undefined;
+        password = hostIdentity.password;
         credentialSource = 'identity';
       } else {
         rawUsername = activeConfig.username || host.username || '';
