@@ -1867,7 +1867,7 @@ export async function syncAllProvidersImpl(this: any,
     });
 
     const checkResults = await Promise.all(checkTasks);
-    if (runSignal?.aborted) {
+    const finishCancelledBeforeUpload = () => {
       for (const provider of connectedProviders) {
         if (this.state.providers[provider]?.status === 'syncing') {
           this.updateProviderStatus(provider, 'connected');
@@ -1883,7 +1883,8 @@ export async function syncAllProvidersImpl(this: any,
       this.state.lastError = null;
       this.notifyStateChange();
       return results;
-    }
+    };
+    if (runSignal?.aborted) return finishCancelledBeforeUpload();
 
     if (payload.aiSessions === undefined) {
       let remoteSessions: SyncPayload['aiSessions'];
@@ -2184,23 +2185,7 @@ export async function syncAllProvidersImpl(this: any,
         shrinkSuspectByProvider.push({ provider, finding });
       }
     }
-    if (runSignal?.aborted) {
-      for (const provider of connectedProviders) {
-        if (this.state.providers[provider]?.status === 'syncing') {
-          this.updateProviderStatus(provider, 'connected');
-        }
-        results.set(provider, {
-          success: false,
-          provider,
-          action: 'none',
-          cancelled: true,
-        });
-      }
-      this.state.syncState = 'IDLE';
-      this.state.lastError = null;
-      this.notifyStateChange();
-      return results;
-    }
+    if (runSignal?.aborted) return finishCancelledBeforeUpload();
     const shouldBlockAll = shrinkSuspectByProvider.length > 0 && !overrideShrinkRequested;
     const shouldForceAll = shrinkSuspectByProvider.length > 0 && overrideShrinkRequested;
 
@@ -2340,8 +2325,11 @@ export async function syncAllProvidersImpl(this: any,
       for (const { provider, adapter } of validUploads) {
         let snapshotBase: SyncPayload | null;
         try {
+          if (runSignal?.aborted) return finishCancelledBeforeUpload();
           snapshotBase = await readSyncBaseStrict(this, provider);
+          if (runSignal?.aborted) return finishCancelledBeforeUpload();
         } catch (snapshotError) {
+          if (runSignal?.aborted || isSyncCancelledError(snapshotError)) return finishCancelledBeforeUpload();
           const detail = snapshotError instanceof Error ? snapshotError.message : String(snapshotError);
           const msg = `Unable to read local sync baseline snapshot before upload: ${detail}`;
           this.state.syncState = 'ERROR';
