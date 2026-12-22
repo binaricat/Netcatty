@@ -132,6 +132,8 @@ export function buildUIElementSizingCss(rawSettings: UIElementSizingSettings): s
 
     blocks.push(
       `[data-section="top-tabs-toolbar-row"] {\n  height: ${toolbarRowHeight}px !important;\n}`,
+      `[data-section="top-tabs-toolbar-actions"],\n[data-section="top-tabs-toolbar-actions"] [data-window-controls] {\n  height: ${buttonSize}px !important;\n}`,
+      `html.platform-win32 [data-top-tabs-root][data-remove-top-tabs-drag-area="true"] :is([data-section="top-tabs-toolbar-row"], [data-section="top-tabs-toolbar-actions"], [data-window-controls], [data-section="top-tabs-toolbar-actions"] button) {\n  height: ${effectiveTabHeight}px !important;\n}`,
       `[data-section="top-tabs"] .netcatty-tab {\n  height: ${effectiveTabHeight}px !important;\n  font-size: ${s.topTabFontSize}px !important;\n  max-width: ${maxTabWidth}px !important;\n}`,
       `[data-section="top-tabs"] .netcatty-tab .h-4.w-4 {\n  width: ${iconBoxSize}px !important;\n  height: ${iconBoxSize}px !important;\n}`,
       `[data-section="top-tabs"] .netcatty-tab .h-2\\.5.w-2\\.5 {\n  width: ${innerGlyphSize}px !important;\n  height: ${innerGlyphSize}px !important;\n}`,

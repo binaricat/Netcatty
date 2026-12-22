@@ -361,7 +361,7 @@ export const WindowControls: React.FC = memo(() => {
   };
 
   return (
-    <div className="ml-2 flex h-7 items-center overflow-visible app-no-drag">
+    <div data-window-controls className="ml-2 flex h-7 items-center overflow-visible app-no-drag">
       <button type="button" className={controlClassName} onMouseDown={preventWindowControlFocus} onClick={handleMinimize}>
         <Minus size={16} />
       </button>
