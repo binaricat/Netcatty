@@ -115,6 +115,7 @@ module.exports = {
         'domain/pluginPermissionDescriptions.cjs',
         'domain/pluginThemePack.cjs',
         'domain/pluginRemoteTreePolicy.cjs',
+        'domain/pluginSemanticTree.cjs',
         'domain/pluginViewStylePolicy.cjs',
         // Main-process SSH, SFTP, and port-forward bridges share this matcher.
         // TypeScript under domain/ is excluded below, so the .cjs must be listed.
@@ -122,6 +123,7 @@ module.exports = {
         'domain/singleChannelSshBanner.shared.cjs',
         'domain/sshServerVendor.mjs',
         'domain/chatTextFile.shared.mjs',
+        'domain/toolOutputRead.shared.mjs',
         // sshAuthHelper.cjs requires this at load. TypeScript under domain/
         // is excluded below, so the shared TOTP runtime must be listed.
         'domain/totp.shared.cjs',

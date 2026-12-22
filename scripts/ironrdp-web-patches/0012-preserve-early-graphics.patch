@@ -1,0 +1,227 @@
+diff --git a/crates/ironrdp-connector/src/connection.rs b/crates/ironrdp-connector/src/connection.rs
+index b1d8bc3..0ec457d 100644
+--- a/crates/ironrdp-connector/src/connection.rs
++++ b/crates/ironrdp-connector/src/connection.rs
+@@ -10,7 +10,7 @@ use ironrdp_pdu::rdp::capability_sets::WindowSupportLevel;
+ use ironrdp_pdu::rdp::server_redirection::ServerRedirectionPdu;
+ use ironrdp_pdu::rdp::session_info::ServerAutoReconnect;
+ use ironrdp_pdu::x224::X224;
+-use ironrdp_pdu::{PduHint, gcc, mcs, nego, rdp};
++use ironrdp_pdu::{Action, PduHint, gcc, mcs, nego, rdp};
+ use ironrdp_svc::{MAX_STATIC_CHANNELS, StaticChannelKey, StaticChannelSet, StaticVirtualChannel, SvcClientProcessor};
+ use tracing::{debug, error, info, warn};
+
+@@ -29,8 +29,7 @@ use crate::{
+ /// transport protocol: reliable + lossy UDP).
+ const MAX_MULTITRANSPORT_REQUESTS: usize = 2;
+
+-/// Maximum number of static virtual channel PDUs buffered if the server begins
+-/// sending channel data before connection activation completes.
++/// Bound the shared queue for early graphics and static virtual channel frames.
+ const MAX_DEFERRED_ACTIVATION_FRAMES: usize = 1024;
+
+ /// Size of the auto-detect header that precedes a Bandwidth Measure payload.
+@@ -217,11 +216,8 @@ pub struct ConnectionResult {
+     ///
+     /// `None` for Enhanced RDP Security (TLS/CredSSP/Entra) and `ENCRYPTION_LEVEL_NONE`.
+     pub standard_rdp_security: Option<StandardRdpSecurity>,
+-    /// Negotiated static virtual channel X.224 frames that arrived before
+-    /// connection activation completed (already decrypted when Standard RDP
+-    /// Security is active). Callers should feed these to `ActiveStage` in FIFO
+-    /// order before reading subsequent transport frames.
+-    pub deferred_svc_frames: Vec<Vec<u8>>,
++    /// Replay these decrypted frames in arrival order before reading more transport data.
++    pub deferred_activation_frames: Vec<(Action, Vec<u8>)>,
+ }
+
+ impl ConnectionResult {
+@@ -502,8 +498,8 @@ pub struct ClientConnector {
+     standard_rdp_security: Option<StandardRdpSecurity>,
+     /// DER public key retained from the Standard RDP Security exchange for licensing.
+     fallback_server_public_key: Option<Vec<u8>>,
+-    /// Negotiated static virtual channel frames buffered while awaiting activation completion.
+-    deferred_svc_frames: Vec<Vec<u8>>,
++    /// Static virtual channel and Fast-Path frames waiting for the active stage.
++    deferred_activation_frames: Vec<(Action, Vec<u8>)>,
+ }
+
+ impl ClientConnector {
+@@ -535,7 +531,7 @@ impl ClientConnector {
+             pending_standard_security: None,
+             standard_rdp_security: None,
+             fallback_server_public_key: None,
+-            deferred_svc_frames: Vec::new(),
++            deferred_activation_frames: Vec::new(),
+         }
+     }
+
+@@ -1590,6 +1586,12 @@ impl Sequence for ClientConnector {
+             ClientConnectorState::Connected { .. } | ClientConnectorState::Redirected { .. } => None,
+         };
+
++        // During finalization the server can start sending graphics before Font Map.
++        // An X.224-only hint would consume and discard those frames on TLS connections.
++        if matches!(self.state, ClientConnectorState::ConnectionFinalization { .. }) && hint.is_some() {
++            return Some(&ironrdp_pdu::RDP_HINT);
++        }
++
+         // Once Standard RDP Security encryption is active, accept Fast-Path frames as
+         // well as X.224 frames so Framed::read_by_hint never silently drops an early
+         // encrypted Fast-Path frame before step() can decrypt it and advance the cipher.
+@@ -1623,8 +1625,15 @@ impl Sequence for ClientConnector {
+             input
+         };
+
++        if matches!(self.state, ClientConnectorState::ConnectionFinalization { .. })
++            && let Some(&first) = plain_input.first()
++            && Action::from_fp_output_header(first) == Ok(Action::FastPath)
++        {
++            return self.defer_activation_frame(Action::FastPath, plain_input);
++        }
++
+         // Discard any early Fast-Path Output frames received before connection
+-        // finalization completes (after decrypting them above so RC4/FIPS stream
++        // finalization starts (after decrypting them above so RC4/FIPS stream
+         // state and packet counters stay synchronized with the server).
+         if was_encrypted_before && !plain_input.is_empty() && (plain_input[0] & 0x03) == 0x00 {
+             debug!("Discarding early Fast-Path frame during Standard RDP connection sequence");
+@@ -1662,6 +1671,18 @@ impl Sequence for ClientConnector {
+ }
+
+ impl ClientConnector {
++    fn defer_activation_frame(&mut self, action: Action, frame: &[u8]) -> ConnectorResult<Written> {
++        if self.deferred_activation_frames.len() >= MAX_DEFERRED_ACTIVATION_FRAMES {
++            return Err(reason_err!(
++                "ConnectionActivation",
++                "server sent more than {} deferred frames before activation completed",
++                MAX_DEFERRED_ACTIVATION_FRAMES,
++            ));
++        }
++        self.deferred_activation_frames.push((action, frame.to_vec()));
++        Ok(Written::Nothing)
++    }
++
+     fn step_inner(
+         &mut self,
+         input: &[u8],
+@@ -1704,21 +1725,13 @@ impl ClientConnector {
+             && let Ok(ctx) = mcs::decode_send_data_indication(input)
+             && self.static_channels.get_by_channel_id(ctx.channel_id).is_some()
+         {
+-            if self.deferred_svc_frames.len() >= MAX_DEFERRED_ACTIVATION_FRAMES {
+-                return Err(reason_err!(
+-                    "StaticVirtualChannel",
+-                    "server sent more than {} static virtual channel PDUs before activation completed",
+-                    MAX_DEFERRED_ACTIVATION_FRAMES,
+-                ));
+-            }
+             debug!(
+                 channel_id = ctx.channel_id,
+                 frame_len = input.len(),
+                 state = self.state.name(),
+                 "Buffering static virtual channel PDU received during connection activation"
+             );
+-            self.deferred_svc_frames.push(input.to_vec());
+-            return Ok(Written::Nothing);
++            return self.defer_activation_frame(Action::X224, input);
+         }
+
+         let (written, next_state) = match mem::take(&mut self.state) {
+@@ -2354,7 +2367,7 @@ impl ClientConnector {
+                                     compression_type: self.config.compression_type,
+                                     server_rdp_version,
+                                     standard_rdp_security: self.standard_rdp_security.take(),
+-                                    deferred_svc_frames: mem::take(&mut self.deferred_svc_frames),
++                                    deferred_activation_frames: mem::take(&mut self.deferred_activation_frames),
+                                 },
+                             }
+                         }
+@@ -3308,6 +3321,15 @@ mod tests {
+         );
+     }
+
++    #[test]
++    fn bounds_mixed_activation_frames() {
++        let mut connector = super::ClientConnector::new(test_config(), "127.0.0.1:3389".parse().unwrap());
++        for _ in 0..super::MAX_DEFERRED_ACTIVATION_FRAMES {
++            connector.defer_activation_frame(ironrdp_pdu::Action::X224, &[3]).unwrap();
++        }
++        assert!(connector.defer_activation_frame(ironrdp_pdu::Action::FastPath, &[0]).is_err());
++    }
++
+     #[test]
+     fn buffers_interleaved_negotiated_svc_pdus_during_activation_and_rejects_malformed_io_pdus() {
+         use core::any::TypeId;
+@@ -3451,6 +3473,13 @@ mod tests {
+             connector.step_no_input(&mut buf).expect("send finalization PDU");
+         }
+
++        // A Fast-Path synchronize update before Font Map must survive the framed reader (#4895).
++        let fast_path = [0x00, 0x05, 0x03, 0x00, 0x00];
++        let hint = connector.next_pdu_hint().expect("wait for finalization");
++        assert_eq!(hint.find_size(&fast_path).unwrap(), Some((true, fast_path.len())));
++        buf.clear();
++        assert!(connector.step(&fast_path, None, &mut buf).unwrap().is_nothing());
++
+         // 4. Interleaved RDPDR PDU during ConnectionFinalization::WaitForResponse is buffered in FIFO order.
+         buf.clear();
+         let written = connector
+@@ -3462,7 +3491,7 @@ mod tests {
+             ClientConnectorState::ConnectionFinalization { .. }
+         ));
+
+-        // 5. FontMap finishes activation and surfaces both deferred SVC frames in exact arrival order.
++        // 5. Font Map releases graphics and SVC frames in exact wire order.
+         let font_map = make_io_frame(ShareControlPdu::Data(ShareDataHeader {
+             share_data_pdu: ShareDataPdu::FontMap(FontPdu::default()),
+             stream_priority: StreamPriority::Medium,
+@@ -3475,7 +3504,14 @@ mod tests {
+         let ClientConnectorState::Connected { result } = connector.state else {
+             panic!("expected Connected state after FontMap");
+         };
+-        assert_eq!(result.deferred_svc_frames, vec![svc_frame_1, svc_frame_2]);
++        assert_eq!(
++            result.deferred_activation_frames,
++            vec![
++                (ironrdp_pdu::Action::X224, svc_frame_1),
++                (ironrdp_pdu::Action::FastPath, fast_path.to_vec()),
++                (ironrdp_pdu::Action::X224, svc_frame_2),
++            ]
++        );
+
+         // 6. Verify a malformed PDU on io_channel_id still fails with invalid pdu_type.
+         let mut malformed_connector = ClientConnector::new(test_config(), addr).with_static_channel(TestRdpdrSvc);
+diff --git a/crates/ironrdp-web/src/monitor_layout_tests.rs b/crates/ironrdp-web/src/monitor_layout_tests.rs
+index 4abf8c6..4262d67 100644
+--- a/crates/ironrdp-web/src/monitor_layout_tests.rs
++++ b/crates/ironrdp-web/src/monitor_layout_tests.rs
+@@ -193,7 +193,7 @@ async fn callback_receives_initial_changed_and_reactivated_layouts() {
+             compression_type: None,
+             server_rdp_version: RdpVersion::V5_PLUS,
+             standard_rdp_security: None,
+-            deferred_svc_frames: Vec::new(),
++            deferred_activation_frames: Vec::new(),
+         })),
+     };
+
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 2465b76..cf69798 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -1417,13 +1417,13 @@ impl iron_remote_desktop::Session for Session {
+         // We retain the factory to drive the Deactivation-Reactivation Sequence locally.
+         let activation_factory = connection_result.activation_factory;
+
+-        // Already-decrypted non-I/O-channel frames deferred during initial
++        // Already-decrypted graphics and non-I/O-channel frames deferred during initial
+         // connection activation or Deactivation-Reactivation, drained into
+         // ActiveStage in FIFO order before reading subsequent wire frames.
+         let mut pending_frames: VecDeque<DeferredFrame> = connection_result
+-            .deferred_svc_frames
++            .deferred_activation_frames
+             .into_iter()
+-            .map(|frame| (Action::X224, frame, None))
++            .map(|(action, frame)| (action, frame, None))
+             .collect();
+
+         let mut active_stage = ActiveStageBuilder {

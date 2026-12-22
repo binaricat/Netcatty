@@ -68,7 +68,7 @@ import { resolveCloseIntent } from '../state/resolveCloseIntent';
 import { resolveSnippetsShortcutIntent } from '../state/resolveSnippetsShortcutIntent';
 import { isNativeCloseTabBound, resolveWindowCommandCloseIntent } from '../state/windowCommandClose';
 import type { SyncPayload } from '../../domain/sync';
-import { prepareSyncPayloadApply, buildLocalVaultPayloadAsync, hasMeaningfulSyncData } from '../syncPayload';
+import { prepareSyncPayloadApply, buildLocalVaultPayloadAsync, hasMeaningfulSyncData, type AiSessionSyncBaseline } from '../syncPayload';
 import {
   applyProtectedSyncPayload,
   ensureVersionChangeBackup,
@@ -514,7 +514,7 @@ export function AppSideEffects() {
   // on unrelated App-level state changes (which would churn the debounced
   // auto-sync useEffect dep chain).
   const handleApplySyncPayload = useCallback(
-    (payload: SyncPayload) =>
+    (payload: SyncPayload, aiSessionBaseline?: AiSessionSyncBaseline) =>
       applyProtectedSyncPayload({
         buildPreApplyPayload: () => buildCurrentSyncPayload(),
         prepareApply: () =>
@@ -522,7 +522,7 @@ export function AppSideEffects() {
             importVaultData: importDataFromString,
             importPortForwardingRules,
             onSettingsApplied: settings.rehydrateAllFromStorage,
-          }, { currentHosts: hosts }),
+          }, { currentHosts: hosts, aiSessionBaseline }),
         translateProtectiveBackupFailure: (message) =>
           t('cloudSync.localBackups.protectiveBackupFailed', { message }),
       }),
@@ -537,7 +537,7 @@ export function AppSideEffects() {
   );
 
   const handleApplyConvergentSyncPayload = useCallback(
-    (payload: SyncPayload, commitReplica: () => Promise<void>) =>
+    (payload: SyncPayload, commitReplica: () => Promise<void>, aiSessionBaseline?: AiSessionSyncBaseline) =>
       applyProtectedSyncPayload({
         buildPreApplyPayload: () => buildCurrentSyncPayload(),
         prepareApply: async () => {
@@ -546,7 +546,7 @@ export function AppSideEffects() {
             importVaultData: importDataFromString,
             importPortForwardingRules,
             onSettingsApplied: settings.rehydrateAllFromStorage,
-          }, { currentHosts: hosts });
+          }, { currentHosts: hosts, aiSessionBaseline });
           return async () => {
             await applyPreparedPayload();
             await commitReplica();
@@ -1509,7 +1509,7 @@ export function AppSideEffects() {
   temporaryConnectionSettingsRef.current = terminalSettings;
 
   // Wrapper to connect to host with logging
-  const handleConnectToHost = useCallback((host: Host, alreadyEffective = false, hidden = false, workspaceId?: string) => {
+  const handleConnectToHost = useCallback((host: Host, alreadyEffective = false, hidden = false, workspaceId?: string, externalMcp = false) => {
     const liveTerminalSettings = temporaryConnectionSettingsRef.current;
     const connectionHost = prepareConnectionHost(
       host,
@@ -1528,8 +1528,8 @@ export function AppSideEffects() {
     return handleConnectToHostImpl(() => ({
       addConnectionLog,
       connectToHost: workspaceId
-        ? (candidate: Host) => appendHostToWorkspaceConfirmed(workspaceId, candidate)
-        : connectToHost,
+        ? (candidate: Host) => appendHostToWorkspaceConfirmed(workspaceId, candidate, undefined, externalMcp)
+        : (candidate: Host, options?: { hidden?: boolean }) => connectToHost(candidate, { ...options, externalMcp }),
       discoveredShells,
       host: connectionHost,
       identities,
@@ -1602,16 +1602,17 @@ export function AppSideEffects() {
     // equals the reserved external-MCP scope). The in-app Catty AI chat's
     // host_open always opens a visible tab, as documented.
     const hidden = isExternalMcpCall && readExternalMcpSilentSessions();
-    const sessionId = handleConnectToHost(host, true, hidden, target.workspaceId);
+    const workspaceId = hidden ? undefined : target.workspaceId;
+    const sessionId = handleConnectToHost(host, true, hidden, workspaceId, isExternalMcpCall);
     if (!sessionId) {
       return { ok: false as const, error: `Failed to open host "${host.id}".` };
     }
     // Surface the main window for external MCP / CLI open requests, unless the
     // user disabled this in Settings → AI → External MCP.
-    if (readExternalMcpFocusOnHostOpen()) {
+    if (!hidden && readExternalMcpFocusOnHostOpen()) {
       void netcattyBridge.get()?.openMainWindow?.();
     }
-    return { ok: true as const, sessionId, host, workspaceId: target.workspaceId };
+    return { ok: true as const, sessionId, host, workspaceId };
   }, [handleConnectToHost, workspaces]);
 
   const findExistingSessionForHostForVaultAgent = useHostOpenSessionReuse({

@@ -13,6 +13,7 @@ import {
 } from "../clipboardImagePaste";
 import { handleTerminalClipboardPaste, pasteTextWithMultilineConfirm } from "../terminalClipboardPaste";
 import { pulseCopyOnSelectUserCommand } from "../copyOnSelect";
+import { writeClipboardTextWithFallback } from "../../../application/state/useClipboardBackend";
 import { getTerminalSelectionForClipboard } from "../../../domain/terminalSelection";
 import {
   getHistoryPreviewSelectionFromRoot,
@@ -175,7 +176,7 @@ export const useTerminalContextActions = ({
         normalizeTextOnCopyRef?.current ?? true,
       );
     if (selection) {
-      navigator.clipboard.writeText(selection);
+      void writeClipboardTextWithFallback(selection);
     }
   }, [normalizeTextOnCopyRef, termRef]);
 

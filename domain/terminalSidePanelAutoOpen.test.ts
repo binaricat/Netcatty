@@ -6,6 +6,7 @@ import {
   isNetworkDeviceAutoOpenTarget,
   resolveTerminalSidePanelAutoOpen,
   resolveSessionSidePanelAutoOpen,
+  shouldApplyWorkspaceLayoutPresetOnAutoOpen,
   shouldAutoOpenSftpForHost,
   type TerminalSidePanelAutoOpenTab,
 } from "./terminalSidePanelAutoOpen.ts";
@@ -249,5 +250,62 @@ test("resolveSessionSidePanelAutoOpen skips default SFTP on network devices whil
       host: { deviceType: "network", autoOpenSftpPanel: true },
     }),
     null,
+  );
+});
+
+test("saved workspace layout preset respects terminal and local side-panel auto-open toggles", () => {
+  // Remote sessions (SSH, RDP, etc.) must not apply a saved default when terminal auto-open is off
+  for (const protocol of ["ssh", "rdp", "vnc", "telnet", "mosh", "et", "serial", undefined]) {
+    assert.equal(
+      shouldApplyWorkspaceLayoutPresetOnAutoOpen({
+        protocol,
+        terminalEnabled: false,
+        localEnabled: true,
+        resolvedTargetPanel: null,
+      }),
+      false,
+      `expected preset disabled for ${String(protocol)} when terminalEnabled=false`,
+    );
+    assert.equal(
+      shouldApplyWorkspaceLayoutPresetOnAutoOpen({
+        protocol,
+        terminalEnabled: true,
+        localEnabled: false,
+        resolvedTargetPanel: "scripts",
+      }),
+      true,
+      `expected preset enabled for ${String(protocol)} when terminalEnabled=true`,
+    );
+  }
+
+  // Local shell uses localEnabled independently of terminalEnabled
+  assert.equal(
+    shouldApplyWorkspaceLayoutPresetOnAutoOpen({
+      protocol: "local",
+      terminalEnabled: true,
+      localEnabled: false,
+      resolvedTargetPanel: null,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldApplyWorkspaceLayoutPresetOnAutoOpen({
+      protocol: "local",
+      terminalEnabled: false,
+      localEnabled: true,
+      resolvedTargetPanel: "scripts",
+    }),
+    true,
+  );
+
+  // Resolved SFTP auto-open (including explicit per-host/deep-link opt-in) still wins over the saved preset
+  assert.equal(
+    shouldApplyWorkspaceLayoutPresetOnAutoOpen({
+      protocol: "ssh",
+      terminalEnabled: true,
+      localEnabled: true,
+      resolvedTargetPanel: "sftp",
+    }),
+    false,
   );
 });

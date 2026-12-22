@@ -1,19 +1,30 @@
 import type { ModelMessage } from "ai";
-import type { ProviderConfig } from "./types";
+import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "../../domain/aiContextWindow";
 import {
+  COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
   computeCompactionThreshold,
   DEFAULT_MAX_OUTPUT_TOKENS,
 } from "./harness/contextBudget";
 import {
   estimateModelMessagesTokensWithKind,
   estimateUnknownTokens,
+  findFittingMessageTailStart,
 } from "./harness/tokenEstimator";
+import { isSafeCompactionBoundary } from "./harness/compactionPruner";
 import { redactSecretsForModel } from "./harness/modelSecretRedaction";
 
 const REDACTED_PAYLOAD_PREVIEW_CHARS = 80;
 
-export const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
+export {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  resolveContextWindow,
+  resolveContextWindowWithSource,
+  sanitizeContextWindow,
+  type ResolveContextWindowInput,
+  type ResolvedContextWindow,
+} from "../../domain/aiContextWindow";
 export const DEFAULT_PROTECT_RECENT_MESSAGES = 10;
+const SUMMARY_ACK = "I understand the previous conversation summary and will continue from the recent messages.";
 
 export const CONTEXT_COMPACTION_SYSTEM_PROMPT = `You are summarizing a long Netcatty agent conversation so it can continue without exceeding the model context window.
 
@@ -48,12 +59,10 @@ export interface PrepareContextCompactionResult {
   messages: ModelMessage[];
   summary?: string;
   didCompact: boolean;
-}
-
-export interface ResolveContextWindowInput {
-  provider?: Pick<ProviderConfig, "contextWindow" | "modelContextWindows"> | null;
-  modelId?: string | null;
-  defaultContextWindow?: number;
+  /** 纳入摘要的前缀消息数。 */
+  compactedCount?: number;
+  /** 摘要后原样保留的消息数。 */
+  retainedTailCount?: number;
 }
 
 export function shouldCompactContext({
@@ -67,26 +76,6 @@ export function shouldCompactContext({
     ? contextWindow * thresholdRatio
     : computeCompactionThreshold({ contextWindow, maxOutputTokens });
   return promptTokens >= threshold;
-}
-
-export function resolveContextWindow({
-  provider,
-  modelId,
-  defaultContextWindow = DEFAULT_CONTEXT_WINDOW_TOKENS,
-}: ResolveContextWindowInput): number {
-  const manual = sanitizeContextWindow(provider?.contextWindow);
-  if (manual != null) return manual;
-
-  const discovered = modelId ? sanitizeContextWindow(provider?.modelContextWindows?.[modelId]) : null;
-  if (discovered != null) return discovered;
-
-  return defaultContextWindow;
-}
-
-export function sanitizeContextWindow(value: unknown): number | undefined {
-  const num = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(num) || num <= 0) return undefined;
-  return Math.max(1, Math.round(num));
 }
 
 export function estimateModelMessagesTokens(
@@ -104,15 +93,70 @@ export function findSafeCompactionSplitIndex(
 ): number {
   let splitAt = Math.max(0, messages.length - protectRecentMessages);
 
-  while (splitAt > 0 && startsWithToolResult(messages[splitAt])) {
-    splitAt -= 1;
-  }
-
-  while (splitAt > 0 && endsWithToolCall(messages[splitAt - 1])) {
+  while (splitAt > 0 && !isSafeCompactionBoundary(messages, splitAt)) {
     splitAt -= 1;
   }
 
   return splitAt;
+}
+
+export function startsWithCompactionSummary(messages: ModelMessage[]): boolean {
+  return messages[0]?.role === "user"
+    && typeof messages[0].content === "string"
+    && messages[0].content.startsWith("[Previous conversation summary]")
+    && messages[1]?.role === "assistant"
+    && messages[1].content === SUMMARY_ACK;
+}
+
+/** 从末尾累计保留的消息，长对话也要为摘要和请求的固定开销留出空间。 */
+export function findAdaptiveCompactionSplitIndex(input: {
+  messages: ModelMessage[];
+  protectRecentMessages?: number;
+  contextWindow: number;
+  reservedTokens?: number;
+  maxOutputTokens?: number;
+  thresholdRatio?: number;
+  providerId?: string | null;
+  minProtectRecentMessages?: number;
+}): number {
+  const {
+    messages,
+    protectRecentMessages = DEFAULT_PROTECT_RECENT_MESSAGES,
+    contextWindow,
+    reservedTokens = 0,
+    maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS,
+    thresholdRatio,
+    providerId,
+    minProtectRecentMessages = 1,
+  } = input;
+
+  const defaultSplit = findSafeCompactionSplitIndex(messages, protectRecentMessages);
+  if (protectRecentMessages === 0) return defaultSplit;
+
+  // 上次生成的摘要和确认消息是一对，单独重写它们不会推进历史边界。
+  const firstNewMessage = startsWithCompactionSummary(messages) ? 2 : 0;
+  let lastUser = messages.length - 1;
+  while (lastUser > 0 && messages[lastUser].role !== "user") lastUser -= 1;
+  const protectLatest = lastUser > 0 ? messages.length - lastUser : 1;
+  const maxSplit = findSafeCompactionSplitIndex(messages, Math.max(minProtectRecentMessages, protectLatest));
+  if (maxSplit <= firstNewMessage) return 0;
+
+  const threshold = thresholdRatio != null && thresholdRatio > 0
+    ? contextWindow * thresholdRatio
+    : computeCompactionThreshold({ contextWindow, maxOutputTokens });
+  const summaryOverheadTokens = Math.min(
+    COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
+    Math.max(256, Math.floor(threshold * 0.25)),
+  );
+  const tailBudget = threshold - Math.max(0, Math.ceil(reservedTokens)) - summaryOverheadTokens;
+  const earliest = Math.max(firstNewMessage + 1, Math.min(defaultSplit, maxSplit));
+  const start = findFittingMessageTailStart(messages, Math.ceil(tailBudget) - 1, providerId, earliest);
+  if (start >= maxSplit) return maxSplit;
+  if (start === defaultSplit) return defaultSplit;
+  for (let index = start; index < maxSplit; index += 1) {
+    if (messages[index].role === "user" && isSafeCompactionBoundary(messages, index)) return index;
+  }
+  return maxSplit;
 }
 
 /**
@@ -142,6 +186,23 @@ export function findSafeChatMessageCompactionSplitIndex(
   return splitAt;
 }
 
+/** 手动压缩优先保留完整的新轮次，尚未收到回复的唯一请求留在原处。 */
+export function findAdaptiveChatMessageCompactionSplitIndex(
+  messages: Array<{ role: string; toolCalls?: readonly unknown[] | null }>,
+  protectRecentMessages = DEFAULT_PROTECT_RECENT_MESSAGES,
+  priorCompactedCount = 0,
+): number {
+  const splitAt = findSafeChatMessageCompactionSplitIndex(messages, protectRecentMessages);
+  if (splitAt > priorCompactedCount) return splitAt;
+  if (messages.length - priorCompactedCount < 2) return 0;
+  for (let index = priorCompactedCount + 1; index < messages.length; index += 1) {
+    if (messages[index].role !== "user") continue;
+    if (findSafeChatMessageCompactionSplitIndex(messages, messages.length - index) === index) return index;
+  }
+  const fullSplit = findSafeChatMessageCompactionSplitIndex(messages, 0);
+  return fullSplit > priorCompactedCount ? fullSplit : 0;
+}
+
 export function buildCompactedMessages({
   summary,
   recentMessages,
@@ -156,7 +217,7 @@ export function buildCompactedMessages({
     },
     {
       role: "assistant",
-      content: "I understand the previous conversation summary and will continue from the recent messages.",
+      content: SUMMARY_ACK,
     },
     ...recentMessages,
   ];
@@ -183,7 +244,15 @@ export async function prepareContextCompaction({
     return { messages, didCompact: false };
   }
 
-  const splitAt = findSafeCompactionSplitIndex(messages, protectRecentMessages);
+  const splitAt = findAdaptiveCompactionSplitIndex({
+    messages,
+    protectRecentMessages,
+    contextWindow,
+    reservedTokens,
+    maxOutputTokens,
+    thresholdRatio,
+    providerId,
+  });
   const oldMessages = messages.slice(0, splitAt);
   const recentMessages = messages.slice(splitAt);
   if (oldMessages.length === 0) {
@@ -199,6 +268,8 @@ export async function prepareContextCompaction({
     messages: buildCompactedMessages({ summary, recentMessages }),
     summary,
     didCompact: true,
+    compactedCount: oldMessages.length,
+    retainedTailCount: recentMessages.length,
   };
 }
 
@@ -216,21 +287,6 @@ export function keepRecentContextMessages(
 ): ModelMessage[] {
   const splitAt = findSafeCompactionSplitIndex(messages, protectRecentMessages);
   return messages.slice(splitAt);
-}
-
-function startsWithToolResult(message: ModelMessage | undefined): boolean {
-  if (!message || message.role !== "tool") return false;
-  if (!Array.isArray(message.content)) return true;
-  return message.content.some((part) => {
-    return part && typeof part === "object" && (part as { type?: string }).type === "tool-result";
-  });
-}
-
-function endsWithToolCall(message: ModelMessage | undefined): boolean {
-  if (!message || message.role !== "assistant" || !Array.isArray(message.content)) return false;
-  return message.content.some((part) => {
-    return part && typeof part === "object" && (part as { type?: string }).type === "tool-call";
-  });
 }
 
 function formatMessageContent(content: ModelMessage["content"], chatSessionId?: string): string {

@@ -7,6 +7,8 @@ export type { AgentActivity, AgentUsage } from '../../domain/agentActivity';
 
 export type AIProviderId =
   | 'hualong'
+  | 'zhenapi'
+  | 'marucode'
   | 'openai'
   | 'anthropic'
   | 'google'
@@ -216,6 +218,8 @@ export interface ChatMessage {
   agentActivities?: AgentActivity[];
   usage?: AgentUsage;
   timestamp: number;
+  /** Revision of this message's content, independent of session edits. */
+  updatedAt?: number;
   model?: string;
   providerId?: AIProviderId;
   /** Catty stopped at its tool-loop cap; rendered as a non-error notice. */
@@ -255,8 +259,15 @@ export interface ToolResult {
 export interface AISession {
   id: string;
   title: string;
+  titleUpdatedAt?: number;
+  /** Version of a user-chosen title, including an approved AI replacement. */
+  userTitleUpdatedAt?: number;
   agentId: string;
   scope: AISessionScope;
+  /** Historical name captured when the conversation was created. */
+  scopeLabel?: string;
+  /** Portable scope from before a device-local move. */
+  scopeOrigin?: Pick<AISessionScope, 'type' | 'hostIds'>;
   /**
    * The scope target (terminal/workspace) this chat is bound to no longer
    * exists. The record and its active pointer stay intact so `/chats` can
@@ -271,6 +282,8 @@ export interface AISession {
    */
   workspaceNameSnapshot?: string;
   messages: ChatMessage[];
+  /** Explicit backup replacement starts a new transcript generation. */
+  historyReset?: { at: number; id: string };
   contextCompaction?: AISessionContextCompaction;
   externalSessionId?: string;
   createdAt: number;
@@ -513,6 +526,20 @@ export const PROVIDER_PRESETS: Record<AIProviderId, ProviderPreset> = {
     modelsEndpoint: '/models',
     defaultModels: ['deepseek-v4.1-flash'],
     sponsorUrl: 'https://netcatty.hualong-ai.com/',
+  },
+  zhenapi: {
+    name: 'ZhenAPI',
+    defaultBaseURL: 'https://api.zhenapi.ai/v1',
+    modelsEndpoint: '/models',
+    defaultModels: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'deepseek-flash'],
+    sponsorUrl: 'https://zhenapi.ai/p/netcatty',
+  },
+  marucode: {
+    name: 'MaruCode',
+    defaultBaseURL: 'https://api.muteki.site/v1',
+    modelsEndpoint: '/models',
+    defaultModels: ['gpt-6.3-astra-sol', 'claude-fable-5-2', 'claude-opus-5-5'],
+    sponsorUrl: 'https://api.muteki.site/register?aff=NETCATTY',
   },
   openai: { name: 'OpenAI', defaultBaseURL: 'https://api.openai.com/v1', modelsEndpoint: '/models' },
   anthropic: { name: 'Anthropic', defaultBaseURL: 'https://api.anthropic.com', modelsEndpoint: '/v1/models' },

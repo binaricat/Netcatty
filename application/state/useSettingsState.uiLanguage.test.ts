@@ -122,6 +122,26 @@ test("useSettingsState maps Traditional Chinese priority locale on first launch"
   );
 });
 
+test("restoring a changed language updates the native menu once", async () => {
+  await withLanguageDom(
+    { storedLanguage: "en", languages: ["en"], language: "en" },
+    async ({ dom, root, setLanguageCalls }) => {
+      let restore!: () => void;
+      function Probe() {
+        restore = useSettingsState({ enableSettingsSync: false, enableSystemEffects: false }).rehydrateAllFromStorage;
+        return null;
+      }
+
+      await act(async () => { root.render(React.createElement(Probe)); });
+      dom.window.localStorage.setItem(STORAGE_KEY_UI_LANGUAGE, "zh-CN");
+      await act(async () => { restore(); });
+      await act(async () => { restore(); });
+      assert.equal(dom.window.document.documentElement.lang, "zh-CN");
+      assert.deepEqual(setLanguageCalls, ["en", "zh-CN"]);
+    },
+  );
+});
+
 test("useSettingsState preserves explicit stored UI language over system locale", async () => {
   await withLanguageDom(
     { storedLanguage: "en", languages: ["zh-CN"], language: "zh-CN" },
@@ -141,6 +161,29 @@ test("useSettingsState preserves explicit stored UI language over system locale"
       assert.equal(dom.window.localStorage.getItem(STORAGE_KEY_UI_LANGUAGE), "en");
       assert.equal(dom.window.document.documentElement.lang, "en");
       assert.deepEqual(setLanguageCalls, ["en"]);
+    },
+  );
+});
+
+test("useSettingsState sets RTL document direction for an Arabic system locale on first launch", async () => {
+  await withLanguageDom(
+    { languages: ["ar-SA", "en-US"], language: "ar-SA" },
+    async ({ dom, root, setLanguageCalls }) => {
+      let observedLanguage = "";
+      function Probe() {
+        const settings = useSettingsState({ enableSettingsSync: false, enableSystemEffects: false });
+        observedLanguage = settings.uiLanguage;
+        return null;
+      }
+
+      await act(async () => {
+        root.render(React.createElement(Probe));
+      });
+
+      assert.equal(observedLanguage, "ar");
+      assert.equal(dom.window.document.documentElement.lang, "ar");
+      assert.equal(dom.window.document.documentElement.dir, "rtl");
+      assert.deepEqual(setLanguageCalls, ["ar"]);
     },
   );
 });

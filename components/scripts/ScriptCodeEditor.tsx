@@ -263,17 +263,11 @@ export const ScriptCodeEditor = React.forwardRef<ScriptCodeEditorHandle, ScriptC
           padding: { top: 8, bottom: 8 },
           bracketPairColorization: { enabled: true },
           ariaLabel,
+          // Monaco aligns the hint with the first column as the gutter changes.
+          placeholder,
           tabFocusMode,
         }}
       />
-      {placeholder && !value ? (
-        <span
-          aria-hidden
-          className="pointer-events-none absolute left-[52px] top-2 z-10 font-mono text-[13px] text-muted-foreground"
-        >
-          {placeholder}
-        </span>
-      ) : null}
     </div>
   );
 });

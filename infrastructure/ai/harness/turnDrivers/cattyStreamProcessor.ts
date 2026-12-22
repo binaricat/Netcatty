@@ -17,6 +17,7 @@ import { buildCattyToolApproval } from '../cattyToolApproval';
 import type { CattyRuntimeContext } from '../cattyRuntimeContext';
 import { buildCattyStreamTimeouts } from '../streamTimeouts';
 import { createCattyPromptCache } from '../cattyPromptCache';
+import { estimateModelMessagesTokens, estimateTextTokens } from '../tokenEstimator';
 import {
   extractProviderContinuationFromRawChunk,
   mergeProviderContinuation,
@@ -182,7 +183,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
 
   let reachedIterationLimit = false;
   const stopAtIterationLimit = isStepCount(maxIterations);
-  const result = streamText({
+  const result = streamText<CattyToolsBundle['tools'], CattyRuntimeContext>({
     model,
     messages: promptCache.prepareMessages(sdkMessages),
     instructions: promptCache.instructions,
@@ -210,10 +211,6 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
     }),
     telemetry: {
       functionId: `catty-${runtimeContext.agentKind}`,
-      metadata: {
-        chatSessionId: runtimeContext.chatSessionId,
-        turnId: runtimeContext.turnId,
-      },
     },
     onStart: ({ callId, modelId, runtimeContext: startContext }) => {
       onAgentEvent?.({
@@ -231,6 +228,27 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
     },
     onStepEnd: (step) => {
       const usage = step.usage;
+      // Prefer the provider's non-reasoning output. When reasoning is mixed
+      // into an opaque total, estimate the visible reply instead.
+      const reasoning = usage.outputTokenDetails?.reasoningTokens;
+      const output = usage.outputTokenDetails?.textTokens
+        ?? (usage.outputTokens != null && (reasoning != null || step.reasoning.length === 0)
+          ? usage.outputTokens - (reasoning ?? 0)
+          : undefined);
+      const textTokens = output != null && Number.isSafeInteger(output) && output > 0
+        ? output
+        : estimateTextTokens(step.text, runtimeContext.providerId);
+      // SDK 7 returns only this step's additions. Tool results are absent from
+      // output usage, so measure the added messages once for tool steps.
+      const contextDeltaTokens = step.toolCalls.length || step.response.messages.some(m => m.role === 'tool')
+        ? estimateModelMessagesTokens(step.response.messages.map(message => {
+          if (message.role !== 'assistant' || typeof message.content === 'string') return message;
+          return {
+            ...message,
+            content: message.content.filter(part => part.type !== 'reasoning' && part.type !== 'reasoning-file'),
+          };
+        }), runtimeContext.providerId)
+        : textTokens;
       onAgentEvent?.({
         id: `step-end-${step.callId}-${step.stepNumber}`,
         type: 'step_end',
@@ -246,6 +264,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
         promptTokens: usage.inputTokens ?? 0,
         cachedPromptTokens: usage.inputTokenDetails?.cacheReadTokens,
         completionTokens: usage.outputTokens ?? 0,
+        contextDeltaTokens,
         totalTokens: (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0),
       } as AgentEvent);
     },
@@ -273,7 +292,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
         const prepared = await prepareStep?.({
           stepNumber,
           messages,
-          runtimeContext: stepRuntimeContext as CattyRuntimeContext,
+          runtimeContext: stepRuntimeContext,
         });
         if (prepared?.runtimeContext) {
           runtimeContext = prepared.runtimeContext;

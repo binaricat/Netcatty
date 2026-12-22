@@ -1,4 +1,7 @@
-import { safeSliceBounds, sliceHead, sliceTail } from '../textBoundaries';
+import { readToolOutputChunk, type ToolOutputChunk, type ToolOutputReadOptions } from '../../../domain/toolOutputRead.shared.mjs';
+import { sliceHead, sliceTail } from '../textBoundaries';
+
+export { TOOL_OUTPUT_READ_MAX_CHARS } from '../../../domain/toolOutputRead.shared.mjs';
 
 export interface ToolOutputHandle {
   id: string;
@@ -39,29 +42,16 @@ export interface StoreToolOutputInput {
   previewChars?: number;
 }
 
-export interface ReadToolOutputInput {
+export interface ReadToolOutputInput extends ToolOutputReadOptions {
   handleId: string;
-  mode?: 'head' | 'tail' | 'full' | 'range' | 'search';
-  maxChars?: number;
-  offset?: number;
-  query?: string;
 }
 
-export interface ToolOutputReadResult {
+export interface ToolOutputReadResult extends ToolOutputChunk {
   handleId: string;
-  mode: NonNullable<ReadToolOutputInput['mode']>;
-  content: string;
-  totalChars: number;
   storedChars: number;
   sourceTruncated: boolean;
-  startOffset: number;
-  endOffset: number;
-  nextOffset: number;
-  hasMore: boolean;
-  matchOffsets?: number[];
 }
 
-export const TOOL_OUTPUT_READ_MAX_CHARS = 12_000;
 export const TOOL_OUTPUT_MAX_HANDLE_CHARS = 4_000_000;
 export const TOOL_OUTPUT_MAX_HANDLES_PER_SESSION = 64;
 export const TOOL_OUTPUT_MAX_CHARS_PER_SESSION = 8_000_000;
@@ -71,8 +61,6 @@ export const TOOL_OUTPUT_MAX_CLOSED_TERMINAL_SESSIONS = 1_024;
 export const TOOL_OUTPUT_MAX_FAILED_SESSION_DELETIONS = 1_024;
 export const TOOL_OUTPUT_TTL_MS = 30 * 60 * 1_000;
 export const TOOL_OUTPUT_SPILL_THRESHOLD_CHARS = 0;
-const TOOL_OUTPUT_SEARCH_CONTEXT_CHARS = 320;
-const TOOL_OUTPUT_SEARCH_MAX_MATCHES = 20;
 const TOOL_OUTPUT_LIFECYCLE_BLOOM_BITS = 1 << 22;
 const TOOL_OUTPUT_LIFECYCLE_BLOOM_HASHES = 4;
 
@@ -119,7 +107,7 @@ export interface ToolOutputPersistence {
     handleId: string,
     chatSessionId: string,
   ): Promise<{ path: string; record: PersistedToolOutputRecord } | null>;
-  read(path: string, input: ReadToolOutputInput): Promise<Omit<ToolOutputReadResult, 'handleId' | 'storedChars' | 'sourceTruncated'> | null>;
+  read(path: string, input: ReadToolOutputInput): Promise<ToolOutputChunk | null>;
   delete(path: string): Promise<void>;
   deleteSession?(chatSessionId: string): Promise<void>;
   deleteTerminalSession?(chatSessionId: string, terminalSessionId: string): Promise<void>;
@@ -272,7 +260,11 @@ export class ToolOutputStore {
 
   listPendingHandles(chatSessionId: string): ToolOutputHandle[] {
     this.pruneExpired();
-    return [...(this.bySession.get(chatSessionId)?.values() ?? [])];
+    // Compaction owns the current archive reference. Neither archives nor
+    // diagnostics are unfinished tool calls.
+    return [...(this.bySession.get(chatSessionId)?.values() ?? [])].filter(
+      handle => handle.capabilityId !== 'conversation.archive' && handle.capabilityId !== 'compaction.artifact',
+    );
   }
 
   async flush(chatSessionId: string): Promise<void> {
@@ -288,7 +280,7 @@ export class ToolOutputStore {
     const handle = this.get(input.handleId, chatSessionId);
     if (!handle) return null;
     if (handle.fullContent == null) return null;
-    return buildReadResult(handle, handle.fullContent, input);
+    return buildReadResult(handle, readToolOutputChunk(handle.fullContent, input));
   }
 
   async readChunkAsync(input: ReadToolOutputInput, chatSessionId?: string): Promise<ToolOutputReadResult | null> {
@@ -298,20 +290,14 @@ export class ToolOutputStore {
     }
     if (!handle) return null;
     await handle.spillPromise;
-    if (handle.fullContent != null) return buildReadResult(handle, handle.fullContent, input);
+    if (handle.fullContent != null) return buildReadResult(handle, readToolOutputChunk(handle.fullContent, input));
     if (!handle.filePath || !this.persistence) return null;
     const persisted = await this.persistence.read(handle.filePath, input);
     if (!persisted) {
       this.removeHandle(handle);
       return null;
     }
-    return {
-      ...persisted,
-      handleId: handle.id,
-      totalChars: handle.totalChars,
-      storedChars: handle.storedChars,
-      sourceTruncated: handle.sourceTruncated,
-    };
+    return buildReadResult(handle, persisted);
   }
 
   prune(chatSessionId: string): void {
@@ -739,112 +725,12 @@ function retainBoundedContent(content: string, maxChars: number): string {
   return `${sliceHead(content, head)}${marker}${sliceTail(content, tail)}`;
 }
 
-function buildReadResult(
-  handle: ToolOutputHandle,
-  content: string,
-  input: ReadToolOutputInput,
-): ToolOutputReadResult {
-    const requestedMax = Number.isFinite(input.maxChars)
-      ? Math.floor(input.maxChars!)
-      : TOOL_OUTPUT_READ_MAX_CHARS;
-    const maxChars = Math.min(TOOL_OUTPUT_READ_MAX_CHARS, Math.max(1, requestedMax));
-    const mode = input.mode ?? 'head';
-
-    if (mode === 'search') {
-      const query = input.query ?? '';
-      if (!query) {
-        return {
-          handleId: handle.id,
-          mode,
-          content: 'Search query is required.',
-          totalChars: handle.totalChars,
-          storedChars: handle.storedChars,
-          sourceTruncated: handle.sourceTruncated,
-          startOffset: 0,
-          endOffset: 0,
-          nextOffset: 0,
-          hasMore: false,
-          matchOffsets: [],
-        };
-      }
-      const haystack = content.toLocaleLowerCase();
-      const needle = query.toLocaleLowerCase();
-      const offsets: number[] = [];
-      let cursor = Math.max(0, Math.floor(input.offset ?? 0));
-      while (offsets.length < TOOL_OUTPUT_SEARCH_MAX_MATCHES) {
-        const match = haystack.indexOf(needle, cursor);
-        if (match < 0) break;
-        offsets.push(match);
-        cursor = match + Math.max(1, needle.length);
-      }
-      const excerpts: string[] = [];
-      const renderedOffsets: number[] = [];
-      let renderedChars = 0;
-      for (const match of offsets) {
-        const [start, end] = safeSliceBounds(
-          content,
-          match - TOOL_OUTPUT_SEARCH_CONTEXT_CHARS,
-          match + query.length + TOOL_OUTPUT_SEARCH_CONTEXT_CHARS,
-        );
-        const excerpt = `[match offset=${match}]\n${content.slice(start, end)}`;
-        const separator = excerpts.length > 0 ? '\n\n' : '';
-        const available = maxChars - renderedChars - separator.length;
-        if (available <= 0) break;
-        if (excerpt.length > available) {
-          if (excerpts.length > 0) break;
-          const [, safeEnd] = safeSliceBounds(excerpt, 0, available);
-          excerpts.push(excerpt.slice(0, safeEnd));
-          renderedOffsets.push(match);
-          renderedChars += safeEnd;
-          break;
-        }
-        excerpts.push(excerpt);
-        renderedOffsets.push(match);
-        renderedChars += separator.length + excerpt.length;
-      }
-      const rendered = excerpts.join('\n\n');
-      const nextOffset = renderedOffsets.length > 0
-        ? renderedOffsets[renderedOffsets.length - 1] + Math.max(1, query.length)
-        : content.length;
-      return {
-        handleId: handle.id,
-        mode,
-        content: rendered || `No matches found for "${query}".`,
-        totalChars: handle.totalChars,
-        storedChars: handle.storedChars,
-        sourceTruncated: handle.sourceTruncated,
-        startOffset: Math.max(0, Math.floor(input.offset ?? 0)),
-        endOffset: nextOffset,
-        nextOffset,
-        hasMore: haystack.indexOf(needle, nextOffset) >= 0,
-        matchOffsets: renderedOffsets,
-      };
-    }
-
-    let startOffset = 0;
-    if (mode === 'tail') {
-      startOffset = Math.max(0, content.length - maxChars);
-    } else if (mode === 'range') {
-      startOffset = Math.min(content.length, Math.max(0, Math.floor(input.offset ?? 0)));
-    }
-    const [safeStartOffset, safeEndOffset] = safeSliceBounds(
-      content,
-      startOffset,
-      startOffset + maxChars,
-    );
-    startOffset = safeStartOffset;
-    const selected = content.slice(startOffset, safeEndOffset);
-    const endOffset = safeEndOffset;
-    return {
-      handleId: handle.id,
-      mode,
-      content: selected,
-      totalChars: handle.totalChars,
-      storedChars: handle.storedChars,
-      sourceTruncated: handle.sourceTruncated,
-      startOffset,
-      endOffset,
-      nextOffset: endOffset,
-      hasMore: endOffset < content.length,
-    };
+function buildReadResult(handle: ToolOutputHandle, chunk: ToolOutputChunk): ToolOutputReadResult {
+  return {
+    ...chunk,
+    handleId: handle.id,
+    totalChars: handle.totalChars,
+    storedChars: handle.storedChars,
+    sourceTruncated: handle.sourceTruncated,
+  };
 }

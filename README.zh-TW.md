@@ -69,6 +69,28 @@
       HuaLongAI（華龍算力）是一家穩定、高效的 API 中繼服務商，主打 Codex、DeepSeek 與 Claude 系列模型，100% 官方源直供、不摻假、高可用，平均 SLA 高於 99.2%；計費透明，Token 級帳單可逐筆核驗，支援企業合約與發票，<a href="https://netcatty.hualong-ai.com/" target="_blank">點擊此處註冊贈送 2$ 專屬使用額度</a>
     </td>
   </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://zhenapi.ai/p/netcatty" target="_blank">
+        <img src="docs/assets/sponsors/zhenapi-card.png" alt="真API ZhenAPI" width="175" />
+      </a>
+    </td>
+    <td>
+      感謝 <strong>真API（ZhenAPI）</strong> 贊助本專案！<br />
+      真API（ZhenAPI）是一家企業級大模型 API 中繼平台，一站接入 Claude、Codex/GPT、Gemini、Grok 與 DeepSeek 全系滿血模型；GPT 低至 0.7 折、Claude 1.4 折起，官方價同屏對照、原版不摻水；零日誌不存程式碼、報錯零扣費、餘額永不過期，支援企業合約與發票，<a href="https://zhenapi.ai/p/netcatty" target="_blank">點擊此處註冊領 ¥5 專屬體驗金（進群再領 ¥3）</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">
+        <img src="docs/assets/sponsors/marucode-card.png" alt="MaruCode 企業級 API" width="175" />
+      </a>
+    </td>
+    <td>
+      感謝 <strong>MaruCode API</strong> 贊助本專案！<br />
+      MaruCode 是一家偶爾做做慈善的小破站 API，自營號池，已營運半年有餘，<strong>本站不搞儲值行銷套路</strong>，主要提供 Codex（GPT 6.3 Astra Sol 等）、Claude（Claude Fable 5.2、Opus 5.5 等）、GPT Image 2.6 等主流模型，<strong>支援 WebSocket 協定</strong>，明碼標價（Codex 0.045x、Claude 0.25x），即時匯率，支援 Model 指紋檢測，歡迎學校、企業、工作室及個人對接，<a href="https://api.muteki.site/register?aff=NETCATTY" target="_blank">點擊此處註冊</a>
+    </td>
+  </tr>
 </table>
 
 ---

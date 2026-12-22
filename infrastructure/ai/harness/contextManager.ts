@@ -16,6 +16,7 @@ import {
   computeCompactionThreshold,
   computeTotalInputTokens,
   DEFAULT_MAX_OUTPUT_TOKENS,
+  type MeasuredRequest,
   shouldCompactByBudget,
 } from './contextBudget';
 import { estimateModelMessagesTokensWithKind } from './tokenEstimator';
@@ -29,6 +30,7 @@ import type {
 } from './types';
 import { repairToolMessageIntegrity } from './toolMessageIntegrity';
 import { pruneFirstModelMessage } from './compactionPruner';
+import { isTrivialContinuationPrompt } from './sessionState';
 
 export interface PrepareTurnContextInput {
   messages: ModelMessage[];
@@ -42,6 +44,8 @@ export interface PrepareTurnContextInput {
   compressForRequestTooLargeRetry?: boolean;
   maxToolResultChars?: number;
   summarize?: (messagesToSummarize: ModelMessage[]) => Promise<string>;
+  /** The current archive is created during summarization, and may already have been evicted. */
+  getArchiveReference?: () => string | undefined;
   onEvent?: AgentEventListener;
   sessionId?: string;
   chatSessionId?: string;
@@ -110,7 +114,7 @@ function applyTypedMessageCompression(
   return { messages: compressed.messages, didAdjust: compressed.didAdjust };
 }
 
-function buildReinjectionMessages(reinjection?: PostCompactReinjection): ModelMessage[] {
+function buildReinjectionMessages(reinjection?: PostCompactReinjection, archiveReference?: string): ModelMessage[] {
   if (!reinjection) return [];
   const lines: string[] = ['[Netcatty session context — preserved after compaction]'];
   if (reinjection.permissionMode) {
@@ -128,6 +132,7 @@ function buildReinjectionMessages(reinjection?: PostCompactReinjection): ModelMe
   if (reinjection.pendingToolHandleIds?.length) {
     lines.push(`Unresolved tool output handles: ${reinjection.pendingToolHandleIds.join(', ')}`);
   }
+  if (archiveReference) lines.push(archiveReference);
   if (lines.length <= 1) return [];
   return [{
     role: 'user',
@@ -171,19 +176,14 @@ function isContextUnderBudgetPressure(input: {
   maxOutputTokens: number;
   providerId?: string | null;
   reservedTokens?: number;
+  previousRequest?: MeasuredRequest;
   force?: boolean;
   trigger?: ContextPrepareTrigger;
 }): boolean {
   if (input.force || input.trigger === '413-retry' || input.trigger === 'force') {
     return true;
   }
-  return shouldCompactByBudget({
-    messages: input.messages,
-    contextWindow: input.contextWindow,
-    maxOutputTokens: input.maxOutputTokens,
-    providerId: input.providerId,
-    reservedTokens: input.reservedTokens,
-  });
+  return shouldCompactByBudget(input);
 }
 
 export async function prepareTurnContext(
@@ -222,7 +222,7 @@ export async function prepareTurnContext(
   let didLlmSummarize = false;
   let did413Fallback = false;
   let summaryLength: number | undefined;
-  let compressedMessageCount = 0;
+  let compactedCount: number | undefined;
   let retainedTailCount = working.length;
 
   if (input.compressForRequestTooLargeRetry || input.trigger === '413-retry') {
@@ -262,14 +262,11 @@ export async function prepareTurnContext(
       didLlmSummarize = true;
       didAdjust = true;
       summaryLength = compacted.summary?.length;
-      compressedMessageCount = Math.max(0, messagesBeforeCount - protectRecent);
-      retainedTailCount = protectRecent;
-    } else if (input.force || input.trigger === '413-retry' || input.trigger === 'force') {
-      working = keepRecentContextMessages(working, protectRecent);
-      didAdjust = true;
-      retainedTailCount = working.length;
+      compactedCount = compacted.compactedCount;
+      retainedTailCount = compacted.retainedTailCount ?? protectRecent;
     }
-  } else if (input.force || input.trigger === '413-retry' || input.trigger === 'force') {
+  }
+  if (!didLlmSummarize && (input.force || input.trigger === '413-retry' || input.trigger === 'force')) {
     working = keepRecentContextMessages(working, protectRecent);
     didAdjust = true;
     retainedTailCount = working.length;
@@ -283,15 +280,38 @@ export async function prepareTurnContext(
       messages: reinjection,
       providerId: input.providerId,
     }).tokens;
-    const finalGuard = applyStepBudgetGuard(working, {
+    const budget = {
       contextWindow,
-      reservedTokens: (input.reservedTokens ?? 0) + reinjectionTokens,
+      reservedTokens: input.reservedTokens ?? 0,
       maxOutputTokens,
       providerId: input.providerId,
-      protectRecentMessages: protectRecent,
-    });
-    working = [...reinjection, ...finalGuard.messages];
-    didAdjust = didAdjust || finalGuard.didAdjust;
+    };
+    const guard = {
+      ...budget,
+      reservedTokens: budget.reservedTokens + reinjectionTokens,
+      protectRecentMessages: didLlmSummarize ? retainedTailCount : protectRecent,
+    };
+    let fitted: ModelMessage[] | undefined;
+    if (didLlmSummarize && shouldCompactByBudget({ ...guard, messages: working })) {
+      const tailStart = Math.max(0, working.length - retainedTailCount);
+      // Try the summary and acknowledgement first, then just the current
+      // archive reference. Never resume halfway through a tool loop.
+      const fitPrefix = (prefix: ModelMessage[]) => {
+        for (let start = tailStart; start < working.length; start++) {
+          if (working[start].role !== 'user') continue;
+          const candidate = [...prefix, ...working.slice(start)];
+          if (shouldCompactByBudget({ ...budget, messages: candidate })) continue;
+          retainedTailCount = working.length - start;
+          return candidate;
+        }
+      };
+      fitted = fitPrefix([...reinjection, ...working.slice(0, tailStart)]);
+      if (!fitted) {
+        const reference = input.getArchiveReference?.();
+        if (reference) fitted = fitPrefix(buildReinjectionMessages(input.reinjection, reference));
+      }
+    }
+    working = fitted ?? [...reinjection, ...applyStepBudgetGuard(working, guard).messages];
   }
 
   const tokensAfter = estimateModelMessagesTokensWithKind({
@@ -306,7 +326,7 @@ export async function prepareTurnContext(
       tokensAfter,
       messagesBefore: messagesBeforeCount,
       messagesAfter: working.length,
-      compressedMessageCount,
+      compressedMessageCount: compactedCount ?? 0,
       retainedTailCount,
       summaryLength,
       didTypedCompression,
@@ -315,7 +335,13 @@ export async function prepareTurnContext(
       estimatorKind,
     });
     emitCompactionEvent(input.onEvent, input, trace);
-    return { messages: working, didAdjust: true, trace };
+    return {
+      messages: working,
+      didAdjust: true,
+      trace,
+      compactedCount,
+      integrityAdjusted: integrity.didAdjust,
+    };
   }
 
   return { messages: working, didAdjust: false };
@@ -344,6 +370,9 @@ export function extractLatestUserGoal(messages: ModelMessage[] | ChatMessage[]):
       content
       && !content.startsWith('[Netcatty session context')
       && !content.startsWith(SYNTHETIC_REMOTE_SCREEN_MARKER)
+      && !content.startsWith('[Previous conversation summary]')
+      && !content.startsWith('[Tool output handles available:')
+      && !isTrivialContinuationPrompt(content)
     ) {
       return sliceHead(content, 500);
     }
@@ -356,6 +385,7 @@ function applyStepBudgetGuard(
   input: {
     contextWindow: number;
     reservedTokens: number;
+    previousRequest?: MeasuredRequest;
     maxOutputTokens: number;
     providerId?: string | null;
     protectRecentMessages: number;
@@ -365,46 +395,34 @@ function applyStepBudgetGuard(
     contextWindow: input.contextWindow,
     maxOutputTokens: input.maxOutputTokens,
   });
-  const total = computeTotalInputTokens({
-    messages,
-    providerId: input.providerId,
-    reservedTokens: input.reservedTokens,
-  });
+  const totalFor = (current: ModelMessage[]) => computeTotalInputTokens({ ...input, messages: current });
+  const total = totalFor(messages);
   if (total < threshold) {
     return { messages, didAdjust: false, didTypedCompression: false };
   }
 
   const splitAt = findSafeCompactionSplitIndex(messages, input.protectRecentMessages);
-  const head = messages.slice(0, splitAt);
-  const tail = messages.slice(splitAt);
-  const compressedHead = applyTypedMessageCompression(head);
+  const compressSplitAt = splitAt > 0
+    ? splitAt
+    : findSafeCompactionSplitIndex(messages, 1);
+  const head = messages.slice(0, compressSplitAt);
+  const tail = messages.slice(compressSplitAt);
+  const compressedHead = applyTypedMessageCompression(head, { preserveAttachments: splitAt === 0 });
   let next = [...compressedHead.messages, ...tail];
   let didAdjust = compressedHead.didAdjust;
 
-  let afterTotal = computeTotalInputTokens({
-    messages: next,
-    providerId: input.providerId,
-    reservedTokens: input.reservedTokens,
-  });
+  let afterTotal = totalFor(next);
   if (afterTotal >= threshold && splitAt > 0) {
     next = keepRecentContextMessages(next, input.protectRecentMessages);
     didAdjust = true;
-    afterTotal = computeTotalInputTokens({
-      messages: next,
-      providerId: input.providerId,
-      reservedTokens: input.reservedTokens,
-    });
+    afterTotal = totalFor(next);
   }
   while (afterTotal >= threshold && next.length > 2) {
     const pruned = pruneFirstModelMessage(next);
-    if (pruned.length === next.length) break;
+    if (!pruned.length || pruned.length === next.length) break;
     next = pruned;
     didAdjust = true;
-    afterTotal = computeTotalInputTokens({
-      messages: next,
-      providerId: input.providerId,
-      reservedTokens: input.reservedTokens,
-    });
+    afterTotal = totalFor(next);
   }
 
   return {
@@ -417,7 +435,10 @@ function applyStepBudgetGuard(
 /** Step-level typed pruning — no LLM summarize (reserved for pre-turn / 413). */
 export async function prepareStepContext(
   input: PrepareStepContextInput,
-): Promise<ContextPrepareResult & { runtimeContext?: import('./cattyRuntimeContext').CattyRuntimeContext }> {
+): Promise<ContextPrepareResult & {
+  estimatedMessageTokens: number;
+  runtimeContext?: import('./cattyRuntimeContext').CattyRuntimeContext;
+}> {
   const contextWindow = input.contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
   const maxOutputTokens = input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
   const protectRecent = input.protectRecentMessages ?? DEFAULT_PROTECT_RECENT_MESSAGES;
@@ -430,6 +451,7 @@ export async function prepareStepContext(
     maxOutputTokens,
     providerId: input.providerId,
     reservedTokens: input.reservedTokens,
+    previousRequest: input.previousRequest,
   });
   const stale = pruneStaleToolContext(integrity.messages, {
     underBudgetPressure,
@@ -449,6 +471,7 @@ export async function prepareStepContext(
   const budgetGuard = applyStepBudgetGuard(working, {
     contextWindow,
     reservedTokens: input.reservedTokens ?? 0,
+    previousRequest: input.previousRequest,
     maxOutputTokens,
     providerId: input.providerId,
     protectRecentMessages: protectRecent,
@@ -458,6 +481,7 @@ export async function prepareStepContext(
     ? input.toolOutputStore?.listPendingHandles(input.chatSessionId ?? input.sessionId) ?? []
     : [];
   const unannouncedHandles = () => {
+    if (!pendingHandles.length) return [];
     // Bounded tool results already carry their read handles. Announce only
     // handles whose result was pruned, so normal history needs no transient
     // user message that would disappear when the next turn is rebuilt.
@@ -477,6 +501,10 @@ export async function prepareStepContext(
     const finalGuard = applyStepBudgetGuard(working, {
       contextWindow,
       reservedTokens: (input.reservedTokens ?? 0) + noticeTokens,
+      previousRequest: input.previousRequest && {
+        ...input.previousRequest,
+        additionalTokens: (input.previousRequest.additionalTokens ?? 0) + noticeTokens,
+      },
       maxOutputTokens,
       providerId: input.providerId,
       protectRecentMessages: protectRecent,
@@ -539,6 +567,7 @@ export async function prepareStepContext(
 
   return {
     messages: working,
+    estimatedMessageTokens: after.tokens,
     didAdjust,
     trace,
     runtimeContext,

@@ -1029,6 +1029,25 @@ test("getServerStats includes host identity, load average, and uptime", async ()
   assert.deepEqual(result.stats.loadAverage, [0.1, 0.2, 0.3]);
 });
 
+test("getServerStats parses system-wide file descriptor usage", async () => {
+  const run = async (fd) => {
+    const sessions = new Map();
+    sessions.set("sid", {
+      type: "ssh",
+      conn: fakeConn(
+        `CPURAW:1000 900|CORES:4|PERCORERAW:|MEMINFO:8000 4000 100 900 0 0|PROCS:|DISKS:|NET:|FD:${fd}|HOST:x`,
+      ),
+    });
+    return makeSessionOps(sessions).getServerStats({ sender: {} }, { sessionId: "sid" });
+  };
+  const ok = await run("1234 9223372036854775807");
+  assert.equal(ok.stats.fdUsed, 1234);
+  assert.equal(ok.stats.fdMax, 9223372036854775807);
+  const missing = await run("");
+  assert.equal(missing.stats.fdUsed, null);
+  assert.equal(missing.stats.fdMax, null);
+});
+
 test("getServerStats derives disk percent when the Capacity field is non-numeric", async () => {
   const sessions = new Map();
   sessions.set("sid", {

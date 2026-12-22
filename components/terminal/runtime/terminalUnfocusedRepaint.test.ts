@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import type { Terminal as XTerm } from "@xterm/xterm";
 
 import {
+  UNFOCUSED_REPAINT_DEBOUNCE_MS,
   cancelScheduledUnfocusedRepaint,
   flushPendingTerminalWritesBeforeHibernate,
   forceTerminalRepaintBypassingAnimationFrame,
@@ -33,31 +34,6 @@ const withDocumentVisibility = (
   });
   try {
     run();
-  } finally {
-    if (original) {
-      Object.defineProperty(globalThis, "document", original);
-    } else {
-      Reflect.deleteProperty(globalThis, "document");
-    }
-  }
-};
-
-const withDocumentVisibilityAsync = async (
-  visibilityState: "visible" | "hidden",
-  run: () => Promise<void>,
-  options: { hasFocus?: boolean } = {},
-) => {
-  const hasFocus = options.hasFocus ?? visibilityState === "visible";
-  const original = Object.getOwnPropertyDescriptor(globalThis, "document");
-  Object.defineProperty(globalThis, "document", {
-    configurable: true,
-    value: {
-      visibilityState,
-      hasFocus: () => hasFocus,
-    },
-  });
-  try {
-    await run();
   } finally {
     if (original) {
       Object.defineProperty(globalThis, "document", original);
@@ -221,7 +197,8 @@ test("direct local writes stay ordered after pending hidden output", async () =>
   assert.deepEqual(captured, ["remote-before", "local-after"]);
 });
 
-test("repeated local writes stay queued without forcing parser flushes", async () => {
+test("repeated local writes stay queued without forcing parser flushes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { term, writes } = createBufferedFakeTerm();
   const captured: string[] = [];
   const localWrites = Array.from({ length: 100 }, (_, index) => String(index % 10));
@@ -233,14 +210,15 @@ test("repeated local writes stay queued without forcing parser flushes", async (
   assert.deepEqual(writes, []);
   assert.equal(hasPendingTerminalWrites(term), true);
 
-  const flushed = await flushPendingTerminalWritesBeforeHibernate(term);
-
-  assert.equal(flushed, true);
+  const flushed = flushPendingTerminalWritesBeforeHibernate(term);
+  t.mock.timers.tick(16);
+  assert.equal(await flushed, true);
   assert.equal(writes.join(""), localWrites.join(""));
   assert.deepEqual(captured, localWrites);
 });
 
-test("full close-style flush drains more than the synchronous resume pass limit", async () => {
+test("full close-style flush drains more than the synchronous resume pass limit", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { term, writes } = createBufferedFakeTerm();
   const chunks = Array.from({ length: 80 }, (_, index) => String(index % 10));
 
@@ -250,9 +228,9 @@ test("full close-style flush drains more than the synchronous resume pass limit"
     }, { deferStart: true, yieldAfter: true });
   }
 
-  const flushed = await flushPendingTerminalWritesBeforeHibernate(term);
-
-  assert.equal(flushed, true);
+  const flushed = flushPendingTerminalWritesBeforeHibernate(term);
+  t.mock.timers.tick(16);
+  assert.equal(await flushed, true);
   assert.equal(hasPendingTerminalWrites(term), false);
   assert.equal(writes.join(""), chunks.join(""));
 });
@@ -395,7 +373,8 @@ test("scheduleTerminalRepaintWhenUnfocused debounces repaint scheduling", () => 
   assert.match(source, /UNFOCUSED_REPAINT_DEBOUNCE_MS/);
 });
 
-test("scheduleTerminalRepaintWhenUnfocused repaints while the window is visible but unfocused", async () => {
+test("scheduleTerminalRepaintWhenUnfocused repaints at throttled fallback cadence when rAF is stalled", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let renderCalls = 0;
   const renderRanges: Array<[number, number]> = [];
   const renderService = {
@@ -412,15 +391,93 @@ test("scheduleTerminalRepaintWhenUnfocused repaints while the window is visible 
     },
   } as unknown as Parameters<typeof scheduleTerminalRepaintWhenUnfocused>[0];
 
-  await withDocumentVisibilityAsync("visible", async () => {
+  t.after(() => {
+    cancelScheduledUnfocusedRepaint(term);
+    t.mock.timers.reset();
+  });
+
+  withDocumentVisibility("visible", () => {
     scheduleTerminalRepaintWhenUnfocused(term);
     scheduleTerminalRepaintWhenUnfocused(term);
-    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    t.mock.timers.tick(UNFOCUSED_REPAINT_DEBOUNCE_MS - 1);
+    assert.equal(renderCalls, 0);
+    t.mock.timers.tick(1);
   }, { hasFocus: false });
 
+  assert.equal(UNFOCUSED_REPAINT_DEBOUNCE_MS >= 200, true);
   assert.equal(renderCalls, 1);
   assert.deepEqual(renderRanges, [[0, 23]]);
-  cancelScheduledUnfocusedRepaint(term);
+});
+
+test("scheduleTerminalRepaintWhenUnfocused skips forced sync repaint when rAF is actively ticking", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const originalRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+  const originalCancelRaf = Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame");
+  const scheduledFrames = new Map<number, FrameRequestCallback>();
+  const cancelledFrames: number[] = [];
+  let nextRafId = 1;
+
+  Object.defineProperty(globalThis, "requestAnimationFrame", {
+    configurable: true,
+    value: (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      scheduledFrames.set(id, cb);
+      return id;
+    },
+  });
+  Object.defineProperty(globalThis, "cancelAnimationFrame", {
+    configurable: true,
+    value: (id: number) => {
+      cancelledFrames.push(id);
+      scheduledFrames.delete(id);
+    },
+  });
+
+  let renderCalls = 0;
+  const term = {
+    rows: 24,
+    buffer: { active: { type: "normal" } },
+    _core: {
+      _renderService: {
+        _renderRows() {
+          renderCalls += 1;
+        },
+      },
+    },
+  } as unknown as Parameters<typeof scheduleTerminalRepaintWhenUnfocused>[0];
+
+  t.after(() => {
+    cancelScheduledUnfocusedRepaint(term);
+    if (originalRaf) Object.defineProperty(globalThis, "requestAnimationFrame", originalRaf);
+    else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+    if (originalCancelRaf) Object.defineProperty(globalThis, "cancelAnimationFrame", originalCancelRaf);
+    else Reflect.deleteProperty(globalThis, "cancelAnimationFrame");
+    t.mock.timers.reset();
+  });
+
+  withDocumentVisibility("visible", () => {
+    scheduleTerminalRepaintWhenUnfocused(term);
+    assert.equal(scheduledFrames.size, 1);
+    for (const [id, cb] of [...scheduledFrames]) {
+      scheduledFrames.delete(id);
+      cb(16);
+    }
+    t.mock.timers.tick(UNFOCUSED_REPAINT_DEBOUNCE_MS + 50);
+    assert.equal(renderCalls, 0, "active rAF must cancel redundant sync WebGL repaint");
+
+    scheduleTerminalRepaintWhenUnfocused(term);
+    assert.equal(scheduledFrames.size, 1);
+    t.mock.timers.tick(UNFOCUSED_REPAINT_DEBOUNCE_MS);
+    assert.equal(renderCalls, 1);
+    assert.equal(cancelledFrames.length, 1);
+
+    scheduleTerminalRepaintWhenUnfocused(term);
+    assert.equal(scheduledFrames.size, 1);
+    cancelScheduledUnfocusedRepaint(term);
+    assert.equal(scheduledFrames.size, 0);
+    t.mock.timers.tick(UNFOCUSED_REPAINT_DEBOUNCE_MS + 50);
+    assert.equal(renderCalls, 1);
+  }, { hasFocus: false });
 });
 
 test("writeSessionData schedules a throttled coalescer flush when unfocused", () => {

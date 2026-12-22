@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import test from 'node:test';
 import React, { act } from 'react';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
-import { useServerStats } from './useServerStats';
+import {
+  UNFOCUSED_SERVER_STATS_POLL_INTERVAL_MS,
+  useServerStats,
+} from './useServerStats';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 
 for (const scenario of ['retry', 'pause', 'manual'] as const) {
@@ -178,4 +182,99 @@ test('server stats pauses while document is hidden, preserves cached stats, and 
     else Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
     t.mock.timers.reset();
   }
+});
+
+test('server stats slows polling while unfocused and catches up on focus without probing on blur', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 10_000 });
+  const originalActEnvironment = Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true });
+
+  const focusWindow = new EventTarget();
+  let focused = true;
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: Object.assign(new EventTarget(), {
+      visibilityState: 'visible',
+      hidden: false,
+      hasFocus: () => focused,
+    }),
+  });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: focusWindow });
+
+  const emitWindowEvent = async (type: 'focus' | 'blur') => {
+    focused = type === 'focus';
+    await act(async () => { focusWindow.dispatchEvent(new Event(type)); });
+  };
+
+  let calls = 0;
+  let pending: Promise<void> | undefined;
+  t.mock.method(netcattyBridge, 'get', () => ({
+    getServerStats: async () => {
+      calls += 1;
+      await pending;
+      return { success: true, stats: { cpu: 30 + calls } };
+    },
+  }));
+
+  let current: ReturnType<typeof useServerStats>;
+  function Probe() {
+    current = useServerStats({
+      sessionId: 'unfocused-slowdown',
+      enabled: true,
+      refreshInterval: 5,
+      isSupportedOs: true,
+      isConnected: true,
+    });
+    return null;
+  }
+
+  let root: ReactTestRenderer;
+  try {
+    await act(async () => { root = create(React.createElement(Probe)); });
+    assert.equal(getEventListeners(focusWindow, 'blur').length, 1);
+    assert.equal(getEventListeners(focusWindow, 'focus').length, 1);
+
+    await act(async () => t.mock.timers.tick(2000));
+    assert.equal(calls, 1);
+
+    await emitWindowEvent('blur');
+    await act(async () => t.mock.timers.tick(10_000));
+    assert.equal(calls, 1, 'blur must not fire immediate probe or poll at 5s cadence');
+
+    await act(async () => t.mock.timers.tick(UNFOCUSED_SERVER_STATS_POLL_INTERVAL_MS - 10_000));
+    assert.equal(calls, 2, 'unfocused visible window still refreshes at slow 30s cadence');
+    assert.equal(current!.stats.cpu, 32);
+
+    await act(async () => t.mock.timers.tick(6_000));
+    assert.equal(calls, 2);
+    await emitWindowEvent('focus');
+    await act(async () => t.mock.timers.tick(0));
+    assert.equal(calls, 3, 'returning focus after stale interval triggers immediate catch-up');
+
+    await act(async () => t.mock.timers.tick(5_000));
+    assert.equal(calls, 4, 'focused window resumes normal 5s cadence');
+
+    let finish!: () => void;
+    pending = new Promise<void>((resolve) => { finish = resolve; });
+    await act(async () => t.mock.timers.tick(5_000));
+    assert.equal(current!.isLoading, true);
+    await emitWindowEvent('blur');
+    await act(async () => finish());
+    assert.equal(calls, 5);
+    assert.equal(current!.stats.cpu, 35, 'Accept in-flight samples after blur');
+    assert.equal(current!.isLoading, false);
+  } finally {
+    await act(async () => root?.unmount());
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+    if (originalActEnvironment) Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', originalActEnvironment);
+    else Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    t.mock.timers.reset();
+  }
+  assert.equal(getEventListeners(focusWindow, 'blur').length, 0);
+  assert.equal(getEventListeners(focusWindow, 'focus').length, 0);
 });

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { RefObject } from "react";
 import type { Host, Identity, TerminalSession } from "../../../types";
 import { listPasswordAuthIdentities } from "../../../domain/authIdentityPicker";
+import { applySshAgentAuth, isSystemSshAgentEnabled, resolveHostAuthMethodSelection } from "../../../domain/sshAuth";
 import type { PendingAuth } from "../runtime/createTerminalSessionStarters";
 import type { TerminalAuthMethod } from "../TerminalAuthDialog";
 import { logger } from "../../../lib/logger";
@@ -24,21 +25,32 @@ export const buildSavedAuthHostUpdate = (
     keyId: string | null;
     identityId?: string | null;
   },
-): Host => ({
-  ...host,
-  username: auth.username,
-  authMethod: auth.authMethod,
-  password: auth.identityId ? undefined : auth.authMethod === "password" ? auth.password : undefined,
-  savePassword: auth.authMethod === "password" ? true : host.savePassword,
-  identityFileId:
-    auth.authMethod === "key" || auth.authMethod === "certificate"
-      ? (auth.keyId ?? undefined)
-      : undefined,
-  // An explicitly chosen saved identity remains linked to the host. Manual
-  // credentials detach the stale identity; empty string prevents inheriting
-  // an unrelated group identity on the next connection.
-  identityId: auth.identityId || "",
-});
+): Host => {
+  if (auth.authMethod === "agent") return applySshAgentAuth(host, auth.username);
+  return {
+    ...host,
+    username: auth.username,
+    authMethod: auth.authMethod,
+    password: auth.identityId ? undefined : auth.authMethod === "password" ? auth.password : undefined,
+    savePassword: auth.authMethod === "password" ? true : host.savePassword,
+    identityFileId:
+      auth.authMethod === "key" || auth.authMethod === "certificate"
+        ? (auth.keyId ?? undefined)
+        : undefined,
+    // An explicitly chosen saved identity remains linked to the host. Manual
+    // credentials detach the stale identity; empty string prevents inheriting
+    // an unrelated group identity on the next connection.
+    identityId: auth.identityId || "",
+  };
+};
+
+const resolveDefaultTerminalAuthMethod = (host: Host): TerminalAuthMethod =>
+  host.useSshAgent === true
+  && isSystemSshAgentEnabled(host, resolveHostAuthMethodSelection(host))
+  && !host.password
+  && !host.identityFileId
+    ? "agent"
+    : "password";
 
 export const useTerminalAuthState = ({
   host,
@@ -62,7 +74,8 @@ export const useTerminalAuthState = ({
   const [needsAuth, setNeedsAuth] = useState(false);
   const [authRetryMessage, setAuthRetryMessage] = useState<string | null>(null);
   const [authUsername, setAuthUsername] = useState(host.username || "root");
-  const [authMethod, setAuthMethod] = useState<TerminalAuthMethod>("password");
+  const defaultAuthMethod = resolveDefaultTerminalAuthMethod(host);
+  const [authMethod, setAuthMethod] = useState<TerminalAuthMethod>(defaultAuthMethod);
   const [authPassword, setAuthPassword] = useState("");
   const [selectedIdentityId, setSelectedIdentityId] = useState<string | null>(null);
   const [authKeyId, setAuthKeyId] = useState<string | null>(null);
@@ -75,6 +88,7 @@ export const useTerminalAuthState = ({
     setNeedsAuth(false);
     setAuthRetryMessage(null);
     setAuthUsername(host.username || "root");
+    setAuthMethod(defaultAuthMethod);
     setAuthPassword("");
     setSelectedIdentityId(null);
     setAuthKeyId(null);
@@ -82,7 +96,7 @@ export const useTerminalAuthState = ({
     setShowAuthPassword(false);
     setShowAuthPassphrase(false);
     setSaveCredentials(true);
-  }, [host.id, host.username]);
+  }, [defaultAuthMethod, host.id, host.username]);
 
   const selectedIdentity = useMemo(() =>
     selectedIdentityId
@@ -92,6 +106,7 @@ export const useTerminalAuthState = ({
 
   const isValid = useMemo(() => {
     if (!authUsername.trim()) return false;
+    if (authMethod === "agent") return true;
     if (authMethod === "password") return Boolean(selectedIdentity) || isAuthPasswordProvided(authPassword);
     if (authMethod === "key" || authMethod === "certificate") return !!authKeyId;
     return false;
@@ -130,8 +145,9 @@ export const useTerminalAuthState = ({
       const shouldSave = opts?.saveToHost ?? saveCredentials;
       const password = selectedIdentity?.password ?? authPassword;
       pendingAuthRef.current = {
-        authMethod,
+        authMethod: authMethod === "agent" ? "auto" : authMethod,
         username: authUsername,
+        useSshAgent: authMethod === "agent" ? true : undefined,
         password: authMethod === "password" ? password : undefined,
         keyId:
           authMethod === "key" || authMethod === "certificate"

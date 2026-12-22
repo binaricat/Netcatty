@@ -461,36 +461,90 @@ async function findAllDefaultPrivateKeys(options = {}) {
 }
 
 const WIN_SSH_AGENT_PIPE = "\\\\.\\pipe\\openssh-ssh-agent";
+const WIN_NAMED_PIPE_PATTERN = /^[/\\][/\\]\.[/\\]pipe[/\\](.+)$/i;
 
-/**
- * Check if a Windows named pipe is connectable.
- * fs.statSync is unreliable for named pipes (returns EBUSY even when the
- * pipe is usable), so we attempt an actual net.connect() which is the
- * authoritative check.
- * @param {string} pipePath
- * @param {number} [timeoutMs=1000]
- * @returns {Promise<boolean>}
- */
-function windowsPipeConnectable(pipePath, timeoutMs = 1000) {
-  const net = require("net");
-  return new Promise((resolve) => {
-    const socket = net.connect(pipePath);
-    let settled = false;
-    const finish = (ok) => {
-      if (settled) return;
-      settled = true;
-      try { socket.destroy(); } catch {}
-      resolve(ok);
-    };
-    socket.setTimeout(timeoutMs);
-    socket.once("connect", () => finish(true));
-    socket.once("timeout", () => finish(false));
-    socket.once("error", () => finish(false));
-  });
+/** Node 与 ssh2 都需要规范的命名管道前缀。 */
+function normalizeWindowsNamedPipePath(agentPath) {
+  if (typeof agentPath !== "string") return agentPath;
+  const trimmed = agentPath.trim();
+  const match = WIN_NAMED_PIPE_PATTERN.exec(trimmed);
+  if (!match) return trimmed;
+  return `\\\\.\\pipe\\${match[1].replace(/\//g, "\\")}`;
 }
 
 function isWindowsNamedPipe(agentPath) {
-  return /^[/\\][/\\]\.[/\\]pipe[/\\].+/.test(agentPath);
+  return typeof agentPath === "string" && WIN_NAMED_PIPE_PATTERN.test(agentPath.trim());
+}
+
+// 只保存包长、消息类型和密钥数量，分段回复无需拼接整个密钥列表。
+function probeAgentSocket(socketPath, options, timeoutMs, maxPayloadBytes) {
+  const createConnection = options.createConnectionImpl || require("node:net").createConnection;
+  return new Promise((resolve) => {
+    const header = Buffer.alloc(9);
+    let received = 0;
+    let connected = false;
+    let settled = false;
+    let socket;
+    const finish = (identityCount, error = null, errorCode = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket?.destroy();
+      resolve({ connectable: connected, responsive: identityCount !== null, identityCount, error, errorCode });
+    };
+    const fail = (err) => finish(null, err?.message || String(err), err?.code || null);
+    const closed = () => finish(null, "SSH Agent closed before responding", "EPIPE");
+    const timer = setTimeout(() => finish(
+      null,
+      connected ? "SSH Agent identity request timed out" : "SSH Agent connect timeout",
+      "ETIMEDOUT",
+    ), options.timeoutMs ?? timeoutMs);
+
+    try {
+      socket = createConnection(socketPath);
+      socket.once("error", fail);
+      socket.once("end", closed);
+      socket.once("close", closed);
+      socket.once("connect", () => {
+        if (settled) return;
+        connected = true;
+        try {
+          socket.write(Buffer.from([0, 0, 0, 1, 11]));
+        } catch (error) {
+          fail(error);
+        }
+      });
+      socket.on("data", (chunk) => {
+        if (settled) return;
+        if (received < header.length) chunk.copy(header, received);
+        received += chunk.length;
+        if (received < 5) return;
+        const length = header.readUInt32BE(0);
+        const type = header[4];
+        if (length < 1 || length > maxPayloadBytes || (type === 12 && length < 5)) {
+          finish(null, `Invalid SSH agent response length (${length})`, "ERR_SSH_AGENT_PROTOCOL");
+        } else if (type !== 5 && type !== 12) {
+          finish(null, `Unexpected SSH agent response type (${type})`, "ERR_SSH_AGENT_PROTOCOL");
+        } else if (received >= length + 4) {
+          finish(type === 5 ? 0 : header.readUInt32BE(5));
+        }
+      });
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
+async function probeWindowsNamedPipe(pipePath, options = {}) {
+  const normalized = normalizeWindowsNamedPipePath(pipePath);
+  const opts = typeof options === "number" ? { timeoutMs: options } : (options ?? {});
+  const result = await probeAgentSocket(normalized, opts, 1500, 16 * 1024 * 1024);
+  return { pipePath: normalized, ...result };
+}
+
+async function windowsPipeConnectable(pipePath, options) {
+  const result = await probeWindowsNamedPipe(pipePath, options);
+  return result.connectable && result.responsive;
 }
 
 function ssh2AgentConnectable(agentPath, options = {}) {
@@ -654,114 +708,23 @@ function cygwinAgentConnectable(agentPath, options = {}) {
   });
 }
 
-function socketAgentConnectable(agentPath, options = {}) {
-  const createConnection = options.createConnectionImpl || require("node:net").createConnection;
-  const timeoutMs = options.timeoutMs ?? 1000;
-  return new Promise((resolve) => {
-    let settled = false;
-    let socket = null;
-    let response = Buffer.alloc(0);
-    const finish = (ok) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (socket) {
-        socket.removeAllListeners();
-        socket.destroy();
-      }
-      resolve(ok);
-    };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    try {
-      socket = createConnection(agentPath);
-      socket.once("connect", () => {
-        // SSH_AGENTC_REQUEST_IDENTITIES: uint32 payload length + byte 11.
-        socket.write(Buffer.from([0, 0, 0, 1, 11]));
-      });
-      socket.on("data", (chunk) => {
-        response = Buffer.concat([response, chunk]);
-        if (response.length < 5) return;
-        const payloadLength = response.readUInt32BE(0);
-        if (payloadLength < 1 || payloadLength > 1024 * 1024) return finish(false);
-        if (response.length < payloadLength + 4) return;
-        const responseType = response[4];
-        // SSH_AGENT_IDENTITIES_ANSWER (12), or SSH_AGENT_FAILURE (5).
-        finish(responseType === 12 || responseType === 5);
-      });
-      socket.once("error", () => finish(false));
-      socket.once("end", () => finish(false));
-      socket.once("close", () => finish(false));
-    } catch {
-      finish(false);
-    }
-  });
+async function socketAgentIdentityCount(agentPath, options = {}) {
+  const result = await probeAgentSocket(agentPath, options, 1000, 1024 * 1024);
+  return result.identityCount;
 }
 
-function socketAgentIdentityCount(agentPath, options = {}) {
-  const createConnection = options.createConnectionImpl || require("node:net").createConnection;
-  const timeoutMs = options.timeoutMs ?? 1000;
-  return new Promise((resolve) => {
-    let settled = false;
-    let socket = null;
-    let response = Buffer.alloc(0);
-    const finish = (count) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (socket) {
-        socket.removeAllListeners();
-        socket.destroy();
-      }
-      resolve(count);
-    };
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    try {
-      socket = createConnection(agentPath);
-      socket.once("connect", () => {
-        socket.write(Buffer.from([0, 0, 0, 1, 11]));
-      });
-      socket.on("data", (chunk) => {
-        response = Buffer.concat([response, chunk]);
-        if (response.length < 5) return;
-        const payloadLength = response.readUInt32BE(0);
-        if (payloadLength < 1 || payloadLength > 1024 * 1024) return finish(null);
-        if (response.length < payloadLength + 4) return;
-        const responseType = response[4];
-        if (responseType === 5) return finish(0);
-        if (responseType !== 12 || payloadLength < 5) return finish(null);
-        finish(response.readUInt32BE(5));
-      });
-      socket.once("error", () => finish(null));
-      socket.once("end", () => finish(null));
-      socket.once("close", () => finish(null));
-    } catch {
-      finish(null);
-    }
-  });
+async function socketAgentConnectable(agentPath, options) {
+  return (await socketAgentIdentityCount(agentPath, options)) !== null;
 }
 
-/**
- * Check if an SSH agent is available on Windows.
- * Probes the well-known named pipe via net.connect(). This supports any
- * agent that provides the pipe — Bitwarden, 1Password, gpg-agent, etc.
- * @returns {Promise<boolean>}
- */
-function checkWindowsSshAgentRunning() {
-  if (process.platform !== "win32") {
-    return Promise.resolve(true);
-  }
-  return windowsPipeConnectable(WIN_SSH_AGENT_PIPE);
-}
-
-/**
- * Get ssh-agent socket path based on platform (synchronous, best-effort)
- * @returns {string|null}
- */
 function resolveIdentityAgentPath(rawPath, context = {}) {
   if (typeof rawPath !== "string" || rawPath.trim() === "") return null;
-  const value = rawPath.trim().replace(/^["']|["']$/g, "");
-  if (value.toLowerCase() === "none") return null;
-  if (value === "SSH_AUTH_SOCK") return process.env.SSH_AUTH_SOCK || null;
+  const env = context.localEnv || process.env;
+  const value = rawPath.trim().replace(/^["']|["']$/g, "").trim();
+  if (!value || value.toLowerCase() === "none") return null;
+  if (value === "SSH_AUTH_SOCK" || value === "$SSH_AUTH_SOCK" || value === "${SSH_AUTH_SOCK}") {
+    return normalizeEnvAgentSocket(env.SSH_AUTH_SOCK);
+  }
   const localHostname = context.localHostname || os.hostname();
   const hostname = context.hostname || "";
   const port = String(context.port || 22);
@@ -787,20 +750,31 @@ function resolveIdentityAgentPath(rawPath, context = {}) {
   const expanded = value
     .replace(/%([%CdhijkLlnpru])/g, (match, token) => tokenValues[token] ?? match)
     .replace(/^~(?=$|[\\/])/, os.homedir())
-    .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name) => process.env[name] ?? "")
-    .replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (_match, name) => process.env[name] ?? "");
-  return expanded || null;
+    .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name) => env[name] ?? "")
+    .replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (_match, name) => env[name] ?? "")
+    .trim();
+  if (!expanded) return null;
+  return isWindowsNamedPipe(expanded) ? normalizeWindowsNamedPipePath(expanded) : expanded;
+}
+
+function normalizeEnvAgentSocket(rawValue) {
+  if (typeof rawValue !== "string") return null;
+  const trimmed = rawValue.trim().replace(/^["']|["']$/g, "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "none") return null;
+  return isWindowsNamedPipe(trimmed) ? normalizeWindowsNamedPipePath(trimmed) : trimmed;
 }
 
 function getSshAgentSocket(identityAgent, context = {}) {
+  const platform = context.platform || process.platform;
+  const env = context.localEnv || process.env;
   const configuredSocket = resolveIdentityAgentPath(identityAgent, context);
-  if (identityAgent && !configuredSocket) return null;
-  if (process.platform === "win32") {
-    // On Windows, always return the pipe path; the caller should use
-    // getAvailableAgentSocket() for a reliable async check.
-    return configuredSocket || WIN_SSH_AGENT_PIPE;
+  if (typeof identityAgent === "string" && identityAgent.trim() && !configuredSocket) return null;
+  if (platform === "win32") {
+    // 此处只解析地址，连通性检查和回退由 getAvailableAgentSocket 处理。
+    const envSocket = normalizeEnvAgentSocket(env.SSH_AUTH_SOCK);
+    return configuredSocket || envSocket || WIN_SSH_AGENT_PIPE;
   }
-  const agentSocket = configuredSocket || process.env.SSH_AUTH_SOCK;
+  const agentSocket = configuredSocket || env.SSH_AUTH_SOCK;
   if (!agentSocket) return null;
 
   try {
@@ -813,14 +787,86 @@ function getSshAgentSocket(identityAgent, context = {}) {
   }
 }
 
+async function probeWindowsAgentCandidate(socketPath, injected) {
+  if (isWindowsNamedPipe(socketPath) && !injected.windowsPipeConnectable) {
+    const probe = await (injected.probeWindowsNamedPipe || probeWindowsNamedPipe)(socketPath, injected);
+    return {
+      socketPath,
+      kind: "named-pipe",
+      available: Boolean(probe.connectable && probe.responsive),
+      identityCount: probe.identityCount ?? null,
+      error: probe.error ?? null,
+      errorCode: probe.errorCode ?? null,
+    };
+  }
+
+  let kind, available, error;
+  if (isWindowsNamedPipe(socketPath)) {
+    kind = "named-pipe";
+    available = await injected.windowsPipeConnectable(socketPath);
+    error = "SSH Agent pipe not connectable";
+  } else if (socketPath.toLowerCase() === "pageant") {
+    kind = "pageant";
+    socketPath = "pageant";
+    available = await (injected.ssh2AgentConnectable || ssh2AgentConnectable)(socketPath, injected);
+    error = "Pageant SSH agent is not reachable";
+  } else {
+    kind = "cygwin";
+    available = await (injected.cygwinAgentConnectable || cygwinAgentConnectable)(socketPath, injected);
+    error = "Cygwin/MSYS SSH agent socket is not reachable";
+  }
+  return { socketPath, kind, available, identityCount: null, error: available ? null : error, errorCode: null };
+}
+
+/** 显式配置的 IdentityAgent 优先且不回退，自动模式才尝试环境变量和默认管道。 */
+async function resolveWindowsAgentSocket(identityAgent, injected = {}) {
+  const candidates = [];
+  if (typeof identityAgent === "string" && identityAgent.trim()) {
+    const configured = resolveIdentityAgentPath(identityAgent, injected);
+    if (configured) candidates.push({ path: configured, source: "identityAgent" });
+  } else {
+    const env = injected.localEnv || process.env;
+    const inherited = normalizeEnvAgentSocket(env.SSH_AUTH_SOCK);
+    if (inherited) candidates.push({ path: inherited, source: "SSH_AUTH_SOCK" });
+    if (inherited?.toLowerCase() !== WIN_SSH_AGENT_PIPE) {
+      candidates.push({ path: WIN_SSH_AGENT_PIPE, source: "default-pipe" });
+    }
+  }
+
+  const attempts = [];
+  for (const candidate of candidates) {
+    const result = await probeWindowsAgentCandidate(candidate.path, injected);
+    attempts.push({ source: candidate.source, ...result });
+    if (result.available) break;
+  }
+
+  const last = attempts.at(-1);
+  const running = last?.available === true;
+  const status = {
+    running,
+    startupType: running ? "running" : "stopped",
+    error: running ? null : last
+      ? last.error || "SSH Agent pipe not connectable"
+      : "SSH Agent disabled or unresolved IdentityAgent",
+    errorCode: last?.errorCode ?? null,
+    socketPath: last?.socketPath ?? null,
+    identityCount: running ? last.identityCount : null,
+    source: last?.source ?? "identityAgent",
+    attempts,
+  };
+  if (typeof injected.logger === "function") injected.logger("Windows SSH Agent check", status);
+  return { socketPath: running ? last.socketPath : null, status };
+}
+
 async function getAvailableUnixAgentSocket(configuredSocket, injected = {}) {
   const socketPath = getSshAgentSocket(configuredSocket, injected);
   if (!socketPath) return null;
-  const running = await (injected.socketAgentConnectable || socketAgentConnectable)(socketPath);
+  const running = await (injected.socketAgentConnectable || socketAgentConnectable)(socketPath, injected);
   return running ? socketPath : null;
 }
 
-async function discoverDarwinAgentSocket(resolveAvailable, injected = {}) {
+async function discoverDarwinAgentSocket(injected) {
+  const resolveAvailable = injected.getAvailableAgentSocketImpl || getSshAgentSocket;
   const env = injected.localEnv || process.env;
   const home = injected.homedir || os.homedir();
   const inheritedCandidates = [env.SSH_AUTH_SOCK, env.SSH_AUTH_SOCKET]
@@ -828,8 +874,8 @@ async function discoverDarwinAgentSocket(resolveAvailable, injected = {}) {
     .filter(Boolean);
   const candidates = [...new Set([
     ...inheritedCandidates,
-    path.join(home, ".bitwarden-ssh-agent.sock"),
-    path.join(home, "Library", "Containers", "com.bitwarden.desktop", "Data", ".bitwarden-ssh-agent.sock"),
+    path.posix.join(home, ".bitwarden-ssh-agent.sock"),
+    path.posix.join(home, "Library", "Containers", "com.bitwarden.desktop", "Data", ".bitwarden-ssh-agent.sock"),
   ])];
   const inheritedCandidateSet = new Set(inheritedCandidates);
   const countIdentities = injected.socketAgentIdentityCount || socketAgentIdentityCount;
@@ -838,81 +884,56 @@ async function discoverDarwinAgentSocket(resolveAvailable, injected = {}) {
   for (const candidate of candidates) {
     const socketPath = await resolveAvailable(candidate, injected);
     if (!socketPath) continue;
-    if (inheritedCandidateSet.has(candidate)) {
-      fallbackSocket ||= socketPath;
-    }
+    // 同一次请求即可确认协议响应并读取数量，避免每个候选都连接两次。
     const identityCount = await countIdentities(socketPath, injected);
-    if (Number.isInteger(identityCount) && identityCount > 0) {
-      return socketPath;
-    }
+    if (identityCount > 0) return socketPath;
+    if (identityCount === 0 && inheritedCandidateSet.has(candidate)) fallbackSocket ||= socketPath;
   }
 
   return fallbackSocket;
 }
 
-/**
- * Get ssh-agent socket path with async validation (checks Windows service status)
- * @returns {Promise<string|null>}
- */
 async function getAvailableAgentSocket(identityAgent, injected = {}) {
-  const hasIdentityAgent = typeof identityAgent === "string" && identityAgent.trim() !== "";
-  const configuredSocket = resolveIdentityAgentPath(identityAgent, injected);
-  if (hasIdentityAgent && !configuredSocket) return null;
   const platform = injected.platform || process.platform;
   if (platform === "win32") {
-    const socketPath = configuredSocket || WIN_SSH_AGENT_PIPE;
-    const running = isWindowsNamedPipe(socketPath)
-      ? await (injected.windowsPipeConnectable || windowsPipeConnectable)(socketPath)
-      : socketPath === "pageant"
-        ? await (injected.ssh2AgentConnectable || ssh2AgentConnectable)(socketPath)
-        : await (injected.cygwinAgentConnectable || cygwinAgentConnectable)(socketPath);
-    return running ? socketPath : null;
+    const { socketPath } = await resolveWindowsAgentSocket(identityAgent, injected);
+    return socketPath;
   }
-  if (!hasIdentityAgent && platform === "darwin") {
-    const resolveAvailable = injected.getAvailableAgentSocketImpl || getAvailableUnixAgentSocket;
-    return discoverDarwinAgentSocket(resolveAvailable, injected);
-  }
-  return getAvailableUnixAgentSocket(configuredSocket, injected);
+  const configured = typeof identityAgent === "string" && identityAgent.trim() ? identityAgent : undefined;
+  if (!configured && platform === "darwin") return discoverDarwinAgentSocket(injected);
+  return getAvailableUnixAgentSocket(configured, injected);
 }
 
 async function getAvailableForwardingAgentSocket(identityAgent, injected = {}) {
-  const resolveAvailable = injected.getAvailableAgentSocketImpl || getAvailableAgentSocket;
-  const platform = injected.platform || process.platform;
-  const trimmedIdentityAgent = typeof identityAgent === "string" ? identityAgent.trim() : "";
-  const forwardingIdentityAgent = trimmedIdentityAgent.replace(/^["']|["']$/g, "").trim().toLowerCase() === "none"
-    ? undefined
-    : (trimmedIdentityAgent || undefined);
-  if (forwardingIdentityAgent || platform !== "darwin") {
-    return resolveAvailable(forwardingIdentityAgent, injected);
+  const trimmed = typeof identityAgent === "string" ? identityAgent.trim() : "";
+  const disabled = trimmed.replace(/^["']|["']$/g, "").trim().toLowerCase() === "none";
+  const forwardingAgent = disabled ? undefined : (trimmed || undefined);
+  if (!forwardingAgent && (injected.platform || process.platform) === "darwin") {
+    return discoverDarwinAgentSocket(injected);
   }
+  const resolveAvailable = injected.getAvailableAgentSocketImpl || getAvailableAgentSocket;
+  return resolveAvailable(forwardingAgent, injected);
+}
 
-  return discoverDarwinAgentSocket(resolveAvailable, injected);
+function requireNativeAgentSocket(socketPath, platform) {
+  if (platform === "win32" && socketPath && !isWindowsNamedPipe(socketPath)) {
+    const error = new Error(
+      "This SSH agent is available only to Netcatty's built-in SSH client. Mosh and EternalTerminal require a Windows named-pipe agent.",
+    );
+    error.code = "ERR_SSH_AGENT_NATIVE_UNSUPPORTED";
+    throw error;
+  }
+  return socketPath;
 }
 
 async function getNativeOpenSshAgentSocket(identityAgent, injected = {}) {
   const socketPath = await getAvailableAgentSocket(identityAgent, injected);
-  const platform = injected.platform || process.platform;
-  if (platform === "win32" && socketPath && !isWindowsNamedPipe(socketPath)) {
-    const error = new Error(
-      "This SSH agent is available only to Netcatty's built-in SSH client. Mosh and EternalTerminal require a Windows named-pipe agent.",
-    );
-    error.code = "ERR_SSH_AGENT_NATIVE_UNSUPPORTED";
-    throw error;
-  }
-  return socketPath;
+  return requireNativeAgentSocket(socketPath, injected.platform || process.platform);
 }
 
 async function getNativeOpenSshForwardingAgentSocket(identityAgent, injected = {}) {
   const socketPath = await getAvailableForwardingAgentSocket(identityAgent, injected);
-  const platform = injected.platform || process.platform;
-  if (platform === "win32" && socketPath && !isWindowsNamedPipe(socketPath)) {
-    const error = new Error(
-      "This SSH agent is available only to Netcatty's built-in SSH client. Mosh and EternalTerminal require a Windows named-pipe agent.",
-    );
-    error.code = "ERR_SSH_AGENT_NATIVE_UNSUPPORTED";
-    throw error;
-  }
-  return socketPath;
+  return requireNativeAgentSocket(socketPath, injected.platform || process.platform);
 }
 
 const OPENSSH_PRIVATE_KEY_RE =
@@ -1104,7 +1125,12 @@ async function materializeSkPrivateKeyFile(privateKey, injected = {}) {
   const dir = await fsMod.promises.mkdtemp(pathMod.join(baseDir, "netcatty-sk-key-"));
   try {
     const keyPath = pathMod.join(dir, "id_sk");
-    await fsMod.promises.writeFile(keyPath, privateKey, { mode: 0o600 });
+    const normalizedKey = privateKey
+      .replace(/\r\n/g, "\n")
+      .trimEnd() + "\n";
+    await fsMod.promises.writeFile(keyPath, normalizedKey, {
+      mode: 0o600,
+    });
     // Companion .pub lets shared-agent prep recognize an already-loaded identity
     // across unique per-session temp paths (refcount cleanup keys on the blob).
     const publicKeyHint = typeof injected.publicKey === "string" ? injected.publicKey.trim() : "";
@@ -1195,9 +1221,14 @@ async function prepareSystemSshAgentForAuth(options, logPrefix = "[SSHAuth]") {
       hostname: options.hostname,
       port: options.port,
       username: options.username,
+      logger: options.logger,
     });
   }
   if (!socketPath) {
+    options.logger?.("System SSH agent unavailable during preparation", {
+      identityAgent: options.identityAgent || null,
+      isFidoFlow,
+    });
     const error = new Error(
       isFidoFlow
         ? "FIDO2 SSH agent is unavailable. Install OpenSSH with libfido2 (macOS: brew install openssh libfido2) and try again."
@@ -1206,6 +1237,11 @@ async function prepareSystemSshAgentForAuth(options, logPrefix = "[SSHAuth]") {
     error.code = isFidoFlow ? "ERR_FIDO_AGENT_UNAVAILABLE" : "ERR_SSH_AGENT_UNAVAILABLE";
     throw error;
   }
+  options.logger?.("System SSH agent socket resolved for preparation", {
+    socketPath,
+    identitiesOnly: !!options.identitiesOnly,
+    ownedFidoAgent,
+  });
 
   if (isFidoFlow && !askpassEnv) {
     try {
@@ -1366,7 +1402,10 @@ async function prepareSystemSshAgentForAuth(options, logPrefix = "[SSHAuth]") {
         port: options.port,
         username: options.username,
       }, {
-        log: (message, details) => console.log(`${logPrefix} ${message}`, details ?? ""),
+        log: (message, details) => {
+          options.logger?.(message, details);
+          console.log(`${logPrefix} ${message}`, details ?? "");
+        },
         askpassEnv,
         env: prepEnv,
       });
@@ -2681,6 +2720,10 @@ module.exports = {
   getNativeOpenSshAgentSocket,
   getNativeOpenSshForwardingAgentSocket,
   isWindowsNamedPipe,
+  normalizeWindowsNamedPipePath,
+  probeWindowsNamedPipe,
+  windowsPipeConnectable,
+  resolveWindowsAgentSocket,
   ssh2AgentConnectable,
   cygwinAgentConnectable,
   socketAgentConnectable,

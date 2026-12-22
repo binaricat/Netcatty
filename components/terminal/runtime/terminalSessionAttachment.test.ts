@@ -2590,3 +2590,92 @@ test("Mosh handshake stays connecting until ready unless the backend needs termi
   });
   assert.deepEqual(statuses, ["connected"]);
 });
+
+test("visible idle flush preserves cooperative yielding across sustained multi-chunk writes", () => {
+  clearTerminalSessionFlowAck("session-1");
+  const { term, writes } = createFakeTerm();
+  const ctx = createContext(false);
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let now = 0;
+  let nextTimerId = 1;
+  const timers = new Map<number, {
+    callback: () => void;
+    delay: number;
+    due: number;
+  }>();
+
+  const advanceNonZeroTimersBy = (elapsedMs: number) => {
+    const target = now + elapsedMs;
+    while (true) {
+      const next = [...timers.entries()]
+        .filter(([, timer]) => timer.delay > 0 && timer.due <= target)
+        .sort((left, right) => left[1].due - right[1].due)[0];
+      if (!next) break;
+      const [id, timer] = next;
+      timers.delete(id);
+      now = timer.due;
+      timer.callback();
+    }
+    now = target;
+  };
+
+  const drainAllTimers = () => {
+    for (let guard = 0; guard < 200 && timers.size > 0; guard += 1) {
+      const next = [...timers.entries()]
+        .sort((left, right) => left[1].due - right[1].due)[0];
+      if (!next) break;
+      const [id, timer] = next;
+      timers.delete(id);
+      now = Math.max(now, timer.due);
+      timer.callback();
+    }
+  };
+
+  globalThis.setTimeout = ((callback, delay = 0, ...args) => {
+    const id = nextTimerId;
+    nextTimerId += 1;
+    const normalizedDelay = Number(delay) || 0;
+    timers.set(id, {
+      callback: () => callback(...args),
+      delay: normalizedDelay,
+      due: now + normalizedDelay,
+    });
+    return id as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((timer) => {
+    timers.delete(Number(timer));
+  }) as typeof clearTimeout;
+
+  try {
+    withAnimationFrameQueue((schedule) => {
+      const sliceSize = MAX_TERMINAL_PLAIN_WRITE_CHUNK_BYTES;
+      const payload = "A".repeat(sliceSize * 6);
+      writeSessionData(ctx as never, term, payload);
+      schedule.flushScheduled();
+
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0]?.length, sliceSize);
+      assert.equal(getFlowController(ctx as never, term).pendingBytes(), sliceSize * 5);
+
+      // 空闲刷新只能推进一个切片，剩余内容继续分批写入。
+      advanceNonZeroTimersBy(24);
+      assert.equal(writes.length, 2, "idle flush must advance at most one budgeted turn");
+      assert.equal(getFlowController(ctx as never, term).pendingBytes(), sliceSize * 4);
+      assert.ok(
+        [...timers.values()].some((timer) => timer.delay === 0),
+        "remaining slices must keep a cooperative zero-delay yield timer",
+      );
+
+      drainAllTimers();
+      assert.equal(writes.join(""), payload);
+      assert.equal(getFlowController(ctx as never, term).pendingBytes(), 0);
+    });
+  } finally {
+    drainAllTimers();
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    resetTerminalWriteCoalescer(term);
+    clearTerminalSessionFlowAck("session-1");
+  }
+});

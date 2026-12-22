@@ -13,6 +13,16 @@ const ui: TurnUiCallbacks = {
   setStreamingForScope: () => {},
 };
 
+test('transcript replacement does not retire the live chat output store', () => {
+  const runtime = new AgentRuntime({ drivers: [] });
+  const input = { chatSessionId: 'restored-chat', capabilityId: 'fixture', content: 'new tool output' };
+  const store = runtime.getToolOutputStore(input.chatSessionId);
+  runtime.clearChatTranscriptContext(input.chatSessionId);
+  assert.equal(store.store(input).storedChars, input.content.length);
+  runtime.clearChatSession(input.chatSessionId);
+  assert.equal(store.store(input).storedChars, 0);
+});
+
 function turnInput(backend: TurnInput['backend'], scope: AISessionScope): TurnInput {
   const common = {
     chatSessionId: 'history-chat', assistantMsgId: 'assistant', userText: 'open a host',

@@ -1,5 +1,7 @@
 const crypto = require("node:crypto");
 
+const MLKEM768_X25519_KEX = "mlkem768x25519-sha256";
+
 const FIXED_DH_GROUP_BY_KEX = Object.freeze({
   "diffie-hellman-group1-sha1": "modp2",
   "diffie-hellman-group14-sha1": "modp14",
@@ -25,6 +27,7 @@ const CIPHER_SSL_NAME_BY_ALGORITHM = Object.freeze({
 });
 
 let _md5Supported = null;
+let _mlkem768Supported = null;
 let _supportedCiphers = null;
 const dhGroupSupport = new Map();
 
@@ -49,6 +52,19 @@ function md5Supported() {
   return _md5Supported;
 }
 
+function mlkem768Supported() {
+  if (_mlkem768Supported === null) {
+    try {
+      const { SUPPORTED_KEX } = require("ssh2/lib/protocol/constants.js");
+      _mlkem768Supported = Array.isArray(SUPPORTED_KEX)
+        && SUPPORTED_KEX.includes(MLKEM768_X25519_KEX);
+    } catch {
+      _mlkem768Supported = false;
+    }
+  }
+  return _mlkem768Supported;
+}
+
 function fixedDhGroupSupported(groupName) {
   if (ASSUMED_SUPPORTED_DH_GROUPS.has(groupName)) return true;
   if (!dhGroupSupport.has(groupName)) {
@@ -62,8 +78,11 @@ function fixedDhGroupSupported(groupName) {
   return dhGroupSupport.get(groupName);
 }
 
-function filterSupportedFixedDhKex(kexAlgorithms) {
+function filterSupportedKex(kexAlgorithms) {
   return kexAlgorithms.filter((kexName) => {
+    if (kexName === MLKEM768_X25519_KEX) {
+      return mlkem768Supported();
+    }
     const groupName = FIXED_DH_GROUP_BY_KEX[kexName];
     return !groupName || fixedDhGroupSupported(groupName);
   });
@@ -92,7 +111,8 @@ function buildBaseAlgorithms() {
       "aes128-ctr", "aes192-ctr", "aes256-ctr",
       "chacha20-poly1305@openssh.com",
     ]),
-    kex: filterSupportedFixedDhKex([
+    kex: filterSupportedKex([
+      MLKEM768_X25519_KEX,
       "curve25519-sha256", "curve25519-sha256@libssh.org",
       "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521",
       "diffie-hellman-group14-sha256",
@@ -104,7 +124,7 @@ function buildBaseAlgorithms() {
 }
 
 function applyLegacyAlgorithms(algorithms) {
-  algorithms.kex.push(...filterSupportedFixedDhKex([
+  algorithms.kex.push(...filterSupportedKex([
     "diffie-hellman-group14-sha1",
     "diffie-hellman-group1-sha1",
     "diffie-hellman-group-exchange-sha1",
@@ -209,12 +229,8 @@ function applyAlgorithmOverrides(algorithms, overrides) {
       const copy = list.slice();
       let filtered;
       if (key === "kex") {
-        // KEX needs the same runtime fixed-DH support filter the default
-        // builder applies — BoringSSL drops modp2 (the prime backing
-        // `diffie-hellman-group1-sha1`), and an override that re-introduces
-        // an unsupported group would make ssh2 throw "Unknown DH group"
-        // mid-handshake instead of failing fast.
-        filtered = filterSupportedFixedDhKex(copy);
+        // Filter explicit choices by runtime support too.
+        filtered = filterSupportedKex(copy);
       } else if (key === "hmac") {
         filtered = filterRuntimeUnsupportedHmac(copy);
       } else if (key === "cipher") {
@@ -291,6 +307,7 @@ function buildSftpAlgorithms(legacyEnabled, options = {}) {
 
 function _resetAlgorithmSupportCacheForTests() {
   _md5Supported = null;
+  _mlkem768Supported = null;
   _supportedCiphers = null;
   dhGroupSupport.clear();
 }

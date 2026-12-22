@@ -303,3 +303,30 @@ test('safe boundary does not pair a reused call ID with an earlier result', () =
     user('latest'),
   ]), 4);
 });
+
+test('buildUndoLastTurnBranch keeps user-title protection when the title is retained', () => {
+  // Undoing a later turn leaves an earlier user message, so the branch keeps
+  // the source title. A user-chosen title must stay protected: clearing
+  // userTitleUpdatedAt here would let auto-titling overwrite it on the next
+  // completed turn (worst case a manual "New Chat" renamed by the user).
+  const source = session(
+    [user('first'), assistant('answer'), user('undo me'), assistant('bad')],
+    { title: 'My chosen name', userTitleUpdatedAt: 1234 },
+  );
+  const result = buildUndoLastTurnBranch(source, { newId: 'chat-2', now: 42 });
+  assert.ok(result);
+  assert.equal(result.session.title, 'My chosen name');
+  assert.equal(result.session.userTitleUpdatedAt, 1234);
+});
+
+test('buildUndoLastTurnBranch clears user-title protection when resetting the title', () => {
+  const source = session(
+    [user('first prompt'), assistant('reply')],
+    { title: 'first prompt', userTitleUpdatedAt: 1234 },
+  );
+  const result = buildUndoLastTurnBranch(source, { newId: 'chat-branch', now: 100 });
+  assert.ok(result);
+  assert.equal(result.session.title, 'New Chat');
+  assert.equal(result.session.userTitleUpdatedAt, undefined);
+});
+

@@ -6,12 +6,17 @@ const os = require("node:os");
 const path = require("node:path");
 
 const {
+  getSshDebugLogFilePath,
+  setSshDebugLogFilePath,
   _appendSshDiagnosticLog,
   _createSshDiagnosticLogger,
+  _getAvailableAgentSocket,
   _getSshDebugLogFilePath,
+  _getSshDebugLogInfo,
   _setSshDebugLoggingEnabled,
   _shouldLogSshDebugMessage,
 } = require("./sshBridge.cjs");
+const tempDirBridge = require("./tempDirBridge.cjs");
 
 test("SSH debug logging keeps handshake and key exchange messages", () => {
   assert.equal(
@@ -115,7 +120,107 @@ test("SSH diagnostic logger keeps each session's enabled state isolated", () => 
     assert.doesNotMatch(contents, /10\.1\.38\.2/);
     assert.doesNotMatch(contents, /10\.1\.38\.3/);
   } finally {
-    _setSshDebugLoggingEnabled(false);
+    _setSshDebugLoggingEnabled(false, { logFilePath: null });
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("SSH diagnostic log creates missing parent directories on ENOENT and reports accurate info", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-ssh-debug-mkdir-"));
+  const nestedLogPath = path.join(tempRoot, "missing-parent", "nested", "netcatty-ssh.log");
+
+  try {
+    setSshDebugLogFilePath(nestedLogPath);
+    assert.equal(fs.existsSync(path.dirname(nestedLogPath)), false);
+
+    const before = await _getSshDebugLogInfo();
+    assert.equal(before.path, nestedLogPath);
+    assert.equal(before.exists, false);
+    assert.equal(before.size, 0);
+
+    const sessionLogger = _createSshDiagnosticLogger(true);
+    sessionLogger("created nested directory", { hostname: "10.0.0.5" });
+
+    assert.equal(fs.existsSync(nestedLogPath), true);
+    const after = await _getSshDebugLogInfo();
+    assert.equal(after.path, nestedLogPath);
+    assert.equal(after.exists, true);
+    assert.ok(after.size > 0);
+    assert.match(fs.readFileSync(nestedLogPath, "utf8"), /created nested directory/);
+  } finally {
+    _setSshDebugLoggingEnabled(false, { logFilePath: null });
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("SSH debug log path refreshes when custom temp dir changes and honors shared canonical path", () => {
+  const previousCustomTempDir = tempDirBridge.getCustomTempDir();
+  const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-ssh-debug-rebind-")));
+
+  try {
+    setSshDebugLogFilePath(null);
+    const initialPath = getSshDebugLogFilePath();
+    assert.match(path.basename(initialPath), /netcatty-ssh\.log$/);
+
+    const customRoot = path.join(tempRoot, "custom-temp");
+    const managedCustomDir = tempDirBridge.applyCustomTempDir(customRoot);
+    const reboundPath = getSshDebugLogFilePath();
+    assert.equal(path.dirname(reboundPath), managedCustomDir);
+    assert.notEqual(reboundPath, initialPath);
+
+    const sharedPath = path.join(tempRoot, "shared-from-main.log");
+    setSshDebugLogFilePath(sharedPath);
+    assert.equal(getSshDebugLogFilePath(), sharedPath);
+  } finally {
+    setSshDebugLogFilePath(null);
+    tempDirBridge.applyCustomTempDir(previousCustomTempDir);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("per-session diagnostic logger records Windows SSH agent check details even when global debug is off", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-ssh-win-agent-log-"));
+  const logPath = path.join(tempRoot, "netcatty-ssh.log");
+
+  try {
+    _setSshDebugLoggingEnabled(false, { logFilePath: logPath });
+    const sessionLogger = _createSshDiagnosticLogger(true);
+
+    const socketPath = await _getAvailableAgentSocket(undefined, {
+      platform: "win32",
+      localEnv: { SSH_AUTH_SOCK: "//./pipe/1password-ssh-agent" },
+      logger: sessionLogger,
+      probeWindowsNamedPipe: async (pipePath) => {
+        if (pipePath === "\\\\.\\pipe\\1password-ssh-agent") {
+          return {
+            pipePath,
+            connectable: false,
+            responsive: false,
+            identityCount: null,
+            error: "connect ENOENT \\\\.\\pipe\\1password-ssh-agent",
+            errorCode: "ENOENT",
+          };
+        }
+        return {
+          pipePath,
+          connectable: true,
+          responsive: true,
+          identityCount: 2,
+          error: null,
+          errorCode: null,
+        };
+      },
+    });
+
+    assert.equal(socketPath, "\\\\.\\pipe\\openssh-ssh-agent");
+    const contents = fs.readFileSync(logPath, "utf8");
+    assert.match(contents, /Windows SSH Agent check/);
+    assert.match(contents, /"identityCount":2/);
+    assert.match(contents, /"errorCode":"ENOENT"/);
+    assert.match(contents, /1password-ssh-agent/);
+    assert.match(contents, /openssh-ssh-agent/);
+  } finally {
+    _setSshDebugLoggingEnabled(false, { logFilePath: null });
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });

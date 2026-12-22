@@ -15,7 +15,7 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_RDP_PORT,
   DEFAULT_VNC_PORT,
@@ -26,7 +26,7 @@ import { cn } from "../lib/utils";
 import type { GroupConfig, Identity, RdpConfig, SSHKey, VncConfig } from "../types";
 import { RdpProtocolIcon, SshTunnelIcon, VncProtocolIcon } from "./icons/RemoteDesktopIcons";
 import { HOST_AUTH_METHOD_CHOICES, shouldForceAuthMethodReselect } from "./HostDetailsConnectionSections";
-import { parseOptionalPortInput } from "./HostDetailsPanel.helpers";
+import { parseOptionalPortInput, parseVncPortWhileTyping } from "./HostDetailsPanel.helpers";
 import { HostDetailsSection, HostDetailsSettingRow } from "./host-details";
 import { IdentitySuggestInput } from "./host-details/IdentitySuggestInput";
 import { TerminalEncodingSelect } from "./TerminalEncodingSelect";
@@ -169,10 +169,30 @@ export const GroupProtocolCredentialsSection: React.FC<GroupProtocolCredentialsS
   const [vncPortText, setVncPortText] = useState<string>(() =>
     form.vncConfig?.port !== undefined ? String(form.vncConfig.port) : "",
   );
+  const lastVncPortSyncRef = useRef<{
+    path: string | undefined;
+    vncEnabled: boolean;
+    port: number | undefined;
+  }>({
+    path: form.path,
+    vncEnabled: enabledProtocols.vnc,
+    port: form.vncConfig?.port,
+  });
 
   useEffect(() => {
-    setVncPortText(form.vncConfig?.port !== undefined ? String(form.vncConfig.port) : "");
-  }, [form.vncConfig?.port]);
+    const prev = lastVncPortSyncRef.current;
+    const identityChanged =
+      prev.path !== form.path || prev.vncEnabled !== enabledProtocols.vnc;
+    const portChangedExternally = prev.port !== form.vncConfig?.port;
+    lastVncPortSyncRef.current = {
+      path: form.path,
+      vncEnabled: enabledProtocols.vnc,
+      port: form.vncConfig?.port,
+    };
+    if (identityChanged || portChangedExternally) {
+      setVncPortText(form.vncConfig?.port !== undefined ? String(form.vncConfig.port) : "");
+    }
+  }, [form.path, enabledProtocols.vnc, form.vncConfig?.port]);
 
   const passwordCompatibleIdentities = useMemo(
     () =>
@@ -509,22 +529,39 @@ export const GroupProtocolCredentialsSection: React.FC<GroupProtocolCredentialsS
                   const raw = e.target.value;
                   setVncPortText(raw);
                   if (!raw.trim()) {
+                    lastVncPortSyncRef.current = {
+                      ...lastVncPortSyncRef.current,
+                      port: undefined,
+                    };
                     updateVncConfig({ port: undefined });
                     return;
                   }
-                  const parsed = parseVncPortOrDisplay(raw);
+                  const parsed = parseVncPortWhileTyping(raw);
                   if (parsed !== null) {
+                    lastVncPortSyncRef.current = {
+                      ...lastVncPortSyncRef.current,
+                      port: parsed,
+                    };
                     updateVncConfig({ port: parsed });
                   }
                 }}
                 onBlur={() => {
                   if (!vncPortText.trim()) {
+                    setVncPortText("");
+                    lastVncPortSyncRef.current = {
+                      ...lastVncPortSyncRef.current,
+                      port: undefined,
+                    };
                     updateVncConfig({ port: undefined });
                     return;
                   }
                   const parsed = parseVncPortOrDisplay(vncPortText);
                   if (parsed !== null) {
                     setVncPortText(String(parsed));
+                    lastVncPortSyncRef.current = {
+                      ...lastVncPortSyncRef.current,
+                      port: parsed,
+                    };
                     updateVncConfig({ port: parsed });
                   } else {
                     setVncPortText(form.vncConfig?.port !== undefined ? String(form.vncConfig.port) : "");

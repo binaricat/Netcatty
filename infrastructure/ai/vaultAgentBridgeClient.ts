@@ -618,13 +618,6 @@ export interface VaultAgentApiDeps {
     onStatusChange?: (status: PortForwardingRule['status']) => void,
   ) => Promise<{ success: boolean; error?: string }>;
   stopRuleTunnels: (ruleId: string) => Promise<{ success: boolean; error?: string }>;
-  /**
-   * Open a vault host as a terminal tab (same path as tray / host list click).
-   * Must return the new sessionId so MCP can target terminal tools. `isExternalMcpCall`
-   * is true only when the request has no chatSessionId — i.e. it came from an actual
-   * external MCP client rather than the in-app Catty AI chat — and gates the "silent
-   * sessions" setting so the in-app chat's host_open still opens a visible tab.
-   */
   openHost?: (host: Host, isExternalMcpCall: boolean, options?: { workspaceId?: string; chatSessionId?: string }) => {
     ok: true;
     sessionId: string;
@@ -639,7 +632,7 @@ export interface VaultAgentApiDeps {
    * reuse it instead of always opening a new tab. Reconnecting SSH tabs keep
    * the same sessionId. Check the opening connection identity before reuse.
    */
-  findExistingSessionForHost?: (hostId: string) => {
+  findExistingSessionForHost?: (hostId: string, externalMcp: boolean) => {
     sessionId: string;
     connected: boolean;
   } | undefined | Promise<{ sessionId: string; connected: boolean } | undefined>;
@@ -675,6 +668,7 @@ async function registerOpenedSessionInMcpScope(
   chatSessionId?: string,
   connected = false,
 ): Promise<void> {
+  if (!chatSessionId || chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID) return;
   let bridge: ReturnType<typeof netcattyBridge.get> | undefined;
   try {
     bridge = netcattyBridge.get();
@@ -710,24 +704,11 @@ async function registerOpenedSessionInMcpScope(
     activePortForwards: [],
   };
 
-  const scopes = new Set<string>();
-  if (chatSessionId && chatSessionId.trim()) {
-    scopes.add(chatSessionId.trim());
+  try {
+    await bridge.aiMcpMergeSessions([sessionInfo], chatSessionId);
+  } catch {
+    // 终端已打开；主进程随后会补齐所属作用域。
   }
-  // Always merge into the reserved external MCP scope when that surface is
-  // active; External MCP agents can then terminal_execute without waiting for
-  // the next React session-sync tick.
-  scopes.add(EXTERNAL_MCP_CHAT_SESSION_ID);
-
-  await Promise.all(
-    [...scopes].map(async (scopeId) => {
-      try {
-        await bridge.aiMcpMergeSessions?.([sessionInfo], scopeId);
-      } catch {
-        // Scope merge is best-effort; open itself already succeeded.
-      }
-    }),
-  );
 }
 
 export async function handleVaultAgentOp(
@@ -824,7 +805,7 @@ export async function handleVaultAgentOp(
       // reconnecting session for this host unless the caller forces a new tab.
       const wantsNewTab = parseOptionalBoolean(params.newTab) ?? false;
       const existing = !wantsNewTab
-        ? await deps.findExistingSessionForHost?.(effectiveHost.id)
+        ? await deps.findExistingSessionForHost?.(effectiveHost.id, isExternalMcpCall)
         : undefined;
       if (existing) {
         await registerOpenedSessionInMcpScope(

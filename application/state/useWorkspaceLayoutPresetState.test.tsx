@@ -53,6 +53,7 @@ test('saved default resolves per session with fresh ids and protocol-aware pruni
     assert.ok(state);
 
     // Nothing saved yet: no preset to apply.
+    assert.equal(state.hasSavedDefaultLayout, false);
     assert.equal(state.resolveDefaultLayoutForSession({ protocol: 'ssh' }), null);
 
     let saved = false;
@@ -60,6 +61,7 @@ test('saved default resolves per session with fresh ids and protocol-aware pruni
       saved = state?.saveWorkspaceLayoutAsDefault(buildSplitLayout()) ?? false;
     });
     assert.equal(saved, true);
+    assert.equal(state.hasSavedDefaultLayout, true);
     assert.ok(values.has(STORAGE_KEY_WORKSPACE_LAYOUT_PRESET));
 
     // SSH sessions keep their SFTP pane; ids are rekeyed per application.
@@ -147,6 +149,15 @@ test('saved default resolves per session with fresh ids and protocol-aware pruni
       state.resolveDefaultLayoutForSession({ protocol: 'ssh' }, { host: { deviceType: 'network' } })?.focusedTool,
       'browser',
     );
+
+    // Clearing the default layout removes the key and resets state.
+    await act(async () => {
+      state?.clearWorkspaceLayoutAsDefault();
+    });
+    assert.equal(state.hasSavedDefaultLayout, false);
+    assert.equal(values.has(STORAGE_KEY_WORKSPACE_LAYOUT_PRESET), false);
+    assert.equal(state.hasDefaultLayoutSftpPane(), false);
+    assert.equal(state.resolveDefaultLayoutForSession({ protocol: 'ssh' }), null);
   } finally {
     if (previousLocalStorage) {
       Object.defineProperty(globalThis, 'localStorage', previousLocalStorage);

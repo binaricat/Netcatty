@@ -17,7 +17,8 @@ test('app live session sync stays mounted and is independent of External MCP ena
   assert.match(hookSource, /bridge\.aiMcpUpdateLiveSessions\?\.\(nextPayload\)/);
   assert.match(hookSource, /liveSyncRef\.current\.push\(payload, serialized\)/);
   assert.match(hookSource, /bridge\.aiMcpUpdateSessions\?\.\(/);
-  assert.match(hookSource, /externalSyncRef\.current\.push\(payload, serialized\)/);
+  assert.match(hookSource, /payload\.filter\(\(session\) => session\.externalMcpOwned\)/);
+  assert.match(hookSource, /externalSyncRef\.current\.push\(externalPayload, serialized\)/);
   assert.doesNotMatch(
     hookSource,
     /if \(!enabled\)[\s\S]{0,300}aiMcpUpdateLiveSessions/,

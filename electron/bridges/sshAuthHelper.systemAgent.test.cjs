@@ -7,6 +7,7 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { Duplex } = require("node:stream");
+const { getTempFilePath } = require("./tempDirBridge.cjs");
 
 const {
   buildAuthHandler,
@@ -15,6 +16,10 @@ const {
   getNativeOpenSshAgentSocket,
   cygwinAgentConnectable,
   isWindowsNamedPipe,
+  normalizeWindowsNamedPipePath,
+  probeWindowsNamedPipe,
+  resolveWindowsAgentSocket,
+  windowsPipeConnectable,
   socketAgentConnectable,
   socketAgentIdentityCount,
   ssh2AgentConnectable,
@@ -132,6 +137,13 @@ test("non-macOS forwarding keeps the existing agent resolution path", async () =
   assert.deepEqual(calls, [undefined]);
 });
 
+function testAgentPath() {
+  const file = getTempFilePath("agent.sock");
+  return process.platform === "win32"
+    ? `\\\\.\\pipe\\netcatty-test-${process.pid}-${path.basename(file)}`
+    : file;
+}
+
 async function listenFakeAgentSocket(t, socketPath, identityCount) {
   const server = net.createServer((socket) => {
     socket.once("data", () => {
@@ -147,22 +159,23 @@ async function listenFakeAgentSocket(t, socketPath, identityCount) {
   t.after(() => server.close());
 }
 
-test("macOS login discovers a connectable Bitwarden home socket with identities when no inherited env is set", async (t) => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-bw-home-"));
-  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
-  const bitwardenSocket = path.join(homeDir, ".bitwarden-ssh-agent.sock");
-  await listenFakeAgentSocket(t, bitwardenSocket, 1);
-
-  assert.equal(await getAvailableAgentSocket(undefined, {
-    platform: "darwin",
-    localEnv: {},
-    homedir: homeDir,
-  }), bitwardenSocket);
-  assert.equal(await getAvailableAgentSocket("", {
-    platform: "darwin",
-    localEnv: {},
-    homedir: homeDir,
-  }), bitwardenSocket);
+test("macOS 未继承 Agent 环境变量时发现包含密钥的用户套接字", async () => {
+  const socketPath = "/Users/alice/.bitwarden-ssh-agent.sock";
+  for (const identityAgent of [undefined, ""]) {
+    const seen = [];
+    const result = await getAvailableAgentSocket(identityAgent, {
+      platform: "darwin",
+      localEnv: {},
+      homedir: "/Users/alice",
+      getAvailableAgentSocketImpl: async (candidate) => candidate,
+      socketAgentIdentityCount: async (candidate) => {
+        seen.push(candidate);
+        return candidate === socketPath ? 1 : null;
+      },
+    });
+    assert.equal(result, socketPath);
+    assert.deepEqual(seen, [socketPath]);
+  }
 });
 
 test("macOS login prefers a Bitwarden home socket with identities over an empty inherited agent", async () => {
@@ -203,31 +216,17 @@ test("macOS login keeps the inherited agent when only the inherited socket is av
   assert.equal(result, inheritedSocket);
 });
 
-test("macOS login keeps an explicitly configured IdentityAgent path authoritative", async (t) => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-explicit-agent-"));
-  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
-  const bitwardenSocket = path.join(homeDir, ".bitwarden-ssh-agent.sock");
-  const explicitSocket = path.join(homeDir, "custom.sock");
-  await listenFakeAgentSocket(t, bitwardenSocket, 1);
-  await listenFakeAgentSocket(t, explicitSocket, 0);
-
-  let identityChecks = 0;
-  assert.equal(await getAvailableAgentSocket(explicitSocket, {
-    platform: "darwin",
-    localEnv: {},
-    homedir: homeDir,
-    socketAgentIdentityCount: async () => {
-      identityChecks += 1;
-      return 0;
-    },
-  }), explicitSocket);
-  assert.equal(identityChecks, 0);
-
-  assert.equal(await getAvailableAgentSocket(path.join(homeDir, "missing.sock"), {
-    platform: "darwin",
-    localEnv: {},
-    homedir: homeDir,
-  }), null);
+test("显式 Agent 地址优先于环境变量，不可用时不回退", async (t) => {
+  const explicit = testAgentPath();
+  const inherited = testAgentPath();
+  await listenFakeAgentSocket(t, explicit, 0);
+  await listenFakeAgentSocket(t, inherited, 1);
+  const options = {
+    localEnv: { SSH_AUTH_SOCK: inherited },
+    socketAgentIdentityCount: async () => assert.fail("显式地址无需执行自动发现"),
+  };
+  assert.equal(await getAvailableAgentSocket(explicit, options), explicit);
+  assert.equal(await getAvailableAgentSocket(testAgentPath(), options), null);
 });
 
 test("macOS login disables agent discovery for IdentityAgent none and unresolvable values", async () => {
@@ -249,36 +248,14 @@ test("macOS login disables agent discovery for IdentityAgent none and unresolvab
   assert.equal(await getAvailableAgentSocket("$NETCATTY_UNSET_TEST_IDENTITY_AGENT", injected), null);
 });
 
-test("non-macOS login with empty IdentityAgent keeps the existing resolution path", async (t) => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-linux-agent-"));
-  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
-  const bitwardenSocket = path.join(homeDir, ".bitwarden-ssh-agent.sock");
-  const envSocket = path.join(homeDir, "env-agent.sock");
-  await listenFakeAgentSocket(t, bitwardenSocket, 1);
+test("Linux 和 Windows 直接选择环境变量指定的 Agent", async (t) => {
+  const envSocket = testAgentPath();
   await listenFakeAgentSocket(t, envSocket, 0);
-
-  const previousSock = process.env.SSH_AUTH_SOCK;
-  t.after(() => {
-    if (previousSock === undefined) delete process.env.SSH_AUTH_SOCK;
-    else process.env.SSH_AUTH_SOCK = previousSock;
-  });
-
-  delete process.env.SSH_AUTH_SOCK;
+  assert.equal(await getAvailableAgentSocket(undefined, { platform: "linux", localEnv: {} }), null);
   assert.equal(await getAvailableAgentSocket(undefined, {
-    platform: "linux",
-    homedir: homeDir,
-    socketAgentIdentityCount: async () => {
-      throw new Error("must not inspect identities outside macOS discovery");
-    },
-  }), null);
-
-  process.env.SSH_AUTH_SOCK = envSocket;
-  assert.equal(await getAvailableAgentSocket(undefined, {
-    platform: "linux",
-    homedir: homeDir,
-    socketAgentIdentityCount: async () => {
-      throw new Error("must not inspect identities outside macOS discovery");
-    },
+    platform: process.platform === "win32" ? "win32" : "linux",
+    localEnv: { SSH_AUTH_SOCK: envSocket },
+    socketAgentIdentityCount: async () => assert.fail("无需执行 macOS 自动发现"),
   }), envSocket);
 });
 
@@ -539,32 +516,27 @@ test("Cygwin agent validation completes the two-stage handshake", async (t) => {
   assert.deepEqual(retryCredentials.subarray(4), Buffer.alloc(8, 7));
 });
 
-test("Unix agent availability requires a working agent protocol response", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-agent-socket-"));
-  const socketPath = path.join(dir, "agent.sock");
-  const server = net.createServer();
+test("Agent 返回不完整的列表时必须等待后续分片或断开", async (t) => {
+  const socketPath = testAgentPath();
+  let complete = false;
+  const server = net.createServer((socket) => {
+    socket.once("data", () => {
+      socket.write(Buffer.from([0, 0, 0, 7, 12, 0, 0, 0, 1]));
+      setImmediate(() => socket.end(complete ? Buffer.from([0, 0]) : undefined));
+    });
+  });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(socketPath, resolve);
   });
-  t.after(() => {
-    server.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  assert.equal(await getAvailableAgentSocket(socketPath, {
-    platform: "linux",
-    socketAgentConnectable: async () => false,
-  }), null);
-  assert.equal(await getAvailableAgentSocket(socketPath, {
-    platform: "linux",
-    socketAgentConnectable: async () => true,
-  }), socketPath);
+  t.after(() => server.close());
+  assert.equal(await getAvailableAgentSocket(socketPath), null);
+  complete = true;
+  assert.equal(await getAvailableAgentSocket(socketPath), socketPath);
 });
 
 test("Unix agent protocol probe closes a connection that never responds", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-agent-hung-"));
-  const socketPath = path.join(dir, "agent.sock");
+  const socketPath = testAgentPath();
   const server = net.createServer();
   let acceptedSocket = null;
   let probeSocket = null;
@@ -579,10 +551,7 @@ test("Unix agent protocol probe closes a connection that never responds", async 
     server.once("error", reject);
     server.listen(socketPath, resolve);
   });
-  t.after(() => {
-    server.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  t.after(() => server.close());
 
   assert.equal(await socketAgentConnectable(socketPath, {
     timeoutMs: 20,
@@ -599,23 +568,9 @@ test("Unix agent protocol probe closes a connection that never responds", async 
   assert.equal(acceptedSocket?.destroyed, true);
 });
 
-test("Unix agent identity probe reads the advertised identity count", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-agent-identities-"));
-  const socketPath = path.join(dir, "agent.sock");
-  const server = net.createServer((socket) => {
-    socket.once("data", () => {
-      socket.write(Buffer.from([0, 0, 0, 5, 12, 0, 0, 0, 2]));
-    });
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, resolve);
-  });
-  t.after(() => {
-    server.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
+test("通过本机 IPC 读取 Agent 返回的密钥数量", async (t) => {
+  const socketPath = testAgentPath();
+  await listenFakeAgentSocket(t, socketPath, 2);
   assert.equal(await socketAgentIdentityCount(socketPath), 2);
 });
 
@@ -631,4 +586,174 @@ test("native OpenSSH modes reject Pageant and Cygwin-only adapters clearly", asy
       return true;
     },
   );
+});
+
+test("Windows named pipe normalization trims whitespace and normalizes forward slashes and PIPE casing", () => {
+  for (const variable of ["SSH_AUTH_SOCK", "$SSH_AUTH_SOCK", "${SSH_AUTH_SOCK}"]) {
+    assert.equal(
+      resolveIdentityAgentPath(variable, { localEnv: { SSH_AUTH_SOCK: '"//./PIPE/custom-agent"' } }),
+      "\\\\.\\pipe\\custom-agent",
+    );
+  }
+  assert.equal(
+    normalizeWindowsNamedPipePath("  //./pipe/openssh-ssh-agent  "),
+    "\\\\.\\pipe\\openssh-ssh-agent",
+  );
+  assert.equal(
+    normalizeWindowsNamedPipePath("\\\\.\\PIPE\\custom/agent"),
+    "\\\\.\\pipe\\custom\\agent",
+  );
+  assert.equal(
+    resolveIdentityAgentPath("  \"//./pipe/openssh-ssh-agent\"  "),
+    "\\\\.\\pipe\\openssh-ssh-agent",
+  );
+  assert.equal(
+    resolveIdentityAgentPath("SSH_AUTH_SOCK", {
+      localEnv: { SSH_AUTH_SOCK: " //./pipe/1password-ssh-agent " },
+    }),
+    "\\\\.\\pipe\\1password-ssh-agent",
+  );
+  assert.equal(isWindowsNamedPipe("  \\\\.\\PIPE\\openssh-ssh-agent "), true);
+});
+
+test("Windows named pipe probe verifies SSH agent protocol responsiveness and reports identity count", async () => {
+  const createMockSocket = (behavior) => () => {
+    const socket = new Duplex({
+      read() {},
+      write(_chunk, _encoding, callback) {
+        callback();
+        if (behavior === "identities") {
+          setImmediate(() => {
+            const payload = Buffer.from([0, 0, 0, 5, 12, 0, 0, 0, 3]);
+            socket.push(payload);
+          });
+        } else if (behavior === "failure") {
+          setImmediate(() => socket.push(Buffer.from([0, 0, 0, 1, 5])));
+        } else if (behavior === "eof") {
+          setImmediate(() => socket.push(null));
+        } else if (behavior === "garbage") {
+          setImmediate(() => socket.push(Buffer.from([0, 0, 0, 2, 99, 0])));
+        }
+      },
+    });
+    if (behavior === "enoent") {
+      setImmediate(() => {
+        const err = new Error("connect ENOENT");
+        err.code = "ENOENT";
+        socket.emit("error", err);
+      });
+    } else {
+      setImmediate(() => socket.emit("connect"));
+    }
+    return socket;
+  };
+
+  const ok = await probeWindowsNamedPipe("//./pipe/openssh-ssh-agent", {
+    timeoutMs: 200,
+    createConnectionImpl: createMockSocket("identities"),
+  });
+  assert.equal(ok.connectable, true);
+  assert.equal(ok.responsive, true);
+  assert.equal(ok.identityCount, 3);
+  assert.equal(ok.pipePath, "\\\\.\\pipe\\openssh-ssh-agent");
+
+  const emptyFailure = await probeWindowsNamedPipe("\\\\.\\pipe\\openssh-ssh-agent", {
+    timeoutMs: 200,
+    createConnectionImpl: createMockSocket("failure"),
+  });
+  assert.equal(emptyFailure.responsive, true);
+  assert.equal(emptyFailure.identityCount, 0);
+
+  const hung = await probeWindowsNamedPipe("\\\\.\\pipe\\hung-agent", {
+    timeoutMs: 25,
+    createConnectionImpl: createMockSocket("hang"),
+  });
+  assert.equal(hung.connectable, true);
+  assert.equal(hung.responsive, false);
+  assert.equal(hung.errorCode, "ETIMEDOUT");
+  assert.equal(
+    await windowsPipeConnectable("\\\\.\\pipe\\hung-agent", {
+      timeoutMs: 25,
+      createConnectionImpl: createMockSocket("hang"),
+    }),
+    false,
+  );
+
+  const closedEarly = await probeWindowsNamedPipe("\\\\.\\pipe\\closed-agent", {
+    timeoutMs: 200,
+    createConnectionImpl: createMockSocket("eof"),
+  });
+  assert.equal(closedEarly.responsive, false);
+  assert.equal(closedEarly.errorCode, "EPIPE");
+
+  const invalidProto = await probeWindowsNamedPipe("\\\\.\\pipe\\bad-proto", {
+    timeoutMs: 200,
+    createConnectionImpl: createMockSocket("garbage"),
+  });
+  assert.equal(invalidProto.responsive, false);
+  assert.equal(invalidProto.errorCode, "ERR_SSH_AGENT_PROTOCOL");
+
+  const missing = await probeWindowsNamedPipe("\\\\.\\pipe\\missing", {
+    timeoutMs: 200,
+    createConnectionImpl: createMockSocket("enoent"),
+  });
+  assert.equal(missing.connectable, false);
+  assert.equal(missing.errorCode, "ENOENT");
+});
+
+test("Windows auto agent honors SSH_AUTH_SOCK before falling back to the default OpenSSH pipe", async () => {
+  const probed = [];
+  const customEnvPipe = "\\\\.\\pipe\\1password-ssh-agent";
+
+  const first = await getAvailableAgentSocket(undefined, {
+    platform: "win32",
+    localEnv: { SSH_AUTH_SOCK: " //./pipe/1password-ssh-agent " },
+    windowsPipeConnectable: async (pipePath) => {
+      probed.push(pipePath);
+      return pipePath === customEnvPipe;
+    },
+  });
+  assert.equal(first, customEnvPipe);
+  assert.deepEqual(probed, [customEnvPipe]);
+
+  probed.length = 0;
+  const fallback = await getAvailableAgentSocket("", {
+    platform: "win32",
+    localEnv: { SSH_AUTH_SOCK: "\\\\.\\pipe\\stale-agent" },
+    windowsPipeConnectable: async (pipePath) => {
+      probed.push(pipePath);
+      return pipePath === "\\\\.\\pipe\\openssh-ssh-agent";
+    },
+  });
+  assert.equal(fallback, "\\\\.\\pipe\\openssh-ssh-agent");
+  assert.deepEqual(probed, ["\\\\.\\pipe\\stale-agent", "\\\\.\\pipe\\openssh-ssh-agent"]);
+
+  probed.length = 0;
+  const deduped = await getAvailableAgentSocket(undefined, {
+    platform: "win32",
+    localEnv: { SSH_AUTH_SOCK: "//./PIPE/openssh-ssh-agent" },
+    windowsPipeConnectable: async (pipePath) => {
+      probed.push(pipePath);
+      return false;
+    },
+  });
+  assert.equal(deduped, null);
+  assert.deepEqual(probed, ["\\\\.\\pipe\\openssh-ssh-agent"]);
+
+  probed.length = 0;
+  const logs = [];
+  const explicit = await resolveWindowsAgentSocket("//./pipe/custom-only", {
+    platform: "win32",
+    localEnv: { SSH_AUTH_SOCK: "\\\\.\\pipe\\openssh-ssh-agent" },
+    logger: (msg, data) => logs.push({ msg, data }),
+    windowsPipeConnectable: async (pipePath) => {
+      probed.push(pipePath);
+      return pipePath === "\\\\.\\pipe\\openssh-ssh-agent";
+    },
+  });
+  assert.equal(explicit.socketPath, null);
+  assert.deepEqual(probed, ["\\\\.\\pipe\\custom-only"]);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].data.running, false);
+  assert.equal(logs[0].data.attempts[0].socketPath, "\\\\.\\pipe\\custom-only");
 });

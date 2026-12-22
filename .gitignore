@@ -16,6 +16,7 @@
 !.gitattributes
 !.gitignore
 !.npmrc
+!.plumber.yaml
 !AGENTS.md
 !App.tsx
 !CHANGELOG.md

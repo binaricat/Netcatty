@@ -2143,6 +2143,9 @@ function createPreloadApi(ctx) {
   },
 
   // ── AI Bridge ──
+  aiRecordTitleDiagnostic: async (event) => {
+    return ipcRenderer.invoke("netcatty:ai:title-diagnostic", event);
+  },
   aiSyncProviders: async (providers) => {
     return ipcRenderer.invoke("netcatty:ai:sync-providers", { providers });
   },

@@ -15,11 +15,12 @@ import {
   hasPendingTerminalWriteQueueWork,
 } from "./terminalWriteQueue";
 
-const UNFOCUSED_REPAINT_DEBOUNCE_MS = 16;
+export const UNFOCUSED_REPAINT_DEBOUNCE_MS = 250;
 const UNFOCUSED_FLUSH_DEBOUNCE_MS = 67;
 export const TERMINAL_WRITE_SETTLE_TIMEOUT_MS = 750;
 const TERMINAL_WRITE_SETTLE_POLL_MS = 8;
 const unfocusedRepaintTimers = new WeakMap<XTerm, ReturnType<typeof setTimeout>>();
+const unfocusedRepaintRafs = new WeakMap<XTerm, number>();
 const unfocusedFlushTimers = new WeakMap<XTerm, ReturnType<typeof setTimeout>>();
 
 type XTermWithPrivateWriteBuffer = XTerm & {
@@ -123,17 +124,41 @@ export function repaintTerminalAfterReveal(
   });
 }
 
+function cancelUnfocusedRepaintRaf(term: XTerm): void {
+  const rafId = unfocusedRepaintRafs.get(term);
+  if (rafId === undefined) return;
+  unfocusedRepaintRafs.delete(term);
+  if (typeof globalThis.cancelAnimationFrame === "function") {
+    globalThis.cancelAnimationFrame(rafId);
+  }
+}
+
 export function scheduleTerminalRepaintWhenUnfocused(term: XTerm): void {
   if (!isTerminalWindowUnfocusedButVisible()) return;
 
   if (unfocusedRepaintTimers.has(term)) return;
 
+  // Force a repaint only if animation frames stop while unfocused.
   const timer = setTimeout(() => {
     unfocusedRepaintTimers.delete(term);
+    cancelUnfocusedRepaintRaf(term);
     if (!isTerminalWindowUnfocusedButVisible()) return;
     forceTerminalRepaintBypassingAnimationFrame(term);
   }, UNFOCUSED_REPAINT_DEBOUNCE_MS);
   unfocusedRepaintTimers.set(term, timer);
+
+  if (typeof globalThis.requestAnimationFrame === "function") {
+    const rafId = globalThis.requestAnimationFrame(() => {
+      if (unfocusedRepaintRafs.get(term) !== rafId) return;
+      unfocusedRepaintRafs.delete(term);
+      const pendingTimer = unfocusedRepaintTimers.get(term);
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer);
+        unfocusedRepaintTimers.delete(term);
+      }
+    });
+    unfocusedRepaintRafs.set(term, rafId);
+  }
 }
 
 export function cancelScheduledUnfocusedRepaint(term: XTerm): void {
@@ -142,6 +167,7 @@ export function cancelScheduledUnfocusedRepaint(term: XTerm): void {
     clearTimeout(timer);
     unfocusedRepaintTimers.delete(term);
   }
+  cancelUnfocusedRepaintRaf(term);
 
   const flushTimer = unfocusedFlushTimers.get(term);
   if (flushTimer === undefined) return;

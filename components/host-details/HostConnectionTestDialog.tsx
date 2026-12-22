@@ -205,10 +205,22 @@ export const HostConnectionTestDialog: React.FC<HostConnectionTestDialogProps> =
   };
 
   const authIsValid =
-    authMethod === "password" ? authPassword.length > 0 : Boolean(authKeyId);
+    authMethod === "agent"
+      ? authUsername.trim().length > 0
+      : authMethod === "password"
+        ? authPassword.length > 0
+        : Boolean(authKeyId);
 
   const submitAuth = () => {
     if (!authIsValid) return;
+    if (authMethod === "agent") {
+      test.submitAuth({
+        authMethod: "auto",
+        username: authUsername,
+        useSshAgent: true,
+      });
+      return;
+    }
     test.submitAuth({
       authMethod,
       username: authUsername,

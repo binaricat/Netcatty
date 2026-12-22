@@ -21,6 +21,13 @@ import {
   mergeRemoteDesktopSessionMetadata,
 } from '../../domain/remoteDesktopRecording';
 import {
+  formatCertDerFingerprintSha256,
+  resolveAllowedRdpRedirectHosts,
+  resolveRdpRedirectionTransition,
+  type RdpActiveRedirection,
+  type RdpServerRedirectionEvent,
+} from '../../domain/rdpRedirection';
+import {
   computeMonitorLayoutEntries,
   formatStandardRdpSecurityBadge,
   resolveEffectiveRdpSecurityMode,
@@ -81,6 +88,12 @@ import {
 import { Button } from '../ui/button';
 import { PortalContainerProvider } from '../ui/portal-container';
 import { toast } from '../ui/toast';
+import {
+  acquireFullscreenKeyboardLock,
+  type NavigatorKeyboardLike,
+} from './fullscreenKeyboardLock';
+import { canGrabRemoteDesktopKeyboard } from '../../application/state/remoteDesktopKeyboardGrab';
+import { useRemoteDesktopKeyboardGrab } from '../../application/state/useRemoteDesktopKeyboardGrab';
 import {
   trustKnownRemoteDesktopCert,
   verifyKnownRemoteDesktopCert,
@@ -237,6 +250,14 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     password: spec.password ?? '',
     domain: spec.domain,
   }));
+  const credentialsRef = useRef(credentials);
+  credentialsRef.current = credentials;
+  // Ephemeral server redirection state (never persisted to vault or known-certs storage)
+  const [activeRedirection, setActiveRedirection] = useState<RdpActiveRedirection | null>(null);
+  const activeRedirectionRef = useRef<RdpActiveRedirection | null>(null);
+  activeRedirectionRef.current = activeRedirection;
+  const redirectionHopCountRef = useRef(0);
+  const redirectGenerationRef = useRef(0);
 
   // For RDP with missing password or username, prompt immediately; for VNC, allow trying None auth
   // if no password is configured unless user was already prompted.
@@ -259,6 +280,13 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const [wsUrl, setWsUrl] = useState<string | null>(null);
   const [connectAttempt, setConnectAttempt] = useState(0);
   const [autoFallbackStage, setAutoFallbackStage] = useState<RdpAutoFallbackStage>('none');
+
+  const clearActiveRedirection = useCallback(() => {
+    redirectGenerationRef.current += 1;
+    redirectionHopCountRef.current = 0;
+    activeRedirectionRef.current = null;
+    setActiveRedirection(null);
+  }, []);
 
   // Display, audio, input, and toolbar controls
   const [displayMode, setDisplayMode] = useState<RemoteDesktopDisplayMode>(() => {
@@ -284,7 +312,15 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   ));
   const [audioMuted, setAudioMuted] = useState(false);
   const [audioVolume, setAudioVolume] = useState(1.0);
-  const [keyboardGrabActive, setKeyboardGrabActive] = useState(false);
+  const {
+    keyboardGrabActive,
+    keyboardGrabDesired,
+    handleToggleKeyboardGrab,
+    releaseKeyboardGrab,
+  } = useRemoteDesktopKeyboardGrab(
+    canvasHandleRef,
+    canGrabRemoteDesktopKeyboard({ isVisible, isFocused, status, viewOnly }),
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [resolution, setResolution] = useState<{ width: number; height: number } | null>(null);
   const [encrypted, setEncrypted] = useState<boolean>(false);
@@ -472,42 +508,6 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     [onStatusChange, sessionId],
   );
 
-  // Sync Keyboard Grab state with Electron main process (per-window)
-  const applyKeyboardGrab = useCallback((active: boolean) => {
-    setKeyboardGrabActive(active);
-    void getRemoteDesktopBridge()?.setKeyboardGrab(active).catch(() => {});
-  }, []);
-
-  const releaseKeyboardGrab = useCallback(() => {
-    canvasHandleRef.current?.releaseAllInputs();
-    applyKeyboardGrab(false);
-  }, [applyKeyboardGrab]);
-
-  // Listen for main-process grab resets (window blur / hide / minimize / navigation)
-  useEffect(() => {
-    const rdBridge = getRemoteDesktopBridge();
-    if (!rdBridge?.onKeyboardGrabChanged) return undefined;
-    return rdBridge.onKeyboardGrabChanged(({ active }) => {
-      if (!active) {
-        canvasHandleRef.current?.releaseAllInputs();
-        setKeyboardGrabActive(false);
-      }
-    });
-  }, []);
-
-  // Automatically release grab when pane hides, loses focus, disconnects, or unmounts
-  useEffect(() => {
-    if ((!isVisible || !isFocused || status !== 'connected' || viewOnly) && keyboardGrabActive) {
-      releaseKeyboardGrab();
-    }
-  }, [isFocused, isVisible, keyboardGrabActive, releaseKeyboardGrab, status, viewOnly]);
-
-  useEffect(() => () => {
-    if (keyboardGrabActive) {
-      void getRemoteDesktopBridge()?.setKeyboardGrab(false).catch(() => {});
-    }
-  }, [keyboardGrabActive]);
-
   // P1-C: Auto-clear completed/error clipboard transfer pill after 3.5s + toast
   const handleClipboardTransferChange = useCallback(
     (next: RemoteDesktopClipboardTransferState | null) => {
@@ -634,6 +634,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 
   // Clean up per-session snapshot/privacy/telemetry state and RDPDR backend state when pane unmounts
   useEffect(() => () => {
+    redirectGenerationRef.current += 1;
     clearRemoteDesktopSessionState(sessionId);
     clearRemoteDesktopTelemetry(sessionId);
     if (isRdp) {
@@ -941,6 +942,15 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
+  // Keep Escape forwarded in fullscreen and request all keys after capture.
+  useEffect(() => {
+    if (!isFullscreen) return undefined;
+    const nav = typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { keyboard?: NavigatorKeyboardLike })
+      : undefined;
+    return acquireFullscreenKeyboardLock(nav?.keyboard, keyboardGrabActive ? 'all' : 'escape');
+  }, [isFullscreen, keyboardGrabActive]);
+
   // Listen for backend status + TOFU certificate verification events for this session
   useEffect(() => {
     const rdBridge = getRemoteDesktopBridge();
@@ -968,7 +978,17 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         event.fingerprintSha256,
       );
 
-      if (check.status === 'trusted' || (isRdp && spec.rdpConfig?.ignoreCertErrors)) {
+      const redirectedCertFp = activeRedirectionRef.current?.targetCertFingerprint;
+      const matchesRedirectedCert = Boolean(
+        redirectedCertFp
+        && event.fingerprintSha256?.trim().toUpperCase() === redirectedCertFp,
+      );
+
+      if (
+        check.status === 'trusted'
+        || matchesRedirectedCert
+        || (isRdp && spec.rdpConfig?.ignoreCertErrors)
+      ) {
         void rdBridge.respondCertDecision(event.requestId, 'accept-once');
         return;
       }
@@ -1009,6 +1029,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     let startedBackend = false;
     const attemptSessionId = `${sessionId}:${connectAttempt}:${++attemptNonceRef.current}`;
     activeBackendSessionIdRef.current = attemptSessionId;
+    const currentRedirection = activeRedirectionRef.current;
     setWsUrl(null);
     setDisconnectError(null);
     setPendingCert(null);
@@ -1023,18 +1044,26 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     appliedAllLocalRef.current = false;
     updateStatus('connecting');
     setStageMessage(
-      tunneled
-        ? 'Connecting via SSH tunnel...'
-        : isRdp
-          ? 'Connecting to RDP server...'
-          : 'Connecting to VNC server...',
+      currentRedirection
+        ? 'Following RDP server redirection...'
+        : tunneled
+          ? 'Connecting via SSH tunnel...'
+          : isRdp
+            ? 'Connecting to RDP server...'
+            : 'Connecting to VNC server...',
     );
 
     const payload = buildRemoteDesktopStartPayload({
       sessionId: attemptSessionId,
       host,
       spec,
-      credentials,
+      credentials: currentRedirection
+        ? {
+            username: currentRedirection.username,
+            password: currentRedirection.password,
+            domain: currentRedirection.domain,
+          }
+        : credentials,
       chainHosts,
       keys,
       identities,
@@ -1043,6 +1072,9 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       viewOnly,
       securityMode: resolveEffectiveRdpSecurityMode(spec.rdpConfig?.securityMode, autoFallbackStage),
       ignoreCertErrors: spec.rdpConfig?.ignoreCertErrors,
+      extraKnownCertFingerprints: currentRedirection?.targetCertFingerprint
+        ? [currentRedirection.targetCertFingerprint]
+        : undefined,
     });
 
     // Defer backend start by a macrotask so React StrictMode's immediate
@@ -1064,6 +1096,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         })
         .catch((err) => {
           if (cancelled) return;
+          clearActiveRedirection();
           const msg = err instanceof Error ? err.message : String(err);
           setDisconnectError(msg);
           updateStatus('disconnected');
@@ -1106,15 +1139,17 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       }
       void getRemoteDesktopBridge()?.respondCertDecision(current.event.requestId, decision);
       if (decision === 'reject') {
+        clearActiveRedirection();
         setDisconnectError(tr(t, 'remoteDesktop.cert.rejected', 'TLS certificate rejected by user.'));
         updateStatus('disconnected');
       }
     },
-    [pendingCert, spec.hostHostname, spec.port, t, updateStatus],
+    [clearActiveRedirection, pendingCert, spec.hostHostname, spec.port, t, updateStatus],
   );
 
   const handleAuthSubmit = useCallback(
     (nextCreds: { username: string; password: string; domain: string }) => {
+      clearActiveRedirection();
       setCredentials(nextCreds);
       setAuthErrorMessage(null);
       setNeedsAuthPrompt(false);
@@ -1122,24 +1157,27 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       setAutoFallbackStage('none');
       setConnectAttempt((n) => n + 1);
     },
-    [],
+    [clearActiveRedirection],
   );
 
   const handleAuthCancel = useCallback(() => {
+    clearActiveRedirection();
     setNeedsAuthPrompt(false);
     setConnectionIntent('idle');
     setDisconnectError(tr(t, 'remoteDesktop.auth.cancelled', 'Authentication cancelled.'));
     updateStatus('disconnected');
-  }, [t, updateStatus]);
+  }, [clearActiveRedirection, t, updateStatus]);
 
   const handleReconnect = useCallback(() => {
+    clearActiveRedirection();
     setDisconnectError(null);
     setAutoFallbackStage('none');
     setConnectionIntent('active');
     setConnectAttempt((n) => n + 1);
-  }, []);
+  }, [clearActiveRedirection]);
 
   const handleDisconnect = useCallback(() => {
+    clearActiveRedirection();
     releaseKeyboardGrab();
     if (statusRef.current === 'connected') {
       void captureUnrecordedSessionThumbnail();
@@ -1154,7 +1192,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     setWsUrl(null);
     updateStatus('disconnected');
     onCloseSession?.(sessionId);
-  }, [appendSessionEvent, captureUnrecordedSessionThumbnail, onCloseSession, releaseKeyboardGrab, sessionId, updateStatus]);
+  }, [appendSessionEvent, captureUnrecordedSessionThumbnail, clearActiveRedirection, onCloseSession, releaseKeyboardGrab, sessionId, updateStatus]);
 
   const handleOpenSystemClient = useCallback(async () => {
     const rdBridge = getRemoteDesktopBridge();
@@ -1245,6 +1283,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 
   const handleCanvasError = useCallback(
     (err: { message: string; isAuthError?: boolean }) => {
+      clearActiveRedirection();
       releaseKeyboardGrab();
       publishRemoteDesktopNetworkStats(sessionId, null);
       publishRemoteDesktopFps(sessionId, 0);
@@ -1264,11 +1303,12 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       setDisconnectError(err.message);
       updateStatus('disconnected');
     },
-    [appendSessionEvent, releaseKeyboardGrab, sessionId, updateStatus],
+    [appendSessionEvent, clearActiveRedirection, releaseKeyboardGrab, sessionId, updateStatus],
   );
 
   const handleCanvasDisconnected = useCallback(
     (reason?: string) => {
+      clearActiveRedirection();
       releaseKeyboardGrab();
       publishRemoteDesktopNetworkStats(sessionId, null);
       publishRemoteDesktopFps(sessionId, 0);
@@ -1280,7 +1320,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       if (reason) setDisconnectError(reason);
       updateStatus('disconnected');
     },
-    [appendSessionEvent, releaseKeyboardGrab, sessionId, updateStatus],
+    [appendSessionEvent, clearActiveRedirection, releaseKeyboardGrab, sessionId, updateStatus],
   );
 
   const handleNegotiationFallback = useCallback((nextStage: Exclude<RdpAutoFallbackStage, 'none'>) => {
@@ -1296,13 +1336,67 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     setConnectAttempt((n) => n + 1);
   }, []);
 
-  const handleToggleKeyboardGrab = useCallback(() => {
-    const next = !keyboardGrabActive;
-    applyKeyboardGrab(next);
-    if (next) {
-      canvasHandleRef.current?.focusInput?.();
-    }
-  }, [applyKeyboardGrab, keyboardGrabActive]);
+  const handleServerRedirection = useCallback(
+    (event: RdpServerRedirectionEvent) => {
+      const generation = ++redirectGenerationRef.current;
+      // Clear wsUrl synchronously so the current RdpCanvasView unmounts immediately
+      // and cannot emit trailing errors/disconnects while we prepare the redirected hop.
+      setWsUrl(null);
+      setDisconnectError(null);
+      updateStatus('connecting');
+      setStageMessage('Following RDP server redirection...');
+
+      void (async () => {
+        let targetCertFingerprint: string | undefined;
+        if (
+          event.targetCertificateDer
+          && event.targetCertificateDer.byteLength > 0
+          && globalThis.crypto?.subtle
+        ) {
+          try {
+            const derCopy = new Uint8Array(event.targetCertificateDer.byteLength);
+            derCopy.set(event.targetCertificateDer);
+            const digest = await globalThis.crypto.subtle.digest('SHA-256', derCopy);
+            targetCertFingerprint = formatCertDerFingerprintSha256(new Uint8Array(digest));
+          } catch {
+            // Fall back to standard TOFU prompt if SubtleCrypto digest fails
+          }
+        }
+
+        if (redirectGenerationRef.current !== generation) return;
+
+        const currentCreds = activeRedirectionRef.current
+          ? {
+              username: activeRedirectionRef.current.username,
+              password: activeRedirectionRef.current.password,
+              domain: activeRedirectionRef.current.domain,
+            }
+          : credentialsRef.current;
+
+        const transition = resolveRdpRedirectionTransition({
+          event,
+          currentHopCount: redirectionHopCountRef.current,
+          originalHostname: resolveAllowedRdpRedirectHosts(spec),
+          currentCredentials: currentCreds,
+          targetCertFingerprint,
+        });
+
+        if ('error' in transition) {
+          clearActiveRedirection();
+          setDisconnectError(transition.error);
+          updateStatus('disconnected');
+          return;
+        }
+
+        redirectionHopCountRef.current = transition.redirection.hopCount;
+        activeRedirectionRef.current = transition.redirection;
+        setActiveRedirection(transition.redirection);
+        setAutoFallbackStage('none');
+        setConnectAttempt((n) => n + 1);
+      })();
+    },
+    [clearActiveRedirection, spec, updateStatus],
+  );
 
   const handleSendSpecialKey = useCallback((id: RemoteDesktopSpecialKeyId) => {
     canvasHandleRef.current?.sendSpecialKey(id);
@@ -1666,6 +1760,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       encrypted?: boolean;
       securityInfo?: RdpNegotiatedSecurityInfo;
     }) => {
+      redirectionHopCountRef.current = 0;
       setResolution({ width: info.width, height: info.height });
       setEncrypted(Boolean(info.encrypted));
       setRdpSecurityInfo(info.securityInfo ?? null);
@@ -1763,7 +1858,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       )}
       data-section="remote-desktop-pane"
       data-remote-desktop-protocol={protocol}
-      data-remote-desktop-capture={keyboardGrabActive && isVisible && isFocused ? 'true' : undefined}
+      data-remote-desktop-capture={keyboardGrabActive ? 'true' : undefined}
     >
       <RemoteDesktopToolbar
         sessionId={sessionId}
@@ -1776,7 +1871,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         legacySecurityBadge={isRdp ? formatStandardRdpSecurityBadge(rdpSecurityInfo) : null}
         resolution={resolution}
         isFullscreen={isFullscreen}
-        keyboardGrabActive={keyboardGrabActive}
+        keyboardGrabActive={keyboardGrabDesired}
         onToggleKeyboardGrab={handleToggleKeyboardGrab}
         onSendSpecialKey={handleSendSpecialKey}
         onTypeClipboard={handleTypeClipboardClick}
@@ -1899,7 +1994,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             clipboardSyncEnabled={clipboardSyncEnabled}
             showRemoteCursor={showRemoteCursor}
             mapCmdToCtrl={mapCmdToCtrl}
-            keyboardGrabActive={keyboardGrabActive}
+            keyboardGrabActive={keyboardGrabDesired}
             onRequestReleaseGrab={releaseKeyboardGrab}
             onConnected={handleVncConnected}
             onCapabilitiesChange={handleVncCapabilitiesChange}
@@ -1919,10 +2014,14 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             wsUrl={wsUrl}
             hostname={spec.hostname}
             port={spec.port}
-            username={credentials.username}
-            password={credentials.password}
-            domain={credentials.domain}
-            rdpConfig={spec.rdpConfig}
+            username={activeRedirection?.username ?? credentials.username}
+            password={activeRedirection?.password ?? credentials.password}
+            domain={activeRedirection?.domain ?? credentials.domain}
+            rdpConfig={
+              activeRedirection?.loadBalanceInfo
+                ? { ...spec.rdpConfig, loadBalanceInfo: activeRedirection.loadBalanceInfo }
+                : spec.rdpConfig
+            }
             autoFallbackStage={autoFallbackStage}
             isVisible={isVisible}
             displayMode={displayMode}
@@ -1932,7 +2031,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             clipboardSyncEnabled={clipboardSyncEnabled}
             audioMuted={audioMuted}
             audioVolume={audioVolume}
-            keyboardGrabActive={keyboardGrabActive}
+            keyboardGrabActive={keyboardGrabDesired}
             sharedFolders={sharedFolders}
             fixedResolution={fixedResolution}
             monitorLayout={monitorLayout}
@@ -1946,6 +2045,9 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             onClipboardFileTransferStatus={setClipboardFileTransferStatus}
             onClipboardTransferChange={handleClipboardTransferChange}
             onNegotiationFallbackNeeded={handleNegotiationFallback}
+            redirectedSessionId={activeRedirection?.sessionId}
+            redirectionPasswordCookie={activeRedirection?.passwordCookie}
+            onServerRedirection={handleServerRedirection}
             onError={handleCanvasError}
             onDisconnected={handleCanvasDisconnected}
           />

@@ -299,6 +299,9 @@ const buildWebdavClient = async (config) => {
 
 const getWebdavPath = () => ensureLeadingSlash(SYNC_FILE_NAME);
 
+const S3_CONNECT_TIMEOUT_MS = 15_000;
+const S3_IDLE_TIMEOUT_MS = 120_000;
+
 const buildS3Client = async (config) => {
   const clientOptions = {
     region: config.region,
@@ -315,13 +318,26 @@ const buildS3Client = async (config) => {
 
   const endpoint = clientOptions.endpoint || "https://s3.amazonaws.com";
   const agent = await resolveCloudSyncTransportAgent(endpoint, Boolean(config.allowInsecure));
-  if (agent) {
-    const handlerOpts = isHttpsEndpoint(endpoint)
-      ? { httpsAgent: agent }
-      : { httpAgent: agent };
-    const { NodeHttpHandler } = loadNodeHttpHandler();
-    clientOptions.requestHandler = new NodeHttpHandler(handlerOpts);
+  const handlerOpts = {
+    connectionTimeout: S3_CONNECT_TIMEOUT_MS,
+    socketTimeout: S3_IDLE_TIMEOUT_MS,
+  };
+  assignTransportAgent(handlerOpts, endpoint, agent);
+
+  const { NodeHttpHandler } = loadNodeHttpHandler();
+  class S3SyncHttpHandler extends NodeHttpHandler {
+    async handle(request, options) {
+      const result = await super.handle(request, options);
+      // Smithy may clear the deferred socket timer as soon as headers arrive.
+      // Keep an idle timeout on the body, including SDK-consumed error bodies.
+      const body = result.response.body;
+      body.setTimeout(S3_IDLE_TIMEOUT_MS, () => {
+        body.destroy(new Error("S3 response timed out waiting for more data"));
+      });
+      return result;
+    }
   }
+  clientOptions.requestHandler = new S3SyncHttpHandler(handlerOpts);
 
   const { S3Client } = loadS3();
   return new S3Client(clientOptions);
@@ -445,6 +461,8 @@ const handleS3Initialize = async (config) => {
     } else {
       throw wrapS3Error("initialize", error, config);
     }
+  } finally {
+    client.destroy?.();
   }
   return { resourceId: key };
 };
@@ -465,6 +483,8 @@ const handleS3Upload = async (config, syncedFile) => {
     );
   } catch (error) {
     throw wrapS3Error("upload", error, config);
+  } finally {
+    client.destroy?.();
   }
   return { resourceId: key };
 };
@@ -484,6 +504,8 @@ const handleS3Download = async (config) => {
   } catch (error) {
     if (isS3NotFound(error)) return { syncedFile: null };
     throw wrapS3Error("download", error, config);
+  } finally {
+    client.destroy?.();
   }
 };
 
@@ -497,6 +519,8 @@ const handleS3Delete = async (config) => {
   } catch (error) {
     if (isS3NotFound(error)) return { ok: true };
     throw wrapS3Error("delete", error, config);
+  } finally {
+    client.destroy?.();
   }
   return { ok: true };
 };
@@ -554,8 +578,8 @@ const handleWebdavGetShard = async (config, hash) => {
 const handleS3ShardExists = async (config, hash) => {
   const { HeadObjectCommand } = loadS3();
   if (!config) throw new Error("Missing S3 config");
-  const client = await buildS3Client(config);
   const key = getS3ShardObjectKey(config, hash);
+  const client = await buildS3Client(config);
   try {
     await client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }));
     return { exists: true };
@@ -566,14 +590,16 @@ const handleS3ShardExists = async (config, hash) => {
     // either succeeds or surfaces a real write-permission error.
     if (isS3NotFound(error) || isS3AccessDenied(error)) return { exists: false };
     throw wrapS3Error("shardExists", error, config);
+  } finally {
+    client.destroy?.();
   }
 };
 
 const handleS3PutShard = async (config, hash, syncedFile) => {
   const { PutObjectCommand } = loadS3();
   if (!config) throw new Error("Missing S3 config");
-  const client = await buildS3Client(config);
   const key = getS3ShardObjectKey(config, hash);
+  const client = await buildS3Client(config);
   try {
     await client.send(
       new PutObjectCommand({
@@ -586,14 +612,16 @@ const handleS3PutShard = async (config, hash, syncedFile) => {
     return { ok: true };
   } catch (error) {
     throw wrapS3Error("putShard", error, config);
+  } finally {
+    client.destroy?.();
   }
 };
 
 const handleS3GetShard = async (config, hash) => {
   const { GetObjectCommand } = loadS3();
   if (!config) throw new Error("Missing S3 config");
-  const client = await buildS3Client(config);
   const key = getS3ShardObjectKey(config, hash);
+  const client = await buildS3Client(config);
   try {
     const response = await client.send(
       new GetObjectCommand({ Bucket: config.bucket, Key: key })
@@ -604,6 +632,8 @@ const handleS3GetShard = async (config, hash) => {
   } catch (error) {
     if (isS3NotFound(error)) return { syncedFile: null };
     throw wrapS3Error("getShard", error, config);
+  } finally {
+    client.destroy?.();
   }
 };
 

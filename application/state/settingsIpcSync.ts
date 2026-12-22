@@ -1,7 +1,7 @@
 import { useEffect, type Dispatch, type SetStateAction } from 'react';
 import type { CustomKeyBindings, HotkeyScheme, SessionLogFormat, TerminalSettings, UILanguage } from '../../domain/models';
 import { parseCustomKeyBindingsStorageRecord } from '../../domain/customKeyBindings';
-import { resolveSupportedLocale } from '../../infrastructure/config/i18n';
+import { applyDocumentLocale, resolveSupportedLocale } from '../../infrastructure/config/i18n';
 import {
   STORAGE_KEY_ACCENT_MODE,
   STORAGE_KEY_AUTO_LAUNCH_ENABLED,
@@ -82,13 +82,13 @@ interface UseSettingsIpcSyncParams {
   enabled?: boolean;
   syncAppearanceFromStorage: (incoming?: AppearanceSyncEvent) => void;
   syncCustomCssFromStorage: () => void;
-  setUiLanguage: Dispatch<SetStateAction<UILanguage>>;
-  setUiFontFamilyId: Dispatch<SetStateAction<string>>;
-  setTerminalThemeId: Dispatch<SetStateAction<string>>;
-  setTerminalThemeDarkId: Dispatch<SetStateAction<string>>;
-  setTerminalThemeLightId: Dispatch<SetStateAction<string>>;
-  setFollowAppTerminalThemeState: Dispatch<SetStateAction<boolean>>;
-  setTerminalFontFamilyId: Dispatch<SetStateAction<string>>;
+  setUiLanguage: (lang: UILanguage) => void;
+  setUiFontFamilyId: (fontId: string) => void;
+  setTerminalThemeId: (themeId: string) => void;
+  setTerminalThemeDarkId: (themeId: string) => void;
+  setTerminalThemeLightId: (themeId: string) => void;
+  setFollowAppTerminalThemeState: (enabled: boolean) => void;
+  setTerminalFontFamilyId: (fontFamilyId: string) => void;
   setTerminalFontSize: (raw: unknown) => void;
   mergeIncomingTerminalSettings: (incoming: Partial<TerminalSettings>) => void;
   setEditorWordWrapState: Dispatch<SetStateAction<boolean>>;
@@ -198,8 +198,8 @@ export function useSettingsIpcSync({
       }
       if (key === STORAGE_KEY_UI_LANGUAGE && typeof value === 'string') {
         const next = resolveSupportedLocale(value);
-        setUiLanguage((prev) => (prev === next ? prev : next));
-        document.documentElement.lang = next;
+        setUiLanguage(next as UILanguage);
+        applyDocumentLocale(document.documentElement, next);
       }
       if (key === STORAGE_KEY_CUSTOM_CSS && typeof value === 'string') {
         syncCustomCssFromStorage();
@@ -220,7 +220,7 @@ export function useSettingsIpcSync({
       }
       if (key === STORAGE_KEY_TERM_FOLLOW_APP_THEME) {
         const next = value === true || value === 'true';
-        setFollowAppTerminalThemeState((prev) => (prev === next ? prev : next));
+        setFollowAppTerminalThemeState(next);
       }
       if (key === STORAGE_KEY_TERM_FONT_FAMILY && typeof value === 'string') {
         const migrated = migrateIncomingTerminalFontId(value);

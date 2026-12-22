@@ -948,8 +948,11 @@ export class CloudSyncManager {
     this.notifyStateChange();
   }
 
-  async saveConvergentProviderBaseline(baseline: ConvergentProviderBaselineV2): Promise<void> {
-    return saveConvergentProviderBaselineImpl.call(this, baseline);
+  async saveConvergentProviderBaseline(
+    baseline: ConvergentProviderBaselineV2,
+    options?: { resourceId?: string | null },
+  ): Promise<void> {
+    return saveConvergentProviderBaselineImpl.call(this, baseline, options);
   }
 
   async loadConvergentProviderBaseline(
@@ -1009,16 +1012,16 @@ export class CloudSyncManager {
     return syncConvergentProvidersUnlockedImpl.call(this, payload, { applyPayload });
   }
 
-  clearConvergentSyncStorage(confirmed = false): void {
+  clearConvergentSyncStorage(confirmed = false): Promise<void> {
     return clearConvergentSyncStorageImpl.call(this, confirmed);
   }
 
-  private completeConvergentSyncDowngrade(confirmed: boolean): void {
+  private async completeConvergentSyncDowngrade(confirmed: boolean): Promise<void> {
     if (!confirmed) throw new Error('Explicit confirmation is required to complete downgrade');
     // This method is invoked by downgradeConvergentSyncImpl before it releases
     // the cross-window Web Lock. Clear the replica first so a configuration
     // persistence failure still cannot let another window re-upload v2 state.
-    this.clearConvergentSyncStorage(true);
+    await this.clearConvergentSyncStorage(true);
     clearConvergentSyncLocalConfigAfterDowngrade(true);
   }
 

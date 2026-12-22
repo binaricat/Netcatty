@@ -4,8 +4,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Check, ChevronDown, ChevronRight, ExternalLink, Eye, EyeOff, Gift, Pencil, Upload, RotateCcw, X, RefreshCw } from "lucide-react";
 import type { ProviderConfig, ProviderAdvancedParams, OpenAIApiFormat, ProviderStyle } from "../../../../infrastructure/ai/types";
 import { PROVIDER_PRESETS, resolveOpenAIApi, resolveProviderStyle } from "../../../../infrastructure/ai/types";
+import { PROVIDER_CATALOG_BY_ID } from "../../../../domain/aiProviderCatalog";
 import { normalizeOllamaSdkBaseURL } from "../../../../infrastructure/ai/ollamaCompatBaseUrl";
-import { sanitizeContextWindow } from "../../../../infrastructure/ai/contextCompaction";
+import { MIN_MANUAL_CONTEXT_WINDOW_TOKENS, resolveContextWindow, sanitizeContextWindow } from "../../../../domain/aiContextWindow";
 import {
   isProviderReasoningEffort,
   PROVIDER_REASONING_EFFORT_OPTIONS,
@@ -127,6 +128,10 @@ export const ProviderConfigForm: React.FC<{
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [iconError, setIconError] = useState<string | null>(null);
   const [contextWindowError, setContextWindowError] = useState<string | null>(null);
+  const automaticWindow = resolveContextWindow({
+    provider: { modelContextWindows: form.modelContextWindows },
+    modelId: form.defaultModel,
+  });
   const [apiKeySourceVersion, setApiKeySourceVersion] = useState(0);
   const [isTesting, setIsTesting] = useState(false);
   const [probeResult, setProbeResult] = useState<{
@@ -136,6 +141,8 @@ export const ProviderConfigForm: React.FC<{
   const probeRequestIdRef = useRef(0);
 
   const preset = PROVIDER_PRESETS[provider.providerId];
+  const catalogEntry = PROVIDER_CATALOG_BY_ID[provider.providerId];
+  const sponsorUrl = catalogEntry?.sponsorUrl ?? preset?.sponsorUrl;
   const fixedProtocol = preset?.fixedProtocol === true;
   const resolvedStyle: ProviderStyle = fixedProtocol
     ? "openai"
@@ -166,13 +173,18 @@ export const ProviderConfigForm: React.FC<{
     apiKey: form.apiKey,
     customHeaders,
     style: resolvedStyle,
+    openaiApi: !fixedProtocol && resolvedStyle === "openai" ? form.openaiApi : "",
+    defaultModel: form.defaultModel,
     skipTLSVerify: form.skipTLSVerify,
     modelsEndpoint: preset?.modelsEndpoint ?? "",
   }), [
     form.apiKey,
     customHeaders,
     form.baseURL,
+    form.defaultModel,
+    form.openaiApi,
     form.skipTLSVerify,
+    fixedProtocol,
     preset?.defaultBaseURL,
     preset?.modelsEndpoint,
     resolvedStyle,
@@ -319,6 +331,8 @@ export const ProviderConfigForm: React.FC<{
         customHeaders,
         providerId: provider.providerId,
         style: resolvedStyle,
+        openaiApi: !fixedProtocol && resolvedStyle === "openai" ? form.openaiApi : undefined,
+        modelId: form.defaultModel,
         presetModelsEndpoint: preset?.modelsEndpoint,
         skipTLSVerify: form.skipTLSVerify,
       });
@@ -344,7 +358,7 @@ export const ProviderConfigForm: React.FC<{
           message: t("ai.providers.test.ok", { latency }),
         });
       } else if (classified.health === "warn") {
-        const warnKey = classified.modelCount === 0 || classified.error
+        const warnKey = !classified.modelVerified && (classified.modelCount === 0 || classified.error)
           ? "ai.providers.test.warn"
           : "ai.providers.test.warnSlow";
         setProbeResult({
@@ -370,7 +384,7 @@ export const ProviderConfigForm: React.FC<{
     } finally {
       if (probeRequestIdRef.current === requestId) setIsTesting(false);
     }
-  }, [form.apiKey, customHeaders, form.skipTLSVerify, preset?.modelsEndpoint, provider.providerId, resolvedBaseURL, resolvedStyle, t]);
+  }, [form.apiKey, form.defaultModel, form.openaiApi, customHeaders, fixedProtocol, form.skipTLSVerify, preset?.modelsEndpoint, provider.providerId, resolvedBaseURL, resolvedStyle, t]);
 
   const handleSave = useCallback(async () => {
     if (isSaving || (!fixedProtocol && (headersLoading || headersLoadError || !parsedHeaders.valid))) return;
@@ -388,14 +402,11 @@ export const ProviderConfigForm: React.FC<{
     const trimmedName = form.name.trim();
     const defaultName = PROVIDER_PRESETS[provider.providerId]?.name ?? "";
     const rawContextWindow = form.contextWindow.trim();
-    const rawContextWindowNumber = Number(rawContextWindow);
-    if (rawContextWindow && (!Number.isInteger(rawContextWindowNumber) || rawContextWindowNumber <= 0)) {
-      setContextWindowError(t("ai.providers.contextWindow.error"));
-      return;
-    }
-    const manualContextWindow = rawContextWindow ? sanitizeContextWindow(rawContextWindow) : undefined;
-    if (rawContextWindow && manualContextWindow == null) {
-      setContextWindowError(t("ai.providers.contextWindow.error"));
+    const manualContextWindow = sanitizeContextWindow(rawContextWindow);
+    // Allow unrelated edits to a provider with a legacy small cap.
+    if (rawContextWindow && (manualContextWindow == null
+      || (manualContextWindow < MIN_MANUAL_CONTEXT_WINDOW_TOKENS && manualContextWindow !== provider.contextWindow))) {
+      setContextWindowError(t("ai.providers.contextWindow.error", { min: MIN_MANUAL_CONTEXT_WINDOW_TOKENS }));
       return;
     }
     setContextWindowError(null);
@@ -405,7 +416,7 @@ export const ProviderConfigForm: React.FC<{
       baseURL: provider.providerId === "ollama"
         ? resolvedBaseURL
         : (form.baseURL || undefined),
-      defaultModel: form.defaultModel || undefined,
+      defaultModel: form.defaultModel.trim() || undefined,
       contextWindow: manualContextWindow,
       modelContextWindows: Object.keys(form.modelContextWindows).length > 0 ? form.modelContextWindows : undefined,
       skipTLSVerify: form.skipTLSVerify || undefined,
@@ -437,7 +448,7 @@ export const ProviderConfigForm: React.FC<{
     } finally {
       setIsSaving(false);
     }
-  }, [form, customHeaders, fixedProtocol, isSaving, headersLoading, headersLoadError, parsedHeaders.valid, onSave, provider.providerId, resolvedBaseURL, resolvedStyle, t]);
+  }, [form, customHeaders, fixedProtocol, isSaving, headersLoading, headersLoadError, parsedHeaders.valid, onSave, provider.providerId, provider.contextWindow, resolvedBaseURL, resolvedStyle, t]);
 
   return (
     <div className="mt-3 space-y-3 border-t border-border/40 pt-3">
@@ -632,29 +643,29 @@ export const ProviderConfigForm: React.FC<{
             </a>
           </p>
         )}
-        {provider.providerId === "hualong" && preset?.sponsorUrl && (
+        {catalogEntry?.isSponsor && sponsorUrl && catalogEntry.sponsorDescriptionKey && catalogEntry.sponsorCtaKey && (
           <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 space-y-2">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-2 min-w-0 flex-1">
                 <Gift size={14} className="mt-0.5 shrink-0 text-emerald-500" />
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  {t('ai.providers.sponsor.hualong.description')}
+                  {t(catalogEntry.sponsorDescriptionKey)}
                 </p>
               </div>
               <a
-                href={preset.sponsorUrl}
+                href={sponsorUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={(e) => {
                   const bridge = getBridge();
-                  if (bridge?.openExternal && preset.sponsorUrl?.startsWith("https://")) {
+                  if (bridge?.openExternal && sponsorUrl.startsWith("https://")) {
                     e.preventDefault();
-                    void bridge.openExternal(preset.sponsorUrl);
+                    void bridge.openExternal(sponsorUrl);
                   }
                 }}
                 className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/30 bg-background px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10"
               >
-                <span>{t('ai.providers.sponsor.hualong.cta')}</span>
+                <span>{t(catalogEntry.sponsorCtaKey)}</span>
                 <ExternalLink size={11} />
               </a>
             </div>
@@ -729,25 +740,22 @@ export const ProviderConfigForm: React.FC<{
         <label className="text-xs font-medium text-muted-foreground">{t('ai.providers.contextWindow')}</label>
         <input
           type="number"
-          min={1}
+          min={MIN_MANUAL_CONTEXT_WINDOW_TOKENS}
           step={1}
           value={form.contextWindow}
           onChange={(e) => {
             setContextWindowError(null);
             setForm((prev) => ({ ...prev, contextWindow: e.target.value }));
           }}
-          placeholder={
-            form.defaultModel && form.modelContextWindows[form.defaultModel]
-              ? String(form.modelContextWindows[form.defaultModel])
-              : t('ai.providers.contextWindow.placeholder')
-          }
+          placeholder={String(automaticWindow)}
+          aria-invalid={Boolean(contextWindowError)}
           className={cn(
             "w-full h-8 rounded-md border border-input bg-background px-3 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             contextWindowError && "border-destructive focus-visible:ring-destructive",
           )}
         />
         {contextWindowError && <p className="text-[11px] text-destructive">{contextWindowError}</p>}
-        <p className="text-[11px] text-muted-foreground/70">{t('ai.providers.contextWindow.help')}</p>
+        <p className="text-[11px] text-muted-foreground/70">{t('ai.providers.contextWindow.help', { min: MIN_MANUAL_CONTEXT_WINDOW_TOKENS })}</p>
       </div>
 
       {/* Skip TLS Verification */}

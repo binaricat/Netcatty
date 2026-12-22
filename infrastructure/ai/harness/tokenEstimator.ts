@@ -7,7 +7,24 @@ export const CROPPED_IMAGE_VISION_TOKENS = 600;
 
 interface ContentUnits {
   chars: number;
+  nonLatinTokens: number;
   visionTokens: number;
+}
+
+const NON_LATIN_TOKEN_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+const NON_LATIN_TOKENS_PER_CHARACTER = 0.75;
+
+function estimateTextUnits(text: string): Pick<ContentUnits, 'chars' | 'nonLatinTokens'> {
+  let nonLatinCharacterUnits = 0;
+  let nonLatinTokens = 0;
+  for (const match of text.matchAll(NON_LATIN_TOKEN_PATTERN)) {
+    nonLatinCharacterUnits += match[0].length;
+    nonLatinTokens += NON_LATIN_TOKENS_PER_CHARACTER;
+  }
+  return {
+    chars: Math.max(0, text.length - nonLatinCharacterUnits),
+    nonLatinTokens,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -52,23 +69,26 @@ function estimateImagePartTokens(
 }
 
 function estimateUnits(value: unknown, siblingTextHint?: string): ContentUnits {
-  if (value == null) return { chars: 0, visionTokens: 0 };
-  if (typeof value === 'string') return { chars: value.length, visionTokens: 0 };
+  if (value == null) return { chars: 0, nonLatinTokens: 0, visionTokens: 0 };
+  if (typeof value === 'string') return { ...estimateTextUnits(value), visionTokens: 0 };
   if (Array.isArray(value)) {
     const arrayTextHint = collectSiblingText(value) || siblingTextHint;
     let chars = 0;
+    let nonLatinTokens = 0;
     let visionTokens = 0;
     for (const item of value) {
       const units = estimateUnits(item, arrayTextHint);
       chars += units.chars;
+      nonLatinTokens += units.nonLatinTokens;
       visionTokens += units.visionTokens;
     }
-    return { chars, visionTokens };
+    return { chars, nonLatinTokens, visionTokens };
   }
   if (isRecord(value)) {
     if (isImageContentPart(value)) {
       return {
         chars: 0,
+        nonLatinTokens: 0,
         visionTokens: estimateImagePartTokens(value, siblingTextHint),
       };
     }
@@ -81,16 +101,17 @@ function estimateUnits(value: unknown, siblingTextHint?: string): ContentUnits {
       const contentUnits = estimateUnits(value.output.value);
       return {
         chars: metaOverhead.chars + contentUnits.chars,
+        nonLatinTokens: metaOverhead.nonLatinTokens + contentUnits.nonLatinTokens,
         visionTokens: metaOverhead.visionTokens + contentUnits.visionTokens,
       };
     }
     try {
-      return { chars: JSON.stringify(value).length, visionTokens: 0 };
+      return { ...estimateTextUnits(JSON.stringify(value)), visionTokens: 0 };
     } catch {
-      return { chars: String(value).length, visionTokens: 0 };
+      return { ...estimateTextUnits(String(value)), visionTokens: 0 };
     }
   }
-  return { chars: String(value).length, visionTokens: 0 };
+  return { ...estimateTextUnits(String(value)), visionTokens: 0 };
 }
 
 export function resolveEstimatorKind(providerId?: string | null): TokenEstimatorKind {
@@ -117,13 +138,12 @@ function applyHeuristicMultiplier(chars: number, kind: TokenEstimatorKind): numb
 
 export function estimateTextTokens(text: string, providerId?: string | null): number {
   const kind = resolveEstimatorKind(providerId);
-  return applyHeuristicMultiplier(text.length, kind);
+  const units = estimateTextUnits(text);
+  return applyHeuristicMultiplier(units.chars, kind) + Math.ceil(units.nonLatinTokens);
 }
 
 export function estimateUnknownTokens(value: unknown, providerId?: string | null): number {
-  const kind = resolveEstimatorKind(providerId);
-  const units = estimateUnits(value);
-  return applyHeuristicMultiplier(units.chars, kind) + units.visionTokens;
+  return tokensForUnits(estimateUnits(value), resolveEstimatorKind(providerId));
 }
 
 export interface EstimateModelMessagesTokensInput {
@@ -136,22 +156,40 @@ export interface EstimateModelMessagesTokensResult {
   estimatorKind: TokenEstimatorKind;
 }
 
+function addMessageUnits(total: ContentUnits, message: ModelMessage): void {
+  const content = estimateUnits(message.content);
+  total.chars += message.role.length + content.chars;
+  total.nonLatinTokens += content.nonLatinTokens;
+  total.visionTokens += content.visionTokens;
+}
+
+function tokensForUnits(units: ContentUnits, kind: TokenEstimatorKind): number {
+  return applyHeuristicMultiplier(units.chars, kind) + Math.ceil(units.nonLatinTokens) + units.visionTokens;
+}
+
 export function estimateModelMessagesTokensWithKind(
   input: EstimateModelMessagesTokensInput,
 ): EstimateModelMessagesTokensResult {
   const estimatorKind = resolveEstimatorKind(input.providerId);
-  let chars = 0;
-  let visionTokens = 0;
-  for (const message of input.messages) {
-    const roleUnits = estimateUnits(message.role);
-    const contentUnits = estimateUnits(message.content);
-    chars += roleUnits.chars + contentUnits.chars;
-    visionTokens += roleUnits.visionTokens + contentUnits.visionTokens;
+  const units = { chars: 0, nonLatinTokens: 0, visionTokens: 0 };
+  for (const message of input.messages) addMessageUnits(units, message);
+  return { tokens: tokensForUnits(units, estimatorKind), estimatorKind };
+}
+
+/** 从最新消息往前累计，按整段取整，避免逐条删除后反复扫描全部内容。 */
+export function findFittingMessageTailStart(
+  messages: ModelMessage[],
+  maxTokens: number,
+  providerId?: string | null,
+  earliest = 0,
+): number {
+  const kind = resolveEstimatorKind(providerId);
+  const units = { chars: 0, nonLatinTokens: 0, visionTokens: 0 };
+  for (let index = messages.length - 1; index >= earliest; index -= 1) {
+    addMessageUnits(units, messages[index]);
+    if (tokensForUnits(units, kind) > maxTokens) return index + 1;
   }
-  return {
-    tokens: applyHeuristicMultiplier(chars, estimatorKind) + visionTokens,
-    estimatorKind,
-  };
+  return earliest;
 }
 
 export function estimateModelMessagesTokens(
