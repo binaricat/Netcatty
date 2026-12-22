@@ -22,7 +22,7 @@ test('normalizeUIElementSizingSettings clamps out-of-range values and falls back
       topTabFontSize: 18,
       topTabHeight: 28,
       topTabIconSize: 20,
-      hostTreeFontSize: 12,
+      hostTreeFontSize: 14,
       aiChatFontSize: 16,
     },
   );
@@ -38,6 +38,11 @@ test('normalizeUIElementSizingSettings clamps out-of-range values and falls back
 
 test('buildUIElementSizingCss returns empty string when all settings are default', () => {
   assert.equal(buildUIElementSizingCss(DEFAULT_UI_ELEMENT_SIZING), '');
+  assert.equal(DEFAULT_UI_ELEMENT_SIZING.hostTreeFontSize, 14);
+  for (const size of [12, 13, 15, 18]) {
+    const css = buildUIElementSizingCss({ ...DEFAULT_UI_ELEMENT_SIZING, hostTreeFontSize: size });
+    assert.ok(css.includes(`font-size: ${size}px !important;`));
+  }
 });
 
 test('buildUIElementSizingCss automatically expands tab height and toolbar row when only font or icon size increases', () => {

@@ -19,7 +19,7 @@ export const UI_ELEMENT_SIZING_LIMITS = {
   topTabFontSize: { min: 12, max: 18, default: 12 },
   topTabHeight: { min: 28, max: 44, default: 28 },
   topTabIconSize: { min: 14, max: 24, default: 14 },
-  hostTreeFontSize: { min: 12, max: 18, default: 12 },
+  hostTreeFontSize: { min: 12, max: 18, default: 14 }, // Host and group rows use text-sm.
   aiChatFontSize: { min: 12, max: 18, default: 13 },
 } as const;
 
