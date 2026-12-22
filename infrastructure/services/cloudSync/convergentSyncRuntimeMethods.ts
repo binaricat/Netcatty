@@ -42,6 +42,8 @@ const MAX_VERIFY_ROUNDS = 3;
 const MAX_JITTER_MS = 180;
 
 interface ProviderRuntime {
+  /** Hash-checked hydration candidates only, never treated as local edits. */
+  baselineSessions?: SyncPayload['aiSessions'];
   provider: CloudProvider;
   adapter: CloudAdapter;
   latestRemote: SyncedFile | null;
@@ -269,7 +271,9 @@ async function downloadProviderState(
     runtime.adapter,
     file,
     syncSecurityGeneration,
-    localSessions,
+    file.meta.syncSchemaVersion === 3 && runtime.baselineSessions?.length
+      ? [...runtime.baselineSessions, ...(localSessions ?? [])]
+      : localSessions,
   );
   runtime.latestRemotePayload = decoded.payload;
   return decoded;
@@ -337,6 +341,7 @@ async function runInitialDownloads(
   syncSecurityGeneration?: number,
   announce = true,
   localSessions?: SyncPayload['aiSessions'],
+  baselines?: ReadonlyMap<CloudProvider, SyncPayload>,
 ): Promise<ProviderRuntime[]> {
   return Promise.all(providers.map(async (provider): Promise<ProviderRuntime> => {
     if (announce) {
@@ -346,7 +351,10 @@ async function runInitialDownloads(
     try {
       const adapter = await manager.getConnectedAdapter(provider) as CloudAdapter;
       assertSyncSecurityGeneration(manager, syncSecurityGeneration);
-      const runtime: ProviderRuntime = { provider, adapter, latestRemote: null };
+      const runtime: ProviderRuntime = {
+        provider, adapter, latestRemote: null,
+        baselineSessions: baselines?.get(provider)?.aiSessions,
+      };
       try {
         const decoded = await downloadProviderState(
           manager,
@@ -506,12 +514,36 @@ export async function syncConvergentProvidersUnlockedImpl(
     }
   }
 
+  // Capture pre-cycle sidecar baselines per provider (never union across
+  // providers). Cross-provider union invents a shared base that can treat one
+  // provider's empty remote as deleting another provider's retained settings.
+  const cycleBaseByProvider = new Map<CloudProvider, NonNullable<SyncPayload['pluginSidecars']>['entries']>();
+  const cyclePayloadBaseByProvider = new Map<CloudProvider, SyncPayload>();
+  if (typeof this.loadConvergentProviderBaseline === 'function') {
+    for (const provider of providers) {
+      assertSyncSecurityGeneration(this, syncSecurityGeneration);
+      try {
+        const baseline = await this.loadConvergentProviderBaseline(provider) as {
+          materializedPayload?: SyncPayload;
+        } | null;
+        if (baseline?.materializedPayload) cyclePayloadBaseByProvider.set(provider, baseline.materializedPayload);
+        const baseBundle = baseline?.materializedPayload?.pluginSidecars;
+        if (!baseBundle || !Array.isArray(baseBundle.entries)) continue;
+        cycleBaseByProvider.set(provider, baseBundle.entries);
+      } catch {
+        // First cycle or missing baseline is fine.
+      }
+    }
+  }
+
+  assertSyncSecurityGeneration(this, syncSecurityGeneration);
   const runtimes = await runInitialDownloads(
     this,
     providers,
     syncSecurityGeneration,
     true,
     inputPayload.aiSessions,
+    cyclePayloadBaseByProvider,
   );
   // Adapter acquisition failures are terminal for this cycle. Download,
   // decrypt, and verification failures remain retryable in later rounds.
@@ -546,27 +578,6 @@ export async function syncConvergentProvidersUnlockedImpl(
     if (!committed) throw new Error('Preserved payload apply completed without committing its replica');
   };
   if (preparedLocal.preservedSurvivors) await applyPreservedSurvivors(canonical);
-
-  // Capture pre-cycle sidecar baselines per provider (never union across
-  // providers). Cross-provider union invents a shared base that can treat one
-  // provider's empty remote as deleting another provider's retained settings.
-  const cycleBaseByProvider = new Map<CloudProvider, NonNullable<SyncPayload['pluginSidecars']>['entries']>();
-  const cyclePayloadBaseByProvider = new Map<CloudProvider, SyncPayload>();
-  if (typeof this.loadConvergentProviderBaseline === 'function') {
-    for (const runtime of usable) {
-      try {
-        const baseline = await this.loadConvergentProviderBaseline(runtime.provider) as {
-          materializedPayload?: SyncPayload;
-        } | null;
-        if (baseline?.materializedPayload) cyclePayloadBaseByProvider.set(runtime.provider, baseline.materializedPayload);
-        const baseBundle = baseline?.materializedPayload?.pluginSidecars;
-        if (!baseBundle || !Array.isArray(baseBundle.entries)) continue;
-        cycleBaseByProvider.set(runtime.provider, baseBundle.entries);
-      } catch {
-        // First cycle or missing baseline is fine.
-      }
-    }
-  }
 
   let chatShrinkForced = false;
   const blockChatShrink = (aiSessions: SyncPayload['aiSessions'], remotes: ProviderRuntime[]): boolean => {
