@@ -55,6 +55,38 @@ test('overlapping handoffs re-read the source link before saving the generated n
   assert.match(notes[0].content, /second/);
 });
 
+test('retry reuses a failed first handoff note without linking it until persistence succeeds', async () => {
+  const session = makeSession();
+  let notes: VaultNote[] = [];
+  let linked: string | undefined;
+  let persisted = false;
+  const actions = {
+    updateNotes: (next: VaultNote[]) => { notes = next; return persisted; },
+    updateNoteGroups: () => {},
+  };
+  const save = (content: string) => runSessionHandoff({
+    session, mode: 'save-note', currentAgentId: 'codex', effectiveActiveModelId: '',
+    providers: [], getComposerText: () => '', isStillOnSourceSession: () => true,
+    applyHandoffDraft: () => {},
+    updateSessionHandoffSummary: (_, summary) => { linked = summary.noteId; },
+    generateSummaryImpl: async () => ({ content, source: 'local' }),
+    getNotesSnapshotImpl: () => ({ notes, noteGroups: [] }),
+    getNotesActionsImpl: () => actions,
+  });
+
+  assert.equal((await save('first')).status, 'note-write-failed');
+  const id = notes[0].id;
+  assert.equal((await save('second')).status, 'note-write-failed');
+  assert.equal(linked, undefined);
+  assert.equal(notes.length, 1);
+  persisted = true;
+  assert.equal((await save('third')).status, 'note-saved');
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].id, id);
+  assert.equal(linked, id);
+  assert.match(notes[0].content, /third/);
+});
+
 test('runSessionHandoff aborts note linking when updateNotes returns false', async () => {
   const persistedSummaries: Array<{ sessionId: string; summary: AISessionHandoffSummary }> = [];
   const appliedDrafts: AIDraft[] = [];

@@ -10,7 +10,7 @@ import {
   formatHandoffDraftPrompt,
   generateSessionHandoffSummary,
 } from '../../infrastructure/ai/sessionHandoff';
-import { getNotesActions, getNotesSnapshot } from './notesStore';
+import { getNotesActions, getNotesSnapshot, type NotesActions } from './notesStore';
 import { latestAISessionsSnapshot } from './aiStateSnapshots';
 
 export type HandoffActionMode = 'new-chat' | 'save-note';
@@ -90,6 +90,10 @@ function haveSameStringSequence(
   return true;
 }
 
+// Failed writes still publish the draft to this vault's in-memory catalog.
+// Keep only a retry reference, never an unconfirmed link in synced chat data.
+const pendingHandoffNotes = new WeakMap<NotesActions, Map<string, { id: string; updatedAt: number }>>();
+
 function isHandoffNoteOwnedByOtherSession(noteContent: string, sessionId: string): boolean {
   const match = /Source Session ID:\s*`([^`]+)`/.exec(noteContent);
   return Boolean(match && match[1] !== sessionId);
@@ -153,9 +157,11 @@ export async function runSessionHandoff(
     const candidateNote = linkedNoteId
       ? existingNotes.find((note) => note.id === linkedNoteId)
       : undefined;
+    const pending = pendingHandoffNotes.get(notesActions);
+    const retry = pending?.get(session.id);
     const existingNote = candidateNote && !isHandoffNoteOwnedByOtherSession(candidateNote.content, session.id)
       ? candidateNote
-      : undefined;
+      : retry && existingNotes.find(note => note.id === retry.id && note.updatedAt === retry.updatedAt);
     const savedNote = buildHandoffVaultNote({
       session,
       summary: generated.content,
@@ -167,8 +173,14 @@ export async function runSessionHandoff(
       : [savedNote, ...existingNotes];
     const writeResult = notesActions.updateNotes(nextNotes);
     if (writeResult === false) {
+      if (savedNote.id !== linkedNoteId) {
+        const drafts = pending ?? new Map();
+        drafts.set(session.id, { id: savedNote.id, updatedAt: savedNote.updatedAt });
+        pendingHandoffNotes.set(notesActions, drafts);
+      }
       return { status: 'note-write-failed' };
     }
+    pending?.delete(session.id);
     linkedNoteId = savedNote.id;
     linkedNoteTitle = savedNote.title;
   } else if (linkedNoteId) {
