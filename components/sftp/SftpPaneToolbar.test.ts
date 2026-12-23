@@ -57,6 +57,30 @@ test("narrow SFTP toolbar spills non-pinned show items into overflow without cha
   assert.ok(!narrow.inlineIds.includes("encoding"));
 });
 
+test("narrow SFTP toolbar keeps Refresh inline in the user's chosen order", () => {
+  for (const shown of [
+    ["refresh", "bookmark", "goToTerminalCwd", "locatePathInTerminal", "newFolder"],
+    ["bookmark", "newFolder", "refresh"],
+  ]) {
+    for (const narrow of [false, true]) {
+      const result = resolveSftpToolbarVisibleIds({ shown, collapsed: ["encoding"], narrow });
+      assert.deepEqual(result.inlineIds, narrow ? shown.filter((id) => id !== "newFolder") : shown);
+      assert.deepEqual(result.overflowIds, narrow ? ["newFolder", "encoding"] : ["encoding"]);
+    }
+  }
+});
+
+test("narrow SFTP toolbar respects explicitly collapsed Refresh", () => {
+  assert.deepEqual(resolveSftpToolbarVisibleIds({
+    shown: ["bookmark"],
+    collapsed: ["refresh"],
+    narrow: true,
+  }), {
+    inlineIds: ["bookmark"],
+    overflowIds: ["refresh"],
+  });
+});
+
 test("single SFTP view-mode button describes the target mode", () => {
   assert.equal(getSftpViewModeToggleLabelKey("list"), "sftp.viewMode.switchToTree");
   assert.equal(getSftpViewModeToggleLabelKey("tree"), "sftp.viewMode.switchToList");

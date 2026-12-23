@@ -77,6 +77,7 @@ export const SFTP_TOOLBAR_LAYOUT_DEFAULTS: ToolbarItemLayoutDefaults = {
  * User "hide" / permanent "collapse" are always respected (never re-shown).
  */
 export const SFTP_TOOLBAR_NARROW_INLINE_IDS = new Set<SftpToolbarItemId>([
+  "refresh",
   "bookmark",
   "goToTerminalCwd",
   "locatePathInTerminal",
