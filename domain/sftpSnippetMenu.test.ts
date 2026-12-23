@@ -62,6 +62,33 @@ test("placeholders inside quotes or heredocs are refused", () => {
   assert.equal(render('echo "start"\ncat {{path}}', ["/d/a"]), 'echo "start"\ncat /d/a');
 });
 
+test("quotes in comments do not hide a quoted placeholder", () => {
+  const refused: Array<[string, Parameters<typeof render>[2]]> = [
+    ["# don't change the file\necho '{{name}}'", "posix"],
+    ["ls # don't\necho '{{name}}'", "posix"],
+    ["ls \\\n# don't\necho '{{name}}'", "posix"],
+    ["echo $(ls # don't\necho '{{name}}')", "posix"],
+    ["# don't change the file\necho '{{name}}'", "unix-portable"],
+    ["# don't change the file\necho '{{name}}'", "fish"],
+    ["# don't change the file\necho '{{name}}'", "powershell"],
+    ["<# don't #>\necho '{{name}}'", "powershell"],
+    ["<# {{name}} #>", "powershell"],
+    ["echo a=#\"\n{{name}}\"", "powershell"],
+    ["$a = @'\ndon't\n'@\necho '{{name}}'", "powershell"],
+    ['rem 5" disk\necho "{{name}}"', "cmd"],
+    // zsh reads this as an open quote, because it has no comments at the prompt.
+    ["# don't change the file\necho {{name}}", "posix"],
+  ];
+  for (const [command, shell] of refused) {
+    assert.equal(render(command, ["/d/$(reboot)"], shell), "quotedPlaceholder", `${shell}: ${command}`);
+  }
+
+  assert.equal(render("# show the file\ncat {{name}}", ["/d/$(reboot)"]), "# show the file\ncat '$(reboot)'");
+  assert.equal(render("echo a#b '#' $# {{name}}", ["/d/a"]), "echo a#b '#' $# a");
+  assert.equal(render("# don't\ncat {{name}}", ["/d/$(reboot)"], "fish"), "# don't\ncat '$(reboot)'");
+  assert.equal(render("# don't\ncat {{name}}", ["/d/$(reboot)"], "powershell"), "# don't\ncat '$(reboot)'");
+});
+
 test("other variables are left for the prompt", () => {
   assert.deepEqual(render("tar czf {{archive}} {{name}}", ["/d/a"]), ["archive"]);
   assert.equal(render("uptime", ["/d/a"]), "uptime");

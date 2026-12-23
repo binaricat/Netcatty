@@ -2,7 +2,7 @@ import type { Snippet } from "./models";
 import { isScriptSnippet } from "./snippetScript.ts";
 import { listSnippetVariableTokens } from "./snippetVariables.ts";
 import {
-  isShellDraftSafeForPathInsertion,
+  isShellScriptSafeForPathInsertion,
   quoteSftpPathForShell,
   type SftpTerminalShellKind,
 } from "./sftpTerminalPath.ts";
@@ -76,7 +76,7 @@ export function resolveSftpSnippetValues(
     prefix += command.slice(cursor, token.start);
     cursor = token.end;
     if (isSftpVariable(token.name)) {
-      if (HEREDOC_RE.test(prefix) || !isShellDraftSafeForPathInsertion(prefix, shellKind)) {
+      if (HEREDOC_RE.test(prefix) || !isShellScriptSafeForPathInsertion(prefix, shellKind)) {
         return { ok: false, reason: "quotedPlaceholder" };
       }
       used.add(token.name);
