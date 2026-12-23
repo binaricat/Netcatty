@@ -30,6 +30,7 @@ const EXTRACT_MAX_TIMEOUT_MS = 10 * 60_000;
 const EXTRACT_MAX_OUTPUT_BYTES = 64 * 1024;
 const EXTRACT_RESULT_OK = "NETCATTY_EXTRACT_RESULT:OK";
 const EXTRACT_RESULT_EXISTS = "NETCATTY_EXTRACT_RESULT:EEXIST";
+const REPORT_REMOTE_CONFLICT = [`printf '%s\n' '${EXTRACT_RESULT_EXISTS}'`, "exit 0"];
 const EXTRACT_CONFLICT = Object.freeze({
   success: false,
   code: "EEXIST",
@@ -100,7 +101,7 @@ function isSingleFileKind(kind) {
   return kind === "gz" || kind === "bz2" || kind === "xz";
 }
 
-function buildExtractCommand(archivePath, { encoding = "utf-8", targetDir } = {}) {
+function buildExtractCommand(archivePath, { encoding = "utf-8", targetDir, overwrite = true } = {}) {
   const kind = getArchiveKind(archivePath);
   if (!kind) {
     throw new Error(`Unsupported archive type: ${getArchiveBaseName(archivePath) || archivePath}`);
@@ -134,7 +135,7 @@ function buildExtractCommand(archivePath, { encoding = "utf-8", targetDir } = {}
     : singleFileOutputPath(remotePath, kind, targetDir);
   const decoder = kind === "gz" ? "gzip" : kind === "bz2" ? "bzip2" : kind === "xz" ? "xz" : null;
   if (!decoder) throw new Error(`Unsupported archive type: ${kind}`);
-  return buildSingleFileExtractCommand(decoder, qArchive, outputPath, encoding);
+  return buildSingleFileExtractCommand(decoder, qArchive, outputPath, encoding, overwrite);
 }
 
 function singleFileOutputPath(remotePath, kind, targetDir) {
@@ -150,21 +151,20 @@ function buildExtractToCommand(archivePath, { encoding = "utf-8", targetDir, ove
     throw new Error("Extraction folder must be an absolute path");
   }
   const { assertSafeRemotePath, shellQuotePath } = require("./scpShell.cjs");
-  const extract = buildExtractCommand(archivePath, { encoding, targetDir });
+  const extract = buildExtractCommand(archivePath, { encoding, targetDir, overwrite });
   const kind = getArchiveKind(archivePath);
-  const reportConflict = [`printf '%s\n' '${EXTRACT_RESULT_EXISTS}'`, "exit 0"];
   const conflictCheck = isSingleFileKind(kind)
     ? [
       `existing=${shellQuotePath(singleFileOutputPath(archivePath, kind, targetDir), encoding)}`,
       'if [ -e "$existing" ] || [ -L "$existing" ]; then',
-      ...reportConflict,
+      ...REPORT_REMOTE_CONFLICT,
       "fi",
     ]
     : [
       'if [ -d "$target" ]; then',
       // A folder that cannot be listed may hold files, so ask about it too.
       '  if ! entries=$(ls -A -- "$target") || [ -n "$entries" ]; then',
-      ...reportConflict,
+      ...REPORT_REMOTE_CONFLICT,
       "  fi",
       "fi",
     ];
@@ -189,7 +189,27 @@ function parseExtractToResult(stdout) {
   throw new Error("Remote host did not confirm that the archive was extracted");
 }
 
-function buildSingleFileExtractCommand(decoder, qArchive, outputPath, encoding) {
+// A file can appear while the archive is being decompressed. `ln` never replaces
+// one, and the fallback is for file systems without hard links.
+const PUBLISH_NEW_REMOTE_FILE = [
+  'if [ -e "$out" ] || [ -L "$out" ]; then',
+  ...REPORT_REMOTE_CONFLICT,
+  "fi",
+  'if ln -- "$stage" "$out" 2>/dev/null; then',
+  '  rm -f -- "$stage"',
+  'elif [ -e "$out" ] || [ -L "$out" ]; then',
+  ...REPORT_REMOTE_CONFLICT,
+  'elif (umask 077; set -C; : > "$out") 2>/dev/null; then',
+  '  mv -f -- "$stage" "$out"',
+  'elif [ -e "$out" ] || [ -L "$out" ]; then',
+  ...REPORT_REMOTE_CONFLICT,
+  "else",
+  "  echo 'could not create the extracted file' >&2",
+  "  exit 1",
+  "fi",
+];
+
+function buildSingleFileExtractCommand(decoder, qArchive, outputPath, encoding, overwrite) {
   const { shellQuotePath } = require("./scpShell.cjs");
   const qOut = shellQuotePath(outputPath, encoding);
   return [
@@ -212,11 +232,13 @@ function buildSingleFileExtractCommand(decoder, qArchive, outputPath, encoding) 
     "fi",
     "trap 'rm -f -- \"$stage\"' EXIT",
     `${decoder} -dc -- "$archive" > "$stage"`,
-    "if [ -d \"$out\" ]; then",
-    "  echo 'extraction target is a directory' >&2",
-    "  exit 1",
-    "fi",
-    "mv -f -- \"$stage\" \"$out\"",
+    ...(overwrite ? [
+      "if [ -d \"$out\" ]; then",
+      "  echo 'extraction target is a directory' >&2",
+      "  exit 1",
+      "fi",
+      "mv -f -- \"$stage\" \"$out\"",
+    ] : PUBLISH_NEW_REMOTE_FILE),
     "trap - EXIT",
   ].join("\n");
 }
@@ -309,6 +331,27 @@ async function replaceLocalFile(stagingFile, destFile) {
   }
 }
 
+/** Move the finished file into place, but never over a file that is already there. */
+async function publishNewLocalFile(stagingFile, destFile) {
+  try {
+    try {
+      await fs.promises.link(stagingFile, destFile);
+    } catch (error) {
+      if (error?.code === "EEXIST") throw error;
+      // Some file systems have no hard links.
+      await fs.promises.copyFile(stagingFile, destFile, fs.constants.COPYFILE_EXCL);
+    }
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    throw Object.assign(new Error(EXTRACT_CONFLICT.error), { extractConflict: true });
+  }
+  await fs.promises.unlink(stagingFile).catch(() => {});
+}
+
+function publishLocalFile(stagingFile, destFile, overwrite) {
+  return overwrite ? replaceLocalFile(stagingFile, destFile) : publishNewLocalFile(stagingFile, destFile);
+}
+
 function collectBoundedStderr(stream) {
   let stderr = "";
   stream.on("data", (chunk) => {
@@ -321,7 +364,7 @@ function collectBoundedStderr(stream) {
   return () => stderr;
 }
 
-async function gunzipLocalFile(archivePath, stdoutFile, timeoutMs) {
+async function gunzipLocalFile(archivePath, stdoutFile, timeoutMs, overwrite) {
   const stagingFile = await allocateLocalStagingFile(stdoutFile);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -333,9 +376,10 @@ async function gunzipLocalFile(archivePath, stdoutFile, timeoutMs) {
       fs.createWriteStream(stagingFile),
       { signal: ac.signal },
     );
-    await replaceLocalFile(stagingFile, stdoutFile);
+    await publishLocalFile(stagingFile, stdoutFile, overwrite);
   } catch (error) {
     await fs.promises.unlink(stagingFile).catch(() => {});
+    if (error?.extractConflict) throw error;
     if (error?.name === "AbortError") {
       throw new Error(`Local extraction timed out after ${timeoutMs} ms`);
     }
@@ -346,7 +390,7 @@ async function gunzipLocalFile(archivePath, stdoutFile, timeoutMs) {
   }
 }
 
-async function pipeCommandToFile(command, args, stdoutFile, timeoutMs) {
+async function pipeCommandToFile(command, args, stdoutFile, timeoutMs, overwrite) {
   const stagingFile = await allocateLocalStagingFile(stdoutFile);
   await new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -385,7 +429,7 @@ async function pipeCommandToFile(command, args, stdoutFile, timeoutMs) {
     });
   });
   try {
-    await replaceLocalFile(stagingFile, stdoutFile);
+    await publishLocalFile(stagingFile, stdoutFile, overwrite);
   } catch (error) {
     await fs.promises.unlink(stagingFile).catch(() => {});
     throw error;
@@ -424,21 +468,21 @@ function runSpawnedExtract(command, args, timeoutMs) {
   });
 }
 
-async function runLocalExtractCommand(command, args, stdoutFile, timeoutMs) {
+async function runLocalExtractCommand(command, args, stdoutFile, timeoutMs, overwrite) {
   if (stdoutFile) {
-    await pipeCommandToFile(command, args, stdoutFile, timeoutMs);
+    await pipeCommandToFile(command, args, stdoutFile, timeoutMs, overwrite);
     return;
   }
   await runSpawnedExtract(command, args, timeoutMs);
 }
 
-async function executeLocalExtractPlan(plan, { timeoutMs = EXTRACT_MAX_TIMEOUT_MS } = {}) {
+async function executeLocalExtractPlan(plan, { timeoutMs = EXTRACT_MAX_TIMEOUT_MS, overwrite = true } = {}) {
   if (plan.builtin === "gunzip") {
-    await gunzipLocalFile(plan.archivePath, plan.stdoutFile, timeoutMs);
+    await gunzipLocalFile(plan.archivePath, plan.stdoutFile, timeoutMs, overwrite);
     return;
   }
   try {
-    await runLocalExtractCommand(plan.command, plan.args, plan.stdoutFile, timeoutMs);
+    await runLocalExtractCommand(plan.command, plan.args, plan.stdoutFile, timeoutMs, overwrite);
   } catch (error) {
     if (plan.fallback && isMissingBinaryError(error)) {
       await runLocalExtractCommand(
@@ -446,6 +490,7 @@ async function executeLocalExtractPlan(plan, { timeoutMs = EXTRACT_MAX_TIMEOUT_M
         plan.fallback.args,
         plan.fallback.stdoutFile,
         timeoutMs,
+        overwrite,
       );
       return;
     }
@@ -483,7 +528,16 @@ async function extractLocalArchiveFile(archivePath, { targetDir, overwrite = fal
     if (!overwrite && await hasLocalExtractConflict(plan, targetDir)) return { ...EXTRACT_CONFLICT };
     await fs.promises.mkdir(targetDir, { recursive: true });
   }
-  await executeLocalExtractPlan(plan, { timeoutMs: computeExtractTimeoutMs(stat.size) });
+  try {
+    await executeLocalExtractPlan(plan, {
+      timeoutMs: computeExtractTimeoutMs(stat.size),
+      // "Extract here" has no prompt and always replaces.
+      overwrite: targetDir === undefined || overwrite,
+    });
+  } catch (error) {
+    if (error?.extractConflict) return { ...EXTRACT_CONFLICT };
+    throw error;
+  }
   return { success: true };
 }
 
