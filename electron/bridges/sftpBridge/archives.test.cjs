@@ -827,8 +827,12 @@ test("extractSftpArchive extracts into a chosen folder and reports conflicts", a
   const { api, commands, optionsLog } = createExtractApi({ execImpl: () => ({ stdout, stderr: "", code: 0 }) });
   const request = { sftpId: "sftp-1", path: "/home/app/dist.tar.gz", targetDir: "/srv/it's here" };
   assert.equal((await api.extractSftpArchive(null, request)).code, "EEXIST");
-  assert.match(commands[0], /target='\/srv\/it'\\''s here'/);
-  assert.match(commands[0], /ls -A/);
+  // The login shell may be fish, so the script runs in sh. No backslash may be
+  // left inside the quotes, where fish and POSIX shells read it differently.
+  assert.match(commands[0], /^exec sh -c '[^'\\]*'(?:\\['\\]'[^'\\]*')*$/);
+  const script = commands[0].slice("exec sh -c '".length, -1).replace(/'\\(['\\])'/g, "$1");
+  assert.match(script, /target='\/srv\/it'\\''s here'/);
+  assert.match(script, /ls -A/);
   assert.equal(optionsLog[0].discardStdout, false);
   stdout = "NETCATTY_EXTRACT_RESULT:OK\n";
   assert.deepEqual(await api.extractSftpArchive(null, { ...request, overwrite: true }), { success: true });

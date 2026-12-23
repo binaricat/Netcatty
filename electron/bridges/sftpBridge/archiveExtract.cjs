@@ -143,6 +143,14 @@ function singleFileOutputPath(remotePath, kind, targetDir) {
 }
 
 /**
+ * Run a POSIX script when the login shell may be fish, which cannot parse it.
+ * Backslashes stay outside the quotes because fish treats them as escapes there.
+ */
+function wrapPosixScript(script) {
+  return `exec sh -c '${script.replace(/['\\]/g, (char) => `'\\${char}'`)}'`;
+}
+
+/**
  * Extract into a chosen folder, creating it when needed. Unless overwrite is
  * set, files already there are reported as a conflict and nothing is changed.
  */
@@ -169,7 +177,7 @@ function buildExtractToCommand(archivePath, { encoding = "utf-8", targetDir, ove
       "  fi",
       "fi",
     ];
-  return [
+  return wrapPosixScript([
     "set -e",
     `target=${shellQuotePath(assertSafeRemotePath(targetDir), encoding)}`,
     'if { [ -e "$target" ] || [ -L "$target" ]; } && [ ! -d "$target" ]; then',
@@ -180,7 +188,7 @@ function buildExtractToCommand(archivePath, { encoding = "utf-8", targetDir, ove
     'mkdir -p -- "$target"',
     extract,
     `printf '%s\n' '${EXTRACT_RESULT_OK}'`,
-  ].join("\n");
+  ].join("\n"));
 }
 
 function parseExtractToResult(stdout) {
