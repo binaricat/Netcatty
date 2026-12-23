@@ -22,6 +22,7 @@ export type SnippetExportItem = {
   targetsAllHosts?: boolean;
   shortkey?: string;
   noAutoRun?: boolean;
+  showInSftpMenu?: boolean;
   multiLineRunMode?: Snippet["multiLineRunMode"];
   kind?: "snippet" | "script";
   language?: "javascript" | "python";
@@ -112,6 +113,7 @@ const toExportItem = (snippet: Snippet): SnippetExportItem => ({
       : {}),
   ...(snippet.shortkey ? { shortkey: snippet.shortkey } : {}),
   ...(snippet.noAutoRun ? { noAutoRun: snippet.noAutoRun } : {}),
+  ...(snippet.showInSftpMenu ? { showInSftpMenu: true } : {}),
   ...(snippet.multiLineRunMode ? { multiLineRunMode: snippet.multiLineRunMode } : {}),
   ...(snippet.kind ? { kind: snippet.kind } : {}),
   ...(snippet.language ? { language: snippet.language } : {}),
@@ -171,6 +173,7 @@ const sanitizeImportItem = (value: unknown): SnippetExportItem | null => {
       ? value.shortkey.trim()
       : undefined,
     noAutoRun: value.noAutoRun === true ? true : undefined,
+    showInSftpMenu: value.showInSftpMenu === true ? true : undefined,
     multiLineRunMode: value.multiLineRunMode === "lineDelay" || value.multiLineRunMode === "paste"
       ? value.multiLineRunMode
       : undefined,
@@ -283,6 +286,7 @@ const toImportedSnippet = (item: SnippetExportItem, id: string, order?: number):
       : {}),
   ...(item.shortkey ? { shortkey: item.shortkey } : {}),
   ...(item.noAutoRun ? { noAutoRun: item.noAutoRun } : {}),
+  ...(item.showInSftpMenu ? { showInSftpMenu: true } : {}),
   ...(item.multiLineRunMode ? { multiLineRunMode: item.multiLineRunMode } : {}),
   ...(item.kind ? { kind: item.kind } : {}),
   ...(item.language ? { language: item.language } : {}),

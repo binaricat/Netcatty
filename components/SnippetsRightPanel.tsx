@@ -5,6 +5,7 @@ import { cn } from '../lib/utils';
 import SelectHostPanel from './SelectHostPanel';
 import { SelectGroupDialog } from './SelectGroupDialog';
 import { AsidePanel, AsidePanelContent, AsidePanelFooter } from './ui/aside-panel';
+import { SnippetSftpMenuToggle } from './snippets/SnippetSftpMenuToggle';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
 import { Input } from './ui/input';
@@ -275,6 +276,11 @@ export const SnippetsRightPanel: React.FC<SnippetsRightPanelProps> = ({
                       ))}
                     </div>
                   )}
+                  <SnippetSftpMenuToggle
+                    t={t}
+                    checked={editingSnippet.showInSftpMenu ?? false}
+                    onCheckedChange={(checked) => setEditingSnippet({ ...editingSnippet, showInSftpMenu: checked || undefined })}
+                  />
             </Card>
             )}
 

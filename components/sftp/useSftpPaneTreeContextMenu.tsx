@@ -7,6 +7,7 @@ import { isKnownBinaryFile } from '../../lib/sftpFileUtils';
 import { isExtractableArchive } from '../../domain/sftpArchive';
 import { isNavigableDirectory } from './utils';
 import type { SftpFileEntry } from '../../types';
+import { SftpSnippetMenuItems } from './SftpSnippetMenuItems';
 import { getSftpTreeUploadFilesTargetPath, getSftpUploadFilesLabelKey, getSftpUploadFolderLabelKey } from './sftpUploadMenu';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -37,7 +38,7 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
   const {
     isPaneFocused, keyboardSelectionContainsTarget, keyboardTargetsEntry,
     contextTarget, pane, toggleExpand, stableOnOpenEntry, stableOnRefresh, getActionPaths, toTransferSources,
-    executeMoveAction, triggerUploadPicker, onUploadExternalFolder, onInsertPathToTerminal, onCdInTerminal, uploadEnabled, folderUploadEnabled,
+    executeMoveAction, triggerUploadPicker, onUploadExternalFolder, onInsertPathToTerminal, onCdInTerminal, snippetMenu, uploadEnabled, folderUploadEnabled,
     setMoveTargetPaths, setMoveToPath, setMoveToError, setMoveToSuggestions, setMoveToSuggestionIndex,
     setIsMoving, setShowMoveToDialog, tRef, onCopyToOtherPaneRef, onDuplicateEntriesRef, onNavigateToRef, onOpenFileWithSystemDefaultRef, onOpenFileWithRef, onOpenInExternalEditorRef, externalEditorLabel,
     onEditFileRef, onDownloadFileRef, onDownloadFilesRef, entryByPathRef, onExtractArchiveRef, onCreateArchiveRef, onEditPermissionsRef, openDeleteConfirmRef, openRenameDialogRef,
@@ -178,6 +179,19 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
             <Terminal size={14} className="mr-2" />{tRef.current('sftp.context.cdInTerminal')}
           </ContextMenuItem>
         )}
+        {!isParentEntry && (
+          <SftpSnippetMenuItems
+            menu={snippetMenu}
+            label={tRef.current('sftp.context.scripts')}
+            getTarget={() => ({
+              path: entryPath,
+              paths: getActionPaths(entryPath).filter((path: string) => {
+                const selected = entryByPathRef.current.get(path);
+                return !selected || !isSftpTreeParentEntry(selected);
+              }),
+            })}
+          />
+        )}
         <ContextMenuSeparator />
         {(() => {
           const sourceParent = getParentPath(entryPath);
@@ -271,6 +285,7 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
     onUploadExternalFolder,
     onInsertPathToTerminal,
     onCdInTerminal,
+    snippetMenu,
     onCopyToOtherPaneRef,
     onDuplicateEntriesRef,
     onDownloadFileRef,

@@ -3,6 +3,7 @@ import type { SftpPane } from '../../application/state/sftp/types';
 import type { SftpTransferSource } from './SftpContext';
 import type { UseSftpPaneSortingResult } from '../../application/state/sftp/useSftpPaneSorting';
 import type { SftpTreeFolderDoubleClickBehavior } from '../../domain/sftpTreeFolderDoubleClick';
+import type { SftpSnippetMenu } from '../../domain/sftpSnippetMenu';
 
 export interface SftpPaneTreeViewProps {
   pane: SftpPane;
@@ -40,6 +41,7 @@ export interface SftpPaneTreeViewProps {
   onUploadExternalFolder?: (targetPath?: string) => Promise<void>;
   onInsertPathToTerminal?: (path: string) => void;
   onCdInTerminal?: (dirPath: string) => void;
+  snippetMenu?: SftpSnippetMenu;
   sorting: UseSftpPaneSortingResult;
   reloadRequest: { token: number; paths?: string[]; full?: boolean };
   folderDoubleClickBehavior?: SftpTreeFolderDoubleClickBehavior;
