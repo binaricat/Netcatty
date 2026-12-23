@@ -8,6 +8,7 @@ function setup(isLocal = false) {
   let pane = { id: "pane-a", connection: { id: "conn-a", isLocal }, filenameEncoding: "gb18030" } as SftpPane;
   const calls: unknown[][] = [];
   const refreshes: string[] = [];
+  const events: string[] = [];
   const reply = { value: { success: true } as SftpExtractResult };
   const params = {
     getPane: () => pane,
@@ -18,10 +19,11 @@ function setup(isLocal = false) {
       extractSftpArchive: async (...args: unknown[]) => { calls.push(["remote", ...args]); return reply.value; },
       extractLocalArchive: async (...args: unknown[]) => { calls.push(["local", ...args]); return reply.value; },
     },
-    refresh: async (id: string) => { refreshes.push(id); },
+    clearListings: (id: string) => { events.push(`clear ${id}`); },
+    refresh: async (id: string) => { refreshes.push(id); events.push(`refresh ${id}`); },
     t: (key: string) => key,
   };
-  return { params, calls, refreshes, reply, setPane: (value: SftpPane) => { pane = value; } };
+  return { params, calls, refreshes, events, reply, setPane: (value: SftpPane) => { pane = value; } };
 }
 
 test("extract-to uses the remote session or the local disk of the pane", async () => {
@@ -30,6 +32,7 @@ test("extract-to uses the remote session or the local disk of the pane", async (
   assert.deepEqual(await extractSftpArchiveForPane(remote.params), { success: true });
   assert.deepEqual(remote.calls, [["remote", "sftp-a", "/srv/dist.zip", "gb18030", options]]);
   assert.deepEqual(remote.refreshes, ["pane-a"]);
+  assert.deepEqual(remote.events, ["clear conn-a", "refresh pane-a"]);
   const local = setup(true);
   await extractSftpArchiveForPane(local.params);
   assert.deepEqual(local.calls, [["local", "/srv/dist.zip", options]]);
@@ -61,4 +64,11 @@ test("the original tab is refreshed after a tab switch, but not a new connection
   };
   await extractSftpArchiveForPane(reconnected.params);
   assert.deepEqual(reconnected.refreshes, []);
+});
+
+test("remembered listings are also cleared after a failed extraction", async () => {
+  const { params, events } = setup();
+  params.bridge.extractSftpArchive = async () => { throw new Error("disk full"); };
+  await assert.rejects(extractSftpArchiveForPane(params), /disk full/);
+  assert.deepEqual(events, ["clear conn-a"]);
 });

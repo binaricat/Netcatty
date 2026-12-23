@@ -780,6 +780,7 @@ export const useSftpViewFileOps = ({
         request,
         bridge: netcattyBridge.get(),
         getSftpIdForConnection,
+        clearListings: (connectionId) => sftpRef.current.clearCacheForConnection(connectionId),
         refresh: (tabId) => sftpRef.current.refresh(side, { tabId }),
         t,
       });

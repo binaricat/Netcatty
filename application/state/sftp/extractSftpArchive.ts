@@ -9,13 +9,15 @@ interface ExtractSftpArchiveParams {
   request: SftpExtractRequest;
   bridge: Pick<NetcattyBridge, "extractSftpArchive" | "extractLocalArchive"> | undefined;
   getSftpIdForConnection?: (connectionId: string) => string | undefined;
+  /** Forget remembered folder listings, so that every changed folder is read again. */
+  clearListings: (connectionId: string) => void;
   refresh: (paneId: string) => Promise<void>;
   t: (key: string) => string;
 }
 
 /** Extract into a chosen folder on the pane/connection that opened the dialog. */
 export async function extractSftpArchiveForPane({
-  getPane, target, request, bridge, getSftpIdForConnection, refresh, t,
+  getPane, target, request, bridge, getSftpIdForConnection, clearListings, refresh, t,
 }: ExtractSftpArchiveParams): Promise<SftpExtractResult> {
   const pane = getPane();
   if (pane.id !== target.paneId || pane.connection?.id !== target.connectionId) {
@@ -23,13 +25,18 @@ export async function extractSftpArchiveForPane({
   }
   const { archivePath, ...options } = request;
   let result: SftpExtractResult;
-  if (pane.connection.isLocal) {
-    if (!bridge?.extractLocalArchive) throw new Error(t("sftp.extractTo.unavailable"));
-    result = await bridge.extractLocalArchive(archivePath, options);
-  } else {
-    const sftpId = getSftpIdForConnection?.(target.connectionId);
-    if (!sftpId || !bridge?.extractSftpArchive) throw new Error(t("sftp.extractTo.unavailable"));
-    result = await bridge.extractSftpArchive(sftpId, archivePath, pane.filenameEncoding, options);
+  try {
+    if (pane.connection.isLocal) {
+      if (!bridge?.extractLocalArchive) throw new Error(t("sftp.extractTo.unavailable"));
+      result = await bridge.extractLocalArchive(archivePath, options);
+    } else {
+      const sftpId = getSftpIdForConnection?.(target.connectionId);
+      if (!sftpId || !bridge?.extractSftpArchive) throw new Error(t("sftp.extractTo.unavailable"));
+      result = await bridge.extractSftpArchive(sftpId, archivePath, pane.filenameEncoding, options);
+    }
+  } finally {
+    // A failed extraction can leave some files behind too.
+    clearListings(target.connectionId);
   }
   if (!result.success) return result;
 
