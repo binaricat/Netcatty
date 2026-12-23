@@ -851,7 +851,7 @@ export const esTerminalMessages: Messages = {
   'sftp.context.scripts': 'Scripts',
   'sftp.scripts.terminalNotReady': 'La terminal asociada no está lista. Vuelve a un prompt vacío e inténtalo de nuevo.',
   'sftp.scripts.quotedPlaceholder': 'Este script usa una variable de SFTP entre comillas o en un heredoc. Los nombres ya se entrecomillan automáticamente; quita las comillas.',
-  'sftp.scripts.unsupportedName': 'Este nombre de archivo no se puede pasar a la terminal de forma segura.',
+  'sftp.scripts.unsupportedName': 'Este nombre de archivo no se puede usar de forma segura en este script. Cambia el nombre para quitar caracteres como $ ; & o paréntesis.',
   'sftp.scripts.unsafeValue': 'El texto introducido podría romper las comillas de un nombre de archivo, así que el script no se ejecutó. Prueba sin comillas ni caracteres especiales.',
   'sftp.scripts.mixedFolders': '{{names}} requiere que todos los elementos estén en la misma carpeta. Usa {{paths}}.',
   'snippets.field.multiLineRunMode': 'Ejecución multilínea',

@@ -33,6 +33,16 @@ export type SftpSnippetValuesResult =
   | { ok: false; reason: "quotedPlaceholder" | "unsupportedName" | "mixedFolders" };
 
 const WINDOWS_PATH_RE = /^(?:\/?[A-Za-z]:[\\/]|\\\\)/;
+/**
+ * Characters that can start another command. Names with them are refused even
+ * when the quoting looks right: no scanner understands every shell construct,
+ * and some, such as `[[ x -eq 0 ]]`, evaluate text that is already quoted.
+ */
+const COMMAND_CHARS_RE = /[$`;&|<>!^]/;
+/** fish, zsh and PowerShell can also run commands from parentheses. "(1)" is harmless. */
+const COMMAND_PARENS_RE = /\((?!\d+\))/;
+/** Scripts without quotes, brackets or expansions, where a quoted name always stays one word. */
+const PLAIN_SCRIPT_RE = /^[^'"\u2018-\u201E`$\\()[\]{}<!]*$/;
 const HEREDOC_RE = /(?:^|[^<])<<(?!<)/;
 
 /** Command snippets the user opted into the SFTP context menu, in vault order. */
@@ -62,6 +72,22 @@ function quoteName(name: string, shellKind: SftpTerminalShellKind): string | nul
 
 function isSftpVariable(name: string): name is SftpSnippetVariable {
   return (SFTP_SNIPPET_VARIABLES as readonly string[]).includes(name);
+}
+
+/** Whether names with parentheses such as "Song (Live).mp3" are safe in this script. */
+function areParensSafe(
+  command: string,
+  sftpValues: string[],
+  textFor: (name: string) => string,
+): boolean {
+  if (!sftpValues.some((value) => COMMAND_PARENS_RE.test(value))) return true;
+  let text = "";
+  let cursor = 0;
+  for (const token of listSnippetVariableTokens(command)) {
+    text += command.slice(cursor, token.start) + (isSftpVariable(token.name) ? "x" : textFor(token.name));
+    cursor = token.end;
+  }
+  return PLAIN_SCRIPT_RE.test(text + command.slice(cursor));
 }
 
 /** Check the quoting around every SFTP placeholder, given the text of the other variables. */
@@ -102,6 +128,8 @@ export function buildSftpSnippetCommand(
     return (def && resolveVariableValue(def, values)) ?? "";
   };
   if (!arePlaceholdersSafe(command, shellKind, textFor)) return null;
+  const sftpValues = Object.keys(values).filter(isSftpVariable).map((name) => values[name]);
+  if (!areParensSafe(command, sftpValues, textFor)) return null;
   const result = applySnippetVariables(command, values);
   return result.ok ? result.command : null;
 }
@@ -141,8 +169,11 @@ export function resolveSftpSnippetValues(
   const values: Record<string, string> = {};
   for (const variable of used) {
     const value = resolvers[variable]();
-    if (value === null) return { ok: false, reason: "unsupportedName" };
+    if (value === null || COMMAND_CHARS_RE.test(value)) return { ok: false, reason: "unsupportedName" };
     values[variable] = value;
+  }
+  if (!areParensSafe(command, Object.values(values), () => "x")) {
+    return { ok: false, reason: "unsupportedName" };
   }
   return { ok: true, values };
 }

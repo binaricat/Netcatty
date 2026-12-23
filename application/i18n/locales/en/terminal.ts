@@ -849,7 +849,7 @@ export const enTerminalMessages: Messages = {
   'sftp.context.scripts': 'Scripts',
   'sftp.scripts.terminalNotReady': 'The paired terminal is not ready. Return it to an empty prompt and try again.',
   'sftp.scripts.quotedPlaceholder': 'This script puts an SFTP variable inside quotes or a heredoc. File names are quoted automatically, so remove the quotes around it.',
-  'sftp.scripts.unsupportedName': 'This file name cannot be passed to the terminal safely.',
+  'sftp.scripts.unsupportedName': 'This file name cannot be used safely in this script. Rename the file without characters like $ ; & or brackets.',
   'sftp.scripts.unsafeValue': 'The text you entered could break the quotes around a file name, so the script did not run. Try it without quotes or special characters.',
   'sftp.scripts.mixedFolders': '{{names}} needs all selected items to be in the same folder. Use {{paths}} instead.',
   'snippets.field.multiLineRunMode': 'Multi-line run',

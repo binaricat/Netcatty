@@ -42,13 +42,40 @@ test("fills every selected entry for plural variables", () => {
   assert.equal(render("ls {{paths}}", ["/d/a", "/e/b"]), "ls /d/a /e/b");
 });
 
-test("hostile file names stay literal", () => {
-  assert.equal(render("cat {{path}}", ["/d/$(reboot)"]), "cat '/d/$(reboot)'");
-  assert.equal(render("cat {{name}}", ["/d/a'; reboot; '"]), "cat 'a'\\''; reboot; '\\'''");
+test("odd file names stay literal", () => {
+  assert.equal(render("cat {{path}}", ["/d/it's (Live) #1"]), "cat '/d/it'\\''s (Live) #1'");
   assert.equal(render("rm {{name}}", ["/d/-rf"]), "rm ./-rf");
   assert.equal(render("cat {{path}}", ["/d/a\nreboot"]), "unsupportedName");
   // A name that looks like a variable must not be expanded a second time.
   assert.equal(render("cat {{path}} {{name}}", ["/d/{{dir}}"]), "cat '/d/{{dir}}' '{{dir}}'");
+});
+
+test("names that can start a command are refused", () => {
+  const shells = ["posix", "fish", "unix-portable", "powershell", "cmd"] as const;
+  for (const shell of shells) {
+    for (const name of ["$(reboot)", "`reboot`", "a; reboot", "a&b", "a|b", "a<b", "a>b", "a!b"]) {
+      assert.equal(render("cat {{name}}", ["/d/" + name], shell), "unsupportedName", `${shell}: ${name}`);
+    }
+  }
+  // Text that is already quoted can still be evaluated here.
+  assert.equal(render("[[ {{name}} -eq 0 ]]", ["/d/a[$(reboot)0]"]), "unsupportedName");
+  assert.equal(render("echo \"$(case x in x) echo '\"{{name}}\"';; esac)\"", ["/d/$(reboot)"]), "unsupportedName");
+  // Only the values that the script uses matter.
+  assert.equal(render("cd {{dir}}", ["/d/R&D.zip"]), "cd /d");
+});
+
+test("names with parentheses need a plain script", () => {
+  const song = ["/d/Song (Live).mp3"];
+  assert.equal(render("cat {{name}} | wc -l", song), "cat 'Song (Live).mp3' | wc -l");
+  assert.equal(render('echo "x"; cat {{name}}', song), "unsupportedName");
+  assert.equal(render('echo "x"; cat {{name}}', ["/d/a (1).txt"]), "echo \"x\"; cat 'a (1).txt'");
+  const result = resolveSftpSnippetValues("echo {{msg}} {{name}}", target(...song), "posix");
+  assert.ok(result.ok);
+  assert.equal(buildSftpSnippetCommand("echo {{msg}} {{name}}", { ...result.values, msg: "'a'" }, "posix"), null);
+  assert.equal(
+    buildSftpSnippetCommand("echo {{msg}} {{name}}", { ...result.values, msg: "a" }, "posix"),
+    "echo a 'Song (Live).mp3'",
+  );
 });
 
 test("placeholders inside quotes or heredocs are refused", () => {
@@ -83,10 +110,10 @@ test("quotes in comments do not hide a quoted placeholder", () => {
     assert.equal(render(command, ["/d/$(reboot)"], shell), "quotedPlaceholder", `${shell}: ${command}`);
   }
 
-  assert.equal(render("# show the file\ncat {{name}}", ["/d/$(reboot)"]), "# show the file\ncat '$(reboot)'");
+  assert.equal(render("# show the file\ncat {{name}}", ["/d/a b"]), "# show the file\ncat 'a b'");
   assert.equal(render("echo a#b '#' $# {{name}}", ["/d/a"]), "echo a#b '#' $# a");
-  assert.equal(render("# don't\ncat {{name}}", ["/d/$(reboot)"], "fish"), "# don't\ncat '$(reboot)'");
-  assert.equal(render("# don't\ncat {{name}}", ["/d/$(reboot)"], "powershell"), "# don't\ncat '$(reboot)'");
+  assert.equal(render("# don't\ncat {{name}}", ["/d/a b"], "fish"), "# don't\ncat 'a b'");
+  assert.equal(render("# don't\ncat {{name}}", ["/d/a b"], "powershell"), "# don't\ncat 'a b'");
 });
 
 test("other variables are left for the prompt", () => {
@@ -96,7 +123,7 @@ test("other variables are left for the prompt", () => {
 
 test("entered text must not change the quoting around a file name", () => {
   const build = (command: string, entered: Record<string, string>, shell: Parameters<typeof render>[2] = "posix") => {
-    const result = resolveSftpSnippetValues(command, target("/d/$(reboot)"), shell);
+    const result = resolveSftpSnippetValues(command, target("/d/a b"), shell);
     assert.ok(result.ok);
     return buildSftpSnippetCommand(command, { ...entered, ...result.values }, shell);
   };
@@ -107,10 +134,10 @@ test("entered text must not change the quoting around a file name", () => {
   assert.equal(build("echo {{msg}} {{name}}", { msg: "don't" }, "powershell"), null);
   assert.equal(build("echo {{msg}} {{name}}", { msg: '5"' }, "cmd"), null);
 
-  assert.equal(build("echo {{msg}} {{name}}", { msg: "'my file'" }), "echo 'my file' '$(reboot)'");
-  assert.equal(build("echo {{msg:hi}} {{name}}", { msg: "" }), "echo hi '$(reboot)'");
+  assert.equal(build("echo {{msg}} {{name}}", { msg: "'my file'" }), "echo 'my file' 'a b'");
+  assert.equal(build("echo {{msg:hi}} {{name}}", { msg: "" }), "echo hi 'a b'");
   // Text after the last file name cannot change the quoting before it.
-  assert.equal(build("ls {{name}} # {{msg}}", { msg: "don't" }), "ls '$(reboot)' # don't");
+  assert.equal(build("ls {{name}} # {{msg}}", { msg: "don't" }), "ls 'a b' # don't");
   assert.equal(build("echo {{msg}}", { msg: "don't" }), "echo don't");
 });
 
