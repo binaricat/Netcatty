@@ -33,9 +33,10 @@ export async function extractSftpArchiveForPane({
   }
   if (!result.success) return result;
 
-  // A tab switch during extraction must not refresh an unrelated connection.
+  // Refresh the original tab, even if another one is active now, but not when
+  // that tab has been connected to something else.
   const current = getPane();
-  if (current.id === target.paneId && current.connection?.id === target.connectionId) {
+  if (current.id !== target.paneId || current.connection?.id === target.connectionId) {
     try {
       await refresh(target.paneId);
     } catch (error) {

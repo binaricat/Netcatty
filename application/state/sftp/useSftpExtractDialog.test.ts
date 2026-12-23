@@ -33,13 +33,13 @@ async function mount(overrides: Partial<Params> = {}) {
 
 test("extract dialog asks before replacing files, and an edit takes that back", async (t) => {
   const requests: SftpExtractRequest[] = [];
-  const extracted: string[] = [];
+  let extracted = 0;
   const harness = await mount({
     onExtract: async (request) => {
       requests.push(request);
       return request.overwrite ? { success: true } : { success: false, code: "EEXIST" };
     },
-    onExtracted: (directory) => { extracted.push(directory); },
+    onExtracted: () => { extracted += 1; },
   });
   t.after(() => harness.unmount());
   await act(async () => { harness.value.open("/srv/dist.zip", "dist.zip"); });
@@ -55,7 +55,7 @@ test("extract dialog asks before replacing files, and an edit takes that back", 
   await act(async () => { await harness.value.submit(); });
   await act(async () => { await harness.value.submit(true); });
   assert.deepEqual(requests.map((r) => [r.targetDir, r.overwrite]), [["/srv/dist", false], ["/srv/other", false], ["/srv/other", true]]);
-  assert.deepEqual(extracted, ["/srv/other"]);
+  assert.equal(extracted, 1);
   assert.equal(harness.value.state, null);
 });
 
@@ -74,8 +74,9 @@ test("extract dialog reports bad folders and failures, and closes with its conne
   assert.equal(harness.value.state, null);
 });
 
-test("a failure is still reported when a tab switch has closed the dialog", async (t) => {
+test("the result is not lost when a tab switch has closed the dialog", async (t) => {
   const failures: string[][] = [];
+  let extracted = 0;
   const outcomes: Array<() => Promise<{ success: boolean; code?: string }>> = [
     async () => { throw new Error("disk full"); },
     async () => ({ success: false, code: "EEXIST" }),
@@ -86,6 +87,7 @@ test("a failure is still reported when a tab switch has closed the dialog", asyn
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const harness = await mount({
       onExtract: () => gate.then(outcome),
+      onExtracted: () => { extracted += 1; },
       onHiddenFailure: (fileName, message) => { failures.push([fileName, message]); },
     });
     t.after(() => harness.unmount());
@@ -97,4 +99,5 @@ test("a failure is still reported when a tab switch has closed the dialog", asyn
     await act(async () => { release(); await pending; });
   }
   assert.deepEqual(failures, [["dist.zip", "disk full"], ["dist.zip", "sftp.extractTo.overwriteTitle"]]);
+  assert.equal(extracted, 1, "the hidden tab is reloaded after a success");
 });

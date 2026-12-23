@@ -24,7 +24,7 @@ interface UseSftpExtractDialogParams {
   isActive: boolean;
   t: (key: string, params?: Record<string, unknown>) => string;
   onExtract?: (request: SftpExtractRequest, target: SftpArchiveCreationTarget) => Promise<SftpExtractResult>;
-  onExtracted: (directory: string) => void;
+  onExtracted: () => void;
   /** The extraction failed after its dialog was closed, for example by a tab switch. */
   onHiddenFailure: (fileName: string, message: string) => void;
 }
@@ -107,6 +107,10 @@ export function useSftpExtractDialog(params: UseSftpExtractDialogParams) {
             current.fileName,
             conflict ? t("sftp.extractTo.overwriteTitle") : result.error || t("sftp.extractTo.failed"),
           );
+        } else if (paramsRef.current.paneId === current.target.paneId
+          && paramsRef.current.connectionId === current.target.connectionId) {
+          // The tab is only hidden. It must be up to date when the user returns.
+          paramsRef.current.onExtracted();
         }
         return;
       }
@@ -118,7 +122,7 @@ export function useSftpExtractDialog(params: UseSftpExtractDialogParams) {
         return;
       }
       update(null);
-      paramsRef.current.onExtracted(targetDir);
+      paramsRef.current.onExtracted();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (isStale()) {

@@ -44,3 +44,21 @@ test("a conflict changes nothing, and a changed connection is refused", async ()
   await assert.rejects(extractSftpArchiveForPane(params), /connectionChanged/);
   assert.equal(calls.length, 1);
 });
+
+test("the original tab is refreshed after a tab switch, but not a new connection", async () => {
+  const hidden = setup();
+  hidden.params.bridge.extractSftpArchive = async () => {
+    hidden.setPane({ id: "pane-b", connection: { id: "conn-b", isLocal: false } } as SftpPane);
+    return { success: true };
+  };
+  await extractSftpArchiveForPane(hidden.params);
+  assert.deepEqual(hidden.refreshes, ["pane-a"]);
+
+  const reconnected = setup();
+  reconnected.params.bridge.extractSftpArchive = async () => {
+    reconnected.setPane({ id: "pane-a", connection: { id: "conn-b", isLocal: false } } as SftpPane);
+    return { success: true };
+  };
+  await extractSftpArchiveForPane(reconnected.params);
+  assert.deepEqual(reconnected.refreshes, []);
+});

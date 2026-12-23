@@ -199,14 +199,8 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
     isActive: !!isActive,
     t,
     onExtract: callbacks.onExtractArchiveTo,
-    // The folder may be new, along with some of its parents.
-    onExtracted: (directory) => {
-      const changed = [directory];
-      for (let parent = getParentPath(directory); parent !== changed[changed.length - 1]; parent = getParentPath(parent)) {
-        changed.push(parent);
-      }
-      requestNestedTreeReload(changed);
-    },
+    // New parent folders and any open subfolder can be affected, so reload them all.
+    onExtracted: () => requestTreeReload(undefined, true),
     onHiddenFailure: (fileName, error) => {
       toast.error(t("sftp.extract.error", { fileName, error }), "SFTP");
     },
