@@ -129,3 +129,50 @@ gcTest(import.meta.filename, '100 table closures release completed, partial and 
   const refs = Array.from({ length: 100 }, (_, n) => cycle(n)).flat();
   await checkReleased(refs);
 });
+
+test('nonwrapping actions fit beside capped text and retain their handlers', () => {
+  let clicked = 0;
+  const page = probe(() => el('table', [
+    el('tr', [el('th', 'Name', 'a'), el('th', 'Actions', 'b')], 'header'),
+    el('tr', [
+      el('td', 'entry', 'a', { style: { maxWidth: 240 } }),
+      el('td', el('div', ['View', false, 'Archive', '移除'].map((label, i) =>
+        label && el('button', label, i, {
+          onClick: () => clicked++, style: { fontSize: 12, padding: '0 8px', whiteSpace: 'nowrap' },
+        })), 'buttons', { style: { display: 'flex', gap: 4 } }), 'b', { style: { padding: '0 10px' } }),
+    ], 'item'),
+  ], 'table', { style: { width: '100%' } }), 'Stack');
+  try {
+    const row = page.area.children[1];
+    const action = row.children[1].children[0].children[2];
+    const batch = samples(page);
+    assert.equal(batch.length, 3);
+    page.send('measure', { measurements: batch });
+    assert.equal(samples(page).length, 0);
+    assert.equal(row.children[0].props.layout.maxWidth, 240);
+    const floor = 13 * 6 + 3 * 16 + 2 * 4 + 20;
+    assert.equal(page.area.props.layout.minWidth, floor);
+    for (const line of page.area.children)
+      assert.equal(line.children[1].props.layout.minWidth, floor);
+    page.send('click', { nodeId: action.id });
+    assert.equal(clicked, 1);
+  } finally { page.close(); }
+});
+
+test('action widths skip fixed tracks, wrapping groups and over-budget labels', () => {
+  const group = (length, style = {}) => el('div', Array.from({ length }, (_, i) =>
+    el('button', 'Action ' + i, i, { style: { fontSize: 12, whiteSpace: 'nowrap' } })
+  ), 'buttons', { style: { display: 'flex', ...style } });
+  const row = (buttons, attrs) => el('tr', [el('td', 'x', 'a'), el('td', buttons, 'b', attrs)], 'line');
+  const page = probe(() => el('section', [
+    el('table', row(group(2)), 'fixed', { style: { tableLayout: 'fixed' } }),
+    el('table', row(group(2), { style: { width: 96 } }), 'explicit'),
+    el('table', row(group(2, { flexWrap: 'wrap' })), 'wrap'),
+    el('table', row(group(17)), 'large'),
+  ]), 'Stack');
+  try {
+    assert.deepEqual(samples(page), []);
+    for (const table of page.area.children)
+      assert.equal(table.props.layout.minWidth, undefined);
+  } finally { page.close(); }
+});

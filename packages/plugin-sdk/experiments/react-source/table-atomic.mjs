@@ -173,3 +173,65 @@ export function atomicColumns(cells, count, table, match, metrics) {
   }
   return tracks;
 }
+
+// In a table with otherwise flexible columns, a row of nowrap buttons
+// cannot shrink to an equal share. Measure the captions through the same
+// bounded, per-view text pass as headers, without remounting live buttons.
+export function actionColumns(cells, count, limits, table, match, metrics) {
+  if (!match || !metrics || !count || table['table-layout'] === 'fixed' ||
+      cells.length > 1024 || cells.length % count) return;
+  const groups = [], labels = [];
+  for (const [i, { start, end, path, attrs, tag }] of cells.entries()) {
+    if (start !== i % count || end !== start + 1 || attrs.rowSpan != null) return;
+    if (tag !== 'td' || !containsBoxes(attrs.children)) continue;
+    const row = attrs.children.props;
+    const children = row.attrs.children;
+    if (!Array.isArray(children) || children.length > 16 || row.attrs.hidden) continue;
+    const buttons = children.filter(child => child != null && typeof child !== 'boolean');
+    if (!buttons.length || !buttons.every(b => b.props?.tag === 'button' &&
+        b.props.attrs && !b.props.attrs.hidden && typeof b.props.attrs.children === 'string' &&
+        b.props.attrs.children.trim() && b.props.attrs.children.length <= 96)) continue;
+    let parent = table;
+    for (const p of path) parent = match(p.tag, p.attrs.className, p.attrs, parent);
+    const cell = match(tag, attrs.className, attrs, parent, {
+      firstChild: start === 0, lastChild: start === count - 1,
+    });
+    const style = match(row.tag, row.attrs.className, row.attrs, cell);
+    const line = flow(style);
+    if (line.direction !== 'row' || line.wrap || style['flex-wrap'] === 'wrap-reverse' ||
+        style.width || style.position === 'absolute' || cell.width || cell.display === 'none') continue;
+    const offset = labels.length;
+    let padding = horizontalInset(box(cell)) + horizontalInset(box(style))
+      + (buttons.length - 1) * (line.gap ?? 0);
+    for (const [index, button] of buttons.entries()) {
+      const a = button.props.attrs;
+      const css = match('button', a.className, a, style, {
+        firstChild: index === 0, lastChild: index === buttons.length - 1, disabled: !!a.disabled,
+      });
+      const layout = box(css);
+      const font = typography('button', css);
+      if (!font.noWrap || !font.fontSize || font.variant !== 'body' || layout.absolute ||
+          layout.width != null || layout.maxWidth != null || layout.minWidth != null ||
+          layout.flex != null || css.display === 'none' || css['text-transform']) break;
+      const { fontSize, weight, controlFont, italic, tabularNumbers, letterSpacingPx } = font;
+      labels.push({ content: a.children, nowrap: true,
+        face: { fontSize, weight, controlFont, italic, tabularNumbers, letterSpacingPx } });
+      padding += horizontalInset(layout) + (Number(layout.ml) || 0) + (Number(layout.mr) || 0);
+    }
+    if (labels.length !== offset + buttons.length) labels.length = offset;
+    else groups.push({ start, offset, end: labels.length, padding });
+    if (labels.length > 512) return;
+  }
+  if (!labels.length) return;
+  const sizes = metrics(labels);
+  if (!sizes) return;
+  const tracks = Array.from({ length: count }, (_, i) =>
+    ({ width: 0, flexGrow: 1, flexShrink: 0, minWidth: 0, ...limits[i] }));
+  for (const { start, offset, end, padding } of groups) {
+    let width = padding;
+    for (let i = offset; i < end; i++) width += Math.ceil(sizes[i].width);
+    if (!Number.isFinite(width) || width > 65536 || width > (tracks[start].maxWidth ?? Infinity)) return;
+    tracks[start].minWidth = Math.max(tracks[start].minWidth, Math.ceil(width));
+  }
+  return tracks;
+}

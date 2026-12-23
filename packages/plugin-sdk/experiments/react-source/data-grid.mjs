@@ -6,7 +6,7 @@ import { createSourceElement as el, useSourceVariables } from './runtime.mjs';
 import { FirstLayout } from './first-layout.mjs';
 import { rgba } from './layout.mjs';
 import { VirtualWindow } from './virtual-window.mjs';
-import { cell, copied, display, shortcut, visibleColumns, width } from './data-grid-values.mjs';
+import { cell, copied, display, rowIdentity, shortcut, visibleColumns, width } from './data-grid-values.mjs';
 import { BodyCell, Header, Gutter, gutterWidth, rowHeight, headerHeight } from './data-grid-parts.mjs';
 
 const empty = [];
@@ -39,15 +39,28 @@ export function PluginDataGrid({ rows = empty, columns = empty, ...options }) {
   const lastSort = useRef(null);
   const [jump, setJump] = useState();
   const [returnFocus, setReturnFocus] = useState(false);
-  const valid = target => target && target.row < total && cols[target.column]?.name === target.name;
+  // Events address a mounted cell by node ID, but callbacks and drafts
+  // address the current array by index. Invalidate both when a slot changes
+  // identity. Only inspect mounted or active rows, even for very large grids.
+  const field = options.rowKeyField;
+  const identity = useMemo(() => rowIdentity(columns, field), [columns, field]);
+  function rowKey(index) {
+    if (!identity) return index;
+    const inserted = index >= rows.length;
+    const row = inserted ? insertedRows[index - rows.length] : rows[index];
+    return (inserted ? 'insert:' : 'row:') + index + ':' + identity(row);
+  }
+  const position = (row, column) => ({ row, column, name: cols[column].name, key: rowKey(row) });
+  const validRow = target => target && target.row < total && target.key === rowKey(target.row);
+  const valid = target => validRow(target) && cols[target.column]?.name === target.name;
   const active = valid(activeCell) ? activeCell : null;
   const canEdit = row => editable && row >= 0 && row < total && !deleted.has(row);
   const editing = valid(editor) && canEdit(editor.row) ? editor : null;
   useLayoutEffect(() => {
     if (activeCell && !active) setActive(null);
     if (editor && !editing) cancel();
-    if (lastRow.current >= total) lastRow.current = null;
-  }, [activeCell, active, editor, editing, total]);
+    if (!validRow(lastRow.current)) lastRow.current = null;
+  });
   useLayoutEffect(() => {
     // Drop width overrides for columns removed from a changing result set.
     if (!custom.size) return;
@@ -74,7 +87,7 @@ export function PluginDataGrid({ rows = empty, columns = empty, ...options }) {
     const col = cols[column];
     if (!canEdit(row) || !col) return;
     const { value } = cell(props, row, col);
-    const target = { row, column, name: col.name };
+    const target = position(row, column);
     setReturnFocus(false);
     setActive(target);
     const next = { ...target, value: value == null ? '' : display(value) };
@@ -95,7 +108,7 @@ export function PluginDataGrid({ rows = empty, columns = empty, ...options }) {
     if (twice && canEdit(row)) return begin(row, column);
     const detail = { rowIndex: row, colName: col.name, value: cell(props, row, col).value };
     if (twice) return props.onCellDoubleClick?.(detail);
-    setActive({ row, column, name: col.name });
+    setActive(position(row, column));
     props.onCellSelect?.(detail);
   }
   function context(row, column, e) {
@@ -109,12 +122,12 @@ export function PluginDataGrid({ rows = empty, columns = empty, ...options }) {
       return;
     }
     const next = new Set(selected);
-    const anchor = lastRow.current;
+    const anchor = lastRow.current?.row;
     if (shift && anchor != null && anchor < total) {
       for (let i = Math.min(anchor, row); i <= Math.max(anchor, row); i++) next.add(i);
     } else if (next.has(row)) next.delete(row);
     else next.add(row);
-    lastRow.current = row;
+    lastRow.current = { row, key: rowKey(row) };
     props.onRowSelect({ selectedRowIndices: [...next].sort((a, b) => a - b) });
   }
   function order(col) {
@@ -162,7 +175,7 @@ export function PluginDataGrid({ rows = empty, columns = empty, ...options }) {
       const [dr, dc] = directions[key];
       const r = row + dr, c = column + dc;
       if (r < 0 || r >= total || !cols[c]) return;
-      setActive({ row: r, column: c, name: cols[c].name });
+      setActive(position(r, c));
       reveal(r, c);
     } else if (key === 'Enter' || key?.toLowerCase() === 'f2') begin(row, column);
     else if (['Delete', 'Backspace', 'delete', 'backspace'].includes(key) && canEdit(row) && cols[column].nullable !== false) {
@@ -192,7 +205,7 @@ export function PluginDataGrid({ rows = empty, columns = empty, ...options }) {
     backgroundRgba: deleted.has(row) ? palette.removed : row >= rows.length ? 0x10b9811a :
       selected.has(row) ? palette.selected : row % 2 ? palette.zebra : undefined,
   });
-  const shared = { palette, viewport, cols, total, selected, select, sort, order, reveal, resize, context, original: rows.length };
+  const shared = { palette, viewport, cols, rowKey, total, selected, select, sort, order, reveal, resize, context, original: rows.length };
   const renderCell = (row, column) => {
     const col = cols[column];
     const target = editing?.row === row && editing.column === column ? editing : null;
@@ -207,7 +220,7 @@ export function PluginDataGrid({ rows = empty, columns = empty, ...options }) {
     !!cols.length && h(Header, shared),
     !!cols.length && h(Stack, { direction: 'row', layout: { flex: 1, minHeight: 0, clip: true } },
       h(VirtualWindow, {
-        stickyWidth: gutterWidth, stickyHeight: headerHeight, rowCount: total, rowHeight, columnWidths: widths, renderCell, rowLayout,
+        stickyWidth: gutterWidth, stickyHeight: headerHeight, rowCount: total, rowHeight, columnWidths: widths, renderCell, rowLayout, rowKey,
         scrollbarWidth: 15, scrollbarTrackRgba: palette.track,
         scrollbarThumbRgba: palette.thumb, scrollbarThumbHoverRgba: palette.hoverThumb,
         layout: { flex: 1, minWidth: 0, autoFocus: returnFocus }, onWindowChange: setViewport, scrollTo: jump,

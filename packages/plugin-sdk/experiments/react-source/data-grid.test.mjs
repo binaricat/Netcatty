@@ -17,12 +17,13 @@ function setup(t, initial = {}, clipboard) {
   const events = ['CellEdit', 'CellSelect', 'CellDoubleClick', 'CellContextMenu', 'CellCopy', 'SortChange',
     'Shortcut', 'RowSelect', 'FkJump'];
   const callbacks = Object.fromEntries(events.map(name => ['on' + name, e => log.push([name, e])]));
-  let update;
+  let update, pending;
   const p = probe(() => {
     const [props, set] = useState({ columns, rows, hiddenColumns: ['hidden'], ...initial });
     update = patch => set(prev => ({ ...prev, ...patch }));
     return h(PluginDataGrid, {
       ...callbacks, ...props,
+      onShortcut: e => pending ? update(pending) : (props.onShortcut ?? callbacks.onShortcut)?.(e),
       onRowSelect: e => { callbacks.onRowSelect(e); update(e); },
       onCellEdit: e => {
         callbacks.onCellEdit(e);
@@ -48,8 +49,92 @@ function setup(t, initial = {}, clipboard) {
     ?.children.filter(n => n.events?.includes('dblclick'))[c];
   const key = (key, args = {}) => send(get('Input') || area, 'keydown', { key, ...args });
   return { ...p, send, area, log, get, cell, byTitle, key, text, all, measure,
+    update(patch) {
+      // Apply the update synchronously inside a host event.
+      pending = patch;
+      key('s', { ctrlKey: true });
+      pending = undefined;
+    },
     scroll: (scrollLeft, scrollTop) => send(area, 'scroll', { scrollLeft, scrollTop }) };
 }
+
+test('queued events and the active cell cannot cross a keyed row replacement', t => {
+  const p = setup(t, { rows: [rows[1]], rowKeyField: 'id' });
+  const old = p.cell(0, 1);
+  const marker = p.byTitle('Select row 1');
+  p.send(old, 'click');
+  p.update({ rows });
+  p.log.length = 0;
+  p.send(old, 'click');
+  p.send(old, 'dblclick');
+  p.send(old, 'contextmenu');
+  p.send(marker, 'change');
+  p.key('c', { ctrlKey: true });
+  assert.deepEqual(p.log, []);
+  p.send(p.cell(1, 1), 'click');
+  assert.deepEqual(p.log, [['CellSelect', { rowIndex: 1, colName: 'title', value: null }]]);
+});
+
+test('a hidden key distinguishes replacement rows without cancelling same-row edits', t => {
+  const p = setup(t, { editable: true, rows: [[1, 42, 'Alpha']], rowKeyField: 'hidden' });
+  p.send(p.cell(0, 1), 'dblclick');
+  const input = p.get('Input');
+  p.send(input, 'input', { value: 'draft' });
+  p.update({ rows: [[1, 42, 'sample']] });
+  assert.equal(p.get('Input').props.value, 'draft');
+  p.update({ rows: [[1, '42', 'replacement']] });
+  assert.equal(p.get('Input'), undefined);
+  p.send(input, 'focusout');
+  p.key('Delete');
+  assert.deepEqual(p.log, []);
+});
+
+test('row selection anchors expire when another item takes the same position', t => {
+  const p = setup(t, { rowKeyField: 'id' });
+  p.send(p.byTitle('Select row 1'), 'change');
+  p.update({ rows: [rows[1], rows[0], rows[2]], selectedRowIndices: [] });
+  p.send(p.byTitle('Select row 3'), 'pointerdown', { shiftKey: true });
+  p.send(p.byTitle('Select row 3'), 'change');
+  assert.deepEqual(p.log.at(-1), ['RowSelect', { selectedRowIndices: [2] }]);
+});
+
+test('composite primary keys include hidden columns and preserve component boundaries', t => {
+  const cols = columns.map(c => c.name === 'hidden' ? { ...c, primaryKey: true } : c);
+  const p = setup(t, { columns: cols, editable: true, rows: [['a:b', 'c', 'first']] });
+  const old = p.cell(0, 1);
+  p.send(old, 'dblclick');
+  const input = p.get('Input');
+  p.send(input, 'input', { value: 'draft' });
+  p.update({ rows: [['a:b', 'c', 'changed']] });
+  assert.equal(p.get('Input').props.value, 'draft');
+  p.update({ rows: [['a:b', 'd', 'other']] });
+  assert.equal(p.get('Input'), undefined);
+  p.send(input, 'focusout');
+  p.update({ rows: [{ id: 'a', hidden: 'b:c', title: 'third' }] });
+  p.send(old, 'dblclick');
+  assert.equal(p.get('Input'), undefined);
+  assert.deepEqual(p.log, []);
+});
+
+test('array rows with a binary primary key distinguish byte changes on refresh', t => {
+  const p = setup(t, { rows: [[new Uint8Array([0, 255]), '', 'sample']] });
+  const old = p.cell(0, 1);
+  p.update({ rows: [[new Uint8Array([0, 255]), '', 'same']] });
+  assert.equal(p.cell(0, 1).id, old.id);
+  p.update({ rows: [[new Uint8Array([0, 254]), '', 'different']] });
+  p.send(old, 'contextmenu');
+  assert.deepEqual(p.log, []);
+});
+
+test('explicit row key takes priority over primary key metadata', t => {
+  const p = setup(t, { rowKeyField: 'token', rows: [{ id: 1, token: 'stable', title: 'A' }] });
+  const old = p.cell(0, 1);
+  p.update({ rows: [{ id: 2, token: 'stable', title: 'B' }] });
+  assert.equal(p.cell(0, 1).id, old.id);
+  p.update({ rows: [{ id: 2, token: 'different', title: 'C' }] });
+  p.send(old, 'click');
+  assert.deepEqual(p.log, []);
+});
 
 test('read-only results preserve raw values, original ordinals, mouse coordinates and sort intent', t => {
   const p = setup(t, { sort: { column: 'title', direction: 'asc' } });
