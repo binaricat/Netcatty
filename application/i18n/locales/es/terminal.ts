@@ -846,6 +846,13 @@ export const esTerminalMessages: Messages = {
   'snippets.renameDialog.error.invalidChars': 'El nombre del paquete de scripts solo puede contener letras, números, guiones y guiones bajos',
 
   'snippets.field.noAutoRun': 'Solo pegar (no auto-ejecutar)',
+  'snippets.field.showInSftpMenu': 'Mostrar en el menú contextual de SFTP',
+  'snippets.field.showInSftpMenuHint': 'Se ejecuta en la terminal asociada. {{path}}, {{paths}}, {{name}}, {{names}}, {{dir}} se rellenan con la selección y ya van entrecomilladas; no las pongas entre comillas.',
+  'sftp.context.scripts': 'Scripts',
+  'sftp.scripts.terminalNotReady': 'La terminal asociada no está lista. Vuelve a un prompt vacío e inténtalo de nuevo.',
+  'sftp.scripts.quotedPlaceholder': 'Este script usa una variable de SFTP entre comillas o en un heredoc. Los nombres ya se entrecomillan automáticamente; quita las comillas.',
+  'sftp.scripts.unsupportedName': 'Este nombre de archivo no se puede pasar a la terminal de forma segura.',
+  'sftp.scripts.mixedFolders': '{{names}} requiere que todos los elementos estén en la misma carpeta. Usa {{paths}}.',
   'snippets.field.multiLineRunMode': 'Ejecución multilínea',
   'snippets.field.multiLineRunMode.paste': 'Enviar todo de una vez',
   'snippets.field.multiLineRunMode.lineDelay': 'Enviar línea por línea',

@@ -943,6 +943,13 @@ export const zhTWTerminalMessages: Messages = {
   'snippets.renameDialog.error.invalidChars': '程式碼包名稱只能包含字母、數字、連字元和下劃線',
 
   'snippets.field.noAutoRun': '僅貼上（不自動執行）',
+  'snippets.field.showInSftpMenu': '在 SFTP 右鍵選單中顯示',
+  'snippets.field.showInSftpMenuHint': '在關聯的終端機中執行。{{path}}, {{paths}}, {{name}}, {{names}}, {{dir}} 會依所選檔案自動填入並加好引號，請勿再加引號。',
+  'sftp.context.scripts': '腳本',
+  'sftp.scripts.terminalNotReady': '關聯的終端機尚未就緒，請回到空的命令提示字元後重試。',
+  'sftp.scripts.quotedPlaceholder': '此腳本在引號或 heredoc 中使用了 SFTP 變數。檔名會自動加引號，請移除外層引號。',
+  'sftp.scripts.unsupportedName': '此檔名無法安全地傳遞給終端機。',
+  'sftp.scripts.mixedFolders': '{{names}} 要求所選項目位於同一資料夾，請改用 {{paths}}。',
   'snippets.field.multiLineRunMode': '多行執行方式',
   'snippets.field.multiLineRunMode.paste': '一次性傳送',
   'snippets.field.multiLineRunMode.lineDelay': '逐行傳送',

@@ -121,6 +121,20 @@ export interface SnippetVariableDef {
   defaultValue?: string;
 }
 
+/** Locate every variable placeholder in a command, including repeated ones. */
+export function listSnippetVariableTokens(
+  command: string,
+): Array<{ name: string; start: number; end: number }> {
+  const { matches, goTemplateOffsets } = collectVariableMatches(String(command ?? ""));
+  return matches
+    .map((match) => ({
+      name: match[1]?.trim() ?? "",
+      start: match.index ?? 0,
+      end: (match.index ?? 0) + match[0].length,
+    }))
+    .filter((token) => isSnippetVariableName(token.name) && !goTemplateOffsets.has(token.start));
+}
+
 export function snippetHasVariables(command: string): boolean {
   return parseSnippetVariables(command).length > 0;
 }
