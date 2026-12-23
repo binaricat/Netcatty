@@ -28,6 +28,7 @@ import { ScrollArea } from './ui/scroll-area';
 interface PendingPrompt {
   snippet: Snippet;
   variables: SnippetVariableDef[];
+  presetValues: Record<string, string>;
   resolve: (values: Record<string, string> | null) => void;
 }
 
@@ -72,19 +73,20 @@ export const SnippetExecutionProvider: React.FC<{ children: React.ReactNode }> =
   pendingRef.current = pending;
 
   const prompt = useCallback(
-    (snippet: Snippet) =>
+    (snippet: Snippet, presetValues: Record<string, string> = {}) =>
       new Promise<Record<string, string> | null>((resolve) => {
         const prior = pendingRef.current;
         if (prior) prior.resolve(null);
 
-        const variables = parseSnippetVariables(snippet.command);
+        const variables = parseSnippetVariables(snippet.command)
+          .filter((def) => !Object.hasOwn(presetValues, def.name));
         if (variables.length === 0) {
           resolve({});
           return;
         }
 
         setValues(buildInitialValues(snippet, variables));
-        setPending({ snippet, variables, resolve });
+        setPending({ snippet, variables, presetValues, resolve });
       }),
     [],
   );
@@ -106,7 +108,7 @@ export const SnippetExecutionProvider: React.FC<{ children: React.ReactNode }> =
 
   const preview = useMemo(() => {
     if (!pending) return '';
-    return previewSnippetCommand(pending.snippet.command, values);
+    return previewSnippetCommand(pending.snippet.command, { ...values, ...pending.presetValues });
   }, [pending, values]);
 
   const canSubmit = pending ? isFormValid(pending.variables, values) : false;
@@ -119,7 +121,7 @@ export const SnippetExecutionProvider: React.FC<{ children: React.ReactNode }> =
 
   const handleSubmit = useCallback(() => {
     if (!pending || !canSubmit) return;
-    const result = applySnippetVariables(pending.snippet.command, values);
+    const result = applySnippetVariables(pending.snippet.command, { ...values, ...pending.presetValues });
     if (!result.ok) return;
     saveSnippetVariableValues(pending.snippet.id, values);
     closeWith(values);
@@ -208,12 +210,24 @@ export const SnippetExecutionProvider: React.FC<{ children: React.ReactNode }> =
 };
 
 let promptSnippetVariablesSingleton:
-  | ((snippet: Snippet) => Promise<Record<string, string> | null>)
+  | ((snippet: Snippet, presetValues?: Record<string, string>) => Promise<Record<string, string> | null>)
   | null = null;
 
-export async function resolveSnippetCommand(snippet: Snippet): Promise<string | null> {
+/**
+ * Resolve snippet variables, prompting for any that `presetValues` does not
+ * cover. Preset values are never shown as inputs or remembered.
+ */
+export async function resolveSnippetCommand(
+  snippet: Snippet,
+  presetValues: Record<string, string> = {},
+): Promise<string | null> {
   if (!snippetHasVariables(snippet.command)) {
     return snippet.command;
+  }
+
+  if (parseSnippetVariables(snippet.command).every((def) => Object.hasOwn(presetValues, def.name))) {
+    const preset = applySnippetVariables(snippet.command, presetValues);
+    return preset.ok ? preset.command : null;
   }
 
   const promptFn = promptSnippetVariablesSingleton;
@@ -221,12 +235,12 @@ export async function resolveSnippetCommand(snippet: Snippet): Promise<string | 
     return snippet.command;
   }
 
-  const values = await promptFn(snippet);
+  const values = await promptFn(snippet, presetValues);
   if (values === null) {
     return null;
   }
 
-  const result = applySnippetVariables(snippet.command, values);
+  const result = applySnippetVariables(snippet.command, { ...values, ...presetValues });
   if (!result.ok) {
     return null;
   }

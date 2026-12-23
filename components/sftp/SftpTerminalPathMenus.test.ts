@@ -9,6 +9,7 @@ import { ContextMenuContent } from "../ui/context-menu";
 import { TooltipProvider } from "../ui/tooltip";
 import { installDomEnvironment } from "../test-support/renderReactDom";
 import { SftpPaneFileList } from "./SftpPaneFileList";
+import { SftpSnippetMenuItems } from "./SftpSnippetMenuItems";
 import { useSftpPaneTreeContextMenu } from "./useSftpPaneTreeContextMenu";
 import {
   getTerminalPromptDraftContext,
@@ -162,6 +163,25 @@ test("list context menu exposes insert-path for files/folders and cd for folders
   cdActions()[0].props.onClick?.();
   cdActions()[1].props.onClick?.();
   assert.deepEqual(cdTargets, ["/srv/site/docker app", "/srv/site"]);
+
+  // Scripts receive the full selection when the clicked row is part of it.
+  const snippetMenu = { snippets: [], onRun: noop };
+  props = {
+    ...props,
+    snippetMenu,
+    pane: { ...props.pane, selectedFiles: new Set([folder.name, file.name]) },
+  };
+  await act(async () => { renderer.update(render()); });
+  const scriptItems = menus()
+    .flatMap((menu) => React.Children.toArray(menu.props.children))
+    .filter((child): child is React.ReactElement<React.ComponentProps<typeof SftpSnippetMenuItems>> =>
+      React.isValidElement(child) && child.type === SftpSnippetMenuItems);
+  assert.equal(scriptItems.length, 2);
+  assert.equal(scriptItems[1].props.menu, snippetMenu);
+  assert.deepEqual(scriptItems[1].props.getTarget(), {
+    path: "/srv/site/docker-compose.yml",
+    paths: ["/srv/site/docker app", "/srv/site/docker-compose.yml"],
+  });
 
   // When unpaired (callbacks omitted), both context actions disappear cleanly.
   props = { ...props, onInsertPathToTerminal: undefined, onCdInTerminal: undefined };
