@@ -65,8 +65,8 @@ function splitPath(path: string): { dir: string; name: string } {
 
 function quoteName(name: string, shellKind: SftpTerminalShellKind): string | null {
   // Quoting does not stop a leading dash from being parsed as an option.
-  const isWindowsShell = shellKind === "powershell" || shellKind === "cmd";
-  const safeName = name.startsWith("-") ? `${isWindowsShell ? ".\\" : "./"}${name}` : name;
+  // PowerShell also runs on Linux and macOS, and accepts "./" on Windows.
+  const safeName = name.startsWith("-") ? `${shellKind === "cmd" ? ".\\" : "./"}${name}` : name;
   return quoteSftpPathForShell(safeName, shellKind);
 }
 

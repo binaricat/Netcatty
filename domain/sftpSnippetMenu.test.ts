@@ -45,6 +45,8 @@ test("fills every selected entry for plural variables", () => {
 test("odd file names stay literal", () => {
   assert.equal(render("cat {{path}}", ["/d/it's (Live) #1"]), "cat '/d/it'\\''s (Live) #1'");
   assert.equal(render("rm {{name}}", ["/d/-rf"]), "rm ./-rf");
+  assert.equal(render("cat {{name}}", ["/srv/-report.txt"], "powershell"), "cat ./-report.txt");
+  assert.equal(render("type {{name}}", ["C:\\d\\-report.txt"], "cmd"), "type .\\-report.txt");
   assert.equal(render("cat {{path}}", ["/d/a\nreboot"]), "unsupportedName");
   // A name that looks like a variable must not be expanded a second time.
   assert.equal(render("cat {{path}} {{name}}", ["/d/{{dir}}"]), "cat '/d/{{dir}}' '{{dir}}'");
