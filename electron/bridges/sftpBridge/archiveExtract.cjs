@@ -240,6 +240,13 @@ function buildSingleFileExtractCommand(decoder, qArchive, outputPath, encoding, 
       "fi",
       "mv -f -- \"$stage\" \"$out\"",
     ] : PUBLISH_NEW_REMOTE_FILE),
+    // `ln` and `mv` put the file inside a folder that appeared just before them.
+    "if [ -d \"$out\" ]; then",
+    "  rm -f -- \"$out/${stage##*/}\"",
+    ...(overwrite
+      ? ["  echo 'extraction target is a directory' >&2", "  exit 1"]
+      : REPORT_REMOTE_CONFLICT),
+    "fi",
     "trap - EXIT",
   ].join("\n");
 }

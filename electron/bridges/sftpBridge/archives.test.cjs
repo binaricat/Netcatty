@@ -940,6 +940,16 @@ test("the remote extract-to script keeps a file that appears during extraction",
     assert.equal(fs.readFileSync(notes, "utf8"), "archive");
     fs.unlinkSync(notes);
 
+    // A folder that appears right before the last step must not receive the file.
+    const lastTool = hardLinks ? "ln" : "mv";
+    const realTool = spawnSync("/bin/sh", ["-c", `command -v ${lastTool}`], { encoding: "utf8" }).stdout.trim();
+    tool(lastTool, `rm -f "$NOTES"; mkdir "$NOTES"; exec ${realTool} "$@"`);
+    assert.equal(parseExtractToResult(run().stdout).code, "EEXIST");
+    assert.deepEqual(fs.readdirSync(targetDir), ["notes.txt"], "no staging file is left");
+    assert.deepEqual(fs.readdirSync(notes), [], "nothing is put inside the folder");
+    fs.rmdirSync(notes);
+    fs.unlinkSync(path.join(bin, lastTool));
+
     tool("gzip", 'printf other > "$NOTES"; printf archive');
     assert.equal(parseExtractToResult(run().stdout).code, "EEXIST");
     assert.equal(fs.readFileSync(notes, "utf8"), "other");
