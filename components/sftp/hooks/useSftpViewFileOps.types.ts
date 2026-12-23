@@ -4,6 +4,7 @@ import type { Host, RemoteFile, SftpFileEntry, SftpFilenameEncoding } from "../.
 import type { SftpStateApi } from "../../../application/state/useSftpState";
 import type { FileOpenerType, SystemAppInfo } from "../../../lib/sftpFileUtils";
 import type { TextEditorModalSnapshot } from "../../TextEditorModal";
+import type { SftpExtractRequest, SftpExtractResult } from "../../../domain/sftpArchive";
 import type { SftpArchiveCreationOptions, SftpArchiveCreationResult, SftpArchiveCreationTarget } from "../../../domain/sftpArchiveCreation";
 
 export interface UseSftpViewFileOpsParams {
@@ -98,6 +99,8 @@ export interface UseSftpViewFileOpsResult {
   onDownloadFileRight: (file: SftpFileEntry, fullPath?: string) => void;
   onExtractArchiveLeft: (file: SftpFileEntry, fullPath?: string) => void | Promise<void>;
   onExtractArchiveRight: (file: SftpFileEntry, fullPath?: string) => void | Promise<void>;
+  onExtractArchiveToLeft: (request: SftpExtractRequest, target: SftpArchiveCreationTarget) => Promise<SftpExtractResult>;
+  onExtractArchiveToRight: (request: SftpExtractRequest, target: SftpArchiveCreationTarget) => Promise<SftpExtractResult>;
   onCreateArchiveLeft: (options: SftpArchiveCreationOptions, target: SftpArchiveCreationTarget) => Promise<SftpArchiveCreationResult>;
   onCreateArchiveRight: (options: SftpArchiveCreationOptions, target: SftpArchiveCreationTarget) => Promise<SftpArchiveCreationResult>;
   onDownloadFilesLeft: (files: SftpFileEntry[], fullPaths?: string[]) => void;
