@@ -92,6 +92,6 @@ test("tree menu passes the clicked entry and the whole selection, but not the pa
 test("SftpSidePanel rechecks the terminal after the variable dialog and never broadcasts", () => {
   const panel = readFileSync(new URL("../SftpSidePanel.tsx", import.meta.url), "utf8");
   const layer = readFileSync(new URL("../TerminalLayer.tsx", import.meta.url), "utf8");
-  assert.match(panel, /const terminal = readIdlePrompt\(\);[\s\S]*?await resolveSnippetCommand\(snippet, resolved\.values\);[\s\S]*?const current = readIdlePrompt\(\);[\s\S]*?current\?\.sessionId !== terminal\.sessionId/);
+  assert.match(panel, /const terminal = readIdlePrompt\(\);[\s\S]*?await resolveSnippetVariableValues\(snippet, resolved\.values\);[\s\S]*?buildSftpSnippetCommand\(snippet\.command, values, terminal\.shellKind\);[\s\S]*?const current = readIdlePrompt\(\);[\s\S]*?current\?\.sessionId !== terminal\.sessionId/);
   assert.match(layer, /const sendCommandSnippetToSession = useCallback\([\s\S]*?broadcast: false,/);
 });

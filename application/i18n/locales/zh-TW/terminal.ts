@@ -949,6 +949,7 @@ export const zhTWTerminalMessages: Messages = {
   'sftp.scripts.terminalNotReady': '關聯的終端機尚未就緒，請回到空的命令提示字元後重試。',
   'sftp.scripts.quotedPlaceholder': '此腳本在引號或 heredoc 中使用了 SFTP 變數。檔名會自動加引號，請移除外層引號。',
   'sftp.scripts.unsupportedName': '此檔名無法安全地傳遞給終端機。',
+  'sftp.scripts.unsafeValue': '輸入的內容可能會破壞檔名外的引號，因此腳本未執行。請移除引號或特殊字元後再試。',
   'sftp.scripts.mixedFolders': '{{names}} 要求所選項目位於同一資料夾，請改用 {{paths}}。',
   'snippets.field.multiLineRunMode': '多行執行方式',
   'snippets.field.multiLineRunMode.paste': '一次性傳送',

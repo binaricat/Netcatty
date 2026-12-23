@@ -876,6 +876,7 @@ export const ruTerminalMessages: Messages = {
   'sftp.scripts.terminalNotReady': 'Связанный терминал не готов. Вернитесь к пустому приглашению и повторите попытку.',
   'sftp.scripts.quotedPlaceholder': 'В этом скрипте переменная SFTP находится в кавычках или heredoc. Имена файлов экранируются автоматически, уберите кавычки.',
   'sftp.scripts.unsupportedName': 'Это имя файла нельзя безопасно передать в терминал.',
+  'sftp.scripts.unsafeValue': 'Введённый текст может нарушить кавычки вокруг имени файла, поэтому скрипт не запущен. Попробуйте без кавычек и специальных символов.',
   'sftp.scripts.mixedFolders': 'Для {{names}} все выбранные элементы должны быть в одной папке. Используйте {{paths}}.',
   'snippets.field.multiLineRunMode': 'Многострочный запуск',
   'snippets.field.multiLineRunMode.paste': 'Отправить сразу',

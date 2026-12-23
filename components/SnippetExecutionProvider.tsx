@@ -214,20 +214,25 @@ let promptSnippetVariablesSingleton:
   | null = null;
 
 /**
- * Resolve snippet variables, prompting for any that `presetValues` does not
- * cover. Preset values are never shown as inputs or remembered.
+ * Get a value for every snippet variable, prompting for any that
+ * `presetValues` does not cover. Preset values are never shown as inputs or
+ * remembered. Returns null when the user cancels.
  */
-export async function resolveSnippetCommand(
+export async function resolveSnippetVariableValues(
   snippet: Snippet,
-  presetValues: Record<string, string> = {},
-): Promise<string | null> {
+  presetValues: Record<string, string>,
+): Promise<Record<string, string> | null> {
+  if (parseSnippetVariables(snippet.command).every((def) => Object.hasOwn(presetValues, def.name))) {
+    return presetValues;
+  }
+  const values = await promptSnippetVariablesSingleton?.(snippet, presetValues);
+  return values ? { ...values, ...presetValues } : null;
+}
+
+/** Resolve snippet variables, prompting for their values when there are any. */
+export async function resolveSnippetCommand(snippet: Snippet): Promise<string | null> {
   if (!snippetHasVariables(snippet.command)) {
     return snippet.command;
-  }
-
-  if (parseSnippetVariables(snippet.command).every((def) => Object.hasOwn(presetValues, def.name))) {
-    const preset = applySnippetVariables(snippet.command, presetValues);
-    return preset.ok ? preset.command : null;
   }
 
   const promptFn = promptSnippetVariablesSingleton;
@@ -235,12 +240,12 @@ export async function resolveSnippetCommand(
     return snippet.command;
   }
 
-  const values = await promptFn(snippet, presetValues);
+  const values = await promptFn(snippet);
   if (values === null) {
     return null;
   }
 
-  const result = applySnippetVariables(snippet.command, { ...values, ...presetValues });
+  const result = applySnippetVariables(snippet.command, values);
   if (!result.ok) {
     return null;
   }

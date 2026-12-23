@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Snippet } from "./models";
-import { listSftpMenuSnippets, resolveSftpSnippetValues } from "./sftpSnippetMenu.ts";
+import { buildSftpSnippetCommand, listSftpMenuSnippets, resolveSftpSnippetValues } from "./sftpSnippetMenu.ts";
 import { applySnippetVariables } from "./snippetVariables.ts";
 
 const target = (...paths: string[]) => ({ path: paths[0], paths });
@@ -92,6 +92,26 @@ test("quotes in comments do not hide a quoted placeholder", () => {
 test("other variables are left for the prompt", () => {
   assert.deepEqual(render("tar czf {{archive}} {{name}}", ["/d/a"]), ["archive"]);
   assert.equal(render("uptime", ["/d/a"]), "uptime");
+});
+
+test("entered text must not change the quoting around a file name", () => {
+  const build = (command: string, entered: Record<string, string>, shell: Parameters<typeof render>[2] = "posix") => {
+    const result = resolveSftpSnippetValues(command, target("/d/$(reboot)"), shell);
+    assert.ok(result.ok);
+    return buildSftpSnippetCommand(command, { ...entered, ...result.values }, shell);
+  };
+  for (const msg of ["don't", 'say "', "`", "a\\", "$(( ", "cat <<EOF", "# don't"]) {
+    assert.equal(build("echo {{msg}}{{name}}", { msg }), null, msg);
+  }
+  assert.equal(build("echo {{msg:don't}} {{name}}", { msg: "" }), null);
+  assert.equal(build("echo {{msg}} {{name}}", { msg: "don't" }, "powershell"), null);
+  assert.equal(build("echo {{msg}} {{name}}", { msg: '5"' }, "cmd"), null);
+
+  assert.equal(build("echo {{msg}} {{name}}", { msg: "'my file'" }), "echo 'my file' '$(reboot)'");
+  assert.equal(build("echo {{msg:hi}} {{name}}", { msg: "" }), "echo hi '$(reboot)'");
+  // Text after the last file name cannot change the quoting before it.
+  assert.equal(build("ls {{name}} # {{msg}}", { msg: "don't" }), "ls '$(reboot)' # don't");
+  assert.equal(build("echo {{msg}}", { msg: "don't" }), "echo don't");
 });
 
 test("uses Windows quoting for Windows shells", () => {

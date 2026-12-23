@@ -949,6 +949,7 @@ export const zhCNTerminalMessages: Messages = {
   'sftp.scripts.terminalNotReady': '关联的终端尚未就绪，请回到空的命令提示符后重试。',
   'sftp.scripts.quotedPlaceholder': '此脚本在引号或 heredoc 中使用了 SFTP 变量。文件名会自动加引号，请去掉外层引号。',
   'sftp.scripts.unsupportedName': '此文件名无法安全地传递给终端。',
+  'sftp.scripts.unsafeValue': '输入的内容可能会破坏文件名外的引号，因此脚本未运行。请去掉引号或特殊字符后重试。',
   'sftp.scripts.mixedFolders': '{{names}} 要求所选项目位于同一文件夹，请改用 {{paths}}。',
   'snippets.field.multiLineRunMode': '多行运行方式',
   'snippets.field.multiLineRunMode.paste': '一次性发送',

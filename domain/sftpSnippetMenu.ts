@@ -1,6 +1,11 @@
 import type { Snippet } from "./models";
 import { isScriptSnippet } from "./snippetScript.ts";
-import { listSnippetVariableTokens } from "./snippetVariables.ts";
+import {
+  applySnippetVariables,
+  listSnippetVariableTokens,
+  parseSnippetVariables,
+  resolveVariableValue,
+} from "./snippetVariables.ts";
 import {
   isShellScriptSafeForPathInsertion,
   quoteSftpPathForShell,
@@ -55,6 +60,52 @@ function quoteName(name: string, shellKind: SftpTerminalShellKind): string | nul
   return quoteSftpPathForShell(safeName, shellKind);
 }
 
+function isSftpVariable(name: string): name is SftpSnippetVariable {
+  return (SFTP_SNIPPET_VARIABLES as readonly string[]).includes(name);
+}
+
+/** Check the quoting around every SFTP placeholder, given the text of the other variables. */
+function arePlaceholdersSafe(
+  command: string,
+  shellKind: SftpTerminalShellKind,
+  textFor: (name: string) => string,
+): boolean {
+  let prefix = "";
+  let cursor = 0;
+  for (const token of listSnippetVariableTokens(command)) {
+    prefix += command.slice(cursor, token.start);
+    cursor = token.end;
+    if (isSftpVariable(token.name)) {
+      if (HEREDOC_RE.test(prefix) || !isShellScriptSafeForPathInsertion(prefix, shellKind)) return false;
+      prefix += "x";
+    } else {
+      prefix += textFor(token.name);
+    }
+  }
+  return true;
+}
+
+/**
+ * Build the final command from the SFTP values and the text the user entered.
+ *
+ * Returns null when the entered text changes the quoting around a file name,
+ * for example an apostrophe that closes or opens a quote before it.
+ */
+export function buildSftpSnippetCommand(
+  command: string,
+  values: Record<string, string>,
+  shellKind: SftpTerminalShellKind,
+): string | null {
+  const defs = new Map(parseSnippetVariables(command).map((def) => [def.name, def]));
+  const textFor = (name: string) => {
+    const def = defs.get(name);
+    return (def && resolveVariableValue(def, values)) ?? "";
+  };
+  if (!arePlaceholdersSafe(command, shellKind, textFor)) return null;
+  const result = applySnippetVariables(command, values);
+  return result.ok ? result.command : null;
+}
+
 /**
  * Resolve the SFTP variables used by a snippet to shell-quoted text.
  *
@@ -66,23 +117,10 @@ export function resolveSftpSnippetValues(
   target: SftpSnippetTarget,
   shellKind: SftpTerminalShellKind,
 ): SftpSnippetValuesResult {
-  const isSftpVariable = (name: string): name is SftpSnippetVariable =>
-    (SFTP_SNIPPET_VARIABLES as readonly string[]).includes(name);
-
-  const used = new Set<SftpSnippetVariable>();
-  let prefix = "";
-  let cursor = 0;
-  for (const token of listSnippetVariableTokens(command)) {
-    prefix += command.slice(cursor, token.start);
-    cursor = token.end;
-    if (isSftpVariable(token.name)) {
-      if (HEREDOC_RE.test(prefix) || !isShellScriptSafeForPathInsertion(prefix, shellKind)) {
-        return { ok: false, reason: "quotedPlaceholder" };
-      }
-      used.add(token.name);
-    }
-    prefix += "x";
+  if (!arePlaceholdersSafe(command, shellKind, () => "x")) {
+    return { ok: false, reason: "quotedPlaceholder" };
   }
+  const used = new Set(listSnippetVariableTokens(command).map((token) => token.name).filter(isSftpVariable));
 
   const { dir, name } = splitPath(target.path);
   const parts = target.paths.map(splitPath);

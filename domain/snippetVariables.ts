@@ -163,7 +163,7 @@ export type ApplySnippetVariablesResult =
   | { ok: true; command: string }
   | { ok: false; missing: string[] };
 
-function resolveVariableValue(
+export function resolveVariableValue(
   def: SnippetVariableDef,
   values: Record<string, string>,
 ): string | undefined {

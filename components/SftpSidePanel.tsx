@@ -88,12 +88,13 @@ import {
 } from "../domain/sftpTerminalPath";
 import {
   listSftpMenuSnippets,
+  buildSftpSnippetCommand,
   resolveSftpSnippetValues,
   type SftpSnippetTarget,
 } from "../domain/sftpSnippetMenu";
 import { sftpRequiresDedicatedLogin } from "../domain/sftpDedicatedLogin";
 import { classifyDistroId, resolveHostOs } from "../domain/host";
-import { resolveSnippetCommand } from "./SnippetExecutionProvider";
+import { resolveSnippetVariableValues } from "./SnippetExecutionProvider";
 import { useTerminalBackend } from "../application/state/useTerminalBackend";
 import { isTerminalSensitiveInputActive } from "./terminal/runtime/terminalSensitiveInputRegistry";
 import {
@@ -2019,8 +2020,14 @@ const SftpSidePanelInteractiveBody: React.FC<SftpSidePanelInteractiveBodyProps> 
       toast.warning(t(`sftp.scripts.${resolved.reason}`), "SFTP");
       return;
     }
-    const command = await resolveSnippetCommand(snippet, resolved.values);
-    if (command === null) return;
+    const values = await resolveSnippetVariableValues(snippet, resolved.values);
+    if (values === null) return;
+    // Text entered in the dialog can change the quoting around the file names.
+    const command = buildSftpSnippetCommand(snippet.command, values, terminal.shellKind);
+    if (command === null) {
+      toast.warning(t("sftp.scripts.unsafeValue"), "SFTP");
+      return;
+    }
     // The variable dialog may have been open for a while: the values were
     // quoted for this session and shell, so refuse if either has changed.
     const current = readIdlePrompt();

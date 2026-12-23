@@ -826,6 +826,7 @@ export const arTerminalMessages: Messages = {
   "sftp.scripts.terminalNotReady": "الطرفية المرتبطة غير جاهزة. عُد إلى موجه أوامر فارغ وحاول مرة أخرى.",
   "sftp.scripts.quotedPlaceholder": "يستخدم هذا البرنامج النصي متغير SFTP داخل علامات اقتباس أو heredoc. تُقتبس أسماء الملفات تلقائيًا، لذا أزل علامات الاقتباس.",
   "sftp.scripts.unsupportedName": "لا يمكن تمرير اسم الملف هذا إلى الطرفية بأمان.",
+  "sftp.scripts.unsafeValue": "قد يفسد النص الذي أدخلته علامات الاقتباس حول اسم الملف، لذلك لم يتم تشغيل البرنامج النصي. جرّب نصًا بدون علامات اقتباس أو رموز خاصة.",
   "sftp.scripts.mixedFolders": "يتطلب {{names}} أن تكون كل العناصر المحددة في المجلد نفسه. استخدم {{paths}} بدلاً منه.",
   "snippets.field.multiLineRunMode": "تشغيل متعدد الأسطر",
   "snippets.field.multiLineRunMode.paste": "إرسال الكل دفعة واحدة",
