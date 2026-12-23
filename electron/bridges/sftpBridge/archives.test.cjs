@@ -970,6 +970,15 @@ test("the remote extract-to script protects existing files", { skip: process.pla
   assert.equal(fs.readFileSync(page, "utf8"), "new");
   assert.notEqual(run(archive, { targetDir: page, overwrite: true }).status, 0);
 
+  const emptyDir = path.join(dir, "empty");
+  fs.mkdirSync(emptyDir);
+  assert.deepEqual(parseExtractToResult(run(archive, { targetDir: emptyDir }).stdout), { success: true });
+  for (const name of ["\n", ".hidden"]) {
+    const oddDir = fs.mkdtempSync(path.join(dir, "odd-"));
+    fs.writeFileSync(path.join(oddDir, name), "old");
+    assert.equal(parseExtractToResult(run(archive, { targetDir: oddDir }).stdout).code, "EEXIST");
+  }
+
   const gz = path.join(dir, "notes.txt.gz");
   fs.writeFileSync(gz, zlib.gzipSync("notes"));
   assert.deepEqual(parseExtractToResult(run(gz, { targetDir }).stdout), { success: true });

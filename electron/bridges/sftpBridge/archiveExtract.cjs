@@ -162,8 +162,9 @@ function buildExtractToCommand(archivePath, { encoding = "utf-8", targetDir, ove
     ]
     : [
       'if [ -d "$target" ]; then',
-      // A folder that cannot be listed may hold files, so ask about it too.
-      '  if ! entries=$(ls -A -- "$target") || [ -n "$entries" ]; then',
+      // A folder that cannot be listed may hold files, so ask about it too. The
+      // "x" keeps line breaks, which can be a whole file name, from being dropped.
+      '  if ! entries=$(ls -A -- "$target" && printf x) || [ "$entries" != x ]; then',
       ...REPORT_REMOTE_CONFLICT,
       "  fi",
       "fi",
