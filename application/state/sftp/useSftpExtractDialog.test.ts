@@ -97,7 +97,13 @@ test("the result is not lost when a tab switch has closed the dialog", async (t)
     await harness.update({ isActive: false });
     assert.equal(harness.value.state, null);
     await act(async () => { release(); await pending; });
+    assert.equal(extracted, 0, "a hidden tab must not be reloaded through the active one");
+    await harness.update({ connectionId: "conn-2", isActive: true });
+    assert.equal(extracted, 0, "another connection is not reloaded");
+    await harness.update({ connectionId: "conn-1" });
+    await harness.update({ isActive: false });
+    await harness.update({ isActive: true });
   }
   assert.deepEqual(failures, [["dist.zip", "disk full"], ["dist.zip", "sftp.extractTo.overwriteTitle"]]);
-  assert.equal(extracted, 1, "the hidden tab is reloaded after a success");
+  assert.equal(extracted, 1, "the tab is reloaded once, when it is shown again");
 });

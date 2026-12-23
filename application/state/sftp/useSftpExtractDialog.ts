@@ -36,6 +36,7 @@ export function useSftpExtractDialog(params: UseSftpExtractDialogParams) {
   const paramsRef = useRef(params);
   paramsRef.current = params;
   const generation = useRef(0);
+  const pendingReload = useRef<SftpArchiveCreationTarget | null>(null);
 
   const update = useCallback((next: SftpExtractDialogState | null) => {
     stateRef.current = next;
@@ -46,6 +47,16 @@ export function useSftpExtractDialog(params: UseSftpExtractDialogParams) {
     const current = paramsRef.current;
     return current.isActive && current.paneId === target.paneId && current.connectionId === target.connectionId;
   }, []);
+
+  // Folders are always listed through the active tab, so reloading a hidden one
+  // would fill it with files from another host. Wait until it is shown again.
+  const flushPendingReload = useCallback(() => {
+    if (!pendingReload.current || !matchesTarget(pendingReload.current)) return;
+    pendingReload.current = null;
+    paramsRef.current.onExtracted();
+  }, [matchesTarget]);
+
+  useEffect(flushPendingReload, [params.paneId, params.connectionId, params.isActive, flushPendingReload]);
 
   // The dialog belongs to the pane and connection on which it was opened.
   useEffect(() => {
@@ -107,10 +118,9 @@ export function useSftpExtractDialog(params: UseSftpExtractDialogParams) {
             current.fileName,
             conflict ? t("sftp.extractTo.overwriteTitle") : result.error || t("sftp.extractTo.failed"),
           );
-        } else if (paramsRef.current.paneId === current.target.paneId
-          && paramsRef.current.connectionId === current.target.connectionId) {
-          // The tab is only hidden. It must be up to date when the user returns.
-          paramsRef.current.onExtracted();
+        } else {
+          pendingReload.current = current.target;
+          flushPendingReload();
         }
         return;
       }
@@ -131,7 +141,7 @@ export function useSftpExtractDialog(params: UseSftpExtractDialogParams) {
       }
       update({ ...current, busy: false, confirmOverwrite: false, error: message });
     }
-  }, [matchesTarget, update]);
+  }, [flushPendingReload, matchesTarget, update]);
 
   return { state: state && matchesTarget(state.target) ? state : null, open, close, setFolder, submit };
 }
