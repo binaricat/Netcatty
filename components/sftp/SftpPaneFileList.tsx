@@ -72,6 +72,7 @@ interface SftpPaneFileListProps {
   onDownloadFile?: (entry: SftpFileEntry) => void;
   onDownloadFiles?: (entries: SftpFileEntry[]) => void;
   onExtractArchive?: (entry: SftpFileEntry) => void;
+  onExtractArchiveTo?: (entry: SftpFileEntry) => void;
   onCreateArchive?: (sourcePaths: string[]) => void;
   onEditPermissions?: (entry: SftpFileEntry) => void;
   onUploadExternalFileList?: (fileList: FileList, targetPath?: string) => Promise<void> | void;
@@ -168,6 +169,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
   onDownloadFile,
   onDownloadFiles,
   onExtractArchive,
+  onExtractArchiveTo,
   onCreateArchive,
   onEditPermissions,
   onUploadExternalFileList,
@@ -416,6 +418,12 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
                 {t("sftp.context.extract")}
               </ContextMenuItem>
             )}
+            {!isNavigableDirectory(entry) && onExtractArchiveTo && isExtractableArchive(entry.name) && (
+              <ContextMenuItem onClick={() => onExtractArchiveTo(entry)}>
+                <Archive size={14} className="mr-2" />{" "}
+                {t("sftp.context.extractTo")}
+              </ContextMenuItem>
+            )}
             {!isLocal && onCreateArchive && (
               <ContextMenuItem onClick={() => {
                 const selected = selectedFilesRef.current;
@@ -572,6 +580,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
       onDownloadFile,
       onDownloadFiles,
       onExtractArchive,
+      onExtractArchiveTo,
       onCreateArchive,
       onDragEnd,
       onEditFile,

@@ -30,6 +30,8 @@ import type { UseSftpViewFileOpsParams, UseSftpViewFileOpsResult } from "./useSf
 import { assertSftpFileFitsBuiltinEditor } from "../sftpEditorFileLimits";
 import type { PackedDownloadRequest } from "../../../application/state/sftp/useSftpTransfers.types";
 import { createSftpArchiveForPane } from "../../../application/state/sftp/createSftpArchive";
+import { extractSftpArchiveForPane } from "../../../application/state/sftp/extractSftpArchive";
+import type { SftpExtractRequest } from "../../../domain/sftpArchive";
 import type { SftpArchiveCreationOptions, SftpArchiveCreationTarget } from "../../../domain/sftpArchiveCreation";
 
 /** Local multi-select blob downloads read whole files into ArrayBuffers. */
@@ -770,6 +772,34 @@ export const useSftpViewFileOps = ({
     [handleExtractArchiveForSide],
   );
 
+  const handleExtractArchiveToForSide = useCallback(
+    async (side: "left" | "right", request: SftpExtractRequest, target: SftpArchiveCreationTarget) => {
+      const result = await extractSftpArchiveForPane({
+        getPane: () => side === "left" ? sftpRef.current.leftPane : sftpRef.current.rightPane,
+        target,
+        request,
+        bridge: netcattyBridge.get(),
+        getSftpIdForConnection,
+        clearListings: (connectionId) => sftpRef.current.clearCacheForConnection(connectionId),
+        refresh: (tabId) => sftpRef.current.refresh(side, { tabId }),
+        t,
+      });
+      if (result.success) {
+        toast.success(t("sftp.extractTo.success", { path: request.targetDir }), "SFTP");
+      }
+      return result;
+    },
+    [getSftpIdForConnection, sftpRef, t],
+  );
+  const onExtractArchiveToLeft = useCallback(
+    (request: SftpExtractRequest, target: SftpArchiveCreationTarget) => handleExtractArchiveToForSide("left", request, target),
+    [handleExtractArchiveToForSide],
+  );
+  const onExtractArchiveToRight = useCallback(
+    (request: SftpExtractRequest, target: SftpArchiveCreationTarget) => handleExtractArchiveToForSide("right", request, target),
+    [handleExtractArchiveToForSide],
+  );
+
   const handleCreateArchiveForSide = useCallback(
     async (side: "left" | "right", options: SftpArchiveCreationOptions, target: SftpArchiveCreationTarget) => {
       const result = await createSftpArchiveForPane({
@@ -1053,6 +1083,8 @@ export const useSftpViewFileOps = ({
     onDownloadFileRight,
     onExtractArchiveLeft,
     onExtractArchiveRight,
+    onExtractArchiveToLeft,
+    onExtractArchiveToRight,
     onCreateArchiveLeft,
     onCreateArchiveRight,
     onDownloadFilesLeft,
