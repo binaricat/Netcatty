@@ -28,6 +28,13 @@ const EXTRACT_OPEN_TIMEOUT_MS = 15_000;
 const EXTRACT_BASE_TIMEOUT_MS = 60_000;
 const EXTRACT_MAX_TIMEOUT_MS = 10 * 60_000;
 const EXTRACT_MAX_OUTPUT_BYTES = 64 * 1024;
+const EXTRACT_RESULT_OK = "NETCATTY_EXTRACT_RESULT:OK";
+const EXTRACT_RESULT_EXISTS = "NETCATTY_EXTRACT_RESULT:EEXIST";
+const EXTRACT_CONFLICT = Object.freeze({
+  success: false,
+  code: "EEXIST",
+  error: "The destination already contains files",
+});
 
 function getArchiveBaseName(filePath) {
   const normalized = String(filePath || "").replace(/\\/g, "/");
@@ -88,14 +95,19 @@ function computeExtractTimeoutMs(archiveSize) {
   return Math.min(EXTRACT_MAX_TIMEOUT_MS, Math.max(EXTRACT_BASE_TIMEOUT_MS, EXTRACT_BASE_TIMEOUT_MS + extra));
 }
 
-function buildExtractCommand(archivePath, { encoding = "utf-8" } = {}) {
+/** Kinds that hold one compressed file instead of a list of entries. */
+function isSingleFileKind(kind) {
+  return kind === "gz" || kind === "bz2" || kind === "xz";
+}
+
+function buildExtractCommand(archivePath, { encoding = "utf-8", targetDir } = {}) {
   const kind = getArchiveKind(archivePath);
   if (!kind) {
     throw new Error(`Unsupported archive type: ${getArchiveBaseName(archivePath) || archivePath}`);
   }
   const { assertSafeRemotePath, shellQuotePath } = require("./scpShell.cjs");
   const remotePath = assertSafeRemotePath(archivePath);
-  const parent = posixParentDir(remotePath);
+  const parent = targetDir ?? posixParentDir(remotePath);
   const qArchive = shellQuotePath(remotePath, encoding);
   const qParent = shellQuotePath(parent, encoding);
 
@@ -117,10 +129,64 @@ function buildExtractCommand(archivePath, { encoding = "utf-8" } = {}) {
     ].join("\n");
   }
 
-  const outputPath = stripCompressionSuffix(remotePath, kind);
+  const outputPath = targetDir === undefined
+    ? stripCompressionSuffix(remotePath, kind)
+    : singleFileOutputPath(remotePath, kind, targetDir);
   const decoder = kind === "gz" ? "gzip" : kind === "bz2" ? "bzip2" : kind === "xz" ? "xz" : null;
   if (!decoder) throw new Error(`Unsupported archive type: ${kind}`);
   return buildSingleFileExtractCommand(decoder, qArchive, outputPath, encoding);
+}
+
+function singleFileOutputPath(remotePath, kind, targetDir) {
+  return path.posix.join(targetDir, getArchiveBaseName(stripCompressionSuffix(remotePath, kind)));
+}
+
+/**
+ * Extract into a chosen folder, creating it when needed. Unless overwrite is
+ * set, files already there are reported as a conflict and nothing is changed.
+ */
+function buildExtractToCommand(archivePath, { encoding = "utf-8", targetDir, overwrite = false } = {}) {
+  if (typeof targetDir !== "string" || !path.posix.isAbsolute(targetDir)) {
+    throw new Error("Extraction folder must be an absolute path");
+  }
+  const { assertSafeRemotePath, shellQuotePath } = require("./scpShell.cjs");
+  const extract = buildExtractCommand(archivePath, { encoding, targetDir });
+  const kind = getArchiveKind(archivePath);
+  const reportConflict = [`printf '%s\n' '${EXTRACT_RESULT_EXISTS}'`, "exit 0"];
+  const conflictCheck = isSingleFileKind(kind)
+    ? [
+      `existing=${shellQuotePath(singleFileOutputPath(archivePath, kind, targetDir), encoding)}`,
+      'if [ -e "$existing" ] || [ -L "$existing" ]; then',
+      ...reportConflict,
+      "fi",
+    ]
+    : [
+      'if [ -d "$target" ]; then',
+      // A folder that cannot be listed may hold files, so ask about it too.
+      '  if ! entries=$(ls -A -- "$target") || [ -n "$entries" ]; then',
+      ...reportConflict,
+      "  fi",
+      "fi",
+    ];
+  return [
+    "set -e",
+    `target=${shellQuotePath(assertSafeRemotePath(targetDir), encoding)}`,
+    'if { [ -e "$target" ] || [ -L "$target" ]; } && [ ! -d "$target" ]; then',
+    "  echo 'Extraction target is not a folder' >&2",
+    "  exit 1",
+    "fi",
+    ...(overwrite ? [] : conflictCheck),
+    'mkdir -p -- "$target"',
+    extract,
+    `printf '%s\n' '${EXTRACT_RESULT_OK}'`,
+  ].join("\n");
+}
+
+function parseExtractToResult(stdout) {
+  const marker = String(stdout || "").trim().split(/\r?\n/).at(-1);
+  if (marker === EXTRACT_RESULT_OK) return { success: true };
+  if (marker === EXTRACT_RESULT_EXISTS) return { ...EXTRACT_CONFLICT };
+  throw new Error("Remote host did not confirm that the archive was extracted");
 }
 
 function buildSingleFileExtractCommand(decoder, qArchive, outputPath, encoding) {
@@ -159,12 +225,12 @@ function tarArgs(flag, archivePath, parentDir) {
   return flag ? [flag, archivePath, "-C", parentDir] : ["-xf", archivePath, "-C", parentDir];
 }
 
-function buildLocalExtractPlan(archivePath, platform = process.platform) {
+function buildLocalExtractPlan(archivePath, platform = process.platform, targetDir = undefined) {
   const kind = getArchiveKind(archivePath);
   if (!kind) {
     throw new Error(`Unsupported archive type: ${path.basename(archivePath) || archivePath}`);
   }
-  const parentDir = path.dirname(archivePath);
+  const parentDir = targetDir ?? path.dirname(archivePath);
   if (kind === "tar") return { command: "tar", args: tarArgs("-xf", archivePath, parentDir) };
   if (kind === "tar.gz") return { command: "tar", args: tarArgs("-xzf", archivePath, parentDir) };
   if (kind === "tar.bz2") return { command: "tar", args: tarArgs("-xjf", archivePath, parentDir) };
@@ -387,7 +453,21 @@ async function executeLocalExtractPlan(plan, { timeoutMs = EXTRACT_MAX_TIMEOUT_M
   }
 }
 
-async function extractLocalArchiveFile(archivePath) {
+/** Same rules as buildExtractToCommand: true when files are already there. */
+async function hasLocalExtractConflict(plan, targetDir) {
+  if (plan.stdoutFile) {
+    return fs.promises.lstat(plan.stdoutFile).then(() => true, (error) => {
+      if (error?.code === "ENOENT") return false;
+      throw error;
+    });
+  }
+  return fs.promises.readdir(targetDir).then((entries) => entries.length > 0, (error) => {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  });
+}
+
+async function extractLocalArchiveFile(archivePath, { targetDir, overwrite = false } = {}) {
   if (typeof archivePath !== "string" || !archivePath) {
     throw new Error("Archive path is required");
   }
@@ -395,7 +475,14 @@ async function extractLocalArchiveFile(archivePath) {
   if (stat.isDirectory()) {
     throw new Error("Cannot extract a directory");
   }
-  const plan = buildLocalExtractPlan(archivePath);
+  if (targetDir !== undefined && (typeof targetDir !== "string" || !path.isAbsolute(targetDir))) {
+    throw new Error("Extraction folder must be an absolute path");
+  }
+  const plan = buildLocalExtractPlan(archivePath, process.platform, targetDir);
+  if (targetDir !== undefined) {
+    if (!overwrite && await hasLocalExtractConflict(plan, targetDir)) return { ...EXTRACT_CONFLICT };
+    await fs.promises.mkdir(targetDir, { recursive: true });
+  }
   await executeLocalExtractPlan(plan, { timeoutMs: computeExtractTimeoutMs(stat.size) });
   return { success: true };
 }
@@ -411,6 +498,8 @@ module.exports = {
   stripCompressionSuffix,
   computeExtractTimeoutMs,
   buildExtractCommand,
+  buildExtractToCommand,
+  parseExtractToResult,
   buildLocalExtractPlan,
   executeLocalExtractPlan,
   extractLocalArchiveFile,

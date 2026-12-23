@@ -821,4 +821,95 @@ test("extractSftpArchive refuses a second channel on single-channel SSH", async 
   assert.equal(commands.length, 0);
   assert.equal(execCalls, 0);
 });
+
+test("extractSftpArchive extracts into a chosen folder and reports conflicts", async () => {
+  let stdout = "NETCATTY_EXTRACT_RESULT:EEXIST\n";
+  const { api, commands, optionsLog } = createExtractApi({ execImpl: () => ({ stdout, stderr: "", code: 0 }) });
+  const request = { sftpId: "sftp-1", path: "/home/app/dist.tar.gz", targetDir: "/srv/it's here" };
+  assert.equal((await api.extractSftpArchive(null, request)).code, "EEXIST");
+  assert.match(commands[0], /target='\/srv\/it'\\''s here'/);
+  assert.match(commands[0], /ls -A/);
+  assert.equal(optionsLog[0].discardStdout, false);
+  stdout = "NETCATTY_EXTRACT_RESULT:OK\n";
+  assert.deepEqual(await api.extractSftpArchive(null, { ...request, overwrite: true }), { success: true });
+  assert.doesNotMatch(commands[1], /ls -A/);
+  stdout = "";
+  await assert.rejects(() => api.extractSftpArchive(null, request), /did not confirm/);
+  await assert.rejects(() => api.extractSftpArchive(null, { ...request, targetDir: "relative" }), /absolute path/);
+});
+
+test("extractLocalArchiveFile creates the folder and asks before replacing files", async (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const zlib = require("node:zlib");
+  const { spawnSync } = require("node:child_process");
+  const { extractLocalArchiveFile } = require("./archiveExtract.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nc-extract-to-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "index.html"), "new");
+  const packed = spawnSync("tar", ["-czf", "dist.tgz", "index.html"], { cwd: dir, encoding: "utf8" });
+  assert.equal(packed.status, 0, packed.stderr);
+  fs.unlinkSync(path.join(dir, "index.html"));
+  const archive = path.join(dir, "dist.tgz");
+  const targetDir = path.join(dir, "deep", "my dist");
+  const page = path.join(targetDir, "index.html");
+
+  assert.deepEqual(await extractLocalArchiveFile(archive, { targetDir }), { success: true });
+  assert.equal(fs.readFileSync(page, "utf8"), "new");
+  assert.equal(fs.existsSync(path.join(dir, "index.html")), false, "nothing lands beside the archive");
+
+  fs.writeFileSync(page, "old");
+  fs.writeFileSync(path.join(targetDir, "keep.txt"), "keep");
+  assert.equal((await extractLocalArchiveFile(archive, { targetDir })).code, "EEXIST");
+  assert.equal(fs.readFileSync(page, "utf8"), "old");
+  assert.deepEqual(await extractLocalArchiveFile(archive, { targetDir, overwrite: true }), { success: true });
+  assert.equal(fs.readFileSync(page, "utf8"), "new");
+  assert.equal(fs.readFileSync(path.join(targetDir, "keep.txt"), "utf8"), "keep");
+
+  // One compressed file only conflicts with a file of the same name.
+  const gz = path.join(dir, "notes.txt.gz");
+  fs.writeFileSync(gz, zlib.gzipSync("notes"));
+  assert.deepEqual(await extractLocalArchiveFile(gz, { targetDir }), { success: true });
+  assert.equal(fs.readFileSync(path.join(targetDir, "notes.txt"), "utf8"), "notes");
+  assert.equal((await extractLocalArchiveFile(gz, { targetDir })).code, "EEXIST");
+  await assert.rejects(() => extractLocalArchiveFile(archive, { targetDir: page }));
+  await assert.rejects(() => extractLocalArchiveFile(archive, { targetDir: "relative" }), /absolute path/);
+});
+
+test("the remote extract-to script protects existing files", { skip: process.platform === "win32" }, (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const zlib = require("node:zlib");
+  const { spawnSync } = require("node:child_process");
+  const { buildExtractToCommand, parseExtractToResult } = require("./archiveExtract.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nc-extract-script-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = (archive, options) => spawnSync("/bin/sh", ["-c", buildExtractToCommand(archive, options)], { encoding: "utf8" });
+  fs.writeFileSync(path.join(dir, "index.html"), "new");
+  assert.equal(spawnSync("tar", ["-czf", "dist.tgz", "index.html"], { cwd: dir }).status, 0);
+  const archive = path.join(dir, "dist.tgz");
+  const targetDir = path.join(dir, "deep", "it's $(touch nope)");
+  const page = path.join(targetDir, "index.html");
+  assert.deepEqual(parseExtractToResult(run(archive, { targetDir }).stdout), { success: true });
+  fs.writeFileSync(page, "old");
+  assert.equal(parseExtractToResult(run(archive, { targetDir }).stdout).code, "EEXIST");
+  assert.equal(fs.readFileSync(page, "utf8"), "old");
+  assert.deepEqual(parseExtractToResult(run(archive, { targetDir, overwrite: true }).stdout), { success: true });
+  assert.equal(fs.readFileSync(page, "utf8"), "new");
+  assert.notEqual(run(archive, { targetDir: page, overwrite: true }).status, 0);
+
+  const gz = path.join(dir, "notes.txt.gz");
+  fs.writeFileSync(gz, zlib.gzipSync("notes"));
+  assert.deepEqual(parseExtractToResult(run(gz, { targetDir }).stdout), { success: true });
+  assert.equal(fs.readFileSync(path.join(targetDir, "notes.txt"), "utf8"), "notes");
+  assert.equal(parseExtractToResult(run(gz, { targetDir }).stdout).code, "EEXIST");
+
+  fs.writeFileSync(gz, "not gzip");
+  const failed = run(gz, { targetDir, overwrite: true });
+  assert.notEqual(failed.status, 0);
+  assert.throws(() => parseExtractToResult(failed.stdout), /did not confirm/);
+  assert.equal(fs.readFileSync(path.join(targetDir, "notes.txt"), "utf8"), "notes");
+});
 }
