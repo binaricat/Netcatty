@@ -39,7 +39,7 @@ const WINDOWS_PATH_RE = /^(?:\/?[A-Za-z]:[\\/]|\\\\)/;
  * and some, such as `[[ x -eq 0 ]]`, evaluate text that is already quoted.
  */
 const COMMAND_CHARS_RE = /[$`;&|<>!^]/;
-/** fish, zsh and PowerShell can also run commands from parentheses. "(1)" is harmless. */
+/** fish, zsh and PowerShell, but not cmd, can also run commands from parentheses. "(1)" is harmless. */
 const COMMAND_PARENS_RE = /\((?!\d+\))/;
 /** Scripts without quotes, brackets or expansions, where a quoted name always stays one word. */
 const PLAIN_SCRIPT_RE = /^[^'"\u2018-\u201E`$\\()[\]{}<!]*$/;
@@ -78,9 +78,10 @@ function isSftpVariable(name: string): name is SftpSnippetVariable {
 function areParensSafe(
   command: string,
   sftpValues: string[],
+  shellKind: SftpTerminalShellKind,
   textFor: (name: string) => string,
 ): boolean {
-  if (!sftpValues.some((value) => COMMAND_PARENS_RE.test(value))) return true;
+  if (shellKind === "cmd" || !sftpValues.some((value) => COMMAND_PARENS_RE.test(value))) return true;
   let text = "";
   let cursor = 0;
   for (const token of listSnippetVariableTokens(command)) {
@@ -129,7 +130,7 @@ export function buildSftpSnippetCommand(
   };
   if (!arePlaceholdersSafe(command, shellKind, textFor)) return null;
   const sftpValues = Object.keys(values).filter(isSftpVariable).map((name) => values[name]);
-  if (!areParensSafe(command, sftpValues, textFor)) return null;
+  if (!areParensSafe(command, sftpValues, shellKind, textFor)) return null;
   const result = applySnippetVariables(command, values);
   return result.ok ? result.command : null;
 }
@@ -172,7 +173,7 @@ export function resolveSftpSnippetValues(
     if (value === null || COMMAND_CHARS_RE.test(value)) return { ok: false, reason: "unsupportedName" };
     values[variable] = value;
   }
-  if (!areParensSafe(command, Object.values(values), () => "x")) {
+  if (!areParensSafe(command, Object.values(values), shellKind, () => "x")) {
     return { ok: false, reason: "unsupportedName" };
   }
   return { ok: true, values };

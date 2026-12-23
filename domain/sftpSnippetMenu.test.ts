@@ -71,6 +71,10 @@ test("names with parentheses need a plain script", () => {
   assert.equal(render("cat {{name}} | wc -l", song), "cat 'Song (Live).mp3' | wc -l");
   assert.equal(render('echo "x"; cat {{name}}', song), "unsupportedName");
   assert.equal(render('echo "x"; cat {{name}}', ["/d/a (1).txt"]), "echo \"x\"; cat 'a (1).txt'");
+  assert.equal(
+    render('echo "x" & cd {{dir}}', ["C:\\Program Files (x86)\\a.txt"], "cmd"),
+    'echo "x" & cd "C:\\Program Files (x86)"',
+  );
   const result = resolveSftpSnippetValues("echo {{msg}} {{name}}", target(...song), "posix");
   assert.ok(result.ok);
   assert.equal(buildSftpSnippetCommand("echo {{msg}} {{name}}", { ...result.values, msg: "'a'" }, "posix"), null);
