@@ -385,8 +385,10 @@ export function cattyReasoningLevelsForSelection(
       // levels would let resolveVisibleCattyThinkingLevel downgrade a
       // configured `xhigh`/`max` to `high`, so the user's own assertion about
       // the alias becomes the capability signal instead.
+      // `off` is not offered: for an unclassified model the request path cannot
+      // send `reasoning_effort: 'none'`, so it could not actually turn thinking off.
       return providerAssertsReasoning(provider)
-        ? LEVELS_OFF_LOW_MEDIUM_HIGH_XHIGH_MAX
+        ? LEVELS_LOW_MEDIUM_HIGH_XHIGH_MAX
         : [];
     }
     // DeepSeek grades `reasoning_effort` continuously and `none` is not part of
