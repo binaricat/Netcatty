@@ -5,6 +5,7 @@ import { getExternalEditorLabel } from "../../domain/externalEditor";
 import { logger } from "../../lib/logger";
 import { useRenderTracker } from "../../lib/useRenderTracker";
 import { cn } from "../../lib/utils";
+import { toast } from "../ui/toast";
 import { SftpPaneDialogs } from "./SftpPaneDialogs";
 import { SftpClipboardUploadDialog } from "./SftpClipboardUploadDialog";
 import { SftpCreateArchiveDialog } from "./SftpCreateArchiveDialog";
@@ -205,6 +206,9 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
         changed.push(parent);
       }
       requestNestedTreeReload(changed);
+    },
+    onHiddenFailure: (fileName, error) => {
+      toast.error(t("sftp.extract.error", { fileName, error }), "SFTP");
     },
   });
   const openExtractDialog = extractDialog.open;

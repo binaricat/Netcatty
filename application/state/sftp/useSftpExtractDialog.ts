@@ -25,6 +25,8 @@ interface UseSftpExtractDialogParams {
   t: (key: string, params?: Record<string, unknown>) => string;
   onExtract?: (request: SftpExtractRequest, target: SftpArchiveCreationTarget) => Promise<SftpExtractResult>;
   onExtracted: (directory: string) => void;
+  /** The extraction failed after its dialog was closed, for example by a tab switch. */
+  onHiddenFailure: (fileName: string, message: string) => void;
 }
 
 /** State for "Extract to...". Mirrors useSftpArchiveDialog, its counterpart for compressing. */
@@ -98,9 +100,17 @@ export function useSftpExtractDialog(params: UseSftpExtractDialogParams) {
     update({ ...current, busy: true, error: null });
     try {
       const result = await onExtract({ archivePath: current.archivePath, targetDir, overwrite }, current.target);
-      if (isStale()) return;
+      const conflict = !result.success && result.code === "EEXIST";
+      if (isStale()) {
+        if (!result.success) {
+          paramsRef.current.onHiddenFailure(
+            current.fileName,
+            conflict ? t("sftp.extractTo.overwriteTitle") : result.error || t("sftp.extractTo.failed"),
+          );
+        }
+        return;
+      }
       if (!result.success) {
-        const conflict = result.code === "EEXIST";
         update({
           ...current, busy: false, confirmOverwrite: conflict,
           error: conflict ? null : result.error || t("sftp.extractTo.failed"),
@@ -110,11 +120,12 @@ export function useSftpExtractDialog(params: UseSftpExtractDialogParams) {
       update(null);
       paramsRef.current.onExtracted(targetDir);
     } catch (error) {
-      if (isStale()) return;
-      update({
-        ...current, busy: false, confirmOverwrite: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      const message = error instanceof Error ? error.message : String(error);
+      if (isStale()) {
+        paramsRef.current.onHiddenFailure(current.fileName, message);
+        return;
+      }
+      update({ ...current, busy: false, confirmOverwrite: false, error: message });
     }
   }, [matchesTarget, update]);
 

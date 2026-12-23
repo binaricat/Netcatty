@@ -15,7 +15,7 @@ type Params = Parameters<typeof useSftpExtractDialog>[0];
 async function mount(overrides: Partial<Params> = {}) {
   let params: Params = {
     paneId: "pane-1", connectionId: "conn-1", isActive: true, t: (key) => key,
-    onExtract: async () => ({ success: true }), onExtracted: () => {}, ...overrides,
+    onExtract: async () => ({ success: true }), onExtracted: () => {}, onHiddenFailure: () => {}, ...overrides,
   };
   let current!: ReturnType<typeof useSftpExtractDialog>;
   function Probe() { current = useSftpExtractDialog(params); return null; }
@@ -72,4 +72,29 @@ test("extract dialog reports bad folders and failures, and closes with its conne
   assert.equal(harness.value.state?.busy, false);
   await harness.update({ connectionId: "conn-2" });
   assert.equal(harness.value.state, null);
+});
+
+test("a failure is still reported when a tab switch has closed the dialog", async (t) => {
+  const failures: string[][] = [];
+  const outcomes: Array<() => Promise<{ success: boolean; code?: string }>> = [
+    async () => { throw new Error("disk full"); },
+    async () => ({ success: false, code: "EEXIST" }),
+    async () => ({ success: true }),
+  ];
+  for (const outcome of outcomes) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const harness = await mount({
+      onExtract: () => gate.then(outcome),
+      onHiddenFailure: (fileName, message) => { failures.push([fileName, message]); },
+    });
+    t.after(() => harness.unmount());
+    await act(async () => { harness.value.open("/srv/dist.zip", "dist.zip"); });
+    let pending!: Promise<void>;
+    await act(async () => { pending = harness.value.submit(); });
+    await harness.update({ isActive: false });
+    assert.equal(harness.value.state, null);
+    await act(async () => { release(); await pending; });
+  }
+  assert.deepEqual(failures, [["dist.zip", "disk full"], ["dist.zip", "sftp.extractTo.overwriteTitle"]]);
 });
