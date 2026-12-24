@@ -12,6 +12,8 @@ import { Button } from './ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import AgentSelector from './ai/AgentSelector';
 import ChatInput from './ai/ChatInput';
+import { ChatMessageQueueBar } from './ai/ChatMessageQueueBar';
+import type { AIMidTurnDeliveryMode, QueuedChatMessage } from '../domain/aiMidTurnDelivery';
 import ChatMessageList from './ai/ChatMessageList';
 import ConversationExport from './ai/ConversationExport';
 import { SessionHistoryDrawer, formatRelativeTime } from './AIChatSessionHistoryDrawer';
@@ -60,6 +62,7 @@ interface AIChatPanelContentProps {
   contextUsage?: import('../application/state/useAgentCompactionUi').AgentContextUsage | null;
   inputValue: string;
   inputValueRevision?: number;
+  inputFocusRevision?: number;
   setInputValue: (value: string) => void;
   handleSend: (textOverride?: string) => void;
   onSendWithGrokMode?: (text: string) => void;
@@ -86,8 +89,19 @@ interface AIChatPanelContentProps {
   handleUndoLastTurn?: () => void;
   canCompact?: boolean;
   handleSteer: () => void;
+  handleMidTurnSubmit?: () => void;
   handleStop: () => void;
   canSteer: boolean;
+  canMidTurnSubmit?: boolean;
+  midTurnSupportsSteer?: boolean;
+  midTurnDeliveryMode?: AIMidTurnDeliveryMode;
+  onMidTurnDeliveryModeChange?: (mode: AIMidTurnDeliveryMode) => void;
+  queuedMessages?: readonly QueuedChatMessage[];
+  isQueueAutoSendPaused?: boolean;
+  onEditQueuedMessage?: (messageId: string) => void;
+  onRemoveQueuedMessage?: (messageId: string) => void;
+  onClearQueuedMessages?: () => void;
+  onSendNextQueuedMessage?: () => void;
   isSteering: boolean;
   steerWarning?: string;
   lockTurnConfiguration: boolean;
@@ -175,6 +189,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   contextUsage = null,
   inputValue,
   inputValueRevision,
+  inputFocusRevision,
   setInputValue,
   handleSend,
   handleSendQuickPrompt,
@@ -193,11 +208,22 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   handleUndoLastTurn,
   canCompact = false,
   handleSteer,
+  handleMidTurnSubmit,
   handleStop,
   handleModelCatalogRetry,
   handleModelCatalogDismiss,
   handleModelPickerOpen,
   canSteer,
+  canMidTurnSubmit,
+  midTurnSupportsSteer,
+  midTurnDeliveryMode,
+  onMidTurnDeliveryModeChange,
+  queuedMessages = [],
+  isQueueAutoSendPaused = false,
+  onEditQueuedMessage,
+  onRemoveQueuedMessage,
+  onClearQueuedMessages,
+  onSendNextQueuedMessage,
   isSteering,
   steerWarning,
   lockTurnConfiguration,
@@ -573,10 +599,23 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                     {t('ai.chat.loadingModels')}
                   </div>
                 ) : null}
+                {queuedMessages.length > 0 && onEditQueuedMessage && onRemoveQueuedMessage && onClearQueuedMessages ? (
+                  <ChatMessageQueueBar
+                    items={queuedMessages}
+                    isStreaming={isStreaming}
+                    isPaused={isQueueAutoSendPaused}
+                    onEditItem={onEditQueuedMessage}
+                    onRemoveItem={onRemoveQueuedMessage}
+                    onClearAll={onClearQueuedMessages}
+                    onSendNextNow={onSendNextQueuedMessage}
+                    t={t}
+                  />
+                ) : null}
                 <ChatInput
                   parked={parked}
                   value={inputValue}
                   valueRevision={inputValueRevision}
+                  focusRevision={inputFocusRevision}
                   onChange={setInputValue}
                   onSend={handleSend}
                   onSendQuickPrompt={handleSendQuickPrompt}
@@ -587,9 +626,14 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                   onRebindChat={onRebindChat}
                   canCompact={canCompact}
                   onSteer={handleSteer}
+                  onMidTurnSubmit={handleMidTurnSubmit}
                   onStop={handleStop}
                   isStreaming={isStreaming}
                   canSteer={canSteer}
+                  canMidTurnSubmit={canMidTurnSubmit}
+                  midTurnSupportsSteer={midTurnSupportsSteer}
+                  midTurnDeliveryMode={midTurnDeliveryMode}
+                  onMidTurnDeliveryModeChange={onMidTurnDeliveryModeChange}
                   isSteering={isSteering}
                   lockTurnConfiguration={lockTurnConfiguration}
                   disabled={!canSendCurrentAgent}

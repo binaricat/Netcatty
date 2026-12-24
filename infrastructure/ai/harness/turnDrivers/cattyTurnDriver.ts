@@ -51,7 +51,7 @@ import {
   resolvePersistedAutoCompactionBoundary,
 } from './cattyMessageBuilder';
 import { hadToolProgressBeforeRequestTooLarge, processCattyStream } from './cattyStreamProcessor';
-import type { CattyTurnInput, TurnDriver, TurnDriverContext } from './types';
+import type { CattyStepSteerPayload, CattyTurnInput, TurnDriver, TurnDriverContext } from './types';
 import { fitLargeUserInputForModel } from '../largeUserInput';
 import { buildPromptContextSnapshot, type PromptContextSnapshot } from '../promptContextSnapshot';
 import { initializeModelPrivacy, protectModel, redactOpenAIChatAssistantFields, type ModelPrivacyBridge } from '../modelPrivacy';
@@ -95,6 +95,48 @@ export function drainPendingRemoteScreenImagesIntoMessages(
     messages: [...messages, ...injected],
     didInject: true,
   };
+}
+
+/** 将步骤间插嘴载荷构造为符合 Catty 模型输入格式的用户消息 */
+export function buildCattySteerModelMessages(
+  steers: readonly CattyStepSteerPayload[],
+  sessionId: string,
+  toolOutputStore: import('../toolOutputStore').ToolOutputStore,
+): ModelMessage[] {
+  return steers.map((steer) => {
+    const fittedText = fitLargeUserInputForModel(steer.prompt, sessionId, toolOutputStore);
+    const modelAttachments = steer.modelAttachments ?? [];
+    if (!modelAttachments.length) {
+      return {
+        role: 'user',
+        content: fittedText,
+      } satisfies ModelMessage;
+    }
+    const parts: Array<
+      | { type: 'text'; text: string }
+      | { type: 'file'; data: string; mediaType: string; filename?: string }
+    > = [{ type: 'text', text: fittedText }];
+    for (const attachment of modelAttachments) {
+      if (attachment.mediaType.startsWith('image/')) {
+        parts.push({
+          type: 'file',
+          data: attachment.base64Data,
+          mediaType: attachment.mediaType,
+        });
+      } else {
+        parts.push({
+          type: 'file',
+          data: attachment.base64Data,
+          mediaType: attachment.mediaType,
+          filename: attachment.filename,
+        });
+      }
+    }
+    return {
+      role: 'user',
+      content: parts,
+    } satisfies ModelMessage;
+  });
 }
 
 export class CattyTurnDriver implements TurnDriver {
@@ -643,7 +685,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             rawInputEstimate, contextDeltaTokens: event.contextDeltaTokens,
           });
         },
-        prepareStep: async ({ stepNumber, messages, runtimeContext: stepRuntimeContext }) => {
+        prepareStep: async ({ stepNumber, messages, runtimeContext: stepRuntimeContext, flushPendingUi }) => {
           const fieldTokens = continuationTokens(continuationContext.openAIChatAssistantFields);
           const previousRequest = measured && {
             messages: measured.messages,
@@ -657,8 +699,57 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             messages,
             toolsBundle.pendingScreenImages,
           );
+          let messagesWithSteer = drainedScreens.messages;
+          let nextRuntimeContext = stepRuntimeContext;
+          let nextAssistantMsgId: string | undefined;
+
+          // 仅在已完成至少一个模型步骤后消费待插嘴消息，避免在首步前产生空白助手气泡
+          if (stepNumber > 0 && !signal.aborted && context.consumePendingSteers) {
+            const pendingSteers = context.consumePendingSteers();
+            if (pendingSteers.length > 0) {
+              flushPendingUi();
+              for (const steer of pendingSteers) {
+                ui.addMessageToSession(sessionId, {
+                  id: steer.userMessageId,
+                  role: 'user',
+                  content: steer.userText,
+                  ...(steer.attachments?.length ? { attachments: steer.attachments } : {}),
+                  ...(steer.selectedUserSkillSlugs?.length
+                    ? { selectedUserSkillSlugs: steer.selectedUserSkillSlugs }
+                    : {}),
+                  timestamp: Date.now(),
+                });
+                if (steer.userText) {
+                  ctx.sessionStateStore.mergeFromUserGoal(sessionId, steer.userText);
+                  nextRuntimeContext = {
+                    ...nextRuntimeContext,
+                    userGoal: steer.userText,
+                  };
+                }
+                if (steer.attachments?.length && netcattyBridge.aiMcpUpdateAttachments) {
+                  await netcattyBridge.aiMcpUpdateAttachments(steer.attachments, sessionId);
+                }
+              }
+              nextAssistantMsgId = generateId();
+              ui.addMessageToSession(sessionId, {
+                id: nextAssistantMsgId,
+                role: 'assistant',
+                content: '',
+                timestamp: Date.now(),
+                model: activeModelId || context.activeProvider?.defaultModel || '',
+                providerId: context.activeProvider?.providerId,
+              });
+              const steerModelMessages = buildCattySteerModelMessages(
+                pendingSteers,
+                sessionId,
+                ctx.toolOutputStore,
+              );
+              messagesWithSteer = [...messagesWithSteer, ...steerModelMessages];
+            }
+          }
+
           const prepared = await prepareStepContext({
-            messages: drainedScreens.messages,
+            messages: messagesWithSteer,
             stepNumber,
             sessionId,
             chatSessionId: sessionId,
@@ -670,7 +761,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             maxOutputTokens: compactionMaxOutputTokens,
             toolOutputStore: ctx.toolOutputStore,
             toolOutputMaxChars,
-            runtimeContext: stepRuntimeContext,
+            runtimeContext: nextRuntimeContext,
             onEvent: (event) => ctx.emit(event),
           });
           // Prefix-mutating step prep (tool_result compress/prune/budget head-prune)
@@ -709,6 +800,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           return {
             messages: stepMessages,
             runtimeContext: prepared.runtimeContext,
+            ...(nextAssistantMsgId ? { nextAssistantMsgId } : {}),
           };
         },
         ui: {

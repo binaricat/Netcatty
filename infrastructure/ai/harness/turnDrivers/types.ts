@@ -53,6 +53,15 @@ export interface TurnUiCallbacks {
   translate?: (key: string) => string;
 }
 
+export interface CattyStepSteerPayload {
+  userMessageId: string;
+  userText: string;
+  prompt: string;
+  attachments?: ChatMessageAttachment[];
+  modelAttachments?: ChatMessageAttachment[];
+  selectedUserSkillSlugs?: string[];
+}
+
 export interface CattyTurnContext {
   activeProvider: ProviderConfig | undefined;
   activeModelId: string;
@@ -78,6 +87,8 @@ export interface CattyTurnContext {
   titleText?: string;
   selectedUserSkillSlugs?: string[];
   forceCompaction?: boolean;
+  /** 步骤间插嘴回调：在进入下一步模型调用前原子取出待注入的插嘴消息 */
+  consumePendingSteers?: () => CattyStepSteerPayload[];
   pluginContext?: import('../../pluginAiSidebarTypes').PluginAISidebarTurnContext | null;
 }
 

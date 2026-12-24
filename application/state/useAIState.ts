@@ -11,6 +11,7 @@ import {
   STORAGE_KEY_AI_AGENT_MODEL_MAP,
   STORAGE_KEY_AI_AGENT_PROVIDER_MAP,
   STORAGE_KEY_AI_AGENT_THINKING_MAP,
+  STORAGE_KEY_AI_AGENT_MID_TURN_DELIVERY_MAP,
   STORAGE_KEY_CLOUD_SYNC_AI_SESSIONS,
   STORAGE_KEY_UI_LANGUAGE,
 } from '../../infrastructure/config/storageKeys';
@@ -39,6 +40,11 @@ import { convertFilesToUploads, type ConvertFilesResult } from './useFileUpload'
 import { removeProviderReferences } from './aiProviderCleanup';
 import { publishAISessionsSnapshot } from './aiSessionsStore';
 import { planSessionFork } from '../../domain/aiSessionFork';
+import {
+  normalizeAgentMidTurnDeliveryMap,
+  type AIMidTurnDeliveryMode,
+} from '../../domain/aiMidTurnDelivery';
+import { clearSessionMessageQueue } from './aiMessageQueueStore';
 import { getAiSessionScopeOrigin } from '../../domain/syncMerge';
 import {
   AI_STATE_CHANGED_DRAFTS_BY_SCOPE,
@@ -399,6 +405,9 @@ export function useAIState(options?: UseAIStateOptions) {
   const [agentThinkingMap, setAgentThinkingMapRaw] = useState<Record<string, string>>(() =>
     localStorageAdapter.read<Record<string, string>>(STORAGE_KEY_AI_AGENT_THINKING_MAP) ?? {}
   );
+  const [agentMidTurnDeliveryMap, setAgentMidTurnDeliveryMapRaw] = useState<Record<string, AIMidTurnDeliveryMode>>(() =>
+    normalizeAgentMidTurnDeliveryMap(localStorageAdapter.read(STORAGE_KEY_AI_AGENT_MID_TURN_DELIVERY_MAP))
+  );
 
   const handleRemoveProviderReferences = useCallback((id: string) => {
     const cleanup = removeProviderReferences(
@@ -607,6 +616,17 @@ export function useAIState(options?: UseAIStateOptions) {
     });
   }, []);
 
+  const setAgentMidTurnDeliveryMode = useCallback((agentId: string, mode: AIMidTurnDeliveryMode) => {
+    if (!agentId) return;
+    setAgentMidTurnDeliveryMapRaw((prev) => {
+      if (prev[agentId] === mode) return prev;
+      const next: Record<string, AIMidTurnDeliveryMode> = { ...prev, [agentId]: mode };
+      localStorageAdapter.write(STORAGE_KEY_AI_AGENT_MID_TURN_DELIVERY_MAP, next);
+      emitAIStateChanged(STORAGE_KEY_AI_AGENT_MID_TURN_DELIVERY_MAP);
+      return next;
+    });
+  }, []);
+
   const setHostPermissions = useCallback((value: HostAIPermission[] | ((prev: HostAIPermission[]) => HostAIPermission[])) => {
     setHostPermissionsRaw(prev => {
       const next = typeof value === 'function' ? value(prev) : value;
@@ -649,6 +669,11 @@ export function useAIState(options?: UseAIStateOptions) {
             break;
           case STORAGE_KEY_AI_AGENT_THINKING_MAP:
             setAgentThinkingMapRaw(localStorageAdapter.read<Record<string, string>>(STORAGE_KEY_AI_AGENT_THINKING_MAP) ?? {});
+            break;
+          case STORAGE_KEY_AI_AGENT_MID_TURN_DELIVERY_MAP:
+            setAgentMidTurnDeliveryMapRaw(
+              normalizeAgentMidTurnDeliveryMap(localStorageAdapter.read(STORAGE_KEY_AI_AGENT_MID_TURN_DELIVERY_MAP)),
+            );
             break;
           case STORAGE_KEY_AI_ACTIVE_SESSION_MAP: {
             const nextActiveSessionIdMap =
@@ -906,6 +931,7 @@ export function useAIState(options?: UseAIStateOptions) {
       pendingTitleController.abort();
     }
     cleanupDeletedAIChatSessions([sessionId]);
+    clearSessionMessageQueue(sessionId);
     if (persistTimerRef.current) {
       clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
@@ -955,6 +981,9 @@ export function useAIState(options?: UseAIStateOptions) {
       }
     }
     cleanupDeletedAIChatSessions(removedSessionIds);
+    for (const removedId of removedSessionIds) {
+      clearSessionMessageQueue(removedId);
+    }
     if (persistTimerRef.current) {
       clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
@@ -1809,6 +1838,8 @@ export function useAIState(options?: UseAIStateOptions) {
     setAgentProvider,
     agentThinkingMap,
     setAgentThinking,
+    agentMidTurnDeliveryMap,
+    setAgentMidTurnDeliveryMode,
     webSearchConfig,
     setWebSearchConfig,
     quickMessages,
@@ -1884,6 +1915,8 @@ export function useAIState(options?: UseAIStateOptions) {
     setAgentProvider,
     agentThinkingMap,
     setAgentThinking,
+    agentMidTurnDeliveryMap,
+    setAgentMidTurnDeliveryMode,
     webSearchConfig,
     setWebSearchConfig,
     quickMessages,

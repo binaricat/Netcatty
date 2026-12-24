@@ -394,6 +394,7 @@ export interface SyncPayload {
       agentModelMap?: Record<string, string>;
       agentProviderMap?: Record<string, string>;
       agentThinkingMap?: Record<string, string>;
+      agentMidTurnDeliveryMap?: Record<string, 'steer' | 'queue'>;
       webSearchConfig?: Record<string, unknown> | null;
       quickMessages?: Array<Record<string, unknown>>;
       showTerminalSelectionAction?: boolean;

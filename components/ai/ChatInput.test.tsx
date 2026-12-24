@@ -158,8 +158,8 @@ test('renders separate steer and stop actions for a running Codex App Server tur
     </TooltipProvider>,
   );
 
-  assert.match(html, /aria-label="ai\.codex\.steer\.addInstruction"/);
-  assert.match(html, /placeholder="ai\.codex\.steer\.placeholder"/);
+  assert.match(html, /aria-label="ai\.midTurn\.steerAction"/);
+  assert.match(html, /placeholder="ai\.midTurn\.steerPlaceholder"/);
   assert.match(html, /aria-label="Stop"/);
   assert.match(html, /disabled=""[^>]*aria-label="ai\.chat\.selectModel"/);
 });
@@ -191,10 +191,10 @@ test('allows terminal-selection-only steering submissions', () => {
   );
 
   assert.match(html, /<form[^>]*data-allow-empty-submit="true"/);
-  assert.match(html, /aria-label="ai\.codex\.steer\.addInstruction"/);
+  assert.match(html, /aria-label="ai\.midTurn\.steerAction"/);
   assert.doesNotMatch(
     html,
-    /<button[^>]*disabled=""[^>]*aria-label="ai\.codex\.steer\.addInstruction"/,
+    /<button[^>]*disabled=""[^>]*aria-label="ai\.midTurn\.steerAction"/,
   );
 });
 
@@ -436,7 +436,7 @@ test('ChatInput intercepts /rename and /chats as panel actions before onSend', (
   assert.match(source, /onListChats\?\.\(\)/);
   // Both commands clear the composer instead of falling through to onSend.
   const renameBranchStart = source.indexOf("systemCommand === 'rename'");
-  const renameBranchEnd = source.indexOf('if (isStreaming && canSteer)', renameBranchStart);
+  const renameBranchEnd = source.indexOf('if (isStreaming && effectiveCanMidTurnSubmit)', renameBranchStart);
   const renameBranch = source.slice(renameBranchStart, renameBranchEnd);
   assert.match(renameBranch, /commitComposerText\(''\)/);
   assert.doesNotMatch(renameBranch, /onSend\(\)/);

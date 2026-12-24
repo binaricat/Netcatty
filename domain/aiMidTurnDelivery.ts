@@ -1,0 +1,218 @@
+import type { ExternalAgentConfig, UploadedFile } from '../infrastructure/ai/types';
+import { matchesManagedAgentConfig } from '../infrastructure/ai/managedAgents';
+import type { TurnSteerFailureReason } from '../infrastructure/ai/harness/turnDrivers/types';
+
+/** 流式输出期间新消息的投递方式：插嘴或排队 */
+export type AIMidTurnDeliveryMode = 'steer' | 'queue';
+
+/** Agent 支持的流式插嘴机制 */
+export type AgentMidTurnSteerMechanism = 'native-turn' | 'step-boundary' | 'none';
+
+/** Agent 的流式插嘴能力描述 */
+export interface AgentMidTurnCapability {
+  supportsSteer: boolean;
+  steerMechanism: AgentMidTurnSteerMechanism;
+}
+
+/** 队列中待发送消息的状态 */
+export type QueuedChatMessageDeliveryState = 'queued' | 'pending-steer' | 'steer-fallback';
+
+/** 会话待发送队列中的单条消息 */
+export interface QueuedChatMessage {
+  id: string;
+  sessionId: string;
+  text: string;
+  attachments: UploadedFile[];
+  selectedUserSkillSlugs: string[];
+  createdAt: number;
+  deliveryState: QueuedChatMessageDeliveryState;
+  fallbackReason?: TurnSteerFailureReason;
+}
+
+export type SessionMessageQueueMap = Record<string, QueuedChatMessage[]>;
+
+/** 判断指定 Agent 是否支持运行中插嘴以及对应的插嘴机制 */
+export function resolveAgentMidTurnCapability(
+  agentId: string | null | undefined,
+  externalAgentConfig?: Pick<ExternalAgentConfig, 'id' | 'command' | 'sdkBackend' | 'acpCommand' | 'codexRuntime'> | null,
+): AgentMidTurnCapability {
+  if (agentId === 'catty') {
+    return {
+      supportsSteer: true,
+      steerMechanism: 'step-boundary',
+    };
+  }
+
+  if (
+    externalAgentConfig
+    && matchesManagedAgentConfig(externalAgentConfig, 'codex')
+    && externalAgentConfig.codexRuntime === 'app-server'
+  ) {
+    return {
+      supportsSteer: true,
+      steerMechanism: 'native-turn',
+    };
+  }
+
+  return {
+    supportsSteer: false,
+    steerMechanism: 'none',
+  };
+}
+
+/** 校验并清洗持久化存储的 Agent 级插嘴/排队配置映射 */
+export function normalizeAgentMidTurnDeliveryMap(
+  raw: unknown,
+): Record<string, AIMidTurnDeliveryMode> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const normalized: Record<string, AIMidTurnDeliveryMode> = {};
+  for (const [agentId, mode] of Object.entries(raw as Record<string, unknown>)) {
+    if (!agentId) continue;
+    if (mode === 'steer' || mode === 'queue') {
+      normalized[agentId] = mode;
+    }
+  }
+  return normalized;
+}
+
+/**
+ * 计算当前 Agent 生效的流式投递模式：
+ * - 不支持插嘴的 Agent 恒为排队模式
+ * - 支持插嘴的 Agent 优先读取保存的 Agent 级配置，未配置时默认插嘴
+ */
+export function resolveEffectiveMidTurnDeliveryMode(
+  agentId: string | null | undefined,
+  externalAgentConfig: Pick<ExternalAgentConfig, 'id' | 'command' | 'sdkBackend' | 'acpCommand' | 'codexRuntime'> | null | undefined,
+  savedMap: Record<string, AIMidTurnDeliveryMode> | null | undefined,
+): AIMidTurnDeliveryMode {
+  const capability = resolveAgentMidTurnCapability(agentId, externalAgentConfig);
+  if (!capability.supportsSteer) {
+    return 'queue';
+  }
+  const saved = agentId ? savedMap?.[agentId] : undefined;
+  return saved === 'queue' ? 'queue' : 'steer';
+}
+
+/** 将一条待发送消息追加到指定会话队列末尾 */
+export function enqueueQueuedMessage(
+  map: SessionMessageQueueMap,
+  message: QueuedChatMessage,
+): SessionMessageQueueMap {
+  const existing = map[message.sessionId] ?? [];
+  return {
+    ...map,
+    [message.sessionId]: [...existing, message],
+  };
+}
+
+/** 从指定会话队列中移除单条消息 */
+export function removeQueuedMessage(
+  map: SessionMessageQueueMap,
+  sessionId: string,
+  messageId: string,
+): SessionMessageQueueMap {
+  const existing = map[sessionId];
+  if (!existing || existing.length === 0) return map;
+  const next = existing.filter((item) => item.id !== messageId);
+  if (next.length === existing.length) return map;
+  if (next.length === 0) {
+    const { [sessionId]: _removed, ...rest } = map;
+    return rest;
+  }
+  return {
+    ...map,
+    [sessionId]: next,
+  };
+}
+
+/** 清空指定会话的全部排队消息 */
+export function clearQueuedMessages(
+  map: SessionMessageQueueMap,
+  sessionId: string,
+): SessionMessageQueueMap {
+  if (!(sessionId in map)) return map;
+  const { [sessionId]: _removed, ...rest } = map;
+  return rest;
+}
+
+/** 从指定会话队首取出一条消息 */
+export function shiftQueuedMessage(
+  map: SessionMessageQueueMap,
+  sessionId: string,
+): { next: QueuedChatMessage | undefined; map: SessionMessageQueueMap } {
+  const existing = map[sessionId];
+  if (!existing || existing.length === 0) {
+    return { next: undefined, map };
+  }
+  const [next, ...restItems] = existing;
+  if (restItems.length === 0) {
+    const { [sessionId]: _removed, ...rest } = map;
+    return { next, map: rest };
+  }
+  return {
+    next,
+    map: {
+      ...map,
+      [sessionId]: restItems,
+    },
+  };
+}
+
+/** 原子取出指定会话中全部等待下一步注入的插嘴消息，保留其他普通排队消息 */
+export function takePendingSteerMessages(
+  map: SessionMessageQueueMap,
+  sessionId: string,
+): { taken: QueuedChatMessage[]; map: SessionMessageQueueMap } {
+  const existing = map[sessionId];
+  if (!existing || existing.length === 0) {
+    return { taken: [], map };
+  }
+  const taken: QueuedChatMessage[] = [];
+  const remaining: QueuedChatMessage[] = [];
+  for (const item of existing) {
+    if (item.deliveryState === 'pending-steer') {
+      taken.push(item);
+    } else {
+      remaining.push(item);
+    }
+  }
+  if (taken.length === 0) {
+    return { taken: [], map };
+  }
+  if (remaining.length === 0) {
+    const { [sessionId]: _removed, ...rest } = map;
+    return { taken, map: rest };
+  }
+  return {
+    taken,
+    map: {
+      ...map,
+      [sessionId]: remaining,
+    },
+  };
+}
+
+/** 将待插嘴条目降级为普通排队条目（如手动停止或切换为排队模式时） */
+export function demotePendingSteerMessages(
+  map: SessionMessageQueueMap,
+  sessionId: string,
+): SessionMessageQueueMap {
+  const existing = map[sessionId];
+  if (!existing || existing.length === 0) return map;
+  let changed = false;
+  const next = existing.map((item) => {
+    if (item.deliveryState !== 'pending-steer') return item;
+    changed = true;
+    return {
+      ...item,
+      deliveryState: 'queued' as const,
+    };
+  });
+  if (!changed) return map;
+  return {
+    ...map,
+    [sessionId]: next,
+  };
+}

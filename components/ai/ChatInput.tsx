@@ -47,6 +47,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { createPortal } from 'react-dom';
 import type { FormEvent } from 'react';
+import type { AIMidTurnDeliveryMode } from '../../domain/aiMidTurnDelivery';
 import {
   PromptInput,
   PromptInputFooter,
@@ -156,28 +157,28 @@ const ComposerSendUi = React.memo(function ComposerSendUi({
   composerDisabled,
   disabled,
   isStreaming,
-  canSteer,
+  canMidTurnSubmit,
   isSteering,
   status,
   onStop,
-  steerSendingLabel,
-  steerLabel,
+  midTurnSendingLabel,
+  midTurnActionLabel,
 }: {
   hasTextStore: ComposerHasTextStore;
   hasTerminalSelectionAttachment: boolean;
   composerDisabled: boolean;
   disabled: boolean;
   isStreaming: boolean;
-  canSteer: boolean;
+  canMidTurnSubmit: boolean;
   isSteering: boolean;
   status: PromptInputStatus;
   onStop?: () => void;
-  steerSendingLabel: string;
-  steerLabel: string;
+  midTurnSendingLabel: string;
+  midTurnActionLabel: string;
 }) {
   const hasComposerText = useSyncExternalStore(hasTextStore.subscribe, hasTextStore.get, hasTextStore.get);
   const sendDisabled = (!hasComposerText && !hasTerminalSelectionAttachment) || disabled;
-  if (isStreaming && canSteer) {
+  if (isStreaming && canMidTurnSubmit) {
     return (
       <>
         <Tooltip>
@@ -185,13 +186,13 @@ const ComposerSendUi = React.memo(function ComposerSendUi({
             <button
               type="submit"
               disabled={(!hasComposerText && !hasTerminalSelectionAttachment) || composerDisabled}
-              aria-label={isSteering ? steerSendingLabel : steerLabel}
+              aria-label={isSteering ? midTurnSendingLabel : midTurnActionLabel}
               className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-foreground/20 bg-foreground text-background shadow-sm transition-colors hover:bg-foreground/90 disabled:border-border/80 disabled:bg-muted/52 disabled:text-foreground/72"
             >
               {isSteering ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={14} />}
             </button>
           </TooltipTrigger>
-          <TooltipContent>{isSteering ? steerSendingLabel : steerLabel}</TooltipContent>
+          <TooltipContent>{isSteering ? midTurnSendingLabel : midTurnActionLabel}</TooltipContent>
         </Tooltip>
         <PromptInputSubmit status="streaming" onStop={onStop} />
       </>
@@ -214,6 +215,8 @@ interface ChatInputProps {
    * even when `value` stayed equal across renders (such as `""` -> `""`).
    */
   valueRevision?: number;
+  /** 递增时自动聚焦输入框并将光标移到末尾（用于队列消息重编辑） */
+  focusRevision?: number;
   onChange: (value: string) => void;
   onSend: (textOverride?: string) => void;
   onCompact?: () => void;
@@ -221,9 +224,14 @@ interface ChatInputProps {
   canCompact?: boolean;
   contextUsage?: AgentContextUsage | null;
   onSteer?: () => void;
+  onMidTurnSubmit?: () => void;
   onStop?: () => void;
   isStreaming?: boolean;
   canSteer?: boolean;
+  canMidTurnSubmit?: boolean;
+  midTurnSupportsSteer?: boolean;
+  midTurnDeliveryMode?: AIMidTurnDeliveryMode;
+  onMidTurnDeliveryModeChange?: (mode: AIMidTurnDeliveryMode) => void;
   isSteering?: boolean;
   lockTurnConfiguration?: boolean;
   disabled?: boolean;
@@ -312,15 +320,21 @@ interface ChatInputProps {
 const ChatInput: React.FC<ChatInputProps> = ({
   value,
   valueRevision = 0,
+  focusRevision = 0,
   onChange,
   onSend,
   onCompact,
   canCompact = false,
   contextUsage,
   onSteer,
+  onMidTurnSubmit,
   onStop,
   isStreaming = false,
   canSteer = false,
+  canMidTurnSubmit,
+  midTurnSupportsSteer,
+  midTurnDeliveryMode,
+  onMidTurnDeliveryModeChange,
   isSteering = false,
   lockTurnConfiguration = false,
   disabled = false,
@@ -371,6 +385,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
     (file) => file.terminalSelection || file.vaultNoteId || file.mediaType.startsWith('image/'),
   );
   const composerDisabled = disabled || isSteering;
+  const effectiveCanMidTurnSubmit = canMidTurnSubmit ?? canSteer;
+  const effectiveMidTurnSupportsSteer = midTurnSupportsSteer ?? canSteer;
+  const effectiveMidTurnDeliveryMode: AIMidTurnDeliveryMode =
+    midTurnDeliveryMode ?? (effectiveMidTurnSupportsSteer ? 'steer' : 'queue');
+  const showMidTurnModeCheckbox = onMidTurnDeliveryModeChange !== undefined || midTurnSupportsSteer !== undefined;
+  const lastAppliedFocusRevisionRef = useRef(focusRevision);
   const composerTextRef = useRef(value);
   const hasTextStoreRef = useRef<ComposerHasTextStore | null>(null);
   if (hasTextStoreRef.current == null) {
@@ -1019,6 +1039,16 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }
   }, [composerDisabled, onAddFiles]);
 
+  useEffect(() => {
+    if (focusRevision === lastAppliedFocusRevisionRef.current) return;
+    lastAppliedFocusRevisionRef.current = focusRevision;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    textarea.focus();
+    const len = textarea.value.length;
+    textarea.setSelectionRange(len, len);
+  }, [focusRevision]);
+
   const defaultPlaceholder = agentName
     ? t('ai.chat.placeholder').replace('{agent}', agentName)
     : t('ai.chat.placeholderDefault');
@@ -1057,15 +1087,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
         }
         return;
       }
-      if (isStreaming && canSteer) {
-        onSteer?.();
+      if (isStreaming && effectiveCanMidTurnSubmit) {
+        (onMidTurnSubmit ?? onSteer)?.();
         return;
       }
       // Do not empty the box here. handleSend awaits provider sync and may
       // abort; the parent clears value only after the user message is accepted.
       onSend();
     },
-    [canCompact, canSteer, commitComposerText, isStreaming, onCompact, onListChats, onRebindChat, onRenameSession, onSend, onSteer, onStop, readComposerText],
+    [canCompact, commitComposerText, effectiveCanMidTurnSubmit, isStreaming, onCompact, onListChats, onMidTurnSubmit, onRebindChat, onRenameSession, onSend, onSteer, onStop, readComposerText],
   );
 
   const status: PromptInputStatus = isStreaming ? 'streaming' : 'idle';
@@ -1428,7 +1458,13 @@ const ChatInput: React.FC<ChatInputProps> = ({
             }}
             onBlur={syncUncommittedComposerText}
             onKeyDown={handleTextareaKeyDown}
-            placeholder={placeholder || (isStreaming && canSteer ? t('ai.codex.steer.placeholder') : defaultPlaceholder)}
+            placeholder={placeholder || (
+              isStreaming && effectiveCanMidTurnSubmit
+                ? (effectiveMidTurnDeliveryMode === 'steer'
+                    ? t('ai.midTurn.steerPlaceholder')
+                    : t('ai.midTurn.queuePlaceholder'))
+                : defaultPlaceholder
+            )}
             disabled={composerDisabled}
             className={[
               'field-sizing-fixed',
@@ -1971,6 +2007,57 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 )}
               </>
             )}
+            {/* 流式输出投递方式切换：勾选为插嘴，取消为排队（按 Agent 级记忆） */}
+            {showMidTurnModeCheckbox && (() => {
+              const isSteerChecked = effectiveMidTurnSupportsSteer && effectiveMidTurnDeliveryMode === 'steer';
+              const isCheckboxInteractive = effectiveMidTurnSupportsSteer && Boolean(onMidTurnDeliveryModeChange);
+              return (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <label
+                      className={`${chipClassName} shrink-0 select-none ${
+                        isCheckboxInteractive
+                          ? 'cursor-pointer hover:bg-muted/24 transition-colors'
+                          : 'opacity-45 cursor-not-allowed'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid="ai-mid-turn-steer-checkbox"
+                        checked={isSteerChecked}
+                        disabled={!isCheckboxInteractive}
+                        onChange={(e) => {
+                          if (!effectiveMidTurnSupportsSteer) return;
+                          onMidTurnDeliveryModeChange?.(e.target.checked ? 'steer' : 'queue');
+                        }}
+                        aria-label={t('ai.midTurn.steerCheckboxAriaLabel')}
+                        className="peer sr-only"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className={`inline-flex h-[13px] w-[13px] shrink-0 items-center justify-center rounded-[3.5px] border transition-colors peer-focus-visible:ring-1 peer-focus-visible:ring-primary/50 peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-background ${
+                          isSteerChecked
+                            ? 'border-primary/80 bg-primary text-primary-foreground'
+                            : 'border-foreground/30 bg-transparent text-transparent'
+                        }`}
+                      >
+                        <Check size={9} strokeWidth={2.75} />
+                      </span>
+                      <span className="truncate max-w-[76px]">
+                        {t('ai.midTurn.steerCheckboxLabel')}
+                      </span>
+                    </label>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {!effectiveMidTurnSupportsSteer
+                      ? t('ai.midTurn.steerUnsupportedTooltip')
+                      : effectiveMidTurnDeliveryMode === 'steer'
+                        ? t('ai.midTurn.steerEnabledTooltip')
+                        : t('ai.midTurn.queueEnabledTooltip')}
+                  </TooltipContent>
+                </Tooltip>
+              );
+            })()}
           </PromptInputTools>
 
           <div className="flex-1 min-w-0" />
@@ -1982,12 +2069,16 @@ const ChatInput: React.FC<ChatInputProps> = ({
               composerDisabled={composerDisabled}
               disabled={disabled}
               isStreaming={isStreaming}
-              canSteer={canSteer}
+              canMidTurnSubmit={effectiveCanMidTurnSubmit}
               isSteering={isSteering}
               status={status}
               onStop={onStop}
-              steerSendingLabel={t('ai.codex.steer.sending')}
-              steerLabel={t('ai.codex.steer.addInstruction')}
+              midTurnSendingLabel={t('ai.midTurn.steerSending')}
+              midTurnActionLabel={
+                effectiveMidTurnDeliveryMode === 'steer'
+                  ? t('ai.midTurn.steerAction')
+                  : t('ai.midTurn.queueAction')
+              }
             />
           </div>
         </PromptInputFooter>
@@ -2014,15 +2105,21 @@ function chatInputPropsAreEqual(prev: ChatInputProps, next: ChatInputProps): boo
   return (
     prev.value === next.value
     && prev.valueRevision === next.valueRevision
+    && prev.focusRevision === next.focusRevision
     && prev.onChange === next.onChange
     && prev.onSend === next.onSend
     && prev.onCompact === next.onCompact
     && prev.canCompact === next.canCompact
     && contextUsageEqual(prev.contextUsage, next.contextUsage)
     && prev.onSteer === next.onSteer
+    && prev.onMidTurnSubmit === next.onMidTurnSubmit
     && prev.onStop === next.onStop
     && prev.isStreaming === next.isStreaming
     && prev.canSteer === next.canSteer
+    && prev.canMidTurnSubmit === next.canMidTurnSubmit
+    && prev.midTurnSupportsSteer === next.midTurnSupportsSteer
+    && prev.midTurnDeliveryMode === next.midTurnDeliveryMode
+    && prev.onMidTurnDeliveryModeChange === next.onMidTurnDeliveryModeChange
     && prev.isSteering === next.isSteering
     && prev.lockTurnConfiguration === next.lockTurnConfiguration
     && prev.disabled === next.disabled

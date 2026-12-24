@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  clearQueuedMessages,
+  demotePendingSteerMessages,
+  enqueueQueuedMessage,
+  normalizeAgentMidTurnDeliveryMap,
+  removeQueuedMessage,
+  resolveAgentMidTurnCapability,
+  resolveEffectiveMidTurnDeliveryMode,
+  shiftQueuedMessage,
+  takePendingSteerMessages,
+  type QueuedChatMessage,
+} from './aiMidTurnDelivery';
+
+function createQueuedItem(overrides: Partial<QueuedChatMessage> = {}): QueuedChatMessage {
+  return {
+    id: overrides.id ?? 'q-1',
+    sessionId: overrides.sessionId ?? 'session-1',
+    text: overrides.text ?? 'hello',
+    attachments: overrides.attachments ?? [],
+    selectedUserSkillSlugs: overrides.selectedUserSkillSlugs ?? [],
+    createdAt: overrides.createdAt ?? 1000,
+    deliveryState: overrides.deliveryState ?? 'queued',
+    ...(overrides.fallbackReason ? { fallbackReason: overrides.fallbackReason } : {}),
+  };
+}
+
+test('正确识别不同 Agent 的运行中插嘴能力', () => {
+  assert.deepEqual(resolveAgentMidTurnCapability('catty'), {
+    supportsSteer: true,
+    steerMechanism: 'step-boundary',
+  });
+
+  assert.deepEqual(
+    resolveAgentMidTurnCapability('discovered_codex', {
+      id: 'discovered_codex',
+      command: 'codex',
+      sdkBackend: 'codex',
+      codexRuntime: 'app-server',
+    }),
+    {
+      supportsSteer: true,
+      steerMechanism: 'native-turn',
+    },
+  );
+
+  assert.deepEqual(
+    resolveAgentMidTurnCapability('discovered_codex', {
+      id: 'discovered_codex',
+      command: 'codex',
+      sdkBackend: 'codex',
+      codexRuntime: 'sdk',
+    }),
+    {
+      supportsSteer: false,
+      steerMechanism: 'none',
+    },
+  );
+
+  assert.deepEqual(
+    resolveAgentMidTurnCapability('discovered_claude', {
+      id: 'discovered_claude',
+      command: 'claude',
+      sdkBackend: 'claude',
+    }),
+    {
+      supportsSteer: false,
+      steerMechanism: 'none',
+    },
+  );
+});
+
+test('根据能力和已保存配置解析生效的投递模式', () => {
+  const codexAppServer = {
+    id: 'discovered_codex',
+    command: 'codex',
+    sdkBackend: 'codex',
+    codexRuntime: 'app-server' as const,
+  };
+  const claudeAgent = {
+    id: 'discovered_claude',
+    command: 'claude',
+    sdkBackend: 'claude',
+  };
+
+  assert.equal(resolveEffectiveMidTurnDeliveryMode('catty', undefined, {}), 'steer');
+  assert.equal(resolveEffectiveMidTurnDeliveryMode('catty', undefined, { catty: 'queue' }), 'queue');
+  assert.equal(resolveEffectiveMidTurnDeliveryMode('discovered_codex', codexAppServer, {}), 'steer');
+  assert.equal(
+    resolveEffectiveMidTurnDeliveryMode('discovered_codex', codexAppServer, { discovered_codex: 'queue' }),
+    'queue',
+  );
+  assert.equal(
+    resolveEffectiveMidTurnDeliveryMode('discovered_claude', claudeAgent, { discovered_claude: 'steer' }),
+    'queue',
+  );
+});
+
+test('过滤无效的持久化配置值', () => {
+  assert.deepEqual(
+    normalizeAgentMidTurnDeliveryMap({
+      catty: 'queue',
+      discovered_codex: 'steer',
+      bad: 'invalid',
+      '': 'steer',
+    }),
+    {
+      catty: 'queue',
+      discovered_codex: 'steer',
+    },
+  );
+  assert.deepEqual(normalizeAgentMidTurnDeliveryMap(null), {});
+  assert.deepEqual(normalizeAgentMidTurnDeliveryMap(['steer']), {});
+});
+
+test('支持入队、移除、清空、出队、取出待插嘴和降级操作', () => {
+  let map = enqueueQueuedMessage({}, createQueuedItem({ id: 'q-1', deliveryState: 'pending-steer' }));
+  map = enqueueQueuedMessage(map, createQueuedItem({ id: 'q-2', deliveryState: 'queued', text: 'second' }));
+  map = enqueueQueuedMessage(map, createQueuedItem({ id: 'q-3', deliveryState: 'pending-steer', text: 'third' }));
+
+  const takenResult = takePendingSteerMessages(map, 'session-1');
+  assert.deepEqual(takenResult.taken.map((item) => item.id), ['q-1', 'q-3']);
+  assert.deepEqual(takenResult.map['session-1']?.map((item) => item.id), ['q-2']);
+
+  const demoted = demotePendingSteerMessages(map, 'session-1');
+  assert.deepEqual(demoted['session-1']?.map((item) => item.deliveryState), ['queued', 'queued', 'queued']);
+
+  const shifted = shiftQueuedMessage(demoted, 'session-1');
+  assert.equal(shifted.next?.id, 'q-1');
+  assert.deepEqual(shifted.map['session-1']?.map((item) => item.id), ['q-2', 'q-3']);
+
+  const removed = removeQueuedMessage(shifted.map, 'session-1', 'q-2');
+  assert.deepEqual(removed['session-1']?.map((item) => item.id), ['q-3']);
+
+  const cleared = clearQueuedMessages(removed, 'session-1');
+  assert.equal(cleared['session-1'], undefined);
+});

@@ -17,6 +17,7 @@ import type { Host, Snippet, VaultNote } from '../types';
 import type { RegenerateSessionTitleResult } from '../application/state/useAIState';
 import type { ConvertFilesResult } from '../application/state/useFileUpload';
 import type { UserTitleApproval } from '../domain/aiSessionTitle';
+import type { AIMidTurnDeliveryMode } from '../domain/aiMidTurnDelivery';
 
 // -------------------------------------------------------------------
 // Props
@@ -95,6 +96,8 @@ export interface AIChatSidePanelProps {
   setAgentProvider: (agentId: string, providerId: string) => void;
   agentThinkingMap: Record<string, string>;
   setAgentThinking: (agentId: string, thinkingLevel: string) => void;
+  agentMidTurnDeliveryMap?: Record<string, AIMidTurnDeliveryMode>;
+  setAgentMidTurnDeliveryMode?: (agentId: string, mode: AIMidTurnDeliveryMode) => void;
   updateProvider?: (id: string, updates: Partial<ProviderConfig>) => void;
 
   // Safety
