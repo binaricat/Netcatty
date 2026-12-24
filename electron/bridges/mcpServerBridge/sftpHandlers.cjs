@@ -1,6 +1,51 @@
 /* eslint-disable no-undef */
 function createSftpHandlerApi(ctx) {
   with (ctx) {
+    const activeTransfers = new Map();
+
+    function getTransferKey(params, direction) {
+      return JSON.stringify([params.sessionId, direction, params.localPath, params.remotePath]);
+    }
+
+    function transferInProgress(transferId) {
+      return {
+        ok: false, code: "TRANSFER_IN_PROGRESS", inProgress: true, transferId,
+        error: `Transfer already in progress (transferId: ${transferId})`,
+      };
+    }
+
+    function remainingSftpTimeout(timeoutMs, deadline, operationName) {
+      if (!timeoutMs) return 0;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error(`${operationName} timed out after ${timeoutMs}ms`);
+      return remaining;
+    }
+
+    // Only the initial handle open is eligible: never wrap a dispatched action.
+    async function openSftpWithResetRetry(open, isSessionUnchanged, checkActive, options, deadline) {
+      options.beforeExecute?.();
+      checkActive();
+      try {
+        return await open(options.timeoutMs);
+      } catch (error) {
+        const message = error?.message || String(error);
+        if ((error?.code !== "ECONNRESET" && !message.includes("ECONNRESET"))
+          || /cancel|timeout|timed out|session not found|permission|auth/i.test(message)
+          || !isSessionUnchanged()) throw error;
+        options.beforeExecute?.();
+        checkActive();
+        if (!isSessionUnchanged()) throw error;
+        return open(remainingSftpTimeout(options.timeoutMs, deadline, options.operationName));
+      }
+    }
+
+    function getWorkerSessionIdentity(manager, sessionId) {
+      if (!manager?.hasOpenSession?.(sessionId)) return null;
+      // Reuse the manager's existing epoch/generation authority snapshot. A
+      // presence or host-id check alone cannot detect reconnects under one id.
+      return manager.getPluginSessionBinding?.(sessionId, manager.getSessionWebContentsId?.(sessionId)) || null;
+    }
+
     function getSessionSftpEncodingStateKey(chatSessionId, sessionId) {
       if (!chatSessionId || !sessionId) return null;
       return `chat:${chatSessionId}:session:${sessionId}`;
@@ -31,7 +76,7 @@ function createSftpHandlerApi(ctx) {
       return !mainSessions?.get?.(params.sessionId);
     }
 
-    function waitForWorkerSftpRequest(requestPromise, options = {}) {
+    function waitForSftpRequest(requestPromise, options = {}) {
       const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
         ? options.timeoutMs
         : 0;
@@ -53,7 +98,7 @@ function createSftpHandlerApi(ctx) {
       if (!manager?.request) {
         return Promise.reject(new Error("Terminal worker is unavailable"));
       }
-      return waitForWorkerSftpRequest(manager.request(channel, payload, {}), options);
+      return waitForSftpRequest(manager.request(channel, payload, {}), options);
     }
 
     async function withWorkerSessionBackedSftp(params, workerChannel, options = {}) {
@@ -62,6 +107,7 @@ function createSftpHandlerApi(ctx) {
       const encodingStateKey = getSessionSftpEncodingStateKey(chatSessionId, params.sessionId);
       const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 0;
       const operationName = options.operationName || "SFTP operation";
+      const deadline = timeoutMs ? Date.now() + timeoutMs : 0;
       let sftpId = null;
       let pendingOpenPromise = null;
       let boundedOpenPromise = null;
@@ -100,31 +146,47 @@ function createSftpHandlerApi(ctx) {
 
       try {
         const manager = getWorkerManager();
-        options.beforeExecute?.();
-        pendingOpenPromise = manager.request("netcatty:sftp:openForSession", {
-          sessionId: params.sessionId,
-          encodingStateKey,
-          timeoutMs,
-        }, {});
-        boundedOpenPromise = waitForWorkerSftpRequest(pendingOpenPromise, { timeoutMs, operationName });
-        void pendingOpenPromise.then((lateOpened) => {
-          if (!sftpId) sftpId = lateOpened?.sftpId || null;
-          if (closeRequested) return closeKnownSftpHandle();
-          return undefined;
-        }).catch(() => {
-          // The bounded request reports open failures to the active operation.
-        });
-        const opened = await boundedOpenPromise;
+        const identity = getWorkerSessionIdentity(manager, params.sessionId);
+        let openAttempts = 0;
+        const checkActive = () => {
+          if (cancellationError) throw cancellationError;
+          remainingSftpTimeout(timeoutMs, deadline, operationName);
+        };
+        const isSessionUnchanged = () => {
+          const current = getWorkerSessionIdentity(manager, params.sessionId);
+          return identity && current && getWorkerManager() === manager
+            && !getMainSessions()?.get?.(params.sessionId)
+            && current.epoch === identity.epoch && current.generation === identity.generation;
+        };
+        const opened = await openSftpWithResetRetry((openTimeoutMs) => {
+          openAttempts++;
+          pendingOpenPromise = manager.request("netcatty:sftp:openForSession", {
+            sessionId: params.sessionId,
+            encodingStateKey,
+            timeoutMs: openTimeoutMs,
+          }, {});
+          boundedOpenPromise = waitForSftpRequest(pendingOpenPromise, { timeoutMs: openTimeoutMs, operationName });
+          void pendingOpenPromise.then((lateOpened) => {
+            if (!sftpId) sftpId = lateOpened?.sftpId || null;
+            if (closeRequested) return closeKnownSftpHandle();
+            return undefined;
+          }).catch(() => {
+            // The bounded request reports open failures to the active operation.
+          });
+          return boundedOpenPromise;
+        }, isSessionUnchanged, checkActive, { ...options, timeoutMs, operationName }, deadline);
         sftpId = opened?.sftpId;
         if (!sftpId) throw new Error("Failed to open session-backed SFTP handle");
-        if (cancellationError) throw cancellationError;
+        options.beforeExecute?.();
+        checkActive();
+        const requestTimeoutMs = openAttempts > 1 ? remainingSftpTimeout(timeoutMs, deadline, operationName) : timeoutMs;
 
         const { abortSignal: _abortSignal, ...workerParams } = params || {};
         const workerPayload = options.buildWorkerPayload
           ? options.buildWorkerPayload(workerParams, sftpId)
-          : { ...workerParams, sftpId, timeoutMs };
-        options.beforeExecute?.();
-        const value = await requestWorkerSftp(workerChannel, workerPayload, { timeoutMs, operationName });
+          : { ...workerParams, sftpId, timeoutMs: requestTimeoutMs };
+        if (openAttempts > 1 && !isSessionUnchanged()) throw new Error("Session changed during SFTP open");
+        const value = await requestWorkerSftp(workerChannel, workerPayload, { timeoutMs: requestTimeoutMs, operationName });
         if (cancellationError) throw cancellationError;
         return value;
       } finally {
@@ -149,6 +211,7 @@ function createSftpHandlerApi(ctx) {
         ? options.cancelCleanupGraceMs
         : 1000;
       const operationName = options.operationName || "SFTP operation";
+      const deadline = timeoutMs ? Date.now() + timeoutMs : 0;
       const abortController = new AbortController();
       let sftpId = null;
       let timeoutId = null;
@@ -204,13 +267,32 @@ function createSftpHandlerApi(ctx) {
           }, timeoutMs);
         }
     
-        options.beforeExecute?.();
-        const opened = await sftpBridge.openSftpForSession(null, {
-          sessionId: params.sessionId,
-          encodingStateKey,
-          abortSignal: abortController.signal,
-          timeoutMs,
-        });
+        const session = getMainSessions()?.get?.(params.sessionId);
+        let openAttempts = 0;
+        const isSessionUnchanged = () => session && getMainSessions()?.get?.(params.sessionId) === session;
+        const checkActive = () => {
+          if (timeoutError) throw timeoutError;
+          if (cancellationError) throw cancellationError;
+          remainingSftpTimeout(timeoutMs, deadline, operationName);
+        };
+        const opened = await openSftpWithResetRetry((openTimeoutMs) => {
+          openAttempts++;
+          const pendingOpen = sftpBridge.openSftpForSession(null, {
+            sessionId: params.sessionId,
+            encodingStateKey,
+            abortSignal: abortController.signal,
+            timeoutMs: openTimeoutMs,
+          });
+          if (openAttempts === 1) return pendingOpen;
+          // Bound the retry even if opening ignores abort, and release a handle
+          // that arrives after the original deadline or cancellation cleanup.
+          void pendingOpen.then((lateOpened) => {
+            if (!closeRequested) return;
+            sftpId = lateOpened?.sftpId || null;
+            return closeSftpHandle();
+          }).catch(() => {});
+          return waitForSftpRequest(pendingOpen, { timeoutMs: openTimeoutMs, operationName });
+        }, isSessionUnchanged, checkActive, { ...options, timeoutMs, operationName }, deadline);
         sftpId = opened?.sftpId;
         if (!sftpId) throw new Error("Failed to open session-backed SFTP handle");
         if (timeoutError) {
@@ -228,6 +310,11 @@ function createSftpHandlerApi(ctx) {
         };
         const value = await Promise.resolve().then(() => {
           options.beforeExecute?.();
+          checkActive();
+          if (openAttempts > 1) {
+            if (!isSessionUnchanged()) throw new Error("Session changed during SFTP open");
+            payload.timeoutMs = remainingSftpTimeout(timeoutMs, deadline, operationName);
+          }
           return action(payload);
         });
         if (timeoutError) {
@@ -253,6 +340,7 @@ function createSftpHandlerApi(ctx) {
           forceCloseTimer = null;
         }
         try {
+          closeRequested = true;
           await closeSftpHandle();
         } catch {
           // Ignore close failures for one-off internal SFTP handles.
@@ -325,15 +413,19 @@ function createSftpHandlerApi(ctx) {
       if (!params?.remotePath || !params?.localPath) {
         throw new Error("remotePath and localPath are required");
       }
+      const transferKey = getTransferKey(params, "download");
+      const existingTransferId = activeTransfers.get(transferKey);
+      if (existingTransferId) return transferInProgress(existingTransferId);
       const transferId = createTransferId();
-      const sourceHostId = getStableTransferHostId(params);
-      reportTransferEvent({
-        type: "queued", transferId, origin: "agent", background: true,
-        direction: "download", sourcePath: params.remotePath, targetPath: params.localPath,
-        sessionId: params.sessionId, startedAt: Date.now(),
-        sourceHostId,
-      });
+      activeTransfers.set(transferKey, transferId);
       try {
+        const sourceHostId = getStableTransferHostId(params);
+        reportTransferEvent({
+          type: "queued", transferId, origin: "agent", background: true,
+          direction: "download", sourcePath: params.remotePath, targetPath: params.localPath,
+          sessionId: params.sessionId, startedAt: Date.now(),
+          sourceHostId,
+        });
         let cancellationReported = false;
         const sender = {
           send(channel, payload) {
@@ -409,6 +501,8 @@ function createSftpHandlerApi(ctx) {
       } catch (error) {
         reportTransferEvent({ type: "failed", transferId, endedAt: Date.now(), error: error?.message || String(error) });
         throw error;
+      } finally {
+        activeTransfers.delete(transferKey);
       }
     }
     
@@ -416,15 +510,19 @@ function createSftpHandlerApi(ctx) {
       if (!params?.remotePath || !params?.localPath) {
         throw new Error("remotePath and localPath are required");
       }
+      const transferKey = getTransferKey(params, "upload");
+      const existingTransferId = activeTransfers.get(transferKey);
+      if (existingTransferId) return transferInProgress(existingTransferId);
       const transferId = createTransferId();
-      const targetHostId = getStableTransferHostId(params);
-      reportTransferEvent({
-        type: "queued", transferId, origin: "agent", background: true,
-        direction: "upload", sourcePath: params.localPath, targetPath: params.remotePath,
-        sessionId: params.sessionId, startedAt: Date.now(),
-        targetHostId,
-      });
+      activeTransfers.set(transferKey, transferId);
       try {
+        const targetHostId = getStableTransferHostId(params);
+        reportTransferEvent({
+          type: "queued", transferId, origin: "agent", background: true,
+          direction: "upload", sourcePath: params.localPath, targetPath: params.remotePath,
+          sessionId: params.sessionId, startedAt: Date.now(),
+          targetHostId,
+        });
         let cancellationReported = false;
         const sender = {
           send(channel, payload) {
@@ -498,6 +596,8 @@ function createSftpHandlerApi(ctx) {
       } catch (error) {
         reportTransferEvent({ type: "failed", transferId, endedAt: Date.now(), error: error?.message || String(error) });
         throw error;
+      } finally {
+        activeTransfers.delete(transferKey);
       }
     }
     
