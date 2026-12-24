@@ -4,6 +4,8 @@ export interface MountedDiskUsage {
   mountPoint: string;
   used: number;
   total: number;
+  available?: number;
+  percent?: number;
 }
 
 export interface AggregatedDiskUsage {
@@ -87,7 +89,10 @@ export function isNetworkOrFuseFilesystemType(filesystemType: string | undefined
 export function aggregateMountedDiskUsage(
   disks: readonly MountedDiskUsage[],
 ): AggregatedDiskUsage | null {
-  const capacityGroups = new Map<string, { used: number; total: number }>();
+  const capacityGroups = new Map<
+    string,
+    { used: number; total: number; available?: number; percent?: number }
+  >();
 
   for (const disk of disks) {
     if (!Number.isFinite(disk.used) || !Number.isFinite(disk.total)) continue;
@@ -98,25 +103,72 @@ export function aggregateMountedDiskUsage(
       ? isNetworkOrFuseFilesystemType(filesystemType)
       : isNetworkOrFuseCapacityKey(disk.capacityKey)) continue;
     const identity = disk.capacityKey?.trim() || `mount:${disk.mountPoint}`;
+    const diskAvailable =
+      typeof disk.available === "number" && Number.isFinite(disk.available) && disk.available >= 0
+        ? disk.available
+        : undefined;
+    const diskPercent =
+      typeof disk.percent === "number" && Number.isFinite(disk.percent)
+        ? disk.percent
+        : undefined;
     const existing = capacityGroups.get(identity);
-    capacityGroups.set(identity, {
-      used: Math.max(existing?.used ?? 0, disk.used),
-      total: Math.max(existing?.total ?? 0, disk.total),
-    });
+    if (!existing) {
+      capacityGroups.set(identity, {
+        used: disk.used,
+        total: disk.total,
+        available: diskAvailable,
+        percent: diskPercent,
+      });
+    } else if (disk.used > existing.used) {
+      capacityGroups.set(identity, {
+        used: disk.used,
+        total: Math.max(existing.total, disk.total),
+        available: diskAvailable,
+        percent: diskPercent,
+      });
+    } else if (disk.used === existing.used) {
+      capacityGroups.set(identity, {
+        used: existing.used,
+        total: Math.max(existing.total, disk.total),
+        available: existing.available ?? diskAvailable,
+        percent: existing.percent ?? diskPercent,
+      });
+    } else {
+      capacityGroups.set(identity, {
+        used: existing.used,
+        total: Math.max(existing.total, disk.total),
+        available: existing.available,
+        percent: existing.percent,
+      });
+    }
   }
 
   let used = 0;
   let total = 0;
+  let effectiveDenominator = 0;
   for (const group of capacityGroups.values()) {
     used += group.used;
     total += group.total;
+    const groupDenominator =
+      group.available !== undefined && group.used + group.available > 0
+        ? group.used + group.available
+        : group.total;
+    effectiveDenominator += groupDenominator;
   }
 
   if (total <= 0) return null;
 
+  let rawPercent = (used / effectiveDenominator) * 100;
+  if (capacityGroups.size === 1) {
+    const [onlyGroup] = capacityGroups.values();
+    if (onlyGroup.percent !== undefined) {
+      rawPercent = onlyGroup.percent;
+    }
+  }
+
   return {
     used,
     total,
-    percent: Math.max(0, Math.min(100, (used / total) * 100)),
+    percent: Math.max(0, Math.min(100, rawPercent)),
   };
 }

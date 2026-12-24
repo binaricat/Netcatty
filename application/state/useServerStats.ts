@@ -9,6 +9,7 @@ export interface DiskInfo {
   mountPoint: string;
   used: number;               // Used in GB
   total: number;              // Total in GB
+  available?: number;         // Available in GB (excluding reserved blocks)
   percent: number;            // Usage percentage
 }
 

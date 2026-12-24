@@ -351,6 +351,7 @@ declare global {
           mountPoint: string;
           used: number;               // Used in GB
           total: number;              // Total in GB
+          available?: number;         // Available in GB
           percent: number;            // Usage percentage
           filesystemType?: string;    // Filesystem type reported by df
         }>;
