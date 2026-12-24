@@ -36,6 +36,64 @@ test('plugin surface forwards its own input and contains malformed updates and r
     assert.equal(events.length, 2);
     await act(async () => { root.render(<PluginRemoteSurface tree={tree} css="@import 'https://bad.example/x';" onEvent={() => {}} />); });
     assert.equal(document.querySelector('[role=alert]')?.textContent, 'Unable to display plugin view.');
+    const { registerTerminalFileDropTarget } = await import('../../application/state/terminalFileDrop');
+    const dropped: unknown[][] = [];
+    const authorizeFileDrop = async () => {};
+    const removeTerminal = registerTerminalFileDropTarget('session-1', {
+      drop: (...args) => dropped.push(args),
+    });
+    const dropTree = { children: ['session-1', 'closed-session'].map((id) => (
+      { id, type: 1, element: 'div', attributes: { id, 'data-plugin-file-drop': id }, children: [
+        { id: `${id}-in`, type: 1, element: 'p', attributes: {}, children: [] },
+        { id: `${id}-grid`, type: 1, element: 'div', attributes: { 'data-plugin-widget': 'data-grid', 'data-plugin-widget-props': '{"columns":[],"rows":[]}' }, children: [] },
+      ] })) };
+    const renderDrop = (authorize?: () => Promise<void>) => act(async () => {
+      root.render(<PluginRemoteSurface tree={dropTree} css="" onEvent={(event) => events.push(event)} authorizeFileDrop={authorize} />);
+    });
+    const area = (id: string) => captured!.querySelector(`#${id}`)!;
+    const drag = (target: Element, type: string, types = ['Files']) => {
+      const event = new dom.window.Event(type, { bubbles: true, cancelable: true, composed: true });
+      const dataTransfer = { types, dropEffect: 'none' };
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      target.dispatchEvent(event);
+      return { dataTransfer, accepted: event.defaultPrevented };
+    };
+    const isActive = () => area('session-1').hasAttribute('data-plugin-file-drop-active');
+    await renderDrop();
+    const inside = area('session-1').querySelector('p')!;
+    assert.equal(drag(inside, 'drop').accepted, false, 'needs a way to check the permission');
+    await renderDrop(authorizeFileDrop);
+    const eventsBeforeDrop = events.length;
+    assert.equal(area('session-1').hasAttribute('data-plugin-file-drop-ready'), true);
+    assert.equal(drag(inside, 'dragover', ['text/plain']).accepted, false);
+    assert.equal(drag(area('closed-session'), 'dragover').accepted, false);
+    assert.equal(drag(inside, 'dragover').dataTransfer.dropEffect, 'copy');
+    assert.equal(isActive(), true);
+
+    // Host widgets live outside the shadow root and are slotted into the area.
+    const widget = document.querySelector('[data-plugin-widget-node="session-1-grid"]')!;
+    drag(widget, 'dragenter'); drag(inside, 'dragleave');
+    assert.equal(isActive(), true, 'moving inside the area keeps it active');
+    assert.equal(drag(widget, 'drop').accepted, true);
+    assert.equal(isActive(), false);
+    drag(inside, 'dragover'); drag(inside, 'dragleave');
+    assert.equal(isActive(), false);
+
+    const image = document.getElementById('host')!;
+    drag(image, 'dragstart');
+    assert.equal(drag(inside, 'drop').accepted, false, 'an image of the page is not a file');
+    drag(image, 'mousemove');
+    assert.equal(drag(inside, 'dragover').accepted, true, 'a drag that never ended is forgotten');
+    drag(inside, 'dragleave');
+    image.addEventListener('dragstart', (event) => event.preventDefault(), { once: true });
+    drag(image, 'dragstart');
+    const drop = drag(inside, 'drop');
+    assert.equal(drag(area('closed-session'), 'drop').accepted, false);
+    assert.equal(dropped.length, 2);
+    assert.deepEqual(dropped[1], [drop.dataTransfer, authorizeFileDrop]);
+    assert.equal(events.length, eventsBeforeDrop, 'the plugin is not told about dropped files');
+    removeTerminal();
+    await act(async () => { root.render(<p />); });
     const optionA = { id: 'a', type: 1, element: 'option', attributes: { selected: '' }, children: [{ id: 'at', type: 3, data: '  First\n option  ' }] };
     const optionB = { id: 'b', type: 1, element: 'option', attributes: {}, children: [{ id: 'bt', type: 3, data: 'Second' }] };
     const controls = { children: [

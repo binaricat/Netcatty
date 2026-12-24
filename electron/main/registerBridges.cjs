@@ -343,6 +343,7 @@ function createBridgeRegistrar(context) {
           isAppLocked: () => getAppLockController?.()?.getRuntimeState?.()?.locked !== false,
           subscribeAppLock: (listener) => getAppLockController?.()?.subscribe?.(listener),
           getLocale: () => getWindowManager().getCurrentLanguage?.() ?? "en",
+          focusWindow: (window) => getWindowManager().restoreWindowInputFocus(window),
           onRuntimeFailure: ({ kind, pluginId, pluginVersion, runtimeId, runtimeKind, crashCount, quarantined, error }) => {
             crashLogBridge.captureError("plugin-runtime", error ?? new Error(`Plugin runtime failure (${kind})`), {
               kind,

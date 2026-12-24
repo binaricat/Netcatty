@@ -331,6 +331,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   isPaneMagnified,
   isFocused,
   isFocusedPane,
+  isCoveredByMagnification,
   fontFamilyId,
   fontSize,
   terminalTheme,
@@ -4505,6 +4506,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     t,
     terminalBackend,
     isSensitiveInput: () => passwordPromptActiveRef.current,
+    isVisible: isVisible && !isCoveredByMagnification,
     termRef,
   });
 

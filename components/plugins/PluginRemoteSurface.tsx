@@ -7,6 +7,7 @@ import { matchWorkbenchShortcut } from './primitives/shortcuts';
 import type { PluginSplitPaneWidgetProps } from './primitives/types';
 import { createPortal } from 'react-dom';
 import { isValidatedPluginRemoteTree } from '../../application/state/pluginRemoteTree';
+import { getTerminalFileDropTarget } from '../../application/state/terminalFileDrop';
 import { validatePluginRemoteTree } from '@/domain/pluginRemoteTreePolicy.cjs';
 import { validatePluginStylesheet } from '@/domain/pluginViewStylePolicy.cjs';
 
@@ -34,6 +35,9 @@ const SURFACE_EVENTS = [
   'scroll',
 ] as const;
 const SURFACE_EVENT_SET = new Set<string>(SURFACE_EVENTS);
+// Its value is the terminal session that gets the files. The plugin itself never sees them.
+const FILE_DROP_ATTRIBUTE = 'data-plugin-file-drop';
+const FILE_DROP_ACTIVE_ATTRIBUTE = 'data-plugin-file-drop-active';
 const SLOTTED_WIDGET_KINDS = new Set<string>(['code-editor', 'data-grid', 'er-canvas', 'metric-chart', 'bi-chart']);
 
 const ATTRIBUTE_NAMES: Record<string, string> = { class: 'className', for: 'htmlFor', readonly: 'readOnly', tabindex: 'tabIndex', maxlength: 'maxLength', minlength: 'minLength', colspan: 'colSpan', rowspan: 'rowSpan', autocomplete: 'autoComplete' };
@@ -45,6 +49,7 @@ const SurfaceContext = createContext<{
   onEvent(event: PluginSurfaceEvent): void;
   depth: number;
   shadowHost: HTMLDivElement | null;
+  authorizeFileDrop?(): Promise<void>;
 }>({ css: '', onEvent: () => {}, depth: 0, shadowHost: null });
 
 function remoteText(nodes: RemoteNode[]): string {
@@ -67,6 +72,8 @@ function buildRemoteElementProps(node: RemoteElementNode): Record<string, unknow
     if (name === 'style') { inlineStyle = value; continue; }
     if (name === 'data-netcatty-remote-node') continue;
     props[ATTRIBUTE_NAMES[name] ?? name] = BOOLEAN_ATTRIBUTES.has(name) ? true : value;
+    // Lets the plugin's CSS show its drop hint only in versions that support it
+    if (name === FILE_DROP_ATTRIBUTE) props['data-plugin-file-drop-ready'] = '';
   }
   // The policy validated this declaration list before this component rendered.
   props.ref = (el: HTMLElement | null) => { if (el) { if (inlineStyle === undefined) el.removeAttribute('style'); else el.setAttribute('style', inlineStyle); } };
@@ -95,6 +102,7 @@ const RemotePopoverElement = memo(function RemotePopoverElement({ node, settled 
         onEvent={surface.onEvent}
         settled={settled}
         loadImage={loadImage}
+        authorizeFileDrop={surface.authorizeFileDrop}
         depth={surface.depth + 1}
       />
     </PluginViewPopover>
@@ -500,7 +508,7 @@ type ActivePointerGesture = {
 };
 
 /** Host-owned DOM, kept inside a closed shadow root and a clipped stacking context. */
-export function PluginRemoteSurface({ tree, css, onEvent, settled = true, loadImage, depth = 0 }: { depth?: number; tree: unknown; css: string; settled?: boolean; loadImage?(path: string): Promise<string>; onEvent(event: PluginSurfaceEvent): void }) {
+export function PluginRemoteSurface({ tree, css, onEvent, settled = true, loadImage, authorizeFileDrop, depth = 0 }: { depth?: number; authorizeFileDrop?(): Promise<void>; tree: unknown; css: string; settled?: boolean; loadImage?(path: string): Promise<string>; onEvent(event: PluginSurfaceEvent): void }) {
   const checkedTree = useMemo(() => {
     if (isValidatedPluginRemoteTree(tree)) return tree as { children: RemoteNode[] };
     try {
@@ -517,7 +525,7 @@ export function PluginRemoteSurface({ tree, css, onEvent, settled = true, loadIm
   return (
     <LazyLoadBoundary name="Plugin view" fallback={<p role="alert" className="p-4 text-sm text-destructive">Unable to display plugin view.</p>}>
       <ResourceLoader.Provider value={loadImage}>
-        <ValidatedPluginRemoteSurface tree={checkedTree} css={checkedCss} onEvent={onEvent} settled={settled} depth={depth} />
+        <ValidatedPluginRemoteSurface tree={checkedTree} css={checkedCss} onEvent={onEvent} settled={settled} depth={depth} authorizeFileDrop={authorizeFileDrop} />
       </ResourceLoader.Provider>
     </LazyLoadBoundary>
   );
@@ -531,7 +539,7 @@ const SHADOW_BASE_SCROLLBAR_CSS = [
   '*::-webkit-scrollbar-thumb:hover{background-color:hsl(var(--muted-foreground) / 0.45)}',
 ].join('');
 
-function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { settled: boolean; depth: number; tree: { children: RemoteNode[] }; css: string; onEvent(event: PluginSurfaceEvent): void }) {
+function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth, authorizeFileDrop }: { authorizeFileDrop?(): Promise<void>; settled: boolean; depth: number; tree: { children: RemoteNode[] }; css: string; onEvent(event: PluginSurfaceEvent): void }) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const onEventRef = useRef(onEvent); onEventRef.current = onEvent;
@@ -556,8 +564,8 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
   }, [settled]);
 
   const surfaceContextValue = useMemo(
-    () => ({ css, onEvent, depth, shadowHost }),
-    [css, onEvent, depth, shadowHost],
+    () => ({ css, onEvent, depth, shadowHost, authorizeFileDrop }),
+    [css, onEvent, depth, shadowHost, authorizeFileDrop],
   );
 
   useEffect(() => {
@@ -1050,6 +1058,75 @@ function ValidatedPluginRemoteSurface({ tree, css, onEvent, settled, depth }: { 
       for (const event of SURFACE_EVENTS) shadow.removeEventListener(event, listener, true);
     };
   }, [shadow, depth]);
+
+  useEffect(() => {
+    const view = shadow?.ownerDocument.defaultView;
+    if (!shadow || !view || !authorizeFileDrop) return;
+    let active: Element | null = null;
+    let lastEntered: EventTarget | null = null;
+    // Chromium also reports "Files" while an image of this page is dragged
+    let draggedFromPage = false;
+    const setActive = (next: Element | null) => {
+      if (next === active) return;
+      active?.removeAttribute(FILE_DROP_ACTIVE_ATTRIBUTE);
+      next?.setAttribute(FILE_DROP_ACTIVE_ATTRIBUTE, '');
+      active = next;
+    };
+    const findDrop = (event: DragEvent) => {
+      if (draggedFromPage || !event.dataTransfer?.types.includes('Files')) return null;
+      // The path also covers host widgets, which are slotted in from outside the shadow root
+      const area = event.composedPath().find((node): node is Element => (
+        node instanceof view.Element && shadow.contains(node) && node.hasAttribute(FILE_DROP_ATTRIBUTE)
+      ));
+      const target = area && getTerminalFileDropTarget(area.getAttribute(FILE_DROP_ATTRIBUTE)!);
+      return area && target ? { area, target } : null;
+    };
+    const accept = (event: DragEvent) => {
+      const found = findDrop(event);
+      if (found) {
+        event.preventDefault();
+        // Widgets such as the code editor would insert the file themselves
+        event.stopPropagation();
+      }
+      return found;
+    };
+    const onDragOver = (event: Event) => {
+      const drag = event as DragEvent;
+      lastEntered = drag.target;
+      const found = accept(drag);
+      setActive(found?.area ?? null);
+      if (found) drag.dataTransfer!.dropEffect = 'copy';
+    };
+    const onDragLeave = (event: Event) => {
+      // The next element is entered before this one is left
+      if (event.target === lastEntered) setActive(null);
+    };
+    const onDrop = (event: Event) => {
+      const found = accept(event as DragEvent);
+      setActive(null);
+      found?.target.drop((event as DragEvent).dataTransfer!, authorizeFileDrop);
+    };
+    // Runs last. A prevented dragstart is a native file drag, for example from the local SFTP pane.
+    const onPageDragStart = (event: Event) => { draggedFromPage = !event.defaultPrevented; };
+    const onPageDragEnd = () => { draggedFromPage = false; };
+    // There is no dragend if the dragged element was removed, but the mouse does not move during a drag.
+    const pageDragEndEvents = ['dragend', 'pointerdown', 'mousemove'];
+    shadow.addEventListener('dragenter', onDragOver, true);
+    shadow.addEventListener('dragover', onDragOver, true);
+    shadow.addEventListener('dragleave', onDragLeave, true);
+    shadow.addEventListener('drop', onDrop, true);
+    view.addEventListener('dragstart', onPageDragStart);
+    for (const type of pageDragEndEvents) view.addEventListener(type, onPageDragEnd, true);
+    return () => {
+      setActive(null);
+      shadow.removeEventListener('dragenter', onDragOver, true);
+      shadow.removeEventListener('dragover', onDragOver, true);
+      shadow.removeEventListener('dragleave', onDragLeave, true);
+      shadow.removeEventListener('drop', onDrop, true);
+      view.removeEventListener('dragstart', onPageDragStart);
+      for (const type of pageDragEndEvents) view.removeEventListener(type, onPageDragEnd, true);
+    };
+  }, [shadow, authorizeFileDrop]);
 
   const baseStyleElement = useMemo(() => <style>{SHADOW_BASE_SCROLLBAR_CSS}</style>, []);
   const pluginStyleElement = useMemo(() => <style>{css}</style>, [css]);

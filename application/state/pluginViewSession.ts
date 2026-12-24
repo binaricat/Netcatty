@@ -6,7 +6,7 @@ import type { HostDrawnViewEvent, SemanticNode } from '@netcatty/plugin-contract
 
 type NetcattyBridgeApi = NonNullable<ReturnType<typeof import('../../infrastructure/services/netcattyBridge').netcattyBridge.get>>;
 type Bridge = Pick<NetcattyBridgeApi, 'openHostDrawnPluginView' | 'closeHostDrawnPluginView' | 'onHostDrawnPluginViewUpdate' | 'onPluginViewClosed' | 'sendHostDrawnPluginViewEvent' | 'getPluginViewResource'>
-  & Partial<Pick<NetcattyBridgeApi, 'logDiagnostic'>>;
+  & Partial<Pick<NetcattyBridgeApi, 'logDiagnostic' | 'authorizePluginViewFileDrop'>>;
 export type PluginViewSnapshot = { semantic?: SemanticNode[]; tree: ReturnType<ReturnType<typeof createPluginRemoteTree>['snapshot']>; css: string; loading: boolean; error: boolean; settled: boolean };
 const empty = (): PluginViewSnapshot => ({ tree: { children: [] }, css: '', loading: true, error: false, settled: true });
 const EMPTY_FIRST_FRAME_GRACE_MS = 60;
@@ -152,6 +152,11 @@ export class PluginViewSessions {
       subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
       acquire: () => { clearTimeout(timer); users++; },
       release: () => { if (--users === 0 && !disposed) timer = setTimeout(() => dispose(), this.idleMs); },
+      authorizeFileDrop: async () => {
+        if (disposed || !bridge.authorizePluginViewFileDrop) throw new Error('Plugin view unavailable');
+        await bridge.authorizePluginViewFileDrop(id);
+        if (disposed) throw new Error('Plugin view closed');
+      },
       send: (event: HostDrawnViewEvent) => {
         if (disposed || users === 0) return;
         publish({ ...state, settled: false });

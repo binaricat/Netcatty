@@ -597,6 +597,7 @@ function createPluginHostService(options) {
           packageStore,
           permissionEngine,
           runtimePool: browserRuntimePool,
+          focusWindow: options.focusWindow,
           resources: new PluginViewResources({
             electron: options.electron,
             packageStore,

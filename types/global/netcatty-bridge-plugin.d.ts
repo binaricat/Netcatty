@@ -336,6 +336,8 @@ declare global {
     prewarmHostDrawnPluginView?(viewId: string): Promise<boolean>;
     closeHostDrawnPluginView?(instanceId: string): Promise<void>;
     sendHostDrawnPluginViewEvent?(instanceId: string, event: import('@netcatty/plugin-contract').HostDrawnViewEvent): Promise<void>;
+    /** Rejects unless the plugin may send input to terminals. May ask the user. */
+    authorizePluginViewFileDrop?(instanceId: string): Promise<void>;
     onHostDrawnPluginViewUpdate?(callback: (event: import('@netcatty/plugin-contract').HostDrawnViewMessage & { viewId: string; cssUnchanged?: boolean }) => void): () => void;
     onPluginContributionsChanged?(callback: (event: { reason: string; pluginId: string | null; revision: number }) => void): () => void;
     listPluginViewBadges?(): Promise<ReadonlyArray<NetcattyPluginViewBadge>>;

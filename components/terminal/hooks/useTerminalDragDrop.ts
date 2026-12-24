@@ -1,6 +1,6 @@
 import { Terminal as XTerm } from "@xterm/xterm";
 import type React from "react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { logger } from "../../../lib/logger";
 import {
@@ -14,6 +14,7 @@ import {
 } from "../../../lib/zmodemDragDrop";
 import { extractDropEntries, type DropEntry } from "../../../lib/sftpFileUtils";
 import type { Host, TerminalSession } from "../../../types";
+import { registerTerminalFileDropTarget } from "../../../application/state/terminalFileDrop";
 import { resolveSftpReuseSourceSessionId } from "../../../application/state/terminalConnectionReuse";
 import {
   resolveTerminalDropSftpHost,
@@ -59,6 +60,7 @@ interface UseTerminalDragDropOptions {
     ) => Promise<{ success: boolean; error?: string }>;
   };
   isSensitiveInput?: () => boolean;
+  isVisible: boolean;
   rzMissingFallbackTimeoutMs?: number;
   termRef: React.MutableRefObject<XTerm | null>;
 }
@@ -309,13 +311,23 @@ export async function handleRemoteTerminalDropEntries({
   }
 }
 
+interface TerminalFileDropGuard {
+  authorize(): Promise<void>;
+  /** Runs right before the files are sent and throws if the terminal is gone. */
+  assertAvailable(): void;
+}
+
 export async function handleTerminalFileDrop(
   dataTransfer: DataTransfer,
-  options: Omit<UseTerminalDragDropOptions, "status" | "t">,
+  options: Omit<UseTerminalDragDropOptions, "status" | "t" | "isVisible">,
+  guard?: TerminalFileDropGuard,
 ): Promise<void> {
+  // Read dataTransfer before the first await: it is empty once the drop event ends.
   if (options.isLocalConnection) {
     const { shellType, termRef, sessionRef, terminalBackend, isSensitiveInput, scrollToBottomAfterProgrammaticInput } = options;
     const paths = getLocalTerminalDropPaths(dataTransfer.files, shellType);
+    await guard?.authorize();
+    guard?.assertAvailable();
     if (paths.length && termRef.current && sessionRef.current) {
       const text = paths.join(" ");
       terminalBackend.writeToSession(sessionRef.current, text, { sensitive: isSensitiveInput?.() === true });
@@ -325,12 +337,16 @@ export async function handleTerminalFileDrop(
     return;
   }
 
-  const dropEntries = await extractDropEntries(dataTransfer);
+  // Reading a large folder takes time, so a refusal must not wait for it.
+  const [dropEntries] = await Promise.all([extractDropEntries(dataTransfer), guard?.authorize()]);
+  guard?.assertAvailable();
   await handleRemoteTerminalDropEntries({ ...options, dropEntries });
 }
 
 export function useTerminalDragDrop(options: UseTerminalDragDropOptions) {
-  const { status, t } = options;
+  const { isVisible, sessionId, status, t } = options;
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const dragCounterRef = useRef(0);
 
@@ -360,29 +376,56 @@ export function useTerminalDragDrop(options: UseTerminalDragDropOptions) {
     }
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current = 0;
-    setIsDraggingOver(false);
-
-    if (!e.dataTransfer.types.includes("Files")) {
-      return;
-    }
-
+  const dropFiles = async (dataTransfer: DataTransfer, guard?: TerminalFileDropGuard) => {
     if (status !== "connected") {
       toast.error(t("terminal.dragDrop.notConnected"), t("terminal.dragDrop.errorTitle"));
       return;
     }
 
     try {
-      await handleTerminalFileDrop(e.dataTransfer, options);
+      await handleTerminalFileDrop(dataTransfer, options, guard);
     } catch (error) {
       logger.error("Failed to handle file drop", error);
       const message = resolveTerminalDropErrorMessage(error, t);
       toast.error(message, t("terminal.dragDrop.errorTitle"));
     }
   };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDraggingOver(false);
+
+    if (e.dataTransfer.types.includes("Files")) {
+      await dropFiles(e.dataTransfer);
+    }
+  };
+
+  const dropFilesRef = useRef(dropFiles);
+  dropFilesRef.current = dropFiles;
+  useEffect(() => {
+    // The SFTP fallback opens in the active tab, and the user must see where the files go.
+    if (!isVisible) return;
+    let registered = true;
+    const unregister = registerTerminalFileDropTarget(sessionId, {
+      drop: (dataTransfer, authorize) => {
+        void dropFilesRef.current(dataTransfer, {
+          authorize,
+          assertAvailable: () => {
+            if (!registered || statusRef.current !== "connected") {
+              throw new Error("The terminal is no longer available for the dropped files");
+            }
+          },
+        });
+      },
+    });
+    // Also runs when the terminal is hidden, closed or moved to another window
+    return () => {
+      registered = false;
+      unregister();
+    };
+  }, [isVisible, sessionId]);
 
   return {
     handleDragEnter,

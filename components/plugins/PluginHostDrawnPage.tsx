@@ -9,6 +9,8 @@ import { PluginRemoteSurface } from './PluginRemoteSurface';
 
 export type PluginHostDrawnPageProps = Parameters<typeof useHostDrawnPluginView>[0] & {
   loadingLabel: string;
+  /** Leaves the side column out of the loading placeholder. */
+  singlePane?: boolean;
   pluginId: string;
 };
 
@@ -42,7 +44,7 @@ function PluginHostDrawnPageSession({
   const view = useHostDrawnPluginView(props);
   if (!view.visible) return null;
   const slotName = props.slot.split(':')[0];
-  if (view.loading) return <PluginViewLoadingSurface slot={slotName} loadingLabel={props.loadingLabel} />;
+  if (view.loading) return <PluginViewLoadingSurface slot={slotName} loadingLabel={props.loadingLabel} singlePane={props.singlePane} />;
   if (view.error) {
     return (
       <div
@@ -62,7 +64,7 @@ function PluginHostDrawnPageSession({
   const fullBleed = hasFullBleedChrome(view.tree);
   return <div className="relative isolate h-full min-h-0 w-full flex-1" data-plugin-view-slot={slotName} data-plugin-chrome={fullBleed ? 'full-bleed' : undefined}>
     {view.semantic ? <SemanticSurfaceRenderer key={`${props.viewId}:${props.version}:${props.slot}`} nodes={view.semantic} settled={view.settled} loadImage={view.loadImage} onEvent={view.sendEvent} />
-      : <PluginRemoteSurface key={`${props.viewId}:${props.version}:${props.slot}`} tree={view.tree} css={view.css} settled={view.settled} loadImage={view.loadImage} onEvent={view.sendEvent} />}
+      : <PluginRemoteSurface key={`${props.viewId}:${props.version}:${props.slot}`} tree={view.tree} css={view.css} settled={view.settled} loadImage={view.loadImage} onEvent={view.sendEvent} authorizeFileDrop={view.authorizeFileDrop} />}
     {!fullBleed && (
       <div className="absolute right-3 top-3 z-10" data-plugin-settings-entry="">
         <PluginSettingsEntry key={`${props.pluginId}:${props.version}`} pluginId={props.pluginId} />

@@ -85,6 +85,41 @@ test("local folder drop writes only the selected path without accessing the dire
   assert.deepEqual(writes, [path]);
 });
 
+for (const isLocalConnection of [true, false]) {
+  test(`a refused or outdated plugin drop sends nothing to a ${isLocalConnection ? "local" : "remote"} terminal`, async () => {
+    const sent: unknown[] = [];
+    const transfer = {
+      files: [{ path: "/tmp/secret.txt", name: "secret.txt" }],
+      items: [],
+    } as unknown as DataTransfer;
+    const options: Parameters<typeof handleTerminalFileDrop>[1] = {
+      host: isLocalConnection ? { ...host, protocol: "local" } : host,
+      isLocalConnection,
+      shellType: "posix",
+      resolveSftpInitialPath: async () => "/tmp",
+      onOpenSftp: () => { sent.push("sftp"); },
+      scrollToBottomAfterProgrammaticInput: () => {},
+      sessionId: "s",
+      sessionRef: { current: "s" },
+      terminalBackend: {
+        writeToSession: (_id, data) => { sent.push(data); },
+        startZmodemDragDropUpload: async (...args) => { sent.push(args); return { success: true }; },
+      },
+      termRef: { current: { focus() {} } as Terminal },
+    };
+    const available = { authorize: async () => {}, assertAvailable: () => {} };
+    await assert.rejects(handleTerminalFileDrop(transfer, options, {
+      ...available, authorize: async () => { throw new Error("denied"); },
+    }), /denied/);
+    let authorized = false;
+    await assert.rejects(handleTerminalFileDrop(transfer, options, {
+      authorize: async () => { authorized = true; },
+      assertAvailable: () => { assert.equal(authorized, true); throw new Error("closed"); },
+    }), /closed/);
+    assert.deepEqual(sent, []);
+  });
+}
+
 test("remote SSH terminal drop triggers ZMODEM drag-drop upload", async () => {
   let uploadedFiles: unknown;
   let uploadedSessionId: string | undefined;
