@@ -6,6 +6,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 interface ChatMessageQueueBarProps {
   items: readonly QueuedChatMessage[];
   isStreaming: boolean;
+  isSending?: boolean;
   isPaused: boolean;
   onEditItem: (messageId: string) => void;
   onRemoveItem: (messageId: string) => void;
@@ -18,6 +19,7 @@ interface ChatMessageQueueBarProps {
 export const ChatMessageQueueBar: React.FC<ChatMessageQueueBarProps> = ({
   items,
   isStreaming,
+  isSending = false,
   isPaused,
   onEditItem,
   onRemoveItem,
@@ -49,8 +51,9 @@ export const ChatMessageQueueBar: React.FC<ChatMessageQueueBarProps> = ({
               <TooltipTrigger asChild>
                 <button
                   type="button"
+                  disabled={isSending}
                   onClick={onSendNextNow}
-                  className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+                  className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-45 disabled:pointer-events-none"
                   aria-label={t('ai.midTurn.queueSendNext')}
                 >
                   <Play size={10} aria-hidden="true" />

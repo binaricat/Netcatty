@@ -3,6 +3,7 @@ import {
   clearQueuedMessages,
   demotePendingSteerMessages,
   enqueueQueuedMessage,
+  prependQueuedMessage,
   removeQueuedMessage,
   shiftQueuedMessage,
   takePendingSteerMessages,
@@ -47,6 +48,12 @@ export function getSessionQueuedMessages(sessionId: string | null | undefined): 
   return storeState.queuesBySession[sessionId] ?? EMPTY_QUEUE;
 }
 
+/** 读取指定会话的队首待发送消息但不出队 */
+export function peekSessionQueuedMessage(sessionId: string | null | undefined): QueuedChatMessage | undefined {
+  if (!sessionId) return undefined;
+  return storeState.queuesBySession[sessionId]?.[0];
+}
+
 export function isSessionQueueAutoSendPaused(sessionId: string | null | undefined): boolean {
   if (!sessionId) return false;
   return storeState.pausedAutoSendSessions.has(sessionId);
@@ -54,6 +61,17 @@ export function isSessionQueueAutoSendPaused(sessionId: string | null | undefine
 
 export function enqueueSessionMessage(message: QueuedChatMessage): void {
   const nextQueues = enqueueQueuedMessage(storeState.queuesBySession, message);
+  storeState = {
+    ...storeState,
+    queuesBySession: nextQueues,
+  };
+  emitChange();
+}
+
+/** 将未成功消费的队列消息无损放回队首 */
+export function prependSessionQueuedMessage(message: QueuedChatMessage): void {
+  const nextQueues = prependQueuedMessage(storeState.queuesBySession, message);
+  if (nextQueues === storeState.queuesBySession) return;
   storeState = {
     ...storeState,
     queuesBySession: nextQueues,

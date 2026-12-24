@@ -46,6 +46,15 @@ interface ActiveTurn {
   scope?: AISessionScope;
 }
 
+export interface TurnSettledEvent {
+  chatSessionId: string;
+  turnId: string;
+  backend: AgentBackend;
+  reason: TurnResult['reason'];
+}
+
+export type TurnSettledListener = (event: TurnSettledEvent) => void;
+
 export interface AgentRuntimeOptions {
   drivers: TurnDriver[];
   traceStore?: typeof globalTraceStore;
@@ -55,6 +64,7 @@ export interface AgentRuntimeOptions {
 export class AgentRuntime {
   private readonly drivers = new Map<AgentBackend, TurnDriver>();
   private readonly listeners = new Set<AgentEventListener>();
+  private readonly turnSettledListeners = new Set<TurnSettledListener>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly activeTurnPromises = new Map<string, Promise<TurnResult>>();
   private readonly toolOutputStore = new ToolOutputStore();
@@ -114,6 +124,14 @@ export class AgentRuntime {
     };
   }
 
+  /** 订阅任意 turn 彻底结束并释放 activeTurnPromises 后的生命周期事件（覆盖普通对话与 /compact 等） */
+  subscribeTurnSettled(listener: TurnSettledListener): () => void {
+    this.turnSettledListeners.add(listener);
+    return () => {
+      this.turnSettledListeners.delete(listener);
+    };
+  }
+
   async runTurn(input: TurnInput): Promise<TurnResult> {
     const driver = this.drivers.get(input.backend);
     if (!driver) {
@@ -127,19 +145,35 @@ export class AgentRuntime {
       throw error;
     }
 
-    const turnPromise = this.runTurnInternal(input, driver);
+    const turnId = nextTurnId();
+    const turnPromise = this.runTurnInternal(input, driver, turnId);
     this.activeTurnPromises.set(chatSessionId, turnPromise);
+    let settledReason: TurnResult['reason'] = 'error';
     try {
-      return await turnPromise;
+      const result = await turnPromise;
+      settledReason = result.reason;
+      return result;
     } finally {
       if (this.activeTurnPromises.get(chatSessionId) === turnPromise) {
         this.activeTurnPromises.delete(chatSessionId);
       }
+      const settledEvent: TurnSettledEvent = {
+        chatSessionId,
+        turnId,
+        backend: input.backend,
+        reason: settledReason,
+      };
+      for (const listener of this.turnSettledListeners) {
+        try {
+          listener(settledEvent);
+        } catch (err) {
+          console.error('[AgentRuntime] Failed to notify turnSettled listener:', err);
+        }
+      }
     }
   }
 
-  private async runTurnInternal(input: TurnInput, driver: TurnDriver): Promise<TurnResult> {
-    const turnId = nextTurnId();
+  private async runTurnInternal(input: TurnInput, driver: TurnDriver, turnId: string): Promise<TurnResult> {
     const chatSessionId = input.chatSessionId;
     const toolOutputStore = this.getToolOutputStore(chatSessionId);
     const toolResultDedup = new ToolResultDedup();

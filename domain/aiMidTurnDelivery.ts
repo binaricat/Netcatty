@@ -107,6 +107,21 @@ export function enqueueQueuedMessage(
   };
 }
 
+/** 将一条待发送消息放回指定会话队首（用于预检阶段未能发送时的无损回滚） */
+export function prependQueuedMessage(
+  map: SessionMessageQueueMap,
+  message: QueuedChatMessage,
+): SessionMessageQueueMap {
+  const existing = map[message.sessionId] ?? [];
+  if (existing.some((item) => item.id === message.id)) {
+    return map;
+  }
+  return {
+    ...map,
+    [message.sessionId]: [message, ...existing],
+  };
+}
+
 /** 从指定会话队列中移除单条消息 */
 export function removeQueuedMessage(
   map: SessionMessageQueueMap,

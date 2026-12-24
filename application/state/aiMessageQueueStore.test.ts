@@ -7,6 +7,8 @@ import {
   getSessionQueuedMessages,
   isSessionQueueAutoSendPaused,
   pauseSessionQueueAutoSend,
+  peekSessionQueuedMessage,
+  prependSessionQueuedMessage,
   removeSessionQueuedMessage,
   resetSessionMessageQueueStoreForTests,
   resumeSessionQueueAutoSend,
@@ -121,4 +123,39 @@ test('支持原子取出待插嘴消息，并在暂停时保留队列且降级�
     getSessionQueuedMessages('catty-1').find((item) => item.id === 's-3')?.deliveryState,
     'queued',
   );
+});
+
+test('支持 peek 查看队首与失败时无损放回队首且去重', () => {
+  resetSessionMessageQueueStoreForTests();
+
+  const first = {
+    id: 'q-1',
+    sessionId: 's-race',
+    text: 'first',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 1,
+    deliveryState: 'queued' as const,
+  };
+  const second = {
+    id: 'q-2',
+    sessionId: 's-race',
+    text: 'second',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 2,
+    deliveryState: 'queued' as const,
+  };
+  enqueueSessionMessage(first);
+  enqueueSessionMessage(second);
+
+  assert.equal(peekSessionQueuedMessage('s-race')?.id, 'q-1');
+  const shifted = shiftSessionQueuedMessage('s-race');
+  assert.equal(shifted?.id, 'q-1');
+  assert.deepEqual(getSessionQueuedMessages('s-race').map((i) => i.id), ['q-2']);
+
+  // 预检提前返回时无损放回队首，重复放回不会产生重复条目
+  prependSessionQueuedMessage(first);
+  prependSessionQueuedMessage(first);
+  assert.deepEqual(getSessionQueuedMessages('s-race').map((i) => i.id), ['q-1', 'q-2']);
 });

@@ -603,6 +603,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                   <ChatMessageQueueBar
                     items={queuedMessages}
                     isStreaming={isStreaming}
+                    isSending={sending}
                     isPaused={isQueueAutoSendPaused}
                     onEditItem={onEditQueuedMessage}
                     onRemoveItem={onRemoveQueuedMessage}

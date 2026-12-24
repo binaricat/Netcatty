@@ -8,6 +8,7 @@ import type {
   AIDraft,
   AIPanelView,
   AgentModelPreset,
+  AISession,
   AISessionScope,
   UploadedFile,
   DiscoveredAgent,
@@ -33,6 +34,8 @@ import {
   getSessionQueuedMessages,
   isSessionQueueAutoSendPaused,
   pauseSessionQueueAutoSend,
+  peekSessionQueuedMessage,
+  prependSessionQueuedMessage,
   removeSessionQueuedMessage,
   resumeSessionQueueAutoSend,
   shiftSessionQueuedMessage,
@@ -1595,6 +1598,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const activeQueuedMessages = useSessionMessageQueue(activeSessionId);
   const isActiveQueueAutoSendPaused = useIsSessionQueueAutoSendPaused(activeSessionId);
   const drainNextQueuedMessageRef = useRef<((sessionId: string) => void) | null>(null);
+  // 记录由本面板发起的 turn 会话 ID，确保多面板并存时由对应面板响应 AgentRuntime turnSettled 续发队列
+  const ownedTurnSessionIdsRef = useRef<Set<string>>(new Set());
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
   const handleMidTurnDeliveryModeChange = useCallback((mode: AIMidTurnDeliveryMode) => {
     if (!currentMidTurnCapability.supportsSteer) return;
     setAgentMidTurnDeliveryMode?.(currentAgentId, mode);
@@ -1812,81 +1819,145 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   }, [currentAgentId, enterScopeDraftMode, updateScopeDraft]);
 
 
-  const handleSend = useCallback(async (
-    textOverride?: string,
-    options?: { includeDraftAttachments?: boolean; chooseGrokMode?: boolean; queuedItem?: QueuedChatMessage },
-  ) => {
-    const queuedItem = options?.queuedItem;
-    const draft = currentDraftRef.current;
-    const currentPanelView = panelViewRef.current;
-    const queuedTargetSession = queuedItem
-      ? (latestAISessionsSnapshot ?? sessionsRef.current).find((s) => s.id === queuedItem.sessionId) ?? null
-      : null;
-    if (queuedItem && !queuedTargetSession) return;
-    const currentSessionView = queuedItem ? queuedTargetSession : activeSessionRef.current;
-    const useDraftAttachments = !queuedItem && (textOverride === undefined || options?.includeDraftAttachments === true);
-    const sourceAttachments = queuedItem
-      ? queuedItem.attachments
-      : (useDraftAttachments ? draft?.attachments ?? [] : []);
-    if (sourceAttachments.length > 0 && !validateNoteMentions(sourceAttachments)) return;
-    const trimmed = (queuedItem ? queuedItem.text : (textOverride ?? draft?.text ?? '')).trim();
-    const sendScopeKey = scopeKey;
-    const attachments = sourceAttachments.map((file) => ({
-      base64Data: file.base64Data,
-      mediaType: file.mediaType,
-      filename: file.filename,
-      filePath: file.filePath,
-      terminalSelection: file.terminalSelection,
-      vaultNoteId: file.vaultNoteId,
-      vaultNoteTitle: file.vaultNoteTitle,
-      previewText: file.previewText,
-      lineCount: file.lineCount,
-    }));
-    const hasInlineTextAttachments = attachments.some(isInlineTextAttachment);
-    const hasImageAttachments = attachments.some((attachment) => attachment.mediaType.startsWith('image/'));
-    if (!trimmed && !hasInlineTextAttachments && !hasImageAttachments) return;
-    if (queuedItem ? isAIChatSessionStreaming(queuedItem.sessionId) : isStreaming) return;
-    // While undo-last-turn is creating the branch, the target is still the source; a
-    // turn submitted now would run in the soon-hidden source session, so
-    // block it until the branch settles.
-    if (isUndoingLastTurn) return;
-    // Note-only / image-only sends (empty text + attachment) still need a usable
-    // session title: fall back to the note title or image filename so these
-    // conversations don't all show up as "Untitled" in history.
-    const noteOnlyTitle = attachments.find(
-      (attachment) => isVaultNoteAttachment(attachment) && attachment.vaultNoteTitle,
-    )?.vaultNoteTitle ?? '';
-    const imageOnlyTitle = attachments.find(
-      (attachment) => attachment.mediaType.startsWith('image/') && attachment.filename,
-    )?.filename ?? '';
-    const titleText = trimmed || noteOnlyTitle.trim() || imageOnlyTitle.trim();
-    const sendAgentId = currentSessionView?.agentId ?? draft?.agentId ?? currentAgentId;
-    const agentConfig = sendAgentId !== 'catty' ? findEnabledExternalAgent(externalAgents, sendAgentId) : undefined;
-    if (sendAgentId !== 'catty' && !agentConfig) return;
+  const resolveTargetCodexConfigModel = useCallback(async (
+    targetAgentConfig: ExternalAgentConfig | undefined,
+  ): Promise<string | null> => {
+    if (!targetAgentConfig || !matchesManagedAgentConfig(targetAgentConfig, 'codex')) {
+      return null;
+    }
+    if (targetAgentConfig === currentAgentConfig) {
+      return loadCodexConfigModel();
+    }
+    try {
+      const info = await getNetcattyBridge()?.aiCodexGetIntegration?.({
+        codexPath: getManualAgentCommand(targetAgentConfig),
+        agentEnv: targetAgentConfig.env,
+      });
+      return info?.customConfig?.model || null;
+    } catch {
+      return null;
+    }
+  }, [currentAgentConfig, loadCodexConfigModel]);
 
-    const selectedSkillSlugs = queuedItem
-      ? queuedItem.selectedUserSkillSlugs
-      : (useDraftAttachments ? draft?.selectedUserSkillSlugs ?? [] : []);
+  const resolveExternalAgentDefaultModel = useCallback((
+    targetAgentId: string,
+    targetAgentConfig: ExternalAgentConfig | undefined,
+  ): string | undefined => {
+    if (!targetAgentConfig) return undefined;
+    const target = buildExternalAgentRuntimeModelTarget(targetAgentConfig);
+    const runtimeEntry = runtimeAgentModelPresets[targetAgentId];
+    const runtimePresets = runtimeEntry && target && runtimeEntry.cacheKey === target.cacheKey
+      ? runtimeEntry.models
+      : undefined;
+    let presets: AgentModelPreset[];
+    if (runtimePresets?.length) {
+      presets = appendRetainedStoredModelPreset(
+        appendComposerCustomModelPresets(
+          runtimePresets,
+          collectCustomModelIds(targetAgentId, runtimePresets),
+        ),
+        agentModelMapRef.current[targetAgentId],
+        targetAgentConfig,
+        Boolean(runtimeEntry?.catalogUnavailable),
+      );
+    } else {
+      const basePresets = getAgentModelPresets(
+        targetAgentConfig.command,
+        getExternalAgentSdkBackend(targetAgentConfig),
+      );
+      const cliVersion = resolveAgentCliVersion(targetAgentConfig, discoveredAgents);
+      const filteredPresets = filterAgentModelPresetsForCliVersion(basePresets, cliVersion);
+      presets = appendRetainedStoredModelPreset(
+        appendComposerCustomModelPresets(
+          filteredPresets,
+          collectCustomModelIds(targetAgentId, filteredPresets),
+        ),
+        agentModelMapRef.current[targetAgentId],
+        targetAgentConfig,
+        !runtimeEntry || !target || runtimeEntry.cacheKey !== target.cacheKey || runtimeEntry.catalogUnavailable,
+      );
+    }
+    const stored = agentModelMapRef.current[targetAgentId];
+    if (shouldUseStoredAgentModel(stored, presets, targetAgentConfig)) {
+      return normalizeStoredAgentModelSelection(stored, presets) ?? stored;
+    }
+    if (presets.length > 0) {
+      if (targetAgentConfig.cursorAuthMode === 'cli-login') {
+        const autoPreset = presets.find((preset) => preset.id === 'auto');
+        if (autoPreset) return resolveAgentModelSelection(autoPreset);
+      }
+      return resolveAgentModelSelection(presets[0]);
+    }
+    return undefined;
+  }, [
+    buildExternalAgentRuntimeModelTarget,
+    collectCustomModelIds,
+    discoveredAgents,
+    runtimeAgentModelPresets,
+  ]);
+
+  const executeSendPayload = useCallback(async (params: {
+    trimmed: string;
+    attachments: Array<{
+      base64Data: string;
+      mediaType: string;
+      filename?: string;
+      filePath?: string;
+      terminalSelection?: boolean;
+      vaultNoteId?: string;
+      vaultNoteTitle?: string;
+      previewText?: string;
+      lineCount?: number;
+    }>;
+    selectedSkillSlugs: string[];
+    titleText: string;
+    sendAgentId: string;
+    agentConfig: ExternalAgentConfig | undefined;
+    currentPanelView: AIPanelView;
+    currentSessionView: AISession | null | undefined;
+    useDraftAttachments: boolean;
+    submittedText: string;
+    includeDraftAttachments?: boolean;
+    chooseGrokMode?: boolean;
+    queuedItem?: QueuedChatMessage;
+    preAcquiredSendGate?: boolean;
+  }) => {
+    const {
+      trimmed,
+      attachments,
+      selectedSkillSlugs,
+      titleText,
+      sendAgentId,
+      agentConfig,
+      currentPanelView,
+      currentSessionView,
+      useDraftAttachments,
+      submittedText,
+      includeDraftAttachments,
+      chooseGrokMode,
+      queuedItem,
+      preAcquiredSendGate,
+    } = params;
+
+    const sendScopeKey = scopeKey;
     const modelPrompt = buildPromptWithTerminalSelectionAttachments(trimmed, attachments);
     const modelAttachments = attachments.filter((attachment) => !isInlineTextAttachment(attachment));
     const isDraftMode = !queuedItem && currentPanelView.mode === 'draft';
 
-    if (useDraftAttachments) flushDraftText();
-    const submittedText = draft?.text ?? '';
     const keepPendingAfterSend = () => {
-      if (options?.includeDraftAttachments) return false;
+      if (includeDraftAttachments) return false;
       const pending = pendingComposerTextRef.current;
       return pending != null && pending !== submittedText;
     };
     const sendGateKey = queuedItem
       ? queuedItem.sessionId
       : (currentSessionView?.id ?? `draft:${scopeKey}`);
-    if (!tryBeginSendForKey(sendGateKey)) {
+    if (!preAcquiredSendGate && !tryBeginSendForKey(sendGateKey)) {
       return;
     }
     let sessionSendGateKey: string | null = null;
-    let resolvedSessionId: string | null = null;
-    let turnCompletedNormally = false;
+    // 记录队列条目是否已被正式落地发送或已写入配置报错，未消费而提前返回时无损放回队首
+    let queuedItemConsumed = false;
     const sendEpoch = sendEpochRef.current;
     const isSendStale = () => !queuedItem && sendEpochRef.current !== sendEpoch;
     setIsSending(true);
@@ -1899,12 +1970,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       if (sendBridge?.aiSyncWebSearch) {
         await sendBridge.aiSyncWebSearch(webSearchConfig?.apiHost || null, webSearchConfig?.apiKey || null);
       }
-      // A quick send must await the same config probe as the picker. Its model
-      // also takes precedence over App Server's built-in model catalog.
-      const configModel = await loadCodexConfigModel();
-      let sendSelectedAgentModel = configModel ?? selectedAgentModel;
-      if (!configModel && currentAgentConfig && shouldLoadSdkRuntimeModels(currentAgentConfig)) {
-        const runtimeTarget = buildExternalAgentRuntimeModelTarget(currentAgentConfig);
+      // 按目标会话自身的 Agent 配置解析 Codex 锁定模型与运行时模型目录，避免切换面板 Agent 后串模型
+      const configModel = await resolveTargetCodexConfigModel(agentConfig);
+      let sendSelectedAgentModel = configModel ?? (
+        !queuedItem && sendAgentId === currentAgentId
+          ? selectedAgentModel
+          : resolveExternalAgentDefaultModel(sendAgentId, agentConfig)
+      );
+      if (!configModel && agentConfig && shouldLoadSdkRuntimeModels(agentConfig)) {
+        const runtimeTarget = buildExternalAgentRuntimeModelTarget(agentConfig);
         if (runtimeTarget) {
           const catalog = await loadSdkRuntimeModelCatalog(runtimeTarget);
           if (catalog) {
@@ -1912,8 +1986,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             const catalogPresets = mergeFallbackThinkingLevels(
               normalizeSdkRuntimeModelPresets(catalog.models, catalog.currentModelId),
               getAgentModelPresets(
-                currentAgentConfig.command,
-                getExternalAgentSdkBackend(currentAgentConfig),
+                agentConfig.command,
+                getExternalAgentSdkBackend(agentConfig),
               ),
             );
             const runtimePresets = retainStoredModelPresetForCatalog(
@@ -1923,17 +1997,17 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
                 collectCustomModelIds(sendAgentId, catalogPresets),
               ),
               agentModelMapRef.current[sendAgentId],
-              currentAgentConfig,
+              agentConfig,
               Boolean(catalog.warning),
             );
             const storedModelId = agentModelMapRef.current[sendAgentId];
-            const defaultModelId = resolveSdkRuntimeCatalogDefaultModelId(catalog, currentAgentConfig);
+            const defaultModelId = resolveSdkRuntimeCatalogDefaultModelId(catalog, agentConfig);
             if (
               defaultModelId
-              && shouldAdoptSdkCurrentModel(defaultModelId, storedModelId, runtimePresets, currentAgentConfig)
+              && shouldAdoptSdkCurrentModel(defaultModelId, storedModelId, runtimePresets, agentConfig)
             ) {
               sendSelectedAgentModel = defaultModelId;
-            } else if (shouldUseStoredAgentModel(storedModelId, runtimePresets, currentAgentConfig)) {
+            } else if (shouldUseStoredAgentModel(storedModelId, runtimePresets, agentConfig)) {
               sendSelectedAgentModel = normalizeStoredAgentModelSelection(
                 storedModelId,
                 runtimePresets,
@@ -1962,7 +2036,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         const stillExists = (latestAISessionsSnapshot ?? sessionsRef.current).some(
           (s) => s.id === queuedItem.sessionId,
         );
-        if (!stillExists) return;
+        if (!stillExists) {
+          queuedItemConsumed = true;
+          return;
+        }
       }
       void warmAiMarkdownRenderer();
       let sessionId = currentSessionView?.id ?? null;
@@ -1984,7 +2061,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       if (!sessionId) {
         return;
       }
-      resolvedSessionId = sessionId;
 
       if (isAIChatSessionStreaming(sessionId)) {
         return;
@@ -1994,11 +2070,12 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       resumeSessionQueueAutoSend(sessionId);
 
       const isExternalAgent = sendAgentId !== 'catty';
-
-      const sendActiveProvider = isExternalAgent ? activeProvider : effectiveActiveProvider;
-      const sendActiveModelId = isExternalAgent ? activeModelId : effectiveActiveModelId;
+      // Catty 始终按 Catty 自身的 provider/model 配置解析，不受当前面板切去外部 Agent 影响
+      const sendActiveProvider = isExternalAgent ? activeProvider : cattyAgentProvider;
+      const sendActiveModelId = isExternalAgent ? activeModelId : cattyAgentModelId;
 
       if (!isExternalAgent && !sendActiveProvider) {
+        queuedItemConsumed = true;
         addMessageToSession(sessionId, {
           id: generateId(), role: 'user', content: trimmed,
           ...(attachments.length > 0 ? { attachments } : {}),
@@ -2017,6 +2094,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       }
 
       if (!isExternalAgent && !sendActiveModelId.trim()) {
+        queuedItemConsumed = true;
         addMessageToSession(sessionId, {
           id: generateId(), role: 'user', content: trimmed,
           ...(attachments.length > 0 ? { attachments } : {}),
@@ -2034,6 +2112,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         return;
       }
 
+      queuedItemConsumed = true;
       addMessageToSession(sessionId, {
         id: generateId(), role: 'user', content: trimmed,
         ...(attachments.length > 0 ? { attachments } : {}),
@@ -2059,11 +2138,12 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
       const abortController = new AbortController();
       abortControllersRef.current.set(sessionId, abortController);
+      ownedTurnSessionIdsRef.current.add(sessionId);
       currentSession = currentSession ?? (latestAISessionsSnapshot ?? sessionsRef.current).find((session) => session.id === sessionId) ?? null;
 
-      let turnFailed = false;
       if (isExternalAgent) {
         if (!agentConfig) {
+          ownedTurnSessionIdsRef.current.delete(sessionId);
           updateMessageById(sessionId, assistantMsgId, msg => ({ ...msg, content: 'External agent not found. Please check settings.', executionStatus: 'failed' }));
           setStreamingForScope(sessionId, false);
           if (getSessionQueuedMessages(sessionId).length > 0) {
@@ -2077,7 +2157,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             scopeType,
             scopeTargetId,
             existingSessionId: existingExternalSessionId,
-            chooseGrokMode: options?.chooseGrokMode,
+            chooseGrokMode,
             updateExternalSessionId: updateSessionExternalSessionId,
             historyMessages: buildExternalAgentHistoryMessagesForBridge(currentSession?.messages ?? [], existingExternalSessionId),
             terminalSessions,
@@ -2089,7 +2169,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             permissionMode: sendPermissionMode,
           });
         } catch (err) {
-          turnFailed = true;
           reportStreamError(sessionId, abortController.signal, err);
         }
         updateLastMessage(sessionId, msg => msg.statusText ? { ...msg, statusText: '' } : msg);
@@ -2148,19 +2227,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         }, modelAttachments.length > 0 ? modelAttachments : undefined);
       }
 
-      const postTurnSession = (latestAISessionsSnapshot ?? sessionsRef.current).find((s) => s.id === sessionId);
-      const lastPostTurnMessage = postTurnSession?.messages.at(-1);
-      if (lastPostTurnMessage?.errorInfo || lastPostTurnMessage?.executionStatus === 'failed') {
-        turnFailed = true;
-      }
-      if (turnFailed) {
-        if (getSessionQueuedMessages(sessionId).length > 0) {
-          pauseSessionQueueAutoSend(sessionId);
-        }
-      } else if (!abortController.signal.aborted && !isSessionQueueAutoSendPaused(sessionId)) {
-        turnCompletedNormally = true;
-      }
-
       // Single title-generation trigger for both agent branches. Pass the
       // signal explicitly: sendToCattyAgent's finally removes its controller.
       if (autoTitleSession) {
@@ -2172,22 +2238,19 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         }
       }
     } finally {
+      if (queuedItem && !queuedItemConsumed) {
+        prependSessionQueuedMessage(queuedItem);
+      }
       setIsSending(false);
       endSendForKey(sendGateKey);
       if (sessionSendGateKey && sessionSendGateKey !== sendGateKey) {
         endSendForKey(sessionSendGateKey);
       }
-      if (turnCompletedNormally && resolvedSessionId && !isSessionQueueAutoSendPaused(resolvedSessionId)) {
-        const nextSessionId = resolvedSessionId;
-        queueMicrotask(() => {
-          drainNextQueuedMessageRef.current?.(nextSessionId);
-        });
-      }
     }
   }, [
-    validateNoteMentions, loadCodexConfigModel,
-    isStreaming, isUndoingLastTurn, activeProvider, effectiveActiveProvider, effectiveActiveModelId, selectedCattyThinking, scopeKey, currentAgentId,
-    activeModelId, externalAgents,
+    resolveTargetCodexConfigModel, resolveExternalAgentDefaultModel,
+    activeProvider, cattyAgentProvider, cattyAgentModelId, selectedCattyThinking, scopeKey, currentAgentId,
+    activeModelId,
     createSession, addMessageToSession, updateMessageById, updateLastMessage, updateSessionTitle,
     setStreamingForScope,
     sendToExternalAgent, sendToCattyAgent, reportStreamError, autoTitleSession, t,
@@ -2195,9 +2258,77 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     scopeType, scopeTargetId, scopeHostIds, scopeLabel, commandBlocklist, commandTimeout, responseIdleTimeout, toolOutputMaxChars, webSearchConfig, buildExecutorContextForScope,
     toolIntegrationMode,
     clearScopeDraft, showScopeSessionView, setActiveSessionId,
-    flushDraftText, currentAgentConfig, buildExternalAgentRuntimeModelTarget,
+    buildExternalAgentRuntimeModelTarget,
     loadSdkRuntimeModelCatalog, applySdkRuntimeModelCatalog, collectCustomModelIds,
     pluginContext,
+  ]);
+
+  const handleSend = useCallback(async (
+    textOverride?: string,
+    options?: { includeDraftAttachments?: boolean; chooseGrokMode?: boolean },
+  ) => {
+    const draft = currentDraftRef.current;
+    const currentPanelView = panelViewRef.current;
+    const currentSessionView = activeSessionRef.current;
+    const useDraftAttachments = textOverride === undefined || options?.includeDraftAttachments === true;
+    if (useDraftAttachments && !validateNoteMentions(draft?.attachments ?? [])) return;
+    const trimmed = (textOverride ?? draft?.text ?? '').trim();
+    const attachments = (useDraftAttachments ? draft?.attachments ?? [] : []).map((file) => ({
+      base64Data: file.base64Data,
+      mediaType: file.mediaType,
+      filename: file.filename,
+      filePath: file.filePath,
+      terminalSelection: file.terminalSelection,
+      vaultNoteId: file.vaultNoteId,
+      vaultNoteTitle: file.vaultNoteTitle,
+      previewText: file.previewText,
+      lineCount: file.lineCount,
+    }));
+    const hasInlineTextAttachments = attachments.some(isInlineTextAttachment);
+    const hasImageAttachments = attachments.some((attachment) => attachment.mediaType.startsWith('image/'));
+    if ((!trimmed && !hasInlineTextAttachments && !hasImageAttachments) || isStreaming) return;
+    // While undo-last-turn is creating the branch, the target is still the source; a
+    // turn submitted now would run in the soon-hidden source session, so
+    // block it until the branch settles.
+    if (isUndoingLastTurn) return;
+    // Note-only / image-only sends (empty text + attachment) still need a usable
+    // session title: fall back to the note title or image filename so these
+    // conversations don't all show up as "Untitled" in history.
+    const noteOnlyTitle = attachments.find(
+      (attachment) => isVaultNoteAttachment(attachment) && attachment.vaultNoteTitle,
+    )?.vaultNoteTitle ?? '';
+    const imageOnlyTitle = attachments.find(
+      (attachment) => attachment.mediaType.startsWith('image/') && attachment.filename,
+    )?.filename ?? '';
+    const titleText = trimmed || noteOnlyTitle.trim() || imageOnlyTitle.trim();
+    const sendAgentId = currentSessionView?.agentId ?? draft?.agentId ?? currentAgentId;
+    const agentConfig = sendAgentId !== 'catty' ? findEnabledExternalAgent(externalAgents, sendAgentId) : undefined;
+    if (sendAgentId !== 'catty' && !agentConfig) return;
+
+    const selectedSkillSlugs = useDraftAttachments ? draft?.selectedUserSkillSlugs ?? [] : [];
+    if (useDraftAttachments) flushDraftText();
+    await executeSendPayload({
+      trimmed,
+      attachments,
+      selectedSkillSlugs,
+      titleText,
+      sendAgentId,
+      agentConfig,
+      currentPanelView,
+      currentSessionView,
+      useDraftAttachments,
+      submittedText: draft?.text ?? '',
+      includeDraftAttachments: options?.includeDraftAttachments,
+      chooseGrokMode: options?.chooseGrokMode,
+    });
+  }, [
+    currentAgentId,
+    executeSendPayload,
+    externalAgents,
+    flushDraftText,
+    isStreaming,
+    isUndoingLastTurn,
+    validateNoteMentions,
   ]);
 
   const handleCompact = useCallback(async () => {
@@ -2217,6 +2348,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
     const controller = new AbortController();
     abortControllersRef.current.set(session.id, controller);
+    ownedTurnSessionIdsRef.current.add(session.id);
     setStreamingForScope(session.id, true);
     try {
       await sendToCattyAgent(
@@ -2284,18 +2416,106 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
   const drainNextQueuedMessage = useCallback((sessionId: string) => {
     if (!sessionId) return;
+    if (isUndoingLastTurn) return;
     if (isAIChatSessionStreaming(sessionId)) return;
     if (isSessionQueueAutoSendPaused(sessionId)) return;
-    const targetExists = (latestAISessionsSnapshot ?? sessionsRef.current).some((s) => s.id === sessionId);
-    if (!targetExists) return;
+    if (!peekSessionQueuedMessage(sessionId)) return;
+    const targetSession = (latestAISessionsSnapshot ?? sessionsRef.current).find((s) => s.id === sessionId);
+    if (!targetSession) return;
+    const sendAgentId = targetSession.agentId;
+    const agentConfig = sendAgentId !== 'catty' ? findEnabledExternalAgent(externalAgents, sendAgentId) : undefined;
+    if (sendAgentId !== 'catty' && !agentConfig) return;
+
+    // 先抢占会话发送门锁再出队，防止双击“立即发送”或并发续发丢失第二条消息
+    if (!tryBeginSendForKey(sessionId)) return;
     const nextItem = shiftSessionQueuedMessage(sessionId);
-    if (!nextItem) return;
-    void handleSend(undefined, { queuedItem: nextItem });
-  }, [handleSend]);
+    if (!nextItem) {
+      endSendForKey(sessionId);
+      return;
+    }
+
+    if (nextItem.attachments.length > 0 && !validateNoteMentions(nextItem.attachments)) {
+      prependSessionQueuedMessage(nextItem);
+      endSendForKey(sessionId);
+      return;
+    }
+
+    const trimmed = nextItem.text.trim();
+    const attachments = nextItem.attachments.map((file) => ({
+      base64Data: file.base64Data,
+      mediaType: file.mediaType,
+      filename: file.filename,
+      filePath: file.filePath,
+      terminalSelection: file.terminalSelection,
+      vaultNoteId: file.vaultNoteId,
+      vaultNoteTitle: file.vaultNoteTitle,
+      previewText: file.previewText,
+      lineCount: file.lineCount,
+    }));
+    const hasInlineTextAttachments = attachments.some(isInlineTextAttachment);
+    const hasImageAttachments = attachments.some((attachment) => attachment.mediaType.startsWith('image/'));
+    if (!trimmed && !hasInlineTextAttachments && !hasImageAttachments) {
+      endSendForKey(sessionId);
+      return;
+    }
+    const noteOnlyTitle = attachments.find(
+      (attachment) => isVaultNoteAttachment(attachment) && attachment.vaultNoteTitle,
+    )?.vaultNoteTitle ?? '';
+    const imageOnlyTitle = attachments.find(
+      (attachment) => attachment.mediaType.startsWith('image/') && attachment.filename,
+    )?.filename ?? '';
+    const titleText = trimmed || noteOnlyTitle.trim() || imageOnlyTitle.trim();
+
+    void executeSendPayload({
+      trimmed,
+      attachments,
+      selectedSkillSlugs: nextItem.selectedUserSkillSlugs,
+      titleText,
+      sendAgentId,
+      agentConfig,
+      currentPanelView: panelViewRef.current,
+      currentSessionView: targetSession,
+      useDraftAttachments: false,
+      submittedText: '',
+      queuedItem: nextItem,
+      preAcquiredSendGate: true,
+    });
+  }, [executeSendPayload, externalAgents, isUndoingLastTurn, validateNoteMentions]);
 
   useEffect(() => {
     drainNextQueuedMessageRef.current = drainNextQueuedMessage;
   }, [drainNextQueuedMessage]);
+
+  // 统一从 AgentRuntime 的 turnSettled 生命周期驱动队列续发，同时覆盖普通发送与 /compact 等所有轮次
+  useEffect(() => {
+    return getAgentRuntime().subscribeTurnSettled(({ chatSessionId, reason }) => {
+      const ownsTurn = ownedTurnSessionIdsRef.current.delete(chatSessionId);
+      const isActiveVisibleHere = isVisibleRef.current && activeSessionRef.current?.id === chatSessionId;
+      if (!ownsTurn && !isActiveVisibleHere) return;
+
+      setTimeout(() => {
+        if (reason === 'aborted' || reason === 'error') {
+          if (getSessionQueuedMessages(chatSessionId).length > 0) {
+            pauseSessionQueueAutoSend(chatSessionId);
+          }
+          return;
+        }
+        const postTurnSession = (latestAISessionsSnapshot ?? sessionsRef.current).find(
+          (s) => s.id === chatSessionId,
+        );
+        const lastPostTurnMessage = postTurnSession?.messages.at(-1);
+        if (lastPostTurnMessage?.errorInfo || lastPostTurnMessage?.executionStatus === 'failed') {
+          if (getSessionQueuedMessages(chatSessionId).length > 0) {
+            pauseSessionQueueAutoSend(chatSessionId);
+          }
+          return;
+        }
+        if (!isSessionQueueAutoSendPaused(chatSessionId)) {
+          drainNextQueuedMessageRef.current?.(chatSessionId);
+        }
+      }, 0);
+    });
+  }, []);
 
   const handleMidTurnSubmit = useCallback(async () => {
     const sessionId = activeSessionRef.current?.id;

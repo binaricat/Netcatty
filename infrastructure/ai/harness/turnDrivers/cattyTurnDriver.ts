@@ -99,12 +99,17 @@ export function drainPendingRemoteScreenImagesIntoMessages(
 
 /** 将步骤间插嘴载荷构造为符合 Catty 模型输入格式的用户消息 */
 export function buildCattySteerModelMessages(
-  steers: readonly CattyStepSteerPayload[],
+  steers: readonly (CattyStepSteerPayload & { userSkillsContext?: string })[],
   sessionId: string,
   toolOutputStore: import('../toolOutputStore').ToolOutputStore,
 ): ModelMessage[] {
   return steers.map((steer) => {
-    const fittedText = fitLargeUserInputForModel(steer.prompt, sessionId, toolOutputStore);
+    const rawPrompt = steer.userSkillsContext?.trim()
+      ? (steer.prompt.trim()
+          ? `${steer.userSkillsContext.trim()}\n\n${steer.prompt}`
+          : steer.userSkillsContext.trim())
+      : steer.prompt;
+    const fittedText = fitLargeUserInputForModel(rawPrompt, sessionId, toolOutputStore);
     const modelAttachments = steer.modelAttachments ?? [];
     if (!modelAttachments.length) {
       return {
@@ -137,6 +142,43 @@ export function buildCattySteerModelMessages(
       content: parts,
     } satisfies ModelMessage;
   });
+}
+
+/** 为步骤间插嘴解析新选中的用户技能上下文（跳过已注入过的重复上下文）并构造模型消息 */
+export async function resolveCattySteerModelMessages(
+  steers: readonly CattyStepSteerPayload[],
+  options: {
+    sessionId: string;
+    toolOutputStore: import('../toolOutputStore').ToolOutputStore;
+    bridge?: ReturnType<typeof getNetcattyBridge>;
+    delegated?: boolean;
+    injectedSkillsContexts?: Set<string>;
+  },
+): Promise<ModelMessage[]> {
+  const injected = options.injectedSkillsContexts ?? new Set<string>();
+  const enriched = await Promise.all(
+    steers.map(async (steer) => {
+      if (options.delegated) return steer;
+      const hasSelectedSkills = (steer.selectedUserSkillSlugs?.length ?? 0) > 0;
+      if (!hasSelectedSkills && !steer.userText.trim()) {
+        return steer;
+      }
+      const skillsContext = (await resolveUserSkillsContext(
+        options.bridge,
+        steer.userText,
+        steer.selectedUserSkillSlugs,
+      )).trim();
+      if (!skillsContext || injected.has(skillsContext)) {
+        return steer;
+      }
+      injected.add(skillsContext);
+      return {
+        ...steer,
+        userSkillsContext: skillsContext,
+      };
+    }),
+  );
+  return buildCattySteerModelMessages(enriched, options.sessionId, options.toolOutputStore);
 }
 
 export class CattyTurnDriver implements TurnDriver {
@@ -247,6 +289,11 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     trimmed,
     context.selectedUserSkillSlugs,
   );
+  // 记录本轮已注入的技能上下文，防止后续插嘴重复拼接相同内容
+  const injectedSkillsContexts = new Set<string>();
+  if (userSkillsContext.trim()) {
+    injectedSkillsContexts.add(userSkillsContext.trim());
+  }
   const modelUserText = fitLargeUserInputForModel(trimmed, sessionId, ctx.toolOutputStore);
   const getExecutorContext = context.getExecutorContext ?? (() => ({
     sessions: context.terminalSessions,
@@ -739,11 +786,13 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
                 model: activeModelId || context.activeProvider?.defaultModel || '',
                 providerId: context.activeProvider?.providerId,
               });
-              const steerModelMessages = buildCattySteerModelMessages(
-                pendingSteers,
+              const steerModelMessages = await resolveCattySteerModelMessages(pendingSteers, {
                 sessionId,
-                ctx.toolOutputStore,
-              );
+                toolOutputStore: ctx.toolOutputStore,
+                bridge: netcattyBridge,
+                delegated: context.delegated,
+                injectedSkillsContexts,
+              });
               messagesWithSteer = [...messagesWithSteer, ...steerModelMessages];
             }
           }
