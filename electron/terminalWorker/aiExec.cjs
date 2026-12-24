@@ -665,8 +665,8 @@ function registerWorkerAiExecHandlers(ipcMain, { sessions }) {
   ipcMain.handle("netcatty:ai:shellReadiness", (_event, payload = {}) => {
     // Read-only probe used by session recovery readiness inspection. Sessions
     // live here in the default worker path, so the main process cannot see
-    // prompt tracking state without this route. Never mutates the session and
-    // never writes to the PTY.
+    // prompt tracking state without this route. May retire stale local OSC
+    // state after a foreground shell change; never writes to the PTY.
     const sessionId = payload?.sessionId;
     const session = sessions.get(sessionId);
     if (!session) return { ok: true, found: false };
