@@ -35,6 +35,13 @@ function inspectLocalForegroundShell(pid, { platform = process.platform, readFil
         && path.posix.basename(argv[0]).replace(/^-/, "") === comm
         && argv.slice(1).every(arg => arg.startsWith("-") && arg !== "-"
           && !/^-[^-]*c/.test(arg) && !/^--command(?:=|$)/.test(arg));
+      if (isInteractiveShell) {
+        // Forked subshells inherit argv but reset ignored job-control signals.
+        const status = readFile(`/proc/${root.tpgid}/status`, "utf8");
+        const sigIgn = /^SigIgn:[ \t]*([0-9a-fA-F]+)[ \t]*$/m.exec(status);
+        const jobControlMask = 0x380000n; // SIGTSTP, SIGTTIN, SIGTTOU
+        isInteractiveShell = !!sigIgn && (BigInt(`0x${sigIgn[1]}`) & jobControlMask) === jobControlMask;
+      }
     }
     // Do not reconcile across a foreground handoff during the inspection.
     const current = parseProcStat(readFile(`/proc/${pid}/stat`, "utf8"));

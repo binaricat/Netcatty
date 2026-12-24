@@ -207,10 +207,11 @@ test('B and ownerless C/D can establish a local OSC owner', () => {
 
 test('Linux foreground inspection rejects noninteractive commands and handles inaccessible or changing processes', () => {
   const stat = (pid, comm, tpgid) => `${pid} (${comm}) S 1 ${pid} 1 34816 ${tpgid} 0 0`;
-  const inspect = (comm, argv, options = {}) => inspectLocalForegroundShell(50, {
+  const inspect = (comm, argv, { status = 'SigIgn:\t0000000000384004\n', ...options } = {}) => inspectLocalForegroundShell(50, {
     platform: 'linux',
     readFile: file => file === '/proc/50/stat' ? stat(50, 'outer (shell)', 200)
-      : file.endsWith('/stat') ? stat(200, comm, 200) : argv.join('\0') + '\0',
+      : file.endsWith('/stat') ? stat(200, comm, 200)
+        : file === '/proc/200/status' ? status : argv.join('\0') + '\0',
     ...options,
   });
   for (const argv of [['zsh'], ['/bin/zsh', '-l'], ['-zsh'], ['bash', '--login']]) {
@@ -222,8 +223,18 @@ test('Linux foreground inspection rejects noninteractive commands and handles in
     ['zsh', ['zsh', '-lic', 'sleep 10']], ['bash', ['bash', '--command=sleep 10']],
     ['bash', ['bash', 'script.sh']], ['bash', ['bash', '']], ['zsh', []],
   ]) assert.equal(inspect(comm, argv).isInteractiveShell, false, argv.join(' '));
+  for (const status of ['Name:\tbash\n', 'SigIgn:\tinvalid\n',
+    'SigIgn:\t0000000000300000\n', 'SigIgn:\t0000000000280000\n', 'SigIgn:\t0000000000180000\n']) {
+    assert.equal(inspect('bash', ['bash'], { status }).isInteractiveShell, false, status);
+  }
+  assert.equal(inspect('bash', ['bash'], { status: 'SigIgn:\t8000000000384004\n' }).isInteractiveShell, true);
   for (const code of ['EACCES', 'ENOENT']) {
     assert.equal(inspect('zsh', ['zsh'], { readFile: () => { throw Object.assign(new Error(code), { code }); } }), null);
+    assert.equal(inspect('bash', ['bash'], { readFile: file => {
+      if (file === '/proc/200/status') throw Object.assign(new Error(code), { code });
+      return file === '/proc/50/stat' ? stat(50, 'bash', 200)
+        : file.endsWith('/stat') ? stat(200, 'bash', 200) : 'bash\0';
+    } }), null);
   }
   assert.equal(inspect('zsh', ['zsh'], { platform: 'darwin', readFile: () => assert.fail('non-Linux') }), null);
   for (const pid of [undefined, null, -1, 0, NaN]) {
@@ -233,7 +244,30 @@ test('Linux foreground inspection rejects noninteractive commands and handles in
   let rootReads = 0;
   assert.equal(inspect('zsh', ['zsh'], { readFile: file => file === '/proc/50/stat'
     ? stat(50, 'zsh', ++rootReads === 1 ? 200 : 300)
-    : file.endsWith('/stat') ? stat(200, 'zsh', 200) : 'zsh\0' }), null);
+    : file.endsWith('/stat') ? stat(200, 'zsh', 200)
+      : file === '/proc/200/status' ? 'SigIgn:\t0000000000384004\n' : 'zsh\0' }), null);
+});
+
+test('forked Bash subshell with inherited option-only argv cannot clear OSC busy state', () => {
+  const foreground = inspectLocalForegroundShell(100, {
+    platform: 'linux',
+    readFile: file => {
+      if (file === '/proc/100/stat') return '100 (bash) S 1 100 1 34816 200 0 0';
+      if (file === '/proc/200/stat') return '200 (bash) S 100 200 1 34816 200 0 0';
+      if (file === '/proc/200/cmdline') return 'bash\0--login\0';
+      if (file === '/proc/200/status') return 'SigIgn:\t0000000000000000\n';
+      assert.fail(`unexpected read: ${file}`);
+    },
+  });
+  assert.deepEqual(foreground, { tpgid: 200, comm: 'bash', isInteractiveShell: false });
+  const { session, setForeground } = localShellSession();
+  setForeground(foreground);
+  trackSessionIdlePrompt(session, C + D + '\r\nroot@pve:~# ');
+  assert.equal(session.osc133Ready, false);
+  assert.equal(ready(session), '');
+  assert.equal(classifyShellReadiness(session), 'busy');
+  assert.equal(session.osc133Ready, false);
+  assert.equal(session._osc133OwnerTpgid, 100);
 });
 
 test('OSC busy and finished states survive 4KB tail eviction until a new prompt', () => {
