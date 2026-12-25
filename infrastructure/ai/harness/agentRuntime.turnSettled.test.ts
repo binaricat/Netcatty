@@ -127,3 +127,33 @@ test('AgentRuntime 忽略已被 driver 内部重试恢复的中间 error 事件�
     unsubscribe();
   }
 });
+
+test('AgentRuntime 将流内未恢复的终端错误分片（hadTerminalError: true）判定为 error 以暂停队列续发', async () => {
+  const driver: TurnDriver = {
+    backend: 'catty',
+    async run(_input, ctx) {
+      // 模拟普通上游 502 错误分片：processCattyStream 直接追加 errorInfo 并正常返回 hadTerminalError: true
+      ctx.emit({
+        id: 'chunk-err-502',
+        type: 'error',
+        message: 'upstream 502',
+        recoverable: false,
+      });
+      return { hadTerminalError: true };
+    },
+  };
+
+  const runtime = new AgentRuntime({ drivers: [driver] });
+  const reasons: string[] = [];
+  const unsubscribe = runtime.subscribeTurnSettled(({ reason }) => {
+    reasons.push(reason);
+  });
+
+  try {
+    const result = await runtime.runTurn(createCattyInput('s-terminal-502', '遇到 502 的一轮', false));
+    assert.equal(result.reason, 'error');
+    assert.deepEqual(reasons, ['error']);
+  } finally {
+    unsubscribe();
+  }
+});

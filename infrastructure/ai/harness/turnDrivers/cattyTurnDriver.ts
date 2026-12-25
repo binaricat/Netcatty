@@ -243,11 +243,14 @@ export async function resolveCattySteerModelMessages(
 export class CattyTurnDriver implements TurnDriver {
   readonly backend = 'catty' as const;
 
-  async run(input: import('./types').TurnInput, ctx: TurnDriverContext): Promise<void> {
+  async run(
+    input: import('./types').TurnInput,
+    ctx: TurnDriverContext,
+  ): Promise<import('./types').TurnDriverRunResult | void> {
     if (input.backend !== 'catty') {
       throw new Error('CattyTurnDriver received non-catty input');
     }
-    await runCattyTurn(input, ctx);
+    return await runCattyTurn(input, ctx);
   }
 
   abort(): void {
@@ -255,7 +258,10 @@ export class CattyTurnDriver implements TurnDriver {
   }
 }
 
-async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Promise<void> {
+async function runCattyTurn(
+  input: CattyTurnInput,
+  ctx: TurnDriverContext,
+): Promise<import('./types').TurnDriverRunResult | void> {
   const {
     chatSessionId: sessionId,
     userText: trimmed,
@@ -788,7 +794,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       const consumedSteerInjections: ConsumedCattySteerInjection[] = [];
       let latestSteerUserGoal: string | undefined;
 
-      await processCattyStream({
+      return await processCattyStream({
         streamSessionId: sessionId,
         model,
         providerConfig: context.activeProvider,
@@ -965,8 +971,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       });
     };
 
+    let finalStreamResult: import('./cattyStreamProcessor').ProcessCattyStreamResult | undefined;
     try {
-      await runStream(messagesForStream, assistantMsgId);
+      finalStreamResult = await runStream(messagesForStream, assistantMsgId);
     } catch (streamErr) {
       if (signal.aborted) {
         throw streamErr;
@@ -1023,7 +1030,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           compressForRequestTooLargeRetry: true,
           fixedHistoryReserve: retryPromptBudget.fixedHistoryReserve,
         })).messages);
-        await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt, retryPromptBudget);
+        finalStreamResult = await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt, retryPromptBudget);
       } else if (
         preserveAnthropicThinkingReplay
         && isInvalidAnthropicThinkingSignatureError(streamErr)
@@ -1085,11 +1092,12 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         const retryPromptBudget = retrySystemPrompt === systemPrompt
           ? initialPromptBudget
           : computePromptBudget(retrySystemPrompt);
-        await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt, retryPromptBudget);
+        finalStreamResult = await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt, retryPromptBudget);
       } else {
         throw streamErr;
       }
     }
+    return finalStreamResult?.hadTerminalError ? { hadTerminalError: true } : undefined;
   } catch (err) {
     if (context.delegated && signal.aborted) return;
     if (context.delegated) console.error('[Plugin Agent] Turn unavailable');

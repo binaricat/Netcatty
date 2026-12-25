@@ -299,7 +299,7 @@ export class AgentRuntime {
     };
 
     try {
-      await driver.run(trackedInput, {
+      const driverResult = await driver.run(trackedInput, {
         turnId,
         chatSessionId,
         sessionId: chatSessionId,
@@ -312,7 +312,7 @@ export class AgentRuntime {
       });
       if (input.signal.aborted) {
         reason = 'aborted';
-      } else if (hadFatalError) {
+      } else if (hadFatalError || driverResult?.hadTerminalError) {
         reason = 'error';
       }
     } catch (err) {

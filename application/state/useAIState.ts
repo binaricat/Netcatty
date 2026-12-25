@@ -47,6 +47,7 @@ import {
 import {
   clearSessionMessageQueue,
   retargetDissolvedWorkspaceQueuedMessages,
+  retargetWorkspaceMemberLossQueuedMessages,
 } from './aiMessageQueueStore';
 import { getAiSessionScopeOrigin } from '../../domain/syncMerge';
 import {
@@ -1730,9 +1731,11 @@ export function useAIState(options?: UseAIStateOptions) {
       preferredTerminalId: input.preferredTerminalId,
       panelViewByScope: currentPanelViewByScope,
     });
-    // 工作区解散时，即使会话本身保持原终端 binding（result.changed 可能为 false），也要转移钉在该工作区上的队列条目
-    retargetDissolvedWorkspaceQueuedMessages(input.workspaceId, result.sessions);
-    if (!result.changed) return;
+    if (!result.changed) {
+      // 工作区解散时，即使会话本身保持原终端 binding（result.changed 为 false），也要转移钉在该工作区上的队列条目
+      retargetDissolvedWorkspaceQueuedMessages(input.workspaceId, result.sessions);
+      return;
+    }
 
     if (result.activeSessionIdMap !== currentMap) {
       setLatestAIActiveSessionMapSnapshot(result.activeSessionIdMap);
@@ -1747,6 +1750,9 @@ export function useAIState(options?: UseAIStateOptions) {
       persistSessions(result.sessions);
       setSessionsRaw(result.sessions);
     }
+
+    // 先更新 latestAISessionsSnapshot，再同步转移钉在该工作区上的队列与预检条目，保证订阅者读取到最新会话作用域
+    retargetDissolvedWorkspaceQueuedMessages(input.workspaceId, result.sessions);
 
     if (result.panelViewByScope !== currentPanelViewByScope) {
       setLatestAIPanelViewByScopeSnapshot(result.panelViewByScope);
@@ -1792,6 +1798,8 @@ export function useAIState(options?: UseAIStateOptions) {
       setLatestAISessionsSnapshot(result.sessions);
       persistSessions(result.sessions);
       setSessionsRaw(result.sessions);
+      // 存活工作区丢失成员终端时，保留工作区对已重绑活跃聊天的队列归属，避免被误判为显式 /rebind
+      retargetWorkspaceMemberLossQueuedMessages(input.workspaceId, currentSessions, result.sessions);
     }
   }, [persistSessions]);
 

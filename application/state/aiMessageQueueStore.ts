@@ -151,6 +151,102 @@ export function findScopedAutoSendQueueSessionId(
   return null;
 }
 
+/** 读取指定会话正在预检中的队列归属快照（用于在预检期间同步工作区交接后的最新作用域） */
+export function getInFlightQueuedPreflight(
+  sessionId: string | null | undefined,
+): InFlightQueuedPreflight | undefined {
+  if (!sessionId) return undefined;
+  return storeState.inFlightPreflightBySession[sessionId];
+}
+
+/**
+ * 存活工作区丢失成员终端时，若工作区活跃会话由已离开成员交接到存活成员或工作区自身，
+ * 同步更新该会话钉在工作区（或已离开成员）上的队列与预检快照，
+ * 避免被误判为显式 `/rebind` 而令存活工作区失去自动续发与手动发送权。
+ */
+export function retargetWorkspaceMemberLossQueuedMessages(
+  workspaceId: string,
+  previousSessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
+  nextSessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
+): void {
+  if (!workspaceId) return;
+  const workspaceScopeKey = `workspace:${workspaceId}`;
+  const prevScopeById = new Map(previousSessions.map((session) => [session.id, session.scope]));
+  const retargetedById = new Map<
+    string,
+    {
+      prevScopeKey: string;
+      nextScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string };
+    }
+  >();
+
+  for (const session of nextSessions) {
+    const prevScope = prevScopeById.get(session.id);
+    if (!prevScope) continue;
+    if (prevScope.type === session.scope.type && prevScope.targetId === session.scope.targetId) {
+      continue;
+    }
+    retargetedById.set(session.id, {
+      prevScopeKey: `${prevScope.type}:${prevScope.targetId ?? ''}`,
+      nextScope: { type: session.scope.type, targetId: session.scope.targetId },
+    });
+  }
+
+  if (retargetedById.size === 0) return;
+  let changed = false;
+
+  const nextQueues: SessionMessageQueueMap = { ...storeState.queuesBySession };
+  for (const [sessionId, retargeted] of retargetedById.entries()) {
+    const items = storeState.queuesBySession[sessionId];
+    if (!items || items.length === 0) continue;
+    let sessionChanged = false;
+    const updatedItems = items.map((item) => {
+      if (
+        item.enqueuedScopeKey !== workspaceScopeKey
+        && item.enqueuedScopeKey !== retargeted.prevScopeKey
+      ) {
+        return item;
+      }
+      sessionChanged = true;
+      changed = true;
+      return {
+        ...item,
+        enqueuedScopeKey: workspaceScopeKey,
+        enqueuedSessionScope: { ...retargeted.nextScope },
+      };
+    });
+    if (sessionChanged) {
+      nextQueues[sessionId] = updatedItems;
+    }
+  }
+
+  const nextInFlight: Record<string, InFlightQueuedPreflight> = { ...storeState.inFlightPreflightBySession };
+  for (const [sessionId, retargeted] of retargetedById.entries()) {
+    const entry = storeState.inFlightPreflightBySession[sessionId];
+    if (!entry) continue;
+    if (
+      entry.enqueuedScopeKey !== workspaceScopeKey
+      && entry.enqueuedScopeKey !== retargeted.prevScopeKey
+    ) {
+      continue;
+    }
+    changed = true;
+    nextInFlight[sessionId] = {
+      ...entry,
+      enqueuedScopeKey: workspaceScopeKey,
+      enqueuedSessionScope: { ...retargeted.nextScope },
+    };
+  }
+
+  if (!changed) return;
+  storeState = {
+    ...storeState,
+    queuesBySession: nextQueues,
+    inFlightPreflightBySession: nextInFlight,
+  };
+  emitChange();
+}
+
 /**
  * 工作区解散交接时，将钉在 `workspace:<workspaceId>` 上的排队条目与预检条目迁移到对应会话的存活作用域，
  * 确保从原终端继承进工作区的会话在工作区解散后仍可在原终端继续自动续发与手动发送。

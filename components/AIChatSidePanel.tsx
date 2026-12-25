@@ -35,6 +35,7 @@ import {
   clearSessionMessageQueue,
   demoteSessionPendingSteerMessages,
   enqueueSessionMessage,
+  getInFlightQueuedPreflight,
   getSessionQueuedMessages,
   hasScopedAutoSendQueue,
   isSessionQueueAutoSendPaused,
@@ -2096,14 +2097,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
           queuedItemConsumed = true;
           return;
         }
+        const latestInFlight = getInFlightQueuedPreflight(queuedItem.sessionId);
         // 预检期间若会话通过 /rebind 迁移到其他作用域或被用户暂停，绝不在旧面板启动，交由 finally 放回队首
         if (
           !canPanelDrainQueuedMessage({
             panelScope: { type: scopeType, targetId: scopeTargetId },
             panelScopeKey: scopeKey,
             liveSessionScope: liveTargetSession.scope,
-            enqueuedScopeKey: queuedItem.enqueuedScopeKey,
-            enqueuedSessionScope: queuedItem.enqueuedSessionScope,
+            enqueuedScopeKey: latestInFlight?.enqueuedScopeKey ?? queuedItem.enqueuedScopeKey,
+            enqueuedSessionScope: latestInFlight?.enqueuedSessionScope ?? queuedItem.enqueuedSessionScope,
             liveWorkspaceIds,
           })
           || isSessionQueueAutoSendPaused(queuedItem.sessionId)
@@ -2314,7 +2316,16 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     } finally {
       if (queuedItem) {
         if (!queuedItemConsumed) {
-          prependSessionQueuedMessage(queuedItem);
+          const latestInFlight = getInFlightQueuedPreflight(queuedItem.sessionId);
+          prependSessionQueuedMessage(
+            latestInFlight
+              ? {
+                  ...queuedItem,
+                  enqueuedScopeKey: latestInFlight.enqueuedScopeKey,
+                  enqueuedSessionScope: latestInFlight.enqueuedSessionScope,
+                }
+              : queuedItem,
+          );
         }
         releaseQueuedMessagePreflight(queuedItem.sessionId);
       }

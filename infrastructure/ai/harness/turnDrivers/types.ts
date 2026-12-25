@@ -187,9 +187,14 @@ export interface TurnDriverContext {
   onEvent?: AgentEventListener;
 }
 
+export interface TurnDriverRunResult {
+  /** 本轮最终是否以未恢复的终端错误结束（例如流内直接写入 errorInfo 且未抛异常的 provider 错误） */
+  hadTerminalError?: boolean;
+}
+
 export interface TurnDriver {
   readonly backend: AgentBackend;
-  run(input: TurnInput, ctx: TurnDriverContext): Promise<void>;
+  run(input: TurnInput, ctx: TurnDriverContext): Promise<TurnDriverRunResult | void>;
   steer?(input: TurnSteerInput): Promise<TurnSteerResult>;
   abort?(chatSessionId: string): void;
 }

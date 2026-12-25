@@ -85,6 +85,8 @@ export interface ProcessCattyStreamInput {
 }
 
 export interface ProcessCattyStreamResult {
+  /** 流式消费期间是否遇到未被内部重试恢复的终端 provider 错误分片 */
+  hadTerminalError?: boolean;
   usage?: {
     promptTokens?: number;
     cachedPromptTokens?: number;
@@ -187,6 +189,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
   const promptCache = createCattyPromptCache(systemPrompt, model.provider, endpoint);
 
   let reachedIterationLimit = false;
+  let hadTerminalError = false;
   let activeMsgId = currentAssistantMsgId;
   let lastAddedRole: 'assistant' | 'tool' = 'assistant';
   let flushPendingUiHook: () => void = () => {};
@@ -731,6 +734,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
           }
           cancelPendingFlush();
           flushPending();
+          hadTerminalError = true;
           ui.updateMessageById(streamSessionId, activeMsgId, msg => ({
             ...msg,
             statusText: '',
@@ -800,6 +804,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
   }
 
   return {
+    hadTerminalError,
     usage: usage ? {
       promptTokens: usage.inputTokens,
       cachedPromptTokens: usage.inputTokenDetails?.cacheReadTokens,

@@ -556,7 +556,7 @@ describe('processCattyStream rAF reasoning batching', () => {
       { id: 'assistant-1', role: 'assistant', content: '', timestamp: 0 },
     ];
 
-    await processCattyStream({
+    const streamResult = await processCattyStream({
       streamSessionId: 'session-1',
       model,
       systemPrompt: 'test',
@@ -580,6 +580,7 @@ describe('processCattyStream rAF reasoning batching', () => {
       },
     });
 
+    assert.equal(streamResult.hadTerminalError, true);
     assert.equal(messages[0].thinking, 'partial thought');
     assert.ok(messages.at(-1)?.errorInfo, 'error message should be appended after reasoning flush');
     assert.equal(raf.getPendingCount(), 0);

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  claimNextQueuedMessageForPreflight,
   clearSessionMessageQueue,
   demoteSessionPendingSteerMessages,
   enqueueSessionMessage,
   findScopedAutoSendQueueSessionId,
+  getInFlightQueuedPreflight,
   getSessionQueuedMessages,
   hasScopedAutoSendQueue,
   isSessionQueueAutoSendPaused,
@@ -15,6 +17,7 @@ import {
   resetSessionMessageQueueStoreForTests,
   resumeSessionQueueAutoSend,
   retargetDissolvedWorkspaceQueuedMessages,
+  retargetWorkspaceMemberLossQueuedMessages,
   shiftSessionQueuedMessage,
   takeSessionPendingSteerMessages,
 } from './aiMessageQueueStore';
@@ -190,4 +193,65 @@ test('工作区解散时将钉在该工作区的队列消息转移到继承终�
   assert.equal(getSessionQueuedMessages('chat-t1')[0]?.enqueuedScopeKey, 'terminal:term-1');
   assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'terminal', 'term-1', new Set()), true);
   assert.equal(findScopedAutoSendQueueSessionId(inheritedSessions, 'terminal', 'term-1', undefined, new Set()), 'chat-t1');
+});
+
+test('存活工作区丢失成员终端并重绑活跃聊天后，保留该工作区的队列与预检归属且不影响后续显式 /rebind 拦截', () => {
+  resetSessionMessageQueueStoreForTests();
+
+  const beforeSessions = [
+    { id: 'chat-a', scope: { type: 'terminal' as const, targetId: 'term-a' } },
+  ];
+  const afterMemberLossSessions = [
+    { id: 'chat-a', scope: { type: 'terminal' as const, targetId: 'term-b' } },
+  ];
+  const liveWorkspaceIds = new Set(['ws-1']);
+
+  enqueueSessionMessage({
+    id: 'q-1',
+    sessionId: 'chat-a',
+    text: 'first queued follow-up',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 1,
+    deliveryState: 'queued',
+    enqueuedScopeKey: 'workspace:ws-1',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-a' },
+  });
+  enqueueSessionMessage({
+    id: 'q-2',
+    sessionId: 'chat-a',
+    text: 'second queued follow-up',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 2,
+    deliveryState: 'queued',
+    enqueuedScopeKey: 'workspace:ws-1',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-a' },
+  });
+
+  // 模拟第一条消息已进入预检，第二条仍在队列中时，三窗格工作区关闭了 term-a
+  const claimed = claimNextQueuedMessageForPreflight('chat-a');
+  assert.equal(claimed?.id, 'q-1');
+
+  retargetWorkspaceMemberLossQueuedMessages('ws-1', beforeSessions, afterMemberLossSessions);
+
+  // 工作区 W 继续保留对队列项与预检项的完整归属
+  assert.deepEqual(getInFlightQueuedPreflight('chat-a'), {
+    sessionId: 'chat-a',
+    enqueuedScopeKey: 'workspace:ws-1',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-b' },
+  });
+  assert.equal(getSessionQueuedMessages('chat-a')[0]?.enqueuedScopeKey, 'workspace:ws-1');
+  assert.deepEqual(getSessionQueuedMessages('chat-a')[0]?.enqueuedSessionScope, {
+    type: 'terminal',
+    targetId: 'term-b',
+  });
+  assert.equal(hasScopedAutoSendQueue(afterMemberLossSessions, 'workspace', 'ws-1', liveWorkspaceIds), true);
+
+  // 后续若用户显式 /rebind 到外部终端 term-c，旧工作区 W 依然会被正确阻止
+  const reboundSessions = [
+    { id: 'chat-a', scope: { type: 'terminal' as const, targetId: 'term-c' } },
+  ];
+  assert.equal(hasScopedAutoSendQueue(reboundSessions, 'workspace', 'ws-1', liveWorkspaceIds), false);
+  assert.equal(hasScopedAutoSendQueue(reboundSessions, 'terminal', 'term-c', liveWorkspaceIds), true);
 });
