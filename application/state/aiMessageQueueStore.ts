@@ -5,6 +5,7 @@ import {
   clearQueuedMessages,
   demotePendingSteerMessages,
   enqueueQueuedMessage,
+  isQueuedSessionOwnedByScope,
   prependQueuedMessage,
   removeQueuedMessage,
   shiftQueuedMessage,
@@ -171,6 +172,7 @@ export function retargetWorkspaceMemberLossQueuedMessages(
   const retargetedById = new Map<
     string,
     {
+      prevScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string };
       prevScopeKey: string;
       nextScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string };
     }
@@ -183,6 +185,7 @@ export function retargetWorkspaceMemberLossQueuedMessages(
       continue;
     }
     retargetedById.set(session.id, {
+      prevScope: { type: prevScope.type, targetId: prevScope.targetId },
       prevScopeKey: `${prevScope.type}:${prevScope.targetId ?? ''}`,
       nextScope: { type: session.scope.type, targetId: session.scope.targetId },
     });
@@ -200,6 +203,12 @@ export function retargetWorkspaceMemberLossQueuedMessages(
       if (
         item.enqueuedScopeKey !== workspaceScopeKey
         && item.enqueuedScopeKey !== retargeted.prevScopeKey
+      ) {
+        return item;
+      }
+      if (
+        item.enqueuedSessionScope
+        && !isQueuedSessionOwnedByScope(retargeted.prevScope, item.enqueuedSessionScope)
       ) {
         return item;
       }
@@ -226,6 +235,12 @@ export function retargetWorkspaceMemberLossQueuedMessages(
     ) {
       continue;
     }
+    if (
+      entry.enqueuedSessionScope
+      && !isQueuedSessionOwnedByScope(retargeted.prevScope, entry.enqueuedSessionScope)
+    ) {
+      continue;
+    }
     changed = true;
     nextInFlight[sessionId] = {
       ...entry,
@@ -244,7 +259,71 @@ export function retargetWorkspaceMemberLossQueuedMessages(
 }
 
 /**
+ * 显式 `/rebind` 或全局会话管理重绑作用域时，立即同步更新该会话的排队条目与预检归属快照，
+ * 避免旧工作区随后解散时仍触碰这些已迁出的条目，并让目标面板立即接管归属。
+ */
+export function retargetReboundSessionQueuedMessages(
+  sessionId: string,
+  nextScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string },
+): void {
+  if (!sessionId) return;
+  const nextScopeKey = `${nextScope.type}:${nextScope.targetId ?? ''}`;
+  const normalizedScope = { type: nextScope.type, targetId: nextScope.targetId };
+  let changed = false;
+
+  const nextQueues: SessionMessageQueueMap = { ...storeState.queuesBySession };
+  const existingItems = storeState.queuesBySession[sessionId];
+  if (existingItems && existingItems.length > 0) {
+    const updatedItems = existingItems.map((item) => {
+      if (
+        item.enqueuedScopeKey === nextScopeKey
+        && item.enqueuedSessionScope
+        && isQueuedSessionOwnedByScope(normalizedScope, item.enqueuedSessionScope)
+      ) {
+        return item;
+      }
+      changed = true;
+      return {
+        ...item,
+        enqueuedScopeKey: nextScopeKey,
+        enqueuedSessionScope: { ...normalizedScope },
+      };
+    });
+    if (changed) {
+      nextQueues[sessionId] = updatedItems;
+    }
+  }
+
+  const nextInFlight: Record<string, InFlightQueuedPreflight> = { ...storeState.inFlightPreflightBySession };
+  const inFlight = storeState.inFlightPreflightBySession[sessionId];
+  if (
+    inFlight
+    && (
+      inFlight.enqueuedScopeKey !== nextScopeKey
+      || !inFlight.enqueuedSessionScope
+      || !isQueuedSessionOwnedByScope(normalizedScope, inFlight.enqueuedSessionScope)
+    )
+  ) {
+    changed = true;
+    nextInFlight[sessionId] = {
+      ...inFlight,
+      enqueuedScopeKey: nextScopeKey,
+      enqueuedSessionScope: { ...normalizedScope },
+    };
+  }
+
+  if (!changed) return;
+  storeState = {
+    ...storeState,
+    queuesBySession: nextQueues,
+    inFlightPreflightBySession: nextInFlight,
+  };
+  emitChange();
+}
+
+/**
  * 工作区解散交接时，将钉在 `workspace:<workspaceId>` 上的排队条目与预检条目迁移到该工作区的存活成员终端：
+ * - 若条目对应会话已通过显式 `/rebind` 偏离入队时的 `enqueuedSessionScope`，直接跳过以保留显式重绑归属；
  * - 若会话的 `liveScope` 已是该工作区的存活成员终端之一，则交接给该成员终端；
  * - 否则（包括从历史外部终端 X 恢复到工作区 W 并切去 New Chat 的后台队列会话），交接给工作区 W 的优选存活成员，
  *   绝不误交给无关的历史终端 X；
@@ -269,6 +348,15 @@ export function retargetDissolvedWorkspaceQueuedMessages(
       : survivingTerminalIds[0]
   ) ?? null;
 
+  const isAlreadyExplicitlyRebound = (
+    liveScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } | undefined,
+    enqueuedSessionScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } | undefined,
+  ): boolean => Boolean(
+    liveScope
+    && enqueuedSessionScope
+    && !isQueuedSessionOwnedByScope(liveScope, enqueuedSessionScope),
+  );
+
   const resolveHandoffScopeKey = (
     liveScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } | undefined,
   ): string | undefined => {
@@ -286,9 +374,12 @@ export function retargetDissolvedWorkspaceQueuedMessages(
   const nextPaused = new Set(storeState.pausedAutoSendSessions);
 
   for (const [sessionId, items] of Object.entries(storeState.queuesBySession)) {
-    const hasDissolvedItem = items.some((item) => item.enqueuedScopeKey === dissolvedScopeKey);
-    if (!hasDissolvedItem) continue;
     const liveScope = sessionScopeById.get(sessionId);
+    const hasEligibleDissolvedItem = items.some((item) => (
+      item.enqueuedScopeKey === dissolvedScopeKey
+      && !isAlreadyExplicitlyRebound(liveScope, item.enqueuedSessionScope)
+    ));
+    if (!hasEligibleDissolvedItem) continue;
     const nextScopeKey = resolveHandoffScopeKey(liveScope);
     if (!nextScopeKey) {
       // 无存活工作区成员可接管：暂停自动续发并降级 pending-steer，保留原 dissolvedScopeKey 防止外部历史终端抢跑
@@ -297,7 +388,9 @@ export function retargetDissolvedWorkspaceQueuedMessages(
         changed = true;
       }
       const demoted = items.map((item) => (
-        item.enqueuedScopeKey === dissolvedScopeKey && item.deliveryState === 'pending-steer'
+        item.enqueuedScopeKey === dissolvedScopeKey
+        && !isAlreadyExplicitlyRebound(liveScope, item.enqueuedSessionScope)
+        && item.deliveryState === 'pending-steer'
           ? { ...item, deliveryState: 'queued' as const }
           : item
       ));
@@ -309,7 +402,12 @@ export function retargetDissolvedWorkspaceQueuedMessages(
     }
     let sessionChanged = false;
     const updatedItems = items.map((item) => {
-      if (item.enqueuedScopeKey !== dissolvedScopeKey) return item;
+      if (
+        item.enqueuedScopeKey !== dissolvedScopeKey
+        || isAlreadyExplicitlyRebound(liveScope, item.enqueuedSessionScope)
+      ) {
+        return item;
+      }
       sessionChanged = true;
       changed = true;
       return {
@@ -329,6 +427,10 @@ export function retargetDissolvedWorkspaceQueuedMessages(
   for (const [sessionId, entry] of Object.entries(storeState.inFlightPreflightBySession)) {
     if (entry.enqueuedScopeKey !== dissolvedScopeKey) continue;
     const liveScope = sessionScopeById.get(sessionId);
+    // 已通过显式 /rebind 迁出该工作区的预检条目绝不覆写，防止回滚后抹掉显式重绑痕迹
+    if (isAlreadyExplicitlyRebound(liveScope, entry.enqueuedSessionScope)) {
+      continue;
+    }
     const nextScopeKey = resolveHandoffScopeKey(liveScope);
     if (!nextScopeKey) {
       if (!nextPaused.has(sessionId)) {

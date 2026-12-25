@@ -47,6 +47,7 @@ import {
 import {
   clearSessionMessageQueue,
   retargetDissolvedWorkspaceQueuedMessages,
+  retargetReboundSessionQueuedMessages,
   retargetWorkspaceMemberLossQueuedMessages,
 } from './aiMessageQueueStore';
 import { getAiSessionScopeOrigin } from '../../domain/syncMerge';
@@ -1339,6 +1340,11 @@ export function useAIState(options?: UseAIStateOptions) {
         sessionId,
       ),
     );
+    // 显式重绑后立即同步更新该会话的队列与预检归属，避免旧工作区解散时覆写已重绑条目
+    retargetReboundSessionQueuedMessages(sessionId, {
+      type: scope.type,
+      targetId: scope.targetId,
+    });
   }, [mutateSessions, persistSessions, setPanelViewByScope]);
 
   // Manual durability escape hatch (issue #4015 follow-up): export the

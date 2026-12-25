@@ -22,6 +22,7 @@ import {
   resetSessionMessageQueueStoreForTests,
   resumeSessionQueueAutoSend,
   retargetDissolvedWorkspaceQueuedMessages,
+  retargetReboundSessionQueuedMessages,
   retargetWorkspaceMemberLossQueuedMessages,
   shiftSessionQueuedMessage,
   takeSessionPendingSteerMessages,
@@ -266,6 +267,69 @@ test('工作区 W 解散时，从外部历史终端 X 恢复的后台队列与�
   assert.equal(isSessionQueueAutoSendPaused('chat-from-x'), true);
   assert.equal(getSessionQueuedMessages('chat-from-x')[0]?.deliveryState, 'queued');
   assert.equal(hasScopedAutoSendQueue(sessions, 'terminal', 'term-x'), false);
+});
+
+test('预检或排队期间已显式重绑到外部终端 Y 的条目，在旧工作区 W 解散时不被覆写或劫持', () => {
+  resetSessionMessageQueueStoreForTests();
+
+  enqueueSessionMessage({
+    id: 'q-rebound-preflight',
+    sessionId: 'chat-rebound',
+    text: 'preflight item before explicit rebind',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 1,
+    deliveryState: 'queued',
+    enqueuedScopeKey: 'workspace:ws-w',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-a' },
+  });
+  enqueueSessionMessage({
+    id: 'q-rebound-queued',
+    sessionId: 'chat-rebound',
+    text: 'queued item before explicit rebind',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 2,
+    deliveryState: 'queued',
+    enqueuedScopeKey: 'workspace:ws-w',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-a' },
+  });
+
+  // 第一条进入预检后，会话被显式重绑到外部终端 term-y
+  const claimed = claimNextQueuedMessageForPreflight('chat-rebound');
+  assert.equal(claimed?.id, 'q-rebound-preflight');
+  const reboundSessions = [
+    { id: 'chat-rebound', scope: { type: 'terminal' as const, targetId: 'term-y' } },
+  ];
+
+  // 即使在尚未同步队列快照时旧工作区 ws-w 解散，也不能将已重绑条目改写到存活成员 term-t
+  retargetDissolvedWorkspaceQueuedMessages('ws-w', reboundSessions, {
+    survivingTerminalIds: ['term-t'],
+    preferredTerminalId: 'term-t',
+  });
+  assert.deepEqual(getInFlightQueuedPreflight('chat-rebound'), {
+    sessionId: 'chat-rebound',
+    enqueuedScopeKey: 'workspace:ws-w',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-a' },
+  });
+  assert.equal(getSessionQueuedMessages('chat-rebound')[0]?.enqueuedScopeKey, 'workspace:ws-w');
+  assert.deepEqual(getSessionQueuedMessages('chat-rebound')[0]?.enqueuedSessionScope, {
+    type: 'terminal',
+    targetId: 'term-a',
+  });
+  // 旧工作区存活成员 term-t 绝不可接管，只有目标终端 term-y 拥有归属
+  assert.equal(hasScopedAutoSendQueue(reboundSessions, 'terminal', 'term-t'), false);
+  assert.equal(hasScopedAutoSendQueue(reboundSessions, 'terminal', 'term-y'), true);
+
+  // 调用显式重绑同步后，队列与预检快照均明确归属到 term-y
+  retargetReboundSessionQueuedMessages('chat-rebound', { type: 'terminal', targetId: 'term-y' });
+  assert.deepEqual(getInFlightQueuedPreflight('chat-rebound'), {
+    sessionId: 'chat-rebound',
+    enqueuedScopeKey: 'terminal:term-y',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-y' },
+  });
+  assert.equal(getSessionQueuedMessages('chat-rebound')[0]?.enqueuedScopeKey, 'terminal:term-y');
+  assert.equal(hasScopedAutoSendQueue(reboundSessions, 'terminal', 'term-y'), true);
 });
 
 test('存活工作区丢失成员终端并重绑活跃聊天后，保留该工作区的队列与预检归属且不影响后续显式 /rebind 拦截', () => {
