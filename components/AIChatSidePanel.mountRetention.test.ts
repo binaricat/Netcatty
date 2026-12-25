@@ -15,9 +15,11 @@ import {
 } from './AIChatSidePanel.tsx';
 import type { AIChatSidePanelProps } from './AIChatSidePanel.types.ts';
 import {
+  claimNextQueuedMessageForPreflight,
   clearSessionMessageQueue,
   enqueueSessionMessage,
   pauseSessionQueueAutoSend,
+  releaseQueuedMessagePreflight,
   resetSessionMessageQueueStoreForTests,
 } from '../application/state/aiMessageQueueStore.ts';
 
@@ -476,9 +478,30 @@ test('隐藏侧边栏且切到空草稿时，若同作用域旧会话存在未�
       selectedUserSkillSlugs: [],
       createdAt: 2,
       deliveryState: 'queued',
+      enqueuedScopeKey: 'terminal:term-1',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
     });
     assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), true);
 
+    // 出队进入异步 preflight 期间即使队列已空也必须保持面板挂载，释放预检后才允许卸载
+    const claimed = claimNextQueuedMessageForPreflight(queuedSession.id);
+    assert.equal(claimed?.id, 'q-1');
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), true);
+
+    releaseQueuedMessagePreflight(queuedSession.id);
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), false);
+
+    enqueueSessionMessage({
+      id: 'q-2',
+      sessionId: queuedSession.id,
+      text: 'paused item',
+      attachments: [],
+      selectedUserSkillSlugs: [],
+      createdAt: 3,
+      deliveryState: 'queued',
+      enqueuedScopeKey: 'terminal:term-1',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
+    });
     pauseSessionQueueAutoSend(queuedSession.id);
     assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), false);
 

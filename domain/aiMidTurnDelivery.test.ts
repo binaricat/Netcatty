@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canAgentSessionUseNoteMentions,
+  canPanelDrainQueuedMessage,
   clearQueuedMessages,
   demotePendingSteerMessages,
   enqueueQueuedMessage,
@@ -176,6 +177,42 @@ test('排队会话作用域归属校验在会话被迁移到其他终端后返�
       { type: 'global' },
       { type: 'global' },
     ),
+    true,
+  );
+});
+
+test('队列投递归属判断支持合并工作区与历史恢复会话，同时拦截显式 /rebind 迁移后的旧面板', () => {
+  // 合并工作区继续旧终端会话：session.scope 仍为 terminal:term-1，但发起面板为 workspace:ws-1
+  assert.equal(
+    canPanelDrainQueuedMessage({
+      panelScope: { type: 'workspace', targetId: 'ws-1' },
+      panelScopeKey: 'workspace:ws-1',
+      liveSessionScope: { type: 'terminal', targetId: 'term-1' },
+      enqueuedScopeKey: 'workspace:ws-1',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
+    }),
+    true,
+  );
+
+  // 显式 /rebind 后：liveSessionScope 已由 terminal:term-a 改为 terminal:term-b
+  assert.equal(
+    canPanelDrainQueuedMessage({
+      panelScope: { type: 'terminal', targetId: 'term-a' },
+      panelScopeKey: 'terminal:term-a',
+      liveSessionScope: { type: 'terminal', targetId: 'term-b' },
+      enqueuedScopeKey: 'terminal:term-a',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-a' },
+    }),
+    false,
+  );
+  assert.equal(
+    canPanelDrainQueuedMessage({
+      panelScope: { type: 'terminal', targetId: 'term-b' },
+      panelScopeKey: 'terminal:term-b',
+      liveSessionScope: { type: 'terminal', targetId: 'term-b' },
+      enqueuedScopeKey: 'terminal:term-a',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-a' },
+    }),
     true,
   );
 });

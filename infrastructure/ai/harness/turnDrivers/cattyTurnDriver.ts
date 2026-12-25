@@ -185,6 +185,22 @@ export function buildCattySteerModelMessages(
   });
 }
 
+/** 合并初始用户技能上下文与本轮步骤间插嘴新展开的技能上下文（去重保序），用于 413/签名重试恢复 */
+export function mergeCattyTurnSkillsContexts(
+  initialContext: string,
+  extraSteerContexts: readonly string[],
+): string {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const raw of [initialContext, ...extraSteerContexts]) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    merged.push(trimmed);
+  }
+  return merged.join('\n\n');
+}
+
 /** 为步骤间插嘴解析新选中的用户技能上下文（跳过已注入过的重复上下文）并构造模型消息 */
 export async function resolveCattySteerModelMessages(
   steers: readonly CattyStepSteerPayload[],
@@ -194,6 +210,7 @@ export async function resolveCattySteerModelMessages(
     bridge?: ReturnType<typeof getNetcattyBridge>;
     delegated?: boolean;
     injectedSkillsContexts?: Set<string>;
+    onNewSkillsContext?: (skillsContext: string) => void;
   },
 ): Promise<ModelMessage[]> {
   const injected = options.injectedSkillsContexts ?? new Set<string>();
@@ -213,6 +230,7 @@ export async function resolveCattySteerModelMessages(
         return steer;
       }
       injected.add(skillsContext);
+      options.onNewSkillsContext?.(skillsContext);
       return {
         ...steer,
         userSkillsContext: skillsContext,
@@ -330,8 +348,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     trimmed,
     context.selectedUserSkillSlugs,
   );
-  // 记录本轮已注入的技能上下文，防止后续插嘴重复拼接相同内容
+  // 记录本轮已注入的技能上下文，防止后续插嘴重复拼接，并在 413/签名重试时保留新展开的插嘴技能
   const injectedSkillsContexts = new Set<string>();
+  const extraSteerSkillsContexts: string[] = [];
   if (userSkillsContext.trim()) {
     injectedSkillsContexts.add(userSkillsContext.trim());
   }
@@ -385,15 +404,17 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
   );
   const { tools } = toolsBundle;
 
-  const systemPrompt = buildSystemPrompt({
+  const buildTurnSystemPrompt = (skillsContext: string) => buildSystemPrompt({
     scopeType: context.scopeType,
     scopeLabel: context.scopeLabel,
     hosts: context.terminalSessions,
     permissionMode: context.globalPermissionMode,
     webSearchEnabled: isWebSearchReady(context.webSearchConfig),
-    userSkillsContext,
+    userSkillsContext: skillsContext,
     pluginContext: context.pluginContext,
   });
+
+  const systemPrompt = buildTurnSystemPrompt(userSkillsContext);
 
   if (!context.activeProvider) {
     ui.reportStreamError(sessionId, signal, 'No AI provider configured. Please configure a provider in Settings → AI.');
@@ -727,7 +748,11 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         ? commandTimeoutSeconds * 1000
         : undefined;
 
-    const runStream = async (streamMessages: ModelMessage[], streamAssistantMsgId: string) => {
+    const runStream = async (
+      streamMessages: ModelMessage[],
+      streamAssistantMsgId: string,
+      streamSystemPrompt = systemPrompt,
+    ) => {
       // SDK 7 omits request.messages by default. Retain only the prepared
       // prefix for this stream, never a copy of the conversation in the trace.
       let pending: {
@@ -746,7 +771,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         streamSessionId: sessionId,
         model,
         providerConfig: context.activeProvider,
-        systemPrompt,
+        systemPrompt: streamSystemPrompt,
         toolsBundle,
         sdkMessages: streamMessages,
         signal,
@@ -829,6 +854,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
                 bridge: netcattyBridge,
                 delegated: context.delegated,
                 injectedSkillsContexts,
+                onNewSkillsContext: (skillsContext) => {
+                  extraSteerSkillsContexts.push(skillsContext);
+                },
               });
               consumedSteerInjections.push({
                 insertAtRawIndex: rawMessageCount,
@@ -967,7 +995,10 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           force: true,
           compressForRequestTooLargeRetry: true,
         })).messages);
-        await runStream(retryMessages, retryAssistantMsgId);
+        const retrySystemPrompt = extraSteerSkillsContexts.length > 0
+          ? buildTurnSystemPrompt(mergeCattyTurnSkillsContexts(userSkillsContext, extraSteerSkillsContexts))
+          : systemPrompt;
+        await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt);
       } else if (
         preserveAnthropicThinkingReplay
         && isInvalidAnthropicThinkingSignatureError(streamErr)
@@ -1023,7 +1054,10 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         }
         ctx.toolResultDedup.enableWriteReplay(preservedWriteFingerprints);
         const retryMessages = stripped.messages;
-        await runStream(retryMessages, retryAssistantMsgId);
+        const retrySystemPrompt = extraSteerSkillsContexts.length > 0
+          ? buildTurnSystemPrompt(mergeCattyTurnSkillsContexts(userSkillsContext, extraSteerSkillsContexts))
+          : systemPrompt;
+        await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt);
       } else {
         throw streamErr;
       }

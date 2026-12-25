@@ -27,6 +27,10 @@ export interface QueuedChatMessage {
   createdAt: number;
   deliveryState: QueuedChatMessageDeliveryState;
   fallbackReason?: TurnSteerFailureReason;
+  /** 入队时发起该消息的面板作用域 key（例如 `terminal:t-1` 或 `workspace:ws-1`） */
+  enqueuedScopeKey?: string;
+  /** 入队时该会话已保存的作用域快照，用于识别后续是否发生显式 `/rebind` 迁移 */
+  enqueuedSessionScope?: { type: 'terminal' | 'workspace' | 'global'; targetId?: string };
 }
 
 export type SessionMessageQueueMap = Record<string, QueuedChatMessage[]>;
@@ -121,6 +125,34 @@ export function isQueuedSessionOwnedByScope(
   if (sessionScope.type !== panelScope.type) return false;
   if (panelScope.type === 'global') return true;
   return sessionScope.targetId === panelScope.targetId;
+}
+
+/**
+ * 判断当前面板是否应执行指定排队消息：
+ * - 若会话在入队后发生了显式作用域迁移（如 `/rebind` 使 `liveSessionScope` 偏离 `enqueuedSessionScope`），
+ *   则原面板不再执行，必须交由归属于新 `liveSessionScope` 的目标面板执行；
+ * - 若未发生迁移，则允许原入队面板（兼容合并工作区继续终端会话、跨工作区恢复历史会话）或归属面板执行。
+ */
+export function canPanelDrainQueuedMessage(options: {
+  panelScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string };
+  panelScopeKey: string;
+  liveSessionScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } | null | undefined;
+  enqueuedScopeKey?: string;
+  enqueuedSessionScope?: { type: 'terminal' | 'workspace' | 'global'; targetId?: string };
+}): boolean {
+  const { panelScope, panelScopeKey, liveSessionScope, enqueuedScopeKey, enqueuedSessionScope } = options;
+  if (!liveSessionScope) return false;
+  const scopeWasRebound = Boolean(
+    enqueuedSessionScope
+    && !isQueuedSessionOwnedByScope(liveSessionScope, enqueuedSessionScope),
+  );
+  if (scopeWasRebound) {
+    return isQueuedSessionOwnedByScope(liveSessionScope, panelScope);
+  }
+  if (enqueuedScopeKey) {
+    return enqueuedScopeKey === panelScopeKey;
+  }
+  return isQueuedSessionOwnedByScope(liveSessionScope, panelScope);
 }
 
 /**

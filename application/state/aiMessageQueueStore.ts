@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import {
+  canPanelDrainQueuedMessage,
   clearQueuedMessages,
   demotePendingSteerMessages,
   enqueueQueuedMessage,
@@ -11,10 +12,18 @@ import {
   type SessionMessageQueueMap,
 } from '../../domain/aiMidTurnDelivery';
 
+interface InFlightQueuedPreflight {
+  sessionId: string;
+  enqueuedScopeKey?: string;
+  enqueuedSessionScope?: { type: 'terminal' | 'workspace' | 'global'; targetId?: string };
+}
+
 interface MessageQueueStoreState {
   queuesBySession: SessionMessageQueueMap;
   /** 记录被用户主动停止或因错误暂停自动续发的会话，保留队列由用户决定后续操作 */
   pausedAutoSendSessions: ReadonlySet<string>;
+  /** 记录已出队但仍处于异步 preflight 阶段的发送任务，防止隐藏侧边栏在进入 streaming 前卸载 */
+  inFlightPreflightBySession: Record<string, InFlightQueuedPreflight>;
 }
 
 const EMPTY_QUEUE: readonly QueuedChatMessage[] = Object.freeze([]);
@@ -22,6 +31,7 @@ const EMPTY_QUEUE: readonly QueuedChatMessage[] = Object.freeze([]);
 let storeState: MessageQueueStoreState = {
   queuesBySession: {},
   pausedAutoSendSessions: new Set<string>(),
+  inFlightPreflightBySession: {},
 };
 
 const listeners = new Set<() => void>();
@@ -66,20 +76,74 @@ export function hasSessionAutoSendQueue(sessionId: string | null | undefined): b
   return Boolean(items && items.length > 0 && !storeState.pausedAutoSendSessions.has(sessionId));
 }
 
-/** 判断指定面板作用域下的任意会话是否存在未暂停的待自动续发队列 */
+/** 判断指定面板作用域下的任意会话是否存在未暂停的待自动续发队列或正在预检中的队列发送 */
 export function hasScopedAutoSendQueue(
-  sessions: ReadonlyArray<{ id: string; scope: { type: string; targetId?: string } }>,
+  sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
 ): boolean {
+  const panelScope = { type: scopeType, targetId: scopeTargetId };
+  const panelScopeKey = `${scopeType}:${scopeTargetId ?? ''}`;
   for (const session of sessions) {
-    if (session.scope.type !== scopeType) continue;
-    if (scopeType !== 'global' && session.scope.targetId !== scopeTargetId) continue;
-    if (hasSessionAutoSendQueue(session.id)) {
+    const inFlight = storeState.inFlightPreflightBySession[session.id];
+    if (
+      inFlight
+      && canPanelDrainQueuedMessage({
+        panelScope,
+        panelScopeKey,
+        liveSessionScope: session.scope,
+        enqueuedScopeKey: inFlight.enqueuedScopeKey,
+        enqueuedSessionScope: inFlight.enqueuedSessionScope,
+      })
+    ) {
+      return true;
+    }
+    if (!hasSessionAutoSendQueue(session.id)) continue;
+    const head = storeState.queuesBySession[session.id]?.[0];
+    if (
+      head
+      && canPanelDrainQueuedMessage({
+        panelScope,
+        panelScopeKey,
+        liveSessionScope: session.scope,
+        enqueuedScopeKey: head.enqueuedScopeKey,
+        enqueuedSessionScope: head.enqueuedSessionScope,
+      })
+    ) {
       return true;
     }
   }
   return false;
+}
+
+/** 查找指定面板作用域下第一个存在未暂停排队消息且空闲的会话 ID（用于兜底自动续发） */
+export function findScopedAutoSendQueueSessionId(
+  sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
+  scopeType: 'terminal' | 'workspace' | 'global',
+  scopeTargetId?: string,
+  isSessionBusy?: (sessionId: string) => boolean,
+): string | null {
+  const panelScope = { type: scopeType, targetId: scopeTargetId };
+  const panelScopeKey = `${scopeType}:${scopeTargetId ?? ''}`;
+  for (const session of sessions) {
+    if (!hasSessionAutoSendQueue(session.id)) continue;
+    if (storeState.inFlightPreflightBySession[session.id]) continue;
+    if (isSessionBusy?.(session.id)) continue;
+    const head = storeState.queuesBySession[session.id]?.[0];
+    if (
+      head
+      && canPanelDrainQueuedMessage({
+        panelScope,
+        panelScopeKey,
+        liveSessionScope: session.scope,
+        enqueuedScopeKey: head.enqueuedScopeKey,
+        enqueuedSessionScope: head.enqueuedSessionScope,
+      })
+    ) {
+      return session.id;
+    }
+  }
+  return null;
 }
 
 export function enqueueSessionMessage(message: QueuedChatMessage): void {
@@ -112,6 +176,7 @@ export function removeSessionQueuedMessage(sessionId: string, messageId: string)
     nextPaused.delete(sessionId);
   }
   storeState = {
+    ...storeState,
     queuesBySession: nextQueues,
     pausedAutoSendSessions: nextPaused,
   };
@@ -122,13 +187,16 @@ export function removeSessionQueuedMessage(sessionId: string, messageId: string)
 export function clearSessionMessageQueue(sessionId: string): void {
   const hadQueue = Boolean(storeState.queuesBySession[sessionId]?.length);
   const hadPaused = storeState.pausedAutoSendSessions.has(sessionId);
-  if (!hadQueue && !hadPaused) return;
+  const hadInFlight = sessionId in storeState.inFlightPreflightBySession;
+  if (!hadQueue && !hadPaused && !hadInFlight) return;
   const nextQueues = clearQueuedMessages(storeState.queuesBySession, sessionId);
   const nextPaused = new Set(storeState.pausedAutoSendSessions);
   nextPaused.delete(sessionId);
+  const { [sessionId]: _removedInFlight, ...restInFlight } = storeState.inFlightPreflightBySession;
   storeState = {
     queuesBySession: nextQueues,
     pausedAutoSendSessions: nextPaused,
+    inFlightPreflightBySession: restInFlight,
   };
   emitChange();
 }
@@ -141,11 +209,47 @@ export function shiftSessionQueuedMessage(sessionId: string): QueuedChatMessage 
     nextPaused.delete(sessionId);
   }
   storeState = {
+    ...storeState,
     queuesBySession: map,
     pausedAutoSendSessions: nextPaused,
   };
   emitChange();
   return next;
+}
+
+/** 原子出队并标记该会话处于预检中，防止取出最后一条后在进入 streaming 前触发隐藏面板卸载 */
+export function claimNextQueuedMessageForPreflight(sessionId: string): QueuedChatMessage | undefined {
+  const { next, map } = shiftQueuedMessage(storeState.queuesBySession, sessionId);
+  if (!next) return undefined;
+  const nextPaused = new Set(storeState.pausedAutoSendSessions);
+  if (!map[sessionId]?.length) {
+    nextPaused.delete(sessionId);
+  }
+  storeState = {
+    queuesBySession: map,
+    pausedAutoSendSessions: nextPaused,
+    inFlightPreflightBySession: {
+      ...storeState.inFlightPreflightBySession,
+      [sessionId]: {
+        sessionId,
+        enqueuedScopeKey: next.enqueuedScopeKey,
+        enqueuedSessionScope: next.enqueuedSessionScope,
+      },
+    },
+  };
+  emitChange();
+  return next;
+}
+
+/** 释放指定会话的队列预检保活标记（进入 streaming 后或发送提前中止时调用） */
+export function releaseQueuedMessagePreflight(sessionId: string): void {
+  if (!(sessionId in storeState.inFlightPreflightBySession)) return;
+  const { [sessionId]: _removed, ...restInFlight } = storeState.inFlightPreflightBySession;
+  storeState = {
+    ...storeState,
+    inFlightPreflightBySession: restInFlight,
+  };
+  emitChange();
 }
 
 /** 原子取出当前会话所有待步骤间插嘴的消息（供 Catty prepareStep 消费） */
@@ -157,6 +261,7 @@ export function takeSessionPendingSteerMessages(sessionId: string): QueuedChatMe
     nextPaused.delete(sessionId);
   }
   storeState = {
+    ...storeState,
     queuesBySession: map,
     pausedAutoSendSessions: nextPaused,
   };
@@ -183,6 +288,7 @@ export function pauseSessionQueueAutoSend(sessionId: string): void {
   const nextPaused = new Set(storeState.pausedAutoSendSessions);
   nextPaused.add(sessionId);
   storeState = {
+    ...storeState,
     queuesBySession: nextQueues,
     pausedAutoSendSessions: nextPaused,
   };
@@ -206,6 +312,7 @@ export function resetSessionMessageQueueStoreForTests(): void {
   storeState = {
     queuesBySession: {},
     pausedAutoSendSessions: new Set<string>(),
+    inFlightPreflightBySession: {},
   };
   emitChange();
 }
@@ -228,9 +335,9 @@ export function useIsSessionQueueAutoSendPaused(sessionId: string | null | undef
   );
 }
 
-/** 订阅指定面板作用域下是否存在未暂停的待自动续发队列（用于隐藏侧边栏时保活续发消费者） */
+/** 订阅指定面板作用域下是否存在未暂停的待自动续发队列或预检中的队列发送 */
 export function useHasScopedAutoSendQueue(
-  sessions: ReadonlyArray<{ id: string; scope: { type: string; targetId?: string } }>,
+  sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
 ): boolean {
@@ -238,5 +345,19 @@ export function useHasScopedAutoSendQueue(
     subscribe,
     () => hasScopedAutoSendQueue(sessions, scopeType, scopeTargetId),
     () => false,
+  );
+}
+
+/** 订阅指定面板作用域下第一个可立即兜底续发的空闲会话 ID */
+export function useScopedReadyAutoSendSessionId(
+  sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
+  scopeType: 'terminal' | 'workspace' | 'global',
+  scopeTargetId?: string,
+  isSessionBusy?: (sessionId: string) => boolean,
+): string | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => findScopedAutoSendQueueSessionId(sessions, scopeType, scopeTargetId, isSessionBusy),
+    () => null,
   );
 }

@@ -23,7 +23,7 @@ import {
 } from '../domain/aiSessionTitle';
 import {
   canAgentSessionUseNoteMentions,
-  isQueuedSessionOwnedByScope,
+  canPanelDrainQueuedMessage,
   resolveAgentMidTurnCapability,
   resolveEffectiveMidTurnDeliveryMode,
   shouldFallbackSteerFailureToQueue,
@@ -31,6 +31,7 @@ import {
   type QueuedChatMessage,
 } from '../domain/aiMidTurnDelivery';
 import {
+  claimNextQueuedMessageForPreflight,
   clearSessionMessageQueue,
   demoteSessionPendingSteerMessages,
   enqueueSessionMessage,
@@ -40,12 +41,13 @@ import {
   pauseSessionQueueAutoSend,
   peekSessionQueuedMessage,
   prependSessionQueuedMessage,
+  releaseQueuedMessagePreflight,
   removeSessionQueuedMessage,
   resumeSessionQueueAutoSend,
-  shiftSessionQueuedMessage,
   takeSessionPendingSteerMessages,
   useHasScopedAutoSendQueue,
   useIsSessionQueueAutoSendPaused,
+  useScopedReadyAutoSendSessionId,
   useSessionMessageQueue,
 } from '../application/state/aiMessageQueueStore';
 import type { ExecutorContext } from '../infrastructure/ai/cattyAgent/executor';
@@ -2086,9 +2088,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
           queuedItemConsumed = true;
           return;
         }
-        // 预检期间若会话被迁移到其他终端/工作区或被用户暂停，绝不在旧面板启动，交由 finally 放回队首并由新面板接管
+        // 预检期间若会话通过 /rebind 迁移到其他作用域或被用户暂停，绝不在旧面板启动，交由 finally 放回队首
         if (
-          !isQueuedSessionOwnedByScope(liveTargetSession.scope, { type: scopeType, targetId: scopeTargetId })
+          !canPanelDrainQueuedMessage({
+            panelScope: { type: scopeType, targetId: scopeTargetId },
+            panelScopeKey: scopeKey,
+            liveSessionScope: liveTargetSession.scope,
+            enqueuedScopeKey: queuedItem.enqueuedScopeKey,
+            enqueuedSessionScope: queuedItem.enqueuedSessionScope,
+          })
           || isSessionQueueAutoSendPaused(queuedItem.sessionId)
         ) {
           return;
@@ -2179,6 +2187,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         setActiveSessionId(sessionId);
       }
       setStreamingForScope(sessionId, true);
+      if (queuedItem) {
+        // 已进入正式 streaming 保活阶段，可释放预检保活标记
+        releaseQueuedMessagePreflight(queuedItem.sessionId);
+      }
 
       const assistantMsgId = generateId();
       addMessageToSession(sessionId, {
@@ -2291,8 +2303,11 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         }
       }
     } finally {
-      if (queuedItem && !queuedItemConsumed) {
-        prependSessionQueuedMessage(queuedItem);
+      if (queuedItem) {
+        if (!queuedItemConsumed) {
+          prependSessionQueuedMessage(queuedItem);
+        }
+        releaseQueuedMessagePreflight(queuedItem.sessionId);
       }
       setIsSending(false);
       endSendForKey(sendGateKey);
@@ -2472,20 +2487,29 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     if (isUndoingLastTurn) return;
     if (isAIChatSessionStreaming(sessionId)) return;
     if (isSessionQueueAutoSendPaused(sessionId)) return;
-    if (!peekSessionQueuedMessage(sessionId)) return;
+    const queuedHead = peekSessionQueuedMessage(sessionId);
+    if (!queuedHead) return;
     const targetSession = (latestAISessionsSnapshot ?? sessionsRef.current).find((s) => s.id === sessionId);
     if (!targetSession) return;
-    // 仅由当前归属该会话的面板发起续发，防止迁移后在旧面板上执行
-    if (!isQueuedSessionOwnedByScope(targetSession.scope, { type: scopeType, targetId: scopeTargetId })) {
+    // 校验当前面板是否可执行（支持合并工作区与历史恢复会话，同时阻止显式 /rebind 后的旧面板执行）
+    if (
+      !canPanelDrainQueuedMessage({
+        panelScope: { type: scopeType, targetId: scopeTargetId },
+        panelScopeKey: scopeKey,
+        liveSessionScope: targetSession.scope,
+        enqueuedScopeKey: queuedHead.enqueuedScopeKey,
+        enqueuedSessionScope: queuedHead.enqueuedSessionScope,
+      })
+    ) {
       return;
     }
     const sendAgentId = targetSession.agentId;
     const agentConfig = sendAgentId !== 'catty' ? findEnabledExternalAgent(externalAgents, sendAgentId) : undefined;
     if (sendAgentId !== 'catty' && !agentConfig) return;
 
-    // 先抢占会话发送门锁再出队，防止双击“立即发送”或并发续发丢失第二条消息
+    // 先抢占会话发送门锁，再原子出队并登记预检保活，防止双击丢消息或预检期间隐藏面板卸载
     if (!tryBeginSendForKey(sessionId)) return;
-    const nextItem = shiftSessionQueuedMessage(sessionId);
+    const nextItem = claimNextQueuedMessageForPreflight(sessionId);
     if (!nextItem) {
       endSendForKey(sessionId);
       return;
@@ -2499,6 +2523,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       })
     ) {
       prependSessionQueuedMessage(nextItem);
+      releaseQueuedMessagePreflight(sessionId);
       pauseSessionQueueAutoSend(sessionId);
       endSendForKey(sessionId);
       return;
@@ -2519,6 +2544,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     const hasInlineTextAttachments = attachments.some(isInlineTextAttachment);
     const hasImageAttachments = attachments.some((attachment) => attachment.mediaType.startsWith('image/'));
     if (!trimmed && !hasInlineTextAttachments && !hasImageAttachments) {
+      releaseQueuedMessagePreflight(sessionId);
       endSendForKey(sessionId);
       return;
     }
@@ -2544,21 +2570,38 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       queuedItem: nextItem,
       preAcquiredSendGate: true,
     });
-  }, [executeSendPayload, externalAgents, isUndoingLastTurn, scopeTargetId, scopeType, validateNoteMentionsForTarget]);
+  }, [executeSendPayload, externalAgents, isUndoingLastTurn, scopeKey, scopeTargetId, scopeType, validateNoteMentionsForTarget]);
 
   useEffect(() => {
     drainNextQueuedMessageRef.current = drainNextQueuedMessage;
   }, [drainNextQueuedMessage]);
 
-  // 兜底恢复：若打开或切回一个已空闲且有未暂停待发队列的会话，自动触发续发避免停滞
+  const scopedReadyAutoSendSessionId = useScopedReadyAutoSendSessionId(
+    sessions,
+    scopeType,
+    scopeTargetId,
+    isAIChatSessionStreaming,
+  );
+
+  // 兜底恢复：无论当前是否处于 New Chat，只要本面板作用域内存在已空闲且未暂停的排队会话，自动触发续发
   useEffect(() => {
-    if (!activeSessionId || isStreaming || isSending || isActiveQueueAutoSendPaused) return;
-    if (activeQueuedMessages.length === 0) return;
+    const candidateSessionId = scopedReadyAutoSendSessionId
+      ?? (activeSessionId && !isStreaming && !isActiveQueueAutoSendPaused && activeQueuedMessages.length > 0
+        ? activeSessionId
+        : null);
+    if (!candidateSessionId || isSending) return;
     const timer = setTimeout(() => {
-      drainNextQueuedMessageRef.current?.(activeSessionId);
+      drainNextQueuedMessageRef.current?.(candidateSessionId);
     }, 0);
     return () => clearTimeout(timer);
-  }, [activeQueuedMessages.length, activeSessionId, isActiveQueueAutoSendPaused, isSending, isStreaming]);
+  }, [
+    activeQueuedMessages.length,
+    activeSessionId,
+    isActiveQueueAutoSendPaused,
+    isSending,
+    isStreaming,
+    scopedReadyAutoSendSessionId,
+  ]);
 
   // 统一从 AgentRuntime 的 turnSettled 生命周期驱动队列续发，同时覆盖普通发送与 /compact 等所有轮次
   useEffect(() => {
@@ -2631,6 +2674,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       clearScopeDraft({ keepPendingText });
     };
 
+    const activeSessionScope = activeSessionRef.current?.scope;
     const queuedItemBase = {
       id: generateId(),
       sessionId,
@@ -2638,6 +2682,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       attachments: [...draft.attachments],
       selectedUserSkillSlugs: [...(draft.selectedUserSkillSlugs ?? [])],
       createdAt: Date.now(),
+      enqueuedScopeKey: scopeKey,
+      ...(activeSessionScope
+        ? {
+            enqueuedSessionScope: {
+              type: activeSessionScope.type,
+              targetId: activeSessionScope.targetId,
+            },
+          }
+        : {}),
     };
 
     setSteerWarnings(current => {
@@ -2728,6 +2781,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     currentMidTurnCapability.supportsSteer,
     effectiveMidTurnDeliveryMode,
     isStreaming,
+    scopeKey,
     steerExternalAgent,
     steeringSessionId,
     validateNoteMentionsForTarget,

@@ -4,6 +4,7 @@ import { ToolOutputStore } from '../toolOutputStore';
 import {
   applyConsumedSteerInjections,
   buildCattySteerModelMessages,
+  mergeCattyTurnSkillsContexts,
   resolveCattySteerModelMessages,
   type ConsumedCattySteerInjection,
 } from './cattyTurnDriver';
@@ -144,4 +145,42 @@ test('跨多个工具步骤原位保留已消费的步骤间插嘴消息，防�
   // Step 3 无新插嘴，依然按原始时间顺序保留 s1 与 s2
   const step3Messages = applyConsumedSteerInjections([u0, a0, t0, a1, t1, a2, t2], consumed);
   assert.deepEqual(step3Messages, [u0, a0, t0, s1, a1, t1, s2, a2, t2]);
+});
+
+test('Catty 413/签名重试时合并保留初始与步骤间插嘴新展开的用户技能上下文', async () => {
+  const store = new ToolOutputStore();
+  const initialSkills = '<skill name="base">Base rule</skill>';
+  const injectedSkillsContexts = new Set<string>([initialSkills]);
+  const extraSteerSkillsContexts: string[] = [];
+  const mockBridge = {
+    aiUserSkillsBuildContext: async (_prompt: string, slugs?: string[]) => {
+      if (slugs?.includes('canary')) {
+        return { ok: true, context: '<skill name="canary">Canary first</skill>' };
+      }
+      return { ok: true, context: '' };
+    },
+  };
+
+  await resolveCattySteerModelMessages(
+    [
+      {
+        userMessageId: 'u-retry-1',
+        userText: '走灰度发布',
+        prompt: '走灰度发布',
+        selectedUserSkillSlugs: ['canary'],
+      },
+    ],
+    {
+      sessionId: 'session-retry',
+      toolOutputStore: store,
+      bridge: mockBridge as never,
+      injectedSkillsContexts,
+      onNewSkillsContext: (ctx) => extraSteerSkillsContexts.push(ctx),
+    },
+  );
+
+  assert.equal(
+    mergeCattyTurnSkillsContexts(initialSkills, [...extraSteerSkillsContexts, initialSkills]),
+    '<skill name="base">Base rule</skill>\n\n<skill name="canary">Canary first</skill>',
+  );
 });
