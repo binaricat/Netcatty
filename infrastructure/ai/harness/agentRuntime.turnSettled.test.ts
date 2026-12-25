@@ -68,3 +68,33 @@ test('AgentRuntime.subscribeTurnSettled 在 turn 释放占用后触发，支持 
     unsubscribe();
   }
 });
+
+test('AgentRuntime 精确区分本轮通过 reportStreamError 报告的失败与随后成功完成的 /compact', async () => {
+  let step = 0;
+  const driver: TurnDriver = {
+    backend: 'catty',
+    async run(input) {
+      step += 1;
+      if (step === 1) {
+        // 模拟 cattyTurnDriver 内部 catch 异常并调用 ui.reportStreamError（自身不抛异常）
+        input.ui.reportStreamError(input.chatSessionId, input.signal, new Error('rate limit'));
+        return;
+      }
+      // 第 2 轮为 /compact 成功返回
+    },
+  };
+
+  const runtime = new AgentRuntime({ drivers: [driver] });
+  const reasons: string[] = [];
+  const unsubscribe = runtime.subscribeTurnSettled(({ reason }) => {
+    reasons.push(reason);
+  });
+
+  try {
+    await runtime.runTurn(createCattyInput('s-err-compact', '触发报错的一轮', false));
+    await runtime.runTurn(createCattyInput('s-err-compact', '', true));
+    assert.deepEqual(reasons, ['error', 'completed']);
+  } finally {
+    unsubscribe();
+  }
+});

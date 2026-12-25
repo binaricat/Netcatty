@@ -1878,7 +1878,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     if (!targetAgentConfig || !matchesManagedAgentConfig(targetAgentConfig, 'codex')) {
       return null;
     }
-    if (targetAgentConfig === currentAgentConfig) {
+    // 面板隐藏时 useCodexConfigModel 会因 !isVisible 提前返回 null，因此仅在可见且同 Agent 时复用缓存 loader
+    if (isVisibleRef.current && targetAgentConfig === currentAgentConfig) {
       return loadCodexConfigModel();
     }
     try {
@@ -2622,16 +2623,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
       setTimeout(() => {
         if (reason === 'aborted' || reason === 'error') {
-          if (getSessionQueuedMessages(chatSessionId).length > 0) {
-            pauseSessionQueueAutoSend(chatSessionId);
-          }
-          return;
-        }
-        const postTurnSession = (latestAISessionsSnapshot ?? sessionsRef.current).find(
-          (s) => s.id === chatSessionId,
-        );
-        const lastPostTurnMessage = postTurnSession?.messages.at(-1);
-        if (lastPostTurnMessage?.errorInfo || lastPostTurnMessage?.executionStatus === 'failed') {
           if (getSessionQueuedMessages(chatSessionId).length > 0) {
             pauseSessionQueueAutoSend(chatSessionId);
           }

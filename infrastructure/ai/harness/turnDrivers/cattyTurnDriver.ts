@@ -542,12 +542,28 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     // would count the same 10k/20k twice.
     const compactionMaxOutputTokens = maxOutputTokens + reasoningReserveTokens;
     const providerId = context.activeProvider.providerId;
-    const fixedTokens = computeTotalInputTokens({
-      messages: [], providerId, systemPrompt,
-      toolDefinitions: await resolveToolDefinitionsForBudget(tools),
-    });
-    const budget = { contextWindow, maxOutputTokens: compactionMaxOutputTokens, providerId, fixedTokens };
-    const { reservedTokens: fixedHistoryReserve } = computeHistoryBudget(budget);
+    const toolDefinitionsForBudget = await resolveToolDefinitionsForBudget(tools);
+    const computePromptBudget = (activeSystemPrompt: string) => {
+      const activeFixedTokens = computeTotalInputTokens({
+        messages: [],
+        providerId,
+        systemPrompt: activeSystemPrompt,
+        toolDefinitions: toolDefinitionsForBudget,
+      });
+      const activeBudget = {
+        contextWindow,
+        maxOutputTokens: compactionMaxOutputTokens,
+        providerId,
+        fixedTokens: activeFixedTokens,
+      };
+      const { reservedTokens: activeFixedHistoryReserve } = computeHistoryBudget(activeBudget);
+      return {
+        fixedTokens: activeFixedTokens,
+        budget: activeBudget,
+        fixedHistoryReserve: activeFixedHistoryReserve,
+      };
+    };
+    const initialPromptBudget = computePromptBudget(systemPrompt);
     const continuationTokens = (fields: Array<OpenAIChatAssistantFields | undefined>) =>
       estimateUnknownTokens(fields.filter(Boolean), providerId);
 
@@ -577,18 +593,20 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         force?: boolean;
         compressForRequestTooLargeRetry?: boolean;
         protectRecentMessages?: number;
+        fixedHistoryReserve?: number;
       },
     ) => {
       const pendingHandles = ctx.toolOutputStore.listPendingHandles(sessionId);
       const sessionStateText = ctx.sessionStateStore.toReinjectionText(sessionId, { includeUserGoal: false });
       const storedUserGoal = ctx.sessionStateStore.get(sessionId).userGoal;
+      const activeFixedHistoryReserve = options.fixedHistoryReserve ?? initialPromptBudget.fixedHistoryReserve;
       const result = await compactCattyMessages({
         messages,
         sessionId,
         chatSessionId: sessionId,
         provider: context.activeProvider,
         modelId: activeModelId || context.activeProvider?.defaultModel,
-        reservedTokens: () => fixedHistoryReserve + continuationTokens(
+        reservedTokens: () => activeFixedHistoryReserve + continuationTokens(
           collectOpenAIChatAssistantFieldsForMessages(messages, openAIChatAssistantFieldsByMessage),
         ),
         maxOutputTokens: compactionMaxOutputTokens,
@@ -637,6 +655,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       messages: ModelMessage[],
       metadata?: Pick<PromptContextSnapshot,
         'pending' | 'stepNumber' | 'callId' | 'reportedInputTokens' | 'estimatedInputTokens' | 'rawInputEstimate' | 'contextDeltaTokens'>,
+      activeFixedTokens = initialPromptBudget.fixedTokens,
     ) => {
       ctx.emit({
         id: `context-snapshot-${Date.now()}-${ctx.turnId}`,
@@ -650,7 +669,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           estimatedInputTokens: metadata?.estimatedInputTokens ?? computeTotalInputTokens({
             messages,
             providerId,
-            reservedTokens: fixedTokens + continuationTokens(continuationContext.openAIChatAssistantFields),
+            reservedTokens: activeFixedTokens + continuationTokens(continuationContext.openAIChatAssistantFields),
           }),
         },
       } as import('../types').AgentEvent);
@@ -752,7 +771,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       streamMessages: ModelMessage[],
       streamAssistantMsgId: string,
       streamSystemPrompt = systemPrompt,
+      streamPromptBudget = initialPromptBudget,
     ) => {
+      const { fixedTokens: streamFixedTokens, budget: streamBudget } = streamPromptBudget;
       // SDK 7 omits request.messages by default. Retain only the prepared
       // prefix for this stream, never a copy of the conversation in the trace.
       let pending: {
@@ -799,7 +820,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           emitContextSnapshot(messages, {
             stepNumber, callId, estimatedInputTokens, reportedInputTokens: measured?.inputTokens,
             rawInputEstimate, contextDeltaTokens: event.contextDeltaTokens,
-          });
+          }, streamFixedTokens);
         },
         prepareStep: async ({ stepNumber, messages, runtimeContext: stepRuntimeContext, flushPendingUi }) => {
           const fieldTokens = continuationTokens(continuationContext.openAIChatAssistantFields);
@@ -809,7 +830,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             additionalTokens: Math.max(0, fieldTokens - measured.continuationTokens),
           };
           const historyBudget = computeHistoryBudget({
-            ...budget, previousRequest, previousContinuationTokens: measured?.continuationTokens,
+            ...streamBudget, previousRequest, previousContinuationTokens: measured?.continuationTokens,
           });
           const rawMessageCount = messages.length;
           let nextRuntimeContext = stepRuntimeContext;
@@ -918,7 +939,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           const estimatedInputTokens = computeTotalInputTokens({
             messages: stepMessages,
             providerId,
-            reservedTokens: fixedTokens + fieldTokens,
+            reservedTokens: streamFixedTokens + fieldTokens,
             previousRequest,
           });
           // The budget estimate can already include a receipt. Keep a consistent
@@ -928,9 +949,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             : estimateModelMessagesTokens(stepMessages, providerId);
           pending = {
             stepNumber, messages: stepMessages, estimatedInputTokens, continuationTokens: fieldTokens,
-            rawInputEstimate: fixedTokens + fieldTokens + messageTokens,
+            rawInputEstimate: streamFixedTokens + fieldTokens + messageTokens,
           };
-          emitContextSnapshot(stepMessages, { pending: true, stepNumber, estimatedInputTokens });
+          emitContextSnapshot(stepMessages, { pending: true, stepNumber, estimatedInputTokens }, streamFixedTokens);
           return {
             messages: stepMessages,
             runtimeContext: prepared.runtimeContext,
@@ -991,14 +1012,18 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           }));
         }
         ctx.toolResultDedup.enableWriteReplay(preservedWriteFingerprints);
-        const retryMessages = prepareMessagesForStream((await compactMessages(retryBaseMessages, {
-          force: true,
-          compressForRequestTooLargeRetry: true,
-        })).messages);
         const retrySystemPrompt = extraSteerSkillsContexts.length > 0
           ? buildTurnSystemPrompt(mergeCattyTurnSkillsContexts(userSkillsContext, extraSteerSkillsContexts))
           : systemPrompt;
-        await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt);
+        const retryPromptBudget = retrySystemPrompt === systemPrompt
+          ? initialPromptBudget
+          : computePromptBudget(retrySystemPrompt);
+        const retryMessages = prepareMessagesForStream((await compactMessages(retryBaseMessages, {
+          force: true,
+          compressForRequestTooLargeRetry: true,
+          fixedHistoryReserve: retryPromptBudget.fixedHistoryReserve,
+        })).messages);
+        await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt, retryPromptBudget);
       } else if (
         preserveAnthropicThinkingReplay
         && isInvalidAnthropicThinkingSignatureError(streamErr)
@@ -1057,7 +1082,10 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         const retrySystemPrompt = extraSteerSkillsContexts.length > 0
           ? buildTurnSystemPrompt(mergeCattyTurnSkillsContexts(userSkillsContext, extraSteerSkillsContexts))
           : systemPrompt;
-        await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt);
+        const retryPromptBudget = retrySystemPrompt === systemPrompt
+          ? initialPromptBudget
+          : computePromptBudget(retrySystemPrompt);
+        await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt, retryPromptBudget);
       } else {
         throw streamErr;
       }

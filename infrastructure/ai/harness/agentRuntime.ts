@@ -198,6 +198,7 @@ export class AgentRuntime {
 
     const toolCallMeta = new Map<string, { toolName: string; args: Record<string, unknown> }>();
 
+    let hadFatalError = false;
     const emit = (
       partial: Omit<AgentEvent, 'turnId' | 'sessionId' | 'chatSessionId' | 'backend' | 'timestamp'>
         & Partial<Pick<AgentEvent, 'turnId' | 'sessionId' | 'chatSessionId' | 'backend' | 'timestamp'>>,
@@ -212,6 +213,10 @@ export class AgentRuntime {
         turnId: partial.turnId ?? turnId,
         ...partial,
       } as AgentEvent;
+
+      if (event.type === 'error' && !event.recoverable) {
+        hadFatalError = true;
+      }
 
       if (event.type === 'tool_result') {
         event = {
@@ -283,8 +288,22 @@ export class AgentRuntime {
 
     let reason: TurnResult['reason'] = 'completed';
 
+    // 拦截本轮 driver 内部通过 ui.reportStreamError 吞掉的错误，使 turnSettled.reason 准确反映当前 turn 本身的成败
+    const trackedInput: TurnInput = {
+      ...input,
+      ui: {
+        ...input.ui,
+        reportStreamError: (errSessionId, abortSignal, err) => {
+          if (!abortSignal.aborted) {
+            hadFatalError = true;
+          }
+          input.ui.reportStreamError(errSessionId, abortSignal, err);
+        },
+      },
+    };
+
     try {
-      await driver.run(input, {
+      await driver.run(trackedInput, {
         turnId,
         chatSessionId,
         sessionId: chatSessionId,
@@ -297,6 +316,8 @@ export class AgentRuntime {
       });
       if (input.signal.aborted) {
         reason = 'aborted';
+      } else if (hadFatalError) {
+        reason = 'error';
       }
     } catch (err) {
       reason = 'error';
