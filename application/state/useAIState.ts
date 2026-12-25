@@ -1732,8 +1732,11 @@ export function useAIState(options?: UseAIStateOptions) {
       panelViewByScope: currentPanelViewByScope,
     });
     if (!result.changed) {
-      // 工作区解散时，即使会话本身保持原终端 binding（result.changed 为 false），也要转移钉在该工作区上的队列条目
-      retargetDissolvedWorkspaceQueuedMessages(input.workspaceId, result.sessions);
+      // 工作区解散时，即使会话本身保持原 binding（result.changed 为 false），也要将钉在该工作区上的队列交接给存活成员
+      retargetDissolvedWorkspaceQueuedMessages(input.workspaceId, result.sessions, {
+        survivingTerminalIds: input.terminalIds,
+        preferredTerminalId: input.preferredTerminalId,
+      });
       return;
     }
 
@@ -1752,7 +1755,10 @@ export function useAIState(options?: UseAIStateOptions) {
     }
 
     // 先更新 latestAISessionsSnapshot，再同步转移钉在该工作区上的队列与预检条目，保证订阅者读取到最新会话作用域
-    retargetDissolvedWorkspaceQueuedMessages(input.workspaceId, result.sessions);
+    retargetDissolvedWorkspaceQueuedMessages(input.workspaceId, result.sessions, {
+      survivingTerminalIds: input.terminalIds,
+      preferredTerminalId: input.preferredTerminalId,
+    });
 
     if (result.panelViewByScope !== currentPanelViewByScope) {
       setLatestAIPanelViewByScopeSnapshot(result.panelViewByScope);

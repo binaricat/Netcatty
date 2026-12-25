@@ -216,7 +216,7 @@ test('队列投递归属判断支持合并工作区与历史恢复会话，同�
     true,
   );
 
-  // 工作区 W 存活时，不让底层终端 T 抢跑；工作区 W 解散后，终端 T 立即接管
+  // 队列钉在工作区 W 时，未经显式交接前不允许底层终端或历史终端面板抢跑
   assert.equal(
     canPanelDrainQueuedMessage({
       panelScope: { type: 'terminal', targetId: 'term-1' },
@@ -224,18 +224,27 @@ test('队列投递归属判断支持合并工作区与历史恢复会话，同�
       liveSessionScope: { type: 'terminal', targetId: 'term-1' },
       enqueuedScopeKey: 'workspace:ws-1',
       enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
-      liveWorkspaceIds: new Set(['ws-1']),
+    }),
+    false,
+  );
+  // 历史终端 X 的会话在工作区 W 解散后交接给存活成员 term-2：仅 term-2 可执行，X 不得抢跑
+  assert.equal(
+    canPanelDrainQueuedMessage({
+      panelScope: { type: 'terminal', targetId: 'term-x' },
+      panelScopeKey: 'terminal:term-x',
+      liveSessionScope: { type: 'terminal', targetId: 'term-x' },
+      enqueuedScopeKey: 'terminal:term-2',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-x' },
     }),
     false,
   );
   assert.equal(
     canPanelDrainQueuedMessage({
-      panelScope: { type: 'terminal', targetId: 'term-1' },
-      panelScopeKey: 'terminal:term-1',
-      liveSessionScope: { type: 'terminal', targetId: 'term-1' },
-      enqueuedScopeKey: 'workspace:ws-1',
-      enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
-      liveWorkspaceIds: new Set(),
+      panelScope: { type: 'terminal', targetId: 'term-2' },
+      panelScopeKey: 'terminal:term-2',
+      liveSessionScope: { type: 'terminal', targetId: 'term-x' },
+      enqueuedScopeKey: 'terminal:term-2',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-x' },
     }),
     true,
   );

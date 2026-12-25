@@ -190,14 +190,82 @@ test('工作区解散时将钉在该工作区的队列消息转移到继承终�
   });
 
   // 工作区存活时归工作区 W 负责，不归终端 T1
-  assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'workspace', 'ws-1', new Set(['ws-1'])), true);
-  assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'terminal', 'term-1', new Set(['ws-1'])), false);
+  assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'workspace', 'ws-1'), true);
+  assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'terminal', 'term-1'), false);
 
-  // 工作区 W 解散交接后，队列作用域转移到 terminal:term-1，终端 T1 立即可接管续发
-  retargetDissolvedWorkspaceQueuedMessages('ws-1', inheritedSessions);
+  // 工作区 W 解散交接后，队列作用域转移到存活成员 terminal:term-1，终端 T1 立即可接管续发
+  retargetDissolvedWorkspaceQueuedMessages('ws-1', inheritedSessions, {
+    survivingTerminalIds: ['term-1'],
+    preferredTerminalId: 'term-1',
+  });
   assert.equal(getSessionQueuedMessages('chat-t1')[0]?.enqueuedScopeKey, 'terminal:term-1');
-  assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'terminal', 'term-1', new Set()), true);
-  assert.equal(findScopedAutoSendQueueSessionId(inheritedSessions, 'terminal', 'term-1', undefined, new Set()), 'chat-t1');
+  assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'terminal', 'term-1'), true);
+  assert.equal(findScopedAutoSendQueueSessionId(inheritedSessions, 'terminal', 'term-1'), 'chat-t1');
+});
+
+test('工作区 W 解散时，从外部历史终端 X 恢复的后台队列与预检交接给 W 的存活成员，绝不误交给终端 X', () => {
+  resetSessionMessageQueueStoreForTests();
+
+  const sessions = [
+    { id: 'chat-from-x', scope: { type: 'terminal' as const, targetId: 'term-x' } },
+  ];
+  enqueueSessionMessage({
+    id: 'q-preflight',
+    sessionId: 'chat-from-x',
+    text: 'in-flight follow-up in W',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 1,
+    deliveryState: 'queued',
+    enqueuedScopeKey: 'workspace:ws-w',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-x' },
+  });
+  enqueueSessionMessage({
+    id: 'q-bg',
+    sessionId: 'chat-from-x',
+    text: 'background queued follow-up in W',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 2,
+    deliveryState: 'queued',
+    enqueuedScopeKey: 'workspace:ws-w',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-x' },
+  });
+  claimNextQueuedMessageForPreflight('chat-from-x');
+
+  // 工作区 W 解散，存活成员为 term-1 / term-2（优选 term-2）；历史终端 term-x 不属于 W
+  retargetDissolvedWorkspaceQueuedMessages('ws-w', sessions, {
+    survivingTerminalIds: ['term-1', 'term-2'],
+    preferredTerminalId: 'term-2',
+  });
+
+  // 后台队列与预检条目都交接给存活成员 term-2，外部终端 term-x 绝不能抢跑
+  assert.equal(getInFlightQueuedPreflight('chat-from-x')?.enqueuedScopeKey, 'terminal:term-2');
+  assert.equal(getSessionQueuedMessages('chat-from-x')[0]?.enqueuedScopeKey, 'terminal:term-2');
+  assert.equal(hasScopedAutoSendQueue(sessions, 'terminal', 'term-2'), true);
+  assert.equal(hasScopedAutoSendQueue(sessions, 'terminal', 'term-1'), false);
+  assert.equal(hasScopedAutoSendQueue(sessions, 'terminal', 'term-x'), false);
+
+  // 若解散时没有任何存活成员，则暂停自动续发并降级待插嘴项，避免落到外部终端 term-x
+  resetSessionMessageQueueStoreForTests();
+  enqueueSessionMessage({
+    id: 'q-no-survivor',
+    sessionId: 'chat-from-x',
+    text: 'orphaned follow-up',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 3,
+    deliveryState: 'pending-steer',
+    enqueuedScopeKey: 'workspace:ws-gone',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-x' },
+  });
+  retargetDissolvedWorkspaceQueuedMessages('ws-gone', sessions, {
+    survivingTerminalIds: [],
+    preferredTerminalId: null,
+  });
+  assert.equal(isSessionQueueAutoSendPaused('chat-from-x'), true);
+  assert.equal(getSessionQueuedMessages('chat-from-x')[0]?.deliveryState, 'queued');
+  assert.equal(hasScopedAutoSendQueue(sessions, 'terminal', 'term-x'), false);
 });
 
 test('存活工作区丢失成员终端并重绑活跃聊天后，保留该工作区的队列与预检归属且不影响后续显式 /rebind 拦截', () => {
@@ -209,7 +277,6 @@ test('存活工作区丢失成员终端并重绑活跃聊天后，保留该工�
   const afterMemberLossSessions = [
     { id: 'chat-a', scope: { type: 'terminal' as const, targetId: 'term-b' } },
   ];
-  const liveWorkspaceIds = new Set(['ws-1']);
 
   enqueueSessionMessage({
     id: 'q-1',
@@ -251,14 +318,14 @@ test('存活工作区丢失成员终端并重绑活跃聊天后，保留该工�
     type: 'terminal',
     targetId: 'term-b',
   });
-  assert.equal(hasScopedAutoSendQueue(afterMemberLossSessions, 'workspace', 'ws-1', liveWorkspaceIds), true);
+  assert.equal(hasScopedAutoSendQueue(afterMemberLossSessions, 'workspace', 'ws-1'), true);
 
   // 后续若用户显式 /rebind 到外部终端 term-c，旧工作区 W 依然会被正确阻止
   const reboundSessions = [
     { id: 'chat-a', scope: { type: 'terminal' as const, targetId: 'term-c' } },
   ];
-  assert.equal(hasScopedAutoSendQueue(reboundSessions, 'workspace', 'ws-1', liveWorkspaceIds), false);
-  assert.equal(hasScopedAutoSendQueue(reboundSessions, 'terminal', 'term-c', liveWorkspaceIds), true);
+  assert.equal(hasScopedAutoSendQueue(reboundSessions, 'workspace', 'ws-1'), false);
+  assert.equal(hasScopedAutoSendQueue(reboundSessions, 'terminal', 'term-c'), true);
 });
 
 test('AgentRuntime 发出 error 或 aborted 的 turnSettled 时，不依赖 UI 面板挂载即同步降级并暂停队列自动续发', () => {

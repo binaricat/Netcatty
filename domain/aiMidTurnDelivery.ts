@@ -131,9 +131,9 @@ export function isQueuedSessionOwnedByScope(
  * 判断当前面板是否应执行指定排队消息：
  * - 若会话在入队后发生了显式作用域迁移（如 `/rebind` 使 `liveSessionScope` 偏离 `enqueuedSessionScope`），
  *   则原面板不再执行，必须交由归属于新 `liveSessionScope` 的目标面板执行；
- * - 若入队时的 `enqueuedScopeKey` 指向的工作区已经解散（不在 `liveWorkspaceIds` 中），
- *   不再被已消失的工作区锁死，直接回退到当前归属面板 `liveSessionScope` 执行；
- * - 若未发生迁移，则允许原入队面板（兼容合并工作区继续终端会话、跨工作区恢复历史会话）或归属面板执行。
+ * - 若未发生显式迁移且记录了发起面板 `enqueuedScopeKey`，则仅由该发起面板（或其工作区解散/成员丢失后
+ *   经队列交接更新的目标存活面板）执行，防止无关历史终端面板抢跑劫持工作区的后台队列；
+ * - 兼容未记录 `enqueuedScopeKey` 的旧条目，回退到 `liveSessionScope` 归属面板。
  */
 export function canPanelDrainQueuedMessage(options: {
   panelScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string };
@@ -141,7 +141,6 @@ export function canPanelDrainQueuedMessage(options: {
   liveSessionScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } | null | undefined;
   enqueuedScopeKey?: string;
   enqueuedSessionScope?: { type: 'terminal' | 'workspace' | 'global'; targetId?: string };
-  liveWorkspaceIds?: ReadonlySet<string>;
 }): boolean {
   const {
     panelScope,
@@ -149,7 +148,6 @@ export function canPanelDrainQueuedMessage(options: {
     liveSessionScope,
     enqueuedScopeKey,
     enqueuedSessionScope,
-    liveWorkspaceIds,
   } = options;
   if (!liveSessionScope) return false;
   const scopeWasRebound = Boolean(
@@ -160,16 +158,7 @@ export function canPanelDrainQueuedMessage(options: {
     return isQueuedSessionOwnedByScope(liveSessionScope, panelScope);
   }
   if (enqueuedScopeKey) {
-    if (enqueuedScopeKey === panelScopeKey) {
-      return true;
-    }
-    if (enqueuedScopeKey.startsWith('workspace:') && liveWorkspaceIds) {
-      const enqueuedWorkspaceId = enqueuedScopeKey.slice('workspace:'.length);
-      if (enqueuedWorkspaceId && !liveWorkspaceIds.has(enqueuedWorkspaceId)) {
-        return isQueuedSessionOwnedByScope(liveSessionScope, panelScope);
-      }
-    }
-    return false;
+    return enqueuedScopeKey === panelScopeKey;
   }
   return isQueuedSessionOwnedByScope(liveSessionScope, panelScope);
 }

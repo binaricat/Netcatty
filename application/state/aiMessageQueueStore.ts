@@ -82,7 +82,6 @@ export function hasScopedAutoSendQueue(
   sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
-  liveWorkspaceIds?: ReadonlySet<string>,
 ): boolean {
   const panelScope = { type: scopeType, targetId: scopeTargetId };
   const panelScopeKey = `${scopeType}:${scopeTargetId ?? ''}`;
@@ -96,7 +95,6 @@ export function hasScopedAutoSendQueue(
         liveSessionScope: session.scope,
         enqueuedScopeKey: inFlight.enqueuedScopeKey,
         enqueuedSessionScope: inFlight.enqueuedSessionScope,
-        liveWorkspaceIds,
       })
     ) {
       return true;
@@ -111,7 +109,6 @@ export function hasScopedAutoSendQueue(
         liveSessionScope: session.scope,
         enqueuedScopeKey: head.enqueuedScopeKey,
         enqueuedSessionScope: head.enqueuedSessionScope,
-        liveWorkspaceIds,
       })
     ) {
       return true;
@@ -126,7 +123,6 @@ export function findScopedAutoSendQueueSessionId(
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
   isSessionBusy?: (sessionId: string) => boolean,
-  liveWorkspaceIds?: ReadonlySet<string>,
 ): string | null {
   const panelScope = { type: scopeType, targetId: scopeTargetId };
   const panelScopeKey = `${scopeType}:${scopeTargetId ?? ''}`;
@@ -143,7 +139,6 @@ export function findScopedAutoSendQueueSessionId(
         liveSessionScope: session.scope,
         enqueuedScopeKey: head.enqueuedScopeKey,
         enqueuedSessionScope: head.enqueuedSessionScope,
-        liveWorkspaceIds,
       })
     ) {
       return session.id;
@@ -249,24 +244,69 @@ export function retargetWorkspaceMemberLossQueuedMessages(
 }
 
 /**
- * 工作区解散交接时，将钉在 `workspace:<workspaceId>` 上的排队条目与预检条目迁移到对应会话的存活作用域，
- * 确保从原终端继承进工作区的会话在工作区解散后仍可在原终端继续自动续发与手动发送。
+ * 工作区解散交接时，将钉在 `workspace:<workspaceId>` 上的排队条目与预检条目迁移到该工作区的存活成员终端：
+ * - 若会话的 `liveScope` 已是该工作区的存活成员终端之一，则交接给该成员终端；
+ * - 否则（包括从历史外部终端 X 恢复到工作区 W 并切去 New Chat 的后台队列会话），交接给工作区 W 的优选存活成员，
+ *   绝不误交给无关的历史终端 X；
+ * - 若工作区 W 解散时已无任何存活成员终端，则暂停自动续发并降级待插嘴项，避免队列在错误终端上下文中静默执行。
  */
 export function retargetDissolvedWorkspaceQueuedMessages(
   workspaceId: string,
   sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
+  options?: {
+    survivingTerminalIds?: readonly string[];
+    preferredTerminalId?: string | null;
+  },
 ): void {
   if (!workspaceId) return;
   const dissolvedScopeKey = `workspace:${workspaceId}`;
   const sessionScopeById = new Map(sessions.map((session) => [session.id, session.scope]));
-  let changed = false;
+  const survivingTerminalIds = (options?.survivingTerminalIds ?? []).filter(Boolean);
+  const survivingTerminalSet = new Set(survivingTerminalIds);
+  const fallbackSurvivorTerminalId = (
+    options?.preferredTerminalId && survivingTerminalSet.has(options.preferredTerminalId)
+      ? options.preferredTerminalId
+      : survivingTerminalIds[0]
+  ) ?? null;
 
+  const resolveHandoffScopeKey = (
+    liveScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } | undefined,
+  ): string | undefined => {
+    if (liveScope?.type === 'terminal' && liveScope.targetId && survivingTerminalSet.has(liveScope.targetId)) {
+      return `terminal:${liveScope.targetId}`;
+    }
+    if (fallbackSurvivorTerminalId) {
+      return `terminal:${fallbackSurvivorTerminalId}`;
+    }
+    return undefined;
+  };
+
+  let changed = false;
   const nextQueues: SessionMessageQueueMap = { ...storeState.queuesBySession };
+  const nextPaused = new Set(storeState.pausedAutoSendSessions);
+
   for (const [sessionId, items] of Object.entries(storeState.queuesBySession)) {
+    const hasDissolvedItem = items.some((item) => item.enqueuedScopeKey === dissolvedScopeKey);
+    if (!hasDissolvedItem) continue;
     const liveScope = sessionScopeById.get(sessionId);
-    const nextScopeKey = liveScope && !(liveScope.type === 'workspace' && liveScope.targetId === workspaceId)
-      ? `${liveScope.type}:${liveScope.targetId ?? ''}`
-      : undefined;
+    const nextScopeKey = resolveHandoffScopeKey(liveScope);
+    if (!nextScopeKey) {
+      // 无存活工作区成员可接管：暂停自动续发并降级 pending-steer，保留原 dissolvedScopeKey 防止外部历史终端抢跑
+      if (!nextPaused.has(sessionId)) {
+        nextPaused.add(sessionId);
+        changed = true;
+      }
+      const demoted = items.map((item) => (
+        item.enqueuedScopeKey === dissolvedScopeKey && item.deliveryState === 'pending-steer'
+          ? { ...item, deliveryState: 'queued' as const }
+          : item
+      ));
+      if (demoted.some((item, idx) => item !== items[idx])) {
+        nextQueues[sessionId] = demoted;
+        changed = true;
+      }
+      continue;
+    }
     let sessionChanged = false;
     const updatedItems = items.map((item) => {
       if (item.enqueuedScopeKey !== dissolvedScopeKey) return item;
@@ -289,9 +329,14 @@ export function retargetDissolvedWorkspaceQueuedMessages(
   for (const [sessionId, entry] of Object.entries(storeState.inFlightPreflightBySession)) {
     if (entry.enqueuedScopeKey !== dissolvedScopeKey) continue;
     const liveScope = sessionScopeById.get(sessionId);
-    const nextScopeKey = liveScope && !(liveScope.type === 'workspace' && liveScope.targetId === workspaceId)
-      ? `${liveScope.type}:${liveScope.targetId ?? ''}`
-      : undefined;
+    const nextScopeKey = resolveHandoffScopeKey(liveScope);
+    if (!nextScopeKey) {
+      if (!nextPaused.has(sessionId)) {
+        nextPaused.add(sessionId);
+        changed = true;
+      }
+      continue;
+    }
     changed = true;
     nextInFlight[sessionId] = {
       ...entry,
@@ -306,6 +351,7 @@ export function retargetDissolvedWorkspaceQueuedMessages(
   storeState = {
     ...storeState,
     queuesBySession: nextQueues,
+    pausedAutoSendSessions: nextPaused,
     inFlightPreflightBySession: nextInFlight,
   };
   emitChange();
@@ -524,11 +570,10 @@ export function useHasScopedAutoSendQueue(
   sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
-  liveWorkspaceIds?: ReadonlySet<string>,
 ): boolean {
   return useSyncExternalStore(
     subscribe,
-    () => hasScopedAutoSendQueue(sessions, scopeType, scopeTargetId, liveWorkspaceIds),
+    () => hasScopedAutoSendQueue(sessions, scopeType, scopeTargetId),
     () => false,
   );
 }
@@ -539,11 +584,10 @@ export function useScopedReadyAutoSendSessionId(
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
   isSessionBusy?: (sessionId: string) => boolean,
-  liveWorkspaceIds?: ReadonlySet<string>,
 ): string | null {
   return useSyncExternalStore(
     subscribe,
-    () => findScopedAutoSendQueueSessionId(sessions, scopeType, scopeTargetId, isSessionBusy, liveWorkspaceIds),
+    () => findScopedAutoSendQueueSessionId(sessions, scopeType, scopeTargetId, isSessionBusy),
     () => null,
   );
 }
