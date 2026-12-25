@@ -214,10 +214,6 @@ export class AgentRuntime {
         ...partial,
       } as AgentEvent;
 
-      if (event.type === 'error' && !event.recoverable) {
-        hadFatalError = true;
-      }
-
       if (event.type === 'tool_result') {
         event = {
           ...event,

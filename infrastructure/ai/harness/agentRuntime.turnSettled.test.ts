@@ -98,3 +98,32 @@ test('AgentRuntime 精确区分本轮通过 reportStreamError 报告的失败与
     unsubscribe();
   }
 });
+
+test('AgentRuntime 忽略已被 driver 内部重试恢复的中间 error 事件，仅在终端失败时标记 error', async () => {
+  const driver: TurnDriver = {
+    backend: 'catty',
+    async run(_input, ctx) {
+      // 模拟 413 / 签名错误先作为 stream chunk 发出，但随后 driver 重试成功，未调用 reportStreamError
+      ctx.emit({
+        id: 'chunk-err-1',
+        type: 'error',
+        message: 'HTTP 413 Request Entity Too Large',
+        recoverable: false,
+      });
+    },
+  };
+
+  const runtime = new AgentRuntime({ drivers: [driver] });
+  const reasons: string[] = [];
+  const unsubscribe = runtime.subscribeTurnSettled(({ reason }) => {
+    reasons.push(reason);
+  });
+
+  try {
+    const result = await runtime.runTurn(createCattyInput('s-recovered-413', '重试成功的一轮', false));
+    assert.equal(result.reason, 'completed');
+    assert.deepEqual(reasons, ['completed']);
+  } finally {
+    unsubscribe();
+  }
+});
