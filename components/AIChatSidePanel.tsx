@@ -2004,6 +2004,12 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       const pending = pendingComposerTextRef.current;
       return pending != null && pending !== submittedText;
     };
+    const sendDraftGeneration = draftGenerationRef.current;
+    const clearDraftForCurrentSend = () => {
+      if (!useDraftAttachments) return;
+      if (draftGenerationRef.current !== sendDraftGeneration) return;
+      clearScopeDraft({ keepPendingText: keepPendingAfterSend() });
+    };
     const sendGateKey = queuedItem
       ? queuedItem.sessionId
       : (currentSessionView?.id ?? `draft:${scopeKey}`);
@@ -2121,7 +2127,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         const createdSession = createSession(scope, sendAgentId, scopeLabel, scopeLabel);
         sessionId = createdSession.id;
         currentSession = createdSession;
-        if (useDraftAttachments) clearScopeDraft({ keepPendingText: keepPendingAfterSend() });
+        clearDraftForCurrentSend();
         showScopeSessionView(createdSession.id);
         setActiveSessionId(createdSession.id);
         sessionSendGateKey = sessionId;
@@ -2156,7 +2162,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         });
         addMessageToSession(sessionId, { id: generateId(), role: 'assistant', content: t('ai.chat.noProvider'), timestamp: Date.now() });
         if (!queuedItem && currentPanelView.mode === 'session') {
-          if (useDraftAttachments) clearScopeDraft({ keepPendingText: keepPendingAfterSend() });
+          clearDraftForCurrentSend();
           showScopeSessionView(sessionId);
         }
         if (getSessionQueuedMessages(sessionId).length > 0) {
@@ -2175,7 +2181,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         });
         addMessageToSession(sessionId, { id: generateId(), role: 'assistant', content: t('ai.chat.noProviderModel'), timestamp: Date.now() });
         if (!queuedItem && currentPanelView.mode === 'session') {
-          if (useDraftAttachments) clearScopeDraft({ keepPendingText: keepPendingAfterSend() });
+          clearDraftForCurrentSend();
           showScopeSessionView(sessionId);
         }
         if (getSessionQueuedMessages(sessionId).length > 0) {
@@ -2192,7 +2198,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         ...(selectedSkillSlugs.length > 0 ? { selectedUserSkillSlugs: selectedSkillSlugs } : {}),
         timestamp: Date.now(),
       });
-      if (useDraftAttachments) clearScopeDraft({ keepPendingText: keepPendingAfterSend() });
+      clearDraftForCurrentSend();
       if (!queuedItem) {
         showScopeSessionView(sessionId);
         setActiveSessionId(sessionId);
@@ -2625,20 +2631,18 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     scopedReadyAutoSendSessionId,
   ]);
 
-  // 统一从 AgentRuntime 的 turnSettled 生命周期驱动队列续发，同时覆盖普通发送与 /compact 等所有轮次
+  // 统一从 AgentRuntime 的 turnSettled 生命周期驱动队列续发，同时覆盖普通发送与 /compact 等所有轮次；
+  // 失败/中止时的队列降级与暂停已由 AgentRuntime 全局 turnSettled 监听器同步处理，不依赖面板挂载状态或所有权
   useEffect(() => {
     return getAgentRuntime().subscribeTurnSettled(({ chatSessionId, reason }) => {
       const ownsTurn = ownedTurnSessionIdsRef.current.delete(chatSessionId);
+      if (reason === 'aborted' || reason === 'error') {
+        return;
+      }
       const isActiveVisibleHere = isVisibleRef.current && activeSessionRef.current?.id === chatSessionId;
       if (!ownsTurn && !isActiveVisibleHere) return;
 
       setTimeout(() => {
-        if (reason === 'aborted' || reason === 'error') {
-          if (getSessionQueuedMessages(chatSessionId).length > 0) {
-            pauseSessionQueueAutoSend(chatSessionId);
-          }
-          return;
-        }
         if (!isSessionQueueAutoSendPaused(chatSessionId)) {
           drainNextQueuedMessageRef.current?.(chatSessionId);
         }
@@ -2803,7 +2807,16 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     if (!activeSessionId) return;
     const removed = removeSessionQueuedMessage(activeSessionId, messageId);
     if (!removed) return;
+    // 推进草稿代数，阻止在途插嘴或发送请求完成后误清空刚恢复到输入框的队列草稿与附件
+    draftGenerationRef.current += 1;
     pendingComposerTextRef.current = removed.text;
+    currentDraftRef.current = {
+      text: removed.text,
+      agentId: currentAgentId,
+      attachments: removed.attachments,
+      selectedUserSkillSlugs: removed.selectedUserSkillSlugs,
+      updatedAt: Date.now(),
+    };
     updateScopeDraft(currentAgentId, (prev) => ({
       ...prev,
       text: removed.text,

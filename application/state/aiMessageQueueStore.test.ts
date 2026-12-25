@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  peekAgentRuntimeCleanup,
+  registerAgentRuntimeCleanup,
+  type GlobalTurnSettledListener,
+} from '../../infrastructure/ai/harness/agentRuntimeHandle';
+import {
   claimNextQueuedMessageForPreflight,
   clearSessionMessageQueue,
   demoteSessionPendingSteerMessages,
@@ -254,4 +259,61 @@ test('存活工作区丢失成员终端并重绑活跃聊天后，保留该工�
   ];
   assert.equal(hasScopedAutoSendQueue(reboundSessions, 'workspace', 'ws-1', liveWorkspaceIds), false);
   assert.equal(hasScopedAutoSendQueue(reboundSessions, 'terminal', 'term-c', liveWorkspaceIds), true);
+});
+
+test('AgentRuntime 发出 error 或 aborted 的 turnSettled 时，不依赖 UI 面板挂载即同步降级并暂停队列自动续发', () => {
+  resetSessionMessageQueueStoreForTests();
+  const previousRuntime = peekAgentRuntimeCleanup();
+  const listeners = new Set<GlobalTurnSettledListener>();
+
+  registerAgentRuntimeCleanup({
+    clearChatSession: () => {},
+    clearTerminalSession: () => {},
+    subscribeTurnSettled: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  });
+
+  try {
+    enqueueSessionMessage({
+      id: 'q-err',
+      sessionId: 'chat-unmounted',
+      text: 'should pause after background error',
+      attachments: [],
+      selectedUserSkillSlugs: [],
+      createdAt: 1,
+      deliveryState: 'pending-steer',
+      enqueuedScopeKey: 'terminal:term-1',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
+    });
+
+    // 正常 completed 不应暂停队列
+    for (const listener of listeners) {
+      listener({ chatSessionId: 'chat-unmounted', turnId: 't-1', reason: 'completed' });
+    }
+    assert.equal(isSessionQueueAutoSendPaused('chat-unmounted'), false);
+    assert.equal(getSessionQueuedMessages('chat-unmounted')[0]?.deliveryState, 'pending-steer');
+
+    // 即使面板已卸载或切换为 New Chat，error 结算也会同步降级待插嘴项并暂停自动续发
+    for (const listener of listeners) {
+      listener({ chatSessionId: 'chat-unmounted', turnId: 't-2', reason: 'error' });
+    }
+    assert.equal(isSessionQueueAutoSendPaused('chat-unmounted'), true);
+    assert.equal(getSessionQueuedMessages('chat-unmounted')[0]?.deliveryState, 'queued');
+    assert.equal(
+      hasScopedAutoSendQueue(
+        [{ id: 'chat-unmounted', scope: { type: 'terminal', targetId: 'term-1' } }],
+        'terminal',
+        'term-1',
+      ),
+      false,
+    );
+  } finally {
+    if (previousRuntime) {
+      registerAgentRuntimeCleanup(previousRuntime);
+    }
+  }
 });
