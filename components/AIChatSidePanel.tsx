@@ -23,6 +23,7 @@ import {
 } from '../domain/aiSessionTitle';
 import {
   canAgentSessionUseNoteMentions,
+  isQueuedSessionOwnedByScope,
   resolveAgentMidTurnCapability,
   resolveEffectiveMidTurnDeliveryMode,
   shouldFallbackSteerFailureToQueue,
@@ -2002,7 +2003,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     // 记录队列条目是否已被正式落地发送或已写入配置报错，未消费而提前返回时无损放回队首
     let queuedItemConsumed = false;
     const sendEpoch = sendEpochRef.current;
-    const isSendStale = () => !queuedItem && sendEpochRef.current !== sendEpoch;
+    const isSendStale = () => sendEpochRef.current !== sendEpoch;
     setIsSending(true);
 
     try {
@@ -2064,6 +2065,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       setIsSending(false);
       const sendPermissionMode = permissionModeRef.current;
       if (isSendStale()) return;
+      let sessionId = currentSessionView?.id ?? null;
+      let currentSession = currentSessionView ?? null;
       if (!queuedItem) {
         if (currentAgentId !== sendAgentId) return;
         const liveView = panelViewRef.current;
@@ -2076,17 +2079,24 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
           return;
         }
       } else {
-        const stillExists = (latestAISessionsSnapshot ?? sessionsRef.current).some(
+        const liveTargetSession = (latestAISessionsSnapshot ?? sessionsRef.current).find(
           (s) => s.id === queuedItem.sessionId,
         );
-        if (!stillExists) {
+        if (!liveTargetSession) {
           queuedItemConsumed = true;
           return;
         }
+        // 预检期间若会话被迁移到其他终端/工作区或被用户暂停，绝不在旧面板启动，交由 finally 放回队首并由新面板接管
+        if (
+          !isQueuedSessionOwnedByScope(liveTargetSession.scope, { type: scopeType, targetId: scopeTargetId })
+          || isSessionQueueAutoSendPaused(queuedItem.sessionId)
+        ) {
+          return;
+        }
+        sessionId = liveTargetSession.id;
+        currentSession = liveTargetSession;
       }
       void warmAiMarkdownRenderer();
-      let sessionId = currentSessionView?.id ?? null;
-      let currentSession = currentSessionView ?? null;
       if (isDraftMode) {
         const scope: AISessionScope = { type: scopeType, targetId: scopeTargetId, hostIds: scopeHostIds };
         const createdSession = createSession(scope, sendAgentId, scopeLabel, scopeLabel);
@@ -2465,6 +2475,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     if (!peekSessionQueuedMessage(sessionId)) return;
     const targetSession = (latestAISessionsSnapshot ?? sessionsRef.current).find((s) => s.id === sessionId);
     if (!targetSession) return;
+    // 仅由当前归属该会话的面板发起续发，防止迁移后在旧面板上执行
+    if (!isQueuedSessionOwnedByScope(targetSession.scope, { type: scopeType, targetId: scopeTargetId })) {
+      return;
+    }
     const sendAgentId = targetSession.agentId;
     const agentConfig = sendAgentId !== 'catty' ? findEnabledExternalAgent(externalAgents, sendAgentId) : undefined;
     if (sendAgentId !== 'catty' && !agentConfig) return;
@@ -2530,7 +2544,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       queuedItem: nextItem,
       preAcquiredSendGate: true,
     });
-  }, [executeSendPayload, externalAgents, isUndoingLastTurn, validateNoteMentionsForTarget]);
+  }, [executeSendPayload, externalAgents, isUndoingLastTurn, scopeTargetId, scopeType, validateNoteMentionsForTarget]);
 
   useEffect(() => {
     drainNextQueuedMessageRef.current = drainNextQueuedMessage;
@@ -2677,11 +2691,17 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         clearDraftSafely();
         return;
       }
-      // `cancelled` 可能是主动停止或服务端已接受但回执晚于 turn/completed，绝不自动入队重试以免重复发送
+      // `cancelled`（主动停止/晚回执）与 `failed`（含 RPC 30s 超时等不确定送达状态）绝不自动入队重试，避免重复执行
       if (!shouldFallbackSteerFailureToQueue(result.status)) {
+        if (result.status !== 'cancelled') {
+          setSteerWarnings(current => ({
+            ...current,
+            [sessionId]: { reason: result.status, turnKind: result.turnKind },
+          }));
+        }
         return;
       }
-      // 明确被拒绝或未送达时，自动落入排队队列，方便用户随时取消、清空或重编辑
+      // 明确未被服务端接受时，自动落入排队队列，方便用户随时取消、清空或重编辑
       enqueueSessionMessage({
         ...queuedItemBase,
         deliveryState: 'steer-fallback',
@@ -2802,7 +2822,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     if (warning.reason === 'busy') return t('ai.midTurn.steerFallbackBusy');
     if (warning.reason === 'inactive') return t('ai.midTurn.steerFallbackInactive');
     if (warning.reason === 'unsupported') return t('ai.midTurn.steerFallbackUnsupported');
-    return t('ai.midTurn.steerFallbackFailed');
+    return t('ai.codex.steer.failed');
   }, [activeSessionId, steerWarnings, t]);
 
   const handleSelectSession = useCallback(

@@ -97,11 +97,30 @@ export function resolveEffectiveMidTurnDeliveryMode(
 
 /**
  * 判断原生插嘴（如 Codex turn/steer）未返回 accepted 时，是否可以安全转入排队队列自动续发：
- * - `not-steerable` / `busy` / `inactive` / `unsupported` / `failed` 明确未被服务端接受，可安全入队
- * - `cancelled` 可能是用户主动取消，或服务端已接受但回执晚于 turn/completed，绝不能自动重试以免重复执行
+ * - `not-steerable` / `busy` / `inactive` / `unsupported` 属于明确未被服务端接受（或发送前拦截），可安全自动入队
+ * - `cancelled`（主动停止或晚回执）与 `failed`（可能是 30s RPC 超时等不确定送达状态）绝不自动重试，防止重复执行指令
  */
 export function shouldFallbackSteerFailureToQueue(reason: TurnSteerFailureReason): boolean {
-  return reason !== 'cancelled';
+  return (
+    reason === 'not-steerable'
+    || reason === 'busy'
+    || reason === 'inactive'
+    || reason === 'unsupported'
+  );
+}
+
+/**
+ * 校验排队会话当前是否仍归属于目标面板作用域，
+ * 防止预检期间会话通过 /rebind 等迁移到其他终端或工作区后仍在旧面板上启动执行。
+ */
+export function isQueuedSessionOwnedByScope(
+  sessionScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } | null | undefined,
+  panelScope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string },
+): boolean {
+  if (!sessionScope) return false;
+  if (sessionScope.type !== panelScope.type) return false;
+  if (panelScope.type === 'global') return true;
+  return sessionScope.targetId === panelScope.targetId;
 }
 
 /**

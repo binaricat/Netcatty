@@ -5,6 +5,7 @@ import {
   clearQueuedMessages,
   demotePendingSteerMessages,
   enqueueQueuedMessage,
+  isQueuedSessionOwnedByScope,
   normalizeAgentMidTurnDeliveryMap,
   removeQueuedMessage,
   resolveAgentMidTurnCapability,
@@ -139,13 +140,44 @@ test('支持入队、移除、清空、出队、取出待插嘴和降级操作',
   assert.equal(cleared['session-1'], undefined);
 });
 
-test('原生插嘴失败降级判断排除 cancelled，防止晚回执或主动停止触发重复重发', () => {
+test('原生插嘴失败降级判断仅允许明确未送达的状态自动入队，排除 cancelled 与不确定的 failed', () => {
   assert.equal(shouldFallbackSteerFailureToQueue('not-steerable'), true);
   assert.equal(shouldFallbackSteerFailureToQueue('busy'), true);
   assert.equal(shouldFallbackSteerFailureToQueue('inactive'), true);
   assert.equal(shouldFallbackSteerFailureToQueue('unsupported'), true);
-  assert.equal(shouldFallbackSteerFailureToQueue('failed'), true);
+  assert.equal(shouldFallbackSteerFailureToQueue('failed'), false);
   assert.equal(shouldFallbackSteerFailureToQueue('cancelled'), false);
+});
+
+test('排队会话作用域归属校验在会话被迁移到其他终端后返回 false', () => {
+  assert.equal(
+    isQueuedSessionOwnedByScope(
+      { type: 'terminal', targetId: 'term-a' },
+      { type: 'terminal', targetId: 'term-a' },
+    ),
+    true,
+  );
+  assert.equal(
+    isQueuedSessionOwnedByScope(
+      { type: 'terminal', targetId: 'term-b' },
+      { type: 'terminal', targetId: 'term-a' },
+    ),
+    false,
+  );
+  assert.equal(
+    isQueuedSessionOwnedByScope(
+      { type: 'workspace', targetId: 'ws-1' },
+      { type: 'terminal', targetId: 'term-a' },
+    ),
+    false,
+  );
+  assert.equal(
+    isQueuedSessionOwnedByScope(
+      { type: 'global' },
+      { type: 'global' },
+    ),
+    true,
+  );
 });
 
 test('按目标会话自身的 Agent 与投递类型判断是否允许携带 Vault Note 引用', () => {
