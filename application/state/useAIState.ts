@@ -44,7 +44,10 @@ import {
   normalizeAgentMidTurnDeliveryMap,
   type AIMidTurnDeliveryMode,
 } from '../../domain/aiMidTurnDelivery';
-import { clearSessionMessageQueue } from './aiMessageQueueStore';
+import {
+  clearSessionMessageQueue,
+  retargetDissolvedWorkspaceQueuedMessages,
+} from './aiMessageQueueStore';
 import { getAiSessionScopeOrigin } from '../../domain/syncMerge';
 import {
   AI_STATE_CHANGED_DRAFTS_BY_SCOPE,
@@ -1727,6 +1730,8 @@ export function useAIState(options?: UseAIStateOptions) {
       preferredTerminalId: input.preferredTerminalId,
       panelViewByScope: currentPanelViewByScope,
     });
+    // 工作区解散时，即使会话本身保持原终端 binding（result.changed 可能为 false），也要转移钉在该工作区上的队列条目
+    retargetDissolvedWorkspaceQueuedMessages(input.workspaceId, result.sessions);
     if (!result.changed) return;
 
     if (result.activeSessionIdMap !== currentMap) {

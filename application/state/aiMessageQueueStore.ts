@@ -81,6 +81,7 @@ export function hasScopedAutoSendQueue(
   sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
+  liveWorkspaceIds?: ReadonlySet<string>,
 ): boolean {
   const panelScope = { type: scopeType, targetId: scopeTargetId };
   const panelScopeKey = `${scopeType}:${scopeTargetId ?? ''}`;
@@ -94,6 +95,7 @@ export function hasScopedAutoSendQueue(
         liveSessionScope: session.scope,
         enqueuedScopeKey: inFlight.enqueuedScopeKey,
         enqueuedSessionScope: inFlight.enqueuedSessionScope,
+        liveWorkspaceIds,
       })
     ) {
       return true;
@@ -108,6 +110,7 @@ export function hasScopedAutoSendQueue(
         liveSessionScope: session.scope,
         enqueuedScopeKey: head.enqueuedScopeKey,
         enqueuedSessionScope: head.enqueuedSessionScope,
+        liveWorkspaceIds,
       })
     ) {
       return true;
@@ -122,6 +125,7 @@ export function findScopedAutoSendQueueSessionId(
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
   isSessionBusy?: (sessionId: string) => boolean,
+  liveWorkspaceIds?: ReadonlySet<string>,
 ): string | null {
   const panelScope = { type: scopeType, targetId: scopeTargetId };
   const panelScopeKey = `${scopeType}:${scopeTargetId ?? ''}`;
@@ -138,12 +142,76 @@ export function findScopedAutoSendQueueSessionId(
         liveSessionScope: session.scope,
         enqueuedScopeKey: head.enqueuedScopeKey,
         enqueuedSessionScope: head.enqueuedSessionScope,
+        liveWorkspaceIds,
       })
     ) {
       return session.id;
     }
   }
   return null;
+}
+
+/**
+ * 工作区解散交接时，将钉在 `workspace:<workspaceId>` 上的排队条目与预检条目迁移到对应会话的存活作用域，
+ * 确保从原终端继承进工作区的会话在工作区解散后仍可在原终端继续自动续发与手动发送。
+ */
+export function retargetDissolvedWorkspaceQueuedMessages(
+  workspaceId: string,
+  sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
+): void {
+  if (!workspaceId) return;
+  const dissolvedScopeKey = `workspace:${workspaceId}`;
+  const sessionScopeById = new Map(sessions.map((session) => [session.id, session.scope]));
+  let changed = false;
+
+  const nextQueues: SessionMessageQueueMap = { ...storeState.queuesBySession };
+  for (const [sessionId, items] of Object.entries(storeState.queuesBySession)) {
+    const liveScope = sessionScopeById.get(sessionId);
+    const nextScopeKey = liveScope && !(liveScope.type === 'workspace' && liveScope.targetId === workspaceId)
+      ? `${liveScope.type}:${liveScope.targetId ?? ''}`
+      : undefined;
+    let sessionChanged = false;
+    const updatedItems = items.map((item) => {
+      if (item.enqueuedScopeKey !== dissolvedScopeKey) return item;
+      sessionChanged = true;
+      changed = true;
+      return {
+        ...item,
+        enqueuedScopeKey: nextScopeKey,
+        ...(liveScope
+          ? { enqueuedSessionScope: { type: liveScope.type, targetId: liveScope.targetId } }
+          : {}),
+      };
+    });
+    if (sessionChanged) {
+      nextQueues[sessionId] = updatedItems;
+    }
+  }
+
+  const nextInFlight: Record<string, InFlightQueuedPreflight> = { ...storeState.inFlightPreflightBySession };
+  for (const [sessionId, entry] of Object.entries(storeState.inFlightPreflightBySession)) {
+    if (entry.enqueuedScopeKey !== dissolvedScopeKey) continue;
+    const liveScope = sessionScopeById.get(sessionId);
+    const nextScopeKey = liveScope && !(liveScope.type === 'workspace' && liveScope.targetId === workspaceId)
+      ? `${liveScope.type}:${liveScope.targetId ?? ''}`
+      : undefined;
+    changed = true;
+    nextInFlight[sessionId] = {
+      ...entry,
+      enqueuedScopeKey: nextScopeKey,
+      ...(liveScope
+        ? { enqueuedSessionScope: { type: liveScope.type, targetId: liveScope.targetId } }
+        : {}),
+    };
+  }
+
+  if (!changed) return;
+  storeState = {
+    ...storeState,
+    queuesBySession: nextQueues,
+    inFlightPreflightBySession: nextInFlight,
+  };
+  emitChange();
 }
 
 export function enqueueSessionMessage(message: QueuedChatMessage): void {
@@ -340,10 +408,11 @@ export function useHasScopedAutoSendQueue(
   sessions: ReadonlyArray<{ id: string; scope: { type: 'terminal' | 'workspace' | 'global'; targetId?: string } }>,
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
+  liveWorkspaceIds?: ReadonlySet<string>,
 ): boolean {
   return useSyncExternalStore(
     subscribe,
-    () => hasScopedAutoSendQueue(sessions, scopeType, scopeTargetId),
+    () => hasScopedAutoSendQueue(sessions, scopeType, scopeTargetId, liveWorkspaceIds),
     () => false,
   );
 }
@@ -354,10 +423,11 @@ export function useScopedReadyAutoSendSessionId(
   scopeType: 'terminal' | 'workspace' | 'global',
   scopeTargetId?: string,
   isSessionBusy?: (sessionId: string) => boolean,
+  liveWorkspaceIds?: ReadonlySet<string>,
 ): string | null {
   return useSyncExternalStore(
     subscribe,
-    () => findScopedAutoSendQueueSessionId(sessions, scopeType, scopeTargetId, isSessionBusy),
+    () => findScopedAutoSendQueueSessionId(sessions, scopeType, scopeTargetId, isSessionBusy, liveWorkspaceIds),
     () => null,
   );
 }

@@ -276,8 +276,11 @@ export function shouldKeepAIChatSidePanelMounted(props: AIChatSidePanelProps): b
   if (isAIChatSessionStreaming(sessionId)) {
     return true;
   }
+  const liveWorkspaceIds = props.workspaces
+    ? new Set(props.workspaces.map((ws) => ws.id))
+    : undefined;
   // 即使当前切到空草稿（例如点了 New Chat）并隐藏侧边栏，只要本作用域下还有会话存在未暂停的待发队列或正在运行，也保持挂载以完成自动续发
-  if (hasScopedAutoSendQueue(props.sessions, props.scopeType, props.scopeTargetId)) {
+  if (hasScopedAutoSendQueue(props.sessions, props.scopeType, props.scopeTargetId, liveWorkspaceIds)) {
     return true;
   }
   return props.sessions.some((session) => (
@@ -1641,6 +1644,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     && currentMidTurnCapability.supportsSteer
     && effectiveMidTurnDeliveryMode === 'steer',
   );
+  const liveWorkspaceIds = useMemo(
+    () => (workspaces ? new Set(workspaces.map((ws) => ws.id)) : undefined),
+    [workspaces],
+  );
   const activeQueuedMessages = useSessionMessageQueue(activeSessionId);
   const isActiveQueueAutoSendPaused = useIsSessionQueueAutoSendPaused(activeSessionId);
   const drainNextQueuedMessageRef = useRef<((sessionId: string) => void) | null>(null);
@@ -2096,6 +2103,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
             liveSessionScope: liveTargetSession.scope,
             enqueuedScopeKey: queuedItem.enqueuedScopeKey,
             enqueuedSessionScope: queuedItem.enqueuedSessionScope,
+            liveWorkspaceIds,
           })
           || isSessionQueueAutoSendPaused(queuedItem.sessionId)
         ) {
@@ -2323,7 +2331,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     setStreamingForScope,
     sendToExternalAgent, sendToCattyAgent, reportStreamError, autoTitleSession, t,
     abortControllersRef, terminalSessions, defaultTargetSession, providers, selectedAgentModel, updateSessionExternalSessionId,
-    scopeType, scopeTargetId, scopeHostIds, scopeLabel, commandBlocklist, commandTimeout, responseIdleTimeout, toolOutputMaxChars, webSearchConfig, buildExecutorContextForScope,
+    scopeType, scopeTargetId, scopeHostIds, scopeLabel, scopeKey, liveWorkspaceIds, commandBlocklist, commandTimeout, responseIdleTimeout, toolOutputMaxChars, webSearchConfig, buildExecutorContextForScope,
     toolIntegrationMode,
     clearScopeDraft, showScopeSessionView, setActiveSessionId,
     buildExternalAgentRuntimeModelTarget,
@@ -2499,6 +2507,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         liveSessionScope: targetSession.scope,
         enqueuedScopeKey: queuedHead.enqueuedScopeKey,
         enqueuedSessionScope: queuedHead.enqueuedSessionScope,
+        liveWorkspaceIds,
       })
     ) {
       return;
@@ -2570,7 +2579,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       queuedItem: nextItem,
       preAcquiredSendGate: true,
     });
-  }, [executeSendPayload, externalAgents, isUndoingLastTurn, scopeKey, scopeTargetId, scopeType, validateNoteMentionsForTarget]);
+  }, [executeSendPayload, externalAgents, isUndoingLastTurn, liveWorkspaceIds, scopeKey, scopeTargetId, scopeType, validateNoteMentionsForTarget]);
 
   useEffect(() => {
     drainNextQueuedMessageRef.current = drainNextQueuedMessage;
@@ -2581,6 +2590,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     scopeType,
     scopeTargetId,
     isAIChatSessionStreaming,
+    liveWorkspaceIds,
   );
 
   // 兜底恢复：无论当前是否处于 New Chat，只要本面板作用域内存在已空闲且未暂停的排队会话，自动触发续发
@@ -3547,11 +3557,16 @@ export function aiChatSidePanelPropsAreEqual(
 }
 
 const AIChatSidePanel = React.memo(function AIChatSidePanel(props: AIChatSidePanelProps) {
+  const liveWorkspaceIds = useMemo(
+    () => (props.workspaces ? new Set(props.workspaces.map((ws) => ws.id)) : undefined),
+    [props.workspaces],
+  );
   // 订阅本作用域是否存在未暂停队列，确保队列增删时正确更新保活状态
   const hasPendingScopedQueue = useHasScopedAutoSendQueue(
     props.sessions,
     props.scopeType,
     props.scopeTargetId,
+    liveWorkspaceIds,
   );
   const shouldKeepMounted = hasPendingScopedQueue || shouldKeepAIChatSidePanelMounted(props);
   const shouldDelayActivation = shouldKeepMounted && shouldDelayAIChatSidePanelActivation(props);

@@ -4,7 +4,9 @@ import {
   clearSessionMessageQueue,
   demoteSessionPendingSteerMessages,
   enqueueSessionMessage,
+  findScopedAutoSendQueueSessionId,
   getSessionQueuedMessages,
+  hasScopedAutoSendQueue,
   isSessionQueueAutoSendPaused,
   pauseSessionQueueAutoSend,
   peekSessionQueuedMessage,
@@ -12,6 +14,7 @@ import {
   removeSessionQueuedMessage,
   resetSessionMessageQueueStoreForTests,
   resumeSessionQueueAutoSend,
+  retargetDissolvedWorkspaceQueuedMessages,
   shiftSessionQueuedMessage,
   takeSessionPendingSteerMessages,
 } from './aiMessageQueueStore';
@@ -158,4 +161,33 @@ test('支持 peek 查看队首与失败时无损放回队首且去重', () => {
   prependSessionQueuedMessage(first);
   prependSessionQueuedMessage(first);
   assert.deepEqual(getSessionQueuedMessages('s-race').map((i) => i.id), ['q-1', 'q-2']);
+});
+
+test('工作区解散时将钉在该工作区的队列消息转移到继承终端并可由终端接管续发', () => {
+  resetSessionMessageQueueStoreForTests();
+
+  const inheritedSessions = [
+    { id: 'chat-t1', scope: { type: 'terminal' as const, targetId: 'term-1' } },
+  ];
+  enqueueSessionMessage({
+    id: 'q-ws',
+    sessionId: 'chat-t1',
+    text: 'continue after workspace dissolves',
+    attachments: [],
+    selectedUserSkillSlugs: [],
+    createdAt: 10,
+    deliveryState: 'queued',
+    enqueuedScopeKey: 'workspace:ws-1',
+    enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
+  });
+
+  // 工作区存活时归工作区 W 负责，不归终端 T1
+  assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'workspace', 'ws-1', new Set(['ws-1'])), true);
+  assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'terminal', 'term-1', new Set(['ws-1'])), false);
+
+  // 工作区 W 解散交接后，队列作用域转移到 terminal:term-1，终端 T1 立即可接管续发
+  retargetDissolvedWorkspaceQueuedMessages('ws-1', inheritedSessions);
+  assert.equal(getSessionQueuedMessages('chat-t1')[0]?.enqueuedScopeKey, 'terminal:term-1');
+  assert.equal(hasScopedAutoSendQueue(inheritedSessions, 'terminal', 'term-1', new Set()), true);
+  assert.equal(findScopedAutoSendQueueSessionId(inheritedSessions, 'terminal', 'term-1', undefined, new Set()), 'chat-t1');
 });
