@@ -1,4 +1,4 @@
-import type { ExternalAgentConfig, UploadedFile } from '../infrastructure/ai/types';
+import type { AIToolIntegrationMode, ExternalAgentConfig, UploadedFile } from '../infrastructure/ai/types';
 import { matchesManagedAgentConfig } from '../infrastructure/ai/managedAgents';
 import type { TurnSteerFailureReason } from '../infrastructure/ai/harness/turnDrivers/types';
 
@@ -102,6 +102,20 @@ export function resolveEffectiveMidTurnDeliveryMode(
  */
 export function shouldFallbackSteerFailureToQueue(reason: TurnSteerFailureReason): boolean {
   return reason !== 'cancelled';
+}
+
+/**
+ * 判断目标会话是否允许携带 Vault Note 附件：
+ * - 内置 Catty 始终支持（包含普通发送、排队发送与步骤间插嘴）
+ * - 外部 Agent 仅在 MCP 工具模式下支持；运行中实时外部插嘴受限于本轮启动工具集不可启用，新一轮排队发送则允许
+ */
+export function canAgentSessionUseNoteMentions(options: {
+  agentId: string;
+  toolIntegrationMode: AIToolIntegrationMode;
+  isMidTurnExternalSteer: boolean;
+}): boolean {
+  if (options.agentId === 'catty') return true;
+  return options.toolIntegrationMode === 'mcp' && !options.isMidTurnExternalSteer;
 }
 
 /** 将一条待发送消息追加到指定会话队列末尾 */

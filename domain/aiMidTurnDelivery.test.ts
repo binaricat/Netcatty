@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canAgentSessionUseNoteMentions,
   clearQueuedMessages,
   demotePendingSteerMessages,
   enqueueQueuedMessage,
@@ -145,4 +146,42 @@ test('原生插嘴失败降级判断排除 cancelled，防止晚回执或主动�
   assert.equal(shouldFallbackSteerFailureToQueue('unsupported'), true);
   assert.equal(shouldFallbackSteerFailureToQueue('failed'), true);
   assert.equal(shouldFallbackSteerFailureToQueue('cancelled'), false);
+});
+
+test('按目标会话自身的 Agent 与投递类型判断是否允许携带 Vault Note 引用', () => {
+  // Catty 始终支持，即使当前界面切去了正在流式的外部 Agent 也不受影响
+  assert.equal(
+    canAgentSessionUseNoteMentions({
+      agentId: 'catty',
+      toolIntegrationMode: 'skills',
+      isMidTurnExternalSteer: false,
+    }),
+    true,
+  );
+  // 外部 Agent 在 MCP 模式下进行新一轮排队发送允许使用 Note 引用
+  assert.equal(
+    canAgentSessionUseNoteMentions({
+      agentId: 'discovered_claude',
+      toolIntegrationMode: 'mcp',
+      isMidTurnExternalSteer: false,
+    }),
+    true,
+  );
+  // 外部 Agent 在实时插嘴（沿用旧 turn 启动工具集）或 skills 模式下不允许
+  assert.equal(
+    canAgentSessionUseNoteMentions({
+      agentId: 'discovered_codex',
+      toolIntegrationMode: 'mcp',
+      isMidTurnExternalSteer: true,
+    }),
+    false,
+  );
+  assert.equal(
+    canAgentSessionUseNoteMentions({
+      agentId: 'discovered_claude',
+      toolIntegrationMode: 'skills',
+      isMidTurnExternalSteer: false,
+    }),
+    false,
+  );
 });

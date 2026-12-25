@@ -22,6 +22,7 @@ import {
   resolveCattyEffectiveModel,
 } from '../domain/aiSessionTitle';
 import {
+  canAgentSessionUseNoteMentions,
   resolveAgentMidTurnCapability,
   resolveEffectiveMidTurnDeliveryMode,
   shouldFallbackSteerFailureToQueue,
@@ -937,10 +938,17 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     removeDraftFile(scopeKey, currentAgentId, fileId);
   }, [removeDraftFile, scopeKey, currentAgentId]);
 
-  // External turns keep the tools from launch; changed settings cannot enable note reads mid-turn.
-  const canMentionNotes = currentAgentId === 'catty' || (toolIntegrationMode === 'mcp' && !isStreaming);
-  const validateNoteMentions = useCallback((attachments: UploadedFile[]) => {
-    if (!canMentionNotes && attachments.some(isVaultNoteAttachment)) {
+  // 按目标会话自身的 Agent 与投递方式校验 Vault Note 引用，避免切换面板会话后借用错误上下文
+  const validateNoteMentionsForTarget = useCallback((
+    attachments: UploadedFile[],
+    target: { agentId: string; isMidTurnExternalSteer: boolean },
+  ) => {
+    const allowed = canAgentSessionUseNoteMentions({
+      agentId: target.agentId,
+      toolIntegrationMode,
+      isMidTurnExternalSteer: target.isMidTurnExternalSteer,
+    });
+    if (!allowed && attachments.some(isVaultNoteAttachment)) {
       toast.warning(t('ai.chat.mentionNoteUnavailable'));
       return false;
     }
@@ -949,7 +957,28 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       return false;
     }
     return true;
-  }, [canMentionNotes, t]);
+  }, [t, toolIntegrationMode]);
+
+  // External turns keep the tools from launch; changed settings cannot enable note reads mid-turn.
+  const canMentionNotes = canAgentSessionUseNoteMentions({
+    agentId: currentAgentId,
+    toolIntegrationMode,
+    isMidTurnExternalSteer: isStreaming && currentAgentId !== 'catty' && resolveEffectiveMidTurnDeliveryMode(
+      currentAgentId,
+      externalAgents.find((a) => a.id === currentAgentId),
+      agentMidTurnDeliveryMap,
+    ) === 'steer',
+  });
+  const validateNoteMentions = useCallback((attachments: UploadedFile[]) => (
+    validateNoteMentionsForTarget(attachments, {
+      agentId: currentAgentId,
+      isMidTurnExternalSteer: isStreaming && currentAgentId !== 'catty' && resolveEffectiveMidTurnDeliveryMode(
+        currentAgentId,
+        externalAgents.find((a) => a.id === currentAgentId),
+        agentMidTurnDeliveryMap,
+      ) === 'steer',
+    })
+  ), [agentMidTurnDeliveryMap, currentAgentId, externalAgents, isStreaming, validateNoteMentionsForTarget]);
 
   /** Mention Note: attach a Vault → Notes entry as inline context for the next send. */
   const mentionNote = useCallback((note: VaultNote) => {
@@ -2448,8 +2477,15 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       return;
     }
 
-    if (nextItem.attachments.length > 0 && !validateNoteMentions(nextItem.attachments)) {
+    if (
+      nextItem.attachments.length > 0
+      && !validateNoteMentionsForTarget(nextItem.attachments, {
+        agentId: sendAgentId,
+        isMidTurnExternalSteer: false,
+      })
+    ) {
       prependSessionQueuedMessage(nextItem);
+      pauseSessionQueueAutoSend(sessionId);
       endSendForKey(sessionId);
       return;
     }
@@ -2494,7 +2530,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       queuedItem: nextItem,
       preAcquiredSendGate: true,
     });
-  }, [executeSendPayload, externalAgents, isUndoingLastTurn, validateNoteMentions]);
+  }, [executeSendPayload, externalAgents, isUndoingLastTurn, validateNoteMentionsForTarget]);
 
   useEffect(() => {
     drainNextQueuedMessageRef.current = drainNextQueuedMessage;
@@ -2546,7 +2582,16 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     const draft = currentDraftRef.current;
     if (!sessionId || !draft || steeringSessionId || !isStreaming) return;
 
-    if (!validateNoteMentions(draft.attachments)) return;
+    const isMidTurnExternalSteer = effectiveMidTurnDeliveryMode === 'steer'
+      && currentMidTurnCapability.steerMechanism === 'native-turn';
+    if (
+      !validateNoteMentionsForTarget(draft.attachments, {
+        agentId: activeSessionRef.current?.agentId ?? currentAgentId,
+        isMidTurnExternalSteer,
+      })
+    ) {
+      return;
+    }
     const submittedText = draft.text;
     const draftGeneration = draftGenerationRef.current;
     const trimmed = submittedText.trim();
@@ -2658,13 +2703,14 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     }
   }, [
     clearScopeDraft,
+    currentAgentId,
     currentMidTurnCapability.steerMechanism,
     currentMidTurnCapability.supportsSteer,
     effectiveMidTurnDeliveryMode,
     isStreaming,
     steerExternalAgent,
     steeringSessionId,
-    validateNoteMentions,
+    validateNoteMentionsForTarget,
   ]);
 
   const handleEditQueuedMessage = useCallback((messageId: string) => {

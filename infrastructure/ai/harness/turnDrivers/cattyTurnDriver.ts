@@ -97,6 +97,47 @@ export function drainPendingRemoteScreenImagesIntoMessages(
   };
 }
 
+export interface ConsumedCattySteerInjection {
+  /** 消费该插嘴消息时，SDK 传入 prepareStep 的原始 messages 长度（插入位置锚点） */
+  insertAtRawIndex: number;
+  modelMessages: ModelMessage[];
+}
+
+/**
+ * 将本轮已消费的步骤间插嘴消息按消费时的原始消息索引原位插回后续 step 的 messages 中。
+ * Vercel AI SDK `prepareStep` 返回的 messages 仅覆盖当前单步请求，不会写回后续 step 的入参。
+ */
+export function applyConsumedSteerInjections(
+  rawMessages: readonly ModelMessage[],
+  injections: readonly ConsumedCattySteerInjection[],
+): ModelMessage[] {
+  if (injections.length === 0) {
+    return [...rawMessages];
+  }
+  const byIndex = new Map<number, ModelMessage[]>();
+  for (const injection of injections) {
+    if (injection.modelMessages.length === 0) continue;
+    const clampedIndex = Math.max(0, Math.min(rawMessages.length, injection.insertAtRawIndex));
+    const bucket = byIndex.get(clampedIndex);
+    if (bucket) {
+      bucket.push(...injection.modelMessages);
+    } else {
+      byIndex.set(clampedIndex, [...injection.modelMessages]);
+    }
+  }
+  const result: ModelMessage[] = [];
+  for (let i = 0; i <= rawMessages.length; i += 1) {
+    const injectedAtBoundary = byIndex.get(i);
+    if (injectedAtBoundary) {
+      result.push(...injectedAtBoundary);
+    }
+    if (i < rawMessages.length) {
+      result.push(rawMessages[i]);
+    }
+  }
+  return result;
+}
+
 /** 将步骤间插嘴载荷构造为符合 Catty 模型输入格式的用户消息 */
 export function buildCattySteerModelMessages(
   steers: readonly (CattyStepSteerPayload & { userSkillsContext?: string })[],
@@ -697,6 +738,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         continuationTokens: number;
       } | undefined;
       let measured: { messages: ModelMessage[]; inputTokens: number; continuationTokens: number } | undefined;
+      // 持久保留本流各步已消费的步骤间插嘴消息，确保后续 step 依然携带完整插嘴指令与技能上下文
+      const consumedSteerInjections: ConsumedCattySteerInjection[] = [];
+      let latestSteerUserGoal: string | undefined;
 
       await processCattyStream({
         streamSessionId: sessionId,
@@ -742,11 +786,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           const historyBudget = computeHistoryBudget({
             ...budget, previousRequest, previousContinuationTokens: measured?.continuationTokens,
           });
-          const drainedScreens = drainPendingRemoteScreenImagesIntoMessages(
-            messages,
-            toolsBundle.pendingScreenImages,
-          );
-          let messagesWithSteer = drainedScreens.messages;
+          const rawMessageCount = messages.length;
           let nextRuntimeContext = stepRuntimeContext;
           let nextAssistantMsgId: string | undefined;
 
@@ -768,10 +808,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
                 });
                 if (steer.userText) {
                   ctx.sessionStateStore.mergeFromUserGoal(sessionId, steer.userText);
-                  nextRuntimeContext = {
-                    ...nextRuntimeContext,
-                    userGoal: steer.userText,
-                  };
+                  latestSteerUserGoal = steer.userText;
                 }
                 if (steer.attachments?.length && netcattyBridge.aiMcpUpdateAttachments) {
                   await netcattyBridge.aiMcpUpdateAttachments(steer.attachments, sessionId);
@@ -793,12 +830,32 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
                 delegated: context.delegated,
                 injectedSkillsContexts,
               });
-              messagesWithSteer = [...messagesWithSteer, ...steerModelMessages];
+              consumedSteerInjections.push({
+                insertAtRawIndex: rawMessageCount,
+                modelMessages: steerModelMessages,
+              });
             }
           }
 
+          if (latestSteerUserGoal && nextRuntimeContext.userGoal !== latestSteerUserGoal) {
+            nextRuntimeContext = {
+              ...nextRuntimeContext,
+              userGoal: latestSteerUserGoal,
+            };
+          }
+
+          // 先按各步原始索引原位还原全部已消费的插嘴消息，再追加本步新截屏
+          const messagesWithPersistedSteers = applyConsumedSteerInjections(
+            messages,
+            consumedSteerInjections,
+          );
+          const drainedScreens = drainPendingRemoteScreenImagesIntoMessages(
+            messagesWithPersistedSteers,
+            toolsBundle.pendingScreenImages,
+          );
+
           const prepared = await prepareStepContext({
-            messages: messagesWithSteer,
+            messages: drainedScreens.messages,
             stepNumber,
             sessionId,
             chatSessionId: sessionId,
