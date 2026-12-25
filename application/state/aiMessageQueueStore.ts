@@ -596,16 +596,15 @@ export function demoteSessionPendingSteerMessages(sessionId: string): void {
 /** 标记会话暂停自动续发队列（如用户点击停止或上轮出错），保留队列条目 */
 /**
  * 在 AgentRuntime 任意 turn 结束时同步处理队列失败/中止保护：
- * 完全独立于 UI 面板挂载状态与所有权集合，确保关闭侧边栏、切换 New Chat 或重挂载后，
- * 只要 turn 以 error 或 aborted 结束，立即降级待插嘴项并暂停该会话队列自动续发。
+ * 完全独立于 UI 面板挂载状态、所有权集合以及当下队列是否为空，确保关闭侧边栏、切换 New Chat、
+ * 重挂载或空队列下收到晚到插嘴回退（如 Codex App Server 晚到的 not-steerable）时，
+ * 都能立即记住失败/中止暂停态并降级已有待插嘴项，绝不自动续发。
  */
 export function handleAgentTurnSettledForQueue(
   chatSessionId: string,
   reason: 'completed' | 'aborted' | 'error',
 ): void {
   if (reason !== 'aborted' && reason !== 'error') return;
-  if (getSessionQueuedMessages(chatSessionId).length === 0) return;
-  demoteSessionPendingSteerMessages(chatSessionId);
   pauseSessionQueueAutoSend(chatSessionId);
 }
 

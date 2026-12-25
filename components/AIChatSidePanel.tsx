@@ -2431,6 +2431,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     }
 
     if (!tryBeginSendForKey(session.id)) return;
+    // 队列为空时启动新一轮 /compact，清除上一轮空队列遗留的失败暂停标记（已有暂停队列时仍保留暂停）
+    if (getSessionQueuedMessages(session.id).length === 0) {
+      resumeSessionQueueAutoSend(session.id);
+    }
 
     const controller = new AbortController();
     abortControllersRef.current.set(session.id, controller);

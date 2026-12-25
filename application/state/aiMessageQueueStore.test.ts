@@ -442,6 +442,33 @@ test('AgentRuntime 发出 error 或 aborted 的 turnSettled 时，不依赖 UI �
       ),
       false,
     );
+
+    // 队列为空时若本轮失败，也必须记住失败暂停态，确保晚到的插嘴回退（steer-fallback）不会自动续发
+    for (const listener of listeners) {
+      listener({ chatSessionId: 'chat-late-fallback', turnId: 't-3', reason: 'error' });
+    }
+    assert.equal(isSessionQueueAutoSendPaused('chat-late-fallback'), true);
+    enqueueSessionMessage({
+      id: 'q-late-steer',
+      sessionId: 'chat-late-fallback',
+      text: 'late not-steerable fallback',
+      attachments: [],
+      selectedUserSkillSlugs: [],
+      createdAt: 2,
+      deliveryState: 'steer-fallback',
+      fallbackReason: 'not-steerable',
+      enqueuedScopeKey: 'terminal:term-1',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
+    });
+    assert.equal(isSessionQueueAutoSendPaused('chat-late-fallback'), true);
+    assert.equal(
+      hasScopedAutoSendQueue(
+        [{ id: 'chat-late-fallback', scope: { type: 'terminal', targetId: 'term-1' } }],
+        'terminal',
+        'term-1',
+      ),
+      false,
+    );
   } finally {
     if (previousRuntime) {
       registerAgentRuntimeCleanup(previousRuntime);
