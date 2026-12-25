@@ -14,6 +14,12 @@ import {
   shouldKeepAIChatSidePanelMounted,
 } from './AIChatSidePanel.tsx';
 import type { AIChatSidePanelProps } from './AIChatSidePanel.types.ts';
+import {
+  clearSessionMessageQueue,
+  enqueueSessionMessage,
+  pauseSessionQueueAutoSend,
+  resetSessionMessageQueueStoreForTests,
+} from '../application/state/aiMessageQueueStore.ts';
 
 type LocalStorageMock = {
   clear(): void;
@@ -441,4 +447,44 @@ test('merged AI panel displays a member chat resumed from an older terminal', ()
       id: 'm2', role: 'assistant', content: 'continued response', timestamp: 2,
     }] }],
   }), false);
+});
+
+test('隐藏侧边栏且切到空草稿时，若同作用域旧会话存在未暂停排队消息则保持挂载', () => {
+  resetSessionMessageQueueStoreForTests();
+  try {
+    const queuedSession = session({
+      id: 'session-queued',
+      scope: { type: 'terminal', targetId: 'term-1' },
+      messages: [{ id: 'm1', role: 'user', content: 'running turn', timestamp: 1 }],
+    });
+    const hiddenNewChatProps = baseProps({
+      isVisible: false,
+      scopeType: 'terminal',
+      scopeTargetId: 'term-1',
+      sessions: [queuedSession],
+      activeSessionIdMap: { 'terminal:term-1': null },
+      draftsByScope: { 'terminal:term-1': draft({ text: '' }) },
+    });
+
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), false);
+
+    enqueueSessionMessage({
+      id: 'q-1',
+      sessionId: queuedSession.id,
+      text: 'follow up after turn',
+      attachments: [],
+      selectedUserSkillSlugs: [],
+      createdAt: 2,
+      deliveryState: 'queued',
+    });
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), true);
+
+    pauseSessionQueueAutoSend(queuedSession.id);
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), false);
+
+    clearSessionMessageQueue(queuedSession.id);
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), false);
+  } finally {
+    resetSessionMessageQueueStoreForTests();
+  }
 });

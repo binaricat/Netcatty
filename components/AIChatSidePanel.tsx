@@ -24,6 +24,7 @@ import {
 import {
   resolveAgentMidTurnCapability,
   resolveEffectiveMidTurnDeliveryMode,
+  shouldFallbackSteerFailureToQueue,
   type AIMidTurnDeliveryMode,
   type QueuedChatMessage,
 } from '../domain/aiMidTurnDelivery';
@@ -32,6 +33,7 @@ import {
   demoteSessionPendingSteerMessages,
   enqueueSessionMessage,
   getSessionQueuedMessages,
+  hasScopedAutoSendQueue,
   isSessionQueueAutoSendPaused,
   pauseSessionQueueAutoSend,
   peekSessionQueuedMessage,
@@ -40,6 +42,7 @@ import {
   resumeSessionQueueAutoSend,
   shiftSessionQueuedMessage,
   takeSessionPendingSteerMessages,
+  useHasScopedAutoSendQueue,
   useIsSessionQueueAutoSendPaused,
   useSessionMessageQueue,
 } from '../application/state/aiMessageQueueStore';
@@ -266,7 +269,18 @@ export function shouldKeepAIChatSidePanelMounted(props: AIChatSidePanelProps): b
   if (hasAIChatSidePanelRetainedContent(props)) {
     return true;
   }
-  return isAIChatSessionStreaming(sessionId);
+  if (isAIChatSessionStreaming(sessionId)) {
+    return true;
+  }
+  // 即使当前切到空草稿（例如点了 New Chat）并隐藏侧边栏，只要本作用域下还有会话存在未暂停的待发队列或正在运行，也保持挂载以完成自动续发
+  if (hasScopedAutoSendQueue(props.sessions, props.scopeType, props.scopeTargetId)) {
+    return true;
+  }
+  return props.sessions.some((session) => (
+    session.scope.type === props.scopeType
+    && (props.scopeType === 'global' || session.scope.targetId === props.scopeTargetId)
+    && isAIChatSessionStreaming(session.id)
+  ));
 }
 
 function shouldDelayAIChatSidePanelActivation(_props: AIChatSidePanelProps): boolean {
@@ -2486,6 +2500,16 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     drainNextQueuedMessageRef.current = drainNextQueuedMessage;
   }, [drainNextQueuedMessage]);
 
+  // 兜底恢复：若打开或切回一个已空闲且有未暂停待发队列的会话，自动触发续发避免停滞
+  useEffect(() => {
+    if (!activeSessionId || isStreaming || isSending || isActiveQueueAutoSendPaused) return;
+    if (activeQueuedMessages.length === 0) return;
+    const timer = setTimeout(() => {
+      drainNextQueuedMessageRef.current?.(activeSessionId);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [activeQueuedMessages.length, activeSessionId, isActiveQueueAutoSendPaused, isSending, isStreaming]);
+
   // 统一从 AgentRuntime 的 turnSettled 生命周期驱动队列续发，同时覆盖普通发送与 /compact 等所有轮次
   useEffect(() => {
     return getAgentRuntime().subscribeTurnSettled(({ chatSessionId, reason }) => {
@@ -2608,19 +2632,21 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         clearDraftSafely();
         return;
       }
-      // 插嘴未发送成功时，自动落入排队队列，方便用户随时取消、清空或重编辑
+      // `cancelled` 可能是主动停止或服务端已接受但回执晚于 turn/completed，绝不自动入队重试以免重复发送
+      if (!shouldFallbackSteerFailureToQueue(result.status)) {
+        return;
+      }
+      // 明确被拒绝或未送达时，自动落入排队队列，方便用户随时取消、清空或重编辑
       enqueueSessionMessage({
         ...queuedItemBase,
         deliveryState: 'steer-fallback',
         fallbackReason: result.status,
       });
       clearDraftSafely();
-      if (result.status !== 'cancelled') {
-        setSteerWarnings(current => ({
-          ...current,
-          [sessionId]: { reason: result.status, turnKind: result.turnKind },
-        }));
-      }
+      setSteerWarnings(current => ({
+        ...current,
+        [sessionId]: { reason: result.status, turnKind: result.turnKind },
+      }));
       if (
         (result.status === 'inactive' || !isAIChatSessionStreaming(sessionId))
         && !isSessionQueueAutoSendPaused(sessionId)
@@ -3401,7 +3427,13 @@ export function aiChatSidePanelPropsAreEqual(
 }
 
 const AIChatSidePanel = React.memo(function AIChatSidePanel(props: AIChatSidePanelProps) {
-  const shouldKeepMounted = shouldKeepAIChatSidePanelMounted(props);
+  // 订阅本作用域是否存在未暂停队列，确保队列增删时正确更新保活状态
+  const hasPendingScopedQueue = useHasScopedAutoSendQueue(
+    props.sessions,
+    props.scopeType,
+    props.scopeTargetId,
+  );
+  const shouldKeepMounted = hasPendingScopedQueue || shouldKeepAIChatSidePanelMounted(props);
   const shouldDelayActivation = shouldKeepMounted && shouldDelayAIChatSidePanelActivation(props);
   const activationKey = `${props.scopeType}:${props.scopeTargetId ?? ''}`;
   const [activationReady, setActivationReady] = useState(!shouldDelayActivation);

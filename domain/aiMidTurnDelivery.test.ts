@@ -9,6 +9,7 @@ import {
   resolveAgentMidTurnCapability,
   resolveEffectiveMidTurnDeliveryMode,
   shiftQueuedMessage,
+  shouldFallbackSteerFailureToQueue,
   takePendingSteerMessages,
   type QueuedChatMessage,
 } from './aiMidTurnDelivery';
@@ -135,4 +136,13 @@ test('支持入队、移除、清空、出队、取出待插嘴和降级操作',
 
   const cleared = clearQueuedMessages(removed, 'session-1');
   assert.equal(cleared['session-1'], undefined);
+});
+
+test('原生插嘴失败降级判断排除 cancelled，防止晚回执或主动停止触发重复重发', () => {
+  assert.equal(shouldFallbackSteerFailureToQueue('not-steerable'), true);
+  assert.equal(shouldFallbackSteerFailureToQueue('busy'), true);
+  assert.equal(shouldFallbackSteerFailureToQueue('inactive'), true);
+  assert.equal(shouldFallbackSteerFailureToQueue('unsupported'), true);
+  assert.equal(shouldFallbackSteerFailureToQueue('failed'), true);
+  assert.equal(shouldFallbackSteerFailureToQueue('cancelled'), false);
 });

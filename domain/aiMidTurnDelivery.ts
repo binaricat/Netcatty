@@ -95,6 +95,15 @@ export function resolveEffectiveMidTurnDeliveryMode(
   return saved === 'queue' ? 'queue' : 'steer';
 }
 
+/**
+ * 判断原生插嘴（如 Codex turn/steer）未返回 accepted 时，是否可以安全转入排队队列自动续发：
+ * - `not-steerable` / `busy` / `inactive` / `unsupported` / `failed` 明确未被服务端接受，可安全入队
+ * - `cancelled` 可能是用户主动取消，或服务端已接受但回执晚于 turn/completed，绝不能自动重试以免重复执行
+ */
+export function shouldFallbackSteerFailureToQueue(reason: TurnSteerFailureReason): boolean {
+  return reason !== 'cancelled';
+}
+
 /** 将一条待发送消息追加到指定会话队列末尾 */
 export function enqueueQueuedMessage(
   map: SessionMessageQueueMap,

@@ -59,6 +59,29 @@ export function isSessionQueueAutoSendPaused(sessionId: string | null | undefine
   return storeState.pausedAutoSendSessions.has(sessionId);
 }
 
+/** 判断指定会话是否存在未暂停的待自动续发队列 */
+export function hasSessionAutoSendQueue(sessionId: string | null | undefined): boolean {
+  if (!sessionId) return false;
+  const items = storeState.queuesBySession[sessionId];
+  return Boolean(items && items.length > 0 && !storeState.pausedAutoSendSessions.has(sessionId));
+}
+
+/** 判断指定面板作用域下的任意会话是否存在未暂停的待自动续发队列 */
+export function hasScopedAutoSendQueue(
+  sessions: ReadonlyArray<{ id: string; scope: { type: string; targetId?: string } }>,
+  scopeType: 'terminal' | 'workspace' | 'global',
+  scopeTargetId?: string,
+): boolean {
+  for (const session of sessions) {
+    if (session.scope.type !== scopeType) continue;
+    if (scopeType !== 'global' && session.scope.targetId !== scopeTargetId) continue;
+    if (hasSessionAutoSendQueue(session.id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function enqueueSessionMessage(message: QueuedChatMessage): void {
   const nextQueues = enqueueQueuedMessage(storeState.queuesBySession, message);
   storeState = {
@@ -201,6 +224,19 @@ export function useIsSessionQueueAutoSendPaused(sessionId: string | null | undef
   return useSyncExternalStore(
     subscribe,
     () => isSessionQueueAutoSendPaused(sessionId),
+    () => false,
+  );
+}
+
+/** 订阅指定面板作用域下是否存在未暂停的待自动续发队列（用于隐藏侧边栏时保活续发消费者） */
+export function useHasScopedAutoSendQueue(
+  sessions: ReadonlyArray<{ id: string; scope: { type: string; targetId?: string } }>,
+  scopeType: 'terminal' | 'workspace' | 'global',
+  scopeTargetId?: string,
+): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => hasScopedAutoSendQueue(sessions, scopeType, scopeTargetId),
     () => false,
   );
 }
