@@ -13894,6 +13894,23 @@ test("preserveTransferredDestinationMtime times out hanging remote setStat", asy
   assert.ok(elapsed < 1500, `expected bounded mtime stamp, elapsed=${elapsed}`);
 });
 
+test("local copy cancelled at initial progress never opens the destination stream", async (t) => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-local-cancel-"));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
+  const sourcePath = path.join(dir, "source.bin");
+  await fs.promises.writeFile(sourcePath, "abc");
+  const writes = t.mock.method(fs, "createWriteStream");
+  const event = { sender: createSender() };
+  const transferId = "local-cancel-before-stream";
+  transferBridge.init({ sftpClients: new Map() });
+  const result = await transferBridge.startTransfer(event, {
+    transferId, sourcePath, targetPath: path.join(dir, "target.bin"),
+    sourceType: "local", targetType: "local", totalBytes: 3, resumable: true,
+  }, () => transferBridge.cancelTransfer(event, { transferId }));
+  assert.equal(result.cancelled, true);
+  assert.equal(writes.mock.callCount(), 0);
+});
+
 test("local-to-local transfer preserves source mtime on the destination", async (t) => {
   const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-local-mtime-"));
   t.after(async () => fs.promises.rm(tempDir, { recursive: true, force: true }));

@@ -877,10 +877,9 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
     let action = requestedAction;
     let controller = resolveLiveController(taskId);
     let task = tasks.find((candidate) => candidate.id === taskId);
-    if (action === "cancel") {
-      // External folder walks outlive their originating panel. Stop their
-      // process-level controller from the same global cancel entry used by all
-      // transfer UIs, whether or not the terminal tab still exists.
+    if (action === "cancel" && task?.controlKind !== "compressed-upload") {
+      // External folder walks outlive their originating panel. Compressed jobs
+      // use the job-specific cancel below, never the shared drop controller.
       await cancelExternalUploadRuntime(taskId);
     }
     // Compressed soft-control is process-global: do not gate on a live panel owner.
