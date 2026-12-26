@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { UploadController } from "../../lib/uploadController";
+import { registerExternalUploadController, unregisterExternalUploadController } from "./sftp/externalUploadRuntime";
 import { serializeSftpTransferCenter } from "../../domain/sftpTransferCenter";
 import type { TransferTask } from "../../domain/models";
 import { createSftpTransferCenterStore } from "./sftpTransferCenterStore";
@@ -1820,9 +1822,13 @@ test("orphan compressed upload resume and cancel keep using the compression job"
     controlKind: "compressed-upload",
   } as TransferTask]);
 
+  const batch = new UploadController();
+  registerExternalUploadController("compressed-2", batch);
+  t.after(() => unregisterExternalUploadController(batch));
   await store.resume("compressed-2");
   assert.equal(store.getSnapshot().tasks[0]?.status, "transferring");
   await store.cancel("compressed-2");
+  assert.equal(batch.isCancelled(), false);
 
   assert.deepEqual(calls, ["resume:compressed-2", "cancel:compressed-2"]);
   assert.equal(store.getSnapshot().tasks[0]?.status, "cancelled");

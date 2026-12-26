@@ -7194,6 +7194,8 @@ async function startTransferNow(event, payload, onProgress) {
         );
       }
 
+      // Cancellation can arrive while verifying the checkpoint, before streams exist.
+      if (transfer.cancelled) throw new Error("Transfer cancelled");
       await new Promise((resolve, reject) => {
         transfer.pauseSupported = Boolean(transfer.resumable);
         const readStream = fs.createReadStream(sourcePath, { highWaterMark: TRANSFER_CHUNK_SIZE, start: checkpoint });
