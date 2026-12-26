@@ -8,13 +8,19 @@ const fence = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n?$/;
 
 export function splitChatTextFileOffers(
   source: string,
-  options?: { omitFileBlocks?: boolean },
+  options?: { omitFileBlocks?: boolean; preserveOffsets?: boolean },
 ): { markdown: string; files: ChatTextFile[] } {
   if (!source.includes(offerLabel)) return { markdown: source, files: [] };
   const lines = source.split(/(?<=\n)/);
   const files: ChatTextFile[] = [];
   const output: string[] = [];
   let open: { start: number; marker: string; offer: boolean } | undefined;
+  // Plain-text DOM highlights must use offsets in the original text node.
+  const omit = (start: number, end: number) => {
+    if (options?.preserveOffsets) {
+      for (let i = start; i < end; i++) output.push('\0'.repeat(lines[i].length));
+    } else output.push('\n');
+  };
 
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
@@ -27,7 +33,7 @@ export function splitChatTextFileOffers(
       open = { start: index, marker: match[1], offer: match[2].trim() === offerLabel };
     } else if (match && match[1][0] === open.marker[0] && match[1].length >= open.marker.length && !match[2].trim()) {
       if (open.offer && options?.omitFileBlocks) {
-        output.push('\n');
+        omit(open.start, index + 1);
         open = undefined;
         continue;
       }
@@ -43,6 +49,7 @@ export function splitChatTextFileOffers(
       open = undefined;
     }
   }
-  if (open && !(open.offer && options?.omitFileBlocks)) output.push(lines.slice(open.start).join(''));
+  if (open?.offer && options?.omitFileBlocks) omit(open.start, lines.length);
+  else if (open) output.push(lines.slice(open.start).join(''));
   return { markdown: output.join(''), files };
 }

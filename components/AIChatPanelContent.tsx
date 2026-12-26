@@ -1,5 +1,5 @@
-import React, { useState, type Dispatch, type SetStateAction } from 'react';
-import { History, Plus, Sparkles, Undo2, Wrench, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { History, Plus, Search, Sparkles, Undo2, Wrench, X } from 'lucide-react';
 import type { AIPermissionMode, AISession, ChatMessage, DiscoveredAgent, ExternalAgentConfig, AgentModelPreset, ProviderConfig, UploadedFile } from '../infrastructure/ai/types';
 import type {
   PluginAISidebarPrompt,
@@ -13,7 +13,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import AgentSelector from './ai/AgentSelector';
 import ChatInput from './ai/ChatInput';
 import ChatMessageList from './ai/ChatMessageList';
+import { ChatSearchBar } from './ai/ChatSearchBar';
 import ConversationExport from './ai/ConversationExport';
+import { useChatDialogueSearch } from '../application/state/useChatDialogueSearch';
 import { SessionHistoryDrawer, formatRelativeTime } from './AIChatSessionHistoryDrawer';
 import { cn } from '../lib/utils';
 import { TERMINAL_SIDE_PANEL_INNER_HEADER_CLASS } from './terminalLayer/terminalSidePanelChrome';
@@ -245,6 +247,57 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   borderlessChrome = false,
 }) => {
   const [showPluginTools, setShowPluginTools] = useState(false);
+  const panelContainerRef = useRef<HTMLDivElement>(null);
+  const preSearchFocusRef = useRef<HTMLElement | null>(null);
+  const wasSearchOpenRef = useRef(false);
+  const chatSearch = useChatDialogueSearch({
+    messages,
+    activeSessionId,
+    parked,
+    showHistory,
+  });
+
+  // Capture the focused in-panel element before search opens, and restore it
+  // (or fall back to the composer / panel container) when search closes so
+  // typing and subsequent Ctrl/Cmd+F shortcuts continue to work.
+  useEffect(() => {
+    const wasOpen = wasSearchOpenRef.current;
+    wasSearchOpenRef.current = chatSearch.isOpen;
+    if (!wasOpen && chatSearch.isOpen) {
+      const panelEl = panelContainerRef.current;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (
+        panelEl
+        && activeEl instanceof HTMLElement
+        && panelEl.contains(activeEl)
+        && !activeEl.hasAttribute('data-chat-search-input')
+      ) {
+        preSearchFocusRef.current = activeEl;
+      }
+    } else if (wasOpen && !chatSearch.isOpen && !parked) {
+      const panelEl = panelContainerRef.current;
+      const previousEl = preSearchFocusRef.current;
+      preSearchFocusRef.current = null;
+      if (previousEl && previousEl.isConnected && panelEl?.contains(previousEl)) {
+        previousEl.focus({ preventScroll: true });
+      } else {
+        const composerEl = panelEl?.querySelector<HTMLElement>('textarea');
+        (composerEl ?? panelEl)?.focus({ preventScroll: true });
+      }
+    }
+  }, [chatSearch.isOpen, parked]);
+
+  const handlePanelKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!chatSearch.isOpen) {
+      const panelEl = panelContainerRef.current;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (panelEl && activeEl instanceof HTMLElement && panelEl.contains(activeEl)) {
+        preSearchFocusRef.current = activeEl;
+      }
+    }
+    chatSearch.handlePanelKeyDown(e);
+  }, [chatSearch]);
+
   const handleContinue = React.useCallback(() => handleSend(t('ai.chat.continue')), [handleSend, t]);
   const mentionHosts = React.useMemo(
     () => terminalSessions.map((session) => ({
@@ -285,7 +338,13 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   const hideInput = isAIPanelDiagnosticPartHidden('input', hiddenParts);
 
   return (
-    <div className="flex flex-col h-full bg-background" data-section="ai-chat-panel">
+    <div
+      ref={panelContainerRef}
+      tabIndex={-1}
+      className="flex flex-col h-full bg-background focus:outline-none"
+      data-section="ai-chat-panel"
+      onKeyDown={handlePanelKeyDown}
+    >
       {/* ── Header ── */}
       {!hideHeader && (
         <React.Profiler {...getAIPanelProfilerProps('AIChatPanel.Header')}>
@@ -308,6 +367,24 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
               onManageAgents={handleOpenSettings}
             />
             <div className="flex items-center gap-0.5">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={cn(
+                      'h-6 w-6 rounded-md hover:bg-white/[0.05] hover:text-foreground',
+                      chatSearch.isOpen ? 'bg-primary/15 text-primary' : 'text-muted-foreground/62',
+                    )}
+                    aria-label={t('ai.chat.searchInChat')}
+                    disabled={sending || showHistory || messages.length === 0}
+                    onClick={chatSearch.toggleSearch}
+                  >
+                    <Search size={12} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t('ai.chat.searchInChat')}</TooltipContent>
+              </Tooltip>
               {handleUndoLastTurn && (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -448,6 +525,25 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
         </React.Profiler>
       ) : (
         <>
+          {/* In-chat dialogue search bar (Ctrl+F / Cmd+F) */}
+          {!parked && !hideMessages && (
+            <ChatSearchBar
+              isOpen={chatSearch.isOpen}
+              focusToken={chatSearch.focusToken}
+              query={chatSearch.query}
+              caseSensitive={chatSearch.caseSensitive}
+              activeIndex={chatSearch.activeIndex}
+              totalMatches={chatSearch.totalMatches}
+              truncated={chatSearch.truncated}
+              onQueryChange={chatSearch.setQuery}
+              onToggleCaseSensitive={chatSearch.toggleCaseSensitive}
+              onNext={chatSearch.goToNext}
+              onPrevious={chatSearch.goToPrevious}
+              onClose={chatSearch.closeSearch}
+              t={t}
+            />
+          )}
+
           {/* Chat messages */}
           {!parked && !hideMessages && (
             <React.Profiler {...getAIPanelProfilerProps('AIChatPanel.Messages')}>
@@ -464,6 +560,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                 onOpenVaultNote={onOpenVaultNote}
                 onOpenVaultHost={onOpenVaultHost}
                 onOpenVaultSection={onOpenVaultSection}
+                searchState={chatSearch.messageSearchState}
               />
             </React.Profiler>
           )}
