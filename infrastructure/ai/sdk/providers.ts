@@ -64,7 +64,7 @@ interface BridgeAPI {
     body: string,
     providerId?: string,
     idleTimeoutMs?: number,
-  ): Promise<{ ok: boolean; statusCode?: number; statusText?: string; error?: string; aborted?: boolean }>;
+  ): Promise<{ ok: boolean; statusCode?: number; statusText?: string; retryAfterMs?: number; error?: string; aborted?: boolean }>;
   onAiStreamData(requestId: string, cb: (data: string) => void): () => void;
   onAiStreamEnd(requestId: string, cb: () => void): () => void;
   onAiStreamError(requestId: string, cb: (error: string) => void): () => void;
@@ -653,7 +653,12 @@ export function createBridgeFetchForSDK(
         return new Response(jsonBody, {
           status: statusCode,
           statusText: toSafeStatusText(errorDetail, `Error ${statusCode}`),
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            ...(statusCode === 429 && result.retryAfterMs !== undefined
+              ? { 'retry-after-ms': String(result.retryAfterMs) }
+              : {}),
+          },
         });
       }
 

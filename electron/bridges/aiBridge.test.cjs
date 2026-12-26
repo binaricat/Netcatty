@@ -1943,3 +1943,32 @@ test("handler context does not shadow sub-module require inside with(ctx) handle
     restore();
   }
 });
+
+test("stream IPC carries only the retry delay for HTTP 429 (#4933)", async (t) => {
+  let status = 429;
+  let hints = { "Retry-After": "12" };
+  const ctx = await withCapturingServer(t, {}, (res) => {
+    res.writeHead(status, { ...hints, "Set-Cookie": "private", "X-Secret": "private" });
+    res.end('{"error":{"message":"limited"}}');
+  });
+  t.after(ctx.restore);
+  let n = 0;
+  const request = () => ctx.ipcMain.handlers.get("netcatty:ai:chat:stream")({ sender: ctx.sender }, {
+    requestId: `retry-${++n}`, url: `${ctx.baseURL}/v1/chat/completions`,
+    headers: {}, body: '{"stream":true}', providerId: "content-length",
+  });
+  const first = await request();
+  assert.equal(first.retryAfterMs, 12000);
+  assert.doesNotMatch(JSON.stringify(first), /private/);
+  hints = { "Retry-After": "12", "Retry-After-Ms": "250" };
+  assert.equal((await request()).retryAfterMs, 250);
+  hints = { "Retry-After": "3", "Retry-After-Ms": "-1" };
+  assert.equal((await request()).retryAfterMs, 3000);
+  hints = { "Retry-After": "invalid" };
+  assert.equal((await request()).retryAfterMs, undefined);
+  hints = { "Retry-After": new Date(Date.now() + 30_000).toUTCString() };
+  const delay = (await request()).retryAfterMs;
+  assert.ok(delay > 0 && delay <= 30_000);
+  status = 403;
+  assert.equal((await request()).retryAfterMs, undefined);
+});
