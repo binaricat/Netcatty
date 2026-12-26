@@ -550,6 +550,137 @@ export function retainStoredModelPresetForCatalog(
   return appendRetainedStoredModelPreset(presets, storedModelId, agent, retainUnlistedModel);
 }
 
+/**
+ * True when a Codex custom provider defines visible `model_catalog_json`
+ * models and every model in the runtime catalog belongs to that catalog.
+ * Keeps the single-model lock active when Codex fell back to built-in OpenAI
+ * models (even if one slug happens to overlap) or returned an empty list.
+ */
+export function runtimeModelsMatchCodexCatalog(
+  runtimeModels: ReadonlyArray<AgentModelPreset> | undefined,
+  catalogModels: ReadonlyArray<string> | undefined,
+): boolean {
+  if (!runtimeModels?.length || !catalogModels?.length) return false;
+  const catalogSet = new Set(catalogModels);
+  return runtimeModels.every((model) => catalogSet.has(model.id));
+}
+
+/**
+ * Whether a managed Codex agent with a custom `config.toml` model must stay
+ * locked to that single model. Unlocks only when `model_catalog_json` has
+ * visible models and the matching runtime catalog contains only catalog models.
+ */
+export function isCodexCustomProviderLocked(params: {
+  isCodexManagedAgent: boolean;
+  configModel: string | null | undefined;
+  catalogModels: ReadonlyArray<string> | undefined;
+  runtimeModels: ReadonlyArray<AgentModelPreset> | undefined;
+}): boolean {
+  if (!params.isCodexManagedAgent || !params.configModel) return false;
+  return !runtimeModelsMatchCodexCatalog(params.runtimeModels, params.catalogModels);
+}
+
+export function resolveCodexConfigDefaultModel(
+  configModel: string | null | undefined,
+  presets: ReadonlyArray<AgentModelPreset>,
+): string | undefined {
+  if (!configModel) return undefined;
+  const preset = presets.find((candidate) => candidate.id === configModel);
+  return preset ? preset.id : undefined;
+}
+
+export function resolveSelectedAgentModel(params: {
+  storedModelId: string | null | undefined;
+  presets: AgentModelPreset[];
+  agent: ExternalAgentConfig | undefined;
+  codexCatalogActive?: boolean;
+  codexConfigModel?: string | null;
+  codexExplicitModelPick?: boolean;
+}): string | undefined {
+  const {
+    storedModelId,
+    presets,
+    agent,
+    codexCatalogActive,
+    codexConfigModel,
+    codexExplicitModelPick,
+  } = params;
+  const allowStoredModel = !(codexCatalogActive && codexConfigModel) || Boolean(codexExplicitModelPick);
+  if (allowStoredModel && shouldUseStoredAgentModel(storedModelId, presets, agent)) {
+    return normalizeStoredAgentModelSelection(storedModelId, presets) ?? storedModelId ?? undefined;
+  }
+  if (presets.length > 0) {
+    if (codexCatalogActive) {
+      const configDefault = resolveCodexConfigDefaultModel(codexConfigModel, presets);
+      if (configDefault) return configDefault;
+    }
+    // Cursor CLI login defaults to `auto` (subscription quota routing).
+    if (agent?.cursorAuthMode === 'cli-login') {
+      const autoPreset = presets.find((preset) => preset.id === 'auto');
+      if (autoPreset) return resolveAgentModelSelection(autoPreset);
+    }
+    // Use catalog defaultThinkingLevel — do not pick last array entry
+    // (that made GPT-5.6 Sol default to ultra).
+    return resolveAgentModelSelection(presets[0]);
+  }
+  return undefined;
+}
+
+export function resolveSendAgentModelFromRuntimeCatalog(params: {
+  configModel: string | null | undefined;
+  catalogModels: ReadonlyArray<string> | undefined;
+  catalog: SdkRuntimeModelCatalog;
+  catalogPresets: AgentModelPreset[];
+  runtimePresets: AgentModelPreset[];
+  storedModelId: string | null | undefined;
+  agent: ExternalAgentConfig | undefined;
+  fallbackModelId: string | undefined;
+  codexExplicitModelPick?: boolean;
+}): string | undefined {
+  const {
+    configModel,
+    catalogModels,
+    catalog,
+    catalogPresets,
+    runtimePresets,
+    storedModelId,
+    agent,
+    fallbackModelId,
+    codexExplicitModelPick,
+  } = params;
+
+  if (configModel) {
+    // Only unlock a custom Codex provider when every model in the runtime
+    // catalog belongs to `model_catalog_json`; otherwise keep the config lock.
+    if (!runtimeModelsMatchCodexCatalog(catalogPresets, catalogModels)) {
+      return configModel;
+    }
+    if (codexExplicitModelPick && shouldUseStoredAgentModel(storedModelId, runtimePresets, agent)) {
+      return normalizeStoredAgentModelSelection(storedModelId, runtimePresets)
+        ?? storedModelId
+        ?? configModel;
+    }
+    return resolveCodexConfigDefaultModel(configModel, runtimePresets) ?? configModel;
+  }
+
+  const defaultModelId = resolveSdkRuntimeCatalogDefaultModelId(catalog, agent);
+  if (
+    defaultModelId
+    && shouldAdoptSdkCurrentModel(defaultModelId, storedModelId, runtimePresets, agent)
+  ) {
+    return defaultModelId;
+  }
+  if (shouldUseStoredAgentModel(storedModelId, runtimePresets, agent)) {
+    return normalizeStoredAgentModelSelection(storedModelId, runtimePresets)
+      ?? storedModelId
+      ?? fallbackModelId;
+  }
+  if (runtimePresets[0]) {
+    return resolveAgentModelSelection(runtimePresets[0]);
+  }
+  return fallbackModelId;
+}
+
 export function generateId(): string {
   return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }

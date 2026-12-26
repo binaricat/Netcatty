@@ -186,6 +186,54 @@ function findUnquotedHash(value) {
   return -1;
 }
 
+const VALID_CODEX_MODEL_VISIBILITIES = new Set(["list", "hide", "none"]);
+
+function unescapeTomlBasicString(inner) {
+  let out = "";
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '"') return null;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    if (i + 1 >= inner.length) return null;
+    const next = inner[i + 1];
+    if (next === "\\") { out += "\\"; i += 1; }
+    else if (next === '"') { out += '"'; i += 1; }
+    else if (next === "n") { out += "\n"; i += 1; }
+    else if (next === "r") { out += "\r"; i += 1; }
+    else if (next === "t") { out += "\t"; i += 1; }
+    else if (next === "b") { out += "\b"; i += 1; }
+    else if (next === "f") { out += "\f"; i += 1; }
+    else if (next === "u" && /^[0-9a-fA-F]{4}$/.test(inner.slice(i + 2, i + 6))) {
+      const cp = parseInt(inner.slice(i + 2, i + 6), 16);
+      if (cp >= 0xd800 && cp <= 0xdfff) return null;
+      out += String.fromCodePoint(cp);
+      i += 5;
+    } else if (next === "U" && /^[0-9a-fA-F]{8}$/.test(inner.slice(i + 2, i + 10))) {
+      const cp = parseInt(inner.slice(i + 2, i + 10), 16);
+      if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+      out += String.fromCodePoint(cp);
+      i += 9;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+function parseTomlStringValue(raw) {
+  if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
+    const inner = raw.slice(1, -1);
+    return inner.includes("'") ? null : inner;
+  }
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+    return unescapeTomlBasicString(raw.slice(1, -1));
+  }
+  return null;
+}
+
 /**
  * Parse the narrow subset of TOML we need from Codex's config.toml:
  *   - top-level string keys (e.g. `model_provider = "my_provider"`)
@@ -228,6 +276,15 @@ function parseCodexConfigToml(text) {
     if (!kvMatch) continue;
     const key = kvMatch[1];
     let raw = kvMatch[2].trim();
+
+    if (atTopLevel && key === "model_catalog_json") {
+      const parsedPath = parseTomlStringValue(raw);
+      if (parsedPath !== null) {
+        result[key] = parsedPath;
+      }
+      continue;
+    }
+
     let value;
     if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
       value = raw.slice(1, -1);
@@ -243,6 +300,52 @@ function parseCodexConfigToml(text) {
   }
 
   return result;
+}
+
+function readCodexModelCatalogModels(configPath, catalogPathRaw) {
+  if (typeof catalogPathRaw !== "string") return [];
+  const catalogPath = catalogPathRaw.trim();
+  if (!catalogPath) return [];
+
+  const isAbsolute = path.posix.isAbsolute(catalogPath) || path.win32.isAbsolute(catalogPath);
+  const resolvedPath = isAbsolute
+    ? catalogPath
+    : path.resolve(path.dirname(configPath), catalogPath);
+
+  let raw;
+  try {
+    raw = readFileSync(resolvedPath, "utf8");
+  } catch {
+    return [];
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(parsed.models)) {
+    return [];
+  }
+
+  const slugs = [];
+  const seen = new Set();
+  for (const entry of parsed.models) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+    if (typeof entry.visibility !== "string" || !VALID_CODEX_MODEL_VISIBILITIES.has(entry.visibility)) {
+      return [];
+    }
+    if (entry.visibility !== "list") continue;
+    const slug = typeof entry.slug === "string" ? entry.slug.trim() : "";
+    if (!slug) continue;
+    if (!seen.has(slug)) {
+      seen.add(slug);
+      slugs.push(slug);
+    }
+  }
+  return slugs;
 }
 
 /**
@@ -308,6 +411,7 @@ function readCodexCustomProviderConfigFrom(configPath, shellEnv) {
   const envKeyValue = envKeyName && shellEnv ? String(shellEnv[envKeyName] || "").trim() : "";
   const hardcodedApiKey = typeof providerEntry.api_key === "string" ? providerEntry.api_key.trim() : "";
   const activeModel = typeof parsed.model === "string" ? parsed.model.trim() : "";
+  const modelCatalogModels = readCodexModelCatalogModels(configPath, parsed.model_catalog_json);
 
   // Hash the actual auth material (either the hardcoded api_key or the
   // resolved env_key value) so the SDK backend fingerprint changes when
@@ -326,6 +430,7 @@ function readCodexCustomProviderConfigFrom(configPath, shellEnv) {
     envKeyPresent: Boolean(envKeyValue),
     hasHardcodedApiKey: Boolean(hardcodedApiKey),
     model: activeModel || null,
+    modelCatalogModels,
     authHash,
   };
 }

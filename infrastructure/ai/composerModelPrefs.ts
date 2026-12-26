@@ -1,5 +1,8 @@
 import { localStorageAdapter } from '../persistence/localStorageAdapter';
-import { STORAGE_KEY_AI_COMPOSER_MODEL_PREFS } from '../config/storageKeys';
+import {
+  STORAGE_KEY_AI_CODEX_EXPLICIT_MODEL_AGENTS,
+  STORAGE_KEY_AI_COMPOSER_MODEL_PREFS,
+} from '../config/storageKeys';
 import {
   COMPOSER_PINNED_MODEL_LIMIT,
   COMPOSER_RECENT_MODEL_LIMIT,
@@ -84,4 +87,31 @@ export function toggleComposerPinnedModel(
   all[scope] = next;
   writeAllPrefs(all);
   return next;
+}
+
+function readCodexExplicitModelAgentIds(): string[] {
+  try {
+    const raw = localStorageAdapter.read<unknown>(STORAGE_KEY_AI_CODEX_EXPLICIT_MODEL_AGENTS);
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((id): id is string => typeof id === 'string' && id.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function hasCodexExplicitModelPick(agentId: string | undefined): boolean {
+  if (!agentId) return false;
+  return readCodexExplicitModelAgentIds().includes(agentId);
+}
+
+export function markCodexExplicitModelPick(agentId: string): void {
+  if (!agentId) return;
+  const current = readCodexExplicitModelAgentIds();
+  if (current.includes(agentId)) return;
+  try {
+    localStorageAdapter.write(STORAGE_KEY_AI_CODEX_EXPLICIT_MODEL_AGENTS, [...current, agentId]);
+  } catch {
+    // Tests and SSR have no storage.
+  }
+  notifyComposerModelPrefsChanged();
 }

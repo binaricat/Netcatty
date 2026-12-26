@@ -24,6 +24,7 @@ export interface CodexCustomProviderConfig {
   envKeyPresent: boolean;
   hasHardcodedApiKey: boolean;
   model: string | null;
+  modelCatalogModels?: string[];
   authHash: string | null;
 }
 

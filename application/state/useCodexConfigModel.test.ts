@@ -64,5 +64,81 @@ test('non-Codex agents keep their model flow without probing Codex', async () =>
   try {
     await act(async () => { root = TestRenderer.create(React.createElement(Harness)); });
     assert.equal(await result.loadModel(), null);
+    assert.deepEqual(await result.loadConfig(), { model: null, catalogModels: [] });
+    assert.deepEqual(result.catalogModels, []);
   } finally { await act(async () => root.unmount()); }
+});
+
+test('useCodexConfigModel exposes catalogModels and shares one probe between loadConfig and loadModel', async () => {
+  let resolve!: (result: unknown) => void;
+  const calls: unknown[] = [];
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      netcatty: {
+        aiCodexGetIntegration: (opts: unknown) => {
+          calls.push(opts);
+          return new Promise((done) => { resolve = done; });
+        },
+      },
+    },
+  });
+  let result!: ReturnType<typeof useCodexConfigModel>;
+  function Harness({ config }: { config: ExternalAgentConfig }) {
+    result = useCodexConfigModel(config, true);
+    return null;
+  }
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => { root = TestRenderer.create(React.createElement(Harness, { config: agent })); });
+    assert.equal(result.isPending, true);
+    assert.deepEqual(result.catalogModels, []);
+
+    const pendingConfig = result.loadConfig();
+    const pendingModel = result.loadModel();
+    assert.equal(calls.length, 1);
+
+    await act(async () => {
+      resolve({
+        customConfig: {
+          model: 'deepseek-v4-pro',
+          modelCatalogModels: ['deepseek-flash', 'deepseek-v4-pro'],
+        },
+      });
+      await pendingConfig;
+    });
+
+    assert.deepEqual(await pendingConfig, {
+      model: 'deepseek-v4-pro',
+      catalogModels: ['deepseek-flash', 'deepseek-v4-pro'],
+    });
+    assert.equal(await pendingModel, 'deepseek-v4-pro');
+    assert.equal(result.model, 'deepseek-v4-pro');
+    assert.deepEqual(result.catalogModels, ['deepseek-flash', 'deepseek-v4-pro']);
+    assert.equal(result.isPending, false);
+
+    // Switching agents resets pending state and catalog models.
+    await act(async () => {
+      root.update(React.createElement(Harness, {
+        config: { ...agent, env: { CODEX_HOME: '/fixture/other' } },
+      }));
+    });
+    assert.equal(result.isPending, true);
+    assert.equal(result.model, null);
+    assert.deepEqual(result.catalogModels, []);
+    assert.equal(calls.length, 2);
+
+    await act(async () => {
+      resolve({ customConfig: { model: 'glm-5' } });
+      await result.loadConfig();
+    });
+    assert.equal(result.model, 'glm-5');
+    assert.deepEqual(result.catalogModels, []);
+    assert.equal(result.isPending, false);
+  } finally {
+    await act(async () => root?.unmount());
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
 });

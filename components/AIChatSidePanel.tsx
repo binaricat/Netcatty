@@ -26,7 +26,6 @@ import {
   filterAgentModelPresetsForCliVersion,
   getAgentModelPresets,
   resolveAgentCliVersion,
-  resolveAgentModelSelection,
 } from '../infrastructure/ai/types';
 import { getExternalAgentSdkBackend, getManualAgentCommand, matchesManagedAgentConfig } from '../infrastructure/ai/managedAgents';
 import {
@@ -34,6 +33,8 @@ import {
   resolveComposerCustomModelIds,
 } from '../infrastructure/ai/composerPicker';
 import {
+  hasCodexExplicitModelPick,
+  markCodexExplicitModelPick,
   readComposerModelPrefs,
   subscribeComposerModelPrefs,
 } from '../infrastructure/ai/composerModelPrefs';
@@ -114,7 +115,10 @@ import {
   shouldAdoptSdkCurrentModel,
   appendRetainedStoredModelPreset,
   shouldLoadSdkRuntimeModels,
-  shouldUseStoredAgentModel,
+  runtimeModelsMatchCodexCatalog,
+  isCodexCustomProviderLocked,
+  resolveSelectedAgentModel,
+  resolveSendAgentModelFromRuntimeCatalog,
   stopActiveTurnBeforeScopeRebind,
   syncWorkspaceAnchorsForScopeRebind,
   type SdkRuntimeModelCatalog,
@@ -1226,11 +1230,20 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
   const {
     model: codexConfigModel,
-    loadModel: loadCodexConfigModel,
+    catalogModels: codexCatalogModels,
+    loadConfig: loadCodexConfig,
     isPending: isCodexConfigModelPending,
   } = useCodexConfigModel(
     currentAgentConfig, isVisible,
   );
+  const codexConfigInfoRef = useRef({
+    model: codexConfigModel,
+    isPending: isCodexConfigModelPending,
+  });
+  codexConfigInfoRef.current = {
+    model: codexConfigModel,
+    isPending: isCodexConfigModelPending,
+  };
 
   const agentModelMapRef = useRef(agentModelMap);
   agentModelMapRef.current = agentModelMap;
@@ -1333,8 +1346,20 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     }
 
     const defaultModelId = resolveSdkRuntimeCatalogDefaultModelId(catalog, agent);
+    // For Codex custom providers (including those with `model_catalog_json`),
+    // App Server marks the first catalog entry `isDefault` rather than honoring
+    // config.toml's `model`. Once the config probe has resolved with a custom
+    // model, avoid adopting App Server's default; any default adopted while
+    // pending is ignored by explicit-pick provenance for catalog providers.
+    const suppressCodexAutoAdopt = Boolean(
+      agent
+      && matchesManagedAgentConfig(agent, 'codex')
+      && !codexConfigInfoRef.current.isPending
+      && Boolean(codexConfigInfoRef.current.model),
+    );
     if (
       options.adoptCurrentModel
+      && !suppressCodexAutoAdopt
       && defaultModelId
       && shouldAdoptSdkCurrentModel(defaultModelId, agentModelMapRef.current[agentId], runtimePresets, agent)
     ) {
@@ -1529,6 +1554,26 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     t,
   ]);
 
+  const currentRuntimeModelTarget = useMemo(
+    () => buildExternalAgentRuntimeModelTarget(currentAgentConfig),
+    [buildExternalAgentRuntimeModelTarget, currentAgentConfig],
+  );
+  const currentRuntimeModels = useMemo(() => {
+    const runtimeEntry = runtimeAgentModelPresets[currentAgentId];
+    return runtimeEntry && currentRuntimeModelTarget && runtimeEntry.cacheKey === currentRuntimeModelTarget.cacheKey
+      ? runtimeEntry.models
+      : undefined;
+  }, [runtimeAgentModelPresets, currentAgentId, currentRuntimeModelTarget]);
+
+  const isCodexCatalogActive = isCodexManagedAgent
+    && runtimeModelsMatchCodexCatalog(currentRuntimeModels, codexCatalogModels);
+  const hasCodexCustomConfig = isCodexCustomProviderLocked({
+    isCodexManagedAgent,
+    configModel: codexConfigModel,
+    catalogModels: codexCatalogModels,
+    runtimeModels: currentRuntimeModels,
+  });
+
   // Uniform status chip inputs: when a runtime catalog is active for the
   // current agent its recorded provenance wins; otherwise the composer is
   // showing build-time presets (the renderer-side preset fallback derives
@@ -1537,26 +1582,23 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const modelCatalogSource = useMemo((): SdkRuntimeModelCatalogSource | undefined => {
     // A config-locked Codex picker shows only that configured model, not the
     // discovered catalog whose provenance is tracked below.
-    if (isCodexManagedAgent && codexConfigModel) return undefined;
-    const target = buildExternalAgentRuntimeModelTarget(currentAgentConfig);
+    if (hasCodexCustomConfig) return undefined;
     const meta = runtimeModelCatalogMeta[currentAgentId];
     const runtimeEntry = runtimeAgentModelPresets[currentAgentId];
-    if (meta && target && meta.cacheKey === target.cacheKey
-      && runtimeEntry?.cacheKey === target.cacheKey && runtimeEntry.models.length > 0) {
+    if (meta && currentRuntimeModelTarget && meta.cacheKey === currentRuntimeModelTarget.cacheKey
+      && runtimeEntry?.cacheKey === currentRuntimeModelTarget.cacheKey && runtimeEntry.models.length > 0) {
       return meta.source;
     }
     return 'presets';
-  }, [currentAgentConfig, currentAgentId, runtimeModelCatalogMeta, runtimeAgentModelPresets, buildExternalAgentRuntimeModelTarget, isCodexManagedAgent, codexConfigModel]);
+  }, [currentAgentId, runtimeModelCatalogMeta, runtimeAgentModelPresets, currentRuntimeModelTarget, hasCodexCustomConfig]);
   const modelCatalogFetchedAt = useMemo((): string | undefined => {
-    const target = buildExternalAgentRuntimeModelTarget(currentAgentConfig);
     const meta = runtimeModelCatalogMeta[currentAgentId];
-    if (meta && target && meta.cacheKey === target.cacheKey) return meta.fetchedAt;
+    if (meta && currentRuntimeModelTarget && meta.cacheKey === currentRuntimeModelTarget.cacheKey) return meta.fetchedAt;
     return undefined;
-  }, [currentAgentConfig, currentAgentId, runtimeModelCatalogMeta, buildExternalAgentRuntimeModelTarget]);
+  }, [currentAgentId, runtimeModelCatalogMeta, currentRuntimeModelTarget]);
 
   const isCodexAppServer = isCodexManagedAgent && currentAgentConfig?.codexRuntime === 'app-server';
   const canSteerCurrentTurn = Boolean(activeSessionId && isStreaming && isCodexAppServer);
-  const hasCodexCustomConfig = Boolean(codexConfigModel) && isCodexManagedAgent;
   // `codexConfigModel` is null both while the config probe is pending and when
   // the managed Codex config has no locked model. Keep the manual-entry action
   // hidden until the probe resolves so a pick made in the interim can't be
@@ -1565,11 +1607,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     || (!isCodexConfigModelPending && !hasCodexCustomConfig);
 
   const agentModelPresets = useMemo(() => {
-    const target = buildExternalAgentRuntimeModelTarget(currentAgentConfig);
+    const target = currentRuntimeModelTarget;
     const runtimeEntry = runtimeAgentModelPresets[currentAgentId];
-    const runtimePresets = runtimeEntry && target && runtimeEntry.cacheKey === target.cacheKey
-      ? runtimeEntry.models
-      : undefined;
+    const runtimePresets = currentRuntimeModels;
     if (hasCodexCustomConfig && codexConfigModel) {
       return [{ id: codexConfigModel, name: codexConfigModel }];
     }
@@ -1608,8 +1648,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     currentAgentConfig,
     currentAgentId,
     runtimeAgentModelPresets,
+    currentRuntimeModelTarget,
+    currentRuntimeModels,
     agentModelMap,
-    buildExternalAgentRuntimeModelTarget,
     hasCodexCustomConfig,
     codexConfigModel,
     discoveredAgents,
@@ -1617,22 +1658,25 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   ]);
 
   const selectedAgentModel = useMemo(() => {
-    const stored = agentModelMap[currentAgentId];
-    if (shouldUseStoredAgentModel(stored, agentModelPresets, currentAgentConfig)) {
-      return normalizeStoredAgentModelSelection(stored, agentModelPresets) ?? stored;
-    }
-    if (agentModelPresets.length > 0) {
-      // Cursor CLI login defaults to `auto` (subscription quota routing).
-      if (currentAgentConfig?.cursorAuthMode === 'cli-login') {
-        const autoPreset = agentModelPresets.find((preset) => preset.id === 'auto');
-        if (autoPreset) return resolveAgentModelSelection(autoPreset);
-      }
-      // Use catalog defaultThinkingLevel — do not pick last array entry
-      // (that made GPT-5.6 Sol default to ultra).
-      return resolveAgentModelSelection(agentModelPresets[0]);
-    }
-    return undefined;
-  }, [currentAgentConfig, currentAgentId, agentModelMap, agentModelPresets]);
+    void composerCustomModelsVersion;
+    return resolveSelectedAgentModel({
+      storedModelId: agentModelMap[currentAgentId],
+      presets: agentModelPresets,
+      agent: currentAgentConfig,
+      codexCatalogActive: isCodexCatalogActive,
+      codexConfigModel,
+      codexExplicitModelPick: isCodexManagedAgent && hasCodexExplicitModelPick(currentAgentId),
+    });
+  }, [
+    currentAgentConfig,
+    currentAgentId,
+    agentModelMap,
+    agentModelPresets,
+    isCodexManagedAgent,
+    isCodexCatalogActive,
+    codexConfigModel,
+    composerCustomModelsVersion,
+  ]);
 
   const inputAgentId = activeSession?.agentId ?? currentDraft?.agentId ?? currentAgentId;
   const canSendCurrentAgent = useMemo(
@@ -1641,8 +1685,11 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   );
 
   const handleAgentModelSelect = useCallback((modelId: string) => {
+    if (isCodexManagedAgent) {
+      markCodexExplicitModelPick(currentAgentId);
+    }
     setAgentModel(currentAgentId, modelId);
-  }, [currentAgentId, setAgentModel]);
+  }, [currentAgentId, isCodexManagedAgent, setAgentModel]);
 
   const handleOpenSdkModelPicker = useCallback(() => {
     if (hasCodexCustomConfig) return;
@@ -1837,11 +1884,12 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       if (sendBridge?.aiSyncWebSearch) {
         await sendBridge.aiSyncWebSearch(webSearchConfig?.apiHost || null, webSearchConfig?.apiKey || null);
       }
-      // A quick send must await the same config probe as the picker. Its model
-      // also takes precedence over App Server's built-in model catalog.
-      const configModel = await loadCodexConfigModel();
+      // A quick send must await the same config probe as the picker. When no
+      // visible `model_catalog_json` is configured, its model takes precedence
+      // over App Server's built-in model catalog.
+      const { model: configModel, catalogModels: sendCodexCatalogModels } = await loadCodexConfig();
       let sendSelectedAgentModel = configModel ?? selectedAgentModel;
-      if (!configModel && currentAgentConfig && shouldLoadSdkRuntimeModels(currentAgentConfig)) {
+      if ((!configModel || sendCodexCatalogModels.length > 0) && currentAgentConfig && shouldLoadSdkRuntimeModels(currentAgentConfig)) {
         const runtimeTarget = buildExternalAgentRuntimeModelTarget(currentAgentConfig);
         if (runtimeTarget) {
           const catalog = await loadSdkRuntimeModelCatalog(runtimeTarget);
@@ -1864,21 +1912,17 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
               currentAgentConfig,
               Boolean(catalog.warning),
             );
-            const storedModelId = agentModelMapRef.current[sendAgentId];
-            const defaultModelId = resolveSdkRuntimeCatalogDefaultModelId(catalog, currentAgentConfig);
-            if (
-              defaultModelId
-              && shouldAdoptSdkCurrentModel(defaultModelId, storedModelId, runtimePresets, currentAgentConfig)
-            ) {
-              sendSelectedAgentModel = defaultModelId;
-            } else if (shouldUseStoredAgentModel(storedModelId, runtimePresets, currentAgentConfig)) {
-              sendSelectedAgentModel = normalizeStoredAgentModelSelection(
-                storedModelId,
-                runtimePresets,
-              ) ?? storedModelId ?? sendSelectedAgentModel;
-            } else if (runtimePresets[0]) {
-              sendSelectedAgentModel = resolveAgentModelSelection(runtimePresets[0]);
-            }
+            sendSelectedAgentModel = resolveSendAgentModelFromRuntimeCatalog({
+              configModel,
+              catalogModels: sendCodexCatalogModels,
+              catalog,
+              catalogPresets,
+              runtimePresets,
+              storedModelId: agentModelMapRef.current[sendAgentId],
+              agent: currentAgentConfig,
+              fallbackModelId: sendSelectedAgentModel,
+              codexExplicitModelPick: hasCodexExplicitModelPick(sendAgentId),
+            });
           }
         }
       }
@@ -2055,7 +2099,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       }
     }
   }, [
-    validateNoteMentions, loadCodexConfigModel,
+    validateNoteMentions, loadCodexConfig,
     isStreaming, isUndoingLastTurn, activeProvider, effectiveActiveProvider, effectiveActiveModelId, selectedCattyThinking, scopeKey, currentAgentId,
     activeModelId, externalAgents,
     createSession, addMessageToSession, updateMessageById, updateLastMessage, updateSessionTitle,

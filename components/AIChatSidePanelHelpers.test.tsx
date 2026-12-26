@@ -22,6 +22,10 @@ import {
   shouldAdoptSdkCurrentModel,
   shouldLoadSdkRuntimeModels,
   shouldUseStoredAgentModel,
+  runtimeModelsMatchCodexCatalog,
+  isCodexCustomProviderLocked,
+  resolveSelectedAgentModel,
+  resolveSendAgentModelFromRuntimeCatalog,
   stopActiveTurnBeforeScopeRebind,
   syncWorkspaceAnchorsForScopeRebind,
 } from './AIChatSidePanelHelpers';
@@ -1009,4 +1013,273 @@ test('syncWorkspaceAnchorsForScopeRebind clears persisted source anchors and pin
   const commandStart = panelSource.indexOf('const handleRebindChat');
   const commandEnd = panelSource.indexOf('// Manual durability actions');
   assert.match(panelSource.slice(commandStart, commandEnd), /syncWorkspaceAnchorsForScopeRebind\(/);
+});
+
+test('Codex custom provider lock stays active without a matching model_catalog_json runtime list', () => {
+  const openaiRuntime: AgentModelPreset[] = [
+    { id: 'gpt-5.4', name: 'GPT-5.4' },
+    { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' },
+  ];
+  const deepseekRuntime: AgentModelPreset[] = [
+    { id: 'deepseek-flash', name: 'deepseek-flash' },
+    { id: 'deepseek-v4-pro', name: 'deepseek-v4-pro' },
+  ];
+
+  // Traditional custom provider without model_catalog_json stays locked.
+  assert.equal(isCodexCustomProviderLocked({
+    isCodexManagedAgent: true,
+    configModel: 'glm-5',
+    catalogModels: [],
+    runtimeModels: openaiRuntime,
+  }), true);
+
+  // Catalog custom provider stays locked before runtime models arrive.
+  assert.equal(isCodexCustomProviderLocked({
+    isCodexManagedAgent: true,
+    configModel: 'deepseek-v4-pro',
+    catalogModels: ['deepseek-flash', 'deepseek-v4-pro'],
+    runtimeModels: undefined,
+  }), true);
+
+  // Catalog custom provider falls back to locked when runtime returned OpenAI defaults or [].
+  assert.equal(runtimeModelsMatchCodexCatalog(openaiRuntime, ['deepseek-flash', 'deepseek-v4-pro']), false);
+  assert.equal(isCodexCustomProviderLocked({
+    isCodexManagedAgent: true,
+    configModel: 'deepseek-v4-pro',
+    catalogModels: ['deepseek-flash', 'deepseek-v4-pro'],
+    runtimeModels: openaiRuntime,
+  }), true);
+  assert.equal(isCodexCustomProviderLocked({
+    isCodexManagedAgent: true,
+    configModel: 'deepseek-v4-pro',
+    catalogModels: ['deepseek-flash', 'deepseek-v4-pro'],
+    runtimeModels: [],
+  }), true);
+
+  // A partial slug overlap with built-in OpenAI models must stay locked.
+  assert.equal(runtimeModelsMatchCodexCatalog(openaiRuntime, ['gpt-5.4', 'deepseek-x']), false);
+  assert.equal(isCodexCustomProviderLocked({
+    isCodexManagedAgent: true,
+    configModel: 'deepseek-x',
+    catalogModels: ['gpt-5.4', 'deepseek-x'],
+    runtimeModels: openaiRuntime,
+  }), true);
+
+  // Unlocks only once every runtime model belongs to the catalog.
+  assert.equal(runtimeModelsMatchCodexCatalog(deepseekRuntime, ['deepseek-flash', 'deepseek-v4-pro']), true);
+  assert.equal(isCodexCustomProviderLocked({
+    isCodexManagedAgent: true,
+    configModel: 'deepseek-v4-pro',
+    catalogModels: ['deepseek-flash', 'deepseek-v4-pro'],
+    runtimeModels: deepseekRuntime,
+  }), false);
+});
+
+test('Codex model_catalog_json defaults to config.toml model for non-explicit stored values and honors explicit user picks', () => {
+  const codexAgent: ExternalAgentConfig = {
+    id: 'discovered_codex',
+    name: 'Codex',
+    command: 'codex',
+    sdkBackend: 'codex',
+    codexRuntime: 'app-server',
+    enabled: true,
+  };
+  const catalogModels = ['deepseek-flash', 'deepseek-v4-pro'];
+  const runtimePresets: AgentModelPreset[] = [
+    { id: 'deepseek-flash', name: 'deepseek-flash' },
+    {
+      id: 'deepseek-v4-pro',
+      name: 'deepseek-v4-pro',
+      thinkingLevels: ['low', 'medium', 'high'],
+      defaultThinkingLevel: 'medium',
+    },
+  ];
+  // App Server marks the first catalog entry isDefault even when config.toml sets deepseek-v4-pro.
+  const runtimeCatalog = {
+    currentModelId: 'deepseek-flash',
+    models: runtimePresets,
+  };
+
+  // No stored selection: picker and send both default to config.toml's bare model id
+  // so model_reasoning_effort in config.toml is not overridden.
+  assert.equal(
+    resolveSelectedAgentModel({
+      storedModelId: undefined,
+      presets: runtimePresets,
+      agent: codexAgent,
+      codexCatalogActive: true,
+      codexConfigModel: 'deepseek-v4-pro',
+      codexExplicitModelPick: false,
+    }),
+    'deepseek-v4-pro',
+  );
+  assert.equal(
+    resolveSendAgentModelFromRuntimeCatalog({
+      configModel: 'deepseek-v4-pro',
+      catalogModels,
+      catalog: runtimeCatalog,
+      catalogPresets: runtimePresets,
+      runtimePresets,
+      storedModelId: undefined,
+      agent: codexAgent,
+      fallbackModelId: 'deepseek-v4-pro',
+      codexExplicitModelPick: false,
+    }),
+    'deepseek-v4-pro',
+  );
+
+  // Legacy or pending-probe auto-adopted default (not explicitly picked):
+  // picker and send ignore the stored default and use config.toml's bare model id.
+  assert.equal(
+    resolveSelectedAgentModel({
+      storedModelId: 'deepseek-flash',
+      presets: runtimePresets,
+      agent: codexAgent,
+      codexCatalogActive: true,
+      codexConfigModel: 'deepseek-v4-pro',
+      codexExplicitModelPick: false,
+    }),
+    'deepseek-v4-pro',
+  );
+  assert.equal(
+    resolveSendAgentModelFromRuntimeCatalog({
+      configModel: 'deepseek-v4-pro',
+      catalogModels,
+      catalog: runtimeCatalog,
+      catalogPresets: runtimePresets,
+      runtimePresets,
+      storedModelId: 'deepseek-flash',
+      agent: codexAgent,
+      fallbackModelId: 'deepseek-v4-pro',
+      codexExplicitModelPick: false,
+    }),
+    'deepseek-v4-pro',
+  );
+
+  // Explicit user pick (effort or non-default model): picker and send both honor it.
+  assert.equal(
+    resolveSelectedAgentModel({
+      storedModelId: 'deepseek-v4-pro/high',
+      presets: runtimePresets,
+      agent: codexAgent,
+      codexCatalogActive: true,
+      codexConfigModel: 'deepseek-v4-pro',
+      codexExplicitModelPick: true,
+    }),
+    'deepseek-v4-pro/high',
+  );
+  assert.equal(
+    resolveSendAgentModelFromRuntimeCatalog({
+      configModel: 'deepseek-v4-pro',
+      catalogModels,
+      catalog: runtimeCatalog,
+      catalogPresets: runtimePresets,
+      runtimePresets,
+      storedModelId: 'deepseek-v4-pro/high',
+      agent: codexAgent,
+      fallbackModelId: 'deepseek-v4-pro',
+      codexExplicitModelPick: true,
+    }),
+    'deepseek-v4-pro/high',
+  );
+  assert.equal(
+    resolveSelectedAgentModel({
+      storedModelId: 'deepseek-flash',
+      presets: runtimePresets,
+      agent: codexAgent,
+      codexCatalogActive: true,
+      codexConfigModel: 'deepseek-v4-pro',
+      codexExplicitModelPick: true,
+    }),
+    'deepseek-flash',
+  );
+  assert.equal(
+    resolveSendAgentModelFromRuntimeCatalog({
+      configModel: 'deepseek-v4-pro',
+      catalogModels,
+      catalog: runtimeCatalog,
+      catalogPresets: runtimePresets,
+      runtimePresets,
+      storedModelId: 'deepseek-flash',
+      agent: codexAgent,
+      fallbackModelId: 'deepseek-v4-pro',
+      codexExplicitModelPick: true,
+    }),
+    'deepseek-flash',
+  );
+
+  // Stale explicit pick that no longer resolves in the presets falls back to config.toml's bare id.
+  assert.equal(
+    resolveSelectedAgentModel({
+      storedModelId: 'gpt-5.4',
+      presets: runtimePresets,
+      agent: codexAgent,
+      codexCatalogActive: true,
+      codexConfigModel: 'deepseek-v4-pro',
+      codexExplicitModelPick: true,
+    }),
+    'deepseek-v4-pro',
+  );
+  assert.equal(
+    resolveSendAgentModelFromRuntimeCatalog({
+      configModel: 'deepseek-v4-pro',
+      catalogModels,
+      catalog: runtimeCatalog,
+      catalogPresets: runtimePresets,
+      runtimePresets,
+      storedModelId: 'gpt-5.4',
+      agent: codexAgent,
+      fallbackModelId: 'deepseek-v4-pro',
+      codexExplicitModelPick: true,
+    }),
+    'deepseek-v4-pro',
+  );
+
+  // Non-catalog agents keep existing stored-model behavior without explicit provenance.
+  const openaiPresets: AgentModelPreset[] = [
+    { id: 'gpt-5.4', name: 'GPT-5.4' },
+    { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' },
+  ];
+  assert.equal(
+    resolveSelectedAgentModel({
+      storedModelId: 'gpt-5.3-codex',
+      presets: openaiPresets,
+      agent: codexAgent,
+      codexCatalogActive: false,
+      codexConfigModel: null,
+      codexExplicitModelPick: false,
+    }),
+    'gpt-5.3-codex',
+  );
+  assert.equal(
+    resolveSendAgentModelFromRuntimeCatalog({
+      configModel: null,
+      catalogModels: [],
+      catalog: { currentModelId: 'gpt-5.4', models: openaiPresets },
+      catalogPresets: openaiPresets,
+      runtimePresets: openaiPresets,
+      storedModelId: 'gpt-5.3-codex',
+      agent: codexAgent,
+      fallbackModelId: 'gpt-5.4',
+      codexExplicitModelPick: false,
+    }),
+    'gpt-5.3-codex',
+  );
+
+  // If App Server fell back to built-in OpenAI models (even sharing one slug),
+  // send keeps config.toml's model.
+  assert.equal(
+    resolveSendAgentModelFromRuntimeCatalog({
+      configModel: 'deepseek-x',
+      catalogModels: ['gpt-5.4', 'deepseek-x'],
+      catalog: { currentModelId: 'gpt-5.4', models: openaiPresets },
+      catalogPresets: openaiPresets,
+      runtimePresets: openaiPresets,
+      storedModelId: 'gpt-5.4',
+      agent: codexAgent,
+      fallbackModelId: 'deepseek-x',
+      codexExplicitModelPick: true,
+    }),
+    'deepseek-x',
+  );
 });
