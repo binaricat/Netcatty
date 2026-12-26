@@ -80,6 +80,52 @@ test("worker can rehydrate idle readiness from the visible terminal context", ()
   assert.deepEqual(session.stream.writes, [], "seeding readiness must never write to the PTY");
 });
 
+test("worker can seed an A-only prompt after its boundary has been evicted", () => {
+  const session = { protocol: 'ssh', stream: new FakePty(), shellKind: 'posix' };
+  trackSessionIdlePrompt(session, '\x1b]133;A\x07' + 'x'.repeat(4200));
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, { sessions: new Map([['a-only', session]]) });
+  const probe = ipcMain.handlers.get('netcatty:ai:shellReadiness')(createFakeEvent(), { sessionId: 'a-only' });
+  assert.equal(probe.freshIdlePrompt, '');
+  assert.equal(probe.readiness, 'unknown');
+  const result = ipcMain.handlers.get('netcatty:ai:seedIdlePrompt')(createFakeEvent(), {
+    sessionId: 'a-only', context: 'root@pve:~# ', expectedGeneration: probe.generation,
+  });
+  assert.equal(result.ready, true);
+  assert.equal(result.prompt, 'root@pve:~# ');
+  assert.equal(session.osc133Ready, true);
+  assert.deepEqual(session.stream.writes, []);
+});
+
+test("worker seed reconciles local OSC epochs and invalidates snapshots taken before the shell change", () => {
+  let foreground = { tpgid: 100, comm: 'bash', isInteractiveShell: true };
+  const session = {
+    protocol: 'local', pty: new FakePty(), shellKind: 'posix',
+    _inspectForegroundShell: () => foreground,
+  };
+  trackSessionIdlePrompt(session, '\x1b]133;A\x07root@pve:~# \x1b]133;B\x07\x1b]133;C\x07\r\n');
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, { sessions: new Map([['local', session]]) });
+  const probe = () => ipcMain.handlers.get('netcatty:ai:shellReadiness')(createFakeEvent(), { sessionId: 'local' });
+  const seed = generation => ipcMain.handlers.get('netcatty:ai:seedIdlePrompt')(createFakeEvent(), {
+    sessionId: 'local', context: '# root @ pve in ~ [16:51:18]\n$ ', expectedGeneration: generation,
+  });
+  const busy = probe();
+  assert.equal(busy.readiness, 'busy');
+  foreground = { tpgid: 200, comm: 'zsh', isInteractiveShell: false }; // zsh -c 'sleep 10'
+  assert.equal(seed(busy.generation).ready, false);
+  assert.equal(session.osc133Ready, false);
+  foreground = { tpgid: 200, comm: 'zsh', isInteractiveShell: true };
+  const stale = seed(busy.generation);
+  assert.equal(stale.stale, true);
+  assert.equal(stale.ready, false);
+  assert.equal(session.osc133Ready, null);
+  const result = seed(probe().generation);
+  assert.equal(result.ready, true);
+  assert.equal(result.prompt, '# root @ pve in ~ [16:51:18]\n$ ');
+  assert.deepEqual(session.pty.writes, []);
+});
+
 test("cancelling during live-shell probe after seeding multiline JumpServer prompt finishes on CR+EL redraw", async () => {
   const pty = new FakePty();
   const session = { protocol: 'ssh', stream: pty, shellKind: 'posix', _promptTrackTail: '', lastIdlePrompt: '' };

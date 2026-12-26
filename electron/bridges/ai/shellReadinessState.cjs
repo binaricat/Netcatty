@@ -9,12 +9,12 @@
  * stay a hard block. It mirrors #3935's honesty rule: `unknown` is NOT a lie
  * of success and is never claimed as ready.
  *
- * This module only READS session state. It never writes to a PTY, never
- * injects OSC markers, and never widens tool scope. It lives outside
+ * This module may retire stale local-shell OSC state. It never writes to a
+ * PTY, never injects OSC markers, and never widens tool scope. It lives outside
  * shellUtils.cjs (the prompt whitelist) on purpose so the gating consumer
  * evolves independently of positive-signal additions such as #4197.
  */
-const { stripAnsi } = require("./shellUtils.cjs");
+const { stripAnsi, reconcileOsc133ShellEpoch } = require("./shellUtils.cjs");
 const { isJumpServerMenuPrompt } = require("../../../domain/terminalPromptSecurity.shared.cjs");
 
 /** Distinct, non-terminal code emitted when the gate cannot prove busy. */
@@ -72,6 +72,7 @@ function lastVisibleLine(session) {
  * CLOSED to "busy", so #4110's false-ready guards are never weakened.
  */
 function classifyShellReadiness(session, context = {}) {
+  reconcileOsc133ShellEpoch(session);
   if (!session) return "busy";
   const { taskInFlight = false, transportAlive = true } = context || {};
   // Our own tracked task in flight / a dead transport are proven busy and are

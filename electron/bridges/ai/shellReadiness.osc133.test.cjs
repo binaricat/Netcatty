@@ -5,6 +5,8 @@ const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { trackSessionIdlePrompt, getFreshIdlePrompt, getVisibleIdlePrompt, computeOsc133ReadyState } = require('./shellUtils.cjs');
 const { startPtyJob, resolveEffectiveShellKind } = require('./ptyExec.cjs');
+const { classifyShellReadiness } = require('./shellReadinessState.cjs');
+const { inspectLocalForegroundShell } = require('./localForegroundShell.cjs');
 
 const A = '\x1b]133;A\x07';
 const B = '\x1b]133;B\x07';
@@ -81,6 +83,192 @@ test('OSC custom prompts need prompt-end B before arbitrary text can qualify', (
   assert.equal(ready(session), '');
   trackSessionIdlePrompt(session, B);
   assert.equal(ready(session), 'custom λ ');
+});
+
+test('A-only prompts remain ready after A is evicted from the rolling tail', () => {
+  for (const split of [false, true]) {
+    const session = {};
+    const output = A + 'x'.repeat(4200) + '\r\nreview@local:~$ ';
+    for (const chunk of split ? [...output] : [output]) trackSessionIdlePrompt(session, chunk);
+    assert.equal(session.osc133Ready, true);
+    assert.equal(session._promptTrackTail.length, 4096);
+    assert.equal(getFreshIdlePrompt(session), 'review@local:~$ ');
+    assert.equal(getVisibleIdlePrompt(session), 'review@local:~$ ');
+    trackSessionIdlePrompt(session, 'x'.repeat(4200) + '\r\nroot@local:~# ');
+    assert.equal(ready(session), 'root@local:~# ', 'subsequent evictions remain post-A');
+    trackSessionIdlePrompt(session, 'pending');
+    assert.equal(ready(session), '', 'eviction does not bypass pending-input checks');
+  }
+  const custom = {};
+  trackSessionIdlePrompt(custom, A + 'x'.repeat(4200) + '\r\ncustom prompt ');
+  assert.equal(ready(custom), '', 'A-only eviction still requires a whitelisted prompt');
+});
+
+test('A-only eviction preserves alternate-screen state at the retained tail start', () => {
+  const session = {};
+  trackSessionIdlePrompt(session, A + '\x1b[?1049h' + 'x'.repeat(4200) + '\r\nreview@local:~$ ');
+  assert.equal(getVisibleIdlePrompt(session), '');
+  assert.equal(ready(session), '', 'worker must not accept cached prompt text from a full-screen app');
+  trackSessionIdlePrompt(session, '\x1b[?1049l\r\nreview@local:~$ ');
+  assert.equal(getVisibleIdlePrompt(session), 'review@local:~$ ');
+});
+
+test('tail eviction never revives B-boundary input, redraws, or continuations', () => {
+  for (const suffix of ['pending', 'echo "\r\n> ', 'x\r' + A + 'review@local:~$ ']) {
+    const session = {};
+    trackSessionIdlePrompt(session, A + 'review@local:~$ ' + B + suffix);
+    trackSessionIdlePrompt(session, 'x'.repeat(4200) + '\r\nreview@local:~$ ');
+    assert.equal(ready(session), '', JSON.stringify(suffix));
+    assert.equal(classifyShellReadiness(session), 'busy');
+  }
+});
+
+function localShellSession() {
+  let foreground = { tpgid: 100, comm: 'bash', isInteractiveShell: true };
+  const session = { type: 'local', _inspectForegroundShell: () => foreground };
+  trackSessionIdlePrompt(session, A + 'root@pve:~# ' + B);
+  assert.equal(session._osc133OwnerTpgid, 100);
+  return { session, setForeground: value => { foreground = value; } };
+}
+
+test('local OSC owner survives C/D handoff races when entering or leaving a subshell', () => {
+  const prompt = '# root @ pve in ~ [16:51:18]\n$ ';
+  for (const tpgid of [200, 50]) {
+    for (const read of [getFreshIdlePrompt, getVisibleIdlePrompt, classifyShellReadiness]) {
+      const { session, setForeground } = localShellSession();
+      setForeground({ tpgid, comm: 'zsh', isInteractiveShell: true });
+      trackSessionIdlePrompt(session, C + D + '\r\n' + prompt);
+      assert.equal(session._osc133OwnerTpgid, 100, 'C/D must not adopt the child/outer shell');
+      assert.equal(session.osc133Ready, false);
+      read(session);
+      assert.equal(session.osc133Ready, null);
+      assert.equal(session._osc133OwnerTpgid, null);
+      assert.equal(session._osc133PromptStart, -1);
+      assert.equal(session._osc133PromptEnd, -1);
+      assert.equal(session._osc133PromptLine, null);
+      assert.equal(session._osc133PromptColumn, 0);
+      assert.equal(session._osc133PromptRedrawPending, false);
+      assert.equal(session._osc133PromptContinued, false);
+      assert.equal(getFreshIdlePrompt(session), prompt);
+    }
+  }
+});
+
+test('local foreground commands cannot clear OSC busy state with fake prompts', () => {
+  for (const comm of ['cat', 'sleep', 'python3', 'vim', 'sudo', 'passwd', 'zsh']) {
+    const { session, setForeground } = localShellSession();
+    setForeground({ tpgid: 200, comm, isInteractiveShell: false });
+    trackSessionIdlePrompt(session, C + D + '\r\nroot@pve:~# ');
+    assert.equal(ready(session), '', comm);
+    assert.equal(classifyShellReadiness(session), 'busy', comm);
+    assert.equal(session.osc133Ready, false, comm);
+    assert.equal(session._osc133OwnerTpgid, 100, comm);
+  }
+});
+
+test('shell epoch changes still require recognized prompts and preserve blocking-input checks', () => {
+  for (const tail of ['custom prompt ', 'Password: ', 'root@pve:~# pending']) {
+    const { session, setForeground } = localShellSession();
+    trackSessionIdlePrompt(session, C + '\r\n' + tail);
+    setForeground({ tpgid: 200, comm: 'zsh', isInteractiveShell: true });
+    assert.equal(ready(session), '', tail);
+    assert.equal(session.osc133Ready, null);
+    assert.equal(classifyShellReadiness(session), tail === 'Password: ' ? 'busy' : 'unknown');
+  }
+});
+
+test('OSC epochs remain unchanged for same-owner shells, unavailable inspectors, and remote sessions', () => {
+  for (const inspect of [
+    () => ({ tpgid: 100, comm: 'zsh', isInteractiveShell: true }),
+    () => null,
+    () => { throw new Error('EACCES'); },
+  ]) {
+    const { session } = localShellSession();
+    session._inspectForegroundShell = inspect;
+    trackSessionIdlePrompt(session, C + '\r\nroot@pve:~# ');
+    assert.equal(ready(session), '');
+    assert.equal(classifyShellReadiness(session), 'busy');
+    assert.equal(session.osc133Ready, false);
+  }
+  const remote = { protocol: 'ssh', proc: { pid: 100 }, _inspectForegroundShell: () => {
+    assert.fail('must not inspect a remote session');
+  } };
+  trackSessionIdlePrompt(remote, A + 'root@pve:~# ' + B + C);
+  assert.equal(remote._osc133OwnerTpgid, undefined);
+  assert.equal(ready(remote), '');
+});
+
+test('B and ownerless C/D can establish a local OSC owner', () => {
+  for (const marker of [B, C, D]) {
+    const session = { protocol: 'local', _inspectForegroundShell: () => ({ tpgid: 100 }) };
+    trackSessionIdlePrompt(session, marker);
+    assert.equal(session._osc133OwnerTpgid, 100);
+  }
+});
+
+test('Linux foreground inspection rejects noninteractive commands and handles inaccessible or changing processes', () => {
+  const stat = (pid, comm, tpgid) => `${pid} (${comm}) S 1 ${pid} 1 34816 ${tpgid} 0 0`;
+  const inspect = (comm, argv, { status = 'SigIgn:\t0000000000384004\n', ...options } = {}) => inspectLocalForegroundShell(50, {
+    platform: 'linux',
+    readFile: file => file === '/proc/50/stat' ? stat(50, 'outer (shell)', 200)
+      : file.endsWith('/stat') ? stat(200, comm, 200)
+        : file === '/proc/200/status' ? status : argv.join('\0') + '\0',
+    ...options,
+  });
+  for (const argv of [['zsh'], ['/bin/zsh', '-l'], ['-zsh'], ['bash', '--login']]) {
+    const comm = path.basename(argv[0]).replace(/^-/, '');
+    assert.deepEqual(inspect(comm, argv), { tpgid: 200, comm, isInteractiveShell: true });
+  }
+  for (const [comm, argv] of [
+    ['cat', ['cat']], ['sleep', ['sleep', '10']], ['zsh', ['zsh', '-c', 'sleep 10']],
+    ['zsh', ['zsh', '-lic', 'sleep 10']], ['bash', ['bash', '--command=sleep 10']],
+    ['bash', ['bash', 'script.sh']], ['bash', ['bash', '']], ['zsh', []],
+  ]) assert.equal(inspect(comm, argv).isInteractiveShell, false, argv.join(' '));
+  for (const status of ['Name:\tbash\n', 'SigIgn:\tinvalid\n',
+    'SigIgn:\t0000000000300000\n', 'SigIgn:\t0000000000280000\n', 'SigIgn:\t0000000000180000\n']) {
+    assert.equal(inspect('bash', ['bash'], { status }).isInteractiveShell, false, status);
+  }
+  assert.equal(inspect('bash', ['bash'], { status: 'SigIgn:\t8000000000384004\n' }).isInteractiveShell, true);
+  for (const code of ['EACCES', 'ENOENT']) {
+    assert.equal(inspect('zsh', ['zsh'], { readFile: () => { throw Object.assign(new Error(code), { code }); } }), null);
+    assert.equal(inspect('bash', ['bash'], { readFile: file => {
+      if (file === '/proc/200/status') throw Object.assign(new Error(code), { code });
+      return file === '/proc/50/stat' ? stat(50, 'bash', 200)
+        : file.endsWith('/stat') ? stat(200, 'bash', 200) : 'bash\0';
+    } }), null);
+  }
+  assert.equal(inspect('zsh', ['zsh'], { platform: 'darwin', readFile: () => assert.fail('non-Linux') }), null);
+  for (const pid of [undefined, null, -1, 0, NaN]) {
+    assert.equal(inspectLocalForegroundShell(pid, { platform: 'linux', readFile: () => assert.fail('missing PID') }), null);
+  }
+  assert.equal(inspect('zsh', ['zsh'], { readFile: () => 'invalid stat' }), null);
+  let rootReads = 0;
+  assert.equal(inspect('zsh', ['zsh'], { readFile: file => file === '/proc/50/stat'
+    ? stat(50, 'zsh', ++rootReads === 1 ? 200 : 300)
+    : file.endsWith('/stat') ? stat(200, 'zsh', 200)
+      : file === '/proc/200/status' ? 'SigIgn:\t0000000000384004\n' : 'zsh\0' }), null);
+});
+
+test('forked Bash subshell with inherited option-only argv cannot clear OSC busy state', () => {
+  const foreground = inspectLocalForegroundShell(100, {
+    platform: 'linux',
+    readFile: file => {
+      if (file === '/proc/100/stat') return '100 (bash) S 1 100 1 34816 200 0 0';
+      if (file === '/proc/200/stat') return '200 (bash) S 100 200 1 34816 200 0 0';
+      if (file === '/proc/200/cmdline') return 'bash\0--login\0';
+      if (file === '/proc/200/status') return 'SigIgn:\t0000000000000000\n';
+      assert.fail(`unexpected read: ${file}`);
+    },
+  });
+  assert.deepEqual(foreground, { tpgid: 200, comm: 'bash', isInteractiveShell: false });
+  const { session, setForeground } = localShellSession();
+  setForeground(foreground);
+  trackSessionIdlePrompt(session, C + D + '\r\nroot@pve:~# ');
+  assert.equal(session.osc133Ready, false);
+  assert.equal(ready(session), '');
+  assert.equal(classifyShellReadiness(session), 'busy');
+  assert.equal(session.osc133Ready, false);
+  assert.equal(session._osc133OwnerTpgid, 100);
 });
 
 test('OSC busy and finished states survive 4KB tail eviction until a new prompt', () => {
