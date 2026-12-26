@@ -37,6 +37,12 @@ function createSftpHandlerApi(ctx) {
         const remaining = deadline - Date.now();
         if (!options.transferAttempt || !reset || remaining <= 0 || !canRetry()) throw error;
         options.beforeExecute?.();
+        // Recheck after policy hooks and again at dispatch. A reconnect can
+        // replace the session under the same ID while the retry is pending.
+        options.transferAttempt.verifyRetry = () => {
+          if (!canRetry()) throw new Error("Session changed during SFTP open");
+        };
+        options.transferAttempt.verifyRetry();
         // Never trigger a second dedicated dial (possibly interactive).
         return open({
           timeoutMs: Number.isFinite(remaining) ? remaining : options.timeoutMs,
@@ -150,7 +156,8 @@ function createSftpHandlerApi(ctx) {
           sessionId: params.sessionId, encodingStateKey, ...limits,
         }, {});
         pendingOpenPromise = openTransferHandle(options, open, () => {
-          if (closeRequested || cancellationError || !binding || manager !== getWorkerManager()) return false;
+          if (closeRequested || cancellationError || !binding || manager !== getWorkerManager()
+            || getMainSessions()?.get?.(params.sessionId)) return false;
           const current = manager.getPluginSessionBinding(params.sessionId, owner);
           return current && current.epoch === binding.epoch && current.generation === binding.generation;
         });
@@ -172,6 +179,7 @@ function createSftpHandlerApi(ctx) {
           ? options.buildWorkerPayload(workerParams, sftpId)
           : { ...workerParams, sftpId, timeoutMs };
         options.beforeExecute?.();
+        options.transferAttempt?.verifyRetry?.();
         const request = Promise.resolve(manager.request(workerChannel, workerPayload, {}));
         if (options.transferAttempt) options.transferAttempt.workerRequest = request;
         const value = await waitForWorkerSftpRequest(request, { timeoutMs, operationName });
@@ -277,6 +285,7 @@ function createSftpHandlerApi(ctx) {
         };
         const value = await Promise.resolve().then(() => {
           options.beforeExecute?.();
+          options.transferAttempt?.verifyRetry?.();
           return action(payload);
         });
         if (timeoutError) {

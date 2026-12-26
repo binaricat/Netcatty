@@ -75,6 +75,19 @@ for (const worker of [true, false]) {
     });
   }
 
+  test(`${route} closes the retried handle without dispatch if the session changed while opening`, async () => {
+    const f = fixture(worker, {
+      open(n) {
+        if (n === 1) throw reset();
+        if (n === 2) f.replace();
+      },
+    });
+    await assert.rejects(f.api.handleSftpUpload(params), /Session changed/);
+    assert.deepEqual(f.calls, { open: 2, start: 0, close: 1 });
+    assert.deepEqual(f.events, ["queued", "failed"]);
+    assert.equal((await f.api.handleSftpUpload(params)).ok, true);
+  });
+
   test(`${route} does not retry policy failures or replay a dispatched transfer`, async () => {
     const f = fixture(worker, {
       open(n) { if (n === 1) throw new Error("Permission denied"); },
