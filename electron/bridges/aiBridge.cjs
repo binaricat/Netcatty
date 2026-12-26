@@ -614,6 +614,21 @@ function withContentLength(headers, body) {
   return { ...headers, "content-length": String(Buffer.byteLength(body)) };
 }
 
+// Pass only a numeric hint across IPC. The SDK owns retry limits and cancellation.
+function streamRetryAfterMs(headers) {
+  for (const [name, scale] of [["retry-after-ms", 1], ["retry-after", 1000]]) {
+    const value = headers?.[name];
+    if (typeof value !== "string") continue;
+    if (/^\d+(?:\.\d+)?$/.test(value)) {
+      const ms = Math.ceil(Number(value) * scale);
+      if (Number.isSafeInteger(ms)) return ms;
+    } else if (name === "retry-after" && /^[A-Za-z]{3}, /.test(value)) {
+      const ms = Date.parse(value) - Date.now();
+      if (ms >= 0) return ms;
+    }
+  }
+}
+
 async function streamRequest(url, options, event, requestId, skipTLS) {
   if (requestId.startsWith("agent-model_") && !/^agent-model_[0-9a-f-]{36}_[0-9a-f-]{36}_sdk_/.test(requestId)) {
     throw new Error("Delegated model request identity invalid");
@@ -799,7 +814,8 @@ async function streamRequest(url, options, event, requestId, skipTLS) {
             streamFinished = true;
             finishLifecycle();
             controller.signal.removeEventListener("abort", onAbort);
-            settleResolve({ statusCode, statusText: `${statusCode} ${errorDetail}` });
+            const retryAfterMs = statusCode === 429 ? streamRetryAfterMs(res.headers) : undefined;
+            settleResolve({ statusCode, statusText: `${statusCode} ${errorDetail}`, retryAfterMs });
           });
           res.on("error", (error) => failStream(error, { destroy: false }));
           return;

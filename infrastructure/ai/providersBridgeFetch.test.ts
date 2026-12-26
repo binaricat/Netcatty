@@ -1425,3 +1425,28 @@ test('replaces lone surrogates before the provider request body is serialized', 
   assert.doesNotMatch(rawBodies[0], /\\ud[89a-f][0-9a-f]{2}/i);
   assert.match(JSON.parse(rawBodies[0]).messages.at(-1).content, /\]�\[SOCKS-5006\]/);
 });
+
+test('SDK stream fetch exposes the 429 wait without retrying the turn (#4933)', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  let calls = 0;
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { netcatty: {
+    onAiStreamData: () => () => {},
+    onAiStreamEnd: () => () => {},
+    onAiStreamError: () => () => {},
+    aiChatStream: async () => {
+      calls++;
+      return { ok: true, statusCode: 429, statusText: 'limited', retryAfterMs: 4500 };
+    },
+  } } });
+  const response = await createBridgeFetchForSDK('custom')('https://example.test/chat/completions', {
+    method: 'POST', body: JSON.stringify({ stream: true }),
+  });
+  assert.equal(calls, 1);
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('retry-after-ms'), '4500');
+  assert.deepEqual(await response.json(), { error: { message: 'limited' } });
+});

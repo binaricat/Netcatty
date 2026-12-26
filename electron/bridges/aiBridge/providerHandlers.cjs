@@ -376,14 +376,14 @@ function registerProviderHandlers(ctx) {
       }
 
       const skipTLS = shouldSkipTLSVerify(providerId);
-      const { statusCode, statusText } = await streamRequest(
+      const { statusCode, statusText, retryAfterMs } = await streamRequest(
         resolvedUrl,
         { method: "POST", headers: resolvedHeaders, body, idleTimeoutMs },
         event,
         requestId,
         skipTLS,
       );
-      return { ok: true, statusCode, statusText };
+      return { ok: true, statusCode, statusText, ...(retryAfterMs !== undefined && { retryAfterMs }) };
     } catch (err) {
       if (err?.name === "AbortError") {
         return { ok: false, aborted: true, error: "Aborted" };
