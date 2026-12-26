@@ -42,6 +42,37 @@ test("logical views route validated updates only to their owning window", async 
   await f.host.shutdown();
 });
 
+test("a file drop needs the owning window, terminal feature and terminal input permission", async () => {
+  const f = fixture(); await open(f);
+  const asked = []; let answer = async () => {};
+  const manifest = { features: { required: ["terminal.session-control"] } };
+  f.host.contributions.assertViewActivationCurrent = () => ({ plugin: { id: "com.test.plugin", manifest } });
+  await assert.rejects(f.host.authorizeFileDrop("instance-1", f.sender), /unavailable/);
+  let mode = "allow";
+  f.host.permissionEngine = { getMode: () => mode, authorize: async (context, descriptor) => { asked.push([context, descriptor]); await answer(); } };
+  await assert.rejects(f.host.authorizeFileDrop("instance-1", f.other), /another window/);
+  await f.host.authorizeFileDrop("instance-1", f.sender);
+  assert.equal(asked[0][0].runtimeId, "run");
+  assert.equal(asked[0][0].manifest, manifest);
+  assert.equal(asked[0][1].permission, "terminal.input");
+  manifest.features = {};
+  await assert.rejects(f.host.authorizeFileDrop("instance-1", f.sender), /session-control/);
+  assert.equal(asked.length, 1);
+  manifest.features = { optional: ["terminal.session-control"] };
+  answer = async () => { throw new Error("denied"); };
+  await assert.rejects(f.host.authorizeFileDrop("instance-1", f.sender), /denied/);
+  mode = "ask";
+  let isFocused = false;
+  f.owner.isFocused = () => isFocused;
+  f.host.focusWindow = (window) => setImmediate(() => { isFocused = true; window.emit("focus"); });
+  answer = async () => { assert.equal(isFocused, true, "the prompt needs a focused window"); };
+  await f.host.authorizeFileDrop("instance-1", f.sender);
+  assert.equal(f.owner.listenerCount("focus"), 0);
+  answer = () => f.host.close("instance-1", f.sender);
+  await assert.rejects(f.host.authorizeFileDrop("instance-1", f.sender), /closed/);
+  await f.host.shutdown();
+});
+
 test("invalid updates and replay close the logical view without forwarding them", async () => {
   for (const [message, expectedReason] of [
     [update(2), /Invalid view update sequence/],

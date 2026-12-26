@@ -33,6 +33,13 @@ test("terminal memo refreshes when selection AI action visibility changes", () =
   );
 });
 
+test("terminal memo refreshes when another magnified pane covers the terminal", () => {
+  assert.equal(
+    terminalPropsAreEqual(baseProps, { ...baseProps, isCoveredByMagnification: true }),
+    false,
+  );
+});
+
 test("terminal memo refreshes when restored local shell type changes", () => {
   assert.equal(
     terminalPropsAreEqual(baseProps, { ...baseProps, shellType: "powershell" }),

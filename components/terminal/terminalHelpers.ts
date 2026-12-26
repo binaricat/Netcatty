@@ -133,6 +133,8 @@ export interface TerminalProps {
    * Omit outside split mode (solo / focus / popup).
    */
   isFocusedPane?: boolean;
+  /** Another magnified pane hides this one, although its tab is visible. */
+  isCoveredByMagnification?: boolean;
   fontFamilyId: string;
   fontSize: number;
   terminalTheme: TerminalTheme;

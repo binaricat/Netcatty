@@ -30,7 +30,7 @@ export function useHostDrawnPluginView({ viewId, version, slot, active, context,
   ));
   const [hidden, setHidden] = useState(false);
   const unavailableRef = useRef(unavailable); unavailableRef.current = unavailable;
-  const sessionRef = useRef<{ key: string; image(path: string): Promise<string>; send(event: HostDrawnViewEvent): void } | null>(null);
+  const sessionRef = useRef<{ key: string; image(path: string): Promise<string>; send(event: HostDrawnViewEvent): void; authorizeFileDrop(): Promise<void> } | null>(null);
   useEffect(() => {
     if (!effectiveActive) {
       setHidden(false);
@@ -41,7 +41,7 @@ export function useHostDrawnPluginView({ viewId, version, slot, active, context,
     const resolvedScopeId = resolvePluginViewWindowScope({ pathname: window.location.pathname, search: window.location.search, hash: `${window.location.hash}|plugin-slot:${slot}` });
     try {
       const session = pluginViewSessions.acquire(JSON.stringify([resolvedScopeId, key]), bridge, { viewId, scopeId: resolvedScopeId, context: JSON.parse(contextKey) });
-      const activeHandle = { key, send: session.send, image: session.image };
+      const activeHandle = { key, send: session.send, image: session.image, authorizeFileDrop: session.authorizeFileDrop };
       sessionRef.current = activeHandle;
       const update = () => {
         const snapshot = session.getSnapshot();
@@ -79,7 +79,12 @@ export function useHostDrawnPluginView({ viewId, version, slot, active, context,
   const sendEvent = useCallback((event: HostDrawnViewEvent) => {
     const session = sessionRef.current; if (effectiveActive && session?.key === key) session.send(event);
   }, [effectiveActive, key]);
+  const authorizeFileDrop = useCallback(async () => {
+    const session = sessionRef.current;
+    if (!effectiveActive || session?.key !== key) throw new Error('Plugin view unavailable');
+    await session.authorizeFileDrop();
+  }, [effectiveActive, key]);
   // A newly selected plugin must never receive values from the previous tree,
   // even during the render before effect cleanup and the next activation.
-  return { ...resolvedSnapshot, visible: effectiveActive && !hidden, loadImage, sendEvent };
+  return { ...resolvedSnapshot, visible: effectiveActive && !hidden, loadImage, sendEvent, authorizeFileDrop };
 }

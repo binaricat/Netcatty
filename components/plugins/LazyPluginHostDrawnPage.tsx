@@ -19,7 +19,7 @@ export function prewarmPluginView(viewId?: string): void {
 
 const PluginHostDrawnPageImpl = React.lazy(loadPluginHostDrawnPage);
 
-export function PluginViewLoadingSurface({ slot, loadingLabel }: { slot: string; loadingLabel: string }) {
+export function PluginViewLoadingSurface({ slot, loadingLabel, singlePane = false }: { slot: string; loadingLabel: string; singlePane?: boolean }) {
   return (
     <div
       data-plugin-view-slot={slot}
@@ -32,11 +32,13 @@ export function PluginViewLoadingSurface({ slot, loadingLabel }: { slot: string;
         <span className="text-xs font-medium text-muted-foreground">{loadingLabel}</span>
       </div>
       <div className="flex min-h-0 flex-1 gap-3 opacity-60" aria-hidden="true">
-        <div className="hidden w-52 shrink-0 flex-col gap-2 rounded-lg border border-border/40 bg-muted/20 p-3 sm:flex">
-          <div className="h-3 w-2/3 animate-pulse rounded bg-muted/60" />
-          <div className="h-3 w-4/5 animate-pulse rounded bg-muted/40" />
-          <div className="h-3 w-1/2 animate-pulse rounded bg-muted/40" />
-        </div>
+        {!singlePane && (
+          <div className="hidden w-52 shrink-0 flex-col gap-2 rounded-lg border border-border/40 bg-muted/20 p-3 sm:flex">
+            <div className="h-3 w-2/3 animate-pulse rounded bg-muted/60" />
+            <div className="h-3 w-4/5 animate-pulse rounded bg-muted/40" />
+            <div className="h-3 w-1/2 animate-pulse rounded bg-muted/40" />
+          </div>
+        )}
         <div className="flex min-w-0 flex-1 flex-col gap-2.5 rounded-lg border border-border/40 bg-muted/10 p-3">
           <div className="h-3.5 w-1/3 animate-pulse rounded bg-muted/50" />
           <div className="h-24 w-full animate-pulse rounded bg-muted/30" />
@@ -58,7 +60,7 @@ export function LazyPluginHostDrawnPage(props: PluginHostDrawnPageProps) {
     <Suspense
       fallback={
         props.active ? (
-          <PluginViewLoadingSurface slot={slot} loadingLabel={props.loadingLabel} />
+          <PluginViewLoadingSurface slot={slot} loadingLabel={props.loadingLabel} singlePane={props.singlePane} />
         ) : null
       }
     >

@@ -71,6 +71,25 @@ can be styled without this helper. Libraries that depend on real host DOM
 measurements, arbitrary portals, browser navigation, canvas or active elements
 need adaptation; ordinary React support does not mean every browser library works.
 
+### File drop areas
+
+Set `data-plugin-file-drop` to a terminal session ID to let users drop files on
+an element. The host handles the drop as if the files were dropped on that
+terminal. The plugin receives no event, file name, path or content, and should
+say where the files go.
+
+Set it on a normal element. It has no effect on a host widget such as
+`split-pane` or on a popover: put a normal element around the widget, or inside
+the popover, instead.
+
+This needs what `terminals.sendInput` needs: the `terminal.session-control`
+feature and the `terminal.input` permission, checked on every drop. The terminal
+must be visible in the same window. Drags that start inside Netcatty are ignored.
+
+The host adds `data-plugin-file-drop-ready` to the element, so CSS can show a
+hint only in versions that support this, and `data-plugin-file-drop-active`
+while files are dragged over it. An empty or unknown session ID accepts nothing.
+
 ## Lifecycle and navigation
 
 Enabled contributions remain registered independently of visible panes.

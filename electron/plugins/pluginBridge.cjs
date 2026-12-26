@@ -105,6 +105,7 @@ const CHANNELS = Object.freeze({
   hostDrawnPrewarm: "netcatty:plugins:host-ui-prewarm",
   hostDrawnClose: "netcatty:plugins:host-ui-close",
   hostDrawnEvent: "netcatty:plugins:host-ui-event",
+  hostDrawnAuthorizeFileDrop: "netcatty:plugins:host-ui-authorize-file-drop",
   viewBadges: "netcatty:plugins:view-badges",
   viewBadgesChanged: "netcatty:plugins:view-badges-changed",
   aiSidebarState: "netcatty:plugins:ai-sidebar-state",
@@ -1775,6 +1776,10 @@ function registerPluginBridge(ipcMain, options) {
   handle(CHANNELS.hostDrawnEvent, async (_activeManager, payload, event) => {
     if (!hostDrawnViewHost) throw new Error("Host-drawn plugin views are unavailable");
     await hostDrawnViewHost.event(payload?.instanceId, payload?.event, event.sender); return null;
+  });
+  handle(CHANNELS.hostDrawnAuthorizeFileDrop, async (_activeManager, payload, event) => {
+    if (!hostDrawnViewHost) throw new Error("Host-drawn plugin views are unavailable");
+    await hostDrawnViewHost.authorizeFileDrop(payload?.instanceId, event.sender); return null;
   });
   handlePassive(CHANNELS.viewBadges, () => [], async () => viewBadgeService?.listBadges() ?? []);
   handlePassive(CHANNELS.aiSidebarState, () => ({ contexts: [], tools: [] }), async () => aiSidebarService?.getState() ?? { contexts: [], tools: [] });

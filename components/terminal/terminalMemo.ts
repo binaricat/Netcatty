@@ -28,6 +28,7 @@ export const terminalPropsAreEqual = (
   && prev.isResizing === next.isResizing
   && prev.isFocusMode === next.isFocusMode
   && prev.isPaneMagnified === next.isPaneMagnified
+  && prev.isCoveredByMagnification === next.isCoveredByMagnification
   && prev.isFocused === next.isFocused
   && prev.isFocusedPane === next.isFocusedPane
   && prev.fontFamilyId === next.fontFamilyId

@@ -1946,6 +1946,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
         knownHosts={knownHosts}
         {...terminalInputProps}
         paneLayoutKey={paneLayoutKey}
+        isCoveredByMagnification={isCoveredByMagnification}
         inWorkspace={keepsWorkspacePresentation}
         isResizing={isResizing}
         isFocusMode={layoutWorkspace?.viewMode === 'focus'}

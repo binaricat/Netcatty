@@ -366,6 +366,7 @@ function createPreloadApi(ctx) {
   prewarmHostDrawnPluginView: (viewId) => ipcRenderer.invoke("netcatty:plugins:host-ui-prewarm", { viewId }),
   closeHostDrawnPluginView: (instanceId) => ipcRenderer.invoke("netcatty:plugins:host-ui-close", { instanceId }),
   sendHostDrawnPluginViewEvent: (instanceId, event) => ipcRenderer.invoke("netcatty:plugins:host-ui-event", { instanceId, event }),
+  authorizePluginViewFileDrop: (instanceId) => ipcRenderer.invoke("netcatty:plugins:host-ui-authorize-file-drop", { instanceId }),
   onHostDrawnPluginViewUpdate: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("netcatty:plugins:host-ui-update", listener);

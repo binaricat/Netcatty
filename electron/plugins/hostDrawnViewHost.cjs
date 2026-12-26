@@ -14,6 +14,7 @@ const validateEvent = createDefinitionValidator("HostDrawnViewEvent");
 const DIAGNOSTIC_WINDOW_MS = 60_000;
 const DIAGNOSTIC_MAX_PER_WINDOW = 5;
 const DIAGNOSTIC_MAX_KEYS = 256;
+const FOCUS_TIMEOUT_MS = 1_000;
 
 function sanitizeViewErrorReason(error) {
   if (error?.remote === true) {
@@ -24,9 +25,21 @@ function sanitizeViewErrorReason(error) {
   return String(redactLogValue(raw)).slice(0, 512);
 }
 
+async function waitForFocus(window, requestFocus) {
+  if (window.isFocused()) return;
+  let done;
+  const focused = new Promise((resolve) => { done = resolve; });
+  const timer = setTimeout(done, FOCUS_TIMEOUT_MS);
+  window.once("focus", done);
+  requestFocus(window);
+  await focused;
+  clearTimeout(timer);
+  window.removeListener("focus", done);
+}
+
 /** Owns logical views only: never creates a native view or exposes plugin code to the host. */
 class HostDrawnViewHost {
-  constructor({ electron, contributionService, resources, packageStore, permissionEngine, runtimePool, isLocked = () => false, subscribeLock, logger = console, onDiagnostic = null }) {
+  constructor({ electron, contributionService, resources, packageStore, permissionEngine, runtimePool, isLocked = () => false, subscribeLock, focusWindow = (window) => window.focus(), logger = console, onDiagnostic = null }) {
     this.resources = resources;
     this.packageStore = packageStore ?? null;
     this.permissionEngine = permissionEngine ?? null;
@@ -34,7 +47,7 @@ class HostDrawnViewHost {
     this.logger = logger ?? null;
     this.onDiagnostic = typeof onDiagnostic === "function" ? onDiagnostic : null;
     this.diagnosticWindows = new Map();
-    this.electron = electron; this.contributions = contributionService; this.isLocked = isLocked;
+    this.electron = electron; this.contributions = contributionService; this.isLocked = isLocked; this.focusWindow = focusWindow;
     this.instances = new Map(); this.opening = new Map(); this.activationWaiters = new Set(); this.closed = false;
     this.messageSubscription = contributionService.onDidPostViewMessage((event) => this.receive(event));
     this.changeSubscription = contributionService.onDidChange?.((event) => {
@@ -294,6 +307,36 @@ class HostDrawnViewHost {
     if (event.eventId !== undefined) instance.lastEvent = event.eventId;
     await this.contributions.runtimeSupervisor.notify(instance.pluginId, "plugin.view.message", { viewId: instance.viewId,
       message: { kind: "host-ui.event", instanceId: id, event } }, { expectedIdentity: instance.identity });
+  }
+  /** Dropped files go to a terminal, so this needs the same authority as terminals.sendInput. */
+  async authorizeFileDrop(id, sender) {
+    const instance = this.owned(id, sender);
+    if (this.isLocked() || !this.permissionEngine) throw new Error("Plugin file drop is unavailable");
+    const current = () => this.contributions.assertViewActivationCurrent(instance.activation, { context: instance.context });
+    const { plugin } = current();
+    const features = plugin.manifest?.features ?? {};
+    if (![...(features.required ?? []), ...(features.optional ?? [])].includes("terminal.session-control")) {
+      throw new Error("Plugin file drop requires the terminal.session-control feature");
+    }
+    const context = {
+      pluginId: instance.pluginId,
+      pluginVersion: instance.activation.pluginVersion,
+      runtimeId: instance.identity.runtimeId,
+      runtimeKind: instance.identity.runtimeKind,
+      manifest: plugin.manifest,
+      securityPrincipal: instance.identity.securityPrincipal,
+    };
+    // A drop leaves the file manager focused, but the prompt needs the window that got the files
+    if (this.permissionEngine.getMode(context, "terminal.input") === "ask") await waitForFocus(instance.owner, this.focusWindow);
+    await this.permissionEngine.authorize(context, {
+      permission: "terminal.input",
+      resources: ["*"],
+      reason: "Send the files you dropped to an open terminal session",
+      operationId: "views.dropFiles",
+    });
+    // The user may have been asked, so the view can be gone by now
+    if (this.isLocked() || this.instances.get(id) !== instance) throw new Error("Plugin view was closed");
+    current();
   }
   async close(id, sender, reason = sender ? "renderer-requested" : "host-requested") {
     const opening = this.opening.get(id);
