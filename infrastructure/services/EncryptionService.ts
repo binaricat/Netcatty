@@ -39,11 +39,18 @@ const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
  */
 export const arrayBufferToBase64 = (buffer: ArrayBuffer | Uint8Array): string => {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  if ('toBase64' in bytes && typeof bytes.toBase64 === 'function') {
+    return bytes.toBase64();
   }
-  return btoa(binary);
+
+  // Bound the binary string and spread arguments. Full chunks must end on
+  // three-byte boundaries so only the final chunk can contain Base64 padding.
+  const chunkSize = 3 * 8192;
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    chunks.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
+  }
+  return chunks.join('');
 };
 
 /**
