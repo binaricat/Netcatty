@@ -190,7 +190,7 @@ test("getServerStats falls back to BusyBox tools and excludes loop-backed images
     { pid: "1", memPercent: 2, command: "/sbin/procd" },
   ]);
   assert.deepEqual(result.stats.disks, [
-    { mountPoint: "/", used: 0.25, total: 1, percent: 25, capacityKey: "overlayfs:/overlay" },
+    { mountPoint: "/", used: 0.25, total: 1, available: 0.75, percent: 25, capacityKey: "overlayfs:/overlay" },
   ]);
   assert.equal(result.stats.diskPercent, 25);
 });
@@ -214,10 +214,10 @@ test("getServerStats keeps PVE CT ZFS/bind mounts and recovers dash Capacity", a
 
   assert.equal(result.success, true);
   assert.deepEqual(result.stats.disks, [
-    { mountPoint: "/", used: 1, total: 8, percent: 13, capacityKey: "rpool/data/subvol-101-disk-0", filesystemType: "zfs" },
-    { mountPoint: "/mnt/data", used: 5, total: 20, percent: 25, capacityKey: "rpool/data/subvol-101-disk-1", filesystemType: "zfs" },
-    { mountPoint: "/srv", used: 50, total: 100, percent: 50, capacityKey: "/tank/shared", filesystemType: "ext4" },
-    { mountPoint: "/mnt/scratch", used: 1, total: 4, percent: 25, capacityKey: "rpool/data/subvol-101-disk-2", filesystemType: "zfs" },
+    { mountPoint: "/", used: 1, total: 8, available: 7, percent: 13, capacityKey: "rpool/data/subvol-101-disk-0", filesystemType: "zfs" },
+    { mountPoint: "/mnt/data", used: 5, total: 20, available: 15, percent: 25, capacityKey: "rpool/data/subvol-101-disk-1", filesystemType: "zfs" },
+    { mountPoint: "/srv", used: 50, total: 100, available: 50, percent: 50, capacityKey: "/tank/shared", filesystemType: "ext4" },
+    { mountPoint: "/mnt/scratch", used: 1, total: 4, available: 3, percent: 25, capacityKey: "rpool/data/subvol-101-disk-2", filesystemType: "zfs" },
   ]);
   assert.equal(result.stats.diskPercent, 13);
   assert.equal(result.stats.diskUsed, 1);
@@ -337,8 +337,8 @@ test("getServerStats excludes FUSE mounts using df filesystem types", async () =
 
   assert.equal(result.success, true);
   assert.deepEqual(result.stats.disks, [
-    { mountPoint: "/", used: 20, total: 100, percent: 20, capacityKey: "/dev/sda1", filesystemType: "ext4" },
-    { mountPoint: "/data", used: 10, total: 50, percent: 20, capacityKey: "/dev/sdb1", filesystemType: "ext4" },
+    { mountPoint: "/", used: 20, total: 100, available: 80, percent: 20, capacityKey: "/dev/sda1", filesystemType: "ext4" },
+    { mountPoint: "/data", used: 10, total: 50, available: 40, percent: 20, capacityKey: "/dev/sdb1", filesystemType: "ext4" },
   ]);
   assert.equal(result.stats.diskPercent, 20);
   assert.equal(result.stats.diskUsed, 20);
@@ -364,8 +364,8 @@ test("getServerStats uses mount metadata when df filesystem types are unavailabl
 
   assert.equal(result.success, true);
   assert.deepEqual(result.stats.disks, [
-    { mountPoint: "/", used: 20, total: 100, percent: 20, capacityKey: "/dev/sda1" },
-    { mountPoint: "/data", used: 10, total: 50, percent: 20, capacityKey: "/dev/sdb1" },
+    { mountPoint: "/", used: 20, total: 100, available: 80, percent: 20, capacityKey: "/dev/sda1" },
+    { mountPoint: "/data", used: 10, total: 50, available: 40, percent: 20, capacityKey: "/dev/sdb1" },
   ]);
   assert.equal(result.stats.diskPercent, 20);
   assert.equal(result.stats.diskUsed, 20);
@@ -412,7 +412,7 @@ test("getServerStats excludes scoped IPv6 NFS sources without filesystem types",
 
   assert.equal(result.success, true);
   assert.deepEqual(result.stats.disks, [
-    { mountPoint: "/", used: 20, total: 100, percent: 20, capacityKey: "/dev/sda1" },
+    { mountPoint: "/", used: 20, total: 100, available: 80, percent: 20, capacityKey: "/dev/sda1" },
   ]);
   assert.equal(result.stats.diskPercent, 20);
   assert.equal(result.stats.diskUsed, 20);
@@ -462,7 +462,7 @@ test("getServerStats keeps a local fuseblk root filesystem", async () => {
 
   assert.equal(result.success, true);
   assert.deepEqual(result.stats.disks, [
-    { mountPoint: "/", used: 512, total: 1024, percent: 50, capacityKey: "remote:gdrive", filesystemType: "fuseblk" },
+    { mountPoint: "/", used: 512, total: 1024, available: 512, percent: 50, capacityKey: "remote:gdrive", filesystemType: "fuseblk" },
   ]);
   assert.equal(result.stats.diskPercent, 50);
   assert.equal(result.stats.diskUsed, 512);
@@ -507,7 +507,7 @@ test("getServerStats keeps a loop-backed root while skipping snap loops", async 
 
   assert.equal(result.success, true);
   assert.deepEqual(result.stats.disks, [
-    { mountPoint: "/", used: 2, total: 8, percent: 25, capacityKey: "/dev/loop0", filesystemType: "ext4" },
+    { mountPoint: "/", used: 2, total: 8, available: 6, percent: 25, capacityKey: "/dev/loop0", filesystemType: "ext4" },
   ]);
   assert.equal(result.stats.diskPercent, 25);
   assert.equal(result.stats.diskUsed, 2);
@@ -1525,7 +1525,66 @@ test("real macOS stats shell parses the root disk without broken awk escaping", 
   assert.equal(result.success, true);
   assert.equal(result.stats.disks[0].mountPoint, "/");
   assert.equal(result.stats.disks[0].capacityKey, "apfs:/dev/disk3");
+  assert.equal(result.stats.disks[0].available, 0.476837);
   assert.equal(result.stats.diskPercent, 50);
+});
+
+test("getServerStats reports available GiB for a Linux df row with reserved blocks", async () => {
+  const sessions = new Map([["sid", {
+    type: "ssh",
+    _reuseEndpoint: { hostname: "ext4.example.test", port: 22 },
+    conn: {
+      exec(command, cb) {
+        const script = [
+          "uname() { printf '%s\\n' Linux; }",
+          "nproc() { printf '%s\\n' 2; }",
+          "ps() { return 1; }",
+          "top() { return 1; }",
+          "mount() { return 1; }",
+          "df() {",
+          "  if [ \"$1\" != '-kPT' ]; then return 1; fi",
+          "  printf '%s\\n' 'Filesystem Type 1024-blocks Used Available Capacity Mounted on'",
+          "  printf '%s\\n' '/dev/sda1 ext4 104857600 84934656 14680064 86% /'",
+          "}",
+          unwrapExecShC(command),
+        ].join("\n");
+        const execution = spawnSync("sh", ["-c", script], { encoding: "utf8" });
+        assert.equal(execution.status, 0, execution.stderr);
+        cb(null, fakeStream(execution.stdout));
+      },
+    },
+  }]]);
+
+  const result = await makeSessionOps(sessions).getServerStats({ sender: {} }, { sessionId: "sid" });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(result.stats.disks, [
+    { mountPoint: "/", used: 81, total: 100, available: 14, percent: 86, capacityKey: "/dev/sda1", filesystemType: "ext4" },
+  ]);
+  assert.equal(result.stats.diskPercent, 86);
+  assert.equal(result.stats.diskUsed, 81);
+  assert.equal(result.stats.diskTotal, 100);
+});
+
+test("getServerStats stays backward compatible with legacy DISKS format without available", async () => {
+  const sessions = new Map([["sid", {
+    type: "ssh",
+    conn: fakeConn(
+      "CPURAW:1000 900|CORES:4|PERCORERAW:|MEMINFO:8000 4000 100 900 0 0|PROCS:|DISKS:/:81:100:86:fs=ext4:/dev/sda1,/Volumes/Data:120:460:26:apfs:/dev/disk3,/overfull:98:100:100:-1.500000:fs=ext4:/dev/sdb1|NET:",
+    ),
+  }]]);
+
+  const result = await makeSessionOps(sessions).getServerStats({ sender: {} }, { sessionId: "sid" });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(result.stats.disks, [
+    { mountPoint: "/", used: 81, total: 100, percent: 86, capacityKey: "/dev/sda1", filesystemType: "ext4" },
+    { mountPoint: "/Volumes/Data", used: 120, total: 460, percent: 26, capacityKey: "apfs:/dev/disk3" },
+    { mountPoint: "/overfull", used: 98, total: 100, percent: 100, capacityKey: "/dev/sdb1", filesystemType: "ext4" },
+  ]);
+  assert.equal(Object.hasOwn(result.stats.disks[0], "available"), false);
+  assert.equal(Object.hasOwn(result.stats.disks[1], "available"), false);
+  assert.equal(Object.hasOwn(result.stats.disks[2], "available"), false);
 });
 
 test("monitor CPU samples return while an optional GPU driver is still blocked", async () => {

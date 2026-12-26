@@ -72,6 +72,27 @@ test("terminal disk summary preserves legacy root-only stats as a fallback", () 
   );
 });
 
+test("terminal disk summary matches df percent on a single disk with reserved blocks", () => {
+  const summary = resolveTerminalDiskSummary({
+    diskUsed: 81,
+    diskTotal: 100,
+    diskPercent: 86,
+    disks: [
+      {
+        capacityKey: "/dev/sda1",
+        filesystemType: "ext4",
+        mountPoint: "/",
+        used: 81,
+        total: 100,
+        available: 14,
+        percent: 86,
+      },
+    ],
+  });
+
+  assert.deepEqual(summary, { used: 81, total: 100, percent: 86 });
+});
+
 test("formatFdCount abbreviates large counts", () => {
   assert.equal(formatFdCount(512), "512");
   assert.equal(formatFdCount(1500), "1.5K");

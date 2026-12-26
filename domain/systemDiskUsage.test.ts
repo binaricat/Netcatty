@@ -178,3 +178,84 @@ test("aggregateMountedDiskUsage includes an overfull filesystem", () => {
     { used: 110, total: 100, percent: 100 },
   );
 });
+
+test("aggregateMountedDiskUsage reuses df percent for a single disk with reserved blocks", () => {
+  assert.deepEqual(
+    aggregateMountedDiskUsage([
+      {
+        capacityKey: "/dev/sda1",
+        filesystemType: "ext4",
+        mountPoint: "/",
+        used: 81,
+        total: 100,
+        available: 14,
+        percent: 86,
+      },
+    ]),
+    { used: 81, total: 100, percent: 86 },
+  );
+});
+
+test("aggregateMountedDiskUsage uses used/(used+available) for a single disk without percent", () => {
+  const result = aggregateMountedDiskUsage([
+    {
+      capacityKey: "/dev/sda1",
+      filesystemType: "ext4",
+      mountPoint: "/",
+      used: 81,
+      total: 100,
+      available: 14,
+    },
+  ]);
+  assert.ok(result);
+  assert.equal(result.used, 81);
+  assert.equal(result.total, 100);
+  assert.ok(Math.abs(result.percent - (81 / 95) * 100) < 1e-9);
+});
+
+test("aggregateMountedDiskUsage computes sum(used)/sum(used+available) across multiple groups", () => {
+  const result = aggregateMountedDiskUsage([
+    { capacityKey: "/dev/sda1", mountPoint: "/", used: 81, total: 100, available: 14, percent: 86 },
+    { capacityKey: "/dev/sdb1", mountPoint: "/data", used: 19, total: 100, available: 76, percent: 20 },
+  ]);
+  assert.ok(result);
+  assert.equal(result.used, 100);
+  assert.equal(result.total, 200);
+  assert.ok(Math.abs(result.percent - (100 / 190) * 100) < 1e-9);
+});
+
+test("aggregateMountedDiskUsage falls back to total when available is missing or unusable", () => {
+  const mixed = aggregateMountedDiskUsage([
+    { capacityKey: "/dev/sda1", mountPoint: "/", used: 81, total: 100, available: 14, percent: 86 },
+    { capacityKey: "/dev/sdb1", mountPoint: "/data", used: 19, total: 100, percent: 19 },
+  ]);
+  assert.ok(mixed);
+  assert.equal(mixed.used, 100);
+  assert.equal(mixed.total, 200);
+  assert.ok(Math.abs(mixed.percent - (100 / 195) * 100) < 1e-9);
+
+  assert.deepEqual(
+    aggregateMountedDiskUsage([
+      { capacityKey: "/dev/sda1", mountPoint: "/", used: 0, total: 100, available: 0 },
+    ]),
+    { used: 0, total: 100, percent: 0 },
+  );
+});
+
+test("aggregateMountedDiskUsage counts a repeated capacity group once with available", () => {
+  const singleRepeated = aggregateMountedDiskUsage([
+    { capacityKey: "/dev/sda1", mountPoint: "/", used: 81, total: 100, available: 14, percent: 86 },
+    { capacityKey: "/dev/sda1", mountPoint: "/bind-root", used: 81, total: 100, available: 14, percent: 86 },
+  ]);
+  assert.deepEqual(singleRepeated, { used: 81, total: 100, percent: 86 });
+
+  const multiWithRepeated = aggregateMountedDiskUsage([
+    { capacityKey: "/dev/sda1", mountPoint: "/", used: 40, total: 100, available: 55, percent: 43 },
+    { capacityKey: "/dev/sda1", mountPoint: "/bind-root", used: 81, total: 100, available: 14, percent: 86 },
+    { capacityKey: "/dev/sdb1", mountPoint: "/data", used: 19, total: 100, available: 76, percent: 20 },
+  ]);
+  assert.ok(multiWithRepeated);
+  assert.equal(multiWithRepeated.used, 100);
+  assert.equal(multiWithRepeated.total, 200);
+  assert.ok(Math.abs(multiWithRepeated.percent - (100 / 190) * 100) < 1e-9);
+});

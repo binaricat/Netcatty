@@ -1239,7 +1239,7 @@ function createSessionOpsApi(ctx) {
         `procs=$(ps -A -o pid= -o %mem= -o comm= 2>/dev/null | sort -k2 -rn | head -10 | awk '{gsub(/;/,"_",$3);printf "%s;%.1f;%s,",$1,$2,$3}' | sed 's/,$//')`,
         // Disk: -P keeps a stable six-column POSIX layout on macOS.
         `mounts=$(mount 2>/dev/null || true)`,
-        `disks=$({ printf "%s\n" "$mounts"; printf "__NETCATTY_DF__\n"; df -kP 2>/dev/null; } | awk '$0=="__NETCATTY_DF__"{in_df=1;next} !in_df{if(index($1,"/dev/disk")==1&&(index($0,"(apfs,")||index($0,"(apfs)"))){key=$1;sub(/s[0-9].*$/,"",key);capacity[$1]="apfs:" key}next} $1=="Filesystem"{next} index($1,"/dev/")==1{m=$6;if(m=="/"||index(m,"/Volumes/")==1){t=$2/1048576;key=(($1 in capacity)?capacity[$1]:$1);if(key~/^apfs:/){u=($2-$4)/1048576;p=(t>0?int(u*100/t+0.5):0)}else{u=$3/1048576;p=$5;gsub(/%/,"",p)}printf "%s:%.6f:%.6f:%s:%s,",m,u,t,p,key}}' | sed 's/,$//')`,
+        `disks=$({ printf "%s\n" "$mounts"; printf "__NETCATTY_DF__\n"; df -kP 2>/dev/null; } | awk '$0=="__NETCATTY_DF__"{in_df=1;next} !in_df{if(index($1,"/dev/disk")==1&&(index($0,"(apfs,")||index($0,"(apfs)"))){key=$1;sub(/s[0-9].*$/,"",key);capacity[$1]="apfs:" key}next} $1=="Filesystem"{next} index($1,"/dev/")==1{m=$6;if(m=="/"||index(m,"/Volumes/")==1){t=$2/1048576;a=$4/1048576;key=(($1 in capacity)?capacity[$1]:$1);if(key~/^apfs:/){u=($2-$4)/1048576;p=(t>0?int(u*100/t+0.5):0)}else{u=$3/1048576;p=$5;gsub(/%/,"",p)}printf "%s:%.6f:%.6f:%s:%.6f:%s,",m,u,t,p,a,key}}' | sed 's/,$//')`,
         // Network: Link# lines only, exclude loopback, detect column shift (no MAC addr → cols shift left)
         `net=$(netstat -ibn 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++){if($i=="Ibytes")ib=i;if($i=="Obytes")ob=i}next} ib&&ob&&$1~/^[[:alpha:]]/&&$1!~/^lo/&&$0~/<Link#/{name=$1;gsub(/[*]/,"",name);rx=$(ib)+0;tx=$(ob)+0;if(rx>0||tx>0){seen[name]=rx ":" tx}} END{for(name in seen)printf "%s:%s,",name,seen[name]}' | sed 's/,$//')`,
         `hostname_value=$(hostname 2>/dev/null || uname -n 2>/dev/null || echo "")`,
@@ -1278,12 +1278,14 @@ function createSessionOpsApi(ctx) {
             filesystem_type = $2;
             total_kb = $3;
             used_kb = $4;
+            avail_kb = $5;
             percent = $6;
             mount_point = $7;
           } else {
             filesystem_type = "";
             total_kb = $2;
             used_kb = $3;
+            avail_kb = $4;
             percent = $5;
             mount_point = $6;
           }
@@ -1309,12 +1311,13 @@ function createSessionOpsApi(ctx) {
           if (mount_point != "/" && pseudo_type ~ /^(tmpfs|shm|devtmpfs|udev|none|proc|sysfs|cgroup|cgroup2|devpts|mqueue|hugetlbfs|debugfs|tracefs|securityfs|pstore|bpf|fusectl|configfs|ramfs|rpc_pipefs|binfmt_misc|efivarfs)$/) next;
           total = total_kb / 1048576;
           used = used_kb / 1048576;
+          avail = avail_kb / 1048576;
           if (total <= 0) next;
           gsub(/%/, "", percent);
           if (percent !~ /^[0-9]+$/) percent = int(used * 100 / total + 0.5);
           metadata = source;
           if (filesystem_type != "" && filesystem_type != "-") metadata = "fs=" filesystem_type ":" source;
-          printf "%s:%.6f:%.6f:%s:%s,", mount_point, used, total, percent, metadata;
+          printf "%s:%.6f:%.6f:%s:%.6f:%s,", mount_point, used, total, percent, avail, metadata;
         }
       '`;
       const linuxDiskTable = `{ LC_ALL=C mount 2>/dev/null; printf "%s\\n" "__NETCATTY_DF__"; LC_ALL=C df -kPT 2>/dev/null || LC_ALL=C df -kP 2>/dev/null; }`;
@@ -1604,7 +1607,14 @@ function createSessionOpsApi(ctx) {
                         percent = Math.round((used / total) * 100);
                       }
                       if (!Number.isNaN(used) && !Number.isNaN(total) && !Number.isNaN(percent) && total > 0) {
-                        const diskMetadata = diskParts.slice(4).join(':').trim();
+                        const hasAvailable =
+                          diskParts.length >= 6 && /^-?[0-9]+(\.[0-9]+)?$/.test(diskParts[4]);
+                        const parsedAvailable = hasAvailable ? parseFloat(diskParts[4]) : Number.NaN;
+                        const available =
+                          Number.isFinite(parsedAvailable) && parsedAvailable >= 0
+                            ? parsedAvailable
+                            : undefined;
+                        const diskMetadata = diskParts.slice(hasAvailable ? 5 : 4).join(':').trim();
                         let capacityKey = diskMetadata;
                         let filesystemType;
                         if (diskMetadata.startsWith('fs=')) {
@@ -1618,6 +1628,7 @@ function createSessionOpsApi(ctx) {
                           mountPoint,
                           used,
                           total,
+                          ...(available !== undefined ? { available } : {}),
                           percent,
                           ...(capacityKey ? { capacityKey } : {}),
                           ...(filesystemType ? { filesystemType } : {}),
