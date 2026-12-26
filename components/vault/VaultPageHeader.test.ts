@@ -31,11 +31,14 @@ test("nested VaultPageHeader action groups wrap so controls stay visible at narr
     knownHostsHeader,
     /<div className="[^"]*flex-wrap[^"]*">\s*<Button[\s\S]*?knownHosts\.action\.scanSystem/,
   );
+});
 
-  const portForwardingHeader = portForwardingSource.match(/<VaultPageHeader[^>]*>[\s\S]*?<\/VaultPageHeader>/)?.[0] ?? "";
-  assert.ok(portForwardingHeader, "expected VaultPageHeader in PortForwardingNew.tsx");
-  assert.match(
-    portForwardingHeader,
-    /<div className="[^"]*flex-wrap[^"]*min-w-0[^"]*">\s*<VaultHeaderSearch/,
-  );
+test("port forwarding keeps a single search row as the inline panel takes space", () => {
+  const header = portForwardingSource.match(/<VaultPageHeader[^>]*>[\s\S]*?<\/VaultPageHeader>/)?.[0] ?? "";
+  assert.match(header, /contentClassName="[^"]*flex-nowrap/);
+  assert.doesNotMatch(header, /flex-wrap/);
+  assert.match(header, />\s*<VaultHeaderSearch[^>]*className="min-w-0 flex-1/);
+  assert.match(header, /\{!panelOpen && \(\s*<Dropdown open=\{showNewMenu\}/);
+  assert.match(header, /aria-label=\{startTitle\}/);
+  assert.match(header, /aria-label=\{stopTitle\}/);
 });

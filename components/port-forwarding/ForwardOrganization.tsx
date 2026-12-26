@@ -241,7 +241,7 @@ export function ForwardMenus({ library }: { library: ForwardLibrary }) {
       <TagFilterDropdown
         allTags={tags}
         selectedTags={filters.tags ?? []}
-        className="h-10 w-10"
+        className="h-10 w-7 @[480px]:w-10"
         onChange={(values) => updateFilters({ ...filters, tags: values })}
       />
       <Dropdown>
@@ -249,7 +249,7 @@ export function ForwardMenus({ library }: { library: ForwardLibrary }) {
           <Button
             variant="ghost"
             size="icon"
-            className="h-10 w-10"
+            className="h-10 w-7 @[480px]:w-10"
             title={t("pf.manage.filters")}
             aria-label={t("pf.manage.filters")}
           >
@@ -325,9 +325,9 @@ export function ForwardMenus({ library }: { library: ForwardLibrary }) {
       </Dropdown>
       <Dropdown open={sorting} onOpenChange={setSorting}>
         <DropdownTrigger asChild>
-          <Button variant="ghost" title={sortLabel} aria-label={sortLabel} className="h-10 gap-1 px-2">
+          <Button variant="ghost" title={sortLabel} aria-label={sortLabel} className="h-10 w-7 gap-1 px-0 @[480px]:w-10 @[960px]:w-auto @[960px]:px-2">
             <ArrowDownWideNarrow size={16} />
-            <span className="max-w-32 truncate text-xs">{sortLabel}</span>
+            <span className="hidden max-w-32 truncate text-xs @[960px]:inline">{sortLabel}</span>
             <ChevronDown size={10} />
           </Button>
         </DropdownTrigger>

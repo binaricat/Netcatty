@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ArrowUp,
+  ChevronDown,
   ChevronRight,
   Folder,
   FolderOpen,
@@ -27,6 +28,40 @@ type Controls = {
   busy: boolean;
 };
 
+// Keep the same actions and counts when the inline editor leaves too little
+// space for individual buttons. Extra transient statuses need a wider row.
+function ToolbarChoices({ label, wide, children }: {
+  label: string;
+  wide?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <div className={wide ? "hidden @[760px]:contents" : "hidden @[560px]:contents"}>
+        {children}
+      </div>
+      <Dropdown open={open} onOpenChange={setOpen}>
+        <DropdownTrigger asChild>
+          <Button
+            size="sm"
+            variant="secondary"
+            className={cn("h-7 gap-1.5 px-2 text-xs", wide ? "@[760px]:hidden" : "@[560px]:hidden")}
+          >
+            {label}
+            <ChevronDown size={12} />
+          </Button>
+        </DropdownTrigger>
+        <DropdownContent align="start" keyboardNavigation>
+          <div className="flex min-w-36 flex-col [&>button]:justify-start" onClick={() => setOpen(false)}>
+            {children}
+          </div>
+        </DropdownContent>
+      </Dropdown>
+    </>
+  );
+}
+
 export function ForwardToolbar({ library, open, busy }: Controls) {
   const { t } = useI18n();
   const { selected, filters, updateFilters, matches, rules } = library;
@@ -35,6 +70,10 @@ export function ForwardToolbar({ library, open, busy }: Controls) {
   const statuses = ["active", "inactive", "connecting", "error", "unknown"] as const;
   const counts = new Map<string, number>();
   for (const rule of rules) counts.set(rule.status, (counts.get(rule.status) ?? 0) + 1);
+  const visibleStatuses = (["all", ...statuses] as const).filter(
+    status => (status !== "unknown" && status !== "connecting") || counts.has(status) || status === filters.status,
+  );
+  const currentCount = filters.status ? counts.get(filters.status) ?? 0 : rules.length;
   const activeFilters = [
     filters.groupId !== undefined &&
       (library.groupById.get(filters.groupId)?.name || t("pf.manage.ungrouped")),
@@ -63,18 +102,20 @@ export function ForwardToolbar({ library, open, busy }: Controls) {
             <span className="mr-2 font-medium text-primary">
               {t("pf.manage.selected", { count: ids.length })}
             </span>
-            {(["move", "addTags", "removeTags", "delete"] as const).map((kind) => (
-              <Button
-                key={kind}
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                className={cn("h-7 px-2 text-xs", kind === "delete" && "text-destructive")}
-                onClick={() => open({ kind, ids })}
-              >
-                {t(kind === "delete" ? "action.delete" : "pf.manage." + kind)}
-              </Button>
-            ))}
+            <ToolbarChoices label={t("common.more")}>
+              {(["move", "addTags", "removeTags", "delete"] as const).map((kind) => (
+                <Button
+                  key={kind}
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  className={cn("h-7 px-2 text-xs", kind === "delete" && "text-destructive")}
+                  onClick={() => open({ kind, ids })}
+                >
+                  {t(kind === "delete" ? "action.delete" : "pf.manage." + kind)}
+                </Button>
+              ))}
+            </ToolbarChoices>
             <Button
               size="icon"
               variant="ghost"
@@ -87,47 +128,52 @@ export function ForwardToolbar({ library, open, busy }: Controls) {
           </>
         ) : (
           <>
-            {(["all", ...statuses] as const).map((status) => {
-              const key = status === "all" ? undefined : status;
-              const count = key ? (counts.get(key) ?? 0) : rules.length;
-              if (!count && key !== filters.status && (key === "unknown" || key === "connecting"))
-                return null;
-              return (
-                <Button
-                  key={status}
-                  size="sm"
-                  variant={filters.status === key ? "secondary" : "ghost"}
-                  aria-pressed={filters.status === key}
-                  className="h-7 gap-1.5 px-2.5 text-xs"
-                  onClick={() => updateFilters({ ...filters, status: key })}
-                >
-                  {key && (
-                    <span
-                      className={cn(
-                        "h-1.5 w-1.5 rounded-full",
-                        key === "active"
-                          ? "bg-emerald-500"
-                          : key === "error"
-                            ? "bg-red-500"
-                            : key === "connecting"
-                              ? "bg-amber-500"
-                              : "bg-muted-foreground/60",
-                      )}
-                    />
-                  )}
-                  {t("pf.manage." + status)}{" "}
-                  <span className="tabular-nums text-muted-foreground">{count}</span>
-                </Button>
-              );
-            })}
+            <ToolbarChoices
+              wide={visibleStatuses.length > 4}
+              label={t("pf.manage." + (filters.status ?? "all")) + " " + currentCount}
+            >
+              {visibleStatuses.map((status) => {
+                const key = status === "all" ? undefined : status;
+                const count = key ? (counts.get(key) ?? 0) : rules.length;
+                return (
+                  <Button
+                    key={status}
+                    size="sm"
+                    variant={filters.status === key ? "secondary" : "ghost"}
+                    aria-pressed={filters.status === key}
+                    className="h-7 gap-1.5 px-2.5 text-xs"
+                    onClick={() => updateFilters({ ...filters, status: key })}
+                  >
+                    {key && (
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          key === "active"
+                            ? "bg-emerald-500"
+                            : key === "error"
+                              ? "bg-red-500"
+                              : key === "connecting"
+                                ? "bg-amber-500"
+                                : "bg-muted-foreground/60",
+                        )}
+                      />
+                    )}
+                    {t("pf.manage." + status)}{" "}
+                    <span className="tabular-nums text-muted-foreground">{count}</span>
+                  </Button>
+                );
+              })}
+            </ToolbarChoices>
             <Button
               variant="ghost"
               size="sm"
-              className="ml-auto h-7 gap-1.5 text-xs"
+              className="ml-auto h-7 gap-1.5 text-xs @max-[360px]:w-7 @max-[360px]:px-0"
+              aria-label={t("pf.manage.create")}
+              title={t("pf.manage.create")}
               onClick={() => open({ kind: "create" })}
             >
               <FolderPlus size={14} />
-              {t("pf.manage.create")}
+              <span className="hidden @[360px]:inline">{t("pf.manage.create")}</span>
             </Button>
           </>
         )}

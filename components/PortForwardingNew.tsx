@@ -50,7 +50,6 @@ import { toast } from "./ui/toast";
 import {
   VaultHeaderSearch,
   VaultPageHeader,
-  vaultHeaderIconButtonClass,
   vaultHeaderSecondaryButtonClass,
 } from "./vault/VaultPageHeader";
 import { VaultDeleteConfirmDialog } from "./vault/VaultDeleteConfirmDialog";
@@ -537,6 +536,7 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
 
   // Edit existing rule - open edit panel
   const startEditRule = (rule: PortForwardingRule) => {
+    setShowNewMenu(false);
     setSelectedRuleId(rule.id);
     setEditingRule(rule);
     setEditDraft({ ...rule });
@@ -731,6 +731,17 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
   const hasRules = matches.length > 0 || (library.showGroups && !filtered);
   const busy = bulkAction !== null || pendingOperations.size > 0;
   const controls = { library, busy, open: setAction };
+  const panelOpen = showEditPanel || showWizard || showNewForm || showHostSelector;
+  // The inline editor is resizable, so use the list width, not the window width.
+  const bulkButtonClass = cn(
+    vaultHeaderSecondaryButtonClass,
+    "w-7 px-0 @[480px]:w-10",
+    panelOpen ? "@[640px]:w-auto @[640px]:px-3" : "@[800px]:w-auto @[800px]:px-3",
+  );
+  const bulkLabelClass = cn(
+    "hidden max-w-28 truncate",
+    panelOpen ? "@[640px]:inline" : "@[800px]:inline",
+  );
   const organization = (draft: Partial<PortForwardingRule>, setDraft: typeof setEditDraft) => (
     <OrganizationFields library={library} draft={draft} onChange={patch => setDraft(prev => ({ ...prev, ...patch }))}/>
   );
@@ -738,109 +749,68 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
   return (
     <div className="flex h-full relative">
       {/* Main Content */}
-      <div
-        className={cn(
-          "flex-1 min-w-0 flex flex-col min-h-0",
-        )}
-      >
-        <VaultPageHeader className="z-20">
-          <Dropdown open={showNewMenu} onOpenChange={setShowNewMenu}>
-            <DropdownTrigger asChild>
-              <Button
-                variant="secondary"
-                className={vaultHeaderSecondaryButtonClass}
-              >
-                <Zap size={14} />
-                {t("pf.action.newForwarding")}
-                <ChevronDown
-                  size={14}
-                  className={cn(
-                    "transition-transform",
-                    showNewMenu ? "rotate-180" : "",
+      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+        <VaultPageHeader
+          className="z-20"
+          dataSection="vault-forwarding-header"
+          contentClassName="flex-nowrap gap-x-1 px-2 @[480px]:gap-x-2 @[480px]:px-4 @[640px]:gap-x-3"
+        >
+          <VaultHeaderSearch
+            placeholder={t("pf.manage.search")}
+            aria-label={t("pf.manage.search")}
+            className="min-w-0 flex-1 @max-[320px]:[&>svg]:hidden"
+            inputClassName="text-ellipsis @max-[320px]:px-1"
+            value={filters.search ?? ""}
+            onChange={(e) => library.updateFilters({ ...filters, search: e.target.value })}
+          />
+
+          <div className="flex shrink-0 items-center gap-1 @[480px]:gap-2">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="secondary"
+                  className={bulkButtonClass}
+                  onClick={() => { void handleStartAll(targets, startTitle); }}
+                  disabled={busy || !targets.some(canStart)}
+                  aria-label={startTitle}
+                >
+                  {bulkAction === "start" ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Play size={14} />
                   )}
-                />
-              </Button>
-            </DropdownTrigger>
-            <DropdownContent className="w-max flex flex-col" align="start" sideOffset={8}>
-              <Button
-                variant="ghost"
-                className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
-                onClick={() => startNewRule("local")}
-              >
-                <Globe size={16} className="text-blue-500" />
-                {getTypeMenuLabel(t, "local")}
-              </Button>
-              <Button
-                variant="ghost"
-                className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
-                onClick={() => startNewRule("remote")}
-              >
-                <Server size={16} className="text-orange-500" />
-                {getTypeMenuLabel(t, "remote")}
-              </Button>
-              <Button
-                variant="ghost"
-                className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
-                onClick={() => startNewRule("dynamic")}
-              >
-                <Shuffle size={16} className="text-purple-500" />
-                {getTypeMenuLabel(t, "dynamic")}
-              </Button>
-            </DropdownContent>
-          </Dropdown>
+                  <span className={bulkLabelClass}>{startTitle}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{startTitle}</TooltipContent>
+            </Tooltip>
 
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="secondary"
-                className={vaultHeaderSecondaryButtonClass}
-                onClick={() => { void handleStartAll(targets, startTitle); }}
-                disabled={busy || !targets.some(canStart)}
-                aria-label={startTitle}
-              >
-                {bulkAction === "start" ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Play size={14} />
-                )}
-                {startTitle}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{startTitle}</TooltipContent>
-          </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="secondary"
+                  className={bulkButtonClass}
+                  onClick={() => { void handleStopAll(targets, stopTitle, globalScope); }}
+                  disabled={busy || (!targets.some(canStop) && !(globalScope && hasAnyRuntimeTunnel()))}
+                  aria-label={stopTitle}
+                >
+                  {bulkAction === "stop" ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Square size={14} />
+                  )}
+                  <span className={bulkLabelClass}>{stopTitle}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{stopTitle}</TooltipContent>
+            </Tooltip>
+          </div>
 
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="secondary"
-                className={vaultHeaderSecondaryButtonClass}
-                onClick={() => { void handleStopAll(targets, stopTitle, globalScope); }}
-                disabled={busy || (!targets.some(canStop) && !(globalScope && hasAnyRuntimeTunnel()))}
-                aria-label={stopTitle}
-              >
-                {bulkAction === "stop" ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Square size={14} />
-                )}
-                {stopTitle}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{stopTitle}</TooltipContent>
-          </Tooltip>
-
-          <div className="ml-auto flex flex-wrap items-center gap-2 min-w-0 flex-shrink">
-            <VaultHeaderSearch
-              placeholder={t("pf.manage.search")}
-              className="flex-shrink w-64"
-              value={filters.search ?? ""}
-              onChange={(e) => library.updateFilters({...filters, search: e.target.value})}
-            />
-
+          <div className="flex shrink-0 items-center @[480px]:gap-1 @max-[480px]:[&_.lucide-chevron-down]:hidden @max-[480px]:[&_.lucide-chevron-up]:hidden">
             {/* View mode toggle */}
             <Dropdown>
               <DropdownTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label={t(viewMode === "grid" ? "pf.view.grid" : "pf.view.list")} className={vaultHeaderIconButtonClass}>
+                <Button variant="ghost" size="icon" aria-label={t(viewMode === "grid" ? "pf.view.grid" : "pf.view.list")} className="h-10 w-7 @[480px]:w-10">
                   {viewMode === "grid" ? (
                     <LayoutGrid size={16} />
                   ) : (
@@ -879,6 +849,54 @@ const PortForwarding: React.FC<PortForwardingProps> = ({
 
             <ForwardMenus library={library}/>
           </div>
+
+          {!panelOpen && (
+            <Dropdown open={showNewMenu} onOpenChange={setShowNewMenu}>
+              <DropdownTrigger asChild>
+                <Button
+                  aria-label={t("pf.action.newForwarding")}
+                  title={t("pf.action.newForwarding")}
+                  className="h-10 w-7 shrink-0 gap-1 px-0 @[480px]:w-auto @[480px]:px-2 @[640px]:gap-2 @[640px]:px-3"
+                >
+                  <Zap size={14} />
+                  <span className="hidden max-w-32 truncate @[640px]:inline">{t("pf.action.newForwarding")}</span>
+                  <ChevronDown
+                    size={14}
+                    className={cn(
+                      "hidden transition-transform @[480px]:inline",
+                      showNewMenu ? "rotate-180" : "",
+                    )}
+                  />
+                </Button>
+              </DropdownTrigger>
+              <DropdownContent className="w-max flex flex-col" align="end" sideOffset={8}>
+                <Button
+                  variant="ghost"
+                  className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
+                  onClick={() => startNewRule("local")}
+                >
+                  <Globe size={16} className="text-blue-500" />
+                  {getTypeMenuLabel(t, "local")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
+                  onClick={() => startNewRule("remote")}
+                >
+                  <Server size={16} className="text-orange-500" />
+                  {getTypeMenuLabel(t, "remote")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="justify-start gap-3 h-10 px-3 whitespace-nowrap"
+                  onClick={() => startNewRule("dynamic")}
+                >
+                  <Shuffle size={16} className="text-purple-500" />
+                  {getTypeMenuLabel(t, "dynamic")}
+                </Button>
+              </DropdownContent>
+            </Dropdown>
+          )}
         </VaultPageHeader>
 
         <ForwardToolbar {...controls}/>
