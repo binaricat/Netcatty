@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, Check, ClipboardCopy, Eye, EyeOff, FilePlus, Folder, FolderPlus, FolderSync, Globe, GripVertical, Home, Languages, List, ListTree, Pencil, RefreshCw, Rows3, Search, Terminal, TerminalSquare, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, Check, ClipboardCopy, Eye, EyeOff, FilePlus, FileUp, Folder, FolderPlus, FolderSync, FolderUp, Globe, GripVertical, Home, Languages, List, ListTree, Pencil, RefreshCw, Rows3, Search, Terminal, TerminalSquare, Trash2, Upload, X } from "lucide-react";
 import { canGoBack, canGoForward } from "../../domain/sftpNavHistory";
 import {
   getNextSftpListDensity,
@@ -20,6 +20,7 @@ import {
   useToolbarOverflowClose,
 } from "../ui/toolbar-item-layout";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
+import type { SftpPaneCallbacks } from "./SftpContext";
 import { SftpBreadcrumb } from "./SftpBreadcrumb";
 import type { SftpFilenameEncoding } from "../../types";
 import type { SftpPane } from "../../application/state/sftp/types";
@@ -43,6 +44,7 @@ export const SFTP_TOOLBAR_ITEM_IDS = [
   "listDensity",
   "filter",
   "encoding",
+  "upload",
   "newFolder",
   "newFile",
   "showHidden",
@@ -63,6 +65,7 @@ export const SFTP_TOOLBAR_LAYOUT_DEFAULTS: ToolbarItemLayoutDefaults = {
     listDensity: "show",
     filter: "show",
     encoding: "collapse",
+    upload: "show",
     newFolder: "show",
     newFile: "show",
     showHidden: "show",
@@ -188,7 +191,7 @@ export const getNextSftpToolbarDisplayPath = ({
   return connectionChanged || !loading ? currentPath ?? "" : previousDisplayPath;
 };
 
-interface SftpPaneToolbarProps {
+interface SftpPaneToolbarProps extends Pick<SftpPaneCallbacks, "onUploadExternalFileList" | "onUploadExternalFolder"> {
   t: (key: string, params?: Record<string, unknown>) => string;
   pane: SftpPane;
   onNavigateTo: (path: string) => void;
@@ -501,6 +504,8 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
   onSetFilter,
   onSetFilenameEncoding,
   onRefresh,
+  onUploadExternalFileList,
+  onUploadExternalFolder,
   showFilterBar,
   setShowFilterBar,
   filterInputRef,
@@ -549,6 +554,8 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
   const [filterDraft, setFilterDraft] = useState(pane.filter);
   const [bookmarkPopoverOpen, setBookmarkPopoverOpen] = useState(false);
   const [pendingBookmarkRemoval, setPendingBookmarkRemoval] = useState<SftpBookmark | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const uploadPathRef = useRef("");
   const bookmarkButtonRef = useRef<HTMLButtonElement>(null);
   const overflowButtonRef = useRef<HTMLButtonElement>(null);
   const bookmarkRemovalFocusOriginRef = useRef<"inline" | "overflow" | null>(null);
@@ -696,6 +703,10 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
     }),
   );
 
+  const uploadPath = pane.connection?.status === "connected" && isRemote && !pane.reconnecting && !pane.loading
+    ? pane.connection.currentPath
+    : undefined;
+  const canUpload = Boolean(uploadPath && (onUploadExternalFileList || onUploadExternalFolder));
   const availableIds = useMemo(() => {
     const ids: SftpToolbarItemId[] = [
       "bookmark",
@@ -712,8 +723,9 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
     if (onLocatePathInTerminal) ids.push("locatePathInTerminal");
     if (onToggleFollowTerminalCwd) ids.push("followTerminalCwd");
     if (isRemote) ids.push("encoding");
+    if (canUpload) ids.push("upload");
     return ids;
-  }, [isRemote, onGoToTerminalCwd, onLocatePathInTerminal, onToggleFollowTerminalCwd]);
+  }, [canUpload, isRemote, onGoToTerminalCwd, onLocatePathInTerminal, onToggleFollowTerminalCwd]);
 
   const itemLabels = useMemo(
     (): Record<SftpToolbarItemId, string> => ({
@@ -726,6 +738,7 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
       listDensity: listDensityToggleLabel,
       filter: t("sftp.filter"),
       encoding: t("sftp.encoding.label"),
+      upload: t("sftp.upload"),
       newFolder: t("sftp.newFolder"),
       newFile: t("sftp.newFile"),
       showHidden: t("settings.sftp.showHiddenFiles"),
@@ -745,6 +758,7 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
       listDensity: <Rows3 size={14} />,
       filter: <Search size={14} />,
       encoding: <Languages size={14} />,
+      upload: <Upload size={14} />,
       newFolder: <FolderPlus size={14} />,
       newFile: <FilePlus size={14} />,
       showHidden: showHiddenFiles ? <EyeOff size={14} /> : <Eye size={14} />,
@@ -939,6 +953,34 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
     />
   );
 
+  const openUploadFilePicker = () => {
+    const input = uploadInputRef.current;
+    if (!input || !uploadPath) return;
+    // Navigation can change the pane path while the picker is open.
+    uploadPathRef.current = uploadPath;
+    input.value = "";
+    input.click();
+  };
+
+  const renderUploadActions = () => (
+    <React.Fragment key="upload">
+      {onUploadExternalFileList && (
+        <PopoverClose asChild>
+          <button type="button" className={menuItemClass} onClick={openUploadFilePicker}>
+            <FileUp size={14} />{t("sftp.context.uploadFiles")}
+          </button>
+        </PopoverClose>
+      )}
+      {onUploadExternalFolder && (
+        <PopoverClose asChild>
+          <button type="button" className={menuItemClass} onClick={() => void onUploadExternalFolder(uploadPath)}>
+            <FolderUp size={14} />{t("sftp.context.uploadFolder")}
+          </button>
+        </PopoverClose>
+      )}
+    </React.Fragment>
+  );
+
   const renderInline = (id: string): React.ReactNode => {
     switch (id as SftpToolbarItemId) {
       case "bookmark":
@@ -1063,6 +1105,24 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
             </TooltipTrigger>
             <TooltipContent>{t("sftp.filter")}</TooltipContent>
           </Tooltip>
+        );
+      case "upload":
+        return (
+          <Popover key={id}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <PopoverTrigger asChild>
+                  <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={itemLabels.upload}>
+                    {itemIcons.upload}
+                  </Button>
+                </PopoverTrigger>
+              </TooltipTrigger>
+              <TooltipContent>{itemLabels.upload}</TooltipContent>
+            </Tooltip>
+            <PopoverContent className="w-auto p-1" align="end">
+              {renderUploadActions()}
+            </PopoverContent>
+          </Popover>
         );
       case "encoding":
         return <React.Fragment key={id}>{renderEncodingInline()}</React.Fragment>;
@@ -1210,6 +1270,8 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
             {t("sftp.filter")}
           </button>
         );
+      case "upload":
+        return renderUploadActions();
       case "encoding":
         return <React.Fragment key={id}>{renderEncodingMenu()}</React.Fragment>;
       case "newFolder":
@@ -1340,6 +1402,20 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
 
   return (
     <TooltipProvider delayDuration={500} skipDelayDuration={100} disableHoverableContent>
+      {isRemote && onUploadExternalFileList && (
+        <input
+          key={pane.connection?.id}
+          ref={uploadInputRef}
+          type="file"
+          multiple
+          hidden
+          onChange={({ currentTarget }) => {
+            if (currentTarget.files?.length && uploadPathRef.current) {
+              void onUploadExternalFileList(currentTarget.files, uploadPathRef.current);
+            }
+          }}
+        />
+      )}
       {/* Path chrome stays outside customize so path right-click keeps native/browser menus. */}
       <div
         ref={outerRef}

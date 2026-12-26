@@ -315,7 +315,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
   }
 });
 
-test("path toolbar Back and Forward buttons invoke navigation callbacks only when enabled", async () => {
+test("SFTP pane toolbar actions", async (t) => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     pretendToBeVisual: true,
     url: "http://localhost",
@@ -331,8 +331,20 @@ test("path toolbar Back and Forward buttons invoke navigation callbacks only whe
     });
   };
 
+  let resizeToolbar: (width: number) => void = () => {};
   class ResizeObserverStub {
-    observe() {}
+    private callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback;
+    }
+    observe(element: Element) {
+      if (element.matches('[data-section="terminal-sftp-toolbar"]')) {
+        resizeToolbar = (width) => this.callback(
+          [{ target: element, contentRect: { width } } as ResizeObserverEntry],
+          this,
+        );
+      }
+    }
     unobserve() {}
     disconnect() {}
   }
@@ -369,7 +381,10 @@ test("path toolbar Back and Forward buttons invoke navigation callbacks only whe
   let backCalls = 0;
   let forwardCalls = 0;
 
-  const renderWithHistory = async (entries: string[], index: number) => {
+  const uploadedFiles: { files: FileList; path?: string }[] = [];
+  const uploadedFolders: (string | undefined)[] = [];
+
+  const renderWithHistory = async (entries: string[], index: number, isLocal = false) => {
     await act(async () => {
       const toolbar = React.createElement(SftpPaneToolbar, {
         t: (key) => ({
@@ -385,14 +400,14 @@ test("path toolbar Back and Forward buttons invoke navigation callbacks only whe
             status: "connected",
             currentPath: entries[index] ?? "/",
             homeDir: "/home/app",
-            isLocal: false,
+            isLocal,
           },
           files: [],
           loading: false,
           reconnecting: false,
           error: null,
           connectionLogs: [],
-          selectedFiles: new Set<string>(),
+          selectedFiles: new Set(["selected-child"]),
           filter: "",
           filenameEncoding: "auto",
           showHiddenFiles: false,
@@ -409,6 +424,8 @@ test("path toolbar Back and Forward buttons invoke navigation callbacks only whe
         onSetFilter: () => {},
         onSetFilenameEncoding: () => {},
         onRefresh: () => {},
+        onUploadExternalFileList: async (files, path) => { uploadedFiles.push({ files, path }); },
+        onUploadExternalFolder: async (path) => { uploadedFolders.push(path); },
         showFilterBar: false,
         setShowFilterBar: () => {},
         filterInputRef: { current: null },
@@ -449,25 +466,64 @@ test("path toolbar Back and Forward buttons invoke navigation callbacks only whe
   };
 
   try {
-    await renderWithHistory(["/home/app"], 0);
-    const backBtn = () => window.document.querySelector<HTMLButtonElement>('button[aria-label="Go back"]');
-    const forwardBtn = () => window.document.querySelector<HTMLButtonElement>('button[aria-label="Go forward"]');
+    await t.test("Back and Forward invoke navigation callbacks only when enabled", async () => {
+      await renderWithHistory(["/home/app"], 0);
+      const backBtn = () => window.document.querySelector<HTMLButtonElement>('button[aria-label="Go back"]');
+      const forwardBtn = () => window.document.querySelector<HTMLButtonElement>('button[aria-label="Go forward"]');
 
-    assert.equal(backBtn()?.disabled, true);
-    assert.equal(forwardBtn()?.disabled, true);
+      assert.equal(backBtn()?.disabled, true);
+      assert.equal(forwardBtn()?.disabled, true);
 
-    await renderWithHistory(["/home/app", "/var", "/etc"], 1);
-    assert.equal(backBtn()?.disabled, false);
-    assert.equal(forwardBtn()?.disabled, false);
+      await renderWithHistory(["/home/app", "/var", "/etc"], 1);
+      assert.equal(backBtn()?.disabled, false);
+      assert.equal(forwardBtn()?.disabled, false);
 
-    await act(async () => backBtn()!.click());
-    await act(async () => forwardBtn()!.click());
-    assert.equal(backCalls, 1);
-    assert.equal(forwardCalls, 1);
+      await act(async () => backBtn()!.click());
+      await act(async () => forwardBtn()!.click());
+      assert.equal(backCalls, 1);
+      assert.equal(forwardCalls, 1);
 
-    await renderWithHistory(["/home/app", "/var", "/etc"], 2);
-    assert.equal(backBtn()?.disabled, false);
-    assert.equal(forwardBtn()?.disabled, true);
+      await renderWithHistory(["/home/app", "/var", "/etc"], 2);
+      assert.equal(backBtn()?.disabled, false);
+      assert.equal(forwardBtn()?.disabled, true);
+    });
+
+    await t.test("upload actions use the remote pane directory in wide and narrow layouts", async () => {
+      const clickButton = async (selector: string) => {
+        const button = window.document.querySelector<HTMLButtonElement>(selector);
+        assert.ok(button, selector);
+        await act(async () => button.click());
+      };
+      const clickAction = async (label: string) => {
+        const action = Array.from(window.document.querySelectorAll("button"))
+          .find((button) => button.textContent?.trim() === label);
+        assert.ok(action, label);
+        await act(async () => action.click());
+      };
+
+      await renderWithHistory(["/srv/files"], 0);
+      await clickButton('button[aria-label="sftp.upload"]');
+      const input = window.document.querySelector<HTMLInputElement>('input[type="file"][multiple]');
+      assert.ok(input);
+      let pickerOpened = false;
+      input.addEventListener("click", () => { pickerOpened = true; });
+      await clickAction("sftp.context.uploadFiles");
+      assert.ok(pickerOpened);
+      const files = [new window.File(["test"], "one.txt")] as unknown as FileList;
+      Object.defineProperty(input, "files", { value: files });
+      await renderWithHistory(["/srv/other"], 0);
+      await act(async () => { input.dispatchEvent(new window.Event("change", { bubbles: true })); });
+      assert.deepEqual(uploadedFiles, [{ files, path: "/srv/files" }]);
+
+      await act(async () => resizeToolbar(300));
+      assert.equal(window.document.querySelector('button[aria-label="sftp.upload"]'), null);
+      await clickButton('button[data-toolbar-overflow-trigger="true"]');
+      await clickAction("sftp.context.uploadFolder");
+      assert.deepEqual(uploadedFolders, ["/srv/other"]);
+      await act(async () => resizeToolbar(800));
+      await renderWithHistory(["/local"], 0, true);
+      assert.equal(window.document.querySelector('button[aria-label="sftp.upload"]'), null);
+    });
   } finally {
     await act(async () => root.unmount());
     dom.window.close();
