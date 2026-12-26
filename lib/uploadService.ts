@@ -739,6 +739,7 @@ async function uploadEntries(
     if (fileCount === 0) continue;
 
     const bundleTaskId = crypto.randomUUID();
+    if (resolvedRootFolders.size > 1) controller?.registerFolder(bundleTaskId);
     bundleTaskIds.set(rootName, bundleTaskId);
     bundleProgress.set(bundleTaskId, {
       totalBytes,
@@ -787,14 +788,16 @@ async function uploadEntries(
     standaloneTransferId: string,
     fileTotalBytes: number,
   ): Promise<{ cancelled?: boolean; error?: string; warning?: string }> => {
-    if (controller?.isCancelled(standaloneTransferId)) return { cancelled: true };
+    const parentId = getBundleTaskId(entry) ?? undefined;
+    const isCancelled = () => controller?.isCancelled(standaloneTransferId) || controller?.isCancelled(parentId);
+    if (isCancelled()) return { cancelled: true };
     let localFilePath = getDropEntryLocalPath(entry);
     let ownedTempPath: string | undefined;
 
     if (!localFilePath && entry.file) {
       const readable = await canReadFileContent(entry.file);
       // Nothing is registered for cancellation during the check, so look again before staging.
-      if (controller?.isCancelled(standaloneTransferId)) return { cancelled: true };
+      if (isCancelled()) return { cancelled: true };
       if (!readable) return { error: unreadableFileError(entry.file.name) };
     }
 
@@ -805,18 +808,19 @@ async function uploadEntries(
       && bridge.stageUploadFile
       && bridge.deleteTempFile
     ) {
-      controller?.addActiveTransfer(standaloneTransferId);
+      controller?.addActiveTransfer(standaloneTransferId, parentId);
       try {
         ownedTempPath = await bridge.stageUploadFile(entry.file, standaloneTransferId);
       } catch (error) {
         controller?.removeActiveTransfer(standaloneTransferId);
-        if (controller?.isCancelled(standaloneTransferId) || /cancel/i.test(error instanceof Error ? error.message : String(error))) {
+        if (isCancelled() || /cancel/i.test(error instanceof Error ? error.message : String(error))) {
           return { cancelled: true };
         }
         throw error;
       }
       localFilePath = ownedTempPath;
-      if (controller?.isCancelled(standaloneTransferId)) {
+      if (isCancelled()) {
+        controller?.removeActiveTransfer(standaloneTransferId);
         await bridge.deleteTempFile(ownedTempPath).catch(() => {});
         return { cancelled: true };
       }
@@ -825,7 +829,7 @@ async function uploadEntries(
     try {
       if (localFilePath && bridge.startStreamTransfer && (!isLocal ? !!sftpId : true)) {
         const fileTransferId = standaloneTransferId;
-        controller?.addActiveTransfer(fileTransferId);
+        controller?.addActiveTransfer(fileTransferId, parentId);
 
         let streamResult: { transferId: string; totalBytes?: number; error?: string; cancelled?: boolean; warning?: string } | undefined;
         try {
@@ -858,6 +862,7 @@ async function uploadEntries(
         }
         if (isLocal) {
           const arrayBuffer = await entry.file.arrayBuffer();
+          if (isCancelled()) return { cancelled: true };
           if (!bridge.writeLocalFile) throw new Error("writeLocalFile not available");
           await bridge.writeLocalFile(entryTargetPath, arrayBuffer);
         } else if (sftpId) {
@@ -869,7 +874,7 @@ async function uploadEntries(
       }
       return {};
     } catch (error) {
-      if (controller?.isCancelled(standaloneTransferId)) return { cancelled: true };
+      if (isCancelled()) return { cancelled: true };
       throw error;
     } finally {
       if (ownedTempPath) {
@@ -956,7 +961,7 @@ async function uploadEntries(
 
   const updateFolder = (id: string, bytes: number | null) => {
     const progress = bundleProgress.get(id);
-    if (!progress) return;
+    if (!progress || controller?.isCancelled(id)) return;
     // A cancelled file leaves the total, even when its result arrives last.
     if (bytes === null) progress.fileCount--;
     else {
@@ -993,6 +998,10 @@ async function uploadEntries(
         const entry = fileEntries[idx];
         const entryTargetPath = joinPath(targetPath, entry.relativePath);
         const bundleTaskId = getBundleTaskId(entry);
+        if (bundleTaskId && controller?.isCancelled(bundleTaskId)) {
+          results.push({ fileName: entry.relativePath, success: false, cancelled: true });
+          continue;
+        }
         const bundledChildTaskId = bundleTaskId ? createBundledChildTask(entry, bundleTaskId) : "";
         const standaloneTransferId = standaloneTaskIds.get(entry.relativePath) || "";
         const fileTotalBytes = getDropEntrySize(entry);
@@ -1072,7 +1081,9 @@ async function uploadEntries(
 
     if (!wasCancelled) {
       for (const [bundleTaskId, progress] of bundleProgress) {
-        if (progress.failedCount > 0) {
+        if (controller?.isCancelled(bundleTaskId)) {
+          settleTask(bundleTaskId, taskId => callbacks?.onTaskCancelled?.(taskId));
+        } else if (progress.failedCount > 0) {
           settleTask(bundleTaskId, (taskId) => {
             callbacks?.onTaskFailed?.(
               taskId,

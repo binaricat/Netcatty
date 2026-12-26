@@ -49,15 +49,16 @@ export function getExternalUploadController(taskId: string): UploadController | 
 }
 
 export async function cancelExternalUploadRuntime(taskId?: string): Promise<boolean> {
-  if (taskId && scopesByTaskId.get(taskId) === "file") {
-    await controllersByTaskId.get(taskId)?.cancelFile(taskId);
+  if (taskId) {
+    const controller = controllersByTaskId.get(taskId);
+    if (!controller) return false;
+    if (scopesByTaskId.get(taskId) === "file") await controller.cancelFile(taskId);
+    else await controller.cancelFolderOrBatch(taskId);
     return true;
   }
-  const controllers = taskId
-    ? [controllersByTaskId.get(taskId)].filter((value): value is UploadController => !!value)
-    : [...taskIdsByController.keys()];
+  const controllers = [...taskIdsByController.keys()];
   if (controllers.length === 0) return false;
-  await Promise.all([...new Set(controllers)].map((controller) => controller.cancel()));
+  await Promise.all(controllers.map((controller) => controller.cancel()));
   return true;
 }
 

@@ -3,7 +3,8 @@ import type { UploadBridge } from "./uploadService.types";
 export class UploadController {
   private cancelled = false;
   private cancelledFileIds = new Set<string>();
-  private activeFileTransferIds = new Set<string>();
+  private activeFiles = new Map<string, string | undefined>(); // transfer ID -> parent ID
+  private folderScopes = new Map<string, AbortController>();
   private activeCompressionIds = new Set<string>();
   private currentTransferId = "";
   private bridge: UploadBridge | null = null;
@@ -46,7 +47,7 @@ export class UploadController {
     }
 
     // Cancel all active file uploads
-    const activeIds = Array.from(this.activeFileTransferIds);
+    const activeIds = Array.from(this.activeFiles.keys());
     for (const transferId of activeIds) {
       await this.cancelFile(transferId);
     }
@@ -63,6 +64,23 @@ export class UploadController {
     }
   }
 
+  /** Only multi-root drops need a separate cancellation scope per folder. */
+  registerFolder(id: string): AbortSignal {
+    const scope = new AbortController();
+    this.folderScopes.set(id, scope);
+    return scope.signal;
+  }
+
+  async cancelFolderOrBatch(id: string): Promise<void> {
+    const scope = this.folderScopes.get(id);
+    if (!scope) return this.cancel();
+    if (scope.signal.aborted) return;
+    scope.abort();
+    await Promise.all([...this.activeFiles]
+      .filter(([, parentId]) => parentId === id)
+      .map(([fileId]) => this.cancelFile(fileId)));
+  }
+
   /** Cancel one standalone file without stopping the shared upload queue. */
   async cancelFile(transferId: string): Promise<void> {
     this.cancelledFileIds.add(transferId);
@@ -77,15 +95,15 @@ export class UploadController {
   /**
    * Check if upload was cancelled
    */
-  isCancelled(fileId?: string): boolean {
-    return this.cancelled || (!!fileId && this.cancelledFileIds.has(fileId));
+  isCancelled(taskId?: string): boolean {
+    return this.cancelled || (!!taskId && (this.cancelledFileIds.has(taskId) || this.folderScopes.get(taskId)?.signal.aborted === true));
   }
 
   /**
    * Get all active transfer IDs
    */
   getActiveTransferIds(): string[] {
-    const ids = Array.from(this.activeFileTransferIds);
+    const ids = Array.from(this.activeFiles.keys());
     if (this.currentTransferId && !ids.includes(this.currentTransferId)) {
       ids.push(this.currentTransferId);
     }
@@ -103,7 +121,8 @@ export class UploadController {
     this.cancelled = false;
     this.cancelledFileIds.clear();
     this.cancelListeners.clear();
-    this.activeFileTransferIds.clear();
+    this.activeFiles.clear();
+    this.folderScopes.clear();
     this.activeCompressionIds.clear();
     this.currentTransferId = "";
   }
@@ -114,7 +133,8 @@ export class UploadController {
    * are ready; a full reset would leave the scanning row uncancelable.
    */
   prepareForEntries(): void {
-    this.activeFileTransferIds.clear();
+    this.activeFiles.clear();
+    this.folderScopes.clear();
     this.activeCompressionIds.clear();
     this.currentTransferId = "";
   }
@@ -129,8 +149,8 @@ export class UploadController {
   /**
    * Track a file transfer ID
    */
-  addActiveTransfer(id: string): void {
-    this.activeFileTransferIds.add(id);
+  addActiveTransfer(id: string, parentId?: string): void {
+    this.activeFiles.set(id, parentId);
     this.currentTransferId = id;
   }
 
@@ -138,7 +158,7 @@ export class UploadController {
    * Remove a tracked file transfer ID
    */
   removeActiveTransfer(id: string): void {
-    this.activeFileTransferIds.delete(id);
+    this.activeFiles.delete(id);
     if (this.currentTransferId === id) {
       this.currentTransferId = "";
     }

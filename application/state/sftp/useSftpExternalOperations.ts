@@ -1106,10 +1106,7 @@ export const useSftpExternalOperations = (
                 waitWhilePaused: (parentTaskId) => waitWhileTransferOrRootPaused(parentTaskId),
                 isPaused: (parentTaskId) => isTransferPauseLatched(parentTaskId),
                 resolveConflict: createUploadConflictResolver(controller),
-                listLocalTree: (localPath, treeOptions) => listLocalTreeWithAbort(bridge, localPath, {
-                  ...treeOptions,
-                  abortSignal: scanAbort.signal,
-                }),
+                listLocalTree: (localPath, treeOptions) => listLocalTreeWithAbort(bridge, localPath, treeOptions),
               },
               controller,
             );
