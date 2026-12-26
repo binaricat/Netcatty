@@ -2,15 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { useEffect, useState } from "react";
 import type { JsonValue } from "@netcatty/plugin-contract";
-import type { PluginViews } from "./index.js";
 import { registerHostReactView, usePluginViewport, useViewVisible, useVisibleInterval } from "./hostReconciler.js";
 
 function host(Panel: () => null) {
   let receive: (message: JsonValue) => void;
+  const unexpected = () => assert.fail("Visibility should only use view messaging");
   const registration = registerHostReactView({
     onDidReceiveMessage(_id, cb) { receive = cb; return { dispose() { receive = () => {}; } }; },
     postMessage() {},
-  } as PluginViews, "page", Panel);
+    getState: unexpected,
+    setState: unexpected,
+    setBadge: unexpected,
+    open: unexpected,
+  }, "page", Panel);
   return {
     open: (instanceId = "one") => receive({ kind: "host-ui.open", instanceId }),
     resize: (width: number) => receive({ kind: "host-ui.viewport", instanceId: "one", width, height: 300 }),
