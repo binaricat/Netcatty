@@ -7,14 +7,16 @@ export interface RdpLockKeyState {
 
 export interface ModifierStateEventLike {
   getModifierState?: (keyArg: string) => boolean;
+  shiftKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  buttons?: number;
 }
 
 export interface LockKeyEventLike extends ModifierStateEventLike {
   code?: string;
   key?: string;
-  ctrlKey?: boolean;
-  altKey?: boolean;
-  metaKey?: boolean;
 }
 
 export interface RdpLockKeyPlatformInfo {
@@ -65,12 +67,21 @@ export interface RdpLockKeySynchronizer {
   syncFromEvent: (
     session: RdpLockKeySyncSession | null | undefined,
     event: ModifierStateEventLike | null | undefined,
-    options?: { viewOnly?: boolean; force?: boolean },
+    options?: {
+      viewOnly?: boolean;
+      force?: boolean;
+      allowWhenModifiersHeld?: boolean;
+      deferWhenButtonsHeld?: boolean;
+    },
   ) => boolean;
   syncIfPendingFromEvent: (
     session: RdpLockKeySyncSession | null | undefined,
     event: ModifierStateEventLike | null | undefined,
-    options?: { viewOnly?: boolean },
+    options?: {
+      viewOnly?: boolean;
+      allowWhenModifiersHeld?: boolean;
+      deferWhenButtonsHeld?: boolean;
+    },
   ) => boolean;
 }
 
@@ -89,8 +100,25 @@ export interface RdpKeyboardDispatchResult {
 }
 
 type RdpLockKeyName = 'CapsLock' | 'NumLock' | 'ScrollLock';
+type ModifierKeyFamily = 'shift' | 'ctrl' | 'alt' | 'meta';
 
 const RDP_LOCK_KEY_NAMES = new Set<string>(['CapsLock', 'NumLock', 'ScrollLock']);
+const MODIFIER_FAMILY_BY_CODE = new Map<string, ModifierKeyFamily>([
+  ['ShiftLeft', 'shift'],
+  ['ShiftRight', 'shift'],
+  ['ControlLeft', 'ctrl'],
+  ['ControlRight', 'ctrl'],
+  ['AltLeft', 'alt'],
+  ['AltRight', 'alt'],
+  ['MetaLeft', 'meta'],
+  ['MetaRight', 'meta'],
+]);
+const MODIFIER_FAMILY_BY_KEY = new Map<string, ModifierKeyFamily>([
+  ['Shift', 'shift'],
+  ['Control', 'ctrl'],
+  ['Alt', 'alt'],
+  ['Meta', 'meta'],
+]);
 const activeShortcutLockKeysBySynchronizer = new WeakMap<RdpLockKeySynchronizer, Set<RdpLockKeyName>>();
 
 function getDefaultPlatformInfo(): RdpLockKeyPlatformInfo | undefined {
@@ -127,6 +155,48 @@ export function isMacOsPlatform(
     return /\bmac(?:intosh| os x|os)\b/i.test(userAgent);
   }
   return false;
+}
+
+function hasHeldModifierKeys(event: ModifierStateEventLike | null | undefined): boolean {
+  return Boolean(event?.shiftKey || event?.ctrlKey || event?.altKey || event?.metaKey);
+}
+
+function getModifierKeyFamily(event: LockKeyEventLike | null | undefined): ModifierKeyFamily | null {
+  if (!event) return null;
+  if (typeof event.code === 'string') {
+    const family = MODIFIER_FAMILY_BY_CODE.get(event.code);
+    if (family) return family;
+  }
+  if (typeof event.key === 'string') {
+    const family = MODIFIER_FAMILY_BY_KEY.get(event.key);
+    if (family) return family;
+  }
+  return null;
+}
+
+function isInitialSoleModifierKeyDown(
+  event: LockKeyEventLike | null | undefined,
+  options: Pick<RdpKeyboardDispatchOptions, 'phase' | 'repeat'>,
+): boolean {
+  if (options.phase !== 'keydown' || options.repeat || !event) {
+    return false;
+  }
+  const family = getModifierKeyFamily(event);
+  if (!family) return false;
+  switch (family) {
+    case 'shift':
+      return !event.ctrlKey && !event.altKey && !event.metaKey;
+    case 'ctrl':
+      return !event.shiftKey && !event.altKey && !event.metaKey;
+    case 'alt':
+      return !event.shiftKey && !event.ctrlKey && !event.metaKey;
+    case 'meta':
+      return !event.shiftKey && !event.ctrlKey && !event.altKey;
+  }
+}
+
+function hasHeldPointerButtons(event: ModifierStateEventLike | null | undefined): boolean {
+  return typeof event?.buttons === 'number' && event.buttons !== 0;
 }
 
 function getRdpLockKeyName(event: LockKeyEventLike | null | undefined): RdpLockKeyName | null {
@@ -260,11 +330,21 @@ export function createRdpLockKeySynchronizer(
   const applyState = (
     session: RdpLockKeySyncSession | null | undefined,
     state: RdpLockKeyState | null,
-    syncOptions?: { viewOnly?: boolean; force?: boolean },
+    syncOptions?: { viewOnly?: boolean; force?: boolean; defer?: boolean },
   ): boolean => {
     if (!state) return false;
     lastObserved = state;
     if (syncOptions?.viewOnly) return false;
+    // Per MS-RDPBCGR (TS_SYNC_EVENT / TS_FP_SYNC_EVENT), a Synchronize PDU
+    // resets the remote server's keyboard state to all keys up. Defer syncing
+    // while modifier keys or pointer buttons are held so chords like
+    // Shift+Click or Shift+ArrowDown are not broken.
+    if (syncOptions?.defer) {
+      if (syncOptions.force || !areRdpLockKeyStatesEqual(lastSynced, state)) {
+        needsSync = true;
+      }
+      return false;
+    }
     if (!session) return false;
     if (!syncOptions?.force && !needsSync && areRdpLockKeyStatesEqual(lastSynced, state)) {
       return false;
@@ -311,13 +391,29 @@ export function createRdpLockKeySynchronizer(
 
     syncFromEvent(session, event, syncOptions) {
       const state = readEventState(event);
-      return applyState(session, state, syncOptions);
+      const defer = (
+        (!syncOptions?.allowWhenModifiersHeld && hasHeldModifierKeys(event))
+        || (Boolean(syncOptions?.deferWhenButtonsHeld) && hasHeldPointerButtons(event))
+      );
+      return applyState(session, state, {
+        viewOnly: syncOptions?.viewOnly,
+        force: syncOptions?.force,
+        defer,
+      });
     },
 
     syncIfPendingFromEvent(session, event, syncOptions) {
       if (!needsSync) return false;
       const state = readEventState(event);
-      return applyState(session, state, { viewOnly: syncOptions?.viewOnly, force: true });
+      const defer = (
+        (!syncOptions?.allowWhenModifiersHeld && hasHeldModifierKeys(event))
+        || (syncOptions?.deferWhenButtonsHeld !== false && hasHeldPointerButtons(event))
+      );
+      return applyState(session, state, {
+        viewOnly: syncOptions?.viewOnly,
+        force: true,
+        defer,
+      });
     },
   };
 
@@ -377,6 +473,7 @@ export function dispatchRdpKeyboardInput(
     const syncedLockKeys = synchronizer.syncFromEvent(session, event, {
       viewOnly: options.viewOnly,
       force: options.phase === 'keyup' || !options.repeat,
+      allowWhenModifiersHeld: true,
     });
     return { isLockKey: true, syncedLockKeys, sentScancode: false };
   }
@@ -386,7 +483,10 @@ export function dispatchRdpKeyboardInput(
   }
 
   const syncedLockKeys = options.phase === 'keydown'
-    ? synchronizer.syncFromEvent(session, event, { viewOnly: options.viewOnly })
+    ? synchronizer.syncFromEvent(session, event, {
+      viewOnly: options.viewOnly,
+      allowWhenModifiersHeld: isInitialSoleModifierKeyDown(event, options),
+    })
     : false;
   options.sendScancode(options.scancode);
   return { isLockKey: false, syncedLockKeys, sentScancode: true };
