@@ -132,7 +132,7 @@ export function shouldRenderAssistantAsPlainText(options: {
   return options.hideMarkdown;
 }
 
-const ASSISTANT_PLAIN_TEXT_CLASS = 'whitespace-pre-wrap break-words text-[13px] leading-[1.45]';
+const ASSISTANT_PLAIN_TEXT_CLASS = 'ai-chat-plain-text whitespace-pre-wrap break-words text-[13px] leading-[1.45]';
 
 export interface CodexApprovalRenderEntry {
   approvalId: string;

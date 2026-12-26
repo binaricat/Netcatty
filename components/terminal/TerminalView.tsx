@@ -1161,6 +1161,8 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
         </div>
 
         <div
+          data-terminal-host-info-bar={showHostInfoBar ? "true" : "false"}
+          data-terminal-search-open={isSearchOpen ? "true" : "false"}
           className={cn(
             "flex-1 min-h-0 min-w-0 relative overflow-hidden",
             showHostInfoBar && "pt-8",

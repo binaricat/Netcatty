@@ -361,7 +361,7 @@ export const WindowControls: React.FC = memo(() => {
   };
 
   return (
-    <div className="ml-2 flex h-7 items-center overflow-visible app-no-drag">
+    <div data-window-controls className="ml-2 flex h-7 items-center overflow-visible app-no-drag">
       <button type="button" className={controlClassName} onMouseDown={preventWindowControlFocus} onClick={handleMinimize}>
         <Minus size={16} />
       </button>
@@ -408,7 +408,7 @@ export const TabIconSlot: React.FC<{ shortcutNumber?: number; children: React.Re
   return (
     <div className="relative inline-flex shrink-0 items-center justify-center">
       {/* The original icon sets the slot size even while the badge covers it. */}
-      <div className={cn('flex', held && 'invisible')}>{children}</div>
+      <div data-tab-icon-slot className={cn('flex', held && 'invisible')}>{children}</div>
       {held && <TabShortcutNumberBadge number={shortcutNumber} />}
     </div>
   );

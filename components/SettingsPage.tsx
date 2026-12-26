@@ -566,6 +566,8 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 setUiLanguage={settings.setUiLanguage}
                                 customCSS={settings.customCSS}
                                 setCustomCSS={settings.setCustomCSS}
+                                uiElementSizing={settings.uiElementSizing}
+                                setUiElementSizing={settings.setUiElementSizing}
                                 showRecentHosts={settings.showRecentHosts}
                                 setShowRecentHosts={settings.setShowRecentHosts}
                                 hostClickBehavior={settings.hostClickBehavior}

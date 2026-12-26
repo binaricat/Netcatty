@@ -38,6 +38,7 @@ import {
   STORAGE_KEY_CUSTOM_KEY_BINDINGS,
   STORAGE_KEY_HOTKEY_RECORDING,
   STORAGE_KEY_CUSTOM_CSS,
+  STORAGE_KEY_UI_ELEMENT_SIZING,
   STORAGE_KEY_UI_LANGUAGE,
   STORAGE_KEY_ACCENT_MODE,
   STORAGE_KEY_UI_THEME_LIGHT,
@@ -216,6 +217,12 @@ import { useSystemSettingsEffects } from './systemSettingsEffects';
 import { resolveAppIconVariant, type AppIconVariant } from '../../domain/appIconVariant';
 import { DEFAULT_APP_ICON_VARIANT } from '../../infrastructure/config/appIconVariants';
 import { applyCustomCssToDocument } from '../../lib/customCss';
+import { applyUIElementSizingToDocument } from '../../lib/uiElementSizingCss';
+import {
+  areUIElementSizingSettingsEqual,
+  normalizeUIElementSizingSettings,
+  type UIElementSizingSettings,
+} from '../../domain/uiElementSizing';
 import {
   DEFAULT_TERMINAL_SIDE_PANEL_AUTO_OPEN_ENABLED,
   DEFAULT_TERMINAL_SIDE_PANEL_AUTO_OPEN_TAB,
@@ -650,6 +657,27 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     setCustomCSSState((prev) => {
       if (prev === next) return prev;
       customCssMutationSourceRef.current = 'incoming';
+      return next;
+    });
+  }, []);
+  const [uiElementSizing, setUiElementSizingState] = useState<UIElementSizingSettings>(() =>
+    normalizeUIElementSizingSettings(localStorageAdapter.read(STORAGE_KEY_UI_ELEMENT_SIZING))
+  );
+  const uiElementSizingMutationSourceRef = useRef<SettingMutationSource>('local');
+  const setUiElementSizing = useCallback((nextValue: SetStateAction<UIElementSizingSettings>) => {
+    setUiElementSizingState((prev) => {
+      const candidate = typeof nextValue === 'function' ? nextValue(prev) : nextValue;
+      const next = normalizeUIElementSizingSettings(candidate);
+      if (areUIElementSizingSettingsEqual(prev, next)) return prev;
+      uiElementSizingMutationSourceRef.current = 'local';
+      return next;
+    });
+  }, []);
+  const applyIncomingUiElementSizing = useCallback((nextRaw: unknown) => {
+    const next = normalizeUIElementSizingSettings(nextRaw);
+    setUiElementSizingState((prev) => {
+      if (areUIElementSizingSettingsEqual(prev, next)) return prev;
+      uiElementSizingMutationSourceRef.current = 'incoming';
       return next;
     });
   }, []);
@@ -1278,10 +1306,19 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     applyCustomCssToDocument(storedCss);
   }, [applyIncomingCustomCSS]);
 
+  const syncUiElementSizingFromStorage = useCallback(() => {
+    const storedSizing = normalizeUIElementSizingSettings(
+      localStorageAdapter.read(STORAGE_KEY_UI_ELEMENT_SIZING),
+    );
+    applyIncomingUiElementSizing(storedSizing);
+    applyUIElementSizingToDocument(storedSizing);
+  }, [applyIncomingUiElementSizing]);
+
   const rehydrateAllFromStorage = useCallback(() => {
     // Theme & appearance (already have helper)
     syncAppearanceFromStorage();
     syncCustomCssFromStorage();
+    syncUiElementSizingFromStorage();
 
     // UI Font
     const storedFont = readStoredString(STORAGE_KEY_UI_FONT_FAMILY);
@@ -1474,6 +1511,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     applyIncomingUiLanguage,
     syncAppearanceFromStorage,
     syncCustomCssFromStorage,
+    syncUiElementSizingFromStorage,
     setTerminalSettings,
   ]);
 
@@ -1672,6 +1710,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     enabled: enableSettingsSync,
     syncAppearanceFromStorage,
     syncCustomCssFromStorage,
+    applyIncomingUiElementSizing,
     setUiLanguage: applyIncomingUiLanguage,
     setUiFontFamilyId: applyIncomingUiFontFamilyId,
     setTerminalThemeId: applyIncomingTerminalThemeId,
@@ -2107,6 +2146,22 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
       notifySettingsChanged(STORAGE_KEY_CUSTOM_CSS, customCSS);
     }
   }, [customCSS, notifySettingsChanged]);
+
+  // Apply and persist device-local UI element sizing (excluded from cloud sync)
+  useEffect(() => {
+    applyUIElementSizingToDocument(uiElementSizing);
+    const decision = shouldPersistAndBroadcastSettingChange(
+      uiElementSizingMutationSourceRef.current,
+      persistMountedRef.current,
+    );
+    uiElementSizingMutationSourceRef.current = decision.nextSource;
+    if (decision.shouldPersist) {
+      localStorageAdapter.write(STORAGE_KEY_UI_ELEMENT_SIZING, uiElementSizing);
+    }
+    if (decision.shouldBroadcast) {
+      notifySettingsChanged(STORAGE_KEY_UI_ELEMENT_SIZING, uiElementSizing);
+    }
+  }, [uiElementSizing, notifySettingsChanged]);
 
   // Persist SFTP double-click behavior
   useEffect(() => {
@@ -2873,6 +2928,8 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     applyAppTheme,
     workspaceFocusStyle,
     setWorkspaceFocusStyle,
+    uiElementSizing,
+    setUiElementSizing,
     // Opaque version that changes when any synced setting changes, used by useAutoSync.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     settingsVersion: useMemo(() => Math.random(), [

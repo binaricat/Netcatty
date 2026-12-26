@@ -4,7 +4,7 @@ import { pluginThemeRegistry } from '../../../infrastructure/config/pluginThemeR
 import React, { memo, useCallback, useMemo, useState } from "react";
 import { applyCustomCssToDocument } from "../../../lib/customCss";
 import { DebouncedTextarea } from "../DebouncedTextarea";
-import { Check, HelpCircle, Monitor, Moon, Palette, Sun } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, HelpCircle, Monitor, Moon, Palette, RotateCcw, Sun } from "lucide-react";
 import { useI18n } from "../../../application/i18n/I18nProvider";
 import { useStoredBoolean } from "../../../application/state/useStoredBoolean";
 import { useStoredString } from "../../../application/state/useStoredString";
@@ -21,6 +21,12 @@ import {
   STORAGE_KEY_VAULT_NOTES_CODE_FONT_SIZE,
 } from "../../../infrastructure/config/storageKeys";
 import { resolveAppIconVariant, type AppIconVariant } from "../../../domain/appIconVariant";
+import {
+  DEFAULT_UI_ELEMENT_SIZING,
+  UI_ELEMENT_SIZING_LIMITS,
+  isDefaultUIElementSizing,
+  type UIElementSizingSettings,
+} from "../../../domain/uiElementSizing";
 import { resolveNoteFontSelectionFamily, resolveNoteFontSelectionId } from "../../../domain/noteFonts";
 import { DEFAULT_AUTO_IMPORT_SYSTEM_KNOWN_HOSTS } from "../../../domain/systemKnownHostsAutoImport";
 import { cn, isMacPlatform } from "../../../lib/utils";
@@ -58,6 +64,8 @@ function SettingsAppearanceTab(props: {
   setUiLanguage: (language: string) => void;
   customCSS: string;
   setCustomCSS: (css: string) => void;
+  uiElementSizing: UIElementSizingSettings;
+  setUiElementSizing: (next: UIElementSizingSettings) => void;
   showRecentHosts: boolean;
   setShowRecentHosts: (enabled: boolean) => void;
   hostClickBehavior: "connect" | "select";
@@ -89,6 +97,7 @@ function SettingsAppearanceTab(props: {
     ...availableMonoFonts,
   ], [availableMonoFonts, t]);
   const [customCssHelpOpen, setCustomCssHelpOpen] = useState(false);
+  const [uiSizingOpen, setUiSizingOpen] = useState(false);
   const [autoImportSystemKnownHosts, setAutoImportSystemKnownHosts] = useStoredBoolean(
     STORAGE_KEY_AUTO_IMPORT_SYSTEM_KNOWN_HOSTS,
     DEFAULT_AUTO_IMPORT_SYSTEM_KNOWN_HOSTS,
@@ -133,6 +142,8 @@ function SettingsAppearanceTab(props: {
     setUiLanguage,
     customCSS,
     setCustomCSS,
+    uiElementSizing,
+    setUiElementSizing,
     showRecentHosts,
     setShowRecentHosts,
     hostClickBehavior,
@@ -600,6 +611,157 @@ function SettingsAppearanceTab(props: {
           </div>
         </SettingRow>
       </div>
+
+      <SettingsAnchor anchorId="appearance-ui-element-sizing" className="border-t border-border/60 pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            className="flex flex-1 items-center gap-1.5 text-left text-sm font-semibold text-foreground hover:text-foreground/80 transition-colors cursor-pointer"
+            aria-expanded={uiSizingOpen}
+            onClick={() => setUiSizingOpen((prev) => !prev)}
+          >
+            {uiSizingOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            <span>{t("settings.appearance.uiSizing.title")}</span>
+            {!isDefaultUIElementSizing(uiElementSizing) && (
+              <span className="ml-1 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                {t("settings.appearance.uiSizing.customized")}
+              </span>
+            )}
+          </button>
+          {!isDefaultUIElementSizing(uiElementSizing) && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors cursor-pointer"
+              onClick={() => setUiElementSizing({ ...DEFAULT_UI_ELEMENT_SIZING })}
+            >
+              <RotateCcw size={12} />
+              <span>{t("settings.appearance.uiSizing.reset")}</span>
+            </button>
+          )}
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t("settings.appearance.uiSizing.desc")}
+        </p>
+        {uiSizingOpen && (
+          <div className="mt-3 space-y-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+            <SettingRow
+              anchorId="appearance-ui-sizing-top-tab-font"
+              label={t("settings.appearance.uiSizing.topTabFontSize")}
+              description={t("settings.appearance.uiSizing.topTabFontSizeDesc")}
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={UI_ELEMENT_SIZING_LIMITS.topTabFontSize.min}
+                  max={UI_ELEMENT_SIZING_LIMITS.topTabFontSize.max}
+                  step={1}
+                  value={uiElementSizing.topTabFontSize}
+                  onChange={(e) => setUiElementSizing({
+                    ...uiElementSizing,
+                    topTabFontSize: Number(e.target.value),
+                  })}
+                  className="w-28 accent-primary"
+                />
+                <span className="text-sm text-muted-foreground w-10 text-right tabular-nums">
+                  {uiElementSizing.topTabFontSize}px
+                </span>
+              </div>
+            </SettingRow>
+            <SettingRow
+              anchorId="appearance-ui-sizing-top-tab-height"
+              label={t("settings.appearance.uiSizing.topTabHeight")}
+              description={t("settings.appearance.uiSizing.topTabHeightDesc")}
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={UI_ELEMENT_SIZING_LIMITS.topTabHeight.min}
+                  max={UI_ELEMENT_SIZING_LIMITS.topTabHeight.max}
+                  step={1}
+                  value={uiElementSizing.topTabHeight}
+                  onChange={(e) => setUiElementSizing({
+                    ...uiElementSizing,
+                    topTabHeight: Number(e.target.value),
+                  })}
+                  className="w-28 accent-primary"
+                />
+                <span className="text-sm text-muted-foreground w-10 text-right tabular-nums">
+                  {uiElementSizing.topTabHeight}px
+                </span>
+              </div>
+            </SettingRow>
+            <SettingRow
+              anchorId="appearance-ui-sizing-top-tab-icon"
+              label={t("settings.appearance.uiSizing.topTabIconSize")}
+              description={t("settings.appearance.uiSizing.topTabIconSizeDesc")}
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={UI_ELEMENT_SIZING_LIMITS.topTabIconSize.min}
+                  max={UI_ELEMENT_SIZING_LIMITS.topTabIconSize.max}
+                  step={1}
+                  value={uiElementSizing.topTabIconSize}
+                  onChange={(e) => setUiElementSizing({
+                    ...uiElementSizing,
+                    topTabIconSize: Number(e.target.value),
+                  })}
+                  className="w-28 accent-primary"
+                />
+                <span className="text-sm text-muted-foreground w-10 text-right tabular-nums">
+                  {uiElementSizing.topTabIconSize}px
+                </span>
+              </div>
+            </SettingRow>
+            <SettingRow
+              anchorId="appearance-ui-sizing-host-tree-font"
+              label={t("settings.appearance.uiSizing.hostTreeFontSize")}
+              description={t("settings.appearance.uiSizing.hostTreeFontSizeDesc")}
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={UI_ELEMENT_SIZING_LIMITS.hostTreeFontSize.min}
+                  max={UI_ELEMENT_SIZING_LIMITS.hostTreeFontSize.max}
+                  step={1}
+                  value={uiElementSizing.hostTreeFontSize}
+                  onChange={(e) => setUiElementSizing({
+                    ...uiElementSizing,
+                    hostTreeFontSize: Number(e.target.value),
+                  })}
+                  className="w-28 accent-primary"
+                />
+                <span className="text-sm text-muted-foreground w-10 text-right tabular-nums">
+                  {uiElementSizing.hostTreeFontSize}px
+                </span>
+              </div>
+            </SettingRow>
+            <SettingRow
+              anchorId="appearance-ui-sizing-ai-chat-font"
+              label={t("settings.appearance.uiSizing.aiChatFontSize")}
+              description={t("settings.appearance.uiSizing.aiChatFontSizeDesc")}
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={UI_ELEMENT_SIZING_LIMITS.aiChatFontSize.min}
+                  max={UI_ELEMENT_SIZING_LIMITS.aiChatFontSize.max}
+                  step={1}
+                  value={uiElementSizing.aiChatFontSize}
+                  onChange={(e) => setUiElementSizing({
+                    ...uiElementSizing,
+                    aiChatFontSize: Number(e.target.value),
+                  })}
+                  className="w-28 accent-primary"
+                />
+                <span className="text-sm text-muted-foreground w-10 text-right tabular-nums">
+                  {uiElementSizing.aiChatFontSize}px
+                </span>
+              </div>
+            </SettingRow>
+          </div>
+        )}
+      </SettingsAnchor>
 
       <SettingsAnchor anchorId="appearance-custom-css">
         <div className="mb-3 flex items-center gap-1.5">
