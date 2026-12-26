@@ -29,6 +29,8 @@ test("large transfer histories mount only visible rows and can scroll to the las
   const renderer = await createDomRenderer(env.document);
   t.after(async () => {
     await renderer.unmount();
+    // Radix FocusScope dispatches its unmount event on a timer using jsdom's CustomEvent.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
