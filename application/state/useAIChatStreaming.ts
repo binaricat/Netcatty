@@ -20,6 +20,7 @@ import type { ExecutorContext } from '../../infrastructure/ai/cattyAgent/executo
 import { getAgentRuntime } from '../../infrastructure/ai/harness/globalAgentRuntime';
 import { stopAgentTurn } from '../../infrastructure/ai/harness/agentStop';
 import type {
+  CattyStepSteerPayload,
   TurnSteerInput,
   TurnSteerResult,
 } from '../../infrastructure/ai/harness/turnDrivers/types';
@@ -123,6 +124,8 @@ export interface SendToCattyContext {
   selectedUserSkillSlugs?: string[];
   permissionMode?: AIPermissionMode;
   forceCompaction?: boolean;
+  /** 步骤间插嘴回调：在进入下一步模型调用前原子取出待注入的插嘴消息 */
+  consumePendingSteers?: () => CattyStepSteerPayload[];
   pluginContext?: import('../../infrastructure/ai/pluginAiSidebarTypes').PluginAISidebarTurnContext | null;
 }
 

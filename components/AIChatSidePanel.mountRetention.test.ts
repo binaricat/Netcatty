@@ -14,6 +14,14 @@ import {
   shouldKeepAIChatSidePanelMounted,
 } from './AIChatSidePanel.tsx';
 import type { AIChatSidePanelProps } from './AIChatSidePanel.types.ts';
+import {
+  claimNextQueuedMessageForPreflight,
+  clearSessionMessageQueue,
+  enqueueSessionMessage,
+  pauseSessionQueueAutoSend,
+  releaseQueuedMessagePreflight,
+  resetSessionMessageQueueStoreForTests,
+} from '../application/state/aiMessageQueueStore.ts';
 
 type LocalStorageMock = {
   clear(): void;
@@ -441,4 +449,65 @@ test('merged AI panel displays a member chat resumed from an older terminal', ()
       id: 'm2', role: 'assistant', content: 'continued response', timestamp: 2,
     }] }],
   }), false);
+});
+
+test('隐藏侧边栏且切到空草稿时，若同作用域旧会话存在未暂停排队消息则保持挂载', () => {
+  resetSessionMessageQueueStoreForTests();
+  try {
+    const queuedSession = session({
+      id: 'session-queued',
+      scope: { type: 'terminal', targetId: 'term-1' },
+      messages: [{ id: 'm1', role: 'user', content: 'running turn', timestamp: 1 }],
+    });
+    const hiddenNewChatProps = baseProps({
+      isVisible: false,
+      scopeType: 'terminal',
+      scopeTargetId: 'term-1',
+      sessions: [queuedSession],
+      activeSessionIdMap: { 'terminal:term-1': null },
+      draftsByScope: { 'terminal:term-1': draft({ text: '' }) },
+    });
+
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), false);
+
+    enqueueSessionMessage({
+      id: 'q-1',
+      sessionId: queuedSession.id,
+      text: 'follow up after turn',
+      attachments: [],
+      selectedUserSkillSlugs: [],
+      createdAt: 2,
+      deliveryState: 'queued',
+      enqueuedScopeKey: 'terminal:term-1',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
+    });
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), true);
+
+    // 出队进入异步 preflight 期间即使队列已空也必须保持面板挂载，释放预检后才允许卸载
+    const claimed = claimNextQueuedMessageForPreflight(queuedSession.id);
+    assert.equal(claimed?.id, 'q-1');
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), true);
+
+    releaseQueuedMessagePreflight(queuedSession.id);
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), false);
+
+    enqueueSessionMessage({
+      id: 'q-2',
+      sessionId: queuedSession.id,
+      text: 'paused item',
+      attachments: [],
+      selectedUserSkillSlugs: [],
+      createdAt: 3,
+      deliveryState: 'queued',
+      enqueuedScopeKey: 'terminal:term-1',
+      enqueuedSessionScope: { type: 'terminal', targetId: 'term-1' },
+    });
+    pauseSessionQueueAutoSend(queuedSession.id);
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), false);
+
+    clearSessionMessageQueue(queuedSession.id);
+    assert.equal(shouldKeepAIChatSidePanelMounted(hiddenNewChatProps), false);
+  } finally {
+    resetSessionMessageQueueStoreForTests();
+  }
 });

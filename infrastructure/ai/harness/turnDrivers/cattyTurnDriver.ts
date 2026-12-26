@@ -51,7 +51,7 @@ import {
   resolvePersistedAutoCompactionBoundary,
 } from './cattyMessageBuilder';
 import { hadToolProgressBeforeRequestTooLarge, processCattyStream } from './cattyStreamProcessor';
-import type { CattyTurnInput, TurnDriver, TurnDriverContext } from './types';
+import type { CattyStepSteerPayload, CattyTurnInput, TurnDriver, TurnDriverContext } from './types';
 import { fitLargeUserInputForModel } from '../largeUserInput';
 import { buildPromptContextSnapshot, type PromptContextSnapshot } from '../promptContextSnapshot';
 import { initializeModelPrivacy, protectModel, redactOpenAIChatAssistantFields, type ModelPrivacyBridge } from '../modelPrivacy';
@@ -97,14 +97,160 @@ export function drainPendingRemoteScreenImagesIntoMessages(
   };
 }
 
+export interface ConsumedCattySteerInjection {
+  /** 消费该插嘴消息时，SDK 传入 prepareStep 的原始 messages 长度（插入位置锚点） */
+  insertAtRawIndex: number;
+  modelMessages: ModelMessage[];
+}
+
+/**
+ * 将本轮已消费的步骤间插嘴消息按消费时的原始消息索引原位插回后续 step 的 messages 中。
+ * Vercel AI SDK `prepareStep` 返回的 messages 仅覆盖当前单步请求，不会写回后续 step 的入参。
+ */
+export function applyConsumedSteerInjections(
+  rawMessages: readonly ModelMessage[],
+  injections: readonly ConsumedCattySteerInjection[],
+): ModelMessage[] {
+  if (injections.length === 0) {
+    return [...rawMessages];
+  }
+  const byIndex = new Map<number, ModelMessage[]>();
+  for (const injection of injections) {
+    if (injection.modelMessages.length === 0) continue;
+    const clampedIndex = Math.max(0, Math.min(rawMessages.length, injection.insertAtRawIndex));
+    const bucket = byIndex.get(clampedIndex);
+    if (bucket) {
+      bucket.push(...injection.modelMessages);
+    } else {
+      byIndex.set(clampedIndex, [...injection.modelMessages]);
+    }
+  }
+  const result: ModelMessage[] = [];
+  for (let i = 0; i <= rawMessages.length; i += 1) {
+    const injectedAtBoundary = byIndex.get(i);
+    if (injectedAtBoundary) {
+      result.push(...injectedAtBoundary);
+    }
+    if (i < rawMessages.length) {
+      result.push(rawMessages[i]);
+    }
+  }
+  return result;
+}
+
+/** 将步骤间插嘴载荷构造为符合 Catty 模型输入格式的用户消息 */
+export function buildCattySteerModelMessages(
+  steers: readonly (CattyStepSteerPayload & { userSkillsContext?: string })[],
+  sessionId: string,
+  toolOutputStore: import('../toolOutputStore').ToolOutputStore,
+): ModelMessage[] {
+  return steers.map((steer) => {
+    const rawPrompt = steer.userSkillsContext?.trim()
+      ? (steer.prompt.trim()
+          ? `${steer.userSkillsContext.trim()}\n\n${steer.prompt}`
+          : steer.userSkillsContext.trim())
+      : steer.prompt;
+    const fittedText = fitLargeUserInputForModel(rawPrompt, sessionId, toolOutputStore);
+    const modelAttachments = steer.modelAttachments ?? [];
+    if (!modelAttachments.length) {
+      return {
+        role: 'user',
+        content: fittedText,
+      } satisfies ModelMessage;
+    }
+    const parts: Array<
+      | { type: 'text'; text: string }
+      | { type: 'file'; data: string; mediaType: string; filename?: string }
+    > = [{ type: 'text', text: fittedText }];
+    for (const attachment of modelAttachments) {
+      if (attachment.mediaType.startsWith('image/')) {
+        parts.push({
+          type: 'file',
+          data: attachment.base64Data,
+          mediaType: attachment.mediaType,
+        });
+      } else {
+        parts.push({
+          type: 'file',
+          data: attachment.base64Data,
+          mediaType: attachment.mediaType,
+          filename: attachment.filename,
+        });
+      }
+    }
+    return {
+      role: 'user',
+      content: parts,
+    } satisfies ModelMessage;
+  });
+}
+
+/** 合并初始用户技能上下文与本轮步骤间插嘴新展开的技能上下文（去重保序），用于 413/签名重试恢复 */
+export function mergeCattyTurnSkillsContexts(
+  initialContext: string,
+  extraSteerContexts: readonly string[],
+): string {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const raw of [initialContext, ...extraSteerContexts]) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    merged.push(trimmed);
+  }
+  return merged.join('\n\n');
+}
+
+/** 为步骤间插嘴解析新选中的用户技能上下文（跳过已注入过的重复上下文）并构造模型消息 */
+export async function resolveCattySteerModelMessages(
+  steers: readonly CattyStepSteerPayload[],
+  options: {
+    sessionId: string;
+    toolOutputStore: import('../toolOutputStore').ToolOutputStore;
+    bridge?: ReturnType<typeof getNetcattyBridge>;
+    delegated?: boolean;
+    injectedSkillsContexts?: Set<string>;
+    onNewSkillsContext?: (skillsContext: string) => void;
+  },
+): Promise<ModelMessage[]> {
+  const injected = options.injectedSkillsContexts ?? new Set<string>();
+  const enriched = await Promise.all(
+    steers.map(async (steer) => {
+      if (options.delegated) return steer;
+      const hasSelectedSkills = (steer.selectedUserSkillSlugs?.length ?? 0) > 0;
+      if (!hasSelectedSkills && !steer.userText.trim()) {
+        return steer;
+      }
+      const skillsContext = (await resolveUserSkillsContext(
+        options.bridge,
+        steer.userText,
+        steer.selectedUserSkillSlugs,
+      )).trim();
+      if (!skillsContext || injected.has(skillsContext)) {
+        return steer;
+      }
+      injected.add(skillsContext);
+      options.onNewSkillsContext?.(skillsContext);
+      return {
+        ...steer,
+        userSkillsContext: skillsContext,
+      };
+    }),
+  );
+  return buildCattySteerModelMessages(enriched, options.sessionId, options.toolOutputStore);
+}
+
 export class CattyTurnDriver implements TurnDriver {
   readonly backend = 'catty' as const;
 
-  async run(input: import('./types').TurnInput, ctx: TurnDriverContext): Promise<void> {
+  async run(
+    input: import('./types').TurnInput,
+    ctx: TurnDriverContext,
+  ): Promise<import('./types').TurnDriverRunResult | void> {
     if (input.backend !== 'catty') {
       throw new Error('CattyTurnDriver received non-catty input');
     }
-    await runCattyTurn(input, ctx);
+    return await runCattyTurn(input, ctx);
   }
 
   abort(): void {
@@ -112,7 +258,10 @@ export class CattyTurnDriver implements TurnDriver {
   }
 }
 
-async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Promise<void> {
+async function runCattyTurn(
+  input: CattyTurnInput,
+  ctx: TurnDriverContext,
+): Promise<import('./types').TurnDriverRunResult | void> {
   const {
     chatSessionId: sessionId,
     userText: trimmed,
@@ -205,6 +354,12 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     trimmed,
     context.selectedUserSkillSlugs,
   );
+  // 记录本轮已注入的技能上下文，防止后续插嘴重复拼接，并在 413/签名重试时保留新展开的插嘴技能
+  const injectedSkillsContexts = new Set<string>();
+  const extraSteerSkillsContexts: string[] = [];
+  if (userSkillsContext.trim()) {
+    injectedSkillsContexts.add(userSkillsContext.trim());
+  }
   const modelUserText = fitLargeUserInputForModel(trimmed, sessionId, ctx.toolOutputStore);
   const getExecutorContext = context.getExecutorContext ?? (() => ({
     sessions: context.terminalSessions,
@@ -255,15 +410,17 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
   );
   const { tools } = toolsBundle;
 
-  const systemPrompt = buildSystemPrompt({
+  const buildTurnSystemPrompt = (skillsContext: string) => buildSystemPrompt({
     scopeType: context.scopeType,
     scopeLabel: context.scopeLabel,
     hosts: context.terminalSessions,
     permissionMode: context.globalPermissionMode,
     webSearchEnabled: isWebSearchReady(context.webSearchConfig),
-    userSkillsContext,
+    userSkillsContext: skillsContext,
     pluginContext: context.pluginContext,
   });
+
+  const systemPrompt = buildTurnSystemPrompt(userSkillsContext);
 
   if (!context.activeProvider) {
     ui.reportStreamError(sessionId, signal, 'No AI provider configured. Please configure a provider in Settings → AI.');
@@ -391,12 +548,28 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     // would count the same 10k/20k twice.
     const compactionMaxOutputTokens = maxOutputTokens + reasoningReserveTokens;
     const providerId = context.activeProvider.providerId;
-    const fixedTokens = computeTotalInputTokens({
-      messages: [], providerId, systemPrompt,
-      toolDefinitions: await resolveToolDefinitionsForBudget(tools),
-    });
-    const budget = { contextWindow, maxOutputTokens: compactionMaxOutputTokens, providerId, fixedTokens };
-    const { reservedTokens: fixedHistoryReserve } = computeHistoryBudget(budget);
+    const toolDefinitionsForBudget = await resolveToolDefinitionsForBudget(tools);
+    const computePromptBudget = (activeSystemPrompt: string) => {
+      const activeFixedTokens = computeTotalInputTokens({
+        messages: [],
+        providerId,
+        systemPrompt: activeSystemPrompt,
+        toolDefinitions: toolDefinitionsForBudget,
+      });
+      const activeBudget = {
+        contextWindow,
+        maxOutputTokens: compactionMaxOutputTokens,
+        providerId,
+        fixedTokens: activeFixedTokens,
+      };
+      const { reservedTokens: activeFixedHistoryReserve } = computeHistoryBudget(activeBudget);
+      return {
+        fixedTokens: activeFixedTokens,
+        budget: activeBudget,
+        fixedHistoryReserve: activeFixedHistoryReserve,
+      };
+    };
+    const initialPromptBudget = computePromptBudget(systemPrompt);
     const continuationTokens = (fields: Array<OpenAIChatAssistantFields | undefined>) =>
       estimateUnknownTokens(fields.filter(Boolean), providerId);
 
@@ -426,18 +599,20 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         force?: boolean;
         compressForRequestTooLargeRetry?: boolean;
         protectRecentMessages?: number;
+        fixedHistoryReserve?: number;
       },
     ) => {
       const pendingHandles = ctx.toolOutputStore.listPendingHandles(sessionId);
       const sessionStateText = ctx.sessionStateStore.toReinjectionText(sessionId, { includeUserGoal: false });
       const storedUserGoal = ctx.sessionStateStore.get(sessionId).userGoal;
+      const activeFixedHistoryReserve = options.fixedHistoryReserve ?? initialPromptBudget.fixedHistoryReserve;
       const result = await compactCattyMessages({
         messages,
         sessionId,
         chatSessionId: sessionId,
         provider: context.activeProvider,
         modelId: activeModelId || context.activeProvider?.defaultModel,
-        reservedTokens: () => fixedHistoryReserve + continuationTokens(
+        reservedTokens: () => activeFixedHistoryReserve + continuationTokens(
           collectOpenAIChatAssistantFieldsForMessages(messages, openAIChatAssistantFieldsByMessage),
         ),
         maxOutputTokens: compactionMaxOutputTokens,
@@ -486,6 +661,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       messages: ModelMessage[],
       metadata?: Pick<PromptContextSnapshot,
         'pending' | 'stepNumber' | 'callId' | 'reportedInputTokens' | 'estimatedInputTokens' | 'rawInputEstimate' | 'contextDeltaTokens'>,
+      activeFixedTokens = initialPromptBudget.fixedTokens,
     ) => {
       ctx.emit({
         id: `context-snapshot-${Date.now()}-${ctx.turnId}`,
@@ -499,7 +675,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           estimatedInputTokens: metadata?.estimatedInputTokens ?? computeTotalInputTokens({
             messages,
             providerId,
-            reservedTokens: fixedTokens + continuationTokens(continuationContext.openAIChatAssistantFields),
+            reservedTokens: activeFixedTokens + continuationTokens(continuationContext.openAIChatAssistantFields),
           }),
         },
       } as import('../types').AgentEvent);
@@ -597,7 +773,13 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         ? commandTimeoutSeconds * 1000
         : undefined;
 
-    const runStream = async (streamMessages: ModelMessage[], streamAssistantMsgId: string) => {
+    const runStream = async (
+      streamMessages: ModelMessage[],
+      streamAssistantMsgId: string,
+      streamSystemPrompt = systemPrompt,
+      streamPromptBudget = initialPromptBudget,
+    ) => {
+      const { fixedTokens: streamFixedTokens, budget: streamBudget } = streamPromptBudget;
       // SDK 7 omits request.messages by default. Retain only the prepared
       // prefix for this stream, never a copy of the conversation in the trace.
       let pending: {
@@ -608,12 +790,15 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         continuationTokens: number;
       } | undefined;
       let measured: { messages: ModelMessage[]; inputTokens: number; continuationTokens: number } | undefined;
+      // 持久保留本流各步已消费的步骤间插嘴消息，确保后续 step 依然携带完整插嘴指令与技能上下文
+      const consumedSteerInjections: ConsumedCattySteerInjection[] = [];
+      let latestSteerUserGoal: string | undefined;
 
-      await processCattyStream({
+      return await processCattyStream({
         streamSessionId: sessionId,
         model,
         providerConfig: context.activeProvider,
-        systemPrompt,
+        systemPrompt: streamSystemPrompt,
         toolsBundle,
         sdkMessages: streamMessages,
         signal,
@@ -641,9 +826,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           emitContextSnapshot(messages, {
             stepNumber, callId, estimatedInputTokens, reportedInputTokens: measured?.inputTokens,
             rawInputEstimate, contextDeltaTokens: event.contextDeltaTokens,
-          });
+          }, streamFixedTokens);
         },
-        prepareStep: async ({ stepNumber, messages, runtimeContext: stepRuntimeContext }) => {
+        prepareStep: async ({ stepNumber, messages, runtimeContext: stepRuntimeContext, flushPendingUi }) => {
           const fieldTokens = continuationTokens(continuationContext.openAIChatAssistantFields);
           const previousRequest = measured && {
             messages: measured.messages,
@@ -651,12 +836,79 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             additionalTokens: Math.max(0, fieldTokens - measured.continuationTokens),
           };
           const historyBudget = computeHistoryBudget({
-            ...budget, previousRequest, previousContinuationTokens: measured?.continuationTokens,
+            ...streamBudget, previousRequest, previousContinuationTokens: measured?.continuationTokens,
           });
-          const drainedScreens = drainPendingRemoteScreenImagesIntoMessages(
+          const rawMessageCount = messages.length;
+          let nextRuntimeContext = stepRuntimeContext;
+          let nextAssistantMsgId: string | undefined;
+
+          // 仅在已完成至少一个模型步骤后消费待插嘴消息，避免在首步前产生空白助手气泡
+          if (stepNumber > 0 && !signal.aborted && context.consumePendingSteers) {
+            const pendingSteers = context.consumePendingSteers();
+            if (pendingSteers.length > 0) {
+              flushPendingUi();
+              for (const steer of pendingSteers) {
+                ui.addMessageToSession(sessionId, {
+                  id: steer.userMessageId,
+                  role: 'user',
+                  content: steer.userText,
+                  ...(steer.attachments?.length ? { attachments: steer.attachments } : {}),
+                  ...(steer.selectedUserSkillSlugs?.length
+                    ? { selectedUserSkillSlugs: steer.selectedUserSkillSlugs }
+                    : {}),
+                  timestamp: Date.now(),
+                });
+                if (steer.userText) {
+                  ctx.sessionStateStore.mergeFromUserGoal(sessionId, steer.userText);
+                  latestSteerUserGoal = steer.userText;
+                }
+                if (steer.attachments?.length && netcattyBridge.aiMcpUpdateAttachments) {
+                  await netcattyBridge.aiMcpUpdateAttachments(steer.attachments, sessionId);
+                }
+              }
+              nextAssistantMsgId = generateId();
+              ui.addMessageToSession(sessionId, {
+                id: nextAssistantMsgId,
+                role: 'assistant',
+                content: '',
+                timestamp: Date.now(),
+                model: activeModelId || context.activeProvider?.defaultModel || '',
+                providerId: context.activeProvider?.providerId,
+              });
+              const steerModelMessages = await resolveCattySteerModelMessages(pendingSteers, {
+                sessionId,
+                toolOutputStore: ctx.toolOutputStore,
+                bridge: netcattyBridge,
+                delegated: context.delegated,
+                injectedSkillsContexts,
+                onNewSkillsContext: (skillsContext) => {
+                  extraSteerSkillsContexts.push(skillsContext);
+                },
+              });
+              consumedSteerInjections.push({
+                insertAtRawIndex: rawMessageCount,
+                modelMessages: steerModelMessages,
+              });
+            }
+          }
+
+          if (latestSteerUserGoal && nextRuntimeContext.userGoal !== latestSteerUserGoal) {
+            nextRuntimeContext = {
+              ...nextRuntimeContext,
+              userGoal: latestSteerUserGoal,
+            };
+          }
+
+          // 先按各步原始索引原位还原全部已消费的插嘴消息，再追加本步新截屏
+          const messagesWithPersistedSteers = applyConsumedSteerInjections(
             messages,
+            consumedSteerInjections,
+          );
+          const drainedScreens = drainPendingRemoteScreenImagesIntoMessages(
+            messagesWithPersistedSteers,
             toolsBundle.pendingScreenImages,
           );
+
           const prepared = await prepareStepContext({
             messages: drainedScreens.messages,
             stepNumber,
@@ -670,7 +922,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             maxOutputTokens: compactionMaxOutputTokens,
             toolOutputStore: ctx.toolOutputStore,
             toolOutputMaxChars,
-            runtimeContext: stepRuntimeContext,
+            runtimeContext: nextRuntimeContext,
             onEvent: (event) => ctx.emit(event),
           });
           // Prefix-mutating step prep (tool_result compress/prune/budget head-prune)
@@ -693,7 +945,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           const estimatedInputTokens = computeTotalInputTokens({
             messages: stepMessages,
             providerId,
-            reservedTokens: fixedTokens + fieldTokens,
+            reservedTokens: streamFixedTokens + fieldTokens,
             previousRequest,
           });
           // The budget estimate can already include a receipt. Keep a consistent
@@ -703,12 +955,13 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             : estimateModelMessagesTokens(stepMessages, providerId);
           pending = {
             stepNumber, messages: stepMessages, estimatedInputTokens, continuationTokens: fieldTokens,
-            rawInputEstimate: fixedTokens + fieldTokens + messageTokens,
+            rawInputEstimate: streamFixedTokens + fieldTokens + messageTokens,
           };
-          emitContextSnapshot(stepMessages, { pending: true, stepNumber, estimatedInputTokens });
+          emitContextSnapshot(stepMessages, { pending: true, stepNumber, estimatedInputTokens }, streamFixedTokens);
           return {
             messages: stepMessages,
             runtimeContext: prepared.runtimeContext,
+            ...(nextAssistantMsgId ? { nextAssistantMsgId } : {}),
           };
         },
         ui: {
@@ -718,8 +971,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       });
     };
 
+    let finalStreamResult: import('./cattyStreamProcessor').ProcessCattyStreamResult | undefined;
     try {
-      await runStream(messagesForStream, assistantMsgId);
+      finalStreamResult = await runStream(messagesForStream, assistantMsgId);
     } catch (streamErr) {
       if (signal.aborted) {
         throw streamErr;
@@ -765,11 +1019,18 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           }));
         }
         ctx.toolResultDedup.enableWriteReplay(preservedWriteFingerprints);
+        const retrySystemPrompt = extraSteerSkillsContexts.length > 0
+          ? buildTurnSystemPrompt(mergeCattyTurnSkillsContexts(userSkillsContext, extraSteerSkillsContexts))
+          : systemPrompt;
+        const retryPromptBudget = retrySystemPrompt === systemPrompt
+          ? initialPromptBudget
+          : computePromptBudget(retrySystemPrompt);
         const retryMessages = prepareMessagesForStream((await compactMessages(retryBaseMessages, {
           force: true,
           compressForRequestTooLargeRetry: true,
+          fixedHistoryReserve: retryPromptBudget.fixedHistoryReserve,
         })).messages);
-        await runStream(retryMessages, retryAssistantMsgId);
+        finalStreamResult = await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt, retryPromptBudget);
       } else if (
         preserveAnthropicThinkingReplay
         && isInvalidAnthropicThinkingSignatureError(streamErr)
@@ -825,11 +1086,18 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         }
         ctx.toolResultDedup.enableWriteReplay(preservedWriteFingerprints);
         const retryMessages = stripped.messages;
-        await runStream(retryMessages, retryAssistantMsgId);
+        const retrySystemPrompt = extraSteerSkillsContexts.length > 0
+          ? buildTurnSystemPrompt(mergeCattyTurnSkillsContexts(userSkillsContext, extraSteerSkillsContexts))
+          : systemPrompt;
+        const retryPromptBudget = retrySystemPrompt === systemPrompt
+          ? initialPromptBudget
+          : computePromptBudget(retrySystemPrompt);
+        finalStreamResult = await runStream(retryMessages, retryAssistantMsgId, retrySystemPrompt, retryPromptBudget);
       } else {
         throw streamErr;
       }
     }
+    return finalStreamResult?.hadTerminalError ? { hadTerminalError: true } : undefined;
   } catch (err) {
     if (context.delegated && signal.aborted) return;
     if (context.delegated) console.error('[Plugin Agent] Turn unavailable');

@@ -75,11 +75,18 @@ export interface ProcessCattyStreamInput {
     stepNumber: number;
     messages: ModelMessage[];
     runtimeContext: CattyRuntimeContext;
-  }) => Promise<{ messages: ModelMessage[]; runtimeContext?: CattyRuntimeContext } | undefined>;
+    flushPendingUi: () => void;
+  }) => Promise<{
+    messages: ModelMessage[];
+    runtimeContext?: CattyRuntimeContext;
+    nextAssistantMsgId?: string;
+  } | undefined>;
   ui: CattyStreamUiSink;
 }
 
 export interface ProcessCattyStreamResult {
+  /** 流式消费期间是否遇到未被内部重试恢复的终端 provider 错误分片 */
+  hadTerminalError?: boolean;
   usage?: {
     promptTokens?: number;
     cachedPromptTokens?: number;
@@ -182,6 +189,10 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
   const promptCache = createCattyPromptCache(systemPrompt, model.provider, endpoint);
 
   let reachedIterationLimit = false;
+  let hadTerminalError = false;
+  let activeMsgId = currentAssistantMsgId;
+  let lastAddedRole: 'assistant' | 'tool' = 'assistant';
+  let flushPendingUiHook: () => void = () => {};
   const stopAtIterationLimit = isStepCount(maxIterations);
   const result = streamText<CattyToolsBundle['tools'], CattyRuntimeContext>({
     model,
@@ -293,9 +304,14 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
           stepNumber,
           messages,
           runtimeContext: stepRuntimeContext,
+          flushPendingUi: () => flushPendingUiHook(),
         });
         if (prepared?.runtimeContext) {
           runtimeContext = prepared.runtimeContext;
+        }
+        if (prepared?.nextAssistantMsgId) {
+          activeMsgId = prepared.nextAssistantMsgId;
+          lastAddedRole = 'assistant';
         }
         return { ...prepared, messages: promptCache.prepareMessages(prepared?.messages ?? messages) };
       },
@@ -308,8 +324,6 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
     ...(reasoningProviderOptions ? { providerOptions: reasoningProviderOptions } : {}),
   });
 
-  let activeMsgId = currentAssistantMsgId;
-  let lastAddedRole: 'assistant' | 'tool' = 'assistant';
   let hadToolProgress = false;
   const reader = result.stream.getReader();
 
@@ -465,6 +479,10 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
       rafId = null;
       rafIsTimeout = false;
     }
+  };
+  flushPendingUiHook = () => {
+    cancelPendingFlush();
+    flushPending();
   };
 
   const appendToolResultToUi = (toolCallId: string, content: string, isError: boolean) => {
@@ -716,6 +734,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
           }
           cancelPendingFlush();
           flushPending();
+          hadTerminalError = true;
           ui.updateMessageById(streamSessionId, activeMsgId, msg => ({
             ...msg,
             statusText: '',
@@ -785,6 +804,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
   }
 
   return {
+    hadTerminalError,
     usage: usage ? {
       promptTokens: usage.inputTokens,
       cachedPromptTokens: usage.inputTokenDetails?.cacheReadTokens,
