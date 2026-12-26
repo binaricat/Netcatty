@@ -71,7 +71,11 @@ test('real Settings logging and Ask dialogs open, nest and dismiss correctly', a
     assert.equal((await pending).decision, 'deny');
     assert.equal(document.querySelector('[role="dialog"]'), null);
   } finally {
-    await act(async () => root.unmount()); host.shutdown(); dom.window.close();
+    await act(async () => root.unmount());
+    host.shutdown();
+    // Radix FocusScope dispatches its unmount event on a timer using jsdom's CustomEvent.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    dom.window.close();
     for (const [key, descriptor] of previous) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
   }
 });
