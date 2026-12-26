@@ -907,7 +907,13 @@ function registerPluginBridge(ipcMain, options) {
     if (!contributionService) throw new Error("Plugin contributions are unavailable");
     return contributionService.resetSetting(payload?.pluginId, payload?.settingId, payload?.scopeId);
   });
-  handle(CHANNELS.setEnvironment, async (_activeManager, payload) => {
+  ipcMain.handle(CHANNELS.setEnvironment, async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error("Untrusted plugin management sender");
+    // Window blur can publish a final theme update during quit. Do not start
+    // the host or touch its database if shutdown wins the initialization race.
+    if (manager?.shuttingDown) return null;
+    const activeManager = await resolveManager();
+    if (activeManager.shuttingDown) return null;
     if (!contributionService) throw new Error("Plugin contributions are unavailable");
     await contributionService.setEnvironment(payload ?? {});
     return null;
