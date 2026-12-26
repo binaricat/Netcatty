@@ -30,6 +30,23 @@ lookup; host/profile, authentication, jump/proxy route and forwarding checks
 remain enforced. Vault reconnects without a live pane id can select this
 capability too. Actual transport reuse rules remain unchanged.
 
+## Agent upload and download retries
+
+If a tool call loses its response, check the Transfer Center before
+resubmitting it. While a transfer is queued or running, a second call with
+the same SSH session, direction and exact local and remote path strings
+returns an in-progress error. It does not create another task. A worker
+may still be writing after the caller times out. The guard stays in place
+until that request settles. This check is in memory and does not resolve
+path aliases or coordinate separate SSH sessions.
+
+If the initial SFTP open reports a connection reset, the handler can retry
+once within the remaining open timeout on the same live SSH session.
+The retry rechecks permission and cannot initiate another dedicated login.
+If a single-channel host requires a fresh login, reconnect explicitly.
+Once a transfer has been dispatched, inspect its result or resume from a
+verified checkpoint before starting a new write.
+
 ## TERM-SSHD file semantics
 
 The tested TERM-SSHD gateway acknowledges pipelined writes but produces a

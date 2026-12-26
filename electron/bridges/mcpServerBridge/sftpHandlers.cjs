@@ -1,6 +1,56 @@
 /* eslint-disable no-undef */
 function createSftpHandlerApi(ctx) {
   with (ctx) {
+    // Reserve before queue admission. Never share a result or transfer ID
+    // between callers, even when they have access to the same SSH session.
+    const activeTransfers = new Set();
+    function guardTransfer(direction, run) {
+      return async (params, executionContext) => {
+        const key = JSON.stringify([direction, params?.sessionId, params?.localPath, params?.remotePath]);
+        if (activeTransfers.has(key)) {
+          throw new Error("An identical SFTP transfer is already in progress. Check the Transfer Center.");
+        }
+        activeTransfers.add(key);
+        const attempt = {};
+        const release = () => activeTransfers.delete(key);
+        try {
+          return await run(params, { ...executionContext, transferAttempt: attempt });
+        } finally {
+          // A worker can still be writing after the caller's wait times out.
+          if (attempt.workerRequest) attempt.workerRequest.then(release, release);
+          else release();
+        }
+      };
+    }
+
+    // Only the open is safe to replay. A failed start may already have
+    // written bytes, or even promoted the destination.
+    async function openTransferHandle(options, open, canRetry) {
+      const deadline = options.timeoutMs > 0 ? Date.now() + options.timeoutMs : Infinity;
+      options.beforeExecute?.();
+      try {
+        return await open({ timeoutMs: options.timeoutMs });
+      } catch (error) {
+        // The worker RPC serializes errors as messages without their codes.
+        const reset = error?.code === "ECONNRESET"
+          || (!error?.code && /^(?:read )?ECONNRESET$/.test(error?.message));
+        const remaining = deadline - Date.now();
+        if (!options.transferAttempt || !reset || remaining <= 0 || !canRetry()) throw error;
+        options.beforeExecute?.();
+        // Recheck after policy hooks and again at dispatch. A reconnect can
+        // replace the session under the same ID while the retry is pending.
+        options.transferAttempt.verifyRetry = () => {
+          if (!canRetry()) throw new Error("Session changed during SFTP open");
+        };
+        options.transferAttempt.verifyRetry();
+        // Never trigger a second dedicated dial (possibly interactive).
+        return open({
+          timeoutMs: Number.isFinite(remaining) ? remaining : options.timeoutMs,
+          reuseExactSessionOnly: true,
+        });
+      }
+    }
+
     function getSessionSftpEncodingStateKey(chatSessionId, sessionId) {
       if (!chatSessionId || !sessionId) return null;
       return `chat:${chatSessionId}:session:${sessionId}`;
@@ -100,12 +150,17 @@ function createSftpHandlerApi(ctx) {
 
       try {
         const manager = getWorkerManager();
-        options.beforeExecute?.();
-        pendingOpenPromise = manager.request("netcatty:sftp:openForSession", {
-          sessionId: params.sessionId,
-          encodingStateKey,
-          timeoutMs,
+        const owner = options.transferAttempt && manager.getSessionWebContentsId?.(params.sessionId);
+        const binding = options.transferAttempt && manager.getPluginSessionBinding?.(params.sessionId, owner);
+        const open = (limits) => manager.request("netcatty:sftp:openForSession", {
+          sessionId: params.sessionId, encodingStateKey, ...limits,
         }, {});
+        pendingOpenPromise = openTransferHandle(options, open, () => {
+          if (closeRequested || cancellationError || !binding || manager !== getWorkerManager()
+            || getMainSessions()?.get?.(params.sessionId)) return false;
+          const current = manager.getPluginSessionBinding(params.sessionId, owner);
+          return current && current.epoch === binding.epoch && current.generation === binding.generation;
+        });
         boundedOpenPromise = waitForWorkerSftpRequest(pendingOpenPromise, { timeoutMs, operationName });
         void pendingOpenPromise.then((lateOpened) => {
           if (!sftpId) sftpId = lateOpened?.sftpId || null;
@@ -124,7 +179,10 @@ function createSftpHandlerApi(ctx) {
           ? options.buildWorkerPayload(workerParams, sftpId)
           : { ...workerParams, sftpId, timeoutMs };
         options.beforeExecute?.();
-        const value = await requestWorkerSftp(workerChannel, workerPayload, { timeoutMs, operationName });
+        options.transferAttempt?.verifyRetry?.();
+        const request = Promise.resolve(manager.request(workerChannel, workerPayload, {}));
+        if (options.transferAttempt) options.transferAttempt.workerRequest = request;
+        const value = await waitForWorkerSftpRequest(request, { timeoutMs, operationName });
         if (cancellationError) throw cancellationError;
         return value;
       } finally {
@@ -204,13 +262,12 @@ function createSftpHandlerApi(ctx) {
           }, timeoutMs);
         }
     
-        options.beforeExecute?.();
-        const opened = await sftpBridge.openSftpForSession(null, {
-          sessionId: params.sessionId,
-          encodingStateKey,
-          abortSignal: abortController.signal,
-          timeoutMs,
+        const source = options.transferAttempt && getMainSessions()?.get(params.sessionId);
+        const open = (limits) => sftpBridge.openSftpForSession(null, {
+          sessionId: params.sessionId, encodingStateKey, abortSignal: abortController.signal, ...limits,
         });
+        const opened = await openTransferHandle(options, open, () =>
+          !abortController.signal.aborted && source && source === getMainSessions()?.get(params.sessionId));
         sftpId = opened?.sftpId;
         if (!sftpId) throw new Error("Failed to open session-backed SFTP handle");
         if (timeoutError) {
@@ -228,6 +285,7 @@ function createSftpHandlerApi(ctx) {
         };
         const value = await Promise.resolve().then(() => {
           options.beforeExecute?.();
+          options.transferAttempt?.verifyRetry?.();
           return action(payload);
         });
         if (timeoutError) {
@@ -571,8 +629,8 @@ function createSftpHandlerApi(ctx) {
       handleSftpList,
       handleSftpRead,
       handleSftpWrite,
-      handleSftpDownload,
-      handleSftpUpload,
+      handleSftpDownload: guardTransfer("download", handleSftpDownload),
+      handleSftpUpload: guardTransfer("upload", handleSftpUpload),
       handleSftpMkdir,
       handleSftpDelete,
       handleSftpRename,
