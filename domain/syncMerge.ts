@@ -79,6 +79,7 @@ interface EntityMergeOptions {
 const OPTIONAL_ENTITY_KEYS = new Set<CloudSyncPayloadEntityKey>([
   'identities',
   'proxyProfiles',
+  'vpnProfiles',
   'snippetPackages',
   'notes',
   'noteGroups',
@@ -1020,6 +1021,7 @@ export function mergeSyncPayloads(
     keys: [],
     identities: [],
     proxyProfiles: [],
+    vpnProfiles: [],
     snippets: [],
     customGroups: [],
     snippetPackages: [],
@@ -1071,6 +1073,14 @@ export function mergeSyncPayloads(
     entityArray(local, 'proxyProfiles', baseProxyProfiles),
     entityArray(remote, 'proxyProfiles', baseProxyProfiles),
     tombstones('proxyProfiles'),
+    mergeOptions,
+  );
+  const baseVpnProfiles = b.vpnProfiles ?? [];
+  const vpnProfiles = mergeEntityArrays(
+    baseVpnProfiles,
+    entityArray(local, 'vpnProfiles', baseVpnProfiles),
+    entityArray(remote, 'vpnProfiles', baseVpnProfiles),
+    tombstones('vpnProfiles'),
     mergeOptions,
   );
   const snippets = mergeEntityArrays(b.snippets ?? [], local.snippets ?? [], remote.snippets ?? [], tombstones('snippets'), mergeOptions);
@@ -1127,7 +1137,7 @@ export function mergeSyncPayloads(
 
   // Aggregate stats
   const entityResults: Pick<EntityMergeResult<unknown>, 'added' | 'deleted' | 'modified' | 'conflicts'>[] =
-    [hosts, keys, identities, proxyProfiles, snippets, monitorPanels, notes, portForwardingRules, browserBookmarks, groupConfigsResult, aiSessions];
+    [hosts, keys, identities, proxyProfiles, vpnProfiles, snippets, monitorPanels, notes, portForwardingRules, browserBookmarks, groupConfigsResult, aiSessions];
   for (const r of entityResults) {
     summary.added.local += r.added.local;
     summary.added.remote += r.added.remote;
@@ -1235,6 +1245,7 @@ export function mergeSyncPayloads(
     keys: keys.merged,
     identities: identities.merged,
     proxyProfiles: proxyProfiles.merged,
+    vpnProfiles: vpnProfiles.merged,
     snippets: snippets.merged,
     monitorPanels: monitorPanels.merged,
     customGroups,

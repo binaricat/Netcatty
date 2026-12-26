@@ -1,4 +1,5 @@
-import type { GroupConfig, Host, Identity, KnownHost, ProxyProfile, SSHKey, TerminalSettings } from "./models";
+import type { GroupConfig, Host, Identity, KnownHost, ProxyProfile, SSHKey, TerminalSettings, VpnProfile } from "./models";
+import { resolveHostVpnRuntimeConfig, type ResolvedVpnRuntimeConfig } from "./vpn";
 import { applySshAgentAuth, resolveHostAuth, resolveBridgeSshAgentAuth } from "./sshAuth";
 import { resolveHostKeepalive } from "./host";
 import { resolveHostSshConnectionTimeouts } from "./sshConnectionTimeouts";
@@ -66,6 +67,7 @@ export type RemoteDesktopTestOptions = {
   connectTimeoutMs?: number;
   handshakeTimeoutMs?: number;
   proxy?: NetcattySSHOptions["proxy"];
+  vpnConfig?: ResolvedVpnRuntimeConfig;
   jumpHosts?: NetcattyJumpHost[];
   tunnelViaHostSsh?: boolean;
   tunnelTargetHost?: string;
@@ -190,6 +192,7 @@ export type BuildHostConnectionTestOptionsInput = {
   knownHosts?: KnownHost[];
   groupConfigs?: GroupConfig[];
   proxyProfiles?: ProxyProfile[];
+  vpnProfiles?: readonly VpnProfile[];
   terminalSettings?: HostConnectionTestSettings;
   sshDebugLogEnabled?: boolean;
   sessionId: string;
@@ -227,6 +230,7 @@ const buildTestJumpHost = (
   keys: SSHKey[],
   identities: Identity[],
   settings: HostConnectionTestSettings,
+  vpnProfiles?: readonly VpnProfile[],
 ): NetcattyJumpHost => {
   const jumpAuth = resolveHostAuth({ host: chainHost, keys, identities });
   const jumpKey = jumpAuth.key;
@@ -265,6 +269,7 @@ const buildTestJumpHost = (
     proxy: hasUsableProxyConfig(chainHost.proxyConfig)
       ? resolveProxyConfigAuth(chainHost.proxyConfig, identities)
       : undefined,
+    vpnConfig: resolveHostVpnRuntimeConfig(chainHost, vpnProfiles),
     identityFilePaths: jumpIdentityFilePaths,
     ...resolveBridgeSshAgentAuth(chainHost, jumpKey, jumpAuth.authMethod),
     keepaliveInterval: hopKeepalive.interval,
@@ -299,6 +304,7 @@ export const buildHostConnectionTestPlan = (
     knownHosts,
     groupConfigs = [],
     proxyProfiles = [],
+    vpnProfiles,
     sshDebugLogEnabled,
     sessionId,
     bootEpoch,
@@ -376,9 +382,19 @@ export const buildHostConnectionTestPlan = (
   const proxyConfig = hasUsableProxyConfig(effectiveHost.proxyConfig)
     ? resolveProxyConfigAuth(effectiveHost.proxyConfig, identities)
     : undefined;
-  const jumpHosts = chainHosts.length > 0
-    ? chainHosts.map((chainHost) => buildTestJumpHost(chainHost, keys, identities, settings))
-    : undefined;
+  let vpnConfig: ResolvedVpnRuntimeConfig | undefined;
+  let jumpHosts: NetcattyJumpHost[] | undefined;
+  try {
+    vpnConfig = resolveHostVpnRuntimeConfig(effectiveHost, vpnProfiles);
+    jumpHosts = chainHosts.length > 0
+      ? chainHosts.map((chainHost) => buildTestJumpHost(chainHost, keys, identities, settings, vpnProfiles))
+      : undefined;
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 
   const targetProtocol = protocolOverride
     ?? (isRemoteDesktopProtocol(effectiveHost.protocol) ? effectiveHost.protocol : "ssh");
@@ -415,6 +431,7 @@ export const buildHostConnectionTestPlan = (
         verifyHostKeys: settings.verifyHostKeys,
         ...(sshDebugLogEnabled !== undefined ? { sshDebugLogEnabled } : {}),
         proxy: proxyConfig,
+        vpnConfig,
         jumpHosts,
         knownHosts,
         sshTcpConnectTimeoutMs: TEST_TCP_CONNECT_TIMEOUT_MS,
@@ -442,6 +459,7 @@ export const buildHostConnectionTestPlan = (
       connectTimeoutMs: TEST_TCP_CONNECT_TIMEOUT_MS,
       handshakeTimeoutMs: TEST_REMOTE_DESKTOP_HANDSHAKE_TIMEOUT_MS,
       proxy: proxyConfig,
+      vpnConfig,
       jumpHosts: spec.tunnelViaHostSsh ? undefined : jumpHosts,
       tunnelViaHostSsh: spec.tunnelViaHostSsh,
       tunnelTargetHost: spec.tunnelTargetHost,
@@ -496,6 +514,7 @@ export const buildHostConnectionTestPlan = (
     algorithmOverrides: effectiveHost.algorithms,
     charset: effectiveHost.charset,
     proxy: proxyConfig,
+    vpnConfig,
     jumpHosts,
     keepaliveInterval: keepalive.interval,
     keepaliveCountMax: keepalive.countMax,

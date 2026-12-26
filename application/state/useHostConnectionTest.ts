@@ -17,6 +17,7 @@ import {
 } from "../../domain/remoteDesktop";
 import { resolveEffectiveTerminalHost } from "../../domain/terminalHostResolution";
 import { getKnownRemoteDesktopFingerprints } from "../../components/remoteDesktop/knownRemoteDesktopCerts";
+import { getVaultSnapshot } from "./vaultSnapshotStore";
 import { getTerminalSettingsSnapshot } from "./terminalSettingsStore";
 import { useTerminalBackend } from "./useTerminalBackend";
 
@@ -249,6 +250,7 @@ export function useHostConnectionTest(input: HostConnectionTestInput) {
         knownHosts,
         groupConfigs,
         proxyProfiles,
+        vpnProfiles: getVaultSnapshot().vpnProfiles,
         terminalSettings: terminalSettings
           ? {
               keepaliveInterval: terminalSettings.keepaliveInterval,

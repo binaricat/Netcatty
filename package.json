@@ -191,6 +191,7 @@
     "streamdown": "^2.4.0",
     "tailwind-merge": "3.4.0",
     "tailwindcss": "^4.1.17",
+    "tcpip": "^0.4.1",
     "tsx": "^4.21.0",
     "turndown": "^7.2.4",
     "turndown-plugin-gfm": "^1.0.2",

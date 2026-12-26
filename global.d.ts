@@ -64,6 +64,7 @@ declare global {
     keySource?: 'generated' | 'imported' | 'reference';
     label?: string; // Display label for UI
     proxy?: NetcattyProxyConfig;
+    vpnConfig?: import("./domain/vpn").ResolvedVpnRuntimeConfig;
     identityFilePaths?: string[];
     useSshAgent?: boolean;
     agentPublicKeys?: string[];
@@ -131,6 +132,8 @@ declare global {
     env?: Record<string, string>;
     // Proxy configuration
     proxy?: NetcattyProxyConfig;
+    // Userspace VPN configuration
+    vpnConfig?: import("./domain/vpn").ResolvedVpnRuntimeConfig;
     // Jump hosts (bastion chain)
     jumpHosts?: NetcattyJumpHost[];
     // SSH-level keepalive interval in seconds (0 = disabled)

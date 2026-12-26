@@ -12,6 +12,8 @@ import { sanitizeCredentialValue } from '../../domain/credentials';
 import { resolveBridgeSshAgentAuth, resolveHostAuth } from '../../domain/sshAuth';
 import { connectionTotpFields } from '../../domain/totpConfig';
 import { hasUsableProxyConfig, resolveProxyConfigAuth } from '../../domain/proxyProfiles';
+import { resolveHostVpnRuntimeConfig } from '../../domain/vpn';
+import { getVaultSnapshot } from '../../application/state/vaultSnapshotStore';
 import {
   getRemoteDesktopBridge,
   type RemoteDesktopBridgeApi,
@@ -310,6 +312,7 @@ export function buildSshJumpHostConfigs(
       identityId: jumpHost.identityId,
       label: jumpHost.label,
       proxy: toBridgeProxy(jumpHost, identities),
+      vpnConfig: resolveHostVpnRuntimeConfig(jumpHost, getVaultSnapshot().vpnProfiles),
       identityFilePaths: jumpIdentityFilePaths,
       ...jumpAgentAuth,
       legacyAlgorithms: jumpHost.legacyAlgorithms,
@@ -363,6 +366,7 @@ export function buildCompanionSshTunnelConfig(
     hostId: host.id,
     label: host.label || host.hostname,
     proxy: toBridgeProxy(host, identities),
+    vpnConfig: resolveHostVpnRuntimeConfig(host, getVaultSnapshot().vpnProfiles),
     jumpHosts: buildSshJumpHostConfigs(chainHosts, keys, identities),
     identityFilePaths,
     ...sshAgentAuth,
@@ -443,6 +447,7 @@ export function buildRemoteDesktopStartPayload(args: {
     knownCertFingerprints,
     expectedCertFingerprint: baseFingerprints[0],
     proxy,
+    vpnConfig: resolveHostVpnRuntimeConfig(host, getVaultSnapshot().vpnProfiles),
     jumpHosts: jumpHosts.length > 0 ? jumpHosts : undefined,
     tunnelViaHostSsh: spec.tunnelViaHostSsh,
     tunnelTargetHost: spec.tunnelViaHostSsh ? spec.tunnelTargetHost : undefined,
@@ -528,6 +533,7 @@ export function buildSystemRemoteDesktopPayload(args: {
     audioEnabled: spec.rdpConfig?.audioEnabled,
     clipboardSync: protocol === 'rdp' ? spec.rdpConfig?.clipboardSync : spec.vncConfig?.clipboardSync,
     proxy,
+    vpnConfig: resolveHostVpnRuntimeConfig(host, getVaultSnapshot().vpnProfiles),
     jumpHosts: jumpHosts.length > 0 ? jumpHosts : undefined,
     tunnelViaHostSsh: spec.tunnelViaHostSsh,
     tunnelTargetHost: spec.tunnelViaHostSsh ? spec.tunnelTargetHost : undefined,

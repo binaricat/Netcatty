@@ -177,6 +177,18 @@ export const findSyncPayloadEncryptedCredentialPaths = (
     }
   });
 
+  payload.vpnProfiles?.forEach((profile, index) => {
+    if (isEncryptedCredentialPlaceholder(profile.openvpn?.ovpnContent)) {
+      issues.push(`vpnProfiles[${index}].openvpn.ovpnContent`);
+    }
+    if (isEncryptedCredentialPlaceholder(profile.openvpn?.password)) {
+      issues.push(`vpnProfiles[${index}].openvpn.password`);
+    }
+    if (isEncryptedCredentialPlaceholder(profile.openvpn?.privateKeyPassphrase)) {
+      issues.push(`vpnProfiles[${index}].openvpn.privateKeyPassphrase`);
+    }
+  });
+
   payload.groupConfigs?.forEach((config, index) => {
     if (isEncryptedCredentialPlaceholder(config.password)) {
       issues.push(`groupConfigs[${index}].password`);
@@ -237,6 +249,22 @@ export const stripSyncPayloadEncryptedCredentials = (
     return { ...profile, config: configRest };
   });
 
+  const vpnProfiles = payload.vpnProfiles?.map((profile) => {
+    const ovpn = profile.openvpn;
+    if (!ovpn) return profile;
+    const hasPoisonedContent = isEncryptedCredentialPlaceholder(ovpn.ovpnContent);
+    const hasPoisonedPassword = isEncryptedCredentialPlaceholder(ovpn.password);
+    const hasPoisonedPassphrase = isEncryptedCredentialPlaceholder(ovpn.privateKeyPassphrase);
+    if (!hasPoisonedContent && !hasPoisonedPassword && !hasPoisonedPassphrase) {
+      return profile;
+    }
+    const nextOvpn = { ...ovpn };
+    if (hasPoisonedContent) nextOvpn.ovpnContent = "";
+    if (hasPoisonedPassword) delete nextOvpn.password;
+    if (hasPoisonedPassphrase) delete nextOvpn.privateKeyPassphrase;
+    return { ...profile, openvpn: nextOvpn };
+  });
+
   const groupConfigs = payload.groupConfigs?.map((config) => {
     const next = { ...config };
     if (isEncryptedCredentialPlaceholder(next.password)) delete next.password;
@@ -254,6 +282,7 @@ export const stripSyncPayloadEncryptedCredentials = (
     keys,
     identities: identities ?? payload.identities,
     proxyProfiles: proxyProfiles ?? payload.proxyProfiles,
+    ...(vpnProfiles !== undefined ? { vpnProfiles } : {}),
     groupConfigs: groupConfigs ?? payload.groupConfigs,
   };
 };
@@ -406,6 +435,46 @@ export const healPoisonedSecretsForMerge = (
     return { ...profile, config: configRest };
   });
 
+  const preferredVpnProfiles = new Map((preferred.vpnProfiles ?? []).map((profile) => [profile.id, profile]));
+  const fallbackVpnProfiles = new Map((fallback?.vpnProfiles ?? []).map((profile) => [profile.id, profile]));
+  const vpnProfiles = poisoned.vpnProfiles?.map((profile) => {
+    const ovpn = profile.openvpn;
+    if (!ovpn) return profile;
+    const preferredProfile = preferredVpnProfiles.get(profile.id);
+    const fallbackProfile = fallbackVpnProfiles.get(profile.id);
+    const nextOvpn = { ...ovpn };
+    let changed = false;
+    if (isEncryptedCredentialPlaceholder(nextOvpn.ovpnContent)) {
+      nextOvpn.ovpnContent = healPoisonedCredential(
+        preferredProfile,
+        preferredProfile?.openvpn?.ovpnContent,
+        fallbackProfile?.openvpn?.ovpnContent,
+      ) ?? "";
+      changed = true;
+    }
+    if (isEncryptedCredentialPlaceholder(nextOvpn.password)) {
+      const healed = healPoisonedCredential(
+        preferredProfile,
+        preferredProfile?.openvpn?.password,
+        fallbackProfile?.openvpn?.password,
+      );
+      if (healed !== undefined) nextOvpn.password = healed;
+      else delete nextOvpn.password;
+      changed = true;
+    }
+    if (isEncryptedCredentialPlaceholder(nextOvpn.privateKeyPassphrase)) {
+      const healed = healPoisonedCredential(
+        preferredProfile,
+        preferredProfile?.openvpn?.privateKeyPassphrase,
+        fallbackProfile?.openvpn?.privateKeyPassphrase,
+      );
+      if (healed !== undefined) nextOvpn.privateKeyPassphrase = healed;
+      else delete nextOvpn.privateKeyPassphrase;
+      changed = true;
+    }
+    return changed ? { ...profile, openvpn: nextOvpn } : profile;
+  });
+
   const preferredGroupConfigs = new Map((preferred.groupConfigs ?? []).map((config) => [config.path, config]));
   const fallbackGroupConfigs = new Map((fallback?.groupConfigs ?? []).map((config) => [config.path, config]));
   const groupConfigs = poisoned.groupConfigs?.map((config) => {
@@ -456,6 +525,7 @@ export const healPoisonedSecretsForMerge = (
     keys,
     identities: identities ?? poisoned.identities,
     proxyProfiles: proxyProfiles ?? poisoned.proxyProfiles,
+    ...(vpnProfiles !== undefined ? { vpnProfiles } : {}),
     groupConfigs: groupConfigs ?? poisoned.groupConfigs,
   };
 };

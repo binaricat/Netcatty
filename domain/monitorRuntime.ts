@@ -10,6 +10,7 @@ export type MonitorRemoteDesktopProbeOptions = {
   hostname: string;
   port: number;
   proxy?: NetcattySSHOptions["proxy"];
+  vpnConfig?: NetcattySSHOptions["vpnConfig"];
   jumpHosts?: NetcattyJumpHost[];
   tunnelViaHostSsh?: boolean;
   tunnelTargetHost?: string;

@@ -165,3 +165,40 @@ test("GroupDetailsPanel clears directProxy when removed in ProxyPanel so parent 
     await harness.cleanup();
   }
 });
+
+test("GroupDetailsPanel persists vpnProfileId and directVpn on save", async () => {
+  const { VpnSelector } = await import("./host-details/VpnPanel");
+  const harness = await mountGroupDetails({
+    path: "corp/local",
+    protocol: "ssh",
+  });
+  try {
+    const vpnSelector = harness.root.findByType(VpnSelector);
+    await act(async () => {
+      vpnSelector.props.onChange({ vpnProfileId: "vpn-work-1", directVpn: false });
+    });
+
+    await act(async () => {
+      harness.root.findByType(AsidePanel).props.actions.props.onClick();
+    });
+
+    const saved = harness.getSaved();
+    assert.ok(saved, "onSave should be called");
+    assert.equal(saved.vpnProfileId, "vpn-work-1");
+    assert.equal(saved.directVpn, undefined);
+
+    await act(async () => {
+      harness.root.findByType(VpnSelector).props.onChange({ vpnProfileId: undefined, directVpn: true });
+    });
+    await act(async () => {
+      harness.root.findByType(AsidePanel).props.actions.props.onClick();
+    });
+
+    const savedDirect = harness.getSaved();
+    assert.ok(savedDirect, "onSave should be called for directVpn");
+    assert.equal(savedDirect.directVpn, true);
+    assert.equal(savedDirect.vpnProfileId, undefined);
+  } finally {
+    await harness.cleanup();
+  }
+});

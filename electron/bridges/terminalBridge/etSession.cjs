@@ -1232,6 +1232,9 @@ main();
      * Start an EternalTerminal session using Netcatty's bundled `et` client.
      */
     async function startEtSession(event, options) {
+      if (options?.vpnConfig) {
+        throw new Error("EternalTerminal does not support VPN connections. Use SSH or disable VPN for this host.");
+      }
       const sessionId =
         options.sessionId ||
         `et-${Date.now()}-${Math.random().toString(16).slice(2)}`;

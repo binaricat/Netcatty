@@ -21,7 +21,7 @@ const {
   extractPeerCertInfo,
   isBoringSslKeyUsageError,
 } = require("./rdpCleanPathProxy.cjs");
-const { createProxySocket } = require("./proxyUtils.cjs");
+const { createProxySocket, createVpnSocket, validateJumpChainVpnConfig } = require("./proxyUtils.cjs");
 const { openBoundedForwardOutCallback } = require("./boundedSshChannelOpen.cjs");
 
 const DEFAULT_TCP_TIMEOUT_MS = 8_000;
@@ -745,6 +745,7 @@ async function dialMonitorProbeStream(options, { sshConn, signal, sshPool, proxy
   }
 
   if (Array.isArray(options.jumpHosts) && options.jumpHosts.length > 0) {
+    validateJumpChainVpnConfig(options.jumpHosts, options.vpnConfig || null);
     const pool = sshPool || require("./sshConnectionPool.cjs");
     const lastJump = options.jumpHosts[options.jumpHosts.length - 1];
     const priorJumps = options.jumpHosts.slice(0, -1);
@@ -756,6 +757,7 @@ async function dialMonitorProbeStream(options, { sshConn, signal, sshPool, proxy
       keyId: lastJump.keyId,
       identityId: lastJump.identityId,
       proxy: lastJump.proxy || options.proxy,
+      vpnConfig: priorJumps.length === 0 ? (lastJump.vpnConfig || options.vpnConfig) : options.vpnConfig,
       jumpHosts: priorJumps,
       agentForwarding: false,
       protocol: "ssh",
@@ -789,8 +791,10 @@ async function dialMonitorProbeStream(options, { sshConn, signal, sshPool, proxy
     }
   }
 
-  if (options.proxy && options.proxy.type) {
-    const sock = await proxyDialer(options.proxy, host, port, { timeoutMs });
+  if ((options.proxy && options.proxy.type) || options.vpnConfig) {
+    const sock = (options.proxy && options.proxy.type)
+      ? await proxyDialer(options.proxy, host, port, { timeoutMs, vpnConfig: options.vpnConfig })
+      : await createVpnSocket(options.vpnConfig, host, port, { timeoutMs });
     if (signal?.aborted) {
       try { sock.destroy(); } catch { /* ignore */ }
       throw makeAbortError();

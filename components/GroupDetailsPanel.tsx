@@ -122,6 +122,8 @@ export const hasGroupSshFields = (c: Partial<GroupConfig>): boolean => {
     c.proxyProfileId ||
       c.proxyConfig ||
       c.directProxy === true ||
+      c.vpnProfileId ||
+      c.directVpn === true ||
       c.hostChain ||
       c.startupCommand ||
       c.startupCommandRunMode !== undefined,
@@ -471,6 +473,8 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
             delete next.proxyProfileId;
             delete next.proxyConfig;
             delete next.directProxy;
+            delete next.vpnProfileId;
+            delete next.directVpn;
           }
           return next;
         });
@@ -488,6 +492,8 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
             delete next.proxyProfileId;
             delete next.proxyConfig;
             delete next.directProxy;
+            delete next.vpnProfileId;
+            delete next.directVpn;
           }
           return next;
         });
@@ -504,6 +510,8 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
             delete next.proxyProfileId;
             delete next.proxyConfig;
             delete next.directProxy;
+            delete next.vpnProfileId;
+            delete next.directVpn;
           }
           return next;
         });
@@ -524,6 +532,8 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
             delete next.proxyProfileId;
             delete next.proxyConfig;
             delete next.directProxy;
+            delete next.vpnProfileId;
+            delete next.directVpn;
           }
           return next;
         });
@@ -942,6 +952,13 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
               ...(normalizedProxyConfig !== undefined && { proxyConfig: normalizedProxyConfig }),
             }
       )),
+      ...(anyProtocolEnabled && (
+        form.directVpn === true
+          ? { directVpn: true }
+          : {
+              ...(form.vpnProfileId !== undefined && { vpnProfileId: form.vpnProfileId }),
+            }
+      )),
       ...(anyRoutingProtocolEnabled && {
         ...(form.hostChain !== undefined && { hostChain: form.hostChain }),
       }),
@@ -1160,6 +1177,7 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
         {/* Protocol-specific & network sections — matches HostDetailsAdvancedSections + RemoteDesktopOptionsSection */}
         <GroupSshSettingsSection
           t={t}
+          parentGroup={parentGroup}
           activeProtocolTab={activeProtocolTab}
           isCurrentTabEnabled={isCurrentTabEnabled}
           form={form}
