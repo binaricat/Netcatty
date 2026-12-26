@@ -4,6 +4,58 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createDockerOpsApi, parseDockerContainers } = require("./dockerOps.cjs");
 
+const dockerPsCommand = `docker ps -a --format '{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"Status":{{json .Status}},"State":{{json .State}},"Ports":{{json .Ports}},"CreatedAt":{{json .CreatedAt}}}'`;
+
+for (const runtime of [undefined, "docker"]) {
+  test(`listContainers uses explicit Docker fields and parses JSON lines (runtime: ${runtime})`, async () => {
+    const calls = [];
+    const rows = [
+      {
+        ID: "abc123",
+        Names: "web",
+        Image: "nginx:latest",
+        Status: 'Up 2 hours (health: "healthy")',
+        State: "running",
+        Ports: "0.0.0.0:8080->80/tcp",
+        CreatedAt: "2026-01-01 12:00:00 +0000 UTC",
+      },
+      {
+        ID: "def456",
+        Names: "worker",
+        Image: "worker:latest",
+        Status: "Exited (0) 1 hour ago",
+        State: "exited",
+        Ports: "",
+        CreatedAt: "2026-01-01 11:00:00 +0000 UTC",
+      },
+    ];
+    const dockerOps = createDockerOpsApi({
+      execOnSession: async (_event, _sessionId, command) => {
+        calls.push(command);
+        return { success: true, stdout: rows.map((row) => JSON.stringify(row)).join("\n") + "\n", code: 0 };
+      },
+    });
+
+    const result = await dockerOps.listContainers(null, "s1", runtime);
+
+    assert.deepEqual(calls, [dockerPsCommand]);
+    assert.ok(!calls[0].includes("{{json .}}"));
+    assert.ok(!calls[0].includes(".Size"));
+    assert.deepEqual(result, {
+      success: true,
+      containers: rows.map((row) => ({
+        id: row.ID,
+        name: row.Names,
+        image: row.Image,
+        status: row.Status,
+        state: row.State,
+        ports: row.Ports,
+        createdAt: row.CreatedAt,
+      })),
+    });
+  });
+}
+
 test("listContainers uses plain docker first even when a saved session password exists", async () => {
   const calls = [];
   const dockerOps = createDockerOpsApi({
@@ -26,7 +78,7 @@ test("listContainers uses plain docker first even when a saved session password 
   assert.equal(calls.length, 1);
   assert.equal(
     calls[0].command,
-    "docker ps -a --format '{{json .}}'",
+    dockerPsCommand,
   );
   assert.equal(calls[0].execOptions, undefined);
 });
@@ -67,16 +119,16 @@ test("listContainers falls back to sudo when plain docker hits socket permission
   assert.equal(result.success, true);
   assert.equal(result.containers.length, 1);
   assert.equal(calls.length, 3);
-  assert.equal(calls[0].command, "docker ps -a --format '{{json .}}'");
+  assert.equal(calls[0].command, dockerPsCommand);
   assert.equal(calls[0].execOptions, undefined);
   assert.equal(
     calls[1].command,
-    "sudo docker ps -a --format '{{json .}}'",
+    `sudo ${dockerPsCommand}`,
   );
   assert.equal(calls[1].execOptions, undefined);
   assert.equal(
     calls[2].command,
-    "sudo -S -p '' docker ps -a --format '{{json .}}'",
+    `sudo -S -p '' ${dockerPsCommand}`,
   );
   assert.deepEqual(calls[2].execOptions, { stdin: "host-secret\n" });
 });
@@ -109,10 +161,10 @@ test("listContainers falls back to passwordless sudo when no saved password exis
   assert.equal(result.success, true);
   assert.equal(result.containers.length, 1);
   assert.equal(calls.length, 2);
-  assert.equal(calls[0].command, "docker ps -a --format '{{json .}}'");
+  assert.equal(calls[0].command, dockerPsCommand);
   assert.equal(
     calls[1].command,
-    "sudo docker ps -a --format '{{json .}}'",
+    `sudo ${dockerPsCommand}`,
   );
   assert.equal(calls[1].execOptions, undefined);
 });
@@ -142,7 +194,7 @@ test("listContainers does not retry with transport auth passwords that were not 
   assert.equal(calls.length, 2);
   assert.equal(
     calls[1].command,
-    "sudo docker ps -a --format '{{json .}}'",
+    `sudo ${dockerPsCommand}`,
   );
   assert.equal(calls[1].execOptions, undefined);
 });
@@ -187,7 +239,7 @@ test("listContainers retries with explicit sudo autofill password on mosh or et 
   assert.equal(calls.length, 3);
   assert.equal(
     calls[2].command,
-    "sudo -S -p '' docker ps -a --format '{{json .}}'",
+    `sudo -S -p '' ${dockerPsCommand}`,
   );
   assert.deepEqual(calls[2].execOptions, { stdin: "saved-secret\n" });
 });
@@ -262,6 +314,27 @@ test("listContainers runs podman and retries sudo only for the podman socket", a
   assert.equal(result.containers[0].name, "web");
   assert.equal(calls[0].command, "podman ps -a --format '{{json .}}'");
   assert.equal(calls[1].command, "sudo podman ps -a --format '{{json .}}'");
+});
+
+test("listContainers keeps nerdctl's full JSON format", async () => {
+  const calls = [];
+  const dockerOps = createDockerOpsApi({
+    execOnSession: async (_event, _sessionId, command) => {
+      calls.push(command);
+      return {
+        success: true,
+        stdout: '{"ID":"abc123","Names":"web","Image":"nginx","State":"running","Ports":"80/tcp"}\n',
+        code: 0,
+      };
+    },
+  });
+
+  const result = await dockerOps.listContainers(null, "s1", "nerdctl");
+
+  assert.deepEqual(calls, ["nerdctl ps -a --format '{{json .}}'"]);
+  assert.equal(result.success, true);
+  assert.equal(result.containers[0].name, "web");
+  assert.equal(result.containers[0].ports, "80/tcp");
 });
 
 test("listImages reads Podman's JSON array and Docker's JSON lines", async () => {

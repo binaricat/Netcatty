@@ -399,7 +399,11 @@ function createDockerOpsApi({ execOnSession, getSession }) {
   }
 
   async function listContainers(event, sessionId, runtime) {
-    const result = await runDocker(event, sessionId, "ps -a --format '{{json .}}'", 12000, runtime);
+    // Docker's {{json .}} requests an expensive writable-layer size scan.
+    const format = normalizeContainerRuntime(runtime) === "docker"
+      ? '{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"Status":{{json .Status}},"State":{{json .State}},"Ports":{{json .Ports}},"CreatedAt":{{json .CreatedAt}}}'
+      : "{{json .}}";
+    const result = await runDocker(event, sessionId, `ps -a --format ${shQuote(format)}`, 12000, runtime);
     if (!result.success) return failurePayload(result);
     return { success: true, containers: parseDockerContainers(result.stdout) };
   }
