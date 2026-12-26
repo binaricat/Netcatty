@@ -93,6 +93,29 @@ const s3Upload = handlers.get("netcatty:cloudSync:s3:upload");
 const s3Download = handlers.get("netcatty:cloudSync:s3:download");
 const s3Delete = handlers.get("netcatty:cloudSync:s3:delete");
 
+for (const operation of ["shardExists", "putShard", "getShard"]) {
+  for (const status of [200, 400]) {
+    test(`S3 ${operation} releases its client once after HTTP ${status}`, async (t) => {
+      const spy = installS3ClientSpy(t);
+      const { config } = await startMockS3Server(t, (req, res) => {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(status);
+          if (status === 400) res.end(xmlError("InvalidRequest", "bad shard request"));
+          else res.end(operation === "getShard" ? JSON.stringify(sampleSyncedFile) : "");
+        });
+      });
+      const request = handlers.get(`netcatty:cloudSync:s3:${operation}`)(null, {
+        config, hash: "a".repeat(64), syncedFile: sampleSyncedFile,
+      });
+      if (status === 400) await assert.rejects(request);
+      else if (operation === "getShard") assert.deepEqual(await request, { syncedFile: sampleSyncedFile });
+      else assert.deepEqual(await request, operation === "shardExists" ? { exists: true } : { ok: true });
+      spy.assertSingleClientDestroyedOnce();
+    });
+  }
+}
+
 test("S3 initialize destroys client once on success", async (t) => {
   const spy = installS3ClientSpy(t);
   const { config } = await startMockS3Server(t, (req, res) => {

@@ -3,6 +3,7 @@
 
 import { version as appVersion } from '../../../package.json';
 import { EncryptionService } from '../EncryptionService';
+import { hydrateShardedSyncPayload } from './shardedAiSessionSync';
 import { mergeSyncPayloads } from '../../../domain/syncMerge';
 import { stripSyncPayloadEncryptedCredentials, healPoisonedSecretsForMerge } from '../../../domain/credentials';
 import { summarizeSyncChanges, withSyncReliabilityMeta } from '../../../domain/syncReliability';
@@ -708,10 +709,19 @@ export async function downloadFromProviderImpl(this: any,provider: CloudProvider
         return null;
       }
 
-      // Decrypt
+      // Decrypt and hydrate any content-addressed AI session shards
       let payload: SyncPayload;
       try {
-        payload = await EncryptionService.decryptPayload(remoteFile, this.masterPassword);
+        const syncSecurityGeneration = getSyncSecurityGeneration(this);
+        const rawPayload = await EncryptionService.decryptPayload(remoteFile, this.masterPassword);
+        assertSyncSecurityGeneration(this, syncSecurityGeneration);
+        const hydrated = await hydrateShardedSyncPayload({
+          adapter,
+          payload: rawPayload,
+          masterPassword: this.masterPassword,
+          assertSecurityGeneration: () => assertSyncSecurityGeneration(this, syncSecurityGeneration),
+        });
+        payload = hydrated.payload;
       } catch (decryptError) {
         throw new Error(`Decryption failed (master password may differ between devices): ${decryptError instanceof Error ? decryptError.message : String(decryptError)}`);
       }

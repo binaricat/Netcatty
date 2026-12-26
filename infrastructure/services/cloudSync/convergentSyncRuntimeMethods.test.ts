@@ -294,6 +294,40 @@ for (const overrideShrink of [false, true]) {
   });
 }
 
+test('edited chat repairs a lost shard only from a hash-matching verified provider baseline', async () => {
+  const original = { ...payload('base'), aiSessions: [chatSession(['original'])] };
+  const state = createConvergentSyncStateFromPayload(original, 'seed', NOW);
+  const s3 = adapter(null);
+  const shards = new Map<string, SyncedFile>();
+  s3.shardExists = async key => shards.has(key);
+  s3.putShard = async (key, file) => { shards.set(key, file); };
+  s3.getShard = async key => shards.get(key) ?? null;
+  const baselines: Partial<Record<CloudProvider, ConvergentProviderBaselineV2>> = {};
+  const subject = manager(state, { s3 }, baselines);
+  const run = (data: SyncPayload) => syncConvergentProvidersUnlockedImpl.call(subject, data, {
+    now: () => NOW + 10, maxRounds: 1, jitter: async () => {}, applyPayload: applyAndCommit,
+  });
+  const seed = await run(original);
+  assert.equal(seed.get('s3')?.success, true, seed.get('s3')?.error);
+  assert.equal(shards.size, 1);
+  const verified = baselines.s3!;
+  const manifest = s3.remote;
+  shards.clear();
+  const edited = { ...original, aiSessions: [chatSession(['original', 'edit'], NOW + 1)] };
+  baselines.s3 = { ...verified, materializedPayload: edited };
+  assert.equal((await run(edited)).get('s3')?.success, false);
+  assert.equal(s3.remote, manifest);
+  assert.equal(shards.size, 0);
+
+  subject.state.providers.s3.status = 'connected';
+  baselines.s3 = verified;
+  const repaired = await run(edited);
+  assert.equal(repaired.get('s3')?.success, true, repaired.get('s3')?.error);
+  assert.equal(shards.size, 1);
+  assert.notEqual(s3.remote, manifest);
+  assert.deepEqual(baselines.s3?.materializedPayload.aiSessions?.[0].messages.map(m => m.id), ['original', 'edit']);
+});
+
 test('chat-only convergent changes merge both transcripts, apply them, and remain idle afterwards', async () => {
   const encryption = installEncryptionDouble();
   try {

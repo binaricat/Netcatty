@@ -31,12 +31,19 @@ import { mergeAiSessionLists, mergeSyncPayloads } from '../../../domain/syncMerg
 import { detectSuspiciousShrink } from '../../../domain/syncGuards';
 import { EncryptionService } from '../EncryptionService';
 import type { CloudAdapter } from '../adapters';
+import {
+  hydrateShardedSyncPayload,
+  prepareShardedSyncPayload,
+  supportsShardStorage,
+} from './shardedAiSessionSync';
 
 const CONVERGENT_SYNC_LOCK = 'netcatty-convergent-sync-v2';
 const MAX_VERIFY_ROUNDS = 3;
 const MAX_JITTER_MS = 180;
 
 interface ProviderRuntime {
+  /** Hash-checked hydration candidates only, never treated as local edits. */
+  baselineSessions?: SyncPayload['aiSessions'];
   provider: CloudProvider;
   adapter: CloudAdapter;
   latestRemote: SyncedFile | null;
@@ -101,10 +108,20 @@ function syntheticLegacyDeviceId(provider: CloudProvider, file: SyncedFile): str
 async function decodeRemote(
   manager: any,
   provider: CloudProvider,
+  adapter: CloudAdapter,
   file: SyncedFile,
   syncSecurityGeneration?: number,
+  localSessions?: SyncPayload['aiSessions'],
 ): Promise<DecodedRemote> {
-  const payload = await EncryptionService.decryptPayload(file, manager.masterPassword);
+  const rawPayload = await EncryptionService.decryptPayload(file, manager.masterPassword);
+  assertSyncSecurityGeneration(manager, syncSecurityGeneration);
+  const { payload } = await hydrateShardedSyncPayload({
+    adapter,
+    payload: rawPayload,
+    masterPassword: manager.masterPassword,
+    localSessions,
+    assertSecurityGeneration: () => assertSyncSecurityGeneration(manager, syncSecurityGeneration),
+  });
   assertSyncSecurityGeneration(manager, syncSecurityGeneration);
   const state = validateConvergentSyncPayload(file.meta, payload);
   if (state) return { payload, state, file };
@@ -237,6 +254,7 @@ async function downloadProviderState(
   manager: any,
   runtime: ProviderRuntime,
   syncSecurityGeneration?: number,
+  localSessions?: SyncPayload['aiSessions'],
 ): Promise<DecodedRemote | null> {
   const file = await runtime.adapter.download({
     signal: manager.activeSyncAbortSignal,
@@ -247,7 +265,16 @@ async function downloadProviderState(
     runtime.latestRemotePayload = undefined;
     return null;
   }
-  const decoded = await decodeRemote(manager, runtime.provider, file, syncSecurityGeneration);
+  const decoded = await decodeRemote(
+    manager,
+    runtime.provider,
+    runtime.adapter,
+    file,
+    syncSecurityGeneration,
+    file.meta.syncSchemaVersion === 3 && runtime.baselineSessions?.length
+      ? [...runtime.baselineSessions, ...(localSessions ?? [])]
+      : localSessions,
+  );
   runtime.latestRemotePayload = decoded.payload;
   return decoded;
 }
@@ -313,6 +340,8 @@ async function runInitialDownloads(
   providers: CloudProvider[],
   syncSecurityGeneration?: number,
   announce = true,
+  localSessions?: SyncPayload['aiSessions'],
+  baselines?: ReadonlyMap<CloudProvider, SyncPayload>,
 ): Promise<ProviderRuntime[]> {
   return Promise.all(providers.map(async (provider): Promise<ProviderRuntime> => {
     if (announce) {
@@ -322,9 +351,17 @@ async function runInitialDownloads(
     try {
       const adapter = await manager.getConnectedAdapter(provider) as CloudAdapter;
       assertSyncSecurityGeneration(manager, syncSecurityGeneration);
-      const runtime: ProviderRuntime = { provider, adapter, latestRemote: null };
+      const runtime: ProviderRuntime = {
+        provider, adapter, latestRemote: null,
+        baselineSessions: baselines?.get(provider)?.aiSessions,
+      };
       try {
-        const decoded = await downloadProviderState(manager, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(
+          manager,
+          runtime,
+          syncSecurityGeneration,
+          localSessions,
+        );
         if (decoded) {
           runtime.verifiedState = decoded.state;
           runtime.verifiedPayload = decoded.payload;
@@ -477,7 +514,37 @@ export async function syncConvergentProvidersUnlockedImpl(
     }
   }
 
-  const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration);
+  // Capture pre-cycle sidecar baselines per provider (never union across
+  // providers). Cross-provider union invents a shared base that can treat one
+  // provider's empty remote as deleting another provider's retained settings.
+  const cycleBaseByProvider = new Map<CloudProvider, NonNullable<SyncPayload['pluginSidecars']>['entries']>();
+  const cyclePayloadBaseByProvider = new Map<CloudProvider, SyncPayload>();
+  if (typeof this.loadConvergentProviderBaseline === 'function') {
+    for (const provider of providers) {
+      assertSyncSecurityGeneration(this, syncSecurityGeneration);
+      try {
+        const baseline = await this.loadConvergentProviderBaseline(provider) as {
+          materializedPayload?: SyncPayload;
+        } | null;
+        if (baseline?.materializedPayload) cyclePayloadBaseByProvider.set(provider, baseline.materializedPayload);
+        const baseBundle = baseline?.materializedPayload?.pluginSidecars;
+        if (!baseBundle || !Array.isArray(baseBundle.entries)) continue;
+        cycleBaseByProvider.set(provider, baseBundle.entries);
+      } catch {
+        // First cycle or missing baseline is fine.
+      }
+    }
+  }
+
+  assertSyncSecurityGeneration(this, syncSecurityGeneration);
+  const runtimes = await runInitialDownloads(
+    this,
+    providers,
+    syncSecurityGeneration,
+    true,
+    inputPayload.aiSessions,
+    cyclePayloadBaseByProvider,
+  );
   // Adapter acquisition failures are terminal for this cycle. Download,
   // decrypt, and verification failures remain retryable in later rounds.
   const usable = runtimes.filter((runtime) => Boolean(runtime.adapter));
@@ -512,27 +579,6 @@ export async function syncConvergentProvidersUnlockedImpl(
   };
   if (preparedLocal.preservedSurvivors) await applyPreservedSurvivors(canonical);
 
-  // Capture pre-cycle sidecar baselines per provider (never union across
-  // providers). Cross-provider union invents a shared base that can treat one
-  // provider's empty remote as deleting another provider's retained settings.
-  const cycleBaseByProvider = new Map<CloudProvider, NonNullable<SyncPayload['pluginSidecars']>['entries']>();
-  const cyclePayloadBaseByProvider = new Map<CloudProvider, SyncPayload>();
-  if (typeof this.loadConvergentProviderBaseline === 'function') {
-    for (const runtime of usable) {
-      try {
-        const baseline = await this.loadConvergentProviderBaseline(runtime.provider) as {
-          materializedPayload?: SyncPayload;
-        } | null;
-        if (baseline?.materializedPayload) cyclePayloadBaseByProvider.set(runtime.provider, baseline.materializedPayload);
-        const baseBundle = baseline?.materializedPayload?.pluginSidecars;
-        if (!baseBundle || !Array.isArray(baseBundle.entries)) continue;
-        cycleBaseByProvider.set(runtime.provider, baseBundle.entries);
-      } catch {
-        // First cycle or missing baseline is fine.
-      }
-    }
-  }
-
   let chatShrinkForced = false;
   const blockChatShrink = (aiSessions: SyncPayload['aiSessions'], remotes: ProviderRuntime[]): boolean => {
     if (aiSessions === undefined || strategy === 'preferCloud' || isPreserveDeletionsStrategy(strategy)) return false;
@@ -564,12 +610,37 @@ export async function syncConvergentProvidersUnlockedImpl(
     return true;
   };
 
+  const collectKnownSessions = (
+    baseSessions: SyncPayload['aiSessions'],
+    remotes: ProviderRuntime[],
+  ): SyncPayload['aiSessions'] => {
+    const collected: NonNullable<SyncPayload['aiSessions']> = [];
+    if (Array.isArray(baseSessions)) collected.push(...baseSessions);
+    for (const runtime of remotes) {
+      if (Array.isArray(runtime.latestRemotePayload?.aiSessions)) {
+        collected.push(...runtime.latestRemotePayload.aiSessions);
+      }
+      if (Array.isArray(runtime.verifiedPayload?.aiSessions)) {
+        collected.push(...runtime.verifiedPayload.aiSessions);
+      }
+    }
+    return collected.length > 0 ? collected : baseSessions;
+  };
+
   for (let round = 0; round < maxRounds && usable.length > 0; round += 1) {
     if (round > 0) await jitter(round);
 
+    // Reuse sessions already hydrated in runInitialDownloads or earlier rounds
+    // so preflight never downloads or decrypts the same immutable shard twice.
+    const preflightKnownSessions = collectKnownSessions(inputPayload.aiSessions, usable);
     const preflight = await Promise.all(usable.map(async (runtime) => {
       try {
-        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(
+          this,
+          runtime,
+          syncSecurityGeneration,
+          preflightKnownSessions,
+        );
         runtime.error = undefined;
         return decoded;
       } catch (error) {
@@ -597,7 +668,7 @@ export async function syncConvergentProvidersUnlockedImpl(
       const decoded = preflight[index];
       if (
         !decoded
-        || decoded.file.meta.syncSchemaVersion !== 2
+        || (decoded.file.meta.syncSchemaVersion !== 2 && decoded.file.meta.syncSchemaVersion !== 3)
         || !versionVectorDominates(decoded.state.vector, expected.vector)
       ) return;
       try {
@@ -699,12 +770,52 @@ export async function syncConvergentProvidersUnlockedImpl(
     await Promise.all(usable.map(async (runtime) => {
       // Upload when CRDT preflight missed OR sidecars diverge for this provider.
       if (runtime.error) return;
-      if (preflightVerified.has(runtime.provider) && !providerSidecarMismatch(runtime) && !providerChatMismatch(runtime)) return;
+      const preflightDecoded = preflightVerified.get(runtime.provider);
+      if (preflightDecoded && !providerSidecarMismatch(runtime) && !providerChatMismatch(runtime)) {
+        // Even on a v3 sharded no-op (where hydration succeeded from local
+        // cache), reconcile remote shard existence and self-heal any externally
+        // deleted shard before accepting the no-op.
+        if (
+          preflightDecoded.file.meta.syncSchemaVersion === 3
+          && supportsShardStorage(runtime.adapter)
+          && Array.isArray(aiSessions)
+          && aiSessions.length > 0
+        ) {
+          try {
+            await prepareShardedSyncPayload({
+              adapter: runtime.adapter,
+              payload: { ...inputPayload, aiSessions },
+              masterPassword: this.masterPassword,
+              deviceId: this.state.deviceId,
+              deviceName: this.state.deviceName,
+              appVersion,
+              assertSecurityGeneration: () => assertSyncSecurityGeneration(this, syncSecurityGeneration),
+            });
+          } catch (error) {
+            preflightVerified.delete(runtime.provider);
+            runtime.verifiedState = undefined;
+            runtime.verifiedPayload = undefined;
+            runtime.verifiedFile = undefined;
+            runtime.error = errorMessage(error);
+          }
+        }
+        return;
+      }
       if (!outgoingPayload) return;
       try {
         const remoteVersion = runtime.latestRemote?.meta.version ?? this.state.localVersion;
+        const { outgoingPayload: wirePayload } = await prepareShardedSyncPayload({
+          adapter: runtime.adapter,
+          payload: outgoingPayload!,
+          masterPassword: this.masterPassword,
+          deviceId: this.state.deviceId,
+          deviceName: this.state.deviceName,
+          appVersion,
+          assertSecurityGeneration: () => assertSyncSecurityGeneration(this, syncSecurityGeneration),
+        });
+        assertSyncSecurityGeneration(this, syncSecurityGeneration);
         const file = await EncryptionService.encryptPayload(
-          outgoingPayload!,
+          wirePayload,
           this.masterPassword,
           this.state.deviceId,
           this.state.deviceName,
@@ -728,12 +839,18 @@ export async function syncConvergentProvidersUnlockedImpl(
       }
     }));
 
+    const verifyKnownSessions = collectKnownSessions(aiSessions, usable);
     const verified = await Promise.all(usable.map(async (runtime) => {
       if (runtime.error) return null;
       const preflightDecoded = preflightVerified.get(runtime.provider);
       if (preflightDecoded) return preflightDecoded;
       try {
-        const decoded = await downloadProviderState(this, runtime, syncSecurityGeneration);
+        const decoded = await downloadProviderState(
+          this,
+          runtime,
+          syncSecurityGeneration,
+          verifyKnownSessions,
+        );
         if (!decoded) throw new Error('Provider returned no file after upload');
         if (!versionVectorDominates(decoded.state.vector, expected.vector)) {
           throw new Error('Remote verification did not retain the expected convergent state');
@@ -1117,7 +1234,13 @@ export async function downgradeConvergentSyncImpl(
     const results = new Map<CloudProvider, SyncResult>();
     this.state.syncState = 'SYNCING';
     this.state.lastError = null;
-    const runtimes = await runInitialDownloads(this, providers, syncSecurityGeneration);
+    const runtimes = await runInitialDownloads(
+      this,
+      providers,
+      syncSecurityGeneration,
+      true,
+      localPayload.aiSessions,
+    );
     const failedPreflight = runtimes.find((runtime) => runtime.error || !runtime.adapter);
     if (failedPreflight) {
       const message = `Downgrade preflight failed for ${failedPreflight.provider}: ${failedPreflight.error ?? 'provider adapter unavailable'}`;
@@ -1271,6 +1394,9 @@ export async function downgradeConvergentSyncImpl(
         assertSyncSecurityGeneration(this, syncSecurityGeneration);
         if (validateConvergentSyncPayload(verifiedFile.meta, verifiedPayload) !== null) {
           throw new Error('Provider still contains convergent metadata after downgrade');
+        }
+        if (verifiedPayload.aiSessionShards) {
+          throw new Error('Provider still contains sharded AI session manifest after downgrade');
         }
         if (!cloudSyncPayloadsEqual(outgoing, verifiedPayload)) {
           throw new Error('Provider payload changed while verifying downgrade');

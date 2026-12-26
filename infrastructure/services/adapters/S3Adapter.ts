@@ -99,6 +99,31 @@ export class S3Adapter {
     await bridge.cloudSyncS3Delete(this.config);
   }
 
+  async shardExists(hash: string): Promise<boolean> {
+    if (!this.config) throw new Error('Missing S3 config');
+    const bridge = netcattyBridge.get();
+    if (!bridge?.cloudSyncS3ShardExists) return false;
+    const res = await bridge.cloudSyncS3ShardExists(this.config, hash);
+    return Boolean(res?.exists);
+  }
+
+  async putShard(hash: string, syncedFile: SyncedFile): Promise<void> {
+    if (!this.config) throw new Error('Missing S3 config');
+    const bridge = netcattyBridge.get();
+    if (!bridge?.cloudSyncS3PutShard) {
+      throw new Error('S3 shard sync requires the Netcatty desktop sync bridge');
+    }
+    await bridge.cloudSyncS3PutShard(this.config, hash, syncedFile);
+  }
+
+  async getShard(hash: string): Promise<SyncedFile | null> {
+    if (!this.config) throw new Error('Missing S3 config');
+    const bridge = netcattyBridge.get();
+    if (!bridge?.cloudSyncS3GetShard) return null;
+    const res = await bridge.cloudSyncS3GetShard(this.config, hash);
+    return (res?.syncedFile ?? null) as SyncedFile | null;
+  }
+
   getTokens(): OAuthTokens | null {
     return null;
   }
