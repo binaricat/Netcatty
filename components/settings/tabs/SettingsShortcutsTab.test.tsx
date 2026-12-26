@@ -3,8 +3,14 @@ import test, { type TestContext } from "node:test";
 import React from "react";
 import { DEFAULT_KEY_BINDINGS } from "../../../domain/models/keyBindings";
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment } from "../../test-support/renderReactDom";
+import { SettingsFocusProvider, useSettingsFocus } from "../SettingsFocusContext";
 
-async function setup(t: TestContext, label: string) {
+function FocusTarget() {
+  const { request } = useSettingsFocus();
+  return <output>{request && `${request.tab}/${request.anchorId}`}</output>;
+}
+
+async function renderShortcuts(t: TestContext) {
   const env = installDomEnvironment();
   const previous = new Map<string, PropertyDescriptor | undefined>();
   const globals = {
@@ -31,14 +37,36 @@ async function setup(t: TestContext, label: string) {
     env.cleanup();
   });
   const updates: string[][] = [];
-  await renderer.render(<I18nProvider locale="en"><Tabs value="shortcuts"><SettingsShortcutsTab
-    hotkeyScheme="pc" setHotkeyScheme={() => {}}
-    shellOnlyTabNumberShortcuts={false} setShellOnlyTabNumberShortcuts={() => {}}
-    showTabNumberBadges={true} setShowTabNumberBadges={() => {}}
-    disableTerminalFontZoom={false} setDisableTerminalFontZoom={() => {}}
-    keyBindings={DEFAULT_KEY_BINDINGS} resetAllKeyBindings={() => {}}
-    updateKeyBinding={(...args) => { updates.push(args); }}
-  /></Tabs></I18nProvider>);
+  await renderer.render(
+    <SettingsFocusProvider>
+      <FocusTarget />
+      <I18nProvider locale="en">
+        <Tabs value="shortcuts">
+          <SettingsShortcutsTab
+            hotkeyScheme="pc" setHotkeyScheme={() => {}}
+            shellOnlyTabNumberShortcuts={false} setShellOnlyTabNumberShortcuts={() => {}}
+            showTabNumberBadges={true} setShowTabNumberBadges={() => {}}
+            disableTerminalFontZoom={false} setDisableTerminalFontZoom={() => {}}
+            keyBindings={DEFAULT_KEY_BINDINGS} resetAllKeyBindings={() => {}}
+            updateKeyBinding={(...args) => { updates.push(args); }}
+          />
+        </Tabs>
+      </I18nProvider>
+    </SettingsFocusProvider>,
+  );
+  return { env, updates };
+}
+
+test("the global hotkey button opens the window shortcut in System settings", async (t) => {
+  const { env } = await renderShortcuts(t);
+  const button = [...env.document.querySelectorAll("button")].find((el) => el.textContent === "Global Hotkey");
+  assert.ok(button, "Global Hotkey button is missing");
+  await dispatchDomEvent(button, new env.window.MouseEvent("click", { bubbles: true }));
+  assert.equal(env.document.querySelector("output")?.textContent, "system/system-global-hotkey-toggle");
+});
+
+async function setup(t: TestContext, label: string) {
+  const { env, updates } = await renderShortcuts(t);
   const row = [...env.document.querySelectorAll("span")].find((span) => span.textContent === label)?.parentElement;
   const button = row?.querySelector("button");
   assert.ok(button);
