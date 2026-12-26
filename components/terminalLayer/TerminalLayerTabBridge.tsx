@@ -542,6 +542,7 @@ export function TerminalLayerTabBridge({ stableRef }: { stableRef: StableRef }) 
     setSidePanelHeight: s.setSidePanelHeight,
     handleSnippetClickForFocusedSession: s.handleSnippetClickForFocusedSession,
     handleSnippetFromPanel: s.handleSnippetFromPanel,
+    sendCommandSnippetToSession: s.sendCommandSnippetToSession,
     handleRunScriptFromPanel: s.handleRunScriptFromPanel,
     handleRunScriptOnWorkspace: s.handleRunScriptOnWorkspace,
     handleStartRecordingFromPanel: s.handleStartRecordingFromPanel,

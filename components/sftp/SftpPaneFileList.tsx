@@ -20,6 +20,8 @@ import { buildSftpColumnTemplate, isNavigableDirectory, isSftpColumnMenuKey } fr
 import { isKnownBinaryFile } from "../../lib/sftpFileUtils";
 import { isExtractableArchive } from "../../domain/sftpArchive";
 import { SftpFileRow } from "./SftpFileRow";
+import { SftpSnippetMenuItems } from "./SftpSnippetMenuItems";
+import type { SftpSnippetMenu } from "../../domain/sftpSnippetMenu";
 import type { SftpListDensity } from "../../domain/sftpListDensity";
 import { SftpColumnMenuItems } from "./SftpColumnMenuItems";
 import { getSftpVirtualListScrollTop } from "../../domain/sftpVirtualList";
@@ -78,6 +80,7 @@ interface SftpPaneFileListProps {
   onUploadExternalFolder?: (targetPath?: string) => Promise<void> | void;
   onInsertPathToTerminal?: (path: string) => void;
   onCdInTerminal?: (dirPath: string) => void;
+  snippetMenu?: SftpSnippetMenu;
   // Whether this pane is rendering a local filesystem. Upload menu items only
   // make sense for remote (SFTP) panes, so they are suppressed when isLocal.
   isLocal?: boolean;
@@ -174,6 +177,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
   onUploadExternalFolder,
   onInsertPathToTerminal,
   onCdInTerminal,
+  snippetMenu,
   isLocal = false,
   openRenameDialog,
   openDeleteConfirm,
@@ -470,6 +474,20 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
                 {t("sftp.context.cdInTerminal")}
               </ContextMenuItem>
             )}
+            <SftpSnippetMenuItems
+              menu={snippetMenu}
+              label={t("sftp.context.scripts")}
+              getTarget={() => {
+                const selected = selectedFilesRef.current;
+                const names = selected.has(entry.name) ? Array.from(selected) : [entry.name];
+                return {
+                  path: joinPath(pane.connection.currentPath, entry.name),
+                  paths: names.filter((name) => name !== "..").map((name) =>
+                    joinPath(pane.connection.currentPath, name),
+                  ),
+                };
+              }}
+            />
             <ContextMenuSeparator />
             {(() => {
               const sourceParent = getParentPath(joinPath(pane.connection?.currentPath ?? "", entry.name));
@@ -586,6 +604,7 @@ export const SftpPaneFileList: React.FC<SftpPaneFileListProps> = React.memo(({
       onUploadExternalFolder,
       onInsertPathToTerminal,
       onCdInTerminal,
+      snippetMenu,
       uploadEnabled,
       folderUploadEnabled,
       openDeleteConfirm,

@@ -353,3 +353,15 @@ test("snippet import resolves all-hosts scope against dynamic groups", () => {
   assert.equal(merged.snippets[1].targetsAllHosts, undefined);
   assert.deepEqual(merged.snippets[1].targetGroups, undefined);
 });
+
+test("the SFTP menu opt-in survives an export and import round trip", () => {
+  const payload = buildSnippetExportPayload({
+    snippets: [
+      { id: "a", label: "Unzip", command: "unzip {{name}}", showInSftpMenu: true },
+      { id: "b", label: "Uptime", command: "uptime" },
+    ],
+    snippetPackages: [],
+  });
+  const parsed = parseSnippetImportPayload(JSON.stringify(payload));
+  assert.deepEqual(parsed.snippets.map((item) => item.showInSftpMenu), [true, undefined]);
+});

@@ -324,7 +324,31 @@ const POSIX_IDENTIFIER_CHAR_RE = /[A-Za-z0-9_]/;
 const POSIX_LET_COMMAND_RE = /^\s*let(?:\s+|$)/;
 const POSIX_DOUBLE_BRACKET_ARITH_OP_RE = /(?:^|\s)-(?:eq|ne|lt|le|gt|ge)\s+\S*$/;
 
-function isPosixDraftSafeForPathInsertion(draft: string): boolean {
+/** Index of the last character of the comment that starts at `start`. */
+function commentEnd(text: string, start: number): number {
+  const length = text.slice(start).search(/[\r\n]/);
+  return length < 0 ? text.length : start + length - 1;
+}
+
+/** Whether an unquoted `#` starts a comment in POSIX shells and fish. */
+function unixCommentStart(text: string, index: number): "yes" | "no" | "unclear" {
+  let previous = index - 1;
+  while (previous >= 0) {
+    let backslashes = 0;
+    while (text[previous - 1 - backslashes] === "\\") backslashes += 1;
+    if (backslashes % 2 === 0) {
+      // `(a)#b` is a comment, but `$(a)#b` is one word.
+      if (text[previous] === ")") return "unclear";
+      return /[\s;|&(<>]/.test(text[previous]) ? "yes" : "no";
+    }
+    if (text[previous] !== "\n") return "no";
+    // An escaped newline joins the lines, so look at what came before it.
+    previous -= 2;
+  }
+  return "yes";
+}
+
+function isPosixDraftSafeForPathInsertion(draft: string, skipComments = false): boolean {
   type Frame =
     | { kind: "single" }
     | { kind: "ansiSingle" }
@@ -607,6 +631,14 @@ function isPosixDraftSafeForPathInsertion(draft: string): boolean {
     }
 
     // Outside quotes (top === undefined, "cmdsubst", or "doubleBracket")
+    if (skipComments && ch === "#") {
+      const comment = unixCommentStart(draft, i);
+      if (comment === "unclear") return false;
+      if (comment === "yes") {
+        i = commentEnd(draft, i);
+        continue;
+      }
+    }
     if (ch === "\\") {
       if (i + 1 >= draft.length) return false;
       i += 1;
@@ -744,7 +776,7 @@ function isPosixDraftSafeForPathInsertion(draft: string): boolean {
   return true;
 }
 
-function isFishDraftSafeForPathInsertion(draft: string): boolean {
+function isFishDraftSafeForPathInsertion(draft: string, skipComments = false): boolean {
   let mode: "none" | "single" | "double" = "none";
 
   for (let i = 0; i < draft.length; i += 1) {
@@ -755,6 +787,14 @@ function isFishDraftSafeForPathInsertion(draft: string): boolean {
       continue;
     }
     if (mode === "none") {
+      if (skipComments && ch === "#") {
+        const comment = unixCommentStart(draft, i);
+        if (comment === "unclear") return false;
+        if (comment === "yes") {
+          i = commentEnd(draft, i);
+          continue;
+        }
+      }
       if (ch === "$" && i === draft.length - 1) return false;
       if (ch === "'") mode = "single";
       else if (ch === '"') mode = "double";
@@ -768,7 +808,7 @@ function isFishDraftSafeForPathInsertion(draft: string): boolean {
   return mode === "none";
 }
 
-function isPowerShellDraftSafeForPathInsertion(draft: string): boolean {
+function isPowerShellDraftSafeForPathInsertion(draft: string, skipComments = false): boolean {
   type Context = "single" | "double" | "cmdsubst";
   const stack: Context[] = [];
 
@@ -809,6 +849,25 @@ function isPowerShellDraftSafeForPathInsertion(draft: string): boolean {
     }
 
     // Outside quotes (top === undefined or top === "cmdsubst")
+    if (
+      skipComments
+      && (ch === "#" || (ch === "<" && draft[i + 1] === "#"))
+      && !/(?:^|[^`][\s;|&({]|^[\s;|&({])$/.test(draft.slice(Math.max(0, i - 2), i))
+    ) {
+      // Inside a word, `#` starts a comment only in some PowerShell contexts.
+      return false;
+    }
+    if (skipComments && ch === "<" && draft[i + 1] === "#") {
+      const end = draft.indexOf("#>", i + 2);
+      // A file name containing `#>` could close an open block comment.
+      if (end < 0) return false;
+      i = end + 1;
+      continue;
+    }
+    if (skipComments && ch === "#") {
+      i = commentEnd(draft, i);
+      continue;
+    }
     if (ch === "`") {
       if (i + 1 >= draft.length) return false;
       i += 1;
@@ -877,6 +936,33 @@ export function isShellDraftSafeForPathInsertion(
   if (shellKind === "powershell") return isPowerShellDraftSafeForPathInsertion(draft);
   if (shellKind === "cmd") return isCmdDraftSafeForPathInsertion(draft);
   return isPosixDraftSafeForPathInsertion(draft);
+}
+
+/**
+ * Like `isShellDraftSafeForPathInsertion`, but for the text before a placeholder
+ * in a saved, possibly multi-line script. Quotes in comments must not hide the
+ * real quoting around the placeholder.
+ */
+export function isShellScriptSafeForPathInsertion(
+  script: string,
+  shellKind: SftpTerminalShellKind,
+): boolean {
+  if (shellKind === "powershell") {
+    // Quotes inside a here-string do not pair up like normal quotes.
+    if (/@['"\u2018-\u201E][^\S\r\n]*[\r\n]/.test(script)) return false;
+    return isPowerShellDraftSafeForPathInsertion(script, true);
+  }
+  if (shellKind === "cmd") {
+    // cmd.exe closes quotes at the end of each line, unless `^` joins the lines.
+    if (/\^[\r\n]/.test(script)) return false;
+    return isCmdDraftSafeForPathInsertion(script.slice(script.search(/[^\r\n]*$/)));
+  }
+  if (shellKind === "fish") return isFishDraftSafeForPathInsertion(script, true);
+  // Bash allows comments at the prompt, but zsh does not by default. We cannot
+  // tell them apart here, so the placeholder must be safe in both.
+  return isShellDraftSafeForPathInsertion(script, shellKind)
+    && isPosixDraftSafeForPathInsertion(script, true)
+    && (shellKind !== "unix-portable" || isFishDraftSafeForPathInsertion(script, true));
 }
 
 /** True when a shell prompt is a secondary/continuation prompt (e.g. PS2 `>`, `dquote>`). */

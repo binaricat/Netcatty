@@ -15,6 +15,7 @@ import { useSnippetShortkeyRecorder } from '../application/state/useSnippetShort
 import type { HotkeyScheme, KeyBinding, Snippet } from '../domain/models';
 import { isScriptSnippet } from '../domain/snippetScript.ts';
 import { cn } from '../lib/utils';
+import { SnippetSftpMenuToggle } from './snippets/SnippetSftpMenuToggle';
 import { Button } from './ui/button';
 import { Combobox } from './ui/combobox';
 import {
@@ -62,6 +63,7 @@ export const QuickAddSnippetDialog: React.FC<QuickAddSnippetDialogProps> = ({
   const [command, setCommand] = useState('');
   const [packagePath, setPackagePath] = useState('');
   const [noAutoRun, setNoAutoRun] = useState(false);
+  const [showInSftpMenu, setShowInSftpMenu] = useState(false);
   const [multiLineRunMode, setMultiLineRunMode] = useState<Snippet['multiLineRunMode']>(undefined);
   const [shortkey, setShortkey] = useState<string | undefined>(undefined);
   const [editing, setEditing] = useState<Snippet | null>(null);
@@ -91,6 +93,7 @@ export const QuickAddSnippetDialog: React.FC<QuickAddSnippetDialogProps> = ({
       setCommand(getQuickAddSnippetInitialCommand(event));
       setPackagePath('');
       setNoAutoRun(false);
+      setShowInSftpMenu(false);
       setMultiLineRunMode(undefined);
       setShortkey(undefined);
       setShortkeyError(null);
@@ -113,6 +116,7 @@ export const QuickAddSnippetDialog: React.FC<QuickAddSnippetDialogProps> = ({
       setCommand(snippet.command ?? '');
       setPackagePath(snippet.package ?? '');
       setNoAutoRun(snippet.noAutoRun ?? false);
+      setShowInSftpMenu(snippet.showInSftpMenu ?? false);
       setMultiLineRunMode(snippet.multiLineRunMode);
       setShortkey(snippet.shortkey);
       setShortkeyError(null);
@@ -177,6 +181,7 @@ export const QuickAddSnippetDialog: React.FC<QuickAddSnippetDialogProps> = ({
         command,
         package: trimmedPackage || '',
         noAutoRun: noAutoRun || undefined,
+        showInSftpMenu: showInSftpMenu || undefined,
         multiLineRunMode,
         shortkey: shortkey || undefined,
       });
@@ -189,6 +194,7 @@ export const QuickAddSnippetDialog: React.FC<QuickAddSnippetDialogProps> = ({
         package: trimmedPackage || '',
         targets: [],
         noAutoRun: noAutoRun || undefined,
+        showInSftpMenu: showInSftpMenu || undefined,
         multiLineRunMode,
         shortkey: shortkey || undefined,
       });
@@ -205,6 +211,7 @@ export const QuickAddSnippetDialog: React.FC<QuickAddSnippetDialogProps> = ({
     label,
     command,
     noAutoRun,
+    showInSftpMenu,
     multiLineRunMode,
     shortkey,
     handleClose,
@@ -272,6 +279,8 @@ export const QuickAddSnippetDialog: React.FC<QuickAddSnippetDialogProps> = ({
             onSubmitShortcut={handleSubmitShortcut}
             placeholder="echo hello"
           />
+
+          <SnippetSftpMenuToggle t={t} checked={showInSftpMenu} onCheckedChange={setShowInSftpMenu} />
 
           <div className="space-y-1.5">
             <Label className="text-xs flex items-center gap-1.5">

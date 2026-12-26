@@ -599,6 +599,7 @@ const SnippetsManager: React.FC<SnippetsManagerProps> = ({
       targetsAllHosts: editingSnippet.targetsAllHosts || undefined,
       shortkey: editingSnippet.shortkey,
       noAutoRun: editingSnippet.noAutoRun,
+      showInSftpMenu: editingSnippet.showInSftpMenu,
       multiLineRunMode: editingSnippet.multiLineRunMode,
       order: editingSnippet.order,
       kind: editingSnippet.kind,

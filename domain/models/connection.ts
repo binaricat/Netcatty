@@ -469,6 +469,8 @@ export interface Snippet {
   shortkey?: string; // Keyboard shortcut to send this snippet in terminal (e.g., "F1", "Ctrl + F1")
   noAutoRun?: boolean; // If true, paste command without executing (no trailing Enter)
   multiLineRunMode?: SnippetMultiLineRunMode; // Multi-line auto-run behavior; default is paste.
+  /** When true, a command snippet is offered in the SFTP file context menu. */
+  showInSftpMenu?: boolean;
   order?: number;
   /** Default 'snippet' — static text paste. 'script' runs via nct automation engine. */
   kind?: SnippetKind;

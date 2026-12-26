@@ -50,7 +50,7 @@ import {
 } from "../application/state/sftp/browseSessionLifecycle";
 import { logger } from "../lib/logger";
 import type { DropEntry } from "../lib/sftpFileUtils";
-import { Host, Identity, KnownHost, SSHKey } from "../types";
+import { Host, Identity, KnownHost, Snippet, SSHKey } from "../types";
 import type { TransferTask } from "../types";
 import { toast } from "./ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
@@ -82,11 +82,19 @@ import {
   isTerminalContinuationPrompt,
   isTerminalDraftContextSafeForCd,
   isTerminalDraftContextSafeForPathInsertion,
+  resolveSftpTerminalShellKind,
   resolveCdSftpPathInTerminalAction,
   resolveInsertSftpPathInTerminalAction,
 } from "../domain/sftpTerminalPath";
+import {
+  listSftpMenuSnippets,
+  buildSftpSnippetCommand,
+  resolveSftpSnippetValues,
+  type SftpSnippetTarget,
+} from "../domain/sftpSnippetMenu";
 import { sftpRequiresDedicatedLogin } from "../domain/sftpDedicatedLogin";
 import { classifyDistroId, resolveHostOs } from "../domain/host";
+import { resolveSnippetVariableValues } from "./SnippetExecutionProvider";
 import { useTerminalBackend } from "../application/state/useTerminalBackend";
 import { isTerminalSensitiveInputActive } from "./terminal/runtime/terminalSensitiveInputRegistry";
 import {
@@ -129,6 +137,14 @@ import {
   sftpPickerSessionsEqual,
 } from "../domain/sftpConnectedHosts";
 import type { TerminalSession } from "../domain/models";
+
+type SftpRunSnippetInSession = (
+  sessionId: string,
+  command: string,
+  snippet: Snippet,
+) => Promise<boolean>;
+
+const EMPTY_SNIPPETS: Snippet[] = [];
 
 interface SftpSidePanelProps {
   transferOwnerId: string;
@@ -196,6 +212,9 @@ interface SftpSidePanelProps {
   sftpFollowTerminalCwd?: boolean;
   onSftpFollowTerminalCwdChange?: (enabled: boolean, host?: Host | null) => void;
   onRequestTerminalFocus?: () => void;
+  snippets?: Snippet[];
+  /** Runs a resolved command snippet in one session only (never broadcast). */
+  onRunSnippetInSession?: SftpRunSnippetInSession;
   terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number };
 }
 
@@ -239,6 +258,8 @@ const SftpSidePanelInner: React.FC<SftpSidePanelProps> = ({
   sftpFollowTerminalCwd = false,
   onSftpFollowTerminalCwdChange,
   onRequestTerminalFocus,
+  snippets = EMPTY_SNIPPETS,
+  onRunSnippetInSession,
   terminalSettings,
 }) => {
   const { t } = useI18n();
@@ -1428,6 +1449,8 @@ const SftpSidePanelInner: React.FC<SftpSidePanelProps> = ({
         sftpFollowTerminalCwd={sftpFollowTerminalCwd}
         onSftpFollowTerminalCwdChange={onSftpFollowTerminalCwdChange}
         onRequestTerminalFocus={onRequestTerminalFocus}
+        snippets={snippets}
+        onRunSnippetInSession={onRunSnippetInSession}
         isVisible={isVisible}
         ownerPanelOpen={ownerPanelOpen}
         behaviorRef={behaviorRef}
@@ -1481,6 +1504,8 @@ type SftpSidePanelInteractiveBodyProps = {
   sftpFollowTerminalCwd: boolean;
   onSftpFollowTerminalCwdChange?: (enabled: boolean, host?: Host | null) => void;
   onRequestTerminalFocus?: () => void;
+  snippets: Snippet[];
+  onRunSnippetInSession?: SftpRunSnippetInSession;
   isVisible: boolean;
   /** Side panel still open for this terminal tab (another tool/tab may have focus). */
   ownerPanelOpen: boolean;
@@ -1526,6 +1551,8 @@ const SftpSidePanelInteractiveBody: React.FC<SftpSidePanelInteractiveBodyProps> 
   sftpFollowTerminalCwd,
   onSftpFollowTerminalCwdChange,
   onRequestTerminalFocus,
+  snippets,
+  onRunSnippetInSession,
   isVisible,
   ownerPanelOpen,
   behaviorRef,
@@ -1828,6 +1855,9 @@ const SftpSidePanelInteractiveBody: React.FC<SftpSidePanelInteractiveBodyProps> 
   const canLocatePathInTerminal = canLocateSftpPathInTerminal(locatePathInTerminalContext);
   const canSendPathToTerminal = canSendSftpPathToTerminal(locatePathInTerminalContext);
 
+  const onRunSnippetInSessionRef = useRef(onRunSnippetInSession);
+  onRunSnippetInSessionRef.current = onRunSnippetInSession;
+
   const buildLiveTerminalPathContext = useCallback(() => {
     const connection = sftpRef.current.leftPane.connection;
     const locateSessionId = resolveLocateSftpPathSessionId({
@@ -1959,6 +1989,66 @@ const SftpSidePanelInteractiveBody: React.FC<SftpSidePanelInteractiveBodyProps> 
     terminalBackend.writeToSession(action.sessionId, action.data, { automated: true });
     scheduleDeferredTerminalFocus(onRequestTerminalFocus);
   }, [buildLiveTerminalPathContext, onRequestTerminalFocus, terminalBackend]);
+
+  const buildLiveTerminalPathContextRef = useRef(buildLiveTerminalPathContext);
+  buildLiveTerminalPathContextRef.current = buildLiveTerminalPathContext;
+
+  const handleRunSnippet = useCallback(async (snippet: Snippet, target: SftpSnippetTarget) => {
+    // Same gate as cd: an idle prompt in the terminal paired with this panel.
+    const readIdlePrompt = () => {
+      const context = buildLiveTerminalPathContextRef.current();
+      if (!canSendSftpPathToTerminal(context) || !context.sessionId) return null;
+      if (isTerminalSensitiveInputActive(context.sessionId)) return null;
+      if (!isTerminalReadyForCommandInjection(context.sessionId)) return null;
+      const draftContext = getTerminalPromptDraftContext(context.sessionId);
+      if (!draftContext || !isTerminalDraftContextSafeForCd(draftContext)) return null;
+      const shellKind = resolveSftpTerminalShellKind(context.shellType, {
+        promptText: draftContext.promptText,
+        hostOs: context.hostOs,
+        path: target.path,
+      });
+      return shellKind ? { sessionId: context.sessionId, shellKind } : null;
+    };
+
+    const terminal = readIdlePrompt();
+    if (!terminal) {
+      toast.warning(t("sftp.scripts.terminalNotReady"), "SFTP");
+      return;
+    }
+    const resolved = resolveSftpSnippetValues(snippet.command, target, terminal.shellKind);
+    if (resolved.ok === false) {
+      toast.warning(t(`sftp.scripts.${resolved.reason}`), "SFTP");
+      return;
+    }
+    const values = await resolveSnippetVariableValues(snippet, resolved.values);
+    if (values === null) return;
+    // Text entered in the dialog can change the quoting around the file names.
+    const command = buildSftpSnippetCommand(snippet.command, values, terminal.shellKind);
+    if (command === null) {
+      toast.warning(t("sftp.scripts.unsafeValue"), "SFTP");
+      return;
+    }
+    // The variable dialog may have been open for a while: the values were
+    // quoted for this session and shell, so refuse if either has changed.
+    const current = readIdlePrompt();
+    if (
+      current?.sessionId !== terminal.sessionId
+      || current.shellKind !== terminal.shellKind
+      || !(await onRunSnippetInSessionRef.current?.(terminal.sessionId, command, snippet))
+    ) {
+      toast.warning(t("sftp.scripts.terminalNotReady"), "SFTP");
+      return;
+    }
+    scheduleDeferredTerminalFocus(onRequestTerminalFocus);
+  }, [onRequestTerminalFocus, t]);
+
+  const canRunSnippets = canSendPathToTerminal && Boolean(onRunSnippetInSession);
+  const snippetMenu = useMemo(
+    () => (canRunSnippets
+      ? { snippets: listSftpMenuSnippets(snippets), onRun: handleRunSnippet }
+      : undefined),
+    [canRunSnippets, handleRunSnippet, snippets],
+  );
 
   const MAX_VISIBLE_TRANSFERS = 5;
   const visibleTransfers = useMemo(() => {
@@ -2121,6 +2211,7 @@ const SftpSidePanelInteractiveBody: React.FC<SftpSidePanelInteractiveBodyProps> 
                   onLocatePathInTerminal={canLocatePathInTerminal ? handleLocatePathInTerminal : undefined}
                   onInsertPathToTerminal={canSendPathToTerminal ? handleInsertPathToTerminal : undefined}
                   onCdInTerminal={canSendPathToTerminal ? handleCdInTerminal : undefined}
+                  snippetMenu={snippetMenu}
                   followTerminalCwd={canFollowTerminalCwd ? effectiveFollowTerminalCwd : undefined}
                   onToggleFollowTerminalCwd={canFollowTerminalCwd ? handleToggleFollowTerminalCwd : undefined}
                 />
@@ -2222,6 +2313,8 @@ const sidePanelAreEqual = (prev: SftpSidePanelProps, next: SftpSidePanelProps): 
   prev.sftpFollowTerminalCwd === next.sftpFollowTerminalCwd &&
   prev.onSftpFollowTerminalCwdChange === next.onSftpFollowTerminalCwdChange &&
   prev.onRequestTerminalFocus === next.onRequestTerminalFocus &&
+  prev.snippets === next.snippets &&
+  prev.onRunSnippetInSession === next.onRunSnippetInSession &&
   prev.onCurrentPathChange === next.onCurrentPathChange &&
   prev.onActiveTransfersChange === next.onActiveTransfersChange &&
   prev.onActiveExternalEditsChange === next.onActiveExternalEditsChange &&

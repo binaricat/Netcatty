@@ -115,6 +115,8 @@ function SidePanelSftpSlotInner({
     sftpFollowTerminalCwd,
     setSftpFollowTerminalCwd,
     refocusActiveTerminalSession,
+    snippets,
+    sendCommandSnippetToSession,
     terminalSettings,
   } = ctx;
 
@@ -235,6 +237,8 @@ function SidePanelSftpSlotInner({
         sftpFollowTerminalCwd={sftpFollowTerminalCwd}
         onSftpFollowTerminalCwdChange={handleFollowTerminalCwdChange}
         onRequestTerminalFocus={refocusActiveTerminalSession}
+        snippets={snippets}
+        onRunSnippetInSession={sendCommandSnippetToSession}
         terminalSettings={terminalSettings}
       />
     </div>

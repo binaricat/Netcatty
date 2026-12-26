@@ -285,6 +285,7 @@ const SIDE_PANEL_STABLE_CTX_KEYS = [
   'snippets',
   'snippetPackages',
   'handleSnippetFromPanel',
+  'sendCommandSnippetToSession',
   'handleRunScriptFromPanel',
   'handleRunScriptOnWorkspace',
   'handleStartRecordingFromPanel',

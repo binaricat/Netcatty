@@ -2885,6 +2885,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     persistSidePanelHeight,
     handleSnippetClickForFocusedSession,
     handleSnippetFromPanel,
+    sendCommandSnippetToSession,
     handleRunScriptFromPanel,
     handleRunScriptOnWorkspace,
     handleStartRecordingFromPanel,

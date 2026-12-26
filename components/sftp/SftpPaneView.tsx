@@ -2,6 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState, useSync
 import { useI18n } from "../../application/i18n/I18nProvider";
 import { useExternalEditorSettings } from "../../application/state/useExternalEditorSettings";
 import { getExternalEditorLabel } from "../../domain/externalEditor";
+import type { SftpSnippetMenu } from "../../domain/sftpSnippetMenu";
 import { logger } from "../../lib/logger";
 import { useRenderTracker } from "../../lib/useRenderTracker";
 import { cn } from "../../lib/utils";
@@ -89,6 +90,7 @@ interface SftpPaneViewProps {
   onLocatePathInTerminal?: () => void;
   onInsertPathToTerminal?: (path: string) => void;
   onCdInTerminal?: (dirPath: string) => void;
+  snippetMenu?: SftpSnippetMenu;
   followTerminalCwd?: boolean;
   onToggleFollowTerminalCwd?: () => void;
   /** When true, treat this pane as always active (used by SftpSidePanel which manages visibility itself) */
@@ -108,6 +110,7 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
   onLocatePathInTerminal,
   onInsertPathToTerminal,
   onCdInTerminal,
+  snippetMenu,
   followTerminalCwd,
   onToggleFollowTerminalCwd,
   forceActive,
@@ -699,6 +702,7 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
             onUploadExternalFolder={handleUploadExternalFolder}
             onInsertPathToTerminal={onInsertPathToTerminal}
             onCdInTerminal={onCdInTerminal}
+            snippetMenu={snippetMenu}
             sorting={sortingControls}
             reloadRequest={treeReloadRequest}
           />
@@ -753,6 +757,7 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
           onUploadExternalFolder={handleUploadExternalFolder}
           onInsertPathToTerminal={onInsertPathToTerminal}
           onCdInTerminal={onCdInTerminal}
+          snippetMenu={snippetMenu}
           isLocal={!!pane.connection?.isLocal}
           openRenameDialog={openRenameDialog}
           openDeleteConfirm={openDeleteConfirm}
@@ -846,6 +851,7 @@ const sftpPaneViewAreEqual = (
   if (prev.onLocatePathInTerminal !== next.onLocatePathInTerminal) return false;
   if (prev.onInsertPathToTerminal !== next.onInsertPathToTerminal) return false;
   if (prev.onCdInTerminal !== next.onCdInTerminal) return false;
+  if (prev.snippetMenu !== next.snippetMenu) return false;
   if (prev.onToggleShowHiddenFiles !== next.onToggleShowHiddenFiles) return false;
   if (prev.forceActive !== next.forceActive) return false;
 
