@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, Check, ClipboardCopy, Eye, EyeOff, FilePlus, Folder, FolderPlus, FolderSync, Globe, GripVertical, Home, Languages, List, ListTree, Pencil, RefreshCw, Rows3, Search, Terminal, TerminalSquare, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, Check, ClipboardCopy, Eye, EyeOff, FilePlus, FileUp, Folder, FolderPlus, FolderSync, FolderUp, Globe, GripVertical, Home, Languages, List, ListTree, Pencil, RefreshCw, Rows3, Search, Terminal, TerminalSquare, Trash2, Upload, X } from "lucide-react";
 import { canGoBack, canGoForward } from "../../domain/sftpNavHistory";
 import {
   getNextSftpListDensity,
@@ -32,6 +32,7 @@ import {
 } from "../../domain/imeControlledInput";
 import { toast } from "../ui/toast";
 import { sftpFilterFocusStore } from "../../application/state/sftp/sftpFilterFocusStore";
+import { useSftpUploadPicker } from "./SftpUploadControls";
 
 export const SFTP_TOOLBAR_ITEM_IDS = [
   "bookmark",
@@ -45,6 +46,7 @@ export const SFTP_TOOLBAR_ITEM_IDS = [
   "encoding",
   "newFolder",
   "newFile",
+  "upload",
   "showHidden",
   "refresh",
 ] as const;
@@ -65,6 +67,7 @@ export const SFTP_TOOLBAR_LAYOUT_DEFAULTS: ToolbarItemLayoutDefaults = {
     encoding: "collapse",
     newFolder: "show",
     newFile: "show",
+    upload: "show",
     showHidden: "show",
     refresh: "show",
   },
@@ -241,6 +244,8 @@ interface SftpPaneToolbarProps {
   viewMode: SftpPaneViewMode;
   onSetViewMode: (mode: SftpPaneViewMode) => void;
   onListDrives?: () => Promise<string[]>;
+  onUploadExternalFileList?: (fileList: FileList, targetPath?: string) => Promise<void> | void;
+  onUploadExternalFolder?: (targetPath?: string) => Promise<void> | void;
 }
 
 interface SftpBookmarkListProps {
@@ -544,6 +549,8 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
   viewMode,
   onSetViewMode,
   onListDrives,
+  onUploadExternalFileList,
+  onUploadExternalFolder,
 }) => {
   const [displayPath, setDisplayPath] = useState(pane.connection?.currentPath ?? "");
   const [filterDraft, setFilterDraft] = useState(pane.filter);
@@ -670,6 +677,12 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
   }, [displayPath, t]);
 
   const isRemote = !pane.connection?.isLocal;
+  const { uploadFiles, uploadFolder, uploadInput } = useSftpUploadPicker(
+    !isRemote || !pane.connection,
+    onUploadExternalFileList,
+    onUploadExternalFolder,
+  );
+  const hasUploadAction = !!uploadFiles || !!uploadFolder;
   const isNavHistoryInteractive = Boolean(
     pane.connection
     && !pane.reconnecting
@@ -712,8 +725,9 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
     if (onLocatePathInTerminal) ids.push("locatePathInTerminal");
     if (onToggleFollowTerminalCwd) ids.push("followTerminalCwd");
     if (isRemote) ids.push("encoding");
+    if (hasUploadAction) ids.push("upload");
     return ids;
-  }, [isRemote, onGoToTerminalCwd, onLocatePathInTerminal, onToggleFollowTerminalCwd]);
+  }, [hasUploadAction, isRemote, onGoToTerminalCwd, onLocatePathInTerminal, onToggleFollowTerminalCwd]);
 
   const itemLabels = useMemo(
     (): Record<SftpToolbarItemId, string> => ({
@@ -728,6 +742,7 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
       encoding: t("sftp.encoding.label"),
       newFolder: t("sftp.newFolder"),
       newFile: t("sftp.newFile"),
+      upload: t("sftp.upload"),
       showHidden: t("settings.sftp.showHiddenFiles"),
       refresh: t("common.refresh"),
     }),
@@ -747,6 +762,7 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
       encoding: <Languages size={14} />,
       newFolder: <FolderPlus size={14} />,
       newFile: <FilePlus size={14} />,
+      upload: <Upload size={14} />,
       showHidden: showHiddenFiles ? <EyeOff size={14} /> : <Eye size={14} />,
       refresh: <RefreshCw size={14} />,
     }),
@@ -939,6 +955,16 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
     />
   );
 
+  const renderUpload = (overflow: boolean) => (
+    <SftpUploadButton
+      key="upload"
+      t={t}
+      uploadFiles={uploadFiles}
+      uploadFolder={uploadFolder}
+      overflow={overflow}
+    />
+  );
+
   const renderInline = (id: string): React.ReactNode => {
     switch (id as SftpToolbarItemId) {
       case "bookmark":
@@ -1088,6 +1114,8 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
             <TooltipContent>{t("sftp.newFile")}</TooltipContent>
           </Tooltip>
         );
+      case "upload":
+        return renderUpload(false);
       case "showHidden":
         return (
           <Tooltip key={id}>
@@ -1226,6 +1254,8 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
             {t("sftp.newFile")}
           </button>
         );
+      case "upload":
+        return renderUpload(true);
       case "showHidden":
         return (
           <button
@@ -1543,6 +1573,7 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
           </Tooltip>
         </div>
       )}
+      {uploadInput}
       <ConfirmDialog
         open={pendingBookmarkRemoval !== null}
         title={t("sftp.bookmark.remove")}
@@ -1782,6 +1813,82 @@ function SftpOverflowNestedEncoding({
                 )}
               />
               {t(`sftp.encoding.${encoding === "utf-8" ? "utf8" : encoding}`)}
+            </button>
+          </PopoverClose>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function SftpUploadButton({ t, uploadFiles, uploadFolder, overflow }: {
+  t: SftpPaneToolbarProps["t"];
+  uploadFiles?: () => void;
+  uploadFolder?: () => void;
+  overflow: boolean;
+}) {
+  const closeOverflow = useToolbarOverflowClose();
+  const actions: { run: () => void; icon: typeof FileUp; label: string }[] = [];
+  if (uploadFiles) actions.push({ run: uploadFiles, icon: FileUp, label: t("sftp.context.uploadFiles") });
+  if (uploadFolder) actions.push({ run: uploadFolder, icon: FolderUp, label: t("sftp.context.uploadFolder") });
+  if (!actions.length) return null;
+
+  const hasMenu = actions.length > 1;
+  const label = hasMenu ? t("sftp.upload") : actions[0].label;
+  const Icon = hasMenu ? Upload : actions[0].icon;
+  const trigger = overflow ? (
+    <button
+      type="button"
+      className={menuItemClass}
+      data-toolbar-overflow-keep-open={hasMenu || undefined}
+      onClick={hasMenu ? undefined : () => actions[0].run()}
+    >
+      <Icon size={14} className="shrink-0" />
+      {label}
+    </button>
+  ) : (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      className="h-6 w-6"
+      aria-label={label}
+      onClick={hasMenu ? undefined : () => actions[0].run()}
+    >
+      <Icon size={14} />
+    </Button>
+  );
+  const button = hasMenu ? <PopoverTrigger asChild>{trigger}</PopoverTrigger> : trigger;
+  const control = overflow ? button : (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+  if (!hasMenu) return control;
+
+  return (
+    <Popover>
+      {control}
+      <PopoverContent
+        className="w-44 p-1"
+        align={overflow ? "start" : "end"}
+        side={overflow ? "left" : "bottom"}
+        sideOffset={overflow ? 6 : undefined}
+        data-toolbar-nested-menu={overflow || undefined}
+      >
+        {actions.map(({ icon: ActionIcon, label: actionLabel, run }) => (
+          <PopoverClose asChild key={actionLabel}>
+            <button
+              type="button"
+              className={menuItemClass}
+              onClick={() => {
+                run();
+                if (overflow) closeOverflow();
+              }}
+            >
+              <ActionIcon size={14} className="shrink-0" />
+              {actionLabel}
             </button>
           </PopoverClose>
         ))}

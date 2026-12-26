@@ -25,7 +25,7 @@ if (!process.versions.electron) {
     throw new Error(label);
   }
   async function click(selector, double = false) {
-    app.focus({ steal: true }); window.focus(); window.webContents.focus();
+    window.webContents.focus();
     const point = await run(`(() => {const e=document.querySelector(${JSON.stringify(selector)});const r=e?.getBoundingClientRect();return r&&{x:Math.round(r.x+Math.min(150,r.width/2)),y:Math.round(r.y+r.height/2)}})()`);
     assert.ok(point, `click target ${selector}`);
     assert.ok(point.y > 0 && point.y < 800, 'row is inside the viewport');
@@ -54,7 +54,17 @@ if (!process.versions.electron) {
     }
     throw new Error('native wheel did not reach the end');
   }
-  const cleanup = async code => { window?.destroy(); await vite?.close(); fs.rmSync(profile, { recursive: true, force: true }); app.exit(code); };
+  const cleanup = async code => {
+    if (window && !window.isDestroyed()) window.destroy();
+    try {
+      await vite?.close();
+      await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      console.warn('退出时未能清理 SFTP 窗口测试环境', error);
+    } finally {
+      app.exit(code);
+    }
+  };
   const watchdog = setTimeout(() => { console.error('SFTP_WINDOW_TIMEOUT'); void cleanup(1); }, 120000);
   void app.whenReady().then(async () => {
     const { createServer } = await import('vite');
@@ -73,12 +83,12 @@ if (!process.versions.electron) {
     }] });
     await vite.listen();
     const origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
-    window = new BrowserWindow({ show: true, width: 1280, height: 800, title: 'SFTP Window Performance Fixture', webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
+    window = new BrowserWindow({ show: false, width: 1280, height: 800, title: 'SFTP Window Performance Fixture', webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
     const errors = [];
     window.webContents.on('console-message', event => { if (event.level === 'error' || event.level >= 3) errors.push(event.message); });
     window.webContents.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith(origin) && !details.url.startsWith('data:') }));
     await window.loadURL(`${origin}/__sftp_window_fixture`);
-    await until('window.sftpWindowAudit && document.querySelector("[data-sftp-row]")', 'list mounts');
+    await until('!!window.sftpWindowAudit && !!document.querySelector("[data-sftp-row]")', 'list mounts');
     await wait(120);
     assert.equal(await run('Math.round(document.querySelector("[data-sftp-row]").getBoundingClientRect().height)'), 44, 'real comfortable-row CSS loaded');
     await click('#visibility'); await wait(60);
@@ -97,7 +107,8 @@ if (!process.versions.electron) {
     await click('#density'); await wait(100);
     await hideRestoreSelectedLast();
     await click('#view'); await wait(100);
-    await click('[data-section="terminal-sftp-tree-row"][data-entry-name="folder"]', true);
+    // 双击目录默认进入目录，展开树节点应点击箭头。
+    await click('[data-section="terminal-sftp-tree-row"][data-entry-name="folder"] .lucide-chevron-right');
     await until(`sftpWindowAudit.loads.includes("/fixture/folder") && !!document.querySelector('[data-entry-name="nested-child.txt"]')`, 'directory expands using fixture child loader');
     await click('[data-entry-name="nested-child.txt"]', true);
     await until('sftpWindowAudit.opened.includes("nested-child.txt")', 'expanded tree child opens');

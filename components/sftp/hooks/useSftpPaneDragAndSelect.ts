@@ -5,6 +5,7 @@ import { isNavigableDirectory } from "../utils";
 import { toast } from "../../ui/toast";
 import { startSftpFileDrag, localFileDragMoveEffect, getLocalFileDragSources, takeLocalFileDragSources, clearLocalFileDragForPane, type LocalDragSource } from "../../../application/state/sftp/localFileDrag";
 import { joinPath } from "../../../application/state/sftp/utils";
+import { hasExternalDropData, hasExternalFileTransfer } from "../sftpUploadMenu";
 
 interface UseSftpPaneDragAndSelectParams {
   side: "left" | "right";
@@ -35,6 +36,7 @@ interface UseSftpPaneDragAndSelectResult {
   handleEntryDragOver: (entry: SftpFileEntry, e: React.DragEvent) => void;
   handleEntryDrop: (entry: SftpFileEntry, e: React.DragEvent) => void;
   handleRowDragLeave: () => void;
+  clearDragState: () => void;
   handleRowSelect: (entry: SftpFileEntry, index: number, e: React.MouseEvent) => void;
   handleRowOpen: (entry: SftpFileEntry) => void;
 }
@@ -92,7 +94,10 @@ export const useSftpPaneDragAndSelect = ({
   }, [pane.connection?.id, side]);
 
   const handlePaneDragOver = useCallback((e: React.DragEvent) => {
-    const hasFiles = e.dataTransfer.types.includes("Files");
+    const localSources = getLocalFileDragSources(e.dataTransfer);
+    if (localSources && localSources[0]?.side === side) return;
+
+    const hasFiles = hasExternalFileTransfer(e.dataTransfer);
 
     if (hasFiles) {
       e.preventDefault();
@@ -107,18 +112,21 @@ export const useSftpPaneDragAndSelect = ({
     setIsDragOverPane(true);
   }, [side]);
 
-  const handlePaneDragLeave = useCallback((e: React.DragEvent) => {
-    const relatedTarget = e.relatedTarget as Node | null;
-    if (relatedTarget && paneContainerRef.current?.contains(relatedTarget)) return;
+  const clearDragState = useCallback(() => {
     setIsDragOverPane(false);
     setDragOverEntry(null);
   }, []);
 
+  const handlePaneDragLeave = useCallback((e: React.DragEvent) => {
+    const relatedTarget = e.relatedTarget as Node | null;
+    if (relatedTarget && paneContainerRef.current?.contains(relatedTarget)) return;
+    clearDragState();
+  }, [clearDragState]);
+
   const handlePaneDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    setIsDragOverPane(false);
-    setDragOverEntry(null);
+    clearDragState();
 
     const sources = draggedFilesRef.current ?? takeLocalFileDragSources(e.dataTransfer);
     if (sources && sources.length > 0) {
@@ -128,10 +136,10 @@ export const useSftpPaneDragAndSelect = ({
       return;
     }
 
-    if (e.dataTransfer.items.length > 0 && onUploadRef.current) {
+    if (hasExternalDropData(e.dataTransfer) && onUploadRef.current) {
       await onUploadRef.current(e.dataTransfer);
     }
-  }, [side]);
+  }, [clearDragState, side]);
 
   const handleFileDragStart = useCallback(
     (entry: SftpFileEntry, e: React.DragEvent) => {
@@ -184,16 +192,18 @@ export const useSftpPaneDragAndSelect = ({
         if (isNavigableDirectory(entry) && entry.name !== "..") {
           e.preventDefault();
           e.stopPropagation();
+          setIsDragOverPane(true);
           setDragOverEntry(entry.name);
         }
         return;
       }
       // Handle external file drag (from OS file explorer)
-      const hasFiles = e.dataTransfer.types.includes("Files");
+      const hasFiles = hasExternalFileTransfer(e.dataTransfer);
       if (hasFiles && isNavigableDirectory(entry) && entry.name !== "..") {
         e.preventDefault();
         e.stopPropagation();
         e.dataTransfer.dropEffect = "copy";
+        setIsDragOverPane(true);
         setDragOverEntry(entry.name);
       }
     },
@@ -237,7 +247,7 @@ export const useSftpPaneDragAndSelect = ({
         return;
       }
       // Handle external file drop on a directory entry
-      const hasFiles = e.dataTransfer.types.includes("Files");
+      const hasFiles = hasExternalFileTransfer(e.dataTransfer);
       if (hasFiles && isNavigableDirectory(entry) && entry.name !== "..") {
         e.preventDefault();
         e.stopPropagation();
@@ -293,6 +303,7 @@ export const useSftpPaneDragAndSelect = ({
     handleEntryDragOver,
     handleEntryDrop,
     handleRowDragLeave,
+    clearDragState,
     handleRowSelect,
     handleRowOpen,
   };

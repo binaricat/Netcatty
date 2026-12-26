@@ -1,13 +1,18 @@
 import { useMemo } from 'react';
-import { AppWindow, Archive, ArrowRight, ArrowUp, ClipboardCopy, Code2, Copy, CopyPlus, Download, Edit2, ExternalLink, FilePlus, Folder, FolderInput, FolderPlus, Pencil, RefreshCw, Shield, Terminal, TerminalSquare, Trash2, Upload } from 'lucide-react';
+import { AppWindow, Archive, ArrowRight, ArrowUp, ClipboardCopy, Code2, Copy, CopyPlus, Download, Edit2, ExternalLink, FilePlus, Folder, FolderInput, FolderPlus, Pencil, RefreshCw, Shield, Terminal, TerminalSquare, Trash2 } from 'lucide-react';
 import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
-import { ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '../ui/context-menu';
+import {
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from '../ui/context-menu';
 import { getParentPath } from '../../application/state/sftp/utils';
 import { isKnownBinaryFile } from '../../lib/sftpFileUtils';
 import { isExtractableArchive } from '../../domain/sftpArchive';
 import { isNavigableDirectory } from './utils';
 import type { SftpFileEntry } from '../../types';
-import { getSftpTreeUploadFilesTargetPath, getSftpUploadFilesLabelKey, getSftpUploadFolderLabelKey } from './sftpUploadMenu';
+import { getSftpTreeUploadSubdirectoryTarget } from './sftpUploadMenu';
+import { SftpUploadMenuItems } from './SftpUploadControls';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type SftpPaneTreeContextMenuProps = Record<string, any>;
@@ -37,7 +42,7 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
   const {
     isPaneFocused, keyboardSelectionContainsTarget, keyboardTargetsEntry,
     contextTarget, pane, toggleExpand, stableOnOpenEntry, stableOnRefresh, getActionPaths, toTransferSources,
-    executeMoveAction, triggerUploadPicker, onUploadExternalFolder, onInsertPathToTerminal, onCdInTerminal, uploadEnabled, folderUploadEnabled,
+    executeMoveAction, uploadFiles, uploadFolder, onInsertPathToTerminal, onCdInTerminal,
     setMoveTargetPaths, setMoveToPath, setMoveToError, setMoveToSuggestions, setMoveToSuggestionIndex,
     setIsMoving, setShowMoveToDialog, tRef, onCopyToOtherPaneRef, onDuplicateEntriesRef, onNavigateToRef, onOpenFileWithSystemDefaultRef, onOpenFileWithRef, onOpenInExternalEditorRef, externalEditorLabel,
     onEditFileRef, onDownloadFileRef, onDownloadFilesRef, entryByPathRef, onExtractArchiveRef, onCreateArchiveRef, onEditPermissionsRef, openDeleteConfirmRef, openRenameDialogRef,
@@ -46,7 +51,33 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
 
   return useMemo(() => {
     const target = contextTarget;
-    if (!target) return null;
+    if (!target) {
+      if (!pane?.connection) return null;
+      const currentPath = pane.connection.currentPath ?? '';
+      return (
+        <ContextMenuContent>
+          <ContextMenuItem onClick={stableOnRefresh}>
+            <RefreshCw size={14} className="mr-2" />{tRef.current('sftp.context.refresh')}
+          </ContextMenuItem>
+          <ContextMenuItem onClick={() => openNewFolderDialogRef.current(currentPath)}>
+            <FolderPlus size={14} className="mr-2" />{tRef.current('sftp.newFolder')}
+            {isPaneFocused && <BoundMenuShortcut action="sftpNewFolder" />}
+          </ContextMenuItem>
+          <ContextMenuItem onClick={() => openNewFileDialogRef.current(currentPath)}>
+            <FilePlus size={14} className="mr-2" />{tRef.current('sftp.newFile')}
+          </ContextMenuItem>
+          <SftpUploadMenuItems t={tRef.current} uploadFiles={uploadFiles} uploadFolder={uploadFolder} />
+          {onCdInTerminal && currentPath && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={() => onCdInTerminal(currentPath)}>
+                <Terminal size={14} className="mr-2" />{tRef.current('sftp.context.cdInTerminal')}
+              </ContextMenuItem>
+            </>
+          )}
+        </ContextMenuContent>
+      );
+    }
 
     const { entry, entryPath } = target;
     const isDir = isNavigableDirectory(entry);
@@ -57,6 +88,11 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
     const isParentEntry = isSftpTreeParentEntry(entry);
 
     const createDirectory = isDir ? entryPath : getParentPath(entryPath);
+    const uploadSubdirTarget = getSftpTreeUploadSubdirectoryTarget(
+      entry,
+      entryPath,
+      pane.connection?.currentPath,
+    );
 
     const handleOpen = () => {
       if (isDir) void toggleExpand(entry, entryPath);
@@ -231,24 +267,12 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
         <ContextMenuItem onClick={() => openNewFileDialogRef.current(createDirectory)}>
           <FilePlus size={14} className="mr-2" />{tRef.current('sftp.newFile')}
         </ContextMenuItem>
-        {uploadEnabled && (
-          <ContextMenuItem
-            onClick={() => {
-              triggerUploadPicker(getSftpTreeUploadFilesTargetPath(entry, entryPath));
-            }}
-          >
-            <Upload size={14} className="mr-2" />{tRef.current(getSftpUploadFilesLabelKey(entry))}
-          </ContextMenuItem>
-        )}
-        {folderUploadEnabled && (
-          <ContextMenuItem
-            onClick={() => {
-              void onUploadExternalFolder?.(getSftpTreeUploadFilesTargetPath(entry, entryPath));
-            }}
-          >
-            <Upload size={14} className="mr-2" />{tRef.current(getSftpUploadFolderLabelKey(entry))}
-          </ContextMenuItem>
-        )}
+        <SftpUploadMenuItems
+          t={tRef.current}
+          uploadFiles={uploadFiles}
+          uploadFolder={uploadFolder}
+          target={uploadSubdirTarget}
+        />
       </ContextMenuContent>
     );
   }, [
@@ -256,19 +280,15 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
     keyboardSelectionContainsTarget,
     keyboardTargetsEntry,
     contextTarget,
-    pane.connection?.currentPath,
-    pane.connection?.isLocal,
-    pane.connection?.id,
+    pane.connection,
     toggleExpand,
     stableOnOpenEntry,
     stableOnRefresh,
     getActionPaths,
     toTransferSources,
     executeMoveAction,
-    triggerUploadPicker,
-    uploadEnabled,
-    folderUploadEnabled,
-    onUploadExternalFolder,
+    uploadFiles,
+    uploadFolder,
     onInsertPathToTerminal,
     onCdInTerminal,
     onCopyToOtherPaneRef,
