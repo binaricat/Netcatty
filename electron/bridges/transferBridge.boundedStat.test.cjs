@@ -135,3 +135,32 @@ test("runBoundedRawSftpCall resolves when the raw callback succeeds", async () =
   });
   assert.equal(sftp.listenerCount("close"), 0);
 });
+
+test("concurrent stat and lstat share transport listeners and settle on disconnect", async () => {
+  const SftpClient = require("ssh2-sftp-client");
+  const client = new SftpClient();
+  const transport = client.client;
+  const channel = createChannel();
+  channel._client = transport;
+  client.sftp = channel;
+  const events = ["error", "close", "end"];
+  const counts = () => events.map(name => transport.listenerCount(name));
+  const before = counts();
+  const calls = [];
+  channel.stat = () => calls.push("stat");
+  channel.lstat = () => calls.push("lstat");
+  const requests = Array.from({ length: 16 }, (_, index) => (
+    index % 2 ? transferBridge._boundedClientStatForTests : transferBridge._boundedClientLstatForTests
+  )(client, "/file", { timeoutMs: 500 }));
+  const during = counts();
+  transport.emit("close");
+  const results = await Promise.allSettled(requests);
+  assert.equal(calls.filter(name => name === "stat").length, 8);
+  assert.equal(calls.filter(name => name === "lstat").length, 8);
+  assert.deepEqual(during, before.map(n => n + 1));
+  assert.deepEqual(counts(), before);
+  for (const result of results) {
+    assert.equal(result.status, "rejected");
+    assert.equal(result.reason.code, "ERR_SFTP_CHANNEL_CLOSED");
+  }
+});

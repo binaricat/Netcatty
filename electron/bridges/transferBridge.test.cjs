@@ -5174,6 +5174,51 @@ test("SFTP uploads fail when remote size does not match local size", async (t) =
   assert.ok(sender.sent.some((entry) => entry.channel === "netcatty:transfer:error"));
 });
 
+test("shared uploads bound channel listeners and release them after concurrent OPEN", async (t) => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-shared-listeners-"));
+  const original = transferBridge.getGlobalTransferConcurrency();
+  t.after(async () => {
+    transferBridge.setGlobalTransferConcurrency(original);
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  });
+  const sourcePath = path.join(dir, "source");
+  await fs.promises.writeFile(sourcePath, "data");
+  const count = 6;
+  const pending = [];
+  const channel = createFastSftp({
+    open(_path, _flags, callback) {
+      pending.push(callback);
+      if (pending.length === count) {
+        for (const cb of pending) cb(null, Buffer.from("handle"));
+      }
+    },
+    write(_handle, _buffer, _offset, _length, _position, callback) { setImmediate(callback); },
+    close(_handle, callback) { callback(null); },
+  });
+  const peak = { error: 0, end: 0, close: 0 };
+  channel.on("newListener", name => {
+    if (Object.hasOwn(peak, name)) peak[name] = Math.max(peak[name], channel.listenerCount(name) + 1);
+  });
+  const client = {
+    __netcattySudoMode: true, sftp: channel,
+    async stat() { return { size: 4 }; },
+    async rename() {}, async delete() {},
+  };
+  transferBridge.init({ sftpClients: new Map([["target", client]]) });
+  transferBridge.setGlobalTransferConcurrency(count);
+  const results = await Promise.all(Array.from({ length: count }, (_, i) =>
+    transferBridge.startTransfer({ sender: createSender() }, {
+      transferId: "shared-watch-" + i, sourcePath, targetPath: "/tmp/target-" + i,
+      sourceType: "local", targetType: "sftp", targetSftpId: "target",
+      totalBytes: 4, resumable: false,
+    })));
+  for (const result of results) assert.equal(result.totalBytes, 4, result.error);
+  for (const name of Object.keys(peak)) {
+    assert.ok(peak[name] <= 2, name + " listener peak: " + peak[name]);
+    assert.equal(channel.listenerCount(name), 0);
+  }
+});
+
 test("uploads prefer concurrent shared channel over serial WriteStream", async (t) => {
   const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "netcatty-transfer-shared-concurrent-"));
   t.after(async () => {
