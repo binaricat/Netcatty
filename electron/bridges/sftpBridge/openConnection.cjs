@@ -16,6 +16,207 @@ const { remoteSoftwareRequiresSingleChannel } = require("../../../domain/singleC
 /** Bound shell/scp probes so a hung remote exec cannot leave the panel connecting forever. */
 const SCP_PROBE_TIMEOUT_MS = 15_000;
 
+const DEFAULT_SFTP_SERVER_PATH = "/usr/lib/openssh/sftp-server";
+const SFTP_PROBE_MARKER = "__NETCATTY_SFTP_SERVER__";
+
+const STATIC_SFTP_SERVER_PATHS = [
+  "/usr/lib/openssh/sftp-server",
+  "/usr/libexec/openssh/sftp-server",
+  "/usr/lib/ssh/sftp-server",
+  "/usr/libexec/sftp-server",
+  "/usr/local/libexec/sftp-server",
+  "/usr/local/lib/sftp-server",
+  "/run/current-system/sw/libexec/sftp-server",
+];
+
+const SFTP_PROBE_EXEC_OPTIONS = {
+  openingTimeoutMs: SCP_PROBE_TIMEOUT_MS,
+  runTimeoutMs: SCP_PROBE_TIMEOUT_MS,
+  maxOutputBytes: 16 * 1024,
+};
+
+const STATIC_AND_PATH_SFTP_PROBE_CMD = [
+  "sh -c '",
+  `for p in ${STATIC_SFTP_SERVER_PATHS.join(" ")}; do `,
+  `if test -f "$p" && test -x "$p"; then printf "${SFTP_PROBE_MARKER}%s${SFTP_PROBE_MARKER}\\n" "$p"; exit 0; fi; `,
+  "done; ",
+  'p=$(command -v sftp-server 2>/dev/null || true); ',
+  `case "$p" in /*) if test -f "$p" && test -x "$p"; then printf "${SFTP_PROBE_MARKER}%s${SFTP_PROBE_MARKER}\\n" "$p"; exit 0; fi ;; esac; `,
+  "exit 1'",
+].join("");
+
+const SSHD_CONFIG_SFTP_PROBE_CMD = [
+  "sh -c '",
+  "for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do ",
+  'if test -f "$f" && test -r "$f"; then ',
+  'while IFS= read -r line || test -n "$line"; do ',
+  'case "$line" in *[Ss][Uu][Bb][Ss][Yy][Ss][Tt][Ee][Mm]*) printf "%s\\n" "$line" ;; esac; ',
+  'done < "$f"; ',
+  "fi; ",
+  "done'",
+].join("");
+
+const SSHD_SIBLING_SFTP_PROBE_CMD = [
+  "sh -c '",
+  'sshd_cmd=$(command -v sshd 2>/dev/null || true); ',
+  'for s in "$sshd_cmd" /run/current-system/sw/bin/sshd /usr/sbin/sshd /sbin/sshd; do ',
+  'case "$s" in /*) ;; *) continue ;; esac; ',
+  'if test -f "$s" && test -x "$s"; then ',
+  'resolved=$(readlink -f "$s" 2>/dev/null || realpath "$s" 2>/dev/null || printf "%s" "$s"); ',
+  'case "$resolved" in /*) ;; *) resolved="$s" ;; esac; ',
+  'sshd_dir=${resolved%/*}; ',
+  'base_dir=${sshd_dir%/*}; ',
+  'for rel in libexec/sftp-server libexec/openssh/sftp-server lib/openssh/sftp-server lib/ssh/sftp-server; do ',
+  'cand="${base_dir}/${rel}"; ',
+  `if test -f "$cand" && test -x "$cand"; then printf "${SFTP_PROBE_MARKER}%s${SFTP_PROBE_MARKER}\\n" "$cand"; exit 0; fi; `,
+  "done; ",
+  "fi; ",
+  "done; ",
+  "exit 1'",
+].join("");
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+function normalizeDiscoveredSftpServerPath(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.replace(/[\r\n]+$/, "");
+  if (!trimmed.startsWith("/")) return null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  return trimmed;
+}
+
+function extractProbedSftpServerPath(stdout) {
+  if (typeof stdout !== "string") return null;
+  const start = stdout.indexOf(SFTP_PROBE_MARKER);
+  if (start === -1) return null;
+  const contentStart = start + SFTP_PROBE_MARKER.length;
+  const end = stdout.indexOf(SFTP_PROBE_MARKER, contentStart);
+  if (end === -1) return null;
+  return normalizeDiscoveredSftpServerPath(stdout.slice(contentStart, end));
+}
+
+function parseSshdConfigSftpServerCandidates(configText) {
+  if (typeof configText !== "string" || !configText) return [];
+  const seen = new Set();
+  const candidates = [];
+  for (const rawLine of configText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const match = trimmed.match(/^subsystem(?:\s+|=)sftp\s+(.+)$/i);
+    if (!match) continue;
+    const rest = match[1].trim();
+    if (!rest) continue;
+
+    let binaryPath = null;
+    if (rest.startsWith('"')) {
+      const quoted = rest.match(/^"([^"]+)"/);
+      binaryPath = quoted ? quoted[1] : null;
+    } else if (rest.startsWith("'")) {
+      const quoted = rest.match(/^'([^']+)'/);
+      binaryPath = quoted ? quoted[1] : null;
+    } else {
+      const token = rest.match(/^(\S+)/);
+      binaryPath = token ? token[1] : null;
+    }
+
+    if (!binaryPath) continue;
+    const lower = binaryPath.toLowerCase();
+    if (lower === "internal-sftp" || lower === "internal-sftp-session") continue;
+
+    const normalized = normalizeDiscoveredSftpServerPath(binaryPath);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      candidates.push(normalized);
+    }
+  }
+  return candidates;
+}
+
+function parseSshdConfigSftpServer(configText) {
+  return parseSshdConfigSftpServerCandidates(configText)[0] || null;
+}
+
+function buildSudoSftpCommand(
+  serverPath,
+  { prompt = "SUDOPASSWORD:", readyMarker = "SFTPREADY" } = {},
+) {
+  return `sudo -S -p ${shellQuote(prompt)} sh -c 'printf ${readyMarker}; exec "$1" -e' _ ${shellQuote(serverPath)}`;
+}
+
+async function probeSftpServerPath(client) {
+  // 1. Standard FHS paths (in original priority order), NixOS current-system path, then PATH.
+  try {
+    const result = await executeBoundedSshCommand(
+      client,
+      STATIC_AND_PATH_SFTP_PROBE_CMD,
+      SFTP_PROBE_EXEC_OPTIONS,
+    );
+    if (result.code === 0) {
+      const found = extractProbedSftpServerPath(result.stdout);
+      if (found) {
+        console.log(`[SFTP] Found sftp-server at ${found}`);
+        return found;
+      }
+    }
+  } catch {
+    // Continue probing
+  }
+
+  // 2. Parse Subsystem sftp from /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/*.conf.
+  try {
+    const configResult = await executeBoundedSshCommand(
+      client,
+      SSHD_CONFIG_SFTP_PROBE_CMD,
+      SFTP_PROBE_EXEC_OPTIONS,
+    );
+    const candidates = parseSshdConfigSftpServerCandidates(configResult.stdout);
+    if (candidates.length > 0) {
+      const checkArgs = candidates.map((p) => shellQuote(p)).join(" ");
+      const verifyCmd = `sh -c 'for p in "$@"; do if test -f "$p" && test -x "$p"; then printf "${SFTP_PROBE_MARKER}%s${SFTP_PROBE_MARKER}\\n" "$p"; exit 0; fi; done; exit 1' _ ${checkArgs}`;
+      const verifyResult = await executeBoundedSshCommand(
+        client,
+        verifyCmd,
+        SFTP_PROBE_EXEC_OPTIONS,
+      );
+      if (verifyResult.code === 0) {
+        const found = extractProbedSftpServerPath(verifyResult.stdout);
+        if (found) {
+          console.log(`[SFTP] Found sftp-server at ${found}`);
+          return found;
+        }
+      }
+    }
+  } catch {
+    // Continue probing
+  }
+
+  // 3. Locate sshd, resolve symlinks, and check sibling libexec/lib directories.
+  try {
+    const siblingResult = await executeBoundedSshCommand(
+      client,
+      SSHD_SIBLING_SFTP_PROBE_CMD,
+      SFTP_PROBE_EXEC_OPTIONS,
+    );
+    if (siblingResult.code === 0) {
+      const found = extractProbedSftpServerPath(siblingResult.stdout);
+      if (found) {
+        console.log(`[SFTP] Found sftp-server at ${found}`);
+        return found;
+      }
+    }
+  } catch {
+    // Continue probing
+  }
+
+  console.warn(`[SFTP] Could not probe sftp-server, trying default ${DEFAULT_SFTP_SERVER_PATH}`);
+  return DEFAULT_SFTP_SERVER_PATH;
+}
+
 /**
  * AbortSignal that fires on parent abort or after timeoutMs.
  * Caller must dispose() to clear the timer.
@@ -590,53 +791,19 @@ function createOpenConnectionApi(ctx) {
         throw new Error("SFTP sudo mode is not available on this platform. Please disable sudo mode in host settings.");
       }
     
-      // Known sftp-server paths to try
-      const sftpPaths = [
-        "/usr/lib/openssh/sftp-server",
-        "/usr/libexec/openssh/sftp-server",
-        "/usr/lib/ssh/sftp-server",
-        "/usr/libexec/sftp-server",
-        "/usr/local/libexec/sftp-server",
-        "/usr/local/lib/sftp-server"
-      ];
-    
       console.log("[SFTP] Probing sftp-server path for sudo mode...");
-    
-      let serverPath = null;
-      // Try to find the path
-      for (const p of sftpPaths) {
-        try {
-          const result = await executeBoundedSshCommand(client, `test -x ${p}`, {
-            openingTimeoutMs: SCP_PROBE_TIMEOUT_MS,
-            runTimeoutMs: SCP_PROBE_TIMEOUT_MS,
-            maxOutputBytes: 16 * 1024,
-          });
-          if (result.code !== 0) throw new Error('Not found');
-          serverPath = p;
-          break;
-        } catch (e) {
-          // Continue probing
-        }
-      }
-    
-      if (!serverPath) {
-        // Fallback: try to find it in path or assume standard location
-        console.warn("[SFTP] Could not probe sftp-server, trying default /usr/lib/openssh/sftp-server");
-        serverPath = "/usr/lib/openssh/sftp-server";
-      } else {
-        console.log(`[SFTP] Found sftp-server at ${serverPath}`);
-      }
+      const serverPath = await probeSftpServerPath(client);
     
       return new Promise((resolve, reject) => {
         // Use sudo -S to read password from stdin
         // Use -p '' to set a specific prompt we can detect
-        // Use sh -c 'printf SFTPREADY; exec ...' to synchronize the start of sftp-server
+        // Use sh -c 'printf SFTPREADY; exec "$1" -e' to synchronize the start of sftp-server
         // We use printf instead of echo to avoid trailing newline which could confuse SFTPWrapper
         const prompt = "SUDOPASSWORD:";
         const readyMarker = "SFTPREADY";
         const readyMarkerBuffer = Buffer.from(readyMarker);
         // Add -e to sftp-server to log to stderr for debugging
-        const cmd = `sudo -S -p '${prompt}' sh -c 'printf ${readyMarker}; exec ${serverPath} -e'`;
+        const cmd = buildSudoSftpCommand(serverPath, { prompt, readyMarker });
     
         console.log(`[SFTP] Executing sudo command: ${cmd}`);
         // Disable pty to ensure clean binary stream for SFTP
@@ -1752,4 +1919,12 @@ module.exports = {
   createBoundedProbeSignal,
   shouldRegisterFreshSftpTransport,
   SCP_PROBE_TIMEOUT_MS,
+  DEFAULT_SFTP_SERVER_PATH,
+  SFTP_PROBE_MARKER,
+  STATIC_SFTP_SERVER_PATHS,
+  shellQuote,
+  extractProbedSftpServerPath,
+  parseSshdConfigSftpServer,
+  buildSudoSftpCommand,
+  probeSftpServerPath,
 };

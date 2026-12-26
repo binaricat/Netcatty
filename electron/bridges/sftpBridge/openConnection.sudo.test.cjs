@@ -41,8 +41,8 @@ function loadSftpBridgeWithFailingFreshSudo(t) {
         const stream = makeExecStream();
         done(null, stream);
         setImmediate(() => {
-          if (command.startsWith("test -x ")) stream.emit("close", 1);
-          else stream.emit("exit", 127);
+          if (command.startsWith("sudo -S")) stream.emit("exit", 127);
+          else stream.emit("close", 1);
         });
       };
       this.client.sftp = (callback) => {
