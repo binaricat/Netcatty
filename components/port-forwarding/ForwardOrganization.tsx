@@ -53,14 +53,14 @@ function TagsField({
   const { t } = useI18n();
   const [input, setInput] = useState(() => tags.join(", "));
   const [focus, setFocus] = useState(false);
-  const parts = input.split(/[,\uFF0C]/);
+  const parts = input.split(/[,\u060C\uFF0C]/);
   const last = parts.pop()?.trim() ?? "";
   const matches = options
     .filter((tag) => !tags.includes(tag) && tag.toLowerCase().includes(last.toLowerCase()))
     .slice(0, 8);
   const change = (value: string) => {
     setInput(value);
-    onChange(normalizeForwardTags(value.split(/[,\uFF0C]/)));
+    onChange(normalizeForwardTags(value.split(/[,\u060C\uFF0C]/)));
   };
   return (
     <div className="relative space-y-1.5">

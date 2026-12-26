@@ -229,7 +229,7 @@ export const enVaultMessages: Messages = {
   'pf.toast.stopAll.success': 'Stopped {count} tunnels',
   'pf.toast.stopAll.partial': 'Stopped {stopped} tunnels ({failed} failed)',
   'pf.toast.stopAll.failed': 'Failed to stop {count} tunnels',
-  'pf.form.labelPlaceholder': 'Rule label',
+  'pf.form.labelPlaceholder': 'Rule name',
   'pf.form.intermediateHost': 'Intermediate host *',
   'pf.form.createRule': 'Create Rule',
   'pf.form.openWizard': 'Open Wizard',

@@ -38,7 +38,7 @@ function ToolbarChoices({ label, wide, children }: {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <div className={wide ? "hidden @[760px]:contents" : "hidden @[560px]:contents"}>
+      <div className={wide ? "hidden @[880px]:contents" : "hidden @[640px]:contents"}>
         {children}
       </div>
       <Dropdown open={open} onOpenChange={setOpen}>
@@ -46,7 +46,7 @@ function ToolbarChoices({ label, wide, children }: {
           <Button
             size="sm"
             variant="secondary"
-            className={cn("h-7 gap-1.5 px-2 text-xs", wide ? "@[760px]:hidden" : "@[560px]:hidden")}
+            className={cn("h-7 gap-1.5 px-2 text-xs", wide ? "@[880px]:hidden" : "@[640px]:hidden")}
           >
             {label}
             <ChevronDown size={12} />
@@ -99,7 +99,7 @@ export function ForwardToolbar({ library, open, busy }: Controls) {
         />
         {selected.length ? (
           <>
-            <span className="mr-2 font-medium text-primary">
+            <span className="mr-2 min-w-0 truncate font-medium text-primary @max-[320px]:max-w-20">
               {t("pf.manage.selected", { count: ids.length })}
             </span>
             <ToolbarChoices label={t("common.more")}>
