@@ -1397,6 +1397,7 @@ function registerWindowHandlers(ipcMain, nativeTheme) {
       const sharedWindowSetting = [
         "netcatty_window_opacity_v1",
         "netcatty_window_background_blur_v1",
+        "netcatty_term_background_image_v1",
         "netcatty_hotkey_scheme_v1",
         "netcatty_custom_key_bindings_v1",
         "netcatty_hotkey_recording_v1",

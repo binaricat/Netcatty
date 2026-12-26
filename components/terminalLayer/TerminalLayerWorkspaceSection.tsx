@@ -184,8 +184,8 @@ function TerminalLayerWorkspaceSectionInner({ ctx }: { ctx: WorkspaceContext }) 
   }, [activeMagnifiedTerminal]);
 
   return (
-    <div data-section="terminal-workspace-column" className="flex-1 min-h-0 flex flex-col">
-    <div ref={workspaceInnerRef} className="flex-1 min-h-0 overflow-hidden relative">
+    <div data-section="terminal-workspace-column" className="flex-1 min-h-0 min-w-0 flex flex-col">
+    <div ref={workspaceInnerRef} className="flex-1 min-h-0 min-w-0 overflow-hidden relative">
         {activeWorkspace && collectSessionIds(activeWorkspace.root).length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center p-6" data-section="empty-workspace">
             <div className="flex max-w-sm flex-col items-center gap-3 text-center">

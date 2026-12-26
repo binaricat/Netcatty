@@ -13,6 +13,7 @@ const {
   resolveSaveDialogDefaultPath,
   resolveDirectoryDialogDefaultPath,
 } = require("./dialogDefaultPath.cjs");
+const terminalBackgroundBridge = require("../bridges/terminalBackgroundBridge.cjs");
 
 const excludedFigSpecPrefixes = ["aws", "gcloud", "az"];
 
@@ -657,6 +658,7 @@ function createBridgeRegistrar(context) {
     });
     aiBridge.init(deps);
     crashLogBridge.init(deps);
+    terminalBackgroundBridge.init({ electronModule, userDataDir, ipcMain, tempDirBridge });
   
     // Initialize compress upload bridge with transferBridge dependency
     compressUploadBridge.init({

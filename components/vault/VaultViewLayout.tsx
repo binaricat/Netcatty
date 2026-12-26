@@ -45,6 +45,9 @@ import {
   type VaultNavItemDescriptor,
 } from './VaultNavSidebar';
 import { RdpProtocolIcon, VncProtocolIcon } from "../icons/RemoteDesktopIcons";
+import { useTerminalBackgroundImage } from "../../application/state/terminalBackgroundImageStore";
+import { isTerminalBackgroundImageActiveFor } from "../../domain/terminalBackgroundImage";
+import { BackgroundImageLayer } from "../BackgroundImageLayer";
 
 type VaultViewLayoutContext = Record<string, any>;
 
@@ -758,6 +761,11 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
         );
       },
     });
+  const vaultBackgroundImage = useTerminalBackgroundImage();
+  const showVaultBackgroundImage = isTerminalBackgroundImageActiveFor(
+    vaultBackgroundImage,
+    "vaults",
+  ) && Boolean(vaultBackgroundImage.dataUrl);
   const sidebarMinWidth = 56;
   const sidebarMaxWidth = 320;
   const effectiveSidebarWidth = Math.max(
@@ -931,7 +939,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
         data-section="vault-stage"
       >
         <div
-          className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border/60 bg-background shadow-sm"
+          className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border/60 bg-background shadow-sm"
           // Keep one host card and its existing px-4 padding beside an editor.
           // CSS resolves this against the current surface, including when the
           // retained vault is shown again; remembered widths remain untouched.
@@ -940,6 +948,15 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
           }}
           data-section="vault-surface"
         >
+          {showVaultBackgroundImage && vaultBackgroundImage.dataUrl && (
+            <BackgroundImageLayer
+              dataUrl={vaultBackgroundImage.dataUrl}
+              fitMode={vaultBackgroundImage.fitMode}
+              blurPx={vaultBackgroundImage.blurPx}
+              opacity={vaultBackgroundImage.opacity}
+              className="-z-10"
+            />
+          )}
           {/* Main Area */}
           <div
             className="flex-1 min-w-0 flex flex-col min-h-0 relative"

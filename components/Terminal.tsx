@@ -274,6 +274,7 @@ import { getLastChar, removeLastChar } from "../domain/serialCharMetrics";
 import { stringCellWidth } from "./terminal/autocomplete/terminalStringCellWidth";
 import { retainLeavingTabAfterEviction } from "../application/state/hiddenTabEviction";
 import { terminalHiddenRendererStore } from "../application/state/terminalHiddenRendererStore";
+import { getTerminalBackgroundImageState } from "../application/state/terminalBackgroundImageStore";
 import {
   wakeTerminalFromHibernate,
   type TerminalRuntimeRefs,
@@ -4947,7 +4948,10 @@ const TerminalComponent: React.FC<TerminalProps> = ({
 
     const wakePromise = wakeTerminalFromHibernate({
       refs: terminalRuntimeRefs,
-      runtimeContext,
+      runtimeContext: {
+        ...runtimeContext,
+        terminalBackgroundImage: getTerminalBackgroundImageState(),
+      },
       container,
       getPayload,
       prepareWakeFlow: async () => {

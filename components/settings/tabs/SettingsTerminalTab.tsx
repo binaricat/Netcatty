@@ -40,6 +40,7 @@ import { resolveFollowedTerminalThemeId, resolveManualTerminalThemeId } from "..
 
 import { KeywordHighlightRulesEditor, ThemePreviewButton } from "./SettingsTerminalTabControls";
 import { TerminalBehaviorSettings } from "./TerminalBehaviorSettings";
+import { TerminalBackgroundImageSettings } from "./TerminalBackgroundImageSettings";
 import {
   TERMINAL_SIDE_PANEL_AUTO_OPEN_TABS,
   type TerminalSidePanelAutoOpenTab,
@@ -557,6 +558,9 @@ function SettingsTerminalTab(props: {
           }}
         />
       )}
+
+      <SectionHeader title={t("settings.terminal.section.backgroundImage")} />
+      <TerminalBackgroundImageSettings />
 
       <SectionHeader title={t("settings.terminal.section.font")} />
       <div className="space-y-0 divide-y divide-border rounded-lg border bg-card px-4">

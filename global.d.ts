@@ -2,6 +2,7 @@
 /// <reference path="./types/global/netcatty-bridge-sftp.d.ts" />
 /// <reference path="./types/global/netcatty-bridge-sync.d.ts" />
 /// <reference path="./types/global/netcatty-bridge-files.d.ts" />
+/// <reference path="./types/global/netcatty-bridge-terminal-background.d.ts" />
 /// <reference path="./types/global/netcatty-bridge-ai.d.ts" />
 /// <reference path="./types/global/netcatty-bridge-app.d.ts" />
 /// <reference path="./types/global/netcatty-bridge-system.d.ts" />
