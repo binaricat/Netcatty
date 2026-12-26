@@ -1149,7 +1149,8 @@ function createFileOpsApi(ctx) {
     }
 
     /**
-     * Extract a remote archive into its parent directory via SSH exec.
+     * Extract a remote archive via SSH exec, into targetDir when given and
+     * otherwise into the archive's own folder.
      */
     async function extractSftpArchive(event, payload) {
       const client = sftpClients.get(payload.sftpId);
@@ -1162,6 +1163,8 @@ function createFileOpsApi(ctx) {
 
       const {
         buildExtractCommand,
+        buildExtractToCommand,
+        parseExtractToResult,
         computeExtractTimeoutMs,
         EXTRACT_OPEN_TIMEOUT_MS,
         EXTRACT_MAX_OUTPUT_BYTES,
@@ -1172,7 +1175,14 @@ function createFileOpsApi(ctx) {
       }
 
       const encoding = resolveEncodingForRequest(payload.sftpId, payload.encoding);
-      const command = buildExtractCommand(archivePath, { encoding });
+      const extractTo = payload.targetDir !== undefined;
+      const command = extractTo
+        ? buildExtractToCommand(archivePath, {
+          encoding,
+          targetDir: payload.targetDir,
+          overwrite: payload.overwrite === true,
+        })
+        : buildExtractCommand(archivePath, { encoding });
       const signal = payload?.abortSignal || null;
       throwIfAborted(signal);
 
@@ -1203,14 +1213,14 @@ function createFileOpsApi(ctx) {
         throw new Error("SSH exec unavailable");
       }
 
-      await execRemoteShellCommand(sshClient, command, {
+      const result = await execRemoteShellCommand(sshClient, command, {
         signal,
         openingTimeoutMs: EXTRACT_OPEN_TIMEOUT_MS,
         runTimeoutMs: computeExtractTimeoutMs(archiveSize),
         maxOutputBytes: EXTRACT_MAX_OUTPUT_BYTES,
-        discardStdout: true,
+        discardStdout: !extractTo,
       });
-      return { success: true };
+      return extractTo ? parseExtractToResult(result.stdout) : { success: true };
     }
     
     /**

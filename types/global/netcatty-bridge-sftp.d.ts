@@ -1,3 +1,4 @@
+import type { SftpExtractOptions, SftpExtractResult } from "../../domain/sftpArchive";
 import type { RemoteFile, SftpFilenameEncoding, TransferDirection } from "../../types";
 
 declare global {
@@ -26,8 +27,13 @@ declare global {
     /** No-follow remote metadata for conflict detection (symlink vs target). Missing path → null. */
     lstatSftp?(sftpId: string, path: string, encoding?: SftpFilenameEncoding): Promise<SftpStatResult | null>;
     chmodSftp?(sftpId: string, path: string, mode: string, encoding?: SftpFilenameEncoding): Promise<void>;
-    /** Extract a remote archive into its parent directory via SSH exec. */
-    extractSftpArchive?(sftpId: string, path: string, encoding?: SftpFilenameEncoding): Promise<{ success: boolean }>;
+    /** Extract a remote archive via SSH exec. Without options it goes next to the archive. */
+    extractSftpArchive?(
+      sftpId: string,
+      path: string,
+      encoding?: SftpFilenameEncoding,
+      options?: SftpExtractOptions,
+    ): Promise<SftpExtractResult>;
     /** Create an archive in directory; source paths are relative to it. */
     createSftpArchive?(
       sftpId: string,
@@ -212,7 +218,7 @@ declare global {
     writeLocalFile?(path: string, content: ArrayBuffer): Promise<void>;
     deleteLocalFile?(path: string, expectedType?: SftpStatResult["type"]): Promise<void>;
     renameLocalFile?(oldPath: string, newPath: string): Promise<void>;
-    extractLocalArchive?(path: string): Promise<{ success: boolean }>;
+    extractLocalArchive?(path: string, options?: SftpExtractOptions): Promise<SftpExtractResult>;
     mkdirLocal?(path: string): Promise<void>;
     statLocal?(path: string): Promise<SftpStatResult>;
     /** No-follow local metadata for conflict detection (symlink vs target). */

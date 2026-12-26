@@ -668,7 +668,10 @@ async function listDrives() {
 
 async function extractLocalArchive(_event, payload) {
   const { extractLocalArchiveFile } = require("./sftpBridge/archiveExtract.cjs");
-  return extractLocalArchiveFile(payload?.path);
+  return extractLocalArchiveFile(payload?.path, {
+    targetDir: payload?.targetDir,
+    overwrite: payload?.overwrite === true,
+  });
 }
 
 /**

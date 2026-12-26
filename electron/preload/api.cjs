@@ -1088,8 +1088,10 @@ function createPreloadApi(ctx) {
   chmodSftp: async (sftpId, path, mode, encoding) => {
     return ipcRenderer.invoke("netcatty:sftp:chmod", { sftpId, path, mode, encoding });
   },
-  extractSftpArchive: async (sftpId, path, encoding) => {
-    return ipcRenderer.invoke("netcatty:sftp:extract", { sftpId, path, encoding });
+  extractSftpArchive: async (sftpId, path, encoding, options) => {
+    return ipcRenderer.invoke("netcatty:sftp:extract", {
+      sftpId, path, encoding, targetDir: options?.targetDir, overwrite: options?.overwrite,
+    });
   },
   createSftpArchive: async (sftpId, options, encoding) => {
     return ipcRenderer.invoke("netcatty:sftp:createArchive", { sftpId, options, encoding });
@@ -1129,8 +1131,10 @@ function createPreloadApi(ctx) {
   renameLocalFile: async (oldPath, newPath) => {
     return ipcRenderer.invoke("netcatty:local:rename", { oldPath, newPath });
   },
-  extractLocalArchive: async (path) => {
-    return ipcRenderer.invoke("netcatty:local:extract", { path });
+  extractLocalArchive: async (path, options) => {
+    return ipcRenderer.invoke("netcatty:local:extract", {
+      path, targetDir: options?.targetDir, overwrite: options?.overwrite,
+    });
   },
   mkdirLocal: async (path) => {
     return ipcRenderer.invoke("netcatty:local:mkdir", { path });

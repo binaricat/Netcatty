@@ -5,10 +5,13 @@ import { getExternalEditorLabel } from "../../domain/externalEditor";
 import { logger } from "../../lib/logger";
 import { useRenderTracker } from "../../lib/useRenderTracker";
 import { cn } from "../../lib/utils";
+import { toast } from "../ui/toast";
 import { SftpPaneDialogs } from "./SftpPaneDialogs";
 import { SftpClipboardUploadDialog } from "./SftpClipboardUploadDialog";
 import { SftpCreateArchiveDialog } from "./SftpCreateArchiveDialog";
+import { SftpExtractArchiveDialog } from "./SftpExtractArchiveDialog";
 import { useSftpArchiveDialog } from "../../application/state/sftp/useSftpArchiveDialog";
+import { useSftpExtractDialog } from "../../application/state/sftp/useSftpExtractDialog";
 import { SftpPaneEmptyState } from "./SftpPaneEmptyState";
 import { SftpPaneFileList } from "./SftpPaneFileList";
 import { SftpPaneToolbar } from "./SftpPaneToolbar";
@@ -25,6 +28,7 @@ import {
 } from "./SftpContext";
 import type { SftpPane } from "../../application/state/sftp/types";
 import { joinPath, getParentPath } from "../../application/state/sftp/utils";
+import type { SftpFileEntry } from "../../types";
 import type { Host, SftpBookmark } from "../../domain/models";
 import { useSftpPaneDialogs } from "./hooks/useSftpPaneDialogs";
 import { useSftpPaneDragAndSelect } from "./hooks/useSftpPaneDragAndSelect";
@@ -188,6 +192,23 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
     onCreateArchive: callbacks.onCreateArchive,
     onCreated: (directory) => requestNestedTreeReload([directory]),
   });
+
+  const extractDialog = useSftpExtractDialog({
+    paneId: pane.id,
+    connectionId: pane.connection?.id,
+    isActive: !!isActive,
+    t,
+    onExtract: callbacks.onExtractArchiveTo,
+    // New parent folders and any open subfolder can be affected, so reload them all.
+    onExtracted: () => requestTreeReload(undefined, true),
+    onHiddenFailure: (fileName, error) => {
+      toast.error(t("sftp.extract.error", { fileName, error }), "SFTP");
+    },
+  });
+  const openExtractDialog = extractDialog.open;
+  const handleExtractArchiveTo = useCallback((entry: SftpFileEntry, fullPath?: string) => {
+    openExtractDialog(fullPath ?? joinPath(pane.connection?.currentPath ?? "", entry.name), entry.name);
+  }, [openExtractDialog, pane.connection?.currentPath]);
 
   useRenderTracker(`SftpPaneView[${side}]`, {
     side,
@@ -689,6 +710,7 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
             onDownloadFile={callbacks.onDownloadFile}
             onDownloadFiles={callbacks.onDownloadFiles}
             onExtractArchive={callbacks.onExtractArchive ? handleExtractArchive : undefined}
+            onExtractArchiveTo={callbacks.onExtractArchiveTo ? handleExtractArchiveTo : undefined}
             onCreateArchive={callbacks.onCreateArchive && !pane.connection?.isLocal ? archiveDialog.open : undefined}
             onEditPermissions={callbacks.onEditPermissions}
             draggedFiles={draggedFiles}
@@ -747,6 +769,7 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
           onDownloadFile={callbacks.onDownloadFile}
           onDownloadFiles={callbacks.onDownloadFiles}
           onExtractArchive={callbacks.onExtractArchive ? handleExtractArchive : undefined}
+          onExtractArchiveTo={callbacks.onExtractArchiveTo ? handleExtractArchiveTo : undefined}
           onCreateArchive={callbacks.onCreateArchive && !pane.connection?.isLocal ? archiveDialog.open : undefined}
           onEditPermissions={callbacks.onEditPermissions}
           onUploadExternalFileList={handleUploadExternalFileList}
@@ -769,6 +792,14 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
         onNameChange={archiveDialog.setArchiveName}
         onFormatChange={archiveDialog.setFormat}
         onSubmit={archiveDialog.submit}
+      />
+
+      <SftpExtractArchiveDialog
+        state={extractDialog.state}
+        t={t}
+        onClose={extractDialog.close}
+        onFolderChange={extractDialog.setFolder}
+        onSubmit={extractDialog.submit}
       />
 
       <SftpPaneDialogs

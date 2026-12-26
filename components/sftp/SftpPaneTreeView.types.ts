@@ -30,6 +30,7 @@ export interface SftpPaneTreeViewProps {
   onDownloadFile?: (entry: SftpFileEntry, fullPath?: string) => void;
   onDownloadFiles?: (entries: SftpFileEntry[], fullPaths?: string[]) => void;
   onExtractArchive?: (entry: SftpFileEntry, fullPath?: string) => void | Promise<void>;
+  onExtractArchiveTo?: (entry: SftpFileEntry, fullPath?: string) => void;
   onCreateArchive?: (sourcePaths: string[]) => void;
   onEditPermissions?: (entry: SftpFileEntry, fullPath?: string) => void;
   draggedFiles: (SftpTransferSource & { side: 'left' | 'right' })[] | null;

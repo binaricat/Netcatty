@@ -71,6 +71,7 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
   onDownloadFile,
   onDownloadFiles,
   onExtractArchive,
+  onExtractArchiveTo,
   onCreateArchive,
   onEditPermissions,
   draggedFiles,
@@ -240,6 +241,8 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
   onDownloadFilesRef.current = onDownloadFiles;
   const onExtractArchiveRef = useRef(onExtractArchive);
   onExtractArchiveRef.current = onExtractArchive;
+  const onExtractArchiveToRef = useRef(onExtractArchiveTo);
+  onExtractArchiveToRef.current = onExtractArchiveTo;
   const onCreateArchiveRef = useRef(onCreateArchive);
   onCreateArchiveRef.current = onCreateArchive;
   const onEditPermissionsRef = useRef(onEditPermissions);
@@ -994,6 +997,7 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
     onDownloadFilesRef,
     entryByPathRef,
     onExtractArchiveRef,
+    onExtractArchiveToRef,
     onCreateArchiveRef,
     onEditPermissionsRef,
     openDeleteConfirmRef,
