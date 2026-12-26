@@ -108,6 +108,7 @@ test('A-only eviction preserves alternate-screen state at the retained tail star
   const session = {};
   trackSessionIdlePrompt(session, A + '\x1b[?1049h' + 'x'.repeat(4200) + '\r\nreview@local:~$ ');
   assert.equal(getVisibleIdlePrompt(session), '');
+  assert.equal(ready(session), '', 'worker must not accept cached prompt text from a full-screen app');
   trackSessionIdlePrompt(session, '\x1b[?1049l\r\nreview@local:~$ ');
   assert.equal(getVisibleIdlePrompt(session), 'review@local:~$ ');
 });

@@ -633,7 +633,11 @@ function getFreshIdlePrompt(session) {
   const normalizedCached = stripAnsi(cached).replace(/\r/g, "\n");
   if (!normalizedCached) return "";
 
-  return normalizedTail.endsWith(normalizedCached) ? cached : "";
+  if (!normalizedTail.endsWith(normalizedCached)) return "";
+  // A retained post-A tail can still be in an alternate screen. A raw suffix
+  // match must not bypass the visible-prompt guard in that case.
+  const { alternateScreenActiveAfter } = require("../terminalLogSanitizer.cjs");
+  return alternateScreenActiveAfter(tail, view.alternateScreenActive) ? "" : cached;
 }
 
 // A one-line Powerlevel10k prompt with user@host and a directory on the left.
