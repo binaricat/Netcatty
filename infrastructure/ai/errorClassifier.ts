@@ -72,6 +72,16 @@ export function isRequestTooLargeError(error: unknown): boolean {
   );
 }
 
+/** A provider token limit is independent of an HTTP gateway body-size limit. */
+export function isContextLengthExceededError(error: unknown): boolean {
+  const message = extractMessage(error);
+  const status = extractStatusCode(error, message);
+  if (status != null && status !== 400 && status !== 413 && status !== 422) return false;
+  if (error && typeof error === 'object' && 'code' in error && error.code === 'context_length_exceeded') return true;
+  const detail = `${message}\n${extractResponseBody(error) ?? ''}`;
+  return /\bcontext_length_exceeded\b|\bmaximum context length is [\d,]+ tokens\b|\bprompt is too long:\s*[\d,]+ tokens\b/i.test(detail);
+}
+
 /**
  * Anthropic preserved-thinking prefix-binding failure (#4073):
  * "Invalid signature in thinking block. The block is bound to a different conversation."
@@ -147,6 +157,13 @@ function looksLikeZodParseError(message: string): boolean {
  */
 export function classifyError(error: unknown): ErrorInfo {
   const rawMessage = extractMessage(error).trim() || 'Unknown error';
+  if (rawMessage === 'AI_STREAM_ECONNRESET') {
+    return {
+      type: 'network',
+      message: 'The connection was interrupted before the response finished.',
+      retryable: false,
+    };
+  }
   const statusCode = extractStatusCode(error, rawMessage);
   const responseBody = extractResponseBody(error);
 

@@ -405,7 +405,7 @@ function registerProviderHandlers(ctx) {
   });
 
   // Non-streaming request (for model listing, validation, etc.)
-  ipcMain.handle("netcatty:ai:fetch", async (event, { url, method, headers, body, providerId, skipHostCheck, followRedirects, skipTLSVerify, requestId }) => {
+  ipcMain.handle("netcatty:ai:fetch", async (event, { url, method, headers, body, providerId, skipHostCheck, followRedirects, skipTLSVerify, requestId, nonStreamingTimeoutMs }) => {
     // Validate IPC sender — settings window needs this for model listing
     if (!validateSenderOrSettings(event)) {
       return { ok: false, status: 0, data: "", error: "Unauthorized IPC sender" };
@@ -434,8 +434,13 @@ function registerProviderHandlers(ctx) {
     }
 
     const delegated = typeof requestId === "string" && /^agent-model_([0-9a-f-]{36})_([0-9a-f-]{36})_fetch_/.exec(requestId);
-    if (requestId !== undefined && !delegated) return { ok: false, status: 0, data: "", error: "Delegated request identity invalid" };
-    const controller = delegated ? new AbortController() : null;
+    const summary = typeof requestId === "string" && /^catty-summary_[0-9a-f-]{36}$/.test(requestId)
+      && method === "POST" && !skipHostCheck && !followRedirects && !skipTLSVerify
+      && Number.isSafeInteger(nonStreamingTimeoutMs) && nonStreamingTimeoutMs > 0 && validateSender(event);
+    if (requestId !== undefined && ((!delegated && !summary) || activeStreams.has(requestId))) {
+      return { ok: false, status: 0, data: "", error: "Invalid model request identity" };
+    }
+    const controller = delegated || summary ? new AbortController() : null;
     const delegatedBridge = delegated ? mcpServerBridge : null;
     const assertDelegation = () => {
       controller?.signal.throwIfAborted();
@@ -453,6 +458,13 @@ function registerProviderHandlers(ctx) {
     }
     const MAX_RESPONSE_SIZE = delegated ? 131_072 : 10 * 1024 * 1024;
     const MAX_REDIRECTS = followRedirects ? 5 : 0;
+    // Catty summaries can take longer than the default idle timeout to return
+    // their first byte. Keep settings, discovery and delegated limits unchanged.
+    const timeout = summary ? Math.min(nonStreamingTimeoutMs, 90_000) : 30_000;
+    if (summary) {
+      activeStreams.set(requestId, controller);
+      totalTimer = setTimeout(() => controller.abort(), timeout);
+    }
 
     async function doFetch(fetchUrl, redirectsLeft) {
       const resolveOutboundHttpAgent = getResolveOutboundHttpAgent();
@@ -479,7 +491,7 @@ function registerProviderHandlers(ctx) {
         const fetchOpts = {
           method: method || "GET",
           headers: withContentLength(resolvedHeaders || {}, body),
-          timeout: 30000,
+          timeout,
         };
         if (skipTLS && isHttps) fetchOpts.rejectUnauthorized = false;
         if (proxyAgent) fetchOpts.agent = proxyAgent;
@@ -487,6 +499,9 @@ function registerProviderHandlers(ctx) {
         assertDelegation();
         const req = lib.request(parsedUrl, fetchOpts,
           (res) => {
+            const interrupted = () => resolve({ ok: false, status: 0, data: "", error: "Response interrupted" });
+            res.once("aborted", interrupted);
+            res.once("error", interrupted);
             // Handle redirects
             if (redirectsLeft > 0 && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
               const location = new URL(res.headers.location, fetchUrl).href;
@@ -535,7 +550,13 @@ function registerProviderHandlers(ctx) {
 
     try { return await doFetch(resolvedUrl, MAX_REDIRECTS); }
     catch (error) { if (!delegated) throw error; return { ok: false, status: 0, data: "", error: "Delegated Agent unavailable" }; }
-    finally { if (delegated) { clearTimeout(totalTimer); detach?.(); activeStreams.delete(requestId); } }
+    finally {
+      if (controller) {
+        clearTimeout(totalTimer);
+        detach?.();
+        if (activeStreams.get(requestId) === controller) activeStreams.delete(requestId);
+      }
+    }
   });
 
   }

@@ -3,6 +3,7 @@ import type { Messages } from '../types';
 export const zhTWAiMessages: Messages = {
   'ai.grok.chooseModeAndSend': '選擇 Grok 模式並傳送…',
   'ai.chat.iterationLimitReached': '已達到工具迴圈上限（{limit} 次迭代）。你可以在此對話中繼續，正在執行的終端工作不會停止。',
+  'ai.chat.outputLimitReached': '模型已達到輸出上限，回答未完成。',
   'ai.chat.continue': '繼續',
   'ai.chat.attachmentContentUnavailable': '附件內容未保留在此裝置',
   'ai.chat.attachmentTooLarge': '附件太大了（上限 {limit}），請換一個更小的檔案。',

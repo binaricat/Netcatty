@@ -218,6 +218,7 @@ function buildPermissionRules(
       return [
         'You are in **observer** mode. You may only perform read-only operations:',
         '- Getting workspace and session info (`workspace_get_info`, `workspace_get_session_info`)',
+        '- Reading saved tool results and conversation archives for this chat (`tool_output_read`)',
         '- Reading remote desktop screens (`remote_desktop_read_screen`) when a VNC/RDP session is in scope',
         '- Fetching URLs (`url_fetch`)',
         '- Searching the web (`web_search`)',

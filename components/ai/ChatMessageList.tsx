@@ -893,6 +893,12 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
                   </div>
                 )}
 
+                {message.outputLimitReached && (
+                  <div role="status" className="rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-sm">
+                    {t('ai.chat.outputLimitReached')}
+                  </div>
+                )}
+
                 {message.iterationLimit != null && (
                   <div role="status" className="rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-sm">
                     <p>{t('ai.chat.iterationLimitReached', { limit: message.iterationLimit })}</p>
@@ -1210,6 +1216,7 @@ function areMessagesEqual(prev: ChatMessageListProps, next: ChatMessageListProps
   if (prev.onOpenVaultSnippet !== next.onOpenVaultSnippet) return false;
   if (prev.onOpenVaultSection !== next.onOpenVaultSection) return false;
   if (prev.onForkFromMessage !== next.onForkFromMessage) return false;
+  if (prev.activeCompaction !== next.activeCompaction) return false;
   if (prev.contextCompaction !== next.contextCompaction) return false;
   if (prev.messages.length !== next.messages.length) return false;
   if (prev.messages === next.messages) return true;
@@ -1230,6 +1237,7 @@ function areMessagesEqual(prev: ChatMessageListProps, next: ChatMessageListProps
         p.executionStatus !== n.executionStatus ||
         p.errorInfo !== n.errorInfo ||
         p.iterationLimit !== n.iterationLimit ||
+        p.outputLimitReached !== n.outputLimitReached ||
         p.toolCalls !== n.toolCalls ||
         p.toolResults !== n.toolResults ||
         p.agentActivities !== n.agentActivities ||

@@ -12,6 +12,19 @@ export const COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 1600;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
 const MIN_OUTPUT_RESERVE = 256;
 const MAX_OUTPUT_SHARE_OF_WINDOW = 0.25;
+const MIN_CONTEXT_SAFETY_MARGIN = 256;
+const MAX_CONTEXT_SAFETY_MARGIN = 2_048;
+const CONTEXT_SAFETY_MARGIN_RATIO = 0.01;
+
+/** A local or provider context limit, separate from a gateway HTTP error. */
+export class CattyContextBudgetError extends Error {
+  constructor(readonly cattyHadToolProgress: boolean, cause?: unknown) {
+    super(cause
+      ? 'The model rejected the context length. Shorten the input or choose a larger model window.'
+      : 'There is too little room for a reply. Split the input, reduce attachments or choose a larger model window.',
+    { cause });
+  }
+}
 
 export function resolveEffectiveMaxOutputTokens(
   contextWindow: number,
@@ -50,6 +63,63 @@ export function computeCompactionThreshold(input: ComputeCompactionThresholdInpu
   return Math.max(1, threshold);
 }
 
+/** Upper limit for the estimated prompt and completion together. */
+export function computeContextHardWatermark(contextWindow: number): number {
+  if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0) return Number.POSITIVE_INFINITY;
+  const margin = Math.min(MAX_CONTEXT_SAFETY_MARGIN, Math.max(
+    MIN_CONTEXT_SAFETY_MARGIN,
+    Math.ceil(contextWindow * CONTEXT_SAFETY_MARGIN_RATIO),
+  ));
+  return Math.max(1, contextWindow - margin);
+}
+
+/** Leave room for the reply between tool calls, without discounting actual usage. */
+export function computeStepBudget(input: ComputeCompactionThresholdInput & {
+  fixedTokens: number;
+  additiveReasoningTokens: number;
+}) {
+  const hard = computeContextHardWatermark(input.contextWindow);
+  const output = resolveEffectiveMaxOutputTokens(input.contextWindow, input.maxOutputTokens);
+  const buffer = computeCompactionBuffer(input.contextWindow, output);
+  const available = hard - input.additiveReasoningTokens;
+  // Some small windows are smaller than the local estimate for the tool
+  // catalog alone. Allow a short request to establish real usage in that case.
+  const reservedTokens = input.fixedTokens >= hard
+    ? Math.max(0, available - output - buffer)
+    : input.fixedTokens;
+  const inputTokenLimit = Math.max(1, Math.min(available,
+    Math.max(available - output, reservedTokens + buffer)));
+  return { reservedTokens, inputTokenLimit };
+}
+
+/**
+ * The caller supplies the full input estimate for the request about to be sent,
+ * including cached input. Only reserve reasoning separately if the provider
+ * adds it on top of the SDK's output cap.
+ */
+export function resolveRequestOutputBudget(input: {
+  contextWindow: number;
+  inputTokens: number;
+  configuredMaxOutputTokens?: number;
+  reasoningReserveTokens?: number;
+}): { maxOutputTokens?: number; availableOutputTokens: number } {
+  const configured = input.configuredMaxOutputTokens;
+  const hardWatermark = computeContextHardWatermark(input.contextWindow);
+  const reasoning = input.reasoningReserveTokens ?? 0;
+  const availableOutputTokens = !Number.isFinite(hardWatermark) ? Number.POSITIVE_INFINITY
+    : !Number.isFinite(input.inputTokens) ? 0
+      : Math.max(0, hardWatermark
+        - Math.ceil(Math.max(0, input.inputTokens))
+        - (Number.isFinite(reasoning) ? Math.ceil(Math.max(0, reasoning)) : 0));
+  // No configuration means no new wire parameter. A zero budget must be
+  // handled before dispatch and cannot be represented as a provider cap.
+  const maxOutputTokens = configured != null && Number.isFinite(configured) && configured >= 1
+    && availableOutputTokens > 0
+    ? Math.min(Math.floor(configured), availableOutputTokens)
+    : undefined;
+  return { maxOutputTokens, availableOutputTokens };
+}
+
 /** Valid only for the same stream, with unchanged instructions, tools and model. */
 export interface MeasuredRequest {
   messages: ModelMessage[];
@@ -71,7 +141,8 @@ export function computeHistoryBudget(input: ComputeCompactionThresholdInput & {
 }) {
   const output = resolveEffectiveMaxOutputTokens(input.contextWindow, input.maxOutputTokens);
   const buffer = computeCompactionBuffer(input.contextWindow, output);
-  const limit = Math.max(0, computeCompactionThreshold(input) - buffer);
+  const threshold = computeCompactionThreshold(input);
+  const limit = Math.max(0, threshold - buffer);
   const reservedTokens = Math.min(input.fixedTokens, limit);
   const previous = input.previousRequest;
   if (!previous || input.fixedTokens <= limit || previous.inputTokens <= limit) {

@@ -1,6 +1,8 @@
-import { streamText, isStepCount, type ModelMessage } from 'ai';
+import { streamText, isStepCount, wrapLanguageModel, type ModelMessage } from 'ai';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
-import { classifyError, isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError } from '../../errorClassifier';
+import {
+  classifyError, isContextLengthExceededError, isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError,
+} from '../../errorClassifier';
 import { isSdkStreamStateError } from '../../shared/streamStateErrors';
 import {
   createCattyAnthropicSignatureRetryError,
@@ -9,6 +11,7 @@ import {
 } from '../../cattyRequestTooLargeRetry';
 import { mapCattyStreamChunkToAgentEvents } from '../agentEventAdapter';
 import type { AgentEvent } from '../types';
+import { CattyContextBudgetError } from '../contextBudget';
 import { resolveProviderStyle, type ProviderAdvancedParams } from '../../types';
 import type { CattyReasoningProviderOptions } from '../../cattyReasoning';
 import { resolveProviderEndpoint } from '../../sdk/providers';
@@ -71,11 +74,17 @@ export interface ProcessCattyStreamInput {
   responseIdleTimeoutMs?: number;
   runtimeContext: CattyRuntimeContext;
   onAgentEvent?: (event: AgentEvent) => void;
+  /** Visible text flushed to history, even if the SDK never finishes the step. */
+  onLastStepText?: (stepNumber: number, text: string) => void;
   prepareStep?: (args: {
     stepNumber: number;
     messages: ModelMessage[];
     runtimeContext: CattyRuntimeContext;
-  }) => Promise<{ messages: ModelMessage[]; runtimeContext?: CattyRuntimeContext } | undefined>;
+  }) => Promise<{
+    messages: ModelMessage[];
+    runtimeContext?: CattyRuntimeContext;
+    maxOutputTokens?: number;
+  } | undefined>;
   ui: CattyStreamUiSink;
 }
 
@@ -297,7 +306,22 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
         if (prepared?.runtimeContext) {
           runtimeContext = prepared.runtimeContext;
         }
-        return { ...prepared, messages: promptCache.prepareMessages(prepared?.messages ?? messages) };
+        const cap = prepared?.maxOutputTokens;
+        return {
+          runtimeContext: prepared?.runtimeContext,
+          messages: promptCache.prepareMessages(prepared?.messages ?? messages),
+          // AI SDK v7 supports overriding the model per step. Its shared call
+          // settings are fixed for the whole stream.
+          ...(cap != null && {
+            model: wrapLanguageModel({
+              model,
+              middleware: {
+                specificationVersion: 'v4',
+                transformParams: async ({ params }) => ({ ...params, maxOutputTokens: cap }),
+              },
+            }),
+          }),
+        };
       },
     } : {}),
     ...(advancedParams?.maxTokens != null && { maxOutputTokens: advancedParams.maxTokens }),
@@ -313,6 +337,10 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
   let hadToolProgress = false;
   const reader = result.stream.getReader();
 
+  // Follow the reader's step boundaries. SDK lifecycle callbacks may run
+  // ahead of the queued chunks, especially after a tool call.
+  let visibleStep = -1;
+  let visibleText = '';
   let pendingText = '';
   let pendingReasoningParts: ProviderContinuationReasoningPart[] = [];
   let pendingOpenAIReasoningContent = '';
@@ -507,6 +535,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
       try {
         readResult = await reader.read();
       } catch (readErr) {
+        if (isContextLengthExceededError(readErr)) throw new CattyContextBudgetError(hadToolProgress, readErr);
         if (isRequestTooLargeError(readErr)) {
           throw createCattyRequestTooLargeRetryError(readErr, hadToolProgress);
         }
@@ -542,6 +571,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
             updateAssistantContinuation(messageId, { textProviderOptions: providerOptions });
           }
           if (text) {
+            visibleText += text;
             pendingText += text;
             scheduleFlush();
           }
@@ -623,10 +653,13 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
           flushPending();
           break;
         }
+        case 'start-step':
+          visibleStep++;
+          visibleText = '';
+          break;
         case 'text-start':
         case 'text-end':
         case 'start':
-        case 'start-step':
         case 'tool-approval-request':
           break;
         case 'tool-approval-response': {
@@ -691,6 +724,12 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
         }
         case 'error': {
           const typedChunk = chunk as ErrorChunk;
+          if (typedChunk.error instanceof CattyContextBudgetError) throw typedChunk.error;
+          if (isContextLengthExceededError(typedChunk.error)) {
+            cancelPendingFlush();
+            flushPending();
+            throw new CattyContextBudgetError(hadToolProgress, typedChunk.error);
+          }
           if (isSdkStreamStateError(typedChunk.error)) {
             if (runtimeContext.delegated) console.warn('[Plugin Agent] SDK stream state unavailable');
             else console.warn('[Catty] suppressed SDK stream state error:', typedChunk.error);
@@ -738,12 +777,22 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
     cancelPendingFlush();
     flushPending();
     reader.releaseLock();
+    if (visibleText) input.onLastStepText?.(visibleStep, visibleText);
   }
 
   const usage = await result.usage;
   const finalStep = await result.finalStep;
   const performance = finalStep?.performance;
-  if (reachedIterationLimit && !signal.aborted) {
+  if (finalStep?.finishReason === 'length' && !signal.aborted) {
+    // Keep streamed text and reasoning as received. Store the notice separately
+    // so replay sends only the actual answer back to the model.
+    const messageId = ensureAssistantMessage();
+    ui.updateMessageById(streamSessionId, messageId, message => ({
+      ...message,
+      statusText: undefined,
+      outputLimitReached: true,
+    }));
+  } else if (reachedIterationLimit && !signal.aborted) {
     clearCompactionStatusFromAssistant(activeMsgId);
     ui.addMessageToSession(streamSessionId, {
       id: generateId(),

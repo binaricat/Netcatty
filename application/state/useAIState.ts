@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { readTitleNamingPreference } from './titleNamingPreference';
 import { getTitleRequestStatus } from './titleRegenerationFeedback';
+import { findSafeChatMessageCompactionSplitIndex } from '../../infrastructure/ai/contextCompaction';
 import {
   STORAGE_KEY_AI_HOST_PERMISSIONS,
   STORAGE_KEY_AI_SESSIONS,
@@ -1412,16 +1413,28 @@ export function useAIState(options?: UseAIStateOptions) {
     mutateSessions(prev => {
       const next = prev.map(s => {
         if (s.id !== sessionId) return s;
-        let msgs = [...s.messages, message];
+        const updated = { ...s, messages: [...s.messages, message], updatedAt: Date.now() };
         // Dropping synced prefixes makes the next cloud merge add them back.
-        if (!syncEnabled && msgs.length > inMemoryCap) {
-          const systemMsgs = msgs.filter(m => m.role === 'system');
-          const nonSystemMsgs = msgs.filter(m => m.role !== 'system');
-          const dropped = nonSystemMsgs.length - (inMemoryCap - systemMsgs.length);
-          console.warn(`[useAIState] Session ${sessionId}: trimmed ${dropped} oldest non-system message(s) to stay within ${inMemoryCap} limit`);
-          msgs = [...systemMsgs, ...nonSystemMsgs.slice(-inMemoryCap + systemMsgs.length)];
+        if (syncEnabled || updated.messages.length <= inMemoryCap) return updated;
+
+        // Match the tool-safe split used on disk, keeping system messages pinned.
+        const history = updated.messages.filter(m => m.role !== 'system');
+        const systemCount = updated.messages.length - history.length;
+        const dropped = findSafeChatMessageCompactionSplitIndex(history, Math.max(1, inMemoryCap - systemCount));
+        if (!dropped) return updated;
+        console.warn(`[useAIState] Session ${sessionId}: trimmed ${dropped} oldest non-system message(s) to stay within ${inMemoryCap} limit`);
+        const removed = new Set(history.slice(0, dropped));
+        updated.messages = updated.messages.filter(m => !removed.has(m));
+        if (s.contextCompaction) {
+          // Count only messages still covered by the summary. Keep the summary
+          // even after its entire original prefix has left the session.
+          updated.contextCompaction = {
+            ...s.contextCompaction,
+            compactedMessageCount: s.messages.slice(0, s.contextCompaction.compactedMessageCount)
+              .filter(m => !removed.has(m)).length,
+          };
         }
-        return { ...s, messages: msgs, updatedAt: Date.now() };
+        return updated;
       });
       debouncedPersistSessions();
       return next;

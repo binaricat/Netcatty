@@ -6,7 +6,7 @@ import type {
   ToolResult,
 } from '../../types';
 import { buildTerminalWriteFingerprint } from '../toolResultDedup';
-import { buildCompactedMessages } from '../../contextCompaction';
+import { authoredUserMessage, buildCompactedMessages } from '../../contextCompaction';
 import {
   buildHistoricalToolReplayMaps,
   buildHistoricalToolResultReplayText,
@@ -176,21 +176,35 @@ function collectReplayableReasoningParts(
   });
 }
 
+function openAIChatContinuationMessages(messages: ModelMessage[]): ModelMessage[] {
+  return messages.filter((message, index) => message.role === 'assistant'
+    && (modelMessageHasToolCall(message) || messages[index - 1]?.role === 'tool'));
+}
+
+// The provider appends one slot per live tool-call message. Bind them before
+// pruning so keeping a later exchange never replays an earlier one's fields.
+export function rememberLiveOpenAIChatAssistantFields(
+  messages: ModelMessage[],
+  fields: Array<OpenAIChatAssistantFields | undefined>,
+  fieldsByMessage: Map<ModelMessage, OpenAIChatAssistantFields | undefined>,
+): void {
+  if (!fields.length) return;
+  const targets = openAIChatContinuationMessages(messages);
+  if (targets.length !== fields.length) return;
+  targets.forEach((message, index) => {
+    const entry = fields[index];
+    if (entry && !getRememberedOpenAIChatAssistantFields(message, fieldsByMessage)) {
+      fieldsByMessage.set(message, entry);
+    }
+  });
+}
+
 export function collectOpenAIChatAssistantFieldsForMessages(
   messages: ModelMessage[],
   fieldsByMessage: Map<ModelMessage, OpenAIChatAssistantFields | undefined>,
 ): Array<OpenAIChatAssistantFields | undefined> {
-  const fields: Array<OpenAIChatAssistantFields | undefined> = [];
-  let previousMessageWasTool = false;
-  for (const message of messages) {
-    const needsContinuationFields = message.role === 'assistant'
-      && (modelMessageHasToolCall(message) || previousMessageWasTool);
-    if (needsContinuationFields) {
-      fields.push(getRememberedOpenAIChatAssistantFields(message, fieldsByMessage));
-    }
-    previousMessageWasTool = message.role === 'tool';
-  }
-  return fields;
+  return openAIChatContinuationMessages(messages)
+    .map(message => getRememberedOpenAIChatAssistantFields(message, fieldsByMessage));
 }
 
 export interface BuildCattySdkMessagesInput {
@@ -269,10 +283,10 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
     if (m.role === 'user') {
       const messageAttachments = m.attachments ?? m.images;
       const boundedContent = fitLargeUserInputForModel(m.content, chatSessionId, toolOutputStore);
-      pushSdkMessage({
+      pushSdkMessage(authoredUserMessage({
         role: 'user',
         content: buildHistoricalUserReplayContent(boundedContent, messageAttachments ?? []),
-      }, uiEndIndex);
+      }), uiEndIndex);
     } else if (m.role === 'assistant') {
       const activeContinuation = isProviderContinuationForSource(
         m.providerContinuation,
@@ -439,7 +453,7 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
         (attachment) => !isInlineTextAttachment(attachment),
       );
       if (!modelAttachments.length) {
-        pushSdkMessage({ role: 'user', content: modelText }, undefined);
+        pushSdkMessage(authoredUserMessage({ role: 'user', content: modelText }), undefined);
       } else {
         const parts: Array<{ type: 'text'; text: string } | { type: 'file'; data: string; mediaType: string; filename?: string }> = [];
         parts.push({ type: 'text', text: modelText });
@@ -450,10 +464,10 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
             parts.push({ type: 'file', data: att.base64Data, mediaType: att.mediaType, filename: att.filename });
           }
         }
-        pushSdkMessage({ role: 'user', content: parts }, undefined);
+        pushSdkMessage(authoredUserMessage({ role: 'user', content: parts }), undefined);
       }
     } else {
-      pushSdkMessage({ role: 'user', content: trimmed }, undefined);
+      pushSdkMessage(authoredUserMessage({ role: 'user', content: trimmed }), undefined);
     }
   }
 

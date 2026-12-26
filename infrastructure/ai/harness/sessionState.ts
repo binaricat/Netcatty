@@ -41,6 +41,16 @@ export interface TerminalReadCursorState {
 
 export interface CattySessionState {
   version: 1;
+  /** A complete input receipt bounds the cost of its system prompt and tools. */
+  promptInputBound?: { key: string; tokens: number };
+  /** In-memory only. Never advance the durable history boundary on a failed summary. */
+  compactionFallback?: {
+    modelKey: string;
+    expiresAt: number;
+    archiveHandleId: string;
+    prefixLength: number;
+    fingerprint: string;
+  };
   userGoal?: string;
   decisions: string[];
   activeHosts: Record<string, { hostname?: string; lastCommand?: string }>;
@@ -119,12 +129,26 @@ export class SessionStateStore {
     this.bySession.delete(chatSessionId);
   }
 
+  setCompactionFallback(chatSessionId: string, fallback: CattySessionState['compactionFallback']): void {
+    this.setSessionState(chatSessionId, { ...this.get(chatSessionId), compactionFallback: fallback });
+  }
+
+  observePromptInput(chatSessionId: string, key: string, tokens: number): void {
+    if (!Number.isSafeInteger(tokens) || tokens <= 0) return;
+    const state = this.get(chatSessionId);
+    const bound = state.promptInputBound;
+    if (bound?.key === key && bound.tokens <= tokens) return;
+    this.setSessionState(chatSessionId, { ...state, promptInputBound: { key, tokens } });
+  }
+
   mergeFromUserGoal(chatSessionId: string, goal: string | undefined): void {
     const trimmed = goal?.trim();
     if (!trimmed) return;
+    // Keep the existing task hint. Request retention is determined separately
+    // by position in the conversation, including for short instructions.
     if (isTrivialContinuationPrompt(trimmed)) return;
     const state = { ...this.get(chatSessionId) };
-    state.userGoal = sliceHead(trimmed, 500);
+    state.userGoal = sliceHead(redactSecretsForModel(trimmed, chatSessionId), 500);
     state.updatedAt = Date.now();
     this.setSessionState(chatSessionId, state);
   }

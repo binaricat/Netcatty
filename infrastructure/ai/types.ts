@@ -224,6 +224,8 @@ export interface ChatMessage {
   providerId?: AIProviderId;
   /** Catty stopped at its tool-loop cap; rendered as a non-error notice. */
   iterationLimit?: number;
+  /** The provider ended generation at its output limit before the answer was complete. */
+  outputLimitReached?: boolean;
   errorInfo?: {
     type: 'network' | 'auth' | 'timeout' | 'provider' | 'agent' | 'unknown';
     message: string;

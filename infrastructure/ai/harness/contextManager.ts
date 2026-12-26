@@ -1,11 +1,13 @@
 import type { ModelMessage } from 'ai';
 import type { ChatMessage, AIPermissionMode } from '../types';
 import { sliceHead } from '../textBoundaries';
+import { redactSecretsForModel } from './modelSecretRedaction';
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   DEFAULT_PROTECT_RECENT_MESSAGES,
   findSafeCompactionSplitIndex,
   keepRecentContextMessages,
+  isAuthoredMessage,
   prepareContextCompaction,
 } from '../contextCompaction';
 import {
@@ -13,6 +15,8 @@ import {
   type CompressMessagesForRequestTooLargeRetryOptions,
 } from '../requestPayloadCompression';
 import {
+  COMPACTION_PROMPT_RESERVE,
+  COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
   computeCompactionThreshold,
   computeTotalInputTokens,
   DEFAULT_MAX_OUTPUT_TOKENS,
@@ -39,9 +43,12 @@ export interface PrepareTurnContextInput {
   reservedTokens?: number;
   maxOutputTokens?: number;
   trigger: ContextPrepareTrigger;
-  protectRecentMessages?: number;
+  /** 'auto' protects the current request and fits earlier complete turns by token budget. */
+  protectRecentMessages?: number | 'auto';
   force?: boolean;
   compressForRequestTooLargeRetry?: boolean;
+  /** Catty keeps the current request intact even when a gateway rejects its size. */
+  preserveCurrentUserImagesOnRetry?: boolean;
   maxToolResultChars?: number;
   summarize?: (messagesToSummarize: ModelMessage[]) => Promise<string>;
   /** The current archive is created during summarization, and may already have been evicted. */
@@ -114,9 +121,83 @@ function applyTypedMessageCompression(
   return { messages: compressed.messages, didAdjust: compressed.didAdjust };
 }
 
-function buildReinjectionMessages(reinjection?: PostCompactReinjection, archiveReference?: string): ModelMessage[] {
-  if (!reinjection) return [];
-  const lines: string[] = ['[Netcatty session context — preserved after compaction]'];
+const SESSION_CONTEXT_MARKER = '[Netcatty session context — preserved after compaction]';
+const SUMMARY_MARKER = '[Previous conversation summary]';
+const HANDLE_NOTICE_MARKER = '[Tool output handles available:';
+
+function isSyntheticUserText(content: string): boolean {
+  return content.startsWith(SESSION_CONTEXT_MARKER)
+    || content.startsWith(SUMMARY_MARKER)
+    || content.startsWith(HANDLE_NOTICE_MARKER)
+    || content.startsWith(SYNTHETIC_REMOTE_SCREEN_MARKER);
+}
+
+function userText(message: ModelMessage | ChatMessage | undefined): string {
+  if (message?.role !== 'user') return '';
+  return typeof message.content === 'string'
+    ? message.content
+    : message.content.filter(part => part.type === 'text').map(part => part.text.trim()).filter(Boolean).join('\n');
+}
+
+function isUserTurn(message: ModelMessage): boolean {
+  return message.role === 'user' && (isAuthoredMessage(message) || !isSyntheticUserText(userText(message).trimStart()));
+}
+
+/** Consecutive requests with no intervening reply are one pending turn. */
+function latestUserTurnIndex(messages: ModelMessage[], explicitTail?: number): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (!isUserTurn(messages[i])) continue;
+    const boundary = explicitTail == null ? 0 : Math.max(0, messages.length - explicitTail);
+    while (i > boundary && isUserTurn(messages[i - 1])) i--;
+    return i;
+  }
+  return -1;
+}
+
+function automaticTailSize(
+  messages: ModelMessage[],
+  latest: number,
+  budget: {
+    contextWindow: number;
+    reservedTokens?: number;
+    maxOutputTokens: number;
+    providerId?: string | null;
+  },
+): number {
+  // Even a short conversation can fill the window. Conversely, one request
+  // can span more than ten messages when tools are involved.
+  if (latest < 0) return DEFAULT_PROTECT_RECENT_MESSAGES;
+  // A previous summary and its acknowledgement are not another completed
+  // turn. Rewriting just those two messages cannot advance the boundary.
+  const firstTurn = messages.findIndex(isUserTurn);
+  if (firstTurn === latest) return messages.length;
+  const first = Math.max(firstTurn + 1, messages.length - DEFAULT_PROTECT_RECENT_MESSAGES);
+  for (let start = first; start < latest; start++) {
+    if (!isUserTurn(messages[start])) continue;
+    if (!shouldCompactByBudget({ ...budget, messages: messages.slice(start) })) {
+      return messages.length - start;
+    }
+  }
+  return messages.length - latest;
+}
+
+/** Discard only complete older turns, never the current request or half of a tool exchange. */
+function fitRecentTurns(
+  messages: ModelMessage[],
+  startAt: number,
+  prefix: ModelMessage[],
+  fits: (candidate: ModelMessage[]) => boolean,
+): ModelMessage[] | undefined {
+  const latest = latestUserTurnIndex(messages);
+  for (let start = startAt; start <= latest; start++) {
+    if (!isUserTurn(messages[start])) continue;
+    const candidate = [...prefix, ...messages.slice(start)];
+    if (fits(candidate)) return candidate;
+  }
+}
+
+function buildReinjectionMessages(reinjection: PostCompactReinjection = {}, archiveReference?: string): ModelMessage[] {
+  const lines: string[] = [SESSION_CONTEXT_MARKER];
   if (reinjection.permissionMode) {
     lines.push(`Permission mode: ${reinjection.permissionMode}`);
   }
@@ -127,7 +208,7 @@ function buildReinjectionMessages(reinjection?: PostCompactReinjection, archiveR
     lines.push(reinjection.sessionScopeSummary);
   }
   if (reinjection.userGoal) {
-    lines.push(`Current user goal: ${reinjection.userGoal}`);
+    lines.push(`Task context (later instructions take precedence): ${reinjection.userGoal}`);
   }
   if (reinjection.pendingToolHandleIds?.length) {
     lines.push(`Unresolved tool output handles: ${reinjection.pendingToolHandleIds.join(', ')}`);
@@ -190,7 +271,6 @@ export async function prepareTurnContext(
   input: PrepareTurnContextInput,
 ): Promise<ContextPrepareResult> {
   const contextWindow = input.contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
-  const protectRecent = input.protectRecentMessages ?? DEFAULT_PROTECT_RECENT_MESSAGES;
   const maxOutputTokens = input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
   const messagesBeforeCount = input.messages.length;
   const integrity = repairToolMessageIntegrity(input.messages);
@@ -224,9 +304,19 @@ export async function prepareTurnContext(
   let summaryLength: number | undefined;
   let compactedCount: number | undefined;
   let retainedTailCount = working.length;
+  const latest = latestUserTurnIndex(working,
+    typeof input.protectRecentMessages === 'number' ? input.protectRecentMessages : undefined);
+  // Manual compaction passes a preselected history slice with no live request.
+  const activeCount = latest < 0 || input.protectRecentMessages === 0 ? 0 : working.length - latest;
 
   if (input.compressForRequestTooLargeRetry || input.trigger === '413-retry') {
     const typed = applyTypedMessageCompression(working);
+    if (input.preserveCurrentUserImagesOnRetry && latest >= 0 && typed.didAdjust) {
+      for (let i = latest; i < working.length; i++) {
+        if (isUserTurn(working[i])) typed.messages[i] = working[i];
+      }
+      typed.didAdjust = typed.messages.some((message, index) => message !== working[index]);
+    }
     working = typed.messages;
     didTypedCompression = typed.didAdjust;
     did413Fallback = typed.didAdjust;
@@ -236,6 +326,7 @@ export async function prepareTurnContext(
     // 413 retry above may trade them for text placeholders.
     const typed = applyTypedMessageCompression(working, {
       preserveAttachments: true,
+      preserveAssistantText: input.backend === 'catty',
       maxToolResultChars: input.maxToolResultChars,
     });
     if (typed.didAdjust) {
@@ -245,15 +336,46 @@ export async function prepareTurnContext(
     }
   }
 
-  if (input.summarize) {
+  const budget = {
+    contextWindow,
+    maxOutputTokens,
+    providerId: input.providerId,
+    reservedTokens: input.reservedTokens ?? 0,
+  };
+  // The current request is kept verbatim. Repeating an excerpt can crowd out
+  // actual history and turn a small edit into a different cached prefix.
+  const metadata = underBudgetPressure && input.reinjection?.userGoal && latest >= 0
+    && input.reinjection.userGoal === extractLatestUserRequest([working[latest]], input.chatSessionId)
+    ? { ...input.reinjection, userGoal: undefined }
+    : input.reinjection;
+  const reinjection = buildReinjectionMessages(metadata);
+  const reinjectionTokens = underBudgetPressure && reinjection.length
+    ? estimateModelMessagesTokensWithKind({ messages: reinjection, providerId: input.providerId }).tokens
+    : 0;
+  // Reserve room for the summary and its wrapper before choosing the split.
+  // Otherwise a full tail can lose a turn that the summarizer never saw.
+  let protectRecent = typeof input.protectRecentMessages === 'number'
+    ? input.protectRecentMessages : DEFAULT_PROTECT_RECENT_MESSAGES;
+  if (underBudgetPressure && input.protectRecentMessages === 'auto') {
+    // Aim below the trigger by one short exchange. This only influences
+    // how much completed history to summarize, never the pending request.
+    const headroom = Math.min(DEFAULT_MAX_OUTPUT_TOKENS, Math.ceil(contextWindow * 0.1));
+    protectRecent = automaticTailSize(working, latest, {
+      ...budget,
+      reservedTokens: budget.reservedTokens + reinjectionTokens + headroom
+        + COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS + COMPACTION_PROMPT_RESERVE,
+    });
+  }
+  protectRecent = Math.max(activeCount, protectRecent);
+  // Rewriting a summary, its acknowledgement or a handle notice alone does
+  // not advance the persisted boundary, even on a forced retry.
+  if (input.summarize && underBudgetPressure && (!activeCount || working.findIndex(isUserTurn) < latest)) {
     const compacted = await prepareContextCompaction({
+      ...budget,
       messages: working,
-      contextWindow,
-      reservedTokens: input.reservedTokens ?? 0,
       thresholdRatio: input.force || input.trigger === 'force' ? 0 : undefined,
-      maxOutputTokens,
-      providerId: input.providerId,
       protectRecentMessages: protectRecent,
+      minProtectRecentMessages: activeCount || undefined,
       summarize: input.summarize,
     });
 
@@ -272,44 +394,47 @@ export async function prepareTurnContext(
     retainedTailCount = working.length;
   }
 
-  const reinjection = buildReinjectionMessages(input.reinjection);
   // Routine output cleanup does not discard the conversation or its goals.
   // Reinserting the latest goal at the front would invalidate every turn.
-  if (reinjection.length > 0 && didAdjust && (underBudgetPressure || didLlmSummarize)) {
-    const reinjectionTokens = estimateModelMessagesTokensWithKind({
-      messages: reinjection,
-      providerId: input.providerId,
-    }).tokens;
-    const budget = {
-      contextWindow,
-      reservedTokens: input.reservedTokens ?? 0,
-      maxOutputTokens,
-      providerId: input.providerId,
-    };
+  if (input.trigger === 'step' && didAdjust) {
+    // The driver runs the step guard with the actual request budget next.
+    // Applying the softer turn threshold here can discard the new summary.
+    working = [...reinjection, ...working];
+  } else if (didAdjust && underBudgetPressure
+    && (reinjection.length > 0 || (didLlmSummarize && input.getArchiveReference))) {
     const guard = {
       ...budget,
       reservedTokens: budget.reservedTokens + reinjectionTokens,
       protectRecentMessages: didLlmSummarize ? retainedTailCount : protectRecent,
     };
+    const fits = (messages: ModelMessage[], reservedTokens: number) => !shouldCompactByBudget({
+      ...budget, messages, reservedTokens,
+    });
     let fitted: ModelMessage[] | undefined;
-    if (didLlmSummarize && shouldCompactByBudget({ ...guard, messages: working })) {
-      const tailStart = Math.max(0, working.length - retainedTailCount);
+    if ((didLlmSummarize || input.force) && !fits(working, guard.reservedTokens)) {
+      const splitAt = didLlmSummarize ? working.length - retainedTailCount : 0;
       // Try the summary and acknowledgement first, then just the current
       // archive reference. Never resume halfway through a tool loop.
       const fitPrefix = (prefix: ModelMessage[]) => {
-        for (let start = tailStart; start < working.length; start++) {
-          if (working[start].role !== 'user') continue;
-          const candidate = [...prefix, ...working.slice(start)];
-          if (shouldCompactByBudget({ ...budget, messages: candidate })) continue;
-          retainedTailCount = working.length - start;
-          return candidate;
-        }
+        const candidate = fitRecentTurns(working, splitAt, prefix,
+          messages => fits(messages, budget.reservedTokens));
+        if (candidate) retainedTailCount = candidate.length - prefix.length;
+        return candidate;
       };
-      fitted = fitPrefix([...reinjection, ...working.slice(0, tailStart)]);
-      if (!fitted) {
+      fitted = fitPrefix([...reinjection, ...working.slice(0, splitAt)]);
+      if (!fitted && didLlmSummarize) {
         const reference = input.getArchiveReference?.();
+        // Without the summary, keep a self-contained task hint with the
+        // archive. If even that does not fit, give the current request priority.
         if (reference) fitted = fitPrefix(buildReinjectionMessages(input.reinjection, reference));
       }
+      // A long summary, archive notice or session state must not crowd out
+      // the actual current request when the retained context is short.
+      if (!fitted && metadata?.userGoal) {
+        fitted = fitPrefix(buildReinjectionMessages({ userGoal: metadata.userGoal }));
+      }
+      // A near-limit request may fit only without a duplicate goal or header.
+      fitted ??= fitPrefix([]);
     }
     working = fitted ?? [...reinjection, ...applyStepBudgetGuard(working, guard).messages];
   }
@@ -347,37 +472,59 @@ export async function prepareTurnContext(
   return { messages: working, didAdjust: false };
 }
 
-export function extractLatestUserGoal(messages: ModelMessage[] | ChatMessage[]): string | undefined {
+function latestUserText(
+  messages: ModelMessage[] | ChatMessage[],
+  chatSessionId?: string,
+  skip?: (content: string) => boolean,
+): string | undefined {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    if (message.role !== 'user') continue;
-    let content = '';
-    if (typeof message.content === 'string') {
-      content = message.content.trim();
-    } else if (Array.isArray(message.content)) {
-      content = (message.content as unknown[])
-        .filter((part): part is { type: 'text'; text: string } => (
-          typeof part === 'object'
-          && part !== null
-          && (part as { type?: unknown }).type === 'text'
-          && typeof (part as { text?: unknown }).text === 'string'
-        ))
-        .map((part) => part.text.trim())
-        .filter(Boolean)
-        .join('\n');
-    }
-    if (
-      content
-      && !content.startsWith('[Netcatty session context')
-      && !content.startsWith(SYNTHETIC_REMOTE_SCREEN_MARKER)
-      && !content.startsWith('[Previous conversation summary]')
-      && !content.startsWith('[Tool output handles available:')
-      && !isTrivialContinuationPrompt(content)
-    ) {
-      return sliceHead(content, 500);
-    }
+    const content = userText(messages[i]).trim();
+    if (!content || (!isAuthoredMessage(messages[i]) && isSyntheticUserText(content)) || skip?.(content)) continue;
+    return sliceHead(redactSecretsForModel(content, chatSessionId), 500);
   }
-  return undefined;
+}
+
+/** Historical excerpts include every instruction, regardless of wording. */
+export function extractLatestUserRequest(messages: ModelMessage[] | ChatMessage[], chatSessionId?: string) {
+  return latestUserText(messages, chatSessionId);
+}
+
+/** Compatibility hint for restoring a task from history. Never used to select a split. */
+export function extractLatestUserGoal(messages: ModelMessage[] | ChatMessage[], chatSessionId?: string) {
+  return latestUserText(messages, chatSessionId, isTrivialContinuationPrompt);
+}
+
+/** Preserve the user request and the last complete tool batch, including
+ * parallel results. Only shrink that batch once older ones have been removed. */
+function fitActiveToolTurn(
+  messages: ModelMessage[],
+  latest: number,
+  fits: (candidate: ModelMessage[]) => boolean,
+) {
+  let end = latest + 1;
+  while (end < messages.length && isUserTurn(messages[end])) end++;
+  const prefix = messages.slice(latest, end);
+  let exchanges = messages.slice(end);
+  while (true) {
+    const candidate = [...prefix, ...exchanges];
+    if (fits(candidate)) return { messages: candidate, didTypedCompression: false };
+    const rest = pruneFirstModelMessage(exchanges);
+    if (!rest.some(message => message.role === 'tool')) break;
+    exchanges = rest;
+  }
+
+  let result = { messages: [...prefix, ...exchanges], didTypedCompression: false };
+  for (let limit = 4_096; limit >= 128; limit /= 2) {
+    const compressed = applyTypedMessageCompression(exchanges, {
+      preserveAttachments: true,
+      preserveAssistantText: true,
+      toolResultHardLimit: limit,
+    });
+    if (!compressed.didAdjust) continue;
+    result = { messages: [...prefix, ...compressed.messages], didTypedCompression: true };
+    if (fits(result.messages)) break;
+  }
+  return result;
 }
 
 function applyStepBudgetGuard(
@@ -386,12 +533,14 @@ function applyStepBudgetGuard(
     contextWindow: number;
     reservedTokens: number;
     previousRequest?: MeasuredRequest;
+    inputTokenLimit?: number;
+    userGoal?: string;
     maxOutputTokens: number;
     providerId?: string | null;
     protectRecentMessages: number;
   },
 ): { messages: ModelMessage[]; didAdjust: boolean; didTypedCompression: boolean } {
-  const threshold = computeCompactionThreshold({
+  const threshold = input.inputTokenLimit ?? computeCompactionThreshold({
     contextWindow: input.contextWindow,
     maxOutputTokens: input.maxOutputTokens,
   });
@@ -401,19 +550,47 @@ function applyStepBudgetGuard(
     return { messages, didAdjust: false, didTypedCompression: false };
   }
 
-  const splitAt = findSafeCompactionSplitIndex(messages, input.protectRecentMessages);
-  const compressSplitAt = splitAt > 0
-    ? splitAt
-    : findSafeCompactionSplitIndex(messages, 1);
-  const head = messages.slice(0, compressSplitAt);
-  const tail = messages.slice(compressSplitAt);
-  const compressedHead = applyTypedMessageCompression(head, { preserveAttachments: splitAt === 0 });
+  const latest = latestUserTurnIndex(messages);
+  const activeCount = latest < 0 ? 0 : messages.length - latest;
+  const splitAt = findSafeCompactionSplitIndex(messages, Math.max(input.protectRecentMessages, activeCount));
+  const head = messages.slice(0, splitAt);
+  const tail = messages.slice(splitAt);
+  const compressedHead = applyTypedMessageCompression(head, { preserveAttachments: true });
   let next = [...compressedHead.messages, ...tail];
   let didAdjust = compressedHead.didAdjust;
 
   let afterTotal = totalFor(next);
+  // A later tool result may overflow a previously compacted request. Keep
+  // the summary with a shorter tail, or just the task when space is tight.
+  const headerLength = !isAuthoredMessage(messages[0]) && userText(messages[0]).startsWith(SESSION_CONTEXT_MARKER) ? 1 : 0;
+  const hasSummary = !isAuthoredMessage(messages[headerLength]) && userText(messages[headerLength]).startsWith(SUMMARY_MARKER)
+    && messages[headerLength + 1]?.role === 'assistant';
+  const prefixLength = headerLength + (hasSummary ? 2 : 0);
+  if (afterTotal >= threshold && latest >= 0) {
+    const start = Math.max(splitAt, prefixLength);
+    const fits = (candidate: ModelMessage[]) => totalFor(candidate) < threshold;
+    const prefix = messages.slice(0, prefixLength);
+    const fitted = fitRecentTurns(messages, start, prefix, fits);
+    if (fitted) return { messages: fitted, didAdjust: true, didTypedCompression: false };
+    const hasActiveTools = messages.slice(latest + 1).some(message => message.role === 'tool');
+    if (hasActiveTools && prefixLength) {
+      const active = fitActiveToolTurn(messages, latest, candidate => fits([...prefix, ...candidate]));
+      const combined = [...prefix, ...active.messages];
+      if (fits(combined)) return { ...active, messages: combined, didAdjust: true };
+    }
+    if (prefixLength && input.userGoal) {
+      const minimal = fitRecentTurns(messages, start, buildReinjectionMessages({ userGoal: input.userGoal }), fits);
+      if (minimal) return { messages: minimal, didAdjust: true, didTypedCompression: false };
+    }
+    if (hasActiveTools) {
+      const active = fitActiveToolTurn(messages, latest, fits);
+      return { ...active, didAdjust: active.didTypedCompression || active.messages.length !== messages.length };
+    }
+    // Only the driver can refuse a request that still exceeds the hard limit.
+    return { messages: messages.slice(latest), didAdjust: latest > 0, didTypedCompression: false };
+  }
   if (afterTotal >= threshold && splitAt > 0) {
-    next = keepRecentContextMessages(next, input.protectRecentMessages);
+    next = next.slice(splitAt);
     didAdjust = true;
     afterTotal = totalFor(next);
   }
@@ -432,12 +609,14 @@ function applyStepBudgetGuard(
   };
 }
 
-/** Step-level typed pruning — no LLM summarize (reserved for pre-turn / 413). */
+/** Check at the model-call boundary, after tool returns and before generation. */
 export async function prepareStepContext(
   input: PrepareStepContextInput,
 ): Promise<ContextPrepareResult & {
   estimatedMessageTokens: number;
   runtimeContext?: import('./cattyRuntimeContext').CattyRuntimeContext;
+  /** The driver can summarize the older turns before the destructive budget guard. */
+  protectedTailSize?: number;
 }> {
   const contextWindow = input.contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
   const maxOutputTokens = input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
@@ -445,14 +624,17 @@ export async function prepareStepContext(
   const messagesBeforeCount = input.messages.length;
   const integrity = repairToolMessageIntegrity(input.messages);
 
-  const underBudgetPressure = isContextUnderBudgetPressure({
-    messages: integrity.messages,
+  const budget = {
     contextWindow,
     maxOutputTokens,
     providerId: input.providerId,
-    reservedTokens: input.reservedTokens,
+    reservedTokens: input.reservedTokens ?? 0,
     previousRequest: input.previousRequest,
-  });
+  };
+  const threshold = input.inputTokenLimit ?? computeCompactionThreshold(budget);
+  const overBudget = (messages: ModelMessage[]) =>
+    shouldCompactByBudget({ ...budget, messages, forceThreshold: threshold });
+  const underBudgetPressure = overBudget(integrity.messages);
   const stale = pruneStaleToolContext(integrity.messages, {
     underBudgetPressure,
     chatSessionId: input.chatSessionId,
@@ -464,16 +646,35 @@ export async function prepareStepContext(
   const maxToolResultChars = input.toolOutputMaxChars ?? input.runtimeContext?.toolOutputMaxChars;
   const typed = compressMessagesForRequestTooLargeRetry(working, {
     preserveAttachments: true,
+    preserveAssistantText: true,
     maxToolResultChars,
   });
   working = typed.messages;
 
+  let tightenedTools = false;
+  if (input.inputTokenLimit != null && overBudget(working)) {
+    const tightened = applyTypedMessageCompression(working, {
+      preserveAttachments: true,
+      preserveAssistantText: true,
+      toolResultHardLimit: 4_096,
+    });
+    working = tightened.messages;
+    tightenedTools = tightened.didAdjust;
+    const latest = latestUserTurnIndex(working);
+    if (input.deferHistoryPruning && latest > 0 && working.slice(0, latest).some(isUserTurn)
+      && overBudget(working)) {
+      return {
+        messages: working,
+        estimatedMessageTokens: estimateModelMessagesTokensWithKind({ messages: working, providerId: input.providerId }).tokens,
+        protectedTailSize: working.length - latest,
+        didAdjust: integrity.didAdjust || stale.didAdjust || typed.didAdjust || tightenedTools,
+      };
+    }
+  }
   const budgetGuard = applyStepBudgetGuard(working, {
-    contextWindow,
-    reservedTokens: input.reservedTokens ?? 0,
-    previousRequest: input.previousRequest,
-    maxOutputTokens,
-    providerId: input.providerId,
+    ...budget,
+    inputTokenLimit: threshold,
+    userGoal: input.runtimeContext?.userGoal,
     protectRecentMessages: protectRecent,
   });
   working = budgetGuard.messages;
@@ -499,28 +700,32 @@ export async function prepareStepContext(
       providerId: input.providerId,
     }).tokens;
     const finalGuard = applyStepBudgetGuard(working, {
-      contextWindow,
+      ...budget,
+      inputTokenLimit: threshold,
+      userGoal: input.runtimeContext?.userGoal,
       reservedTokens: (input.reservedTokens ?? 0) + noticeTokens,
       previousRequest: input.previousRequest && {
         ...input.previousRequest,
         additionalTokens: (input.previousRequest.additionalTokens ?? 0) + noticeTokens,
       },
-      maxOutputTokens,
-      providerId: input.providerId,
       protectRecentMessages: protectRecent,
     });
     working = finalGuard.messages;
     const handles = unannouncedHandles();
     if (handles.length > 0) {
-      working = [...working, {
+      const withNotice: ModelMessage[] = [...working, {
         role: 'user',
         content: `[Tool output handles available: ${handles.map(h => h.id).join(', ')}]`,
       }];
-      didHandleNotice = true;
+      if (input.inputTokenLimit == null || !overBudget(withNotice)) {
+        working = withNotice;
+        didHandleNotice = true;
+      }
     }
     budgetGuard.didAdjust = budgetGuard.didAdjust || finalGuard.didAdjust;
   }
-  const didBudgetAdjust = integrity.didAdjust || stale.didAdjust || typed.didAdjust || budgetGuard.didAdjust;
+  const didBudgetAdjust = integrity.didAdjust || stale.didAdjust || typed.didAdjust || tightenedTools
+    || budgetGuard.didAdjust;
   const didAdjust = didBudgetAdjust || didHandleNotice;
 
   const before = estimateModelMessagesTokensWithKind({
@@ -540,13 +745,13 @@ export async function prepareStepContext(
     messagesAfter: working.length,
     compressedMessageCount: Math.max(0, messagesBeforeCount - working.length),
     retainedTailCount: working.length,
-    didTypedCompression: typed.didAdjust || budgetGuard.didTypedCompression,
+    didTypedCompression: typed.didAdjust || tightenedTools || budgetGuard.didTypedCompression,
     didLlmSummarize: false,
     did413Fallback: false,
     estimatorKind: before.estimatorKind,
   }) : undefined;
 
-  if (trace && didBudgetAdjust && input.onEvent && input.sessionId) {
+  if (trace && input.onEvent && input.sessionId) {
     emitCompactionStart(input.onEvent, {
       sessionId: input.sessionId,
       chatSessionId: input.chatSessionId,

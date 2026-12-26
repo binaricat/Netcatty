@@ -3,6 +3,7 @@ import type { Messages } from '../types';
 export const arAiMessages: Messages = {
   "ai.grok.chooseModeAndSend": "اختر وضع Grok ثم أرسل…",
   "ai.chat.iterationLimitReached": "تم بلوغ حد حلقة الأدوات ({limit} تكرار). يمكنك المتابعة في هذه المحادثة. لا يتم إيقاف مهام الطرفية قيد التشغيل.",
+  "ai.chat.outputLimitReached": "بلغ النموذج الحد الأقصى للإخراج. هذه الإجابة غير مكتملة.",
   "ai.chat.continue": "متابعة",
   "ai.chat.attachmentContentUnavailable": "المحتوى غير متاح على هذا الجهاز",
   "ai.chat.attachmentTooLarge": "المرفق كبير جدًا (الحد {limit}). اختر ملفًا أصغر.",

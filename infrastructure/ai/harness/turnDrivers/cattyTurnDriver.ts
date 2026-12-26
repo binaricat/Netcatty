@@ -1,4 +1,5 @@
 import type { ModelMessage } from 'ai';
+import type { AISession, AISessionContextCompaction } from '../../types';
 import type { OpenAIChatAssistantFields } from '../../providerContinuation';
 import {
   DEFAULT_PROTECT_RECENT_MESSAGES,
@@ -7,6 +8,7 @@ import {
   findAdaptiveChatMessageCompactionSplitIndex,
   resolveContextWindowWithSource,
 } from '../../contextCompaction';
+import { compressMessagesForRequestTooLargeRetry } from '../../requestPayloadCompression';
 import { buildSystemPrompt } from '../../cattyAgent/systemPrompt';
 import {
   isWebSearchReady,
@@ -27,15 +29,25 @@ import {
   type PendingRemoteScreenImage,
 } from '../capabilityTools';
 import { createInitialCattyRuntimeContext } from '../cattyRuntimeContext';
-import { prepareStepContext, extractLatestUserGoal } from '../contextManager';
+import { buildCattyCompactionTimeout } from '../streamTimeouts';
+import type { ContextPrepareTrigger } from '../types';
+import { prepareStepContext, extractLatestUserGoal, extractLatestUserRequest } from '../contextManager';
 import { SYNTHETIC_REMOTE_SCREEN_MARKER } from '../staleContextPruner';
 import { resolveModelVisionSupport } from '../../visionCapability';
 import {
   compactCattyMessages,
   prepareCattyMessagesForStream,
 } from '../cattyRuntime';
-import { computeHistoryBudget, computeTotalInputTokens, DEFAULT_MAX_OUTPUT_TOKENS } from '../contextBudget';
+import {
+  CattyContextBudgetError,
+  computeHistoryBudget,
+  computeStepBudget,
+  computeTotalInputTokens,
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  resolveRequestOutputBudget,
+} from '../contextBudget';
 import { resolveToolDefinitionsForBudget } from '../toolDefinitionBudget';
+import { estimateTextTokens } from '../tokenEstimator';
 import { clearChatSessionCancelled } from '../agentStop';
 import { isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError } from '../../errorClassifier';
 import {
@@ -46,14 +58,15 @@ import { getNetcattyBridge, generateId, resolveUserSkillsContext } from '../../a
 import {
   buildCattySdkMessages,
   collectOpenAIChatAssistantFieldsForMessages,
+  rememberLiveOpenAIChatAssistantFields,
   collectPreservedTerminalWriteFingerprints,
   createContinuationContext,
   resolvePersistedAutoCompactionBoundary,
 } from './cattyMessageBuilder';
 import { hadToolProgressBeforeRequestTooLarge, processCattyStream } from './cattyStreamProcessor';
-import type { CattyTurnInput, TurnDriver, TurnDriverContext } from './types';
+import type { CattyTurnInput, PrepareStepContextInput, TurnDriver, TurnDriverContext } from './types';
 import { fitLargeUserInputForModel } from '../largeUserInput';
-import { buildPromptContextSnapshot, type PromptContextSnapshot } from '../promptContextSnapshot';
+import { buildPromptContextSnapshot, hashPromptPart, type PromptContextSnapshot } from '../promptContextSnapshot';
 import { initializeModelPrivacy, protectModel, redactOpenAIChatAssistantFields, type ModelPrivacyBridge } from '../modelPrivacy';
 import { normalizeAiToolOutputMaxChars } from '../../../../domain/aiToolOutputLimit';
 
@@ -95,6 +108,34 @@ export function drainPendingRemoteScreenImagesIntoMessages(
     messages: [...messages, ...injected],
     didInject: true,
   };
+}
+
+// Appending the live turn can evict old messages while a summary is in flight.
+// Only accept a trimmed prefix plus appends, never a rewritten transcript.
+function alignCompaction(
+  session: AISession,
+  latest: AISession,
+  compaction: AISessionContextCompaction,
+): AISessionContextCompaction | undefined {
+  if (latest === session) return compaction;
+  if (session.contextCompaction?.summary !== latest.contextCompaction?.summary
+    || session.historyReset?.id !== latest.historyReset?.id) return;
+  const history = session.messages;
+  const last = latest.messages.findIndex(m => m.id === history.at(-1)?.id);
+  if (last < 0 || last >= history.length) return;
+  let dropped = history.length - last - 1;
+  let count = compaction.compactedMessageCount;
+  let index = 0;
+  for (const [i, message] of history.entries()) {
+    if (dropped > 0 && message.role !== 'system') {
+      if (i < compaction.compactedMessageCount) count--;
+      dropped--;
+      continue;
+    }
+    const next = latest.messages[index++];
+    if (message.id !== next?.id || message.updatedAt !== next.updatedAt || message.content !== next.content) return;
+  }
+  return { summary: compaction.summary, compactedMessageCount: count };
 }
 
 export class CattyTurnDriver implements TurnDriver {
@@ -341,6 +382,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             ? fields => redactOpenAIChatAssistantFields(fields, privacy)
             : undefined,
           streamIdleTimeoutMs: responseIdleTimeoutMs,
+          nonStreamingTimeoutMs: context.delegated ? undefined : buildCattyCompactionTimeout(),
           chatSessionId: sessionId,
           requestIdPrefix: context.delegated && context.delegationTag
             ? `agent-model_${sessionId.slice('plugin-agent:'.length)}_${context.delegationTag}_` : undefined,
@@ -391,11 +433,21 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     // would count the same 10k/20k twice.
     const compactionMaxOutputTokens = maxOutputTokens + reasoningReserveTokens;
     const providerId = context.activeProvider.providerId;
-    const fixedTokens = computeTotalInputTokens({
-      messages: [], providerId, systemPrompt,
-      toolDefinitions: await resolveToolDefinitionsForBudget(tools),
-    });
+    const toolDefinitions = await resolveToolDefinitionsForBudget(tools);
+    const rawFixedTokens = computeTotalInputTokens({ messages: [], providerId, systemPrompt, toolDefinitions });
+    const promptKey = JSON.stringify([
+      context.activeProvider.id, hashPromptPart(context.activeProvider.baseURL ?? ''), providerId, activeModelId, providerStyle, openAIApi, contextWindow,
+      promptContext.systemPromptHash, hashPromptPart(JSON.stringify(toolDefinitions)),
+    ]);
+    // A matching complete prompt is an upper bound on its fixed portion.
+    // Apply the same correction to the pre-turn, tool step and dispatch checks.
+    const bound = ctx.sessionStateStore.get(sessionId).promptInputBound;
+    const fixedTokens = bound?.key === promptKey ? Math.min(rawFixedTokens, bound.tokens) : rawFixedTokens;
     const budget = { contextWindow, maxOutputTokens: compactionMaxOutputTokens, providerId, fixedTokens };
+    const additiveReasoningTokens = preserveAnthropicThinkingReplay ? reasoningReserveTokens : 0;
+    const stepBudget = computeStepBudget({
+      ...budget, maxOutputTokens: compactionMaxOutputTokens - additiveReasoningTokens, additiveReasoningTokens,
+    });
     const { reservedTokens: fixedHistoryReserve } = computeHistoryBudget(budget);
     const continuationTokens = (fields: Array<OpenAIChatAssistantFields | undefined>) =>
       estimateUnknownTokens(fields.filter(Boolean), providerId);
@@ -411,26 +463,39 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       return pruned;
     };
 
-    const uiHistory = currentSession?.messages ?? [];
-    // 应用重启后，先从历史恢复任务，再处理“继续”等简短输入。
+    const uiMessages = currentSession?.messages ?? [];
+    // Restore the legacy session hint for existing observers. Prompt assembly
+    // and compaction use the actual requests, including short instructions.
     if (!ctx.sessionStateStore.get(sessionId).userGoal) {
-      const historicalGoal = extractLatestUserGoal(uiHistory);
-      if (historicalGoal) {
-        ctx.sessionStateStore.mergeFromUserGoal(sessionId, historicalGoal);
-      }
+      ctx.sessionStateStore.mergeFromUserGoal(sessionId, extractLatestUserGoal(uiMessages, sessionId));
     }
-
+    const sdkUiEndIndices: Array<number | undefined> = [];
+    const persistSummary = (next: AISessionContextCompaction, source = currentSession) => {
+      if (!source || signal.aborted || !ui.persistContextCompaction) return;
+      const latest = ui.getLatestSession ? ui.getLatestSession(sessionId) : source;
+      if (!latest) return;
+      const aligned = alignCompaction(source, latest, next);
+      if (aligned) ui.persistContextCompaction(sessionId, aligned);
+    };
+    let historySource = currentSession;
+    // SDK pruning can clone an assistant message when filtering reasoning.
+    // A symbol survives object spread without entering the serialized prompt.
+    const historyIndex = Symbol('historyIndex');
+    const buildStreamHistory = (session: AISession | undefined, includeCurrent: boolean) => {
+      const messages = buildSdkMessages(
+        session?.messages ?? [], includeCurrent, session?.contextCompaction, sdkUiEndIndices,
+      );
+      historySource = session;
+      messages.forEach((message, index) => Object.assign(message, { [historyIndex]: index }));
+      return messages;
+    };
     const compactMessages = async (
       messages: ModelMessage[],
-      options: {
-        force?: boolean;
-        compressForRequestTooLargeRetry?: boolean;
-        protectRecentMessages?: number;
-      },
+      trigger: ContextPrepareTrigger,
+      protectRecentMessages?: number,
     ) => {
       const pendingHandles = ctx.toolOutputStore.listPendingHandles(sessionId);
       const sessionStateText = ctx.sessionStateStore.toReinjectionText(sessionId, { includeUserGoal: false });
-      const storedUserGoal = ctx.sessionStateStore.get(sessionId).userGoal;
       const result = await compactCattyMessages({
         messages,
         sessionId,
@@ -443,12 +508,13 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         maxOutputTokens: compactionMaxOutputTokens,
         model,
         toolOutputStore: ctx.toolOutputStore,
+        sessionStateStore: ctx.sessionStateStore,
         abortSignal: signal,
-        trigger: options.force ? 'force' : options.compressForRequestTooLargeRetry ? '413-retry' : 'pre-turn',
-        force: options.force,
-        compressForRequestTooLargeRetry: options.compressForRequestTooLargeRetry,
-        maxToolResultChars: options.compressForRequestTooLargeRetry ? undefined : toolOutputMaxChars,
-        protectRecentMessages: options.protectRecentMessages,
+        trigger,
+        force: trigger !== 'pre-turn',
+        compressForRequestTooLargeRetry: trigger === '413-retry',
+        maxToolResultChars: trigger === '413-retry' ? undefined : toolOutputMaxChars,
+        protectRecentMessages,
         onCompactionStart: (trigger) => {
           ctx.emit({
             id: `compaction-start-${Date.now()}`,
@@ -466,19 +532,35 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             type: 'compaction',
             trace,
           } as import('../types').AgentEvent);
-          if (options.compressForRequestTooLargeRetry && trace.did413Fallback) {
+          if (trigger === '413-retry' && trace.did413Fallback) {
             console.warn('[Catty] Request content compressed after forced context compaction.');
           }
         },
         reinjection: {
           permissionMode: context.permissionMode ?? context.globalPermissionMode,
           sessionStateText,
-          userGoal: storedUserGoal,
           sessionScopeSummary: pendingHandles.length
             ? `Pending tool output handles: ${pendingHandles.map(h => h.id).join(', ')}`
             : undefined,
         },
       });
+      if (trigger !== 'force' && result.summary && result.compactedCount && historySource) {
+        // Only advance through a prefix that still maps to the original UI
+        // transcript. Tool steps can prune or replace earlier SDK messages.
+        const count = result.compactedCount;
+        const covered = messages.slice(0, count);
+        if (covered.length === count && covered.every((message, i) => message[historyIndex] === i)) {
+          const compactedMessageCount = resolvePersistedAutoCompactionBoundary({
+            uiMessages: historySource.messages,
+            sdkUiEndIndices,
+            compactedSdkMessageCount: count,
+            integrityAdjusted: result.integrityAdjusted,
+          });
+          if (compactedMessageCount != null && compactedMessageCount > (historySource.contextCompaction?.compactedMessageCount ?? 0)) {
+            persistSummary({ summary: result.summary, compactedMessageCount }, historySource);
+          }
+        }
+      }
       return result;
     };
 
@@ -506,13 +588,12 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     };
 
     const priorCompactedCount = Math.min(
-      uiHistory.length,
+      uiMessages.length,
       Math.max(0, currentSession?.contextCompaction?.compactedMessageCount ?? 0),
     );
     if (context.forceCompaction) {
       // Persist a tool-safe UI-message boundary and summarize only that head
       // slice so the durable compact coordinate system matches buildCattySdkMessages.
-      const uiMessages = uiHistory;
       const compactedMessageCount = findAdaptiveChatMessageCompactionSplitIndex(
         uiMessages,
         DEFAULT_PROTECT_RECENT_MESSAGES,
@@ -528,17 +609,14 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         false,
         currentSession?.contextCompaction,
       );
-      const compacted = await compactMessages(headSdkMessages, {
-        force: true,
-        // Summarize the entire head; the protected tail lives in UI messages.
-        protectRecentMessages: 0,
-      });
+      // Summarize the entire head. The protected tail lives in UI messages.
+      const compacted = await compactMessages(headSdkMessages, 'force', 0);
       if (compacted.summary) {
         const nextCompaction = {
           summary: compacted.summary,
           compactedMessageCount,
         };
-        ui.persistContextCompaction?.(sessionId, nextCompaction);
+        persistSummary(nextCompaction);
         emitContextSnapshot(prepareMessagesForStream(
           buildSdkMessages(uiMessages, false, nextCompaction),
         ));
@@ -549,29 +627,20 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       return;
     }
 
-    const sdkUiEndIndices: Array<number | undefined> = [];
-    let messagesForStream = buildSdkMessages(
-      uiHistory,
-      true,
-      currentSession?.contextCompaction,
-      sdkUiEndIndices,
-    );
-    const preTurnCompaction = await compactMessages(messagesForStream, {});
-    messagesForStream = preTurnCompaction.messages;
-    if (preTurnCompaction.trace?.didLlmSummarize && preTurnCompaction.summary) {
-      const compactedMessageCount = resolvePersistedAutoCompactionBoundary({
-        uiMessages: uiHistory,
-        sdkUiEndIndices,
-        compactedSdkMessageCount: preTurnCompaction.compactedCount ?? 0,
-        integrityAdjusted: preTurnCompaction.integrityAdjusted === true,
-      });
-      if (compactedMessageCount != null && compactedMessageCount > priorCompactedCount) {
-        ui.persistContextCompaction?.(sessionId, {
-          summary: preTurnCompaction.summary,
-          compactedMessageCount,
-        });
-      }
-    }
+    let messagesForStream = buildStreamHistory(currentSession, true);
+    // The final SDK message is the pending user request. Check it before
+    // spending a summary call on history that cannot make it fit.
+    const minOutputTokens = Math.max(openAIApi === 'responses' ? 16 : 1, Math.min(256, maxOutputTokens));
+    const currentInput = compressMessagesForRequestTooLargeRetry(messagesForStream.slice(-1), {
+      preserveAttachments: true,
+    }).messages;
+    const minimum = resolveRequestOutputBudget({
+      contextWindow,
+      inputTokens: computeTotalInputTokens({ messages: currentInput, providerId, reservedTokens: stepBudget.reservedTokens }),
+      reasoningReserveTokens: additiveReasoningTokens,
+    });
+    if (minimum.availableOutputTokens < minOutputTokens) throw new CattyContextBudgetError(false);
+    messagesForStream = (await compactMessages(messagesForStream, 'pre-turn')).messages;
     messagesForStream = prepareMessagesForStream(messagesForStream);
 
     const runtimeContext = createInitialCattyRuntimeContext({
@@ -584,7 +653,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       permissionMode: context.permissionMode ?? context.globalPermissionMode,
       scopeType: context.scopeType,
       scopeLabel: context.scopeLabel,
-      userGoal: extractLatestUserGoal(messagesForStream) ?? ctx.sessionStateStore.get(sessionId).userGoal,
+      userGoal: extractLatestUserRequest(messagesForStream, sessionId),
       promptContext,
       toolOutputMaxChars,
     });
@@ -597,7 +666,13 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         ? commandTimeoutSeconds * 1000
         : undefined;
 
+    let lastAttempt: { messages: ModelMessage[]; continuationTokens: number } | undefined;
+    let retryLimit: { unit: 'tokens' | 'bytes'; size: number; error: unknown } | undefined;
+    const payloadBytes = (messages: ModelMessage[]) => new TextEncoder().encode(JSON.stringify(messages)).byteLength;
+    let publishInterruptedStep: (() => void) | undefined;
     const runStream = async (streamMessages: ModelMessage[], streamAssistantMsgId: string) => {
+      // A retry replaces the earlier attempt. Publish only the final result.
+      publishInterruptedStep = undefined;
       // SDK 7 omits request.messages by default. Retain only the prepared
       // prefix for this stream, never a copy of the conversation in the trace.
       let pending: {
@@ -626,38 +701,51 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         commandTimeoutMs,
         responseIdleTimeoutMs,
         runtimeContext,
+        onLastStepText: (stepNumber, text) => {
+          if (pending?.stepNumber !== stepNumber) return;
+          const { messages, estimatedInputTokens, rawInputEstimate } = pending;
+          // Partial answers are replayed next turn. Update the meter once
+          // without recording an estimated reply as billable usage.
+          publishInterruptedStep = () => emitContextSnapshot(messages, {
+            stepNumber, estimatedInputTokens, rawInputEstimate,
+            contextDeltaTokens: estimateTextTokens(text, providerId),
+          });
+        },
         onAgentEvent: (event) => {
           ctx.emit(event);
           if (event.type !== 'step_end' || pending?.stepNumber !== event.stepNumber) return;
+          if (event.finishReason === 'error' || signal.aborted) return;
           const { messages, estimatedInputTokens, rawInputEstimate, continuationTokens } = pending;
           pending = undefined;
-          if (event.finishReason === 'error' || signal.aborted) return;
+          publishInterruptedStep = undefined;
           const { stepNumber, callId, promptTokens } = event;
           // Per-step promptTokens already includes cached input. Turn totals
           // count shared prefixes repeatedly and belong only in usage stats.
           measured = Number.isSafeInteger(promptTokens) && promptTokens > 0
             ? { messages, inputTokens: promptTokens, continuationTokens }
             : undefined;
+          if (stepNumber === 0 && measured && promptTokens < fixedTokens) {
+            ctx.sessionStateStore.observePromptInput(sessionId, promptKey, promptTokens);
+          }
           emitContextSnapshot(messages, {
             stepNumber, callId, estimatedInputTokens, reportedInputTokens: measured?.inputTokens,
             rawInputEstimate, contextDeltaTokens: event.contextDeltaTokens,
           });
         },
         prepareStep: async ({ stepNumber, messages, runtimeContext: stepRuntimeContext }) => {
+          rememberLiveOpenAIChatAssistantFields(messages, continuationContext.openAIChatAssistantFields,
+            openAIChatAssistantFieldsByMessage);
           const fieldTokens = continuationTokens(continuationContext.openAIChatAssistantFields);
           const previousRequest = measured && {
             messages: measured.messages,
             inputTokens: measured.inputTokens,
             additionalTokens: Math.max(0, fieldTokens - measured.continuationTokens),
           };
-          const historyBudget = computeHistoryBudget({
-            ...budget, previousRequest, previousContinuationTokens: measured?.continuationTokens,
-          });
           const drainedScreens = drainPendingRemoteScreenImagesIntoMessages(
             messages,
             toolsBundle.pendingScreenImages,
           );
-          const prepared = await prepareStepContext({
+          const stepInput: PrepareStepContextInput = {
             messages: drainedScreens.messages,
             stepNumber,
             sessionId,
@@ -665,14 +753,32 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             providerId: context.activeProvider?.providerId,
             modelId: activeModelId,
             contextWindow,
-            reservedTokens: historyBudget.reservedTokens + fieldTokens,
-            previousRequest: historyBudget.previousRequest,
+            reservedTokens: stepBudget.reservedTokens + fieldTokens,
+            previousRequest,
             maxOutputTokens: compactionMaxOutputTokens,
+            inputTokenLimit: stepBudget.inputTokenLimit,
             toolOutputStore: ctx.toolOutputStore,
             toolOutputMaxChars,
             runtimeContext: stepRuntimeContext,
             onEvent: (event) => ctx.emit(event),
-          });
+          };
+          let prepared = await prepareStepContext({ ...stepInput, deferHistoryPruning: stepNumber > 0 });
+          if (prepared.protectedTailSize != null) {
+            // A receipt can expose pressure the pre-turn estimate missed.
+            // Summarize all earlier turns once, retaining this entire tool loop.
+            const compacted = await compactMessages(stepInput.messages, 'step', prepared.protectedTailSize);
+            const retainedFields = collectOpenAIChatAssistantFieldsForMessages(
+              compacted.messages, openAIChatAssistantFieldsByMessage,
+            );
+            prepared = await prepareStepContext({
+              ...stepInput,
+              messages: compacted.messages,
+              reservedTokens: stepBudget.reservedTokens + continuationTokens(retainedFields),
+              previousRequest: undefined,
+              runtimeContext: { ...stepRuntimeContext, lastCompaction: compacted.trace, lastStepAdjusted: true },
+            });
+            prepared.didAdjust = true;
+          }
           // Prefix-mutating step prep (tool_result compress/prune/budget head-prune)
           // invalidates Anthropic preserved-thinking signatures on the retained
           // tail (#4073). Strip signed reasoning when we know the prefix changed.
@@ -690,25 +796,54 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             console.warn('[Catty] prepareStep produced empty messages; keeping prior step messages (#4102)');
             stepMessages = messages;
           }
-          const estimatedInputTokens = computeTotalInputTokens({
+          continuationContext.openAIChatAssistantFields = collectOpenAIChatAssistantFieldsForMessages(
+            stepMessages, openAIChatAssistantFieldsByMessage,
+          );
+          const retainedTokens = continuationTokens(continuationContext.openAIChatAssistantFields);
+          const estimate = (fixed: number) => computeTotalInputTokens({
             messages: stepMessages,
             providerId,
-            reservedTokens: fixedTokens + fieldTokens,
+            reservedTokens: fixed + retainedTokens,
             previousRequest,
           });
+          const estimatedInputTokens = estimate(fixedTokens);
+          const outputBudget = resolveRequestOutputBudget({
+            contextWindow,
+            inputTokens: stepBudget.reservedTokens === fixedTokens
+              ? estimatedInputTokens : estimate(stepBudget.reservedTokens),
+            configuredMaxOutputTokens: context.activeProvider?.advancedParams?.maxTokens,
+            reasoningReserveTokens: additiveReasoningTokens,
+          });
+          // A retry starts a new SDK stream and loses its previous receipt.
+          // Never treat an unchanged or larger prompt as newly available space.
+          lastAttempt = { messages: stepMessages, continuationTokens: retainedTokens };
+          if (stepNumber === 0 && retryLimit) {
+            const size = retryLimit.unit === 'bytes' ? payloadBytes(stepMessages) : estimatedInputTokens;
+            if (size >= retryLimit.size) throw retryLimit.error;
+          }
+          if (outputBudget.availableOutputTokens < minOutputTokens) {
+            throw new CattyContextBudgetError(stepNumber > 0);
+          }
+          // Relays may drop the cap. Local checks above run even when it is absent.
+          const dynamicMaxOutputTokens = outputBudget.maxOutputTokens != null
+            && outputBudget.maxOutputTokens >= minOutputTokens
+            && outputBudget.maxOutputTokens < (context.activeProvider?.advancedParams?.maxTokens ?? Number.MAX_SAFE_INTEGER)
+            ? outputBudget.maxOutputTokens
+            : undefined;
           // The budget estimate can already include a receipt. Keep a consistent
           // local estimate for measuring history changes between receipts.
           const messageTokens = stepMessages === prepared.messages
             ? prepared.estimatedMessageTokens
             : estimateModelMessagesTokens(stepMessages, providerId);
           pending = {
-            stepNumber, messages: stepMessages, estimatedInputTokens, continuationTokens: fieldTokens,
-            rawInputEstimate: fixedTokens + fieldTokens + messageTokens,
+            ...lastAttempt, stepNumber, estimatedInputTokens,
+            rawInputEstimate: rawFixedTokens + retainedTokens + messageTokens,
           };
           emitContextSnapshot(stepMessages, { pending: true, stepNumber, estimatedInputTokens });
           return {
             messages: stepMessages,
             runtimeContext: prepared.runtimeContext,
+            maxOutputTokens: dynamicMaxOutputTokens,
           };
         },
         ui: {
@@ -725,11 +860,26 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         throw streamErr;
       }
 
-      if (isRequestTooLargeError(streamErr)) {
+      // Local checks run after pruning and must not delete attachments or
+      // create another request when the required input alone cannot fit.
+      const tokenOverflow = streamErr instanceof CattyContextBudgetError;
+      if (tokenOverflow && !streamErr.cause) throw streamErr;
+      if (tokenOverflow || isRequestTooLargeError(streamErr)) {
         if (context.delegated) console.warn('[Plugin Agent] Context compaction requested');
+        else if (tokenOverflow) console.warn('[Catty] Context budget exhausted; compacting once.');
         else console.warn('[Catty] Request hit HTTP 413; forcing context compaction and retrying once.', streamErr);
         const hadToolProgress = hadToolProgressBeforeRequestTooLarge(streamErr);
-        let retryBaseMessages = messagesForStream;
+        let retryBaseMessages = lastAttempt?.messages ?? messagesForStream;
+        if (tokenOverflow && lastAttempt) {
+          const size = computeTotalInputTokens({
+            messages: lastAttempt.messages,
+            providerId,
+            reservedTokens: fixedTokens + lastAttempt.continuationTokens,
+          });
+          retryLimit = { unit: 'tokens', size, error: streamErr };
+        } else if (!tokenOverflow) {
+          retryLimit = { unit: 'bytes', size: payloadBytes(retryBaseMessages), error: streamErr };
+        }
         let retryAssistantMsgId = assistantMsgId;
         let preservedWriteFingerprints: string[] = [];
         if (hadToolProgress) {
@@ -740,7 +890,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
               assistantMsgId,
               sessionId,
             );
-            retryBaseMessages = buildSdkMessages(latestSession.messages, false, latestSession.contextCompaction);
+            retryBaseMessages = buildStreamHistory(latestSession, false);
           }
           retryAssistantMsgId = generateId();
           ui.addMessageToSession(sessionId, {
@@ -765,10 +915,8 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
           }));
         }
         ctx.toolResultDedup.enableWriteReplay(preservedWriteFingerprints);
-        const retryMessages = prepareMessagesForStream((await compactMessages(retryBaseMessages, {
-          force: true,
-          compressForRequestTooLargeRetry: true,
-        })).messages);
+        const retry = await compactMessages(retryBaseMessages, tokenOverflow ? 'step' : '413-retry');
+        const retryMessages = prepareMessagesForStream(retry.messages);
         await runStream(retryMessages, retryAssistantMsgId);
       } else if (
         preserveAnthropicThinkingReplay
@@ -794,7 +942,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
               assistantMsgId,
               sessionId,
             );
-            retryBaseMessages = buildSdkMessages(latestSession.messages, false, latestSession.contextCompaction);
+            retryBaseMessages = buildStreamHistory(latestSession, false);
             retryBaseMessages = prepareMessagesForStream(retryBaseMessages);
           }
           retryAssistantMsgId = generateId();
@@ -829,6 +977,8 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       } else {
         throw streamErr;
       }
+    } finally {
+      publishInterruptedStep?.();
     }
   } catch (err) {
     if (context.delegated && signal.aborted) return;

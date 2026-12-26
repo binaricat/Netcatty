@@ -879,7 +879,14 @@ async function streamRequest(url, options, event, requestId, skipTLS) {
           controller.signal.removeEventListener("abort", onAbort);
         });
 
-        res.on("error", (err) => failStream(err, { destroy: false }));
+        res.on("error", (err) => {
+          // IPC preserves only the message. Distinguish a broken response
+          // from an intentional abort without exposing socket details.
+          const error = err.code === "ECONNRESET" && res.complete === false
+            ? new Error("AI_STREAM_ECONNRESET")
+            : err;
+          failStream(error, { destroy: false });
+        });
         }
       );
     } catch (error) {

@@ -52,6 +52,8 @@ export interface PrepareContextCompactionInput {
   maxOutputTokens?: number;
   providerId?: string | null;
   protectRecentMessages?: number;
+  /** Never summarize the current request, including any live tool exchanges. */
+  minProtectRecentMessages?: number;
   summarize: (messagesToSummarize: ModelMessage[]) => Promise<string>;
 }
 
@@ -100,8 +102,22 @@ export function findSafeCompactionSplitIndex(
   return splitAt;
 }
 
+// The SDK also uses the user role for injected notices. Keep provenance out
+// of the wire payload so pasted notices remain ordinary user instructions.
+const authoredMessages = new WeakSet<object>();
+
+export function authoredUserMessage(message: ModelMessage): ModelMessage {
+  authoredMessages.add(message);
+  return message;
+}
+
+export function isAuthoredMessage(message: object): boolean {
+  return authoredMessages.has(message);
+}
+
 export function startsWithCompactionSummary(messages: ModelMessage[]): boolean {
   return messages[0]?.role === "user"
+    && !isAuthoredMessage(messages[0])
     && typeof messages[0].content === "string"
     && messages[0].content.startsWith("[Previous conversation summary]")
     && messages[1]?.role === "assistant"
@@ -231,6 +247,7 @@ export async function prepareContextCompaction({
   maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS,
   providerId,
   protectRecentMessages = DEFAULT_PROTECT_RECENT_MESSAGES,
+  minProtectRecentMessages,
   summarize,
 }: PrepareContextCompactionInput): Promise<PrepareContextCompactionResult> {
   const promptTokens = estimateModelMessagesTokens(messages, providerId)
@@ -247,6 +264,7 @@ export async function prepareContextCompaction({
   const splitAt = findAdaptiveCompactionSplitIndex({
     messages,
     protectRecentMessages,
+    minProtectRecentMessages,
     contextWindow,
     reservedTokens,
     maxOutputTokens,

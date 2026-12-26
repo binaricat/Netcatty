@@ -27,12 +27,16 @@ export interface CompressMessagesForRequestTooLargeRetryOptions {
    * Only the 413 retry drops images as well.
    */
   preserveAttachments?: boolean;
+  /** Keep prose intact during routine preparation. Emergency retries may shorten it. */
+  preserveAssistantText?: boolean;
   /**
    * Inline character limit for tool results during routine turn/step passes.
    * When omitted (e.g., HTTP 413 retries or budget-pressure head compression),
    * falls back to the tight emergency cap (`RETRY_MAX_TOOL_RESULT_CHARS`).
    */
   maxToolResultChars?: number;
+  /** Exact per-result character cap for an oversized final batch, without envelope allowance. */
+  toolResultHardLimit?: number;
 }
 
 /**
@@ -140,13 +144,22 @@ export function compressMessagesForRequestTooLargeRetry(
   options: CompressMessagesForRequestTooLargeRetryOptions = {},
 ): CompressMessagesForRequestTooLargeRetryResult {
   const preserveAttachments = options.preserveAttachments === true;
-  const maxToolResultChars = options.maxToolResultChars;
+  // Live SDK tool results arrive as JSON, while persisted history replays
+  // their JSON.stringify payload as text. Allow the same envelope for both
+  // so results already fitted by capabilityTools keep their cache prefix.
+  const configured = Math.floor(options.maxToolResultChars ?? 0);
+  const toolResultLimit = options.toolResultHardLimit ?? (
+    Number.isFinite(configured) && configured > 0
+      ? configured + Math.max(2_048, Math.floor(configured * 0.5))
+      : undefined
+  );
   let didAdjust = false;
   const compressedMessages = messages.map((message) => {
     const compressed = compressModelMessageForRequestRetry(
       message,
       preserveAttachments,
-      maxToolResultChars,
+      toolResultLimit,
+      options.preserveAssistantText,
     );
     if (compressed !== message) didAdjust = true;
     return compressed;
@@ -161,12 +174,14 @@ export function compressMessagesForRequestTooLargeRetry(
 function compressModelMessageForRequestRetry(
   message: ModelMessage,
   preserveAttachments: boolean,
-  maxToolResultChars?: number,
+  toolResultLimit?: number,
+  preserveAssistantText = false,
 ): ModelMessage {
+  const preserveText = message.role === "user" || (preserveAssistantText && message.role === "assistant");
   if (typeof message.content === "string") {
     // User text is an instruction or exact input, not terminal output. Lossy
     // cleanup can alter commands even when the request is far below its limit.
-    if (message.role === "user") return message;
+    if (preserveText) return message;
     const content = compressAndTruncateText(message.content, RETRY_MAX_MESSAGE_TEXT_CHARS);
     return content === message.content ? message : ({ ...message, content } as ModelMessage);
   }
@@ -175,11 +190,11 @@ function compressModelMessageForRequestRetry(
 
   let didAdjust = false;
   const content = message.content.map((part) => {
-    if (message.role === "user" && part.type === "text") return part;
+    if (preserveText && part.type === "text") return part;
     const compressed = compressContentPartForRequestRetry(
       part,
       preserveAttachments,
-      maxToolResultChars,
+      toolResultLimit,
     );
     if (compressed !== part) didAdjust = true;
     return compressed;
@@ -191,7 +206,7 @@ function compressModelMessageForRequestRetry(
 function compressContentPartForRequestRetry(
   part: unknown,
   preserveAttachments: boolean,
-  maxToolResultChars?: number,
+  toolResultLimit?: number,
 ): unknown {
   if (!part || typeof part !== "object") return part;
   const record = part as Record<string, unknown>;
@@ -230,11 +245,9 @@ function compressContentPartForRequestRetry(
             return contentPart;
           }
           if (partRecord.type === "text" && typeof partRecord.text === "string") {
-            const limit = maxToolResultChars != null && Number.isFinite(maxToolResultChars) && maxToolResultChars > 0
-              ? Math.floor(maxToolResultChars) + Math.max(2_048, Math.floor(Math.floor(maxToolResultChars) * 0.5))
-              : RETRY_MAX_TOOL_RESULT_CHARS;
+            const limit = toolResultLimit ?? RETRY_MAX_TOOL_RESULT_CHARS;
             if (partRecord.text.length <= limit) return contentPart;
-            const nextText = maxToolResultChars != null && Number.isFinite(maxToolResultChars) && maxToolResultChars > 0
+            const nextText = toolResultLimit != null
               ? truncateTextWithHeadAndTail(partRecord.text, limit)
               : compressAndTruncateText(partRecord.text, RETRY_MAX_TOOL_RESULT_CHARS);
             if (nextText === partRecord.text) return contentPart;
@@ -258,16 +271,9 @@ function compressContentPartForRequestRetry(
         ? outputRecord.value
         : outputRecord.type === "json" ? JSON.stringify(outputRecord.value) : undefined;
       if (text !== undefined) {
-        if (maxToolResultChars != null && Number.isFinite(maxToolResultChars) && maxToolResultChars > 0) {
-          const routineLimit = Math.floor(maxToolResultChars);
-          // Live SDK tool results arrive as `json`, while persisted history
-          // replays their exact `JSON.stringify` payload as `text`. Use the same
-          // envelope allowance for both so live and replayed tool results stay
-          // byte-for-byte identical (preserving prompt-cache prefixes) and a
-          // result already fitted by capabilityTools is not chopped mid-flight.
-          const effectiveLimit = routineLimit + Math.max(2_048, Math.floor(routineLimit * 0.5));
-          if (text.length <= effectiveLimit) return part;
-          const value = truncateTextWithHeadAndTail(text, effectiveLimit);
+        if (toolResultLimit != null) {
+          if (text.length <= toolResultLimit) return part;
+          const value = truncateTextWithHeadAndTail(text, toolResultLimit);
           if (value === text) return part;
           return {
             ...record,

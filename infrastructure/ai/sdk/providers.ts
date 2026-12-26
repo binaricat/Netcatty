@@ -33,6 +33,8 @@ export interface ProviderRequestContext {
     fields: Array<OpenAIChatAssistantFields | undefined>,
   ) => Promise<Array<OpenAIChatAssistantFields | undefined>>;
   streamIdleTimeoutMs?: number;
+  /** Socket idle timeout for non-streaming model calls such as compaction. */
+  nonStreamingTimeoutMs?: number;
   /** Stable per-conversation id; used e.g. for OpenCode's x-opencode-session header. */
   chatSessionId?: string;
 }
@@ -51,6 +53,7 @@ interface BridgeAPI {
     followRedirects?: boolean,
     skipTLSVerify?: boolean,
     requestId?: string,
+    nonStreamingTimeoutMs?: number,
   ): Promise<{
     ok: boolean;
     status: number;
@@ -677,17 +680,39 @@ export function createBridgeFetchForSDK(
     }
 
     // Non-streaming path
-    const fetchId = delegatedId ? `${requestContext!.requestIdPrefix}fetch_${crypto.randomUUID()}` : undefined;
-    const cancel = () => { if (fetchId) void bridge.aiChatCancel(fetchId).catch(() => {}); };
-    resolvedInit?.signal?.throwIfAborted();
-    if (fetchId) resolvedInit?.signal?.addEventListener('abort', cancel, { once: true });
+    const timeoutMs = delegatedId ? undefined : requestContext?.nonStreamingTimeoutMs;
+    const fetchId = delegatedId ? `${requestContext!.requestIdPrefix}fetch_${crypto.randomUUID()}`
+      : timeoutMs != null ? `catty-summary_${crypto.randomUUID()}` : undefined;
+    const signal = resolvedInit?.signal;
+    signal?.throwIfAborted();
+    const request = fetchId
+      ? bridge.aiFetch(url, method, headers, requestBody, providerId, false, false, false, fetchId, timeoutMs)
+      : bridge.aiFetch(url, method, headers, requestBody, providerId);
     let result;
-    try {
-      result = fetchId ? await bridge.aiFetch(url, method, headers, requestBody, providerId, false, false, false, fetchId)
-        : await bridge.aiFetch(url, method, headers, requestBody, providerId);
-      resolvedInit?.signal?.throwIfAborted();
-    } finally { resolvedInit?.signal?.removeEventListener('abort', cancel); }
+    if (fetchId && signal) {
+      // Stop waiting even if IPC is still resolving the outbound proxy.
+      let cancel: () => void;
+      const aborted = new Promise<never>((_, reject) => {
+        cancel = () => {
+          reject(signal.reason);
+          void bridge.aiChatCancel(fetchId).catch(() => {});
+        };
+        if (signal.aborted) cancel();
+        else signal.addEventListener('abort', cancel, { once: true });
+      });
+      try { result = await Promise.race([request, aborted]); }
+      finally { signal.removeEventListener('abort', cancel!); }
+    } else {
+      result = await request;
+    }
+    signal?.throwIfAborted();
 
+    // IPC uses status 0 for transport failures. Never forward raw socket errors
+    // (which can contain private endpoint details) or construct an invalid Response.
+    if (result.status === 0) {
+      if (result.error === 'Request timeout') throw new DOMException('Request timeout', 'TimeoutError');
+      throw new Error('AI provider request failed without an HTTP response');
+    }
     return new Response(normalizeOpenAIChatCacheUsage(result.data), {
       status: result.status,
       statusText: result.ok ? 'OK' : 'Error',

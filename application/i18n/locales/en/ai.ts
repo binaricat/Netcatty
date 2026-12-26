@@ -3,6 +3,7 @@ import type { Messages } from '../types';
 export const enAiMessages: Messages = {
   'ai.grok.chooseModeAndSend': 'Choose Grok mode and send…',
   'ai.chat.iterationLimitReached': 'Tool-loop limit ({limit} iterations) reached. You can continue in this chat. Running terminal jobs are not stopped.',
+  'ai.chat.outputLimitReached': 'The model reached its output limit. This response is incomplete.',
   'ai.chat.continue': 'Continue',
   'ai.chat.attachmentContentUnavailable': 'Content not available on this device',
   'ai.chat.attachmentTooLarge': 'Attachment is too large (limit {limit}). Choose a smaller file.',
