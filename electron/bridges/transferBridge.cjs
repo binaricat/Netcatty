@@ -135,6 +135,9 @@ async function ensureDeferredSparseFinalize(transfer, transferId, options = {}) 
     && Date.now() < deadline
   ) {
     await sleepMs(RANGE_SETTLE_POLL_MS);
+    // A newer pause retires only this Resume, not background checkpoint work.
+    const reason = options.resumeInvalidReason?.();
+    if (reason) return { ok: false, reason };
   }
   if (transfer.cancelled || activeTransfers.get(transferId) !== transfer) {
     return { ok: false, reason: "Transfer is no longer active" };
@@ -8231,7 +8234,7 @@ async function resumeTransfer(_event, payload) {
     const settled = await ensureDeferredSparseFinalize(
       transfer,
       payload?.transferId,
-      { maxWaitMs: RESUME_RANGE_SETTLE_MS },
+      { maxWaitMs: RESUME_RANGE_SETTLE_MS, resumeInvalidReason },
     );
     if (!settled?.ok) {
       return invalidResumeResult(settled?.reason || "The current file is still finishing. Try resume again.");

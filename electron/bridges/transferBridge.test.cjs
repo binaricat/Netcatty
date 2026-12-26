@@ -1715,6 +1715,7 @@ test(`a newer pause supersedes resume while concurrent writes are draining: sett
   const truncatedBeforeDrain = truncateCalls.length > 0;
   const resumedBeforeDrain = resumeSettled;
 
+  const repauseStarted = Date.now();
   const newerPause = await transferBridge.pauseTransfer(null, { transferId: "upload-resume-repause" });
   assert.equal(newerPause.success, true);
   if (settleWrites) {
@@ -1722,12 +1723,14 @@ test(`a newer pause supersedes resume while concurrent writes are draining: sett
     for (const { complete } of pendingWrites.splice(0)) complete();
   }
   const resumeResult = await resuming;
+  const repauseElapsed = Date.now() - repauseStarted;
   holdWrites = false;
   for (const { complete } of pendingWrites.splice(0)) complete();
   await transferBridge.cancelTransfer(null, { transferId: "upload-resume-repause" });
   await running;
   assert.equal(resumeResult.success, false, "old resume must not restart writes after a newer pause");
-  if (settleWrites) assert.match(resumeResult.reason, /superseded.*pause/i);
+  assert.match(resumeResult.reason, /superseded.*pause/i);
+  assert.ok(repauseElapsed < 1500, `superseded Resume waited ${repauseElapsed}ms for writes`);
   assert.equal(resumeResult.superseded, true, "direct callers need a structured superseded result too");
   assert.equal(resumeResult.supersededBy, "pause");
   assert.equal(truncatedBeforeDrain, false);
