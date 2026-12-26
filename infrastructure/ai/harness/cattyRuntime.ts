@@ -3,7 +3,6 @@ import { generateText, pruneMessages } from 'ai';
 import { formatUserExcerpts, retainUserExcerpts } from '../../../domain/aiTaskHistory';
 import { applyResponsesApiStatelessStoreOption } from '../cattyReasoning';
 import {
-  authoredUserText,
   buildCompactedMessages,
   CONTEXT_COMPACTION_SYSTEM_PROMPT,
   formatCompactionCheckpoint,
@@ -16,10 +15,11 @@ import { compressMessagesForRequestTooLargeRetry } from '../requestPayloadCompre
 import type { ProviderConfig } from '../types';
 import {
   extractLatestUserRequest,
+  historicalUserExcerpts,
   prepareTurnContext,
   type PrepareTurnContextInput,
 } from './contextManager';
-import type { CompactionTrace, ContextPrepareResult, ContextPrepareTrigger } from './types';
+import type { CompactionTrace, ContextPrepareResult, TurnCompactionTrigger } from './types';
 import { buildCattyCompactionTimeout } from './streamTimeouts';
 import {
   COMPACTION_PROMPT_RESERVE,
@@ -31,7 +31,6 @@ import {
 } from './contextBudget';
 import { pruneFirstModelMessage, pruneUntilFitsCompaction } from './compactionPruner';
 import { estimateTextTokens } from './tokenEstimator';
-import { redactSecretsForModel } from './modelSecretRedaction';
 import type { ToolOutputHandle, ToolOutputStore } from './toolOutputStore';
 import { storeCompactionArchive, storeCompactionArtifact } from './compactionArtifacts';
 import { fingerprintMessages, globalTwoPassCompactionCache } from './twoPassCompaction';
@@ -74,14 +73,14 @@ export interface CompactCattyMessagesInput {
   previousUserExcerpts?: string[];
   model: Parameters<typeof generateText>[0]['model'];
   abortSignal: AbortSignal;
-  trigger?: ContextPrepareTrigger;
+  trigger?: TurnCompactionTrigger;
   force?: boolean;
   compressForRequestTooLargeRetry?: boolean;
   /** Fix the protected tail size, e.g. zero for a manually selected prefix. */
   protectRecentMessages?: number;
   maxOutputTokens?: number;
   maxToolResultChars?: number;
-  onCompactionStart?: (trigger: ContextPrepareTrigger) => void;
+  onCompactionStart?: (trigger: TurnCompactionTrigger) => void;
   onCompaction?: (trace: CompactionTrace) => void;
   toolOutputStore?: ToolOutputStore;
   sessionStateStore?: SessionStateStore;
@@ -109,16 +108,6 @@ export function buildCompactionFailureArchiveNotice(
   return archiveHandleId
     ? `Summary unavailable. Use the preserved task and recent messages. Only for a missing detail, search the ${sourceTruncated ? 'bounded' : 'exact'} archive with tool_output_read handleId=${archiveHandleId}.`
     : undefined;
-}
-
-function historicalUserExcerpts(messages: ModelMessage[], previous?: string[]): string[] {
-  const additions: string[] = [];
-  for (const message of messages) {
-    if (message.role !== 'user') continue;
-    const text = authoredUserText(message) ?? extractLatestUserRequest([message]);
-    if (text) additions.push(redactSecretsForModel(text));
-  }
-  return retainUserExcerpts(previous, additions);
 }
 
 export async function compactCattyMessages(

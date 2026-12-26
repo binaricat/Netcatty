@@ -283,7 +283,7 @@ export function trimAiSessionHistory(
     remaining--;
     if (index < covered) {
       retainedCount--;
-    } else if (session.agentId === 'catty' && message.role === 'user'
+    } else if (session.agentId === 'catty' && message.role === 'user' && !message.cattyInputRejected
       && typeof message.content === 'string' && message.content.trim()) {
       // Persist only masked text. A live session's reversible masking does
       // not apply to an excerpt that might be restored in a different session.

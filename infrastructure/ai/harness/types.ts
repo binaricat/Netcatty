@@ -28,7 +28,8 @@ export type AgentBackend = 'catty' | 'external-sdk';
 
 export type ApprovalOutcome = 'approved' | 'denied' | 'timeout';
 
-export type ContextPrepareTrigger = 'pre-turn' | '413-retry' | 'force' | 'step';
+export type TurnCompactionTrigger = 'pre-turn' | '413-retry' | 'context-retry' | 'force';
+export type ContextPrepareTrigger = TurnCompactionTrigger | 'step';
 
 export interface AgentEventBase {
   id: string;

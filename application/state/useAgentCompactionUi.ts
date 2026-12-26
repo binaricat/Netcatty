@@ -24,6 +24,7 @@ function statusKeyForTrigger(trigger: ContextPrepareTrigger): string {
   switch (trigger) {
     case 'step':
       return CATTY_COMPACTION_STATUS_KEYS.step;
+    case 'context-retry':
     case '413-retry':
       return CATTY_COMPACTION_STATUS_KEYS.retry;
     default:

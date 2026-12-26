@@ -195,7 +195,6 @@ export interface PrepareStepContextInput {
   previousRequest?: MeasuredRequest;
   maxOutputTokens?: number;
   inputTokenLimit?: number;
-  deferHistoryPruning?: boolean;
   protectRecentMessages?: number;
   toolOutputStore?: ToolOutputStore;
   toolOutputMaxChars?: number;

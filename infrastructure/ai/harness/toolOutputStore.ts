@@ -192,6 +192,11 @@ export class ToolOutputStore {
     };
   }
 
+  /** Upper bound for a single complete output, even in an empty store. */
+  get maxUntruncatedChars(): number {
+    return Math.min(this.maxHandleChars, this.maxCharsPerSession, this.maxCharsGlobal);
+  }
+
   store(input: StoreToolOutputInput): ToolOutputHandle {
     const previewChars = input.previewChars ?? 240;
     const now = this.now();
@@ -258,12 +263,15 @@ export class ToolOutputStore {
     return undefined;
   }
 
-  listPendingHandles(chatSessionId: string): ToolOutputHandle[] {
+  listPendingHandles(chatSessionId: string, { toolResultsOnly = false } = {}): ToolOutputHandle[] {
     this.pruneExpired();
     // Compaction owns the current archive reference. Neither archives nor
     // diagnostics are unfinished tool calls.
     return [...(this.bySession.get(chatSessionId)?.values() ?? [])].filter(
-      handle => handle.capabilityId !== 'conversation.archive' && handle.capabilityId !== 'compaction.artifact',
+      handle => handle.capabilityId !== 'conversation.archive' && handle.capabilityId !== 'compaction.artifact'
+        // A paste carries its own reference if accepted. Never announce one
+        // from an input that failed local validation as an unfinished tool.
+        && (!toolResultsOnly || handle.capabilityId !== 'user.input'),
     );
   }
 

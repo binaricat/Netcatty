@@ -207,6 +207,8 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
+  /** Local input-budget rejection before the first Catty request. Keep visible for undo only. */
+  cattyInputRejected?: boolean;
   attachments?: ChatMessageAttachment[];
   /** @deprecated Use attachments instead. Kept for backward compatibility with persisted sessions. */
   images?: ChatMessageAttachment[];

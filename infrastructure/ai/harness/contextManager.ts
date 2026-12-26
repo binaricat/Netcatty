@@ -1,10 +1,12 @@
 import type { ModelMessage } from 'ai';
+import { formatUserExcerpts, retainUserExcerpts } from '../../../domain/aiTaskHistory';
 import type { ChatMessage, AIPermissionMode } from '../types';
 import { sliceHead } from '../textBoundaries';
 import { redactSecretsForModel } from './modelSecretRedaction';
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   DEFAULT_PROTECT_RECENT_MESSAGES,
+  authoredUserText,
   findSafeCompactionSplitIndex,
   keepRecentContextMessages,
   isAuthoredMessage,
@@ -31,6 +33,7 @@ import type {
   CompactionTrace,
   ContextPrepareResult,
   ContextPrepareTrigger,
+  TurnCompactionTrigger,
 } from './types';
 import { repairToolMessageIntegrity } from './toolMessageIntegrity';
 import { pruneFirstModelMessage } from './compactionPruner';
@@ -44,7 +47,7 @@ export interface PrepareTurnContextInput {
   /** Exclusive dispatch limit including reservedTokens, applied only after the split. */
   postCompactionInputLimit?: number;
   maxOutputTokens?: number;
-  trigger: ContextPrepareTrigger;
+  trigger: TurnCompactionTrigger;
   /** 'auto' protects the current request and fits earlier complete turns by token budget. */
   protectRecentMessages?: number | 'auto';
   force?: boolean;
@@ -145,6 +148,12 @@ function userText(message: ModelMessage | ChatMessage | undefined): string {
 
 function isUserTurn(message: ModelMessage): boolean {
   return message.role === 'user' && (isAuthoredMessage(message) || !isSyntheticUserText(userText(message).trimStart()));
+}
+
+function sessionHeader(message: ModelMessage | undefined): string | undefined {
+  if (!message || isAuthoredMessage(message)) return;
+  const text = userText(message);
+  return text.startsWith(SESSION_CONTEXT_MARKER) ? text : undefined;
 }
 
 /** Consecutive requests with no intervening reply are one pending turn. */
@@ -353,7 +362,7 @@ export async function prepareTurnContext(
     ? { ...input.reinjection, userGoal: undefined }
     : input.reinjection;
   const reinjection = buildReinjectionMessages(metadata);
-  const reinjectionTokens = underBudgetPressure && reinjection.length
+  let reinjectionTokens = underBudgetPressure && reinjection.length
     ? estimateModelMessagesTokensWithKind({ messages: reinjection, providerId: input.providerId }).tokens
     : 0;
   // Reserve room for the summary and its wrapper before choosing the split.
@@ -392,19 +401,23 @@ export async function prepareTurnContext(
       retainedTailCount = compacted.retainedTailCount ?? protectRecent;
     }
   }
+  const retry = input.trigger === 'context-retry' || input.trigger === '413-retry';
   if (!didLlmSummarize && (input.force || input.trigger === '413-retry' || input.trigger === 'force')) {
     working = keepRecentContextMessages(working, protectRecent);
     didAdjust = true;
     retainedTailCount = working.length;
+    // A retry may already include the header plus newer task excerpts.
+    const existing = sessionHeader(working[0]);
+    const incoming = userText(reinjection[0]);
+    if (retry && incoming && (existing === incoming || existing?.startsWith(incoming + '\n'))) {
+      reinjection.length = 0;
+      reinjectionTokens = 0;
+    }
   }
 
   // Routine output cleanup does not discard the conversation or its goals.
   // Reinserting the latest goal at the front would invalidate every turn.
-  if (input.trigger === 'step' && didAdjust) {
-    // The driver runs the step guard with the actual request budget next.
-    // Applying the softer turn threshold here can discard the new summary.
-    working = [...reinjection, ...working];
-  } else if (didAdjust && underBudgetPressure && (
+  if (didAdjust && underBudgetPressure && (
     reinjection.length > 0 || (didLlmSummarize && input.getArchiveReference) || input.postCompactionInputLimit != null
   )) {
     // The soft threshold decides when to compact. Reapplying it here can
@@ -421,7 +434,23 @@ export async function prepareTurnContext(
       ...budget, messages, reservedTokens, forceThreshold: inputTokenLimit,
     });
     let fitted: ModelMessage[] | undefined;
-    if ((didLlmSummarize || input.force) && !fits(working, guard.reservedTokens)) {
+    // A rejected stream can be rebuilt from the full tool transcript. Make
+    // room for the checkpoint by dropping older exchanges, without shortening
+    // the current input or the last batch to meet the softer target.
+    if (retry && inputTokenLimit != null && activeCount > 0
+      && working.slice(-activeCount).some(message => message.role === 'tool')
+      && shouldCompactByBudget({ ...budget, messages: working, reservedTokens: guard.reservedTokens })) {
+      const prefix = [...reinjection, ...working.slice(0, -activeCount)];
+      const active = fitActiveToolTurn(working, working.length - activeCount,
+        tail => !shouldCompactByBudget({ ...budget, messages: [...prefix, ...tail] }),
+        { preserveLastBatch: true });
+      const candidate = [...prefix, ...active.messages];
+      if (active.messages.length < activeCount && fits(candidate, budget.reservedTokens)) {
+        fitted = candidate;
+        retainedTailCount -= activeCount - active.messages.length;
+      }
+    }
+    if (!fitted && (didLlmSummarize || input.force) && !fits(working, guard.reservedTokens)) {
       const splitAt = didLlmSummarize ? working.length - retainedTailCount : 0;
       // Try the summary and acknowledgement first, then just the current
       // archive reference. Never resume halfway through a tool loop.
@@ -512,7 +541,9 @@ function latestUserText(
   skip?: (content: string) => boolean,
 ): string | undefined {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const content = userText(messages[i]).trim();
+    const message = messages[i];
+    if ('cattyInputRejected' in message && message.cattyInputRejected) continue;
+    const content = userText(message).trim();
     if (!content || (!isAuthoredMessage(messages[i]) && isSyntheticUserText(content)) || skip?.(content)) continue;
     return sliceHead(redactSecretsForModel(content, chatSessionId), 500);
   }
@@ -521,6 +552,16 @@ function latestUserText(
 /** Historical excerpts include every instruction, regardless of wording. */
 export function extractLatestUserRequest(messages: ModelMessage[] | ChatMessage[], chatSessionId?: string) {
   return latestUserText(messages, chatSessionId);
+}
+
+export function historicalUserExcerpts(messages: ModelMessage[], previous?: string[]): string[] {
+  const additions: string[] = [];
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    const text = authoredUserText(message) ?? extractLatestUserRequest([message]);
+    if (text) additions.push(redactSecretsForModel(text));
+  }
+  return retainUserExcerpts(previous, additions);
 }
 
 /** Compatibility hint for restoring a task from history. Never used to select a split. */
@@ -534,6 +575,7 @@ function fitActiveToolTurn(
   messages: ModelMessage[],
   latest: number,
   fits: (candidate: ModelMessage[]) => boolean,
+  options?: { preserveLastBatch?: boolean },
 ) {
   let end = latest + 1;
   while (end < messages.length && isUserTurn(messages[end])) end++;
@@ -543,7 +585,10 @@ function fitActiveToolTurn(
     const candidate = [...prefix, ...exchanges];
     if (fits(candidate)) return { messages: candidate, didTypedCompression: false };
     const rest = pruneFirstModelMessage(exchanges);
-    if (!rest.some(message => message.role === 'tool')) break;
+    if (!rest.some(message => message.role === 'tool')) {
+      if (options?.preserveLastBatch) return { messages: candidate, didTypedCompression: false };
+      break;
+    }
     exchanges = rest;
   }
 
@@ -596,7 +641,7 @@ function applyStepBudgetGuard(
   let afterTotal = totalFor(next);
   // A later tool result may overflow a previously compacted request. Keep
   // the summary with a shorter tail, or just the task when space is tight.
-  const headerLength = !isAuthoredMessage(messages[0]) && userText(messages[0]).startsWith(SESSION_CONTEXT_MARKER) ? 1 : 0;
+  const headerLength = sessionHeader(messages[0]) ? 1 : 0;
   const hasSummary = !isAuthoredMessage(messages[headerLength]) && userText(messages[headerLength]).startsWith(SUMMARY_MARKER)
     && messages[headerLength + 1]?.role === 'assistant';
   const prefixLength = headerLength + (hasSummary ? 2 : 0);
@@ -649,8 +694,6 @@ export async function prepareStepContext(
 ): Promise<ContextPrepareResult & {
   estimatedMessageTokens: number;
   runtimeContext?: import('./cattyRuntimeContext').CattyRuntimeContext;
-  /** The driver can summarize the older turns before the destructive budget guard. */
-  protectedTailSize?: number;
 }> {
   const contextWindow = input.contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
   const maxOutputTokens = input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
@@ -694,17 +737,8 @@ export async function prepareStepContext(
     });
     working = tightened.messages;
     tightenedTools = tightened.didAdjust;
-    const latest = latestUserTurnIndex(working);
-    if (input.deferHistoryPruning && latest > 0 && working.slice(0, latest).some(isUserTurn)
-      && overBudget(working)) {
-      return {
-        messages: working,
-        estimatedMessageTokens: estimateModelMessagesTokensWithKind({ messages: working, providerId: input.providerId }).tokens,
-        protectedTailSize: working.length - latest,
-        didAdjust: integrity.didAdjust || stale.didAdjust || typed.didAdjust || tightenedTools,
-      };
-    }
   }
+  const beforeGuard = working;
   const budgetGuard = applyStepBudgetGuard(working, {
     ...budget,
     inputTokenLimit: threshold,
@@ -713,7 +747,7 @@ export async function prepareStepContext(
   });
   working = budgetGuard.messages;
   const pendingHandles = input.stepNumber > 0
-    ? input.toolOutputStore?.listPendingHandles(input.chatSessionId ?? input.sessionId) ?? []
+    ? input.toolOutputStore?.listPendingHandles(input.chatSessionId ?? input.sessionId, { toolResultsOnly: true }) ?? []
     : [];
   const unannouncedHandles = () => {
     if (!pendingHandles.length) return [];
@@ -757,6 +791,21 @@ export async function prepareStepContext(
       }
     }
     budgetGuard.didAdjust = budgetGuard.didAdjust || finalGuard.didAdjust;
+  }
+  // A retained checkpoint can precede newer instructions pruned from the
+  // middle. Keep their excerpts in one header so the next step still recognizes
+  // the checkpoint immediately after it.
+  if (input.stepNumber > 0 && budgetGuard.didAdjust && working.length) {
+    const retained = new Set(working);
+    const dropped = beforeGuard.filter(message => isUserTurn(message) && !retained.has(message));
+    const excerpts = formatUserExcerpts(historicalUserExcerpts(dropped));
+    const header = sessionHeader(working[0]);
+    if (excerpts && !header?.includes(excerpts)) {
+      const candidate: ModelMessage[] = header
+        ? [{ role: 'user', content: `${header}\n${excerpts}` }, ...working.slice(1)]
+        : [...buildReinjectionMessages({ sessionScopeSummary: excerpts }), ...working];
+      if (!overBudget(candidate)) working = candidate;
+    }
   }
   const didBudgetAdjust = integrity.didAdjust || stale.didAdjust || typed.didAdjust || tightenedTools
     || budgetGuard.didAdjust;

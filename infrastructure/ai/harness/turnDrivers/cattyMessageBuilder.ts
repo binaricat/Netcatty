@@ -197,7 +197,8 @@ export function rememberLiveOpenAIChatAssistantFields(
   targets.forEach((message, index) => {
     const entry = fields[index];
     if (entry && !getRememberedOpenAIChatAssistantFields(message, fieldsByMessage)) {
-      fieldsByMessage.set(message, entry);
+      // Redacting a tool input can replace this message with a spread clone.
+      rememberOpenAIChatAssistantFields(message, entry, fieldsByMessage);
     }
   });
 }
@@ -217,6 +218,7 @@ export interface BuildCattySdkMessagesInput {
   /** Rebuilding a live turn after tools ran, so its user entry already exists in history. */
   replayCurrentUser?: boolean;
   currentInputBudget?: UserInputBudget;
+  canReadSavedOutput?: boolean;
   trimmed: string;
   attachments?: ChatMessageAttachment[];
   continuationContext: CattyProviderContinuationContext;
@@ -235,25 +237,32 @@ export interface BuildCattySdkMessagesInput {
 
 function buildCurrentUserMessage(input: BuildCattySdkMessagesInput): ModelMessage {
   const { trimmed, attachments = [], chatSessionId, toolOutputStore, currentInputBudget } = input;
-  if (!attachments.length) return { role: 'user', content: trimmed };
   const files = attachments.filter(att => !isInlineTextAttachment(att)).map(att => ({
     type: 'file' as const,
     data: att.base64Data,
     mediaType: att.mediaType,
     ...(att.mediaType.startsWith('image/') ? {} : { filename: att.filename }),
   }));
-  const message = (selections: string): ModelMessage => {
-    const text = buildPromptWithTerminalSelectionAttachments(trimmed, attachments, selections);
+  const message = (prompt: string, selections: string): ModelMessage => {
+    const text = buildPromptWithTerminalSelectionAttachments(prompt, attachments, selections);
     return { role: 'user', content: files.length ? [{ type: 'text', text }, ...files] : text };
   };
 
   const selections = formatTerminalSelections(attachments);
-  if (!currentInputBudget || !selections) return message(selections);
-  return message(fitTerminalSelectionsForModel(selections, chatSessionId, toolOutputStore, candidate => {
+  if (!currentInputBudget || input.canReadSavedOutput === false) return message(trimmed, selections);
+  const tokens = (prompt: string, selection: string) => {
     // Count images and the same file placeholders used by routine turn preparation.
-    const { messages } = compressMessagesForRequestTooLargeRetry([message(candidate)], { preserveAttachments: true });
-    return estimateModelMessagesTokens(messages, currentInputBudget.providerId) <= currentInputBudget.maxTokens;
-  }));
+    const { messages } = compressMessagesForRequestTooLargeRetry([message(prompt, selection)], { preserveAttachments: true });
+    return estimateModelMessagesTokens(messages, currentInputBudget.providerId);
+  };
+  // Offload terminal data first. Never hide instructions just to leave room
+  // for the preferred reply length when a shorter reply is possible.
+  const selection = fitTerminalSelectionsForModel(selections, chatSessionId, toolOutputStore,
+    candidate => tokens(trimmed, candidate) <= currentInputBudget.maxTokens);
+  const limit = currentInputBudget.maxCurrentTokens ?? currentInputBudget.maxTokens;
+  const prompt = fitLargeUserInputForModel(trimmed, chatSessionId, toolOutputStore,
+    candidate => tokens(candidate, selection) <= limit);
+  return message(prompt, selection);
 }
 
 export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelMessage[] {
@@ -308,7 +317,7 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
   let replayIndex = -1;
   if (input.replayCurrentUser && !includeCurrentUserMessage) {
     for (let index = allMessages.length - 1; index >= compactedMessageCount; index--) {
-      if (allMessages[index].role !== 'user') continue;
+      if (allMessages[index].role !== 'user' || allMessages[index].cattyInputRejected) continue;
       if (allMessages[index].content === input.trimmed) replayIndex = index;
       break;
     }
@@ -316,13 +325,15 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
 
   for (let uiIndex = compactedMessageCount; uiIndex < allMessages.length; uiIndex += 1) {
     const m = allMessages[uiIndex];
+    if (m.cattyInputRejected) continue;
     const uiEndIndex = uiIndex + 1;
     const currentMessageFollowsToolResult = previousHistoryMessageWasToolResult;
     if (uiIndex === replayIndex) {
       pushSdkMessage(authoredUserMessage(buildCurrentUserMessage(input), input.trimmed), uiEndIndex);
     } else if (m.role === 'user') {
       const messageAttachments = m.attachments ?? m.images;
-      const boundedContent = fitLargeUserInputForModel(m.content, chatSessionId, toolOutputStore, input.currentInputBudget);
+      const boundedContent = input.canReadSavedOutput === false ? m.content
+        : fitLargeUserInputForModel(m.content, chatSessionId, toolOutputStore, input.currentInputBudget);
       pushSdkMessage(authoredUserMessage({
         role: 'user',
         content: buildHistoricalUserReplayContent(boundedContent, messageAttachments ?? []),

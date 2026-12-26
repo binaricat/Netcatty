@@ -112,7 +112,7 @@ function stripControlChars(text: string): string {
 }
 
 export interface SessionTitleSource {
-  messages: ReadonlyArray<Pick<ChatMessage, 'role' | 'content' | 'attachments'>>;
+  messages: ReadonlyArray<Pick<ChatMessage, 'role' | 'content' | 'attachments' | 'cattyInputRejected'>>;
 }
 
 export interface SessionTitleGenerationOptions {
@@ -275,10 +275,11 @@ function selectTitleMessages(
   source: SessionTitleSource, mode: 'opening' | 'history', budget = HISTORY_INPUT_BUDGET, providerId?: string,
 ): SessionTitleSource['messages'] {
   if (mode === 'opening') {
-    return source.messages.filter((message) => message?.role === 'user').slice(0, 2);
+    return source.messages.filter((message) => message?.role === 'user' && !message.cattyInputRejected).slice(0, 2);
   }
   const visible = source.messages
-    .filter((message) => (message?.role === 'user' || message?.role === 'assistant') && typeof message.content === 'string')
+    .filter((message) => (message?.role === 'user' || message?.role === 'assistant')
+      && !message.cattyInputRejected && typeof message.content === 'string')
     .map((message) => ({
       role: message.role,
       content: splitChatTextFileOffers(message.content, { omitFileBlocks: true }).markdown,

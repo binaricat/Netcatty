@@ -42,6 +42,8 @@ function getStableHandle(
 
 export interface UserInputBudget {
   maxTokens: number;
+  /** Keep the pending request inline if it fits with a shorter reply. */
+  maxCurrentTokens?: number;
   providerId?: string;
 }
 
@@ -53,7 +55,10 @@ function previewWithNotice(
   fits: (text: string) => boolean,
 ): string {
   const preview = [sliceHead(text, head), notice, sliceTail(text, tail)].join('\n\n');
-  return preview.length < text.length && fits(preview) ? preview : notice;
+  if (preview.length < text.length && fits(preview)) return preview;
+  // A small window may still fit the question on either side of a large paste.
+  const short = [sliceHead(text, MIN_PREVIEW_CHARS), notice, sliceTail(text, MIN_PREVIEW_CHARS)].join('\n\n');
+  return short.length < text.length && fits(short) ? short : notice;
 }
 
 /** A long request that fit on the previous turn can still be replayed verbatim. */
@@ -61,15 +66,19 @@ export function fitLargeUserInputForModel(
   input: string,
   chatSessionId: string,
   toolOutputStore: ToolOutputStore,
-  budget?: UserInputBudget,
+  budget?: UserInputBudget | ((text: string) => boolean),
 ): string {
-  const fits = (text: string) => budget
-    ? estimateTextTokens(text, budget.providerId) <= budget.maxTokens
-    : text.length <= LARGE_USER_INPUT_THRESHOLD_CHARS;
+  const fits = (text: string) => {
+    if (typeof budget === 'function') return budget(text);
+    if (!budget) return text.length <= LARGE_USER_INPUT_THRESHOLD_CHARS;
+    return estimateTextTokens(text, budget.providerId) <= budget.maxTokens;
+  };
   if (input.length <= MIN_PREVIEW_CHARS || fits(input)) return input;
+  // Don't evict recoverable outputs for a paste that cannot be saved in full.
+  if (input.length > toolOutputStore.maxUntruncatedChars) return input;
   const handle = getStableHandle(input, chatSessionId, toolOutputStore);
-  if (handle.evicted) return input;
-  const notice = `[... large user input moved to saved output: ${input.length} chars, handleId=${handle.id}. Use tool_output_read with range or search for omitted details ...]`;
+  if (handle.evicted || handle.sourceTruncated) return input;
+  const notice = `[... large user input moved to saved output: ${input.length} chars, handleId=${handle.id}. Use tool_output_read to check omitted instructions and constraints before acting. ...]`;
   return previewWithNotice(input, notice, LARGE_USER_INPUT_HEAD_CHARS, LARGE_USER_INPUT_TAIL_CHARS, fits);
 }
 
