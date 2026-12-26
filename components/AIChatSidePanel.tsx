@@ -1809,8 +1809,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     if (sendAgentId !== 'catty' && !agentConfig) return;
 
     const selectedSkillSlugs = useDraftAttachments ? draft?.selectedUserSkillSlugs ?? [] : [];
-    const modelPrompt = buildPromptWithTerminalSelectionAttachments(trimmed, attachments);
-    const modelAttachments = attachments.filter((attachment) => !isInlineTextAttachment(attachment));
     const isDraftMode = currentPanelView.mode === 'draft';
 
     if (useDraftAttachments) flushDraftText();
@@ -1988,6 +1986,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         }
         try {
           const existingExternalSessionId = currentSession?.externalSessionId;
+          const modelPrompt = buildPromptWithTerminalSelectionAttachments(trimmed, attachments);
+          const modelAttachments = attachments.filter((attachment) => !isInlineTextAttachment(attachment));
           await sendToExternalAgent(sessionId, assistantMsgId, modelPrompt, agentConfig, abortController, modelAttachments, {
             scopeType,
             scopeTargetId,
@@ -2015,7 +2015,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
           targetId: scopeTargetId,
           label: scopeLabel,
         } as const;
-        await sendToCattyAgent(sessionId, sendScopeKey, modelPrompt, abortController, currentSession ?? undefined, assistantMsgId, {
+        await sendToCattyAgent(sessionId, sendScopeKey, trimmed, abortController, currentSession ?? undefined, assistantMsgId, {
           activeProvider: sendActiveProvider,
           activeModelId: sendActiveModelId,
           reasoningEffort: selectedCattyThinking,
@@ -2035,7 +2035,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
           selectedUserSkillSlugs: selectedSkillSlugs,
           titleText,
           pluginContext,
-        }, modelAttachments.length > 0 ? modelAttachments : undefined);
+        }, attachments.length > 0 ? attachments : undefined);
       }
       // Single title-generation trigger for both agent branches. Pass the
       // signal explicitly: sendToCattyAgent's finally removes its controller.

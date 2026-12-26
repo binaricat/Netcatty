@@ -95,25 +95,29 @@ export function isInlineTextAttachment(
   return isTerminalSelectionAttachment(attachment) || isVaultNoteAttachment(attachment);
 }
 
-export function buildPromptWithTerminalSelectionAttachments(
-  prompt: string,
+export function formatTerminalSelections(
   attachments: Array<ChatMessageAttachment | UploadedFile>,
 ): string {
-  const terminalBlocks = attachments
+  return attachments
     .filter(isTerminalSelectionAttachment)
     .map((attachment, index) => {
       const text = decodeTerminalSelectionAttachment(attachment);
       if (!text) return null;
       const label = attachment.filename || `terminal-selection-${index + 1}.log`;
-      return `\n\n[Terminal selection: ${label}]\n${text}`;
+      return `[Terminal selection: ${label}]\n${text}`;
     })
-    .filter((block): block is string => block !== null);
+    .filter((block): block is string => block !== null)
+    .join("\n\n");
+}
 
+export function buildPromptWithTerminalSelectionAttachments(
+  prompt: string,
+  attachments: Array<ChatMessageAttachment | UploadedFile>,
+  selections = formatTerminalSelections(attachments),
+): string {
   const notes = attachments.filter(isVaultNoteAttachment);
-  const noteBlocks = notes.length ? [`\n\n${formatVaultNoteReferences(notes)}`] : [];
-
-  const blocks = [...terminalBlocks, ...noteBlocks];
-  if (blocks.length === 0) return prompt;
-  if (!prompt.trim()) return blocks.join("").trimStart();
-  return `${prompt}${blocks.join("")}`;
+  if (!selections && !notes.length) return prompt;
+  return [prompt.trim() ? prompt : "", selections, notes.length ? formatVaultNoteReferences(notes) : ""]
+    .filter(Boolean)
+    .join("\n\n");
 }

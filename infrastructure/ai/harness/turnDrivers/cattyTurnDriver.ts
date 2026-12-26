@@ -65,7 +65,7 @@ import {
 } from './cattyMessageBuilder';
 import { hadToolProgressBeforeRequestTooLarge, processCattyStream } from './cattyStreamProcessor';
 import type { CattyTurnInput, PrepareStepContextInput, TurnDriver, TurnDriverContext } from './types';
-import { fitLargeUserInputForModel } from '../largeUserInput';
+import { isInlineTextAttachment } from '../../../../application/state/terminalSelectionAttachment';
 import { buildPromptContextSnapshot, hashPromptPart, type PromptContextSnapshot } from '../promptContextSnapshot';
 import { initializeModelPrivacy, protectModel, redactOpenAIChatAssistantFields, type ModelPrivacyBridge } from '../modelPrivacy';
 import { normalizeAiToolOutputMaxChars } from '../../../../domain/aiToolOutputLimit';
@@ -238,15 +238,15 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
   if (netcattyBridge.aiMcpUpdateSessions) {
     await netcattyBridge.aiMcpUpdateSessions(context.terminalSessions, sessionId);
   }
-  if (attachments?.length && netcattyBridge.aiMcpUpdateAttachments) {
-    await netcattyBridge.aiMcpUpdateAttachments(attachments, sessionId);
+  const files = attachments?.filter(attachment => !isInlineTextAttachment(attachment));
+  if (files?.length && netcattyBridge.aiMcpUpdateAttachments) {
+    await netcattyBridge.aiMcpUpdateAttachments(files, sessionId);
   }
   const userSkillsContext = context.delegated ? '' : await resolveUserSkillsContext(
     netcattyBridge,
     trimmed,
     context.selectedUserSkillSlugs,
   );
-  const modelUserText = fitLargeUserInputForModel(trimmed, sessionId, ctx.toolOutputStore);
   const getExecutorContext = context.getExecutorContext ?? (() => ({
     sessions: context.terminalSessions,
     workspaceId: context.scopeType === 'workspace' ? context.scopeTargetId : undefined,
@@ -350,12 +350,15 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       includeCurrentUserMessage: boolean,
       sessionContextCompaction = currentSession?.contextCompaction,
       uiEndIndices?: Array<number | undefined>,
+      replayCurrentUser = false,
     ) => buildCattySdkMessages({
       allMessages,
       contextCompaction: sessionContextCompaction,
       includeCurrentUserMessage,
-      trimmed: modelUserText,
-      attachments: includeCurrentUserMessage ? attachments : undefined,
+      trimmed,
+      replayCurrentUser,
+      currentInputBudget: { maxTokens: Math.max(0, stepBudget.inputTokenLimit - stepBudget.reservedTokens), providerId },
+      attachments: includeCurrentUserMessage || replayCurrentUser ? attachments : undefined,
       continuationContext,
       chatSessionId: sessionId,
       toolOutputStore: ctx.toolOutputStore,
@@ -483,7 +486,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     const historyIndex = Symbol('historyIndex');
     const buildStreamHistory = (session: AISession | undefined, includeCurrent: boolean) => {
       const messages = buildSdkMessages(
-        session?.messages ?? [], includeCurrent, session?.contextCompaction, sdkUiEndIndices,
+        session?.messages ?? [], includeCurrent, session?.contextCompaction, sdkUiEndIndices, !includeCurrent,
       );
       historySource = session;
       messages.forEach((message, index) => Object.assign(message, { [historyIndex]: index }));

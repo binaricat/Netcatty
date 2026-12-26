@@ -7,6 +7,8 @@ import type {
 } from '../../types';
 import { buildTerminalWriteFingerprint } from '../toolResultDedup';
 import { authoredUserMessage, buildCompactedMessages } from '../../contextCompaction';
+import { compressMessagesForRequestTooLargeRetry } from '../../requestPayloadCompression';
+import { estimateModelMessagesTokens } from '../tokenEstimator';
 import {
   buildHistoricalToolReplayMaps,
   buildHistoricalToolResultReplayText,
@@ -14,6 +16,7 @@ import {
 } from '../cattyHistoryReplay';
 import {
   buildPromptWithTerminalSelectionAttachments,
+  formatTerminalSelections,
   isInlineTextAttachment,
 } from '../../../../application/state/terminalSelectionAttachment';
 import {
@@ -29,7 +32,7 @@ import {
   type CattyProviderContinuationContext,
 } from '../../aiChatStreamingSupport';
 import { redactSecretsForModel, redactSecretsInValueForModel } from '../modelSecretRedaction';
-import { fitLargeUserInputForModel } from '../largeUserInput';
+import { fitLargeUserInputForModel, fitTerminalSelectionsForModel, type UserInputBudget } from '../largeUserInput';
 import type { ToolOutputStore } from '../toolOutputStore';
 import { hasAnthropicThinkingSignature } from '../anthropicThinkingBinding';
 
@@ -211,6 +214,9 @@ export interface BuildCattySdkMessagesInput {
   allMessages: ChatMessage[];
   contextCompaction?: AISessionContextCompaction;
   includeCurrentUserMessage: boolean;
+  /** Rebuilding a live turn after tools ran, so its user entry already exists in history. */
+  replayCurrentUser?: boolean;
+  currentInputBudget?: UserInputBudget;
   trimmed: string;
   attachments?: ChatMessageAttachment[];
   continuationContext: CattyProviderContinuationContext;
@@ -227,13 +233,34 @@ export interface BuildCattySdkMessagesInput {
   uiEndIndices?: Array<number | undefined>;
 }
 
+function buildCurrentUserMessage(input: BuildCattySdkMessagesInput): ModelMessage {
+  const { trimmed, attachments = [], chatSessionId, toolOutputStore, currentInputBudget } = input;
+  if (!attachments.length) return { role: 'user', content: trimmed };
+  const files = attachments.filter(att => !isInlineTextAttachment(att)).map(att => ({
+    type: 'file' as const,
+    data: att.base64Data,
+    mediaType: att.mediaType,
+    ...(att.mediaType.startsWith('image/') ? {} : { filename: att.filename }),
+  }));
+  const message = (selections: string): ModelMessage => {
+    const text = buildPromptWithTerminalSelectionAttachments(trimmed, attachments, selections);
+    return { role: 'user', content: files.length ? [{ type: 'text', text }, ...files] : text };
+  };
+
+  const selections = formatTerminalSelections(attachments);
+  if (!currentInputBudget || !selections) return message(selections);
+  return message(fitTerminalSelectionsForModel(selections, chatSessionId, toolOutputStore, candidate => {
+    // Count images and the same file placeholders used by routine turn preparation.
+    const { messages } = compressMessagesForRequestTooLargeRetry([message(candidate)], { preserveAttachments: true });
+    return estimateModelMessagesTokens(messages, currentInputBudget.providerId) <= currentInputBudget.maxTokens;
+  }));
+}
+
 export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelMessage[] {
   const {
     allMessages,
     contextCompaction,
     includeCurrentUserMessage,
-    trimmed,
-    attachments,
     continuationContext,
     chatSessionId,
     toolOutputStore,
@@ -276,13 +303,24 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
     }
   }
 
+  let replayIndex = -1;
+  if (input.replayCurrentUser && !includeCurrentUserMessage) {
+    for (let index = allMessages.length - 1; index >= compactedMessageCount; index--) {
+      if (allMessages[index].role !== 'user') continue;
+      if (allMessages[index].content === input.trimmed) replayIndex = index;
+      break;
+    }
+  }
+
   for (let uiIndex = compactedMessageCount; uiIndex < allMessages.length; uiIndex += 1) {
     const m = allMessages[uiIndex];
     const uiEndIndex = uiIndex + 1;
     const currentMessageFollowsToolResult = previousHistoryMessageWasToolResult;
-    if (m.role === 'user') {
+    if (uiIndex === replayIndex) {
+      pushSdkMessage(authoredUserMessage(buildCurrentUserMessage(input)), uiEndIndex);
+    } else if (m.role === 'user') {
       const messageAttachments = m.attachments ?? m.images;
-      const boundedContent = fitLargeUserInputForModel(m.content, chatSessionId, toolOutputStore);
+      const boundedContent = fitLargeUserInputForModel(m.content, chatSessionId, toolOutputStore, input.currentInputBudget);
       pushSdkMessage(authoredUserMessage({
         role: 'user',
         content: buildHistoricalUserReplayContent(boundedContent, messageAttachments ?? []),
@@ -447,28 +485,7 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
   }
 
   if (includeCurrentUserMessage) {
-    if (attachments?.length) {
-      const modelText = buildPromptWithTerminalSelectionAttachments(trimmed, attachments);
-      const modelAttachments = attachments.filter(
-        (attachment) => !isInlineTextAttachment(attachment),
-      );
-      if (!modelAttachments.length) {
-        pushSdkMessage(authoredUserMessage({ role: 'user', content: modelText }), undefined);
-      } else {
-        const parts: Array<{ type: 'text'; text: string } | { type: 'file'; data: string; mediaType: string; filename?: string }> = [];
-        parts.push({ type: 'text', text: modelText });
-        for (const att of modelAttachments) {
-          if (att.mediaType.startsWith('image/')) {
-            parts.push({ type: 'file', data: att.base64Data, mediaType: att.mediaType });
-          } else {
-            parts.push({ type: 'file', data: att.base64Data, mediaType: att.mediaType, filename: att.filename });
-          }
-        }
-        pushSdkMessage(authoredUserMessage({ role: 'user', content: parts }), undefined);
-      }
-    } else {
-      pushSdkMessage(authoredUserMessage({ role: 'user', content: trimmed }), undefined);
-    }
+    pushSdkMessage(authoredUserMessage(buildCurrentUserMessage(input)), undefined);
   }
 
   for (const [message, fields] of nextFieldsByMessage.entries()) {
