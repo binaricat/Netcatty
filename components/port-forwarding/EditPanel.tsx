@@ -20,6 +20,7 @@ import { PortForwardRuleFields } from './PortForwardRuleFields';
 
 export interface EditPanelProps extends AsidePanelResizeProps {
   rule: PortForwardingRule;
+  organization?: React.ReactNode;
   draft: Partial<PortForwardingRule>;
   hosts: Host[];
   onDraftChange: (updates: Partial<PortForwardingRule>) => void;
@@ -34,6 +35,7 @@ export interface EditPanelProps extends AsidePanelResizeProps {
 export const EditPanel: React.FC<EditPanelProps> = ({
   rule,
   draft,
+  organization,
   hosts,
   onDraftChange,
   onSave,
@@ -78,6 +80,7 @@ export const EditPanel: React.FC<EditPanelProps> = ({
     >
       <AsidePanelContent>
         <PortForwardRuleFields
+          organization={organization}
           diagramType={draft.type || rule.type}
           draft={draft}
           hosts={hosts}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React, { act } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
+import { usePortForwardingLibrary } from "./usePortForwardingLibrary";
 import { netcattyBridge } from "../../infrastructure/services/netcattyBridge";
 import {
   resetPortForwardingStateForTests,
@@ -170,5 +171,75 @@ test("usePortForwardingState disarms heartbeat with 0 rules, arms dynamically on
     resetPortForwardingStateForTests();
     env.restore();
     t.mock.timers.reset();
+  }
+});
+
+test("forwarding preferences and organization survive remount without mutating manual order or tunnels", async t => {
+  const env = installDomGlobals();
+  resetPortForwardingStateForTests();
+  const stopped: string[] = [];
+  t.mock.method(netcattyBridge, "get", () => ({
+    listPortForwards: async () => [],
+    stopPortForwardByRuleId: async (id: string) => {
+      stopped.push(id);
+      return { stopped: 0, failed: id === keep ? 1 : 0, errors: [] };
+    },
+  }));
+  let keep = "";
+  let api!: UsePortForwardingStateResult;
+  let library!: ReturnType<typeof usePortForwardingLibrary>;
+  function Probe() {
+    api = usePortForwardingState();
+    library = usePortForwardingLibrary(api, []);
+    return null;
+  }
+  let root: ReactTestRenderer | undefined;
+  const mount = async () => act(async () => { root = create(React.createElement(Probe)); });
+  const unmount = async () => {
+    await act(async () => { root?.unmount(); });
+    resetPortForwardingStateForTests();
+  };
+  try {
+    await mount();
+    await act(async () => {
+      for (const [label, localPort] of [["B", 9100], ["A", 1200], ["C", 8000]] as const) {
+        api.addRule({ label, type: "local", localPort, bindAddress: "127.0.0.1" });
+      }
+      library.saveGroup("Work");
+    });
+    const ids = api.rules.map(r => r.id);
+    keep = ids[0];
+    await act(async () => {
+      api.reorderRule(ids[2], ids[0], "before");
+      library.setSortMode("localAsc");
+      library.moveRules(ids, library.groups[0].id);
+      library.editTags([keep], ["remote", "remote"], false);
+      library.toggleCollapsed(library.groups[0].id);
+    });
+    await unmount();
+    await mount();
+    assert.equal(library.sortMode, "localAsc");
+    assert.deepEqual(library.matches.map(r => r.label), ["A","C","B"]);
+    assert.equal(library.sections[0].rules.length, 3);
+    assert.ok(library.collapsed.has(library.groups[0].id));
+    await act(async () => { library.updateFilters({tags: ["remote"]}); });
+    assert.equal(library.collapsed.size, 0);
+    assert.deepEqual(library.matches.map(r => r.label), ["B"]);
+    await act(async () => {
+      library.setSortMode("manual");
+      library.updateFilters({});
+      library.removeGroup(library.groups[0].id);
+    });
+    assert.deepEqual(library.matches.map(r => r.label), ["C","B","A"]);
+    assert.ok(api.rules.every(rule => !rule.groupId));
+    assert.deepEqual(stopped, []);
+    await act(async () => {
+      assert.deepEqual(await api.deleteRules([ids[0], ids[1]]), [keep]);
+    });
+    assert.deepEqual(stopped, ids.slice(0,2));
+    assert.deepEqual(library.matches.map(r => r.label), ["C","B"]);
+  } finally {
+    await unmount();
+    env.restore();
   }
 });

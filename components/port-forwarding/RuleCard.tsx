@@ -19,6 +19,9 @@ export interface RuleCardProps {
     rule: PortForwardingRule;
     host?: Host; // The relay host for this rule (for tooltip display)
     viewMode: ViewMode;
+    checked?: boolean;
+    onCheck?: () => void;
+    groupName?: string;
     isSelected: boolean;
     isPending: boolean;
     canStop: boolean;
@@ -35,6 +38,9 @@ export const RuleCard: React.FC<RuleCardProps> = ({
     rule,
     host,
     viewMode,
+    checked,
+    onCheck,
+    groupName,
     isSelected,
     isPending,
     canStop,
@@ -47,6 +53,7 @@ export const RuleCard: React.FC<RuleCardProps> = ({
     onStop,
 }) => {
     const { t } = useI18n();
+    const badges = [...(groupName ? [groupName] : []), ...(rule.tags ?? [])];
     const isActive = rule.status === 'active';
     const isStoppable = canStop || rule.status === 'active' || rule.status === 'connecting';
     // unknown/stale means we cannot trust inactive — do not offer Start until
@@ -62,17 +69,21 @@ export const RuleCard: React.FC<RuleCardProps> = ({
                         reorderProps && "vault-drop-indicator-row",
                         "group cursor-pointer",
                         viewMode === 'grid'
-                            ? "soft-card elevate rounded-xl h-[68px] px-3 py-2"
-                            : "h-14 px-3 py-2 hover:bg-secondary/60 rounded-lg transition-colors",
+                            ? "soft-card elevate rounded-xl min-h-[76px] px-3 py-2.5"
+                            : "min-h-14 px-3 py-2 hover:bg-secondary/60 rounded-lg transition-colors",
                         isSelected && "ring-2 ring-primary",
+                        checked && "bg-primary/5 ring-1 ring-primary/60",
                         reorderProps?.className,
                     )}
                     onClick={onSelect}
                 >
-                    <div className="flex items-center gap-3 h-full">
+                    <div className="flex items-center gap-2.5 h-full">
+                        {onCheck && <input type="checkbox" checked={checked} aria-label={t("pf.manage.select") + " " + rule.label}
+                            onClick={event => event.stopPropagation()} onChange={onCheck}
+                            className="h-3.5 w-3.5 shrink-0 accent-primary"/>}
                         <div className={cn(
                             vaultEntityIconClass,
-                            "text-sm font-bold transition-colors",
+                            "h-9 w-9 text-sm font-bold transition-colors",
                             getTypeColor(rule.type, isActive)
                         )}>
                             {rule.type[0].toUpperCase()}
@@ -105,12 +116,20 @@ export const RuleCard: React.FC<RuleCardProps> = ({
                                 <TooltipProvider delayDuration={300}>
                                     <Tooltip>
                                         <TooltipTrigger asChild>
-                                            <span className="truncate cursor-default">
-                                                {buildRuleSummary(t, rule)}
+                                            <span className="flex min-w-0 cursor-default items-center gap-1 tabular-nums" aria-label={buildRuleSummary(t, rule)}>
+                                                {rule.type === "dynamic" && <span>SOCKS</span>}
+                                                <span className="truncate">{rule.bindAddress}</span>
+                                                <span className="-ml-1 shrink-0 font-medium text-foreground/85">:{rule.localPort}</span>
+                                                {rule.type !== "dynamic" && <>
+                                                    <span className="shrink-0">&rarr;</span>
+                                                    <span className="truncate">{rule.remoteHost}</span>
+                                                    <span className="-ml-1 shrink-0 font-medium text-foreground/85">:{rule.remotePort}</span>
+                                                </>}
                                             </span>
                                         </TooltipTrigger>
                                         <TooltipContent side="bottom" align="start" className="max-w-xs">
                                             <div className="space-y-1 text-xs">
+                                                <div>{buildRuleSummary(t, rule)}</div>
                                                 {host ? (
                                                     <>
                                                         <div className="font-medium">{t('pf.tooltip.relayHost')}</div>
@@ -133,8 +152,17 @@ export const RuleCard: React.FC<RuleCardProps> = ({
                                     </Tooltip>
                                 </TooltipProvider>
                             </div>
+                            {(host || badges.length > 0) && (
+                                <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                                    {host && <span className="max-w-[45%] truncate" title={host.hostname}>{host.label || host.hostname}</span>}
+                                    {badges.slice(0, 2).map((tag, i) => (
+                                        <span key={i} title={tag} className="truncate rounded bg-secondary px-1.5 py-0.5">{tag}</span>
+                                    ))}
+                                    {badges.length > 2 && <span title={badges.slice(2).join(", ")}>+{badges.length-2}</span>}
+                                </div>
+                            )}
                         </div>
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div className="flex items-center gap-1 opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                             {isPending ? (
                                 <Button
                                     size="icon"
@@ -149,6 +177,7 @@ export const RuleCard: React.FC<RuleCardProps> = ({
                                     size="icon"
                                     variant="ghost"
                                     className="h-7 w-7"
+                                    aria-label={t("action.start")}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         onStart();
@@ -161,6 +190,7 @@ export const RuleCard: React.FC<RuleCardProps> = ({
                                     size="icon"
                                     variant="ghost"
                                     className="h-7 w-7"
+                                    aria-label={t("action.stop")}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         onStop();

@@ -12,7 +12,16 @@ export type PortForwardingStatus =
   | 'error'
   | 'unknown';
 
+export interface PortForwardingGroup {
+  id: string;
+  name: string;
+  order: number;
+  createdAt: number;
+}
+
 export interface PortForwardingRule {
+  groupId?: string;
+  tags?: string[];
   id: string;
   label: string;
   order?: number;

@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Host, Identity, KnownHost, PortForwardingRule, SSHKey } from "../../domain/models";
 import {
   migratePortForwardingRulesFromStorage,
   toPersistedPortForwardingRules,
 } from "../../domain/portForwardingPersistence";
-import { getNextVaultOrder, normalizeVaultOrder, reorderVaultItems, sortByVaultOrder, type VaultOrderPosition } from "../../domain/vaultOrder";
+import { getNextVaultOrder, normalizeVaultOrder, reorderVaultItems, type VaultOrderPosition } from "../../domain/vaultOrder";
 import {
+  STORAGE_KEY_PF_LAST_USED,
   STORAGE_KEY_PF_PREFER_FORM_MODE,
   STORAGE_KEY_PF_VIEW_MODE,
   STORAGE_KEY_PORT_FORWARDING,
@@ -25,6 +26,7 @@ import {
   startAllPortForwards,
   startPortForward,
   stopAllActivePortForwards,
+  stopSelectedPortForwards,
   stopAllPortForwards,
   stopAndCleanupRule,
   stopAndCleanupRuleAndWait,
@@ -60,20 +62,16 @@ const isPortForwardingDocumentHidden = (): boolean => {
 
 export type { ViewMode };
 
-export type SortMode = "manual" | "az" | "za" | "newest" | "oldest";
+export type ForwardMetadata = Pick<PortForwardingRule, "tags" | "groupId">;
 
 export interface UsePortForwardingStateResult {
   rules: PortForwardingRule[];
   selectedRuleId: string | null;
   viewMode: ViewMode;
-  sortMode: SortMode;
-  search: string;
   preferFormMode: boolean;
 
   setSelectedRuleId: (id: string | null) => void;
   setViewMode: (mode: ViewMode) => void;
-  setSortMode: (mode: SortMode) => void;
-  setSearch: (query: string) => void;
   setPreferFormMode: (prefer: boolean) => void;
 
   addRule: (
@@ -121,7 +119,9 @@ export interface UsePortForwardingStateResult {
   hasRuntimeTunnel: (ruleId: string) => boolean;
   hasAnyRuntimeTunnel: () => boolean;
 
-  filteredRules: PortForwardingRule[];
+  updateMetadata: (ids: string[], patch: (rule: PortForwardingRule) => ForwardMetadata) => void;
+  deleteRules: (ids: string[]) => Promise<string[]>;
+  stopSelectedTunnels: (rules: PortForwardingRule[]) => Promise<StopAllActivePortForwardsResult>;
   selectedRule: PortForwardingRule | undefined;
 }
 
@@ -343,8 +343,8 @@ const mergeRulesWithKnownConnections = (rules: PortForwardingRule[]): PortForwar
 };
 
 /**
- * Apply a runtime status update to the in-memory projection only.
- * Auto-start and reconnect paths use this instead of writing localStorage.
+ * Keep runtime phases in the in-memory projection. Auto-start and reconnect
+ * also use this path so only local usage history changes on activation.
  */
 export const applyPortForwardingRuntimeStatus = (
   ruleId: string,
@@ -362,13 +362,24 @@ export const applyPortForwardingRuntimeStatus = (
     }
   }
 
+  // Recency is device-local. Updating it must never rewrite the rule collection
+  // or publish a runtime phase to the vault.
+  const now = Date.now();
+  if (status === "active" && globalRules.some(rule => rule.id === ruleId && rule.status !== "active")) {
+    const previous = localStorageAdapter.read<Record<string, number>>(STORAGE_KEY_PF_LAST_USED);
+    const recent = Object.fromEntries(globalRules.flatMap(rule => {
+      const timestamp = rule.id === ruleId ? now : previous?.[rule.id];
+      return Number.isFinite(timestamp) ? [[rule.id, timestamp]] : [];
+    }));
+    localStorageAdapter.write(STORAGE_KEY_PF_LAST_USED, recent);
+  }
   const updated = globalRules.map((rule) => {
     if (rule.id !== ruleId) return rule;
     return {
       ...rule,
       status,
       error,
-      lastUsedAt: status === "active" ? Date.now() : rule.lastUsedAt,
+      lastUsedAt: status === "active" && rule.status !== "active" ? now : rule.lastUsedAt,
     };
   });
   setRuntimeProjection(updated);
@@ -544,8 +555,6 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
     STORAGE_KEY_PF_VIEW_MODE,
     "grid",
   );
-  const [sortMode, setSortMode] = useState<SortMode>("manual");
-  const [search, setSearch] = useState("");
   const [preferFormMode, setPreferFormModeState] = useState<boolean>(() => {
     return localStorageAdapter.readBoolean(STORAGE_KEY_PF_PREFER_FORM_MODE) ?? false;
   });
@@ -689,6 +698,28 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
     [],
   );
 
+  const updateMetadata = useCallback<UsePortForwardingStateResult["updateMetadata"]>((ids, patch) => {
+    const targets = new Set(ids);
+    if (!globalRules.some(rule => targets.has(rule.id))) return;
+    setGlobalRules(globalRules.map(rule => targets.has(rule.id) ? { ...rule, ...patch(rule) } : rule));
+  }, []);
+
+  const deleteRules = useCallback(async (ids: string[]) => {
+    const failed: string[] = [];
+    const removed = new Set<string>();
+    for (const id of new Set(ids)) {
+      if (!globalRules.some(rule => rule.id === id)) continue;
+      const stopped = await stopAndCleanupRuleAndWait(id);
+      if (stopped.success) removed.add(id);
+      else failed.push(id);
+    }
+    if (removed.size) {
+      setGlobalRules(globalRules.filter(rule => !removed.has(rule.id)));
+      setSelectedRuleId(id => removed.has(id) ? null : id);
+    }
+    return failed;
+  }, []);
+
   const deleteRule = useCallback(
     (id: string) => {
       // Stop any active tunnel before removing the rule
@@ -727,7 +758,6 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
   const reorderRule = useCallback(
     (sourceId: string, targetId: string, position: VaultOrderPosition) => {
       setGlobalRules(reorderVaultItems(globalRules, sourceId, targetId, position));
-      setSortMode("manual");
     },
     [],
   );
@@ -873,6 +903,11 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
     [setRuleStatus],
   );
 
+  const stopSelectedTunnels = useCallback(
+    (targets: PortForwardingRule[]) => stopSelectedPortForwards(targets, setRuleStatus),
+    [setRuleStatus],
+  );
+
   const stopAllTunnels = useCallback(
     async (targetRules: PortForwardingRule[]) => {
       return stopAllActivePortForwards(targetRules, (ruleId, status, error) => {
@@ -881,45 +916,6 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
     },
     [setRuleStatus],
   );
-
-  // Filter and sort rules
-  const filteredRules = useMemo(() => {
-    let result = [...rules];
-
-    // Filter by search
-    if (search.trim()) {
-      const s = search.toLowerCase();
-      result = result.filter(
-        (r) =>
-          r.label.toLowerCase().includes(s) ||
-          r.type.toLowerCase().includes(s) ||
-          r.localPort.toString().includes(s) ||
-          r.remoteHost?.toLowerCase().includes(s) ||
-          r.remotePort?.toString().includes(s),
-      );
-    }
-
-    // Sort
-    switch (sortMode) {
-      case "az":
-        result.sort((a, b) => a.label.localeCompare(b.label));
-        break;
-      case "za":
-        result.sort((a, b) => b.label.localeCompare(a.label));
-        break;
-      case "newest":
-        result.sort((a, b) => b.createdAt - a.createdAt);
-        break;
-      case "oldest":
-        result.sort((a, b) => a.createdAt - b.createdAt);
-        break;
-      case "manual":
-        result = sortByVaultOrder(result);
-        break;
-    }
-
-    return result;
-  }, [rules, search, sortMode]);
 
   const selectedRule = rules.find((r) => r.id === selectedRuleId);
 
@@ -935,14 +931,10 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
     rules,
     selectedRuleId,
     viewMode,
-    sortMode,
-    search,
     preferFormMode,
 
     setSelectedRuleId,
     setViewMode,
-    setSortMode,
-    setSearch,
     setPreferFormMode,
 
     addRule,
@@ -961,7 +953,9 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
     hasRuntimeTunnel,
     hasAnyRuntimeTunnel,
 
-    filteredRules,
+    updateMetadata,
+    deleteRules,
+    stopSelectedTunnels,
     selectedRule,
   };
 };

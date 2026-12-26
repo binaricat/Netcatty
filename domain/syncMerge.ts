@@ -82,6 +82,7 @@ const OPTIONAL_ENTITY_KEYS = new Set<CloudSyncPayloadEntityKey>([
   'snippetPackages',
   'notes',
   'noteGroups',
+  'portForwardingGroups',
   'portForwardingRules',
   'browserBookmarks',
   'groupConfigs',
@@ -1084,6 +1085,14 @@ export function mergeSyncPayloads(
     tombstones('notes'),
     mergeOptions,
   );
+  const baseForwardGroups = b.portForwardingGroups ?? [];
+  const portForwardingGroups = mergeEntityArrays(
+    baseForwardGroups,
+    entityArray(local, 'portForwardingGroups', baseForwardGroups),
+    entityArray(remote, 'portForwardingGroups', baseForwardGroups),
+    tombstones('portForwardingGroups'),
+    { ...mergeOptions, mergeFields: true, deleteWins: true },
+  );
   const basePortForwardingRules = b.portForwardingRules ?? [];
   const portForwardingRules = mergeEntityArrays(
     basePortForwardingRules,
@@ -1127,7 +1136,7 @@ export function mergeSyncPayloads(
 
   // Aggregate stats
   const entityResults: Pick<EntityMergeResult<unknown>, 'added' | 'deleted' | 'modified' | 'conflicts'>[] =
-    [hosts, keys, identities, proxyProfiles, snippets, monitorPanels, notes, portForwardingRules, browserBookmarks, groupConfigsResult, aiSessions];
+    [hosts, keys, identities, proxyProfiles, snippets, monitorPanels, notes, portForwardingGroups, portForwardingRules, browserBookmarks, groupConfigsResult, aiSessions];
   for (const r of entityResults) {
     summary.added.local += r.added.local;
     summary.added.remote += r.added.remote;
@@ -1241,6 +1250,7 @@ export function mergeSyncPayloads(
     snippetPackages,
     notes: notes.merged,
     noteGroups,
+    portForwardingGroups: portForwardingGroups.merged,
     portForwardingRules: portForwardingRules.merged,
     browserBookmarks: browserBookmarks.merged,
     groupConfigs,

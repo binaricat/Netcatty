@@ -1,3 +1,4 @@
+import { normalizeForwardTags } from './portForwardingLibrary';
 import type { PortForwardingRule } from './models/portForwarding';
 
 /**
@@ -36,6 +37,7 @@ export function migratePortForwardingRulesFromStorage(
   rules: readonly PortForwardingRule[],
 ): PortForwardingRule[] {
   return rules.map((rule) => {
+    if (rule.tags !== undefined) rule = { ...rule, tags: normalizeForwardTags(rule.tags) };
     if (rule.status === 'active' || rule.status === 'connecting') {
       return {
         ...rule,

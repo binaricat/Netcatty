@@ -14,6 +14,7 @@ import { Label } from '../ui/label';
 import { Switch } from '../ui/switch';
 
 export interface PortForwardRuleFieldsProps {
+  organization?: React.ReactNode;
   diagramType: PortForwardingType;
   draft: Partial<PortForwardingRule>;
   hosts: Host[];
@@ -23,6 +24,7 @@ export interface PortForwardRuleFieldsProps {
 
 export const PortForwardRuleFields: React.FC<PortForwardRuleFieldsProps> = ({
   diagramType,
+  organization,
   draft,
   hosts,
   onDraftChange,
@@ -40,7 +42,7 @@ export const PortForwardRuleFields: React.FC<PortForwardRuleFieldsProps> = ({
 
       {/* Label */}
       <div className="space-y-1">
-        <Label className="text-[10px] text-muted-foreground">{t('field.label')}</Label>
+        <Label className="text-[10px] text-muted-foreground">{t('pf.manage.ruleName')}</Label>
         <Input
           placeholder={t('pf.form.labelPlaceholder')}
           className="h-10"
@@ -48,6 +50,8 @@ export const PortForwardRuleFields: React.FC<PortForwardRuleFieldsProps> = ({
           onChange={e => onDraftChange({ label: e.target.value })}
         />
       </div>
+
+      {organization}
 
       {/* Local Port */}
       <div className="space-y-1">

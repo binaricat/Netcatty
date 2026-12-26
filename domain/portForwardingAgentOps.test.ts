@@ -40,7 +40,7 @@ describe('portForwardingAgentOps', () => {
     const rule: PortForwardingRule = {
       id: 'rule-1', label: 'Web', type: 'local', localPort: 8080, bindAddress: '127.0.0.1',
       remoteHost: '127.0.0.1', remotePort: 80, hostId: 'host-1', status: 'active', createdAt: 10,
-      error: 'previous warning', lastUsedAt: 9,
+      error: 'previous warning', lastUsedAt: 9, groupId: 'g1', tags: ['core'],
     };
     const updated = updatePortForwardingRule([rule], [host], 'rule-1', { localPort: 8081 });
     assert.equal(updated.ok, true);
@@ -56,12 +56,16 @@ describe('portForwardingAgentOps', () => {
       assert.equal(relabeled.value.rule.status, 'active');
       assert.equal(relabeled.value.rule.error, 'previous warning');
       assert.equal(relabeled.value.rule.lastUsedAt, 9);
+      assert.equal(relabeled.value.rule.groupId, 'g1');
+      assert.deepEqual(relabeled.value.rule.tags, ['core']);
     }
     const duplicated = duplicatePortForwardingRule([rule], [host], 'rule-1', { id: 'rule-2', now: 20 });
     assert.equal(duplicated.ok, true);
     if (duplicated.ok) {
       assert.equal(duplicated.value.rule.status, 'inactive');
       assert.equal(duplicated.value.rule.createdAt, 20);
+      assert.equal(duplicated.value.rule.groupId, 'g1');
+      assert.deepEqual(duplicated.value.rule.tags, ['core']);
     }
     const serialHost: Host = { ...host, protocol: 'serial' };
     const rejectedDuplicate = duplicatePortForwardingRule(

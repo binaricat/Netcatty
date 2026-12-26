@@ -1,3 +1,4 @@
+import { readForwardGroups, applyForwardGroups } from './state/portForwardingGroupsStorage';
 import { readMonitorPanels, applyMonitorPanels } from './state/monitorPanelsStorage';
 import { normalizeMonitorPanels } from '../domain/monitorPanels';
 import { decryptProviderHeaders, encryptProviderHeaders } from '../infrastructure/ai/providerHeaderCredentials';
@@ -1134,6 +1135,7 @@ function buildVaultSyncPayload(
     notes: vault.notes,
     noteGroups: vault.noteGroups,
     groupConfigs: vault.groupConfigs,
+    portForwardingGroups: readForwardGroups(),
     monitorPanels: readMonitorPanels(),
     portForwardingRules: sanitizePortForwardingRulesForSync(portForwardingRules),
     ...(browserBookmarks !== undefined ? { browserBookmarks } : {}),
@@ -1223,6 +1225,7 @@ export async function buildCloudSyncPayload(
     notes: vault.notes,
     noteGroups: vault.noteGroups,
     groupConfigs: vault.groupConfigs,
+    portForwardingGroups: readForwardGroups(),
     monitorPanels: readMonitorPanels(),
     portForwardingRules: sanitizePortForwardingRulesForSync(portForwardingRules),
     ...(aiSessions !== undefined ? { aiSessions } : {}),
@@ -1441,6 +1444,7 @@ async function preparePayloadApply(
   // so a previously poisoned cloud/backup snapshot can still restore host
   // shells and let the user re-enter secrets (#2702).
   const sanitizedPayload = stripSyncPayloadEncryptedCredentials(payload);
+  const forwardGroupsAtPrepare = readForwardGroups();
   const monitorPanelsAtPrepare = readMonitorPanels();
   // Prepare credentials before any vault or settings mutation. Encryption can
   // fail when local credential storage is unavailable; reuse the result below.
@@ -1483,6 +1487,9 @@ async function preparePayloadApply(
   }
 
   return () => Promise.resolve(importers.importVaultData(JSON.stringify(vaultImport))).then(async () => {
+    if (sanitizedPayload.portForwardingGroups !== undefined) {
+      await applyForwardGroups(sanitizedPayload.portForwardingGroups, forwardGroupsAtPrepare, options.includeLocalOnlyData);
+    }
     if (sanitizedPayload.monitorPanels !== undefined) await applyMonitorPanels(normalizeMonitorPanels(sanitizedPayload.monitorPanels), monitorPanelsAtPrepare, options.includeLocalOnlyData);
     // Only import port-forwarding rules when the payload explicitly carries
     // them.  Absent field = "payload was created before this feature existed",

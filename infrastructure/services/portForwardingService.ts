@@ -1404,10 +1404,8 @@ export const startAllPortForwards = async (
   return result;
 };
 
-/**
- * Stop running tunnels one-by-one, then call stopAllPortForwards as a safety net.
- */
-export const stopAllActivePortForwards = async (
+/** Stop only the requested rules. Never run global cleanup for scoped operations. */
+export const stopSelectedPortForwards = async (
   rules: PortForwardingRule[],
   onStatusChange: (ruleId: string, status: PortForwardingRule['status'], error?: string) => void,
 ): Promise<StopAllActivePortForwardsResult> => {
@@ -1417,7 +1415,6 @@ export const stopAllActivePortForwards = async (
     failed: 0,
     errors: [],
   };
-  const failedTargetErrors = new Map<string, BulkPortForwardRuleError>();
 
   for (const rule of targets) {
     stopAllInProgress.add(rule.id);
@@ -1432,7 +1429,7 @@ export const stopAllActivePortForwards = async (
     if (stopResult.success) {
       result.stopped += 1;
     } else {
-      failedTargetErrors.set(rule.id, {
+      result.errors.push({
         ruleId: rule.id,
         label: rule.label,
         error: stopResult.error || 'Failed to stop',
@@ -1440,11 +1437,23 @@ export const stopAllActivePortForwards = async (
     }
   }
 
+  result.failed = result.errors.length;
+  return result;
+};
+
+/** Global stop also cleans up orphaned tunnels that are absent from the rules list. */
+export const stopAllActivePortForwards = async (
+  rules: PortForwardingRule[],
+  onStatusChange: (ruleId: string, status: PortForwardingRule['status'], error?: string) => void,
+): Promise<StopAllActivePortForwardsResult> => {
+  const { stopped, errors } = await stopSelectedPortForwards(rules, onStatusChange);
+  const result: StopAllActivePortForwardsResult = { stopped, failed: 0, errors: [] };
   const cleanupResult = await stopAllPortForwards();
   const cleanupFailures = new Map(
     cleanupResult.directStopFailures.map((error) => [error.ruleId, error]),
   );
-  for (const [ruleId, error] of failedTargetErrors) {
+  for (const error of errors) {
+    const { ruleId } = error;
     if (
       cleanupResult.directStopAttemptedRuleIds.includes(ruleId)
       && !cleanupFailures.has(ruleId)
