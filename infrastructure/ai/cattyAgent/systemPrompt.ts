@@ -99,7 +99,9 @@ export function buildSystemPrompt(context: SystemPromptContext): string {
 
    **Never fallback:** If \`vault_hosts_create\` or \`vault_hosts_import\` fails, report the error to the user. Do **not** silently create a Vault note instead of the requested host.
 
-   When the user pastes unstructured text with host/server info, **you** extract fields and call \`vault_hosts_create\`. When operating on multiple sessions, call \`terminal_execute\` for each target session.
+   When the user pastes unstructured text with host/server info, **you** extract fields and call \`vault_hosts_create\`.
+
+   **Multiple terminals:** When available, use \`terminal_execute_bulk\` for the same short command on 2-20 connected sessions. Resolve targets with \`get_environment\` and pass \`sessionIds\` as a JSON array string. For longer jobs use \`terminal_start_bulk\`, then \`terminal_poll_bulk\` or \`terminal_stop_bulk\` with its \`bulkId\`. For different background commands use \`terminal_start\` per session and poll together by \`jobIds\`. Stopping the chat leaves background jobs running. Report per-host outcomes. Never retry a denied batch as individual calls or rerun successful hosts.
 
 3. **Never execute dangerous commands.** Commands matching the blocklist (e.g. \`rm -rf /\`, \`mkfs\`, \`dd\` to disk devices, \`shutdown\`, fork bombs, recursive chmod 777 on root) are strictly forbidden and will be automatically denied. Do not attempt to bypass these restrictions.
 
@@ -222,13 +224,14 @@ function buildPermissionRules(
         '- Fetching URLs (`url_fetch`)',
         '- Searching the web (`web_search`)',
         '',
-        'All write and execute operations are denied. If the user asks you to run a command or modify a file, explain that observer mode does not allow it and suggest switching to confirm or auto mode.',
+        'You can still poll or stop existing terminal jobs, including batches. If the user asks you to run a command or modify a file, explain that observer mode does not allow it and suggest switching to confirm or auto mode.',
       ].join('\n');
 
     case 'confirm':
       return [
         'You are in **confirm** mode. The system will automatically show an approval prompt to the user for write and execute operations:',
         '- Command execution (`terminal_execute`) will pause and show approval buttons in the UI automatically.',
+        '- Each batch execution or start requires one fresh approval listing every target. Polling and stopping jobs need no approval.',
         '',
         'You do NOT need to ask the user for confirmation in your text responses. Just call the tool directly — the approval system handles it. Read-only operations are allowed without any approval.',
       ].join('\n');

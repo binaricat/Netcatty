@@ -5,7 +5,7 @@ import type {
   ChatMessageAttachment,
   ToolResult,
 } from '../../types';
-import { buildTerminalWriteFingerprint } from '../toolResultDedup';
+import { buildTerminalWriteFingerprint, isBulkTerminalWrite } from '../toolResultDedup';
 import { buildCompactedMessages } from '../../contextCompaction';
 import {
   buildHistoricalToolReplayMaps,
@@ -514,17 +514,36 @@ export function collectPreservedTerminalWriteFingerprints(
   messages: ChatMessage[],
   messageId: string,
   chatSessionId: string,
+  retryMessages?: ModelMessage[],
 ): string[] {
   const preservedResults = collectToolResultsAfterMessage(messages, messageId);
   const { toolCallByToolResult } = buildHistoricalToolReplayMaps(messages);
+  // Compaction keeps the tail of the history. Count results from the end so
+  // a provider reusing a call ID cannot consume an older, omitted write too.
+  const retained = new Map<string, number>();
+  for (const message of retryMessages ?? []) {
+    if (message.role !== 'tool') continue;
+    for (const part of message.content) {
+      if (part.type !== 'tool-result') continue;
+      const key = `${part.toolName}:${part.toolCallId}`;
+      retained.set(key, (retained.get(key) ?? 0) + 1);
+    }
+  }
   const fingerprints: string[] = [];
-  for (const result of preservedResults) {
+  for (const result of [...preservedResults].reverse()) {
     const call = toolCallByToolResult.get(result);
-    if (call?.name !== 'terminal_execute' && call?.name !== 'terminal_start') continue;
+    if (!call || (call.name !== 'terminal_execute' && call.name !== 'terminal_start'
+      && !isBulkTerminalWrite(call.name))) continue;
+    if (retryMessages) {
+      const key = `${call.name}:${result.toolCallId}`;
+      const count = retained.get(key) ?? 0;
+      if (!count) continue;
+      retained.set(key, count - 1);
+    }
     const fingerprint = buildTerminalWriteFingerprint(call.name, chatSessionId, call.arguments);
     if (fingerprint) fingerprints.push(fingerprint);
   }
-  return fingerprints;
+  return fingerprints.reverse();
 }
 
 export function createContinuationContext(

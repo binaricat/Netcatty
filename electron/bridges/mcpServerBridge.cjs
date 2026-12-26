@@ -2178,6 +2178,10 @@ function buildMcpToolHints() {
       start: "terminal.start",
       poll: "terminal.poll",
       stop: "terminal.stop",
+      executeBulk: "terminal.executeBulk",
+      startBulk: "terminal.startBulk",
+      pollBulk: "terminal.pollBulk",
+      stopBulk: "terminal.stopBulk",
     }),
     attachments: pickToolHints(toolMap, {
       list: "attachment.list",
@@ -2196,7 +2200,10 @@ function buildMcpToolHints() {
 function buildTerminalToolGuidance(toolHints) {
   const terminal = toolHints?.terminal || {};
   if (terminal.execute && terminal.start && terminal.poll && terminal.stop) {
-    return `For terminal commands, use \`${terminal.execute}\` for short commands and \`${terminal.start}\`, \`${terminal.poll}\`, and \`${terminal.stop}\` for long-running commands. `;
+    const bulk = terminal.executeBulk && terminal.startBulk
+      ? `To run one command in parallel on 2-20 sessions, use \`${terminal.executeBulk}\` for short commands or \`${terminal.startBulk}\` for background jobs. If hidden, load terminal_bulk with load_netcatty_tools. `
+      : "";
+    return `For terminal commands, use \`${terminal.execute}\` for short commands and \`${terminal.start}\`, \`${terminal.poll}\`, and \`${terminal.stop}\` for long-running commands. ` + bulk;
   }
   if (Object.keys(terminal).length > 0) {
     return "For terminal commands, use the terminal tools listed in tools.terminal. ";
@@ -2831,6 +2838,12 @@ async function dispatchCore(method, params, approvalContext = {}) {
   }, permissionGrantsSnapshot);
   if (!permission.allowed) {
     return { ok: false, error: permission.error };
+  }
+
+  // Catty can retain a stricter confirm setting from the start of its turn.
+  // This flag can only add a prompt, never relax the main process policy.
+  if (capability?.policy.requiresFreshApproval && params?.requireFreshApproval === true) {
+    permission.requiresApproval = true;
   }
 
   if (capability?.id === "terminal.executeBulk") {

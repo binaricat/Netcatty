@@ -6,8 +6,13 @@ of `terminal_start`, `terminal_poll` and `terminal_stop`, for upgrades, builds, 
 or log checks across hosts. For short commands on many sessions use
 `terminal_execute_bulk` (see [terminal-execute-bulk.md](terminal-execute-bulk.md)).
 
-They are available to MCP clients only. Load them over MCP with `load_netcatty_tools`
-and the `terminal_bulk` toolset.
+The Catty and global agent catalogs expose these tools directly. Only sessions in
+the chat's scope are eligible. MCP clients load the `terminal_bulk` toolset with
+`load_netcatty_tools`.
+
+For different commands on different hosts, use `terminal_start` once per session.
+Pass the resulting `jobIds` to `terminal_poll_bulk` or `terminal_stop_bulk`.
+Each start has its own permission check and can succeed or fail independently.
 
 ## `terminal_start_bulk`
 
@@ -116,6 +121,5 @@ the jobs by `jobIds`.
 
 ## Not included
 
-The in-app agents (Catty and the global agent) do not get these tools yet, and plugin
-agents cannot call them. Sending input to running jobs, targets by group or tag, and
+Plugin agents cannot call these tools. Sending input to running jobs, targets by group or tag, and
 opening missing sessions are not part of these tools.

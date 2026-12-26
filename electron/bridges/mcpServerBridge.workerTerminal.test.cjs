@@ -45,6 +45,11 @@ test("MCP/Catty capability context uses scoped metadata when terminal sessions l
   assert.equal(result.hostCount, 1);
   assert.equal(result.tools.terminal.execute, "terminal_execute");
   assert.equal(result.tools.terminal.start, "terminal_start");
+  assert.equal(result.tools.terminal.executeBulk, "terminal_execute_bulk");
+  assert.equal(result.tools.terminal.startBulk, "terminal_start_bulk");
+  assert.equal(result.tools.terminal.pollBulk, "terminal_poll_bulk");
+  assert.equal(result.tools.terminal.stopBulk, "terminal_stop_bulk");
+  assert.match(result.description, /terminal_bulk with load_netcatty_tools/);
   assert.match(result.description, /terminal_execute/);
   assert.deepEqual(result.activePortForwardTunnels, [
     { tunnelId: "worker-pf-1", status: "active" },

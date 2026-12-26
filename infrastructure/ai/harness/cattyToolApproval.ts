@@ -10,6 +10,7 @@ import {
   resolveCapabilityId,
 } from './permissionGrants';
 import cattyToolSpecs from './generated/cattyToolSpecs.json';
+import { isBulkTerminalWrite } from './toolResultDedup';
 
 type CattyToolPolicySpec = {
   toolName: string;
@@ -63,6 +64,10 @@ export function buildCattyToolApproval(input: {
     if (permissionMode === 'observer' && !spec?.policy.bypassesObserverBlock) {
       return { type: 'denied' as const, reason: 'Observer mode blocks write operations.' };
     }
+
+    // The bridge claims and validates all targets before requesting one fresh
+    // approval with the resolved host labels. Do not prompt here as well.
+    if (spec && isBulkTerminalWrite(toolCall.toolName)) return undefined;
 
     const args = (toolCall.input ?? {}) as Record<string, unknown>;
     const isRemoteDesktopAct =

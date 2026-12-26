@@ -1,9 +1,10 @@
 # Run one command on many sessions (`terminal_execute_bulk`)
 
 `terminal_execute_bulk` runs the same short command on 2–20 open terminal sessions and
-waits for all of them. It is available to MCP clients only (the in-app agents do not get it yet). Load it
-over MCP with `load_netcatty_tools` and the `terminal_bulk` toolset. For a single host use
-`terminal_execute`; fewer than 2 sessions is rejected. For long-running commands on many sessions use
+waits for all of them. Catty and the global agent tool catalog share the MCP dispatcher.
+In Catty, open a chat whose scope includes the target sessions. External MCP clients
+can see only AI tabs. Call `get_environment`, then load `terminal_bulk` with
+`load_netcatty_tools`. For a single host use `terminal_execute`. For long-running commands on many sessions use
 `terminal_start_bulk` (see [terminal-bulk-jobs.md](terminal-bulk-jobs.md)).
 
 ## Input
@@ -13,6 +14,16 @@ over MCP with `load_netcatty_tools` and the `terminal_bulk` toolset. For a singl
 | `command` | string | Same rules as `terminal_execute`. |
 | `sessionIds` | string | JSON array of 2–20 unique session IDs, for example `["s-1","s-2"]`. Resolve IDs with `get_environment`. |
 | `tailLines` | number, optional | Keep the last N lines of each distinct output. Default 100 (also used for 0), maximum 2000. |
+
+For example, if `get_environment` lists sessions `s-1` and `s-2`, pass these
+arguments to `terminal_execute_bulk` in one call. The `sessionIds` field is a string.
+
+```json
+{ "command": "uptime", "sessionIds": "[\"s-1\",\"s-2\"]" }
+```
+
+Separate `terminal_execute` calls in the same MCP chat compete for a shared lock.
+The batch acquires it once and runs the commands concurrently.
 
 ## All-or-nothing
 
@@ -120,5 +131,5 @@ are grouped, which keeps the response small on large fleets.
 
 ## Not included
 
-The in-app agents (Catty and the global agent) do not get this tool yet. A CLI command, targets by group or tag, opening missing sessions, per-host commands, and
+A CLI command, targets by group or tag, opening missing sessions, per-host commands, and
 a per-call timeout are not part of this tool. Plugin agents cannot call it.

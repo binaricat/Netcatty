@@ -119,11 +119,35 @@ export function hashScopeKey(parts: Array<string | undefined>): string {
   return parts.filter(Boolean).join('|');
 }
 
+export function bulkSessionIds(value: unknown): string[] | undefined {
+  let ids = value;
+  if (typeof ids === 'string') {
+    try { ids = JSON.parse(ids); } catch { return undefined; }
+  }
+  // Mirror the bridge's ID normalization for queueing and replay only.
+  // The bridge still validates the original arguments before every dispatch.
+  if (!Array.isArray(ids) || ids.length < 2 || ids.length > 20
+    || ids.some(id => typeof id !== 'string' || !id.trim())) return undefined;
+  const normalized = ids.map((id: string) => id.trim());
+  return new Set(normalized).size === normalized.length ? normalized : undefined;
+}
+
+export function isBulkTerminalWrite(name: string): name is 'terminal_execute_bulk' | 'terminal_start_bulk' {
+  return name === 'terminal_execute_bulk' || name === 'terminal_start_bulk';
+}
+
 export function buildTerminalWriteFingerprint(
-  toolName: 'terminal_execute' | 'terminal_start',
+  toolName: 'terminal_execute' | 'terminal_start' | 'terminal_execute_bulk' | 'terminal_start_bulk',
   chatSessionId: string | undefined,
-  args: { sessionId?: unknown; command?: unknown },
+  args: { sessionId?: unknown; sessionIds?: unknown; command?: unknown },
 ): string | undefined {
+  if (isBulkTerminalWrite(toolName)) {
+    const ids = bulkSessionIds(args.sessionIds);
+    // Order and tailLines change presentation, not what runs on each host.
+    return ids && typeof args.command === 'string'
+      ? JSON.stringify([toolName, chatSessionId, ids.sort(), args.command])
+      : undefined;
+  }
   if (typeof args.sessionId !== 'string' || typeof args.command !== 'string') return undefined;
   const fingerprintToolName = toolName === 'terminal_start' ? 'terminal.start:write' : toolName;
   return `${fingerprintToolName}:${hashScopeKey([chatSessionId, args.sessionId, args.command])}`;

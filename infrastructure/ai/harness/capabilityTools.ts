@@ -56,9 +56,11 @@ import { sliceHead } from '../textBoundaries';
 import type { ReadToolOutputInput, ToolOutputStore } from './toolOutputStore';
 import { TOOL_OUTPUT_READ_MAX_CHARS } from './toolOutputStore';
 import {
+  bulkSessionIds,
   buildTerminalWriteFingerprint,
   hashScopeKey,
   hashToolResult,
+  isBulkTerminalWrite,
   previewToolResult,
   type ToolResultDedup,
 } from './toolResultDedup';
@@ -924,6 +926,10 @@ function buildRemoteDesktopModelOutput(
   };
 }
 
+function isBulkTerminalTool(name: string): boolean {
+  return isBulkTerminalWrite(name) || name === 'terminal_poll_bulk' || name === 'terminal_stop_bulk';
+}
+
 function createCatalogTool(
   spec: CattyToolSpec,
   remoteDesktopDelivery?: RemoteDesktopToolDeliveryOptions,
@@ -950,7 +956,12 @@ function createCatalogTool(
         args as Record<string, unknown>,
         deps.chatSessionId,
       );
-      const slot = queueKey ? reserveSessionSlot(queueKey) : null;
+      const keys = new Set(queueKey ? [queueKey] : []);
+      // Reserve all slots synchronously. An overlapping single call waits,
+      // while a call on an unrelated session can proceed.
+      const targets = isBulkTerminalWrite(spec.toolName) ? bulkSessionIds(args.sessionIds) : undefined;
+      for (const id of targets ?? []) keys.add(`${deps.chatSessionId ?? 'global'}:${id}`);
+      const slots = Array.from(keys, reserveSessionSlot);
 
       try {
         const result = await (async () => {
@@ -958,10 +969,11 @@ function createCatalogTool(
           return { error: 'Tool call cancelled before it could start.' };
         }
 
-        await slot?.ready;
+        await Promise.all(slots.map(slot => slot.ready));
         // SDK approval precedes execute; the policy can change while the user
         // decides or while this call waits behind another terminal operation.
         await assertModelPrivacySession(deps.bridge as ModelPrivacyBridge, deps.chatSessionId);
+        if (abortSignal?.aborted) return { error: 'Tool call cancelled before it could start.' };
 
         if (spec.capabilityId === 'terminal.execute') {
           const { sessionId: sid, command } = args as { sessionId: string; command: string };
@@ -1083,32 +1095,48 @@ function createCatalogTool(
           return { error: `Capability "${spec.capabilityId}" has no RPC binding.` };
         }
 
-        const terminalStartFingerprint = spec.capabilityId === 'terminal.start'
-          ? buildTerminalWriteFingerprint(
-              'terminal_start',
-              deps.chatSessionId,
-              args as { sessionId?: unknown; command?: unknown },
-            )
+        const bulk = isBulkTerminalTool(spec.toolName);
+        const scope = bulk ? toolContext.getExecutorContext().sessions.map(session => session.sessionId) : undefined;
+        if (isBulkTerminalWrite(spec.toolName)) {
+          if (deps.permissionMode === 'observer') return { error: 'Observer mode blocks write operations.' };
+          if (targets?.some(id => !scope?.includes(id))) {
+            return { error: 'No command was sent. One or more sessions are outside the current scope.' };
+          }
+        }
+        const writeFingerprint = spec.toolName === 'terminal_start' || isBulkTerminalWrite(spec.toolName)
+          ? buildTerminalWriteFingerprint(spec.toolName, deps.chatSessionId, args)
           : undefined;
-        const terminalStartReplay = terminalStartFingerprint
-          ? toolResultDedup?.replayCompletedWrite(terminalStartFingerprint)
+        const replay = writeFingerprint
+          ? toolResultDedup?.replayCompletedWrite(writeFingerprint)
           : undefined;
-        if (terminalStartReplay !== undefined) {
+        if (replay !== undefined) {
           return {
-            ...(typeof terminalStartReplay === 'object' && terminalStartReplay !== null
-              ? terminalStartReplay
-              : { result: terminalStartReplay }),
+            ...(typeof replay === 'object' && replay !== null ? replay : { result: replay }),
             replayedCompletedResult: true,
-            note: 'The background command already started before request compaction; its recorded job was replayed and no second job was created.',
+            note: bulk
+              ? 'This batch already ran before request compaction. Its recorded results were replayed. No command was sent again.'
+              : 'The background command already started before request compaction; its recorded job was replayed and no second job was created.',
           };
         }
 
         let raw = await invokeCapabilityRpc(
           deps.bridge,
           spec.rpcMethod,
-          args as Record<string, unknown>,
+          bulk ? {
+            ...args,
+            scopedSessionIds: scope,
+            ...(isBulkTerminalWrite(spec.toolName) && deps.permissionMode === 'confirm' && { requireFreshApproval: true }),
+          } : args as Record<string, unknown>,
           deps.chatSessionId,
         );
+        if (spec.capabilityId === 'terminal.startBulk' && raw && typeof raw === 'object'
+          && 'jobs' in raw && Array.isArray(raw.jobs)) {
+          for (const job of raw.jobs) {
+            if (typeof job?.jobId === 'string' && typeof job.sessionId === 'string') {
+              toolResultDedup?.rememberTerminalJobSession(job.jobId, job.sessionId);
+            }
+          }
+        }
         if (
           spec.capabilityId === 'terminal.start'
           && raw && typeof raw === 'object'
@@ -1280,12 +1308,12 @@ function createCatalogTool(
           effectiveToolOutputMaxChars,
         );
         if (
-          terminalStartFingerprint
+          writeFingerprint
           && raw && typeof raw === 'object'
-          && (raw as { ok?: boolean }).ok !== false
-          && typeof (raw as { jobId?: unknown }).jobId === 'string'
+          && (bulk ? ('ok' in raw && raw.ok === true)
+            : (raw as { ok?: boolean }).ok !== false && typeof (raw as { jobId?: unknown }).jobId === 'string')
         ) {
-          toolResultDedup?.rememberCompletedWrite(terminalStartFingerprint, fittedRaw);
+          toolResultDedup?.rememberCompletedWrite(writeFingerprint, fittedRaw);
         }
         return fittedRaw;
         })();
@@ -1295,7 +1323,7 @@ function createCatalogTool(
         }
         return result;
       } finally {
-        slot?.release();
+        for (const slot of slots) slot.release();
       }
     },
   });
@@ -1495,6 +1523,7 @@ export function createCattyToolsFromCatalog(
   toolResultDedup?: ToolResultDedup,
   selection?: {
     agentKind?: import('../agentKinds').AgentKind;
+    delegated?: boolean;
     allowedCapabilityIds?: readonly string[];
     toolOutputMaxChars?: number;
     contextWindow?: number;
@@ -1538,6 +1567,7 @@ export function createCattyToolsFromCatalog(
   const allowed = selection?.allowedCapabilityIds ? new Set(selection.allowedCapabilityIds) : null;
   for (const rawSpec of selectedSpecs as CattyToolSpec[]) {
     if (allowed && !allowed.has(rawSpec.capabilityId)) continue;
+    if (selection?.delegated && isBulkTerminalTool(rawSpec.toolName)) continue;
     if (rawSpec.capabilityId === 'harness.web.search' && !isWebSearchReady(webSearchConfig)) {
       continue;
     }
