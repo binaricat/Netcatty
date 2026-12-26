@@ -161,6 +161,10 @@ test("normal manual and debounced auto-sync upload panel creation, edits and del
   };
   manager.setPendingLocalSync = () => {};
   manager.setAvailablePluginSyncProviders = () => {};
+  const { useCloudSync } = await import("./useCloudSync");
+  let settings: ReturnType<typeof useCloudSync>;
+  const originalSyncToProvider = manager.syncToProvider;
+  manager.syncToProvider = async (provider) => ({ provider, success: false, action: "none", cancelled: true });
   const panel: MonitorPanel = {
     id: "p",
     name: "Fleet",
@@ -175,6 +179,7 @@ test("normal manual and debounced auto-sync upload panel creation, edits and del
   let renderer: ReactTestRenderer | undefined;
   const apply = async () => {};
   const Probe = () => {
+    settings = useCloudSync();
     api = useAutoSync({
       hosts: [],
       keys: [],
@@ -223,9 +228,18 @@ test("normal manual and debounced auto-sync upload panel creation, edits and del
       assert.equal(await api!.syncNow({ trigger: "manual" }), true);
     });
     assert.deepEqual(uploads[0].monitorPanels, [panel]);
+    // Stop from a separate Settings hook must suppress only the cancelled
+    // snapshot. The next real edit below must still auto-sync.
+    const stopped = { ...panel, name: "Cancelled from Settings" };
+    await act(async () => {
+      await saveMonitorPanel(panel, stopped);
+      const result = await settings.syncToProvider("webdav", { ...uploads[0], monitorPanels: [stopped] }, { forceSingleProvider: true });
+      assert.equal(result.cancelled, true);
+    });
+    await waitForUpload(1);
     const renamed = { ...panel, name: "Renamed" };
     await act(async () => {
-      await saveMonitorPanel(panel, renamed);
+      await saveMonitorPanel(stopped, renamed);
     });
     await waitForUpload(2);
     assert.deepEqual(uploads[1].monitorPanels, [renamed]);
@@ -258,6 +272,7 @@ test("normal manual and debounced auto-sync upload panel creation, edits and del
     });
     await waitForUpload(5);
   } finally {
+    manager.syncToProvider = originalSyncToProvider;
     await act(async () => {
       renderer?.unmount();
     });

@@ -10,7 +10,7 @@ import { STORAGE_KEY_MONITOR_PANELS } from '../../infrastructure/config/storageK
  */
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useCloudSync } from './useCloudSync';
+import { subscribeToProviderStop, useCloudSync } from './useCloudSync';
 import { useI18n } from '../i18n/I18nProvider';
 import { getCloudSyncManager } from '../../infrastructure/services/CloudSyncManager';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
@@ -215,6 +215,10 @@ export const useAutoSync = (config: AutoSyncConfig) => {
   const isInitializedRef = useRef(false);
   const isSyncRunningRef = useRef(false);
   const skipNextSyncHashRef = useRef<string | null>(null);
+  const cancelledDebounceHashRef = useRef<string | null>(null);
+  useEffect(() => subscribeToProviderStop(payload => {
+    cancelledDebounceHashRef.current = getSyncPayloadDataHash(payload);
+  }), []);
 
   // State for the empty-vault-vs-cloud confirmation dialog (Fix D).
   // When checkRemoteVersion detects that the local vault is empty but
@@ -490,9 +494,18 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         },
       );
 
-      // Apply merged payloads first (before checking for failures) so local
-      // state gets updated even when some providers failed
       const resultList = Array.from(results.values());
+      // Cancellation applies to the entire run, even if another provider
+      // completed its download before Stop was clicked. Suppress an immediate
+      // auto-sync debounce retry for this exact unsynced snapshot when
+      // sync.isSyncing returns to false, while keeping lastSyncedDataRef
+      // unchanged so subsequent edits or manual Sync Now still sync it.
+      if (resultList.some((result) => result.cancelled)) {
+        cancelledDebounceHashRef.current = dataHash;
+        return false;
+      }
+
+      // Ordinary partial failures still allow safe downloaded data to apply.
       const allProvidersSynced = resultList.length > 0
         && resultList.every((result) => result.success);
 
@@ -527,6 +540,7 @@ export const useAutoSync = (config: AutoSyncConfig) => {
       commitPluginSidecarsAfterSuccessfulSync(payload, resultList);
 
       lastSyncedDataRef.current = dataHash;
+      cancelledDebounceHashRef.current = null;
       manager.setPendingLocalSync(false);
 
       // Successful sync implies a successful per-provider
@@ -761,6 +775,11 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         await syncNowRef.current({ notifyOnFailure, allowEmptyConvergentSync });
         return;
       }
+
+      // Reconcile any deferred cancellation rollback before reading the
+      // baseline or inspecting remote so an unapplied merged baseline cannot
+      // be mistaken for an ancestor during startup/periodic remote checks.
+      await manager.reconcilePendingCancellationRollback?.(connectedProvider);
 
       // Load base BEFORE observing the remote payload (commitRemoteInspection overwrites the base).
       const base = await manager.loadSyncBase(connectedProvider);
@@ -1093,6 +1112,13 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         }
         if (hashDecision === 'unchanged') {
           return;
+        }
+        if (cancelledDebounceHashRef.current !== null) {
+          if (cancelledDebounceHashRef.current === currentHash) {
+            return;
+          }
+          // A new local edit occurred after Stop; resume auto-sync normally.
+          cancelledDebounceHashRef.current = null;
         }
 
         // Re-check at fire time: auto-sync may have been disabled in another

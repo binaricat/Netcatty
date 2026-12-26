@@ -562,6 +562,8 @@ export interface SyncSnapshotEntry {
   id: string;
   timestamp: number;
   provider?: CloudProvider;
+  /** Stable local write identity, preserved over restoration and key rotation. */
+  writeTag?: string;
   payload: SyncPayload;
 }
 
@@ -678,6 +680,8 @@ export interface SyncResult {
   action: 'upload' | 'download' | 'merge' | 'none';
   version?: number;
   error?: string;
+  /** True when the sync operation was explicitly cancelled by the user. */
+  cancelled?: boolean;
   conflictDetected?: boolean;
   /** Present when sync produced or selected a payload that caller should apply locally */
   mergedPayload?: import('./sync').SyncPayload;

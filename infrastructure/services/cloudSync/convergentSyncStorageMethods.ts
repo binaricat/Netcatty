@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { syncBaseWriteTag, withBaseIdentity } from './syncBaseIdentity';
 import {
   SYNC_STORAGE_KEYS,
   type CloudProvider,
@@ -901,6 +902,7 @@ async function rotateSyncStorage(
   newConfig: MasterKeyConfig,
 ): Promise<void> {
   const idbBlobKeys = idbBackedSyncStorageKeys(this);
+  const legacyBases = new Set(convergentProviders(this).map(provider => this.syncBaseKey(provider)));
   const idbAvailable = isSyncBlobIdbAvailable();
   const previousConfig = (
     this.loadFromStorage(SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG)
@@ -921,6 +923,10 @@ async function rotateSyncStorage(
   }
 
   for (const key of idbBlobKeys) {
+    const rotateValue = (value: unknown, encoded: string) => encryptLocalStorageValue(
+      legacyBases.has(key) ? withBaseIdentity(value, syncBaseWriteTag(encoded)) : value,
+      newKey,
+    );
     const legacyEncoded = this.loadFromStorage(key) as unknown;
     const idbEncoded = idbAvailable ? await idbGetSyncBlob(key) : null;
     localOriginals.set(key, legacyEncoded ?? null);
@@ -999,7 +1005,7 @@ async function rotateSyncStorage(
       }
 
       if (idbDecoded !== null) {
-        const reencryptedIdb = await encryptLocalStorageValue(idbDecoded.value, newKey);
+        const reencryptedIdb = await rotateValue(idbDecoded.value, idbEncoded);
         idbReplacements.set(key, reencryptedIdb);
         if (typeof legacyEncoded === 'string') {
           try {
@@ -1007,7 +1013,7 @@ async function rotateSyncStorage(
             // client may have written a newer record there; the next load
             // compares freshness and reclaims it only when it is stale.
             const legacyValue = await decryptLocalStorageValue<unknown>(legacyEncoded, oldKey);
-            localReplacements.set(key, await encryptLocalStorageValue(legacyValue, newKey));
+            localReplacements.set(key, await rotateValue(legacyValue, legacyEncoded));
           } catch {
             // Unreadable legacy copy (e.g., encrypted with an obsolete key)
             // cannot be merged on load. Drop it after commit and best-effort
@@ -1029,7 +1035,7 @@ async function rotateSyncStorage(
         throw idbError;
       }
       const legacyValue = await decryptLocalStorageValue<unknown>(legacyEncoded, oldKey);
-      const reencryptedLegacy = await encryptLocalStorageValue(legacyValue, newKey);
+      const reencryptedLegacy = await rotateValue(legacyValue, legacyEncoded);
       idbReplacements.set(key, reencryptedLegacy);
       await stampBaselineIdentityForMigration();
       if (key === SYNC_STORAGE_KEYS.CONVERGENT_REPLICA) {
@@ -1043,7 +1049,7 @@ async function rotateSyncStorage(
     if (legacyEncoded == null) continue;
     if (typeof legacyEncoded !== 'string') throw new Error(`Encrypted sync record ${key} is invalid`);
     const value = await decryptLocalStorageValue<unknown>(legacyEncoded, oldKey);
-    const reencrypted = await encryptLocalStorageValue(value, newKey);
+    const reencrypted = await rotateValue(value, legacyEncoded);
     if (idbAvailable) {
       idbReplacements.set(key, reencrypted);
       await stampBaselineIdentityForMigration();

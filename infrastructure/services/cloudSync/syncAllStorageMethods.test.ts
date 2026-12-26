@@ -2170,3 +2170,63 @@ test("two devices sharing one remote stop exchanging idle revisions and still pr
     EncryptionService.encryptPayload = originalEncryptPayload;
   }
 });
+
+test("uploadToProviderImpl keeps global syncState SYNCING on cancel and honors its captured signal", async () => {
+  const cancelledController = new AbortController();
+  cancelledController.abort(new Error("Sync cancelled by user"));
+  const freshController = new AbortController();
+
+  let adapterUploadCalls = 0;
+  const manager = {
+    // Simulate a newer run having already replaced activeSyncAbortSignal.
+    activeSyncAbortSignal: freshController.signal,
+    state: {
+      syncState: "SYNCING" as const,
+      lastError: null as string | null,
+      providers: {
+        s3: {
+          provider: "s3" as const,
+          status: "syncing" as const,
+        },
+      },
+    },
+    updateProviderStatus(provider: "s3", status: "connected" | "syncing" | "error") {
+      this.state.providers[provider].status = status;
+    },
+    notifyStateChange() {},
+  };
+
+  const result = await uploadToProviderImpl.call(
+    manager,
+    "s3",
+    {
+      upload: async () => {
+        adapterUploadCalls += 1;
+        return "etag-should-not-write";
+      },
+    } as never,
+    {
+      meta: {
+        version: 1,
+        updatedAt: Date.now(),
+        deviceId: "dev-a",
+        deviceName: "Device A",
+        appVersion: "1.2.2",
+        iv: "iv",
+        salt: "salt",
+      },
+      payload: "ciphertext",
+    },
+    undefined,
+    undefined,
+    cancelledController.signal,
+  );
+
+  assert.equal(result.cancelled, true);
+  assert.equal(result.success, false);
+  assert.equal(adapterUploadCalls, 0);
+  // Global syncState stays SYNCING so the enclosing multi-provider run
+  // finalizes it only after all sibling workers settle.
+  assert.equal(manager.state.syncState, "SYNCING");
+  assert.equal(manager.state.providers.s3.status, "connected");
+});

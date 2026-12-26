@@ -11,6 +11,13 @@ import {
 } from '../../../domain/sync';
 import { netcattyBridge } from '../netcattyBridge';
 import { createSyncedFileSignature } from '../syncSignature.js';
+import {
+  type AdapterRequestOptions,
+  SYNC_METADATA_TIMEOUT_MS,
+  SYNC_TRANSFER_TIMEOUT_MS,
+  isSyncCancelledError,
+  runBridgeCallWithSignal,
+} from './adapterAbort';
 
 const normalizeEndpoint = (endpoint: string): string => {
   const trimmed = endpoint.trim();
@@ -56,7 +63,7 @@ export class WebDAVAdapter {
     this.remoteValidator = undefined;
   }
 
-  async initializeSync(): Promise<string | null> {
+  async initializeSync(options?: AdapterRequestOptions): Promise<string | null> {
     return this.withWebdavErrorContext('initialize', async () => {
       if (!this.config) {
         throw new Error('Missing WebDAV config');
@@ -65,13 +72,17 @@ export class WebDAVAdapter {
       if (!bridge?.cloudSyncWebdavInitialize) {
         throw new Error('WebDAV sync requires the Netcatty desktop sync bridge');
       }
-      const result = await bridge.cloudSyncWebdavInitialize(this.config);
+      const config = this.config;
+      const result = await runBridgeCallWithSignal(
+        { ...options, timeoutMs: options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS },
+        (bridgeOpts) => bridge.cloudSyncWebdavInitialize!(config, bridgeOpts),
+      );
       this.resource = result?.resourceId || this.getSyncPath();
       return this.resource;
     });
   }
 
-  async upload(syncedFile: SyncedFile): Promise<string> {
+  async upload(syncedFile: SyncedFile, options?: AdapterRequestOptions): Promise<string> {
     return this.withWebdavErrorContext('upload', async () => {
       if (!this.config) {
         throw new Error('Missing WebDAV config');
@@ -80,22 +91,32 @@ export class WebDAVAdapter {
       if (!bridge?.cloudSyncWebdavUpload) {
         throw new Error('WebDAV sync requires the Netcatty desktop sync bridge');
       }
-      const result = await bridge.cloudSyncWebdavUpload(this.config, syncedFile);
+      const config = this.config;
+      const result = await runBridgeCallWithSignal(
+        { ...options, timeoutMs: options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS },
+        (bridgeOpts) => bridge.cloudSyncWebdavUpload!(config, syncedFile, bridgeOpts),
+      );
       await this.recordValidator(syncedFile, result?.etag);
       this.resource = result?.resourceId || this.getSyncPath();
       return this.resource;
     });
   }
 
-  async download(): Promise<SyncedFile | null> {
-    return (await this.readRemote()).remoteFile;
+  async download(options?: AdapterRequestOptions): Promise<SyncedFile | null> {
+    return (await this.readRemote(undefined, options)).remoteFile;
   }
 
-  async inspectRemote(etag: string): Promise<{ remoteFile: SyncedFile | null; notModified?: boolean }> {
-    return this.readRemote(etag);
+  async inspectRemote(
+    etag: string,
+    options?: AdapterRequestOptions,
+  ): Promise<{ remoteFile: SyncedFile | null; notModified?: boolean }> {
+    return this.readRemote(etag, options);
   }
 
-  private async readRemote(etag?: string): Promise<{ remoteFile: SyncedFile | null; notModified?: boolean }> {
+  private async readRemote(
+    etag?: string,
+    options?: AdapterRequestOptions,
+  ): Promise<{ remoteFile: SyncedFile | null; notModified?: boolean }> {
     return this.withWebdavErrorContext('download', async () => {
       if (!this.config) {
         throw new Error('Missing WebDAV config');
@@ -104,7 +125,11 @@ export class WebDAVAdapter {
       if (!bridge?.cloudSyncWebdavDownload) {
         throw new Error('WebDAV sync requires the Netcatty desktop sync bridge');
       }
-      const result = await bridge.cloudSyncWebdavDownload(this.config, etag);
+      const config = this.config;
+      const result = await runBridgeCallWithSignal(
+        { ...options, timeoutMs: options?.timeoutMs ?? SYNC_TRANSFER_TIMEOUT_MS },
+        (bridgeOpts) => bridge.cloudSyncWebdavDownload!(config, etag, bridgeOpts),
+      );
       if (result?.notModified) return { remoteFile: null, notModified: true };
       const remoteFile = result?.syncedFile ?? null;
       await this.recordValidator(remoteFile, result?.etag);
@@ -118,7 +143,7 @@ export class WebDAVAdapter {
     if (signature && etag) this.remoteValidator = { signature, etag };
   }
 
-  async deleteSync(): Promise<void> {
+  async deleteSync(options?: AdapterRequestOptions): Promise<void> {
     return this.withWebdavErrorContext('delete', async () => {
       if (!this.config) {
         throw new Error('Missing WebDAV config');
@@ -127,7 +152,11 @@ export class WebDAVAdapter {
       if (!bridge?.cloudSyncWebdavDelete) {
         throw new Error('WebDAV sync requires the Netcatty desktop sync bridge');
       }
-      await bridge.cloudSyncWebdavDelete(this.config);
+      const config = this.config;
+      await runBridgeCallWithSignal(
+        { ...options, timeoutMs: options?.timeoutMs ?? SYNC_METADATA_TIMEOUT_MS },
+        (bridgeOpts) => bridge.cloudSyncWebdavDelete!(config, bridgeOpts),
+      );
     });
   }
 
@@ -142,6 +171,9 @@ export class WebDAVAdapter {
     try {
       return await fn();
     } catch (error) {
+      if (isSyncCancelledError(error)) {
+        throw error;
+      }
       throw this.buildWebdavError(operation, error);
     }
   }
