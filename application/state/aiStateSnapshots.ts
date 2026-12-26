@@ -9,6 +9,7 @@ import {
   DEFAULT_AI_SESSION_MESSAGE_CAP,
   normalizeAiSessionMessageCap,
 } from '../../domain/aiSessionMessageCap';
+import { retainUserExcerpts } from '../../domain/aiTaskHistory';
 import type {
   AIDraft,
   AIPanelView,
@@ -28,7 +29,7 @@ import {
 } from './aiScopeCleanup';
 import { emitAIStateChanged } from './aiStateEvents';
 import { peekAgentRuntimeCleanup } from '../../infrastructure/ai/harness/agentRuntimeHandle';
-import { setReversibleModelPrivacy } from '../../infrastructure/ai/harness/modelSecretRedaction';
+import { redactSecretsForModel, setReversibleModelPrivacy } from '../../infrastructure/ai/harness/modelSecretRedaction';
 import { DebouncedBackupMirror, readLiveSessionsArray, type AiSessionsBackupBridge, type BackupMirrorInput } from './aiSessionsBackup';
 import {
   getQuarantinedAiSessionIds,
@@ -256,6 +257,53 @@ export function readAiSessionMessageCap(): number {
   }
 }
 
+/** The message count limit can be reached before Catty's token budget. */
+export function trimAiSessionHistory(
+  session: AISession,
+  messageCap: number,
+  { pinSystemMessages = false } = {},
+): AISession {
+  if (session.messages.length <= messageCap) return session;
+  const history = pinSystemMessages
+    ? session.messages.filter(message => message.role !== 'system')
+    : session.messages;
+  const pinned = session.messages.length - history.length;
+  // Keep a tool call with its results, even if that slightly exceeds the cap.
+  const keep = pinSystemMessages ? Math.max(1, messageCap - pinned) : messageCap;
+  const dropped = findSafeChatMessageCompactionSplitIndex(history, keep);
+  if (!dropped) return session;
+
+  const previous = session.contextCompaction;
+  const covered = Math.max(0, previous?.compactedMessageCount ?? 0);
+  let retainedCount = covered;
+  let remaining = dropped;
+  const additions: string[] = [];
+  const messages = session.messages.filter((message, index) => {
+    if (!remaining || (pinSystemMessages && message.role === 'system')) return true;
+    remaining--;
+    if (index < covered) {
+      retainedCount--;
+    } else if (session.agentId === 'catty' && message.role === 'user'
+      && typeof message.content === 'string' && message.content.trim()) {
+      // Persist only masked text. A live session's reversible masking does
+      // not apply to an excerpt that might be restored in a different session.
+      additions.push(redactSecretsForModel(message.content));
+    }
+    return false;
+  });
+  const trimmed = { ...session, messages };
+  if (previous || additions.length) {
+    trimmed.contextCompaction = {
+      ...previous,
+      // Count-based retention alone must not display a model summary marker.
+      summary: previous?.summary ?? '',
+      compactedMessageCount: retainedCount,
+      ...(additions.length ? { userExcerpts: retainUserExcerpts(previous?.userExcerpts, additions) } : {}),
+    };
+  }
+  return trimmed;
+}
+
 /**
  * Prune sessions before writing to the persisted store to bound retention.
  * Only affects what is persisted — the in-memory state retains all messages
@@ -271,32 +319,7 @@ export function pruneSessionsForStorage(
   // Sort by updatedAt descending so we keep the newest
   const sorted = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
   const limited = sorted.slice(0, MAX_STORED_SESSIONS);
-  return limited.map(s => {
-    if (s.messages.length > messageCap) {
-      // Do not start the retained tail with a tool result whose assistant call
-      // was just trimmed. Reuse the same tool-safe boundary logic as context
-      // compaction, even if that retains a few more than the nominal cap.
-      const removedMessageCount = findSafeChatMessageCompactionSplitIndex(
-        s.messages,
-        messageCap,
-      );
-      const contextCompaction = s.contextCompaction
-        ? {
-            ...s.contextCompaction,
-            compactedMessageCount: Math.max(
-              0,
-              s.contextCompaction.compactedMessageCount - removedMessageCount,
-            ),
-          }
-        : undefined;
-      return {
-        ...s,
-        messages: s.messages.slice(removedMessageCount),
-        ...(contextCompaction ? { contextCompaction } : {}),
-      };
-    }
-    return s;
-  });
+  return limited.map(session => trimAiSessionHistory(session, messageCap));
 }
 
 export function prepareRestoredSessions(sessions: AISession[], syncEnabled: boolean): AISession[] {

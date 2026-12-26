@@ -193,6 +193,8 @@ export interface AIDraft {
 export interface AISessionContextCompaction {
   /** Summary sent in place of the older conversation on later Catty turns. */
   summary: string;
+  /** Bounded, redacted evidence from user messages covered by this checkpoint. */
+  userExcerpts?: string[];
   /** Number of persisted messages covered by the summary. */
   compactedMessageCount: number;
 }

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { readTitleNamingPreference } from './titleNamingPreference';
 import { getTitleRequestStatus } from './titleRegenerationFeedback';
-import { findSafeChatMessageCompactionSplitIndex } from '../../infrastructure/ai/contextCompaction';
 import {
   STORAGE_KEY_AI_HOST_PERMISSIONS,
   STORAGE_KEY_AI_SESSIONS,
@@ -62,6 +61,7 @@ import {
   markAiSessionsHydrationComplete,
   prepareRestoredSessions,
   readAiSessionMessageCap,
+  trimAiSessionHistory,
   rebindActiveSessionMap,
   scheduleBackupMirror,
   seedLastPersistedSessions,
@@ -1417,24 +1417,12 @@ export function useAIState(options?: UseAIStateOptions) {
         // Dropping synced prefixes makes the next cloud merge add them back.
         if (syncEnabled || updated.messages.length <= inMemoryCap) return updated;
 
-        // Match the tool-safe split used on disk, keeping system messages pinned.
-        const history = updated.messages.filter(m => m.role !== 'system');
-        const systemCount = updated.messages.length - history.length;
-        const dropped = findSafeChatMessageCompactionSplitIndex(history, Math.max(1, inMemoryCap - systemCount));
-        if (!dropped) return updated;
-        console.warn(`[useAIState] Session ${sessionId}: trimmed ${dropped} oldest non-system message(s) to stay within ${inMemoryCap} limit`);
-        const removed = new Set(history.slice(0, dropped));
-        updated.messages = updated.messages.filter(m => !removed.has(m));
-        if (s.contextCompaction) {
-          // Count only messages still covered by the summary. Keep the summary
-          // even after its entire original prefix has left the session.
-          updated.contextCompaction = {
-            ...s.contextCompaction,
-            compactedMessageCount: s.messages.slice(0, s.contextCompaction.compactedMessageCount)
-              .filter(m => !removed.has(m)).length,
-          };
+        const trimmed = trimAiSessionHistory(updated, inMemoryCap, { pinSystemMessages: true });
+        const dropped = updated.messages.length - trimmed.messages.length;
+        if (dropped) {
+          console.warn(`[useAIState] Session ${sessionId}: trimmed ${dropped} oldest non-system message(s) to stay within ${inMemoryCap} limit`);
         }
-        return updated;
+        return trimmed;
       });
       debouncedPersistSessions();
       return next;

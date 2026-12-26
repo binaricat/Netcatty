@@ -41,6 +41,8 @@ export interface PrepareTurnContextInput {
   backend: 'catty' | 'external-bridge';
   contextWindow?: number;
   reservedTokens?: number;
+  /** Exclusive dispatch limit including reservedTokens, applied only after the split. */
+  postCompactionInputLimit?: number;
   maxOutputTokens?: number;
   trigger: ContextPrepareTrigger;
   /** 'auto' protects the current request and fits earlier complete turns by token budget. */
@@ -53,6 +55,8 @@ export interface PrepareTurnContextInput {
   summarize?: (messagesToSummarize: ModelMessage[]) => Promise<string>;
   /** The current archive is created during summarization, and may already have been evicted. */
   getArchiveReference?: () => string | undefined;
+  /** Shortest task record when a previous checkpoint cannot fit. */
+  getTaskReference?: () => string | undefined;
   onEvent?: AgentEventListener;
   sessionId?: string;
   chatSessionId?: string;
@@ -400,15 +404,21 @@ export async function prepareTurnContext(
     // The driver runs the step guard with the actual request budget next.
     // Applying the softer turn threshold here can discard the new summary.
     working = [...reinjection, ...working];
-  } else if (didAdjust && underBudgetPressure
-    && (reinjection.length > 0 || (didLlmSummarize && input.getArchiveReference))) {
+  } else if (didAdjust && underBudgetPressure && (
+    reinjection.length > 0 || (didLlmSummarize && input.getArchiveReference) || input.postCompactionInputLimit != null
+  )) {
+    // The soft threshold decides when to compact. Reapplying it here can
+    // discard a new summary or the only archive reference even when the
+    // request still fits the next model call with its output reserved.
+    const inputTokenLimit = input.postCompactionInputLimit;
     const guard = {
       ...budget,
+      inputTokenLimit,
       reservedTokens: budget.reservedTokens + reinjectionTokens,
       protectRecentMessages: didLlmSummarize ? retainedTailCount : protectRecent,
     };
     const fits = (messages: ModelMessage[], reservedTokens: number) => !shouldCompactByBudget({
-      ...budget, messages, reservedTokens,
+      ...budget, messages, reservedTokens, forceThreshold: inputTokenLimit,
     });
     let fitted: ModelMessage[] | undefined;
     if ((didLlmSummarize || input.force) && !fits(working, guard.reservedTokens)) {
@@ -422,11 +432,29 @@ export async function prepareTurnContext(
         return candidate;
       };
       fitted = fitPrefix([...reinjection, ...working.slice(0, splitAt)]);
-      if (!fitted && didLlmSummarize) {
+      if (!fitted && inputTokenLimit != null && reinjection.length) {
+        // A large session header must not displace a usable checkpoint.
+        // On failure, the task excerpts and archive live in the scope summary.
+        if (didLlmSummarize) fitted = fitPrefix(working.slice(0, splitAt));
+        else if (metadata?.sessionScopeSummary && metadata.sessionStateText) {
+          fitted = fitPrefix(buildReinjectionMessages({ ...metadata, sessionStateText: undefined }));
+        }
+      }
+      if (!fitted) {
         const reference = input.getArchiveReference?.();
-        // Without the summary, keep a self-contained task hint with the
-        // archive. If even that does not fit, give the current request priority.
-        if (reference) fitted = fitPrefix(buildReinjectionMessages(input.reinjection, reference));
+        // A shorter header is safe only when the next step's actual
+        // dispatch budget is known. Otherwise keep the full task hint.
+        const task = inputTokenLimit != null ? input.getTaskReference?.() : undefined;
+        if (task) {
+          fitted = fitPrefix(buildReinjectionMessages({
+            permissionMode: metadata?.permissionMode, sessionScopeSummary: task,
+          }, reference));
+        }
+        if (!fitted && reference) {
+          const hints = inputTokenLimit == null ? input.reinjection : metadata;
+          fitted = fitPrefix(buildReinjectionMessages(hints, reference));
+          if (!fitted && inputTokenLimit != null) fitted = fitPrefix(buildReinjectionMessages({}, reference));
+        }
       }
       // A long summary, archive notice or session state must not crowd out
       // the actual current request when the retained context is short.
@@ -435,6 +463,12 @@ export async function prepareTurnContext(
       }
       // A near-limit request may fit only without a duplicate goal or header.
       fitted ??= fitPrefix([]);
+      if (!fitted && inputTokenLimit != null && activeCount > 0) {
+        // Only the step guard may shrink active tool results or reject the
+        // request. Do not prepend optional context to an already full turn.
+        fitted = working.slice(-activeCount);
+        retainedTailCount = fitted.length;
+      }
     }
     working = fitted ?? [...reinjection, ...applyStepBudgetGuard(working, guard).messages];
   }

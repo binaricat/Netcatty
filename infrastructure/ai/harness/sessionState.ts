@@ -47,7 +47,7 @@ export interface CattySessionState {
   compactionFallback?: {
     modelKey: string;
     expiresAt: number;
-    archiveHandleId: string;
+    archiveHandleId?: string;
     prefixLength: number;
     fingerprint: string;
   };

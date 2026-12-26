@@ -1,4 +1,5 @@
 import type { ModelMessage } from "ai";
+import { authoredUserMessage, authoredUserText, isAuthoredMessage } from "./contextCompaction";
 import { sliceHead, sliceTail } from "./textBoundaries";
 
 const RETRY_MAX_TOOL_RESULT_CHARS = 4_000;
@@ -200,7 +201,9 @@ function compressModelMessageForRequestRetry(
     return compressed;
   });
 
-  return didAdjust ? ({ ...message, content } as ModelMessage) : message;
+  if (!didAdjust) return message;
+  const updated = { ...message, content } as ModelMessage;
+  return isAuthoredMessage(message) ? authoredUserMessage(updated, authoredUserText(message)) : updated;
 }
 
 function compressContentPartForRequestRetry(

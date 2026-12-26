@@ -1,9 +1,12 @@
 import type { ModelMessage } from 'ai';
 import { generateText, pruneMessages } from 'ai';
+import { formatUserExcerpts, retainUserExcerpts } from '../../../domain/aiTaskHistory';
 import { applyResponsesApiStatelessStoreOption } from '../cattyReasoning';
 import {
+  authoredUserText,
   buildCompactedMessages,
   CONTEXT_COMPACTION_SYSTEM_PROMPT,
+  formatCompactionCheckpoint,
   formatMessagesForCompaction,
   resolveContextWindow,
   startsWithCompactionSummary,
@@ -28,6 +31,7 @@ import {
 } from './contextBudget';
 import { pruneFirstModelMessage, pruneUntilFitsCompaction } from './compactionPruner';
 import { estimateTextTokens } from './tokenEstimator';
+import { redactSecretsForModel } from './modelSecretRedaction';
 import type { ToolOutputHandle, ToolOutputStore } from './toolOutputStore';
 import { storeCompactionArchive, storeCompactionArtifact } from './compactionArtifacts';
 import { fingerprintMessages, globalTwoPassCompactionCache } from './twoPassCompaction';
@@ -36,9 +40,26 @@ import type { SessionStateStore } from './sessionState';
 const SUMMARY_RETRY_DELAY_MS = 10 * 60 * 1000;
 const FIRST_PASS_PROMPT = 'Create the first-pass note for this stable earlier prefix. Preserve exact decisions, paths, commands, errors, and unfinished work:\n\n';
 const SUMMARY_PROMPT = 'Summarize this earlier conversation context for the next model turn:\n\n';
+// End with the summarization task so a long transcript cannot leave the last
+// exchange as the apparent instruction. Keep room for reasoning in the cap.
+const SUMMARY_CLOSING = "\n\nEnd of transcript. Write the handoff now in the user's language. Aim for 400 tokens. "
+  + 'Preserve the original task, active constraints, exact identifiers and latest changes. '
+  + 'Merge repeated actions into one line. Omit superseded values, acknowledgements, and completed tool output unless needed to resume.';
 
-function completeSummary(result: { text: string; finishReason: string }): string {
-  return ['length', 'content-filter', 'error'].includes(result.finishReason) ? '' : result.text.trim();
+function completeSummary(result: { text: string; finishReason: string }, source: ModelMessage[]): string {
+  if (['length', 'content-filter', 'error'].includes(result.finishReason)) return '';
+  const summary = result.text.trim();
+  // Some providers return a successful stop after copying the last reply.
+  // Never promote that acknowledgement to the only record of the history.
+  for (let i = source.length - 1; i >= 0; i--) {
+    const message = source[i];
+    if (message.role !== 'assistant') continue;
+    const reply = typeof message.content === 'string' ? message.content
+      : message.content.filter(part => part.type === 'text').map(part => part.text).join('');
+    if (!reply.trim()) continue;
+    return reply.trim().replace(/\s+/g, ' ') === summary.replace(/\s+/g, ' ') ? '' : summary;
+  }
+  return summary;
 }
 
 export interface CompactCattyMessagesInput {
@@ -49,6 +70,8 @@ export interface CompactCattyMessagesInput {
     | 'style' | 'openaiApi'> & { id?: string } | null;
   modelId?: string | null;
   reservedTokens?: () => number;
+  postCompactionInputLimit?: number;
+  previousUserExcerpts?: string[];
   model: Parameters<typeof generateText>[0]['model'];
   abortSignal: AbortSignal;
   trigger?: ContextPrepareTrigger;
@@ -74,6 +97,7 @@ export interface CompactCattyMessagesResult {
   messages: ModelMessage[];
   trace?: CompactionTrace;
   summary?: string;
+  userExcerpts?: string[];
   compactedCount?: number;
   integrityAdjusted?: boolean;
 }
@@ -87,16 +111,14 @@ export function buildCompactionFailureArchiveNotice(
     : undefined;
 }
 
-// Preserve the initial request and the most recent change in the omitted
-// history. Include short instructions verbatim without guessing their intent.
-function historicalUserExcerpts(messages: ModelMessage[], chatSessionId?: string): string | undefined {
+function historicalUserExcerpts(messages: ModelMessage[], previous?: string[]): string[] {
+  const additions: string[] = [];
   for (const message of messages) {
-    const first = extractLatestUserRequest([message], chatSessionId);
-    if (!first) continue;
-    const last = extractLatestUserRequest(messages, chatSessionId);
-    const excerpts = last && first !== last ? [first, last] : [first];
-    return `[Earlier user excerpts for reference only. Later instructions take precedence.]\n${JSON.stringify(excerpts)}`;
+    if (message.role !== 'user') continue;
+    const text = authoredUserText(message) ?? extractLatestUserRequest([message]);
+    if (text) additions.push(redactSecretsForModel(text));
   }
+  return retainUserExcerpts(previous, additions);
 }
 
 export async function compactCattyMessages(
@@ -119,6 +141,7 @@ export async function compactCattyMessages(
   let twoPassCacheHit = false;
   let twoPassPrefixMessages: number | undefined;
   let compactionSummary: string | undefined;
+  let userExcerpts: string[] | undefined;
   let summarySource: ModelMessage[] = [];
   // The diagnostic artifact can evict the archive from a bounded store.
   const getCurrentArchive = () => archiveHandleId && input.chatSessionId
@@ -126,7 +149,7 @@ export async function compactCattyMessages(
     : undefined;
   const reservedTokens = input.reservedTokens?.() ?? 0;
   const trigger = input.trigger ?? (input.force ? 'force' : 'pre-turn');
-  const automatic = !input.force && trigger === 'pre-turn' && input.protectRecentMessages == null;
+  const automatic = trigger !== 'force' && (trigger !== 'pre-turn' || input.protectRecentMessages == null);
   const threshold = computeCompactionThreshold({ contextWindow, maxOutputTokens });
   const messageTokens = (messages: ModelMessage[]) => computeTotalInputTokens({ messages, providerId });
   const checkpointTokens = (summary: string) => messageTokens(buildCompactedMessages({ summary, recentMessages: [] }));
@@ -143,20 +166,20 @@ export async function compactCattyMessages(
   const tokenCount = (text: string) => estimateTextTokens(text, providerId);
   const historyBudget = (prompt: string) => inputBudget - Math.max(
     COMPACTION_PROMPT_RESERVE,
-    tokenCount(CONTEXT_COMPACTION_SYSTEM_PROMPT) + tokenCount(prompt),
+    tokenCount(CONTEXT_COMPACTION_SYSTEM_PROMPT) + tokenCount(prompt) + tokenCount(SUMMARY_CLOSING),
   );
-  const generateSummary = async (prompt: string, history: string) => {
+  const generateSummary = async (prompt: string, history: string, source: ModelMessage[]) => {
     const result = await generateText({
       model: input.model,
       providerOptions,
       instructions: CONTEXT_COMPACTION_SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: prompt + history }],
+      messages: [{ role: 'user', content: prompt + history + SUMMARY_CLOSING }],
       abortSignal: input.abortSignal,
       maxOutputTokens: summaryOutputTokens,
       temperature: 0,
       timeout: buildCattyCompactionTimeout(),
     });
-    return completeSummary(result);
+    return completeSummary(result, source);
   };
   const estimatedInput = computeTotalInputTokens({
     messages: input.messages,
@@ -164,8 +187,11 @@ export async function compactCattyMessages(
     reservedTokens,
   });
   const prewarmThreshold = Math.max(1, threshold - Math.ceil(contextWindow * 0.1));
+  const sessionId = input.chatSessionId ?? input.sessionId;
+  const fallback = input.sessionStateStore?.get(sessionId).compactionFallback;
   if (
     !input.force
+    && !(fallback && Date.now() < fallback.expiresAt)
     && (input.trigger == null || input.trigger === 'pre-turn')
     && estimatedInput >= prewarmThreshold
     && estimatedInput < threshold
@@ -181,7 +207,7 @@ export async function compactCattyMessages(
         if (messageTokens(prefix) <= checkpointTokens('')) return '';
         const history = format(prefix);
         if (tokenCount(history) > historyBudget(FIRST_PASS_PROMPT)) return '';
-        return generateSummary(FIRST_PASS_PROMPT, history);
+        return generateSummary(FIRST_PASS_PROMPT, history, prefix);
       },
     );
   }
@@ -190,7 +216,8 @@ export async function compactCattyMessages(
     // A large pending request alone can put the turn over the threshold.
     // Replacing a tiny prefix with even an empty checkpoint would cost more.
     const priorTokens = messageTokens(messagesToSummarize);
-    if (automatic && priorTokens <= checkpointTokens('')) return '';
+    userExcerpts = historicalUserExcerpts(messagesToSummarize, input.previousUserExcerpts);
+    if (automatic && !input.force && priorTokens <= checkpointTokens(formatUserExcerpts(userExcerpts))) return '';
     summarySource = messagesToSummarize;
     const summarizeTrigger = input.compressForRequestTooLargeRetry ? '413-retry' : trigger;
     input.onCompactionStart?.(summarizeTrigger);
@@ -214,8 +241,9 @@ export async function compactCattyMessages(
     // Count the actual summary text, including any note or omitted requests.
     let formattedHistory = '';
     for (;;) {
-      const omitted = messagesToSummarize.slice(0, messagesToSummarize.length - pruned.length);
-      const excerpts = historicalUserExcerpts(omitted, input.chatSessionId);
+      // A cached first pass may itself have omitted a task or correction.
+      const omitted = messagesToSummarize.slice(0, messagesToSummarize.length - pruned.length + (cached?.prefixLength ?? 0));
+      const excerpts = formatUserExcerpts(historicalUserExcerpts(omitted));
       const history = cached
         ? [
             `[FIRST-PASS NOTE FOR ${cached.prefixLength} EARLIER MESSAGES]\n${cached.note}`,
@@ -258,7 +286,7 @@ export async function compactCattyMessages(
       archiveHandleId = archive.id;
     }
     if (!formattedHistory.trim()) throw new Error('No history fits the summary request.');
-    const summary = await generateSummary(SUMMARY_PROMPT, formattedHistory);
+    const summary = await generateSummary(SUMMARY_PROMPT, formattedHistory, messagesToSummarize);
     if (!summary) throw new Error('Incomplete summary.');
     if (input.toolOutputStore && input.chatSessionId) {
       artifactHandleId = storeCompactionArtifact(
@@ -278,18 +306,26 @@ export async function compactCattyMessages(
       ? `\n\n[${currentArchive.sourceTruncated ? 'Bounded conversation snapshot (source exceeded the local archive cap)' : 'Exact conversation snapshot'} archived locally: handleId=${currentArchive.id}. Use tool_output_read search/range only when the summary lacks a needed exact detail.]`
       : '';
     compactionSummary = `${summary}${archiveNotice}`;
+    const checkpoint = formatCompactionCheckpoint(compactionSummary, userExcerpts);
     // A verbose result must not grow the durable prefix on every turn.
     // Use the same temporary recovery and retry delay as an incomplete result.
-    if (automatic && checkpointTokens(compactionSummary) >= priorTokens) {
+    if (automatic && checkpointTokens(checkpoint) >= priorTokens) {
       throw new Error('The summary does not reduce history.');
     }
-    return compactionSummary;
+    return checkpoint;
   };
 
   const reinjection = {
     ...input.reinjection,
     userGoal: input.reinjection?.userGoal ?? extractLatestUserRequest(input.messages, input.chatSessionId),
   };
+  const taskReference = (excerpts?: string[]) => {
+    if (!excerpts?.length) return;
+    return formatUserExcerpts(excerpts.length > 2 ? [excerpts[0], excerpts[excerpts.length - 1]] : excerpts);
+  };
+  const archiveReference = (archive?: ToolOutputHandle) => archive
+    ? `Conversation archive${archive.sourceTruncated ? ' (bounded)' : ''}: tool_output_read handleId=${archive.id}`
+    : undefined;
   // The fallback has the same prompt, tools and output reserve as the normal
   // request. Otherwise step zero can immediately trim away the recovered task.
   const request: PrepareTurnContextInput = {
@@ -300,51 +336,60 @@ export async function compactCattyMessages(
     providerId,
     contextWindow,
     reservedTokens,
+    postCompactionInputLimit: input.postCompactionInputLimit,
     maxOutputTokens,
     trigger,
     compressForRequestTooLargeRetry: input.compressForRequestTooLargeRetry,
     preserveCurrentUserImagesOnRetry: true,
     maxToolResultChars: input.maxToolResultChars,
     protectRecentMessages: input.protectRecentMessages ?? (trigger === 'force' ? undefined : 'auto'),
+    getTaskReference: () => taskReference(userExcerpts),
+    getArchiveReference: () => archiveReference(getCurrentArchive()),
   };
-  const sessionId = input.chatSessionId ?? input.sessionId;
   const modelKey = JSON.stringify([input.provider?.id, providerId, input.modelId, contextWindow, maxOutputTokens]);
-  const recover = (prefix: ModelMessage[], archive?: ToolOutputHandle, tail?: ModelMessage[]) =>
-    prepareTurnContext({
+  const recover = (prefix: ModelMessage[], archive?: ToolOutputHandle, tail?: ModelMessage[]) => {
+    const previous = previousSummary(prefix);
+    const excerpts = historicalUserExcerpts(prefix, previous ? undefined : input.previousUserExcerpts);
+    return prepareTurnContext({
       ...request,
       force: true,
+      getArchiveReference: () => archiveReference(archive),
+      getTaskReference: () => taskReference(previous
+        ? retainUserExcerpts(input.previousUserExcerpts, excerpts) : excerpts),
       messages: tail ?? input.messages,
       protectRecentMessages: tail?.length ?? request.protectRecentMessages,
       reinjection: {
         ...reinjection,
         sessionScopeSummary: [
           reinjection.sessionScopeSummary,
-          previousSummary(prefix),
-          historicalUserExcerpts(prefix, input.chatSessionId),
+          previous,
+          formatUserExcerpts(excerpts),
           archive && buildCompactionFailureArchiveNotice(archive.id, archive.sourceTruncated),
         ].filter(Boolean).join('\n') || undefined,
       },
     });
-  const fallback = input.sessionStateStore?.get(sessionId).compactionFallback;
+  };
   if (fallback && (trigger === 'pre-turn' || trigger === 'force')) {
     // A failed attempt must not turn into a permanent summary. Rebuild the
     // short request with this turn's goal, permissions and live handles.
     const prefix = input.messages.slice(0, fallback.prefixLength);
-    const archive = input.toolOutputStore?.get(fallback.archiveHandleId, sessionId);
-    if (!input.force && trigger === 'pre-turn' && archive && fallback.modelKey === modelKey
-      && Date.now() < fallback.expiresAt && estimatedInput >= threshold
+    const archive = fallback.archiveHandleId ? input.toolOutputStore?.get(fallback.archiveHandleId, sessionId) : undefined;
+    if (!input.force && trigger === 'pre-turn' && fallback.modelKey === modelKey
+      && Date.now() < fallback.expiresAt
       && input.messages[fallback.prefixLength]?.role === 'user'
       && fingerprintMessages(prefix) === fallback.fingerprint) {
-      const tail = input.messages.slice(fallback.prefixLength);
-      const { messages } = await recover(prefix, archive, tail);
-      // A new large exchange needs a fresh summary, not another silent trim.
-      if (messages.includes(tail[0]) && typeof messages[0]?.content === 'string'
-        && messages[0].content.includes(archive.id)
-        && computeTotalInputTokens({ messages, reservedTokens, providerId }) < threshold) {
-        return { messages };
+      if (estimatedInput >= threshold) {
+        const tail = input.messages.slice(fallback.prefixLength);
+        const recovered = await recover(prefix, archive, tail);
+        // The soft trigger and the lifetime of an archive are independent of
+        // the failed prefix. Only retry early if a new exchange must be removed.
+        if (recovered.trace?.retainedTailCount === tail.length || recovered.messages.includes(tail[0])) {
+          return { messages: recovered.messages };
+        }
       }
+    } else {
+      input.sessionStateStore?.setCompactionFallback(sessionId, undefined);
     }
-    input.sessionStateStore?.setCompactionFallback(sessionId, undefined);
   }
   let prepared: ContextPrepareResult;
   try {
@@ -353,11 +398,6 @@ export async function compactCattyMessages(
       force: input.force,
       reinjection,
       summarize,
-      getArchiveReference: () => {
-        const archive = getCurrentArchive();
-        if (!archive) return undefined;
-        return `Conversation archive${archive.sourceTruncated ? ' (bounded)' : ''}: tool_output_read handleId=${archive.id}`;
-      },
     });
   } catch (err) {
     if (input.abortSignal.aborted) throw err;
@@ -366,13 +406,16 @@ export async function compactCattyMessages(
       err instanceof Error && err.name === 'TimeoutError' ? 'Request timeout' : 'Summary unavailable');
     const archive = getCurrentArchive();
     prepared = await recover(summarySource, archive);
-    if (trigger === 'pre-turn' && archive && input.sessionStateStore) {
-      // Use the actual retained turn after tool repair and budget fitting.
+    if (trigger === 'pre-turn' && input.sessionStateStore) {
+      // Attachment fitting can clone the retained user message. Use the
+      // original coordinate when tool integrity repair did not change it.
       const retained = new Set(prepared.messages);
-      const prefixLength = input.messages.findIndex(m => m.role === 'user' && retained.has(m));
-      if (prefixLength > 0) {
+      const prefixLength = !prepared.integrityAdjusted && prepared.trace?.retainedTailCount
+        ? input.messages.length - prepared.trace.retainedTailCount
+        : input.messages.findIndex(m => m.role === 'user' && retained.has(m));
+      if (prefixLength > 0 && input.messages[prefixLength]?.role === 'user') {
         input.sessionStateStore.setCompactionFallback(sessionId, {
-          modelKey, archiveHandleId: archive.id, expiresAt: Date.now() + SUMMARY_RETRY_DELAY_MS,
+          modelKey, archiveHandleId: archive?.id, expiresAt: Date.now() + SUMMARY_RETRY_DELAY_MS,
           prefixLength, fingerprint: fingerprintMessages(input.messages.slice(0, prefixLength)),
         });
       }
@@ -391,6 +434,7 @@ export async function compactCattyMessages(
     messages: prepared.messages,
     trace,
     summary: trace?.didLlmSummarize ? compactionSummary : undefined,
+    userExcerpts: trace?.didLlmSummarize ? userExcerpts : undefined,
     compactedCount: prepared.compactedCount,
     integrityAdjusted: prepared.integrityAdjusted,
   };

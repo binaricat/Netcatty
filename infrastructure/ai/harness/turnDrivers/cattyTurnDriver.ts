@@ -118,7 +118,7 @@ function alignCompaction(
   compaction: AISessionContextCompaction,
 ): AISessionContextCompaction | undefined {
   if (latest === session) return compaction;
-  if (session.contextCompaction?.summary !== latest.contextCompaction?.summary
+  if ((session.contextCompaction?.summary ?? '') !== (latest.contextCompaction?.summary ?? '')
     || session.historyReset?.id !== latest.historyReset?.id) return;
   const history = session.messages;
   const last = latest.messages.findIndex(m => m.id === history.at(-1)?.id);
@@ -129,13 +129,14 @@ function alignCompaction(
   for (const [i, message] of history.entries()) {
     if (dropped > 0 && message.role !== 'system') {
       if (i < compaction.compactedMessageCount) count--;
+      else if (message.role === 'user') return; // The newer history limit retained an uncovered request.
       dropped--;
       continue;
     }
     const next = latest.messages[index++];
     if (message.id !== next?.id || message.updatedAt !== next.updatedAt || message.content !== next.content) return;
   }
-  return { summary: compaction.summary, compactedMessageCount: count };
+  return { ...compaction, compactedMessageCount: count };
 }
 
 export class CattyTurnDriver implements TurnDriver {
@@ -481,6 +482,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       if (aligned) ui.persistContextCompaction(sessionId, aligned);
     };
     let historySource = currentSession;
+    let userExcerpts = currentSession?.contextCompaction?.userExcerpts;
     // SDK pruning can clone an assistant message when filtering reasoning.
     // A symbol survives object spread without entering the serialized prompt.
     const historyIndex = Symbol('historyIndex');
@@ -489,6 +491,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         session?.messages ?? [], includeCurrent, session?.contextCompaction, sdkUiEndIndices, !includeCurrent,
       );
       historySource = session;
+      userExcerpts = session?.contextCompaction?.userExcerpts;
       messages.forEach((message, index) => Object.assign(message, { [historyIndex]: index }));
       return messages;
     };
@@ -505,6 +508,10 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         chatSessionId: sessionId,
         provider: context.activeProvider,
         modelId: activeModelId || context.activeProvider?.defaultModel,
+        previousUserExcerpts: userExcerpts,
+        // Match step zero's available message space, even when the soft
+        // threshold discounts an unusually large tool catalog.
+        postCompactionInputLimit: stepBudget.inputTokenLimit - stepBudget.reservedTokens + fixedHistoryReserve,
         reservedTokens: () => fixedHistoryReserve + continuationTokens(
           collectOpenAIChatAssistantFieldsForMessages(messages, openAIChatAssistantFieldsByMessage),
         ),
@@ -547,6 +554,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             : undefined,
         },
       });
+      if (result.summary) userExcerpts = result.userExcerpts;
       if (trigger !== 'force' && result.summary && result.compactedCount && historySource) {
         // Only advance through a prefix that still maps to the original UI
         // transcript. Tool steps can prune or replace earlier SDK messages.
@@ -560,7 +568,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             integrityAdjusted: result.integrityAdjusted,
           });
           if (compactedMessageCount != null && compactedMessageCount > (historySource.contextCompaction?.compactedMessageCount ?? 0)) {
-            persistSummary({ summary: result.summary, compactedMessageCount }, historySource);
+            persistSummary({ summary: result.summary, userExcerpts, compactedMessageCount }, historySource);
           }
         }
       }
@@ -617,6 +625,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       if (compacted.summary) {
         const nextCompaction = {
           summary: compacted.summary,
+          userExcerpts: compacted.userExcerpts,
           compactedMessageCount,
         };
         persistSummary(nextCompaction);

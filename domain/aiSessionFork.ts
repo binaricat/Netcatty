@@ -1,5 +1,6 @@
 import type { ChatMessageAttachment } from '../infrastructure/ai/types';
 import type { ProviderContinuation } from '../infrastructure/ai/providerContinuation';
+import { retainUserExcerpts } from './aiTaskHistory';
 
 /**
  * Pure planning logic for "Fork from here": copy an AI chat session up to a
@@ -59,6 +60,7 @@ export type ForkPlan<M extends ForkMessageLike = ForkMessage> =
 
 export type ForkContextCompaction = {
   summary: string;
+  userExcerpts?: string[];
   compactedMessageCount: number;
 };
 
@@ -252,6 +254,8 @@ export function planSessionFork<M extends ForkMessageLike>(
     }
     nextCompaction = {
       summary: stripSourceOutputHandles(compaction.summary),
+      ...(Array.isArray(compaction.userExcerpts)
+        ? { userExcerpts: retainUserExcerpts(compaction.userExcerpts, []).map(stripSourceOutputHandles) } : {}),
       compactedMessageCount: compaction.compactedMessageCount,
     };
   }

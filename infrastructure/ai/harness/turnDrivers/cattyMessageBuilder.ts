@@ -6,7 +6,7 @@ import type {
   ToolResult,
 } from '../../types';
 import { buildTerminalWriteFingerprint } from '../toolResultDedup';
-import { authoredUserMessage, buildCompactedMessages } from '../../contextCompaction';
+import { authoredUserMessage, buildCompactedMessages, formatCompactionCheckpoint } from '../../contextCompaction';
 import { compressMessagesForRequestTooLargeRetry } from '../../requestPayloadCompression';
 import { estimateModelMessagesTokens } from '../tokenEstimator';
 import {
@@ -294,11 +294,13 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
   // binding / #4073) — skip those signatures while leaving unsigned reasoning
   // intact. DeepSeek Anthropic-compat forbids wholesale removal, so callers
   // pass allowStripAnthropicSignedThinking=false for that provider.
-  const skipSignedAnthropicReasoning = Boolean(contextCompaction?.summary)
-    && allowStripAnthropicSignedThinking;
+  const checkpoint = contextCompaction
+    ? formatCompactionCheckpoint(contextCompaction.summary, contextCompaction.userExcerpts)
+    : '';
+  const skipSignedAnthropicReasoning = Boolean(checkpoint) && allowStripAnthropicSignedThinking;
 
-  if (contextCompaction?.summary) {
-    for (const message of buildCompactedMessages({ summary: contextCompaction.summary, recentMessages: [] })) {
+  if (checkpoint) {
+    for (const message of buildCompactedMessages({ summary: checkpoint, recentMessages: [] })) {
       pushSdkMessage(message, compactedMessageCount);
     }
   }
@@ -317,14 +319,14 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
     const uiEndIndex = uiIndex + 1;
     const currentMessageFollowsToolResult = previousHistoryMessageWasToolResult;
     if (uiIndex === replayIndex) {
-      pushSdkMessage(authoredUserMessage(buildCurrentUserMessage(input)), uiEndIndex);
+      pushSdkMessage(authoredUserMessage(buildCurrentUserMessage(input), input.trimmed), uiEndIndex);
     } else if (m.role === 'user') {
       const messageAttachments = m.attachments ?? m.images;
       const boundedContent = fitLargeUserInputForModel(m.content, chatSessionId, toolOutputStore, input.currentInputBudget);
       pushSdkMessage(authoredUserMessage({
         role: 'user',
         content: buildHistoricalUserReplayContent(boundedContent, messageAttachments ?? []),
-      }), uiEndIndex);
+      }, m.content), uiEndIndex);
     } else if (m.role === 'assistant') {
       const activeContinuation = isProviderContinuationForSource(
         m.providerContinuation,
@@ -485,7 +487,7 @@ export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelM
   }
 
   if (includeCurrentUserMessage) {
-    pushSdkMessage(authoredUserMessage(buildCurrentUserMessage(input)), undefined);
+    pushSdkMessage(authoredUserMessage(buildCurrentUserMessage(input), input.trimmed), undefined);
   }
 
   for (const [message, fields] of nextFieldsByMessage.entries()) {
