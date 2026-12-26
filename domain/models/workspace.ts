@@ -30,6 +30,8 @@ export interface Workspace {
   title: string;
   root: WorkspaceNode;
   viewMode?: WorkspaceViewMode; // 'split' = tiled view (default), 'focus' = left list + single terminal
+  /** A visual group only; each terminal retains its own AI scope. */
+  layoutOnly?: true;
   focusedSessionId?: string; // Which session is focused when in focus mode
   focusSessionOrder?: string[]; // User-defined session order for the focus-mode sidebar
   snippetId?: string; // If this workspace was created from running a snippet

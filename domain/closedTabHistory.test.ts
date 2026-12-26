@@ -414,6 +414,7 @@ test("materializeClosedTabEntry mints fresh ids, reconnects immediately, and ref
   const ws: Workspace = {
     id: "ws-old",
     title: "Dual",
+    layoutOnly: true,
     viewMode: "split",
     focusedSessionId: "s2",
     focusSessionOrder: ["s1", "s2"],
@@ -445,6 +446,7 @@ test("materializeClosedTabEntry mints fresh ids, reconnects immediately, and ref
   assert.notEqual(reopenedWs.workspace.id, "ws-old");
   assert.equal(reopenedWs.tabId, reopenedWs.workspace.id);
   assert.equal(reopenedWs.workspace.title, "Dual");
+  assert.equal(reopenedWs.workspace.layoutOnly, true);
   assert.equal(reopenedWs.workspace.viewMode, "split");
   assert.equal(reopenedWs.sessions.length, 2);
   assert.ok(reopenedWs.sessions.every((s) => s.workspaceId === reopenedWs.workspace.id));
