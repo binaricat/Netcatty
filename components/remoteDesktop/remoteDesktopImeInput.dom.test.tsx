@@ -575,6 +575,10 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
         await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
           bubbles: true, buttons: 0, clientX: 70, clientY: 70,
         }));
+        // Finish this move before the next scenario resets the shared input log.
+        await runWithAct(() => new Promise<void>((resolve) => {
+          env.window.requestAnimationFrame(() => resolve());
+        }));
         assert.equal(inputLog[0], 'sync', 'clean mousemove after Shift release should flush deferred sync');
       }
     });
@@ -632,6 +636,10 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
       assert.equal(inputLog.includes('sync'), false);
       await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', {
         bubbles: true, buttons: 0, clientX: 120, clientY: 120, modifierNumLock: true,
+      }));
+      // Finish this move before the next scenario resets the shared input log.
+      await runWithAct(() => new Promise<void>((resolve) => {
+        env.window.requestAnimationFrame(() => resolve());
       }));
       assert.equal(inputLog.filter((item) => item === 'sync').length, 1);
     });
