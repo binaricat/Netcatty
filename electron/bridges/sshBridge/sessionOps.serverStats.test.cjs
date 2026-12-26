@@ -1501,7 +1501,7 @@ test("zmodem remote exec helpers do nothing on single-channel SSH", async () => 
 });
 
 
-test("real macOS stats shell parses the root disk without broken awk escaping", async () => {
+test("real macOS stats shell parses root disk usage and load averages", async () => {
   const sessions = new Map([["mac", { type: "ssh", conn: {
     exec(command, cb) {
       const script = [
@@ -1523,6 +1523,7 @@ test("real macOS stats shell parses the root disk without broken awk escaping", 
   } }]]);
   const result = await makeSessionOps(sessions).getServerStats({ sender: {} }, { sessionId: "mac" });
   assert.equal(result.success, true);
+  assert.deepEqual(result.stats.loadAverage, [1, 0.5, 0.2]);
   assert.equal(result.stats.disks[0].mountPoint, "/");
   assert.equal(result.stats.disks[0].capacityKey, "apfs:/dev/disk3");
   assert.equal(result.stats.disks[0].available, 0.476837);
