@@ -148,6 +148,9 @@ export function buildUndoLastTurnBranch(
       ? {}
       : { title: 'New Chat', userTitleUpdatedAt: undefined }),
     externalSessionId: undefined,
+    // Undo creates an independent branch with truncated turns; do not inherit
+    // the original session's saved handoff summary or linked Vault note ID.
+    handoffSummary: undefined,
     createdAt: options.now,
     updatedAt: options.now,
   };

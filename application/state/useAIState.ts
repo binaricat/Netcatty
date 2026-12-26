@@ -17,6 +17,7 @@ import {
 import type {
   AIDraft,
   AISessionContextCompaction,
+  AISessionHandoffSummary,
   AISession,
   HostAIPermission,
   ChatMessage,
@@ -838,6 +839,7 @@ export function useAIState(options?: UseAIStateOptions) {
     agentId?: string,
     workspaceNameSnapshot?: string,
     scopeLabel?: string,
+    handoffFrom?: { sessionId: string; title?: string },
   ): AISession => {
     const now = Date.now();
     const session: AISession = {
@@ -849,6 +851,12 @@ export function useAIState(options?: UseAIStateOptions) {
       ...(scopeLabel ? { scopeLabel } : {}),
       ...(scope.type === 'workspace' && workspaceNameSnapshot
         ? { workspaceNameSnapshot }
+        : {}),
+      ...(handoffFrom?.sessionId
+        ? {
+            handoffFromSessionId: handoffFrom.sessionId,
+            ...(handoffFrom.title ? { handoffFromSessionTitle: handoffFrom.title } : {}),
+          }
         : {}),
       messages: [],
       createdAt: now,
@@ -1477,6 +1485,19 @@ export function useAIState(options?: UseAIStateOptions) {
     });
   }, [mutateSessions, persistSessions]);
 
+  const updateSessionHandoffSummary = useCallback((
+    sessionId: string,
+    handoffSummary: AISessionHandoffSummary,
+  ) => {
+    mutateSessions(prev => {
+      const next = prev.map(s => s.id === sessionId
+        ? { ...s, handoffSummary, updatedAt: Date.now() }
+        : s);
+      persistSessions(next);
+      return next;
+    });
+  }, [mutateSessions, persistSessions]);
+
   const ensureDraftForScope = useCallback((scopeKey: string, agentId: string): void => {
     const prev = latestAIDraftsByScopeSnapshot;
     const next = ensureDraftForScopeState(prev, scopeKey, agentId);
@@ -1842,6 +1863,7 @@ export function useAIState(options?: UseAIStateOptions) {
     updateLastMessage,
     updateMessageById,
     persistContextCompaction,
+    updateSessionHandoffSummary,
     cleanupOrphanedSessions,
     seedWorkspaceActiveSessionFromMembers,
     handoffDissolvedWorkspaceScope,
@@ -1915,6 +1937,7 @@ export function useAIState(options?: UseAIStateOptions) {
     updateLastMessage,
     updateMessageById,
     persistContextCompaction,
+    updateSessionHandoffSummary,
     cleanupOrphanedSessions,
     seedWorkspaceActiveSessionFromMembers,
     handoffDissolvedWorkspaceScope,

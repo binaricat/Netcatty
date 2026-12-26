@@ -33,6 +33,7 @@ import {
   filterQuickMessages,
   filterSystemSlashCommands,
   filterUserSkillsForSlash,
+  getHandoffSlashCommandArg,
   getRebindSlashCommandArg,
   getRenameSlashCommandTitle,
   getSlashCommandItemKey,
@@ -219,6 +220,8 @@ interface ChatInputProps {
   onCompact?: () => void;
   /** When false, hide/ignore `/compact` so the composer is not cleared as a silent no-op. */
   canCompact?: boolean;
+  onHandoff?: (mode?: 'new-chat' | 'save-note') => void;
+  canHandoff?: boolean;
   contextUsage?: AgentContextUsage | null;
   onSteer?: () => void;
   onStop?: () => void;
@@ -316,6 +319,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
   onSend,
   onCompact,
   canCompact = false,
+  onHandoff,
+  canHandoff = false,
   contextUsage,
   onSteer,
   onStop,
@@ -736,9 +741,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
   const availableSystemCommands = useMemo(
     () => SYSTEM_BUILTIN_SLASH_COMMANDS.filter((command) => (
-      command.slug !== 'compact' || canCompact
+      (command.slug !== 'compact' || canCompact)
+      && (command.slug !== 'handoff' || canHandoff)
     )),
-    [canCompact],
+    [canCompact, canHandoff],
   );
 
   const filteredSystemCommands = useMemo(
@@ -757,8 +763,14 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
   const slashCommandItems = useMemo(
     () => buildSlashCommandItems(quickMessages, userSkillOptions, slashQuery, true)
-      .filter((item) => item.kind !== 'system' || item.command.slug !== 'compact' || canCompact),
-    [quickMessages, userSkillOptions, slashQuery, canCompact],
+      .filter((item) => (
+        item.kind !== 'system'
+        || (
+          (item.command.slug !== 'compact' || canCompact)
+          && (item.command.slug !== 'handoff' || canHandoff)
+        )
+      )),
+    [quickMessages, userSkillOptions, slashQuery, canCompact, canHandoff],
   );
 
   const isSlashCatalogEmpty = quickMessages.length === 0 && userSkills.length === 0 && filteredSystemCommands.length === 0;
@@ -813,6 +825,18 @@ const ChatInput: React.FC<ChatInputProps> = ({
         }
         onCompact?.();
       }
+      if (command === 'handoff') {
+        if (!canHandoff) {
+          closeAllMenus();
+          return;
+        }
+        // Clear the slash query before invoking handoff so concurrent-edit
+        // detection captures the post-clear composer state.
+        commitComposerText('');
+        closeAllMenus();
+        onHandoff?.('new-chat');
+        return;
+      }
       if (command === 'stop') onStop?.();
       if (command === 'chats') onListChats?.();
       if (command === 'rebind') {
@@ -837,7 +861,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
     insertUserSkillToken(item.skill);
-  }, [canCompact, closeAllMenus, commitComposerText, insertQuickMessage, insertUserSkillToken, onCompact, onListChats, onStop, readComposerText, slashRange]);
+  }, [canCompact, canHandoff, closeAllMenus, commitComposerText, insertQuickMessage, insertUserSkillToken, onCompact, onHandoff, onListChats, onStop, readComposerText, slashRange]);
 
   // Reset active highlight when a menu opens or when the *identity* of the
   // visible items changes. Watching only `.length` misses cases where the
@@ -1035,6 +1059,13 @@ const ChatInput: React.FC<ChatInputProps> = ({
           commitComposerText('');
           return;
         }
+        if (systemCommand === 'handoff') {
+          if (!canHandoff) return;
+          const arg = getHandoffSlashCommandArg(submittedText);
+          commitComposerText('');
+          onHandoff?.(arg === 'save' || arg === 'note' ? 'save-note' : 'new-chat');
+          return;
+        }
         if (systemCommand === 'stop') {
           onStop?.();
           commitComposerText('');
@@ -1065,7 +1096,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
       // abort; the parent clears value only after the user message is accepted.
       onSend();
     },
-    [canCompact, canSteer, commitComposerText, isStreaming, onCompact, onListChats, onRebindChat, onRenameSession, onSend, onSteer, onStop, readComposerText],
+    [canCompact, canHandoff, canSteer, commitComposerText, isStreaming, onCompact, onHandoff, onListChats, onRebindChat, onRenameSession, onSend, onSteer, onStop, readComposerText],
   );
 
   const status: PromptInputStatus = isStreaming ? 'streaming' : 'idle';
@@ -2018,6 +2049,8 @@ function chatInputPropsAreEqual(prev: ChatInputProps, next: ChatInputProps): boo
     && prev.onSend === next.onSend
     && prev.onCompact === next.onCompact
     && prev.canCompact === next.canCompact
+    && prev.onHandoff === next.onHandoff
+    && prev.canHandoff === next.canHandoff
     && contextUsageEqual(prev.contextUsage, next.contextUsage)
     && prev.onSteer === next.onSteer
     && prev.onStop === next.onStop

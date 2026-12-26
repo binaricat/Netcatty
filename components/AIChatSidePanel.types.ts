@@ -40,7 +40,13 @@ export interface AIChatSidePanelProps {
   clearDraftForScope: (scopeKey: string) => void;
   addDraftFiles: (scopeKey: string, fallbackAgentId: string, inputFiles: File[]) => Promise<ConvertFilesResult>;
   removeDraftFile: (scopeKey: string, fallbackAgentId: string, fileId: string) => void;
-  createSession: (scope: AISessionScope, agentId?: string, workspaceNameSnapshot?: string, scopeLabel?: string) => AISession;
+  createSession: (
+    scope: AISessionScope,
+    agentId?: string,
+    workspaceNameSnapshot?: string,
+    scopeLabel?: string,
+    handoffFrom?: { sessionId: string; title?: string },
+  ) => AISession;
   /** Non-destructively branch before the last user turn; returns the branch id + restored composer content. */
   undoLastTurnInSession?: (
     sessionId: string,
@@ -73,6 +79,10 @@ export interface AIChatSidePanelProps {
   persistContextCompaction: (
     sessionId: string,
     compaction: import('../infrastructure/ai/types').AISessionContextCompaction,
+  ) => void;
+  updateSessionHandoffSummary?: (
+    sessionId: string,
+    summary: import('../infrastructure/ai/types').AISessionHandoffSummary,
   ) => void;
   forkSessionFromMessage?: (
     sessionId: string,

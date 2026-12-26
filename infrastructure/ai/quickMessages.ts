@@ -17,7 +17,7 @@ export interface UserSkillSlashOption {
   description: string;
 }
 
-export type SystemSlashCommandSlug = 'stop' | 'compact' | 'rename' | 'chats' | 'rebind';
+export type SystemSlashCommandSlug = 'stop' | 'compact' | 'handoff' | 'rename' | 'chats' | 'rebind';
 
 export interface SystemSlashCommand {
   slug: SystemSlashCommandSlug;
@@ -123,6 +123,7 @@ export function filterUserSkillsForSlash(
 
 export const SYSTEM_BUILTIN_SLASH_COMMANDS: SystemSlashCommand[] = [
   { slug: 'compact', name: 'Compact context', descriptionKey: 'ai.chat.slashCompactDesc' },
+  { slug: 'handoff', name: 'Handoff to new chat', descriptionKey: 'ai.chat.slashHandoffDesc' },
   { slug: 'stop', name: 'Stop', descriptionKey: 'ai.chat.slashStopDesc' },
   { slug: 'rename', name: 'Rename chat', descriptionKey: 'ai.chat.slashRenameDesc' },
   { slug: 'chats', name: 'List chats', descriptionKey: 'ai.chat.slashChatsDesc' },
@@ -200,10 +201,18 @@ export function getSystemSlashCommand(input: string): SystemSlashCommandSlug | n
   const trimmed = input.trim().toLowerCase();
   if (/^\/stop(?:\s|$)/.test(trimmed)) return 'stop';
   if (trimmed === '/compact') return 'compact';
+  if (/^\/handoff(?:\s|$)/.test(trimmed)) return 'handoff';
   if (/^\/rename(?:\s|$)/.test(trimmed)) return 'rename';
   if (trimmed === '/chats') return 'chats';
   if (/^\/rebind(?:\s|$)/.test(trimmed)) return 'rebind';
   return null;
+}
+
+/**
+ * Extracts the optional mode argument from `/handoff [save]`.
+ */
+export function getHandoffSlashCommandArg(input: string): string {
+  return input.trim().replace(/^\/handoff\s*/i, '').trim().toLowerCase();
 }
 
 /**

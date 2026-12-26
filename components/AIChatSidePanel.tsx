@@ -61,6 +61,7 @@ import { MAX_AI_CHAT_ATTACHMENT_BYTES } from '../application/state/useFileUpload
 import { latestAIActiveSessionMapSnapshot, latestAISessionsSnapshot } from '../application/state/aiStateSnapshots';
 import { recordTitleDiagnostic, titleRegenerationStore } from '../application/state/titleRegenerationFeedback';
 import { sanitizeContextWindow } from '../infrastructure/ai/contextCompaction';
+import { useSessionHandoff, type HandoffExecutionOutcome } from '../application/state/useSessionHandoff';
 import {
   buildPromptWithTerminalSelectionAttachments,
   isInlineTextAttachment,
@@ -313,6 +314,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   updateLastMessage,
   updateMessageById,
   persistContextCompaction,
+  updateSessionHandoffSummary,
   forkSessionFromMessage,
   providers,
   activeProviderId,
@@ -364,7 +366,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   onClosePanel,
   borderlessChrome = false,
 }) => {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const scopeKey = `${scopeType}:${scopeTargetId ?? ''}`;
 
   const [showHistory, setShowHistory] = useState(false);
@@ -1900,7 +1902,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       let currentSession = currentSessionView ?? null;
       if (isDraftMode) {
         const scope: AISessionScope = { type: scopeType, targetId: scopeTargetId, hostIds: scopeHostIds };
-        const createdSession = createSession(scope, sendAgentId, scopeLabel, scopeLabel);
+        const handoffFrom = draft?.handoffFromSessionId
+          ? { sessionId: draft.handoffFromSessionId, title: draft.handoffFromSessionTitle }
+          : undefined;
+        const createdSession = createSession(scope, sendAgentId, scopeLabel, scopeLabel, handoffFrom);
         sessionId = createdSession.id;
         currentSession = createdSession;
         if (useDraftAttachments) clearScopeDraft({ keepPendingText: keepPendingAfterSend() });
@@ -2151,6 +2156,91 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     terminalSessions,
     webSearchConfig,
   ]);
+
+  const applyHandoffDraft = useCallback((draft: AIDraft) => {
+    clearScopeDraft();
+    pendingComposerTextRef.current = draft.text;
+    currentDraftRef.current = draft;
+    updateScopeDraft(draft.agentId, () => draft);
+    showScopeDraftView();
+    setShowHistory(false);
+    setComposerValueRevision((rev) => rev + 1);
+  }, [clearScopeDraft, showScopeDraftView, updateScopeDraft]);
+
+  const handleHandoffOutcome = useCallback((outcome: HandoffExecutionOutcome) => {
+    if (outcome.status === 'note-unavailable') {
+      toast.warning(t('ai.chat.handoffNoteUnavailable'));
+      return;
+    }
+    if (outcome.status === 'note-write-failed') {
+      toast.error(t('ai.chat.handoffNoteSaveFailed'));
+      return;
+    }
+    if (outcome.status === 'note-saved') {
+      toast.success(
+        t('ai.chat.handoffNoteSaved').replace('{title}', outcome.noteTitle || t('ai.chat.untitled')),
+      );
+      return;
+    }
+    if (outcome.status === 'preserved-composer') {
+      toast.info(t('ai.chat.handoffPreservedComposer'));
+      return;
+    }
+    if (outcome.status === 'draft-ready') {
+      toast.success(
+        outcome.source === 'llm'
+          ? t('ai.chat.handoffReadyLlm')
+          : t('ai.chat.handoffReadyLocal'),
+      );
+    }
+  }, [t]);
+
+  const handleHandoffError = useCallback(() => {
+    toast.error(t('ai.chat.handoffFailed'));
+  }, [t]);
+
+  const getHandoffComposerText = useCallback(
+    () => pendingComposerTextRef.current ?? currentDraftRef.current?.text ?? '',
+    [],
+  );
+
+  const getHandoffComposerDraftTokens = useCallback(
+    () => {
+      const draft = currentDraftRef.current;
+      const attachments = (draft?.attachments ?? []).map(
+        (file) => `att:${file.id}:${file.vaultNoteId ?? ''}:${file.filename}`,
+      );
+      const skills = (draft?.selectedUserSkillSlugs ?? []).map((slug) => `skill:${slug}`);
+      return [...attachments, ...skills];
+    },
+    [],
+  );
+
+  const { isGeneratingHandoff, handleHandoff } = useSessionHandoff({
+    activeSessionRef,
+    sendEpochRef,
+    getComposerText: getHandoffComposerText,
+    getComposerDraftTokens: getHandoffComposerDraftTokens,
+    currentAgentId,
+    effectiveActiveProvider,
+    effectiveActiveModelId,
+    providers,
+    resolvedLocale,
+    isStreaming,
+    isSending,
+    updateSessionHandoffSummary,
+    applyHandoffDraft,
+    onOutcome: handleHandoffOutcome,
+    onError: handleHandoffError,
+  });
+
+  const canHandoff = Boolean(
+    activeSession
+    && activeSession.messages.length > 0
+    && !isStreaming
+    && !isSending
+    && !isGeneratingHandoff,
+  );
 
   const handleSteer = useCallback(async () => {
     const sessionId = activeSessionRef.current?.id;
@@ -2642,6 +2732,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         handleSendQuickPrompt={handleSendQuickPrompt}
         onSendWithGrokMode={getExternalAgentSdkBackend(currentAgentConfig ?? undefined) === 'grok' && currentAgentConfig?.grokRuntime !== 'streaming-json' ? handleSendWithGrokMode : undefined}
         handleCompact={handleCompact}
+        handleHandoff={handleHandoff}
+        canHandoff={canHandoff}
+        isGeneratingHandoff={isGeneratingHandoff}
         onRenameSession={handleRenameSession}
         onRenameActiveChat={handleRenameSlashCommand}
         onListChats={handleListChats}
@@ -2759,6 +2852,7 @@ const AI_CHAT_SIDE_PANEL_AI_STATE_KEYS = [
   'updateLastMessage',
   'updateMessageById',
   'persistContextCompaction',
+  'updateSessionHandoffSummary',
   'forkSessionFromMessage',
   'providers',
   'activeProviderId',

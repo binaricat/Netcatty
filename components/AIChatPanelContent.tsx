@@ -1,5 +1,5 @@
 import React, { useState, type Dispatch, type SetStateAction } from 'react';
-import { History, Plus, Sparkles, Undo2, Wrench, X } from 'lucide-react';
+import { ArrowRightLeft, BookOpen, History, Plus, Sparkles, Undo2, Wrench, X } from 'lucide-react';
 import type { AIPermissionMode, AISession, ChatMessage, DiscoveredAgent, ExternalAgentConfig, AgentModelPreset, ProviderConfig, UploadedFile } from '../infrastructure/ai/types';
 import type {
   PluginAISidebarPrompt,
@@ -14,6 +14,7 @@ import AgentSelector from './ai/AgentSelector';
 import ChatInput from './ai/ChatInput';
 import ChatMessageList from './ai/ChatMessageList';
 import ConversationExport from './ai/ConversationExport';
+import SessionHandoffMenu from './ai/SessionHandoffMenu';
 import { SessionHistoryDrawer, formatRelativeTime } from './AIChatSessionHistoryDrawer';
 import { cn } from '../lib/utils';
 import { TERMINAL_SIDE_PANEL_INNER_HEADER_CLASS } from './terminalLayer/terminalSidePanelChrome';
@@ -65,6 +66,9 @@ interface AIChatPanelContentProps {
   onSendWithGrokMode?: (text: string) => void;
   handleSendQuickPrompt?: (promptText: string) => void;
   handleCompact: () => void;
+  handleHandoff?: (mode?: 'new-chat' | 'save-note') => void;
+  canHandoff?: boolean;
+  isGeneratingHandoff?: boolean;
   /** Rename a chat by id (history drawer edit affordance). Panel action, never agent content. */
   onRenameSession?: (sessionId: string, title: string) => void;
   /** `/rename <title>` for the current chat. Panel action, never agent content. */
@@ -180,6 +184,9 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   handleSendQuickPrompt,
   onSendWithGrokMode,
   handleCompact,
+  handleHandoff,
+  canHandoff = false,
+  isGeneratingHandoff = false,
   onRenameSession,
   onRenameActiveChat,
   onListChats,
@@ -325,6 +332,17 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                   <TooltipContent>{t('ai.chat.undoLastTurn')}</TooltipContent>
                 </Tooltip>
               )}
+              {handleHandoff && (
+                <SessionHandoffMenu
+                  session={activeSession}
+                  busy={isGeneratingHandoff}
+                  disabled={sending || isStreaming}
+                  onHandoffToNewChat={() => handleHandoff('new-chat')}
+                  onSaveHandoffNote={() => handleHandoff('save-note')}
+                  onOpenVaultNote={onOpenVaultNote}
+                  className="h-6 w-6 rounded-md text-muted-foreground/62 hover:bg-white/[0.05] hover:text-foreground [&_svg]:size-3"
+                />
+              )}
               <ConversationExport
                 session={activeSession}
                 onExport={handleExport}
@@ -377,6 +395,49 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
             </div>
           </div>
         </React.Profiler>
+      )}
+
+      {/* ── Handoff association strip ── */}
+      {!parked && !showHistory && activeSession && (activeSession.handoffFromSessionId || (activeSession.handoffSummary?.noteId && onOpenVaultNote)) && (
+        <div
+          data-section="ai-handoff-links-strip"
+          className="shrink-0 flex flex-wrap items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-[11px] text-muted-foreground/75"
+        >
+          {activeSession.handoffFromSessionId && (() => {
+            const sourceExists = historySessions.some((s) => s.id === activeSession.handoffFromSessionId);
+            const sourceLabel = historySessions.find((s) => s.id === activeSession.handoffFromSessionId)?.title
+              || activeSession.handoffFromSessionTitle
+              || t('ai.chat.untitled');
+            return (
+              <button
+                type="button"
+                disabled={!sourceExists || sending}
+                onClick={() => {
+                  if (activeSession.handoffFromSessionId) {
+                    handleSelectSession(activeSession.handoffFromSessionId);
+                  }
+                }}
+                className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/40 px-2 py-0.5 hover:bg-muted/70 hover:text-foreground transition-colors cursor-pointer disabled:cursor-default disabled:opacity-65"
+                title={sourceLabel}
+              >
+                <ArrowRightLeft size={10} className="shrink-0 text-primary/75" />
+                <span className="truncate">
+                  {t('ai.chat.handoffFromLabel').replace('{title}', sourceLabel)}
+                </span>
+              </button>
+            );
+          })()}
+          {activeSession.handoffSummary?.noteId && onOpenVaultNote && (
+            <button
+              type="button"
+              onClick={() => onOpenVaultNote(activeSession.handoffSummary!.noteId!)}
+              className="inline-flex items-center gap-1 rounded-md bg-muted/40 px-2 py-0.5 hover:bg-muted/70 hover:text-foreground transition-colors cursor-pointer"
+            >
+              <BookOpen size={10} className="shrink-0 text-primary/75" />
+              <span>{t('ai.chat.handoffOpenNote')}</span>
+            </button>
+          )}
+        </div>
       )}
 
       {/* ── Borderless Plugin Context Strip ── */}
@@ -582,6 +643,8 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                   onSendQuickPrompt={handleSendQuickPrompt}
                   onSendWithGrokMode={onSendWithGrokMode}
                   onCompact={handleCompact}
+                  onHandoff={handleHandoff}
+                  canHandoff={canHandoff}
                   onRenameSession={onRenameActiveChat}
                   onListChats={onListChats}
                   onRebindChat={onRebindChat}
