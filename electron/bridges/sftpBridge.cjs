@@ -1616,6 +1616,8 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
       : planRemoteUploadReplace(client, encodedPath, remotePath, signal)
   ));
   const fastPutOptions = { ...options };
+  const statUpload = options.statUpload ?? ((path) => client.stat?.(path));
+  delete fastPutOptions.statUpload;
   delete fastPutOptions.expectedSize;
   delete fastPutOptions.encoding;
   delete fastPutOptions.uploadFile;
@@ -1678,7 +1680,7 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
     if (Number.isFinite(expectedSize) && expectedSize >= 0 && !(scpMode && plan.writeInPlace)) {
       const st = scpMode
         ? await getScpBackendForClient(client).stat(remotePath, { encoding })
-        : typeof client.stat === "function" ? await client.stat(encodedPath) : null;
+        : await statUpload(encodedPath);
       const size = Number(st?.size);
       if (Number.isFinite(size) && size !== expectedSize) {
         throw new Error(
@@ -1739,7 +1741,7 @@ async function runRemoteUploadTransaction(client, localPath, remotePath, options
       const stagedStat = await runCancelablePreflight(() => (
         scpMode
           ? getScpBackendForClient(client).stat(stagedLogical, { encoding, signal })
-          : typeof client.stat === "function" ? client.stat(encodedStagedPath) : null
+          : statUpload(encodedStagedPath)
       ));
       const stagedSize = Number(stagedStat?.size);
       if (Number.isFinite(stagedSize) && stagedSize !== expectedSize) {

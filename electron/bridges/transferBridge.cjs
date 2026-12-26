@@ -2110,12 +2110,26 @@ async function runBoundedSftpWrapperCall(client, call, options = {}) {
   });
 }
 
+// ssh2-sftp-client installs three temporary SSH listeners per stat by
+// default. Its _xstat helper accepts addListeners=false for calls already
+// protected by an outer watcher. Only opt in for the stock wrapper on the
+// exact transport watched above; preserve custom and session-backed methods.
+function watchedStat(client, method, encodedPath) {
+  if (client?.client && client.sftp?._client === client.client && typeof client._xstat === "function") {
+    const stock = require("ssh2-sftp-client").prototype;
+    if (client[method] === stock[method] && client._xstat === stock._xstat) {
+      return client._xstat(method, encodedPath, false);
+    }
+  }
+  return client[method](encodedPath);
+}
+
 function boundedClientStat(client, encodedPath, options = {}) {
-  return runBoundedSftpWrapperCall(client, () => client.stat(encodedPath), options);
+  return runBoundedSftpWrapperCall(client, () => watchedStat(client, "stat", encodedPath), options);
 }
 
 function boundedClientLstat(client, encodedPath, options = {}) {
-  return runBoundedSftpWrapperCall(client, () => client.lstat(encodedPath), options);
+  return runBoundedSftpWrapperCall(client, () => watchedStat(client, "lstat", encodedPath), options);
 }
 
 /**
@@ -3564,9 +3578,9 @@ function openSftpHandleForTransfer(sftp, filePath, flags, transfer, options = {}
       if (transfer.abort === abortDuringOpen) {
         transfer.abort = previousAbort;
       }
-      try { sftp.removeListener?.("error", onOpenChannelError); } catch { /* ignore */ }
-      sftp.removeListener?.("end", onOpenChannelClosed);
-      sftp.removeListener?.("close", onOpenChannelClosed);
+      try { removeTransferChannelListener(sftp, "error", onOpenChannelError); } catch { /* ignore */ }
+      removeTransferChannelListener(sftp, "end", onOpenChannelClosed);
+      removeTransferChannelListener(sftp, "close", onOpenChannelClosed);
       fn(value);
     };
 
@@ -3637,11 +3651,11 @@ function openSftpHandleForTransfer(sftp, filePath, flags, transfer, options = {}
     }
 
     transfer.abort = abortDuringOpen;
-    sftp.on?.("error", onOpenChannelError);
+    addTransferChannelListener(sftp, "error", onOpenChannelError);
     // Write OPEN used to skip close/end. Killing the server channel then left
     // the OPEN callback unanswered, so the upload stayed active with no error.
-    sftp.on?.("end", onOpenChannelClosed);
-    sftp.on?.("close", onOpenChannelClosed);
+    addTransferChannelListener(sftp, "end", onOpenChannelClosed);
+    addTransferChannelListener(sftp, "close", onOpenChannelClosed);
     if (sftp.readable === false) {
       // The channel already ended (TCP reset, sshd/sftp-server killed, VPN
       // drop). ssh2 never answers a request issued after close, and the
@@ -3756,7 +3770,7 @@ function openSftpHandleForTransfer(sftp, filePath, flags, transfer, options = {}
     const previousAbort = transfer.abort;
 
     const detachChannelErrorWhileWaiting = () => {
-      try { sftp.removeListener?.("error", onChannelErrorWhileWaiting); } catch { /* ignore */ }
+      try { removeTransferChannelListener(sftp, "error", onChannelErrorWhileWaiting); } catch { /* ignore */ }
     };
 
     const abandonGateWait = (error) => {
@@ -3815,7 +3829,7 @@ function openSftpHandleForTransfer(sftp, filePath, flags, transfer, options = {}
       return;
     }
 
-    try { sftp.on?.("error", onChannelErrorWhileWaiting); } catch { /* ignore */ }
+    try { addTransferChannelListener(sftp, "error", onChannelErrorWhileWaiting); } catch { /* ignore */ }
 
     const startOpen = () => {
       if (!waiting) return;
@@ -3841,7 +3855,7 @@ function openSftpHandleForTransfer(sftp, filePath, flags, transfer, options = {}
       };
       const detachAfterGateHooks = () => {
         detachChannelErrorWhileWaiting();
-        try { sftp.removeListener?.("error", onChannelErrorDuringAfterGate); } catch { /* ignore */ }
+        try { removeTransferChannelListener(sftp, "error", onChannelErrorDuringAfterGate); } catch { /* ignore */ }
         if (transfer.abort === abortDuringAfterGate) {
           transfer.abort = previousAbort;
         }
@@ -3862,7 +3876,7 @@ function openSftpHandleForTransfer(sftp, filePath, flags, transfer, options = {}
       // Swap gate-wait channel listener for the after-gate one; keep cancel live.
       detachChannelErrorWhileWaiting();
       transfer.abort = abortDuringAfterGate;
-      try { sftp.on?.("error", onChannelErrorDuringAfterGate); } catch { /* ignore */ }
+      try { addTransferChannelListener(sftp, "error", onChannelErrorDuringAfterGate); } catch { /* ignore */ }
 
       // After waiting on a prior OPEN, re-validate resume checkpoints so a
       // truncating OPEN that landed while we waited cannot leave us writing
@@ -4213,6 +4227,40 @@ async function readLocalRange(fileHandle, buffer, position, length) {
  */
 const sftpChannelDeathWaiters = new WeakMap();
 
+// One shared channel can be opening, verifying and copying several files.
+// Keep their independent lifetimes without installing a listener per file.
+const transferChannelEvents = new WeakMap();
+
+function addTransferChannelListener(channel, event, callback) {
+  if (!channel?.on) return;
+  let events = transferChannelEvents.get(channel);
+  if (!events) {
+    events = new Map();
+    transferChannelEvents.set(channel, events);
+  }
+  let entry = events.get(event);
+  if (!entry) {
+    const callbacks = new Set();
+    // Match EventEmitter: removing listeners during dispatch affects the next emit.
+    const dispatch = (error) => {
+      for (const listener of [...callbacks]) listener(error);
+    };
+    channel.on(event, dispatch);
+    entry = { callbacks, dispatch };
+    events.set(event, entry);
+  }
+  entry.callbacks.add(callback);
+}
+
+function removeTransferChannelListener(channel, event, callback) {
+  const events = transferChannelEvents.get(channel);
+  const entry = events?.get(event);
+  if (!entry || !entry.callbacks.delete(callback) || entry.callbacks.size) return;
+  events.delete(event);
+  if (!events.size) transferChannelEvents.delete(channel);
+  channel.removeListener?.(event, entry.dispatch);
+}
+
 function disposableUploadChannel(sftp) {
   return sftp?.__netcattyDisposableChannel === true
     || sftp?.sftp?.__netcattyDisposableChannel === true;
@@ -4421,7 +4469,7 @@ async function verifyFastDownloadSamples(sftp, remoteHandle, localHandle, fileSi
     rejectPending?.(channelError);
   };
   transfer.abort = abortDuringVerify;
-  sftp.on?.("error", onVerifyChannelError);
+  addTransferChannelListener(sftp, "error", onVerifyChannelError);
 
   try {
     if (transfer.cancelled) throw cancelError();
@@ -4474,7 +4522,7 @@ async function verifyFastDownloadSamples(sftp, remoteHandle, localHandle, fileSi
     if (transfer.abort === abortDuringVerify) {
       transfer.abort = previousAbort;
     }
-    try { sftp.removeListener?.("error", onVerifyChannelError); } catch { /* ignore */ }
+    try { removeTransferChannelListener(sftp, "error", onVerifyChannelError); } catch { /* ignore */ }
     if (verificationHandle) {
       const closeResult = await closeSftpHandleBestEffort(sftp, verificationHandle);
       if (closeResult.unclean) {
@@ -5142,7 +5190,7 @@ async function runPausableConcurrentRanges({
         onSftpError = (error) => {
           abort(error || new Error("Isolated SFTP channel error"));
         };
-        sftp.on("error", onSftpError);
+        addTransferChannelListener(sftp, "error", onSftpError);
       }
 
       const pump = () => {
@@ -5263,7 +5311,7 @@ async function runPausableConcurrentRanges({
   } finally {
     transfer.getActiveRangeCount = null;
     if (sftp && onSftpError && typeof sftp.removeListener === "function") {
-      try { sftp.removeListener("error", onSftpError); } catch { }
+      try { removeTransferChannelListener(sftp, "error", onSftpError); } catch { }
     }
   }
 }
@@ -5310,7 +5358,7 @@ async function uploadFileConcurrent(
   const onChannelError = (error) => {
     channelError = channelError || error;
   };
-  sftp.on?.("error", onChannelError);
+  addTransferChannelListener(sftp, "error", onChannelError);
   // Install cancel before OPEN so a stalled remote open can still settle:
   // isolated channels end the subsystem; shared/sudo reject OPEN without end().
   // (runPausableConcurrentRanges would install abort later, after OPEN.)
@@ -5530,7 +5578,7 @@ async function uploadFileConcurrent(
     if (disposeChannel) {
       try { sftp.end?.(); } catch { /* ignore */ }
     }
-    try { sftp.removeListener?.("error", onChannelError); } catch { /* ignore */ }
+    try { removeTransferChannelListener(sftp, "error", onChannelError); } catch { /* ignore */ }
     if (remoteCloseError) throw remoteCloseError;
     // After the drain barrier, a late stale OPEN may have zeroed the stage while
     // this attempt already finished writing. Fail closed so promotion cannot
@@ -5570,7 +5618,7 @@ async function downloadFileResumableFast(
   const onChannelError = (error) => {
     channelError = channelError || error;
   };
-  sftp.on?.("error", onChannelError);
+  addTransferChannelListener(sftp, "error", onChannelError);
   // Install cancel before OPEN so a stalled remote open can still settle:
   // isolated channels end the subsystem; shared/sudo reject OPEN without end().
   // (runPausableConcurrentRanges would install abort later, after OPEN.)
@@ -5708,7 +5756,7 @@ async function downloadFileResumableFast(
     if (!failed && !transfer.cancelled && !remoteCloseError && channelError) {
       remoteCloseError = channelError;
     }
-    try { sftp.removeListener?.("error", onChannelError); } catch { }
+    try { removeTransferChannelListener(sftp, "error", onChannelError); } catch { }
     if (!failed && !transfer.cancelled && localCloseError) {
       const error = new Error("Could not safely close the downloaded file", { cause: localCloseError });
       error.noTransferFallback = true;
@@ -6954,6 +7002,7 @@ async function startTransferNow(event, payload, onProgress) {
       let existingRemoteMode = null;
       const deterministicStagePath = buildRemoteTransferStagePath(targetPath, transferId);
       const uploadResult = await runRemoteUploadTransaction(client, sourcePath, targetPath, {
+        statUpload: (path) => client.stat ? boundedClientStat(client, path) : null,
         encoding: resolvedTargetEncoding,
         expectedSize: fileSize,
         stagedPath: transfer.resumable ? deterministicStagePath : undefined,
@@ -7480,6 +7529,7 @@ async function startTransferNow(event, payload, onProgress) {
         let existingRemoteMode = null;
         const deterministicStagePath = buildRemoteTransferStagePath(targetPath, transferId);
         const uploadResult = await runRemoteUploadTransaction(targetClient, tempPath, targetPath, {
+          statUpload: (path) => targetClient.stat ? boundedClientStat(targetClient, path) : null,
           encoding: resolvedTargetEncoding,
           expectedSize: fileSize,
           stagedPath: transfer.resumable ? deterministicStagePath : undefined,
