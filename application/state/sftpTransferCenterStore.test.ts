@@ -54,6 +54,16 @@ test("restored cancellation only removes the matching local directory stage", as
   assert.equal(cleaned.get("pane"), "/target/docs.netcatty-pane.part");
 });
 
+test("finishing a reconnecting transfer clears badge attention despite a stale flag (#3570)", () => {
+  for (const status of ["completed", "cancelled"] as const) {
+    const store = createSftpTransferCenterStore();
+    store.publishOwner("panel", [{ ...makeTask("a", "pending"), reconnectRequired: true }]);
+    assert.deepEqual(store.getBadgeSnapshot(), { count: 1, hasAttention: true });
+    store.patchTask("a", { status });
+    assert.deepEqual(store.getBadgeSnapshot(), { count: 0, hasAttention: false });
+  }
+});
+
 test("store aggregates owner snapshots without duplicating tasks", () => {
   const store = createSftpTransferCenterStore();
   store.publishOwner("panel-a", [makeTask("a")]);

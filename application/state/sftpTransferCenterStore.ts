@@ -208,7 +208,7 @@ function buildSnapshot(tasks: readonly TransferTask[]): SftpTransferCenterSnapsh
   };
 }
 
-function buildBadgeSnapshot(tasks: readonly TransferTask[]): { count: number; hasAttention: boolean } {
+export function buildBadgeSnapshot(tasks: readonly TransferTask[]): { count: number; hasAttention: boolean } {
   const topLevelTasks = tasks.filter((task) => !task.parentTaskId);
   return {
     count: topLevelTasks.filter((task) =>
@@ -218,7 +218,7 @@ function buildBadgeSnapshot(tasks: readonly TransferTask[]): { count: number; ha
       task.status === "attention"
       || task.status === "failed"
       || task.status === "interrupted"
-      || task.reconnectRequired === true
+      || (task.reconnectRequired === true && task.status !== "completed" && task.status !== "cancelled")
     ),
   };
 }
