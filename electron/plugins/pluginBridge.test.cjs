@@ -5,6 +5,7 @@ const { mkdtemp, rename, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const test = require("node:test");
+const { PluginManager } = require("./pluginManager.cjs");
 
 const {
   CHANNELS,
@@ -40,6 +41,46 @@ test("plugin management bridge is unavailable unless the local development gate 
     experimental: true,
   });
   await assert.rejects(ipcMain.handlers.get(CHANNELS.list)({}), /runtime is disabled/);
+});
+
+test("plugin environment changes stop at shutdown, including a publish waiting for initialization", async () => {
+  const ipcMain = createIpcMain();
+  const published = [];
+  const manager = new PluginManager({
+    packageStore: { async initialize() {} },
+    runtimeSupervisor: { async shutdown() {} },
+    database: { close() {} },
+    contributionService: {
+      async initialize() {},
+      async setEnvironment(environment) { published.push(environment); },
+    },
+  });
+  registerPluginBridge(ipcMain, {
+    manager,
+    contributionService: manager.contributionService,
+    isTrustedSender: (event) => event.trusted,
+  });
+  const publish = ipcMain.handlers.get(CHANNELS.setEnvironment);
+  const trusted = { trusted: true };
+  assert.equal(await publish(trusted, { theme: "light" }), null);
+  const pending = publish(trusted, { theme: "dark" });
+  await manager.shutdown();
+  assert.equal(await pending, null);
+  assert.equal(await publish(trusted, { locale: "fr" }), null);
+  await assert.rejects(publish({}, {}), /Untrusted plugin management sender/);
+  assert.deepEqual(published, [{ theme: "light" }]);
+});
+
+test("a late environment update cannot initialize an unused plugin manager after shutdown", async () => {
+  const ipcMain = createIpcMain();
+  const manager = new PluginManager({
+    packageStore: { async initialize() { assert.fail("started after shutdown"); } },
+    runtimeSupervisor: { async shutdown() {} },
+    database: { close() {} },
+  });
+  registerPluginBridge(ipcMain, { manager, isTrustedSender: () => true });
+  await manager.shutdown();
+  assert.equal(await ipcMain.handlers.get(CHANNELS.setEnvironment)({}, {}), null);
 });
 
 test("disabled plugin runtime keeps passive host integration channels quiet", async () => {
