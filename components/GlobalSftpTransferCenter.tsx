@@ -29,6 +29,7 @@ import {
 } from "../application/state/sftpTransferCenterStore";
 import { transferRuntime } from "../application/state/sftp/transferRuntime";
 import { useGlobalSftpTransferActions } from "../application/state/useGlobalSftpTransferActions";
+export { buildBadgeSnapshot as getGlobalTransferBadge } from "../application/state/sftpTransferCenterStore";
 export { getGlobalTransferBatchEligibility } from "../domain/sftpTransferActions";
 import type { FileConflictAction, TransferTask } from "../domain/models";
 import { canReplaceSftpConflict } from "../domain/sftpConflict";
@@ -81,22 +82,6 @@ export function getGlobalTransferBucket(task: Pick<TransferTask, "status" | "rec
   if (task.status === "paused") return "paused";
   if (task.status === "interrupted" || task.status === "attention" || task.status === "failed") return "attention";
   return "completed";
-}
-
-export function getGlobalTransferBadge(tasks: readonly TransferTask[]) {
-  const topLevelTasks = tasks.filter((task) => !task.parentTaskId);
-  return {
-    count: topLevelTasks.filter((task) =>
-      ["pending", "queued", "transferring", "pausing", "paused", "interrupted"].includes(task.status)
-    ).length,
-    // Interrupted after restart and conflict attention both need the user.
-    hasAttention: topLevelTasks.some((task) =>
-      task.status === "attention"
-      || task.status === "failed"
-      || task.status === "interrupted"
-      || task.reconnectRequired === true
-    ),
-  };
 }
 
 export function splitBackgroundTransfers(tasks: readonly TransferTask[]) {

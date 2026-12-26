@@ -122,6 +122,13 @@ test("badge does not double count child files in a folder transfer", () => {
   ]), { count: 1, hasAttention: false });
 });
 
+test("badge ignores stale reconnect flags on completed and cancelled tasks (#3570)", () => {
+  assert.deepEqual(getGlobalTransferBadge([
+    { ...task("done", "completed"), reconnectRequired: true },
+    { ...task("stopped", "cancelled"), reconnectRequired: true },
+  ]), { count: 0, hasAttention: false });
+});
+
 test("successful background work is collapsed but failures stay visible", () => {
   const split = splitBackgroundTransfers([
     task("a", "completed", true),
