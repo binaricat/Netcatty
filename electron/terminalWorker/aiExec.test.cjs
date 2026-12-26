@@ -53,9 +53,22 @@ test("worker shell readiness route reports prompt state read-only", () => {
     bufferedBytes: 0,
     unackedBytes: 0,
     outputPaused: false,
+    transferActive: false,
   });
   assert.deepEqual(session.stream.writes, [], "readiness probe must never write to the PTY");
   assert.deepEqual(handler(createFakeEvent(), { sessionId: 'gone' }), { ok: true, found: false });
+});
+
+test("worker shell readiness route reports an active ZMODEM transfer", () => {
+  const session = {
+    protocol: 'ssh', stream: new FakePty(), shellKind: 'posix', _promptTrackTail: '', lastIdlePrompt: '',
+    zmodemSentry: { isActive: () => true },
+  };
+  const ipcMain = createFakeIpcMain();
+  registerWorkerAiExecHandlers(ipcMain, { sessions: new Map([['ssh-1', session]]) });
+  const ready = ipcMain.handlers.get('netcatty:ai:shellReadiness')(createFakeEvent(), { sessionId: 'ssh-1' });
+  assert.equal(ready.transferActive, true);
+  assert.deepEqual(session.stream.writes, []);
 });
 
 test("worker can rehydrate idle readiness from the visible terminal context", () => {

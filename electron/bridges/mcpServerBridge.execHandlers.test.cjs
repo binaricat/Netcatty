@@ -59,6 +59,7 @@ function createExecHandlerTestContext({ sessions, backgroundJobs }) {
     activeSessionSftpOps: new Map(),
     closingTerminalSessions: new Map(),
     activeSessionExecutions: new Map(),
+    activeSendKeysSessions: new Set(),
     activePtyExecs: new Map(),
     crypto,
     sftpBridge: {},

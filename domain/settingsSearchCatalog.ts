@@ -1386,6 +1386,15 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     keywords: ["tool", "output", "truncate", "limit", "chars", "工具", "返回", "输出", "截断", "限制", "傳回", "輸出"],
   },
   {
+    id: "ai-safety-allow-send-keys",
+    tab: "ai",
+    aiSubTab: "safety",
+    labelKey: "ai.safety.allowSendKeys",
+    descriptionKey: "ai.safety.allowSendKeys.description",
+    sectionKey: "ai.safety.title",
+    keywords: ["keys", "keystroke", "keyboard", "send", "mcp", "tui", "按键", "键盘", "按鍵", "鍵盤"],
+  },
+  {
     id: "ai-safety-blocklist",
     tab: "ai",
     aiSubTab: "safety",

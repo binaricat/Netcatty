@@ -29,8 +29,10 @@ function createVaultAgentBridge({ getMainWindowFn, validateSender }) {
 
   async function invokeVaultAgent(op, params = {}, options = {}) {
     const mainWin = typeof getMainWindowFn === "function" ? getMainWindowFn() : null;
-    // Only read-only terminal requests may target an owning popup renderer.
-    const target = op === "terminal.readContext" && options.webContents
+    // Only terminal requests (context reads, MCP key sends and their cancel)
+    // may target the renderer that owns the session, which can be a popup window.
+    const target = (op === "terminal.readContext" || op === "terminal.sendKeys" || op === "terminal.sendKeys.cancel")
+      && options.webContents
       ? options.webContents
       : mainWin && !mainWin.isDestroyed() ? mainWin.webContents : null;
     if (!target || target.isDestroyed?.()) {

@@ -21,6 +21,7 @@ import {
   STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION,
   STORAGE_KEY_AI_AUTO_LLM_TITLE,
   STORAGE_KEY_AI_TITLE_MODEL,
+  STORAGE_KEY_AI_ALLOW_SEND_KEYS,
 } from '../../infrastructure/config/storageKeys';
 import type { AIQuickMessage } from '../../infrastructure/ai/quickMessages';
 import { sanitizeQuickMessages } from '../../infrastructure/ai/quickMessages';
@@ -173,6 +174,7 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
     sanitizeQuickMessages(localStorageAdapter.read<unknown>(STORAGE_KEY_AI_QUICK_MESSAGES)),
   );
   const [autoLlmTitle, setAutoLlmTitle] = useStoredBoolean(STORAGE_KEY_AI_AUTO_LLM_TITLE, true);
+  const [allowSendKeys, setAllowSendKeys] = useStoredBoolean(STORAGE_KEY_AI_ALLOW_SEND_KEYS, false);
   const [titleModel, setTitleModelRaw] = useState<TitleModelConfig | null>(() =>
     readTitleModelSetting(),
   );
@@ -452,6 +454,11 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
     bridge?.aiMcpSetToolIntegrationMode?.(toolIntegrationMode);
   }, [commandBlocklist, commandTimeout, globalPermissionMode, maxIterations, toolIntegrationMode]);
 
+  // useStoredBoolean already follows same-window and cross-window changes.
+  useEffect(() => {
+    getAIBridge()?.aiMcpSetSendKeysEnabled?.(allowSendKeys);
+  }, [allowSendKeys]);
+
   const activeProvider = providers.find((provider) => provider.id === activeProviderId) ?? null;
 
   return useMemo(() => ({
@@ -489,6 +496,8 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
     setQuickMessages,
     autoLlmTitle,
     setAutoLlmTitle,
+    allowSendKeys,
+    setAllowSendKeys,
     titleModel,
     setTitleModel,
   }), [
@@ -526,6 +535,8 @@ export function useSharedAISettingsState(options?: SharedAISettingsStateOptions)
     setQuickMessages,
     autoLlmTitle,
     setAutoLlmTitle,
+    allowSendKeys,
+    setAllowSendKeys,
     titleModel,
     setTitleModel,
   ]);

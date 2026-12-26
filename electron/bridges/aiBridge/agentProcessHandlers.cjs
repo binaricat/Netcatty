@@ -123,6 +123,13 @@ function registerAgentProcessHandlers(ctx) {
     return { ok: true };
   });
 
+  ipcMain.handle("netcatty:ai:mcp:set-send-keys-enabled", async (event, { enabled } = {}) => {
+    if (!validateSenderOrSettings(event)) return { ok: false, error: "Unauthorized IPC sender" };
+    if (typeof enabled !== "boolean") return { ok: false, error: "enabled must be a boolean" };
+    mcpServerBridge.setSendKeysEnabled(enabled);
+    return { ok: true };
+  });
+
   ipcMain.handle("netcatty:ai:mcp:set-tool-integration-mode", async (event, { mode }) => {
     if (!validateSenderOrSettings(event)) return { ok: false, error: "Unauthorized IPC sender" };
     const validModes = ["mcp", "skills"];
