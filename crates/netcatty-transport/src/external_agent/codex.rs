@@ -154,6 +154,64 @@ async fn run(
     Ok(client.result)
 }
 
+/// Ask the configured native Codex runtime for its visible model catalog. This
+/// control-only process never creates a thread or starts a turn, and is always
+/// reaped. A local model_catalog_json is only trusted by the picker if the
+/// actual runtime confirms it rather than returning built-in fallback models.
+pub async fn probe_codex_models(command: &str, cwd: &Path) -> Option<Vec<String>> {
+    let (program, args) = ExternalAgentKind::CodexAppServer.argv(command);
+    let mut child = Process::spawn(&program, &args, cwd).ok()?;
+    let cancel = CancellationToken::new();
+    let mut client = Client {
+        input: child.0.stdin.take()?,
+        output: BufReader::new(child.0.stdout.take()?),
+        remaining: 4 * 1024 * 1024,
+        partial: Vec::new(),
+        thread: String::new(),
+        turn: String::new(),
+        starting: false,
+        queued: VecDeque::new(),
+        streamed: HashMap::new(),
+        result: ExternalAgentTurn { text: String::new(), raw: vec![] },
+        events: None,
+        cancel: &cancel,
+    };
+    let discover = async {
+        client.write(json!({"id":1,"method":"initialize","params":{
+            "clientInfo":{"name":"netcatty","title":"Netcatty","version":"0.0.0"},
+            "capabilities":{"experimentalApi":true,"requestAttestation":false}
+        }})).await.ok()?;
+        client.response(1,"initialize").await.ok()?;
+        client.write(json!({"method":"initialized","params":{}})).await.ok()?;
+        let mut cursor = Value::Null;
+        let mut models = Vec::new();
+        for id in 2..10 {
+            client.write(json!({"id":id,"method":"model/list","params":{
+                "cursor":cursor,"limit":100,"includeHidden":false
+            }})).await.ok()?;
+            let page = client.response(id,"model/list").await.ok()?;
+            for row in page.get("data")?.as_array()? {
+                if row.get("hidden").and_then(Value::as_bool).unwrap_or(false) { continue; }
+                let model = row.get("model").or_else(||row.get("id"))?.as_str()?.trim();
+                if model.is_empty() { return None; }
+                if !models.iter().any(|m| m == model) { models.push(model.to_owned()); }
+            }
+            let next = page.get("nextCursor").filter(|value| !value.is_null());
+            match next {
+                None => return Some(models),
+                Some(next) if next.as_str().is_some_and(|s| !s.is_empty()) && *next != cursor => cursor = next.clone(),
+                _ => return None,
+            }
+        }
+        None
+    };
+    let result = timeout(Duration::from_secs(8), discover).await.ok().flatten();
+    drop(client.input);
+    drop(client.output);
+    child.stop(false).await;
+    result
+}
+
 struct Client<'a> {
     input: ChildStdin,
     output: BufReader<ChildStdout>,

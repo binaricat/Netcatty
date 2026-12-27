@@ -161,6 +161,10 @@ impl LiveAiPanelRuntime {
             }
             return true;
         }
+        if self.codex_model.pending_for(self.visible_agent_id(draft)) {
+            self.panel_command_note = Some(labels.text("ai.chat.loadingModels").into());
+            return false;
+        }
         if self.resolve_external_agent_launch(draft).is_some() {
             return true;
         }
@@ -359,9 +363,9 @@ impl LiveAiPanelRuntime {
             let external = self.external_agent_info.iter().find(|a|a["id"]==self.model_pref_scope && a["enabled"]!=false);
             let stored = model_prefs::stored_model(&rt,&self.model_pref_scope);
             (self.external_presets,self.selected_model_id)=external_models::resolve(external,&self.model_prefs,&stored);
-            if let Some(locked)=self.codex_model.locked_for(&self.model_pref_scope) {
-                self.external_presets=vec![external_models::Preset::custom(locked)];
-                self.selected_model_id=locked.into();
+            if let Some((rows, selected))=self.codex_model.models_for(&self.model_pref_scope, &stored) {
+                self.external_presets=rows;
+                self.selected_model_id=selected;
             }
 
         }
@@ -401,7 +405,7 @@ impl LiveAiPanelRuntime {
         };
         let external = scope != "catty";
         if external && !provider.is_empty() { return false; }
-        if external && self.codex_model.locked.as_ref().is_some_and(|locked|locked!=model){return false;}
+        if external && !self.codex_model.permits(&scope, model){return false;}
         let preset = external.then(||self.external_presets.iter().find(|p|p.id==model)).flatten();
         let preferred = self.external_presets.iter().find_map(|p|p.level(&self.selected_model_id));
         let selection = preset.map_or_else(||model.to_owned(),|p|p.select(preferred));

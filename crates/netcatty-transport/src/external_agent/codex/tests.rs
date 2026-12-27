@@ -432,3 +432,38 @@ async fn resume_falls_back_when_older_codex_rejects_exclude_turns() {
     assert_eq!(turn.text, "猫 resume-legacy!");
     assert_eq!(LINE_LIMIT, 64 * 1024 * 1024);
 }
+
+#[tokio::test]
+async fn codex_catalog_probe_only_requests_models_and_reaps_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peer");
+    fs::write(&path, r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    row = json.loads(line)
+    method = row["method"]
+    with open("methods", "a") as f:
+        f.write(method + "\n")
+    if method == "initialize":
+        result = {}
+    elif method == "initialized":
+        continue
+    elif method == "model/list":
+        assert not row["params"]["includeHidden"]
+        if not row["params"]["cursor"]:
+            result = {"data":[{"id":"flash","model":"flash","hidden":False},{"id":"hidden","hidden":True}],"nextCursor":"more"}
+        else:
+            assert row["params"]["cursor"] == "more"
+            result = {"data":[{"id":"pro","model":"pro","hidden":False}],"nextCursor":None}
+    else:
+        raise RuntimeError(method)
+    print(json.dumps({"id":row["id"],"result":result}), flush=True)
+with open("closed", "w") as f:
+    f.write("normal")
+"#).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    let rows = probe_codex_models(path.to_str().unwrap(), dir.path()).await.unwrap();
+    assert_eq!(rows, ["flash","pro"]);
+    assert_eq!(fs::read_to_string(dir.path().join("methods")).unwrap(), "initialize\ninitialized\nmodel/list\nmodel/list\n");
+    assert!(dir.path().join("closed").is_file());
+}
