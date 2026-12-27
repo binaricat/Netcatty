@@ -162,7 +162,7 @@ pub(super) fn render_footer_popover(
 
             let external = agent != AiAgentKind::Catty;
             let presets = if external {rt_arc.lock().external_presets.clone()} else {Vec::new()};
-            let allow_manual = !external || {let rt=rt_arc.lock(); !presets.is_empty() && !rt.codex_model.pending && rt.codex_model.locked.is_none()};
+            let allow_manual = !external || {let rt=rt_arc.lock(); !presets.is_empty() && !rt.codex_model.pending_for(&rt.model_pref_scope) && !rt.codex_model.restricts_picker(&rt.model_pref_scope)};
             let catalog=if external { presets.iter().map(|p|crate::chrome::settings::tab_ai::FetchedModel{id:p.id.clone(),name:Some(p.name.clone()),context_window:None}).collect() }
                 else {active_provider.map(|p|{let (catalog,dir)={let state=rt_arc.lock();(state.catalog.clone(),state.settings_dir.clone())};model_catalog::models(p,dir.as_deref(),&catalog,cx)}).unwrap_or_default()};
             let models:Vec<String>=catalog.iter().map(|m|m.id.clone()).collect();
@@ -427,7 +427,7 @@ pub(super) fn render_footer_popover(
             pop = pop.child(scroll_box);
             let show_preset_source=external && {
                 let panel=rt_arc.lock();
-                panel.codex_model.locked_for(&panel.model_pref_scope).is_none()
+                !panel.codex_model.restricts_picker(&panel.model_pref_scope)
             };
             if show_preset_source {
                 let source=labels.text("ai.chat.modelCatalogSourcePresets");
