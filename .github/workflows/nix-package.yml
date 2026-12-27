@@ -21,11 +21,10 @@ jobs:
       matrix:
         include:
           - system: x86_64-linux
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
           - system: aarch64-linux
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
     env:
-      NIX_REMOTE: daemon
       NIX_CONFIG: |
         experimental-features = nix-command flakes
     steps:
@@ -39,25 +38,19 @@ jobs:
       - name: Install Nix and headless display tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y nix-bin nix-setup-systemd xvfb xauth xdotool dbus-x11 mesa-vulkan-drivers
-          # Ubuntu's packaged daemon socket is root:nix-users mode 0770.
-          # Enroll this disposable CI user and use sg to refresh group membership.
-          sudo usermod -aG nix-users "$(id -un)"
-          # Some runner images cannot start the package's systemd socket.
-          # A disposable CI VM can run the same Nix daemon directly instead.
-          if ! sg nix-users -c 'nix store ping --store daemon'; then
-            sudo nix-daemon --daemon >"$RUNNER_TEMP/netcatty-nix-daemon.log" 2>&1 &
-            for attempt in $(seq 1 20); do
-              if sg nix-users -c 'nix store ping --store daemon'; then break; fi
-              sleep 1
-            done
-          fi
-          sg nix-users -c 'nix store ping --store daemon' || { cat "$RUNNER_TEMP/netcatty-nix-daemon.log"; exit 1; }
+          sudo apt-get install -y xvfb xauth xdotool dbus-x11 mesa-vulkan-drivers
+          # Ubuntu 24.04 runner policy denies the AppImage FHS bubblewrap uid map.
+          # Use the supported Ubuntu 22.04 hosts with Nix's official single-user
+          # installer on these disposable, read-only GitHub jobs.
+          curl --proto '=https' --tlsv1.2 -fsSL https://releases.nixos.org/nix/nix-2.28.8/install -o "$RUNNER_TEMP/install-nix"
+          sh "$RUNNER_TEMP/install-nix" --no-daemon --yes --no-channel-add --no-modify-profile
+          . "$HOME/.nix-profile/etc/profile.d/nix.sh"
           nix --version
       - name: Build and run the packaged program
         run: |
-          sg nix-users -c 'nix build --no-write-lock-file --print-build-logs .#netcatty'
-          test "$(sg nix-users -c 'nix eval --raw --no-write-lock-file .#netcatty.version')" = "$(sg nix-users -c 'nix eval --raw --file nix/release.nix version')"
+          . "$HOME/.nix-profile/etc/profile.d/nix.sh"
+          nix build --no-write-lock-file --print-build-logs .#netcatty
+          test "$(nix eval --raw --no-write-lock-file .#netcatty.version)" = "$(nix eval --raw --file nix/release.nix version)"
           test -x result/bin/netcatty
           grep -E '^Exec=netcatty( |$)' result/share/applications/netcatty.desktop
           result/bin/netcatty --check-bundled-assets
