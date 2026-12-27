@@ -141,7 +141,12 @@ fn external_rescue() {
 }
 
 fn reopened(app: &Path, attempt: impl FnOnce() -> io::Result<()>) {
-    let exe = CString::new(app.join("Contents/MacOS/Netcatty").as_os_str().as_bytes()).unwrap();
+    // Electron and the native successor use different executable names.
+    // Resolve the actual signed bundle entry, so both live-process guards run.
+    verify(app).unwrap();
+    let name = install::field(app, "CFBundleExecutable").unwrap();
+    let executable = app.join("Contents/MacOS").join(name);
+    let exe = CString::new(executable.as_os_str().as_bytes()).unwrap();
     let mut pid = 0;
     // SAFETY: spawn only the isolated copy, suspended before any Electron code
     // can run. Both argument lists are terminated; reap only our own child.
