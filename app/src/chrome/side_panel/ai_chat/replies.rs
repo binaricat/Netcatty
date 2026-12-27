@@ -133,6 +133,12 @@ impl ChatReply {
         if let Some(reading) = &mut self.context_usage {
             reading.observe(&chunk, self.turn_usage);
         }
+        if matches!(chunk, AiStreamChunk::UserInputRejected) {
+            if let Some(user) = self.messages[..start].iter_mut().rev().find(|m| m.role == AiMessageRole::User) {
+                user.catty_input_rejected = true;
+            }
+            return;
+        }
         // Upsert an existing live activity in place across tool boundaries (`06b-056`).
         if let AiStreamChunk::Activity(ref activity) = chunk {
             for existing_msg in self.messages[start..].iter_mut().rev() {
@@ -503,6 +509,7 @@ impl ChatReply {
             }
             AiStreamChunk::CompactionStatus(key) => self.compaction_status = key,
             AiStreamChunk::ContextSnapshot { .. } | AiStreamChunk::ContextDelta { .. } => {}
+            AiStreamChunk::UserInputRejected => {}
             AiStreamChunk::Done => {
                 self.pending_elicitations.clear();
                 self.compaction_status = None;
@@ -621,11 +628,14 @@ impl LiveAiPanelRuntime {
         agent: AiAgentKind,
     ) {
         self.coordinator.lock().observe_chunk(id, &chunk);
+        let rejected = matches!(chunk, AiStreamChunk::UserInputRejected);
         if self.active_session_id.as_deref() == Some(id) {
             self.reply.apply(Some(id), assistant_id, chunk);
+            if rejected { self.coordinator.lock().reconcile_rejected_task(id, &self.reply.messages); }
             self.sync_active_session_snapshot(agent);
         } else if let Some(reply) = self.background_replies.get_mut(id) {
             reply.apply(Some(id), assistant_id, chunk);
+            if rejected { self.coordinator.lock().reconcile_rejected_task(id, &reply.messages); }
             if reply.cancel.is_none() {
                 if let Some(reply) = self.background_replies.remove(id) {
                     self.save_background_reply(id, reply);
