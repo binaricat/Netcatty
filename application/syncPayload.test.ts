@@ -51,6 +51,7 @@ const {
   withPluginSyncSidecars,
   buildSyncPayload,
   sanitizeHostsForSync,
+  reconcileManagedSourcesForSync,
   retainLocalHostLastConnectedAt,
   retainLocalHostManagedSourceId,
   hasCloudSyncEntityData,
@@ -442,6 +443,87 @@ test("retainLocalHostManagedSourceId preserves bindings kept after managed-subgr
     { preserveIncomingValid: true },
   );
   assert.equal(afterLocalRestore?.[0]?.managedSourceId, localSource.id);
+});
+
+test("applySyncPayload preserves managed source bindings across synced ancestor/root group renames", async () => {
+  const localSource = {
+    id: "source-prod-web",
+    type: "ssh_config" as const,
+    filePath: "/home/dev/.ssh/prod_web",
+    groupName: "prod/web",
+    lastSyncedAt: 100,
+  };
+  const localHosts = [
+    {
+      id: "h1",
+      label: "web-1",
+      hostname: "web1.example.com",
+      username: "root",
+      group: "prod/web",
+      managedSourceId: localSource.id,
+      tags: [],
+      os: "linux" as const,
+      protocol: "ssh" as const,
+    },
+    {
+      id: "h2",
+      label: "web-eu",
+      hostname: "eu.example.com",
+      username: "root",
+      group: "prod/web/eu",
+      managedSourceId: localSource.id,
+      tags: [],
+      os: "linux" as const,
+      protocol: "ssh" as const,
+    },
+  ];
+
+  // Peer renamed ancestor `prod` -> `production`
+  const renamedPayload = buildSyncPayload({
+    ...vault([]),
+    customGroups: ["production", "production/web", "production/web/eu"],
+    hosts: [
+      { ...localHosts[0], group: "production/web", managedSourceId: undefined },
+      { ...localHosts[1], group: "production/web/eu", managedSourceId: undefined },
+    ],
+  });
+
+  const reconciledSources = reconcileManagedSourcesForSync(
+    renamedPayload.hosts,
+    renamedPayload.customGroups,
+    localHosts,
+    [localSource],
+    ["prod", "prod/web", "prod/web/eu"],
+  );
+  assert.equal(reconciledSources[0]?.groupName, "production/web");
+
+  let imported: { hosts?: Array<{ id: string; group?: string; managedSourceId?: string }> } | null = null;
+  await applySyncPayload(
+    renamedPayload,
+    { importVaultData: (json) => { imported = JSON.parse(json); } },
+    {
+      currentHosts: localHosts,
+      currentCustomGroups: ["prod", "prod/web", "prod/web/eu"],
+      currentManagedSources: [localSource],
+    },
+  );
+  assert.deepEqual(
+    (imported?.hosts ?? []).map((h) => ({ id: h.id, group: h.group, managedSourceId: h.managedSourceId })),
+    [
+      { id: "h1", group: "production/web", managedSourceId: localSource.id },
+      { id: "h2", group: "production/web/eu", managedSourceId: localSource.id },
+    ],
+  );
+
+  // Moving the sole managed host into an existing non-managed group is NOT treated as a rename
+  const movedIntoExisting = reconcileManagedSourcesForSync(
+    [{ ...localHosts[0], group: "Archive", managedSourceId: undefined }],
+    ["Archive"],
+    [localHosts[0]],
+    [localSource],
+    ["prod", "prod/web", "Archive"],
+  );
+  assert.equal(movedIntoExisting[0]?.groupName, "prod/web");
 });
 
 test("buildSyncPayload includes reusable proxy profiles", () => {

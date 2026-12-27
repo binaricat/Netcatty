@@ -9,6 +9,7 @@ import {
 } from "../../domain/host";
 import { isEncryptedCredentialPlaceholder } from "../../domain/credentials";
 import {
+  reconcileManagedSourcesForSync,
   retainLocalHostLastConnectedAt,
   retainLocalHostManagedSourceId,
 } from "../../domain/sync";
@@ -2395,21 +2396,34 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
       if (payload.hosts) {
         // Cloud payloads no longer carry `lastConnectedAt` (#2629) or
         // `managedSourceId` (#4976), and any remote reconciliation replaces
-        // the whole local host array. Re-attach each matching local host's
+        // the whole local host array. Reconcile synced group renames against
+        // local managed sources, then re-attach each matching local host's
         // device-local timestamp and valid local managed source binding, while
         // stripping any dangling `managedSourceId` that does not exist locally.
+        const reconciledManagedSources = reconcileManagedSourcesForSync(
+          payload.hosts,
+          payload.customGroups,
+          hostsRef.current,
+          managedSourcesRef.current,
+          customGroupsRef.current,
+        );
         const hostsWithLastConnected =
           retainLocalHostLastConnectedAt(payload.hosts, hostsRef.current) ?? payload.hosts;
         const reconciledHosts =
           retainLocalHostManagedSourceId(
             hostsWithLastConnected,
             hostsRef.current,
-            managedSourcesRef.current,
+            reconciledManagedSources,
             { preserveIncomingValid: true },
           ) ?? hostsWithLastConnected;
         encryptedWrites.push(
           updateHosts(reconciledHosts).then(() => undefined),
         );
+        if (reconciledManagedSources !== managedSourcesRef.current) {
+          encryptedWrites.push(
+            updateManagedSources(reconciledManagedSources).then(() => undefined),
+          );
+        }
       }
       if (payload.keys) encryptedWrites.push(updateKeys(payload.keys));
       if (payload.identities) encryptedWrites.push(updateIdentities(payload.identities));
@@ -2441,6 +2455,7 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
       updateNoteGroups,
       updateKnownHosts,
       updateGroupConfigs,
+      updateManagedSources,
     ],
   );
 

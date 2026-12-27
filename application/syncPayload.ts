@@ -29,6 +29,7 @@ import {
   SYNC_STORAGE_KEYS,
   hasSyncPayloadEntityData,
   reconcileInboundAutoCloseOnExit,
+  reconcileManagedSourcesForSync,
   retainLocalHostLastConnectedAt,
   retainLocalHostManagedSourceId,
   sanitizeHostsForSync,
@@ -253,7 +254,12 @@ export function sanitizePortForwardingRulesForSync(
   }));
 }
 
-export { retainLocalHostLastConnectedAt, retainLocalHostManagedSourceId, sanitizeHostsForSync };
+export {
+  reconcileManagedSourcesForSync,
+  retainLocalHostLastConnectedAt,
+  retainLocalHostManagedSourceId,
+  sanitizeHostsForSync,
+};
 
 export function getEffectivePortForwardingRulesForSync(
   rules: PortForwardingRule[] | undefined,
@@ -1437,6 +1443,7 @@ async function preparePayloadApply(
     aiSessionBaseline?: AiSessionSyncBaseline;
     applyPluginSidecars?: PluginSyncSidecarApplier;
     currentHosts?: Host[];
+    currentCustomGroups?: string[];
     currentManagedSources?: ManagedSource[];
   },
 ): Promise<() => Promise<void>> {
@@ -1457,11 +1464,18 @@ async function preparePayloadApply(
   const legacyLineTimestampsEnabled = sanitizedPayload.settings?.terminalSettings?.showLineTimestamps === true;
   let hosts = migrateHostsFromLegacyLineTimestamps(sanitizedPayload.hosts, legacyLineTimestampsEnabled);
   if (!options.includeLocalOnlyData) {
+    const reconciledManagedSources = reconcileManagedSourcesForSync(
+      hosts,
+      sanitizedPayload.customGroups,
+      options.currentHosts,
+      options.currentManagedSources,
+      options.currentCustomGroups,
+    );
     hosts = retainLocalHostLastConnectedAt(hosts, options.currentHosts) ?? hosts;
     hosts = retainLocalHostManagedSourceId(
       hosts,
       options.currentHosts,
-      options.currentManagedSources,
+      reconciledManagedSources,
     ) ?? hosts;
   }
   // Build the vault import object. Cloud sync intentionally ignores
@@ -1535,6 +1549,7 @@ export function prepareSyncPayloadApply(
     aiSessionBaseline?: AiSessionSyncBaseline;
     applyPluginSidecars?: PluginSyncSidecarApplier;
     currentHosts?: Host[];
+    currentCustomGroups?: string[];
     currentManagedSources?: ManagedSource[];
   },
 ): Promise<() => Promise<void>> {
@@ -1543,6 +1558,7 @@ export function prepareSyncPayloadApply(
     aiSessionBaseline: options?.aiSessionBaseline ?? collectLocalAiSessions(),
     applyPluginSidecars: options?.applyPluginSidecars,
     currentHosts: options?.currentHosts,
+    currentCustomGroups: options?.currentCustomGroups,
     currentManagedSources: options?.currentManagedSources,
   });
 }

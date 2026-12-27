@@ -487,6 +487,123 @@ export function retainLocalHostLastConnectedAt(
   });
 }
 
+const isGroupPathAtOrBelow = (path: string, root: string): boolean => (
+  path === root || path.startsWith(`${root}/`)
+);
+
+/**
+ * Detect when a synced group rename (e.g. `prod/web` -> `production/web`) moved
+ * all hosts of a local `ManagedSource` to a new group path while removing the
+ * old group path, and return updated `ManagedSource` entries with their
+ * reconciled `groupName` (#4976). Moves into an existing group or when the
+ * source's old group still exists leave the source unchanged.
+ */
+export function reconcileManagedSourcesForSync(
+  incomingHosts: import('./models').Host[] | undefined,
+  incomingCustomGroups: string[] | undefined,
+  localHosts: import('./models').Host[] | undefined,
+  localManagedSources: import('./models').ManagedSource[] | undefined,
+  localCustomGroups?: string[],
+): import('./models').ManagedSource[] {
+  if (!localManagedSources?.length) return localManagedSources ?? [];
+  if (!incomingHosts?.length || !localHosts?.length) return localManagedSources;
+
+  const incomingById = new Map(incomingHosts.map((host) => [host.id, host]));
+  const incomingGroups = new Set<string>();
+  for (const group of incomingCustomGroups ?? []) {
+    if (group) incomingGroups.add(group);
+  }
+  for (const host of incomingHosts) {
+    if (host.group) incomingGroups.add(host.group);
+  }
+
+  const existingLocalGroups = new Set<string>();
+  for (const group of localCustomGroups ?? []) {
+    if (group) existingLocalGroups.add(group);
+  }
+  for (const host of localHosts) {
+    if (host.group) existingLocalGroups.add(host.group);
+  }
+  for (const source of localManagedSources) {
+    if (source.groupName) existingLocalGroups.add(source.groupName);
+  }
+
+  const sourceStillPresent = (groupName: string): boolean => {
+    for (const group of incomingGroups) {
+      if (isGroupPathAtOrBelow(group, groupName)) return true;
+    }
+    return false;
+  };
+
+  const candidates = new Map<string, string>();
+
+  for (const source of localManagedSources) {
+    if (!source.groupName || sourceStillPresent(source.groupName)) continue;
+
+    const candidateRoots = new Set<string>();
+    let hasAmbiguity = false;
+
+    for (const localHost of localHosts) {
+      if (localHost.managedSourceId !== source.id) continue;
+      if (!localHost.group || !isGroupPathAtOrBelow(localHost.group, source.groupName)) continue;
+
+      const incomingHost = incomingById.get(localHost.id);
+      if (!incomingHost) continue;
+      if (incomingHost.protocol && incomingHost.protocol !== 'ssh') continue;
+
+      const incomingGroup = incomingHost.group || '';
+      if (!incomingGroup) continue;
+
+      const suffix = localHost.group.slice(source.groupName.length);
+      if (suffix) {
+        if (!incomingGroup.endsWith(suffix) || incomingGroup.length <= suffix.length) {
+          if (!existingLocalGroups.has(incomingGroup)) {
+            hasAmbiguity = true;
+            break;
+          }
+          continue;
+        }
+        const root = incomingGroup.slice(0, incomingGroup.length - suffix.length);
+        if (!root || existingLocalGroups.has(root)) continue;
+        candidateRoots.add(root);
+      } else {
+        if (existingLocalGroups.has(incomingGroup)) continue;
+        candidateRoots.add(incomingGroup);
+      }
+    }
+
+    if (!hasAmbiguity && candidateRoots.size === 1) {
+      const [nextGroupName] = candidateRoots;
+      candidates.set(source.id, nextGroupName);
+    }
+  }
+
+  if (candidates.size === 0) return localManagedSources;
+
+  const finalGroupNames = new Map<string, string>(
+    localManagedSources.map((source) => [
+      source.id,
+      candidates.get(source.id) ?? source.groupName,
+    ]),
+  );
+  const groupNameCounts = new Map<string, number>();
+  for (const name of finalGroupNames.values()) {
+    groupNameCounts.set(name, (groupNameCounts.get(name) ?? 0) + 1);
+  }
+
+  let changed = false;
+  const reconciled = localManagedSources.map((source) => {
+    const candidate = candidates.get(source.id);
+    if (!candidate || (groupNameCounts.get(candidate) ?? 0) > 1) {
+      return source;
+    }
+    changed = true;
+    return { ...source, groupName: candidate };
+  });
+
+  return changed ? reconciled : localManagedSources;
+}
+
 /**
  * Reconcile device-local `managedSourceId` bindings when applying an incoming
  * host list (#4976). Cloud payloads strip `managedSourceId`, and legacy cloud
@@ -518,13 +635,6 @@ export function retainLocalHostManagedSourceId(
     if (host.protocol && host.protocol !== 'ssh') return undefined;
     return sourcesById.get(sourceId);
   };
-  const isInSourceGroup = (
-    group: string | undefined,
-    source: import('./models').ManagedSource,
-  ): boolean => {
-    const normalized = group || '';
-    return normalized === source.groupName || normalized.startsWith(`${source.groupName}/`);
-  };
 
   return incoming.map((host) => {
     if (options?.preserveIncomingValid && isActiveSshSource(host, host.managedSourceId)) {
@@ -536,7 +646,7 @@ export function retainLocalHostManagedSourceId(
     if (
       localSource
       && (
-        isInSourceGroup(host.group, localSource)
+        isGroupPathAtOrBelow(host.group || '', localSource.groupName)
         || (host.group || '') === (localHost?.group || '')
       )
     ) {
