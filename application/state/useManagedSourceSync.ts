@@ -40,6 +40,7 @@ export const useManagedSourceSync = ({
   onReadPersistedHosts,
 }: UseManagedSourceSyncOptions) => {
   const previousHostsRef = useRef<Host[]>([]);
+  const previousManagedSourceIdsRef = useRef<Set<string>>(new Set());
   const hostsRef = useRef(hosts);
   hostsRef.current = hosts;
   const syncInProgressRef = useRef(false);
@@ -243,13 +244,18 @@ export const useManagedSourceSync = ({
 
   const checkAndSync = useCallback(() => {
     if (managedSources.length === 0) {
-      // Still update previousHostsRef so we have a baseline when sources are added
+      // Still update previousHostsRef so we have a baseline when sources are
+      // added, and reset previousManagedSourceIdsRef so sources hydrated
+      // after hosts still run an initial sync (#4976).
       previousHostsRef.current = hosts;
+      previousManagedSourceIdsRef.current = new Set();
       return;
     }
 
     const prevHosts = previousHostsRef.current;
+    const prevSourceIds = previousManagedSourceIdsRef.current;
     previousHostsRef.current = hosts;
+    previousManagedSourceIdsRef.current = new Set(managedSources.map((s) => s.id));
 
     // On initial sync (prevHosts empty), sync all sources that have managed hosts
     const isInitialSync = prevHosts.length === 0;
@@ -306,8 +312,15 @@ export const useManagedSourceSync = ({
       };
 
       for (const source of managedSources) {
-        const prevManaged = prevHostsBySource.get(source.id) || [];
         const currManaged = currHostsBySource.get(source.id) || [];
+        if (!prevSourceIds.has(source.id)) {
+          // Newly hydrated or added managed source: sync if it already has hosts
+          if (currManaged.length > 0) {
+            changedSourceIds.add(source.id);
+          }
+          continue;
+        }
+        const prevManaged = prevHostsBySource.get(source.id) || [];
 
         if (prevManaged.length !== currManaged.length) {
           changedSourceIds.add(source.id);

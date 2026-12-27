@@ -659,6 +659,22 @@ test("mergeSyncPayloads keeps host telemetry off merged payloads", () => {
   assert.equal(unchanged.summary.modified.local, 0);
 });
 
+test("mergeSyncPayloads normalizes device-local managedSourceId across base, local, and remote (#4976)", () => {
+  const baseHost = { ...hostWithTelemetry(), group: "config - Managed", managedSourceId: "device-a-source" };
+  const base = payload({ hosts: [baseHost] });
+  const local = payload({ hosts: [{ ...hostWithTelemetry(), group: "config - Managed" }] });
+  const remote = payload({
+    hosts: [{ ...baseHost, label: "prod-renamed-by-remote" }],
+  });
+
+  const result = mergeSyncPayloads(base, local, remote);
+
+  assert.equal(result.payload.hosts[0]?.label, "prod-renamed-by-remote");
+  assert.equal(result.payload.hosts[0]?.managedSourceId, undefined);
+  assert.equal(result.summary.modified.local, 0);
+  assert.equal(result.summary.modified.remote, 1);
+});
+
 test("group notes sync edits and clearing without dropping connection settings", () => {
   const config = { path: "Project", notes: "# VPN\nOld instructions", username: "admin" };
   const base = payload({ customGroups: ["Project"], groupConfigs: [config] });

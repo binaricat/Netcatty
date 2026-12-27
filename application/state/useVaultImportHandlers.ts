@@ -12,6 +12,7 @@ import {
   rebaseVaultImportedHosts,
   resolveUniqueManagedImportGroupName,
   rollbackVaultImportedHosts,
+  selectManagedImportAdoptableHosts,
   waitForVaultImportProgressPaint,
   type VaultHostPersistenceResult,
   type VaultImportProgress,
@@ -356,9 +357,12 @@ export function useVaultImportHandlers({
             const managedExistingKeys = new Set(managedBaselineHosts.map(makeKey));
             newHosts = result.hosts.filter((host) => !managedExistingKeys.has(makeKey(host)));
             const managedImportedKeys = new Set(result.hosts.map(makeKey));
-            updatedExistingHosts = managedBaselineHosts.filter((host) => (
-              !host.managedSourceId && managedImportedKeys.has(makeKey(host))
-            ));
+            updatedExistingHosts = selectManagedImportAdoptableHosts({
+              hosts: managedBaselineHosts,
+              managedSources: latestPersistedSources,
+              importedKeys: managedImportedKeys,
+              makeKey,
+            });
             if (newHosts.length === 0 && updatedExistingHosts.length === 0) return;
             const sourceId = crypto.randomUUID();
             let newSource: ManagedSource = {

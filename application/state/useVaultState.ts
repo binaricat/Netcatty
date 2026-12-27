@@ -8,7 +8,10 @@ import {
   sanitizeHost,
 } from "../../domain/host";
 import { isEncryptedCredentialPlaceholder } from "../../domain/credentials";
-import { retainLocalHostLastConnectedAt } from "../../domain/sync";
+import {
+  retainLocalHostLastConnectedAt,
+  retainLocalHostManagedSourceId,
+} from "../../domain/sync";
 import { sanitizeGroupConfig } from "../../domain/groupConfig";
 import { normalizeKnownHosts } from "../../domain/knownHosts";
 import { normalizeNoteGroups, normalizeVaultNotes } from "../../domain/notes";
@@ -1730,6 +1733,17 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
           updateHosts(INITIAL_HOSTS);
         }
 
+        // Load managed sources in the same synchronous commit as hosts so
+        // downstream hooks (such as useManagedSourceSync) do not observe
+        // hydrated hosts while managedSources is still empty (#4976).
+        const savedManagedSources = localStorageAdapter.read<ManagedSource[]>(
+          STORAGE_KEY_MANAGED_SOURCES,
+        );
+        if (savedManagedSources && managedSourcesWriteVersion.current === 0) {
+          managedSourcesRef.current = savedManagedSources;
+          setManagedSources(savedManagedSources);
+        }
+
         // Read keys fresh here (not before the hosts await) so we don't apply
         // a stale snapshot if keys were updated during host decryption.
         const savedKeysRaw = localStorageAdapter.read<unknown[]>(STORAGE_KEY_KEYS);
@@ -1982,15 +1996,6 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
           const hydrated = mergeTerminalDataIntoLogs(connectionLogsForBoot, terminalDataMap);
           connectionLogsRef.current = hydrated;
           setConnectionLogs(hydrated);
-        }
-
-        // Load managed sources
-        const savedManagedSources = localStorageAdapter.read<ManagedSource[]>(
-          STORAGE_KEY_MANAGED_SOURCES,
-        );
-        if (savedManagedSources) {
-          managedSourcesRef.current = savedManagedSources;
-          setManagedSources(savedManagedSources);
         }
 
         // Load group configs
@@ -2388,16 +2393,22 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
       const encryptedWrites: Promise<void>[] = [];
       if (payload.monitorPanels !== undefined) encryptedWrites.push(withVaultImportLock('vault', async () => writeMonitorPanels(payload.monitorPanels)));
       if (payload.hosts) {
-        // Cloud payloads no longer carry `lastConnectedAt` (#2629), but any
-        // remote reconciliation replaces the whole local host array. Re-attach
-        // each matching local host's device-local timestamp so applying a
-        // remote snippet/settings change cannot clear this device's recent-
-        // hosts list. Timestamps present on the incoming hosts (local backups,
-        // legacy cloud snapshots) still win as before.
+        // Cloud payloads no longer carry `lastConnectedAt` (#2629) or
+        // `managedSourceId` (#4976), and any remote reconciliation replaces
+        // the whole local host array. Re-attach each matching local host's
+        // device-local timestamp and valid local managed source binding, while
+        // stripping any dangling `managedSourceId` that does not exist locally.
+        const hostsWithLastConnected =
+          retainLocalHostLastConnectedAt(payload.hosts, hostsRef.current) ?? payload.hosts;
+        const reconciledHosts =
+          retainLocalHostManagedSourceId(
+            hostsWithLastConnected,
+            hostsRef.current,
+            managedSourcesRef.current,
+            { preserveIncomingValid: true },
+          ) ?? hostsWithLastConnected;
         encryptedWrites.push(
-          updateHosts(
-            retainLocalHostLastConnectedAt(payload.hosts, hostsRef.current) ?? payload.hosts,
-          ).then(() => undefined),
+          updateHosts(reconciledHosts).then(() => undefined),
         );
       }
       if (payload.keys) encryptedWrites.push(updateKeys(payload.keys));

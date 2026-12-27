@@ -522,13 +522,14 @@ export function AppSideEffects() {
             importVaultData: importDataFromString,
             importPortForwardingRules,
             onSettingsApplied: settings.rehydrateAllFromStorage,
-          }, { currentHosts: hosts, aiSessionBaseline }),
+          }, { currentHosts: hosts, currentManagedSources: managedSources, aiSessionBaseline }),
         translateProtectiveBackupFailure: (message) =>
           t('cloudSync.localBackups.protectiveBackupFailed', { message }),
       }),
     [
       buildCurrentSyncPayload,
       hosts,
+      managedSources,
       importDataFromString,
       importPortForwardingRules,
       settings.rehydrateAllFromStorage,
@@ -546,7 +547,7 @@ export function AppSideEffects() {
             importVaultData: importDataFromString,
             importPortForwardingRules,
             onSettingsApplied: settings.rehydrateAllFromStorage,
-          }, { currentHosts: hosts, aiSessionBaseline });
+          }, { currentHosts: hosts, currentManagedSources: managedSources, aiSessionBaseline });
           return async () => {
             await applyPreparedPayload();
             await commitReplica();
@@ -558,6 +559,7 @@ export function AppSideEffects() {
     [
       buildCurrentSyncPayload,
       hosts,
+      managedSources,
       importDataFromString,
       importPortForwardingRules,
       settings.rehydrateAllFromStorage,

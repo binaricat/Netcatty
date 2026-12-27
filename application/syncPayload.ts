@@ -15,6 +15,7 @@ import type {
   Host,
   Identity,
   KnownHost,
+  ManagedSource,
   PortForwardingRule,
   ProxyProfile,
   SftpBookmark,
@@ -29,6 +30,7 @@ import {
   hasSyncPayloadEntityData,
   reconcileInboundAutoCloseOnExit,
   retainLocalHostLastConnectedAt,
+  retainLocalHostManagedSourceId,
   sanitizeHostsForSync,
   type SyncPayload,
 } from '../domain/sync';
@@ -251,7 +253,7 @@ export function sanitizePortForwardingRulesForSync(
   }));
 }
 
-export { retainLocalHostLastConnectedAt, sanitizeHostsForSync };
+export { retainLocalHostLastConnectedAt, retainLocalHostManagedSourceId, sanitizeHostsForSync };
 
 export function getEffectivePortForwardingRulesForSync(
   rules: PortForwardingRule[] | undefined,
@@ -1435,6 +1437,7 @@ async function preparePayloadApply(
     aiSessionBaseline?: AiSessionSyncBaseline;
     applyPluginSidecars?: PluginSyncSidecarApplier;
     currentHosts?: Host[];
+    currentManagedSources?: ManagedSource[];
   },
 ): Promise<() => Promise<void>> {
   // Portable payloads must never keep device-bound enc:v1 blobs. Strip them
@@ -1455,6 +1458,11 @@ async function preparePayloadApply(
   let hosts = migrateHostsFromLegacyLineTimestamps(sanitizedPayload.hosts, legacyLineTimestampsEnabled);
   if (!options.includeLocalOnlyData) {
     hosts = retainLocalHostLastConnectedAt(hosts, options.currentHosts) ?? hosts;
+    hosts = retainLocalHostManagedSourceId(
+      hosts,
+      options.currentHosts,
+      options.currentManagedSources,
+    ) ?? hosts;
   }
   // Build the vault import object. Cloud sync intentionally ignores
   // local-only trust records even if legacy cloud snapshots still carry them.
@@ -1527,6 +1535,7 @@ export function prepareSyncPayloadApply(
     aiSessionBaseline?: AiSessionSyncBaseline;
     applyPluginSidecars?: PluginSyncSidecarApplier;
     currentHosts?: Host[];
+    currentManagedSources?: ManagedSource[];
   },
 ): Promise<() => Promise<void>> {
   return preparePayloadApply(payload, importers, {
@@ -1534,6 +1543,7 @@ export function prepareSyncPayloadApply(
     aiSessionBaseline: options?.aiSessionBaseline ?? collectLocalAiSessions(),
     applyPluginSidecars: options?.applyPluginSidecars,
     currentHosts: options?.currentHosts,
+    currentManagedSources: options?.currentManagedSources,
   });
 }
 

@@ -351,6 +351,22 @@ test('diffLegacySyncPayload ignores lastConnectedAt-only host changes', () => {
   assert.deepEqual(diffLegacySyncPayload(baseline, legacy), []);
 });
 
+test('convergent sync strips and ignores device-local managedSourceId (#4976)', () => {
+  const baseline = payload();
+  const withManagedSource = {
+    ...payload(),
+    hosts: [{ ...payload().hosts[0], managedSourceId: 'device-local-source' }],
+  };
+
+  assert.equal(cloudSyncPayloadsEqual(baseline, withManagedSource), true);
+  assert.deepEqual(diffLegacySyncPayload(baseline, withManagedSource), []);
+
+  const state = createConvergentSyncStateFromPayload(withManagedSource, 'device-a', NOW);
+  const materialized = materializeSyncPayloadFromConvergentState(state, { syncedAt: NOW });
+  assert.equal(materialized.hosts[0].managedSourceId, undefined);
+  assert.equal('managedSourceId' in materialized.hosts[0], false);
+});
+
 test('trusted legacy diff becomes causal CRDT writes without carrying transport metadata', () => {
   const baseline = payload('Before');
   const state = createConvergentSyncStateFromPayload(baseline, 'seed', NOW);

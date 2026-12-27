@@ -294,3 +294,130 @@ test("managed source deletion preserves the file when its contents cannot be rea
     });
   }
 });
+
+test("initial sync still runs when hosts hydrate before managedSources (#4976)", async () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "http://localhost",
+  });
+  const globalAny = globalThis as Record<string, unknown>;
+  const saved = {
+    window: globalAny.window,
+    document: globalAny.document,
+    localStorage: globalAny.localStorage,
+    navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    actEnv: (globalAny as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT,
+  };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: dom.window.localStorage });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { locks: createFakeLockManager() },
+  });
+  Object.defineProperty(globalAny, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+
+  const container = dom.window.document.createElement("div");
+  dom.window.document.body.appendChild(container);
+
+  try {
+    dom.window.localStorage.setItem(
+      STORAGE_KEY_MANAGED_SOURCES,
+      JSON.stringify([managedSource]),
+    );
+
+    const hydratedHost = managedHost("prodbox");
+    let writes = 0;
+    let written = "";
+    (dom.window as unknown as Record<string, unknown>).netcatty = {
+      readLocalFile: async () => new TextEncoder().encode(
+        "Host *\n    ServerAliveInterval 30\n\n"
+        + "# BEGIN NETCATTY MANAGED - DO NOT EDIT THIS BLOCK\n\n"
+        + "# END NETCATTY MANAGED\n",
+      ).buffer,
+      writeLocalFile: async (_filePath: string, buffer: ArrayBuffer) => {
+        writes += 1;
+        written = new TextDecoder().decode(buffer);
+      },
+    };
+
+    let currentSources: Array<typeof managedSource> = [];
+    let rerenderHarness!: (nextHosts: TestHost[], nextSources: Array<typeof managedSource>) => void;
+
+    function Harness({
+      initialHosts,
+      initialSources,
+    }: {
+      initialHosts: TestHost[];
+      initialSources: Array<typeof managedSource>;
+    }) {
+      const [state, setState] = React.useState({
+        hosts: initialHosts,
+        sources: initialSources,
+      });
+      rerenderHarness = (nextHosts, nextSources) => {
+        setState({ hosts: nextHosts, sources: nextSources });
+      };
+      useManagedSourceSync({
+        hosts: state.hosts,
+        managedSources: state.sources,
+        onUpdateManagedSources: (updated) => {
+          currentSources = updated as Array<typeof managedSource>;
+          setState((prev) => ({ ...prev, sources: currentSources }));
+        },
+        onReadPersistedHosts: async () => state.hosts,
+      });
+      return null;
+    }
+
+    const root = createRoot(container);
+    // Step 1: initial empty render
+    await act(async () => {
+      root.render(React.createElement(Harness, { initialHosts: [], initialSources: [] }));
+    });
+    // Step 2: hosts hydrate BEFORE managedSources
+    await act(async () => {
+      rerenderHarness([hydratedHost], []);
+    });
+    assert.equal(writes, 0);
+
+    // Step 3: managedSources hydrates later
+    await act(async () => {
+      rerenderHarness([hydratedHost], [managedSource]);
+    });
+
+    for (let i = 0; i < 250 && writes === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    // Wait briefly to confirm lastSyncedAt update does not trigger a loop
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    await act(async () => root.unmount());
+    assert.equal(writes, 1, "expected exactly one initial sync write after managedSources hydrated");
+    assert.ok(written.includes("Host prodbox"), "expected managed host to be written to ssh_config");
+    assert.ok(currentSources[0]?.lastSyncedAt > 0, "expected lastSyncedAt to be updated after sync");
+  } finally {
+    container.remove();
+    dom.window.close();
+    for (const key of ["window", "document", "localStorage"] as const) {
+      if (key in globalAny) {
+        Object.defineProperty(globalThis, key, {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: saved[key],
+        });
+      } else {
+        delete globalAny[key];
+      }
+    }
+    if (saved.navigator) {
+      Object.defineProperty(globalThis, "navigator", saved.navigator);
+    } else {
+      delete (globalThis as { navigator?: unknown }).navigator;
+    }
+    Object.defineProperty(globalAny, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: saved.actEnv,
+    });
+  }
+});

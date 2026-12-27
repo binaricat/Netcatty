@@ -52,6 +52,7 @@ const {
   buildSyncPayload,
   sanitizeHostsForSync,
   retainLocalHostLastConnectedAt,
+  retainLocalHostManagedSourceId,
   hasCloudSyncEntityData,
   hasMeaningfulCloudSyncData,
   hasMeaningfulSyncData,
@@ -229,6 +230,170 @@ test("retainLocalHostLastConnectedAt does not invent timestamps for unknown host
   }]);
 
   assert.equal(retained?.[0]?.lastConnectedAt, undefined);
+});
+
+test("buildSyncPayload and buildCloudSyncPayload strip device-local managedSourceId (#4976)", async () => {
+  const host = {
+    id: "host-managed-1",
+    label: "web",
+    hostname: "web.example.com",
+    username: "ops",
+    group: "config - Managed",
+    managedSourceId: "device-a-source",
+    tags: [],
+    os: "linux" as const,
+    protocol: "ssh" as const,
+  };
+
+  const syncPayload = buildSyncPayload({ ...vault([]), hosts: [host] });
+  const cloudPayload = await buildCloudSyncPayload({ ...vault([]), hosts: [host] });
+  const serialized = JSON.parse(JSON.stringify(cloudPayload.hosts ?? []));
+
+  assert.equal(syncPayload.hosts[0]?.managedSourceId, undefined);
+  assert.equal(cloudPayload.hosts[0]?.managedSourceId, undefined);
+  assert.equal("managedSourceId" in (serialized[0] ?? {}), false);
+  assert.equal(
+    JSON.stringify(sanitizeHostsForSync([{ ...host, managedSourceId: "source-a" }])),
+    JSON.stringify(sanitizeHostsForSync([{ ...host, managedSourceId: undefined }])),
+  );
+
+  const localBackup = buildLocalVaultPayload({ ...vault([]), hosts: [host] });
+  assert.equal(localBackup.hosts[0]?.managedSourceId, "device-a-source");
+});
+
+test("applySyncPayload strips legacy remote managedSourceId and retains only valid local bindings (#4976)", async () => {
+  const localSource = {
+    id: "local-source-1",
+    type: "ssh_config" as const,
+    filePath: "/home/dev/.ssh/config",
+    groupName: "config - Managed",
+    lastSyncedAt: 100,
+  };
+  const localHosts = [
+    {
+      id: "host-kept",
+      label: "kept",
+      hostname: "kept.example.com",
+      username: "root",
+      group: "config - Managed/sub",
+      managedSourceId: localSource.id,
+      tags: [],
+      os: "linux" as const,
+      protocol: "ssh" as const,
+    },
+    {
+      id: "host-moved-out",
+      label: "moved",
+      hostname: "moved.example.com",
+      username: "root",
+      group: "config - Managed",
+      managedSourceId: localSource.id,
+      tags: [],
+      os: "linux" as const,
+      protocol: "ssh" as const,
+    },
+    {
+      id: "host-changed-proto",
+      label: "proto",
+      hostname: "proto.example.com",
+      username: "root",
+      group: "config - Managed",
+      managedSourceId: localSource.id,
+      tags: [],
+      os: "linux" as const,
+      protocol: "ssh" as const,
+    },
+  ];
+
+  // Legacy cloud payload carrying another device's managedSourceId
+  const legacyRemotePayload = {
+    ...buildSyncPayload(vault([])),
+    hosts: [
+      { ...localHosts[0], label: "kept-renamed", managedSourceId: "other-device-source" },
+      { ...localHosts[1], group: "Production", managedSourceId: "other-device-source" },
+      { ...localHosts[2], protocol: "rdp" as const, managedSourceId: "other-device-source" },
+      {
+        id: "host-foreign",
+        label: "foreign",
+        hostname: "foreign.example.com",
+        username: "root",
+        group: "config - Managed",
+        managedSourceId: "other-device-source",
+        tags: [],
+        os: "linux" as const,
+        protocol: "ssh" as const,
+      },
+    ],
+  };
+
+  let imported: { hosts?: Array<{ id: string; managedSourceId?: string; label?: string }> } | null = null;
+  await applySyncPayload(
+    legacyRemotePayload,
+    { importVaultData: (json) => { imported = JSON.parse(json); } },
+    { currentHosts: localHosts, currentManagedSources: [localSource] },
+  );
+
+  const byId = new Map((imported?.hosts ?? []).map((h) => [h.id, h]));
+  assert.equal(byId.get("host-kept")?.managedSourceId, localSource.id);
+  assert.equal(byId.get("host-kept")?.label, "kept-renamed");
+  assert.equal(byId.get("host-moved-out")?.managedSourceId, undefined);
+  assert.equal(byId.get("host-changed-proto")?.managedSourceId, undefined);
+  assert.equal(byId.get("host-foreign")?.managedSourceId, undefined);
+
+  // Restore onto a device with no local managed sources strips all dangling IDs
+  let restoredNoSources: { hosts?: Array<{ id: string; managedSourceId?: string }> } | null = null;
+  await applySyncPayload(
+    legacyRemotePayload,
+    { importVaultData: (json) => { restoredNoSources = JSON.parse(json); } },
+    { currentHosts: localHosts, currentManagedSources: [] },
+  );
+  assert.deepEqual(
+    (restoredNoSources?.hosts ?? []).map((h) => h.managedSourceId),
+    [undefined, undefined, undefined, undefined],
+  );
+});
+
+test("retainLocalHostManagedSourceId preserves valid incoming bindings for local restore and strips orphans", () => {
+  const localSource = {
+    id: "source-1",
+    type: "ssh_config" as const,
+    filePath: "/home/dev/.ssh/config",
+    groupName: "config - Managed",
+    lastSyncedAt: 100,
+  };
+  const incoming = [
+    {
+      id: "valid-incoming",
+      label: "valid",
+      hostname: "valid.example.com",
+      username: "root",
+      group: "config - Managed",
+      managedSourceId: localSource.id,
+      tags: [],
+      os: "linux" as const,
+      protocol: "ssh" as const,
+    },
+    {
+      id: "orphaned-incoming",
+      label: "orphan",
+      hostname: "orphan.example.com",
+      username: "root",
+      group: "config - Managed",
+      managedSourceId: "deleted-source",
+      tags: [],
+      os: "linux" as const,
+      protocol: "ssh" as const,
+    },
+  ];
+
+  const reconciled = retainLocalHostManagedSourceId(
+    incoming,
+    [],
+    [localSource],
+    { preserveIncomingValid: true },
+  );
+  assert.equal(reconciled?.[0]?.managedSourceId, localSource.id);
+  assert.equal(reconciled?.[1]?.managedSourceId, undefined);
 });
 
 test("buildSyncPayload includes reusable proxy profiles", () => {

@@ -124,6 +124,24 @@ export function mergeVaultImportedGroups({
   return Array.from(new Set([...currentGroups, ...importedGroups]));
 }
 
+export function selectManagedImportAdoptableHosts({
+  hosts,
+  managedSources,
+  importedKeys,
+  makeKey,
+}: {
+  hosts: Host[];
+  managedSources: ManagedSource[];
+  importedKeys: ReadonlySet<string>;
+  makeKey: (host: Host) => string;
+}): Host[] {
+  const validSourceIds = new Set(managedSources.map((source) => source.id));
+  return hosts.filter((host) => (
+    (!host.managedSourceId || !validSourceIds.has(host.managedSourceId))
+    && importedKeys.has(makeKey(host))
+  ));
+}
+
 export function resolveUniqueManagedImportGroupName({
   baseName,
   customGroups,

@@ -8,6 +8,7 @@ import {
   rebaseVaultImportedHosts,
   resolveUniqueManagedImportGroupName,
   rollbackVaultImportedHosts,
+  selectManagedImportAdoptableHosts,
   waitForVaultImportProgressPaint,
 } from "./vaultImportProgress.ts";
 
@@ -152,6 +153,74 @@ test("managed import group naming ignores its own retry and avoids concurrent gr
     managedSources: [],
     ownerSourceId: "source-1",
   }), "sessions - Managed");
+});
+
+test("managed import adopts unmanaged and orphaned-source hosts while skipping active-source hosts (#4976)", () => {
+  const unmanaged = {
+    id: "h-unmanaged",
+    label: "unmanaged",
+    hostname: "unmanaged.test",
+    username: "root",
+    port: 22,
+    tags: [],
+    os: "linux" as const,
+  };
+  const orphaned = {
+    id: "h-orphaned",
+    label: "orphaned",
+    hostname: "orphaned.test",
+    username: "root",
+    port: 22,
+    group: "config - Managed",
+    managedSourceId: "deleted-source-id",
+    tags: [],
+    os: "linux" as const,
+  };
+  const activelyManaged = {
+    id: "h-active",
+    label: "active",
+    hostname: "active.test",
+    username: "root",
+    port: 22,
+    group: "other - Managed",
+    managedSourceId: "active-source-id",
+    tags: [],
+    os: "linux" as const,
+  };
+  const unrelatedOrphan = {
+    id: "h-unrelated",
+    label: "unrelated",
+    hostname: "unrelated.test",
+    username: "root",
+    port: 22,
+    managedSourceId: "deleted-source-id",
+    tags: [],
+    os: "linux" as const,
+  };
+
+  const makeKey = (host: { hostname: string; username: string; port?: number }) => (
+    `${host.username}@${host.hostname}:${host.port ?? 22}`
+  );
+  const importedKeys = new Set([
+    makeKey(unmanaged),
+    makeKey(orphaned),
+    makeKey(activelyManaged),
+  ]);
+
+  const adoptable = selectManagedImportAdoptableHosts({
+    hosts: [unmanaged, orphaned, activelyManaged, unrelatedOrphan],
+    managedSources: [{
+      id: "active-source-id",
+      type: "ssh_config",
+      filePath: "/home/dev/.ssh/other",
+      groupName: "other - Managed",
+      lastSyncedAt: 0,
+    }],
+    importedKeys,
+    makeKey,
+  });
+
+  assert.deepEqual(adoptable.map((host) => host.id), ["h-unmanaged", "h-orphaned"]);
 });
 
 test("vault import duplicate count includes hosts that already exist", () => {

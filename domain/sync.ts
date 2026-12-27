@@ -438,20 +438,28 @@ export function payloadOptsIntoAutoClose(
 }
 
 /**
- * Strip device-local connection telemetry from hosts before any sync
- * comparison or upload (#2629). `lastConnectedAt` updates on every successful
- * SSH connect and must not dirty auto-sync hashes, three-way merges, or
- * inflate cloud versions. Legacy stored bases / remote payloads still carry
- * the field, so all three merge sides are normalized with this helper.
+ * Strip device-local host fields before any sync comparison or upload
+ * (#2629, #4976):
+ * - `lastConnectedAt` updates on every successful SSH connect and must not
+ *   dirty auto-sync hashes, three-way merges, or inflate cloud versions.
+ * - `managedSourceId` binds a host to a machine-local ManagedSource entry
+ *   whose file path is not synced across devices. Leaving it in cloud
+ *   payloads produces orphaned references on devices without that source.
+ * Legacy stored bases / remote payloads still carry these fields, so all
+ * three merge sides are normalized with this helper.
  */
 export function sanitizeHostsForSync(
   hosts: import('./models').Host[] | undefined,
 ): import('./models').Host[] | undefined {
   if (!hosts) return hosts;
-  return hosts.map((host) => ({ ...host, lastConnectedAt: undefined }));
+  return hosts.map((host) => ({
+    ...host,
+    lastConnectedAt: undefined,
+    managedSourceId: undefined,
+  }));
 }
 
-/** Copy a payload with device-local host telemetry stripped for compare/convert. */
+/** Copy a payload with device-local host fields stripped for compare/convert. */
 export function withHostsSanitizedForSync(payload: SyncPayload): SyncPayload {
   return {
     ...payload,
@@ -476,6 +484,57 @@ export function retainLocalHostLastConnectedAt(
     const localTs = localById.get(host.id);
     if (localTs == null) return host;
     return { ...host, lastConnectedAt: localTs };
+  });
+}
+
+/**
+ * Reconcile device-local `managedSourceId` bindings when applying an incoming
+ * host list (#4976). Cloud payloads strip `managedSourceId`, and legacy cloud
+ * snapshots may still carry another device's source ID, so incoming IDs are
+ * discarded unless `preserveIncomingValid` is set (for same-device local
+ * backups/imports). A binding is retained only if the referenced
+ * `ManagedSource` exists on this device, the incoming host is still an SSH
+ * host, and its group still belongs to that source.
+ */
+export function retainLocalHostManagedSourceId(
+  incoming: import('./models').Host[] | undefined,
+  local: import('./models').Host[] | undefined,
+  localManagedSources: import('./models').ManagedSource[] | undefined,
+  options?: { preserveIncomingValid?: boolean },
+): import('./models').Host[] | undefined {
+  if (!incoming) return incoming;
+  const sourcesById = new Map(
+    (localManagedSources ?? []).map((source) => [source.id, source]),
+  );
+  const localById = new Map(
+    (local ?? []).map((host) => [host.id, host.managedSourceId]),
+  );
+  const isValidBinding = (
+    host: import('./models').Host,
+    sourceId: string | undefined,
+  ): sourceId is string => {
+    if (!sourceId) return false;
+    const source = sourcesById.get(sourceId);
+    if (!source) return false;
+    if (host.protocol && host.protocol !== 'ssh') return false;
+    const group = host.group || '';
+    return group === source.groupName || group.startsWith(`${source.groupName}/`);
+  };
+
+  return incoming.map((host) => {
+    if (options?.preserveIncomingValid && isValidBinding(host, host.managedSourceId)) {
+      return host;
+    }
+    const localSourceId = localById.get(host.id);
+    if (isValidBinding(host, localSourceId)) {
+      return host.managedSourceId === localSourceId
+        ? host
+        : { ...host, managedSourceId: localSourceId };
+    }
+    if (host.managedSourceId !== undefined) {
+      return { ...host, managedSourceId: undefined };
+    }
+    return host;
   });
 }
 

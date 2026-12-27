@@ -218,6 +218,27 @@ test("summarizeSyncChanges still reports a real remote host edit after stripping
   assert.equal(summary.hasConflicts, false);
 });
 
+test("summarizeSyncChanges ignores managedSourceId-only host diffs (#4976)", () => {
+  const host = {
+    id: "host-1",
+    label: "prod",
+    hostname: "prod.example.com",
+    username: "root",
+    group: "config - Managed",
+    tags: [],
+    os: "linux" as const,
+  };
+  const base = payload({ hosts: [{ ...host, managedSourceId: "device-a-source" }] });
+  const local = payload({ hosts: [host] });
+  const remote = payload({ hosts: [{ ...host, managedSourceId: "device-b-source" }] });
+
+  const summary = summarizeSyncChanges(base, local, remote);
+
+  assert.equal(summary.hasLocalChanges, false);
+  assert.equal(summary.hasRemoteChanges, false);
+  assert.equal(summary.hasConflicts, false);
+});
+
 test("withSyncReliabilityMeta carries old deletion records until the entity is recreated", () => {
   const current = payload({
     syncMeta: {
