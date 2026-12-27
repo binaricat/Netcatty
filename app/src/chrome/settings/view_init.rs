@@ -406,18 +406,27 @@ impl SettingsWindowView {
                 match request {
                     SettingsBgRequest::TempDirMetrics(generation) => {
                         let latest = temp_dir_gen.clone();
+                        let Ok((dir, previous_logs)) = this.update(cx, |view, _| {
+                            (view.crash_logs_dir(), view.state.crash_logs.clone())
+                        }) else {
+                            continue;
+                        };
                         let probe = cx.background_executor().spawn(async move {
                             let info = get_temp_dir_info();
                             let bytes = netcatty_transport::ssh::diagnostics::size(&info.path.join(netcatty_transport::ssh::diagnostics::FILE_NAME));
-                            (info, bytes)
+                            (info, bytes, SettingsWindowView::list_crash_logs(dir))
                         });
                         let this = this.clone();
                         cx.spawn(async move |cx| {
-                            let (info, bytes) = probe.await;
+                            let (info, bytes, logs) = probe.await;
                             if latest.load(std::sync::atomic::Ordering::Acquire) != generation {
                                 return;
                             }
                             let _ = this.update(cx, |view, cx| {
+                                // Do not undo a manual refresh or clear while the scan was running.
+                                if view.state.crash_logs == previous_logs {
+                                    view.state.crash_logs = logs;
+                                }
                                 view.state.ssh_debug_log_size = Some(bytes);
                                 view.state.temp_dir_path = info.path;
                                 view.state.temp_dir_is_custom = info.is_custom;

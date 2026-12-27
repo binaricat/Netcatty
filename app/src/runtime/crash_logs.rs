@@ -62,6 +62,9 @@ fn append_crash_entry_for_date(
     let entry = serde_json::json!({
         "timestamp": Utc::now().to_rfc3339(),
         "source": source,
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
         "message": message,
         "stack": stack,
     });
@@ -71,7 +74,14 @@ fn append_crash_entry_for_date(
     if current_size.saturating_add(line.len() as u64) > max_bytes {
         return Ok(false);
     }
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&path)?;
     file.write_all(line.as_bytes())?;
     file.flush()?;
     Ok(true)
@@ -131,10 +141,13 @@ pub fn clear_crash_logs_in_dir(dir: &Path) -> usize {
 
 /// Resolve the default crash logs directory under the user's Netcatty data dir.
 pub fn default_crash_logs_dir() -> PathBuf {
-    dirs::config_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("netcatty")
+    // Match SettingsRuntime, including packaged Windows portable storage.
+    #[cfg(feature = "ui-tests")]
+    if let Some(root) = std::env::var_os("NETCATTY_UI_TEST_PROFILE") {
+        return PathBuf::from(root).join("crash-logs");
+    }
+    netcatty_domain::profile_directory::profile_directory()
+        .unwrap_or_else(|| std::env::temp_dir().join("netcatty-gpui"))
         .join("crash-logs")
 }
 
@@ -157,7 +170,9 @@ pub fn install_panic_hook(dir: PathBuf) {
             .unwrap_or_else(|| "unknown".into());
         let message = format!("{payload} at {location}");
         let bt = Backtrace::force_capture().to_string();
-        let _ = append_crash_entry(&dir, "panic", &message, Some(&bt));
+        if let Err(error) = append_crash_entry(&dir, "panic", &message, Some(&bt)) {
+            let _ = writeln!(std::io::stderr(), "Could not save Netcatty crash log: {error}");
+        }
         prev(info);
     }));
 }
@@ -165,6 +180,32 @@ pub fn install_panic_hook(dir: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ui-tests")]
+    #[test]
+    fn crash_survives_failed_process_in_the_selected_profile() {
+        const CHILD: &str = "NETCATTY_CRASH_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            install_panic_hook(default_crash_logs_dir());
+            panic!("isolated crash probe");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runtime::crash_logs::tests::crash_survives_failed_process_in_the_selected_profile"])
+            .env(CHILD, "1")
+            .env("NETCATTY_UI_TEST_PROFILE", root.path())
+            .output().unwrap();
+        assert!(!output.status.success());
+        let settings = crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(root.path().into()).unwrap();
+        let logs = settings.root_dir().join("crash-logs");
+        let path = fs::read_dir(logs).unwrap().next().unwrap().unwrap().path();
+        let contents = fs::read_to_string(path).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(&contents).unwrap();
+        assert_eq!(entry["source"], "panic");
+        assert_eq!(entry["version"], env!("CARGO_PKG_VERSION"));
+        assert!(entry["message"].as_str().unwrap().contains("isolated crash probe"));
+        assert!(!entry["stack"].as_str().unwrap().is_empty());
+    }
 
     #[test]
     fn set04_filename_validation_rejects_traversal_and_unrelated_files() {

@@ -692,12 +692,16 @@ mod snapshot_tests {
         check(a, 2);
         check(b, 2);
         mount(b, false);
-        a.update(|w, cx| {
-            let (panel, _) = ensure_ai_runtime(w.window_handle().window_id(), &state, cx);
-            panel.lock().show_blank_chat(AiAgentKind::Catty);
-            cx.refresh_windows();
-        });
-        check(a, 0);
+        // Exercise the actual header callback both with a saved session
+        // and with a blank composer, including input focus and remount.
+        for _ in 0..2 {
+            let at = a.debug_bounds("ai-header-new-chat").unwrap().center();
+            a.simulate_mouse_move(at, None, Default::default());
+            a.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            a.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            a.run_until_parked();
+            check(a, 0);
+        }
         assert!(b.debug_bounds("ai-message-row-0").is_none());
         assert!(b.debug_bounds("ai-empty-hint").is_none());
         mount(b, true);

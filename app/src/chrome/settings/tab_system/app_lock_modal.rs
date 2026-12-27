@@ -225,16 +225,15 @@ impl SettingsWindowView {
         self.settings_runtime
             .as_ref()
             .map(|rt| rt.root_dir().join("crash-logs"))
-            .unwrap_or_else(|| self.state.temp_dir_path.join("crash-logs"))
+            .unwrap_or_else(crate::runtime::crash_logs::default_crash_logs_dir)
     }
 
-    pub(crate) fn refresh_crash_logs(&mut self) {
-        let dir = self.crash_logs_dir();
+    pub(in crate::chrome::settings) fn list_crash_logs(dir: PathBuf) -> Vec<CrashLogFileSummary> {
         let mut logs = Vec::new();
         if let Ok(read_dir) = std::fs::read_dir(&dir) {
             for entry in read_dir.flatten() {
                 let path = entry.path();
-                if !path.is_file() {
+                if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
                     continue;
                 }
                 let Some(file_name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
@@ -261,7 +260,11 @@ impl SettingsWindowView {
             }
         }
         logs.sort_by(|a, b| b.file_name.cmp(&a.file_name));
-        self.state.crash_logs = logs;
+        logs
+    }
+
+    pub(crate) fn refresh_crash_logs(&mut self) {
+        self.state.crash_logs = Self::list_crash_logs(self.crash_logs_dir());
         if let Some(ref expanded) = self.state.expanded_crash_log {
             if !self
                 .state
@@ -286,6 +289,9 @@ impl SettingsWindowView {
             return;
         }
         let path = self.crash_logs_dir().join(file_name);
+        if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+            return;
+        }
         let content = std::fs::read_to_string(&path).unwrap_or_default();
         let mut entries = Vec::new();
         for line in content.lines().filter(|l| !l.trim().is_empty()) {
