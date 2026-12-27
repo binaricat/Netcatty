@@ -59,6 +59,12 @@ test("first launch maps Arabic system locales to ar", () => {
   }
 });
 
+test("first launch maps Turkish system locales to tr", () => {
+  for (const tag of ["tr", "tr-TR", "tr_TR", "tr-CY"]) {
+    assert.equal(resolveDefaultUiLocale(null, [tag]), "tr", `expected ${tag} -> tr`);
+  }
+});
+
 test("first launch falls back to DEFAULT_UI_LOCALE for unsupported or empty locales", () => {
   assert.equal(resolveDefaultUiLocale(null, ["fr-FR"]), DEFAULT_UI_LOCALE);
   assert.equal(resolveDefaultUiLocale(undefined, ["ja-JP"]), DEFAULT_UI_LOCALE);
@@ -148,7 +154,7 @@ test("Arabic locales lay out right to left and other locales left to right", () 
   for (const locale of ["ar", "ar-SA", "ar_EG", " AR "]) {
     assert.equal(getLocaleDirection(locale), "rtl", `expected ${locale} -> rtl`);
   }
-  for (const locale of ["en", "es", "ru", "zh-CN", "zh-TW", "", null, undefined]) {
+  for (const locale of ["en", "es", "ru", "zh-CN", "zh-TW", "tr", "", null, undefined]) {
     assert.equal(getLocaleDirection(locale), "ltr", `expected ${String(locale)} -> ltr`);
   }
 });

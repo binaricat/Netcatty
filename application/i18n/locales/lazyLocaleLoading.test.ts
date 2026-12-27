@@ -20,6 +20,8 @@ test('zh-TW resolves through zh-CN, matching the old static lookup order', () =>
   assert.equal(getBaseFallbackLocale('es'), 'es');
   assert.equal(getBaseFallbackLocale('ar'), 'ar');
   assert.equal(getBaseFallbackLocale('ar-SA'), 'ar');
+  assert.equal(getBaseFallbackLocale('tr'), 'tr');
+  assert.equal(getBaseFallbackLocale('tr-TR'), 'tr');
   assert.equal(getBaseFallbackLocale('fr'), undefined);
 });
 

@@ -9,7 +9,7 @@ export { type Messages };
  * example zh-TW falls back to zh-CN, the first `zh*` entry). Matches the key
  * order of the old static MESSAGES_BY_LOCALE map.
  */
-export const LOCALE_MESSAGE_KEYS = ['en', 'ru', 'es', 'zh-CN', 'zh-TW', 'ar'] as const;
+export const LOCALE_MESSAGE_KEYS = ['en', 'ru', 'es', 'zh-CN', 'zh-TW', 'ar', 'tr'] as const;
 
 /**
  * Only English is bundled with the startup chunk; other locales are loaded on
@@ -22,6 +22,7 @@ const LOCALE_LOADERS: Record<string, () => Promise<{ default: Messages }>> = {
   'zh-CN': () => import('./locales/zh-CN'),
   'zh-TW': () => import('./locales/zh-TW'),
   ar: () => import('./locales/ar'),
+  tr: () => import('./locales/tr'),
 };
 
 const loadedMessages: Record<string, Messages> = { en };
