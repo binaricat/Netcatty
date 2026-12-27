@@ -56,6 +56,14 @@ version: $version
 maintainer: Netcatty <support@netcatty.com>
 description: Netcatty SSH workspace
 license: GPL-3.0-only
+# Let the native installer resolve desktop libraries on minimal installations.
+overrides:
+  deb:
+    depends: ["libasound2t64 | libasound2", "libfontconfig1", "libxkbcommon-x11-0", "libx11-xcb1", "libx11-6", "libxi6", "libxrender1", "libxcb-randr0", "libxcb-shape0", "libxcb-xfixes0", "libwayland-client0", "libvulkan1", "libdbus-1-3", "libudev1", "xdg-utils"]
+  rpm:
+    depends: [alsa-lib, fontconfig, libxkbcommon-x11, libX11-xcb, libX11, libXi, libXrender, libxcb, libwayland-client, vulkan-loader, dbus-libs, systemd-libs, xdg-utils]
+  archlinux:
+    depends: [alsa-lib, fontconfig, libxkbcommon-x11, libx11, libxi, libxrender, libxcb, wayland, vulkan-icd-loader, dbus, systemd-libs, xdg-utils]
 contents:
   - src: $PWD/$app/usr
     dst: /usr

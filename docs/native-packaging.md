@@ -8,6 +8,14 @@ The [build-packages workflow](../.github/workflows/build.yml) verifies pull requ
 | Windows x64 | NSIS, ZIP | Unsigned preview in a separate application directory. Use a disposable Windows user. |
 | Linux x86_64 and aarch64 | AppImage, DEB, RPM, pacman | Native packages for testing on isolated hosts. Verify desktop and system libraries on the target distribution. |
 
+## End-user prerequisites
+
+The app ships its interface assets, fonts, syntax parsers, recording tools and Mosh/ET clients. Model discovery and connection checks run in process. Keep these functions available without a developer toolchain, a separate media installation or first-run helper downloads. Build inputs below apply only to maintainers.
+
+Staging runs the asset probe with an empty PATH. macOS staging checks the app and helper library paths. Windows packaging includes the app-local x64 Visual C++ runtime in both formats. Native Linux packages declare desktop libraries for the package manager to resolve. CI checks a DEB installation in a fresh Ubuntu 24.04 container. AppImage still assumes a compatible desktop, graphics drivers and AppImage runtime support. A headless asset check does not exercise the display or GPU.
+
+Optional integrations that run an external agent, local Git or a custom command need that program. Remote Mosh and ET sessions also need their corresponding server software.
+
 ## Build inputs
 
 Use Rust 1.100.1 with the checked-in Cargo.lock, CMake, Python 3.11+, Node.js 24+, a C/C++ toolchain, make, curl, tar and pkg-config. On x86 use NASM. See [Ubuntu dependencies](../scripts/packaging/linux-deps.sh). On Windows use the MSVC toolchain for Rust and MSYS2 MinGW64 with POSIX Python for recording tools. Use NSIS for the installer. On macOS use Xcode and build the recovery executable with the same Cargo profile as the app.

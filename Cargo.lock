@@ -6268,6 +6268,7 @@ dependencies = [
  "russh",
  "russh-sftp",
  "rust-embed",
+ "rustls-native-certs",
  "rusty-leveldb",
  "serde",
  "serde_json",

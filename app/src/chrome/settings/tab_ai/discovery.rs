@@ -554,29 +554,14 @@ pub struct HttpGetResponse {
     pub error: Option<String>,
 }
 
-pub(super) fn escape_curl_config_value(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('"');
-    for ch in raw.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\r' | '\n' => {}
-            other => out.push(other),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn curl_proxy_options(
+fn discovery_proxy(
     proxy: &netcatty_transport::http_proxy::HttpNetworkProxyConfig,
     url: &str,
-) -> String {
-    use netcatty_transport::http_proxy::HttpNetworkProxyMode;
-    let direct = || String::from("proxy = \"\"\n");
+) -> netcatty_transport::http_proxy::HttpNetworkProxyConfig {
+    use netcatty_transport::http_proxy::{HttpNetworkProxyConfig, HttpNetworkProxyMode};
+    let direct = || HttpNetworkProxyConfig::from_wire("direct", "", "");
     match proxy.mode {
-        HttpNetworkProxyMode::System => String::new(),
+        HttpNetworkProxyMode::System => proxy.clone(),
         HttpNetworkProxyMode::Direct => direct(),
         HttpNetworkProxyMode::Custom if proxy.url.trim().is_empty() => direct(),
         HttpNetworkProxyMode::Custom => {
@@ -611,18 +596,12 @@ fn curl_proxy_options(
             if loopback && !allow_loopback_proxy {
                 return direct();
             }
-            // Override inherited NO_PROXY even for an empty explicit bypass list.
-            format!(
-                "proxy = {}\nnoproxy = {}\n",
-                escape_curl_config_value(&proxy.url),
-                escape_curl_config_value(&bypass.join(","))
-            )
+            HttpNetworkProxyConfig::from_wire("custom", proxy.url.clone(), bypass.join(","))
         }
     }
 }
 
-/// Perform an async HTTP(S) GET using OS `curl --config -` so API keys and custom
-/// headers are transmitted via stdin and NEVER exposed in process argv.
+/// Keep credentials in process and use the same network stack as the AI client.
 pub async fn http_get_with_headers(
     url: String,
     headers: BTreeMap<String, String>,
@@ -650,108 +629,53 @@ pub(super) async fn request_with_proxy(
     skip_tls_verify: bool,
     proxy: &netcatty_transport::http_proxy::HttpNetworkProxyConfig,
 ) -> HttpGetResponse {
-    use tokio::io::AsyncWriteExt as _;
-    use tokio::process::Command as AsyncCommand;
-
-    const STATUS_MARKER: &str = "__NETCATTY_HTTP_STATUS__:";
-
-    let mut cfg = curl_proxy_options(proxy, &url);
-    cfg.push_str(&format!("url = {}\n", escape_curl_config_value(&url)));
-    if let Some(body) = json_body {
-        cfg.push_str("request = \"POST\"\n");
-        cfg.push_str(&format!("data-raw = {}\n", escape_curl_config_value(&body.to_string())));
-    } else {
-        cfg.push_str("request = \"GET\"\n");
-    }
-    cfg.push_str("silent\n");
-    cfg.push_str("show-error\n");
-    cfg.push_str("max-time = 15\n");
-    if skip_tls_verify {
-        cfg.push_str("insecure\n");
-    }
-    for (k, v) in &headers {
-        let header_line = format!("{k}: {v}");
-        cfg.push_str(&format!(
-            "header = {}\n",
-            escape_curl_config_value(&header_line)
-        ));
-    }
-    cfg.push_str(&format!(
-        "write-out = {}\n",
-        escape_curl_config_value(&format!("{STATUS_MARKER}%{{http_code}}"))
-    ));
-
-    let mut child = match AsyncCommand::new("curl")
-        .kill_on_drop(true)
-        .arg("--disable")
-        .args(["--globoff", "--proto", "=http,https"])
-        .arg("--config")
-        .arg("-")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return HttpGetResponse {
-                ok: false,
-                status: 0,
-                data: String::new(),
-                error: Some(format!("HTTP client unavailable: {e}")),
-            };
-        }
+    use netcatty_transport::http_proxy::apply_http_network_proxy_config;
+    let failure = |message: String| HttpGetResponse {
+        ok: false,
+        status: 0,
+        data: String::new(),
+        error: Some(message),
     };
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(cfg.as_bytes()).await;
-        let _ = stdin.shutdown().await;
-    }
-
-    match child.wait_with_output().await {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            if let Some(pos) = stdout.rfind(STATUS_MARKER) {
-                let body = stdout[..pos].to_string();
-                let status_str = stdout[pos + STATUS_MARKER.len()..].trim();
-                let status = status_str.parse::<u16>().unwrap_or(0);
-                let ok = output.status.success() && (200..300).contains(&status);
-                let error = if ok {
-                    None
-                } else if !stderr.is_empty() {
-                    Some(stderr)
-                } else if status > 0 {
-                    Some(format!("HTTP {status}"))
-                } else {
-                    Some("Request failed".to_string())
-                };
-                HttpGetResponse {
-                    ok,
-                    status,
-                    data: body,
-                    error,
-                }
-            } else {
-                HttpGetResponse {
-                    ok: false,
-                    status: 0,
-                    data: stdout,
-                    error: Some(if stderr.is_empty() {
-                        "Request failed".to_string()
-                    } else {
-                        stderr
-                    }),
+    netcatty_transport::init_tls_crypto_provider();
+    let mut builder = reqwest::Client::builder()
+        .http1_title_case_headers()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(15))
+        .danger_accept_invalid_certs(skip_tls_verify);
+    // Keep support for private CAs installed in the OS trust store.
+    if !skip_tls_verify && url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
+        let roots = tokio::task::spawn_blocking(rustls_native_certs::load_native_certs).await;
+        if let Ok(roots) = roots {
+            for der in roots.certs {
+                if let Ok(cert) = reqwest::Certificate::from_der(der.as_ref()) {
+                    builder = builder.add_root_certificate(cert);
                 }
             }
         }
-        Err(e) => HttpGetResponse {
-            ok: false,
-            status: 0,
-            data: String::new(),
-            error: Some(format!("Request error: {e}")),
-        },
     }
+    let Ok(builder) = apply_http_network_proxy_config(builder, &discovery_proxy(proxy, &url)) else {
+        return failure("Invalid HTTP proxy configuration".into());
+    };
+    let send = async {
+        let client = builder.build()?;
+        let mut request = match json_body {
+            Some(body) => client.post(url).body(body.to_string()),
+            None => client.get(url),
+        };
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let bytes = response.bytes().await?;
+        Ok::<_, reqwest::Error>(HttpGetResponse {
+            ok: status.is_success(),
+            status: status.as_u16(),
+            data: String::from_utf8_lossy(&bytes).into_owned(),
+            error: (!status.is_success()).then(|| format!("HTTP {}", status.as_u16())),
+        })
+    };
+    send.await.unwrap_or_else(|err| failure(format!("Request error: {}", err.without_url())))
 }
 
 // ============================================================================

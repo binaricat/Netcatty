@@ -16,7 +16,8 @@ arboard = { version = "3.6.1", default-features = false, features = ["wayland-da
 zmodem2 = "0.7.3"
 zeroize.workspace = true
 sha2.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["socks", "system-proxy"] }
+rustls-native-certs = "0.8"
 encoding_rs.workspace = true
 url.workspace = true
 open = "5"

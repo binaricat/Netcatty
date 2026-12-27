@@ -121,7 +121,19 @@ def main():
                                # Let macOS reclaim large transient allocations immediately.
                                "LSEnvironment": {"MallocLargeCache": "0"},
                                "NSHighResolutionCapable": True}, info)
-        result = subprocess.run([str(base / EXE), "--check-bundled-assets"], cwd=directory,
+        # Guard against accidentally linking Homebrew or local build libraries.
+        if MAC:
+            for program in [base / EXE, resources / "et" / roaming_target / "et",
+                            resources / "mosh" / roaming_target / "mosh-client",
+                            *(resources / "media" / target / name for name in ("ffmpeg", "ffprobe", "ffplay"))]:
+                linked = subprocess.check_output(["/usr/bin/otool", "-L", program], text=True)
+                for line in linked.splitlines():
+                    if line.startswith("\t") and not line.strip().startswith(("/usr/lib/", "/System/Library/")):
+                        parser.error(f"{program.name} needs a non-system library: {line.strip()}")
+        # Do not let build tools in PATH hide missing packaged resources.
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("DYLD_", "LD_"))}
+        env["PATH"] = ""
+        result = subprocess.run([str(base / EXE), "--check-bundled-assets"], cwd=directory, env=env,
                                 timeout=45, check=True, stdout=subprocess.PIPE)
         if not re.fullmatch(rb"Verified [1-9][0-9]* embedded interface assets", result.stdout.strip()):
             parser.error("The staged executable did not confirm bundled-resource verification")

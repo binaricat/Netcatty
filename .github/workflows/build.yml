@@ -110,6 +110,18 @@ jobs:
         run: bash scripts/packaging/mac.sh --sign
       - if: runner.os == 'Linux'
         run: bash scripts/packaging/linux.sh
+      - name: Verify installation without Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD/dist:/packages:ro" ubuntu:24.04 bash -eu -c '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends /packages/*.deb
+            PATH="" /usr/bin/netcatty --check-bundled-assets
+            for tool in /usr/lib/netcatty/resources/media/*/ff{mpeg,probe,play}; do
+              PATH="" "$tool" -version >/dev/null
+            done
+          '
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/packaging/windows.ps1

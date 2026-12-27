@@ -112,7 +112,7 @@ impl ProviderProbe {
     }
 }
 
-// curl synthesizes status text even when the server has a more specific JSON error.
+// The HTTP client supplies status text even when the server has a more specific JSON error.
 fn remove_generic_http_error(response: &mut HttpGetResponse) {
     if response
         .error
