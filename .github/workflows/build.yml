@@ -170,9 +170,12 @@ jobs:
           python3 scripts/packaging/legacy-mac-metadata.py --version "$version" \
             --release-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --x64 signed/x64 --arm64 signed/arm64 --output dist/latest-mac.yml
+          (cd dist && sha256sum latest-mac.yml > SHA256SUMS)
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: netcatty-legacy-mac-metadata
-          path: dist/latest-mac.yml
+          path: |
+            dist/latest-mac.yml
+            dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
