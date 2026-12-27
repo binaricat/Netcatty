@@ -1,22 +1,56 @@
 #!/bin/sh
 # Electron's legacy postrm/postun uses update-alternatives --remove and can
 # delete the package's new direct symlink after the native payload is unpacked.
-# Restore only a missing package entry; never overwrite another file or link.
+# Its DebUpdater also calls app.relaunch() with the old /opt executable path.
+# Restore only missing package entries; never overwrite another file or link.
 set -eu
-link=/usr/bin/netcatty
-target=../lib/netcatty/netcatty-gpui
 if [ ! -x /usr/lib/netcatty/netcatty-gpui ]; then
     echo 'Netcatty: installed native executable is missing' >&2
     exit 1
 fi
-if [ -L "$link" ]; then
-    if [ "$(readlink "$link")" = "$target" ]; then
-        exit 0
+
+ensure_link() {
+    link=$1
+    target=$2
+    if [ -L "$link" ]; then
+        if [ "$(readlink "$link")" = "$target" ]; then
+            return 0
+        fi
+    elif [ ! -e "$link" ]; then
+        # No force flag: a concurrent creator must not be overwritten either.
+        ln -s "$target" "$link"
+        return 0
     fi
-elif [ ! -e "$link" ]; then
-    # No force flag: a concurrent creator must not be overwritten either.
-    ln -s "$target" "$link"
-    exit 0
+    echo "Netcatty: $link already exists with an unexpected target; refusing to overwrite it" >&2
+    return 1
+}
+
+trusted_dir() {
+    directory=$1
+    [ -d "$directory" ] && [ ! -L "$directory" ] &&
+        [ "$(stat -c '%u' "$directory")" = 0 ] &&
+        [ "$((0$(stat -c '%a' "$directory") & 022))" -eq 0 ]
+}
+
+ensure_link /usr/bin/netcatty ../lib/netcatty/netcatty-gpui
+# Do not follow or create entries under a user-controlled legacy directory.
+# Re-create only the removed Electron executable's name, not its libraries,
+# data or user profile. Keep the empty directory on removal rather than trying
+# to infer whether it previously belonged to another installer.
+legacy=/opt/Netcatty
+# dpkg can remove the now-empty /opt directory with the old package.
+if [ ! -e /opt ] && [ ! -L /opt ]; then
+    mkdir -m 0755 -- /opt
 fi
-echo 'Netcatty: /usr/bin/netcatty already exists with an unexpected target; refusing to overwrite it' >&2
-exit 1
+if ! trusted_dir /opt; then
+    echo 'Netcatty: unsafe /opt directory; cannot restore the legacy restart entry' >&2
+    exit 1
+fi
+if [ ! -e "$legacy" ] && [ ! -L "$legacy" ]; then
+    mkdir -m 0755 -- "$legacy"
+fi
+if ! trusted_dir "$legacy"; then
+    echo 'Netcatty: unsafe /opt/Netcatty directory; cannot restore the legacy restart entry' >&2
+    exit 1
+fi
+ensure_link "$legacy/netcatty" /usr/lib/netcatty/netcatty-gpui

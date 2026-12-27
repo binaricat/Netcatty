@@ -12,3 +12,17 @@ link=/usr/bin/netcatty
 if [ -L "$link" ] && [ "$(readlink "$link")" = ../lib/netcatty/netcatty-gpui ]; then
     rm -- "$link"
 fi
+
+# During rollback the incoming Electron package owns this path. Remove only
+# our exact direct restart link on final uninstall, never an old regular
+# executable or an unexpected directory/target.
+legacy=/opt/Netcatty
+if [ -d /opt ] && [ ! -L /opt ] && [ "$(stat -c '%u' /opt)" = 0 ] &&
+   [ "$((0$(stat -c '%a' /opt) & 022))" -eq 0 ] &&
+   [ -d "$legacy" ] && [ ! -L "$legacy" ] &&
+   [ "$(stat -c '%u' "$legacy")" = 0 ] &&
+   [ "$((0$(stat -c '%a' "$legacy") & 022))" -eq 0 ] &&
+   [ -L "$legacy/netcatty" ] &&
+   [ "$(readlink "$legacy/netcatty")" = /usr/lib/netcatty/netcatty-gpui ]; then
+    rm -- "$legacy/netcatty"
+fi
