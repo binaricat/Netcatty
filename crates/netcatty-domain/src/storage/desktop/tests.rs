@@ -714,6 +714,7 @@ fn saved_file_passphrase_legacy_delete_error_restores_electron_map() {
 fn native_successor_requires_explicit_unattached_proof_and_existing_vault() {
     let root = std::env::temp_dir().join(format!("netcatty-native-health-{}", Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
     let _cleanup = Fixture(root.clone());
     let secret_store = Arc::new(MemorySecretStore::default());
     let device = Device::new(root.clone(), secret_store.clone());
@@ -725,7 +726,7 @@ fn native_successor_requires_explicit_unattached_proof_and_existing_vault() {
         "id":"native","hostname":"native.invalid","label":"native only","username":"demo","os":"linux","tags":[],"password":"fixture-secret",
     }]}})).unwrap();
     store.save_snapshot(&snapshot).unwrap();
-    assert!(check(true, Some(&root)).is_ok());
+    check(true, Some(&root)).unwrap();
     assert!(check(false, Some(&root)).is_err()); // legacy migration still requires Desktop ACTIVE
     assert!(check(true, None).is_err());
     assert!(check(true, Some(&root.join("other"))).is_err());
@@ -738,8 +739,10 @@ fn native_successor_requires_explicit_unattached_proof_and_existing_vault() {
     }
     let vault = store.vault_file_path();
     let bytes = fs::read(&vault).unwrap();
-    fs::write(&vault, b"corrupt").unwrap();
-    assert!(check(true, Some(&root)).is_err());
+    for corrupt in [b"corrupt".as_slice(), b"{}".as_slice()] {
+        fs::write(&vault, corrupt).unwrap();
+        assert!(check(true, Some(&root)).is_err());
+    }
     fs::write(&vault, &bytes).unwrap();
     let missing_key = FileVaultStore::with_device(root.clone(),
         Device::new(root.clone(), Arc::new(MemorySecretStore::default())));

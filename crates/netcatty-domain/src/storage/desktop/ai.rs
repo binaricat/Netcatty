@@ -137,8 +137,11 @@ pub(super) fn validate_unattached_upgrade(
     let mut file = indexed_db::open(&store.vault_file_path()).map_err(|_| invalid())?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|_| invalid())?;
-    let _: VaultSnapshot = serde_json::from_value(store.read_json(&bytes)?)
-        .map_err(|_| invalid())?;
+    let doc = store.read_json(&bytes)?;
+    if !doc.get("payload").is_some_and(Value::is_object) {
+        return Err(invalid());
+    }
+    let _: VaultSnapshot = serde_json::from_value(doc).map_err(|_| invalid())?;
     // An existing profile key must remain usable. A completely credential-free
     // vault without a key is legitimate. Never create a key to pass validation.
     if let Some(device) = &store.device {
