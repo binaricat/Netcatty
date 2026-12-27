@@ -46,12 +46,20 @@ impl VaultRuntime {
             // ChatSessionStore has its own message-level merge and deletion rules.
             let mut before = VaultSnapshot::clone(&previous);
             before.payload.ai_sessions = None;
-            super::secret_seal::project_secrets_for_disk(&mut before);
+            // The shared desktop adapter decrypts privateKey and totp.uri on
+            // read and encrypts them inline on write. Electron cannot resolve
+            // native keychain markers. Merge all three snapshots in the same form.
+            let native = !self.store.shares_desktop();
+            if native {
+                super::secret_seal::project_secrets_for_disk(&mut before);
+            }
             super::secret_seal::project_connection_logs_for_disk(&mut before.connection_logs);
 
             let mut local = VaultSnapshot::clone(proposed);
             local.payload.ai_sessions = None;
-            super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, &mut local)?;
+            if native {
+                super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, &mut local)?;
+            }
             super::secret_seal::write_connection_log_blobs_and_project(
                 self.root_dir(),
                 &mut local.connection_logs,
@@ -76,7 +84,9 @@ impl VaultRuntime {
             }
             latest.payload.ai_sessions = chats;
             update_merged(latest);
-            super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, latest)?;
+            if native {
+                super::secret_seal::seal_snapshot_secrets_for_disk(&*self.secrets, latest)?;
+            }
             super::secret_seal::finalize_connection_log_blobs(
                 self.root_dir(),
                 &mut latest.connection_logs,

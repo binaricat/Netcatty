@@ -578,7 +578,8 @@ impl VaultRuntime {
                 rollback.borrow_mut().push((private_secret_key, previous_priv));
             }
         } else if let Some(key) = proposed.payload.keys.iter_mut().find(|k| k.id == id) {
-            if key.source != KeySource::Reference
+            if !self.store.shares_desktop()
+                && key.source != KeySource::Reference
                 && !key.private_key.is_empty()
                 && !netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(
                     &key.private_key,

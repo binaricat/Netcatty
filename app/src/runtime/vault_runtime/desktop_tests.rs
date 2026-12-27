@@ -129,6 +129,8 @@ fn exercise(count: usize) {
     );
     payload.keys[0].passphrase = Some("updated-test-passphrase".into());
     payload.keys[0].private_key = "changed-private-key".into();
+    let uri = "otpauth://totp/fixture?secret=JBSWY3DPEHPK3PXP";
+    payload.hosts[0].totp = Some(serde_json::from_value(serde_json::json!({"uri": uri})).unwrap());
     if count == 1 {
         use netcatty_domain::crypto::EncryptMeta;
         let crypto = WebCryptoCompatibleCrypto;
@@ -188,6 +190,7 @@ fn exercise(count: usize) {
     assert!(
         !raw.contains("example.invalid")
             && !raw.contains("private-key")
+            && !raw.contains(uri)
             && !raw.contains("修改的密码")
     );
     let pending = local.join("desktop-state.pending");
@@ -197,6 +200,8 @@ fn exercise(count: usize) {
         fs::rename(local.join("desktop-state.json"), &pending).unwrap();
     }
     let reopened = open(root, local);
+    assert_eq!(reopened.payload().keys[0].private_key, "changed-private-key");
+    assert_eq!(reopened.payload().hosts[0].totp.as_ref().unwrap().uri, uri);
     assert!(!pending.exists());
     assert_eq!(
         fs::read_to_string(local.join("desktop-state.json")).unwrap(),

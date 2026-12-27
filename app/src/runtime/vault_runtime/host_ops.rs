@@ -169,6 +169,10 @@ impl VaultRuntime {
             } else {
                 pending.push((proxy_key, None));
             }
+            // Desktop records encrypt totp.uri inline, including on cloud import.
+            if self.store.shares_desktop() {
+                continue;
+            }
             let totp_key = secret_seal::host_totp_uri_slot(&host.id);
             if let Some(totp) = &mut host.totp {
                 if !netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(&totp.uri)) {
@@ -276,7 +280,9 @@ impl VaultRuntime {
         let totp_uri = match host.totp.as_mut() {
             Some(totp) if !netcatty_domain::credentials::is_encrypted_credential_placeholder(Some(&totp.uri)) => {
                 if !totp.uri.is_empty() {
-                    host.extras.insert(secret_seal::HOST_TOTP_URI_MARKER.into(), true.into());
+                    if !self.store.shares_desktop() {
+                        host.extras.insert(secret_seal::HOST_TOTP_URI_MARKER.into(), true.into());
+                    }
                     Some(totp.uri.clone())
                 } else if host.extras.get(secret_seal::HOST_TOTP_URI_MARKER).and_then(|v| v.as_bool()) == Some(true) {
                     let loaded = self.load_secret(&secret_seal::host_totp_uri_slot(&host.id))?;
@@ -301,7 +307,7 @@ impl VaultRuntime {
         host.password=None;
         if password.is_some(){host.extras.insert("gpuiHostPassword".into(),true.into());}else{host.extras.remove("gpuiHostPassword");}
         let mut entries=vec![(format!("host:password:{}",host.id),password),(format!("host:proxy-password:{}",host.id),proxy_password),(format!("host:telnet-password:{}",host.id),telnet_password)];
-        if !preserve_unreadable_totp {
+        if !preserve_unreadable_totp && !self.store.shares_desktop() {
             entries.push((secret_seal::host_totp_uri_slot(&host.id), totp_uri));
         }
         for identity in &mut identities {

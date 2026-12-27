@@ -377,6 +377,7 @@ app
       assert.equal(open(hosts[0].password), "修改的密码-2");
       assert.equal(hosts[0].gpuiHostPassword, undefined);
       assert.equal(open(keys[0].privateKey), "changed-private-key");
+      assert.equal(open(hosts[0].totp.uri), "otpauth://totp/fixture?secret=JBSWY3DPEHPK3PXP");
       assert.equal(open(keys[0].passphrase), "updated-test-passphrase");
       if (hosts.length > 1) {
         assert.equal(open(hosts[1].password), "demo-口令-1");
