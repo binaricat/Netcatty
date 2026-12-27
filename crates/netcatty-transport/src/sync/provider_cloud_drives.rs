@@ -378,6 +378,7 @@ impl CloudSyncService for GoogleDriveSyncProvider {
 
 pub struct OneDriveSyncProvider {
     pub(super) client: Client,
+    download_client: Client,
     pub(super) access_token: String,
     pub(super) file_id: Mutex<Option<String>>,
     pub(super) filename: String,
@@ -422,7 +423,9 @@ impl OneDriveSyncProvider {
 
     pub fn new(access_token: String, filename: Option<String>) -> Result<Self, TransportError> {
         Ok(Self {
-            client: build_http_client()?,
+            // Follow Graph's download redirect explicitly, without the bearer token.
+            client: build_http_client_with_tls(false, true, false)?,
+            download_client: build_http_client()?,
             access_token,
             file_id: Mutex::new(None),
             filename: filename.unwrap_or_else(|| "netcatty-vault.json".into()),
@@ -434,6 +437,82 @@ impl OneDriveSyncProvider {
     pub(super) fn bearer(&self) -> Result<HeaderValue, TransportError> {
         HeaderValue::from_str(&format!("Bearer {}", self.access_token))
             .map_err(|e| TransportError::Auth(e.to_string()))
+    }
+
+    // Always inspect the app-folder path used by PUT. A cached item ID
+    // may still exist after its file was moved or replaced.
+    async fn path_metadata(&self) -> Option<Value> {
+        let url = format!("{}/me/drive/special/approot:/{}", self.graph_base, s3_encode_path(&self.filename));
+        let response = self.client.get(url)
+            .header(AUTHORIZATION, self.bearer().ok()?)
+            .timeout(Duration::from_secs(8))
+            .send().await.ok()?;
+        if response.status() != StatusCode::OK {
+            return None;
+        }
+        response.json().await.ok()
+    }
+
+    fn graph_revision(item: &Value) -> Option<(&str, String)> {
+        let id = item.get("id")?.as_str()?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(ETAG, HeaderValue::from_str(item.get("eTag")?.as_str()?).ok()?);
+        Some((id, strong_etag(&headers)?))
+    }
+
+    async fn graph_snapshot(
+        &self,
+        response: reqwest::Response,
+        target: String,
+    ) -> Result<(Option<SyncedFile>, Option<WebDavCondition>), TransportError> {
+        // The CDN's ETag is not a Graph write validator. Download the URL
+        // issued together with the Graph revision, then recheck the path.
+        let item = self.path_metadata().await.unwrap_or(Value::Null);
+        let download = item.get("@microsoft.graph.downloadUrl")
+            .and_then(Value::as_str).filter(|url| !url.is_empty());
+        let revision = Self::graph_revision(&item);
+        // Without a bundled download URL, obtain a fresh response *after*
+        // reading the revision. The original redirect could refer to an older file.
+        let response = if revision.is_some() && download.is_none() {
+            self.client.get(&target)
+                .header(AUTHORIZATION, self.bearer()?)
+                .send().await.map_err(|e| TransportError::Connect(e.to_string()))?
+        } else {
+            response
+        };
+        let location = response.headers().get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()).filter(|_| response.status().is_redirection());
+        let media = if let Some(link) = download.or(location) {
+            let url = url::Url::parse(link).ok()
+                .filter(|url| url.scheme() == "https"
+                    || (url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
+                        && self.graph_base.starts_with("http://127.0.0.1:")))
+                .ok_or_else(|| TransportError::Protocol("Invalid OneDrive download URL".into()))?;
+            self.download_client.get(url).send().await
+                .map_err(|e| TransportError::Connect(e.without_url().to_string()))?
+        } else {
+            response
+        };
+        // An expired download link must never be treated as an empty drive.
+        if media.status() != StatusCode::OK {
+            return Err(TransportError::Io(format!("OneDrive download failed: HTTP {}", media.status())));
+        }
+        let bytes = media.bytes().await.map_err(|e| TransportError::Io(e.without_url().to_string()))?;
+        let file = serde_json::from_slice(&bytes).map_err(|e| TransportError::Protocol(e.to_string()))?;
+        let Some((id, tag)) = revision else {
+            return Ok((Some(file), None));
+        };
+        let latest = self.path_metadata().await.unwrap_or(Value::Null);
+        let Some((current_id, current_tag)) = Self::graph_revision(&latest) else {
+            return Ok((Some(file), None));
+        };
+        if current_id != id || current_tag != tag {
+            return Err(TransportError::Protocol("OneDrive snapshot changed during download. Review both copies.".into()));
+        }
+        Ok((Some(file), Some(WebDavCondition::http(target, Some((tag, bytes.len()))))))
     }
 
     /// Official `onedriveAuthBridge.cjs:217-264` + `OneDriveAdapter.ts:300-322` (`retryOnNotFound`):
@@ -492,7 +571,7 @@ impl OneDriveSyncProvider {
             {
                 // Intentionally omit Authorization header on pre-authenticated Graph download URLs.
                 let dl_resp = self
-                    .client
+                    .download_client
                     .get(download_url)
                     .send()
                     .await
@@ -587,6 +666,11 @@ impl CloudSyncService for OneDriveSyncProvider {
                     }
                     continue;
                 }
+            }
+            if matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+                || (resp.status() == StatusCode::OK && strong_etag(resp.headers()).is_none())
+            {
+                return self.graph_snapshot(resp, target).await;
             }
             return drive_snapshot(resp, &target, target.clone(), None).await;
         }

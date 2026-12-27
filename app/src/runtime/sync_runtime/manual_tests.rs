@@ -206,6 +206,18 @@ async fn drive_download_validators_are_not_interchangeable() {
     use tokio::net::TcpListener;
     use netcatty_transport::types::TransportError;
 
+    async fn missing_metadata(origin: &TcpListener, google: bool) {
+        let (mut socket, _) = origin.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut socket).read_line(&mut line).await.unwrap();
+        if google {
+            assert!(line.starts_with("GET /drive/v2/files/fixture?"));
+        } else {
+            assert_eq!(line, "GET /v1.0/me/drive/special/approot:/vault.json HTTP/1.1\r\n");
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+    }
+
     let body = serde_json::json!({"meta": {
         "version":8, "updatedAt":1, "deviceId":"peer", "appVersion":"fixture",
         "iv":"iv", "salt":"salt", "algorithm":"fixture", "kdf":"fixture"
@@ -231,6 +243,9 @@ async fn drive_download_validators_are_not_interchangeable() {
                     "redirect" => {
                         let reply = format!("HTTP/1.1 302 Found\r\nLocation: http://{}/blob\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", cdn.local_addr().unwrap());
                         stream.write_all(reply.as_bytes()).await.unwrap();
+                        if !google {
+                            missing_metadata(&origin, false).await;
+                        }
                         (stream, _) = cdn.accept().await.unwrap();
                         let mut lines = BufReader::new(&mut stream).lines();
                         assert_eq!(lines.next_line().await.unwrap().unwrap(), "GET /blob HTTP/1.1");
@@ -246,12 +261,8 @@ async fn drive_download_validators_are_not_interchangeable() {
                 };
                 let reply = format!("HTTP/1.1 200 OK\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 stream.write_all(reply.as_bytes()).await.unwrap();
-                if google && mode != "redirect" {
-                    let (mut metadata, _) = origin.accept().await.unwrap();
-                    let mut line = String::new();
-                    BufReader::new(&mut metadata).read_line(&mut line).await.unwrap();
-                    assert!(line.starts_with("GET /drive/v2/files/fixture?"));
-                    metadata.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+                if mode != "redirect" {
+                    missing_metadata(&origin, google).await;
                 }
                 cdn
             };
