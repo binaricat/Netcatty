@@ -128,6 +128,7 @@ pub enum SidePanelAction {
     MagnifyPane(String),
     RestoreMagnifiedPane,
     SaveLayoutAsDefault,
+    ClearDefaultLayout,
     WithdrawPluginPane {
         tab_id: String,
         pane_id: String,

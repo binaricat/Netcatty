@@ -4844,6 +4844,8 @@
   "terminal.layer.hostTree.searchButton": "Поиск",
   "terminal.layer.hostTree.tagsButton": "Фильтр по тегам",
   "terminal.layer.hostTree.tagsEmpty": "Нет доступных тегов",
+  "terminal.layer.layoutCleared": "Макет по умолчанию удалён. Текущая боковая панель не изменена.",
+  "terminal.layer.layoutClearFailed": "Не удалось удалить макет по умолчанию",
   "terminal.layer.layoutSaveFailed": "Не удалось сохранить расположение панелей",
   "terminal.layer.layoutSavedAsDefault": "Расположение панелей по умолчанию сохранено",
   "terminal.layer.notes": "Заметки",

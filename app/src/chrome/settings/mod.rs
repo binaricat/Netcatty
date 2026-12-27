@@ -117,7 +117,7 @@ pub use types::*;
 pub(crate) use hydration::hydrate_appearance_from_runtime;
 #[allow(unused_imports)]
 pub(crate) use state_defaults::{
-    close_settings_window, open_or_focus_settings_window, settings_window, show_settings_tab,
+    close_settings_window, open_or_focus_settings_window, settings_window, show_settings_tab, update_panel_preset_status,
 };
 #[allow(unused_imports)]
 pub(crate) use types::default_external_agents;

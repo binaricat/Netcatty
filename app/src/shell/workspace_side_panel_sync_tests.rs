@@ -436,10 +436,19 @@ fn panel_preset_connect_respects_local_toggle_and_explicit_sftp() {
             let prefs = s.settings_runtime.as_mut().unwrap().settings_mut();
             prefs.local_shell_side_panel_auto_open = true;
             prefs.local_shell_side_panel_auto_open_tab = Some("scripts".into());
+            // Preset writes reload preferences from disk, as in a separate settings window.
+            s.settings_runtime.as_ref().unwrap().save().unwrap();
             s.maybe_auto_open_side_panel_on_connect(&session, None, cx);
             assert_eq!(tool_on(s, &tab).as_deref(), Some("notes"));
             assert_ne!(original, s.side_panel_state.focused_pane_id);
 
+            s.handle_side_panel_action(SidePanelAction::ClearDefaultLayout, window, cx);
+            assert_eq!(tool_on(s, &tab).as_deref(), Some("notes"));
+            s.side_panel_state.apply(SidePanelAction::ClosePanel);
+            s.maybe_auto_open_side_panel_on_connect(&session, None, cx);
+            assert_eq!(tool_on(s, &tab).as_deref(), Some("scripts"));
+
+            s.handle_side_panel_action(SidePanelAction::SaveLayoutAsDefault, window, cx);
             s.side_panel_state.apply(SidePanelAction::ClosePanel);
             s.settings_runtime.as_mut().unwrap().settings_mut().local_shell_side_panel_auto_open_tab =
                 Some("sftp".into());
@@ -645,15 +654,40 @@ fn side_panel_zoom_hint_expires_without_closing_and_does_not_replay_on_tab_retur
     assert!(ui.debug_bounds("sp-magnification-hint").is_some());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
-            let state = &mut s.side_panel_state;
-            state.switch_active_tab("other-tab");
-            state.switch_active_tab(s.active_tab_id.clone());
-            cx.notify();
+            let tab = s.active_tab_id.clone();
+            s.select_tab(VAULT_TAB_ID.to_string(), w, cx);
+            s.select_tab(tab, w, cx);
+            assert!(s.focus_handle.is_focused(w));
         });
         w.render_frame(cx);
     });
     assert!(ui.debug_bounds("sp-magnified-card").is_some());
     assert!(ui.debug_bounds("sp-magnification-hint").is_none());
+    // Closing the foreground tab uses a different path from selecting the first tab.
+    ui.update(|w, cx| {
+        shell.update(cx, |s, cx| s.start_local_tab(None, cx));
+        w.render_frame(cx);
+    });
+    assert!(ui.debug_bounds("sp-magnified-card").is_none());
+    ui.update(|w, cx| {
+        shell.update(cx, |s, cx| s.close_tab(&s.active_tab_id.clone(), cx));
+        w.render_frame(cx);
+        assert!(shell.read(cx).focus_handle.is_focused(w));
+    });
+    assert!(ui.debug_bounds("sp-magnified-card").is_some());
+    ui.update(|w, cx| {
+        super::bind_global_keybindings(cx);
+        shell.update(cx, |s, cx| s.set_quick_switcher_open(true, w, cx));
+        w.render_frame(cx);
+    });
+    ui.simulate_keystrokes("escape");
+    ui.update(|w, cx| w.render_frame(cx));
+    assert!(!ui.read(|cx| shell.read(cx).quick_switcher_open));
+    assert!(ui.debug_bounds("sp-magnified-card").is_some());
+    ui.simulate_keystrokes("escape");
+    ui.update(|w, cx| w.render_frame(cx));
+    assert!(ui.debug_bounds("sp-magnified-card").is_none());
+    assert!(ui.debug_bounds("sp-pane-content-history").is_some());
     ui.update(|_, cx| shell.update(cx, |s, cx| s.workspace_controller.close_all(cx)));
     app.quit();
 }
@@ -723,6 +757,14 @@ fn panel_preset_toolbar_saves_split_and_localizes_invalid_layout_failure() {
     ui.run_until_parked();
     ui.update(|w, cx| w.render_frame(cx));
     ui_test_support::click(&mut ui, "sp-toolbar-save-default");
+    ui_test_support::click(&mut ui, "sp-toolbar-save-default");
+    ui_test_support::click(&mut ui, "sp-layout-clear");
+    let disk = SettingsRuntime::open_in_dir(root.path().into()).unwrap();
+    assert!(disk.panel_preset().unwrap().is_none());
+    assert_eq!(ui.read(|cx| shell.read(cx).side_panel_state.active_pane_count()), 2);
+    ui_test_support::click(&mut ui, "sp-toolbar-save-default");
+    ui_test_support::click(&mut ui, "sp-toolbar-save-default");
+    ui_test_support::click(&mut ui, "sp-layout-save");
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
             let saved = s.settings_runtime.as_ref().unwrap().panel_preset().unwrap().unwrap();

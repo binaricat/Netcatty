@@ -429,6 +429,24 @@ pub(super) fn render_shared_toolbar<V: 'static>(
         None
     };
 
+    let layout_menu = if let Some(SidePanelToolbarPopover::DefaultLayout { x, y }) = state.toolbar_popover {
+        use netcatty_ui::prelude::{NcContextMenu, NcContextMenuEntry};
+        let entries = [
+            ("sp-layout-save", "terminal.layer.saveLayoutAsDefault", SidePanelAction::SaveLayoutAsDefault),
+            ("sp-layout-clear", "settings.terminal.sidePanel.clearDefaultLayout", SidePanelAction::ClearDefaultLayout),
+        ].into_iter().map(|(id, key, action)| {
+            let pick = dispatch.clone();
+            NcContextMenuEntry::item(id, messages.text(key))
+                .on_click(move |_, w, cx| pick(action.clone(), w, cx))
+        }).collect();
+        let close = dispatch.clone();
+        Some(NcContextMenu::new("sp-default-layout-menu", entries, &ui)
+            .position(x as f32, y as f32)
+            .on_close(move |w, cx| close(SidePanelAction::CloseToolbarPopover, w, cx)))
+    } else {
+        None
+    };
+
     let dock_menu_items: Vec<AnyElement> = SidePanelDock::ALL
         .iter()
         .enumerate()
@@ -649,7 +667,12 @@ pub(super) fn render_shared_toolbar<V: 'static>(
                 .when(can_save, |el| {
                     el.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
                         cx.stop_propagation();
-                        on_save_default(view, SidePanelAction::SaveLayoutAsDefault, window, cx);
+                        let pos = window.mouse_position();
+                        let menu = SidePanelToolbarPopover::DefaultLayout {
+                            x: pos.x.as_f32() as i32,
+                            y: pos.y.as_f32() as i32,
+                        };
+                        on_save_default(view, SidePanelAction::ToggleToolbarPopover(menu), window, cx);
                     }))
                 })
                 .child(Icon::new(IconName::Save).size(px(15.0))),
@@ -734,5 +757,6 @@ pub(super) fn render_shared_toolbar<V: 'static>(
                 }))
                 .child(Icon::new(IconName::X).size(px(15.0))),
         )
+        .when_some(layout_menu, |el, menu| el.child(menu))
         .when_some(customize_popover, |el, pop| el.child(pop))
 }

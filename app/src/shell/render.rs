@@ -57,6 +57,13 @@ impl Render for NetcattyShell {
         self.project_browser_route(cx);
         self.project_browser_bookmarks(window,cx);
         if self.last_keyboard_workspace!=self.active_tab_id {
+            // Closing another tab can reveal a magnified tool without going through select_tab.
+            if self.side_panel_magnified()
+                && self.workbench_unobstructed()
+                && !window.has_active_dialog(cx)
+            {
+                self.focus_handle.focus(window, cx);
+            }
             let hidden=std::mem::replace(&mut self.last_keyboard_workspace,self.active_tab_id.clone());
             if let Some(workspace)=self.workspace_controller.get_workspace(&hidden) {
                 workspace.update(cx,|ws,cx|ws.dismiss_magnification_hint(cx));

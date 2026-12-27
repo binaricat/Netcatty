@@ -253,6 +253,8 @@ fn capture(scene: Scene) {
         }));
         app.update(|cx| shell.update(cx, |s, cx| {
             s.side_panel_state.switch_active_tab(s.active_tab_id.clone());
+            // This capture uses fixed pointer coordinates for the left-hand rail.
+            s.side_panel_state.dock = crate::chrome::side_panel::SidePanelDock::Left;
             s.side_panel_state.open_tool(SidePanelTool::History);
             let ws = s.workspace_controller.get_workspace(&s.active_tab_id).unwrap();
             ws.update(cx, |v, cx| v.set_focused(v.focused_session_id.clone(), cx));

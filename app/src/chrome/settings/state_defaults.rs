@@ -519,6 +519,19 @@ pub(crate) fn open_or_focus_settings_window(
     Ok(handle)
 }
 
+pub(crate) fn update_panel_preset_status(handle: AnyWindowHandle, saved: bool, cx: &mut App) {
+    let _ = handle.update(cx, |root, _, cx| {
+        if let Ok(root) = root.downcast::<gpui_kit::base::Root>() {
+            if let Ok(view) = root.read(cx).view().clone().downcast::<SettingsWindowView>() {
+                view.update(cx, |settings, cx| {
+                    settings.state.has_panel_preset = saved;
+                    cx.notify();
+                });
+            }
+        }
+    });
+}
+
 pub(crate) fn show_settings_tab(handle:AnyWindowHandle,tab:SettingsTab,cx:&mut App){
     let _=handle.update(cx,|root,_,cx|{
         if let Ok(root)=root.downcast::<gpui_kit::base::Root>() {

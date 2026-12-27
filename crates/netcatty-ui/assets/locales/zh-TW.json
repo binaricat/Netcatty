@@ -4844,6 +4844,8 @@
   "terminal.layer.hostTree.searchButton": "搜尋",
   "terminal.layer.hostTree.tagsButton": "按標籤篩選",
   "terminal.layer.hostTree.tagsEmpty": "暫無標籤",
+  "terminal.layer.layoutCleared": "已清除預設配置，目前的側邊欄保持不變",
+  "terminal.layer.layoutClearFailed": "無法清除預設配置",
   "terminal.layer.layoutSaveFailed": "佈局儲存失敗",
   "terminal.layer.layoutSavedAsDefault": "佈局已儲存為預設",
   "terminal.layer.notes": "筆記",

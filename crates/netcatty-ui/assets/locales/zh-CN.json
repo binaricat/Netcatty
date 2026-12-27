@@ -4844,6 +4844,8 @@
   "terminal.layer.hostTree.searchButton": "搜索",
   "terminal.layer.hostTree.tagsButton": "按标签筛选",
   "terminal.layer.hostTree.tagsEmpty": "暂无标签",
+  "terminal.layer.layoutCleared": "已清除默认布局，当前侧边栏保持不变",
+  "terminal.layer.layoutClearFailed": "清除默认布局失败",
   "terminal.layer.layoutSaveFailed": "布局保存失败",
   "terminal.layer.layoutSavedAsDefault": "布局已保存为默认",
   "terminal.layer.notes": "笔记",

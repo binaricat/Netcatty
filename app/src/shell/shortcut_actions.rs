@@ -743,8 +743,12 @@ impl NetcattyShell {
                 }
             }
         }
-        if changed {
-            cx.notify();
+        // Let child controls and transient menus consume Escape first.
+        if self.side_panel_magnified()
+            && self.tabs.iter().any(|tab| tab.id == self.active_tab_id)
+            && !self.has_open_closeable_dialog()
+        {
+            self.handle_side_panel_action(SidePanelAction::RestoreMagnifiedPane, window, cx);
         }
     }
 }

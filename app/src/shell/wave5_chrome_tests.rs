@@ -15,6 +15,7 @@ fn side_panel_keeps_one_child_order_across_left_right_and_bottom_docks() {
     let (_app, shell, mut ui) = window(root.path());
     ui.update(|w, cx| {
         shell.update(cx, |s, cx| {
+            assert_eq!(s.side_panel_state.dock, SidePanelDock::Right);
             s.tabs.push(WorkTabItem {
                 id: "dock-tab".into(),
                 title: "Dock".into(),

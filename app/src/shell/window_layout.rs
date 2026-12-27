@@ -788,7 +788,10 @@ impl NetcattyShell {
                 self.expand_group_for_host(&host_id);
             }
             self.ensure_live_session_for_tab(&tab, cx);
-            if let Some(ws) = self.workspace_controller.get_workspace(&tab.id) {
+            // A restored side-panel overlay still covers the terminal after a tab switch.
+            if self.side_panel_magnified() {
+                self.focus_handle.focus(window, cx);
+            } else if let Some(ws) = self.workspace_controller.get_workspace(&tab.id) {
                 ws.update(cx, |w, cx| w.focus_active_pane(window, cx));
             }
         }

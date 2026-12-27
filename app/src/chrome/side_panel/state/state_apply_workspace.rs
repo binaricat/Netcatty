@@ -284,7 +284,8 @@ impl SidePanelState {
                 self.show_magnification_hint = false;
                 self.tab_magnified_pane.remove(&self.active_tab_id);
             }
-            SidePanelAction::SaveLayoutAsDefault => {
+            SidePanelAction::SaveLayoutAsDefault | SidePanelAction::ClearDefaultLayout => {
+                self.popover_selected_index = None;
                 self.toolbar_popover = None;
             }
             SidePanelAction::WithdrawPluginPane {

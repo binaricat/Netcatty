@@ -4782,6 +4782,8 @@
   "terminal.layer.closePane": "إغلاق التقسيم",
   "terminal.layer.saveLayoutAsDefault": "حفظ التخطيط كافتراضي",
   "terminal.layer.layoutSavedAsDefault": "تم حفظ التخطيط كافتراضي",
+  "terminal.layer.layoutCleared": "تم مسح التخطيط الافتراضي. لم يتغير الشريط الجانبي الحالي.",
+  "terminal.layer.layoutClearFailed": "تعذر مسح التخطيط الافتراضي",
   "terminal.layer.layoutSaveFailed": "تعذّر حفظ التخطيط",
   "terminal.layer.resizeSplit": "تغيير حجم التقسيم",
   "terminal.layer.splitHorizontal": "تقسيم علوي وسفلي",

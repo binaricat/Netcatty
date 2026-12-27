@@ -6,6 +6,7 @@ pub enum SidePanelToolbarPopover {
     SplitHorizontal,
     SplitVertical,
     DockSelect,
+    DefaultLayout { x: i32, y: i32 },
     Customize { x: i32, y: i32, selected: Option<usize> },
 }
 

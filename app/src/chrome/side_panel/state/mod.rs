@@ -142,7 +142,7 @@ impl Default for SidePanelState {
     fn default() -> Self {
         Self {
             open: false,
-            dock: SidePanelDock::Left,
+            dock: SidePanelDock::Right,
             panel_size: DEFAULT_SIDE_PANEL_WIDTH,
             panel_width: DEFAULT_SIDE_PANEL_WIDTH,
             panel_height: DEFAULT_SIDE_PANEL_HEIGHT,

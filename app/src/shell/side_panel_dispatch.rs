@@ -1,21 +1,51 @@
 use super::*;
 
 impl NetcattyShell {
+    pub(super) fn side_panel_magnified(&self) -> bool {
+        self.side_panel_state.open
+            && self.side_panel_state.active_tab_id == self.active_tab_id
+            && self.side_panel_state.magnified_pane_for_active_tab().is_some()
+    }
+
     pub(super) fn handle_side_panel_action(
         &mut self,
         mut action: SidePanelAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let SidePanelAction::SaveLayoutAsDefault = &action {
-            let saved = self.settings_runtime.as_mut()
-                .zip(self.side_panel_state.active_layout())
-                .is_some_and(|(runtime, layout)| runtime.save_panel_preset(Some(layout)).is_ok());
+        // Read on click so a clear in another window takes effect without restarting.
+        if matches!(action, SidePanelAction::ToggleToolbarPopover(
+            crate::chrome::side_panel::SidePanelToolbarPopover::DefaultLayout { .. }
+        )) {
+            match self.settings_runtime.as_ref().map(SettingsRuntime::panel_preset) {
+                Some(Ok(Some(_))) => {}
+                Some(Err(error)) => {
+                    toast_error(error.to_string(), None);
+                    return;
+                }
+                _ => action = SidePanelAction::SaveLayoutAsDefault,
+            }
+        }
+        if matches!(action, SidePanelAction::SaveLayoutAsDefault | SidePanelAction::ClearDefaultLayout) {
+            let clear = matches!(action, SidePanelAction::ClearDefaultLayout);
+            let saved = self.settings_runtime.as_mut().is_some_and(|runtime| {
+                if clear {
+                    runtime.save_panel_preset(None).is_ok()
+                } else {
+                    self.side_panel_state.active_layout()
+                        .is_some_and(|layout| runtime.save_panel_preset(Some(layout)).is_ok())
+                }
+            });
             let messages = crate::chrome::i18n::Messages::current(cx);
             if saved {
-                crate::chrome::overlays::toast_success(messages.text("terminal.layer.layoutSavedAsDefault"), None);
+                let key = if clear { "terminal.layer.layoutCleared" } else { "terminal.layer.layoutSavedAsDefault" };
+                crate::chrome::overlays::toast_success(messages.text(key), None);
+                if let Some(handle) = self.settings_window(cx) {
+                    crate::chrome::settings::update_panel_preset_status(handle, !clear, cx);
+                }
             } else {
-                toast_error(messages.text("terminal.layer.layoutSaveFailed"), None);
+                let key = if clear { "terminal.layer.layoutClearFailed" } else { "terminal.layer.layoutSaveFailed" };
+                toast_error(messages.text(key), None);
             }
             self.side_panel_state.apply(action);
             cx.notify();
@@ -437,7 +467,20 @@ impl NetcattyShell {
         let edit_toolbar = matches!(action,
             SidePanelAction::SetTabPlacement { .. } | SidePanelAction::MoveTab { .. }
                 | SidePanelAction::ReorderTab { .. } | SidePanelAction::ResetTabLayout);
+        let magnify = matches!(action, SidePanelAction::MagnifyPane(_));
+        let restore = matches!(action, SidePanelAction::RestoreMagnifiedPane);
         self.side_panel_state.apply(action);
+        if magnify && self.side_panel_magnified() {
+            // A toolbar click can leave the hidden terminal receiving keystrokes.
+            self.focus_handle.focus(window, cx);
+        } else if restore {
+            if let Some(workspace) = self.workspace_controller.get_workspace(&self.active_tab_id) {
+                workspace.update(cx, |ws, cx| {
+                    ws.request_restore_keyboard_focus();
+                    cx.notify();
+                });
+            }
+        }
         if edit_toolbar {
             if let Some(settings) = &mut self.settings_runtime {
                 let value = self.side_panel_state.tab_layout.value();

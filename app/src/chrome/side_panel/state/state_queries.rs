@@ -151,6 +151,7 @@ impl SidePanelState {
                 self.available_split_tools().len().max(1)
             }
             Some(SidePanelToolbarPopover::DockSelect) => 3,
+            Some(SidePanelToolbarPopover::DefaultLayout { .. }) => 2,
             Some(SidePanelToolbarPopover::Customize { .. }) => self.available_domain_tools().len().max(1),
             None => 0,
         }

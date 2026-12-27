@@ -340,7 +340,7 @@ pub fn bind_global_keybindings(cx: &mut App) {
     // Escape goes to a focused remote canvas (grab or not, as Electron's canvas key handler does),
     // so shell overlay dismissal must not claim it; pane popovers still close in the pane handler.
     let escape = Some("NetcattyShell && !remote_desktop_canvas");
-    // Escape only dismisses modal overlays/popovers; never exits pane magnification (#15 #12)
+    // Escape can restore a side-panel overlay, but never a magnified terminal.
     cx.bind_keys([KeyBinding::new("escape", DismissOverlayAction, escape)]);
 }
 

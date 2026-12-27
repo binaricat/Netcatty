@@ -4844,6 +4844,8 @@
   "terminal.layer.hostTree.searchButton": "Buscar",
   "terminal.layer.hostTree.tagsButton": "Filtrar por etiquetas",
   "terminal.layer.hostTree.tagsEmpty": "No hay etiquetas disponibles",
+  "terminal.layer.layoutCleared": "Se borró el diseño predeterminado. La barra lateral actual no cambia.",
+  "terminal.layer.layoutClearFailed": "No se pudo borrar el diseño predeterminado",
   "terminal.layer.layoutSaveFailed": "No se pudo guardar el diseño",
   "terminal.layer.layoutSavedAsDefault": "Diseño guardado como predeterminado",
   "terminal.layer.notes": "Notas",

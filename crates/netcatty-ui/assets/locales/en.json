@@ -4844,6 +4844,8 @@
   "terminal.layer.hostTree.searchButton": "Search",
   "terminal.layer.hostTree.tagsButton": "Filter by tags",
   "terminal.layer.hostTree.tagsEmpty": "No tags available",
+  "terminal.layer.layoutCleared": "Default layout cleared. The current sidebar is unchanged.",
+  "terminal.layer.layoutClearFailed": "Could not clear the default layout",
   "terminal.layer.layoutSaveFailed": "Could not save layout",
   "terminal.layer.layoutSavedAsDefault": "Layout saved as default",
   "terminal.layer.notes": "Notes",

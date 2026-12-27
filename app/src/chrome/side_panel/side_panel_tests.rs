@@ -107,11 +107,11 @@ mod tests {
     #[test]
     fn dock_switching_and_panel_size_clamping() {
         let mut state = SidePanelState::new();
-        assert_eq!(state.dock, SidePanelDock::Left);
+        assert_eq!(state.dock, SidePanelDock::Right);
         assert_eq!(state.panel_size, DEFAULT_SIDE_PANEL_WIDTH);
 
-        state.apply(SidePanelAction::SetDock(SidePanelDock::Right));
-        assert_eq!(state.dock, SidePanelDock::Right);
+        state.apply(SidePanelAction::SetDock(SidePanelDock::Left));
+        assert_eq!(state.dock, SidePanelDock::Left);
         assert_eq!(state.panel_size, DEFAULT_SIDE_PANEL_WIDTH);
 
         state.apply(SidePanelAction::SetPanelSize(120.0));
@@ -1421,10 +1421,10 @@ fn toolbar_popover_keyboard_stepping_clamps_and_resets_on_close() {
     state.apply(SidePanelAction::ToggleToolbarPopover(
         SidePanelToolbarPopover::DockSelect,
     ));
-    assert_eq!(state.popover_selected_index, Some(0));
+    assert_eq!(state.popover_selected_index, Some(1));
 
     state.apply(SidePanelAction::StepToolbarPopover(1));
-    assert_eq!(state.popover_selected_index, Some(1));
+    assert_eq!(state.popover_selected_index, Some(2));
     state.apply(SidePanelAction::StepToolbarPopover(5));
     assert_eq!(state.popover_selected_index, Some(2)); // DockSelect has 3 items (0..=2)
     state.apply(SidePanelAction::StepToolbarPopover(-10));
