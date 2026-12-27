@@ -110,6 +110,7 @@ fn summarize_input(rows: &[Value], offered: &[AiToolSpec]) -> String {
     LiveChatSession::paired_messages(rows).iter()
         .enumerate()
         .filter_map(|(i, m)| {
+            if m.catty_input_rejected { return None; }
             let role = match m.role {
                 AiMessageRole::User => "user",
                 AiMessageRole::Assistant => "assistant",
@@ -189,7 +190,7 @@ pub(super) fn replay(
     let offered = if scoped { offered } else { &[] };
     let mut polls = PollReplay::default();
     for m in &rt.reply.messages {
-        if m.role == AiMessageRole::Tool {
+        if m.role == AiMessageRole::Tool || m.catty_input_rejected {
             continue;
         }
         if covered.contains(m.id.as_str()) {
