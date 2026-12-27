@@ -28,4 +28,4 @@ grep -F 'Cannot establish the overwritten version after replacement.' "$root/ref
 export NC_EXTERNAL_HELPER="$root/standalone-recovery"
 cp -p "$helper" "$NC_EXTERNAL_HELPER"
 codesign --verify --strict "$NC_EXTERNAL_HELPER"
-cargo +1.100.1 test --locked --release -p netcatty-gpui --example macos_recovery -- --ignored live_candidate_and_interrupted_monitor explicit_rescue_without_running_either_entry external_rescue --test-threads=1
+cargo +1.100.1 test --locked --release -p netcatty-gpui --example macos_recovery -- --ignored live_candidate_and_interrupted_monitor explicit_rescue_without_running_either_entry external_rescue recheck_live_source_and_recover_latest_pair --test-threads=1
