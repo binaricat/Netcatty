@@ -1,0 +1,49 @@
+# Native desktop verification
+
+The [build-packages workflow](../.github/workflows/build.yml) stores GitHub Actions artifacts for 14 days. Each archive contains SHA256SUMS and the recording tools source archive. No job creates a Release, uploads update metadata or updates an existing installation. The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
+
+| Runner | Packages | Scope |
+| --- | --- | --- |
+| macOS arm64 and x64 | ZIP, DMG | Ad hoc previews by default. Trusted manual builds can sign with Developer ID and notarize. |
+| Windows x64 | NSIS, ZIP | Unsigned preview in a separate application directory. Use a disposable Windows user. |
+| Linux x86_64 and aarch64 | AppImage, DEB, RPM, pacman | Native packages for testing on isolated hosts. Verify desktop and system libraries on the target distribution. |
+
+## Build inputs
+
+Use Rust 1.100.1 with the checked-in Cargo.lock, CMake, Python 3.11+, Node.js 24+, a C/C++ toolchain, make, curl, tar and pkg-config. On x86 use NASM. See [Ubuntu dependencies](../scripts/packaging/linux-deps.sh). On Windows use the MSVC toolchain for Rust and MSYS2 MinGW64 with POSIX Python for recording tools. Use NSIS for the installer. On macOS use Xcode and build the recovery executable with the same Cargo profile as the app.
+
+```sh
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
+cargo +1.100.1 build --locked --release -p netcatty-gpui --bin netcatty-gpui
+node scripts/prepare-roaming-clients.cjs
+python3 scripts/prepare-recording-tools.py --resources resources
+# macOS
+cargo +1.100.1 build --locked --release -p netcatty-gpui --example macos_recovery
+python3 scripts/stage-native-app.py --output stage/Netcatty.app
+# Windows or Linux
+python3 scripts/stage-native-app.py --output stage/Netcatty
+```
+
+Choose the staging command for your OS. Use a clean output directory. Staging executes the embedded asset check and validates the media tools. CI uses release optimization with LTO disabled and 16 codegen units to reduce memory pressure. See the workflow for final packaging commands.
+
+## macOS upgrade exercise
+
+Use the same-repository, manually dispatched signing job on a reviewed commit. It requires the existing Apple Developer ID certificate, password, account, team and app-specific password secrets. PR events do not receive these credentials. Use the artifact ending in `developer-id` only after checking the run and commit. Validate the archive with `shasum -a 256 -c SHA256SUMS`. A successful upload alone does not prove the subsequent upgrade tests passed.
+
+Run in a disposable macOS account or VM. Keep a snapshot. Use an official Electron 1.2.4 copy and synthetic hosts, notes, snippets and credentials. Quit Netcatty. Extract the matching native ZIP with `ditto -xk` outside the installed app. Leave the original in place. Use absolute, canonical paths and a writable installation directory on the same volume.
+
+```sh
+APP="/Applications/Netcatty.app"
+NEXT="$HOME/Candidate/Netcatty.app"
+python3 scripts/check-macos-handoff.py "$APP" "$NEXT"
+spctl -a -t exec -vv "$NEXT"
+HELPER="$NEXT/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt"
+cp -p "$HELPER" "$HOME/macOS-recovery"
+codesign --verify --strict "$HOME/macOS-recovery"
+"$HOME/macOS-recovery" --protect-before-install "$APP" "$NEXT"
+"$HOME/macOS-recovery" --install-protected "$APP" "$NEXT"
+```
+
+Stop on any error. Keep the independent helper, both profiles, the candidate and hidden rescue directories. Check application launch, host references, vault unlock, OS credential prompts, notes, settings and a second launch. Test interruption and rollback on a fresh snapshot. The CI monitor test uses actual signed app copies, temporary profiles and simulated readiness signals. It cannot verify the real user's keychain or GUI.
+
+The legacy Electron updater can overwrite the old bundle before the native recovery helper establishes protection. The native helper refuses that unprotected launch. Do not point Electron update feeds at these archives or drag the candidate over an existing installation.

@@ -16,14 +16,14 @@
 </p>
 
 <p align="center">
-  Electron、React、xterm.js で構築された機能豊富な SSH ワークスペース。<br/>
+  Rust と GPUI で構築された機能豊富な SSH ワークスペース。<br/>
   🔥 内蔵 AI Agent · 🧩 プラグインシステム · 分割ターミナル · Vault ビュー · SFTP ワークフロー · カスタムテーマ — すべてが一つに。
 </p>
 
 <p align="center">
   <a href="https://github.com/binaricat/Netcatty/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/binaricat/Netcatty?style=for-the-badge&logo=github&label=Release"></a>
   &nbsp;
-  <a href="#"><img alt="Platform" src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=for-the-badge&logo=electron"></a>
+  <a href="#"><img alt="Platform" src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=for-the-badge&logo=rust"></a>
   &nbsp;
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0-green?style=for-the-badge"></a>
 </p>
@@ -344,7 +344,7 @@ nix run github:binaricat/Netcatty
 宣言型インストールには、Netcatty flake を input として追加し、NixOS または Home Manager のパッケージリストで `inputs.netcatty.packages.${pkgs.system}.default` を使用してください。
 
 ### 前提条件
-- Node.js 18+ と npm
+- Rust 1.100.1 (rustup), CMake, Python 3.11+, Node.js 24+, npm
 - macOS、Windows 10+、または Linux
 
 ### 開発
@@ -354,11 +354,9 @@ nix run github:binaricat/Netcatty
 git clone https://github.com/binaricat/Netcatty.git
 cd Netcatty
 
-# 依存関係をインストール
-npm install
-
-# 開発モードを起動（Vite + Electron）
-npm run dev
+rustup toolchain install 1.100.1 --profile minimal
+npm ci
+cargo +1.100.1 run --locked -p netcatty-gpui --bin netcatty-gpui
 ```
 
 ---
@@ -367,17 +365,12 @@ npm run dev
 # ビルドとパッケージ
 
 ```bash
-# 本番用ビルド
-npm run build
-
-# 現在のプラットフォーム用にパッケージ
-npm run pack
-
-# 特定のプラットフォーム用にパッケージ
-npm run pack:mac     # macOS (DMG + ZIP)
-npm run pack:win     # Windows (NSIS インストーラー)
-npm run pack:linux   # Linux (AppImage + DEB + RPM)
+cargo +1.100.1 build --locked --release -p netcatty-gpui --bin netcatty-gpui
+node scripts/prepare-roaming-clients.cjs
+python3 scripts/prepare-recording-tools.py --resources resources
 ```
+
+[macOS · Windows · Linux](docs/native-packaging.md) · [GitHub Actions](.github/workflows/build.yml)
 
 ---
 
@@ -386,14 +379,14 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 
 | カテゴリ | テクノロジー |
 |--------|------------|
-| フレームワーク | Electron 40 |
-| フロントエンド | React 19, TypeScript |
-| ビルドツール | Vite 7 |
-| ターミナル | xterm.js 5 |
-| スタイリング | Tailwind CSS 4 |
-| SSH/SFTP | ssh2, ssh2-sftp-client |
-| PTY | node-pty |
-| アイコン | Lucide React |
+| フレームワーク | GPUI (gpui-kit) |
+| フロントエンド | Rust |
+| ビルドツール | Cargo |
+| ターミナル | alacritty_terminal |
+| スタイリング | GPUI |
+| SSH/SFTP | russh, russh-sftp |
+| PTY | portable-pty |
+| アイコン | SVG, PNG |
 
 ---
 

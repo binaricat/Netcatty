@@ -16,14 +16,14 @@
 </p>
 
 <p align="center">
-  一个基于 Electron、React 和 xterm.js 构建的功能丰富的 SSH 工作空间。<br/>
+  一个基于 Rust 和 GPUI 构建的功能丰富的 SSH 工作空间。<br/>
   🔥 内置 AI Agent · 🧩 插件系统 · 分屏终端 · Vault 多视图 · SFTP 工作流 · 自定义主题 —— 一应俱全。
 </p>
 
 <p align="center">
   <a href="https://github.com/binaricat/Netcatty/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/binaricat/Netcatty?style=for-the-badge&logo=github&label=Release"></a>
   &nbsp;
-  <a href="#"><img alt="Platform" src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=for-the-badge&logo=electron"></a>
+  <a href="#"><img alt="Platform" src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=for-the-badge&logo=rust"></a>
   &nbsp;
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0-green?style=for-the-badge"></a>
 </p>
@@ -345,7 +345,7 @@ nix run github:binaricat/Netcatty
 声明式安装时，将 Netcatty flake 添加为输入，并在 NixOS 或 Home Manager 的软件包列表中使用 `inputs.netcatty.packages.${pkgs.system}.default`。
 
 ### 前置条件
-- Node.js 18+ 和 npm
+- Rust 1.100.1 (rustup), CMake, Python 3.11+, Node.js 24+, npm
 - macOS、Windows 10+ 或 Linux
 
 ### 开发
@@ -355,11 +355,9 @@ nix run github:binaricat/Netcatty
 git clone https://github.com/binaricat/Netcatty.git
 cd Netcatty
 
-# 安装依赖
-npm install
-
-# 启动开发模式（Vite + Electron）
-npm run dev
+rustup toolchain install 1.100.1 --profile minimal
+npm ci
+cargo +1.100.1 run --locked -p netcatty-gpui --bin netcatty-gpui
 ```
 
 ---
@@ -368,17 +366,12 @@ npm run dev
 # 构建与打包
 
 ```bash
-# 生产构建
-npm run build
-
-# 为当前平台打包
-npm run pack
-
-# 为特定平台打包
-npm run pack:mac     # macOS (DMG + ZIP)
-npm run pack:win     # Windows (NSIS 安装程序)
-npm run pack:linux   # Linux (AppImage + DEB + RPM)
+cargo +1.100.1 build --locked --release -p netcatty-gpui --bin netcatty-gpui
+node scripts/prepare-roaming-clients.cjs
+python3 scripts/prepare-recording-tools.py --resources resources
 ```
+
+[macOS · Windows · Linux](docs/native-packaging.md) · [GitHub Actions](.github/workflows/build.yml)
 
 ---
 
@@ -387,14 +380,14 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 
 | 分类 | 技术 |
 |-----|-----|
-| 框架 | Electron 40 |
-| 前端 | React 19, TypeScript |
-| 构建工具 | Vite 7 |
-| 终端 | xterm.js 5 |
-| 样式 | Tailwind CSS 4 |
-| SSH/SFTP | ssh2, ssh2-sftp-client |
-| PTY | node-pty |
-| 图标 | Lucide React |
+| 框架 | GPUI (gpui-kit) |
+| 前端 | Rust |
+| 构建工具 | Cargo |
+| 终端 | alacritty_terminal |
+| 样式 | GPUI |
+| SSH/SFTP | russh, russh-sftp |
+| PTY | portable-pty |
+| 图标 | SVG, PNG |
 
 ---
 

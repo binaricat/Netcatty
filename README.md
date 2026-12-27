@@ -16,14 +16,14 @@
 </p>
 
 <p align="center">
-  A beautiful, feature-rich SSH workspace built with Electron, React, and xterm.js.<br/>
+  A beautiful, feature-rich SSH workspace built with Rust and GPUI.<br/>
   🔥 Built-in AI Agent · 🧩 Plugin System · Split terminals · Vault views · SFTP workflows · Custom themes — all in one.
 </p>
 
 <p align="center">
   <a href="https://github.com/binaricat/Netcatty/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/binaricat/Netcatty?style=for-the-badge&logo=github&label=Release"></a>
   &nbsp;
-  <a href="#"><img alt="Platform" src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=for-the-badge&logo=electron"></a>
+  <a href="#"><img alt="Platform" src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=for-the-badge&logo=rust"></a>
   &nbsp;
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0-green?style=for-the-badge"></a>
 </p>
@@ -336,7 +336,7 @@ Windows 11 Smart App Control may block an unsigned installer or update. If Windo
 
 `--open-terminal-path <dir>` opens a local terminal in that folder. `--open-terminal-shell <id-or-path>` selects the shell: a discovered id such as `pwsh`, `cmd`, or `wsl-ubuntu`, or a path to a shell executable. Either flag is enough. A shell alone opens a local tab in the default directory. A path alone uses the configured local shell. If Netcatty is already running, the tab opens in that window.
 
-Windows needs an extra `--` so Electron forwards the flags:
+Windows example
 
 ```bat
 Netcatty.exe -- --open-terminal-shell=pwsh --open-terminal-path="D:\\proj"
@@ -346,7 +346,7 @@ On macOS, start a new instance with `open`, or run the binary directly:
 
 ```bash
 open -n -a Netcatty --args --open-terminal-shell=zsh --open-terminal-path="$HOME/proj"
-/Applications/Netcatty.app/Contents/MacOS/Netcatty --open-terminal-shell=zsh --open-terminal-path="$HOME/proj"
+/Applications/Netcatty.app/Contents/MacOS/netcatty-gpui --open-terminal-shell=zsh --open-terminal-path="$HOME/proj"
 ```
 
 ### Scoop (Windows x64, community-maintained)
@@ -384,7 +384,7 @@ nix run github:binaricat/Netcatty
 For declarative installs, add the Netcatty flake as an input and use `inputs.netcatty.packages.${pkgs.system}.default` in your NixOS or Home Manager package list.
 
 ### Prerequisites
-- Node.js 18+ and npm
+- Rust 1.100.1 (rustup), CMake, Python 3.11+, Node.js 24+, npm
 - macOS, Windows 10+, or Linux
 
 ### Development
@@ -394,11 +394,9 @@ For declarative installs, add the Netcatty flake as an input and use `inputs.net
 git clone https://github.com/binaricat/Netcatty.git
 cd Netcatty
 
-# Install dependencies
-npm install
-
-# Start development mode (Vite + Electron)
-npm run dev
+rustup toolchain install 1.100.1 --profile minimal
+npm ci
+cargo +1.100.1 run --locked -p netcatty-gpui --bin netcatty-gpui
 ```
 
 ---
@@ -407,17 +405,12 @@ npm run dev
 # Build & Package
 
 ```bash
-# Build for production
-npm run build
-
-# Package for current platform
-npm run pack
-
-# Package for specific platforms
-npm run pack:mac     # macOS (DMG + ZIP)
-npm run pack:win     # Windows (NSIS installer)
-npm run pack:linux   # Linux (AppImage + DEB + RPM)
+cargo +1.100.1 build --locked --release -p netcatty-gpui --bin netcatty-gpui
+node scripts/prepare-roaming-clients.cjs
+python3 scripts/prepare-recording-tools.py --resources resources
 ```
+
+[macOS · Windows · Linux](docs/native-packaging.md) · [GitHub Actions](.github/workflows/build.yml)
 
 ---
 
@@ -426,14 +419,14 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 
 | Category | Technology |
 |----------|------------|
-| Framework | Electron 40 |
-| Frontend | React 19, TypeScript |
-| Build Tool | Vite 7 |
-| Terminal | xterm.js 5 |
-| Styling | Tailwind CSS 4 |
-| SSH/SFTP | ssh2, ssh2-sftp-client |
-| PTY | node-pty |
-| Icons | Lucide React |
+| Framework | GPUI (gpui-kit) |
+| Frontend | Rust |
+| Build Tool | Cargo |
+| Terminal | alacritty_terminal |
+| Styling | GPUI |
+| SSH/SFTP | russh, russh-sftp |
+| PTY | portable-pty |
+| Icons | SVG, PNG |
 
 ---
 
