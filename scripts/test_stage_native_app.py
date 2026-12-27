@@ -147,7 +147,12 @@ class FontLicenseTests(unittest.TestCase):
         self.source.write_bytes((stage.ROOT / notice).read_bytes())
         self.stage_app('darwin')
         with (self.output / 'Contents/Info.plist').open('rb') as stream:
-            declarations = plistlib.load(stream)['CFBundleURLTypes']
+            info = plistlib.load(stream)
+        self.assertEqual(info['CFBundleIdentifier'], 'com.netcatty.app')
+        self.assertEqual(info['CFBundleName'], 'Netcatty')
+        self.assertEqual(info['CFBundleExecutable'], 'netcatty-gpui')
+        self.assertEqual(info['CFBundleShortVersionString'], '1.0.0')
+        declarations = info['CFBundleURLTypes']
         self.assertEqual([entry['CFBundleURLSchemes'] for entry in declarations],
                          [['ssh'], ['telnet'], ['jms']])
         self.assertTrue(all(entry['CFBundleTypeRole'] == 'Viewer' for entry in declarations))

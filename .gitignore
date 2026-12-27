@@ -18,7 +18,6 @@
 !.npmrc
 !.plumber.yaml
 !AGENTS.md
-!App.tsx
 !CHANGELOG.md
 !CLAUDE.md
 !CODE_OF_CONDUCT.md
@@ -30,19 +29,11 @@
 !README.md
 !README.zh-CN.md
 !README.zh-TW.md
-!electron-builder.config.cjs
-!eslint.config.js
 !flake.lock
 !flake.nix
-!global.d.ts
-!index.css
-!index.html
-!index.tsx
 !package-lock.json
 !package.json
 !tsconfig.json
-!types.ts
-!vite.config.ts
 
 # --- Layer 2: allowlist root directories ---
 # Un-ignore the directory entry, then everything under it. Git does not
@@ -52,30 +43,16 @@
 !/.agents/environment.json
 !.github/
 !.github/**
-!application/
-!application/**
 !build/
 !build/**
-!components/
-!components/**
 !docs/
 !docs/**
-!domain/
-!domain/**
-!electron/
-!electron/**
 !examples/
 !examples/**
-!infrastructure/
-!infrastructure/**
-!lib/
-!lib/**
 !nix/
 !nix/**
 !packages/
 !packages/**
-!patches/
-!patches/**
 !public/
 !public/**
 !resources/
@@ -84,8 +61,6 @@
 !scripts/**
 !skills/
 !skills/**
-!types/
-!types/**
 
 # --- Layer 3: classical denylist (applies inside allowlisted trees) ---
 
@@ -176,35 +151,8 @@ build_with_vs2022.bat
 
 # Local plugin example staging and bundles
 /examples/plugins/*/.package/
-# Rebuildable cargo output (about 8.7G on the experiment box)
-target/
-app/target/
 
-# Local ephemeral Docker/OrbStack verification artifacts
-evidence/test-lab/
-__pycache__/
-*.py[cod]
-
-# Nested official-clone metadata; this repo keeps a working-tree snapshot only
-/netcatty-ref/.git/
-
-# Accidental local binary, not source
-/app/rust_out
-
-# Reproducible platform-specific terminal clients
-/resources/mosh/
-/resources/et/
-
-# Reproducible desktop media tools; source manifest stays in scripts.
-/resources/media/
-
-# GPUI plugin development workspace
-node_modules/
-/packages/plugin-*/dist/
-/examples/plugins/*/dist/
-/examples/plugins/*/.package/
-/dist/
-
+# GPUI workspace
 !/.cargo/
 !/.cargo/config.toml
 !/app/
@@ -213,3 +161,12 @@ node_modules/
 !/shared/
 !/Cargo.toml
 !/Cargo.lock
+target/
+__pycache__/
+*.py[cod]
+/app/rust_out
+/resources/media/
+/packages/plugin-*/dist/
+/examples/plugins/*/dist/
+/stage/
+/dist/
