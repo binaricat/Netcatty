@@ -42,8 +42,10 @@ MimeType=x-scheme-handler/ssh;x-scheme-handler/telnet;x-scheme-handler/jms;
 DESKTOP
 ln -s usr/share/applications/netcatty.desktop "$app/netcatty.desktop"
 image="$base-$arch.AppImage"
-cp "$tools/runtime" "$image"
-mksquashfs "$app" "$image" -offset "$(stat -c %s "$tools/runtime")" -noappend -all-root -comp zstd
+# -noappend can truncate an existing output even when -offset is set.
+mksquashfs "$app" "$tools/filesystem" -noappend -all-root -comp zstd
+cat "$tools/runtime" "$tools/filesystem" > "$image"
+readelf -h "$image"
 chmod +x "$image"
 "$image" --appimage-extract-and-run --check-bundled-assets
 cat > "$tools/nfpm.yml" <<CONFIG
