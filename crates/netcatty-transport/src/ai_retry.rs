@@ -144,7 +144,45 @@ mod tests {
         assert!(!retryable(StatusCode::UNAUTHORIZED));
         assert!(!retryable(StatusCode::PAYLOAD_TOO_LARGE));
         assert!(retryable(StatusCode::CONFLICT));
+        // HTTP-date, not only delta seconds: keep the native provider's wait.
+        let date = (chrono::Utc::now() + chrono::Duration::seconds(20))
+            .format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        headers.remove("retry-after-ms");
+        headers.insert("retry-after", HeaderValue::from_str(&date).unwrap());
+        let delay = retry_delay(Some(&headers), 0);
+        assert!((Duration::from_secs(10)..=Duration::from_secs(20)).contains(&delay));
     }
+    // Electron #4950 dropped the provider's real retry delay across its IPC
+    // bridge. Native requests have no such bridge, but test the live HTTP
+    // boundary: retrying a 429 must wait and not replay a successful stream.
+    #[tokio::test]
+    async fn initial_rate_limit_waits_for_provider_then_retries_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::time::Instant;
+        crate::init_tls_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            post(&Client::new(), &endpoint, &HeaderMap::new(), &serde_json::json!({"stream":true}),
+                Duration::from_secs(3), &CancellationToken::new(), 2, || true).await
+        });
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+        let mut buf = [0; 1024];
+        assert!(stream.read(&mut buf).await.unwrap() > 0);
+        let rate_limit = Instant::now();
+        stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After-Ms: 160\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let (mut retry, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+        assert!(rate_limit.elapsed() >= Duration::from_millis(150));
+        assert!(retry.read(&mut buf).await.unwrap() > 0);
+        retry.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        retry.shutdown().await.unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(3), request).await.unwrap().unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(tokio::time::timeout(Duration::from_millis(200), listener.accept()).await.is_err());
+    }
+
     #[tokio::test]
     async fn cancelling_the_backoff_prevents_a_second_http_request() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
