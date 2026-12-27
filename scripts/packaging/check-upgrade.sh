@@ -52,4 +52,4 @@ echo "Official ShipIt preserved default Netcatty.app and original launch entry"
 export NC_EXTERNAL_HELPER="$root/standalone-recovery"
 cp -p "$helper" "$NC_EXTERNAL_HELPER"
 codesign --verify --strict "$NC_EXTERNAL_HELPER"
-cargo +1.100.1 test --locked --release -p netcatty-gpui --example macos_recovery -- --ignored live_candidate_and_interrupted_monitor explicit_rescue_without_running_either_entry external_rescue recheck_live_source_and_recover_latest_pair legacy_post_replacement_health_and_failure --test-threads=1
+cargo +1.100.1 test --locked --release -p netcatty-gpui --example macos_recovery -- --ignored live_candidate_and_interrupted_monitor explicit_rescue_without_running_either_entry external_rescue recheck_live_source_and_recover_latest_pair legacy_post_replacement_health_and_failure native_successor_provenance_requires_retained_signed_native_receipt --test-threads=1
