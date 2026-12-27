@@ -8,3 +8,12 @@ incremental = false
 
 [profile.dev.package."*"]
 debug = false
+
+# Opt-in edit/build loop. Inherit dev's diagnostics and manifest package
+# optimizations; don't generate incremental records for external dependencies.
+[profile.dev-fast]
+inherits = "dev"
+incremental = true
+
+[profile.dev-fast.package."*"]
+incremental = false
