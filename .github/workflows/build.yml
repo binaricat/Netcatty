@@ -36,6 +36,11 @@ jobs:
       CARGO_BUILD_JOBS: '3'
       CARGO_NET_RETRY: '6'
       TARGET_ID: ${{ matrix.target }}
+      RUST_TOOLCHAIN: '1.100.1'
+      # Avoid filling the repository quota with copies from throwaway refs.
+      # PR merge-ref caches are fenced by GitHub; only the active GPUI
+      # migration PR may write its own temporary cache before GPUI reaches main.
+      WRITE_BUILD_CACHE: ${{ github.repository == 'binaricat/Netcatty' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'migration/gpui-desktop')) }}
     defaults:
       run:
         shell: bash
@@ -61,7 +66,8 @@ jobs:
           "C:\Program Files\NASM" >> $env:GITHUB_PATH
       - name: Prepare native clients
         run: node scripts/prepare-roaming-clients.cjs
-      - uses: actions/cache@v6.1.0
+      - name: Restore recording tools cache
+        uses: actions/cache/restore@v6.1.0
         id: media
         with:
           path: |
@@ -78,17 +84,41 @@ jobs:
           C:\msys64\usr\bin\bash.exe -lc 'set -e; pacman -S --needed --noconfirm python make diffutils tar curl perl nasm mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf; /usr/bin/python3 scripts/prepare-recording-tools.py --resources resources'
       - if: failure()
         run: tail -n 30 target/media-tools/*/*.log || true
-      - uses: actions/cache@v6.1.0
+      - name: Save verified recording tools cache on long-lived refs
+        if: success() && env.WRITE_BUILD_CACHE == 'true' && steps.media.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            resources/media
+            target/media-tools/*/recording-tools-source.tar
+          key: ${{ steps.media.outputs.cache-primary-key }}
+      - name: Restore native dependency and compilation cache
+        uses: actions/cache/restore@v6.1.0
+        id: native-cache
         with:
           path: |
             ~/.cargo/registry
             target/release
-          key: native-v1-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          key: native-v2-${{ matrix.target }}-rust-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          restore-keys: |
+            native-v2-${{ matrix.target }}-rust-${{ env.RUST_TOOLCHAIN }}-
+            native-v1-${{ matrix.target }}-
       - name: Compile native desktop
         run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          cargo +1.100.1 build --locked --release -p netcatty-gpui --bin netcatty-gpui
-          if [[ "$RUNNER_OS" == macOS ]]; then cargo +1.100.1 build --locked --release -p netcatty-gpui --example macos_recovery; fi
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-gpui --bin netcatty-gpui
+          if [[ "$RUNNER_OS" == macOS ]]; then cargo "+$RUST_TOOLCHAIN" build --locked --release -p netcatty-gpui --example macos_recovery; fi
+      # Save after successful compilation, before packaging or signing. Never
+      # cache dist/, signed executables, certificates, or release artifacts.
+      # Cargo still validates inputs and rebuilds on every run.
+      - name: Save native dependency and compilation cache on long-lived refs
+        if: success() && env.WRITE_BUILD_CACHE == 'true' && steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - name: Stage and verify
         run: |
           mkdir -p dist
