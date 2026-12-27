@@ -27,6 +27,8 @@ pub(super) fn validate_backup(payload: &SyncPayload) -> Result<(), DomainError> 
 pub(super) struct Desktop {
     pub(super) db: Db,
     pub(super) root: PathBuf,
+    #[cfg(target_os = "linux")]
+    pub(super) lock_deadline: Option<std::time::Instant>,
 }
 
 pub(super) struct Db {
@@ -263,6 +265,13 @@ impl FileVaultStore {
         if !fresh()? {
             return Ok(None);
         }
+        // A single bounded wait budget for the two databases held by the
+        // previous Electron process during its actual AppImage handoff.
+        #[cfg(target_os = "linux")]
+        let lock_deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+        #[cfg(target_os = "linux")]
+        let (source, rows) = indexed_db::local_storage_until(root, lock_deadline).map_err(|_| invalid())?;
+        #[cfg(not(target_os = "linux"))]
         let (source, rows) = indexed_db::local_storage(root).map_err(|_| invalid())?;
         if rows.is_empty() && !indexed_db::exists(root) && !browser::has_bookmarks(root) {
             return Ok(None);
@@ -273,6 +282,8 @@ impl FileVaultStore {
                 rows,
             },
             root: root.into(),
+            #[cfg(target_os = "linux")]
+            lock_deadline,
         };
         check_vault_apply(data.db.read(APPLY_IN_PROGRESS)?)?;
         let mut envelope = Self::standalone_preferences(&data.db, &self.root_dir)?;

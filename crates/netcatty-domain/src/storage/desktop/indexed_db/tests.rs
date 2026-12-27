@@ -715,3 +715,83 @@ fn missing_or_corrupt_legacy_restores_latest_but_never_after_valid_empty() {
         );
     }
 }
+
+// A separate process must own the exclusive POSIX record lock; another fd in
+// the same process would not simulate Chromium's database contention.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_lock_holder() {
+    let Some(lock) = std::env::var_os("NETCATTY_TEST_LEVELDB_LOCK") else { return };
+    let ready = std::env::var_os("NETCATTY_TEST_LEVELDB_READY").unwrap();
+    let release = std::env::var_os("NETCATTY_TEST_LEVELDB_RELEASE").unwrap();
+    let file = fs::OpenOptions::new().read(true).write(true).open(lock).unwrap();
+    fcntl_lock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
+    fs::write(ready, b"locked").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !Path::new(&release).exists() {
+        assert!(std::time::Instant::now() < deadline, "lock test never released");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(file);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_first_run_waits_for_old_writer_or_fails_closed() {
+    use std::time::{Duration, Instant};
+    struct Holder(std::process::Child);
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let temp = Temp::new();
+    db::install_fixture(&temp.0, &[("netcatty_theme_v1", "dark")]);
+    let dir = temp.0.join("Local Storage/leveldb");
+    let snapshot = || fs::read_dir(&dir).unwrap().map(|entry| {
+        let path = entry.unwrap().path();
+        (path.clone(), fs::read(path).unwrap())
+    }).collect::<BTreeMap<_, _>>();
+    let before = snapshot();
+    let ready = temp.0.join("holder-ready");
+    let release = temp.0.join("holder-release");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "storage::desktop::indexed_db::tests::linux_lock_holder"])
+        .env("NETCATTY_TEST_LEVELDB_LOCK", dir.join("LOCK"))
+        .env("NETCATTY_TEST_LEVELDB_READY", &ready)
+        .env("NETCATTY_TEST_LEVELDB_RELEASE", &release)
+        .stdout(std::process::Stdio::null())
+        .spawn().unwrap();
+    let mut holder = Holder(child);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready.exists() {
+        assert!(holder.0.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let begin = Instant::now();
+    assert!(local_storage_until(&temp.0, Some(begin + Duration::from_millis(120))).is_err());
+    assert!(begin.elapsed() >= Duration::from_millis(120));
+    assert_eq!(snapshot(), before);
+    // Same live writer releases while this read waits; both ordinary data and
+    // safety checks are still performed after acquiring the real shared lock.
+    let release_copy = release.clone();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        fs::write(release_copy, b"release").unwrap();
+    });
+    let begin = Instant::now();
+    let (source, rows) = local_storage_until(&temp.0, Some(begin + Duration::from_secs(3))).unwrap();
+    assert!(begin.elapsed() >= Duration::from_millis(100));
+    assert_eq!(rows.get(b"_app://netcatty\0\x01netcatty_theme_v1".as_slice()), Some(&b"\x01dark".to_vec()));
+    drop(source);
+    releaser.join().unwrap();
+    assert!(holder.0.wait().unwrap().success());
+    assert_eq!(snapshot(), before);
+    // Failed checked opens are not treated as lock contention.
+    fs::remove_file(dir.join("LOCK")).unwrap();
+    std::os::unix::fs::symlink("/nonexistent", dir.join("LOCK")).unwrap();
+    let begin = Instant::now();
+    assert!(local_storage_until(&temp.0, Some(begin + Duration::from_secs(3))).is_err());
+    assert!(begin.elapsed() < Duration::from_secs(1));
+}

@@ -82,6 +82,39 @@ fn lock_database(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+// electron-updater starts the replacement AppImage before app.quit() releases
+// Chromium's exclusive LevelDB locks. Wait only for real fcntl lock contention
+// on an already checked, read-only file; never wait for failed opens, invalid
+// ownership, an unsupported database, or any other error.
+#[cfg(target_os = "linux")]
+fn lock_database_until(path: &Path, deadline: std::time::Instant) -> Result<File> {
+    use rustix::io::Errno;
+    use std::time::{Duration, Instant};
+    let file = open(path)?;
+    loop {
+        match fcntl_lock(&file, FlockOperation::NonBlockingLockShared) {
+            Ok(()) => {
+                // Do not open a second fd to revalidate: closing any fd for
+                // this inode releases process-associated POSIX record locks.
+                let pinned = file.metadata().map_err(|_| ())?;
+                let current = fs::symlink_metadata(path).map_err(|_| ())?;
+                ensure(current.is_file() && current.nlink() == 1
+                    && current.mode() & 0o022 == 0
+                    && current.uid() == rustix::process::geteuid().as_raw()
+                    && (pinned.dev(), pinned.ino()) == (current.dev(), current.ino()))?;
+                return Ok(file);
+            }
+            // POSIX permits either errno to report an incompatible held lock.
+            Err(Errno::AGAIN | Errno::ACCESS) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                ensure(!remaining.is_zero())?;
+                std::thread::sleep(remaining.min(Duration::from_millis(50)));
+            }
+            Err(_) => return Err(()),
+        }
+    }
+}
+
 #[cfg(unix)]
 pub(super) fn open(path: &Path) -> Result<File> {
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -112,11 +145,44 @@ impl Source {
         Self::database(root, PATH, b"idb_cmp1")
     }
     fn database(root: &Path, relative: &str, comparator: &'static [u8]) -> Result<Self> {
+        Self::database_until(root, relative, comparator, None)
+    }
+    fn database_until(root: &Path, relative: &str, comparator: &'static [u8],
+        deadline: Option<std::time::Instant>) -> Result<Self> {
         let path = root.join(relative);
-        for dir in [root, path.parent().ok_or(())?, &path] {
-            check_directory(dir)?;
+        let check_dirs = || -> Result<()> {
+            for dir in [root, path.parent().ok_or(())?, &path] {
+                check_directory(dir)?;
+            }
+            Ok(())
+        };
+        check_dirs()?;
+        #[cfg(target_os = "linux")]
+        let identities = || -> Result<Vec<(u64, u64)>> {
+            [root, path.parent().ok_or(())?, &path].iter().map(|dir| {
+                let meta = fs::symlink_metadata(dir).map_err(|_| ())?;
+                Ok((meta.dev(), meta.ino()))
+            }).collect()
+        };
+        #[cfg(target_os = "linux")]
+        let before = deadline.map(|_| identities()).transpose()?;
+        #[cfg(target_os = "linux")]
+        let lock = match deadline {
+            Some(deadline) => lock_database_until(&path.join("LOCK"), deadline)?,
+            None => lock_database(&path.join("LOCK"))?,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let lock = {
+            let _ = deadline;
+            lock_database(&path.join("LOCK"))?
+        };
+        // A bounded wait must not allow a directory replacement/permission
+        // change to bypass the original source checks.
+        #[cfg(target_os = "linux")]
+        if let Some(before) = before {
+            check_dirs()?;
+            ensure(identities()? == before)?;
         }
-        let lock = lock_database(&path.join("LOCK"))?;
         Ok(Self {
             path,
             comparator,
@@ -176,7 +242,12 @@ impl Source {
 
 #[cfg(any(target_os="linux",windows,test))]
 pub(super) fn local_storage(root: &Path) -> Result<(Source, Rows)> {
-    let mut source = Source::database(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator")?;
+    local_storage_until(root, None)
+}
+
+#[cfg(any(target_os="linux",windows,test))]
+pub(super) fn local_storage_until(root: &Path, deadline: Option<std::time::Instant>) -> Result<(Source, Rows)> {
+    let mut source = Source::database_until(root, "Local Storage/leveldb", b"leveldb.BytewiseComparator", deadline)?;
     let mut rows = level::live(&mut source)?;
     ensure(rows.get(b"VERSION".as_slice()).map(Vec::as_slice) == Some(b"1"))?;
     // The autocomplete store predates the netcatty_ convention. Keep
@@ -282,8 +353,15 @@ struct Imported {
     replay: BTreeMap<String, String>,
 }
 impl Imported {
+    #[cfg(any(not(target_os = "linux"), test))]
     fn read(root: &Path, recovery: Option<&str>) -> Result<Self> {
-        let mut source = Source::new(root)?;
+        Self::read_until(root, recovery, None)
+    }
+    fn read_until(root: &Path, recovery: Option<&str>, deadline: Option<std::time::Instant>) -> Result<Self> {
+        let mut source = match deadline {
+            None => Source::new(root)?,
+            Some(deadline) => Source::database_until(root, PATH, b"idb_cmp1", Some(deadline))?,
+        };
         let rows = level::live(&mut source)?;
         let chats = store(&rows, "netcatty_ai_sessions", "sessions")?;
         let replay = store(&rows, "netcatty_connection_log_terminal_data", "entries")?;
@@ -443,7 +521,11 @@ pub(super) fn validate_upgrade(data: &Desktop) -> std::result::Result<(), Domain
 pub(super) fn seed(data: &Desktop, doc: &mut Value) -> std::result::Result<bool, DomainError> {
     let recovery = data.db.read("netcatty_ai_sessions_idb_recovery_v1")?;
     let read = if exists(&data.root) {
-        Imported::read(&data.root, recovery.as_deref())
+        #[cfg(target_os = "linux")]
+        let result = Imported::read_until(&data.root, recovery.as_deref(), data.lock_deadline);
+        #[cfg(not(target_os = "linux"))]
+        let result = Imported::read(&data.root, recovery.as_deref());
+        result
     } else {
         Ok(Imported::default())
     };
