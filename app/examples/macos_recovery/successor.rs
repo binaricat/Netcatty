@@ -116,7 +116,7 @@ pub(super) fn resume(args: Vec<std::ffi::OsString>) -> io::Result<()> {
         return Err(Error::other("Invalid recovery request"));
     }
     wait_for_exit(pid)?;
-    let base = dirs::data_dir().ok_or_else(|| Error::other("No Application Support"))?;
+    let base = legacy::installed_user_base()?;
     recover(&base, app)
 }
 

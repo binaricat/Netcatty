@@ -21,17 +21,41 @@ const INSTRUCTIONS: &str = "The legacy Electron updater has already replaced the
 // A privileged ShipIt job must never open root's profile or infer another
 // user's home from inherited HOME. Only the ordinary user's canonical macOS
 // profile store is eligible for this direct adoption path.
-fn installed_user_base() -> io::Result<PathBuf> {
+fn validate_user(uid: u32, euid: u32) -> io::Result<()> {
+    if uid == 0 || uid != euid {
+        return Err(Error::other(
+            "Privileged ShipIt cannot access the installed user's profile; keep both profiles",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_base(base: &Path, expected: &Path, uid: u32) -> io::Result<()> {
+    let meta = base.symlink_metadata()?;
+    if base != expected || !meta.is_dir() || meta.uid() != uid {
+        return Err(Error::other(
+            "Profile directory is not the installed user's canonical Application Support",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_home(home: &Path, inherited: Option<&Path>) -> io::Result<()> {
+    if let Some(inherited) = inherited {
+        if !inherited.is_absolute() || inherited.canonicalize()? != home.canonicalize()? {
+            return Err(Error::other("HOME does not match the installed user"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn installed_user_base() -> io::Result<PathBuf> {
     use std::ffi::{CStr, OsStr};
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: uid reads are pure; passwd data is copied immediately before
     // another call can invalidate libc's process-local result.
     let uid = unsafe { libc::getuid() };
-    if uid == 0 || unsafe { libc::geteuid() } != uid {
-        return Err(Error::other(
-            "Privileged ShipIt cannot access the installed user's profile; keep both profiles",
-        ));
-    }
+    validate_user(uid, unsafe { libc::geteuid() })?;
     // SAFETY: getpwuid returns a libc-owned pointer, read-only here; copy the
     // home path immediately, and reject missing or nonabsolute paths.
     let passwd = unsafe { libc::getpwuid(uid) };
@@ -43,16 +67,13 @@ fn installed_user_base() -> io::Result<PathBuf> {
     if !home.is_absolute() {
         return Err(Error::other("Invalid installed user home"));
     }
+    let inherited = std::env::var_os("HOME");
+    validate_home(&home, inherited.as_deref().map(Path::new))?;
     let expected = home.join("Library/Application Support").canonicalize()?;
     let base = dirs::data_dir()
         .ok_or_else(|| Error::other("No Application Support"))?
         .canonicalize()?;
-    let meta = base.symlink_metadata()?;
-    if base != expected || !meta.is_dir() || meta.uid() != uid {
-        return Err(Error::other(
-            "Profile directory is not the installed user's canonical Application Support",
-        ));
-    }
+    validate_base(&base, &expected, uid)?;
     Ok(base)
 }
 
@@ -392,8 +413,23 @@ fn same_user_app_process(line: &str, uid: u32) -> bool {
 }
 
 fn require_profile_stopped(base: &Path, app: &Path) -> io::Result<()> {
-    rescue::require_stopped(app)?;
-    if installed_user_base().as_deref().ok() == Some(base) {
+    rescue::require_stopped_except(app, Some(std::process::id()))?;
+    // Only test binaries may operate on an explicitly disposable system temp
+    // subtree. Production must prove the canonical ordinary-user base; an
+    // identity error must never disable the shared-profile process check.
+    #[cfg(test)]
+    if let Ok(temp) = std::env::temp_dir().canonicalize() {
+        if base != temp && base.starts_with(&temp) && base.canonicalize()? == base {
+            return Ok(());
+        }
+    }
+    let canonical = installed_user_base()?;
+    if canonical != base {
+        return Err(Error::other(
+            "Legacy recovery profile base does not match installed user",
+        ));
+    }
+    {
         let output = Command::new("/bin/ps")
             .args(["-axww", "-o", "uid=,comm="])
             .output()?;
@@ -842,6 +878,17 @@ mod tests {
             fs::write(dir.join("data"), b"original").unwrap();
         }
         let state = root.join(".netcatty-upgrade");
+        // Finder may be reopened after ShipIt replaces the app but before its
+        // new helper is invoked. No intent/state grants it access to profiles.
+        assert!(
+            upgrade_macos::handoff::manual::check(&root, &app)
+                .unwrap_err()
+                .to_string()
+                .contains("No protected upgrade")
+        );
+        assert!(!state.exists());
+        assert!(!root.join(".netcatty-signed-build").exists());
+        profiles(&root, b"original");
         // A native build receipt is not evidence of an Electron update.
         fs::write(root.join(".netcatty-signed-build"), b"native-existing").unwrap();
         assert!(adopt_pair(&root, &app, &baseline, &mut child(&root, true)).is_err());
@@ -969,6 +1016,26 @@ mod tests {
         // Committed generation refuses another legacy adoption.
         assert!(adopt_pair(&root, &app, &baseline, &mut child(&root, false)).is_err());
         profiles(&root, b"candidate");
+    }
+
+    #[test]
+    fn rejects_privileged_or_wrong_profile_binding() {
+        assert!(validate_user(0, 0).is_err());
+        assert!(validate_user(501, 0).is_err());
+        assert!(validate_user(501, 502).is_err());
+        assert!(validate_user(501, 501).is_ok());
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let uid = fs::metadata(&first).unwrap().uid();
+        assert!(validate_base(&first, &first, uid).is_ok());
+        assert!(validate_base(&first, &second, uid).is_err());
+        assert!(validate_base(&first, &first, uid + 1).is_err());
+        assert!(validate_home(&first, Some(&first)).is_ok());
+        assert!(validate_home(&first, Some(&second)).is_err());
+        assert!(validate_home(&first, Some(Path::new("relative"))).is_err());
     }
 
     #[test]

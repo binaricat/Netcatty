@@ -56,7 +56,7 @@ fn upgrade_failed() -> ! { std::process::exit(1) }
 #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
 fn upgrade_failed() -> ! {
     rfd::MessageDialog::new().set_title("Netcatty")
-        .set_description("Netcatty could not complete the update. Use the recovery launcher before retrying. If you manually replaced the app and no longer have the old package, keep your data and download the original signed version again from an official source. Do not delete the update transaction directory.\n更新未完成，请使用恢复启动器后再重试。若手动覆盖且无旧包，请保留资料，从官方渠道重新获取原签名版本，勿删除更新事务目录。")
+        .set_description("Netcatty could not complete the update. Quit Netcatty and use the saved recovery launcher before retrying. If the updater was interrupted before a recovery launcher was created, or the app was manually replaced, keep both profile folders and all hidden recovery files. Obtain the exact previous signed version from an official source (Electron 1.2.4 if that was your previous version). Do not downgrade a healthy GPUI installation or delete the transaction directory.\n更新未完成，请退出 Netcatty 并使用已保存的恢复启动器后再重试。若更新在创建恢复启动器前中断，或手动覆盖了程序，请保留两个资料目录及所有隐藏恢复文件，从官方渠道获取原签名版本（若此前为 Electron 1.2.4，请获取 1.2.4）。勿降级已健康安装的 GPUI，也勿删除更新事务目录。")
         .set_level(rfd::MessageLevel::Error).show();
     std::process::exit(1)
 }
