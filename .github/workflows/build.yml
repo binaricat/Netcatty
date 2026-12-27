@@ -142,3 +142,37 @@ jobs:
       - if: runner.os == 'macOS' && inputs.sign_mac
         name: Verify signed ZIP against Electron 1.2.4 and exercise recovery
         run: bash scripts/packaging/check-upgrade.sh
+
+  legacy-mac-metadata:
+    # Old Electron clients query exactly one latest-mac.yml for both CPUs.
+    # Never generate that public-channel shape from unsigned preview packages,
+    # and never publish it here. The CI artifact is only a test candidate.
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: netcatty-darwin-x64-developer-id
+          path: signed/x64
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: netcatty-darwin-arm64-developer-id
+          path: signed/arm64
+      - name: Verify legacy metadata generator
+        run: python3 -m unittest discover -s scripts/packaging -p test_legacy_mac_metadata.py
+      - name: Generate legacy Mac channel candidate
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          python3 scripts/packaging/legacy-mac-metadata.py --version "$version" \
+            --release-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --x64 signed/x64 --arm64 signed/arm64 --output dist/latest-mac.yml
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: netcatty-legacy-mac-metadata
+          path: dist/latest-mac.yml
+          if-no-files-found: error
+          retention-days: 14
