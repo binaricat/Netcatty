@@ -1,5 +1,17 @@
 use super::*;
 
+fn body_error(error: reqwest::Error) -> TransportError {
+    if error.is_timeout() {
+        TransportError::Timeout("WebDAV response body timed out".into())
+    } else {
+        TransportError::Io(error.without_url().to_string())
+    }
+}
+
+fn interrupted(error: &TransportError) -> bool {
+    matches!(error, TransportError::Timeout(_) | TransportError::Cancelled)
+}
+
 /// Only a verified GET can authorize replacement or creation. Never serialized.
 #[derive(Clone, PartialEq)]
 pub struct WebDavCondition {
@@ -155,7 +167,7 @@ impl WebDavSyncProvider {
 
         let has_etag_header = resp.headers().contains_key(ETAG);
         let etag = strong_etag(resp.headers());
-        let bytes = resp.bytes().await.map_err(|e| TransportError::Io(e.to_string()))?;
+        let bytes = resp.bytes().await.map_err(body_error)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| TransportError::Protocol(e.to_string()))?;
         let file = parse_synced_file_json(text)?.ok_or_else(||
             TransportError::Protocol("WebDAV returned an empty file. Check the backup before syncing.".into()))?;
@@ -240,7 +252,7 @@ impl WebDavSyncProvider {
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| TransportError::Io(e.to_string()))?;
+            .map_err(body_error)?;
         Ok(bytes.len())
     }
 
@@ -262,7 +274,11 @@ impl WebDavSyncProvider {
         // 1. Atomic `.tmp` PUT + MOVE (Overwrite: T) + strict verification GET (`11a2-005`).
         let tmp_url = format!("{target}.tmp");
         let tmp_ok = async {
-            let existing_tmp_len = self.read_remote_byte_length(&tmp_url).await.unwrap_or(0);
+            let existing_tmp_len = match self.read_remote_byte_length(&tmp_url).await {
+                Ok(length) => length,
+                Err(error) if interrupted(&error) => return Err(error),
+                Err(_) => 0,
+            };
             let tmp_body = pad_body_to_at_least(&body, existing_tmp_len);
             let put_resp = self
                 .send(
@@ -312,7 +328,7 @@ impl WebDavSyncProvider {
             let remote_text = verify_resp
                 .text()
                 .await
-                .map_err(|e| TransportError::Io(e.to_string()))?;
+                .map_err(body_error)?;
             if !remote_matches_uploaded_body(&remote_text, &body) {
                 return Err(TransportError::Protocol(
                     "WebDAV MOVE verification body mismatch".into(),
@@ -325,11 +341,21 @@ impl WebDavSyncProvider {
         }
         .await;
 
-        if tmp_ok.is_ok() {
-            return Ok(self.remote_path.clone());
+        match tmp_ok {
+            Ok(()) => return Ok(self.remote_path.clone()),
+            // A timeout or interruption is not evidence that the request was
+            // rejected. In particular, MOVE may already have committed. Do not
+            // delete or issue a second, unconditionally replacing write.
+            Err(error) if interrupted(&error) => return Err(error),
+            Err(_) => {}
         }
-        // Best-effort cleanup of stale `.tmp` file before falling back.
-        let _ = self.send(self.client.delete(&tmp_url)).await;
+        // Best-effort cleanup of stale `.tmp` file before falling back, except
+        // that a stalled cleanup must stop the round too.
+        if let Err(error) = self.send(self.client.delete(&tmp_url)).await {
+            if interrupted(&error) {
+                return Err(error);
+            }
+        }
 
         // 2. Fallback: space-padded PUT + strict verification with up to 3 concurrent-growth retries (`11a2-006`).
         let mut min_length = self.read_remote_byte_length(&target).await?;
@@ -367,7 +393,7 @@ impl WebDavSyncProvider {
             let remote_bytes = verify_resp
                 .bytes()
                 .await
-                .map_err(|e| TransportError::Io(e.to_string()))?;
+                .map_err(body_error)?;
             let remote_text = String::from_utf8_lossy(&remote_bytes);
             if remote_matches_uploaded_body(&remote_text, &body) {
                 if let Some(tag) = etag {
@@ -483,7 +509,7 @@ impl CloudSyncService for WebDavSyncProvider {
         let status = response.status();
         if status.is_success() {
             let body = response.text().await
-                .map_err(|error| TransportError::Io(error.to_string()))?;
+                .map_err(body_error)?;
             validate_webdav_stat(&body)?;
         } else if status != StatusCode::NOT_FOUND {
             return Err(TransportError::Auth(format!("WebDAV connection test failed: HTTP {status}")));
@@ -512,7 +538,19 @@ impl CloudSyncService for WebDavSyncProvider {
         let condition = condition.filter(|c| c.target == target && c.gist_revision.is_none()).ok_or_else(|| TransportError::Protocol(
             "WebDAV upload stopped. Review the target again; existing backups require a strong ETag.".into()))?;
         if condition.no_etag_fallback && self.allow_replacing_fallback_when_no_etag {
-            return self.push_replacing_fallback(file).await;
+            return self.push_replacing_fallback(file).await.map_err(|error| {
+                if interrupted(&error) {
+                    // The checked-publication layer preserves its WebDAV review
+                    // reservation on Protocol errors. A timeout could conceal
+                    // a committed mutation, so automatic retry must not silently
+                    // authorize a new, unconditional write.
+                    TransportError::Protocol(format!(
+                        "WebDAV upload could not be verified ({error}). Review both copies before retrying."
+                    ))
+                } else {
+                    error
+                }
+            });
         }
         let body = serde_json::to_vec(file)
             .map_err(|e| TransportError::Protocol(e.to_string()))?;
