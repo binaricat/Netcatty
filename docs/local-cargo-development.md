@@ -72,41 +72,56 @@ python3 scripts/dev-cargo-fast.py cache-stats
 python3 scripts/dev-cargo-fast.py cache-stop
 ```
 
-In this mode, Cargo uses `target/local-cached` for both output and build
-directories, forces incremental compilation off, and uses sccache as its
-compiler wrapper. A dedicated Unix-domain socket isolates its local daemon
-from other sccache users. The project's private on-disk cache under
-`target/local-sccache-v1/disk` is capped at **8 GiB** of cached entries by
-sccache, independently of normal Cargo outputs. It doesn't load global
-sccache configuration or inherited remote backend settings, and no path
-normalization is configured. It doesn't install anything, change global
-settings or use a remote cache. The daemon exits after five idle minutes,
-or you can stop it explicitly between builds. On a very long checkout path,
-the wrapper refuses to use the socket instead of falling back to the default
-daemon; shorten the checkout path or use normal incremental mode.
+In this mode, Cargo uses each checkout's `target/local-cached` for both
+output and build directories, forces incremental compilation off, and uses
+sccache as its compiler wrapper. A single project-specific Unix-domain socket
+under `~/.netcatty-dev-sccache-v2` isolates a shared Netcatty daemon from any
+other sccache users. The private on-disk cache in that directory's `disk`
+subdirectory is capped at **8 GiB** of cached entries by sccache, independently
+of ordinary Cargo outputs. The project-specific cache is shared only by this
+user's opted-in Netcatty worktrees on this machine, not by other machines.
+It doesn't load global sccache configuration or inherited remote backend
+settings, and no path normalization is configured. It doesn't install
+anything, change global settings or use a remote cache.
 
-This is useful when rebuilding the same checkout after removing its Cargo
-artifacts. A warm intact Cargo output tree is usually faster than a cache
-lookup; use incremental mode for repeated active development. sccache
-does not cache every Rust compilation (notably applications that invoke
-the linker). No blanket cross-worktree reuse is promised, and each worktree
-has its own bounded cache. Windows supports the regular fast profile; this
-optional cache mode currently requires Unix sockets instead of trying to
-reuse a possibly unrelated Windows sccache daemon.
+Parallel agents use shared leases for their builds and serialize server
+startup. The wrapper verifies the daemon's local disk path, size limit,
+cache mode and lack of path normalization/multilevel storage before using or
+stopping it. It refuses mismatched settings instead of stopping an unknown
+server. `cache-stop` refuses while any wrapper-managed cache client is
+running (including a preview launched by `run`); the daemon also exits
+after five idle minutes. On a very long home path, the wrapper refuses to
+use the socket instead of falling back to a default daemon.
 
-Leave both modes' directories alone while any build is active. Stop the
-local cache daemon before removing its directory. If needed, clean just the
-selected ordinary Cargo output directory with Cargo, for example (Unix,
-from the workspace root, after stopping builds):
+This mode can save dependency recompilation across independent worktrees
+that use the same registry or git source cache on the machine. A real
+offline smoke verified a Rust cache hit for a dependency in a common
+vendored registry while two worktrees produced different correct
+executables with separate Cargo build/target directories. Matching source
+paths, compiler/toolchain, features, profile, flags, and other hashed
+inputs are necessary: worktree-local path crates and final executable
+linking still rebuild. There is no path rewriting and no arbitrary
+cross-worktree reuse of intermediate artifacts. A warm intact Cargo output
+tree is usually faster than a cache lookup; use incremental mode for
+repeated active development in an already warm worktree. Windows supports
+the regular fast profile; this shared cache mode currently requires Unix
+sockets instead of trying to reuse a possibly unrelated Windows sccache
+daemon.
+
+Leave both modes' directories alone while their builds are active. Stop
+all cache clients across the user's Netcatty worktrees and invoke
+`cache-stop` before removing the private shared cache directory. If needed,
+clean just the selected worktree's ordinary Cargo output directory with Cargo,
+for example (Unix, from that workspace root, after stopping its builds):
 
 ```sh
 CARGO_BUILD_BUILD_DIR="$PWD/target/local-cached" \
 cargo +1.100.1 clean --target-dir "$PWD/target/local-cached"
 ```
 
-This retains the sccache disk cache. Don't use a broad cleanup of `target/`
-when you intend to preserve other artifacts or the compiler cache. Neither
-the wrapper nor the optional cache is a release-build input.
+This retains the shared sccache disk cache. Don't use a broad cleanup
+of `target/` when you intend to preserve other artifacts. Neither the
+wrapper nor the optional cache is a release-build input.
 
 ## Checking the workflow
 
@@ -121,7 +136,9 @@ Cargo, not the large application build. It verifies distinct worktrees
 produce their own correct executable, rejects shared symlink roots,
 checks inherited debug/hot-loop package flags, and observes Cargo's
 incremental/fresh artifacts. The optional real-cache test cleans only
-its synthetic Cargo output and verifies Rust cache hits with the configured
-local size. These tests verify the mechanism, not a promised Netcatty
+its synthetic Cargo outputs and verifies shared registry cache hits across
+worktrees, separate correct outputs, concurrent clients, and the configured
+cache size. It creates a temporary fake home for the cache, not a real user
+cache. These tests verify the mechanism, not a promised Netcatty
 wall-clock improvement; benchmark cold builds, edits and warm rebuilds on
 your actual development machine before choosing a mode.
