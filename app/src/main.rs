@@ -500,8 +500,13 @@ fn open_desktop_profile() -> Result<(), &'static str> {
         _ =>
             "Could not read the Netcatty profile. If another copy is running, quit it and try again.\n无法读取 Netcatty 本地数据。如果另一个版本正在运行，请先退出再重试。",
     })?;
-    if upgrade_pending() && FileVaultStore::validate_desktop_upgrade().is_err() {
-        upgrade_failed();
+    if upgrade_pending() {
+        let native_successor = upgrade_macos::native_successor()
+            .unwrap_or_else(|_| upgrade_failed());
+        if FileVaultStore::validate_desktop_upgrade(native_successor).is_err() {
+            eprintln!("Upgrade profile validation failed; preserve the protected generation.");
+            upgrade_failed();
+        }
     }
     crate::runtime::settings_runtime::SettingsRuntime::open_default()
         .map(|_| ())

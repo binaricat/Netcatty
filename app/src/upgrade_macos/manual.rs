@@ -49,7 +49,7 @@ pub(crate) fn record_build(dir: &Path, app: &Path) -> io::Result<()> {
     flush(dir)
 }
 
-fn require_build(dir: &Path, app: &Path) -> io::Result<()> {
+pub(crate) fn require_build(dir: &Path, app: &Path) -> io::Result<()> {
     let path = dir.join(BUILD);
     if !path.symlink_metadata()?.is_file() || fs::read_to_string(path)? != identity(app)? {
         return Err(Error::other(

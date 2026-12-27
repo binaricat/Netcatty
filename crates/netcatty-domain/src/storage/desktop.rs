@@ -113,6 +113,10 @@ fn remember_update_opt_out(root: &Path, local: &Path) {
 
 #[cfg(target_os = "macos")]
 static ACTIVE: OnceLock<(PathBuf, Arc<Desktop>)> = OnceLock::new();
+#[cfg(target_os = "macos")]
+// Only a successful installed-profile connection may record this proof.
+// The absence of ACTIVE alone could mean connection was never attempted.
+static UNATTACHED: OnceLock<PathBuf> = OnceLock::new();
 #[cfg(all(target_os="macos", feature = "desktop-fixtures"))]
 static FIXTURES: Mutex<BTreeMap<PathBuf, std::sync::Weak<Desktop>>> = Mutex::new(BTreeMap::new());
 #[cfg(target_os = "macos")]
@@ -373,10 +377,15 @@ impl FileVaultStore {
     pub fn connect_installed_desktop(choose_shared: impl FnOnce() -> bool) -> Result<(), DomainError> {
         let base = dirs::config_dir().ok_or_else(invalid)?;
         let local = crate::profile_directory::profile_directory().ok_or_else(invalid)?;
-        Self::connect_profile(base.join(ELECTRON_NAME), local, choose_shared, || {
+        let attached = Self::connect_profile(base.join(ELECTRON_NAME), local.clone(), choose_shared, || {
             (Arc::new(KeyringSecretStore::with_service(format!("{ELECTRON_NAME} Safe Storage"))),
              Arc::new(ProfileSecrets::current("vault")))
-        })
+        })?;
+        if !attached {
+            db::require_unattached(&local)?;
+            UNATTACHED.set(local).map_err(|_| invalid())?;
+        }
+        Ok(())
     }
 
     fn connect_profile(
@@ -384,26 +393,28 @@ impl FileVaultStore {
         local: PathBuf,
         choose_shared: impl FnOnce() -> bool,
         stores: impl FnOnce() -> (Arc<dyn SecretStore>, Arc<dyn SecretStore>),
-    ) -> Result<(), DomainError> {
+    ) -> Result<bool, DomainError> {
         if !db::installed(&root, &local)? {
             remember_update_opt_out(&root, &local);
             browser::remember_source(&root, &local);
-            return Ok(());
+            return Ok(false);
         }
         let (system, other) = stores();
-        if let Some(data) = Desktop::open_with_seed(root.clone(), &local, system, other, &INITIAL_SETTINGS, choose_shared)? {
+        let attached = if let Some(data) = Desktop::open_with_seed(root.clone(), &local, system, other, &INITIAL_SETTINGS, choose_shared)? {
             // A read-only session may never write a history sidecar. Remember
             // attachment without manufacturing history or touching either vault.
             if !db::attached(&local)? {
                 Self::write_atomic(&local.join("desktop-selected"), b"electron\n")?;
             }
             ACTIVE.set((local.clone(), data)).map_err(|_| invalid())?;
+            true
         } else {
             db::require_unattached(&local)?;
             browser::remember_source(&root, &local);
-        }
+            false
+        };
         remember_update_opt_out(&root, &local);
-        Ok(())
+        Ok(attached)
     }
 
     pub fn desktop_update_opt_out(local: &Path) -> bool {
@@ -539,7 +550,7 @@ impl FileVaultStore {
         Self::connect_profile(root.into(), local.into(), choose_shared, || {
             let memory = Arc::new(MemorySecretStore::default());
             (memory.clone(), memory)
-        })
+        }).map(|_| ())
     }
 
     /// Exercise the installed-profile fallback without consulting a system keychain.

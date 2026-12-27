@@ -47,7 +47,10 @@ def measured_package(path, version, cpu, expected):
         before = os.fstat(file.fileno())
         require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= 512 * 1024 * 1024,
                 "wrong package size or kind")
-        digest = hashlib.file_digest(file, "sha256").hexdigest()
+        checksum = hashlib.sha256()
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            checksum.update(chunk)
+        digest = checksum.hexdigest()
         after = os.fstat(file.fileno())
         require((before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
                 (after.st_size, after.st_mtime_ns, after.st_ctime_ns)

@@ -9,6 +9,18 @@ impl NetcattyShell {
         if self.vault_runtime.is_none() || self.settings_runtime.is_none() {
             crate::upgrade_failed();
         }
+        // For a proven standalone native successor, read and decrypt the
+        // existing portable vault and AI/provider preferences without exporting
+        // or transmitting them. Ordinary startup alone tolerates unavailable
+        // deferred credentials; a health commit must not silently accept that.
+        #[cfg(all(target_os = "macos", not(feature = "ui-tests")))]
+        if self.vault_runtime.as_ref().is_some_and(|vault| !vault.shares_desktop()) {
+            let verified = crate::upgrade_macos::native_successor().unwrap_or(false);
+            if !verified || self.vault_runtime.as_ref().unwrap().cloud_payload().is_err() {
+                eprintln!("Native successor credential validation failed; preserve the protected generation.");
+                crate::upgrade_failed();
+            }
+        }
         crate::upgrade_startup::commit_or_exit(
             #[cfg(target_os = "macos")]
             crate::upgrade_macos::commit_healthy,

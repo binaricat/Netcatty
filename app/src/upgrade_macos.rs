@@ -233,6 +233,18 @@ pub(crate) fn is_pending() -> Result<bool, String> {
         .is_some())
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn native_successor() -> Result<bool, String> {
+    let active = ACTIVE.lock().map_err(|_| "Upgrade state unavailable")?;
+    let Some(tx) = active.as_ref() else { return Ok(false) };
+    let exe = std::env::current_exe().and_then(|path| path.canonicalize())
+        .map_err(|error| error.to_string())?;
+    let app = exe.ancestors().nth(3)
+        .filter(|path| path.ends_with("Netcatty.app") && path.join(install::MAIN) == exe)
+        .ok_or("Expected packaged successor application")?;
+    handoff::is_native_successor(&tx.base, &tx.state, app).map_err(|error| error.to_string())
+}
+
 pub(crate) fn commit_healthy() -> Result<(), String> {
     let mut active = ACTIVE.lock().map_err(|_| "Upgrade state unavailable")?;
     if let Some(tx) = active.as_ref() {

@@ -107,6 +107,28 @@ fn missing_launcher(app: &Path, fd: Option<i32>) -> io::Result<bool> {
 pub(crate) mod manual;
 pub(crate) use manual::{fingerprint, record_build};
 
+// Existing native source helpers already publish a swapped handoff and
+// preserve their previously trusted signed-build receipt in the base. Unlike
+// an Electron rescue, the retained bundle must be a signed GPUI runtime.
+pub(super) fn is_native_successor(base: &Path, state: &Path, app: &Path) -> io::Result<bool> {
+    if !directory(&state.join("pending"))? || !state.join("handoff").try_exists()? {
+        return Ok(false);
+    }
+    match state.join("legacy-compatible-rescue").symlink_metadata() {
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
+    let (old, swapped) = pair(state, app)?;
+    if !swapped || install::validate_bundle(&old).is_err() {
+        return Ok(false);
+    }
+    // Signed old app alone proves neither this profile nor a completed
+    // previous generation. The ordinary native handoff retained this receipt.
+    manual::require_build(base, &old)?;
+    Ok(true)
+}
+
 pub(super) fn before_open(base: &Path) -> io::Result<()> {
     let state = base.join(".netcatty-upgrade");
     let exe = std::env::current_exe()?.canonicalize()?;
@@ -151,4 +173,38 @@ pub(crate) fn gate(
         ));
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires signed native and legacy Electron fixture apps"]
+fn native_successor_provenance_requires_retained_signed_native_receipt() {
+    let native = PathBuf::from(std::env::var_os("NETCATTY_SIGNED_FIXTURE").unwrap()).canonicalize().unwrap();
+    let legacy = PathBuf::from(std::env::var_os("NETCATTY_OLD_FIXTURE").unwrap()).canonicalize().unwrap();
+    for (source, expected) in [(&native, true), (&legacy, false)] {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let app = base.join("Netcatty.app");
+        let stage = base.join(".tmpStage");
+        fs::create_dir(&stage).unwrap();
+        let old = stage.join("Netcatty.app");
+        for (from, to) in [(&native, &app), (source, &old)] {
+            assert!(std::process::Command::new("/usr/bin/ditto").arg(from).arg(to).status().unwrap().success());
+        }
+        let state = base.join(".netcatty-upgrade");
+        fs::create_dir(&state).unwrap();
+        fs::create_dir(state.join("pending")).unwrap();
+        // Fixture models the pair after atomic exchange. In production the old
+        // source's ordinary native helper writes this same receipt pre-swap.
+        record_after_replacement(&state, &app, &old).unwrap();
+        manual::record_build(&base, &old).unwrap();
+        assert_eq!(is_native_successor(&base, &state, &app).unwrap(), expected);
+        if expected {
+            // Even a trusted native app must belong to the saved generation.
+            fs::remove_file(base.join(".netcatty-signed-build")).unwrap();
+            assert!(is_native_successor(&base, &state, &app).is_err());
+            manual::record_build(&base, &old).unwrap();
+            fs::write(state.join("legacy-compatible-rescue"), b"legacy adoption").unwrap();
+            assert!(!is_native_successor(&base, &state, &app).unwrap());
+        }
+    }
 }

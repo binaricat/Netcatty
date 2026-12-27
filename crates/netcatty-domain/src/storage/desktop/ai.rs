@@ -121,10 +121,48 @@ impl Desktop {
     }
 }
 
+// No default-vault fallback in a protected successor transaction. Read the
+// existing no-follow file through the ordinary native codec, including device
+// field decryption, and recheck that there is no linked Electron receipt.
+pub(super) fn validate_unattached_upgrade(
+    store: &FileVaultStore,
+    proof: Option<&Path>,
+    native_successor: bool,
+) -> Result<(), DomainError> {
+    use std::io::Read;
+    if !native_successor || proof != Some(store.root_dir()) || store.shares_desktop() {
+        return Err(invalid());
+    }
+    db::require_unattached(store.root_dir())?;
+    let mut file = indexed_db::open(&store.vault_file_path()).map_err(|_| invalid())?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| invalid())?;
+    let _: VaultSnapshot = serde_json::from_value(store.read_json(&bytes)?)
+        .map_err(|_| invalid())?;
+    // An existing profile key must remain usable. A completely credential-free
+    // vault without a key is legitimate. Never create a key to pass validation.
+    if let Some(device) = &store.device {
+        if ProfileSecrets::new(device.clone(), "vault").protection_available(true) == Some(false) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 impl FileVaultStore {
-    pub fn validate_desktop_upgrade() -> Result<(), DomainError> {
-        let (_, data) = ACTIVE.get().ok_or_else(invalid)?;
-        data.validate_upgrade()
+    pub fn validate_desktop_upgrade(native_successor: bool) -> Result<(), DomainError> {
+        let local = crate::profile_directory::profile_directory().ok_or_else(invalid)?;
+        if let Some((root, data)) = ACTIVE.get() {
+            if root != &local {
+                return Err(invalid());
+            }
+            return data.validate_upgrade();
+        }
+        validate_unattached_upgrade(
+            &Self::with_dir(local),
+            UNATTACHED.get().map(PathBuf::as_path),
+            native_successor,
+        )
     }
 
     pub fn desktop_has_providers(dir: &Path) -> Result<bool, DomainError> {
