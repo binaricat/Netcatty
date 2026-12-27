@@ -68,6 +68,69 @@ fn osc133_uses_complete_boundaries_and_survives_tail_eviction() {
     assert!(t.idle_prompt_visible());
 }
 
+// Electron #4944 had a bounded rolling-tail offset for A-only prompts.
+// Native readiness follows the live cursor/grid instead, so crossing 4 KiB
+// must not strand a recognized post-A prompt (nor relax the safety checks).
+#[test]
+fn osc133_a_only_survives_long_output_and_retains_guards() {
+    for size in [1, 8192] {
+        let t = TerminalEngine::new(100, 8, 10);
+        feed(
+            &t,
+            &format!("{A}{}\r\nreview@local:~$ ", "x".repeat(4200)),
+            size,
+        );
+        assert!(
+            t.idle_prompt_visible(),
+            "{size} {:?}",
+            t.shell_prompt_readiness(true, 0)
+        );
+        assert!(!t.is_idle_ready_for_command_injection(true, 1));
+        feed(
+            &t,
+            &format!("{}\r\nroot@local:~# ", "x".repeat(4200)),
+            size,
+        );
+        assert!(t.idle_prompt_visible());
+        feed(&t, "pending", size);
+        assert!(!t.idle_prompt_visible());
+
+        for tail in ["custom prompt ", "Password: "] {
+            let t = TerminalEngine::new(100, 8, 10);
+            feed(&t, &format!("{A}{}\r\n{tail}", "x".repeat(4200)), size);
+            assert!(!t.idle_prompt_visible(), "{tail:?}");
+        }
+        let t = TerminalEngine::new(100, 8, 10);
+        feed(
+            &t,
+            &format!("{A}\x1b[?1049h{}\r\nreview@local:~$ ", "x".repeat(4200)),
+            size,
+        );
+        assert!(!t.idle_prompt_visible());
+    }
+}
+
+// A nested interactive shell can emit C/D just before exiting to an
+// unmarked outer prompt. The grid alone cannot prove a foreground handoff:
+// the same bytes can be printed by a busy process. It must never reset an
+// active OSC gate merely because the visible text resembles an outer prompt.
+#[test]
+fn osc133_unmarked_outer_prompt_cannot_clear_busy_without_foreground_evidence() {
+    let t = TerminalEngine::new(100, 24, 20);
+    for size in [1, 8192] {
+        t.prepare_reconnect();
+        feed(&t, "\r\naudit@local:~$ ", size);
+        assert!(t.idle_prompt_visible());
+        feed(&t, &format!("\r\n{A}nested@local:~$ {B}"), size);
+        assert!(t.idle_prompt_visible());
+        feed(&t, &format!("exit\r\n{END}exit\r\naudit@local:~$ "), size);
+        assert!(!t.idle_prompt_visible());
+        assert!(!t.is_idle_ready_for_command_injection(true, 0));
+        feed(&t, &format!("\r\n{A}audit@local:~$ "), size);
+        assert!(t.idle_prompt_visible());
+    }
+}
+
 #[test]
 fn osc133_explicit_erase_recovers_only_the_original_empty_line() {
     for size in [1, 8192] {
