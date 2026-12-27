@@ -1,4 +1,4 @@
-param([switch]$DirectUpgradeCandidate)
+param([switch]$DirectUpgradeCandidate, [switch]$ReleaseBuild)
 
 $ErrorActionPreference = 'Stop'
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "([\d.]+)"').Matches[0].Groups[1].Value
@@ -17,16 +17,41 @@ foreach ($name in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp1
     Copy-Item (Join-Path $crt.FullName $name) stage/Netcatty/
 }
 Compress-Archive -Path stage/Netcatty/* -DestinationPath "dist/Netcatty-$version-win-x64.zip"
-makensis "/DVERSION=$version" scripts/packaging/windows.nsi
-if ($LASTEXITCODE) { throw 'NSIS packaging failed' }
-$installer = "dist/Netcatty-$version-win-x64.exe"
-$probe = "$env:RUNNER_TEMP\Netcatty"
-$p = Start-Process $installer -ArgumentList "/S /D=$probe" -Wait -PassThru
-if ($p.ExitCode) { throw 'Install failed' }
-$p = Start-Process "$probe\Netcatty.exe" -ArgumentList '--check-bundled-assets' -Wait -PassThru
-if ($p.ExitCode) { throw 'Installed verification failed' }
+if ($ReleaseBuild) {
+    # Build the legacy-identity installer directly from this tag's clean stage.
+    # Never promote the preview installer or any separately uploaded lab files.
+    & "$PSScriptRoot/windows-upgrade/build.ps1" -AppDir stage/Netcatty -Version $version -OutputDir dist -LegacyRelease
+} else {
+    makensis "/DVERSION=$version" scripts/packaging/windows.nsi
+    if ($LASTEXITCODE) { throw 'NSIS packaging failed' }
+    $installer = "dist/Netcatty-$version-win-x64.exe"
+    $probe = "$env:RUNNER_TEMP\Netcatty"
+    $p = Start-Process $installer -ArgumentList "/S /D=$probe" -Wait -PassThru
+    if ($p.ExitCode) { throw 'Install failed' }
+    $p = Start-Process "$probe\Netcatty.exe" -ArgumentList '--check-bundled-assets' -Wait -PassThru
+    if ($p.ExitCode) { throw 'Installed verification failed' }
+}
 
 # Private CI artifact, distinct from the side-by-side preview installer.
-if ($DirectUpgradeCandidate) {
+if ($DirectUpgradeCandidate -and !$ReleaseBuild) {
     & "$PSScriptRoot/windows-upgrade/build.ps1" -AppDir stage/Netcatty -Version $version -OutputDir dist/windows-upgrade-candidate
+}
+
+if (($DirectUpgradeCandidate -or $ReleaseBuild) -and $env:GITHUB_ACTIONS -eq 'true' -and $env:NETCATTY_RUNNER -eq 'github-hosted') {
+    $folder = if ($ReleaseBuild) { 'dist' } else { 'dist/windows-upgrade-candidate' }
+    # Exercise the actual 1.2.4 install identity on a disposable Windows runner.
+    $old = Join-Path $env:RUNNER_TEMP 'Netcatty-1.2.4-win-x64.exe'
+    $existing = Join-Path $env:RUNNER_TEMP 'LegacyInstall'
+    $oldHash = '37b5803b8d61c49509c0cec05f8fd06e1e6998c595de33e1adc899f26868f7f9'
+    curl.exe -fLsS --retry 4 https://github.com/binaricat/Netcatty/releases/download/v1.2.4/Netcatty-1.2.4-win-x64.exe -o $old
+    if ($LASTEXITCODE -or (Get-FileHash $old).Hash -ne $oldHash) { throw 'Invalid 1.2.4 fixture' }
+    $p = Start-Process $old -ArgumentList "/S /D=$existing" -Wait -PassThru
+    if ($p.ExitCode -or !(Test-Path "$existing/resources/app.asar")) { throw 'Legacy install failed' }
+    $p = Start-Process "$folder/Netcatty-$version-win-x64.exe" -ArgumentList '/S --updated' -Wait -PassThru
+    if ($p.ExitCode -or (Test-Path "$existing/resources/app.asar")) { throw 'Legacy upgrade failed' }
+    if ((Get-FileHash "$existing/Netcatty.exe").Hash -ne (Get-FileHash 'stage/Netcatty/Netcatty.exe').Hash) {
+        throw 'Upgrade did not replace the old executable in place'
+    }
+    $p = Start-Process "$existing/Netcatty.exe" -ArgumentList '--check-bundled-assets' -Wait -PassThru
+    if ($p.ExitCode) { throw 'Upgraded asset verification failed' }
 }

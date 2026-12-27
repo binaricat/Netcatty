@@ -1,5 +1,6 @@
 name: test
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main]
@@ -24,7 +25,7 @@ jobs:
       - run: npm ci && npm test
       - run: python3 scripts/test_stage_native_app.py && python3 scripts/test_package_macos_dmg.py
       - run: python3 scripts/test_macos_handoff.py
-      - run: python3 -m unittest discover -s scripts/packaging -p test_notary_submit.py
+      - run: python3 -m unittest discover -s scripts/packaging -p 'test*.py'
       - run: bash scripts/packaging/linux-deps.sh
       - run: rustup toolchain install 1.100.1 --profile minimal
       - run: cargo +1.100.1 test --locked -p netcatty-upload-plan -p netcatty-sftp-core -p netcatty-notes-core -p netcatty-editor-core

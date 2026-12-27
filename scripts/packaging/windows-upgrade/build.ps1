@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$AppDir,
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$OutputDir,
-    [switch]$RequireSigned
+    [switch]$RequireSigned,
+    [switch]$LegacyRelease
 )
 
 $ErrorActionPreference = 'Stop'
@@ -132,7 +133,7 @@ try {
             throw 'A signed release candidate requires the native executable to be Authenticode valid before packaging.'
         }
     } else {
-        # Unsigned local CI artifact, never silently discover personal signers.
+        # Never silently discover personal signers, even on legacy release builds.
         if ($env:CSC_LINK -or $env:WIN_CSC_LINK) {
             throw 'Explicit Windows signing credentials require -RequireSigned.'
         }
@@ -161,7 +162,11 @@ if (!$metadata.Contains($sha512) -or !$metadata.Contains((Split-Path $installer 
 $signature = (Get-AuthenticodeSignature -FilePath $installer).Status
 if ($RequireSigned -and $signature -ne 'Valid') { throw "Installer signature is not valid: $signature" }
 if (!$RequireSigned -and $signature -ne 'Valid') {
-    Write-Warning 'Unsigned Windows upgrade test candidate: do not publish as a trusted production update.'
+    if ($LegacyRelease) {
+        Write-Warning 'Unsigned Windows release under CODE_SIGNING_POLICY.md. No publisher signature.'
+    } else {
+        Write-Warning 'Unsigned test candidate. Never publish a lab artifact.'
+    }
 }
 @($installer, $blockmap, $latest) | ForEach-Object {
     "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)"

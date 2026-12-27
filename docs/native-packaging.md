@@ -1,12 +1,28 @@
 # Native desktop verification
 
-The [build-packages workflow](../.github/workflows/build.yml) verifies pull requests without uploading packages. Main and manually dispatched builds store GitHub Actions artifacts for 14 days. Each archive contains SHA256SUMS and the recording tools source archive. No job creates a Release, uploads update metadata or updates an existing installation. The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
+The [build-packages workflow](../.github/workflows/build.yml) verifies pull requests without uploading packages. Main and manually dispatched builds store GitHub Actions artifacts for 14 days. Each archive contains SHA256SUMS and the recording tools source archive. These branch and manual builds never publish. The previous Electron build and test workflows are retained in [.github/electron-archive](../.github/electron-archive) for reference. The last Electron source revision used for this migration is `b7db0172e`.
 
 | Runner | Packages | Scope |
 | --- | --- | --- |
 | macOS arm64 and x64 | ZIP, DMG | Ad hoc previews by default. Trusted manual builds can sign with Developer ID and notarize. |
 | Windows x64 | NSIS, ZIP | Unsigned preview in a separate application directory. Use a disposable Windows user. |
 | Linux x86_64 and aarch64 | AppImage, DEB, RPM, pacman | Native packages for testing on isolated hosts. Verify desktop and system libraries on the target distribution. |
+
+## Stable tags
+
+Merge through a reviewed PR, including a version-matched
+`.github/release-notes/vX.Y.Z.md`. Only a stable tag pushed by the maintainer
+on the current official main commit matching Cargo.toml releases the app.
+All five builds, tests, macOS signature and recovery checks must pass first.
+The publishing job accepts only the same run’s release assets, verifies
+their digests and four Electron channels, then checks the uploaded draft
+against the local list before publication. Inspect any partial draft before
+retrying. No preview or lab artifact is promoted.
+
+Windows retains the unsigned 1.2.4 policy. Use the installed edition to
+update in place. macOS requires the in-app update for legacy installations,
+so do not automatically bump an external cask that would overwrite the app.
+Native successor update signing remains independent of this process.
 
 ## End-user prerequisites
 

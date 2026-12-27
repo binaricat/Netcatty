@@ -32,19 +32,39 @@ on:
         default: false
   push:
     branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
     paths: ['.github/workflows/build.yml', 'scripts/packaging/**', 'scripts/stage-native-app.py', 'scripts/prepare-*.py', 'Cargo.toml']
 permissions:
   contents: read
 concurrency:
   group: native-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}-{4}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source, inputs.signed_zip_only_test) || '' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 jobs:
   select-targets:
     runs-on: ubuntu-24.04
     outputs:
+      release: ${{ steps.guard.outputs.release }}
       matrix: ${{ steps.targets.outputs.matrix }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        if: github.ref_type == 'tag'
+        with:
+          persist-credentials: false
+      - id: guard
+        if: github.ref_type == 'tag'
+        name: Require a stable version on the official main branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_ACTOR" == binaricat && "$GITHUB_REPOSITORY" == binaricat/Netcatty ]]
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_REF_NAME" == "v$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" ]]
+          test -s ".github/release-notes/$GITHUB_REF_NAME.md"
+          echo 'release=true' >> "$GITHUB_OUTPUT"
       - id: targets
         env:
           REQUESTED_TARGET: ${{ inputs.target || 'all' }}
@@ -98,6 +118,7 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_BUILD_JOBS: '3'
       CARGO_NET_RETRY: '6'
+      RELEASE_BUILD: ${{ needs.select-targets.outputs.release == 'true' }}
       TARGET_ID: ${{ matrix.target }}
       RUST_TOOLCHAIN: '1.100.1'
       NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
@@ -175,7 +196,15 @@ jobs:
             native-v2-${{ matrix.target }}-rust-${{ env.RUST_TOOLCHAIN }}-
             native-v1-${{ matrix.target }}-
       - name: Compile native desktop
+        env:
+          VITE_SYNC_GITHUB_CLIENT_ID: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_GITHUB_CLIENT_ID || '' }}
+          VITE_SYNC_GOOGLE_CLIENT_ID: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_GOOGLE_CLIENT_ID || '' }}
+          VITE_SYNC_GOOGLE_CLIENT_SECRET: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_GOOGLE_CLIENT_SECRET || '' }}
+          VITE_SYNC_ONEDRIVE_CLIENT_ID: ${{ needs.select-targets.outputs.release == 'true' && secrets.VITE_SYNC_ONEDRIVE_CLIENT_ID || '' }}
         run: |
+          if [[ "$RELEASE_BUILD" == true ]]; then
+            : "${VITE_SYNC_GITHUB_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_ID:?}" "${VITE_SYNC_GOOGLE_CLIENT_SECRET:?}" "${VITE_SYNC_ONEDRIVE_CLIENT_ID:?}"
+          fi
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           extra=()
           if [[ "$NATIVE_SUCCESSOR_LAB_SOURCE" == true ]]; then extra+=(--features native-successor-lab); fi
@@ -204,9 +233,9 @@ jobs:
           else
             python3 scripts/stage-native-app.py --output stage/Netcatty
           fi
-      - if: runner.os == 'macOS' && !inputs.sign_mac
+      - if: runner.os == 'macOS' && !inputs.sign_mac && env.RELEASE_BUILD != 'true'
         run: bash scripts/packaging/mac.sh
-      - if: runner.os == 'macOS' && inputs.sign_mac && github.event_name == 'workflow_dispatch' && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
+      - if: runner.os == 'macOS' && (env.RELEASE_BUILD == 'true' || (inputs.sign_mac && github.event_name == 'workflow_dispatch' && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')))
         name: Developer ID signing and notarization
         env:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
@@ -234,39 +263,39 @@ jobs:
           '
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/packaging/windows.ps1 -DirectUpgradeCandidate
+        env:
+          NETCATTY_RUNNER: ${{ runner.environment }}
+        run: ./scripts/packaging/windows.ps1 -DirectUpgradeCandidate -ReleaseBuild:($env:RELEASE_BUILD -eq 'true')
       - name: Digest artifacts
         run: |
           cd dist
           ls Netcatty-*
-          python3 -c 'import glob,hashlib; [print(hashlib.file_digest(open(f,"rb"),"sha256").hexdigest(), " " + f) for f in sorted(glob.glob("Netcatty-*"))]' > SHA256SUMS
+          python3 -c 'import glob,hashlib; [print(hashlib.file_digest(open(f,"rb"),"sha256").hexdigest(), " " + f) for f in sorted(glob.glob("Netcatty-*") + glob.glob("latest*.yml") + ["recording-tools-source.tar"])]' > SHA256SUMS
       # A PR should verify packaging without distributing a preview build.
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: netcatty-${{ matrix.target }}-${{ inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
+          name: netcatty-${{ matrix.target }}-${{ env.RELEASE_BUILD == 'true' && 'release' || inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
           path: |
             dist/
             !dist/windows-upgrade-candidate/**
           if-no-files-found: error
           retention-days: 14
-      - if: runner.os == 'Windows' && github.event_name != 'pull_request'
+      - if: runner.os == 'Windows' && github.event_name != 'pull_request' && env.RELEASE_BUILD != 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: netcatty-win32-x64-${{ inputs.lab_successor && 'native-successor-direct-unsigned-lab' || 'direct-upgrade-unsigned-lab' }}
           path: dist/windows-upgrade-candidate/
           if-no-files-found: error
           retention-days: 14
-      - if: runner.os == 'macOS' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source
+      - if: runner.os == 'macOS' && (env.RELEASE_BUILD == 'true' || inputs.sign_mac) && !inputs.lab_successor && !inputs.native_successor_lab_source
         name: Verify signed ZIP against Electron 1.2.4 and exercise recovery
         run: bash scripts/packaging/check-upgrade.sh
 
   legacy-mac-metadata:
-    # Old Electron clients query exactly one latest-mac.yml for both CPUs.
-    # Never generate that public-channel shape from unsigned preview packages,
-    # and never publish it here. The CI artifact is only a test candidate.
-    needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source && !inputs.signed_zip_only_test && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
+    # Always keep both architectures together in one channel.
+    needs: [select-targets, build]
+    if: needs.select-targets.outputs.release == 'true' || (github.event_name == 'workflow_dispatch' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source && !inputs.signed_zip_only_test && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -274,11 +303,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: netcatty-darwin-x64-developer-id
+          name: netcatty-darwin-x64-${{ needs.select-targets.outputs.release == 'true' && 'release' || 'developer-id' }}
           path: signed/x64
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: netcatty-darwin-arm64-developer-id
+          name: netcatty-darwin-arm64-${{ needs.select-targets.outputs.release == 'true' && 'release' || 'developer-id' }}
           path: signed/arm64
       - name: Verify legacy metadata generator
         run: python3 -m unittest discover -s scripts/packaging -p test_legacy_mac_metadata.py
@@ -297,3 +326,30 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+
+  release-tests:
+    needs: select-targets
+    if: needs.select-targets.outputs.release == 'true'
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    needs: [select-targets, build, legacy-mac-metadata, release-tests]
+    if: needs.select-targets.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: artifacts
+      - name: Check packages and prepare release notes
+        run: |
+          node .github/scripts/generate-release-note.js
+          python3 scripts/packaging/release.py
+      - name: Verify the draft before making it the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/packaging/publish.sh
