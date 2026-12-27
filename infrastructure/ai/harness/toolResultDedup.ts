@@ -7,12 +7,22 @@ export interface ToolResultDedupEntry {
   preview: string;
 }
 
+export interface TerminalWriteIdentity {
+  fingerprint: string;
+  toolCallId: string;
+}
+
+interface CompletedWrite {
+  toolCallId: string;
+  result: unknown;
+}
+
 export class ToolResultDedup {
   private turnNumber = 0;
   private readonly cache = new Map<string, ToolResultDedupEntry>();
   private readonly consumedBudgets = new Map<string, number>();
-  private readonly completedWrites = new Map<string, unknown[]>();
-  private replayableWrites = new Map<string, unknown[]>();
+  private readonly completedWrites = new Map<string, CompletedWrite[]>();
+  private replayableWrites = new Map<string, CompletedWrite[]>();
   private readonly terminalJobSessions = new Map<string, string>();
   private writeReplayEnabled = false;
 
@@ -34,9 +44,9 @@ export class ToolResultDedup {
     this.writeReplayEnabled = false;
   }
 
-  rememberCompletedWrite(fingerprint: string, result: unknown): void {
+  rememberCompletedWrite(fingerprint: string, toolCallId: string, result: unknown): void {
     const results = this.completedWrites.get(fingerprint) ?? [];
-    results.push(result);
+    results.push({ toolCallId, result });
     this.completedWrites.set(fingerprint, results);
   }
 
@@ -48,24 +58,28 @@ export class ToolResultDedup {
     return this.terminalJobSessions.get(jobId);
   }
 
-  enableWriteReplay(preservedFingerprints: Iterable<string> = []): void {
+  enableWriteReplay(preserved: readonly TerminalWriteIdentity[] = []): void {
     this.replayableWrites = new Map(
       Array.from(this.completedWrites, ([fingerprint, results]) => [fingerprint, [...results]]),
     );
     this.writeReplayEnabled = true;
-    for (const fingerprint of preservedFingerprints) {
-      this.consumeReplay(fingerprint);
+    // The same command can have multiple completions (and distinct job IDs).
+    // Compaction preserves the newest calls, even if a provider reuses an ID.
+    for (const { fingerprint, toolCallId } of preserved) {
+      const results = this.replayableWrites.get(fingerprint);
+      if (!results) continue;
+      for (let i = results.length - 1; i >= 0; i--) {
+        if (results[i].toolCallId !== toolCallId) continue;
+        results.splice(i, 1);
+        break;
+      }
     }
   }
 
   replayCompletedWrite(fingerprint: string): unknown | undefined {
     if (!this.writeReplayEnabled) return undefined;
-    return this.consumeReplay(fingerprint);
-  }
-
-  private consumeReplay(fingerprint: string): unknown | undefined {
     const results = this.replayableWrites.get(fingerprint);
-    const result = results?.shift();
+    const result = results?.shift()?.result;
     if (results?.length === 0) this.replayableWrites.delete(fingerprint);
     return result;
   }
@@ -119,11 +133,35 @@ export function hashScopeKey(parts: Array<string | undefined>): string {
   return parts.filter(Boolean).join('|');
 }
 
+export function bulkSessionIds(value: unknown): string[] | undefined {
+  let ids = value;
+  if (typeof ids === 'string') {
+    try { ids = JSON.parse(ids); } catch { return undefined; }
+  }
+  // Mirror the bridge's ID normalization for queueing and replay only.
+  // The bridge still validates the original arguments before every dispatch.
+  if (!Array.isArray(ids) || ids.length < 2 || ids.length > 20
+    || ids.some(id => typeof id !== 'string' || !id.trim())) return undefined;
+  const normalized = ids.map((id: string) => id.trim());
+  return new Set(normalized).size === normalized.length ? normalized : undefined;
+}
+
+export function isBulkTerminalWrite(name: string): name is 'terminal_execute_bulk' | 'terminal_start_bulk' {
+  return name === 'terminal_execute_bulk' || name === 'terminal_start_bulk';
+}
+
 export function buildTerminalWriteFingerprint(
-  toolName: 'terminal_execute' | 'terminal_start',
+  toolName: 'terminal_execute' | 'terminal_start' | 'terminal_execute_bulk' | 'terminal_start_bulk',
   chatSessionId: string | undefined,
-  args: { sessionId?: unknown; command?: unknown },
+  args: { sessionId?: unknown; sessionIds?: unknown; command?: unknown },
 ): string | undefined {
+  if (isBulkTerminalWrite(toolName)) {
+    const ids = bulkSessionIds(args.sessionIds);
+    // Order and tailLines change presentation, not what runs on each host.
+    return ids && typeof args.command === 'string'
+      ? JSON.stringify([toolName, chatSessionId, ids.sort(), args.command])
+      : undefined;
+  }
   if (typeof args.sessionId !== 'string' || typeof args.command !== 'string') return undefined;
   const fingerprintToolName = toolName === 'terminal_start' ? 'terminal.start:write' : toolName;
   return `${fingerprintToolName}:${hashScopeKey([chatSessionId, args.sessionId, args.command])}`;

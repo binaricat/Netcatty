@@ -66,6 +66,17 @@ function fitValue(value: unknown, ctx: FitValueContext): unknown {
     return value;
   }
 
+  // A batch has no top-level sessionId. Scope saved output to the job's
+  // session or one of the hosts that produced this identical result, so
+  // closing the source terminal also expires its handles.
+  if (ctx.path.length === 2) {
+    const item = value as { sessionId?: unknown; hosts?: Array<{ sessionId?: unknown }> };
+    const source = ctx.capabilityId === 'terminal.executeBulk' && ctx.path[0] === 'groups'
+      ? item.hosts?.[0]?.sessionId
+      : ctx.capabilityId === 'terminal.pollBulk' && ctx.path[0] === 'jobs' ? item.sessionId : undefined;
+    if (typeof source === 'string') ctx = { ...ctx, terminalSessionId: source };
+  }
+
   let changed = false;
   const next: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {

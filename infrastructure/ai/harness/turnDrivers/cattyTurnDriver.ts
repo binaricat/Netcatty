@@ -46,7 +46,7 @@ import { getNetcattyBridge, generateId, resolveUserSkillsContext } from '../../a
 import {
   buildCattySdkMessages,
   collectOpenAIChatAssistantFieldsForMessages,
-  collectPreservedTerminalWriteFingerprints,
+  collectPreservedTerminalWrites,
   createContinuationContext,
   resolvePersistedAutoCompactionBoundary,
 } from './cattyMessageBuilder';
@@ -237,13 +237,14 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     netcattyBridge,
     getExecutorContext,
     context.commandBlocklist,
-    context.globalPermissionMode,
+    context.permissionMode ?? context.globalPermissionMode,
     context.webSearchConfig ?? undefined,
     sessionId,
     ctx.toolOutputStore,
     ctx.toolResultDedup,
     {
       agentKind: context.agentKind,
+      delegated: context.delegated,
       allowedCapabilityIds: context.allowedCapabilityIds,
       toolOutputMaxChars,
       contextWindow,
@@ -259,7 +260,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     scopeType: context.scopeType,
     scopeLabel: context.scopeLabel,
     hosts: context.terminalSessions,
-    permissionMode: context.globalPermissionMode,
+    permissionMode: context.permissionMode ?? context.globalPermissionMode,
     webSearchEnabled: isWebSearchReady(context.webSearchConfig),
     userSkillsContext,
     pluginContext: context.pluginContext,
@@ -731,15 +732,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         const hadToolProgress = hadToolProgressBeforeRequestTooLarge(streamErr);
         let retryBaseMessages = messagesForStream;
         let retryAssistantMsgId = assistantMsgId;
-        let preservedWriteFingerprints: string[] = [];
+        const latestSession = hadToolProgress ? ui.getLatestSession?.(sessionId) : undefined;
         if (hadToolProgress) {
-          const latestSession = ui.getLatestSession?.(sessionId);
           if (latestSession) {
-            preservedWriteFingerprints = collectPreservedTerminalWriteFingerprints(
-              latestSession.messages,
-              assistantMsgId,
-              sessionId,
-            );
             retryBaseMessages = buildSdkMessages(latestSession.messages, false, latestSession.contextCompaction);
           }
           retryAssistantMsgId = generateId();
@@ -764,11 +759,13 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             pendingApproval: undefined,
           }));
         }
-        ctx.toolResultDedup.enableWriteReplay(preservedWriteFingerprints);
         const retryMessages = prepareMessagesForStream((await compactMessages(retryBaseMessages, {
           force: true,
           compressForRequestTooLargeRetry: true,
         })).messages);
+        ctx.toolResultDedup.enableWriteReplay(latestSession && collectPreservedTerminalWrites(
+          latestSession.messages, assistantMsgId, sessionId, retryMessages,
+        ));
         await runStream(retryMessages, retryAssistantMsgId);
       } else if (
         preserveAnthropicThinkingReplay
@@ -785,15 +782,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         const hadToolProgress = hadToolProgressBeforeRequestTooLarge(streamErr);
         let retryBaseMessages = messagesForStream;
         let retryAssistantMsgId = assistantMsgId;
-        let preservedWriteFingerprints: string[] = [];
+        const latestSession = hadToolProgress ? ui.getLatestSession?.(sessionId) : undefined;
         if (hadToolProgress) {
-          const latestSession = ui.getLatestSession?.(sessionId);
           if (latestSession) {
-            preservedWriteFingerprints = collectPreservedTerminalWriteFingerprints(
-              latestSession.messages,
-              assistantMsgId,
-              sessionId,
-            );
             retryBaseMessages = buildSdkMessages(latestSession.messages, false, latestSession.contextCompaction);
             retryBaseMessages = prepareMessagesForStream(retryBaseMessages);
           }
@@ -823,8 +814,10 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         if (!stripped.didStrip) {
           throw streamErr;
         }
-        ctx.toolResultDedup.enableWriteReplay(preservedWriteFingerprints);
         const retryMessages = stripped.messages;
+        ctx.toolResultDedup.enableWriteReplay(latestSession && collectPreservedTerminalWrites(
+          latestSession.messages, assistantMsgId, sessionId, retryMessages,
+        ));
         await runStream(retryMessages, retryAssistantMsgId);
       } else {
         throw streamErr;

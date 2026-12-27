@@ -28,6 +28,7 @@ export function isTrivialContinuationPrompt(text: string | undefined): boolean {
 
 export interface ActiveTerminalJobState {
   sessionId?: string;
+  bulkId?: string;
   command?: string;
   status: string;
   nextOffset: number;
@@ -194,6 +195,33 @@ export class SessionStateStore {
       }
     }
 
+    const bulkStart = name === 'terminal_start_bulk' || name === 'terminal.startbulk';
+    const bulkPoll = name === 'terminal_poll_bulk' || name === 'terminal.pollbulk';
+    const bulkStop = name === 'terminal_stop_bulk' || name === 'terminal.stopbulk';
+    if ((bulkStart || bulkPoll || bulkStop) && !isError && Array.isArray(result?.jobs)
+      && !result.replayedCompletedResult) {
+      const jobs = new Map(Object.entries(state.activeJobs));
+      for (const job of result.jobs) {
+        if (typeof job?.jobId !== 'string' || !job.jobId) continue;
+        const previous = jobs.get(job.jobId);
+        if (job.status === 'unavailable') {
+          if (terminalJobDefinitelyGone(job, '')) jobs.delete(job.jobId);
+          else if (previous) jobs.set(job.jobId, { ...previous, status: 'unverified' });
+        } else if (job.status === 'running' || job.status === 'stopping') {
+          jobs.set(job.jobId, {
+            bulkId: typeof result.bulkId === 'string' ? result.bulkId : previous?.bulkId,
+            sessionId: typeof job.sessionId === 'string' ? job.sessionId : previous?.sessionId,
+            command: bulkStart && typeof args?.command === 'string' ? args.command : previous?.command,
+            status: job.status,
+            nextOffset: typeof job.nextOffset === 'number' ? job.nextOffset : previous?.nextOffset ?? 0,
+          });
+        } else if (terminalJobDefinitelyGone(job, '')) {
+          jobs.delete(job.jobId);
+        }
+      }
+      state.activeJobs = Object.fromEntries(jobs);
+    }
+
     if (name === 'terminal_start' || name === 'terminal.start') {
       const jobId = typeof result?.jobId === 'string' ? result.jobId : undefined;
       if (jobId && !isError) {
@@ -310,7 +338,23 @@ export class SessionStateStore {
         .join(', ');
       lines.push(`Active hosts: ${hostSummary}`);
     }
-    const jobs = Object.entries(state.activeJobs);
+    // A full batch can exceed the single-job summary limit. Retain the
+    // batch handle and cursors without repeating the same command per host.
+    const batches = new Map<string, Array<[string, number]>>();
+    const jobs: Array<[string, ActiveTerminalJobState]> = [];
+    for (const [jobId, job] of Object.entries(state.activeJobs)) {
+      if (!job.bulkId) {
+        jobs.push([jobId, job]);
+        continue;
+      }
+      const offsets = batches.get(job.bulkId) ?? [];
+      offsets.push([jobId, job.nextOffset]);
+      batches.set(job.bulkId, offsets);
+    }
+    if (batches.size) lines.push('Verify remembered batches with terminal_poll_bulk. Do not restart their commands.');
+    for (const [bulkId, offsets] of [...batches].slice(-5)) {
+      lines.push(`bulkId=${bulkId} offsets=${JSON.stringify(Object.fromEntries(offsets))}`);
+    }
     if (jobs.length) {
       const jobSummary = jobs.slice(-5).map(([jobId, job]) => (
         `${jobId} (status=${job.status}, offset=${job.nextOffset}${job.sessionId ? `, session=${job.sessionId}` : ''}${job.command ? `, command=${redactSecretsForModel(job.command, chatSessionId)}` : ''})`

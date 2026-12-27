@@ -548,12 +548,22 @@ test("terminal_execute MCP response keeps exit-only non-zero without isError", a
   assert.doesNotMatch(result.content?.[0]?.text || "", /Operation failed/);
 });
 
-test("terminal_execute_bulk is MCP-only: no sidebar or global agent exposure", () => {
+test("MCP and both built-in agents share the four terminal bulk tools and policies", () => {
   const { listMcpTools, listCattyToolSpecs, listAgentToolSpecs } = require("./toolSurfaces.cjs");
   const { AGENT_KINDS } = require("../constants.cjs");
-  assert.ok(listMcpTools().some((tool) => tool.mcpTool === "terminal_execute_bulk"));
-  assert.equal(listCattyToolSpecs().some((spec) => spec.capabilityId === "terminal.executeBulk"), false);
-  assert.equal(listAgentToolSpecs(AGENT_KINDS.GLOBAL).some((spec) => spec.capabilityId === "terminal.executeBulk"), false);
+  for (const [name, rpc, fresh] of [
+    ["terminal_execute_bulk", "netcatty/execBulk", true],
+    ["terminal_start_bulk", "netcatty/jobStartBulk", true],
+    ["terminal_poll_bulk", "netcatty/jobPollBulk", false],
+    ["terminal_stop_bulk", "netcatty/jobStopBulk", false],
+  ]) {
+    assert.ok(listMcpTools().some((tool) => tool.mcpTool === name));
+    for (const specs of [listCattyToolSpecs(), listAgentToolSpecs(AGENT_KINDS.GLOBAL)]) {
+      const spec = specs.find((tool) => tool.toolName === name);
+      assert.equal(spec?.rpcMethod, rpc);
+      assert.equal(Boolean(spec.policy.requiresFreshApproval), fresh);
+    }
+  }
 });
 
 test("observer mode still lets MCP stop tools through, and blocks other writes before RPC", async () => {

@@ -5,7 +5,7 @@ import type {
   ChatMessageAttachment,
   ToolResult,
 } from '../../types';
-import { buildTerminalWriteFingerprint } from '../toolResultDedup';
+import { buildTerminalWriteFingerprint, isBulkTerminalWrite, type TerminalWriteIdentity } from '../toolResultDedup';
 import { buildCompactedMessages } from '../../contextCompaction';
 import {
   buildHistoricalToolReplayMaps,
@@ -510,21 +510,43 @@ export function collectToolResultsAfterMessage(
   return results;
 }
 
-export function collectPreservedTerminalWriteFingerprints(
+export function collectPreservedTerminalWrites(
   messages: ChatMessage[],
   messageId: string,
   chatSessionId: string,
-): string[] {
+  retryMessages?: ModelMessage[],
+): TerminalWriteIdentity[] {
   const preservedResults = collectToolResultsAfterMessage(messages, messageId);
   const { toolCallByToolResult } = buildHistoricalToolReplayMaps(messages);
-  const fingerprints: string[] = [];
-  for (const result of preservedResults) {
-    const call = toolCallByToolResult.get(result);
-    if (call?.name !== 'terminal_execute' && call?.name !== 'terminal_start') continue;
-    const fingerprint = buildTerminalWriteFingerprint(call.name, chatSessionId, call.arguments);
-    if (fingerprint) fingerprints.push(fingerprint);
+  // Compaction keeps the tail of the history. Count results from the end so
+  // a provider reusing a call ID cannot consume an older, omitted write too.
+  const retained = new Map<string, number>();
+  for (const message of retryMessages ?? []) {
+    if (message.role !== 'tool') continue;
+    for (const part of message.content) {
+      if (part.type !== 'tool-result') continue;
+      const key = `${part.toolName}:${part.toolCallId}`;
+      retained.set(key, (retained.get(key) ?? 0) + 1);
+    }
   }
-  return fingerprints;
+  const writes: TerminalWriteIdentity[] = [];
+  for (const result of [...preservedResults].reverse()) {
+    const call = toolCallByToolResult.get(result);
+    if (!call || (call.name !== 'terminal_execute' && call.name !== 'terminal_start'
+      && !isBulkTerminalWrite(call.name))) continue;
+    if (retryMessages) {
+      const key = `${call.name}:${result.toolCallId}`;
+      const count = retained.get(key) ?? 0;
+      if (!count) continue;
+      retained.set(key, count - 1);
+    }
+    // A denied start or rejected batch never recorded a completion. Avoid
+    // consuming a previous success if the provider reused the same call ID.
+    if (result.isError && call.name !== 'terminal_execute') continue;
+    const fingerprint = buildTerminalWriteFingerprint(call.name, chatSessionId, call.arguments);
+    if (fingerprint) writes.push({ fingerprint, toolCallId: result.toolCallId });
+  }
+  return writes.reverse();
 }
 
 export function createContinuationContext(

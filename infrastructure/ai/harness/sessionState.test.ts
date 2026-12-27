@@ -104,6 +104,45 @@ test('SessionStateStore drops a job after poll confirms cancellation', () => {
   assert.equal(store.get('chat-1').activeJobs['job-cancelled'], undefined);
 });
 
+test('bulk jobs retain their batch and per-job cursors through compaction and partial stops', () => {
+  const store = new SessionStateStore();
+  const jobs = Array.from({ length: 7 }, (_, i) => ({ jobId: 'job-' + i, sessionId: 's' + i, status: 'running' }));
+  const start = { bulkId: 'batch-1', jobs: [...jobs, { status: 'not_started', sessionId: 'missing' }] };
+  store.updateFromToolResult('chat', 'terminal_start_bulk', { command: 'make' }, JSON.stringify(start));
+  assert.equal(Object.keys(store.get('chat').activeJobs).length, 7);
+  assert.equal(store.get('chat').activeJobs['job-0'].command, 'make');
+  store.updateFromToolResult('chat', 'terminal_poll_bulk', { bulkId: 'batch-1' }, JSON.stringify({
+    jobs: [{ ...jobs[0], nextOffset: 123 }, { ...jobs[1], status: 'completed' },
+      { ...jobs[2], status: 'unavailable', error: 'temporary timeout' }],
+  }));
+  store.updateFromToolResult('chat', 'terminal_start_bulk', {}, JSON.stringify({ ...start, replayedCompletedResult: true }));
+  const summary = store.toReinjectionText('chat') ?? '';
+  assert.match(summary, /terminal_poll_bulk/);
+  assert.match(summary, /bulkId=batch-1.*"job-0":123.*"job-6":0/);
+  assert.doesNotMatch(summary, /job-1/);
+  assert.equal(store.get('chat').activeJobs['job-2'].status, 'unverified');
+  store.updateFromToolResult('chat', 'terminal.stopBulk', {}, JSON.stringify({
+    jobs: [{ ...jobs[0], status: 'stopping' }, { ...jobs[2], status: 'cancelled' }],
+  }));
+  assert.equal(store.get('chat').activeJobs['job-0'].status, 'stopping');
+  assert.equal(store.get('chat').activeJobs['job-0'].nextOffset, 123);
+  assert.equal(store.get('chat').activeJobs['job-2'], undefined);
+});
+
+test('bulk polling updates jobs created by separate starts', () => {
+  const store = new SessionStateStore();
+  store.updateFromToolResult('chat', 'terminal_start', { sessionId: 's', command: 'make' }, '{"jobId":"one"}');
+  store.updateFromToolResult('chat', 'terminal.pollBulk', {}, JSON.stringify({
+    jobs: [{ jobId: 'one', status: 'running', nextOffset: 77 }],
+  }));
+  assert.equal(store.get('chat').activeJobs.one.command, 'make');
+  assert.equal(store.get('chat').activeJobs.one.nextOffset, 77);
+  store.updateFromToolResult('chat', 'terminal_poll_bulk', {}, JSON.stringify({
+    jobs: [{ jobId: 'one', status: 'unavailable', error: 'Background job not found' }],
+  }));
+  assert.deepEqual(store.get('chat').activeJobs, {});
+});
+
 test('SessionStateStore records the last terminal screen range read', () => {
   const store = new SessionStateStore();
   store.updateFromToolResult(

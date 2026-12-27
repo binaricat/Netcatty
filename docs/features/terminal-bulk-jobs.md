@@ -6,8 +6,13 @@ of `terminal_start`, `terminal_poll` and `terminal_stop`, for upgrades, builds, 
 or log checks across hosts. For short commands on many sessions use
 `terminal_execute_bulk` (see [terminal-execute-bulk.md](terminal-execute-bulk.md)).
 
-They are available to MCP clients only. Load them over MCP with `load_netcatty_tools`
-and the `terminal_bulk` toolset.
+The Catty and global agent catalogs expose these tools directly. Only sessions in
+the chat's scope are eligible. MCP clients load the `terminal_bulk` toolset with
+`load_netcatty_tools`.
+
+For different commands on different hosts, use `terminal_start` once per session.
+Pass the resulting `jobIds` to `terminal_poll_bulk` or `terminal_stop_bulk`.
+Each start has its own permission check and can succeed or fail independently.
 
 ## `terminal_start_bulk`
 
@@ -54,7 +59,8 @@ job start.
   If no job started, the call fails with `Error: No background job was started.`
 - Each session stays busy until its job ends (at most 1 hour), so other commands on it
   are refused meanwhile.
-- Jobs keep running when the agent run is stopped. Stop them with `terminal_stop_bulk`.
+- Catty's Stop button cancels the chat's background jobs. With external MCP,
+  explicitly call `terminal_stop_bulk` to stop jobs you no longer need.
 - There is no way to answer prompts in a running job, so use non-interactive commands
   (`-y`, `DEBIAN_FRONTEND=noninteractive`, `sudo -n`).
 
@@ -105,7 +111,8 @@ job start.
 Stops every job with the existing `terminal_stop` behavior: no approval, and it works
 in observer mode, so a runaway rollout can always be stopped. Each job reports its
 status (`stopping`, or its final status if it already ended); missing jobs are reported
-per job as `unavailable`.
+per job as `unavailable`. Catty can still stop jobs owned by this chat after a
+terminal leaves the workspace. Reading output still requires the terminal to be in scope.
 
 ## `bulkId`
 
@@ -116,6 +123,5 @@ the jobs by `jobIds`.
 
 ## Not included
 
-The in-app agents (Catty and the global agent) do not get these tools yet, and plugin
-agents cannot call them. Sending input to running jobs, targets by group or tag, and
+Plugin agents cannot call these tools. Sending input to running jobs, targets by group or tag, and
 opening missing sessions are not part of these tools.
