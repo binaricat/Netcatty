@@ -13,6 +13,8 @@ impl CattyAiService {
             tool_executor: RwLock::new(None),
             command_blocklist: RwLock::new(None),
             redact_mcp_output: true,
+            summary_recovery: Default::default(),
+            summary_chat: None,
             privacy_bridge: Arc::new(crate::ai_model_privacy::PolicyModelPrivacyBridge::new()),
         })
     }
@@ -34,13 +36,15 @@ impl CattyAiService {
 
     /// A chat turn reuses the connection pool and live privacy policy, but
     /// receives its own tool registry and command policy.
-    pub fn for_chat_turn(&self, blocklist: Option<Vec<String>>) -> Self {
+    pub fn for_chat_turn(&self, blocklist: Option<Vec<String>>, chat_id: &str) -> Self {
         Self {
             client: self.client.clone(),
             mcp_servers: RwLock::new(HashMap::new()),
             tool_executor: RwLock::new(self.tool_executor.read().clone()),
             command_blocklist: RwLock::new(blocklist),
             redact_mcp_output: self.redact_mcp_output,
+            summary_recovery: self.summary_recovery.clone(),
+            summary_chat: (!chat_id.is_empty()).then(|| chat_id.to_owned()),
             privacy_bridge: self.privacy_bridge.clone(),
         }
     }
@@ -192,7 +196,7 @@ impl TurnToolDedup {
 pub(super) async fn run_pre_turn_compaction_summary(
     client: &Client,
     request: &AiTurnRequest,
-    summary_input: &str,
+    summary_input: &context_live::SummaryInput,
     cancel: &CancellationToken,
 ) -> Option<String> {
     let mut compact_req = request.clone();
@@ -205,7 +209,7 @@ pub(super) async fn run_pre_turn_compaction_summary(
     );
     compact_req.messages = vec![crate::AiMessage {
         role: "user".into(),
-        content: summary_input.to_string(),
+        content: summary_input.transcript.clone(),
         files: vec![],
         name: None,
         tool_call_id: None,
@@ -241,10 +245,8 @@ pub(super) async fn run_pre_turn_compaction_summary(
     )
     .await;
     match res {
-        Ok(Ok(out)) => {
-            let trimmed = out.text.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        }
+        Ok(Ok(out)) => summary_recovery::valid_summary(&out, &summary_input.last_reply)
+            .filter(|summary| context_live::summary_reduces_prefix(request, summary_input, summary)),
         _ => None,
     }
 }

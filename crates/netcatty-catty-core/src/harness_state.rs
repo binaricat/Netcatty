@@ -377,6 +377,17 @@ impl SessionStateStore {
         state.user_goal = Some(truncate_chars(trimmed, 500));
     }
 
+    /// Catty supplies a redacted, pre-bounded chronological task excerpt.
+    /// Do not truncate its recent amendments at the legacy single-goal limit.
+    pub fn merge_from_retained_user_task(&mut self, chat_session_id: &str, task: &str) {
+        let trimmed = task.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let state = self.touch_and_entry(chat_session_id);
+        state.user_goal = Some(truncate_chars(trimmed, 1600));
+    }
+
     pub fn merge_from_assistant_content(&mut self, chat_session_id: &str, content: &str) {
         if content.trim().is_empty() {
             return;

@@ -116,6 +116,10 @@ impl TurnCoordinator {
             .merge_from_user_goal(chat_session_id, goal);
     }
 
+    pub(super) fn record_retained_user_task(&mut self, chat_session_id: &str, task: &str) {
+        self.session_state.merge_from_retained_user_task(chat_session_id, task);
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn session_state(&self, chat_session_id: &str) -> Option<&SessionWorkingState> {
         self.session_state.get(chat_session_id)

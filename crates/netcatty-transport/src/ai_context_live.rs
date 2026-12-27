@@ -222,7 +222,7 @@ fn update_batch(
 pub(super) fn pre_turn_summary_input(
     req: &AiTurnRequest,
     outputs: Option<&ToolOutputTurn>,
-) -> Option<String> {
+) -> Option<SummaryInput> {
     let context = req.context_budget.as_ref()?;
     let (_, limit) = outputs
         .map(ToolOutputTurn::budget_scope)
@@ -251,7 +251,46 @@ pub(super) fn pre_turn_summary_input(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    (!transcript.trim().is_empty()).then_some(transcript)
+    let last_reply = summary_in.iter().rev().find(|m| m.role == "assistant")
+        .map(content).unwrap_or_default().trim().to_owned();
+    (!transcript.trim().is_empty()).then_some(SummaryInput { transcript, last_reply, prefix_tokens: Budget::message_tokens(context, summary_in) })
+}
+
+pub(super) struct SummaryInput {
+    pub transcript: String,
+    pub last_reply: String,
+    pub prefix_tokens: u64,
+}
+
+
+pub(super) fn summary_reduces_prefix(req: &AiTurnRequest, input: &SummaryInput, summary: &str) -> bool {
+    req.context_budget.as_ref().is_some_and(|ctx| Budget::summary_tokens(ctx, summary) < input.prefix_tokens)
+}
+
+pub(super) fn normalize_history(req: &mut AiTurnRequest, outputs: Option<&ToolOutputTurn>) {
+    if req.context_budget.is_none() { return; }
+    let mut history = Vec::new();
+    for mut m in std::mem::take(&mut req.messages) {
+        if m.role == "tool" {
+            continue;
+        }
+        if m.role == "user" {
+            if let Some(out) = outputs {
+                m.content = out.fit_large_user_input(&m.content);
+            }
+        }
+        for file in &mut m.files {
+            file.filename = secret_redaction::redact_secrets_for_model(&file.filename, None);
+        }
+        if !m.exchanges.is_empty() && !history::replay_exchanges(req, &m) {
+            m.exchanges.clear();
+            if m.content.is_empty() && m.provider_continuation.is_none() {
+                continue;
+            }
+        }
+        history.push(m);
+    }
+    req.messages = history;
 }
 
 pub(super) fn prepare(
@@ -261,6 +300,7 @@ pub(super) fn prepare(
     outputs: Option<&ToolOutputTurn>,
     omit_images: bool,
 ) -> Result<Option<String>, TransportError> {
+    if step == 0 && !omit_images { normalize_history(req, outputs); }
     prepare_with_summary(req, rounds, step, outputs, omit_images, None).map(|(notice, _)| notice)
 }
 
@@ -288,30 +328,6 @@ pub(super) fn prepare_with_summary(
         &[],
         limit,
     );
-    if step == 0 && !omit_images {
-        let mut history = Vec::new();
-        for mut m in std::mem::take(&mut req.messages) {
-            if m.role == "tool" {
-                continue;
-            }
-            if m.role == "user" {
-                if let Some(out) = outputs {
-                    m.content = out.fit_large_user_input(&m.content);
-                }
-            }
-            for file in &mut m.files {
-                file.filename = secret_redaction::redact_secrets_for_model(&file.filename, None);
-            }
-            if !m.exchanges.is_empty() && !history::replay_exchanges(req, &m) {
-                m.exchanges.clear();
-                if m.content.is_empty() && m.provider_continuation.is_none() {
-                    continue;
-                }
-            }
-            history.push(m);
-        }
-        req.messages = history;
-    }
     if omit_images {
         let restored = &mut req.messages[0].content;
         *restored = secret_redaction::redact_secrets_for_model(restored, None);
@@ -329,7 +345,7 @@ pub(super) fn prepare_with_summary(
             let compacted_count = turn.summary_input().len();
             if compacted_count > 0 {
                 turn = budget.apply_summary(turn, summary);
-                if turn.messages.len() >= 2 {
+                if turn.summary_input().is_empty() && turn.messages.len() >= 2 {
                     let sum_user = match &turn.messages[0].content {
                         crate::ai::tool_integrity::ModelMessageContent::Text(s) => s.clone(),
                         _ => String::new(),

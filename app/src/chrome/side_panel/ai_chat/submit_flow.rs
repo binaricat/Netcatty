@@ -567,7 +567,7 @@ pub(super) fn submit_prompt_or_command(
                 rt.begin_context_reading(&provider, &active_model);
                 // The summary may replace every substantive prompt. Read the
                 // original text before replay adds attachment and terminal data.
-                let user_goal = AiTurnRequest::latest_user_goal(rt.reply.messages.iter()
+                let user_goal = AiTurnRequest::retained_user_task(rt.reply.messages.iter()
                     .filter(|m| m.role == AiMessageRole::User)
                     .map(|m| m.content.as_str()));
                 let history = compaction::replay(&rt,&user_id,&offered);
@@ -618,7 +618,7 @@ pub(super) fn submit_prompt_or_command(
                 if let Some(chat_key) = rt.active_session_id.as_deref() {
                     let mut coord = rt.coordinator.lock();
                     if let Some(goal) = user_goal.as_deref() {
-                        coord.record_user_goal(chat_key, goal);
+                        coord.record_retained_user_task(chat_key, goal);
                     }
                     // Transport restores a missing goal as a user message after pruning.
                     if let Some(state_block) = coord.reinjection_block(chat_key, user_goal.is_none()) {
@@ -684,7 +684,7 @@ pub(super) fn submit_prompt_or_command(
     }
     // Freeze this turn's server list before credential resolution yields. Another
     // window may start a turn with different integration settings meanwhile.
-    let svc = ai_service.for_chat_turn(blocklist_snapshot);
+    let svc = ai_service.for_chat_turn(blocklist_snapshot, &chat_id);
     if plugin.is_none() {
     let mcp_configs = grant_dir_snapshot.clone()
         .filter(|_| tool_integration_mode == "mcp")
