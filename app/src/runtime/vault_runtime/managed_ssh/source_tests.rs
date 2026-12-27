@@ -235,3 +235,43 @@ fn ordinary_ssh_import_and_cloud_cannot_reauthorize_an_existing_binding() {
     assert!(read_registry(root.path()).unwrap().is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), initial);
 }
+
+/// A legacy Electron vault can contain a dangling source ID even before a
+/// native import/sync. An explicit file choice should recover that host, but
+/// must not steal an endpoint from another still-defined source.
+#[test]
+fn explicit_managed_import_adopts_orphaned_host_without_stealing_active_source() {
+    let root = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let active_path = data.path().join("active");
+    let orphan_path = data.path().join("config");
+    let mut vault = registered(root.path(), &active_path);
+    let active = vault.payload().hosts[0].clone();
+    let active_bytes = fs::read(&active_path).unwrap();
+    let mut orphan = active.clone();
+    orphan.id = "legacy-orphan".into();
+    orphan.label = "legacy".into();
+    orphan.hostname = "orphan.invalid".into();
+    orphan.group = Some("Legacy - Managed".into());
+    orphan.managed_source_id = Some("missing-source".into());
+    vault.store.edit_snapshot(|snap| {
+        snap.payload.hosts.push(orphan.clone());
+        Ok(())
+    }).unwrap();
+    let mut vault = vault.reopen().unwrap();
+    let raw = "Host legacy\n  HostName orphan.invalid\nHost a\n  HostName old.invalid\n";
+    fs::write(&orphan_path, raw).unwrap();
+    let result = vault.import_managed_ssh(&orphan_path, raw, None).unwrap();
+    assert_eq!(result.hosts.len(), 1);
+    assert_eq!(result.hosts[0].id, orphan.id);
+    let claimed = result.hosts[0].managed_source_id.as_ref().unwrap();
+    assert_ne!(claimed, "missing-source");
+    assert_eq!(vault.payload().hosts.len(), 2);
+    assert_eq!(vault.payload().hosts[0].managed_source_id, active.managed_source_id);
+    vault.update_managed_files().unwrap();
+    assert_eq!(fs::read(&active_path).unwrap(), active_bytes);
+    let mut reopened = vault.reopen().unwrap();
+    assert!(reopened.payload().extras["managedSources"].as_array().unwrap().iter().any(|row| row["id"].as_str() == Some(claimed.as_str())));
+    reopened.update_managed_files().unwrap();
+    assert!(fs::read_to_string(&orphan_path).unwrap().contains("orphan.invalid"));
+}

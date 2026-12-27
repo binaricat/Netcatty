@@ -355,8 +355,16 @@ impl VaultRuntime {
             let remap: HashMap<_, _> = parsed.hosts.iter().filter_map(|h| {
                 present.get(&endpoint(h)).map(|id| (h.id.clone(), id.clone()))
             }).collect();
+            // Source IDs are device-local. Legacy/migrated vaults may still
+            // carry dangling IDs. Explicitly selecting a matching SSH config
+            // can recover those hosts, without taking a host that belongs to
+            // any source still claimed by the current persisted vault.
+            let claimed: std::collections::HashSet<_> = p.extras.get("managedSources")
+                .and_then(|rows| rows.as_array()).into_iter().flatten()
+                .filter_map(|row| row["id"].as_str()).collect();
             for h in &mut p.hosts {
-                if h.managed_source_id.is_none() && imported.contains(&endpoint(h)) {
+                if h.managed_source_id.as_deref().is_none_or(|id| !claimed.contains(id))
+                    && imported.contains(&endpoint(h)) {
                     h.group = Some(dest.clone());
                     h.managed_source_id = Some(id.clone());
                     h.label.retain(|c| !c.is_whitespace());
