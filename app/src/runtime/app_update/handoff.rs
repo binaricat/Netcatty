@@ -45,15 +45,32 @@ fn trusted_redirect(url: &reqwest::Url) -> bool {
         )
 }
 
+fn authenticated_v2_offer(
+    release: &ReleaseInfo,
+    current: &str,
+    bytes: &[u8],
+    sig: &[u8],
+    detect: impl FnOnce() -> Option<release_check::InstallForm>,
+) -> Option<ReleaseInfo> {
+    // Query native installation databases only after successful verification
+    // of the bounded public manifest, never for an unsigned announcement.
+    let verified = release_check::verify_manifest_v2(release, current, bytes, sig)?;
+    let form = detect()?;
+    release_check::select_update_asset_for_install(
+        &verified, std::env::consts::OS, std::env::consts::ARCH, form,
+    )?;
+    Some(verified)
+}
+
 async fn authenticate(release: &ReleaseInfo, current: &str) -> Option<ReleaseInfo> {
     #[cfg(all(not(test), feature = "signed-update-probe", target_os = "macos"))]
     if crate::upgrade_startup::probe::signed::enabled() {
         return crate::upgrade_startup::probe::signed::authenticate(release, current).await;
     }
-    let detected = detected_install_form();
     let v2 = matches!(std::env::consts::OS, "windows" | "linux");
+    // The URL itself is unavailable without an approved release key. Fetch
+    // only this bounded public metadata, not an installer, before proof.
     let url = if v2 {
-        detected?;
         release_check::manifest_v2_url(release, current)?
     } else if std::env::consts::OS == "macos" {
         release_check::manifest_url(release, current)?
@@ -75,16 +92,7 @@ async fn authenticate(release: &ReleaseInfo, current: &str) -> Option<ReleaseInf
     let bytes = read(&client, &url, 65536).await?;
     let sig = read(&client, &format!("{url}.sig"), 64).await?;
     if v2 {
-        // A changed/missing detector result invalidates the check rather than
-        // authorizing an alternative package family.
-        if detected_install_form() != detected {
-            return None;
-        }
-        let verified = release_check::verify_manifest_v2(release, current, &bytes, &sig)?;
-        release_check::select_update_asset_for_install(
-            &verified, std::env::consts::OS, std::env::consts::ARCH, detected?,
-        )?;
-        Some(verified)
+        authenticated_v2_offer(release, current, &bytes, &sig, detected_install_form)
     } else {
         release_check::verify_manifest(release, current, &bytes, &sig)
     }
@@ -109,6 +117,15 @@ pub(crate) async fn read(client: &reqwest::Client, url: &str, limit: usize) -> O
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn unverified_v2_manifest_never_detects_installation() {
+        let release = release_check::parse_github_release(r#"{"tag_name":"v2.0.1"}"#).unwrap();
+        assert!(release_check::manifest_v2_url(&release, "2.0.0").is_none());
+        assert!(authenticated_v2_offer(&release, "2.0.0", b"untrusted", &[0; 64], || {
+            panic!("no verified V2 manifest: do not query platform")
+        }).is_none());
+    }
 
     #[test]
     fn manifest_redirect_requires_exact_https_origin() {

@@ -31,6 +31,15 @@ pub struct ReleaseInfo {
     install_assets: Vec<manifest::v2::VerifiedInstallAsset>,
 }
 
+impl ReleaseInfo {
+    /// A cheap authority check for callers that would otherwise have to query
+    /// platform installation provenance. Raw/cached announcements and v1
+    /// manifests never populate the private verified v2 asset list.
+    pub fn has_verified_install_assets(&self) -> bool {
+        !self.install_assets.is_empty()
+    }
+}
+
 #[derive(Deserialize)]
 struct GitHubRelease {
     tag_name: String,

@@ -61,12 +61,24 @@ fn select_manual_install_for(
 }
 
 pub(crate) fn select_manual_install(release: &ReleaseInfo) -> Option<ManualInstallCandidate> {
-    select_manual_install_for(
+    select_manual_install_with_detector(
         release,
         std::env::consts::OS,
         std::env::consts::ARCH,
-        detected_install_form(),
+        detected_install_form,
     )
+}
+
+fn select_manual_install_with_detector(
+    release: &ReleaseInfo,
+    os: &str,
+    arch: &str,
+    detect: impl FnOnce() -> Option<InstallForm>,
+) -> Option<ManualInstallCandidate> {
+    if !release.has_verified_install_assets() {
+        return None;
+    }
+    select_manual_install_for(release, os, arch, detect())
 }
 
 /// Existing v1 Mac and private synthetic GUI tests use the old flow.
@@ -79,7 +91,7 @@ pub(crate) fn selection_current(
     selection_current_with(
         asset,
         manual,
-        detected_install_form(),
+        detected_install_form,
         cfg!(target_os = "macos") || cfg!(test),
     )
 }
@@ -87,11 +99,11 @@ pub(crate) fn selection_current(
 fn selection_current_with(
     asset: &UpdateAsset,
     manual: Option<&ManualInstallCandidate>,
-    proof: Option<InstallForm>,
+    detect: impl FnOnce() -> Option<InstallForm>,
     allow_legacy: bool,
 ) -> bool {
     match manual {
-        Some(manual) => manual.matches_proof(asset, proof),
+        Some(manual) => manual.asset == *asset && manual.matches_proof(asset, detect()),
         None => allow_legacy,
     }
 }
@@ -183,25 +195,89 @@ mod tests {
         assert!(!selection_current_with(
             candidate.asset(),
             None,
-            Some(WindowsNsisLegacy),
+            || Some(WindowsNsisLegacy),
             false
         ));
         assert!(selection_current_with(
             candidate.asset(),
             Some(&candidate),
-            Some(WindowsNsisLegacy),
+            || Some(WindowsNsisLegacy),
             false
         ));
         assert!(!selection_current_with(
             candidate.asset(),
             Some(&candidate),
-            Some(WindowsPortable),
+            || Some(WindowsPortable),
             false
         ));
         assert!(!selection_current_with(
             candidate.asset(),
             Some(&candidate),
-            None,
+            || None,
+            false
+        ));
+    }
+
+    #[test]
+    fn untrusted_announcements_and_legacy_handoff_do_not_query_platform() {
+        use InstallForm::*;
+        let verified = signed_offer();
+        let raw = release_check::parse_github_release(r#"{"tag_name":"v2.0.1"}"#).unwrap();
+        let cached =
+            release_check::cached_announcement(&release_check::announcement_record(&verified))
+                .unwrap();
+        let v1_body = serde_json::to_vec(&json!({
+            "schema":1,"product":"com.netcatty.app","channel":"stable","version":"2.0.1",
+            "tag":"v2.0.1","assets":[{"os":"macos","arch":"aarch64",
+            "name":"Netcatty-2.0.1-mac-arm64.zip",
+            "url":"https://github.com/binaricat/Netcatty/releases/download/v2.0.1/Netcatty-2.0.1-mac-arm64.zip",
+            "size":7,"sha256":"ab".repeat(32)}]
+        })).unwrap();
+        let (sig, verify_v1) = fixture::signed_manifest(&v1_body);
+        let v1 = verify_v1(&raw, &v1_body, &sig).unwrap();
+        for announcement in [&raw, &cached, &v1] {
+            assert!(!announcement.has_verified_install_assets());
+            assert!(
+                select_manual_install_with_detector(announcement, "windows", "x86_64", || {
+                    panic!("announcement has no verified v2 assets")
+                })
+                .is_none()
+            );
+        }
+        let candidate = select_manual_install_with_detector(&verified, "windows", "x86_64", || {
+            Some(WindowsNsisLegacy)
+        })
+        .unwrap();
+        assert!(verified.has_verified_install_assets());
+        let mut altered = candidate.asset().clone();
+        altered.sha256 = "ab".repeat(32);
+        assert!(!selection_current_with(
+            &altered,
+            Some(&candidate),
+            || { panic!("changed offer cannot be reused") },
+            false
+        ));
+        for allow_legacy in [true, false] {
+            assert_eq!(
+                selection_current_with(
+                    candidate.asset(),
+                    None,
+                    || { panic!("no manual candidate: do not query platform") },
+                    allow_legacy
+                ),
+                allow_legacy
+            );
+        }
+        assert!(!selection_current_with(
+            candidate.asset(),
+            Some(&candidate),
+            || None,
+            false
+        ));
+        assert!(selection_current_with(
+            candidate.asset(),
+            Some(&candidate),
+            || Some(WindowsNsisLegacy),
             false
         ));
     }
