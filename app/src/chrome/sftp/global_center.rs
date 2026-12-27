@@ -85,7 +85,9 @@ pub fn badge(items: &[SftpTransferItem]) -> Badge {
             .count(),
         attention: items.iter().any(|t| {
             t.details.parent_id.is_none()
-                && (t.details.reconnect_required || bucket_for(t) == Bucket::Attention)
+                && ((t.details.reconnect_required
+                    && !matches!(t.status, Status::Completed | Status::Cancelled))
+                    || bucket_for(t) == Bucket::Attention)
         }),
     }
 }
@@ -98,6 +100,27 @@ pub enum Command {
     Retry,
     Cancel,
     CancelAll,
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn completed_and_cancelled_transfers_clear_stale_reconnect_badges() {
+    let mut row = SftpWorkspaceState::seeded_for_test().transfers.remove(0);
+    row.details.parent_id = None;
+    row.details.reconnect_required = true;
+    row.status = Status::Queued;
+    let queued = badge(&[row.clone()]);
+    assert_eq!(queued.count, 1);
+    assert!(queued.attention);
+    for status in [Status::Completed, Status::Cancelled] {
+        row.status = status;
+        let finished = badge(&[row.clone()]);
+        assert_eq!(finished.count, 0);
+        assert!(!finished.attention, "terminal status must not retain a reconnect badge");
+    }
+    row.status = Status::Failed;
+    row.details.reconnect_required = false;
+    assert!(badge(&[row]).attention);
 }
 
 #[cfg(test)]
