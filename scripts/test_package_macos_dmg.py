@@ -24,7 +24,7 @@ class PackageTests(unittest.TestCase):
         self.output = self.root / 'Netcatty Preview.dmg'
 
     def test_failed_verification_does_not_publish(self):
-        def run(command, check):
+        def run(command, check, **kwargs):
             self.assertTrue(check)
             if command[1] == 'create':
                 self.assertIn('ULMO', command)
@@ -36,6 +36,35 @@ class PackageTests(unittest.TestCase):
             dmg.package(self.app, self.output)
         self.assertFalse(self.output.exists())
         self.assertEqual(self.binary.read_bytes(), b'original')
+
+    def test_resource_busy_retries_with_distinct_unpublished_image(self):
+        created = []
+        def run(command, check, **kwargs):
+            self.assertTrue(check)
+            if command[1] == 'create':
+                image = command[-1]
+                created.append(image)
+                if len(created) == 1:
+                    image.write_bytes(b'partial image')
+                    raise subprocess.CalledProcessError(1, command, stderr='hdiutil: create failed - Resource busy')
+                image.write_bytes(b'verified image')
+            if command[1] == 'verify':
+                self.assertEqual(command[-1], created[-1])
+        with patch.object(subprocess, 'run', side_effect=run), patch.object(dmg.time, 'sleep'):
+            dmg.package(self.app, self.output)
+        self.assertEqual(len(set(created)), 2)
+        self.assertEqual(self.output.read_bytes(), b'verified image')
+
+    def test_dmg_other_error_does_not_retry_or_publish(self):
+        created = []
+        def run(command, check, **kwargs):
+            if command[1] == 'create':
+                created.append(command[-1])
+                raise subprocess.CalledProcessError(1, command, stderr='other failure')
+        with patch.object(subprocess, 'run', side_effect=run), patch.object(dmg.time, 'sleep'), self.assertRaises(subprocess.CalledProcessError):
+            dmg.package(self.app, self.output)
+        self.assertEqual(len(created), 1)
+        self.assertFalse(self.output.exists())
 
     def test_old_same_name_and_electron_payload_are_not_native_package(self):
         info = self.app / 'Contents/Info.plist'

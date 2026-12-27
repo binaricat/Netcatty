@@ -26,6 +26,10 @@ on:
         type: boolean
         description: Build the private signed Mac source with explicit loopback-only successor test mode
         default: false
+      signed_zip_only_test:
+        type: boolean
+        description: Build only a signed and notarized ARM64 updater ZIP for an isolated update test, not a Release
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -33,7 +37,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source) || '' }}
+  group: native-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}-{4}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source, inputs.signed_zip_only_test) || '' }}
   cancel-in-progress: true
 jobs:
   select-targets:
@@ -47,6 +51,7 @@ jobs:
           LAB_SUCCESSOR: ${{ inputs.lab_successor || false }}
           LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
           SIGN_MAC: ${{ inputs.sign_mac || false }}
+          ZIP_ONLY: ${{ inputs.signed_zip_only_test || false }}
           TRUSTED_LAB_REF: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && github.ref == 'refs/heads/migration/gpui-desktop' }}
         run: |
           python3 - <<'PYTHON'
@@ -64,10 +69,13 @@ jobs:
           successor = os.environ["LAB_SUCCESSOR"] == "true"
           source = os.environ["LAB_SOURCE"] == "true"
           signed = os.environ["SIGN_MAC"] == "true"
-          if (successor or source) and os.environ["TRUSTED_LAB_REF"] != "true":
+          zip_only = os.environ["ZIP_ONLY"] == "true"
+          if (successor or source or zip_only) and os.environ["TRUSTED_LAB_REF"] != "true":
               raise SystemExit("Lab builds require a trusted manual migration-ref run")
           if source and (successor or selected != "darwin-arm64" or not signed):
               raise SystemExit("Native lab source must be a signed ARM64 Mac-only source run")
+          if zip_only and (selected != "darwin-arm64" or not signed):
+              raise SystemExit("ZIP-only is restricted to signed ARM64 Mac update labs")
           if successor and (selected in ("all", "macos") or selected.startswith("darwin-")) and not signed:
               raise SystemExit("Mac lab successors must be signed")
           matrix = {"include": [dict(os=runner, target=target) for target, runner in targets.items()
@@ -93,6 +101,7 @@ jobs:
       TARGET_ID: ${{ matrix.target }}
       RUST_TOOLCHAIN: '1.100.1'
       NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
+      SIGNED_ZIP_ONLY_TEST: ${{ inputs.signed_zip_only_test || false }}
       # Avoid filling the repository quota with copies from throwaway refs.
       # PR merge-ref caches are fenced by GitHub; only the active GPUI
       # migration PR may write its own temporary cache before GPUI reaches main.
@@ -202,7 +211,10 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: bash scripts/packaging/mac.sh --sign
+        run: |
+          args=(--sign)
+          if [[ "$SIGNED_ZIP_ONLY_TEST" == true ]]; then args+=(--zip-only); fi
+          bash scripts/packaging/mac.sh "${args[@]}"
       - if: runner.os == 'Linux'
         run: bash scripts/packaging/linux.sh
       - name: Verify installation without Linux build dependencies
@@ -229,7 +241,7 @@ jobs:
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: netcatty-${{ matrix.target }}-${{ inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
+          name: netcatty-${{ matrix.target }}-${{ inputs.native_successor_lab_source && 'native-successor-lab-source' || inputs.lab_successor && 'native-successor-lab-destination' || inputs.signed_zip_only_test && 'signed-zip-only-lab' || runner.os == 'macOS' && inputs.sign_mac && 'developer-id' || 'preview' }}
           path: |
             dist/
             !dist/windows-upgrade-candidate/**
@@ -251,7 +263,7 @@ jobs:
     # Never generate that public-channel shape from unsigned preview packages,
     # and never publish it here. The CI artifact is only a test candidate.
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_mac && !inputs.lab_successor && !inputs.native_successor_lab_source && !inputs.signed_zip_only_test && (inputs.target == 'all' || inputs.target == 'macos' || !inputs.target) && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1

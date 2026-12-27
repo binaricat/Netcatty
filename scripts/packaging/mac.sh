@@ -81,6 +81,10 @@ if [[ "$identity" != - ]]; then
   spctl -a -t exec -vv "$app"
 fi
 ditto -c -k --keepParent "$app" "$base.zip"
+if [[ ${2:-} == --zip-only ]]; then
+  [[ "$identity" != - ]]  # Explicit signed update-lab ZIP only, not a release.
+  exit 0
+fi
 python3 scripts/package-macos-dmg.py --app "$app" --output "$base.dmg"
 if [[ "$identity" != - ]]; then
   codesign --timestamp -s "$identity" "$base.dmg"

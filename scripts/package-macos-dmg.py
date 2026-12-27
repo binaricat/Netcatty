@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def package(app: Path, output: Path):
@@ -28,11 +29,22 @@ def package(app: Path, output: Path):
         root.mkdir()
         subprocess.run(["/usr/bin/ditto", app, root / app.name], check=True)
         (root / "Applications").symlink_to("/Applications")
-        image = Path(tmp) / "package.dmg"
-        # ULMO uses macOS's native LZMA disk image reader. The executable
-        # stays directly runnable without a decompressor in the app.
-        subprocess.run(["/usr/bin/hdiutil", "create", "-volname", app.stem,
-                        "-srcfolder", root, "-format", "ULMO", image], check=True)
+        # ULMO uses macOS's native LZMA disk image reader. Retry the specific
+        # transient diskimages Resource busy failure in a fresh private output
+        # path; never publish or reuse a partially created image.
+        for attempt in range(3):
+            image = Path(tmp) / f"package-{attempt}.dmg"
+            try:
+                subprocess.run(["/usr/bin/hdiutil", "create", "-volname", app.stem,
+                                "-srcfolder", root, "-format", "ULMO", image],
+                               check=True, stderr=subprocess.PIPE, text=True)
+                break
+            except subprocess.CalledProcessError as error:
+                detail = error.stderr or ""
+                print(detail, file=sys.stderr)
+                if "resource busy" not in detail.lower() or attempt == 2:
+                    raise
+                time.sleep(15 * (attempt + 1))
         subprocess.run(["/usr/bin/hdiutil", "verify", image], check=True)
         os.link(image, output)  # Never overwrite another build on a concurrent run.
 
