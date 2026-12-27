@@ -60,15 +60,11 @@ impl Desktop {
         Ok(file)
     }
 
-    fn shared_file_passphrases(&self) -> Result<Option<String>, DomainError> {
-        let _guard = self.view.lock().map_err(|_| invalid())?;
-        let legacy = self.other.get_secret(FILE_PASSPHRASES_SLOT)?;
-        let Some(raw) = self.db.read(FILE_PASSPHRASES_STORAGE)? else {
-            return Ok(legacy);
-        };
-        let mut file = self.decode_file_passphrases(&raw)?;
+    fn merge_legacy_file_passphrases(
+        file: &mut DefaultKeyPassphraseFile, legacy: Option<&str>,
+    ) -> Result<(), DomainError> {
         if let Some(raw) = legacy {
-            let old: DefaultKeyPassphraseFile = serde_json::from_str(&raw).map_err(|_| invalid())?;
+            let old: DefaultKeyPassphraseFile = serde_json::from_str(raw).map_err(|_| invalid())?;
             let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned());
             for (path, text) in old.entries {
                 if path.trim().is_empty() { return Err(invalid()); }
@@ -85,15 +81,29 @@ impl Desktop {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn shared_file_passphrases(&self) -> Result<Option<String>, DomainError> {
+        let _guard = self.view.lock().map_err(|_| invalid())?;
+        let legacy = self.other.get_secret(FILE_PASSPHRASES_SLOT)?;
+        let raw = self.db.read(FILE_PASSPHRASES_STORAGE)?;
+        if raw.is_none() && legacy.is_none() { return Ok(None); }
+        let mut file = raw.as_deref().map(|raw| self.decode_file_passphrases(raw))
+            .transpose()?.unwrap_or_default();
+        Self::merge_legacy_file_passphrases(&mut file, legacy.as_deref())?;
         serde_json::to_string(&file).map(Some).map_err(|_| invalid())
     }
 
     fn save_shared_file_passphrases(&self, file: DefaultKeyPassphraseFile) -> Result<(), DomainError> {
         let _guard = self.view.lock().map_err(|_| invalid())?;
-        // A corrupt/unreadable prior record is not permission to overwrite it.
-        if let Some(raw) = self.db.read(FILE_PASSPHRASES_STORAGE)? {
-            self.decode_file_passphrases(&raw)?;
-        }
+        // A corrupt/unreadable or conflicting prior record is not permission
+        // to overwrite it. Retain the exact encrypted source for rollback.
+        let previous = self.db.read(FILE_PASSPHRASES_STORAGE)?;
+        let legacy = self.other.get_secret(FILE_PASSPHRASES_SLOT)?;
+        let mut existing = previous.as_deref().map(|raw| self.decode_file_passphrases(raw))
+            .transpose()?.unwrap_or_default();
+        Self::merge_legacy_file_passphrases(&mut existing, legacy.as_deref())?;
         // Finish encrypting and validating the entire map before touching the DB.
         let mut encoded = BTreeMap::new();
         for (path, value) in file.entries {
@@ -101,12 +111,14 @@ impl Desktop {
             encoded.insert(path, self.fields.seal(&value)?);
         }
         let raw = serde_json::to_string(&encoded).map_err(|_| invalid())?;
-        // A missing or unreadable older native slot is never silently replaced.
-        let legacy = self.other.get_secret(FILE_PASSPHRASES_SLOT)?;
         self.db.commit(&[(FILE_PASSPHRASES_STORAGE, Some(raw))])?;
         // Remove the legacy copy only after the compatible ciphertext is durable.
+        // If that removal fails, restore the previous Electron representation.
         if legacy.is_some() {
-            self.other.delete_secret(FILE_PASSPHRASES_SLOT)?;
+            if let Err(error) = self.other.delete_secret(FILE_PASSPHRASES_SLOT) {
+                self.db.commit(&[(FILE_PASSPHRASES_STORAGE, previous)])?;
+                return Err(error);
+            }
         }
         Ok(())
     }

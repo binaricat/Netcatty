@@ -667,3 +667,27 @@ fn saved_file_passphrase_read_errors_do_not_erase_ciphertext() {
     assert!(data.set_secret(SLOT, &json!({"entries":{"/fixtures/key":"fixture-new"}}).to_string()).is_err());
     assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some(raw.as_str()));
 }
+
+#[test]
+fn saved_file_passphrase_legacy_delete_error_restores_electron_map() {
+    const KEY: &str = "netcatty_default_key_passphrases_v1";
+    const SLOT: &str = "ssh:default-key-passphrases";
+    struct RetainLegacy(MemorySecretStore);
+    impl SecretStore for RetainLegacy {
+        fn get_secret(&self, key: &str) -> Result<Option<String>, DomainError> { self.0.get_secret(key) }
+        fn set_secret(&self, key: &str, value: &str) -> Result<(), DomainError> { self.0.set_secret(key, value) }
+        fn delete_secret(&self, _: &str) -> Result<(), DomainError> { Err(invalid()) }
+    }
+    let fields = Fields::new(Arc::new(CountStore(AtomicUsize::new(0))));
+    let raw = json!({"/fixtures/a": fields.seal("fixture-a").unwrap()}).to_string();
+    let fixture = Fixture::new(&[("netcatty_hosts_v1", "[]"), (KEY, &raw)]);
+    let old = Arc::new(RetainLegacy(MemorySecretStore::default()));
+    let legacy = json!({"entries":{"/fixtures/b":"fixture-b"}}).to_string();
+    old.set_secret(SLOT, &legacy).unwrap();
+    let data = Desktop::open(fixture.0.clone(), &fixture.0.join("native"),
+        Arc::new(CountStore(AtomicUsize::new(0))), old.clone()).unwrap().unwrap();
+    let combined = data.get_secret(SLOT).unwrap().unwrap();
+    assert!(data.set_secret(SLOT, &combined).is_err());
+    assert_eq!(data.db.read(KEY).unwrap().as_deref(), Some(raw.as_str()));
+    assert_eq!(old.get_secret(SLOT).unwrap().as_deref(), Some(legacy.as_str()));
+}
