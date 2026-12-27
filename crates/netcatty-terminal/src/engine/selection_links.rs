@@ -158,7 +158,7 @@ impl TerminalEngine {
         };
         inner.search_selection = false;
         word_selection::anchor(&mut inner, start, end, false);
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
         true
     }
 }

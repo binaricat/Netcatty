@@ -95,6 +95,7 @@ mod web_links;
 mod selection_links;
 #[cfg(test)]
 mod web_link_tests;
+mod frame_wake;
 mod session_lifecycle;
 mod session_events_input;
 mod session_clipboard_compose;
@@ -183,7 +184,7 @@ pub struct TerminalEngine {
     output_revision: Arc<AtomicU64>,
     grid_layout_revision: AtomicU64,
     synchronized_frame: AtomicBool,
-    dirty: Arc<AtomicBool>,
+    dirty: Arc<frame_wake::FrameWake>,
 }
 
 

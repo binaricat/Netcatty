@@ -67,7 +67,7 @@ impl TerminalEngine {
         }
         inner.images.reclaim_erased();
         self.grid_layout_revision.fetch_add(1, Ordering::Release);
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
         true
     }
 }

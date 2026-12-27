@@ -407,7 +407,7 @@ impl TerminalEngine {
                 options.enabled && (options.sixel || options.kitty || options.iip);
             *inner.keyboard.graphics() = Reports::default();
             inner.images = Cache::default();
-            self.dirty.store(true, Ordering::Release);
+            self.dirty.mark();
         }
     }
 
@@ -525,7 +525,7 @@ impl TerminalEngine {
                             let EngineInner { term, images, .. } = &mut *inner;
                             let status = images.apply(req, *options, (width,height), term);
                             self.output_revision.fetch_add(1, Ordering::Release);
-                            self.dirty.store(true, Ordering::Release);
+                            self.dirty.mark();
                             status
                         };
                         if let Some(response) = reply.and_then(|r| r.encode(status)) {

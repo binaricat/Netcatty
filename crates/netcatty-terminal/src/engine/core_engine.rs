@@ -3,7 +3,7 @@ use super::*;
 impl TerminalEngine {
     pub fn new(cols: usize, rows: usize, scrollback: usize) -> Self {
         let side_events = Arc::new(Mutex::new(VecDeque::new()));
-        let dirty = Arc::new(AtomicBool::new(true));
+        let dirty = Arc::new(frame_wake::FrameWake::new());
         let proxy = TermEventProxy::new(Arc::clone(&side_events), Arc::clone(&dirty));
         let config = AlacrittyConfig {
             scrolling_history: scrollback,
@@ -104,7 +104,7 @@ impl TerminalEngine {
         self.synchronized_frame.store(false, Ordering::Release);
         self.sensitive_input.store(false, Ordering::Release);
         self.output_revision.fetch_add(1, Ordering::Release);
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
     }
 
     /// Feed raw bytes from SSH/PTY/Serial/Telnet into the VT100/xterm state machine.
@@ -314,7 +314,7 @@ impl TerminalEngine {
         }
         self.update_prompt_sensitivity(&mut self.inner.lock());
         self.output_revision.fetch_add(1, Ordering::Release);
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
     }
 
     pub fn prompt_hostname(&self) -> Option<String> {
@@ -660,15 +660,15 @@ impl TerminalEngine {
                 self.synchronized_frame.store(false, Ordering::Release);
                 self.update_prompt_sensitivity(&mut inner);
                 self.output_revision.fetch_add(1, Ordering::Release);
-                self.dirty.store(true, Ordering::Release);
+                self.dirty.mark();
             }
         }
-        self.dirty.swap(false, Ordering::AcqRel)
+        self.dirty.take()
     }
 
     /// Check if new output arrived since last render.
     pub fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Acquire)
+        self.dirty.is_dirty()
     }
 
     /// Drain side-channel OSC / title / bell / clipboard events.
@@ -725,7 +725,7 @@ impl TerminalEngine {
             }
             inner.reading_remainder = remainder;
         }
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
         true
     }
 
@@ -791,7 +791,7 @@ impl TerminalEngine {
         inner.reading_remainder = 0;
         inner.pending_output_scroll = false;
         inner.term.scroll_display(Scroll::Delta(delta));
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
     }
 
     pub fn scroll_to_bottom(&self) {
@@ -799,7 +799,7 @@ impl TerminalEngine {
         if inner.term.grid().display_offset() == 0 { return; }
         inner.reading_remainder = 0;
         inner.term.scroll_display(Scroll::Bottom);
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
     }
 
     pub fn clear_scrollback(&self) {
@@ -814,7 +814,7 @@ impl TerminalEngine {
         let first_screen_line = inner.total_scrolled_lines;
         inner.line_timestamps.retain_from(first_screen_line);
         inner.images.reclaim_erased();
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
     }
 
     /// Like xterm SelectionService, move an edge between the two cells
@@ -853,7 +853,7 @@ impl TerminalEngine {
                 .then(|| selection_edges::Edges::pressed(point, side, inner.total_scrolled_lines));
             inner.term.selection = Some(Selection::new(kind, point, side));
         }
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
     }
 
     /// Update active selection endpoint to viewport `(col, row)`.
@@ -893,7 +893,7 @@ impl TerminalEngine {
         } else if let Some(sel) = inner.term.selection.as_mut() {
             sel.update(point, side);
         }
-        self.dirty.store(true, Ordering::Release);
+        self.dirty.mark();
         true
     }
 

@@ -36,6 +36,25 @@ mod tests {
     use super::super::TerminalEngine;
 
     #[test]
+    fn synchronized_frame_deadline_keeps_idle_pump_awake_until_commit() {
+        let engine = TerminalEngine::new(40, 5, 20);
+        assert!(engine.take_dirty());
+        assert!(!engine.dirty.needs_tick(engine.synchronized_output(), false));
+        // This frame remains buffered even after the producer goes quiet.
+        engine.feed_bytes(b"\x1b[?2026hbuffered");
+        assert!(engine.take_dirty());
+        assert!(!engine.is_dirty());
+        assert!(engine.synchronized_output());
+        assert!(engine.dirty.needs_tick(engine.synchronized_output(), false));
+        assert!(!engine.screen_snapshot_text(5).contains("buffered"));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(engine.take_dirty());
+        assert!(engine.screen_snapshot_text(5).contains("buffered"));
+        assert!(!engine.synchronized_output());
+        assert!(!engine.dirty.needs_tick(engine.synchronized_output(), false));
+    }
+
+    #[test]
     fn synchronized_output_defers_fit_across_frame_reentry() {
         let engine = TerminalEngine::new(40, 5, 20);
         engine.feed_bytes(b"before\r\n\x1b[?2004h");
