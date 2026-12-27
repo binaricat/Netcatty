@@ -46,6 +46,7 @@ fn apply_marker_matches_electron_timestamp_rules() {
 
 #[test]
 fn seed_system_honors_explicit_device_preferences_without_modifying_chromium() {
+    let logs_dir = if cfg!(windows) { "C:/Fixture/示例" } else { "/tmp/示例" };
     let fixture = SeedFixture::new(&[
         ("netcatty_hosts_v1", "[]"),
         ("netcatty_global_hotkey_enabled_v1", "false"),
@@ -61,7 +62,7 @@ fn seed_system_honors_explicit_device_preferences_without_modifying_chromium() {
         ("netcatty_startup_landing_v1", "local-terminal"),
         ("netcatty_session_logs_timestamps_enabled_v1", "true"),
         ("netcatty_session_logs_enabled_v1", "true"),
-        ("netcatty_session_logs_dir_v1", "/tmp/示例"),
+        ("netcatty_session_logs_dir_v1", logs_dir),
         ("netcatty_session_logs_format_v1", "html"),
     ]);
     let db = fixture.db();
@@ -76,7 +77,7 @@ fn seed_system_honors_explicit_device_preferences_without_modifying_chromium() {
             "jmsDeepLinkEnabled":true, "jumpServerRdpLaunchMode":"system",
             "restorePreviousSession":false, "restoreTerminalCwd":true, "startupLanding":"local-terminal",
             "sessionLogsEnabled":true, "sessionLogsTimestamps":true,
-            "sessionLogsDir":"/tmp/示例", "sessionLogsFormat":"html"
+            "sessionLogsDir":logs_dir, "sessionLogsFormat":"html"
         })
     );
     assert_eq!(
@@ -105,6 +106,10 @@ fn seed_system_does_not_enable_logs_or_trust_invalid_paths_from_malformed_values
 
 #[test]
 fn desktop_sftp_import_respects_device_scope_and_legacy_options() {
+    let download_dir = if cfg!(windows) { "C:/Fixture/Downloads" } else { "/tmp/Downloads" };
+    let opener_path = if cfg!(windows) { "C:/Fixture/Editor.exe" } else { "/Applications/Fixture.app" };
+    let padded_download_dir = format!(" {download_dir} ");
+    let associations = r#"{"":"builtin-editor","conf":"builtin-editor","yaml":{"openerType":"system-app","systemApp":{"path":"FIXTURE_PATH"}},"bad":{"openerType":"system-app","systemApp":{"path":"relative"}},"unknown":"other"}"#.replace("FIXTURE_PATH", opener_path);
     let fixture = SeedFixture::new(&[
         ("netcatty_hosts_v1", "[]"),
         (
@@ -113,15 +118,11 @@ fn desktop_sftp_import_respects_device_scope_and_legacy_options() {
         ),
         (
             "netcatty_sftp_file_associations_v1",
-            r#"{
-            "":"builtin-editor","conf":"builtin-editor","yaml":{"openerType":"system-app","systemApp":{"path":"/Applications/Fixture.app"}},
-            "bad":{"openerType":"system-app","systemApp":{"path":"relative"}},
-            "unknown":"other"
-        }"#,
+            &associations,
         ),
         ("netcatty_sftp_transfer_pool_idle_ttl_ms_v1", "900000"),
         ("netcatty_sftp_transfer_concurrency_v1", "20"),
-        ("netcatty_sftp_default_download_dir_v1", " /tmp/Downloads "),
+        ("netcatty_sftp_default_download_dir_v1", &padded_download_dir),
         ("netcatty_sftp_last_download_dir_v1", "invalid-relative"),
         ("netcatty_sftp_default_view_mode_v1", "tree"),
         ("netcatty_sftp_list_density_v1", "compact"),
@@ -145,7 +146,7 @@ fn desktop_sftp_import_respects_device_scope_and_legacy_options() {
     assert_eq!(
         settings.extras["sftpExtras"],
         json!({
-            "downloadDir":"/tmp/Downloads", "idleTtl":"15 minutes", "defaultOpener":"Built-in Editor"
+            "downloadDir":download_dir, "idleTtl":"15 minutes", "defaultOpener":"Built-in Editor"
         })
     );
     assert_eq!(
@@ -153,7 +154,7 @@ fn desktop_sftp_import_respects_device_scope_and_legacy_options() {
         json!([
             {"extension":"","opener":"builtin-editor"},
             {"extension":"conf","opener":"builtin-editor"},
-            {"extension":"yaml","opener":"/Applications/Fixture.app"}
+            {"extension":"yaml","opener":opener_path}
         ])
     );
     assert_eq!(settings.folder_transfer_concurrency(), 6);
