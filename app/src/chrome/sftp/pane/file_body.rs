@@ -299,7 +299,11 @@ pub(super) fn render_file_body<V: 'static>(
     let on_clear = on_action.clone();
 
     let tree = tab.view_mode == SftpViewMode::Tree;
-    let drop_label=crate::chrome::i18n::Messages::current(cx).text("sftp.dropFilesHere");
+    let drag_active = cx.has_active_drag();
+    if !drag_active { tab.drop_hint.clear(); }
+    let drop_target = tab.drop_hint.path().unwrap_or_else(|| tab.toolbar_display_path().to_owned());
+    let drop_label = crate::chrome::i18n::Messages::current(cx)
+        .format("sftp.dropFilesToTarget", &[("path", &drop_target)]);
     let background_menu=on_action.clone();
     // Keep the retry banner and drop prompt fixed. Only rows participate
     // in short_scroll item indices, just as they do in the virtual list.
@@ -560,7 +564,7 @@ pub(super) fn render_file_body<V: 'static>(
                     })).child(retry_label)))
         })
         .child(rows)
-        .when(!tree && !tab.reconnecting, |files| {
+        .when(!tab.reconnecting && (!tree || drag_active), |files| {
             let tint = tokens.primary.alpha(0.05);
             let ring = tokens.primary.alpha(0.30);
             // The inset ring is an overlay so it cannot move the rows or
@@ -589,12 +593,14 @@ pub(super) fn render_file_body<V: 'static>(
                             .bg(tint)
                             .opacity(0.)
                             .can_drop(move |value, _, _| {
-                                value.downcast_ref::<FileDrag>().is_some_and(|drag| drag.source != side)
+                                value.is::<ExternalPaths>() || value.downcast_ref::<FileDrag>().is_some_and(|drag| drag.source != side)
                             })
+                            .group_drag_over::<ExternalPaths>(DROP_GROUP, |style| style.opacity(1.))
+                            .drag_over::<ExternalPaths>(|style, _, _, _| style.opacity(1.))
                             .group_drag_over::<FileDrag>(DROP_GROUP, |style| style.opacity(1.))
                             .drag_over::<FileDrag>(|style, _, _, _| style.opacity(1.))
                             .child(Icon::new(IconName::ArrowDown).size(px(32.)))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(drop_label)),
+                            .child(div().max_w_full().px(px(12.)).truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(drop_label)),
                     ),
             )
         });
@@ -623,20 +629,34 @@ pub(super) fn pane_drop_target<V: 'static>(
     let directory = tab.toolbar_display_path().to_owned();
     let destination = directory.clone();
     let receive = on_action.clone();
+    let external_move_hint = tab.drop_hint.clone();
+    let file_move_hint = tab.drop_hint.clone();
+    let exit_hint = tab.drop_hint.clone();
+    let file_drop_hint = tab.drop_hint.clone();
+    let external_drop_hint = tab.drop_hint.clone();
     element
         .group(DROP_GROUP)
+        .on_drag_move::<ExternalPaths>(move |event, window, _| {
+            if external_move_hint.clear_outside(event.event.position) { window.refresh(); }
+        })
+        .on_drag_move::<FileDrag>(move |event, window, _| {
+            if file_move_hint.clear_outside(event.event.position) { window.refresh(); }
+        })
+        .on_file_drop_exit(move |_, window, _| { exit_hint.clear(); window.refresh(); })
         .drag_over::<FileDrag>(move |style, drag, _, _| {
             if drag.source != side { style.bg(tint) } else { style }
         })
         .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tint))
         .on_drop(cx.listener(move |view, drag: &FileDrag, w, cx| {
             cx.stop_propagation();
+            file_drop_hint.clear();
             if drag.source != side {
                 receive(view, drag.drop_on(side, &id, &key, &directory), w, cx);
             }
         }))
         .on_drop(cx.listener(move |view, files: &ExternalPaths, w, cx| {
             cx.stop_propagation();
+            external_drop_hint.clear();
             on_action(view, SftpAction::DropLocalPaths {
                 side,
                 directory: destination.clone(),

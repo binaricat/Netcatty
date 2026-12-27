@@ -77,6 +77,12 @@ pub(super) fn render_file_row<V: 'static>(
     let drop_highlight=tokens.primary.alpha(if is_tree{0.10}else{0.25});
     let drop_border=tokens.primary.alpha(0.5);
     let drop_dir=full_path.clone();
+    let target_hint = tab.drop_hint.clone();
+    let external_hint = target_hint.clone();
+    let file_hint = target_hint.clone();
+    let file_drop_hint = target_hint.clone();
+    let external_path = full_path.clone();
+    let file_path = full_path.clone();
     let on_tree_toggle = on_action;
     let tree_dir_path = full_path.clone();
 
@@ -126,12 +132,21 @@ pub(super) fn render_file_row<V: 'static>(
         })
         .when_some(file_drag, |row, payload| row.on_drag(payload, |drag,_,w,cx| file_drag::FileDragImage::start(drag,w,cx)))
         .when(!parent_entry && tab.is_local,|el|el.external_drag_payload(|drag:&FileDrag,_,_|drag.local_payload()))
+        .when(!parent_entry && entry.is_navigable_dir(), |el| {
+            el.on_drag_move::<ExternalPaths>(move |event, window, _| {
+                if external_hint.row(&external_path, event.bounds, event.event.position) { window.refresh(); }
+            })
+            .on_drag_move::<FileDrag>(move |event, window, _| {
+                if file_hint.row(&file_path, event.bounds, event.event.position) { window.refresh(); }
+            })
+        })
         .when(!parent_entry && entry.is_navigable_dir(),|el| el.drag_over::<FileDrag>(move|s,_,_,_|s.bg(drop_highlight).border_color(drop_border).border(px(if is_tree{2.}else{1.}))).on_drop(cx.listener(move|view,drag:&FileDrag,w,cx|{
             cx.stop_propagation();
+            file_drop_hint.clear();
             receive_files(view,drag.drop_on(side,&folder_target.0,&folder_target.1,&folder_target.2),w,cx)
         })))
         .when(!parent_entry && entry.is_navigable_dir(), |el|el.drag_over::<ExternalPaths>(move |s,_,_,_|s.bg(drop_highlight).border_color(drop_border).border(px(if is_tree{2.}else{1.}))).on_drop(cx.listener(move |view,files:&ExternalPaths,w,cx|{
-            cx.stop_propagation();drop_action(view,SftpAction::DropLocalPaths{side,directory:drop_dir.clone(),paths:files.0.to_vec()},w,cx);
+            cx.stop_propagation();target_hint.clear();drop_action(view,SftpAction::DropLocalPaths{side,directory:drop_dir.clone(),paths:files.0.to_vec()},w,cx);
         })))
         .when(highlighted, |el| el.bg(selected_bg))
         .when(!highlighted && !menu_open, |el| el.hover(move |s| s.bg(hover_bg)))

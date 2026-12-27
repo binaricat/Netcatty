@@ -407,6 +407,18 @@ mod interaction_tests {
             paths: ExternalPaths(vec![from_os].into()),
         });
         ui.simulate_event(FileDropEvent::Pending { position });
+        ui.update(|w, cx| w.render_frame(cx));
+        assert_eq!(ui.read(|cx| shell.read(cx).sftp_state.right.active_tab().unwrap().drop_hint.path()),
+            Some(dst.join("folder").to_string_lossy().into_owned()));
+        let background = ui.debug_bounds("sftp-file-list-right").unwrap();
+        let blank = point(background.left() + px(32.), background.bottom() - px(24.));
+        ui.simulate_event(FileDropEvent::Pending { position: blank });
+        ui.update(|w, cx| w.render_frame(cx));
+        assert_eq!(ui.read(|cx| shell.read(cx).sftp_state.right.active_tab().unwrap().drop_hint.path()), None);
+        ui.simulate_event(FileDropEvent::Pending { position });
+        ui.update(|w, cx| w.render_frame(cx));
+        assert_eq!(ui.read(|cx| shell.read(cx).sftp_state.right.active_tab().unwrap().drop_hint.path()),
+            Some(dst.join("folder").to_string_lossy().into_owned()));
         ui.simulate_event(FileDropEvent::Submit { position });
         ui.simulate_event(FileDropEvent::Ended);
         wait_for(&mut ui, |_| {

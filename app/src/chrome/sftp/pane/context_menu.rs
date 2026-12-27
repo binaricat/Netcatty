@@ -152,7 +152,7 @@ pub(super) fn render_row_context_menu<V: 'static>(
     let p = side.id_prefix();
     let tab = pane.active_tab();
     let is_local = tab.map(|t| t.is_local).unwrap_or(true);
-    let target = entry_path.map(str::to_owned).unwrap_or_else(|| join_posix_path(tab.map_or("/", |t| &t.current_path),entry_name));
+    let target = entry_path.map(str::to_owned).unwrap_or_else(|| join_posix_path(tab.map_or("/", |t| t.toolbar_display_path()),entry_name));
     let parent = super::super::state::parent_posix_path(&target);
     let entry = tab.and_then(|t| {
         state
@@ -511,6 +511,14 @@ pub(super) fn render_row_context_menu<V: 'static>(
                 messages.text(upload.files_label), false, tokens, SftpAction::RequestUploadFiles { side, target_dir: upload.target_dir.clone() }, on_action.clone(), cx))
             .child(ctx_menu_item(&mut keyboard, format!("sftp-upload-folder-{p}"), IconName::Upload,
                 messages.text(upload.folder_label), false, tokens, SftpAction::RequestUploadFolder { side, target_dir: upload.target_dir }, on_action.clone(), cx))
+            .when_some(upload.alternative, |menu, target| {
+                menu.child(ctx_menu_item(&mut keyboard, format!("sftp-upload-files-target-{p}"), IconName::Upload,
+                    messages.format("sftp.context.uploadFilesToNamedDir", &[("name", &target.display_name)]), false, tokens,
+                    SftpAction::RequestUploadFiles { side, target_dir: target.path.clone() }, on_action.clone(), cx))
+                    .child(ctx_menu_item(&mut keyboard, format!("sftp-upload-folder-target-{p}"), IconName::Upload,
+                        messages.format("sftp.context.uploadFolderToNamedDir", &[("name", &target.display_name)]), false, tokens,
+                        SftpAction::RequestUploadFolder { side, target_dir: target.path }, on_action.clone(), cx))
+            })
         })
         .map(|panel| keyboard.panel(panel, move |w, cx| dismiss(&(), w, cx)));
     FileMenuPopup { position: state.file_menu_position, panel }

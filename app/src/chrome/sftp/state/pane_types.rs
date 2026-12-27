@@ -333,6 +333,48 @@ impl FilterOpening {
     }
 }
 
+/// Transient drag hint, shared with the confirmed-directory render snapshot.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DropHint(
+    std::rc::Rc<std::cell::RefCell<Option<(String, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
+);
+
+impl DropHint {
+    pub(crate) fn path(&self) -> Option<String> {
+        self.0.borrow().as_ref().map(|(path, _)| path.clone())
+    }
+
+    pub(in crate::chrome::sftp) fn row(
+        &self, path: &str, bounds: gpui_kit::Bounds<gpui_kit::Pixels>, position: gpui_kit::Point<gpui_kit::Pixels>,
+    ) -> bool {
+        let mut hint = self.0.borrow_mut();
+        if bounds.contains(&position) {
+            let changed = hint.as_ref().is_none_or(|(old, _)| old != path);
+            *hint = Some((path.to_owned(), bounds));
+            changed
+        } else if hint.as_ref().is_some_and(|(old, _)| old == path) {
+            *hint = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(in crate::chrome::sftp) fn clear_outside(&self, position: gpui_kit::Point<gpui_kit::Pixels>) -> bool {
+        let mut hint = self.0.borrow_mut();
+        if hint.as_ref().is_some_and(|(_, bounds)| !bounds.contains(&position)) {
+            *hint = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(in crate::chrome::sftp) fn clear(&self) {
+        let _ = self.0.borrow_mut().take();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SftpTabState {
     /// The tab ID can survive a reconnect, and several tabs can share an
@@ -377,6 +419,7 @@ pub struct SftpTabState {
     pub(super) keyboard_range: (usize, usize),
     pub scroll: gpui_kit::UniformListScrollHandle,
     pub short_scroll: gpui_kit::ScrollHandle,
+    pub(crate) drop_hint: DropHint,
     // Physical row and scroll handle used by the last painted single tree selection.
     pub(super) tree_reveal: std::cell::Cell<Option<(usize, bool)>>,
     pub show_hidden: bool,

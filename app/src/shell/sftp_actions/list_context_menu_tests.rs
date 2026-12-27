@@ -97,6 +97,8 @@ fn list_entries_and_background_match_electron_action_groups() {
                 ("sftp-ctx-new-file-left", true, 3),
                 ("sftp-upload-files-left", !local, 3),
                 ("sftp-upload-folder-left", !local, 3),
+                ("sftp-upload-files-target-left", folder && !local, 3),
+                ("sftp-upload-folder-target-left", folder && !local, 3),
             ] {
                 let bounds = ui.debug_bounds(id);
                 assert_eq!(bounds.is_some(), shown, "{id} on {target}, local={local}");
@@ -109,5 +111,64 @@ fn list_entries_and_background_match_electron_action_groups() {
                 last = Some((bounds.bottom(), group));
             }
         }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn directory_menu_pickers_upload_to_current_or_named_directory() {
+    for tree in [false, true] {
+        let (root, app, shell, mut ui) = setup(tree);
+        let current = root.path().join("source");
+        let endpoint = "menu-upload-fixture";
+        ui.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                s.sftp_controller.register_session(
+                    endpoint, endpoint, Arc::new(netcatty_transport::sftp::LocalFsSession::new(None)),
+                );
+                let entries = TokioRuntime::handle(cx)
+                    .block_on(s.sftp_controller.list_dir(endpoint, current.to_str().unwrap()))
+                    .unwrap();
+                let tab = s.sftp_state.left.active_tab_mut().unwrap();
+                tab.is_local = false;
+                tab.fs_key = endpoint.into();
+                s.sftp_state.set_directory_entries(endpoint, current.to_str().unwrap(), entries);
+                cx.notify();
+            });
+            w.render_frame(cx);
+        });
+        for (id, filename, directory, folders) in [
+            ("sftp-upload-files-left", "default-upload", current.clone(), false),
+            ("sftp-upload-files-target-left", "explicit-upload", current.join("folder"), false),
+            ("sftp-upload-folder-left", "zz-default-upload-folder", current.clone(), true),
+            ("sftp-upload-folder-target-left", "explicit-upload-folder", current.join("folder"), true),
+        ] {
+            let source = root.path().join(filename);
+            if folders {
+                fs::create_dir(&source).unwrap();
+                fs::write(source.join("inside"), b"named destination").unwrap();
+            } else {
+                fs::write(&source, b"named destination").unwrap();
+            }
+            mouse(&mut ui, "sftp-row-left-0", MouseButton::Right, false);
+            assert!(ui.debug_bounds("sftp-upload-files-target-left").is_some());
+            click(&mut ui, id);
+            assert!(app.did_prompt_for_paths());
+            app.simulate_path_prompt_response(|options| {
+                assert_eq!((options.files, options.directories), (!folders, folders));
+                Some(vec![source])
+            });
+            let received = if folders { directory.join(filename).join("inside") } else { directory.join(filename) };
+            wait(&mut ui, "picker destination", |_| {
+                fs::read(&received).is_ok_and(|b| b == b"named destination")
+            });
+            if folders && ui.debug_bounds("global-sftp-transfer-center").is_some() {
+                click(&mut ui, "top-tabs-transfers");
+            }
+        }
+        assert!(!current.join("folder/default-upload").exists());
+        assert!(!current.join("explicit-upload").exists());
+        assert!(!current.join("folder/zz-default-upload-folder").exists());
+        assert!(!current.join("explicit-upload-folder").exists());
+        app.quit();
     }
 }
