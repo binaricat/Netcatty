@@ -2,6 +2,10 @@ name: build-packages
 on:
   workflow_dispatch:
     inputs:
+      retry_publish_run:
+        type: string
+        description: Retry only the final upload of a verified tag run (run ID, no existing draft)
+        default: ''
       sign_mac:
         type: boolean
         description: Sign and notarize macOS upgrade candidates on a trusted ref
@@ -38,10 +42,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}-{4}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source, inputs.signed_zip_only_test) || '' }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: ${{ inputs.retry_publish_run && 'retry' || 'native' }}-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}-{2}-{3}-{4}', inputs.sign_mac, inputs.target || 'all', inputs.lab_successor, inputs.native_successor_lab_source, inputs.signed_zip_only_test) || '' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && !inputs.retry_publish_run }}
 jobs:
   select-targets:
+    if: "!inputs.retry_publish_run"
     runs-on: ubuntu-24.04
     outputs:
       release: ${{ steps.guard.outputs.release }}
@@ -333,6 +338,7 @@ jobs:
     uses: ./.github/workflows/test.yml
 
   publish:
+    concurrency: publish-stable
     needs: [select-targets, build, legacy-mac-metadata, release-tests]
     if: needs.select-targets.outputs.release == 'true'
     runs-on: ubuntu-24.04
@@ -353,3 +359,45 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/packaging/publish.sh
+
+  retry-publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.retry_publish_run && github.ref == 'refs/heads/main' && github.repository == 'binaricat/Netcatty' && github.actor == 'binaricat'
+    concurrency: publish-stable
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - id: source
+        name: Verify the original tag run and all prerequisite jobs
+        env:
+          RUN_ID: ${{ inputs.retry_publish_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/packaging/retry_release.py
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          path: tagged
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: tagged/artifacts
+          run-id: ${{ inputs.retry_publish_run }}
+          github-token: ${{ github.token }}
+      - name: Check packages and prepare release notes
+        working-directory: tagged
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          GITHUB_REF_NAME="$TAG" node .github/scripts/generate-release-note.js
+          python3 scripts/packaging/release.py
+      - name: Verify the draft before making it the latest release
+        working-directory: tagged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_TAG: ${{ steps.source.outputs.tag }}
+          RETRY_SHA: ${{ steps.source.outputs.sha }}
+        run: bash ../scripts/packaging/publish.sh

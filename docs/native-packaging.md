@@ -19,6 +19,13 @@ their digests and four Electron channels, then checks the uploaded draft
 against the local list before publication. Inspect any partial draft before
 retrying. No preview or lab artifact is promoted.
 
+The tag must still point to the original commit on main at upload time.
+Later commits on main are allowed. A newer or equal public release blocks publication.
+If the original tag run failed after package verification and no draft exists,
+the maintainer can dispatch build-packages on main with `retry_publish_run`
+set to the original run ID. This rechecks the successful jobs, downloads
+only that run's artifacts, and repeats verification with the tagged release notes.
+
 Windows retains the unsigned 1.2.4 policy. Use the installed edition to
 update in place. macOS requires the in-app update for legacy installations,
 so do not automatically bump an external cask that would overwrite the app.
