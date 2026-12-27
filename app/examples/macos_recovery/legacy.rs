@@ -112,6 +112,36 @@ fn verify_baseline(app: &Path) -> io::Result<()> {
     require_gatekeeper(app)
 }
 
+// Synchronize only regular files and actual directories after the pinned ZIP
+// is extracted and its signature verified. Framework symlinks are legitimate;
+// sync their parent directory, never follow them or sync outside this bundle.
+fn sync_bundle(path: &Path) -> io::Result<()> {
+    let meta = path.symlink_metadata()?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            sync_bundle(&entry?.path())?;
+        }
+    } else if !meta.is_file() {
+        return Err(Error::other("Unexpected special entry in signed rescue"));
+    }
+    let mut options = File::options();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    if meta.is_dir() {
+        options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    let actual = file.metadata()?;
+    if actual.dev() != meta.dev() || actual.ino() != meta.ino() {
+        return Err(Error::other("Signed rescue changed during sync"));
+    }
+    file.sync_all()
+}
+
 // The exact official ZIP is pinned before extraction. Unlike GPUI's own ZIP,
 // the historical Electron framework legitimately contains bundle symlinks;
 // extract using ditto only after the immutable copied ZIP matches the pin.
@@ -160,6 +190,7 @@ fn extract_baseline(archive: &Path, stage: &Path) -> io::Result<PathBuf> {
     }
     let baseline = stage.join("Netcatty.app");
     verify_baseline(&baseline)?;
+    sync_bundle(&baseline)?;
     File::open(stage)?.sync_all()?;
     Ok(baseline)
 }
@@ -224,6 +255,162 @@ fn external_identity(app: &Path, stage: &Path) -> io::Result<()> {
     Ok(())
 }
 
+const INTENT: &str = "legacy-launch-intent";
+const RETAINED: &str = "legacy-rescue-identity";
+
+fn write_receipt(stage: &Path, name: &str, value: &str) -> io::Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(stage)?;
+    tmp.write_all(value.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(stage.join(name))
+        .map_err(|e| e.error)?;
+    File::open(stage)?.sync_all()
+}
+
+fn check_receipt(stage: &Path, name: &str, expected: &str) -> io::Result<()> {
+    let mut input = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(stage.join(name))?;
+    if !input.metadata()?.is_file() {
+        return Err(Error::other("Unsafe legacy recovery receipt"));
+    }
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut input)
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes != expected.as_bytes() {
+        return Err(Error::other(
+            "Legacy recovery belongs to another application or profile generation",
+        ));
+    }
+    Ok(())
+}
+
+fn launch_identity(base: &Path, candidate: &Path) -> io::Result<String> {
+    Ok(format!(
+        "{}\n{}\n{}\n{}\n",
+        controlled_id(base)?,
+        controlled_id(candidate)?,
+        upgrade_macos::handoff::fingerprint(candidate)?,
+        baseline_digest()?
+    ))
+}
+
+fn baseline_identity(baseline: &Path) -> io::Result<String> {
+    Ok(format!(
+        "{}\n{}\n{}\n",
+        controlled_id(baseline)?,
+        upgrade_macos::handoff::fingerprint(baseline)?,
+        baseline_digest()?
+    ))
+}
+
+fn bind_launch(base: &Path, app: &Path, stage: &Path) -> io::Result<()> {
+    write_receipt(stage, INTENT, &launch_identity(base, app)?)
+}
+
+fn check_launch(base: &Path, app: &Path, stage: &Path) -> io::Result<()> {
+    check_receipt(stage, INTENT, &launch_identity(base, app)?)
+}
+
+fn bind_baseline(stage: &Path, baseline: &Path) -> io::Result<()> {
+    write_receipt(stage, RETAINED, &baseline_identity(baseline)?)
+}
+
+fn check_baseline(stage: &Path, baseline: &Path) -> io::Result<()> {
+    check_receipt(stage, RETAINED, &baseline_identity(baseline)?)
+}
+
+// A crash before the final rescue receipt can leave either extraction artifact
+// missing or partial. Never adopt it. Preserve leftovers and rebuild from the
+// original signed, intent-bound candidate into a fresh private directory.
+fn ensure_baseline(base: &Path, app: &Path, stage: &Path) -> io::Result<PathBuf> {
+    ensure_baseline_from(base, app, stage, &app.join(ARCHIVE))
+}
+
+fn ensure_baseline_from(
+    base: &Path,
+    app: &Path,
+    stage: &Path,
+    archive: &Path,
+) -> io::Result<PathBuf> {
+    check_launch(base, app, stage)?;
+    candidate(app)?;
+    let saved = stage.join("Netcatty.app");
+    match stage.join(RETAINED).symlink_metadata() {
+        Ok(_) => {
+            check_baseline(stage, &saved)?;
+            verify_retained_baseline(stage, &saved)?;
+            return Ok(saved);
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let draft = tempfile::tempdir_in(stage)?;
+    prepare::security::private(draft.path())?;
+    let _ = extract_baseline(archive, draft.path())?;
+    check_launch(base, app, stage)?;
+    let retained_draft = draft.keep();
+    // Keep partial generations, including incomplete prior rebuilds, untouched.
+    let quarantine = tempfile::Builder::new()
+        .prefix("incomplete-")
+        .tempdir_in(stage)?
+        .keep();
+    for name in ["baseline.zip", "Netcatty.app"] {
+        let old = stage.join(name);
+        match old.symlink_metadata() {
+            Ok(_) => fs::rename(&old, quarantine.join(name))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        fs::rename(retained_draft.join(name), &old)?;
+        File::open(&retained_draft)?.sync_all()?;
+        File::open(&quarantine)?.sync_all()?;
+        File::open(stage)?.sync_all()?;
+    }
+    verify_baseline(&saved)?;
+    bind_baseline(stage, &saved)?;
+    Ok(saved)
+}
+
+// The actual installed Application Support is shared by all app copies for
+// this user. Conservative same-UID rejection applies only to that production
+// profile; synthetic unit-test roots never claim another user's process.
+fn same_user_app_process(line: &str, uid: u32) -> bool {
+    let line = line.trim_start();
+    let Some(split) = line.find(char::is_whitespace) else {
+        return false;
+    };
+    if line[..split].parse::<u32>().ok() != Some(uid) {
+        return false;
+    }
+    let command = line[split..].trim_start();
+    command.ends_with("/Contents/MacOS/Netcatty")
+        || command.ends_with("/Contents/MacOS/netcatty-gpui")
+        || command.contains("/Contents/Frameworks/Netcatty Helper")
+}
+
+fn require_profile_stopped(base: &Path, app: &Path) -> io::Result<()> {
+    rescue::require_stopped(app)?;
+    if installed_user_base().as_deref().ok() == Some(base) {
+        let output = Command::new("/bin/ps")
+            .args(["-axww", "-o", "uid=,comm="])
+            .output()?;
+        if !output.status.success()
+            || output.stdout.is_empty()
+            || String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| same_user_app_process(line, unsafe { libc::geteuid() }))
+        {
+            return Err(Error::other(
+                "Quit every Netcatty instance sharing this user's profile",
+            ));
+        }
+    }
+    Ok(())
+}
+
 // Legacy ShipIt waits for its new helper process to exit. Spawn an independent
 // supervisor (outside the installed bundle) and return before it checks that
 // both ShipIt processes have exited; otherwise a shutdown wait deadlocks.
@@ -267,6 +454,7 @@ pub(super) fn launch(args: Vec<OsString>) -> io::Result<()> {
         ));
     }
     File::open(&helper)?.sync_all()?;
+    bind_launch(&base, &app, draft.path())?;
     File::open(draft.path())?.sync_all()?;
     File::open(app.parent().unwrap())?.sync_all()?;
     let stage = draft.keep();
@@ -287,10 +475,10 @@ pub(super) fn launch(args: Vec<OsString>) -> io::Result<()> {
     Ok(())
 }
 
-fn wait_until_stopped(app: &Path) -> io::Result<()> {
+fn wait_until_stopped(base: &Path, app: &Path) -> io::Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
-        if rescue::require_stopped(app).is_ok() {
+        if require_profile_stopped(base, app).is_ok() {
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
@@ -309,17 +497,22 @@ pub(super) fn adopt(args: Vec<OsString>) -> io::Result<()> {
     let app = Path::new(app);
     let stage = Path::new(stage);
     external_identity(app, stage)?;
-    wait_until_stopped(app)?;
+    let stage_lock = File::open(stage)?;
+    stage_lock
+        .try_lock()
+        .map_err(|_| Error::other("Recovery stage busy"))?;
+    let base = installed_user_base()?;
+    wait_until_stopped(&base, app)?;
     candidate(app)?;
     if digest(&std::env::current_exe()?.canonicalize()?)? != digest(&app.join(HELPER))? {
         return Err(Error::other(
             "Recovery helper differs from the signed installed candidate",
         ));
     }
-    let base = installed_user_base()?;
-    let previous = extract_baseline(&app.join(ARCHIVE), stage)?;
+    let previous = ensure_baseline(&base, app, stage)?;
     let mut command = Command::new(app.join(MAIN));
     let result = adopt_pair(&base, app, &previous, &mut command);
+    drop(stage_lock);
     if result.is_err() {
         // A complete handoff already owns rollback. Before publication, there
         // have been no GPUI writes, so a verified baseline can be restored
@@ -355,6 +548,10 @@ fn adopt_pair(base: &Path, app: &Path, baseline: &Path, launch: &mut Command) ->
     old.try_lock()
         .map_err(|_| Error::other("Compatible rescue busy"))?;
     rescue::require_idle(base, app)?;
+    require_profile_stopped(base, app)?;
+    let stage = baseline.parent().unwrap();
+    check_launch(base, app, stage)?;
+    check_baseline(stage, baseline)?;
     if base.join(".netcatty-signed-build").try_exists()? {
         return Err(Error::other("Existing GPUI build; refuse legacy adoption"));
     }
@@ -365,7 +562,9 @@ fn adopt_pair(base: &Path, app: &Path, baseline: &Path, launch: &mut Command) ->
     // together, so main's existing startup gate recovers even if this supervisor
     // is interrupted before spawning any GPUI process.
     let _locks = prepare::post_replacement_snapshot(base, app, baseline)?;
-    rescue::require_stopped(app)?;
+    require_profile_stopped(base, app)?;
+    check_launch(base, app, stage)?;
+    check_baseline(stage, baseline)?;
     if controlled_id(app)? != current
         || controlled_id(baseline)? != retained
         || upgrade_macos::handoff::pair(&base.join(".netcatty-upgrade"), app)?
@@ -402,6 +601,63 @@ fn verify_retained_baseline(stage: &Path, baseline: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// Called by both resumed and live supervisor rollback. Never accept merely
+// another application signed by the same developer as the compatibility rescue.
+pub(super) fn verify_transaction_rescue(
+    state: &Path,
+    stage: &Path,
+    baseline: &Path,
+    candidate: &Path,
+) -> io::Result<()> {
+    match state.join("legacy-compatible-rescue").symlink_metadata() {
+        Ok(meta) if meta.is_file() => {
+            check_launch(state.parent().unwrap(), candidate, stage)?;
+            check_baseline(stage, baseline)?;
+            verify_retained_baseline(stage, baseline)?;
+            require_profile_stopped(state.parent().unwrap(), candidate)?;
+            Ok(())
+        }
+        Ok(_) => Err(Error::other("Unsafe compatibility rescue marker")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            for name in [INTENT, RETAINED] {
+                match stage.join(name).symlink_metadata() {
+                    Ok(_) => return Err(Error::other("Missing compatibility rescue marker")),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+// Recheck the lock-bound generation directly before the atomic exchange, after
+// profile recovery. The earlier check already extracted the pinned reference;
+// repeat the original ZIP digest, both signed fingerprints and process guard.
+pub(super) fn recheck_transaction_rescue(
+    state: &Path,
+    stage: &Path,
+    baseline: &Path,
+    candidate: &Path,
+) -> io::Result<()> {
+    match state.join("legacy-compatible-rescue").symlink_metadata() {
+        Ok(meta) if meta.is_file() => {
+            check_launch(state.parent().unwrap(), candidate, stage)?;
+            check_baseline(stage, baseline)?;
+            if digest(&stage.join("baseline.zip"))? != baseline_digest()? {
+                return Err(Error::other("Official Electron rescue ZIP digest mismatch"));
+            }
+            require_profile_stopped(state.parent().unwrap(), candidate)
+        }
+        Ok(_) => Err(Error::other("Unsafe compatibility rescue marker")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            verify_transaction_rescue(state, stage, baseline, candidate)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn recover(args: Vec<OsString>) -> io::Result<()> {
     let [app] = args.as_slice() else {
         return Err(Error::other("Expected installed Netcatty.app"));
@@ -415,8 +671,12 @@ pub(super) fn recover(args: Vec<OsString>) -> io::Result<()> {
         .parent()
         .ok_or_else(|| Error::other("Missing recovery stage"))?;
     external_identity(app, stage)?;
+    let stage_lock = File::open(stage)?;
+    stage_lock
+        .try_lock()
+        .map_err(|_| Error::other("Recovery stage busy"))?;
     let base = installed_user_base()?;
-    rescue::require_stopped(app)?;
+    require_profile_stopped(&base, app)?;
     let state = base.join(".netcatty-upgrade");
     if upgrade_macos::directory(&state)? {
         if upgrade_macos::directory(&state.join("healthy"))?
@@ -424,7 +684,7 @@ pub(super) fn recover(args: Vec<OsString>) -> io::Result<()> {
         {
             return Err(Error::other("Committed installation; do not downgrade"));
         }
-        let (other, swapped) = upgrade_macos::handoff::pair(&state, app)?;
+        let (other, _swapped) = upgrade_macos::handoff::pair(&state, app)?;
         if !state
             .join("legacy-compatible-rescue")
             .symlink_metadata()?
@@ -433,7 +693,6 @@ pub(super) fn recover(args: Vec<OsString>) -> io::Result<()> {
         {
             return Err(Error::other("Unrelated transaction; retain all data"));
         }
-        verify_retained_baseline(stage, if swapped { &other } else { app })?;
         return successor::recover(&base, app);
     }
     // If snapshot publication never occurred, GPUI could not have opened any
@@ -450,8 +709,33 @@ pub(super) fn recover(args: Vec<OsString>) -> io::Result<()> {
     if digest(&exe)? != digest(&app.join(HELPER))? {
         return Err(Error::other("Unrelated recovery helper"));
     }
-    let baseline = stage.join("Netcatty.app");
+    check_launch(&base, app, stage)?;
+    let baseline = ensure_baseline(&base, app, stage)?;
+    let retained = File::open(&baseline)?;
+    retained
+        .try_lock()
+        .map_err(|_| Error::other("Compatible rescue busy"))?;
     verify_retained_baseline(stage, &baseline)?;
+    require_profile_stopped(&base, app)?;
+    rescue::require_idle(&base, app)?;
+    if base.join(".netcatty-signed-build").try_exists()? {
+        return Err(Error::other("Existing GPUI build; refuse downgrade"));
+    }
+    check_launch(&base, app, stage)?;
+    check_baseline(stage, &baseline)?;
+    let locked = lock.metadata()?;
+    let live = app.metadata()?;
+    let old_lock = retained.metadata()?;
+    let old_live = baseline.metadata()?;
+    if (locked.dev(), locked.ino()) != (live.dev(), live.ino())
+        || (old_lock.dev(), old_lock.ino()) != (old_live.dev(), old_live.ino())
+    {
+        return Err(Error::other("Recovery bundle changed under lock"));
+    }
+    if digest(&stage.join("baseline.zip"))? != baseline_digest()? {
+        return Err(Error::other("Official Electron rescue ZIP digest mismatch"));
+    }
+    require_profile_stopped(&base, app)?;
     exchange(app, &baseline)
 }
 
@@ -472,6 +756,12 @@ mod tests {
         assert!(upgrade_macos::handoff::pair(&state, &app).unwrap().1);
         let healthy = std::env::var_os("NC_LEGACY_TEST_HEALTHY").is_some();
         upgrade_macos::exercise_candidate(root, healthy);
+        if std::env::var_os("NC_LEGACY_TEST_DAMAGE_RESCUE").is_some() {
+            let (old, _) = upgrade_macos::handoff::pair(&state, &app).unwrap();
+            let stage = old.parent().unwrap();
+            fs::rename(stage.join("baseline.zip"), stage.join("baseline.saved.zip")).unwrap();
+            fs::write(stage.join("baseline.zip"), b"damaged during candidate").unwrap();
+        }
         if !healthy {
             std::process::exit(42);
         }
@@ -513,7 +803,36 @@ mod tests {
         let archive = PathBuf::from(std::env::var_os("NETCATTY_LEGACY_ROLLBACK_ZIP").unwrap())
             .canonicalize()
             .unwrap();
-        let baseline = extract_baseline(&archive, stage.path()).unwrap();
+        bind_launch(&root, &app, stage.path()).unwrap();
+        // Model interruption after one copy completed but before the final
+        // rescue identity receipt. Rebuild with the actual pinned archive,
+        // retaining the incomplete artifacts rather than trusting/deleting them.
+        fs::write(stage.path().join("baseline.zip"), b"partial archive").unwrap();
+        fs::create_dir(stage.path().join("Netcatty.app")).unwrap();
+        fs::write(stage.path().join("Netcatty.app/partial"), b"partial bundle").unwrap();
+        let baseline = ensure_baseline_from(&root, &app, stage.path(), &archive).unwrap();
+        assert!(fs::read_dir(stage.path()).unwrap().any(|entry| {
+            let path = entry.unwrap().path();
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("incomplete-")
+                && fs::read(path.join("baseline.zip")).ok().as_deref() == Some(b"partial archive")
+        }));
+        // Signed but different inodes cannot reuse an old recovery receipt.
+        let other_root = tempfile::tempdir_in(&root).unwrap();
+        let same_build = other_root.path().join("Netcatty.app");
+        assert!(
+            Command::new("/usr/bin/ditto")
+                .arg(&app)
+                .arg(&same_build)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(check_launch(&root, &same_build, stage.path()).is_err());
+        assert!(check_launch(other_root.path(), &app, stage.path()).is_err());
+        assert!(check_baseline(stage.path(), &same_build).is_err());
         let old = upgrade_macos::handoff::fingerprint(&baseline).unwrap();
         let new = upgrade_macos::handoff::fingerprint(&app).unwrap();
         assert_ne!(old, new);
@@ -580,10 +899,51 @@ mod tests {
         drop(locks);
         assert!(upgrade_macos::handoff::pair(&state, &app).unwrap().1);
         assert!(!state.join("rollback-inode").exists());
+        // A valid signed but different candidate is not a compatible baseline.
+        assert!(verify_transaction_rescue(&state, stage.path(), &app, &baseline).is_err());
+        // A damaged retained ZIP must block the common automatic recovery path
+        // before profile or application changes, even if the staged app is good.
+        let retained_zip = stage.path().join("baseline.zip");
+        let saved_zip = stage.path().join("baseline.saved.zip");
+        fs::rename(&retained_zip, &saved_zip).unwrap();
+        fs::write(&retained_zip, b"damaged baseline").unwrap();
+        assert!(
+            successor::recover(&root, &app)
+                .unwrap_err()
+                .to_string()
+                .contains("digest mismatch")
+        );
+        assert!(upgrade_macos::handoff::pair(&state, &app).unwrap().1);
+        profiles(&root, b"original");
+        fs::remove_file(&retained_zip).unwrap();
+        fs::rename(&saved_zip, &retained_zip).unwrap();
         successor::recover(&root, &app).unwrap();
         assert_eq!(upgrade_macos::handoff::fingerprint(&app).unwrap(), old);
         assert!(!state.exists());
         profiles(&root, b"original");
+        exchange(&app, &baseline).unwrap();
+        // A failed child cannot force rollback when the rescue archive was
+        // damaged while it ran. The ordinary monitor must leave the transaction
+        // pending and the app unchanged; a repaired exact archive allows resume.
+        let mut damaged = child(&root, false);
+        damaged.env("NC_LEGACY_TEST_DAMAGE_RESCUE", "1");
+        assert!(
+            adopt_pair(&root, &app, &baseline, &mut damaged)
+                .unwrap_err()
+                .to_string()
+                .contains("digest mismatch")
+        );
+        assert!(upgrade_macos::handoff::pair(&state, &app).unwrap().1);
+        assert!(state.join("pending").is_dir());
+        fs::remove_file(stage.path().join("baseline.zip")).unwrap();
+        fs::rename(
+            stage.path().join("baseline.saved.zip"),
+            stage.path().join("baseline.zip"),
+        )
+        .unwrap();
+        successor::recover(&root, &app).unwrap();
+        profiles(&root, b"original");
+        assert!(!state.exists());
         exchange(&app, &baseline).unwrap();
         // A child opens the protected generation, writes candidate data, then
         // fails. Real signed baseline must be restored, profiles must be original.
@@ -609,6 +969,27 @@ mod tests {
         // Committed generation refuses another legacy adoption.
         assert!(adopt_pair(&root, &app, &baseline, &mut child(&root, false)).is_err());
         profiles(&root, b"candidate");
+    }
+
+    #[test]
+    fn detects_other_same_user_application_copies() {
+        assert!(same_user_app_process(
+            " 501 /Its Own Path/Netcatty-old.app/Contents/MacOS/Netcatty",
+            501
+        ));
+        assert!(same_user_app_process(
+            "501 /Applications/Another.app/Contents/MacOS/netcatty-gpui",
+            501
+        ));
+        assert!(same_user_app_process(
+            "501 /Other/Netcatty.app/Contents/Frameworks/Netcatty Helper.app/Contents/MacOS/Netcatty Helper",
+            501
+        ));
+        assert!(!same_user_app_process(
+            "502 /Applications/Netcatty.app/Contents/MacOS/Netcatty",
+            501
+        ));
+        assert!(!same_user_app_process("501 /bin/zsh", 501));
     }
 
     #[test]

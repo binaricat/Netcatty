@@ -91,6 +91,12 @@ mod macos_recovery {
             let expected = fs::read_to_string(&receipt)?;
             if identity(app)? == expected {
                 verify(app)?;
+                legacy::verify_transaction_rescue(
+                    &state,
+                    previous.parent().unwrap(),
+                    app,
+                    previous,
+                )?;
                 File::open(app.parent().unwrap())?.sync_all()?;
                 return File::open(previous.parent().unwrap())?.sync_all();
             }
@@ -113,7 +119,9 @@ mod macos_recovery {
             let fd = lock.as_raw_fd();
             candidate.env(upgrade_macos::handoff::FD, fd.to_string());
             // Terminal Ctrl-C cancels the helper, never an authorization dialog's owner.
-            candidate.process_group(0).stdin(std::process::Stdio::null());
+            candidate
+                .process_group(0)
+                .stdin(std::process::Stdio::null());
             #[cfg(test)]
             successor::interrupt("before-spawn");
             // SAFETY: fcntl is async-signal-safe. Keep the same flock alive in
@@ -152,7 +160,11 @@ mod macos_recovery {
         }
         #[cfg(test)]
         successor::interrupt("before-rollback");
-        upgrade_macos::after_exit(base, || exchange(app, previous))
+        legacy::verify_transaction_rescue(&state, previous.parent().unwrap(), previous, app)?;
+        upgrade_macos::after_exit(base, || {
+            legacy::recheck_transaction_rescue(&state, previous.parent().unwrap(), previous, app)?;
+            exchange(app, previous)
+        })
     }
 
     pub fn run() -> io::Result<()> {

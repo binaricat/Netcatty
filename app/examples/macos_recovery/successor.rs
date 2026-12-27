@@ -136,9 +136,21 @@ pub(super) fn recover(base: &Path, app: &Path) -> io::Result<()> {
         .try_lock()
         .map_err(|_| Error::other("Retained app busy"))?;
     verify(if swapped { &other } else { app })?;
+    legacy::verify_transaction_rescue(
+        &state,
+        other.parent().unwrap(),
+        if swapped { &other } else { app },
+        if swapped { app } else { &other },
+    )?;
     upgrade_macos::after_exit(base, || {
         #[cfg(test)]
         interrupt("restored-data");
+        legacy::recheck_transaction_rescue(
+            &state,
+            other.parent().unwrap(),
+            if swapped { &other } else { app },
+            if swapped { app } else { &other },
+        )?;
         if swapped {
             exchange(app, &other)?;
         }
