@@ -140,6 +140,27 @@ test("buildCloudSyncPayload strips lastConnectedAt like port-forward lastUsedAt"
   assert.equal("lastConnectedAt" in (serializedHosts[0] ?? {}), false);
 });
 
+test("sanitizeHostsForSync hashes equal when hosts differ only by managedSourceId", () => {
+  const base = {
+    id: "host-managed-hash",
+    label: "edge",
+    hostname: "edge.example.com",
+    username: "ops",
+    tags: [],
+    os: "linux" as const,
+    protocol: "ssh" as const,
+  };
+
+  const sanitizedA = sanitizeHostsForSync([{ ...base, managedSourceId: "source-a" }]);
+  const sanitizedB = sanitizeHostsForSync([{ ...base, managedSourceId: "source-b" }]);
+  const payloadA = buildSyncPayload({ ...vault([]), hosts: [{ ...base, managedSourceId: "source-a" }] });
+  const payloadB = buildSyncPayload({ ...vault([]), hosts: [{ ...base, managedSourceId: "source-b" }] });
+
+  assert.equal(sanitizedA?.[0]?.managedSourceId, undefined);
+  assert.equal(JSON.stringify(sanitizedA), JSON.stringify(sanitizedB));
+  assert.equal(JSON.stringify(payloadA.hosts), JSON.stringify(payloadB.hosts));
+});
+
 test("sanitizeHostsForSync hashes equal when hosts differ only by lastConnectedAt", () => {
   const base = {
     id: "host-hash",

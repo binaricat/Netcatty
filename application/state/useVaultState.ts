@@ -8,7 +8,7 @@ import {
   sanitizeHost,
 } from "../../domain/host";
 import { isEncryptedCredentialPlaceholder } from "../../domain/credentials";
-import { retainLocalHostLastConnectedAt } from "../../domain/sync";
+import { reconcileManagedSourceIdsAfterSync, retainLocalHostLastConnectedAt } from "../../domain/sync";
 import { sanitizeGroupConfig } from "../../domain/groupConfig";
 import { normalizeKnownHosts } from "../../domain/knownHosts";
 import { normalizeNoteGroups, normalizeVaultNotes } from "../../domain/notes";
@@ -2394,9 +2394,20 @@ export const useVaultState = (options?: UseVaultStateOptions) => {
         // remote snippet/settings change cannot clear this device's recent-
         // hosts list. Timestamps present on the incoming hosts (local backups,
         // legacy cloud snapshots) still win as before.
+        // `managedSourceId` is likewise device-local (#4976): strip ids that
+        // are not in this device's managedSources, and keep a valid local id
+        // when the incoming payload omitted the field.
+        const hostsWithLocalConnectedAt = retainLocalHostLastConnectedAt(
+          payload.hosts,
+          hostsRef.current,
+        ) ?? payload.hosts;
         encryptedWrites.push(
           updateHosts(
-            retainLocalHostLastConnectedAt(payload.hosts, hostsRef.current) ?? payload.hosts,
+            reconcileManagedSourceIdsAfterSync(
+              hostsWithLocalConnectedAt,
+              hostsRef.current,
+              managedSourcesRef.current,
+            ) ?? hostsWithLocalConnectedAt,
           ).then(() => undefined),
         );
       }

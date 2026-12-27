@@ -204,6 +204,28 @@ export function rollbackVaultImportedHosts({
   });
 }
 
+/**
+ * Existing hosts that a managed SSH config import may adopt. Unmanaged hosts
+ * and hosts whose `managedSourceId` is missing from local sources can be
+ * re-linked; hosts owned by another active managed source stay protected.
+ */
+export function selectManagedImportExistingHosts({
+  hosts,
+  importedKeys,
+  validSourceIds,
+  makeKey,
+}: {
+  hosts: Host[];
+  importedKeys: Set<string>;
+  validSourceIds: Set<string>;
+  makeKey: (host: Host) => string;
+}): Host[] {
+  return hosts.filter((host) => (
+    (!host.managedSourceId || !validSourceIds.has(host.managedSourceId))
+    && importedKeys.has(makeKey(host))
+  ));
+}
+
 interface VaultImportPaintWaitOptions {
   requestFrame?: (callback: () => void) => unknown;
   setTimer?: (callback: () => void, delayMs: number) => unknown;

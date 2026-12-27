@@ -441,14 +441,47 @@ export function payloadOptsIntoAutoClose(
  * Strip device-local connection telemetry from hosts before any sync
  * comparison or upload (#2629). `lastConnectedAt` updates on every successful
  * SSH connect and must not dirty auto-sync hashes, three-way merges, or
- * inflate cloud versions. Legacy stored bases / remote payloads still carry
- * the field, so all three merge sides are normalized with this helper.
+ * inflate cloud versions. `managedSourceId` is also device-local because
+ * `managedSources` (file paths) are omitted from `SyncPayload` (#4976).
+ * Legacy stored bases / remote payloads still carry these fields, so all
+ * three merge sides are normalized with this helper.
  */
 export function sanitizeHostsForSync(
   hosts: import('./models').Host[] | undefined,
 ): import('./models').Host[] | undefined {
   if (!hosts) return hosts;
-  return hosts.map((host) => ({ ...host, lastConnectedAt: undefined }));
+  return hosts.map((host) => ({
+    ...host,
+    lastConnectedAt: undefined,
+    managedSourceId: undefined,
+  }));
+}
+
+/**
+ * Reconcile device-local `managedSourceId` when applying a vault/cloud payload.
+ * Incoming ids that are not in this device's `managedSources` are stripped so
+ * Cloud Sync restore cannot leave orphaned references. When the payload omits
+ * the field, a matching local host keeps its id if that source still exists.
+ */
+export function reconcileManagedSourceIdsAfterSync(
+  incoming: import('./models').Host[] | undefined,
+  localHosts: import('./models').Host[] | undefined,
+  localManagedSources: import('./models').ManagedSource[] | undefined,
+): import('./models').Host[] | undefined {
+  if (!incoming) return incoming;
+  const validSourceIds = new Set((localManagedSources ?? []).map((source) => source.id));
+  const localById = new Map((localHosts ?? []).map((host) => [host.id, host]));
+  return incoming.map((host) => {
+    if (host.managedSourceId) {
+      if (validSourceIds.has(host.managedSourceId)) return host;
+      return { ...host, managedSourceId: undefined };
+    }
+    const localManagedSourceId = localById.get(host.id)?.managedSourceId;
+    if (localManagedSourceId && validSourceIds.has(localManagedSourceId)) {
+      return { ...host, managedSourceId: localManagedSourceId };
+    }
+    return host;
+  });
 }
 
 /** Copy a payload with device-local host telemetry stripped for compare/convert. */

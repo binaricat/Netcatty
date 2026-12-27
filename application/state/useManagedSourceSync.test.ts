@@ -202,6 +202,123 @@ test("managed sync writes the latest persisted hosts, not the pre-edit snapshot"
   }
 });
 
+test("managed source initial sync runs when hosts hydrate before managedSources", async () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "http://localhost",
+  });
+  const globalAny = globalThis as Record<string, unknown>;
+  const saved = {
+    window: globalAny.window,
+    document: globalAny.document,
+    localStorage: globalAny.localStorage,
+    navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    actEnv: (globalAny as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT,
+  };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: dom.window.localStorage });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { locks: createFakeLockManager() },
+  });
+  Object.defineProperty(globalAny, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+
+  const container = dom.window.document.createElement("div");
+  dom.window.document.body.appendChild(container);
+
+  try {
+    const hydratedHost = managedHost("managedalias");
+    let written = "";
+    let writes = 0;
+    (dom.window as unknown as Record<string, unknown>).netcatty = {
+      readLocalFile: async () => new TextEncoder().encode(
+        "# BEGIN NETCATTY MANAGED - DO NOT EDIT THIS BLOCK\n"
+        + "# END NETCATTY MANAGED\n",
+      ).buffer,
+      writeLocalFile: async (_filePath: string, buffer: ArrayBuffer) => {
+        writes += 1;
+        written = new TextDecoder().decode(buffer);
+      },
+    };
+
+    function Harness({
+      hosts,
+      managedSources,
+    }: {
+      hosts: Host[];
+      managedSources: typeof managedSource[];
+    }) {
+      useManagedSourceSync({
+        hosts,
+        managedSources,
+        onUpdateManagedSources: () => {},
+        onReadPersistedHosts: async () => hosts,
+      });
+      return null;
+    }
+
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(React.createElement(Harness, {
+        hosts: [hydratedHost],
+        managedSources: [],
+      }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(writes, 0, "sync must wait until managedSources hydrate");
+
+    await act(async () => {
+      root.render(React.createElement(Harness, {
+        hosts: [hydratedHost],
+        managedSources: [managedSource],
+      }));
+    });
+
+    for (let i = 0; i < 250 && !written; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    assert.ok(written, "initial managed sync never wrote the ssh_config file");
+    assert.ok(written.includes("Host managedalias"), "initial sync wrote the hydrated managed host");
+    const writesAfterInitial = writes;
+
+    await act(async () => {
+      root.render(React.createElement(Harness, {
+        hosts: [hydratedHost],
+        managedSources: [managedSource],
+      }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(writes, writesAfterInitial, "unchanged re-render must not retrigger managed sync");
+
+    await act(async () => root.unmount());
+  } finally {
+    container.remove();
+    dom.window.close();
+    for (const key of ["window", "document", "localStorage"] as const) {
+      if (key in globalAny) {
+        Object.defineProperty(globalThis, key, {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: saved[key],
+        });
+      } else {
+        delete globalAny[key];
+      }
+    }
+    if (saved.navigator) {
+      Object.defineProperty(globalThis, "navigator", saved.navigator);
+    } else {
+      delete (globalThis as { navigator?: unknown }).navigator;
+    }
+    Object.defineProperty(globalAny, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: saved.actEnv,
+    });
+  }
+});
+
 test("managed source deletion preserves the file when its contents cannot be read", async () => {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", {
     url: "http://localhost",

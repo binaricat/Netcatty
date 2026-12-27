@@ -40,6 +40,7 @@ export const useManagedSourceSync = ({
   onReadPersistedHosts,
 }: UseManagedSourceSyncOptions) => {
   const previousHostsRef = useRef<Host[]>([]);
+  const previousManagedSourcesLengthRef = useRef(0);
   const hostsRef = useRef(hosts);
   hostsRef.current = hosts;
   const syncInProgressRef = useRef(false);
@@ -245,14 +246,19 @@ export const useManagedSourceSync = ({
     if (managedSources.length === 0) {
       // Still update previousHostsRef so we have a baseline when sources are added
       previousHostsRef.current = hosts;
+      previousManagedSourcesLengthRef.current = 0;
       return;
     }
 
     const prevHosts = previousHostsRef.current;
+    const prevManagedSourcesLength = previousManagedSourcesLengthRef.current;
     previousHostsRef.current = hosts;
+    previousManagedSourcesLengthRef.current = managedSources.length;
 
-    // On initial sync (prevHosts empty), sync all sources that have managed hosts
-    const isInitialSync = prevHosts.length === 0;
+    // On initial sync, sync all sources that have managed hosts. Hosts can
+    // hydrate before managedSources on startup (#4976); treating the first
+    // non-empty source list as initial still runs that write.
+    const isInitialSync = prevHosts.length === 0 || prevManagedSourcesLength === 0;
 
     const changedSourceIds = new Set<string>();
 

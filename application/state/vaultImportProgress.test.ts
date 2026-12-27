@@ -8,6 +8,7 @@ import {
   rebaseVaultImportedHosts,
   resolveUniqueManagedImportGroupName,
   rollbackVaultImportedHosts,
+  selectManagedImportExistingHosts,
   waitForVaultImportProgressPaint,
 } from "./vaultImportProgress.ts";
 
@@ -199,6 +200,65 @@ test("vault import treats an explicit persistence failure as an import failure",
     ),
     /not saved/,
   );
+});
+
+test("managed SSH config re-import re-adopts hosts with an orphaned managedSourceId", () => {
+  const selected = selectManagedImportExistingHosts({
+    hosts: [
+      {
+        id: "orphaned",
+        label: "prod",
+        hostname: "prod.example.com",
+        username: "root",
+        tags: [],
+        os: "linux" as const,
+        managedSourceId: "missing-source",
+      },
+      {
+        id: "unmanaged",
+        label: "lab",
+        hostname: "lab.example.com",
+        username: "root",
+        tags: [],
+        os: "linux" as const,
+      },
+    ],
+    importedKeys: new Set(["endpoint:prod", "endpoint:lab"]),
+    validSourceIds: new Set(["active-source"]),
+    makeKey: (host) => `endpoint:${host.hostname.split(".")[0]}`,
+  });
+
+  assert.deepEqual(selected.map((host) => host.id), ["orphaned", "unmanaged"]);
+});
+
+test("managed SSH config re-import skips hosts owned by another active managed source", () => {
+  const selected = selectManagedImportExistingHosts({
+    hosts: [
+      {
+        id: "owned",
+        label: "prod",
+        hostname: "prod.example.com",
+        username: "root",
+        tags: [],
+        os: "linux" as const,
+        managedSourceId: "other-active-source",
+      },
+      {
+        id: "orphaned",
+        label: "lab",
+        hostname: "lab.example.com",
+        username: "root",
+        tags: [],
+        os: "linux" as const,
+        managedSourceId: "missing-source",
+      },
+    ],
+    importedKeys: new Set(["endpoint:prod", "endpoint:lab"]),
+    validSourceIds: new Set(["other-active-source"]),
+    makeKey: (host) => `endpoint:${host.hostname.split(".")[0]}`,
+  });
+
+  assert.deepEqual(selected.map((host) => host.id), ["orphaned"]);
 });
 
 test("vault import keeps moving when animation frames are paused in a background window", async () => {
