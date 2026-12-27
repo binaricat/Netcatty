@@ -259,7 +259,7 @@ fn settings_search_command_navigation_conditional_targets() {
         ("explorer context menu", "settings-search-hit-system-explorer-context-menu", "system-explorer-context-menu"),
         ("yingyongsuo", "settings-search-hit-system-app-lock-timeout", "system-app-lock"),
         ("代理", "settings-search-hit-system-network-proxy-url", "system-network-proxy-mode"),
-        ("自定义 CSS", "settings-search-hit-appearance-custom-css", "appearance-custom-css"),
+        ("崩溃日志", "settings-search-hit-system-crash-logs", "system-crash-logs"),
         ("代理", "settings-search-hit-system-network-proxy-url", "system-network-proxy-url"),
     ] {
         if target == "system-network-proxy-url" {

@@ -120,11 +120,6 @@ impl SettingsWindowView {
         let password_assist = state.terminal_password_assist.clone();
         let kw_enabled = state.terminal_keyword_highlight_enabled;
         let kw_rules = state.terminal_keyword_rules.clone();
-        let custom_css = if state.custom_css.trim().is_empty() {
-            None
-        } else {
-            Some(state.custom_css.clone())
-        };
         let note_font_family = state.notes_font.clone();
         let note_font_size = Some(state.notes_font_size as f32);
         let note_code_font_size = Some(state.notes_code_font_size as f32);
@@ -320,7 +315,6 @@ impl SettingsWindowView {
             s.ui_language = ui_language;
             s.window_opacity = window_opacity;
             s.window_background_blur = window_background_blur;
-            s.custom_css = custom_css;
             s.note_font_family = note_font_family;
             s.note_font_size = note_font_size;
             s.note_code_font_size = note_code_font_size;
@@ -946,18 +940,11 @@ impl SettingsWindowView {
         self.bg_tasks.push(ui_task);
     }
 
-    /// Sync live-edited text fields (Custom CSS and Network Proxy URL/Bypass) from
+    /// Sync live-edited text fields (Network Proxy URL/Bypass) from
     /// `UiInputRegistry` and persist automatically when changed, matching official
     /// `DebouncedTextarea` / live-input behavior (`settings-982`, `settings-264`).
     pub(super) fn sync_live_inputs_and_persist(&mut self, cx: &App) {
         let mut dirty = tab_sftp::editor_inputs::sync(self, cx);
-        if UiInputRegistry::contains(self.input_owner, "settings.appearance.custom_css", cx) {
-            let latest_css = UiInputRegistry::value(self.input_owner, "settings.appearance.custom_css", cx);
-            if latest_css != self.state.custom_css {
-                self.state.custom_css = latest_css;
-                dirty = true;
-            }
-        }
         if self.state.network_proxy_mode == "Custom proxy" {
             if UiInputRegistry::contains(self.input_owner, "settings.system.proxy.url", cx) {
                 let raw_url = UiInputRegistry::value(self.input_owner, "settings.system.proxy.url", cx);

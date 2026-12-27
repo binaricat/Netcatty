@@ -61,7 +61,8 @@ mod tests {
 fn canonical_catalog_has_unique_localized_targets_and_valid_fallbacks() {
     let all = SETTINGS_SEARCH_CATALOG;
     let ids: std::collections::HashSet<_> = all.iter().map(|e| e.id).collect();
-    assert_eq!(ids.len(), 215);
+    assert_eq!(ids.len(), 214);
+    assert!(!ids.contains("appearance-custom-css"));
     assert_eq!(ids.len(), all.len());
     assert_eq!(all.iter().filter(|e| e.fallback.is_some()).count(), 18);
     for entry in all {

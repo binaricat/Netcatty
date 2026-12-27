@@ -54,7 +54,7 @@ impl SettingsWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shell_ui.editor.is_some() || self.css_guide.is_some() { return; }
+        if self.shell_ui.editor.is_some() { return; }
         if self.active_tab == SettingsTab::Ai && tab_ai::picker_search_key(self, event, window, cx) {
             return;
         }

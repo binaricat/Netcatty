@@ -22,7 +22,6 @@
     entries_p1::ENTRY_19,
     entries_p1::ENTRY_20,
     entries_p1::ENTRY_21,
-    entries_p1::ENTRY_22,
     entries_p1::ENTRY_23,
     entries_p1::ENTRY_24,
     entries_p1::ENTRY_25,

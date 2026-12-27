@@ -287,19 +287,6 @@ pub(super) const ENTRY_21: SettingsSearchEntry = SettingsSearchEntry {
     platforms: ALL_PLATFORMS,
 };
 
-pub(super) const ENTRY_22: SettingsSearchEntry = SettingsSearchEntry {
-    id: "appearance-custom-css",
-    fallback: None,
-    tab: SettingsTab::Appearance,
-    ai_sub_tab: None,
-    sync_sub_tab: None,
-    label_key: "settings.appearance.customCss",
-    section_key: "",
-    description_key: "settings.appearance.customCss.desc",
-    keywords: &["css","style"],
-    platforms: ALL_PLATFORMS,
-};
-
 pub(super) const ENTRY_23: SettingsSearchEntry = SettingsSearchEntry {
     id: "terminal-theme-follow-app",
     fallback: None,

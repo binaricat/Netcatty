@@ -114,7 +114,6 @@ impl SettingsWindowView {
         self.sync_live_inputs_and_persist(&*cx);
         if self.active_tab != tab {
             self.theme_pack_picker = Default::default();
-            self.css_guide = None;
             self.state.keyword_editor = None;
             // Each Electron tab mounts a fresh scroll pane. A pending search
             // request will position the new pane after its first layout.
@@ -291,7 +290,7 @@ impl SettingsWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shell_ui.editor.is_some() || self.css_guide.is_some() || self.state.keyword_editor.is_some() { return; }
+        if self.shell_ui.editor.is_some() || self.state.keyword_editor.is_some() { return; }
         let input_owner = window.window_handle().window_id();
         let key_lower = event.keystroke.key.to_ascii_lowercase();
         if self.plugin_preferences.is_some() && self.open_select_id.is_none() {
@@ -825,7 +824,6 @@ impl SettingsWindowView {
                                     .aria_selected(is_active)
                                     .aria_position_in_set(idx + 1)
                                     .aria_size_of_set(hit_count)
-                                    .when(is_active, |el| el.aria_active_descendant())
                                     .track_focus(&self.search_results.buttons[idx + 1])
                                     .focus_visible(move |s| s.bg(tab_hover_bg))
                                     .w_full()

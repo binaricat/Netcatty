@@ -667,7 +667,6 @@ pub(super) fn render_appearance_tab(
                 ],
             ),
         ))
-        .child(custom_css::section(view, window, cx))
 }
 
 // ============================================================================

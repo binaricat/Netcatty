@@ -220,7 +220,6 @@ pub struct SettingsWindowView {
     titlebar_drag_pending: Rc<Cell<bool>>,
     shell_ui:local_shell::ShellUi,
     settings_focus:keyboard::Focus,
-    css_guide: Option<ScrollHandle>,
     /// Last painted overflow state of the settings scroll pane, so the in-flow scrollbar
     /// gutter and thumb appear on the first frame after a tab makes the pane overflow.
     scroll_pane_overflow: Rc<Cell<Option<bool>>>,

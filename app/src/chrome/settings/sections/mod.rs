@@ -37,7 +37,6 @@ mod helpers;
 mod application;
 mod plugins_tab;
 mod appearance;
-pub(super) mod custom_css;
 pub(super) mod keyword;
 mod terminal_tab;
 mod terminal_tab_advanced;

@@ -302,7 +302,6 @@ impl Render for SettingsWindowView {
                     ),
             )
             .when_some(sections::keyword::dialog(self, cx), |root, dialog| root.child(dialog))
-            .when_some(sections::custom_css::dialog(self, cx), |root, dialog| root.child(dialog))
             .when_some(local_shell::dialog(self, window, cx), |this, modal| this.child(modal))
             .when_some(sections::render_terminal_theme_modal(self, window, cx), |this, modal| this.child(modal))
             .when_some(sections::render_settings_custom_theme(self, window, cx), |this, modal| this.child(modal))

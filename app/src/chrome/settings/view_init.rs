@@ -304,7 +304,6 @@ impl SettingsWindowView {
             input_owner: input_owner,
             shell_ui:Default::default(),
             settings_focus:keyboard::Focus::new(cx),
-            css_guide: None,
             scroll_pane_overflow: Rc::new(Cell::new(None)),
             toast_hub_started: false,
             shift_enter_field: None,

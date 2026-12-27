@@ -529,7 +529,6 @@ pub struct SettingsState {
     // live in shared `AppearanceStore` and persist via `SettingsRuntime`)
     pub custom_accent_error: Option<String>,
     pub interface_font_family: String,
-    pub custom_css: String,
     pub app_icon_variant: &'static str,
     pub show_recent_hosts: bool,
     pub select_before_connect: bool,

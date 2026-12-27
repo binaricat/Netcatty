@@ -97,7 +97,6 @@ fn settings_parity_capture() {
     }
     for (name, tab, sub) in [
         ("plugins", SettingsTab::Plugins, AiSubTab::Providers),
-        ("storage-css", SettingsTab::Appearance, AiSubTab::Providers),
         ("storage-logs", SettingsTab::System, AiSubTab::Providers),
         ("storage-temp", SettingsTab::System, AiSubTab::Providers),
         ("storage-download", SettingsTab::Sftp, AiSubTab::Providers),
@@ -198,7 +197,7 @@ fn settings_parity_capture() {
             if !matches!(name, "application" | "plugins" | "system" | "appearance" | "terminal"
                 | "shortcuts" | "ai" | "sftp" | "sync-cloud-providers" | "sync-cloud-status"
                 | "provider-invalid" | "safety-invalid" | "storage-logs" | "storage-temp"
-                | "storage-css" | "storage-download" | "search-empty" | "sftp-rules") { continue; }
+                | "storage-download" | "search-empty" | "sftp-rules") { continue; }
         } else if name.starts_with("storage-") || name == "plugins" {
             continue;
         }
@@ -293,7 +292,6 @@ fn settings_parity_capture() {
                         v.state.terminal_autocomplete=name=="completion";
                         Some("terminal-workspace-focus-style")
                     }
-                    "storage-css" => Some("appearance-custom-css"),
                     "storage-logs" => Some("system-crash-logs"),
                     "storage-temp" => Some("system-temp-directory"),
                     "storage-download" => Some("sftp-default-download-directory"),
@@ -564,22 +562,6 @@ fn settings_parity_capture() {
             continue;
         }
         image.save(out.join(format!("{prefix}-{name}.png"))).unwrap();
-        if name == "storage-css" {
-            app.update_window(handle, |_, w, cx| {
-                w.click("appearance-css-help", cx);
-                w.render_frame(cx);
-            }).unwrap();
-            app.run_until_parked();
-            app.update_window(handle, |_, w, cx| {
-                w.render_frame(cx);
-                assert!(w.find("appearance-css-guide").bounds().size.height > px(120.));
-            }).unwrap();
-            app.capture_screenshot(handle).unwrap().save(out.join("g-css-guide.png")).unwrap();
-            app.update_window(handle, |_, w, cx| {
-                w.press("escape", cx);
-                w.render_frame(cx);
-            }).unwrap();
-        }
         if name == "http" && std::env::var("NETCATTY_CAPTURE_PAGE").as_deref() == Ok("http") {
             app.update_window(handle, |_, w, cx| {
                 use gpui_kit::{InputEvent, MouseMoveEvent};

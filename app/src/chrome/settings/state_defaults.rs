@@ -56,7 +56,6 @@ impl Default for SettingsState {
 
             custom_accent_error: None,
             interface_font_family: "Mona Sans".into(),
-            custom_css: String::new(),
             app_icon_variant: "original",
             show_recent_hosts: true,
             select_before_connect: false,

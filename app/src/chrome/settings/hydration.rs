@@ -141,9 +141,6 @@ pub(crate) fn hydrate_appearance_from_runtime(
 
 pub(super) fn hydrate_state_from_runtime(state: &mut SettingsState, sr: &SettingsRuntime) {
     let s = sr.settings();
-    if let Some(ref css) = s.custom_css {
-        state.custom_css = css.clone();
-    }
     state.show_recent_hosts = s.show_recent_hosts;
     state.select_before_connect = s.host_click_behavior == "select";
     state.show_only_ungrouped_root = s.show_only_ungrouped_hosts_in_root;

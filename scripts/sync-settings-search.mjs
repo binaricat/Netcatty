@@ -22,6 +22,8 @@ for (let from = 0; from < entries.length; from += 60) {
   const name = 'entries_p' + (from / 60 + 1);
   let text = preamble + 'use super::*;\n';
   entries.slice(from, from + 60).forEach((e, n) => {
+    // Retain the Electron index positions for the remaining native controls.
+    if (e.id === 'appearance-custom-css') return;
     if (!tabs[e.tab] || e.platforms?.some(p => p !== 'mac') ||
         (e.fallbackAnchorId && !ids.has(e.fallbackAnchorId))) throw Error(e.id);
     const id = 'ENTRY_' + (from + n);

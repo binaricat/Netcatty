@@ -295,37 +295,6 @@ fn settings_folder_actions_and_download_insets_at_two_widths() {
 }
 
 #[::core::prelude::v1::test]
-fn settings_css_guide_stays_in_view_and_restores_focus() {
-    use crate::shell::ui_test_support::{offline_window, scroll_click};
-    let root = tempfile::tempdir().unwrap();
-    let (app, shell, mut main) = offline_window(root.path());
-    let handle = main.update(|w, cx| {
-        shell.update(cx, |s, cx| s.open_settings(w, cx));
-        shell.read(cx).settings_window(cx).unwrap()
-    });
-    let mut ui = VisualTestContext::from_window(handle, &app);
-    ui.simulate_resize(gpui_kit::size(px(800.), px(560.)));
-    scroll_click(&mut ui, "settings-tab-appearance");
-    scroll_click(&mut ui, "appearance-css-help");
-    wait(&mut ui, "CSS guide", |ui| ui.debug_bounds("appearance-css-guide").is_some());
-    let guide = ui.debug_bounds("appearance-css-guide").unwrap();
-    assert!(guide.size.width <= px(601.) && guide.size.height <= px(449.), "{guide:?}");
-    let before = ui.debug_bounds("appearance-css-help").unwrap();
-    ui.simulate_event(ScrollEvent {
-        position: guide.center(),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-500.))),
-        ..Default::default()
-    });
-    ui.simulate_keystrokes("tab escape");
-    wait(&mut ui, "dismiss CSS guide", |ui| ui.debug_bounds("appearance-css-guide").is_none());
-    assert_eq!(ui.debug_bounds("appearance-css-help").unwrap(), before);
-    ui.simulate_keystrokes("enter");
-    wait(&mut ui, "reopen CSS guide", |ui| ui.debug_bounds("appearance-css-guide").is_some());
-    ui.simulate_keystrokes("space");
-    wait(&mut ui, "close CSS guide", |ui| ui.debug_bounds("appearance-css-guide").is_none());
-}
-
-#[::core::prelude::v1::test]
 fn settings_extra_shortcut_recording_expands_beyond_the_add_icon() {
     use crate::shell::ui_test_support::{offline_window, scroll_click};
     let root = tempfile::tempdir().unwrap();
