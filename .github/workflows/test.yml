@@ -28,7 +28,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts/packaging -p 'test*.py'
       - run: bash scripts/packaging/linux-deps.sh
       - run: rustup toolchain install 1.100.1 --profile minimal
-      - run: cargo +1.100.1 test --locked -p netcatty-upload-plan -p netcatty-sftp-core -p netcatty-notes-core -p netcatty-editor-core
+      - run: cargo +1.100.1 test --locked -p netcatty-upload-plan -p netcatty-sftp-core -p netcatty-notes-core -p netcatty-editor-core -p netcatty-catty-core
       - run: cargo +1.100.1 check --locked -p netcatty-gpui --bin netcatty-gpui
         env:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'

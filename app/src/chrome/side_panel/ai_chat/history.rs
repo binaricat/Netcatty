@@ -1,5 +1,5 @@
 use super::*;
-use netcatty_catty_core::{retain_messages, retention_cut};
+use netcatty_catty_core::{project_retained_messages, retention_cut};
 use crate::runtime::vault_runtime::chat_sessions::ChatSessionStore;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -441,15 +441,7 @@ impl LiveChatSession {
         record
     }
     fn disk_projection(full: Arc<Value>, cap: Option<usize>) -> Arc<Value> {
-        if let Some(limit) =
-            cap.filter(|&limit| full["messages"].as_array().is_some_and(|r| r.len() > limit))
-        {
-            let mut trimmed = (*full).clone();
-            retain_messages(&mut trimmed, limit);
-            Arc::new(trimmed)
-        } else {
-            full
-        }
+        project_retained_messages(full, cap)
     }
     pub(super) fn save(
         &mut self,
@@ -858,6 +850,23 @@ mod retention_tests {
             assert!(copy.get("externalSessionId").is_none());
             assert_eq!(copy["messages"][0]["content"], id);
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn disk_projection_keeps_original_record_and_reuses_uncut_tool_group() {
+        let source = Arc::new(json!({"messages":[
+            {"id":"a","role":"assistant","toolCalls":[{"id":"call"}]},
+            {"id":"b","role":"tool","toolResults":[{"toolCallId":"call"}]},
+            {"id":"c","role":"user","content":"tail"}
+        ],"contextCompaction":{"compactedMessageCount":2,"summary":"keep"}}));
+        let uncut = LiveChatSession::disk_projection(source.clone(), Some(2));
+        assert!(Arc::ptr_eq(&source, &uncut));
+        let trimmed = LiveChatSession::disk_projection(source.clone(), Some(1));
+        assert_eq!(trimmed["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(trimmed["messages"][0]["id"], "c");
+        assert_eq!(trimmed["contextCompaction"]["compactedMessageCount"], 0);
+        assert_eq!(trimmed["contextCompaction"]["summary"], "keep");
+        assert_eq!(source["messages"].as_array().unwrap().len(), 3);
     }
 
     #[::core::prelude::v1::test]
