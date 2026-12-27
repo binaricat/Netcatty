@@ -168,7 +168,7 @@ pub(super) fn submit_prompt_or_command(
                 .reply
                 .messages
                 .iter()
-                .filter(|m| m.id != user_id && !m.content.trim().is_empty())
+                .filter(|m| m.id != user_id && !m.catty_input_rejected && !m.content.trim().is_empty())
                 .map(|m| netcatty_transport::AiMessage {
                     exchanges: Vec::new(),
                     provider_continuation: None,
@@ -568,7 +568,7 @@ pub(super) fn submit_prompt_or_command(
                 // The summary may replace every substantive prompt. Read the
                 // original text before replay adds attachment and terminal data.
                 let user_goal = AiTurnRequest::retained_user_task(rt.reply.messages.iter()
-                    .filter(|m| m.role == AiMessageRole::User)
+                    .filter(|m| m.role == AiMessageRole::User && !m.catty_input_rejected)
                     .map(|m| m.content.as_str()));
                 let history = compaction::replay(&rt,&user_id,&offered);
 
@@ -800,11 +800,13 @@ pub(super) fn submit_prompt_or_command(
     let rt_stream = runtime_arc.clone();
     cx.spawn(async move |async_app: &mut AsyncApp| {
         let mut catty_turn_guard = catty_turn_guard;
+        let mut rejected_input = false;
         match init_rx.recv().await {
             Ok(Ok(rx)) => {
                 let mut stream = stream::ReplyStream::new(rx);
                 while let Some(chunk) = stream.next().await {
                     if stream_cancel.is_cancelled() { break; }
+                    if matches!(chunk, AiStreamChunk::UserInputRejected) { rejected_input = true; }
                     if matches!(chunk, AiStreamChunk::Done) {
                         if let Some(g) = catty_turn_guard.as_mut() {
                             g.mark_ok();
@@ -851,7 +853,7 @@ pub(super) fn submit_prompt_or_command(
                 let _ = async_app.update(|cx| cx.refresh_windows());
             }
         }
-        if let Some(expected)=opening_title {
+        if let Some(expected)=opening_title.filter(|_| !rejected_input) {
             let _=async_app.update(|cx|opening_titles::start(&rt_stream,ai_service,chat_id,expected,stream_cancel,cx));
         }
     })
