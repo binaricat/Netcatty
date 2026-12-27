@@ -41,7 +41,11 @@ digest=$(sha256sum "$marker")
 verify_profile() { test "$(sha256sum "$marker")" = "$digest"; }
 verify_native() {
   installed_version
-  test "$(readlink -f /usr/bin/netcatty)" = /usr/lib/netcatty/netcatty-gpui
+  test "$(readlink -f /usr/bin/netcatty)" = /usr/lib/netcatty/netcatty
+  test -x /usr/lib/netcatty/netcatty
+  test ! -e /usr/lib/netcatty/netcatty-gpui
+  test "$(readlink /opt/Netcatty/netcatty)" = /usr/lib/netcatty/netcatty-legacy-relauncher
+  test "$(stat -c '%a' /usr/lib/netcatty/netcatty-legacy-relauncher)" = 755
   PATH="" /usr/bin/netcatty --check-bundled-assets
   verify_profile
 }
@@ -55,6 +59,10 @@ install_package "/tmp/electron.$format"
 verify_electron
 install_package "/tmp/native.$format"
 verify_native
+# Simulate exactly the obsolete owned launcher symlink from the previous
+# native preview; the next package must repair it even if the target is gone.
+rm -- /usr/bin/netcatty
+ln -s ../lib/netcatty/netcatty-gpui /usr/bin/netcatty
 install_package "/tmp/next.$format"
 verify_native
 if [ "$format" = rpm ]; then

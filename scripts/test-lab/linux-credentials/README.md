@@ -8,7 +8,7 @@
 
 主动降级使用 `bash scripts/test-lab/linux-credentials/run.sh "$DEB" "$CANDIDATE" candidate-downgrade "$APP_TEST"`。第四个参数是同版本 `--features ui-tests` 构建报告的应用测试程序。需要 `strace`。两版 deb 分别运行。脚本先由正式版建档，再用普通版 GPUI 导入，调用 Vault 保存接口并重开，最后通过普通版 `--export-electron-vault` 导出。模拟钥匙串不可用、未知集合、发布改名失败及强制中断，再次导出后冷开两次。
 
-直接启动旧版只会读升级前的资料。主动导出前退出两端，保留两份原目录，使用原账户和已解锁的 Netcatty 专属 GNOME 密钥环。普通版执行 `netcatty-gpui --export-electron-vault`，成功后用 `netcatty --user-data-dir="$HOME/Netcatty-Electron-Export"` 打开独立副本。不要将副本覆盖到原目录。已有目标拒绝覆盖。强制中断若只留下隐藏的 `.netcatty-export-*`，保留它并重新运行导出，不把它当成已发布资料。
+直接启动旧版只会读升级前的资料。主动导出前退出两端，保留两份原目录，使用原账户和已解锁的 Netcatty 专属 GNOME 密钥环。普通版执行 `netcatty --export-electron-vault`，成功后用 `netcatty --user-data-dir="$HOME/Netcatty-Electron-Export"` 打开独立副本。不要将副本覆盖到原目录。已有目标拒绝覆盖。强制中断若只留下隐藏的 `.netcatty-export-*`，保留它并重新运行导出，不把它当成已发布资料。
 
 范围仅为 Vault，不迁移应用设置、历史、云账户和会话。应用锁、未完成的初次导入、未知集合、无法验证的凭据或超出 Chromium 配额时阻断。成功也应保留 GPUI 原资料。普通回退不触发导出。
 

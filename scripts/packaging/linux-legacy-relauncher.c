@@ -27,7 +27,7 @@
 
 #define OLD "/opt/Netcatty/netcatty"
 #define HELPER "/usr/lib/netcatty/netcatty-legacy-relauncher"
-#define NATIVE "/usr/lib/netcatty/netcatty-gpui"
+#define NATIVE "/usr/lib/netcatty/netcatty"
 #define SYNC_FD 3
 #define WAIT_MS 30000
 

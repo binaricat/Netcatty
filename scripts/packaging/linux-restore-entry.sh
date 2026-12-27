@@ -4,7 +4,7 @@
 # Its DebUpdater also calls app.relaunch() with the old /opt executable path.
 # Restore only missing package entries; never overwrite another file or link.
 set -eu
-if [ ! -x /usr/lib/netcatty/netcatty-gpui ] || [ ! -x /usr/lib/netcatty/netcatty-legacy-relauncher ]; then
+if [ ! -x /usr/lib/netcatty/netcatty ] || [ ! -x /usr/lib/netcatty/netcatty-legacy-relauncher ]; then
     echo 'Netcatty: installed native executable is missing' >&2
     exit 1
 fi
@@ -32,7 +32,18 @@ trusted_dir() {
         [ "$((0$(stat -c '%a' "$directory") & 022))" -eq 0 ]
 }
 
-ensure_link /usr/bin/netcatty ../lib/netcatty/netcatty-gpui
+if ! trusted_dir /usr/bin; then
+    echo 'Netcatty: unsafe /usr/bin directory; cannot restore the launch entry' >&2
+    exit 1
+fi
+# Before the release filename was normalized, our preview hook created this
+# exact root-owned link. Upgrade it without following the old dangling target.
+if [ -L /usr/bin/netcatty ] &&
+   [ "$(stat -c '%u' /usr/bin/netcatty)" = 0 ] &&
+   [ "$(readlink /usr/bin/netcatty)" = ../lib/netcatty/netcatty-gpui ]; then
+    rm -- /usr/bin/netcatty
+fi
+ensure_link /usr/bin/netcatty ../lib/netcatty/netcatty
 # Do not follow or create entries under a user-controlled legacy directory.
 # Re-create only the removed Electron executable's name, not its libraries,
 # data or user profile. Keep the empty directory on removal rather than trying

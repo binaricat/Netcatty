@@ -27,7 +27,10 @@ base="dist/Netcatty-$version-linux"
 app=stage/AppDir
 mkdir -p "$app/usr/"{lib,bin,share/applications,share/icons/hicolor/512x512/apps}
 mv stage/Netcatty "$app/usr/lib/netcatty"
-ln -s ../lib/netcatty/netcatty-gpui "$app/usr/bin/netcatty"
+# Cargo and the shared staging tool retain their internal bin name. The
+# released Linux executable follows the existing Netcatty app identity.
+mv -- "$app/usr/lib/netcatty/netcatty-gpui" "$app/usr/lib/netcatty/netcatty"
+ln -s ../lib/netcatty/netcatty "$app/usr/bin/netcatty"
 ln -s usr/bin/netcatty "$app/AppRun"
 cp build/icons/512x512.png "$app/usr/share/icons/hicolor/512x512/apps/netcatty.png"
 ln -s usr/share/icons/hicolor/512x512/apps/netcatty.png "$app/netcatty.png"
@@ -59,6 +62,7 @@ rm "$app/usr/bin/netcatty"
 cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,relro,-z,now \
   scripts/packaging/linux-legacy-relauncher.c \
   -o "$app/usr/lib/netcatty/netcatty-legacy-relauncher"
+chmod 0755 "$app/usr/lib/netcatty/netcatty-legacy-relauncher"
 cat > "$tools/nfpm.yml" <<CONFIG
 name: netcatty
 arch: $goarch
@@ -106,7 +110,7 @@ for format in deb rpm archlinux; do
   "$tools/nfpm" package --config "$tools/nfpm.yml" --packager "$format" --target "$file"
 done
 dpkg-deb -x "$base-$goarch.deb" "$tools/probe"
-"$tools/probe/usr/lib/netcatty/netcatty-gpui" --check-bundled-assets
+"$tools/probe/usr/lib/netcatty/netcatty" --check-bundled-assets
 
 # Legacy Electron clients resolve these per-architecture channels. Generate
 # only after all package bytes are finalized; native signed feeds are separate.

@@ -9,8 +9,14 @@ case "${1:-}" in
     *) exit 0 ;;
 esac
 link=/usr/bin/netcatty
-if [ -L "$link" ] && [ "$(readlink "$link")" = ../lib/netcatty/netcatty-gpui ]; then
-    rm -- "$link"
+if [ -d /usr/bin ] && [ ! -L /usr/bin ] &&
+   [ "$(stat -c '%u' /usr/bin)" = 0 ] &&
+   [ "$((0$(stat -c '%a' /usr/bin) & 022))" -eq 0 ] &&
+   [ -L "$link" ] && [ "$(stat -c '%u' "$link")" = 0 ]; then
+    case "$(readlink "$link")" in
+        ../lib/netcatty/netcatty|../lib/netcatty/netcatty-gpui)
+            rm -- "$link" ;;
+    esac
 fi
 
 # During rollback the incoming Electron package owns this path. Remove only
