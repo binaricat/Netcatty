@@ -25,6 +25,7 @@ jobs:
           - system: aarch64-linux
             runner: ubuntu-24.04-arm
     env:
+      NIX_REMOTE: daemon
       NIX_CONFIG: |
         experimental-features = nix-command flakes
     steps:
@@ -39,7 +40,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y nix-bin nix-setup-systemd xvfb xauth xdotool dbus-x11 mesa-vulkan-drivers
-          sudo systemctl start nix-daemon.socket
+          # Some runner images cannot start the package's systemd socket.
+          # A disposable CI VM can run the same Nix daemon directly instead.
+          if ! nix store ping --store daemon; then
+            sudo nix-daemon >"$RUNNER_TEMP/netcatty-nix-daemon.log" 2>&1 &
+            for attempt in $(seq 1 20); do
+              if nix store ping --store daemon; then break; fi
+              sleep 1
+            done
+          fi
+          nix store ping --store daemon || { cat "$RUNNER_TEMP/netcatty-nix-daemon.log"; exit 1; }
           nix --version
       - name: Build and run the packaged program
         run: |
