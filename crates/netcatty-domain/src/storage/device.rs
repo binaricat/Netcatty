@@ -255,10 +255,20 @@ impl ProfileSecrets {
     fn device(&self) -> Result<&Device, DomainError> {
         self.device.as_deref().ok_or_else(unavailable)
     }
+    fn context(namespace: &str, key: &str) -> String {
+        format!("secret/{namespace}/{key}")
+    }
+    pub(super) fn slot_path(root: &Path, namespace: &str, key: &str) -> PathBuf {
+        let name = format!("{:x}", Sha256::digest(Self::context(namespace, key).as_bytes()));
+        root.join("credentials").join(name)
+    }
     fn location(&self, key: &str) -> Result<(PathBuf, String), DomainError> {
-        let context = format!("secret/{}/{key}", self.namespace);
-        let name = format!("{:x}", Sha256::digest(context.as_bytes()));
-        Ok((self.device()?.root.join("credentials").join(name), context))
+        Ok((Self::slot_path(&self.device()?.root, self.namespace, key), Self::context(self.namespace, key)))
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) fn stage_value(&self, key: &str, value: &str) -> Result<String, DomainError> {
+        let (_, aad) = self.location(key)?;
+        self.device()?.seal(&aad, value.as_bytes())
     }
 }
 impl SecretStore for ProfileSecrets {

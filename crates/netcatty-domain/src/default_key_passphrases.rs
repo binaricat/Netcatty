@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+pub const SECRET_SLOT: &str = "ssh:default-key-passphrases";
+pub(crate) const ELECTRON_STORAGE_KEY: &str = "netcatty_default_key_passphrases_v1";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefaultKeyPassphraseFile {
     #[serde(default)]

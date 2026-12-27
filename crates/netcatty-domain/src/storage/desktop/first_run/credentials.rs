@@ -1,5 +1,5 @@
 use super::*;
-use crate::models::{HostAuthMethod, IdentityAuthMethod, KeySource};
+use crate::models::{HostAuthMethod, IdentityAuthMethod, KeyCategory, KeySource};
 use std::collections::HashSet;
 use zeroize::Zeroizing;
 
@@ -9,13 +9,23 @@ pub(super) fn open_backup(root: &Path, blob: &[u8]) -> Result<Zeroizing<String>,
 }
 
 pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
+    validate_checked(payload, false)
+}
+
+pub(super) fn validate_same_profile(payload: &SyncPayload) -> Result<(), DomainError> {
+    validate_checked(payload, true)
+}
+
+fn validate_checked(payload: &SyncPayload, same_profile: bool) -> Result<(), DomainError> {
     let mut keys = HashSet::new();
     for key in &payload.keys {
         if key.id.trim().is_empty()
             || !keys.insert(key.id.as_str())
             || !key.extras.is_empty()
-            || key.source == KeySource::Reference
-            || key.private_key.is_empty()
+            || if key.source == KeySource::Reference {
+                !same_profile || key.category != KeyCategory::Key || !key.private_key.is_empty()
+                    || !key.file_path.as_deref().is_some_and(address_book::valid_reference_path)
+            } else { key.private_key.is_empty() }
         {
             return Err(invalid());
         }
@@ -39,6 +49,7 @@ pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
             &h.identity_id,
             &h.telnet_identity_id,
             &h.identity_file_id,
+            &h.identity_file_paths,
             h.auth_method,
         )
     });
@@ -47,10 +58,11 @@ pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
             &g.identity_id,
             &g.telnet_identity_id,
             &g.identity_file_id,
+            &g.identity_file_paths,
             g.auth_method,
         )
     });
-    for (identity, telnet, key, method) in hosts.chain(groups) {
+    for (identity, telnet, key, paths, method) in hosts.chain(groups) {
         if [identity, telnet].into_iter().any(|v| {
             v.as_deref()
                 .is_some_and(|id| !id.is_empty() && !identities.contains(id))
@@ -61,12 +73,41 @@ pub(super) fn validate(payload: &SyncPayload) -> Result<(), DomainError> {
                 method,
                 Some(HostAuthMethod::Key | HostAuthMethod::Certificate)
             ) && key.as_deref().unwrap_or_default().is_empty()
-                && identity.as_deref().unwrap_or_default().is_empty())
+                && identity.as_deref().unwrap_or_default().is_empty()
+                && !(same_profile && method == Some(HostAuthMethod::Key)
+                    && paths.as_ref().is_some_and(|v| !v.is_empty()
+                        && v.iter().all(|p| address_book::valid_reference_path(p)))))
         {
             return Err(invalid());
         }
     }
     Ok(())
+}
+
+// The Electron file-passphrase map is device-local, not part of its sync payload.
+// Decode all entries before publishing; never import an unreadable map partially.
+pub(super) fn open_file_passphrases(
+    root: &Path, raw: Option<&str>, protected: bool,
+) -> Result<Option<Zeroizing<String>>, DomainError> {
+    let Some(raw) = raw else { return Ok(None) };
+    let rows: BTreeMap<String, String> = serde_json::from_str(raw).map_err(|_| invalid())?;
+    if rows.is_empty() { return Ok(None); }
+    if !protected { return Err(invalid()); }
+    let mut source = None;
+    let mut file = crate::default_key_passphrases::DefaultKeyPassphraseFile::default();
+    for (path, text) in rows {
+        if !address_book::valid_reference_path(&path) { return Err(invalid()); }
+        let value = if text.is_empty() { String::new() } else {
+            let blob = BASE64.decode(text.strip_prefix("enc:v1:").ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+            if source.is_none() { source = Some(load(root)?); }
+            let value = decrypt(source.as_ref().ok_or_else(invalid)?, &blob)?;
+            if value.is_empty() || value.starts_with("enc:") { return Err(invalid()); }
+            value
+        };
+        file.entries.insert(path, value);
+    }
+    serde_json::to_string(&file).map(Zeroizing::new).map(Some).map_err(|_| invalid())
 }
 
 const COLLECTIONS: [&str; 5] = ["hosts", "groupConfigs", "keys", "identities", "proxyProfiles"];

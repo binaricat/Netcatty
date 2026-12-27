@@ -7,7 +7,7 @@ use super::*;
 use netcatty_domain::default_key_passphrases::DefaultKeyPassphraseFile;
 use sha2::{Digest, Sha256};
 
-pub(super) const DEFAULT_KEY_PASSPHRASES: &str = "ssh:default-key-passphrases";
+pub(super) const DEFAULT_KEY_PASSPHRASES: &str = netcatty_domain::default_key_passphrases::SECRET_SLOT;
 
 fn home_dir() -> Option<String> {
     dirs::home_dir().map(|path| path.to_string_lossy().into_owned())

@@ -47,7 +47,11 @@ fn desktop_options(value: &Value, rdp: bool) -> bool {
 
 // Host and GroupConfig preserve unknown fields via serde(flatten). Only
 // explicitly reviewed settings may cross this device-storage boundary.
-fn portable(record: &Value, group: bool, proxies: &HashSet<&str>) -> bool {
+pub(super) fn valid_reference_path(path: &str) -> bool {
+    !path.trim().is_empty() && !path.contains(['\0', '\r', '\n'])
+}
+
+fn portable(record: &Value, group: bool, proxies: &HashSet<&str>, same_profile: bool) -> bool {
     record.as_object().is_some_and(|fields| {
         fields.iter().all(|(name, v)| {
             if v.is_null() {
@@ -78,6 +82,8 @@ fn portable(record: &Value, group: bool, proxies: &HashSet<&str>) -> bool {
                 ),
                 "authMethod" => matches!(v.as_str(), Some("auto" | "password" | "key" | "certificate")),
                 "identityId" | "telnetIdentityId" | "identityFileId" => v.is_string(),
+                "identityFilePaths" => same_profile && v.as_array().is_some_and(|paths|
+                    paths.iter().all(|p| p.as_str().is_some_and(valid_reference_path))),
                 "agentForwarding" | "x11Forwarding" | "legacyAlgorithms" | "skipEcdsaHostKey" => {
                     v == false
                 }
@@ -147,6 +153,23 @@ pub(super) fn transfer(
     profiles: Vec<Value>,
     global_proxy: Option<&str>,
 ) -> DesktopImport {
+    transfer_checked(payload, hosts, configs, groups, profiles, global_proxy, false)
+}
+
+// First-run migration stays on the original device/account. File references
+// are preserved as strings, never opened or executed during the import.
+#[cfg(any(target_os = "linux", windows, test))]
+pub(super) fn transfer_same_profile(
+    payload: &mut SyncPayload, hosts: Vec<Value>, configs: Vec<Value>, groups: Vec<String>,
+    profiles: Vec<Value>, global_proxy: Option<&str>,
+) -> DesktopImport {
+    transfer_checked(payload, hosts, configs, groups, profiles, global_proxy, true)
+}
+
+fn transfer_checked(
+    payload: &mut SyncPayload, hosts: Vec<Value>, configs: Vec<Value>, groups: Vec<String>,
+    profiles: Vec<Value>, global_proxy: Option<&str>, same_profile: bool,
+) -> DesktopImport {
     let profile_count = profiles.len();
     payload.proxy_profiles = routes::profiles(profiles);
     let proxies = payload
@@ -165,7 +188,7 @@ pub(super) fn transfer(
             continue;
         };
         let key = normalize_group_path(path);
-        if !canonical(path) || !seen.insert(key.clone()) || !portable(&item, true, &proxies) {
+        if !canonical(path) || !seen.insert(key.clone()) || !portable(&item, true, &proxies, same_profile) {
             blocked.insert(key);
             continue;
         }
@@ -195,7 +218,7 @@ pub(super) fn transfer(
     let duplicates = routes::duplicates(&hosts);
     let mut imported = Vec::new();
     for mut item in hosts {
-        if !portable(&item, false, &proxies) {
+        if !portable(&item, false, &proxies, same_profile) {
             continue;
         }
         let serial = item["protocol"] == "serial";

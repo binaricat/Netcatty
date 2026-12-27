@@ -613,3 +613,14 @@ fn json_only_bookmarks_are_host_scoped_and_imported_once() {
     assert_eq!(fs::read_to_string(file).unwrap(), original);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn same_profile_import_allows_local_key_reference_not_portable_backup() {
+    let mut payload = SyncPayload::default();
+    payload.keys.push(serde_json::from_value(json!({"id":"k", "label":"fixture", "type":"ED25519", "privateKey":"", "filePath":"~/.ssh/fixture key", "source":"reference", "category":"key", "created":1})).unwrap());
+    payload.hosts.push(serde_json::from_value(json!({"id":"h", "hostname":"fixture.invalid", "label":"fixture", "authMethod":"key", "identityFileId":"k", "identityFilePaths":["~/.ssh/fixture key"]})).unwrap());
+    assert!(credentials::validate(&payload).is_err());
+    credentials::validate_same_profile(&payload).unwrap();
+    payload.keys[0].file_path = Some("bad\npath".into());
+    assert!(credentials::validate_same_profile(&payload).is_err());
+}

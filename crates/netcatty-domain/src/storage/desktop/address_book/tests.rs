@@ -235,3 +235,14 @@ fn totp_field_requires_encrypted_or_cleared_uri_and_host_scope() {
     assert_eq!(data.hosts[0].id, "enc");
     assert_eq!(data.hosts[0].totp.as_ref().unwrap().uri, "enc:v1:YWJj");
 }
+
+#[test]
+fn local_file_references_only_cross_same_profile_import() {
+    let row = host("ref", json!({"authMethod":"key","identityFileId":"ref-key","identityFilePaths":["~/.ssh/fixture key"]}));
+    let mut data = SyncPayload::default();
+    assert_eq!(transfer(&mut data, vec![row.clone()], vec![], vec![], vec![], None).skipped_hosts, 1);
+    assert_eq!(transfer_same_profile(&mut data, vec![row], vec![], vec![], vec![], None).imported_hosts, 1);
+    assert_eq!(data.hosts[0].identity_file_paths.as_ref().unwrap(), &["~/.ssh/fixture key"]);
+    let bad = host("bad", json!({"identityFilePaths":["fixture\ninvalid"]}));
+    assert_eq!(transfer_same_profile(&mut data, vec![bad], vec![], vec![], vec![], None).skipped_hosts, 1);
+}

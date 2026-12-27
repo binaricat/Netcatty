@@ -233,7 +233,7 @@ impl FileVaultStore {
                 {
                     return Err(invalid());
                 }
-                self.publish_import(root, doc, Box::default(), authorization.as_ref(), standalone)?;
+                self.publish_import(root, doc, Box::default(), None, authorization.as_ref(), standalone)?;
                 return Ok(Some(DesktopImport::default()));
             }
             if let Some(snapshot) = browser::standalone(root, &self.root_dir, initial())? {
@@ -302,7 +302,7 @@ impl FileVaultStore {
             .map(|v| v.as_str().map(str::to_owned).ok_or_else(invalid))
             .collect::<Result<Vec<_>, _>>()?;
         let group_count = groups.len();
-        let mut report = address_book::transfer(
+        let mut report = address_book::transfer_same_profile(
             &mut snapshot.payload,
             records("netcatty_hosts_v1")?,
             records("netcatty_group_configs_v1")?,
@@ -316,7 +316,7 @@ impl FileVaultStore {
             return Err(invalid());
         }
         terminal::seed_host_preferences(&data.db, &snapshot.payload.hosts, &mut envelope)?;
-        credentials::validate(&snapshot.payload)?;
+        credentials::validate_same_profile(&snapshot.payload)?;
         report.skipped_forwards = address_book::forwards::transfer(
             &mut snapshot.payload,
             records("netcatty_port_forwarding_v1")?,
@@ -329,7 +329,8 @@ impl FileVaultStore {
             return Ok(None);
         }
         let doc = serde_json::to_value(snapshot).map_err(|_| invalid())?;
-        self.publish_import(root, doc, envelope, authorization.as_ref(), authorized)?;
+        let path_secrets = data.db.read(crate::default_key_passphrases::ELECTRON_STORAGE_KEY)?;
+        self.publish_import(root, doc, envelope, path_secrets, authorization.as_ref(), authorized)?;
         Ok(Some(report))
     }
 
@@ -338,6 +339,7 @@ impl FileVaultStore {
         root: &Path,
         mut doc: Value,
         mut envelope: Box<SettingsDiskEnvelope>,
+        path_secrets: Option<String>,
         authorization: Option<&(&Value, crate::crypto::AppLockVerifier)>,
         authorized: impl FnOnce() -> Result<bool, DomainError>,
     ) -> Result<(), DomainError> {
@@ -357,22 +359,32 @@ impl FileVaultStore {
         let id = Uuid::new_v4();
         let staged = self.root_dir.join(format!(".electron-{id}"));
         let staged_settings = staged.with_extension("settings");
+        let staged_passphrases = staged.with_extension("file-passphrases");
         let prepared = (|| {
             credentials::open(root, &mut doc, self.device.is_some())?;
+            let passphrases = credentials::open_file_passphrases(root, path_secrets.as_deref(), self.device.is_some())?
+                .map(|plain| {
+                    let device = self.device.as_ref().ok_or_else(invalid)?;
+                    let target = ProfileSecrets::slot_path(&self.root_dir, "vault", crate::default_key_passphrases::SECRET_SLOT);
+                    if !matches!(target.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) { return Err(invalid()); }
+                    ProfileSecrets::new(device.clone(), "vault").stage_value(crate::default_key_passphrases::SECRET_SLOT, &plain)
+                }).transpose()?;
             let vault = self.native_bytes(doc)?;
             let prefs = serde_json::to_vec_pretty(&settings).map_err(|_| invalid())?;
             #[cfg(all(test, windows))]
             tests::kill::pause("before");
             Self::write_atomic(&staged, &vault)?;
             Self::write_atomic(&staged_settings, &prefs)?;
+            if let Some(value) = &passphrases { Self::write_atomic(&staged_passphrases, value.as_bytes())?; }
             if !authorized()? {
                 return Err(invalid());
             }
-            self.record_import_pair(id, &vault, &prefs)
+            self.record_import_with_file_passphrases(id, &vault, &prefs, passphrases.as_deref().map(str::as_bytes))
         })();
         if let Err(error) = prepared {
             let _ = fs::remove_file(staged);
             let _ = fs::remove_file(staged_settings);
+            let _ = fs::remove_file(staged_passphrases);
             return Err(error);
         }
         // From here the receipt owns the staged files, including on error.

@@ -1,14 +1,12 @@
 //! Bridge existing runtime secret slots to fields on the same Electron records.
 //! A host edit stages ciphertext in memory; committing the vault publishes it.
 use super::*;
-use crate::default_key_passphrases::DefaultKeyPassphraseFile;
+use crate::default_key_passphrases::{DefaultKeyPassphraseFile, SECRET_SLOT as FILE_PASSPHRASES_SLOT, ELECTRON_STORAGE_KEY as FILE_PASSPHRASES_STORAGE};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) type Slots = BTreeMap<String, String>;
 
-const FILE_PASSPHRASES_SLOT: &str = "ssh:default-key-passphrases";
-const FILE_PASSPHRASES_STORAGE: &str = "netcatty_default_key_passphrases_v1";
 
 fn slot_name(kind: &str, id: &str) -> String {
     match kind {
