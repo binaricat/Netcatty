@@ -15,10 +15,13 @@ is not an artifact or a replacement for those checks.
 - The cache is saved after successful compilation, before packaging, so a
   later installer/signing failure does not waste the compilation work.
   Signed packages, `dist/`, signing credentials and user data are excluded.
-- Cache writes are restricted to trusted long-lived refs (`main`, manual
-  builds on the migration branch, and that migration PR's isolated merge
-  ref). Temporary refs and other PRs may restore an accessible cache but
-  cannot fill the repository quota with copies of all five architectures.
+- Large native cache writes are restricted to trusted long-lived refs
+  (`main` and manual builds on the migration branch). All PR merge refs and
+  temporary refs may restore an accessible cache but cannot fill the quota
+  with copies of all five architectures. The active migration PR may still
+  write its small, separately verified recording-tools cache. This matters
+  before the native build lands on main: duplicate PR Rust caches had
+  already evicted warm Linux and Windows packaging-ref entries.
   GitHub does not share cache entries between sibling refs, so dispatch
   repeated package experiments on the same long-lived branch where possible.
   Once the GPUI workflow reaches the default branch, PRs can restore its

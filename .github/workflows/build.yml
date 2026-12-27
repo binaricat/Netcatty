@@ -102,10 +102,13 @@ jobs:
       RUST_TOOLCHAIN: '1.100.1'
       NATIVE_SUCCESSOR_LAB_SOURCE: ${{ inputs.native_successor_lab_source || false }}
       SIGNED_ZIP_ONLY_TEST: ${{ inputs.signed_zip_only_test || false }}
-      # Avoid filling the repository quota with copies from throwaway refs.
-      # PR merge-ref caches are fenced by GitHub; only the active GPUI
-      # migration PR may write its own temporary cache before GPUI reaches main.
-      WRITE_BUILD_CACHE: ${{ !inputs.lab_successor && !inputs.native_successor_lab_source && github.repository == 'binaricat/Netcatty' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'migration/gpui-desktop')) }}
+      # Native build archives are large (~1–1.5 GiB per architecture). PR
+      # merge-ref caches are isolated and duplicate the real packaging cache;
+      # cache only trusted long-lived refs to avoid evicting their warm entries.
+      WRITE_BUILD_CACHE: ${{ !inputs.lab_successor && !inputs.native_successor_lab_source && github.repository == 'binaricat/Netcatty' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop'))) }}
+      # Small separately verified recording tools may still be cached by the
+      # migration PR; the large Rust compilation output may not.
+      WRITE_MEDIA_CACHE: ${{ !inputs.lab_successor && !inputs.native_successor_lab_source && github.repository == 'binaricat/Netcatty' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gpui-desktop')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'migration/gpui-desktop')) }}
     defaults:
       run:
         shell: bash
@@ -153,7 +156,7 @@ jobs:
       - if: failure()
         run: tail -n 30 target/media-tools/*/*.log || true
       - name: Save verified recording tools cache on long-lived refs
-        if: success() && env.WRITE_BUILD_CACHE == 'true' && steps.media.outputs.cache-hit != 'true'
+        if: success() && env.WRITE_MEDIA_CACHE == 'true' && steps.media.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
         with:
           path: |
