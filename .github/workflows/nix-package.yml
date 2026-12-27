@@ -54,6 +54,14 @@ jobs:
           test -x result/bin/netcatty
           grep -E '^Exec=netcatty( |$)' result/share/applications/netcatty.desktop
           result/bin/netcatty --check-bundled-assets
+          # Non-NixOS CI does not have the NixOS /run/opengl-driver closure.
+          # Provide the pinned nixpkgs Mesa software ICD as the test display's
+          # graphics driver; don't alter the application's production FHS wrapper.
+          mesa="$(nix build --no-link --print-out-paths --impure --expr 'let f = builtins.getFlake (toString ./.); in f.inputs.nixpkgs.legacyPackages.${builtins.currentSystem}.mesa')"
+          icd="$(find "$mesa/share/vulkan/icd.d" -type f -name '*lvp*json' -print -quit)"
+          test -n "$icd"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
       - name: Start installed application on an isolated display
         run: |
           profile="$(mktemp -d)"
@@ -66,6 +74,7 @@ jobs:
             export XDG_DATA_HOME="$NETCATTY_SMOKE_PROFILE/data"
             export XDG_CACHE_HOME="$NETCATTY_SMOKE_PROFILE/cache"
             export XDG_RUNTIME_DIR="$NETCATTY_SMOKE_PROFILE/runtime"
+            export RUST_BACKTRACE=1
             result/bin/netcatty >"$NETCATTY_SMOKE_PROFILE/netcatty.log" 2>&1 &
             pid=$!
             trap "kill $pid 2>/dev/null || true; cat \"$NETCATTY_SMOKE_PROFILE/netcatty.log\"" EXIT
