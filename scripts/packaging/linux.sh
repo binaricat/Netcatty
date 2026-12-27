@@ -53,6 +53,12 @@ chmod +x "$image"
 # not owned by the payload. On downgrade, older RPM versions recreate an
 # alternatives-managed link before the native payload is removed.
 rm "$app/usr/bin/netcatty"
+# Electron's distribution updater launches its old image a second time as a
+# relauncher helper. This fixed-path compatibility relay is only needed for
+# distribution packages, not AppImage's independent replacement mechanism.
+cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,relro,-z,now \
+  scripts/packaging/linux-legacy-relauncher.c \
+  -o "$app/usr/lib/netcatty/netcatty-legacy-relauncher"
 cat > "$tools/nfpm.yml" <<CONFIG
 name: netcatty
 arch: $goarch

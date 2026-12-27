@@ -22,7 +22,9 @@ if [ -d /opt ] && [ ! -L /opt ] && [ "$(stat -c '%u' /opt)" = 0 ] &&
    [ -d "$legacy" ] && [ ! -L "$legacy" ] &&
    [ "$(stat -c '%u' "$legacy")" = 0 ] &&
    [ "$((0$(stat -c '%a' "$legacy") & 022))" -eq 0 ] &&
-   [ -L "$legacy/netcatty" ] &&
-   [ "$(readlink "$legacy/netcatty")" = /usr/lib/netcatty/netcatty-gpui ]; then
-    rm -- "$legacy/netcatty"
+   [ -L "$legacy/netcatty" ] && [ "$(stat -c '%u' "$legacy/netcatty")" = 0 ]; then
+    case "$(readlink "$legacy/netcatty")" in
+        /usr/lib/netcatty/netcatty-legacy-relauncher|/usr/lib/netcatty/netcatty-gpui)
+            rm -- "$legacy/netcatty" ;;
+    esac
 fi

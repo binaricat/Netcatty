@@ -4,7 +4,7 @@
 # Its DebUpdater also calls app.relaunch() with the old /opt executable path.
 # Restore only missing package entries; never overwrite another file or link.
 set -eu
-if [ ! -x /usr/lib/netcatty/netcatty-gpui ]; then
+if [ ! -x /usr/lib/netcatty/netcatty-gpui ] || [ ! -x /usr/lib/netcatty/netcatty-legacy-relauncher ]; then
     echo 'Netcatty: installed native executable is missing' >&2
     exit 1
 fi
@@ -53,4 +53,11 @@ if ! trusted_dir "$legacy"; then
     echo 'Netcatty: unsafe /opt/Netcatty directory; cannot restore the legacy restart entry' >&2
     exit 1
 fi
-ensure_link "$legacy/netcatty" /usr/lib/netcatty/netcatty-gpui
+# A previous native preview used the same owned entry but pointed it directly
+# at GPUI. Only replace that exact known root-owned symlink, not other targets.
+if [ -L "$legacy/netcatty" ] &&
+   [ "$(stat -c '%u' "$legacy/netcatty")" = 0 ] &&
+   [ "$(readlink "$legacy/netcatty")" = /usr/lib/netcatty/netcatty-gpui ]; then
+    rm -- "$legacy/netcatty"
+fi
+ensure_link "$legacy/netcatty" /usr/lib/netcatty/netcatty-legacy-relauncher
