@@ -370,6 +370,13 @@ test('explicit provider effort exposes controls for a custom OpenAI model', () =
     cattyReasoningLevelsForSelection(provider, 'relay-model'),
     ['low', 'medium', 'high', 'xhigh', 'max'],
   );
+  // A built-in provider pointed at a local/relay endpoint gets the same escape hatch.
+  const local = { providerId: 'qwen' as const, style: 'openai' as const, baseURL: 'http://127.0.0.1:8080/v1', advancedParams: { reasoningEffort: 'high' } };
+  assert.deepEqual(
+    cattyReasoningLevelsForSelection(local, 'qwen4'),
+    ['low', 'medium', 'high', 'xhigh', 'max'],
+  );
+  assert.deepEqual(cattyReasoningLevelsForSelection({ ...local, baseURL: undefined }, 'qwen4'), []);
   assert.deepEqual(cattyReasoningLevelsForSelection({ ...provider, advancedParams: {} }, 'relay-model'), []);
 });
 
