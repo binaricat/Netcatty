@@ -78,6 +78,12 @@ mod polling_tests {
             } else {
                 String::new()
             };
+            // A slow first two samples must still yield two distinct requests
+            // five seconds apart. Reusing the first result for another tick
+            // leaves CPU pending and doubles the refresh interval.
+            if toolbar && self.requests <= 2 {
+                tokio::time::sleep(Duration::from_millis(3200)).await;
+            }
             s.channel_success(id)?;
             if toolbar && matches!(self.requests, 3 | 4) {
                 self.delayed.push((id, output));
@@ -182,7 +188,9 @@ mod polling_tests {
         until(&mut ui, "second toolbar sample", |ui| {
             sample(ui).is_some_and(|st| st.uptime_secs >= 2)
         });
-        assert!((4..9).contains(&start.elapsed().as_secs()));
+        let interval = start.elapsed();
+        eprintln!("SSH toolbar sample interval: {interval:?}");
+        assert!((Duration::from_secs(4)..Duration::from_secs(8)).contains(&interval));
         let second = sample(&mut ui).unwrap();
         assert!(!second.cpu_pending);
         assert!(second.last_updated_ms > first.last_updated_ms);

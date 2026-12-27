@@ -6,6 +6,21 @@ mod tests {
     use netcatty_terminal::TerminalEngine;
 
     #[tokio::test]
+    async fn visible_toolbar_resumes_after_remount_without_a_show_event() {
+        let adapter = LiveTerminalAdapter::new(TokioHandle::current());
+        adapter.set_server_stats_interval(Some(5));
+        adapter.set_server_stats_visibility(false);
+        adapter.set_server_stats_interval(None);
+        assert!(adapter.stats_control().borrow().hidden);
+        adapter.set_server_stats_interval(Some(5));
+        let mut rx = adapter.stats_control().subscribe();
+        assert!(!rx.borrow().hidden);
+        assert_eq!(rx.borrow_and_update().interval_secs, Some(5));
+        adapter.set_server_stats_interval(Some(5));
+        assert!(!rx.has_changed().unwrap(), "rendering must not restart the timer");
+    }
+
+    #[tokio::test]
     async fn script_output_matches_decoded_terminal_across_multibyte_and_escape_splits() {
         let rt = tokio::runtime::Handle::current();
         let recording = AttemptSessionLog::new(rt.clone(), 1);

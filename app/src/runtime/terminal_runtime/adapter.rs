@@ -348,8 +348,14 @@ impl TerminalByteSink for LiveTerminalAdapter {
             return;
         }
         self.stats_control().send_if_modified(|current| {
-            if current.interval_secs == seconds {
+            // Only a visible toolbar requests an interval. After a remount the
+            // new view may never have received the old window's show event.
+            let resume = seconds.is_some() && current.hidden;
+            if current.interval_secs == seconds && !resume {
                 return false;
+            }
+            if resume {
+                current.hidden = false;
             }
             current.interval_secs = seconds;
             true

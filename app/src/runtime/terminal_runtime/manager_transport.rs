@@ -522,7 +522,7 @@ impl TerminalSessionManager {
                     tokio::select! {
                         biased;
                         _ = cancel_stats.cancelled() => {}
-                        _ = poll_toolbar_stats(&ssh, &sid_stats, stats_control, &ui_tx_stats) => {}
+                        _ = poll_toolbar_stats(&ssh, stats_control, &ui_tx_stats) => {}
                     }
                 });
             }
@@ -693,10 +693,7 @@ impl TerminalSessionManager {
 
 #[path = "server_stats_poll.rs"]
 pub(crate) mod server_stats_poll;
-pub(crate) use server_stats_poll::{
-    poll_toolbar_stats, ServerStatsControl, SharedServerStatsCache,
-    SERVER_STATS_INITIAL_WARMUP_MS,
-};
+pub(crate) use server_stats_poll::{poll_toolbar_stats, ServerStatsControl};
 
 /// Wait for this connection's login, then keep listening while its startup input is delayed.
 async fn forward_login_startup(
@@ -919,17 +916,3 @@ pub(super) async fn forward_transport_event_with_prompt_ctx(
 pub(super) fn now_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
-
-#[cfg(test)]
-#[::core::prelude::v1::test]
-fn server_stats_warmup_and_shared_cache_dedup_within_ttl() {
-    assert_eq!(SERVER_STATS_INITIAL_WARMUP_MS, 2000);
-    let cache = SharedServerStatsCache::new();
-    let sample = netcatty_terminal::backend::ServerStats { cpu_percent: 42.5, ..Default::default() };
-    cache.store("ssh-sess-1".into(), sample);
-    assert_eq!(cache.get_fresh("ssh-sess-1", Duration::from_secs(2)).map(|s| s.cpu_percent), Some(42.5));
-    assert!(cache.get_fresh("ssh-sess-1", Duration::ZERO).is_none());
-    assert!(cache.get_fresh("ssh-sess-other", Duration::from_secs(2)).is_none());
-}
-
-

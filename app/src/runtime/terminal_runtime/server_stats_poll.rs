@@ -9,7 +9,6 @@
 //! - `10e2-098`: Pauses polling when window is hidden while preserving cached `stats` (no empty
 //!   flash), and triggers an immediate `0ms` catch-up probe when visible again.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
@@ -32,37 +31,6 @@ pub(crate) struct ServerStatsControl {
     pub interval_secs: Option<u32>,
     pub hidden: bool,
     pub manual_refresh_seq: u64,
-}
-
-/// Shared TTL cache deduplicating SSH server stats probes between the terminal toolbar
-/// stats strip and System Manager Overview (`10e2-094`).
-pub(crate) struct SharedServerStatsCache {
-    entries: parking_lot::Mutex<HashMap<String, (std::time::Instant, ServerStats)>>,
-}
-
-impl SharedServerStatsCache {
-    pub(crate) fn new() -> Self {
-        Self {
-            entries: parking_lot::Mutex::new(HashMap::new()),
-        }
-    }
-
-    pub(crate) fn global() -> &'static Self {
-        static CACHE: std::sync::OnceLock<SharedServerStatsCache> = std::sync::OnceLock::new();
-        CACHE.get_or_init(Self::new)
-    }
-
-    pub(crate) fn get_fresh(&self, key: &str, max_age: Duration) -> Option<ServerStats> {
-        let guard = self.entries.lock();
-        let (ts, stats) = guard.get(key)?;
-        (ts.elapsed() <= max_age).then(|| stats.clone())
-    }
-
-    pub(crate) fn store(&self, key: String, stats: ServerStats) {
-        self.entries
-            .lock()
-            .insert(key, (std::time::Instant::now(), stats));
-    }
 }
 
 /// Result of recording a probe failure against `ServerStatsPollState`.
@@ -447,27 +415,20 @@ pub(crate) async fn poll_stats_with_fetcher<F, Fut>(
     }
 }
 
-/// Live SSH toolbar server stats poller with 2s warmup, shared TTL dedup, 3-failure / 30s
+/// Live SSH toolbar server stats poller with 2s warmup, 3-failure / 30s
 /// auto-recovery backoff, generation invalidation, and hidden-window pause + 0ms catch-up.
 pub(crate) async fn poll_toolbar_stats(
     ssh: &SshTransport,
-    session_id: &str,
     control: tokio::sync::watch::Receiver<ServerStatsControl>,
     ui: &async_channel::Sender<TerminalByteEvent>,
 ) {
     let previous = std::sync::Arc::new(tokio::sync::Mutex::new(NetCpuSample::default()));
-    let cache_key = session_id.to_string();
-    poll_stats_with_fetcher(control, ui, ServerStatsTiming::default(), |seconds, force| {
-        let ttl = Duration::from_secs(u64::from(seconds).min(2));
-        let cached = (!force)
-            .then(|| SharedServerStatsCache::global().get_fresh(&cache_key, ttl))
-            .flatten();
-        let cache_key_ref = cache_key.clone();
+    // The transport already joins in-flight requests. A completed sample
+    // belongs to one poll only: a slow reply can land just before the next
+    // deadline, and session ids can be reused after reconnecting.
+    poll_stats_with_fetcher(control, ui, ServerStatsTiming::default(), |_, _| {
         let prev = std::sync::Arc::clone(&previous);
         async move {
-            if let Some(hit) = cached {
-                return StatsProbeOutcome::Sample(hit);
-            }
             let mut guard = prev.lock().await;
             let baseline = guard.cpu_total;
             match ssh.collect_server_stats(Some(&mut *guard)).await {
@@ -478,7 +439,6 @@ pub(crate) async fn poll_toolbar_stats(
                     let mut stats = map_server_stats(sample);
                     stats.last_updated_ms = Some(now_millis() as u64);
                     stats.cpu_pending = pending;
-                    SharedServerStatsCache::global().store(cache_key_ref, stats.clone());
                     StatsProbeOutcome::Sample(stats)
                 }
                 Err(TransportError::Unsupported(_)) => StatsProbeOutcome::Unsupported,
