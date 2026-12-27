@@ -227,7 +227,7 @@ impl LiveAiPanelRuntime {
     }
 
     pub(super) fn title_from_messages(messages: &[LiveChatMessage]) -> String {
-        let Some(first) = messages.iter().find(|message| message.role == AiMessageRole::User) else {
+        let Some(first) = messages.iter().find(|message| message.role == AiMessageRole::User && !message.catty_input_rejected) else {
             return "New Chat".into();
         };
         let value = if first.content.trim().is_empty() {
