@@ -1059,7 +1059,9 @@ async fn isolated_sftp_drop_checks_privilege_on_the_remote_machine() {
     if password_required {
         let wrong = RusshSftpSession::open_elevated(conn.clone(), encoding, Some("incorrect".to_owned().into())).await;
         assert!(wrong.is_err(), "the remote sudo command must reject a wrong password");
+        assert!(plain.stat("/home/testuser").await.is_ok(), "the failed sudo channel must not disconnect normal SFTP");
         assert!(RusshSftpSession::open_elevated(conn.clone(), encoding, None).await.is_err());
+        assert!(plain.stat("/home/testuser").await.is_ok(), "missing sudo password must not disconnect normal SFTP");
     }
     let elevated = RusshSftpSession::open_elevated(conn.clone(), encoding, password_required.then(|| password.into())).await.unwrap();
     elevated.mkdir(&dir).await.unwrap();
