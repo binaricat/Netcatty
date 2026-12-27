@@ -469,7 +469,6 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
         NotesSurface::Vault => None,
     };
     let selected_id = editor.as_ref().unwrap_or(&state.selected_note_id);
-    let show_tree = editor.is_none();
     let active_note = if editor.is_none() && selected_id.is_empty() && state.selected_group.is_some() {
         None
     } else {
@@ -480,7 +479,12 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
             .or_else(|| visible.first().copied())
     };
 
-    let tree_rows = note_tree_rows(state, &visible, &query_lower);
+    let show_tree = if sidebar { editor.is_none() } else { !state.layout.tree_hidden };
+    let tree_rows = if show_tree {
+        note_tree_rows(state, &visible, &query_lower)
+    } else {
+        Vec::new()
+    };
     let tree_is_empty = tree_rows.is_empty();
     let labels = netcatty_ui::i18n::Messages::current(cx);
     let tool = |id: &'static str, key: &'static str| {
@@ -532,6 +536,26 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                         .unwrap_or_else(|| labels.text("notes.title.placeholder").to_string())))
     });
     let notes_sidebar_w = resize_snap.dims.notes_sidebar_width;
+    // Preserve all eight targets even when the tree is dragged down to 160px.
+    let tree_tool_width = if sidebar { 24. } else { ((notes_sidebar_w - 12.) / 8.).min(24.) };
+    let tree_gap = if sidebar { 4. } else { ((notes_sidebar_w - 12. - 8. * 24.) / 7.).clamp(0., 4.) };
+    let tree_toggle = |cx: &mut Context<V>| {
+        let callback = on_action.clone();
+        let (key, icon) = if show_tree {
+            ("notes.layout.hideTree", IconName::PanelLeftClose)
+        } else {
+            ("notes.layout.showTree", IconName::PanelLeftOpen)
+        };
+        tool("note-tree-toggle", key)
+            .tab_index(0)
+            .w(px(if show_tree { tree_tool_width } else { 24. }))
+            .h(px(24.)).flex_shrink_0().rounded(px(6.))
+            .flex().items_center().justify_center().cursor_pointer()
+            .text_color(muted)
+            .hover(move |el| el.bg(icon_hover_bg).text_color(fg))
+            .on_click(cx.listener(move |v, _, w, cx| callback(v, NotesAction::ToggleTree, w, cx)))
+            .child(Icon::new(icon).size(px(15.)))
+    };
     let is_dragging_notes_sidebar = resize_snap
         .active_drag
         .is_some_and(|d| d.target == ResizeTarget::NotesSidebar);
@@ -590,11 +614,11 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(tree_gap))
                         // Search toggle
                         .child(
                             tool("notes-tree-search-toggle", "notes.search.placeholder")
-                                .w(px(24.0))
+                                .w(px(tree_tool_width))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
                                 .flex()
@@ -615,7 +639,7 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                         // New Note
                         .child(
                             tool("notes-new", "notes.action.newNote")
-                                .w(px(24.0))
+                                .w(px(tree_tool_width))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
                                 .flex()
@@ -632,7 +656,7 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                         // New Folder (toggles inline real NcInput)
                         .child(
                             tool("notes-new-folder", "notes.action.newGroup")
-                                .w(px(24.0))
+                                .w(px(tree_tool_width))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
                                 .flex()
@@ -655,7 +679,7 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                         // Import Markdown
                         .child(
                             tool("notes-import", "notes.action.importMarkdown")
-                                .w(px(24.0))
+                                .w(px(tree_tool_width))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
                                 .flex()
@@ -672,7 +696,7 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                         // Export All
                         .when(sidebar || !state.notes.is_empty(), |bar| bar.child(
                             tool("notes-export", "notes.action.exportAll")
-                                .w(px(24.0))
+                                .w(px(tree_tool_width))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
                                 .flex()
@@ -691,7 +715,7 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                         // Expand All
                         .child(
                             tool("notes-expand-all", "vault.tree.expandAll")
-                                .w(px(24.0))
+                                .w(px(tree_tool_width))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
                                 .flex()
@@ -710,7 +734,7 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                         // Collapse All
                         .child(
                             tool("notes-collapse-all", "vault.tree.collapseAll")
-                                .w(px(24.0))
+                                .w(px(tree_tool_width))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
                                 .flex()
@@ -725,7 +749,8 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                                     })))
                                 .child(Icon::new(IconName::Minimize2).size(px(14.0)))
                                 .a11y_disabled(!can_expand_collapse),
-                        ),
+                        )
+                        .when(!sidebar, |bar| bar.child(tree_toggle(cx).ml_auto())),
                 )
                 // Collapsible Search Row with real NcInput (`NotesManager.tsx:1767-1806`)
                 .when(show_search, |this| {
@@ -861,7 +886,7 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
                 }),
         ))
         // Resizable divider between Notes sidebar & workspace (`ResizeTarget::NotesSidebar`)
-        .when(!sidebar, |root| root.child(render_notes_tree_divider(
+        .when(show_tree && !sidebar, |root| root.child(render_notes_tree_divider(
             "notes-sidebar-resize-handle",
             notes_sidebar_w,
             is_dragging_notes_sidebar,
@@ -869,6 +894,8 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
             tokens.primary,
         )))
     ;
+    let compact_header = !sidebar && WindowState::<NotesUiTransientState>::get(input_owner, cx)
+        .is_some_and(|st| st.compact_header);
     let root = append_notes_workspace_pane(
         root,
         input_owner,
@@ -879,18 +906,23 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
         host_source,
         sidebar,
         show_tree,
+        compact_header,
         sidebar_back_row.map(|e| e.into_any_element()),
         &share_focus,
         &markdown_focus,
         labels,
         fg,
         muted,
-        border,
         hover_bg,
         icon_hover_bg,
         on_action.clone(),
         cx,
     );
+    // The restore button belongs to the workspace, independent of the selected note,
+    // document width, scrolling, and the presence of an editor header.
+    let root = root.when(!sidebar && !show_tree, |root| {
+        root.child(tree_toggle(cx).absolute().left(px(5.)).top(px(4.)))
+    });
     append_notes_popovers(
         root,
         group_trigger,
@@ -900,6 +932,7 @@ pub fn render_notes_view<V: 'static>(input_owner: gpui_kit::WindowId,
         active_note,
         sidebar,
         show_tree,
+        compact_header,
         notes_sidebar_w,
         any_popover_open,
         markdown_focus,

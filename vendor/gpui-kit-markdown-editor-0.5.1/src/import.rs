@@ -20,17 +20,50 @@ use gpui_kit::base::text::{
     },
 };
 
+/// Immutable parse result for opening the same Markdown in fresh editors.
+/// Only syntax is shared. Each editor assigns its own block IDs and history.
+pub struct ParsedMarkdown {
+    source: SharedString,
+    blocks: Vec<BlockNode>,
+    extensions: Arc<MarkdownExtensions>,
+}
+
+impl ParsedMarkdown {
+    /// Parse with the default editor extensions.
+    pub fn new(source: SharedString) -> Result<Self, SharedString> {
+        let extensions = Arc::new(preserve_source_extensions(MarkdownExtensions::default()));
+        let blocks = parse_markdown(&source, extensions.clone())?;
+        Ok(Self { source, blocks, extensions })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub(crate) fn document(&self) -> Result<EditorDocument, SharedString> {
+        import_document(&self.source, self.extensions.clone(), &self.blocks)
+    }
+}
+
 pub(crate) fn parse_document(
     source: &str,
     extensions: Arc<MarkdownExtensions>,
 ) -> Result<EditorDocument, SharedString> {
     let parsed = parse_markdown(source, extensions.clone())?;
+    import_document(source, extensions, &parsed)
+}
+
+fn import_document(
+    source: &str,
+    extensions: Arc<MarkdownExtensions>,
+    parsed: &[BlockNode],
+) -> Result<EditorDocument, SharedString> {
     let mut doc = EditorDocument::empty(extensions);
     let root = doc.root;
     // Drop the placeholder paragraph of the empty document.
     doc.detach(root, 0);
     let mut defs = Defs::new();
-    collect_definitions(&parsed, &mut defs);
+    collect_definitions(parsed, &mut defs);
     let mut blocks = Vec::new();
     for node in parsed.iter() {
         import_block(node, &defs, &mut blocks);

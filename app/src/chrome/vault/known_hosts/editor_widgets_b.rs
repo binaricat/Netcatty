@@ -328,6 +328,7 @@ pub(in crate::chrome::vault) struct VaultLiveMarkdownEditor {
     pub(super) tokens: UiTokens,
     pub(super) readonly: bool,
     pub(super) font_size_px: f32,
+    scroll_inset: Pixels,
     pub(super) code_font_size_px: f32,
     pub(super) code_font_family: SharedString,
     pub(super) on_change: Option<LiveTextCallback>,
@@ -345,6 +346,7 @@ impl VaultLiveMarkdownEditor {
             tokens: *tokens,
             readonly: false,
             font_size_px: 14.0,
+            scroll_inset: px(0.),
             code_font_size_px: VaultLiveCodeEditor::DEFAULT_FONT_SIZE_PX,
             code_font_family: MONO_FONT_FAMILY.into(),
             on_change: None,
@@ -358,6 +360,11 @@ impl VaultLiveMarkdownEditor {
 
     pub(in crate::chrome::vault) fn font_size(mut self, size_px: f32) -> Self {
         self.font_size_px = size_px;
+        self
+    }
+
+    pub(in crate::chrome::vault) fn scroll_inset(mut self, inset: Pixels) -> Self {
+        self.scroll_inset = inset;
         self
     }
 
@@ -416,13 +423,16 @@ impl RenderOnce for VaultLiveMarkdownEditor {
             window,
             cx,
         )
+        // Transfer the disappearing header's height to the scrollable content.
+        // This keeps the text under the pointer and the scroll range unchanged.
+        .pt(self.scroll_inset)
     }
 }
 
-/// Borderless transparent title input matching official `NoteTitleInput`
-/// (`NotesManager.tsx:1873-1881`: `h-8 w-full bg-transparent text-lg font-semibold`).
+/// The Vault title soft-wraps. The terminal sidebar keeps a single line.
 #[derive(IntoElement)]
 pub(in crate::chrome::vault) struct VaultBorderlessTitleInput {
+    compact: bool,
     pub(super) key: SharedString,
     pub(super) initial: SharedString,
     pub(super) placeholder: SharedString,
@@ -433,6 +443,11 @@ pub(in crate::chrome::vault) struct VaultBorderlessTitleInput {
 
 #[allow(dead_code)]
 impl VaultBorderlessTitleInput {
+    pub(in crate::chrome::vault) fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
     pub(in crate::chrome::vault) fn new(
         key: impl Into<SharedString>,
         initial: impl Into<SharedString>,
@@ -444,6 +459,7 @@ impl VaultBorderlessTitleInput {
             initial: initial.into(),
             placeholder: placeholder.into(),
             tokens: *tokens,
+            compact: false,
             readonly: false,
             on_change: None,
         }
@@ -460,8 +476,92 @@ impl VaultBorderlessTitleInput {
     }
 }
 
+// Leave a few words on the last line without inserting hard breaks or
+// increasing the number of lines. Use the unconstrained slot on every resize.
+fn title_inset(text: SharedString, width: Pixels, window: &Window) -> Pixels {
+    let em = px(24.);
+    if width < em * 8. || text.is_empty() || text.len() > 512 {
+        return px(0.);
+    }
+    let mut run = window.text_style().to_run(text.len());
+    run.font.weight = FontWeight::SEMIBOLD;
+    let measure = |width| {
+        let lines = window.text_system().shape_text(
+            text.clone(), em, std::slice::from_ref(&run), Some(width), None,
+        ).ok()?;
+        let line = lines.first()?;
+        Some((line.wrap_boundaries().len(), line.position_for_index(text.len(), em)?.x))
+    };
+    if let Some((wraps @ 1..=2, last)) = measure(width).filter(|(_, last)| *last < em * 3.) {
+        let inset = (em * 6. / wraps as f32).min(width * 0.25);
+        if measure(width - inset).is_some_and(|(n, end)| n == wraps && end > last) {
+            return inset;
+        }
+    }
+    px(0.)
+}
+
 impl RenderOnce for VaultBorderlessTitleInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !self.compact {
+            use gpui_kit::component::Sizable as _;
+            let key = self.key.clone();
+            let field = window.use_keyed_state(key, cx, |window, cx| {
+                let field = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .placeholder(self.placeholder.clone())
+                        .soft_wrap(true)
+                        .auto_grow(1, 6)
+                        .default_value(self.initial.clone())
+                });
+                if let Some(change) = self.on_change {
+                    window.subscribe(&field, cx, move |field, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let title = field.read(cx).value().to_string();
+                            change(title, window, cx);
+                        }
+                    }).detach();
+                }
+                field
+            });
+            let field = field.read(cx).clone();
+            let composing = field.clone();
+            let paste = field.downgrade();
+            // Textarea adds its own insets even without a border. Align the
+            // first baseline with the actions and the left edge with the body.
+            let preset = gpui_kit::component::Size::Medium;
+            let slot = window.use_keyed_state("notes-title-slot", cx, |_, _| {
+                std::cell::Cell::new(px(0.))
+            });
+            let inset = title_inset(field.read(cx).value().to_string().into(), slot.read(cx).get(), window);
+            return div().relative()
+                .child(canvas(move |bounds, w, cx| {
+                    if slot.read(cx).replace(bounds.size.width) != bounds.size.width {
+                        w.on_next_frame(|w, _| w.refresh());
+                    }
+                }, |_, _, _, _| {}).absolute().inset_0())
+                .child(div().ml(-preset.input_px()).mr(inset - preset.input_px()).my(-preset.input_py())
+                .capture_action(move |_: &gpui_kit::base::input::Enter, _, cx| {
+                    if !composing.read(cx).is_composing() {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(gpui_kit::component::input::Textarea::new(&field)
+                    .with_size(preset).appearance(false).readonly(self.readonly)
+                    .text_size(px(24.)).font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.tokens.foreground).line_height(px(32.)).p_0()
+                    .on_paste(move |item, w, cx| {
+                        let Some(text) = item.text() else { return false; };
+                        if !text.contains(['\r', '\n']) { return false; }
+                        let Some(field) = paste.upgrade() else { return false; };
+                        field.update(cx, |state, cx| {
+                            state.replace_text_in_range(None, &text.lines().collect::<Vec<_>>().join(" "), w, cx);
+                        });
+                        true
+                    })))
+                .into_any_element();
+        }
+
         let input_owner = window.window_handle().window_id();
         let existed = UiInputRegistry::contains(input_owner, &self.key, cx);
         let state: Entity<InputState> =
@@ -496,8 +596,7 @@ impl RenderOnce for VaultBorderlessTitleInput {
                     // The size, weight, line height and zero padding live on the `Input`
                     // itself: it applies `input_text_size(Medium)` (14px) and `input_px` /
                     // `input_py` before `refine_style`, so anything set on a parent div is
-                    // overridden. Electron's `NoteTitleInput` is `text-lg font-semibold
-                    // leading-8` with no padding.
+                    // overridden.
                     Input::new(&state)
                         .appearance(false)
                         .disabled(self.readonly)
@@ -507,7 +606,7 @@ impl RenderOnce for VaultBorderlessTitleInput {
                         .px(px(0.0))
                         .py(px(0.0)),
                 ),
-            )
+            ).into_any_element()
     }
 }
 

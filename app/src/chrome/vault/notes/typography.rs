@@ -32,6 +32,27 @@ fn text_style(tokens: UiTokens, code_size: f32, rem: f32, cx: &App) -> TextViewS
             3 => heading(16.8, 4.8, 8.0, 22.68),
             _ => StyleRefinement::default(),
         })
+        .with_border(tokens.foreground.alpha(if tokens.is_dark { 0.14 } else { 0.10 }))
+        .with_table(
+            StyleRefinement::default()
+                .rounded(px(9.))
+                .bg(tokens.card)
+                .text_color(tokens.foreground)
+                .line_height(px(22.)),
+        )
+        .with_table_head(
+            StyleRefinement::default()
+                .bg(tokens.foreground.alpha(if tokens.is_dark { 0.08 } else { 0.045 }))
+                .text_color(tokens.foreground)
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .with_table_cell(
+            StyleRefinement::default()
+                .px(px(16.))
+                .py(px(9.))
+                .border_color(transparent_black()),
+        )
+        .with_table_row_hover(tokens.primary.alpha(if tokens.is_dark { 0.09 } else { 0.045 }))
         .with_blockquote_style(
             StyleRefinement::default()
                 .pl(px(13.6))
@@ -87,7 +108,7 @@ pub(in crate::chrome::vault) fn render_preview(
     family: SharedString,
     window: &mut Window,
     cx: &mut App,
-) -> AnyElement {
+) -> gpui_kit::Stateful<Div> {
     let first = state
         .read(cx)
         .model()
@@ -148,10 +169,16 @@ pub(in crate::chrome::vault) fn render_preview(
     // mounted projection, in render order, without re-parsing Markdown.
     let labels = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let rendered = labels.clone();
-    let cache = window.use_keyed_state(("note-fence-colors", state.entity_id()), cx, |_, _| {
-        std::sync::Arc::new(std::sync::Mutex::new(highlight::Cache::default()))
+    let cache = highlight::Cache::for_window(window, cx);
+    // Defer cold fences on first paint only. Larger documents must not keep
+    // rescheduling evicted results on every refresh.
+    let first_paint = window.use_keyed_state(("note-first-colors", state.entity_id()), cx, |_, _| {
+        std::cell::Cell::new(true)
     });
-    let cache = cache.read(cx).clone();
+    let defer = state.read(cx).is_readonly() && first_paint.read(cx).replace(false);
+    let jobs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let queued = jobs.clone();
+    let colors = cache.clone();
     let dark = tokens.is_dark;
     let prior = cx.try_global::<TextViewDefaults>().cloned();
     cx.set_global(
@@ -161,7 +188,8 @@ pub(in crate::chrome::vault) fn render_preview(
                 let text = code.code();
                 let lang = code.lang();
                 rendered.lock().unwrap().push((text.clone(), lang.clone()));
-                cache.lock().unwrap().styles(&text, lang.as_deref(), dark)
+                let mut batch = defer.then(|| queued.lock().unwrap());
+                colors.lock().unwrap().lookup(&text, lang.as_deref(), dark, batch.as_deref_mut())
             }),
     );
     let editor = RenderOnce::render(editor, window, cx).into_any_element();
@@ -170,6 +198,8 @@ pub(in crate::chrome::vault) fn render_preview(
     } else {
         cx.remove_global::<TextViewDefaults>();
     }
+    let jobs = std::mem::take(&mut *jobs.lock().unwrap());
+    highlight::Cache::finish_batch(cache, jobs, window, cx);
     let labels = std::mem::take(&mut *labels.lock().unwrap());
     div()
         .id(("nc-md-editor-scroll", state.entity_id()))
@@ -192,7 +222,6 @@ pub(in crate::chrome::vault) fn render_preview(
                 state, tokens, code_size, family, labels, &replaced.borrow(), window, cx,
             ))
         })
-        .into_any_element()
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

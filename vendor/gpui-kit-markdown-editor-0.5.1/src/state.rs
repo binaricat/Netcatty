@@ -573,6 +573,20 @@ impl BlockEditorState {
             })
     }
 
+    /// Create a fresh editor from immutable syntax without sharing any UI state.
+    pub fn from_parsed(
+        parsed: &super::ParsedMarkdown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Self, SharedString> {
+        let mut state = Self::new(window, cx);
+        let mut doc = parsed.document()?;
+        doc.revision = state.model.revision() + 1;
+        state.model.selection = super::BlockSelection::caret(doc.first_caret());
+        state.model.doc = doc;
+        Ok(state)
+    }
+
     /// Builder: initial Markdown.
     pub fn with_source(mut self, source: &str) -> Self {
         let _ = self.model.set_source(source);

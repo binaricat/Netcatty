@@ -36,6 +36,33 @@ pub(in crate::chrome::vault) fn watch_textarea_edits(
     }))
 }
 
+// Hold only a few image-heavy parses while the reader is mounted. Avoid
+// retaining editors (selection, focus, undo history and stale subscriptions).
+#[derive(Default)]
+struct ReadingImages(std::collections::VecDeque<netcatty_ui::markdown_editor::ParsedMarkdown>);
+
+impl ReadingImages {
+    fn get(&mut self, source: &str) -> Option<&netcatty_ui::markdown_editor::ParsedMarkdown> {
+        const LIMIT: usize = 1024 * 1024;
+        if !(32 * 1024..=LIMIT).contains(&source.len()) || !source.contains("data:image/") {
+            return None;
+        }
+        let entry = if let Some(i) = self.0.iter().position(|entry| entry.source() == source) {
+            self.0.remove(i)?
+        } else {
+            let parsed = netcatty_ui::markdown_editor::ParsedMarkdown::new(source.to_owned().into()).ok()?;
+            while self.0.len() >= 3
+                || self.0.iter().map(|entry| entry.source().len()).sum::<usize>() + source.len() > LIMIT
+            {
+                self.0.pop_back()?;
+            }
+            parsed
+        };
+        self.0.push_front(entry);
+        self.0.front()
+    }
+}
+
 impl VaultEditorRegistry {
     pub(super) fn contains_textarea(owner: gpui_kit::WindowId, key: &str, cx: &App) -> bool {
         WindowState::<Self>::get(owner, cx)
@@ -150,15 +177,23 @@ impl VaultEditorRegistry {
             netcatty_ui::init_markdown_editor(cx);
             cx.set_global(VaultMarkdownInitialized);
         }
+        let images = (readonly && key.starts_with("vault.notes.body.")).then(|| {
+            window.use_keyed_state("notes-reading-images", cx, |_, _| {
+                Rc::new(std::cell::RefCell::new(ReadingImages::default()))
+            })
+        });
         if let Some(existing) = WindowState::<Self>::get_mut(owner, cx).block_editors.get(key).cloned() {
             if existing.read(cx).is_readonly() != readonly {
                 existing.update(cx, |s, cx| s.set_readonly(readonly, cx));
             }
             return existing;
         }
-        let initial_owned = initial.to_string();
+        let images = images.map(|images| images.read(cx).clone());
         let entity = cx.new(|cx| {
-            let mut state = BlockEditorState::new(window, cx).with_source(&initial_owned);
+            let mut state = images.and_then(|images| {
+                let mut images = images.borrow_mut();
+                BlockEditorState::from_parsed(images.get(initial)?, window, cx).ok()
+            }).unwrap_or_else(|| BlockEditorState::new(window, cx).with_source(initial));
             if readonly {
                 state.set_readonly(true, cx);
             }
@@ -514,3 +549,19 @@ impl RenderOnce for VaultLiveInput {
     }
 }
 
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn notes_reading_image_cache_matches_content_and_evicts_old_pages() {
+    let mut cache = ReadingImages::default();
+    assert!(cache.get("short").is_none());
+    let source = |i| format!("Page {i}\n\n![demo](data:image/png;base64,{})", "a".repeat(35_000));
+    for i in 0..4 {
+        assert_eq!(cache.get(&source(i)).unwrap().source(), source(i));
+    }
+    assert_eq!(cache.0.len(), 3);
+    assert_eq!(cache.0.back().unwrap().source(), source(1));
+    assert_eq!(cache.get(&source(2)).unwrap().source(), source(2));
+    assert_eq!(cache.0.len(), 3);
+    assert_eq!(cache.0.front().unwrap().source(), source(2));
+}

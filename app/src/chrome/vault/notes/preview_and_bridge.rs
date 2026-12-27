@@ -434,6 +434,9 @@ pub(super) struct NotesHoveredLink {
 
 #[derive(Default)]
 pub(super) struct NotesUiTransientState {
+    pub(super) compact_header: bool,
+    pub(super) header_height: Pixels,
+    pub(super) header_motion: super::scroll::HeaderMotion,
     pub(super) source_selection: super::workspace_pane::SourceSelectionHistory,
     pub(super) outline: Option<(String, std::rc::Rc<[NoteHeadingItem]>)>,
     pub(super) focused_new_folder_rev: Option<u64>,

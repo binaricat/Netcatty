@@ -1,11 +1,11 @@
 //! Vault Notes subpage (`NotesManager.tsx`, `NoteToolbar.tsx`, `NoteOutline.tsx`,
 //! `NoteExportMenu.tsx`, `VaultTreeRow.tsx`).
 //!
-//! Layout matches official Electron Netcatty 1:1:
-//! - Left notes tree sidebar (`280px`) with compact `h-8` icon toolbar (Search, New Note,
+//! Vault layout:
+//! - Collapsible, resizable notes tree with compact `h-8` icon toolbar (Search, New Note,
 //!   New Folder, Import, Export, Expand All, Collapse All, Pinned filter), collapsible search bar,
 //!   expandable folder tree, and clean note rows with non-colliding pin + host-link + ellipsis slots.
-//! - Right Note workspace: title header row with `NoteModeDropdown` (Live Preview / Source Mode /
+//! - Full-width or centered workspace: title header row with `NoteModeDropdown` (Live Preview / Source Mode /
 //!   Reading Mode), Pin, Outline toggle, Share/Export menu, Delete; metadata pills row (amber folder
 //!   pill, tags, `+ Add tag`); official `NoteToolbar` formatting strip;
 //!   real GPUI Markdown block & inline renderer in Preview/Live Preview mode; monospace source view
@@ -28,7 +28,7 @@ use netcatty_ui::markdown_editor::{
 use netcatty_forms::{NcInput, NcInputSize};
 use netcatty_ui::prelude::*;
 
-use crate::chrome::protocol_visuals::{AMBER_500, EMERALD_500};
+use crate::chrome::protocol_visuals::EMERALD_500;
 use crate::chrome::vault::known_hosts::{
     VaultBorderlessTitleInput, VaultLiveCodeEditor, VaultLiveInput, VaultLiveMarkdownEditor,
     get_block_editor_entity, get_code_editor_entity, live_input_value,
@@ -63,6 +63,7 @@ mod view_render;
 mod tree_drag;
 pub use tree_drag::{DropAt, TreeItem};
 mod workspace_pane;
+mod scroll;
 
 pub use canvas::NotesSurface;
 pub use netcatty_notes_core::{

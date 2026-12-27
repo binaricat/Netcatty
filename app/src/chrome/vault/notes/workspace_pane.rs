@@ -1,5 +1,37 @@
 use super::*;
 
+// Keep the editable area and its anchored menus on the same horizontal grid.
+pub(super) fn workspace_frame(state: &NotesState, sidebar: bool) -> Div {
+    let outline = if state.show_outline { NOTES_OUTLINE_WIDTH } else { 0. };
+    div().flex_1().min_w_0().h_full()
+        .when(!sidebar && state.layout.centered, |el| {
+            el.max_w(px(800. + 2. * NOTES_BODY_INSET + outline)).mx_auto()
+        })
+}
+
+fn header_button(
+    id: &'static str,
+    label: &'static str,
+    icon: IconName,
+    selected: bool,
+    ui: UiTokens,
+    action: NotesAction,
+    dispatch: NotesActionCallback,
+) -> impl IntoElement {
+    div().id(id).debug_selector(move || id.into())
+        .role(Role::Button).tab_index(0).aria_label(label)
+        .when(!(selected && matches!(action, NotesAction::ToggleModeMenu)), |el| {
+            el.tooltip(netcatty_ui::controls::nc_tooltip_builder(label, ui))
+        })
+        .size(px(32.)).flex_shrink_0().rounded(px(6.))
+        .flex().items_center().justify_center().cursor_pointer()
+        .text_color(ui.muted_foreground)
+        .when(selected, |el| el.bg(ui.primary.alpha(0.09)).text_color(ui.primary))
+        .hover(move |el| el.bg(ui.secondary).text_color(ui.foreground))
+        .on_click(move |_, w, cx| dispatch(action.clone(), w, cx))
+        .child(Icon::new(icon).size(px(16.)))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn append_notes_workspace_pane<V: 'static>(
     root: gpui_kit::Stateful<Div>,
@@ -11,27 +43,24 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
     host_source: NoteHostSource<'_>,
     sidebar: bool,
     show_tree: bool,
+    compact_header: bool,
     sidebar_back_row: Option<AnyElement>,
     share_focus: &FocusHandle,
     markdown_focus: &FocusHandle,
     labels: netcatty_ui::i18n::Messages,
     fg: Hsla,
     muted: Hsla,
-    border: Hsla,
     hover_bg: Hsla,
     icon_hover_bg: Hsla,
     on_action: impl Fn(&mut V, NotesAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> gpui_kit::Stateful<Div> {
     let on_dismiss_notice = on_action.clone();
-    let _ = (&ui, &on_dismiss_notice, &icon_hover_bg);
+    let mut corner_button = None;
     root
         // 2. Right Note Workspace (`NotesManager.tsx:1861-2131`)
         .when(!sidebar || !show_tree, |root| root.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
+            workspace_frame(state, sidebar)
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -70,8 +99,7 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                     let note_id_del = note.id.clone();
                     let note_id_tag = note.id.clone();
                     let note_id_fmt = note.id.clone();
-                    let on_mode_btn = on_action.clone();
-                    let on_outline_btn = on_action.clone();
+                    let dispatch = notes_action_callback(cx, on_action.clone());
                     let on_del = on_action.clone();
                     let on_add_tag = on_action.clone();
 
@@ -109,6 +137,15 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                         Default::default()
                     };
 
+                    let metadata_chip = || div()
+                        .h(px(20.))
+                        .px(px(if compact_header { 5. } else { 8. }))
+                        .rounded(px(6.))
+                        .bg(fg.alpha(if ui.is_dark { 0.08 } else { 0.045 }))
+                        .flex().items_center().gap(px(4.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg);
                     let nid_title = note.id.clone();
                     let on_title_change = view_text_callback(cx, on_action.clone(), move |val| {
                         NotesAction::UpdateNoteTitle(nid_title.clone(), val)
@@ -118,23 +155,52 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                         NotesAction::UpdateNoteMarkdown(nid_body.clone(), val)
                     });
 
-                    this
-                        // Header Row: Borderless transparent NoteTitleInput + Mode Switcher + Pin + Outline + Share + Delete
+                    let scroll = scroll::DocumentScroll::for_body(input_owner, &body_key, active_mode, cx);
+                    let distance = scroll.as_ref().map(|s| s.distance(cx)).unwrap_or_default();
+                    let effect = if sidebar {
+                        scroll::HeaderEffect::VISIBLE
+                    } else {
+                        let now = cx.background_executor().now();
+                        let reduced = cx.reduce_motion();
+                        let st = WindowState::<NotesUiTransientState>::get_mut(input_owner, cx);
+                        st.header_motion.frame(&body_key, distance, st.header_height, active_mode, now, reduced)
+                    };
+                    let header = div().flex().flex_col().flex_shrink_0().relative()
+                        .id("note-header")
+                        .debug_selector(|| "note-header".into())
+                        .mb(-effect.overlap)
+                        .opacity(effect.opacity)
+                        .when(effect.opacity == 0., |el| el.invisible())
+                        .when(!sidebar, |el| el.child(
+                            canvas(move |bounds, w, cx| {
+                                let compact = bounds.size.width < px(560.);
+                                let st = WindowState::<NotesUiTransientState>::get_mut(input_owner, cx);
+                                if st.compact_header != compact || st.header_height != bounds.size.height {
+                                    st.compact_header = compact;
+                                    st.header_height = bounds.size.height;
+                                    w.on_next_frame(|w, _| w.refresh());
+                                }
+                            }, |_, _, _, _| {}).absolute().inset_0()
+                        ))
+                        // Keep all document actions the same size in every editor mode.
                         .child(
                             div()
                                 .min_h(px(54.0))
                                 .flex_shrink_0()
-                                .px(px(if sidebar { 16.0 } else { 32.0 }))
+                                .relative()
+                                .pl(px(if sidebar { 16. } else { NOTES_BODY_INSET }))
+                                .pr(px(if sidebar { 16. } else if compact_header { 12. } else { NOTES_BODY_INSET }))
                                 .pt(px(if sidebar { 20.0 } else { 24.0 }))
                                 .pb(px(4.0))
                                 .flex()
                                 .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
+                                .items_start()
+                                .gap(px(if compact_header { 2. } else if sidebar { 8. } else { 4. }))
                                 .child(
                                     div()
                                         .id("note-title-input-wrap")
-                                        .capture_action(preserve_live_selection(title_key.clone()))
+                                        .when(sidebar, |el| el.capture_action(preserve_live_selection(title_key.clone())))
+                                        .when(!sidebar, |el| el.mr(px(if compact_header { 10. } else { 16. })))
                                         .debug_selector(|| "note-title-input-wrap".into())
                                         .flex_1()
                                         .min_w_0()
@@ -145,69 +211,31 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                                 labels.text("notes.title.placeholder"),
                                                 &ui,
                                             )
+                                            .compact(sidebar)
                                             // Reading mode locks only Markdown, as in NoteTitleInput.
                                             .readonly(false)
                                             .on_change(on_title_change),
                                         ),
                                 )
-                                // Mode Dropdown trigger (`NoteModeDropdown`)
-                                .child(
-                                    div()
-                                        .id("note-toggle-preview").debug_selector(|| "note-toggle-preview".into())
-                                        .h(px(32.0))
-                                        .px(px(8.0))
-                                        .flex_shrink_0()
-                                        .rounded(px(6.0))
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .cursor_pointer()
-                                        .text_size(px(12.0))
-                                        .text_color(muted)
-                                        .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                        .on_click(cx.listener(move |v, _, w, cx| {
-                                            on_mode_btn(v, NotesAction::ToggleModeMenu, w, cx);
-                                        }))
-                                        .child(
-                                            Icon::new(match active_mode {
-                                                NoteEditorMode::LivePreview => IconName::PencilLine,
-                                                NoteEditorMode::Source => IconName::SquareCode,
-                                                NoteEditorMode::Reading => IconName::Eye,
-                                            })
-                                            .size(px(14.5)),
-                                        )
-                                        .child(active_mode.localized_label(labels))
-                                        .child(Icon::new(IconName::ChevronDown).size(px(12.0))),
-                                )
-                                // Outline Toggle (`ListTree`)
-                                .when(!sidebar, |row| row.child(
-                                    div()
-                                        .id("note-outline-toggle")
-                                        .debug_selector(|| "note-outline-toggle".into())
-                                        .role(Role::Button).tab_index(0)
-                                        .aria_label(labels.text("notes.outline.title"))
-                                        .tooltip(netcatty_ui::controls::nc_tooltip_builder(labels.text("notes.outline.title"), ui))
-                                        .w(px(32.0))
-                                        .h(px(32.0))
-                                        .flex_shrink_0()
-                                        .rounded(px(6.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .when(state.show_outline, |el| {
-                                            el.bg(tokens.secondary).text_color(tokens.primary)
-                                        })
-                                        .when(!state.show_outline, |el| {
-                                            el.text_color(muted)
-                                                .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                        })
-                                        .on_click(cx.listener(move |v, _, w, cx| {
-                                            on_outline_btn(v, NotesAction::ToggleOutline, w, cx);
-                                        }))
-                                        .child(Icon::new(IconName::ListTree).size(px(15.5))),
+                                .when(!sidebar, |row| {
+                                    let centered = state.layout.centered;
+                                    row.child(header_button(
+                                        "note-width-toggle",
+                                        labels.text(if centered { "notes.layout.fullWidth" } else { "notes.layout.center" }),
+                                        if centered { IconName::UnfoldHorizontal } else { IconName::FoldHorizontal },
+                                        centered, ui, NotesAction::ToggleWidth, dispatch.clone(),
+                                    ))
+                                })
+                                .child(header_button(
+                                    "note-toggle-preview", active_mode.localized_label(labels),
+                                    active_mode.icon(), state.mode_menu_open, ui,
+                                    NotesAction::ToggleModeMenu, dispatch.clone(),
                                 ))
+                                .when(!sidebar, |row| row.child(header_button(
+                                    "note-outline-toggle", labels.text("notes.outline.title"),
+                                    IconName::ListTree, state.show_outline, ui,
+                                    NotesAction::ToggleOutline, dispatch,
+                                )))
                                 // Export / Share menu trigger (`Share2`)
                                 .child(
                                     note_share_button(&share_focus, &markdown_focus, muted, fg,
@@ -218,7 +246,8 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                     div()
                                         .id("note-delete-btn")
                                         .role(Role::Button)
-                                        .aria_label("Delete")
+                                        .aria_label(labels.text("common.delete"))
+                                        .tooltip(netcatty_ui::controls::nc_tooltip_builder(labels.text("common.delete"), ui))
                                         .w(px(32.0))
                                         .h(px(32.0))
                                         .flex_shrink_0()
@@ -247,32 +276,21 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                         .when(!sidebar, |row| row.child(
                             div()
                                 .flex_shrink_0()
-                                .px(px(32.0))
+                                .px(px(NOTES_BODY_INSET))
+                                .pt(px(2.0))
                                 .pb(px(8.0))
                                 .flex()
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap(px(6.0))
-                                // Folder pill (amber folder icon)
+                                .gap(px(if compact_header { 5. } else { 8. }))
                                 .when(!note.group.is_empty(), |row| {
                                     row.child(
-                                        div()
-                                            .h(px(20.0))
-                                            .px(px(8.0))
-                                            .rounded(px(6.0))
-                                            .bg(tokens.muted.alpha(0.75))
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(5.0))
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(fg)
+                                        metadata_chip()
                                             .child(
                                                 Icon::new(IconName::Folder)
                                                     .size(px(12.0))
-                                                    .text_color(rgb(AMBER_500)),
+                                                    .text_color(muted),
                                             )
                                             .child(note.group.clone()),
                                     )
@@ -283,18 +301,7 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                     let tag_c = tag.clone();
                                     let cb_rm = on_action.clone();
                                     let remove_id = format!("note-rm-tag-{}-{tag}", note.id);
-                                    div()
-                                        .h(px(20.0))
-                                        .px(px(8.0))
-                                        .rounded(px(6.0))
-                                        .bg(tokens.muted.alpha(0.75))
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(fg)
+                                    metadata_chip()
                                         .child(
                                             Icon::new(IconName::Hash)
                                                 .size(px(11.0))
@@ -347,9 +354,8 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                         .aria_label(labels.text("notes.tag.add"))
                                         .focusable().tab_index(0)
                                         .h(px(20.0))
-                                        .px(px(8.0))
+                                        .px(px(if compact_header { 5. } else { 8. }))
                                         .rounded(px(6.0))
-                                        .bg(ui.muted.alpha(0.75))
                                         .flex()
                                         .flex_row()
                                         .items_center()
@@ -357,17 +363,21 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                         .cursor_pointer()
                                         .text_size(px(11.0))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(fg)
-                                        .hover(move |s| s.bg(hover_bg))
+                                        .text_color(muted)
+                                        .hover(move |s| s.bg(hover_bg).text_color(fg))
                                         .on_click(cx.listener(move |v, _, w, cx| {
                                             UiInputRegistry::remove_prefix(w.window_handle().window_id(), NOTES_TAG_PREFIX, cx);
                                             on_add_tag(v, NotesAction::ToggleAddTagInput, w, cx);
                                         }))
-                                        .child(Icon::new(IconName::Plus).size(px(11.0)))
-                                        .child(labels.text("notes.tag.add"))
+                                        .child(Icon::new(IconName::Plus).size(px(if compact_header { 14. } else { 11. })))
+                                        .when(compact_header, |el| el.tooltip(netcatty_ui::controls::nc_tooltip_builder(
+                                            labels.text("notes.tag.add"), ui,
+                                        )))
+                                        .when(!compact_header, |el| el.child(labels.text("notes.tag.add")))
                                         .into_any_element()
                                 }),
-                        ))
+                        ));
+                    this.child(header)
                         // Official NoteToolbar formatting strip (`NoteToolbar.tsx:71-91, 450-478`)
                         .when(active_mode.show_format_toolbar(), |el| {
                             el.child(render_note_format_toolbar(
@@ -397,28 +407,14 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                     let hosts = || host_source.resolve(state,
                                         WindowState::<NotesUiTransientState>::get(input_owner, cx)
                                             .map(|st| &st.active_hosts));
-                                    match active_mode {
-                                        NoteEditorMode::LivePreview => NotesMarkdownCanvas {
+                                    let document = match active_mode {
+                                        NoteEditorMode::LivePreview | NoteEditorMode::Reading => NotesMarkdownCanvas {
                                             input_owner,
                                             body_key: body_key.clone(),
                                             note_id: note.id.clone(),
                                             initial_markdown: note.markdown.clone(),
-                                            mode: NoteEditorMode::LivePreview,
-                                            tokens: ui,
-                                            font_size_px: state.editor_font_size_px,
-                                            code_font_size_px: state.code_font_size_px,
-                                            code_font_family: family,
-                                            hosts: hosts(),
-                                            on_body_change: on_body_change.clone(),
-                                            dispatch: dispatch_canvas,
-                                        }
-                                        .into_any_element(),
-                                        NoteEditorMode::Reading => NotesMarkdownCanvas {
-                                            input_owner,
-                                            body_key: body_key.clone(),
-                                            note_id: note.id.clone(),
-                                            initial_markdown: note.markdown.clone(),
-                                            mode: NoteEditorMode::Reading,
+                                            mode: active_mode,
+                                            scroll_inset: effect.overlap,
                                             tokens: ui,
                                             font_size_px: state.editor_font_size_px,
                                             code_font_size_px: state.code_font_size_px,
@@ -453,7 +449,25 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                                                 .on_change(on_body_change),
                                             )
                                             .into_any_element(),
+                                    };
+                                    // In centered mode use the empty margin instead of covering text.
+                                    // With an outline, keep the button inside the document pane.
+                                    let mut button = scroll.as_ref().filter(|_| !sidebar && distance > px(0.))
+                                        .map(|s| s.button(ui, labels.text("notes.backToTop")).into_any_element());
+                                    if !show_outline {
+                                        corner_button = button.take();
                                     }
+                                    div().relative().flex_1().min_h_0().min_w_0().h_full().flex().flex_col()
+                                        .child(document)
+                                        .children(button)
+                                        // A resize or caret reveal can change the offset during layout.
+                                        .when_some(scroll.filter(|_| !sidebar), |el, s| el.child(canvas(move |_, w, cx| {
+                                            if s.distance(cx) != distance {
+                                                w.on_next_frame(|w, _| w.refresh());
+                                            } else if effect.animating {
+                                                w.request_animation_frame();
+                                            }
+                                        }, |_, _, _, _| {}).absolute().inset_0()))
                                 })
                                 // Optional Right Outline (`NoteOutline.tsx`)
                                 .when(show_outline, |body| {
@@ -751,6 +765,7 @@ pub(super) fn append_notes_workspace_pane<V: 'static>(
                     )
                 }),
         ))
+        .children(corner_button)
 }
 
 // NoteSourceEditor replaces the active selection with two spaces even for Shift+Tab.

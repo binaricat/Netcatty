@@ -290,6 +290,10 @@ fn notes_format_overflow_tracks_actual_row_and_preserves_the_source_selection() 
     assert!(ui.debug_bounds("note-fmt-more").is_none());
     resize(&mut ui, chrome + 320.);
     let row = ui.debug_bounds("note-format-row").unwrap();
+    let title = ui.debug_bounds("note-title-input-wrap").unwrap();
+    assert!(title.size.width > px(64.), "{title:?}");
+    assert!(ui.debug_bounds("note-tree-toggle").unwrap().right() <= title.left());
+    assert!(ui.debug_bounds("note-width-toggle").unwrap().right() < row.right());
     let more = ui.debug_bounds("note-fmt-more").unwrap();
     assert!(more.right() <= row.right(), "{more:?} {row:?}");
     assert!(ui.debug_bounds("note-fmt-code").is_some());
@@ -1067,4 +1071,210 @@ fn notes_live_host_picker_handles_navigation_before_block_editor() {
     frame(&mut ui);
     assert!(ui.debug_bounds("note-host-picker-item-0").is_none());
     assert_eq!(body(&mut ui).trim(), "@host");
+}
+
+#[::core::prelude::v1::test]
+fn notes_layout_controls_preserve_document_and_restore_preferences() {
+    use crate::chrome::vault::notes::NotesLayout;
+    let (dir, mut app, shell, mut ui) = tree_fixture();
+    ui.simulate_resize(gpui_kit::size(px(1800.), px(960.)));
+    ui.run_until_parked();
+    click(&mut ui, "note-item-a");
+    let rev = ui.read(|cx| shell.read(cx).vault_subpages.notes.editor_rev);
+    let canvas = "note-live-preview-canvas";
+    let search = ui.debug_bounds("notes-tree-search-toggle").unwrap();
+    let close = ui.debug_bounds("note-tree-toggle").unwrap();
+    assert_eq!(search.top(), close.top());
+    assert!(close.left() >= ui.debug_bounds("notes-collapse-all").unwrap().right());
+    let wide = ui.debug_bounds(canvas).unwrap();
+    assert!(close.right() <= wide.left());
+    assert!(wide.size.width > px(864.));
+    click(&mut ui, "note-width-toggle");
+    let column = ui.debug_bounds(canvas).unwrap();
+    assert_eq!(column.size.width, px(864.));
+    assert!((wide.center().x - column.center().x).abs() <= px(1.));
+    click(&mut ui, "note-tree-toggle");
+    assert!(ui.debug_bounds("notes-tree-search-toggle").is_none());
+    let restore = ui.debug_bounds("note-tree-toggle").unwrap();
+    assert!((restore.left() - search.left()).abs() <= px(2.));
+    // The visible toolbar centers its icons above a one-pixel bottom border.
+    assert!((restore.top() - search.top()).abs() <= px(0.5));
+    let hidden = ui.debug_bounds(canvas).unwrap();
+    assert_eq!(hidden.size.width, column.size.width);
+    assert!(hidden.left() < column.left());
+    click(&mut ui, "note-outline-toggle");
+    assert!(ui.debug_bounds("note-outline").is_some());
+    assert_eq!(ui.debug_bounds(canvas).unwrap().size.width, column.size.width);
+    assert_eq!(ui.read(|cx| shell.read(cx).vault_subpages.notes.editor_rev), rev);
+    click(&mut ui, "note-outline-close");
+    for (label, id) in [
+        ("note-mode-opt-Reading Mode", "note-reading-canvas"),
+        ("note-mode-opt-Source Mode", "note-source-canvas"),
+    ] {
+        let mode = ui.debug_bounds("note-toggle-preview").unwrap();
+        assert_eq!(mode.size, gpui_kit::size(px(32.), px(32.)));
+        click(&mut ui, "note-toggle-preview");
+        let option = ui.debug_bounds(label).unwrap();
+        assert!(option.top() >= mode.bottom());
+        assert!(option.left() <= mode.center().x && option.right() >= mode.center().x);
+        click(&mut ui, label);
+        assert_eq!(ui.debug_bounds("note-toggle-preview").unwrap(), mode);
+        assert_eq!(ui.debug_bounds("note-tree-toggle").unwrap(), restore);
+        assert_eq!(ui.debug_bounds(id).unwrap().size.width, column.size.width);
+    }
+    let saved = || crate::runtime::settings_runtime::SettingsRuntime::open_in_dir(dir.path().into()).unwrap()
+        .local_ui::<NotesLayout>(NotesLayout::STORAGE_KEY).unwrap();
+    assert_eq!(saved(), NotesLayout { centered: true, tree_hidden: true });
+    click(&mut ui, "note-tree-toggle");
+    assert!(ui.debug_bounds("notes-tree-search-toggle").is_some());
+    click(&mut ui, "note-width-toggle");
+    assert_eq!(saved(), NotesLayout::default());
+    assert_eq!(ui.debug_bounds("note-source-canvas").unwrap().size.width, wide.size.width);
+    assert_eq!(ui.read(|cx| shell.read(cx).vault_subpages.notes.selected_note_id.clone()), "a");
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
+fn notes_tree_can_reopen_without_an_active_document_at_minimum_width() {
+    let (_dir, mut app, shell, mut ui) = tree_fixture();
+    ui.update(|w, cx| {
+        crate::ui_bridge::ResizeLayoutGlobal::set_notes_sidebar_width(160., cx);
+        shell.update(cx, |s, cx| {
+            s.vault_subpages.notes.notes.clear();
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("note-title-input-wrap").is_none());
+    let search = ui.debug_bounds("notes-tree-search-toggle").unwrap();
+    let close = ui.debug_bounds("note-tree-toggle").unwrap();
+    assert!(close.right() - search.left() <= px(160.));
+    assert!(close.left() >= ui.debug_bounds("notes-collapse-all").unwrap().right());
+    click(&mut ui, "note-tree-toggle");
+    assert!(ui.debug_bounds("notes-new").is_none());
+    click(&mut ui, "note-tree-toggle");
+    assert!(ui.debug_bounds("notes-new").is_some());
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
+fn notes_title_wraps_away_from_actions_and_shrinks_after_editing() {
+    let (_dir, mut app, shell, mut ui) = tree_fixture();
+    let settle = |ui: &mut VisualTestContext| {
+        for _ in 0..4 {
+            ui.run_until_parked();
+            ui.update(|w, cx| {
+                w.simulate_next_frame(cx);
+                w.render_frame(cx);
+            });
+        }
+    };
+    ui.simulate_resize(gpui_kit::size(px(1040.), px(900.)));
+    click(&mut ui, "note-item-a");
+    settle(&mut ui);
+    let title = "note-title-input-wrap";
+    let single = ui.debug_bounds(title).unwrap();
+    let top = ui.debug_bounds("note-width-toggle").unwrap().top();
+    let tag = ui.debug_bounds("note-add-tag-pill").unwrap();
+    let all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+    click(&mut ui, title);
+    ui.simulate_keystrokes(all);
+    let long = "阅读体验 · 中文与 English 混排时的字距、行高和段落节奏，标题也可以自然换行";
+    ui.simulate_input(long);
+    settle(&mut ui);
+    let wrapped = ui.debug_bounds(title).unwrap();
+    let button = ui.debug_bounds("note-width-toggle").unwrap();
+    assert!(wrapped.size.height > single.size.height, "{wrapped:?} {single:?}");
+    assert!(wrapped.right() + px(10.) <= button.left());
+    assert_eq!(button.top(), top);
+    assert!(ui.debug_bounds("note-add-tag-pill").unwrap().top() > tag.top());
+    ui.read(|cx| assert_eq!(shell.read(cx).vault_subpages.notes.notes[0].title, long));
+    ui.simulate_keystrokes(all);
+    ui.simulate_input("Short");
+    settle(&mut ui);
+    assert_eq!(ui.debug_bounds(title).unwrap().size.height, single.size.height);
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
+fn notes_header_tracks_body_scroll_and_returns_to_top_in_all_modes() {
+    use crate::chrome::vault::notes::{NoteEditorMode, NotesAction};
+    let (_dir, mut app, shell, mut ui) = tree_fixture();
+    let settle = |ui: &mut VisualTestContext| {
+        for _ in 0..4 {
+            ui.run_until_parked();
+            ui.update(|w, cx| {
+                w.simulate_next_frame(cx);
+                w.render_frame(cx);
+            });
+        }
+    };
+    let scroll = |ui: &mut VisualTestContext, canvas: &'static str, dy| {
+        let position = ui.debug_bounds(canvas).unwrap().center();
+        ui.simulate_event(gpui_kit::ScrollEvent {
+            position,
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        settle(ui);
+    };
+    ui.update(|_, cx| cx.set_reduce_motion(false));
+    let finish_fade = |ui: &mut VisualTestContext| {
+        ui.cx.background_executor.advance_clock(std::time::Duration::from_millis(250));
+        settle(ui);
+    };
+    let button = "note-back-to-top";
+    let header = "note-header";
+    let text = "# Heading\n\nA paragraph for scrolling.\n\n".repeat(60);
+    for (mode, canvas) in [
+        (NoteEditorMode::Reading, "note-reading-canvas"),
+        (NoteEditorMode::LivePreview, "note-live-preview-canvas"),
+        (NoteEditorMode::Source, "note-source-canvas"),
+    ] {
+        ui.update(|_, cx| shell.update(cx, |s, cx| {
+            let notes = &mut s.vault_subpages.notes;
+            notes.apply(NotesAction::SelectNote("a".into()));
+            notes.apply(NotesAction::UpdateNoteMarkdown("a".into(), text.clone()));
+            notes.apply(NotesAction::SetEditorMode(mode));
+            cx.notify();
+        }));
+        settle(&mut ui);
+        let positions = |ui: &mut VisualTestContext| {
+            [header, "note-title-input-wrap", "note-toggle-preview", "note-add-tag-pill"]
+                .map(|id| ui.debug_bounds(id).unwrap())
+        };
+        let original = positions(&mut ui);
+        let height = original[0].size.height;
+        assert!(height > px(0.));
+        assert!(ui.debug_bounds(button).is_none());
+        let top = ui.debug_bounds(canvas).unwrap().top();
+        scroll(&mut ui, canvas, -40.);
+        finish_fade(&mut ui);
+        assert_eq!(ui.debug_bounds(canvas).unwrap().top(), top);
+        assert_eq!(positions(&mut ui), original, "the header must fade in place in {mode:?}");
+        let body = ui.debug_bounds(canvas).unwrap();
+        let back = ui.debug_bounds(button).unwrap();
+        assert!(body.contains(&back.center()));
+        assert_eq!(body.right() - back.right(), px(20.));
+        assert_eq!(body.bottom() - back.bottom(), px(20.));
+        scroll(&mut ui, canvas, -450.);
+        assert_eq!(positions(&mut ui), original);
+        finish_fade(&mut ui);
+        assert_eq!(ui.debug_bounds(canvas).unwrap().top(), top - height, "{mode:?}");
+        assert!(ui.debug_bounds(button).is_some());
+        click(&mut ui, button);
+        settle(&mut ui);
+        finish_fade(&mut ui);
+        assert_eq!(ui.debug_bounds(canvas).unwrap().top(), top);
+        assert!(ui.debug_bounds(button).is_none(), "{mode:?}");
+        assert_eq!(positions(&mut ui), original);
+        scroll(&mut ui, canvas, -250.);
+        click(&mut ui, "note-item-b");
+        settle(&mut ui);
+        scroll(&mut ui, canvas, -250.);
+        assert!(ui.debug_bounds(button).is_none(), "short note in {mode:?}");
+        assert_eq!(ui.debug_bounds(header).unwrap().size.height, height);
+    }
+    app.quit();
 }

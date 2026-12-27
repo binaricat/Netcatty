@@ -239,6 +239,14 @@ impl NotesState {
                 self.group_menu = None;
                 None
             }
+            NotesAction::ToggleTree => {
+                self.layout.tree_hidden = !self.layout.tree_hidden;
+                None
+            }
+            NotesAction::ToggleWidth => {
+                self.layout.centered = !self.layout.centered;
+                None
+            }
             NotesAction::ToggleOutline => {
                 self.show_outline = !self.show_outline;
                 self.active_heading_id = None;

@@ -221,7 +221,8 @@ impl NetcattyShell {
             &saved_forwards, &mut vault_subpages.port_forwarding, window, cx,
         ));
         if let Some(settings)=settings_runtime.as_ref() {
-            use crate::chrome::vault::notes::NoteEditorMode;
+            use crate::chrome::vault::notes::{NoteEditorMode, NotesLayout};
+            vault_subpages.notes.layout = settings.local_ui(NotesLayout::STORAGE_KEY).unwrap_or_default();
             if let Some(value) = settings.local_ui::<String>(NoteEditorMode::STORAGE_KEY) {
                 let mode = NoteEditorMode::from_storage(&value);
                 vault_subpages.notes.editor_mode = mode;

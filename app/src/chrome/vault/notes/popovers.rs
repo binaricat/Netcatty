@@ -10,6 +10,7 @@ pub(super) fn append_notes_popovers<V: 'static>(
     active_note: Option<&VaultNoteItem>,
     sidebar: bool,
     show_tree: bool,
+    compact_header: bool,
     notes_sidebar_w: f32,
     any_popover_open: bool,
     markdown_focus: FocusHandle,
@@ -24,8 +25,7 @@ pub(super) fn append_notes_popovers<V: 'static>(
     on_action: impl Fn(&mut V, NotesAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> gpui_kit::Stateful<Div> {
-    let _ = (&ui, &labels, fg, muted, border, hover_bg, sidebar, notes_sidebar_w);
-    root
+    let root = root
         // Shared outside-click dismiss backdrop for all 5 floating popovers (`Z_POPOVER`)
         .when(any_popover_open, |this| {
             let weak_dismiss = cx.entity().downgrade();
@@ -44,17 +44,15 @@ pub(super) fn append_notes_popovers<V: 'static>(
         })
         .when_some(state.insert_dialog.as_ref(), |this, dialog| {
             this.child(dialog.render(ui, labels, notes_action_callback(cx, on_action.clone())))
-        })
+        });
+
+    let menus = workspace_frame(state, sidebar).relative()
         // Floating Mode Dropdown (`NoteModeDropdown`)
         .when(state.mode_menu_open, |this| {
-            let modes = [
-                (NoteEditorMode::LivePreview, IconName::PencilLine),
-                (NoteEditorMode::Source, IconName::SquareCode),
-                (NoteEditorMode::Reading, IconName::Eye),
-            ];
+            let modes = [NoteEditorMode::LivePreview, NoteEditorMode::Source, NoteEditorMode::Reading];
             let items: Vec<AnyElement> = modes
                 .into_iter()
-                .map(|(mode, icon)| {
+                .map(|mode| {
                     let active = state.editor_mode == mode;
                     let cb = on_action.clone();
                     div()
@@ -66,14 +64,16 @@ pub(super) fn append_notes_popovers<V: 'static>(
                         .flex().flex_row().items_center().gap(px(8.0))
                         .cursor_pointer()
                         .text_size(px(14.0))
-                        .when(active, |el| el.bg(ui.primary).text_color(ui.primary_foreground))
+                        .when(active, |el| el.bg(ui.primary.alpha(0.09)).text_color(fg))
                         .when(!active, |el| el.text_color(fg).hover(move |s| s.bg(hover_bg)))
                         .on_click(cx.listener(move |v, _, w, cx| {
                             cb(v, NotesAction::SetEditorMode(mode), w, cx);
                         }))
-                        .child(div().w(px(14.)).when(active,|el|el.child(Icon::new(IconName::Check).size(px(14.)))))
-                        .child(Icon::new(icon).size(px(14.)).text_color(if active{ui.primary_foreground}else{muted}))
+                        .child(Icon::new(mode.icon()).size(px(15.)).text_color(if active { ui.primary } else { muted }))
                         .child(mode.localized_label(labels))
+                        .when(active, |el| el.child(div().ml_auto().child(
+                            Icon::new(IconName::Check).size(px(14.)).text_color(ui.primary)
+                        )))
                         .into_any_element()
                 })
                 .collect();
@@ -83,7 +83,7 @@ pub(super) fn append_notes_popovers<V: 'static>(
                     .absolute()
                     // Sidebar has a 32px Back row above the title and only Share after Mode.
                     .top(px(if sidebar { 88.0 } else { 60.0 }))
-                    .right(px(if sidebar { 56.0 } else { 148.0 }))
+                    .right(px(if sidebar { 56. } else if compact_header { 114. } else { 140. }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         NcPopover::new("note-mode-dropdown", &ui)
@@ -229,7 +229,7 @@ pub(super) fn append_notes_popovers<V: 'static>(
                 div()
                     .absolute()
                     .top(px(if sidebar && !show_tree { 88.0 } else if sidebar { 38.0 } else { 56.0 }))
-                    .right(px(if sidebar && !show_tree { 16.0 } else if sidebar { 6.0 } else { 64.0 }))
+                    .right(px(if sidebar && !show_tree { 16.0 } else if sidebar { 6. } else if compact_header { 46. } else { 68. }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_key_down(cx.listener(move |v, ev: &KeyDownEvent, w, cx| {
                         let current = choices.iter().position(|(handle, _)| handle.is_focused(w)).unwrap_or(0);
@@ -323,7 +323,7 @@ pub(super) fn append_notes_popovers<V: 'static>(
                 div()
                     .absolute()
                     .top(px(124.0))
-                    .left(px(if show_tree { notes_sidebar_w + 116.0 } else { 116.0 }))
+                    .left(px(116.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         deferred(anchored().snap_to_window_with_margin(px(8.)).child(
@@ -336,12 +336,20 @@ pub(super) fn append_notes_popovers<V: 'static>(
         .when(state.typography_menu_open, |this| {
             this.child(font_menu::FontMenu {
                 ui,
-                left: if show_tree { notes_sidebar_w + 79.0 } else { 79.0 },
+                left: 79.0,
                 body_size: state.editor_font_size_px,
                 code_size: state.code_font_size_px,
                 family: state.code_font_family.clone(),
                 dispatch: notes_action_callback(cx, on_action.clone()),
             })
+        });
+
+    let has_menu = state.mode_menu_open || state.export_menu_open
+        || state.heading_menu_open || state.typography_menu_open;
+    root
+        .when(has_menu, |root| {
+            let tree = if show_tree && !sidebar { notes_sidebar_w } else { 0. };
+            root.child(div().absolute().inset_0().left(px(tree)).flex().child(menus))
         })
         // Floating Note Row Action Menu (triggered by non-colliding `Ellipsis` icon)
         .when_some(state.group_menu.as_ref(), |this, (group, pos)| {

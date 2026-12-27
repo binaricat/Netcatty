@@ -11,3 +11,5 @@ The inline and state modules expose native image hit testing to the Notes toolba
 The image hit test also exposes painted bounds and resolves a single selected image from the current leaf. The Notes host uses that geometry for its resize handles, including after scroll and reflow. Recheck the image resize, preview and undo assertions in notes_image_hover and the selected image in notes_parity_capture.
 
 The frame exposes mounted task-item geometry to the Notes overlay, using the same list-item checks as pointer handling. The editor focuses a toggled checkbox's document for undo. Recheck notes_first_checkbox_press, notes_parity_capture and the mixed image/task cases after upgrading.
+
+The Notes reader can reuse immutable Markdown syntax for image-heavy documents. Each opening still imports fresh blocks, selection and history. Check notes_reading_image_cache and the image/task tests when updating the editor.

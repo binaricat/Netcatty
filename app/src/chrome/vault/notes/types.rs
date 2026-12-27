@@ -27,6 +27,14 @@ impl NoteEditorMode {
         }
     }
 
+    pub(super) fn icon(self) -> IconName {
+        match self {
+            Self::LivePreview => IconName::PencilLine,
+            Self::Source => IconName::SquareCode,
+            Self::Reading => IconName::Eye,
+        }
+    }
+
     pub(super) fn localized_label(self, messages: netcatty_ui::i18n::Messages) -> &'static str {
         messages.text(match self {
             Self::LivePreview => "notes.toolbar.modeLive",
@@ -185,6 +193,17 @@ pub struct VaultNoteItem {
     pub(crate) reordered_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotesLayout {
+    pub tree_hidden: bool,
+    pub centered: bool,
+}
+
+impl NotesLayout {
+    pub(crate) const STORAGE_KEY: &'static str = "netcatty_vault_notes_layout_v1";
+}
+
 #[derive(Debug, Clone)]
 pub struct NotesState {
     pub notes: Vec<VaultNoteItem>,
@@ -200,6 +219,7 @@ pub struct NotesState {
     pub editor_mode: NoteEditorMode,
     pub search_open: bool,
     pub search_query: String,
+    pub layout: NotesLayout,
     pub show_outline: bool,
     pub active_heading_id: Option<String>,
     pub mode_menu_open: bool,
@@ -254,6 +274,7 @@ impl Default for NotesState {
             editor_mode: NoteEditorMode::LivePreview,
             search_open: false,
             search_query: String::new(),
+            layout: NotesLayout::default(),
             show_outline: false,
             active_heading_id: None,
             mode_menu_open: false,
@@ -322,6 +343,8 @@ pub enum NotesAction {
     SetEditorMode(NoteEditorMode),
     ToggleModeMenu,
     ToggleExportMenu,
+    ToggleTree,
+    ToggleWidth,
     ToggleOutline,
     SelectOutlineHeading {
         id: String,

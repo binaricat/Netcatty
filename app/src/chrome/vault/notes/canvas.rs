@@ -249,6 +249,7 @@ pub(super) struct NotesMarkdownCanvas {
     pub(super) body_key: String,
     pub(super) note_id: String,
     pub(super) initial_markdown: String,
+    pub(super) scroll_inset: Pixels,
     pub(super) mode: NoteEditorMode,
     pub(super) tokens: UiTokens,
     pub(super) font_size_px: f32,
@@ -368,6 +369,7 @@ impl RenderOnce for NotesMarkdownCanvas {
 
         let source = SharedString::from(self.initial_markdown);
         let mut editor = VaultLiveMarkdownEditor::new(body_key.clone(), source.clone(), &t)
+            .scroll_inset(self.scroll_inset)
             .readonly(is_reading)
             .font_size(self.font_size_px)
             .code_font_size(self.code_font_size_px)

@@ -645,6 +645,21 @@ impl NetcattyShell {
                 }
                 true
             }
+            NotesAction::ToggleTree | NotesAction::ToggleWidth => {
+                use crate::chrome::vault::notes::NotesLayout;
+                self.vault_subpages.notes.apply(action.clone());
+                let layout = self.vault_subpages.notes.layout;
+                if let Some(settings) = self.settings_runtime.as_mut() {
+                    if let Err(error) = settings.update_local_ui(
+                        NotesLayout::STORAGE_KEY,
+                        |saved: &mut NotesLayout| *saved = layout,
+                    ) {
+                        self.vault_subpages.notes.status_notice = Some(error.to_string());
+                    }
+                    self.last_settings_mtime = settings.settings_modified();
+                }
+                true
+            }
             NotesAction::TogglePreviewMode | NotesAction::SetEditorMode(_) => {
                 use crate::chrome::vault::notes::NoteEditorMode;
                 self.vault_subpages.notes.apply(action.clone());
