@@ -167,7 +167,10 @@ impl NetcattyShell {
     }
 
     pub(in crate::shell) fn open_host_for_chat(&mut self, args:&Value, external:bool, cx:&mut Context<Self>) -> Value {
-        self.open_host_in_scope(args,external,None,cx)
+        let owner = external.then_some(
+            netcatty_transport::external_mcp_loopback::http_security::EXTERNAL_MCP_CHAT_SESSION_ID,
+        );
+        self.open_host_in_scope(args,external,None,owner,cx)
     }
 
     // Filter before ranking. An out-of-scope match must not hide a second
@@ -180,6 +183,7 @@ impl NetcattyShell {
         external: bool,
         silent: bool,
         binding: Option<&skills::ChatScope>,
+        owner: Option<&str>,
         cx: &App,
     ) -> Option<(String, String, bool)> {
         use netcatty_terminal::SessionStatus as Status;
@@ -194,7 +198,8 @@ impl NetcattyShell {
                     .matching_host_status(&sid, host_id, identity, external, cx) else { continue };
                 if external {
                     use netcatty_transport::external_mcp_loopback::http_security::EXTERNAL_MCP_CHAT_SESSION_ID;
-                    if self.catty_opened_sessions.validate(EXTERNAL_MCP_CHAT_SESSION_ID, &sid).is_err() {
+                    let owner = owner.unwrap_or(EXTERNAL_MCP_CHAT_SESSION_ID);
+                    if self.catty_opened_sessions.validate(owner, &sid).is_err() {
                         continue;
                     }
                 }
@@ -213,7 +218,7 @@ impl NetcattyShell {
         pending
     }
 
-    pub(super) fn open_host_in_scope(&mut self, args:&Value, external:bool, binding:Option<&skills::ChatScope>, cx:&mut Context<Self>) -> Value {
+    pub(super) fn open_host_in_scope(&mut self, args:&Value, external:bool, binding:Option<&skills::ChatScope>, owner:Option<&str>, cx:&mut Context<Self>) -> Value {
         if self.app_locked {
             return json!({"ok": false, "error": "The vault is locked."});
         }
@@ -271,7 +276,7 @@ impl NetcattyShell {
         let existing = probe_spec.as_ref()
             .filter(|_| !new_tab)
             .and_then(crate::runtime::terminal_runtime::opening_identity)
-            .and_then(|identity| self.reusable_host_pane(host_id, &identity, requested, external, silent, binding, cx));
+            .and_then(|identity| self.reusable_host_pane(host_id, &identity, requested, external, silent, binding, owner, cx));
         if let Some((tab_id, sid, connected)) = existing {
             if !silent {
                 let workspace = self.workspace_controller.get_workspace(&tab_id).unwrap();
@@ -540,7 +545,7 @@ impl NetcattyShell {
             return netcatty_catty_read::read(vault.payload(), name, args);
         }
         let mut ids = if external_scope::live(workspace) {
-            self.external_ids(cx)
+            self.external_ids(workspace, cx)
         } else {
             tab.and_then(|tab| self.workspace_controller.get_workspace(&tab.id))
                 .map(|w| w.read(cx).root.collect_session_ids())

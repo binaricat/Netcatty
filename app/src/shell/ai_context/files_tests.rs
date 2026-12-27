@@ -772,8 +772,108 @@ fn external_mcp_only_sees_owned_sessions_and_close_resolves_real_tab() {
         assert_eq!(s.session_close(SCOPE,SCOPE,"user",cx)["ok"],false);
         assert_eq!(s.session_close(SCOPE,SCOPE,"agent",cx)["ok"],true);
         assert!(s.tabs.iter().any(|t|t.id=="user"));
-        assert!(s.external_ids(cx).is_empty());
+        assert!(s.external_ids(SCOPE, cx).is_empty());
     }));
+    shared().stop();
+}
+
+#[cfg(all(unix, feature = "ui-tests"))]
+#[::core::prelude::v1::test]
+fn external_mcp_clients_isolate_host_open_sessions() {
+    use crate::chrome::side_panel::state::AiPermissionMode;
+    use crate::shell::ui_test_support::{offline_window, wait};
+    use netcatty_domain::models::{BuiltInHostProtocol, Host, HostProtocol};
+    use netcatty_transport::external_mcp_loopback::{shared, ExternalMcpToolDispatcher};
+    if crate::shell::ai_privacy_tests::ran_in_privacy_child() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, shell, mut ui) = offline_window(dir.path());
+    let handle = ui.update(|_, cx| crate::tokio_bridge::TokioRuntime::handle(cx));
+    handle.block_on(shared().start()).unwrap();
+    ui.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.settings_runtime
+                .as_mut()
+                .unwrap()
+                .update_settings(|settings| settings.ai.global_permission_mode = "auto".into())
+                .unwrap();
+            s.side_panel_state.ai.permission_mode = AiPermissionMode::Auto;
+            let vault = s.vault_runtime.as_mut().unwrap();
+            vault
+                .upsert_host(Host {
+                    id: "shared-host".into(),
+                    label: "shared-host".into(),
+                    hostname: "localhost".into(),
+                    protocol: Some(HostProtocol::BuiltIn(BuiltInHostProtocol::Local)),
+                    local_shell: Some("/bin/cat".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            s.groups = vault.to_ui_host_groups();
+            cx.notify();
+        });
+    });
+    let dispatcher = shared().dispatcher().expect("external MCP dispatcher");
+    let call = |ui: &mut gpui_kit::VisualTestContext,
+                sid: &'static str,
+                name: &'static str,
+                args: serde_json::Value|
+     -> Result<serde_json::Value, String> {
+        let (tx, rx) = async_channel::bounded(1);
+        let dispatcher = dispatcher.clone();
+        ui.update(|_, cx| {
+            crate::tokio_bridge::TokioRuntime::handle(cx).spawn(async move {
+                let _ = tx.send(dispatcher.call_tool(sid, name, args).await).await;
+            });
+        });
+        wait(ui, "external MCP reply", |_| !rx.is_empty() || rx.is_closed());
+        rx.try_recv().unwrap()
+    };
+
+    let first = call(&mut ui, "client-a", "host_open", json!({"hostId":"shared-host"})).unwrap();
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["reused"], false, "{first}");
+    let first_id = first["sessionId"].as_str().unwrap().to_owned();
+
+    let second = call(&mut ui, "client-b", "host_open", json!({"hostId":"shared-host"})).unwrap();
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["reused"], false, "{second}");
+    let second_id = second["sessionId"].as_str().unwrap().to_owned();
+    assert_ne!(first_id, second_id, "each MCP client must open its own SSH session");
+
+    let first_again = call(&mut ui, "client-a", "host_open", json!({"hostId":"shared-host"})).unwrap();
+    assert_eq!(first_again["reused"], true, "{first_again}");
+    assert_eq!(first_again["sessionId"], first_id);
+
+    let second_again = call(&mut ui, "client-b", "host_open", json!({"hostId":"shared-host"})).unwrap();
+    assert_eq!(second_again["reused"], true, "{second_again}");
+    assert_eq!(second_again["sessionId"], second_id);
+
+    let env_a = call(&mut ui, "client-a", "get_environment", json!({})).unwrap();
+    let env_b = call(&mut ui, "client-b", "get_environment", json!({})).unwrap();
+    let ids = |env: &serde_json::Value| {
+        env["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|host| host["sessionId"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&env_a), vec![first_id.clone()]);
+    assert_eq!(ids(&env_b), vec![second_id.clone()]);
+
+    let cross = call(
+        &mut ui,
+        "client-b",
+        "terminal_execute",
+        json!({"sessionId": first_id, "command": "true"}),
+    );
+    assert!(cross.is_err(), "{cross:?}");
+
+    ui.update(|_, cx| {
+        assert_eq!(crate::shell::ai_context::external_scope::count(cx), 2);
+    });
     shared().stop();
 }
 

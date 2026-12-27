@@ -207,6 +207,7 @@ impl PartialEq for ReadToolBridge {
 
 struct ExternalMcpCallEnvelope {
     scope: Option<Arc<skills::ChatScope>>,
+    mcp_session_id: String,
     tool_name: String,
     arguments: Value,
     reply: async_channel::Sender<Result<Value, String>>,
@@ -223,7 +224,7 @@ impl netcatty_transport::external_mcp_loopback::ExternalMcpToolDispatcher
 {
     async fn call_tool(
         &self,
-        _mcp_session_id: &str,
+        mcp_session_id: &str,
         name: &str,
         arguments: Value,
     ) -> Result<Value, String> {
@@ -244,6 +245,7 @@ impl netcatty_transport::external_mcp_loopback::ExternalMcpToolDispatcher
         self.tx
             .send(ExternalMcpCallEnvelope {
                 scope: self.scope.clone(),
+                mcp_session_id: mcp_session_id.to_owned(),
                 tool_name: name.to_string(),
                 arguments,
                 reply: reply_tx,
@@ -261,7 +263,6 @@ pub(super) fn install_external_mcp_dispatcher(
     bridge: &mut ReadToolBridge,
     cx: &mut Context<NetcattyShell>,
 ) {
-    use netcatty_transport::external_mcp_loopback::http_security::EXTERNAL_MCP_CHAT_SESSION_ID;
     use netcatty_transport::external_mcp_loopback::progressive::{
         is_write_tool, requires_fresh_approval,
     };
@@ -281,7 +282,7 @@ pub(super) fn install_external_mcp_dispatcher(
         while let Ok(env) = rx.recv().await {
             let batches = batches.clone();
             let scope=env.scope;
-            let chat=scope.as_ref().map_or_else(||EXTERNAL_MCP_CHAT_SESSION_ID.to_owned(),|s|s.chat.clone());
+            let chat=scope.as_ref().map_or_else(||external_scope::chat_id(&env.mcp_session_id),|s|s.chat.clone());
             let tool_name = env.tool_name.clone();
             let args = env.arguments.clone();
             let reply = env.reply.clone();
@@ -289,14 +290,14 @@ pub(super) fn install_external_mcp_dispatcher(
 
             // 1. Check app lock, permission mode, and optional approval gate on UI thread.
             let gate = shell.update(cx, |shell, cx| {
-                if shell.app_locked || (scope.is_none() && !external_scope::live(EXTERNAL_MCP_CHAT_SESSION_ID)) || reply.is_closed() {
+                if shell.app_locked || (scope.is_none() && !external_scope::live(&chat)) || reply.is_closed() {
                     return Err("Netcatty is locked.".to_string());
                 }
                 let (mode, blocklist) = shell.command_policy(true)?;
                 let workspace=if let Some(binding)=&scope {
                     if binding.mode!=mode {return Err("Chat permission changed.".into());}
                     binding.route(shell,&read_bridge,&tool_name,&args,cx)?
-                }else{EXTERNAL_MCP_CHAT_SESSION_ID.to_owned()};
+                }else{chat.clone()};
                 if let Some(sid) = args["sessionId"].as_str() {
                     shell.ensure_session_scope(&workspace,sid,cx)?;
                 }
@@ -319,7 +320,7 @@ pub(super) fn install_external_mcp_dispatcher(
                     };
                     let req = bulk::parse_bulk_request(&args, single)?;
                     bulk::preflight_bulk_targets(&req, &blocklist, |sid| {
-                        shell.ensure_session_scope(EXTERNAL_MCP_CHAT_SESSION_ID,sid,cx)?;
+                        shell.ensure_session_scope(&workspace,sid,cx)?;
                         if shell.workspace_controller.sessions.get_transport(sid).is_some() {
                             Ok(())
                         } else {
@@ -415,7 +416,7 @@ pub(super) fn install_external_mcp_dispatcher(
                     }
                 }
 
-                if reply.is_closed() || cancel.is_cancelled() || (scope.is_none() && !external_scope::live(EXTERNAL_MCP_CHAT_SESSION_ID)) {
+                if reply.is_closed() || cancel.is_cancelled() || (scope.is_none() && !external_scope::live(&chat)) {
                     return;
                 }
                 if !shell_weak.update(cx, |shell,cx| {
@@ -464,7 +465,7 @@ pub(super) fn install_external_mcp_dispatcher(
                     };
                     let transports = shell_weak.update(cx, |shell, cx| {
                         let (_, blocklist) = shell.command_policy(false)?;
-                        bulk::preflight_bulk_targets(&req, &blocklist, |sid| shell.ensure_session_scope(EXTERNAL_MCP_CHAT_SESSION_ID,sid,cx))?;
+                        bulk::preflight_bulk_targets(&req, &blocklist, |sid| shell.ensure_session_scope(&workspace,sid,cx))?;
                         let mut out = Vec::with_capacity(req.session_ids.len());
                         for sid in &req.session_ids {
                             let tr = shell

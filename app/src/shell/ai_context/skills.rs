@@ -33,7 +33,7 @@ impl ReadToolBridge {
             .and_then(|s| s.upgrade())
             .ok_or("Chat window unavailable")?;
         let shell = shell.read(cx);
-        if shell.app_locked || chat.is_empty() || chat==netcatty_transport::external_mcp_loopback::http_security::EXTERNAL_MCP_CHAT_SESSION_ID {
+        if shell.app_locked || chat.is_empty() || external_scope::is_external_chat(chat) {
             return Err("Chat is unavailable".into());
         }
         let initial = shell
@@ -225,7 +225,7 @@ impl ChatScope {
         match name {
             "get_environment" => Some(self.environment(s, cx)),
             "host_open" => {
-                let result = s.open_host_in_scope(args, false, Some(self), cx);
+                let result = s.open_host_in_scope(args, false, Some(self), None, cx);
                 if result["reused"] == false {
                     if let Some(id) = result["sessionId"].as_str() {
                         s.catty_opened_sessions.register(&self.chat, id);
