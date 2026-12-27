@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::models::{
-    BuiltInHostProtocol, Host, HostChainConfig, HostProtocol, Identity, IdentityAuthMethod,
+    BuiltInHostProtocol, Host, HostChainConfig, HostProtocol, Identity,
     ProxyConfig, RdpConfig, RdpResolutionMode, RdpSecurityMode, VncConfig, VncScalingMode,
 };
 

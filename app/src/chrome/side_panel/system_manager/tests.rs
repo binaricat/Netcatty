@@ -498,6 +498,7 @@ mod ui_tests {
                 disk_used_gb: Some(42.0),
                 disk_total_gb: Some(100.0),
                 disks: vec![MountedDiskInfo {
+                    available_gb: None,
                     mount_point: "/".into(),
                     used_gb: 42.0,
                     total_gb: 100.0,

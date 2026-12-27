@@ -373,3 +373,30 @@ fn command_condition_tracks_another_live_worker_without_sharing_its_values() {
     assert!(owner.wait().is_err());
     assert!(run().is_err());
 }
+
+#[test]
+fn environment_only_reaches_live_workers_during_shutdown() {
+    let pool = Pool::default();
+    let (tx, rx) = mpsc::sync_channel(4);
+    let stop = CancellationToken::new();
+    let worker = Arc::new(Worker {
+        leases: crate::plugin_host::CredentialLeases::new(stop.clone()),
+        keys: Arc::new(context::Keys::new(&pool.changes, ID)),
+        plugin: ID.into(),
+        version: "1".into(),
+        runtime_id: 1,
+        instances: Mutex::default(),
+        root: PathBuf::new(),
+        tx,
+        stop,
+        stopped: Arc::new(AtomicBool::new(false)),
+    });
+    pool.workers.lock().insert(ID.into(), Arc::downgrade(&worker));
+    pool.set_environment(json!({"theme":"light"}));
+    assert!(matches!(rx.try_recv(), Ok(Command::Environment(_))));
+    worker.cancel();
+    pool.set_environment(json!({"theme":"dark"}));
+    assert!(matches!(rx.try_recv(), Ok(Command::Stop)));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(pool.environment.lock().as_ref().unwrap()["theme"], "dark");
+}

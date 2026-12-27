@@ -1,5 +1,6 @@
 //! Shared POSIX collectors. Keep both SSH commands below the Dropbear limit.
 macro_rules! darwin_metrics { () => { concat!(
+        r#"loadavg=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1,$2,$3}'); "#,
         r#"cores=$(sysctl -n hw.logicalcpu 2>/dev/null || echo "1"); "#,
         r#"pagesize=$(sysctl -n hw.pagesize 2>/dev/null || echo "4096"); "#,
         r#"memsize=$(sysctl -n hw.memsize 2>/dev/null || echo "0"); "#,
@@ -14,13 +15,13 @@ macro_rules! darwin_metrics { () => { concat!(
         r#"swapfree=$(echo "$swaptotal $swapused" | awk '{printf "%.0f",$1-$2}'); "#,
         r#"procs=$(ps -A -o pid= -o %mem= -o comm= 2>/dev/null | sort -k2 -rn | head -10 | awk '{gsub(/[;|]/,"_",$3);printf "%s;%.1f;%s,",$1,$2,$3}' | sed 's/,$//'); "#,
         r#"mounts=$(mount 2>/dev/null || true); "#,
-        r#"disks=$({ printf "%s\n" "$mounts"; printf "__NETCATTY_DF__\n"; df -kP 2>/dev/null; } | awk '$0=="__NETCATTY_DF__"{in_df=1;next} !in_df{if(index($1,"/dev/disk")==1&&(index($0,"(apfs,")||index($0,"(apfs)"))){key=$1;sub(/s[0-9].*$/,"",key);capacity[$1]="apfs:" key}next} $1=="Filesystem"{next} index($1,"/dev/")==1{m=$6;if(m=="/"||index(m,"/Volumes/")==1){t=$2/1048576;key=(($1 in capacity)?capacity[$1]:$1);if(key~/^apfs:/){u=($2-$4)/1048576;p=(t>0?int(u*100/t+0.5):0)}else{u=$3/1048576;p=$5;gsub(/%/,"",p)}gsub(/\|/,"/",m);gsub(/\|/,"/",key);printf "%s:%.6f:%.6f:%s:%s,",m,u,t,p,key}}' | sed 's/,$//'); "#,
+        r#"disks=$({ printf "%s\n" "$mounts"; printf "__NETCATTY_DF__\n"; df -kP 2>/dev/null; } | awk '$0=="__NETCATTY_DF__"{in_df=1;next} !in_df{if(index($1,"/dev/disk")==1&&(index($0,"(apfs,")||index($0,"(apfs)"))){key=$1;sub(/s[0-9].*$/,"",key);capacity[$1]="apfs:" key}next} $1=="Filesystem"{next} index($1,"/dev/")==1{m=$6;if(m=="/"||index(m,"/Volumes/")==1){t=$2/1048576;key=(($1 in capacity)?capacity[$1]:$1);if(key~/^apfs:/){u=($2-$4)/1048576;p=(t>0?int(u*100/t+0.5):0)}else{u=$3/1048576;p=$5;gsub(/%/,"",p)}gsub(/\|/,"/",m);gsub(/\|/,"/",key);printf "%s:%.6f:%.6f:%s:%.6f:%s,",m,u,t,p,$4/1048576,key}}' | sed 's/,$//'); "#,
     ) }; }
 macro_rules! linux_processes { () => { concat!(
         r#"procs=$(if procraw=$(ps -eo pid,%mem,comm --sort=-%mem 2>/dev/null); then printf "%s\n" "$procraw" | awk 'NR>1 && NR<=11 {gsub(/[;|]/, "_", $3); printf "%s;%.1f;%s,", $1, $2, $3}' | sed 's/,$//'; elif topraw=$(top -b -n 1 2>/dev/null); then printf "%s\n" "$topraw" | awk '$1=="PID"{for(i=1;i<=NF;i++){if($i=="%VSZ")mc=i;else if($i=="COMMAND")cc=i}next} $1~/^[0-9]+$/&&mc&&cc{p=$mc;gsub(/%/,"",p);c=$cc;gsub(/[;|]/,"_",c);print p ";" $1 ";" c}' | sort -t ';' -k1,1rn | head -10 | awk -F';' '{printf "%s;%.1f;%s,",$2,$1,$3}' | sed 's/,$//'; fi); "#,
     ) }; }
 macro_rules! linux_mounts { () => { concat!(
-        r#"disks=$({ LC_ALL=C mount 2>/dev/null; printf "__NETCATTY_DF__\n"; LC_ALL=C df -kPT 2>/dev/null || LC_ALL=C df -kP 2>/dev/null; } | awk '$0=="__NETCATTY_DF__"{in_df=1;next} !in_df{o=index($0," on ");if(o>1){r=substr($0,o+4);tm=index(r," type ");if(tm>1){mp=substr(r,1,tm-1);ft=substr(r,tm+6);sub(/[[:space:]].*$/,"",ft);mt[mp]=ft}}next} $1=="Filesystem"{ht=($2=="Type");next} NF>0{src=$1;if(ht){ft=$2;tk=$3;uk=$4;pct=$6;mp=$7}else{ft="";tk=$2;uk=$3;pct=$5;mp=$6};if((ft==""||ft=="-")&&(mp in mt))ft=mt[mp];if(mp=="")next;if(src~/^\/dev\/loop/&&mp!="/")next;if(mp!="/"&&mp~/^\/(etc|proc|sys|dev|snap)(\/|$)/)next;if(mp!="/"&&src~/^(overlay|overlayfs)(\/|$|:)/)next;fl=tolower(ft);sl=tolower(src);if(fl~/^(fuse|rclone|sshfs|s3fs|gcsfuse|mergerfs|unionfs|unionfs-fuse|nfs|nfs4|cifs|smb|smb3|smbfs|afs|ceph|cephfs|glusterfs)/||fl~/clouddrive/)next;pt=(fl!=""&&fl!="-")?fl:sl;if(mp!="/"&&pt~/^(tmpfs|shm|devtmpfs|udev|none|proc|sysfs|cgroup|cgroup2|devpts|mqueue|hugetlbfs|debugfs|tracefs|securityfs|pstore|bpf|fusectl|configfs|ramfs|rpc_pipefs|binfmt_misc|efivarfs)$/)next;t=tk/1048576;u=uk/1048576;if(t<=0)next;gsub(/%/,"",pct);if(pct!~/^[0-9]+$/)pct=int(u*100/t+0.5);gsub(/\|/,"/",mp);gsub(/\|/,"/",src);meta=src;if(ft!=""&&ft!="-")meta="fs="ft":"src;printf "%s:%.6f:%.6f:%s:%s,",mp,u,t,pct,meta}' | sed 's/,$//'); "#,
+        r#"disks=$({ LC_ALL=C mount 2>/dev/null; printf "__NETCATTY_DF__\n"; LC_ALL=C df -kPT 2>/dev/null || LC_ALL=C df -kP 2>/dev/null; } | awk '$0=="__NETCATTY_DF__"{in_df=1;next} !in_df{o=index($0," on ");if(o>1){r=substr($0,o+4);tm=index(r," type ");if(tm>1){mp=substr(r,1,tm-1);ft=substr(r,tm+6);sub(/[[:space:]].*$/,"",ft);mt[mp]=ft}}next} $1=="Filesystem"{ht=($2=="Type");next} NF>0{src=$1;if(ht){ft=$2;tk=$3;uk=$4;ak=$5;pct=$6;mp=$7}else{ft="";tk=$2;uk=$3;ak=$4;pct=$5;mp=$6};if((ft==""||ft=="-")&&(mp in mt))ft=mt[mp];if(mp=="")next;if(src~/^\/dev\/loop/&&mp!="/")next;if(mp!="/"&&mp~/^\/(etc|proc|sys|dev|snap)(\/|$)/)next;if(mp!="/"&&src~/^(overlay|overlayfs)(\/|$|:)/)next;fl=tolower(ft);sl=tolower(src);if(fl~/^(fuse|rclone|sshfs|s3fs|gcsfuse|mergerfs|unionfs|unionfs-fuse|nfs|nfs4|cifs|smb|smb3|smbfs|afs|ceph|cephfs|glusterfs)/||fl~/clouddrive/)next;pt=(fl!=""&&fl!="-")?fl:sl;if(mp!="/"&&pt~/^(tmpfs|shm|devtmpfs|udev|none|proc|sysfs|cgroup|cgroup2|devpts|mqueue|hugetlbfs|debugfs|tracefs|securityfs|pstore|bpf|fusectl|configfs|ramfs|rpc_pipefs|binfmt_misc|efivarfs)$/)next;t=tk/1048576;u=uk/1048576;if(t<=0)next;gsub(/%/,"",pct);if(pct!~/^[0-9]+$/)pct="";gsub(/\|/,"/",mp);gsub(/\|/,"/",src);meta=src;if(ft!=""&&ft!="-")meta="fs="ft":"src;printf "%s:%.6f:%.6f:%s:%.6f:%s,",mp,u,t,pct,ak/1048576,meta}' | sed 's/,$//'); "#,
     ) }; }
 
 macro_rules! darwin_interfaces { () => {
@@ -42,7 +43,6 @@ pub fn overview_stats_command_posix() -> &'static str {
         r#"bootsec=$(sysctl -n kern.boottime 2>/dev/null | awk -F'[ ,]+' '{for(i=1;i<=NF;i++){if($i=="sec"){print $(i+2);exit}}}'); "#,
         r#"nowsec=$(date +%s 2>/dev/null || echo "0"); "#,
         r#"uptime=$(awk -v n="$nowsec" -v b="$bootsec" 'BEGIN{if(n>0&&b>0)printf "%.0f",n-b}'); "#,
-        r#"loadavg=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1" "$2" "$3}'); "#,
         r#"printf "CPU:%s|CORES:%s|MEMINFO:%s %s 0 %s %s %s|PROCS:%s|DISKS:%s|NET:%s|HOST:%s|OS:%s|KERNEL:%s|UPTIME:%s|LOAD:%s\n" "$cpupct" "$cores" "$memtotal" "$memfree" "$memcached" "$swaptotal" "$swapfree" "$procs" "$disks" "$net" "$hostname_value" "$osname" "$kernel" "$uptime" "$loadavg"; "#,
         r#"elif [ "$ostype" = "Linux" ]; then "#,
         r#"cores=$(nproc 2>/dev/null || grep -c "^processor" /proc/cpuinfo 2>/dev/null || echo "1"); "#,
@@ -68,6 +68,7 @@ pub(super) const TERMINAL_STATS: &str = concat!(
     r#"if [ "$(uname -s)" = Darwin ]; then "#,
     darwin_metrics!(),
     darwin_interfaces!(),
+    r#"printf "LOAD %s\n" "$loadavg"; "#,
     r#"printf "CPU_PCT %s %s\nMEM_MB %s %s 0 %s %s %s\n" "$cpupct" "$cores" "$memtotal" "$memfree" "$memcached" "$swaptotal" "$swapfree"; "#,
     r#"else
 
@@ -93,6 +94,31 @@ printf "PROCS %s\nDISKS %s\nIFACES %s\n" "$procs" "$disks" "$net"
 mod tests {
     use super::*;
     use crate::ssh::{NetCpuSample, parse_server_stats};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_terminal_and_overview_report_load_and_available_space() {
+        for script in [TERMINAL_STATS, overview_stats_command_posix()] {
+            assert!(script.len() < 8000, "{}", script.len());
+            let output = std::process::Command::new("/bin/sh").args(["-c", script]).output().unwrap();
+            assert!(output.status.success());
+            let sample = String::from_utf8(output.stdout).unwrap();
+            let load = sample.split_once("LOAD ").or_else(|| sample.split_once("LOAD:")).unwrap().1;
+            let values = load.lines().next().unwrap().split_whitespace()
+                .map(|v| v.parse::<f32>().unwrap()).collect::<Vec<_>>();
+            assert_eq!(values.len(), 3);
+            if script != TERMINAL_STATS {
+                let mounts = sample.split_once("DISKS:").unwrap().1.split('|').next().unwrap();
+                assert!(netcatty_domain::system_disk::parse_mounts(mounts).iter()
+                    .any(|d| d.mount_point == "/" && d.available_gb.is_some()));
+            }
+            if script == TERMINAL_STATS {
+                let parsed = parse_server_stats(&sample, None);
+                assert_eq!(parsed.load_avg.as_slice(), values.as_slice());
+                assert!(parsed.disks.iter().any(|d| d.mount_point == "/" && d.available_gb.is_some()));
+            }
+        }
+    }
 
     #[test]
     fn detailed_server_stats_bound_new_interfaces_and_counter_resets() {

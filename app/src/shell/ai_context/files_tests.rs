@@ -54,6 +54,8 @@ fn sftp_approval_is_bound_to_the_submitted_generation_even_after_reconnect() {
 
 fn job(controller: Arc<LiveSftpController>, name: &str, arguments: Value) -> SftpJob {
     SftpJob {
+        _reservation: None,
+        recheck: None,
         controller,
         fs_key: "box".into(),
         attach: None,
@@ -642,6 +644,8 @@ async fn catty_sftp_loopback_reuses_channel_across_parallel_reads_and_cancels_st
     let make_job = |name: &str, args: Value, cancel: CancellationToken| {
         let (fs_key, encoding) = remote_filesystem("s1", &args, None).unwrap();
         SftpJob {
+        _reservation: None,
+        recheck: None,
         controller: Arc::clone(&controller),
         fs_key,
         attach: Some(SftpAttach {

@@ -121,7 +121,11 @@ pub(super) struct SftpAttach {
     pub attach_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
+mod transfer;
+
 pub(super) struct SftpJob {
+    _reservation: Option<transfer::Reservation>,
+    pub recheck: Option<transfer::Recheck>,
     pub controller: Arc<LiveSftpController>,
     pub fs_key: String,
     pub attach: Option<SftpAttach>,
@@ -254,10 +258,20 @@ pub(super) async fn execute_sftp_tool(job: SftpJob) -> Value {
             if stopped(&job.cancel) {
                 return tool_error("Turn stopped.");
             }
-            match until_stopped(
-                &job.cancel,
-                job.controller.attach_ssh_filesystem_with_options(&job.fs_key, attach.connection, attach.options),
-            ).await {
+            let open = || job.controller.attach_ssh_filesystem_with_options(
+                &job.fs_key, attach.connection.clone(), attach.options.clone(),
+            );
+            let result = until_stopped(&job.cancel, async {
+                if let Some(check) = job.recheck.as_ref() {
+                    transfer::open(open, check, || {
+                        !job.cancel.is_cancelled() && !attach.connection.is_disconnected()
+                            && !attach.options.single_channel_ssh && !attach.connection.is_single_channel()
+                    }).await
+                } else {
+                    open().await
+                }
+            }).await;
+            match result {
                 Ok(_) => job.fs_key,
                 Err(TransportError::Cancelled) => return tool_error("Turn stopped."),
                 Err(error) => return tool_error(error.to_string()),
@@ -521,6 +535,7 @@ impl NetcattyShell {
         self.ensure_session_scope(workspace, session_id, cx)?;
         let turn = turn.filter(|t| t.workspace == workspace && t.matches(self, session_id, cx))
             .ok_or(SFTP_EXPIRED)?;
+        let reservation = transfer::Reservation::acquire(name, arguments)?;
         let controller = turn.controller.get_or_init(|| Arc::new(self.sftp_controller.isolated_for_turn()));
         let session = self
             .workspace_controller
@@ -562,6 +577,8 @@ impl NetcattyShell {
             }))
         };
         Ok(SftpJob {
+            _reservation: reservation,
+            recheck: None,
             controller: Arc::clone(controller),
             fs_key,
             attach,

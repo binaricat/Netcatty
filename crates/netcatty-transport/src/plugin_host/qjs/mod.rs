@@ -233,7 +233,9 @@ impl Pool {
         let workers = self.workers.lock();
         *self.environment.lock() = Some(value.clone());
         for worker in workers.values().filter_map(|w| w.upgrade()) {
-            let _ = worker.tx.try_send(Command::Environment(value.clone()));
+            if !worker.stop.is_cancelled() && !worker.stopped.load(Ordering::Acquire) {
+                let _ = worker.tx.try_send(Command::Environment(value.clone()));
+            }
         }
     }
 
@@ -466,7 +468,7 @@ fn run(
     let first = loop {
         match rx.recv() {
             Ok(first @ (Command::Open { .. } | Command::Execute(_) | Command::Provider(_))) => break first,
-            Ok(Command::Environment(current)) => environment = current,
+            Ok(Command::Environment(current)) if !stop.is_cancelled() => environment = current,
             Ok(Command::SettingChanged(_)) | Ok(Command::TerminalEvent(_)) => continue,
             _ => return,
         }
@@ -667,6 +669,10 @@ fn run(
                         Some(Command::SettingChanged(event)) => state.setting_changed(&ctx, &event),
                         Some(Command::TerminalEvent(event)) => state.terminal_event(&ctx, &event),
                         Some(Command::Environment(env)) => {
+                            // Shutdown can start while recv() is waiting on the queue.
+                            if stop.is_cancelled() {
+                                break;
+                            }
                             state.change_environment(&ctx, &api, &env)?
                         }
                         Some(Command::Tool(call)) => tools::execute(&ctx, &invoke, call),

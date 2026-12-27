@@ -40,6 +40,7 @@ fn sample_stats(with_gpu: bool) -> ServerStats {
         disk_used_bytes: 120 * 1024 * 1024 * 1024,
         disk_total_bytes: 200 * 1024 * 1024 * 1024,
         disks: vec![ServerDiskMount {
+            available_gb: None,
             capacity_key: None,
             filesystem_type: Some("ext4".into()),
             mount_point: "/".into(),
@@ -137,5 +138,7 @@ fn terminal_disk_summary_groups_local_capacity_and_scales_each_side() {
     assert_eq!(disk_summary(&stats), ("90/200G (45%)".into(), 45.));
     stats.disks.drain(0..3);
     assert_eq!(disk_summary(&stats), ("120/200G (60%)".into(), 60.));
+    stats.disks = netcatty_domain::system_disk::parse_mounts("/:81:100:86:14:fs=ext4:/dev/a");
+    assert_eq!(disk_summary(&stats), ("81/100G (86%)".into(), 86.));
     assert_eq!(disk_summary(&ServerStats::default()).0, "--");
 }

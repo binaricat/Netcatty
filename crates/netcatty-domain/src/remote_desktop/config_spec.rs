@@ -568,6 +568,7 @@ pub fn resolve_remote_desktop_connection_spec(
     };
     let password: Option<String>;
     let mut resolved_identity_id: Option<String> = None;
+    // SSH key selection is independent of the saved desktop password.
     let credential_source;
 
     if !is_companion {
@@ -584,9 +585,7 @@ pub fn resolve_remote_desktop_connection_spec(
                     explicit_domain = d.to_owned();
                 }
             }
-            password = (identity.auth_method == IdentityAuthMethod::Password)
-                .then(|| identity.password.clone())
-                .flatten();
+            password = identity.password.clone();
             credential_source = RemoteDesktopCredentialSource::Identity;
         } else {
             raw_username = if !host.username.is_empty() {
@@ -609,9 +608,7 @@ pub fn resolve_remote_desktop_connection_spec(
                 explicit_domain = d.to_owned();
             }
         }
-        password = (companion_identity.auth_method == IdentityAuthMethod::Password)
-            .then(|| companion_identity.password.clone())
-            .flatten();
+        password = companion_identity.password.clone();
         credential_source = RemoteDesktopCredentialSource::Identity;
     } else if cfg_use_host_creds == Some(true) {
         if let Some(host_identity) = find_identity(host.identity_id.as_deref()) {
@@ -625,9 +622,7 @@ pub fn resolve_remote_desktop_connection_spec(
                     explicit_domain = d.to_owned();
                 }
             }
-            password = (host_identity.auth_method == IdentityAuthMethod::Password)
-                .then(|| host_identity.password.clone())
-                .flatten();
+            password = host_identity.password.clone();
             credential_source = RemoteDesktopCredentialSource::Identity;
         } else {
             raw_username = cfg_username

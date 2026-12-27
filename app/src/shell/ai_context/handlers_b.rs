@@ -429,7 +429,19 @@ impl ReadToolBridge {
                         ).map(|job| (io, job))
                     });
                     match prepared {
-                        Ok(Ok((io, job))) => {
+                        Ok(Ok((io, mut job))) => {
+                            if job.attach.is_some() && matches!(job.name.as_str(), "sftp_download" | "sftp_upload") {
+                                let (tx, rx) = async_channel::bounded::<tokio::sync::oneshot::Sender<bool>>(1);
+                                job.recheck = Some(tx);
+                                let turn = request.sftp.clone();
+                                let id = request.arguments["sessionId"].as_str().unwrap_or("").trim().to_owned();
+                                cx.spawn(async move |cx| {
+                                    while let Ok(reply) = rx.recv().await {
+                                        let allowed = cx.update(|cx| turn.as_ref().is_some_and(|t| t.current(&id, cx)));
+                                        let _ = reply.send(allowed);
+                                    }
+                                }).detach();
+                            }
                             let reply = request.reply.clone();
                             io.spawn(async move {
                                 let value = files::execute_sftp_tool(job).await;

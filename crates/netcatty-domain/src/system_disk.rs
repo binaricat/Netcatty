@@ -8,6 +8,8 @@ pub struct MountedDiskInfo {
     pub used_gb: f64,
     pub total_gb: f64,
     pub percent: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_gb: Option<f64>,
     pub capacity_key: Option<String>,
     pub filesystem_type: Option<String>,
 }
@@ -107,7 +109,14 @@ pub struct AggregatedDiskUsage {
 }
 
 pub fn aggregate_mounted_disk_usage(disks: &[MountedDiskInfo]) -> Option<AggregatedDiskUsage> {
-    let mut capacity_groups: HashMap<String, (f64, f64)> = HashMap::new();
+    #[derive(Default)]
+    struct Capacity {
+        used: f64,
+        total: f64,
+        available: Option<f64>,
+        percent: Option<f32>,
+    }
+    let mut capacity_groups: HashMap<String, Capacity> = HashMap::new();
     for disk in disks {
         if !disk.used_gb.is_finite()
             || !disk.total_gb.is_finite()
@@ -135,28 +144,51 @@ pub fn aggregate_mounted_disk_usage(disks: &[MountedDiskInfo]) -> Option<Aggrega
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("mount:{}", disk.mount_point));
-        let entry = capacity_groups.entry(identity).or_insert((0.0, 0.0));
-        entry.0 = entry.0.max(disk.used_gb);
-        entry.1 = entry.1.max(disk.total_gb);
+        let group = capacity_groups.entry(identity).or_default();
+        group.total = group.total.max(disk.total_gb);
+        let available = disk.available_gb.filter(|v| v.is_finite() && *v >= 0.);
+        let percent = disk.percent.is_finite().then_some(disk.percent);
+        // Keep availability and percentage from the same mount as peak usage.
+        if disk.used_gb > group.used {
+            group.used = disk.used_gb;
+            group.available = available;
+            group.percent = percent;
+        } else if disk.used_gb == group.used {
+            group.available = group.available.or(available);
+            group.percent = group.percent.or(percent);
+        }
     }
 
-    let mut used_gb = 0.0f64;
-    let mut total_gb = 0.0f64;
-    for (u, t) in capacity_groups.values() {
-        used_gb += *u;
-        total_gb += *t;
+    let mut used_gb = 0.;
+    let mut total_gb = 0.;
+    let mut usable_gb = 0.;
+    for group in capacity_groups.values() {
+        used_gb += group.used;
+        total_gb += group.total;
+        usable_gb += group
+            .available
+            .map(|a| group.used + a)
+            .filter(|v| *v > 0.)
+            .unwrap_or(group.total);
     }
-    if total_gb <= 0.0 {
+    if total_gb <= 0. {
         return None;
     }
+    let reported = if capacity_groups.len() == 1 {
+        capacity_groups.values().next()?.percent
+    } else {
+        None
+    };
     Some(AggregatedDiskUsage {
         used_gb,
         total_gb,
-        percent: ((used_gb / total_gb) * 100.0).clamp(0.0, 100.0) as f32,
+        percent: reported
+            .unwrap_or_else(|| (used_gb / usable_gb * 100.) as f32)
+            .clamp(0., 100.),
     })
 }
 
-/// Both collectors emit mount:used:total:percent[:fs=type:capacityKey].
+/// Both collectors emit mount:used:total:percent[:available][:fs=type:capacityKey].
 pub fn parse_mounts(val: &str) -> Vec<MountedDiskInfo> {
     let mut disks = Vec::new();
     for entry in val.trim().split(',') {
@@ -168,12 +200,26 @@ pub fn parse_mounts(val: &str) -> Vec<MountedDiskInfo> {
             if !used_gb.is_finite() || !total_gb.is_finite() || total_gb <= 0.0 {
                 continue;
             }
+            // Electron added availability before metadata. Legacy capacity
+            // keys can contain colons (for example apfs:/dev/disk1).
+            let available = fields
+                .get(4)
+                .filter(|_| fields.len() >= 6)
+                .and_then(|v| v.parse::<f64>().ok());
+            let available_gb = available.filter(|v| v.is_finite() && *v >= 0.);
+            let usable = available_gb
+                .map(|a| used_gb + a)
+                .filter(|v| *v > 0.)
+                .unwrap_or(total_gb);
             let percent = fields[3]
                 .parse::<f32>()
                 .ok()
                 .filter(|p| p.is_finite())
-                .unwrap_or_else(|| ((used_gb / total_gb) * 100.0).round() as f32);
-            let metadata = fields[4..].join(":").trim().to_string();
+                .unwrap_or_else(|| (used_gb / usable * 100.0) as f32);
+            let metadata = fields[4 + usize::from(available.is_some())..]
+                .join(":")
+                .trim()
+                .to_string();
             let (filesystem_type, capacity_key) = if let Some(rest) = metadata.strip_prefix("fs=") {
                 if let Some((fs, key)) = rest.split_once(':') {
                     (
@@ -191,10 +237,44 @@ pub fn parse_mounts(val: &str) -> Vec<MountedDiskInfo> {
                 used_gb,
                 total_gb,
                 percent,
+                available_gb,
                 capacity_key,
                 filesystem_type,
             });
         }
     }
     disks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_reserved_blocks_and_legacy_samples() {
+        let disks = parse_mounts("/:81:100:86:14:fs=ext4:/dev/a");
+        assert_eq!(disks[0].capacity_key.as_deref(), Some("/dev/a"));
+        assert_eq!(disks[0].filesystem_type.as_deref(), Some("ext4"));
+        assert_eq!(aggregate_mounted_disk_usage(&disks).unwrap().percent, 86.);
+        let old = parse_mounts("/:81:100:86:apfs:/dev/disk1");
+        assert_eq!(old[0].capacity_key.as_deref(), Some("apfs:/dev/disk1"));
+        assert_eq!(aggregate_mounted_disk_usage(&old).unwrap().percent, 86.);
+        let missing = parse_mounts("/:81:100::14:/dev/a");
+        assert!((aggregate_mounted_disk_usage(&missing).unwrap().percent - 85.26316).abs() < 0.001);
+    }
+
+    #[test]
+    fn disk_deduplication_uses_availability_of_peak_usage_mount() {
+        let mut disks = parse_mounts(
+            "/:10:105:10:90:a,/bind:81:100:86:14:a,/data:9:25:36:b,/remote:1:1:100:fs=nfs:box:/data",
+        );
+        for _ in 0..2 {
+            let usage = aggregate_mounted_disk_usage(&disks).unwrap();
+            assert_eq!(
+                (usage.used_gb, usage.total_gb, usage.percent),
+                (90., 130., 75.)
+            );
+            disks.reverse();
+        }
+    }
 }

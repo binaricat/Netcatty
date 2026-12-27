@@ -25,6 +25,7 @@ mod tests {
             cpu_per_core: vec![1.0, 2.0],
             swap_used_mb: Some(4.0),
             disks: vec![MountedDiskInfo {
+                available_gb: None,
                 mount_point: "/".into(),
                 used_gb: 1.0,
                 total_gb: 2.0,
@@ -65,6 +66,15 @@ mod tests {
         assert_eq!(merged.hostname, "box");
         assert!(merged.net_rx_speed > 0.0);
         assert!(merged.cpu_percent.unwrap_or(0.0) > 0.0);
+    }
+
+    #[test]
+    fn shared_terminal_sample_prefers_df_usage_over_root_totals() {
+        let raw = "DISK 100 81\nDISKS /:81:100:86:14:fs=ext4:/dev/a";
+        let merged = merge_shared_server_stats(None, raw, &mut Default::default());
+        assert_eq!(merged.disk_percent, Some(86.));
+        assert_eq!(merged.disk_used_gb, Some(81.));
+        assert_eq!(merged.disk_total_gb, Some(100.));
     }
 
     #[test]

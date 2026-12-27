@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, AeadInPlace, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm as Argon2Algorithm, Argon2, Params as Argon2Params, Version as Argon2Version};
 use base64::Engine as _;
@@ -201,7 +201,7 @@ impl WebCryptoCompatibleCrypto {
 
     fn encrypt_sync_bytes(
         &self,
-        plaintext: &[u8],
+        plaintext: Vec<u8>,
         key: &DerivedMasterKey,
         meta: EncryptMeta,
     ) -> Result<SyncedFile, DomainError> {
@@ -216,14 +216,19 @@ impl WebCryptoCompatibleCrypto {
 
     fn encrypt_sync_bytes_with_kdf(
         &self,
-        plaintext: &[u8],
+        mut ciphertext: Vec<u8>,
         key: &DerivedMasterKey,
         meta: EncryptMeta,
         kdf: &str,
         extras: BTreeMap<String, serde_json::Value>,
     ) -> Result<SyncedFile, DomainError> {
         let iv = Self::random_iv();
-        let ciphertext = Self::encrypt_raw_with_iv(plaintext, &key.raw_key, &iv)?;
+        // Reuse the serialized document instead of keeping a second full
+        // payload alive while producing the Base64 envelope.
+        let cipher = Aes256Gcm::new_from_slice(&key.raw_key[..])
+            .map_err(|e| DomainError::Crypto(format!("invalid AES-256 key: {e}")))?;
+        cipher.encrypt_in_place(Nonce::from_slice(&iv), b"", &mut ciphertext)
+            .map_err(|e| DomainError::Crypto(format!("AES-GCM encrypt failed: {e}")))?;
         Ok(SyncedFile {
             meta: SyncFileMeta {
                 version: meta.version,
@@ -284,6 +289,7 @@ impl WebCryptoCompatibleCrypto {
         let key = self.derive_key_argon2id(password, &salt, iterations, memory_kib, parallelism)?;
         let bytes =
             serde_json::to_vec(&document).map_err(|e| DomainError::Crypto(e.to_string()))?;
+        drop(document);
         let mut extras = BTreeMap::new();
         if memory_kib != ARGON2ID_DEFAULT_MEMORY_KIB {
             extras.insert("kdfMemoryKiB".to_string(), serde_json::json!(memory_kib));
@@ -292,7 +298,7 @@ impl WebCryptoCompatibleCrypto {
             extras.insert("kdfParallelism".to_string(), serde_json::json!(parallelism));
         }
         self.encrypt_sync_bytes_with_kdf(
-            &bytes,
+            bytes,
             &key,
             meta,
             SyncConstants::KDF_ARGON2ID,
@@ -330,7 +336,7 @@ impl WebCryptoCompatibleCrypto {
         crate::convergent_sync::envelope::validate_wire(meta.sync_schema_version, document)
             .map_err(|error| DomainError::SyncBlocked(error.to_string()))?;
         let bytes = serde_json::to_vec(document).map_err(|e| DomainError::Crypto(e.to_string()))?;
-        self.encrypt_sync_bytes(&bytes, key, meta)
+        self.encrypt_sync_bytes(bytes, key, meta)
     }
 
     /// Official `EncryptionService.encryptPayload` parity: validates `convergentSync`
@@ -366,7 +372,7 @@ impl WebCryptoCompatibleCrypto {
         let salt = Self::random_salt();
         let key = self.derive_key(password, &salt, SyncConstants::PBKDF2_ITERATIONS)?;
         let bytes = serde_json::to_vec(document).map_err(|e| DomainError::Crypto(e.to_string()))?;
-        self.encrypt_sync_bytes(&bytes, &key, meta)
+        self.encrypt_sync_bytes(bytes, &key, meta)
     }
 
     /// Official `EncryptionService.createMasterKeyConfig`: generates a 32-byte random salt,
@@ -594,7 +600,7 @@ impl CryptoService for WebCryptoCompatibleCrypto {
     ) -> Result<SyncedFile, DomainError> {
         let plaintext = serde_json::to_vec(payload)
             .map_err(|e| DomainError::Crypto(format!("serialize sync payload: {e}")))?;
-        self.encrypt_sync_bytes(&plaintext, key, meta)
+        self.encrypt_sync_bytes(plaintext, key, meta)
     }
 
     fn decrypt_sync_payload(

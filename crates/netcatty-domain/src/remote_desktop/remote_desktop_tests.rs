@@ -3,6 +3,53 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use crate::models::IdentityAuthMethod;
+
+    #[test]
+    fn desktop_password_does_not_depend_on_ssh_auth_method() {
+        for (protocol, kind) in [
+            (RemoteDesktopProtocol::Rdp, BuiltInHostProtocol::Rdp),
+            (RemoteDesktopProtocol::Vnc, BuiltInHostProtocol::Vnc),
+        ] {
+            for path in ["standalone", "companion", "shared"] {
+                let mut host = Host {
+                    protocol: Some(HostProtocol::BuiltIn(if path == "standalone" {
+                        kind.clone()
+                    } else {
+                        BuiltInHostProtocol::Ssh
+                    })),
+                    password: Some("unrelated".into()),
+                    ..Default::default()
+                };
+                let mut rdp = RdpConfig::default();
+                let mut vnc = VncConfig::default();
+                if path == "companion" {
+                    rdp.identity_id = Some("desk".into());
+                    vnc.identity_id = Some("desk".into());
+                } else {
+                    host.identity_id = Some("desk".into());
+                    rdp.use_host_credentials = Some(true);
+                    vnc.use_host_credentials = Some(true);
+                }
+                host.rdp_config = Some(rdp);
+                host.vnc_config = Some(vnc);
+                for method in ["password", "key", "certificate"] {
+                    let mut identity: Identity = serde_json::from_value(json!({
+                        "id": "desk", "label": "Desktop", "username": "alice",
+                        "authMethod": method, "created": 1, "password": "desktop"
+                    })).unwrap();
+                    for expected in [Some("desktop"), None] {
+                        let spec = resolve_remote_desktop_connection_spec(
+                            &host, protocol, std::slice::from_ref(&identity),
+                        );
+                        assert_eq!(spec.password.as_deref(), expected, "{path} {method}");
+                        assert_eq!(spec.needs_password_prompt, expected.is_none());
+                        identity.password = None;
+                    }
+                }
+            }
+        }
+    }
 
     use super::*;
 

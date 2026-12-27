@@ -1,5 +1,5 @@
 use super::*;
-use netcatty_domain::models::{Host, Identity, IdentityAuthMethod, settings::SessionNetworkTarget};
+use netcatty_domain::models::{Host, Identity, settings::SessionNetworkTarget};
 use netcatty_transport::{
     remote_desktop::DesktopRoute,
     ssh::SshClientConnection,
@@ -195,7 +195,6 @@ pub(super) fn endpoint(
         || spec.vnc_config.as_ref().and_then(|c| c.use_host_credentials) == Some(true);
     let password = spec.password.or_else(|| match spec.identity_id.as_deref() {
         Some(id) => identities.iter().find(|identity| identity.id == id)
-            .filter(|identity| identity.auth_method == IdentityAuthMethod::Password)
             .and_then(identity_password),
         None if use_host => host_password(),
         None => None,
@@ -458,10 +457,10 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn desktop_credentials_only_read_selected_password_identity_or_opted_in_host() {
+    fn desktop_credentials_read_only_selected_identity_even_with_ssh_key() {
         let identities:Vec<Identity> = serde_json::from_value(serde_json::json!([
             {"id":"unrelated","label":"Other","username":"other","authMethod":"password","created":1},
-            {"id":"selected","label":"Desk","username":"alice","authMethod":"password","created":1}
+            {"id":"selected","label":"Desk","username":"alice","authMethod":"key","created":1}
         ])).unwrap();
         let mut host = Host {
             id: "relay".into(),

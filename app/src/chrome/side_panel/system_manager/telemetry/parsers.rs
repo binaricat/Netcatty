@@ -403,7 +403,12 @@ pub fn merge_shared_server_stats(
     }
     snap.mem_used_mb = Some(stats.mem_used_bytes as f64 / 1_048_576.0);
     snap.mem_total_mb = Some(stats.mem_total_bytes as f64 / 1_048_576.0);
-    if stats.disk_total_bytes > 0 {
+    if let Some(disk) = aggregate_mounted_disk_usage(&stats.disks) {
+        snap.disk_percent = Some(disk.percent);
+        snap.disk_used_gb = Some(disk.used_gb);
+        snap.disk_total_gb = Some(disk.total_gb);
+        snap.disks = stats.disks;
+    } else if stats.disk_total_bytes > 0 {
         snap.disk_percent = Some(stats.disk_used_bytes as f32 / stats.disk_total_bytes as f32 * 100.0);
         snap.disk_used_gb = Some(stats.disk_used_bytes as f64 / 1_073_741_824.0);
         snap.disk_total_gb = Some(stats.disk_total_bytes as f64 / 1_073_741_824.0);
