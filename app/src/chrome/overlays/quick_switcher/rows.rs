@@ -229,7 +229,11 @@ pub(super) fn render_quick_switcher_row<V: 'static>(
             host,
         } => {
             let is_selected = *item_index == selected_index;
+            // Virtual list items are layout roots, not stretched children of a
+            // flex column. Fill the content width explicitly, including inside
+            // the wrapper that reserves the scrollbar gutter.
             let row = div()
+                .w_full()
                 .h(px(44.))
                 .flex_shrink_0()
                 .px(px(16.))

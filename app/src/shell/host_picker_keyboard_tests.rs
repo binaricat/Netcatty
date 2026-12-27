@@ -322,6 +322,57 @@ fn switcher_keeps_vault_order_across_groups_and_opens_first_tied_host() {
 }
 
 #[::core::prelude::v1::test]
+fn switcher_result_rows_fill_virtual_slot_excluding_scrollbar_gutter() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, shell, mut ui) = super::ui_test_support::offline_window(dir.path());
+    ui.update(|w, cx| {
+        shell.update(cx, |s, cx| {
+            let vault = s.vault_runtime.as_mut().unwrap();
+            let mut payload = vault.payload().clone();
+            payload.hosts = (0..12).map(|index| Host {
+                id: format!("fill-{index:02}"),
+                label: format!("Fill Row {index:02}"),
+                hostname: format!("fill-{index:02}.invalid"),
+                username: "lab".into(),
+                ..Default::default()
+            }).collect();
+            vault.replace_payload(payload).unwrap();
+            s.refresh_named_rows();
+            s.handle_overlay_action(OverlayAction::OpenQuickSwitcher, w, cx);
+            s.quick_shells = vec![netcatty_transport::LocalShellInfo {
+                id: "width-shell".into(),
+                name: "Width Shell".into(),
+                path: "/bin/sh".into(),
+                args: vec![],
+                is_default: true,
+            }];
+        });
+        w.render_frame(cx);
+    });
+    for (query, row_id, gutter) in [
+        ("Fill Row 00", "qs-host-fill-00", 0.),
+        ("ssh lab@quickswitch.invalid:22", "qs-direct-connect", 0.),
+        ("Width Shell", "qs-shell-width-shell", 0.),
+        ("Vaults", "qs-tab-vault", 0.),
+        ("Fill Row", "qs-host-fill-00", 10.),
+    ] {
+        ui.update(|w, cx| {
+            shell.read(cx).quick_switcher_input.clone().update(cx, |i, cx| i.set_value(query, w, cx));
+            w.render_frame(cx);
+            w.render_frame(cx);
+        });
+        let list = ui.debug_bounds("quick-switcher-list").expect("result viewport");
+        let row = ui.debug_bounds(row_id).expect(row_id);
+        assert!(
+            (row.left() - list.left()).abs() < px(1.)
+                && (row.right() + px(gutter) - list.right()).abs() < px(1.),
+            "{query}: row {row:?}, viewport {list:?}, expected gutter {gutter}"
+        );
+    }
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
 fn switcher_workspace_button_takes_tab_and_activates_without_opening_a_result() {
     let dir = tempfile::tempdir().unwrap();
     let (_app, shell, mut ui) = window(dir.path());

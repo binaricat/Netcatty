@@ -149,6 +149,13 @@ fn plugin_palette_search_and_open() {
     assert!(ui
         .debug_bounds("qs-plugin-org.example.palette.hidden")
         .is_none());
+    // The complete catalog overflows: the selected plugin row must fill the
+    // scrolling content width and leave only the 10px scrollbar gutter.
+    let list = ui.debug_bounds("quick-switcher-list").unwrap();
+    let row = ui.debug_bounds("qs-plugin-org.example.palette.aside").unwrap();
+    assert!((row.left() - list.left()).abs() < px(1.)
+        && (row.right() + px(10.) - list.right()).abs() < px(1.),
+        "overflowing plugin row {row:?}, viewport {list:?}");
     ui.simulate_keystrokes("escape");
     let cycles = std::env::var("NETCATTY_PALETTE_CYCLES")
         .ok()
@@ -193,6 +200,11 @@ fn plugin_palette_search_and_open() {
                     .height,
                 px(56.)
             );
+            let list = ui.debug_bounds("quick-switcher-list").unwrap();
+            let row = ui.debug_bounds(button).unwrap();
+            assert!((row.left() - list.left()).abs() < px(1.)
+                && (row.right() - list.right()).abs() < px(1.),
+                "single plugin row {row:?}, viewport {list:?}");
             if kind == "aside" {
                 ui.simulate_keystrokes("enter")
             } else {
